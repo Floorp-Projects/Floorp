@@ -65,17 +65,25 @@ function runPnpmInstall(projectRoot: string): number {
     ).code;
   }
 
-  const corepack = Deno.env.get("COREPACK_EXECUTABLE") ?? "corepack";
+  const explicitCorepack = Deno.env.get("COREPACK_EXECUTABLE");
+  const corepack = explicitCorepack ?? "corepack";
+  let pinnedPnpmAvailable = false;
   try {
+    pinnedPnpmAvailable = runCommandChecked(corepack, [
+      "pnpm",
+      "--version",
+    ], projectRoot).success;
+  } catch (error: unknown) {
+    if (explicitCorepack || !(error instanceof Deno.errors.NotFound)) {
+      throw error;
+    }
+  }
+  if (pinnedPnpmAvailable) {
     return runCommandChecked(
       corepack,
       ["pnpm", "install", "--frozen-lockfile"],
       projectRoot,
     ).code;
-  } catch (error: unknown) {
-    if (!(error instanceof Deno.errors.NotFound)) {
-      throw error;
-    }
   }
   return runCommandChecked(
     "pnpm",
