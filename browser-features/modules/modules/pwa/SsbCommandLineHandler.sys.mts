@@ -46,9 +46,9 @@ type TQueryInterface = <T extends nsIID>(aIID: T) => nsQIResult<T>;
  * parent process. shouldLoad covers initial navigations and shouldProcess
  * covers redirect targets, which Gecko does not re-check with shouldLoad.
  *
- * PWA windows are identified structurally: createWindowArgs stamps `ssbid` on
- * the window's document element before any navigation starts, so enforcement
- * has no registration race and covers replaced or newly opened tabs too.
+ * PWA windows are identified by their `taskbartab` document-element
+ * attribute (stamped at window creation) and by explicit registration, so
+ * enforcement covers replaced or newly opened tabs too.
  */
 let pwaNavigationPolicyRegistered = false;
 
@@ -62,8 +62,30 @@ function isPwaWindowLoad(loadInfo: nsILoadInfo): boolean {
     // their browsers live in the main browser window, which is never added.
     // deno-lint-ignore no-explicit-any
     const embedder = loadInfo.browsingContext?.embedderElement as any;
-    const ownerGlobal = embedder?.ownerGlobal;
-    return !!ownerGlobal && pwaWindows.has(ownerGlobal);
+    // ownerGlobal is not reliable on XUL browser elements here (it comes back
+    // null even for elements in the main browser window), so fall back to the
+    // element document's defaultView — verified in browser tests to be the
+    // owning chrome window.
+    // deno-lint-ignore no-explicit-any
+    const ownerGlobal = (embedder?.ownerGlobal ??
+      embedder?.ownerDocument?.defaultView) as any;
+    if (!ownerGlobal) {
+      return false;
+    }
+    if (pwaWindows.has(ownerGlobal)) {
+      return true;
+    }
+    // The WeakSet is only populated after openSsbWindow's awaited window-open
+    // resolves, but container migration inside the window's own startup can
+    // navigate before that. createWindowArgs passes taskbartab in the window
+    // creation bag and Gecko stamps it on the document element; the PWA
+    // window's own initialization (which drives the migration) is gated on
+    // observing that attribute, so it is guaranteed present before any
+    // migration-triggered navigation.
+    // deno-lint-ignore no-explicit-any
+    const documentElement = (ownerGlobal as any).document?.documentElement;
+    return typeof documentElement?.getAttribute === "function" &&
+      !!documentElement.getAttribute("taskbartab");
   } catch {
     return false;
   }
@@ -102,6 +124,24 @@ function checkPwaNavigationPolicy(
   return Ci.nsIContentPolicy.ACCEPT as number;
 }
 
+function shouldVetoPwaRedirect(uri: nsIURI, loadInfo: nsILoadInfo): boolean {
+  return loadInfo.externalContentPolicyType ===
+      Ci.nsIContentPolicy.TYPE_DOCUMENT &&
+    uri?.scheme === "http" &&
+    uri.host !== "localhost" &&
+    uri.host !== "127.0.0.1" &&
+    isPwaWindowLoad(loadInfo);
+}
+
+// Test hooks: browser tests cannot drive the contract-registered components
+// with fake loadInfo objects because XPConnect type-checks component method
+// arguments, so the decision logic is exercised through these exports.
+export const PwaNavigationPolicyTestHooks = {
+  checkNavigation: checkPwaNavigationPolicy,
+  shouldVetoRedirect: shouldVetoPwaRedirect,
+  isPwaWindowLoad,
+};
+
 function registerPwaNavigationPolicy(): void {
   if (pwaNavigationPolicyRegistered) {
     return;
@@ -130,25 +170,29 @@ function registerPwaNavigationPolicy(): void {
       "[SsbRunnerUtils] Cannot register PWA navigation policy: no registrar",
     );
   }
-  registrar.registerFactory(
-    policy.classID,
-    policy.classDescription,
-    "@floorp/pwa-navigation-policy;1",
-    {
-      // This runtime's nsIFactory.createInstance receives only the IID.
-      createInstance: (iid: nsIID) =>
+  // Module instances can load in more than one context, so guard each
+  // registration: a duplicate registerFactory failure must not abort launches.
+  if (!registrar.isCIDRegistered(policy.classID)) {
+    registrar.registerFactory(
+      policy.classID,
+      policy.classDescription,
+      "@floorp/pwa-navigation-policy;1",
+      {
+        // This runtime's nsIFactory.createInstance receives only the IID.
+        createInstance: (iid: nsIID) =>
+          // deno-lint-ignore no-explicit-any
+          policy.QueryInterface(iid as any) as nsQIResult<nsIID>,
         // deno-lint-ignore no-explicit-any
-        policy.QueryInterface(iid as any) as nsQIResult<nsIID>,
-      // deno-lint-ignore no-explicit-any
-    } as any,
-  );
-  Services.catMan.addCategoryEntry(
-    "content-policy",
-    "floorp-pwa-navigation-policy",
-    "@floorp/pwa-navigation-policy;1",
-    false,
-    true,
-  );
+      } as any,
+    );
+    Services.catMan.addCategoryEntry(
+      "content-policy",
+      "floorp-pwa-navigation-policy",
+      "@floorp/pwa-navigation-policy;1",
+      false,
+      true,
+    );
+  }
 
   // Content policies are not consulted again when a channel is redirected,
   // so redirect enforcement needs the channel event sink: it is invoked for
@@ -165,19 +209,10 @@ function registerPwaNavigationPolicy(): void {
     ) {
       let verdict: number = Cr.NS_OK;
       try {
-        const uri = newChannel.URI;
-        const loadInfo = newChannel.loadInfo;
-        if (
-          loadInfo.externalContentPolicyType ===
-            Ci.nsIContentPolicy.TYPE_DOCUMENT &&
-          uri?.scheme === "http" &&
-          uri.host !== "localhost" &&
-          uri.host !== "127.0.0.1" &&
-          isPwaWindowLoad(loadInfo)
-        ) {
+        if (shouldVetoPwaRedirect(newChannel.URI, newChannel.loadInfo)) {
           console.warn(
             "[SsbRunnerUtils] Blocked redirect to non-loopback HTTP in PWA window:",
-            uri.spec,
+            newChannel.URI.spec,
           );
           verdict = Cr.NS_ERROR_ABORT;
         }
@@ -190,25 +225,41 @@ function registerPwaNavigationPolicy(): void {
       callback.onRedirectVerifyCallback(verdict);
     },
   };
-  registrar.registerFactory(
-    redirectSink.classID,
-    redirectSink.classDescription,
-    "@floorp/pwa-redirect-policy;1",
-    {
-      createInstance: (iid: nsIID) =>
+  if (!registrar.isCIDRegistered(redirectSink.classID)) {
+    registrar.registerFactory(
+      redirectSink.classID,
+      redirectSink.classDescription,
+      "@floorp/pwa-redirect-policy;1",
+      {
+        createInstance: (iid: nsIID) =>
+          // deno-lint-ignore no-explicit-any
+          redirectSink.QueryInterface(iid as any) as nsQIResult<nsIID>,
         // deno-lint-ignore no-explicit-any
-        redirectSink.QueryInterface(iid as any) as nsQIResult<nsIID>,
-      // deno-lint-ignore no-explicit-any
-    } as any,
-  );
-  Services.catMan.addCategoryEntry(
-    "net-channel-event-sinks",
-    "floorp-pwa-redirect-policy",
-    "@floorp/pwa-redirect-policy;1",
-    false,
-    true,
-  );
+      } as any,
+    );
+    Services.catMan.addCategoryEntry(
+      "net-channel-event-sinks",
+      "floorp-pwa-redirect-policy",
+      "@floorp/pwa-redirect-policy;1",
+      false,
+      true,
+    );
+  }
   pwaNavigationPolicyRegistered = true;
+}
+
+// Register at module load, not at window-open time: every PWA window is
+// created through this module, and container migration inside the window's
+// own startup can navigate before openSsbWindow's awaited open resolves.
+// A failure here is not fatal to the module — openSsbWindow retries and
+// treats a registration failure as fatal to the launch instead.
+try {
+  registerPwaNavigationPolicy();
+} catch (error) {
+  console.error(
+    "[SsbRunnerUtils] Early PWA navigation policy registration failed:",
+    error,
+  );
 }
 
 export class SsbRunnerUtils {
