@@ -49,20 +49,26 @@ def parse_args(argv):
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a == "--message":
-            opts["message"] = argv[i + 1]; i += 2
-        elif a == "--file":
-            opts["files"].append(argv[i + 1]); i += 2
-        elif a == "--thread-name":
-            opts["thread_name"] = argv[i + 1]; i += 2
-        elif a == "--env-file":
-            opts["env_file"] = argv[i + 1]; i += 2
-        elif a == "--channel":
-            opts["channel"] = argv[i + 1]; i += 2
+        if a in ("--message", "--file", "--thread-name", "--env-file", "--channel"):
+            if i + 1 >= len(argv):
+                print(f"ERROR: {a} requires a value", file=sys.stderr)
+                sys.exit(2)
+            if a == "--message":
+                opts["message"] = argv[i + 1]
+            elif a == "--file":
+                opts["files"].append(argv[i + 1])
+            elif a == "--thread-name":
+                opts["thread_name"] = argv[i + 1]
+            elif a == "--env-file":
+                opts["env_file"] = argv[i + 1]
+            else:
+                opts["channel"] = argv[i + 1]
+            i += 2
         elif a == "--dry-run":
             opts["dry_run"] = True; i += 1
         else:
-            i += 1
+            print(f"ERROR: unknown argument: {a}", file=sys.stderr)
+            sys.exit(2)
     return opts
 
 
@@ -125,6 +131,8 @@ def main():
     channel = (opts["channel"] or os.environ.get("DISCORD_CHANNEL_ID")
                or file_env.get("DISCORD_CHANNEL_ID"))
 
+    if opts["message"] is not None and not opts["message"].strip():
+        opts["message"] = None
     if not opts["message"] and not opts["files"]:
         print("ERROR: nothing to post (--message and/or --file required)", file=sys.stderr)
         return 1

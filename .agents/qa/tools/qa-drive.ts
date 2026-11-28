@@ -112,10 +112,19 @@ function extractToken(prefsText: string): string | undefined {
   return m?.[1];
 }
 
-async function readTokenFromProfile(profileDir: string): Promise<string> {
-  // user.js always carries the token for qa-drive-launched instances, even
-  // before Firefox has flushed prefs.js.
-  for (const name of ["prefs.js", "user.js"]) {
+// Token sources in priority order. user.js is the effective pref at every
+// browser startup (it overrides prefs.js), and on a reused profile prefs.js
+// can still carry the *previous* launch's token until Firefox flushes, so
+// prefs.js must be the last resort. qa-instance.json is authoritative for
+// qa-drive-launched instances.
+async function readTokenFromProfileDir(profileDir: string): Promise<string | undefined> {
+  try {
+    const meta = JSON.parse(await Deno.readTextFile(`${profileDir}/qa-instance.json`));
+    if (typeof meta.token === "string" && meta.token) return meta.token;
+  } catch {
+    // no instance metadata
+  }
+  for (const name of ["user.js", "prefs.js"]) {
     try {
       const text = await Deno.readTextFile(`${profileDir}/${name}`);
       const token = extractToken(text);
@@ -124,6 +133,12 @@ async function readTokenFromProfile(profileDir: string): Promise<string> {
       // try next file
     }
   }
+  return undefined;
+}
+
+async function readTokenFromProfile(profileDir: string): Promise<string> {
+  const token = await readTokenFromProfileDir(profileDir);
+  if (token) return token;
   fail(`os-server token not found in ${profileDir} — is floorp.os.enabled=true and the browser running?`);
 }
 
@@ -134,15 +149,7 @@ async function resolveOsToken(opts: Record<string, string | boolean>): Promise<s
   if (explicit) return explicit;
   const profile = strOpt(opts, "profile");
   if (profile) {
-    for (const name of ["prefs.js", "user.js"]) {
-      try {
-        const text = await Deno.readTextFile(`${profile}/${name}`);
-        const token = extractToken(text);
-        if (token) return token;
-      } catch {
-        // try next file
-      }
-    }
+    return (await readTokenFromProfileDir(profile)) ?? "";
   }
   return "";
 }
@@ -509,6 +516,7 @@ switch (cmd) {
       if (!profile) fail("os: provide --token or --profile (to read token from the profile)");
       token = await readTokenFromProfile(profile);
     }
+    if (opts.data === true) fail("--data requires a JSON value");
     let data: unknown;
     const rawData = strOpt(opts, "data");
     if (rawData !== undefined) {
@@ -532,7 +540,12 @@ switch (cmd) {
 
   case "eval": {
     const script = positional.join(" ");
-    if (!script) fail("usage: eval <js> [--marionette-port N] [--context chrome|content] [--async] [--timeout ms]");
+    if (!script) {
+      fail(
+        "usage: eval <js> [--marionette-port N] [--context chrome|content] [--async] [--timeout ms]\n" +
+          "  sync mode wraps the input as `return (<js>)` — pass a single expression; use --async for statements",
+      );
+    }
     const marionettePort = numOpt(opts, "marionette-port", 28292);
     const context = strOpt(opts, "context") === "content" ? "content" : "chrome";
     const timeoutMs = numOpt(opts, "timeout", 30000);
@@ -555,7 +568,7 @@ switch (cmd) {
           { script: wrapped, args: [], newSandbox: true },
           timeoutMs + 5000,
         );
-        out(result?.value as JsonValue);
+        out((result?.value === undefined ? null : result?.value) as JsonValue);
       } else {
         // Bypass executeScript's fixed 30s client deadline so --timeout applies
         // to synchronous evaluations as well.
@@ -564,7 +577,7 @@ switch (cmd) {
           { script: `return (${script})`, args: [] },
           timeoutMs + 5000,
         );
-        out(result?.value as JsonValue);
+        out((result?.value === undefined ? null : result?.value) as JsonValue);
       }
     } finally {
       await client.close();

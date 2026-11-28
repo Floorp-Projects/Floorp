@@ -6,9 +6,10 @@ Usage:
   python3 mozlz4.py <file.jsonlz4> --out x.json
   python3 mozlz4.py <file.jsonlz4> --keys     # summary: top-level keys + sizes
 
-mozLz40 format: 8-byte magic "mozLz40\\0" followed by a raw LZ4 block stream.
-The LZ4 block format is self-terminating at end of input, so no uncompressed
-size is needed when decoding the whole stream.
+mozLz40 format: 8-byte magic "mozLz40\\0", then the uncompressed size as a
+little-endian uint32 (4 bytes), then the raw LZ4 block stream. The LZ4 block
+format is self-terminating at end of input; the size field is validated when
+present but decoding does not depend on it.
 """
 
 import json
@@ -101,6 +102,9 @@ def main() -> int:
 
     if "--out" in sys.argv:
         idx = sys.argv.index("--out")
+        if idx + 1 >= len(sys.argv) or sys.argv[idx + 1].startswith("--"):
+            print("ERROR: --out requires a file path", file=sys.stderr)
+            return 2
         out_path = sys.argv[idx + 1]
         with open(out_path, "wb") as f:
             f.write(plain)
