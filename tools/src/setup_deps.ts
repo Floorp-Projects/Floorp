@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
 /**
- * npm dependency step of the FDH local setup (IMP-5).
+ * Node.js dependency step of the FDH local setup (IMP-5).
  *
- * Kept apart from `setup.ts` on purpose: `setup.ts` reaches `npm:fflate`
- * through `runtime_archive.ts`, so importing it in a fresh worktree fails at
- * module load, before `deno install` could run. `fdh task prepare` runs this
+ * Kept apart from `setup.ts` on purpose: feature compilation now requires the
+ * pnpm-owned workspace dependency tree, while this module must remain loadable
+ * in a fresh worktree before that tree exists. `fdh task prepare` runs this
  * step first and only then loads `setup.ts`; when this step had to install,
- * the prepare continues in a new process, because Deno fixes a process's npm
- * resolution at startup (W-05).
+ * the prepare continues in a new process so the child observes the finished
+ * dependency state (W-05).
  *
  * This module must not import anything that resolves an npm package.
  */
@@ -24,21 +24,19 @@ export type PrepareStatus =
   | "missing"
   | "ci-skip";
 
-// `deno.json` uses nodeModulesDir = manual.
-
 export interface PrepareDepsOptions {
   projectRoot?: string;
   nodeModulesDir?: string;
   /** Caller-recorded CI flag; falls back to a permission-safe `Deno.env` read. */
   isCI?: boolean;
-  /** DI: returns the `deno install` exit code (tests pass a fake). */
+  /** DI: returns the install command exit code (tests pass a fake). */
   runInstall?: () => number;
 }
 
 export interface PrepareDepsResult {
   status: PrepareStatus;
   nodeModulesDir: string;
-  /** Whether this call actually ran `deno install`. */
+  /** Whether this call actually ran the install command. */
   installed: boolean;
   isCI: boolean;
 }
@@ -52,9 +50,26 @@ function envFlag(name: string): boolean {
   }
 }
 
-/** The npm package the host tests and runtime archive import (`fflate`). */
+/** Representative root package installed by the pnpm workspace toolchain. */
 export function fflatePresent(nodeModulesDir: string): boolean {
   return exists(path.join(nodeModulesDir, "fflate", "package.json"));
+}
+
+function runPnpmInstall(projectRoot: string): number {
+  const pnpm = Deno.env.get("PNPM_EXECUTABLE");
+  if (pnpm) {
+    return runCommandChecked(
+      pnpm,
+      ["install", "--frozen-lockfile"],
+      projectRoot,
+    ).code;
+  }
+  const corepack = Deno.env.get("COREPACK_EXECUTABLE") ?? "corepack";
+  return runCommandChecked(
+    corepack,
+    ["pnpm", "install", "--frozen-lockfile"],
+    projectRoot,
+  ).code;
 }
 
 export function prepareDeps(
@@ -70,15 +85,14 @@ export function prepareDeps(
   if (fflatePresent(nodeModulesDir)) {
     return { status: "already", nodeModulesDir, installed: false, isCI };
   }
-  const runInstall = options.runInstall ??
-    (() => runCommandChecked(Deno.execPath(), ["install"], projectRoot).code);
+  const runInstall = options.runInstall ?? (() => runPnpmInstall(projectRoot));
   const code = runInstall();
   if (code !== 0) {
-    throw new Error(`deno install failed with exit ${code}.`);
+    throw new Error(`corepack pnpm install failed with exit ${code}.`);
   }
   if (!fflatePresent(nodeModulesDir)) {
     throw new Error(
-      `deno install completed but ${
+      `corepack pnpm install completed but ${
         path.join(nodeModulesDir, "fflate")
       } is missing.`,
     );

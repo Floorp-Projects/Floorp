@@ -12,7 +12,7 @@
  * it does not write task state itself.
  *
  * All steps are dependency-injected so host tests can run without a real
- * runtime registry, network, browser or `deno install`.
+ * runtime registry, network, browser or the Node dependency install.
  */
 
 import * as path from "@std/path";
@@ -45,7 +45,7 @@ import {
 } from "./setup_deps.ts";
 
 // The npm dependency step lives in setup_deps.ts, which has no npm imports and
-// therefore loads before `deno install` (W-05). Re-exported for existing users.
+// therefore loads before the Node dependency install (W-05). Re-exported for existing users.
 export {
   fflatePresent,
   prepareDeps,

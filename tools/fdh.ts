@@ -66,7 +66,7 @@ import type {
   ReviewTier,
   ReviewVerdict,
 } from "./src/fdh_review.ts";
-// setup.ts reaches npm:fflate, so it is loaded lazily in `task prepare` after
+// setup.ts reaches npm dependencies, so it is loaded lazily in `task prepare` after
 // prepareDeps; a static import would break every command in a fresh worktree.
 import { prepareDeps } from "./src/setup_deps.ts";
 import type { SetupRecord } from "./src/setup.ts";
@@ -173,7 +173,7 @@ Commands:
                             Re-open the state and verify worktree, base
                             commit, port offset and recorded ports (local only)
   task prepare --task-id <id> [--runtime-source <abs-dir>]
-                            Idempotent setup: deno install if fflate is missing,
+                            Idempotent setup: pnpm install if Node dependencies are missing,
                             copy the Debug runtime into _dist/bin (optional
                             registry source), relink the devdir mounts,
                             wipe the copied sessionstore and node_modules/.vite,
@@ -512,7 +512,7 @@ async function cmdTaskResume(parsed: ParsedArgs): Promise<void> {
   console.log(JSON.stringify({ ...report, approvalPending, jobs }));
 }
 
-/** Set on the child `task prepare` that runs after the parent's deno install. */
+/** Set on the child `task prepare` that runs after the parent's dependency install. */
 const DEPS_INSTALLED_ENV = "FDH_PREPARE_DEPS_INSTALLED";
 
 /**
@@ -538,26 +538,26 @@ async function cmdTaskPrepare(parsed: ParsedArgs): Promise<void> {
     );
   }
 
-  // Install npm deps before loading setup.ts: its import graph needs fflate.
-  // Deno fixes the npm resolution of a process at startup, so a process that
-  // has just run `deno install` still cannot load setup.ts. In that case the
-  // rest of the prepare runs in a fresh child with the same arguments (W-05).
+  // Install Node dependencies before loading setup.ts or compiling features.
+  // A process that has just run the installer may not observe the finished
+  // dependency state, so the rest of the prepare runs in a fresh child with
+  // the same arguments (W-05).
   // Read and clear the marker so nothing this process spawns inherits it.
   const parentInstalled = Deno.env.get(DEPS_INSTALLED_ENV) === "1";
   Deno.env.delete(DEPS_INSTALLED_ENV);
   let deps = prepareDeps({ projectRoot: state.worktree });
   if (deps.installed && parentInstalled) {
-    // The parent's install did not make fflate visible to this child either;
-    // never re-exec again.
+    // The parent's install did not make Node dependencies visible to this
+    // child either; never re-exec again.
     throw new Error(
-      "task prepare: deno install ran again in the child process; refusing to re-exec",
+      "task prepare: pnpm install ran again in the child process; refusing to re-exec",
     );
   }
   if (deps.installed) {
     appendEvent(state, {
       timestamp: nowIso(),
       command: "task prepare (deps)",
-      note: "deno install ran; continuing in a new process",
+      note: "pnpm install ran; continuing in a new process",
       exitCode: 0,
     });
     writeTaskState(state);
@@ -571,7 +571,7 @@ async function cmdTaskPrepare(parsed: ParsedArgs): Promise<void> {
     const status = await child.spawn().status;
     if (!status.success) {
       throw new Error(
-        `task prepare after deno install failed with exit ${status.code}`,
+        `task prepare after pnpm install failed with exit ${status.code}`,
       );
     }
     return;

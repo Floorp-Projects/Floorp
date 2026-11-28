@@ -29,6 +29,9 @@ importers:
       eslint-plugin-react-refresh:
         specifier: ^0.4.26
         version: 0.4.26(eslint@9.39.4(jiti@2.6.1))
+      fflate:
+        specifier: ^0.8.3
+        version: 0.8.3
       fp-ts:
         specifier: ^2.16.11
         version: 2.16.11
@@ -53,9 +56,6 @@ importers:
       unplugin-swc:
         specifier: ^1.5.9
         version: 1.5.9(@swc/core@1.15.18(@swc/helpers@0.5.24))(rollup@4.59.0)
-      uuid:
-        specifier: ^13.0.0
-        version: 13.0.0
       vite-plugin-istanbul:
         specifier: ^7.2.1
         version: 7.2.1(vite@7.3.1(@types/node@25.5.0)(jiti@2.6.1)(lightningcss@1.32.0))

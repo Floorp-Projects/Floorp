@@ -50,7 +50,6 @@
     "npm:typescript@^5.9.3": "5.9.3",
     "npm:unplugin-swc@^1.5.9": "1.5.9_@swc+core@1.15.40",
     "npm:unrun@0.3": "0.3.0",
-    "npm:uuid@13": "13.0.2",
     "npm:vite-plugin-istanbul@^7.2.1": "7.2.1_vite@7.3.3_@types+node@25.9.1_lightningcss@1.32.0",
     "npm:vite-plugin-solid@^2.11.10": "2.11.12_solid-js@1.9.13_vite@7.3.3_@babel+core@7.29.7_@types+node@25.9.1_lightningcss@1.32.0",
     "npm:vite-tsconfig-paths@^6.0.3": "6.1.1_vite@7.3.3_typescript@5.9.3_@types+node@25.9.1_lightningcss@1.32.0",
@@ -3429,10 +3428,6 @@
         "punycode"
       ]
     },
-    "uuid@13.0.2": {
-      "integrity": "sha512-vzi9uRZ926x4XV73S/4qQaTwPXM2JBj6/6lI/byHH1jOpCzb0zDbfytgA9LcN/hzb2l7WQSQnxITOVx5un/wGw==",
-      "bin": true
-    },
     "vary@1.1.2": {
       "integrity": "sha512-BNGbWLfd0eUPabhkXUVm0j8uuvREyTh5ovRa/dyow/BqAbZJyC+5fU+IzQOzmAKzYqYRAISoRhdQr3eIZ/PXqg=="
     },
@@ -3618,6 +3613,7 @@
         "npm:eslint-plugin-react-hooks@^7.0.1",
         "npm:eslint-plugin-react-refresh@~0.4.26",
         "npm:fast-glob@^3.3.3",
+        "npm:fflate@~0.8.3",
         "npm:fp-ts@^2.16.11",
         "npm:globals@^16.5.0",
         "npm:i18next@^25.7.3",
@@ -3635,7 +3631,6 @@
         "npm:typescript@^5.9.3",
         "npm:unplugin-swc@^1.5.9",
         "npm:unrun@0.3",
-        "npm:uuid@13",
         "npm:vite-plugin-istanbul@^7.2.1",
         "npm:vite-plugin-solid@^2.11.10",
         "npm:vite-tsconfig-paths@^6.0.3",

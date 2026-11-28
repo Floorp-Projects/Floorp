@@ -3,7 +3,7 @@
 /**
  * Host tests for `setup.ts` and the relative `noraneko-devdir` mount links.
  * All filesystem work happens in temporary directories; no runtime registry,
- * network, browser or `deno install` is required (deps install is DI-faked).
+ * network, browser or the Node dependency install is required (deps install is DI-faked).
  */
 
 import {
@@ -376,7 +376,7 @@ Deno.test("prepareSetup uses a precomputed deps result without re-running deps",
 
 Deno.test("setup_deps.ts never reaches an npm package (W-05)", async () => {
   // fdh.ts imports setup_deps.ts statically; an npm import anywhere in its
-  // local graph would break every fdh command before `deno install`.
+  // local graph would break every fdh command before the Node dependency install.
   const config = JSON.parse(
     Deno.readTextFileSync(path.join(PROJECT_ROOT, "deno.json")),
   ) as { imports?: Record<string, string> };
