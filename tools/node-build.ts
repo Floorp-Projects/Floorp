@@ -34,8 +34,8 @@ function usage(): string {
   return [
     "Usage: node tools/node-build.ts [--mode dev|test|stage|production] [--buildid2 <uuid-v7>] [--version <version>]",
     "",
-    "Builds browser feature assets with Node.js only. This is the Phase 1",
-    "migration entry point; tools/feles-build.ts remains the compatibility entry.",
+    "Builds browser feature assets with Node.js only. The legacy Deno",
+    "orchestrator delegates component compilation to this entry point.",
   ].join("\n");
 }
 

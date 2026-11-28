@@ -119,8 +119,6 @@ export default defineConfig({
   },
 
   plugins: [
-    // deno(),
-
     swc.vite({
       exclude: ["*solid-xul*", "*solid-js*", REACT_UI_PATH],
       jsc: {

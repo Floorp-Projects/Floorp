@@ -39,7 +39,7 @@ repository-relative browser test paths, then run:
 
 ```sh
 FLOORP_QA_TEST_MODULES='["browser-features/modules/modules/i18n/test/LegacyBranding.test.mts"]' \
-  deno run -A npm:vite build --config vite.packaged-test.config.ts
+  node ../../tools/vite-build-node.ts --config vite.packaged-test.config.ts
 ```
 
 The output is `_dist/qa/`. Its manifest records the selected test source
@@ -50,7 +50,7 @@ test transformations for arbitrary modules.
 From `bridge/startup`, build startup with:
 
 ```sh
-deno task build --env.MODE=test-packaged
+node ../../node_modules/tsdown/dist/run.mjs --config-loader unrun --env.MODE=test-packaged
 ```
 
 In a dedicated QA package, register the runner output under

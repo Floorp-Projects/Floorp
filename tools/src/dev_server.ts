@@ -90,9 +90,17 @@ export async function run(
 
   for (const server of servers) {
     const port = getPortFor(server.name, portOffset);
-    // Run Vite via Deno's npm compatibility (Deno-only)
-    const cmd = "deno";
-    const args = ["run", "-A", "npm:vite", "--port", String(port)];
+    // Deno only supervises these processes; component dev servers run through
+    // the Node.js Vite CLI so they do not depend on component deno.json files.
+    const cmd = Deno.env.get("NODE_EXECUTABLE") ?? "node";
+    const viteCli = path.join(
+      PROJECT_ROOT,
+      "node_modules",
+      "vite",
+      "bin",
+      "vite.js",
+    );
+    const args = [viteCli, "--port", String(port)];
 
     const child = new Deno.Command(cmd, {
       args,

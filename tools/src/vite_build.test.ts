@@ -152,21 +152,20 @@ Deno.test("Vite API receives non-watch config and exact caller options", async (
     build: { watch: null },
   }]);
 });
-Deno.test("Builder routes build-only Vite commands through the terminating API entry", async () => {
+Deno.test("Builder delegates component compilation to the Node entry", async () => {
   const builder = await Deno.readTextFile(
     new URL("./builder.ts", import.meta.url),
   );
+  assertEquals(builder.includes("tools/node-build.ts"), true);
+  assertEquals(builder.includes('"task",\n        "build"'), false);
   assertEquals(builder.includes('"vite",\n        "build",'), false);
-  assertEquals(
-    builder.split('path.join(PROJECT_ROOT, "tools/vite-build.ts")').length - 1,
-    9,
+
+  const nodeEntry = await Deno.readTextFile(
+    new URL("../vite-build-node.ts", import.meta.url),
   );
-  const entry = await Deno.readTextFile(
-    new URL("../vite-build.ts", import.meta.url),
-  );
-  assertEquals(entry.includes("Deno.exit(code)"), true);
+  assertEquals(nodeEntry.includes("process.exit(code)"), true);
   assertEquals(
-    entry.indexOf('await import("vite")') > entry.indexOf("loadBuild:"),
+    nodeEntry.indexOf('await import("vite")') > nodeEntry.indexOf("loadBuild:"),
     true,
   );
 });

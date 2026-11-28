@@ -419,19 +419,27 @@ async function cmdRebuild() {
   const buildid2Path = path.join(PROJECT_ROOT, "_dist", "buildid2");
   writeBuildid2(buildid2Path, buildid2);
 
-  const denoPath = Deno.execPath();
+  const nodePath = Deno.env.get("NODE_EXECUTABLE") ?? "node";
+  const tsdownCli = path.join(
+    PROJECT_ROOT,
+    "node_modules",
+    "tsdown",
+    "dist",
+    "run.mjs",
+  );
   const version = packageVersion();
 
   await runInParallel([
     [
-      [denoPath, "task", "build", "--env.MODE=dev"],
+      [nodePath, tsdownCli, "--config-loader", "unrun", "--env.MODE=dev"],
       path.join(PROJECT_ROOT, "bridge/startup"),
     ],
     [
       [
-        denoPath,
-        "task",
-        "build",
+        nodePath,
+        tsdownCli,
+        "--config-loader",
+        "unrun",
         `--env.__BUILDID2__=${buildid2}`,
         `--env.__VERSION2__=${version}`,
       ],
