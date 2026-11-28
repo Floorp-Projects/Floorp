@@ -373,7 +373,22 @@ export class SsbRunnerUtils {
         // deno-lint-ignore no-explicit-any
         const browser = (win as any).gBrowser?.selectedBrowser;
         const currentSpec = browser?.currentURI?.spec as string | undefined;
-        if (!currentSpec || currentSpec === "about:blank") {
+        // Ownership of the initial navigation must be explicit: concurrent
+        // callers (macOS app launches share the pending window) can all
+        // observe about:blank while the first loadURI is still in flight, so
+        // a URI check alone duplicates the request — potentially consuming a
+        // single-use sign-in URL. The marker lives on the document element,
+        // which is shared across compartments, and the check-and-set is
+        // synchronous and therefore atomic on the main thread.
+        // deno-lint-ignore no-explicit-any
+        const docEl = (win as any).document?.documentElement;
+        const alreadyOwned = !!docEl?.getAttribute?.(
+          "floorp-ssb-nav-started",
+        );
+        if (
+          (!currentSpec || currentSpec === "about:blank") && !alreadyOwned
+        ) {
+          docEl?.setAttribute?.("floorp-ssb-nav-started", "true");
           const startUri = Services.io.newURI(ssb.start_url);
           browser?.loadURI(startUri, {
             triggeringPrincipal: Services.scriptSecurityManager
