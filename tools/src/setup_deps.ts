@@ -69,10 +69,16 @@ function runPnpmInstall(projectRoot: string): number {
   const corepack = explicitCorepack ?? "corepack";
   let pinnedPnpmAvailable = false;
   try {
-    pinnedPnpmAvailable = runCommandChecked(corepack, [
+    const probe = runCommandChecked(corepack, [
       "pnpm",
       "--version",
-    ], projectRoot).success;
+    ], projectRoot);
+    if (explicitCorepack && !probe.success) {
+      throw new Error(
+        `Configured Corepack failed to start pnpm: ${probe.stderr.trim()}`,
+      );
+    }
+    pinnedPnpmAvailable = probe.success;
   } catch (error: unknown) {
     if (explicitCorepack || !(error instanceof Deno.errors.NotFound)) {
       throw error;
