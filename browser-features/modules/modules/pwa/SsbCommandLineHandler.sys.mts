@@ -67,8 +67,8 @@ function isPwaWindowLoad(loadInfo: nsILoadInfo): boolean {
     // null even for elements in the main browser window), so fall back to the
     // element document's defaultView — verified in browser tests to be the
     // owning chrome window.
-    // deno-lint-ignore no-explicit-any
     const ownerGlobal = (embedder?.ownerGlobal ??
+      // deno-lint-ignore no-explicit-any
       embedder?.ownerDocument?.defaultView) as any;
     if (!ownerGlobal) {
       return false;
@@ -285,6 +285,13 @@ export class SsbRunnerUtils {
     }
 
     try {
+      // Enforcement must be fully registered before the window exists: the
+      // window's own initialization can migrate a container tab and navigate
+      // while the asynchronous window-open is still in flight, so retrying
+      // registration after opening would be too late. Registration is
+      // fail-closed: a launch without enforcement must not proceed.
+      registerPwaNavigationPolicy();
+
       const args = this.createWindowArgs(ssb);
       const windowFeatures = getWindowFeatures(ssb.display);
 
@@ -297,20 +304,6 @@ export class SsbRunnerUtils {
         BrowserWindowTracker.openWindow(options)) ??
         await BrowserWindowTracker.promiseOpenWindow(options);
 
-      // The window opened on about:blank, so no navigation has happened yet:
-      // registering enforcement now still precedes the first real navigation.
-      // Registration is fail-closed: a launch without enforcement must not
-      // proceed.
-      try {
-        registerPwaNavigationPolicy();
-      } catch (error) {
-        try {
-          win.close();
-        } catch {
-          // Best effort: the launch is already being aborted.
-        }
-        throw error;
-      }
       pwaWindows.add(win as object);
 
       // Enforcement now covers every browsing context this window ever
