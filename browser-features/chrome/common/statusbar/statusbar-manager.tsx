@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { isUnloadDisposalInProgress } from "@nora/solid-xul";
 import { createEffect, createSignal, onCleanup } from "solid-js";
 import type {} from "solid-styled-jsx";
 
@@ -55,7 +56,7 @@ export class StatusBarManager {
     onCleanup(() => {
       // CustomizableUI releases this window's toolbar itself on native close.
       // The area and placements belong to the process and surviving windows.
-      if (window.closed) return;
+      if (isUnloadDisposalInProgress(window) || window.closed) return;
       globalThis.CustomizableUI.unregisterArea("nora-statusbar", true);
     });
   }
