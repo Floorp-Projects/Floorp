@@ -262,7 +262,7 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
   const prefLines: string[] = [
     `user_pref("floorp.os.enabled", true);`,
     `user_pref("floorp.os.server.port", ${osPort});`,
-    `user_pref("floorp.os.server.token", "${token}");`,
+    `user_pref("floorp.os.server.token", ${JSON.stringify(token)});`,
     `user_pref("browser.shell.checkDefaultBrowser", false);`,
     `user_pref("browser.sessionstore.resume_from_crash", false);`,
     `user_pref("datareporting.policy.dataSubmissionEnabled", false);`,

@@ -89,7 +89,18 @@ def decompress_mozlz4(path: str) -> bytes:
 
 
 def main() -> int:
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    args = []
+    skip_next = False
+    for a in sys.argv[1:]:
+        if skip_next:
+            skip_next = False
+            continue
+        if a == "--out":
+            skip_next = True
+            continue
+        if a.startswith("--"):
+            continue
+        args.append(a)
     if not args:
         print(__doc__)
         return 2

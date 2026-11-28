@@ -38,7 +38,7 @@ $QA launch --profile /tmp/floorp-qa-<run-id>/profile \
 
 - 使い捨てプロファイルに `user.js` を書き、detached で起動する。
 - `floorp.os.enabled=true`・固定 bearer token・marionette を自動設定。
-  **token は戻り値 JSON と `<profile>/prefs.js` の両方から取得できる。**
+  **token は戻り値 JSON と `<profile>/qa-instance.json`・`user.js` から取得できる(prefs.js は flush 後の fallback)。**
 - `--pref name=value` は繰り返し可。`true/false`/整数は型付き、他は文字列になる。
 - `osServerReady:true` なら os-server が実際の HTTP 応答を返した確認済み。
 - macOS で `/tmp` は `/private/tmp` に正規化される。stop/status には launch が返した
@@ -53,7 +53,7 @@ $QA os POST /tabs/instances --profile <profile> --os-port 58263 \
 $QA os POST /tabs/instances/<iid>/click --data '{"selector":"button.save"}' ...
 ```
 
-- `--token` 未指定なら `--profile` の prefs.js から自動読み出し。
+- `--token` 未指定なら `--profile` の qa-instance.json → user.js → prefs.js の順で自動読み出し。
 - リクエストには 30 秒タイムアウトがある。**タイムアウトした場合はサーバーが
   wedge している可能性があるため、インスタンス再起動を検討すること**(後述)。
 

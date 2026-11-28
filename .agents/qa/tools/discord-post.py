@@ -81,7 +81,8 @@ def api(token, method, path, payload=None, files=None):
             body += f"--{boundary}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n".encode()
             body += json.dumps(payload).encode() + b"\r\n"
         for idx, (fname, data) in enumerate(files):
-            body += f"--{boundary}\r\nContent-Disposition: form-data; name=\"files[{idx}]\"; filename=\"{fname}\"\r\nContent-Type: application/octet-stream\r\n\r\n".encode()
+            safe_fname = fname.replace("\\", "_").replace('"', "_").replace("\r", "").replace("\n", "")
+            body += f"--{boundary}\r\nContent-Disposition: form-data; name=\"files[{idx}]\"; filename=\"{safe_fname}\"\r\nContent-Type: application/octet-stream\r\n\r\n".encode()
             body += data + b"\r\n"
         body += f"--{boundary}--\r\n".encode()
         req = urllib.request.Request(
