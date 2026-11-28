@@ -146,6 +146,11 @@ async function testEarlyUnloadEventPreservesSharedArea(): Promise<void> {
         ),
       "early-unload real window toolbar",
     );
+    const closingToolbar = earlyUnload.document.getElementById(area);
+    assert(
+      closingToolbar?.isConnected,
+      "closing window's toolbar starts connected",
+    );
 
     // Gecko can dispatch unload while window.closed is still false. The
     // statusbar teardown must not treat that as permission to destroy the
@@ -153,6 +158,11 @@ async function testEarlyUnloadEventPreservesSharedArea(): Promise<void> {
     earlyUnload.dispatchEvent(new Event("unload"));
     await new Promise((resolve) => browserWindow.setTimeout(resolve, 0));
 
+    assertEquals(
+      closingToolbar.isConnected,
+      false,
+      "early unload runs the closing window's statusbar teardown",
+    );
     assertToolbarWidgets(browserWindow, "after early unload event");
     assertEquals(
       JSON.stringify(browserWindow.CustomizableUI.getWidgetIdsInArea(area)),

@@ -16,11 +16,21 @@ const isEventListener = (value: unknown) => {
 const CStyleObject = t.record(t.string, t.string);
 
 const hotCtxMap = new Map<ViteHotContext, Array<() => void>>();
-const unloadDisposalTargets = new WeakSet<EventTarget>();
+const unloadDisposalCounts = new WeakMap<EventTarget, number>();
 
 /** True while a root is being disposed because its lifecycle target is unloading. */
 export function isUnloadDisposalInProgress(target: EventTarget): boolean {
-  return unloadDisposalTargets.has(target);
+  return (unloadDisposalCounts.get(target) ?? 0) > 0;
+}
+
+function beginUnloadDisposal(target: EventTarget): void {
+  unloadDisposalCounts.set(target, (unloadDisposalCounts.get(target) ?? 0) + 1);
+}
+
+function endUnloadDisposal(target: EventTarget): void {
+  const remaining = (unloadDisposalCounts.get(target) ?? 0) - 1;
+  if (remaining > 0) unloadDisposalCounts.set(target, remaining);
+  else unloadDisposalCounts.delete(target);
 }
 
 const {
@@ -177,7 +187,7 @@ export function createRootHMR<T>(
       disposed = true;
       const target = lifecycleTarget;
       const unloadDisposal = event?.type === "unload" && target !== null;
-      if (unloadDisposal && target) unloadDisposalTargets.add(target);
+      if (unloadDisposal && target) beginUnloadDisposal(target);
       target?.removeEventListener("unload", dispose);
       lifecycleTarget = null;
       if (hotCtx) {
@@ -190,7 +200,7 @@ export function createRootHMR<T>(
       try {
         disposeSolidRoot();
       } finally {
-        if (unloadDisposal && target) unloadDisposalTargets.delete(target);
+        if (unloadDisposal && target) endUnloadDisposal(target);
       }
     };
     lifecycleTarget?.addEventListener("unload", dispose, { once: true });
