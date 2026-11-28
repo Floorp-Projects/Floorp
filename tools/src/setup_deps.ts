@@ -57,22 +57,29 @@ export function fflatePresent(nodeModulesDir: string): boolean {
 
 function runPnpmInstall(projectRoot: string): number {
   const explicitPnpm = Deno.env.get("PNPM_EXECUTABLE");
-  const pnpm = explicitPnpm ?? "pnpm";
-  try {
+  if (explicitPnpm) {
     return runCommandChecked(
-      pnpm,
+      explicitPnpm,
       ["install", "--frozen-lockfile"],
       projectRoot,
     ).code;
+  }
+
+  const corepack = Deno.env.get("COREPACK_EXECUTABLE") ?? "corepack";
+  try {
+    return runCommandChecked(
+      corepack,
+      ["pnpm", "install", "--frozen-lockfile"],
+      projectRoot,
+    ).code;
   } catch (error: unknown) {
-    if (explicitPnpm || !(error instanceof Deno.errors.NotFound)) {
+    if (!(error instanceof Deno.errors.NotFound)) {
       throw error;
     }
   }
-  const corepack = Deno.env.get("COREPACK_EXECUTABLE") ?? "corepack";
   return runCommandChecked(
-    corepack,
-    ["pnpm", "install", "--frozen-lockfile"],
+    "pnpm",
+    ["install", "--frozen-lockfile"],
     projectRoot,
   ).code;
 }
