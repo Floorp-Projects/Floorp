@@ -159,31 +159,44 @@ index 325bd818..83e874bf 100644
      this.#idleCallbackID = null;
    }
 diff --git a/moz-src/browser/components/sessionstore/SessionStore.sys.mjs b/moz-src/browser/components/sessionstore/SessionStore.sys.mjs
-index 0220c596..1ab58c31 100644
+index 0220c596..8c1ada66 100644
 --- a/moz-src/browser/components/sessionstore/SessionStore.sys.mjs
 +++ b/moz-src/browser/components/sessionstore/SessionStore.sys.mjs
-@@ -165,6 +165,11 @@
+@@ -165,6 +165,12 @@
  // Current version of the format used by Session Restore.
  const FORMAT_VERSION = 1;
  
 +// Keys in tab state update data that never need the regular save interval.
-+// Updates carrying only these keys are batched on the deferrable timer;
-+// anything else (navigation, typing, icons, ...) uses the regular timer.
++// An update is deferrable only if it also carries scroll or storage data:
++// formdata-only updates mean the user is typing and stay on the critical
++// timer.
 +const DEFERRABLE_UPDATE_KEYS = new Set(["scroll", "formdata", "storage"]);
 +
  const PERSIST_SESSIONS = Services.prefs.getBoolPref(
    "browser.sessionstore.persist_closed_tabs_between_sessions",
    true
-@@ -1462,7 +1467,16 @@ class _SessionStore {
+@@ -1461,8 +1467,28 @@ class _SessionStore {
+       return;
      }
  
++    // Scroll and storage updates often bundle formdata collected
++    // incidentally, so compare the payload to tell actual typing apart.
++    let formdataChanged = false;
++    if ("formdata" in update.data) {
++      let cached = lazy.TabStateCache.get(permanentKey);
++      formdataChanged =
++        JSON.stringify(update.data.formdata ?? null) !==
++        JSON.stringify(cached?.formdata ?? null);
++    }
++
      lazy.TabState.update(permanentKey, update);
 -    this.#saveStateDelayed(win);
 +
 +    let updateKeys = Object.keys(update.data);
 +    let isDeferrable =
-+      updateKeys.length > 0 &&
-+      updateKeys.every(key => DEFERRABLE_UPDATE_KEYS.has(key));
++      !formdataChanged &&
++      updateKeys.every(key => DEFERRABLE_UPDATE_KEYS.has(key)) &&
++      updateKeys.some(key => key !== "formdata");
 +    if (isDeferrable) {
 +      this.#saveStateDelayedDeferrable(win);
 +    } else {
@@ -192,7 +205,7 @@ index 0220c596..1ab58c31 100644
  
      // Handle any updates sent by the child after the tab was closed. This
      // might be the final update sent as the child tears down but also
-@@ -7364,6 +7378,21 @@ class _SessionStore {
+@@ -7364,6 +7390,21 @@ class _SessionStore {
      lazy.SessionSaver.runDelayed();
    }
  
