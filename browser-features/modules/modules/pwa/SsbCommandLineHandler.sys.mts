@@ -221,6 +221,15 @@ function registerPwaNavigationPolicy(): void {
             newChannel.URI.spec,
           );
           verdict = Cr.NS_ERROR_ABORT;
+          try {
+            // Belt and braces: some necko versions start connecting before
+            // the async redirect verdict arrives, so cancel the redirected
+            // channel outright in addition to vetoing the verdict.
+            newChannel.cancel(Cr.NS_ERROR_ABORT);
+            _oldChannel.cancel(Cr.NS_ERROR_ABORT);
+          } catch {
+            // best effort: the veto verdict still applies
+          }
         }
       } catch (error) {
         console.error(
@@ -305,6 +314,53 @@ export class SsbRunnerUtils {
         await BrowserWindowTracker.promiseOpenWindow(options);
 
       pwaWindows.add(win as object);
+
+      // The window's own initialization stamps floorp-ssb-window, which is
+      // what navigation enforcement uses to recognize this window; the
+      // WeakSet alone cannot cover the initial navigation because window
+      // objects compared across compartments do not reliably match, and the
+      // stamp only exists once initialization has run. The start navigation
+      // — which may itself redirect — must therefore wait for the stamp. A
+      // window whose initialization never completes is closed rather than
+      // navigated without enforcement.
+      try {
+        // deno-lint-ignore no-explicit-any
+        const w = win as any;
+        const deadline = Date.now() + 10000;
+        let stamped = false;
+        while (Date.now() < deadline) {
+          if (
+            w.document?.documentElement?.getAttribute?.("floorp-ssb-window")
+          ) {
+            stamped = true;
+            break;
+          }
+          await new Promise((resolve) =>
+            w.setTimeout(resolve, 50)
+          );
+        }
+        if (!stamped) {
+          try {
+            win.close();
+          } catch {
+            // best effort: the launch is being aborted anyway
+          }
+          throw new Error(
+            "[SsbRunnerUtils] PWA window initialization did not complete; refusing to navigate without enforcement",
+          );
+        }
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message.includes("refusing to navigate")
+        ) {
+          throw error;
+        }
+        console.error(
+          "[SsbRunnerUtils] Enforcement marker wait failed:",
+          error,
+        );
+      }
 
       // Enforcement now covers every browsing context this window ever
       // creates, so the real start URL can load — but only for a fresh

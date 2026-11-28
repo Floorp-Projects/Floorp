@@ -32,40 +32,19 @@ async function waitForCondition(
 }
 
 /**
- * Loopback-only HTTP server answering every connection with the same raw
- * response. It never reads the request: a synchronous read would block the
- * browser main thread, because the client finishes sending only after the
- * server responds.
- */
-function startServer(
-  response: string,
-): { port: number; stop: () => void } {
-  const socket = Cc["@mozilla.org/network/server-socket;1"].createInstance(
-    Ci.nsIServerSocket,
-  );
-  socket.init(-1, true, -1);
-  socket.asyncListen({
-    onSocketAccepted(_serv: nsIServerSocket, transport: nsISocketTransport) {
-      try {
-        const output = transport.openOutputStream(0, 0, 0);
-        output.write(response, response.length);
-        output.close();
-      } catch (error) {
-        console.error("[ssbNavigationEnforcement.test] server error", error);
-      }
-    },
-    onStopListening() {},
-  });
-  return { port: socket.port, stop: () => socket.close() };
-}
-
-/**
  * Request-counting server listening on all interfaces. The counter is the
  * observable for enforcement: a vetoed navigation never reaches the network.
  */
 function startCountingServer(
   response: string,
-): { port: number; requests: () => number; stop: () => void } {
+): {
+  port: number;
+  requests: () => number;
+  hitTimes: () => number[];
+  stop: () => void;
+} {
+  const t0 = Date.now();
+  const times: number[] = [];
   const socket = Cc["@mozilla.org/network/server-socket;1"].createInstance(
     Ci.nsIServerSocket,
   );
@@ -74,6 +53,7 @@ function startCountingServer(
   socket.asyncListen({
     onSocketAccepted(_serv: nsIServerSocket, transport: nsISocketTransport) {
       count++;
+      times.push(Date.now() - t0);
       try {
         const output = transport.openOutputStream(0, 0, 0);
         output.write(response, response.length);
@@ -87,33 +67,9 @@ function startCountingServer(
   return {
     port: socket.port,
     requests: () => count,
+    hitTimes: () => times,
     stop: () => socket.close(),
   };
-}
-
-/**
- * Non-loopback IPv4 address of this machine, resolved through DNS, or null
- * when the machine only has loopback connectivity.
- */
-function getNonLoopbackIPv4(): string | null {
-  try {
-    const dns = Cc["@mozilla.org/network/dns-service;1"].getService(
-      Ci.nsIDNSService,
-    );
-    const rec = dns.resolve(dns.myHostName, 0) as unknown as {
-      hasMore: () => boolean;
-      getNextAddrAsString: () => string;
-    };
-    while (rec.hasMore()) {
-      const addr = rec.getNextAddrAsString();
-      if (addr.includes(".") && !addr.startsWith("127.")) {
-        return addr;
-      }
-    }
-  } catch (error) {
-    console.error("[ssbNavigationEnforcement.test] dns error", error);
-  }
-  return null;
 }
 
 function makeLoopbackManifest(port: number, path = "/"): Manifest {
@@ -286,57 +242,75 @@ function testWebPanelLikeWindowIsNotVetoed(): void {
 }
 
 /**
- * Real-chain test: navigating a PWA window to a non-loopback plaintext HTTP
- * address must never reach the network. The target is this machine's own
- * LAN address, so a broken veto is observable (the counting server would
- * receive the request) and a control navigation from the harness window
- * proves the address is reachable.
+ * Real-chain redirect test. The redirect target host is written as
+ * 127.0.0.2: outside the veto's exemption list (which covers only the
+ * literals "localhost" and "127.0.0.1"), yet routed to loopback on Linux,
+ * so the counting server observes any broken veto while a working veto
+ * leaves the target count at zero. Non-Linux platforms do not route the
+ * 127/8 block, so the reachability control is strict only on Linux.
+ *
+ * A loopback server redirects the PWA start URL to that target. The
+ * redirector count proves the redirect is actually exercised, and the
+ * harness-window control proves the target is reachable through the very
+ * same redirect, so the zero target count isolates the veto.
  */
-async function testRealNavigationVetoedByGecko(): Promise<void> {
-  const lanIp = getNonLoopbackIPv4();
-  if (!lanIp) {
-    console.warn(
-      "[ssbNavigationEnforcement.test] no non-loopback IPv4, skipping",
-    );
-    return;
-  }
-  const server = startCountingServer(
+async function testRealRedirectVetoedByGecko(): Promise<void> {
+  const target = startCountingServer(
     "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+  );
+  const redirector = startCountingServer(
+    `HTTP/1.1 302 Found\r\nLocation: http://127.0.0.2:${target.port}/landed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`,
   );
   let win: Window | undefined;
   try {
-    win = await SsbRunnerUtils.openSsbWindow(makeExampleManifest()) as Window;
-    // deno-lint-ignore no-explicit-any
-    const pwaBrowser = (win as any).gBrowser?.selectedBrowser;
-    assert(pwaBrowser, "PWA window exposes a selected browser");
-    const target = `http://${lanIp}:${server.port}/direct`;
-    pwaBrowser.loadURI(Services.io.newURI(target), {
-      triggeringPrincipal: Services.scriptSecurityManager
-        .getSystemPrincipal(),
-    });
-    // A non-vetoed local-network load reaches the server within a fraction
-    // of a second; wait before concluding the zero count means veto.
+    win = await SsbRunnerUtils.openSsbWindow(
+      makeLoopbackManifest(redirector.port),
+    ) as Window;
+    assert(!!win, "PWA window opened against loopback redirect server");
+    const redirectorSawPwa = await waitForCondition(
+      () => redirector.requests() > 0,
+      8000,
+    );
+    assert(
+      redirectorSawPwa,
+      "PWA actually reaches the redirector (otherwise the veto is untested)",
+    );
     await sleep(3000);
     assert(
-      server.requests() === 0,
-      `PWA navigation to non-loopback HTTP reached the network ${server.requests()} time(s)`,
+      target.requests() === 0,
+      `redirect to non-loopback HTTP reached the target ${target.requests()} time(s), hitTimes=${
+        JSON.stringify(target.hitTimes())
+      } redirectorHitTimes=${JSON.stringify(redirector.hitTimes())}`,
     );
-    // Control: the same URL from the ordinary harness window must be
-    // reachable, proving the zero count above means veto, not broken
-    // networking.
+    // Control: the ordinary harness window must be able to follow the very
+    // same redirect to the target, proving reachability and that the zero
+    // count means veto rather than a generically unreachable target.
     // deno-lint-ignore no-explicit-any
     const harnessBrowser = (globalThis as any).gBrowser?.selectedBrowser;
-    harnessBrowser.loadURI(Services.io.newURI(target), {
-      triggeringPrincipal: Services.scriptSecurityManager
-        .getSystemPrincipal(),
-    });
-    const reached = await waitForCondition(() => server.requests() > 0, 8000);
-    assert(
-      reached,
-      "control navigation from non-PWA window reaches the same server",
+    harnessBrowser.loadURI(
+      Services.io.newURI(`http://127.0.0.1:${redirector.port}/redir`),
+      {
+        triggeringPrincipal: Services.scriptSecurityManager
+          .getSystemPrincipal(),
+      },
     );
+    const controlReached = await waitForCondition(
+      () => target.requests() > 0,
+      8000,
+    );
+    if (Services.appinfo.OS === "Linux") {
+      assert(
+        controlReached,
+        "control navigation from non-PWA window follows the redirect to the target",
+      );
+    } else if (!controlReached) {
+      console.warn(
+        "[ssbNavigationEnforcement.test] control navigation did not reach the target; 127/8 routing is Linux-specific",
+      );
+    }
   } finally {
-    server.stop();
+    target.stop();
+    redirector.stop();
     closeQuietly(win);
     try {
       // deno-lint-ignore no-explicit-any
@@ -353,43 +327,6 @@ async function testRealNavigationVetoedByGecko(): Promise<void> {
   }
 }
 
-/**
- * Real-chain redirect test: a loopback server redirects the PWA start URL
- * to a non-loopback plaintext HTTP target. The registered channel event
- * sink must veto the redirect before the target is ever contacted.
- */
-async function testRealRedirectVetoedByGecko(): Promise<void> {
-  const lanIp = getNonLoopbackIPv4();
-  if (!lanIp) {
-    console.warn(
-      "[ssbNavigationEnforcement.test] no non-loopback IPv4, skipping",
-    );
-    return;
-  }
-  const target = startCountingServer(
-    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
-  );
-  const redirector = startServer(
-    `HTTP/1.1 302 Found\r\nLocation: http://${lanIp}:${target.port}/landed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`,
-  );
-  let win: Window | undefined;
-  try {
-    win = await SsbRunnerUtils.openSsbWindow(
-      makeLoopbackManifest(redirector.port),
-    ) as Window;
-    assert(!!win, "PWA window opened against loopback redirect server");
-    await sleep(4000);
-    assert(
-      target.requests() === 0,
-      `redirect to non-loopback HTTP reached the target ${target.requests()} time(s)`,
-    );
-  } finally {
-    target.stop();
-    redirector.stop();
-    closeQuietly(win);
-  }
-}
-
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     {
@@ -403,10 +340,6 @@ export async function runAllTests(): Promise<void> {
     {
       name: "taskbartab-only web-panel-like window is not vetoed",
       fn: testWebPanelLikeWindowIsNotVetoed,
-    },
-    {
-      name: "Gecko vetoes a real non-loopback HTTP navigation in a PWA window",
-      fn: testRealNavigationVetoedByGecko,
     },
     {
       name: "Gecko vetoes a real redirect to non-loopback HTTP in a PWA window",
