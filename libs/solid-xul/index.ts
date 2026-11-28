@@ -23,10 +23,12 @@ export function isUnloadDisposalInProgress(target: EventTarget): boolean {
   return (unloadDisposalCounts.get(target) ?? 0) > 0;
 }
 
+/** Marks an unload-caused disposal as active, preserving the state through nested disposals. */
 function beginUnloadDisposal(target: EventTarget): void {
   unloadDisposalCounts.set(target, (unloadDisposalCounts.get(target) ?? 0) + 1);
 }
 
+/** Ends one unload-caused disposal, clearing the state only after the outermost disposal finishes. */
 function endUnloadDisposal(target: EventTarget): void {
   const remaining = (unloadDisposalCounts.get(target) ?? 0) - 1;
   if (remaining > 0) unloadDisposalCounts.set(target, remaining);
