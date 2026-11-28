@@ -117,7 +117,7 @@ GET  /tabs/instances/:id/exists              軽量生存確認
 POST /tabs/instances/:id/navigate            {url}
 POST /tabs/instances/:id/click               {selector または fingerprint, button?, clickCount?, force?}
 POST /tabs/instances/:id/doubleClick|rightClick|hover
-POST /tabs/instances/:id/input               {selector, text|value, typingMode?, typingDelayMs?}
+POST /tabs/instances/:id/input               {selector, value, typingMode?, typingDelayMs?}  ※value 必須
 POST /tabs/instances/:id/clearInput          {selector}
 POST /tabs/instances/:id/fillForm            {formData: {...}}
 POST /tabs/instances/:id/pressKey            {key}
@@ -133,10 +133,10 @@ POST /tabs/instances/:id/regionScreenshot    {rect}
 GET  /tabs/instances/:id/elementScreenshot
 GET  /tabs/instances/:id/ax-tree             アクセシビリティツリー (UI 検証に強力)
 GET  /tabs/instances/:id/html|text|title|uri
-POST /tabs/instances/:id/elements            {selector} → 要素列
-POST /tabs/instances/:id/elementByText
+GET  /tabs/instances/:id/elements            ?selector= または ?fingerprint= → 要素列 (POST ではない)
+GET  /tabs/instances/:id/elementByText       ?text= (POST ではない)
 GET  /tabs/instances/:id/cookies             cookie 検証
-POST /tabs/instances/:id/scrollTo            {selector または座標}
+POST /tabs/instances/:id/scrollTo            {selector または fingerprint}  ※座標指定なし
 POST /tabs/instances/:id/uploadFile          {selector, filePath}
 
 GET  /workspaces                             ワークスペース一覧 (API 経由の workspace 検証)
