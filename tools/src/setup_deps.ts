@@ -56,13 +56,18 @@ export function fflatePresent(nodeModulesDir: string): boolean {
 }
 
 function runPnpmInstall(projectRoot: string): number {
-  const pnpm = Deno.env.get("PNPM_EXECUTABLE");
-  if (pnpm) {
+  const explicitPnpm = Deno.env.get("PNPM_EXECUTABLE");
+  const pnpm = explicitPnpm ?? "pnpm";
+  try {
     return runCommandChecked(
       pnpm,
       ["install", "--frozen-lockfile"],
       projectRoot,
     ).code;
+  } catch (error: unknown) {
+    if (explicitPnpm || !(error instanceof Deno.errors.NotFound)) {
+      throw error;
+    }
   }
   const corepack = Deno.env.get("COREPACK_EXECUTABLE") ?? "corepack";
   return runCommandChecked(
@@ -88,11 +93,11 @@ export function prepareDeps(
   const runInstall = options.runInstall ?? (() => runPnpmInstall(projectRoot));
   const code = runInstall();
   if (code !== 0) {
-    throw new Error(`corepack pnpm install failed with exit ${code}.`);
+    throw new Error(`pnpm install failed with exit ${code}.`);
   }
   if (!fflatePresent(nodeModulesDir)) {
     throw new Error(
-      `corepack pnpm install completed but ${
+      `pnpm install completed but ${
         path.join(nodeModulesDir, "fflate")
       } is missing.`,
     );
