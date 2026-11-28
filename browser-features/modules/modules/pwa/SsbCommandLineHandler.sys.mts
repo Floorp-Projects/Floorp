@@ -324,12 +324,16 @@ export class SsbRunnerUtils {
       // marker exists, which initialization also stamps first. A window
       // whose initialization never completes is closed rather than
       // navigated without enforcement.
+      let stamped = false;
+      let waitError: unknown = null;
       try {
         // deno-lint-ignore no-explicit-any
         const w = win as any;
         const deadline = Date.now() + 10000;
-        let stamped = false;
         while (Date.now() < deadline) {
+          if (w.closed) {
+            break;
+          }
           if (
             w.document?.documentElement?.getAttribute?.(
               "floorp-ssb-init-done",
@@ -338,30 +342,32 @@ export class SsbRunnerUtils {
             stamped = true;
             break;
           }
-          await new Promise((resolve) =>
-            w.setTimeout(resolve, 50)
-          );
-        }
-        if (!stamped) {
-          try {
-            win.close();
-          } catch {
-            // best effort: the launch is being aborted anyway
-          }
-          throw new Error(
-            "[SsbRunnerUtils] PWA window initialization did not complete; refusing to navigate without enforcement",
-          );
+          await new Promise((resolve) => {
+            // Prefer a module-owned timer: a timer owned by the new window
+            // is canceled if the window closes mid-wait, which would leave
+            // this promise — and the whole launch — pending forever.
+            const timer = typeof setTimeout === "function"
+              ? setTimeout
+              : w.setTimeout?.bind(w);
+            timer(resolve, 50);
+          });
         }
       } catch (error) {
-        if (
-          error instanceof Error &&
-          error.message.includes("refusing to navigate")
-        ) {
-          throw error;
+        waitError = error;
+      }
+      if (!stamped) {
+        // Fail closed on every wait failure — timeout, window closure, or
+        // any exception: continuing would navigate before the enforcement
+        // marker exists, and window identification depends on that marker
+        // because WeakSet identity is unreliable across compartments.
+        try {
+          win.close();
+        } catch {
+          // best effort: the launch is being aborted anyway
         }
-        console.error(
-          "[SsbRunnerUtils] Enforcement marker wait failed:",
-          error,
+        throw new Error(
+          "[SsbRunnerUtils] PWA window initialization did not complete; refusing to navigate without enforcement",
+          { cause: waitError ?? undefined },
         );
       }
 
