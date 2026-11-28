@@ -315,13 +315,14 @@ export class SsbRunnerUtils {
 
       pwaWindows.add(win as object);
 
-      // The window's own initialization stamps floorp-ssb-window, which is
-      // what navigation enforcement uses to recognize this window; the
-      // WeakSet alone cannot cover the initial navigation because window
-      // objects compared across compartments do not reliably match, and the
-      // stamp only exists once initialization has run. The start navigation
-      // — which may itself redirect — must therefore wait for the stamp. A
-      // window whose initialization never completes is closed rather than
+      // The window's own initialization stamps floorp-ssb-init-done once
+      // everything — including a possible synchronous container migration
+      // that replaces the original tab — has completed. The start
+      // navigation must wait for it: starting earlier would race the
+      // migration and could load the start URL twice (once per tab), and
+      // enforcement only recognizes the window once its floorp-ssb-window
+      // marker exists, which initialization also stamps first. A window
+      // whose initialization never completes is closed rather than
       // navigated without enforcement.
       try {
         // deno-lint-ignore no-explicit-any
@@ -330,7 +331,9 @@ export class SsbRunnerUtils {
         let stamped = false;
         while (Date.now() < deadline) {
           if (
-            w.document?.documentElement?.getAttribute?.("floorp-ssb-window")
+            w.document?.documentElement?.getAttribute?.(
+              "floorp-ssb-init-done",
+            )
           ) {
             stamped = true;
             break;
