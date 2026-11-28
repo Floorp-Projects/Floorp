@@ -140,9 +140,14 @@ POST /tabs/instances/:id/scrollTo            {selector または座標}
 POST /tabs/instances/:id/uploadFile          {selector, filePath}
 
 GET  /workspaces                             ワークスペース一覧 (API 経由の workspace 検証)
-GET  /browser                                ブラウザ情報
-GET  /downloads /history                     ダウンロード/履歴
-GET  /events                                 イベントストリーム
+GET  /browser/tabs                           タブ一覧 (ブラウザ情報)
+GET  /browser/history  /browser/downloads    履歴/ダウンロード (?limit=N、/browser/context は両者+tabs の一括)
+GET  /browser/events                         イベントストリーム
+
+注意: ブラウザ情報系 endpoint は `/browser` namespace 配下(`GET /browser` 単体や
+`GET /history` は存在しない → 404)。また `POST /tabs/instances/:id/navigate` は
+http:/https:/about:blank のみ受理する(about:hub 等の特権ページは navigate では開けない。
+`POST /tabs/instances` の create か attach を使う)。
 ```
 
 `fingerprint` は要素の安定識別子。`elements` や `ax-tree` で取得し、

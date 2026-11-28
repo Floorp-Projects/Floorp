@@ -157,6 +157,7 @@ def main():
         return 3
 
     parts = chunks(opts["message"]) if opts["message"] else []
+    total_chunks = len(parts)
     attachments = []
     for fpath in opts["files"]:
         with open(fpath, "rb") as f:
@@ -198,7 +199,7 @@ def main():
         "channel": channel,
         "thread_id": thread_id,
         "first_message_id": first_id,
-        "chunks": len(parts),
+        "chunks": total_chunks,
         "files": len(opts["files"]),
     }))
     return 0
