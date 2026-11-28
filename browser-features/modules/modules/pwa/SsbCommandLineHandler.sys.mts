@@ -7,6 +7,10 @@ import type { Manifest } from "#features-chrome/common/pwa/type.ts";
 import { isPwaUrlEligible } from "#libs/pwa/urlPolicy.ts";
 import { NativeAppRuntime } from "./NativeAppRuntime.sys.mts";
 
+const { setTimeout: moduleSetTimeout } =
+  ChromeUtils.importESModule(
+    "resource://gre/modules/Timer.sys.mjs",
+  );
 const { AppConstants } = ChromeUtils.importESModule(
   "resource://gre/modules/AppConstants.sys.mjs",
 );
@@ -342,15 +346,13 @@ export class SsbRunnerUtils {
             stamped = true;
             break;
           }
-          await new Promise((resolve) => {
-            // Prefer a module-owned timer: a timer owned by the new window
-            // is canceled if the window closes mid-wait, which would leave
-            // this promise — and the whole launch — pending forever.
-            const timer = typeof setTimeout === "function"
-              ? setTimeout
-              : w.setTimeout?.bind(w);
-            timer(resolve, 50);
-          });
+          // The timer must be module-owned: a timer owned by the new
+          // window is canceled if the user closes that window mid-wait,
+          // which would leave this promise — and the whole launch, including
+          // its last-window survival area — pending forever.
+          await new Promise((resolve) =>
+            moduleSetTimeout(resolve, 50)
+          );
         }
       } catch (error) {
         waitError = error;
