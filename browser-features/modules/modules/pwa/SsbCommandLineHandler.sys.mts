@@ -46,9 +46,10 @@ type TQueryInterface = <T extends nsIID>(aIID: T) => nsQIResult<T>;
  * parent process. shouldLoad covers initial navigations and shouldProcess
  * covers redirect targets, which Gecko does not re-check with shouldLoad.
  *
- * PWA windows are identified by their `taskbartab` document-element
- * attribute (stamped at window creation) and by explicit registration, so
- * enforcement covers replaced or newly opened tabs too.
+ * PWA windows are identified by their `floorp-ssb-window` document-element
+ * attribute (stamped by PWA window initialization before any migration can
+ * navigate) and by explicit registration, so enforcement covers replaced or
+ * newly opened tabs too.
  */
 let pwaNavigationPolicyRegistered = false;
 
@@ -77,15 +78,17 @@ function isPwaWindowLoad(loadInfo: nsILoadInfo): boolean {
     }
     // The WeakSet is only populated after openSsbWindow's awaited window-open
     // resolves, but container migration inside the window's own startup can
-    // navigate before that. createWindowArgs passes taskbartab in the window
-    // creation bag and Gecko stamps it on the document element; the PWA
-    // window's own initialization (which drives the migration) is gated on
-    // observing that attribute, so it is guaranteed present before any
-    // migration-triggered navigation.
+    // navigate before that. The PWA window's initialization stamps
+    // floorp-ssb-window before it can run the migration, so the structural
+    // marker is guaranteed present before any migration-triggered navigation.
     // deno-lint-ignore no-explicit-any
     const documentElement = (ownerGlobal as any).document?.documentElement;
+    // taskbartab cannot discriminate: web panels stamp it on their own chrome
+    // documents too. floorp-ssb-window is set only by PWA window
+    // initialization, which runs before the container migration that can
+    // navigate, so the marker is present before any migration-triggered load.
     return typeof documentElement?.getAttribute === "function" &&
-      !!documentElement.getAttribute("taskbartab");
+      !!documentElement.getAttribute("floorp-ssb-window");
   } catch {
     return false;
   }
@@ -185,14 +188,17 @@ function registerPwaNavigationPolicy(): void {
         // deno-lint-ignore no-explicit-any
       } as any,
     );
-    Services.catMan.addCategoryEntry(
-      "content-policy",
-      "floorp-pwa-navigation-policy",
-      "@floorp/pwa-navigation-policy;1",
-      false,
-      true,
-    );
   }
+  // Category registration is independent of factory existence: a previous
+  // partially-failed attempt can leave the factory registered without the
+  // category entry, and skipping it here would silently drop enforcement.
+  Services.catMan.addCategoryEntry(
+    "content-policy",
+    "floorp-pwa-navigation-policy",
+    "@floorp/pwa-navigation-policy;1",
+    false,
+    true,
+  );
 
   // Content policies are not consulted again when a channel is redirected,
   // so redirect enforcement needs the channel event sink: it is invoked for
@@ -237,14 +243,14 @@ function registerPwaNavigationPolicy(): void {
         // deno-lint-ignore no-explicit-any
       } as any,
     );
-    Services.catMan.addCategoryEntry(
-      "net-channel-event-sinks",
-      "floorp-pwa-redirect-policy",
-      "@floorp/pwa-redirect-policy;1",
-      false,
-      true,
-    );
   }
+  Services.catMan.addCategoryEntry(
+    "net-channel-event-sinks",
+    "floorp-pwa-redirect-policy",
+    "@floorp/pwa-redirect-policy;1",
+    false,
+    true,
+  );
   pwaNavigationPolicyRegistered = true;
 }
 

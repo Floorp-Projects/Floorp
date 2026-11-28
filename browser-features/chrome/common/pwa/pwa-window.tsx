@@ -102,6 +102,11 @@ export class PwaWindowSupport {
 
   private initializeWindow(): void {
     globalThis.floorpSsbWindow = true;
+    // Structural PWA marker for navigation enforcement. Web panels also carry
+    // the taskbartab attribute, so enforcement cannot use it; this marker is
+    // only ever set here, and it is stamped before setupTabs can run the
+    // container migration that may navigate.
+    document?.documentElement?.setAttribute("floorp-ssb-window", "true");
     this.configureTitlebarBehavior();
     this.configureViewSource();
     createRootHMR(() => {

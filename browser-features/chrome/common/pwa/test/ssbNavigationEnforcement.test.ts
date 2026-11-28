@@ -91,9 +91,9 @@ async function testPolicyLogicWithRealPwaWindow(): Promise<void> {
     // deno-lint-ignore no-explicit-any
     const docEl = (win as any).document?.documentElement;
     assert(
-      !!docEl?.getAttribute?.("taskbartab"),
-      `taskbartab attribute present on PWA window document element (got: ${
-        docEl?.getAttribute?.("taskbartab")
+      !!docEl?.getAttribute?.("floorp-ssb-window"),
+      `floorp-ssb-window attribute present on PWA window document element (got: ${
+        docEl?.getAttribute?.("floorp-ssb-window")
       })`,
     );
     const policy = Cc["@floorp/pwa-navigation-policy;1"].createInstance(
@@ -146,6 +146,57 @@ async function testPolicyLogicWithRealPwaWindow(): Promise<void> {
   }
 }
 
+/**
+ * Web panels also stamp taskbartab on their chrome documents, so a window
+ * carrying only that attribute must NOT be classified as a PWA: its
+ * non-loopback HTTP loads have to pass, or ordinary intranet panels break.
+ */
+function testWebPanelLikeWindowIsNotVetoed(): void {
+  const harnessDoc = (globalThis as unknown as {
+    document?: { documentElement?: Element };
+  }).document?.documentElement as {
+    getAttribute: (n: string) => string | null;
+    setAttribute: (n: string, v: string) => void;
+    removeAttribute: (n: string) => void;
+  };
+  assert(harnessDoc, "harness window document element exists");
+  const hadAttr = harnessDoc.getAttribute("taskbartab");
+  harnessDoc.setAttribute("taskbartab", "panel-emulation");
+  try {
+    const embedder = (globalThis as unknown as {
+      gBrowser?: { selectedBrowser?: unknown };
+    }).gBrowser?.selectedBrowser;
+    assert(embedder, "harness window exposes a browser element");
+    assert(
+      !harnessDoc.getAttribute("floorp-ssb-window"),
+      "harness window must not carry the PWA marker",
+    );
+    const fakeLoadInfo = {
+      externalContentPolicyType: Ci.nsIContentPolicy.TYPE_DOCUMENT,
+      browsingContext: { embedderElement: embedder },
+    } as unknown as nsILoadInfo;
+    const httpUri = Services.io.newURI("http://192.0.2.1/panel");
+    const verdict = PwaNavigationPolicyTestHooks.checkNavigation(
+      httpUri,
+      fakeLoadInfo,
+    );
+    assert(
+      verdict === Ci.nsIContentPolicy.ACCEPT,
+      `taskbartab-only (web-panel-like) window is not vetoed (got ${verdict})`,
+    );
+    assert(
+      !PwaNavigationPolicyTestHooks.shouldVetoRedirect(httpUri, fakeLoadInfo),
+      "redirect sink does not veto taskbartab-only windows",
+    );
+  } finally {
+    if (hadAttr === null || hadAttr === undefined) {
+      harnessDoc.removeAttribute("taskbartab");
+    } else {
+      harnessDoc.setAttribute("taskbartab", hadAttr);
+    }
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     {
@@ -155,6 +206,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "redirect sink vetoes non-loopback HTTP with real PWA embedder",
       fn: testRedirectSinkVetoWithRealPwaWindow,
+    },
+    {
+      name: "taskbartab-only web-panel-like window is not vetoed",
+      fn: testWebPanelLikeWindowIsNotVetoed,
     },
   ];
   await runTests("ssbNavigationEnforcement.test.ts", tests);
