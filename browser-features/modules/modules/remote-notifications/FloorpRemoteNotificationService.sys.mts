@@ -425,6 +425,7 @@ async function presentInWindow(
 ): Promise<boolean> {
   const box = win.gNotificationBox;
   if (!box) return false;
+  if (!activeNotifications.includes(notification)) return false;
   const value = `${NOTIFICATION_VALUE_PREFIX}${notification.id}`;
   const existing = box.getNotificationWithValue(value);
   if (existing) {
