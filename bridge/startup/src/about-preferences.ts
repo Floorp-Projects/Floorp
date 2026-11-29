@@ -1383,6 +1383,13 @@ function initFloorpIPProtectionPreferences(): void {
  * polls briefly and reapplies the target focus after the pane settles.
  */
 function initFirefoxSettingsDeepLink(): void {
+  const focusableSelector =
+    "input, select, button, moz-button, moz-box-button, moz-checkbox, moz-radio-group, moz-select, [tabindex]";
+  const focusFirstControl = (group: HTMLElement): void => {
+    group.querySelector<HTMLElement>(focusableSelector)?.focus({
+      preventScroll: true,
+    });
+  };
   const run = (): void => {
     const win = doc.defaultView;
     if (!win) return;
@@ -1407,10 +1414,7 @@ function initFirefoxSettingsDeepLink(): void {
 
       group.classList.remove("visually-hidden");
       group.scrollIntoView({ block: "center" });
-      const focusTarget = group.querySelector<HTMLElement>(
-        "input, select, button, moz-button, moz-checkbox, moz-radio-group, moz-select, [tabindex]",
-      );
-      focusTarget?.focus({ preventScroll: true });
+      focusFirstControl(group);
       // Firefox preferences moves focus back to its search input while pane
       // initialization finishes, so reapply the target focus once it settles.
       win.setTimeout(() => {
@@ -1418,9 +1422,7 @@ function initFirefoxSettingsDeepLink(): void {
           `setting-group[groupid="${groupId}"]`,
         ) ?? group;
         settledGroup.scrollIntoView({ block: "center" });
-        settledGroup.querySelector<HTMLElement>(
-          "input, select, button, moz-button, moz-checkbox, moz-radio-group, moz-select, [tabindex]",
-        )?.focus({ preventScroll: true });
+        focusFirstControl(settledGroup);
       }, 1000);
 
       try {
