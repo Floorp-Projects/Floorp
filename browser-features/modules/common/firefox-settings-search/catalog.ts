@@ -143,7 +143,7 @@ async function resolveCatalog(
       paneId: pane.id,
       paneTitle,
       textContent: uniqueStrings([paneTitle, ...groupTitles]).join(" "),
-      preview: uniqueStrings(groupTitles).slice(0, 3).join(" / ") || paneTitle,
+      preview: uniqueStrings(groupTitles).slice(0, 3).join(" / "),
     });
 
     for (const group of pane.groups) {
@@ -166,8 +166,7 @@ async function resolveCatalog(
         textContent: uniqueStrings([groupTitle, paneTitle, ...itemTexts]).join(
           " ",
         ),
-        preview: uniqueStrings(itemTexts).slice(0, 3).join(" / ") ||
-          paneTitle,
+        preview: uniqueStrings(itemTexts).slice(0, 3).join(" / "),
       });
     }
   }

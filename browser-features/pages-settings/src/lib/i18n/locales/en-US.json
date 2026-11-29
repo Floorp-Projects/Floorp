@@ -45,7 +45,8 @@
             "noResults": "No results found",
             "open": "Open \"{{title}}\"",
             "matchedText": "Matched Text",
-            "results": "Search Results"
+            "results": "Search Results",
+            "openFirefoxSettings": "Open \"{{title}}\" in Firefox settings"
         },
         "commandPalette": "Command Palette"
     },
@@ -508,7 +509,8 @@
         "open": "Open \"{{title}}\"",
         "matchedText": "Matched Text",
         "results": "Search Results",
-        "searchResultsDescription": "Search results for \"{{query}}\". {{productName}} settings and Firefox settings are searched."
+        "searchResultsDescription": "Search results for \"{{query}}\". {{productName}} settings and Firefox settings are searched.",
+        "openFirefoxSettings": "Open \"{{title}}\" in Firefox settings"
     },
     "panelSidebar": {
         "overlay": "Display over the page",

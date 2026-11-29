@@ -9,9 +9,13 @@ export function CardHeader({ className = "", ...props }: SectionProps) {
   return <div className={`${styles.sectionHeader} ${className}`} {...props} />;
 }
 export function CardTitle(
-  { className = "", ...props }: HTMLAttributes<HTMLHeadingElement>,
+  { className = "", as: Component = "h2", ...props }:
+    & HTMLAttributes<HTMLHeadingElement>
+    & { as?: "h1" | "h2" | "h3" | "h4" },
 ) {
-  return <h2 className={`${styles.sectionTitle} ${className}`} {...props} />;
+  return (
+    <Component className={`${styles.sectionTitle} ${className}`} {...props} />
+  );
 }
 export function CardDescription(
   { className = "", ...props }: HTMLAttributes<HTMLParagraphElement>,

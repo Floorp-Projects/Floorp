@@ -45,7 +45,8 @@
             "noResults": "何も見つかりませんでした",
             "open": "\"{{title}}\" を開く",
             "matchedText": "一致したテキスト",
-            "results": "検索結果"
+            "results": "検索結果",
+            "openFirefoxSettings": "Firefox 設定で [{{title}}] を開く"
         },
         "commandPalette": "コマンドパレット"
     },
@@ -503,7 +504,8 @@
         "open": "\"{{title}}\" を開く",
         "matchedText": "一致したテキスト",
         "results": "検索結果",
-        "searchResultsDescription": "\"{{query}}\" の検索結果です。 {{productName}} の設定と Firefox の設定を検索します。"
+        "searchResultsDescription": "\"{{query}}\" の検索結果です。 {{productName}} の設定と Firefox の設定を検索します。",
+        "openFirefoxSettings": "Firefox 設定で [{{title}}] を開く"
     },
     "panelSidebar": {
         "overlay": "Display over the page",

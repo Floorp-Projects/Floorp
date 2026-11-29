@@ -183,7 +183,7 @@ export default function SearchPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [i18n.language]);
 
   const documents = useMemo(
     () => [...floorpDocuments, ...firefoxDocuments],
@@ -264,7 +264,10 @@ export default function SearchPage() {
                           />
                         )
                         : null}
-                      <CardTitle className="flex-1 text-base md:text-lg">
+                      <CardTitle
+                        as="h3"
+                        className="flex-1 text-base md:text-lg"
+                      >
                         {highlightText(document.title, hasQuery ? query : "")}
                       </CardTitle>
                       {document.categoryTitle &&
@@ -312,29 +315,35 @@ export default function SearchPage() {
                   )
                   : null;
 
+                const openFirefoxSettings = () => {
+                  const target = document.firefoxSettings;
+                  if (!target) return;
+                  rpc.openFirefoxSettings(target.paneId, target.groupId).catch(
+                    (error) => {
+                      console.error(
+                        "[SettingsSearch] Failed to open Firefox settings",
+                        error,
+                      );
+                    },
+                  );
+                };
+
                 const resultCard = document.firefoxSettings
                   ? (
-                    <button
-                      type="button"
-                      aria-label={openLabel}
-                      className={cn(
-                        "group block w-full text-left focus:outline-none focus-visible:ring-2",
-                        "focus-visible:ring-primary/60 focus-visible:ring-offset-2 rounded-lg",
-                      )}
-                      onClick={() => {
-                        rpc.openFirefoxSettings(
-                          document.firefoxSettings!.paneId,
-                          document.firefoxSettings!.groupId,
-                        ).catch((error) => {
-                          console.error(
-                            "[SettingsSearch] Failed to open Firefox settings",
-                            error,
-                          );
-                        });
-                      }}
-                    >
+                    <div className="group relative rounded-lg">
                       {card}
-                    </button>
+                      <button
+                        type="button"
+                        aria-label={t("pages.search.openFirefoxSettings", {
+                          title: document.title,
+                        })}
+                        className={cn(
+                          "absolute inset-0 cursor-pointer rounded-lg focus:outline-none focus-visible:ring-2",
+                          "focus-visible:ring-primary/60 focus-visible:ring-offset-2",
+                        )}
+                        onClick={openFirefoxSettings}
+                      />
+                    </div>
                   )
                   : (
                     <Link
