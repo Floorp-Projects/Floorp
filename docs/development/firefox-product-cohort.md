@@ -54,7 +54,10 @@ required. Three jobs run in order, so no single job exceeds the hosted limit:
 1. `product runtime build (linux-x86_64)` builds the locked Runtime with its
    release mozconfig (non-PGO), then `mach package` and the stock `test_archive`
    common, mochitest and condprof packages from the same OBJDIR
-   (`product-build-runtime.sh`). `product_provenance.py
+   (`product-build-runtime.sh`). The shadow build keeps crashreporter compiled
+   because the original SessionStore manifest gates `browser_async_flushes.js`
+   on it; Floorp's packaged preferences keep reports local and unsubmitted.
+   `product_provenance.py
    runtime` records the
    locked commit and tree, `platform.ini`, `mozinfo.json`, the package digests
    and the staged OBJDIR copy of every planned manifest and test, and rejects
