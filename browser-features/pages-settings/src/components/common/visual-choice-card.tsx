@@ -1,15 +1,14 @@
-import type { ReactNode } from "react";
+// SPDX-License-Identifier: MPL-2.0
+import type { VisualChoiceCardProps } from "./types.ts";
 import styles from "./visual-choice-card.module.css";
 
-type VisualChoiceCardProps = {
-  control: ReactNode;
-  illustration: ReactNode;
-  children: ReactNode;
-  selectionIndicator?: ReactNode;
-  selected?: boolean;
-  className?: string;
-};
-
+/**
+ * Selectable card whose entire surface activates a single labelable control.
+ *
+ * The `control` slot must contain exactly one labelable form control. Do not
+ * place other interactive elements in the illustration or content areas;
+ * nested interactive content conflicts with the card-wide label behavior.
+ */
 export function VisualChoiceCard({
   control,
   illustration,
@@ -20,7 +19,13 @@ export function VisualChoiceCard({
 }: VisualChoiceCardProps) {
   return (
     <label
-      className={[styles.card, className].filter(Boolean).join(" ")}
+      className={[
+        styles.card,
+        "relative flex flex-col justify-end min-w-0 cursor-pointer",
+        className,
+      ]
+        .filter(Boolean)
+        .join(" ")}
       data-selected={selected}
     >
       <span className={styles.control}>{control}</span>

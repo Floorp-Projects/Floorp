@@ -85,6 +85,28 @@ export async function runAdvancedTests() {
   );
   const tests: TestCase[] = [];
   tests.push({
+    name: "Interface design card surface selects and saves",
+    fn: async () => {
+      await route("features/design", "#favicon-color");
+      const control = element<HTMLInputElement>(
+        'input[name="design"][value="lepton"]',
+      );
+      const card = control.closest("label");
+      assert(card, "Lepton control is not inside a card label");
+      card.click();
+      await pause();
+      await until(
+        () => valueAt(DESIGN, "globalConfigs.userInterface") === "lepton",
+        "Card surface selection did not save",
+      );
+      assertEquals(
+        control.checked,
+        true,
+        "Card surface click did not check the radio control",
+      );
+    },
+  });
+  tests.push({
     name: "UI extension settings are available with Proton selected",
     fn: async () => {
       await route("features/design", "#favicon-color");

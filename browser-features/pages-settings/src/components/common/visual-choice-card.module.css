@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 .card {
   --visual-choice-card-radius: 8px;
   --visual-choice-card-illustration-radius: calc(
@@ -8,15 +9,9 @@
   --visual-choice-card-sink: 10px;
   --visual-choice-card-hover-lift: 6px;
   --visual-choice-card-hit-padding: 8px;
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  min-width: 0;
   padding-top: calc(
     var(--visual-choice-card-hit-padding) + var(--visual-choice-card-hover-lift)
   );
-  cursor: pointer;
   color: var(--floorp-ink);
   font-size: 14px;
 }
