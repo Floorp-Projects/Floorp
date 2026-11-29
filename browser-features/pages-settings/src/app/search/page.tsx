@@ -299,14 +299,8 @@ export default function SearchPage() {
                   </Card>
                 );
 
-                const heading = index === 0 && floorpResults.length > 0
-                  ? (
-                    <h2 className="mt-4 border-b border-base-content/10 pb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60">
-                      {t("pages.search.floorpSettingsSection")}
-                    </h2>
-                  )
-                  : document.source === "firefox" &&
-                      index === floorpResults.length
+                const heading = document.source === "firefox" &&
+                    index === floorpResults.length
                   ? (
                     <h2 className="mt-4 border-b border-base-content/10 pb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60">
                       {t("pages.search.firefoxSettingsSection")}
