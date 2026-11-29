@@ -24,9 +24,12 @@ if ! grep -Eq '^[[:space:]]*ac_add_options[[:space:]]+--enable-logrefcnt' mozcon
   echo 'ac_add_options --enable-logrefcnt' >> mozconfig
 fi
 export MOZ_BUILD_DATE="$BUILD_DATE" LIBGL_ALWAYS_SOFTWARE=1
-./mach configure
-nice -n 10 ./mach build --jobs="$(nproc)"
-./mach package
+export MOZ_NUM_JOBS=$(( $(nproc) * 3 / 4 ))
+sudo apt-get update -y
+sudo apt-get install -y xvfb mesa-utils
+xvfb-run -a -s "-screen 0 1024x768x24" ./mach configure
+xvfb-run -a -s "-screen 0 1024x768x24" nice -n 10 ./mach build --jobs="$MOZ_NUM_JOBS"
+xvfb-run -a -s "-screen 0 1024x768x24" ./mach package
 # Stock package-tests also stages jsreftest and cppunittest suites this
 # Runtime does not build; stage and archive only what the cohort consumes.
 # One make run, as package-tests does: each separate run repeats

@@ -60,6 +60,12 @@ class TestProductCohort(TestCase):
         lock = json.loads((cohort.PLAN.parents[3] / "floorp-runtime.lock.json").read_text(encoding="utf-8"))
         self.assertEqual(self.plan["source_runtime"], lock["source"]["commit"])
 
+    def test_product_assembly_uses_release_version_file_contract(self):
+        script = (BRIDGE / "product-assemble.sh").read_text(encoding="utf-8")
+        self.assertIn('echo "$(cat ./noraneko/static/gecko/config/version.txt)@$(cat ./browser/config/version.txt)" > "${AUTOGEN_DIR}/version.txt"', script)
+        self.assertIn('echo "$(cat ./noraneko/static/gecko/config/version_display.txt)@$(cat ./browser/config/version_display.txt)" > "${AUTOGEN_DIR}/version_display.txt"', script)
+        self.assertLess(script.index("${AUTOGEN_DIR}/version.txt"), script.index("--with-version-file-path"))
+
     def test_changed_manifest_fails(self):
         (self.root / self.fixture["cohorts"][0]["manifest"]).write_text("")
         with self.assertRaisesRegex(ValueError, "manifest changed"):
