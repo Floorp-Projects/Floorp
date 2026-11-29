@@ -241,8 +241,9 @@ Daylight should enable only this production-shaped slice:
 
 1. one allowlisted feature, `hub-panel-menu`;
 2. one core-owned signed package catalog for that feature;
-3. automatic startup of that feature only after the channel/build gate passes;
-4. bounded HTTPS acquisition from a core-selected Daylight package endpoint;
+3. automatic startup of that feature only after the channel/build gate passes,
+   using a bundled baseline package before any network update is required;
+4. bounded HTTPS acquisition of later packages from `features.floorp.app`;
 5. exact signed-package verification against an embedded Daylight trust policy;
 6. install, update, enable, disable, rollback, startup recovery, quarantine, and
    legacy fallback through the existing M0/M3 lifecycle invariants;
@@ -258,6 +259,33 @@ Private windows should initially keep the existing legacy behavior. That is a
 deliberate Daylight boundary, not a completed design case 17. The visible result
 must be compatibility of the menu item and command, not migration of private
 window ownership.
+
+### Baseline package inclusion and offline behavior
+
+The first-run choices are:
+
+| Approach                                                       | Benefits                                                                                                                                                                                                                             | Costs and risks                                                                                                                                                                                                          |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Bundle a signed baseline package in the Daylight browser build | First launch and offline use are deterministic; startup recovery can be tested before network distribution exists; rollback always has a known baseline; matches the v0.1 direction that standard features remain available offline. | Browser/package signing must coordinate an exact artifact; a stale baseline can be superseded only by higher-sequence signed packages; package size and build provenance increase slightly.                              |
+| Do not bundle a package                                        | The first implementation is simpler and no baseline can become stale; offline or endpoint failure simply leaves the legacy menu.                                                                                                     | The experiment may never activate for offline users or during endpoint outage; behavior differs between otherwise identical installs; D3 cannot prove production-shaped startup without either a test-only bypass or D4. |
+
+Recommendation: bundle a baseline signed `hub-panel-menu` package in Daylight
+builds. The bundled bytes must not bypass normal policy: they are exact signed
+v1 envelope bytes, verified against the same embedded Daylight trust policy,
+host/runtime tuple, capability allowlist, and release-sequence rules before any
+activation. If bundled bytes are absent, corrupt, incompatible, or untrusted,
+the build must evaluate nothing and keep the legacy menu.
+
+The baseline package should be produced by the approval-gated signing flow as an
+immutable artifact. The browser packaging workflow consumes that artifact by
+exact artifact identity and digest; the private signing key is not present in
+the browser packaging job. Network distribution is then responsible for newer
+packages, not for making the first experiment usable.
+
+This also defines the D3/D4 ordering: D3 uses the bundled production-shaped
+baseline provider, plus controlled locally signed fixtures in tests, and does
+not depend on network distribution. D4 adds update discovery and acquisition for
+later packages.
 
 ### Keep dev/test-only
 
@@ -311,16 +339,27 @@ larger production versions out of scope:
    serving new manifests; and a signed empty/disabled manifest or browser update
    is the emergency path. If this floor is not accepted, public Daylight should
    not ship FeatureHost packages.
-6. **Minimal distribution service.** Use a fixed core-controlled HTTPS endpoint
-   rather than arbitrary URLs. It must serve the signed manifest and package
-   bytes directly: the current acquisition contract rejects redirects, so a
-   normal GitHub `releases/download/...` URL is not acceptable unless the
-   no-redirect security invariant is deliberately redesigned. The recommended
-   Daylight floor is therefore a small static distribution path on existing
-   controlled update infrastructure or an equivalent CDN endpoint. The manifest
-   is signed, package hashes are exact, partial asset replacement fails closed,
-   and the client treats transport data as untrusted. A richer service is
-   required for general availability, not for this narrow experiment.
+6. **Minimal distribution service.** Use the new fixed endpoint
+   `https://features.floorp.app` rather than arbitrary URLs. It will be a
+   deployment-dedicated Cloudflare Pages project in the existing Cloudflare
+   account, intentionally separate from the normal browser-update deployment
+   (`updates.floorp.app` and the Floorp-Updates repository). It must serve the
+   signed manifest and package bytes directly: the current acquisition contract
+   rejects redirects, so a normal GitHub `releases/download/...` URL is not
+   acceptable unless the no-redirect security invariant is deliberately
+   redesigned. The manifest is signed, package hashes are exact, partial asset
+   replacement fails closed, and the client treats transport data as untrusted.
+   A richer service is required for general availability, not for this narrow
+   experiment.
+
+   Human setup tasks outside the code PRs are: create the dedicated Cloudflare
+   Pages project; attach and verify the `features.floorp.app` custom domain;
+   choose the deployment mechanism and production branch/project separation;
+   create least-privilege deploy credentials limited to that project; create the
+   GitHub approval environment and store those credentials only there; configure
+   cache behavior so package objects are immutable while manifests are
+   revalidated; and document who can purge, roll back, or disable the
+   deployment.
 7. **Cross-platform and user recovery evidence.** Before public announcement,
    Windows and macOS need real install/startup/update/disable/rollback smoke,
    Linux x86_64 needs the full matrix, Linux aarch64 needs at least packaging
@@ -379,6 +418,39 @@ Required properties:
 7. Release behavior is fail-closed and inert: no package download, no cache or
    journal creation, no source evaluation, no HUB registration change, and no
    legacy behavior change.
+
+### Compile-time Daylight flag propagation
+
+The build flag must become part of the packaged JavaScript, not a runtime input.
+Concretely:
+
+1. In `package.yml`, when `inputs.beta` is true, export
+   `NORA_FEATURE_HOST_DAYLIGHT=true` before both
+   `feles-build build --phase before-mach` and `--phase after-mach`. Release
+   package invocations leave it unset or set it explicitly to `false`.
+2. `tools/src/builder.ts` validates the input. Absent and `false` mean false,
+   `true` means true, and every other value fails the build. It forwards the
+   result to the `bridge/loader-modules` `tsdown` command as
+   `--env.NORA_FEATURE_HOST_DAYLIGHT=true` or
+   `--env.NORA_FEATURE_HOST_DAYLIGHT=false`, using the same CLI mechanism
+   already used for `--env.__BUILDID2__` and `--env.__VERSION2__`.
+3. The central FeatureHost gate reads this expression in source:
+
+   ```ts
+   import.meta.env.NORA_FEATURE_HOST_DAYLIGHT;
+   ```
+
+   The production bundler must replace it with a literal boolean in the emitted
+   system modules. Dev/test builds may compile the literal false unless a local
+   build explicitly opts into Daylight simulation; the existing dev/test mode
+   behavior remains independent.
+4. Runtime environment variables and preferences are never consulted by the
+   gate. The GitHub Actions variable is only a build input and must not be
+   copied into prefs, runtime shells, or package metadata as authority.
+5. Packaging verification inspects either the emitted module or observed runtime
+   behavior: Daylight artifacts contain/pass the compiled Daylight gate, while
+   release artifacts fail closed even when the workflow input or user prefs are
+   malformed.
 
 ### Disable and recovery requirements for Daylight
 
@@ -480,6 +552,8 @@ or expose private keys in the repository.
 - rollback to an exact previously healthy package does not lower high-water;
   rollback to superseded or unproven bytes is rejected;
 - private key material is absent from source, artifacts, logs, and test output;
+- the signing flow emits an immutable baseline package artifact with an exact
+  digest suitable for later browser packaging consumption;
 - key custody, rotation, compromise, and emergency removal steps are documented.
 
 **OS validation:** Linux x86_64 native package/lifecycle tests. Portable
@@ -491,16 +565,26 @@ deferred to D6 because the verifier is platform-neutral JavaScript/WebCrypto.
 **Depends on:** D2.
 
 **Scope:** replace the dev/test-only manual/pinned selection for the one
-allowlisted feature with production-shaped startup in Daylight. Add the
-experimental Settings control and FeatureHost-only reset/repair path. Keep the
-existing production loader otherwise unchanged.
+allowlisted feature with production-shaped startup in Daylight. Add the bundled
+baseline package provider, the experimental Settings control, and the
+FeatureHost-only reset/repair path. Keep the existing production loader
+otherwise unchanged. This milestone does not require or add network
+distribution.
 
 **Acceptance criteria:**
 
-- a clean Daylight profile starts with the signed `hub-panel-menu` feature only
-  when a valid package is selected;
+- a clean Daylight profile verifies and starts the bundled signed baseline
+  `hub-panel-menu` package while offline;
+- the bundled bytes are verified through the same policy path as downloaded
+  bytes and do not receive execution authority merely because they were shipped
+  in the browser;
+- absent, corrupt, incompatible, or untrusted bundled bytes evaluate nothing and
+  leave the legacy menu in place;
 - a release-shaped build with the same profile and same positive prefs remains
   legacy and inert;
+- tests use controlled locally signed fixtures through the production-shaped
+  bundled-package provider interface, not the D4 network endpoint and not a
+  positive user pref;
 - disabling is restartless where lifecycle state permits, durable across
   restart, and never resurrects stale menu nodes or handlers;
 - rollback restores a verified healthy generation or disables safely when no
@@ -513,66 +597,124 @@ existing production loader otherwise unchanged.
 - malformed journal/cache state does not crash startup or write over evidence.
 
 **OS validation:** Linux x86_64 adaptation of the 30-case M3e matrix, including
-restart/reopen, real menu click, update, rollback, broken candidate recovery,
-disable/re-enable, close, and final cleanup. Add visual keyboard-focus smoke on
-Linux. Windows/macOS remain pending until D6.
+offline first start, restart/reopen, real menu click, update, rollback, broken
+candidate recovery, disable/re-enable, close, and final cleanup. Add visual
+keyboard-focus smoke on Linux. Windows/macOS remain pending until D6.
 
-### D4 — Minimal signed distribution manifest and fixed endpoint acquisition
+### D4 — Signed distribution manifest and fixed `features.floorp.app` acquisition
 
 **Depends on:** D3.
 
 **Scope:** define and implement the Daylight package manifest client and the
-minimum publishing contract. The browser may use only a core-selected fixed
-endpoint that directly serves bytes without redirects. The endpoint may be a
-small static path on existing controlled update infrastructure or an equivalent
-core-controlled CDN endpoint; arbitrary GitHub release asset redirects do not
-satisfy the current acquisition contract. The signed distribution manifest is
+minimum publishing contract for the new fixed endpoint
+`https://features.floorp.app`. A concrete initial shape is:
+
+```text
+https://features.floorp.app/daylight/v1/manifest.json
+https://features.floorp.app/daylight/v1/packages/{featureId}/{packageSha256}.json
+```
+
+The endpoint must serve bytes directly without redirects. It will be backed by a
+deployment-dedicated Cloudflare Pages project, separate from
+`updates.floorp.app` and Floorp-Updates. The signed distribution manifest is
 separate from the signed package-envelope manifest: it selects publication
 state, exact package location, and exact package hash, but cannot widen feature
 identity, capabilities, compatibility, or trust roots.
+
+Human setup tasks outside this code PR are: create the Cloudflare Pages project;
+attach and verify `features.floorp.app`; choose the deployment mechanism and
+production project separation; create least-privilege deploy credentials limited
+to that project; create the GitHub approval environment and store credentials
+only there; configure immutable package-object caching and manifest
+revalidation; and document purge, rollback, and disable ownership.
+
+`experiments/experiments.json` remains the Flasco population/variant assignment
+mechanism for client features; the FeatureHost distribution manifest instead
+controls signed package availability and version selection, and a Flasco
+assignment must never override the channel, build, signature, or negative user
+disable gate.
 
 **Acceptance criteria:**
 
 - manifest signature, feature ID, channel, host/runtime tuple, release sequence,
   package URL host/path shape, and package SHA-256 are all validated;
+- only `features.floorp.app` package/manifest locations matching the core path
+  contract are accepted;
 - redirects, credentials, cookies, authorization headers, referrer leakage,
   arbitrary URLs, oversized bodies, stalled streams, corrupt bytes, and partial
   asset replacement fail closed;
 - download alone remains inert; explicit stage/install/enable is required;
-- offline or unpublish state leaves the currently healthy selection untouched;
+- offline or unpublish state leaves the currently healthy bundled or previously
+  installed selection untouched;
 - a disabled/empty manifest stops new activation without deleting evidence or
   corrupting rollback state;
 - publishing uses an approval-gated workflow and exact artifact identity; no
-  public setting is changed by the code PR itself.
+  public setting is changed by the code PR itself;
+- deploy logs and artifacts do not contain Cloudflare credentials or signing
+  secrets.
 
 **OS validation:** Linux x86_64 loopback HTTPS fixture and native lifecycle
-composition. Portable host tests cover parsing and policy. Real endpoint smoke
-is part of D5/D6 after the publication route exists.
+composition. Portable host tests cover parsing and policy. Real
+`features.floorp.app` endpoint smoke is part of D5/D6 after the deployment route
+exists.
 
-### D5 — Daylight experimental build and publish-validation workflow
+### D5 — Daylight experimental build, browser update feed, and publish validation
 
 **Depends on:** D0 branch control, D1-D4 code, and explicit approval to change
 workflow definitions.
 
 **Scope:** add a stable-v2-like `experimental-v2` or equivalent provenance mode,
-wire `beta`/Daylight packaging to compile the Daylight flag, and add a
-validation-then-publish path for Daylight. Do not weaken production release
-checks. Do not publish a Daylight release in this PR.
+wire `beta`/Daylight packaging to compile the Daylight flag and consume the
+exact signed baseline package artifact, and add a validation-then-publish path
+for Daylight. Do not weaken production release checks. Do not publish a Daylight
+release in this PR.
+
+Daylight browser-update transport is separate from FeatureHost package
+transport. `features.floorp.app` is only for signed feature packages. For the
+browser itself, the recommended D5 design is to restore
+`updates.floorp.app/browser/beta/` in Floorp-Updates through a new explicit
+Daylight v2 writer rather than continuing to point at GitHub
+`releases/download/beta/` or reusing `browser/rc/`:
+
+- Floorp-Updates historically served `browser/beta/` as “Update Floorp Daylight”
+  until 2025-02, moved that feed to `browser/rc/` on 2025-05-24, and deleted
+  `beta/`; the last `rc/` update is 11.30.0 from 2025-08;
+- keeping the Daylight browser feed in Floorp-Updates reuses the existing update
+  host and separates browser-update ownership from feature-package ownership;
+- `browser/beta/` matches the baked update channel `beta`, while `rc/` already
+  has a different meaning and should not be overloaded;
+- the legacy delivery workflow invariant must not change: legacy generation
+  still cannot write `stable`, `rc`, or `beta`, and
+  `scripts/stable-update-v2_test.ts` must keep proving that;
+- the new Daylight writer must be a separate exact-path writer with serialized
+  concurrency, immutable input artifact identities, base-SHA drift rejection, no
+  broad `git add`, no rebase-onto-drift behavior, and approval-gated deploy
+  credentials.
+
+If this recommendation is accepted, `package.yml` should point Daylight updates
+at `updates.floorp.app/browser/beta/` and use directory-style suffixes such as
+`WINNT/x86_64/`, `Linux/x86_64/`, `Linux/aarch64/`, and `Darwin/x86_64/` instead
+of the flattened GitHub asset names currently used for
+`releases/download/beta/`. A separate hostname is not necessary for the first
+Daylight wave.
 
 **Acceptance criteria:**
 
 - public Daylight artifacts cannot be produced with `legacy` mode;
 - `experimental-v2` binds exact Floorp SHA, exact Runtime artifact identity,
-  BuildID, channel, platform, signing status, and output artifact identity;
+  BuildID, channel, platform, signing status, baseline package artifact
+  identity, and output artifact identity;
 - release packaging still rejects Daylight inputs; Daylight packaging rejects
   release-channel identity;
 - validation-only runs produce all intended platform artifacts or explicitly
   exclude a platform from the first publication;
-- generated update metadata points only to the Daylight prerelease/update host;
+- generated browser update metadata points only to the approved Daylight feed,
+  while feature-package metadata points only to `features.floorp.app`;
+- the legacy stable/rc/beta write prohibition remains covered by tests;
 - post-approval revalidation detects artifact replacement;
 - publish, stop-publish, and rollback runbooks are included;
-- repository environment/protection changes are listed as human actions, not
-  silently assumed.
+- repository environment/protection changes and Floorp-Updates/Cloudflare setup
+  are listed as human actions, not silently assumed.
 
 **OS validation:** workflow validation builds for Windows x86_64, Linux x86_64,
 macOS universal, and Linux aarch64 if that platform will be published. Artifact
@@ -610,6 +752,51 @@ include small hardening fixes but no new feature scope.
 the full-evidence platform; Windows and macOS are required smoke platforms;
 Linux aarch64 is required if published.
 
+## Expansion beyond the first feature
+
+`hub-panel-menu` is the first proof surface, not the end state. FeatureHost
+should expand in waves ordered by migration risk rather than by convenience:
+
+1. **Wave 1:** one stateless or nearly stateless core-owned UI surface with no
+   private-window ownership and no existing user-data migration. This is
+   `hub-panel-menu`.
+2. **Wave 2:** another core-owned UI surface whose state is bounded and whose
+   private-window behavior can remain explicitly unchanged or be fully migrated.
+3. **Wave 3:** features with existing profile data or downgrade-sensitive state.
+4. **Wave 4:** features with broader capabilities, network access, or deeper
+   loader integration.
+
+Candidate order should be decided from a written scorecard: user-visible blast
+radius, capabilities required, coupling to the legacy loader, private-window
+coupling, profile/data ownership, downgrade and rollback impact, platform
+differences, test reproducibility, accessibility surface, and the value of
+restartless update or rollback for that feature.
+
+Before a second or later feature is added, all of these conditions are required:
+
+- the feature has a bounded core-owned package catalog, capability allowlist,
+  trust policy, UI/disable surface, diagnostics, and recovery story independent
+  of the previous feature;
+- design case 17 is either closed by real private-window migration or explicitly
+  waived for that feature with tests proving private behavior is unchanged and
+  users cannot see divergent ownership;
+- design case 19 is closed for every existing data store the feature touches:
+  reads and writes are compatible, downgrade/rollback behavior is defined,
+  migrations are reversible or deliberately one-way with user-visible policy,
+  and rollback never corrupts or deletes data owned by the legacy
+  implementation;
+- update, disable, rollback, corrupt-cache, corrupt-journal, crash-recovery,
+  restart, and new-window tests exist at the same standard as the first feature;
+- cross-platform smoke and accessibility expectations are updated before public
+  exposure, not after;
+- rollout can stop independently for that feature through the signed
+  distribution manifest and the user negative control;
+- the production loader remains unchanged unless a separate approved milestone
+  explicitly integrates it.
+
+A feature that cannot satisfy cases 17 and 19 must stay out of Daylight even if
+its package lifecycle works in tests.
+
 ## What remains outside the first Daylight experiment
 
 The following stay outside the first public Daylight experiment and must not be
@@ -639,6 +826,7 @@ become blocking again for each newly migrated feature.
 3. Approve Daylight key custody and the acceptance of browser-update-based key
    removal as the initial revocation floor.
 4. Approve the fixed distribution endpoint model.
-5. Approve workflow definition changes and the separate human repository
-   settings needed for publication.
+5. Approve workflow definition changes and the separate human repository,
+   Floorp-Updates, Cloudflare Pages, domain, deploy-credential, and approval
+   environment settings needed for publication.
 6. Separately approve the first actual public Daylight publish after D6 passes.
