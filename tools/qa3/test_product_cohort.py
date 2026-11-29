@@ -72,6 +72,14 @@ class TestProductCohort(TestCase):
         prefs = (cohort.PLAN.parents[3] / "static/gecko/pref/override.ini").read_text(encoding="utf-8")
         self.assertIn('breakpad.reportURL = ""', prefs)
 
+    def test_product_assembly_keeps_shadow_crashreporter_configuration(self):
+        script = (BRIDGE / "product-assemble.sh").read_text(encoding="utf-8")
+        copy_mozconfig = "cp .github/workflows/mozconfigs/linux-x86_64.mozconfig mozconfig"
+        enable = "ac_add_options --enable-crashreporter"
+        self.assertIn(enable, script)
+        self.assertLess(script.index(copy_mozconfig), script.index(enable))
+        self.assertLess(script.index(enable), script.index("./mach configure"))
+
     def test_experiments_default_endpoint_respects_nonlocal_automation(self):
         source = (
             cohort.PLAN.parents[3] /

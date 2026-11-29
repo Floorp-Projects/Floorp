@@ -64,7 +64,9 @@ required. Three jobs run in order, so no single job exceeds the hosted limit:
    any difference from the source.
 2. `product assemble (linux-x86_64)` assembles packaged Floorp with noraneko
    around that exact Runtime package along the Linux release path of
-   `package.yml` (`product-assemble.sh`).
+   `package.yml` (`product-assemble.sh`). The artifact-build configuration keeps
+   crashreporter enabled so the packaged modules and helper binary match the
+   compiled Runtime.
 3. `firefox-product-cohort (linux-x86_64)` fails unless both jobs succeeded,
    extracts the product and the three test packages, and installs the packaged
    `config/marionette_requirements.txt`. `product_provenance.py bind` checks the
