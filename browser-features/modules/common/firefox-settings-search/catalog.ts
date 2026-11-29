@@ -49,10 +49,13 @@ const ATTRIBUTE_PRIORITY = [
   "message",
 ];
 
-const PANE_VISIBILITY_PREFS: Record<
-  string,
-  { prefName: string; visibleWhen: boolean; defaultValue: boolean }
-> = {
+type VisibilityRule = {
+  prefName: string;
+  visibleWhen: boolean;
+  defaultValue: boolean;
+};
+
+const PANE_VISIBILITY_PREFS: Record<string, VisibilityRule> = {
   ai: {
     prefName: "browser.preferences.aiControls",
     visibleWhen: true,
@@ -65,15 +68,21 @@ const PANE_VISIBILITY_PREFS: Record<
   },
 };
 
+const GROUP_VISIBILITY_PREFS: Record<string, VisibilityRule> = {
+  "permissionsData:notificationsEntry": {
+    prefName: "browser.preferences.notifications-section.enabled",
+    visibleWhen: true,
+    defaultValue: false,
+  },
+};
+
 /**
- * Checks whether a Firefox preferences pane is exposed in the current runtime.
+ * Checks whether a preference-backed visibility rule is currently satisfied.
  *
- * @param paneId Firefox preferences pane identifier.
- * @returns Whether the pane should appear in search results.
+ * @param rule Boolean preference visibility rule.
+ * @returns Whether the controlled UI should appear.
  */
-function isVisiblePane(paneId: string): boolean {
-  const rule = PANE_VISIBILITY_PREFS[paneId];
-  if (!rule) return true;
+function visibilityRuleMatches(rule: VisibilityRule): boolean {
   const services = (globalThis as {
     Services?: {
       prefs?: {
@@ -90,6 +99,29 @@ function isVisiblePane(paneId: string): boolean {
   } catch {
     return true;
   }
+}
+
+/**
+ * Checks whether a Firefox preferences pane is exposed in the current runtime.
+ *
+ * @param paneId Firefox preferences pane identifier.
+ * @returns Whether the pane should appear in search results.
+ */
+function isVisiblePane(paneId: string): boolean {
+  const rule = PANE_VISIBILITY_PREFS[paneId];
+  return !rule || visibilityRuleMatches(rule);
+}
+
+/**
+ * Checks whether a Firefox preferences group is exposed in the current runtime.
+ *
+ * @param paneId Firefox preferences pane identifier.
+ * @param groupId Firefox preferences group identifier.
+ * @returns Whether the group should appear in search results.
+ */
+function isVisibleGroup(paneId: string, groupId: string): boolean {
+  const rule = GROUP_VISIBILITY_PREFS[`${paneId}:${groupId}`];
+  return !rule || visibilityRuleMatches(rule);
 }
 
 /**
@@ -159,7 +191,10 @@ async function resolveCatalog(
     if (!isVisiblePane(pane.id)) continue;
     const paneTitle = textById.get(pane.l10nId);
     if (!paneTitle) continue;
-    const groupTitles = pane.groups.map((group) =>
+    const visibleGroups = pane.groups.filter((group) =>
+      isVisibleGroup(pane.id, group.id)
+    );
+    const groupTitles = visibleGroups.map((group) =>
       textById.get(group.l10nId) ?? ""
     );
 
@@ -173,7 +208,7 @@ async function resolveCatalog(
       preview: uniqueStrings(groupTitles).slice(0, 3).join(" / "),
     });
 
-    for (const group of pane.groups) {
+    for (const group of visibleGroups) {
       const groupTitle = textById.get(group.l10nId);
       if (!groupTitle) continue;
       const itemTexts = group.textL10nIds
