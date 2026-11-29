@@ -877,7 +877,13 @@ async function testMetadataOnlySafetyCopy(): Promise<void> {
       },
     ], crowdedWorkspaces[0].workspaceId));
     const prefBefore = Services.prefs.getStringPref(WORKSPACE_DATA_PREF_NAME);
+    const safetyBefore = await listKind(backup, "pre-restore");
     const rejected = await backup.restoreBackup(crowded);
+    assertEquals(
+      (await listKind(backup, "pre-restore")).length,
+      safetyBefore.length,
+      "rejected restore does not write or prune safety copies",
+    );
     assertEquals(
       rejected.error,
       "restore-state-changed",
