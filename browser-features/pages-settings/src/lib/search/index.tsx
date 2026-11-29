@@ -301,10 +301,7 @@ export function buildFirefoxSettingsSearchDocuments(
     icon: SlidersHorizontal,
     priority: entry.kind === "pane" ? 68 : 74,
     textContent: entry.textContent,
-    preview:
-      (entry.kind === "group"
-        ? `${entry.paneTitle}: ${entry.preview}`
-        : entry.preview).slice(0, PREVIEW_LENGTH),
+    preview: entry.preview.slice(0, PREVIEW_LENGTH),
     normalizedTitle: normalizeSearchText(entry.title),
     normalizedText: normalizeSearchText(entry.textContent),
     ...(entry.kind === "group" && entry.paneTitle !== entry.title

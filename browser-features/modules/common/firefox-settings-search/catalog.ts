@@ -49,6 +49,43 @@ const ATTRIBUTE_PRIORITY = [
   "message",
 ];
 
+const PANE_VISIBILITY_PREFS: Record<
+  string,
+  { prefName: string; visibleWhen: boolean; defaultValue: boolean }
+> = {
+  ai: {
+    prefName: "browser.preferences.aiControls",
+    visibleWhen: true,
+    defaultValue: false,
+  },
+  experimental: {
+    prefName: "browser.preferences.experimental.hidden",
+    visibleWhen: false,
+    defaultValue: false,
+  },
+};
+
+function isVisiblePane(paneId: string): boolean {
+  const rule = PANE_VISIBILITY_PREFS[paneId];
+  if (!rule) return true;
+  const services = (globalThis as {
+    Services?: {
+      prefs?: {
+        getBoolPref(prefName: string, defaultValue?: boolean): boolean;
+      };
+    };
+  }).Services;
+  try {
+    const value = services?.prefs?.getBoolPref(
+      rule.prefName,
+      rule.defaultValue,
+    );
+    return value === undefined || value === rule.visibleWhen;
+  } catch {
+    return true;
+  }
+}
+
 function messageText(message: FirefoxL10nMessage | null): string {
   if (!message) return "";
   if (typeof message.value === "string" && message.value.trim()) {
@@ -92,6 +129,7 @@ async function resolveCatalog(
 
   const entries: FirefoxSettingsSearchEntry[] = [];
   for (const pane of FIREFOX_SETTINGS_SEARCH_DATA.panes) {
+    if (!isVisiblePane(pane.id)) continue;
     const paneTitle = textById.get(pane.l10nId);
     if (!paneTitle) continue;
     const groupTitles = pane.groups.map((group) =>
@@ -136,14 +174,8 @@ async function resolveCatalog(
   return entries;
 }
 
-let catalogPromise: Promise<FirefoxSettingsSearchEntry[]> | null = null;
-
 export function getFirefoxSettingsSearchCatalog(
   LocalizationCtor: FirefoxLocalizationConstructor,
 ): Promise<FirefoxSettingsSearchEntry[]> {
-  catalogPromise ??= resolveCatalog(LocalizationCtor).catch((error) => {
-    catalogPromise = null;
-    throw error;
-  });
-  return catalogPromise;
+  return resolveCatalog(LocalizationCtor);
 }

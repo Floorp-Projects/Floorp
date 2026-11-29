@@ -1377,6 +1377,8 @@ function initFloorpIPProtectionPreferences(): void {
 
 function initFirefoxSettingsDeepLink(): void {
   const run = (): void => {
+    const win = doc.defaultView;
+    if (!win) return;
     let completed = false;
     const reveal = (): boolean => {
       if (completed) return true;
@@ -1404,7 +1406,7 @@ function initFirefoxSettingsDeepLink(): void {
       focusTarget?.focus({ preventScroll: true });
       // Firefox preferences moves focus back to its search input while pane
       // initialization finishes, so reapply the target focus once it settles.
-      win?.setTimeout(() => {
+      win.setTimeout(() => {
         const settledGroup = doc.querySelector<HTMLElement>(
           `setting-group[groupid="${groupId}"]`,
         ) ?? group;
@@ -1431,8 +1433,6 @@ function initFirefoxSettingsDeepLink(): void {
 
     if (reveal()) return;
 
-    const win = doc.defaultView;
-    if (!win) return;
     // Preferences panes and their declarative groups are attached lazily; the
     // exact timing differs between first load and in-place pane navigation.
     let attempts = 0;

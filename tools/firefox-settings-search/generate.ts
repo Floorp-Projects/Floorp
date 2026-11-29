@@ -1,5 +1,5 @@
 import ts from "npm:typescript";
-import * as path from "jsr:@std/path";
+import * as path from "@std/path";
 
 type StaticValue = string | number | boolean | StaticValue[] | {
   [key: string]: StaticValue | undefined;
