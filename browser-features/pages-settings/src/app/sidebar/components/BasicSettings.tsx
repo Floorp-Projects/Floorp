@@ -174,12 +174,6 @@ export function BasicSettings() {
                 {t("panelSidebar.globalWidthDescription")}
               </p>
             </div>
-
-            <div className="p-3 bg-base-200 rounded-lg">
-              <p className="text-sm">
-                {t("panelSidebar.iconProviderRemoved")}
-              </p>
-            </div>
           </div>
         </CardContent>
       </Card>

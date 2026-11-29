@@ -48,7 +48,7 @@ export function Profile({ accountAndProfileData }: ProfileProps) {
 
         <div className={styles.actions}>
           <a
-            href="#"
+            href="about:profiles"
             onClick={(e) => {
               e.preventDefault();
               globalThis.NRAddTab("about:profiles");
@@ -58,18 +58,20 @@ export function Profile({ accountAndProfileData }: ProfileProps) {
             {t("accounts.openProfileManager")}
             <ExternalLink className="size-4" />
           </a>
-          <a
-            href="#"
-            onClick={async (event) => {
-              event.preventDefault();
-              try { setOpenError(!await openCurrentProfileDirectory()); }
-              catch { setOpenError(true); }
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                setOpenError(!await openCurrentProfileDirectory());
+              } catch {
+                setOpenError(true);
+              }
             }}
             className={styles.link}
           >
             {t("accounts.openProfileSaveLocation")}
             <ExternalLink className="size-4" />
-          </a>
+          </button>
         </div>
         {openError && <p role="alert" className="floorp-notice floorp-notice-error">{t("ui.loadError")}</p>}
       </CardContent>

@@ -598,17 +598,17 @@ export async function runAdvancedTests() {
     name: "Account sync and profile manager links call browser actions",
     fn: async () => {
       const actions = [[
-        "Manage Firefox Feature Sync",
+        "Open sync settings",
         "about:preferences#sync",
       ], ["Open Profile Manager", "about:profiles"]] as const;
       const folderText = "Open Profile Save Location";
       const findLink = (text: string) =>
-        [...document.querySelectorAll<HTMLAnchorElement>("main a")]
+        [...document.querySelectorAll<HTMLElement>("main a, main button")]
           .find((link) => link.textContent?.trim() === text);
       try {
         await route(
           "features/accounts",
-          'main a[href="https://accounts.firefox.com/signin"]',
+          'main a[href="https://accounts.firefox.com/settings"]',
         );
         await until(
           () =>

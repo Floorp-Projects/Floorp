@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { useEffect, useState } from "react";
+import { type MouseEvent, useEffect, useState } from "react";
 import { Avatar, AvatarImage } from "@/components/common/avatar.tsx";
 import type { HomeData } from "@/types/pref.ts";
 import { useHomeData } from "./dataManager.ts";
@@ -26,8 +26,7 @@ const resources = [
   {
     key: "privacy",
     icon: Shield,
-    href:
-      "https://support.mozilla.org/kb/enhanced-tracking-protection-firefox-desktop",
+    href: "about:preferences#privacy",
   },
   { key: "extensions", href: "about:addons", icon: Puzzle },
   {
@@ -36,6 +35,14 @@ const resources = [
     icon: CircleHelp,
   },
 ];
+function openBrowserPage(
+  event: MouseEvent<HTMLAnchorElement>,
+  url: string,
+): void {
+  event.preventDefault();
+  globalThis.NRAddTab(url);
+}
+
 export default function Page() {
   const { t } = useTranslation();
   const [homeData, setHomeData] = useState<HomeData | null>(null);
@@ -95,13 +102,24 @@ export default function Page() {
       <section aria-labelledby="settings-resources">
         <h2 id="settings-resources">{t("settingsHome.manage")}</h2>
         <div className={styles.resources}>
-          {resources.map(({ key, href, icon: Icon }) => (
-            <a key={key} href={href} target="_blank" rel="noopener noreferrer">
-              <Icon size={24} aria-hidden="true" />
-              <span>{t(`settingsHome.resources.${key}`)}</span>
-              <ExternalLink size={18} aria-hidden="true" />
-            </a>
-          ))}
+          {resources.map(({ key, href, icon: Icon }) => {
+            const isBrowserPage = href.startsWith("about:");
+            return (
+              <a
+                key={key}
+                href={href}
+                target={isBrowserPage ? undefined : "_blank"}
+                rel={isBrowserPage ? undefined : "noopener noreferrer"}
+                onClick={isBrowserPage
+                  ? (event) => openBrowserPage(event, href)
+                  : undefined}
+              >
+                <Icon size={24} aria-hidden="true" />
+                <span>{t(`settingsHome.resources.${key}`)}</span>
+                <ExternalLink size={18} aria-hidden="true" />
+              </a>
+            );
+          })}
         </div>
       </section>
     </div>

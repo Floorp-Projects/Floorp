@@ -52,8 +52,9 @@ export function Accounts({ accountAndProfileData }: AccountsProps) {
         </div>
 
         <a
-          href="https://accounts.firefox.com/signin"
+          href="https://accounts.firefox.com/settings"
           target="_blank"
+          rel="noopener noreferrer"
           className={styles.link}
         >
           {t("accounts.manageMozillaAccount")}
@@ -61,7 +62,7 @@ export function Accounts({ accountAndProfileData }: AccountsProps) {
         </a>
 
         <a
-          href="#"
+          href="about:preferences#sync"
           onClick={(e) => {
             e.preventDefault();
             globalThis.NRAddTab("about:preferences#sync");
