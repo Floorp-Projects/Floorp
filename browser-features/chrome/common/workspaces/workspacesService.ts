@@ -779,12 +779,15 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     ) {
       throw new Error("invalid-current-workspace");
     }
-    // Restoring a file without tabs would only close the current ones.
+    // A workspace-only safety copy can restore the store while keeping
+    // every live tab open, since it has no tab state to replace them with.
+    const workspaceMetadataOnly = file.kind === "pre-restore" &&
+      file.mode === "workspaces" && file.windows.length === 0;
     const totalTabCount = file.windows.reduce(
       (count, window) => count + window.tabs.length,
       0,
     );
-    if (totalTabCount === 0) {
+    if (totalTabCount === 0 && !workspaceMetadataOnly) {
       throw new Error("empty-backup");
     }
 
@@ -829,7 +832,8 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     const preserveTabs = options?.preserveTabs;
     const tabsToReplace = new Set<XULElement>(
       [...globalThis.gBrowser.tabs].filter((tab) =>
-        !isExemptFromRestore(tab) && !preserveTabs?.has(tab)
+        !workspaceMetadataOnly && !isExemptFromRestore(tab) &&
+        !preserveTabs?.has(tab)
       ),
     );
 
@@ -1004,18 +1008,20 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
             : null,
         }),
       );
-      outcomes = await restoreTabsIntoWindow(allTabs, {
-        gBrowser: globalThis.gBrowser as unknown as RestoreTargetBrowser,
-        resolveWorkspaceId: (tab) => {
-          if (tab.workspaceId) {
-            const mapped = idMap.get(tab.workspaceId);
-            if (mapped) {
-              return mapped;
+      if (!workspaceMetadataOnly) {
+        outcomes = await restoreTabsIntoWindow(allTabs, {
+          gBrowser: globalThis.gBrowser as unknown as RestoreTargetBrowser,
+          resolveWorkspaceId: (tab) => {
+            if (tab.workspaceId) {
+              const mapped = idMap.get(tab.workspaceId);
+              if (mapped) {
+                return mapped;
+              }
             }
-          }
-          return fallbackWorkspaceId;
-        },
-      });
+            return fallbackWorkspaceId;
+          },
+        });
+      }
 
       // Replacing existing tabs is only safe when every restorable tab came
       // back. Tabs skipped for an unsupported URL are not failures.
@@ -1031,7 +1037,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
         );
         throw new Error("restore-partial-failure");
       }
-      if (!outcomes.some((outcome) => outcome.ok)) {
+      if (!workspaceMetadataOnly && !outcomes.some((outcome) => outcome.ok)) {
         // Every tab was skipped: committing would close the current tabs and
         // restore nothing.
         throw new Error("empty-backup");

@@ -767,6 +767,9 @@ export class WorkspacesBackupService {
     const file = loaded.file;
 
     const workspacesEnabled = isWorkspacesEnabled();
+    if (!workspacesEnabled && file.windows.length === 0) {
+      return { success: false, error: "empty-backup" };
+    }
     const destructive = workspacesEnabled && file.mode === "workspaces";
     let restoreOptions: RestoreWorkspaceStateOptions | undefined;
 
@@ -794,14 +797,6 @@ export class WorkspacesBackupService {
         capturedTabs = captured.capturedTabs;
         capturedFingerprint = captured.storeFingerprint;
       } catch (error) {
-        if (error instanceof Error && error.message === "nothing-to-back-up") {
-          // Tabs can be preserved without a copy, but workspace metadata
-          // cannot. Abort rather than replacing the store without a rollback.
-          console.error(
-            "WorkspacesBackupService: pre-restore backup has no capturable state",
-          );
-          return { success: false, error: "pre-restore-failed" };
-        }
         console.error(
           "WorkspacesBackupService: failed to capture pre-restore backup",
           error,
@@ -1613,7 +1608,8 @@ export class WorkspacesBackupService {
    * tabs are kept preferentially. Tabs left out are not in `capturedTabs`, so a
    * destructive restore preserves them instead of closing them.
    *
-   * Throws `nothing-to-back-up` when no capturable tab exists.
+   * A pre-restore copy can protect just the workspace store when every live
+   * tab is excluded. Those tabs are preserved by the restore.
    */
   private async captureAllWorkspaces(
     kind: WorkspaceBackupKind,
@@ -1692,7 +1688,10 @@ export class WorkspacesBackupService {
         tabs: kept.map((entry) => entry.backupTab),
       });
     }
-    if (capturedWindows.length === 0) {
+    if (
+      capturedWindows.length === 0 &&
+      !(kind === "pre-restore" && mode === "workspaces")
+    ) {
       throw new Error("nothing-to-back-up");
     }
     if (

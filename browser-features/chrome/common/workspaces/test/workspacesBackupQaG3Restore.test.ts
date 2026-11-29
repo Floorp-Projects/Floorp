@@ -832,36 +832,51 @@ async function testSafetyCopyFailureAborts(): Promise<void> {
 }
 
 // J-04
-async function testNothingToBackUp(): Promise<void> {
+async function testMetadataOnlySafetyCopy(): Promise<void> {
   await inWindow(async (win) => {
     const { backup } = apis(win);
     const { file } = threeWorkspaceFile("empty");
     const fileName = await writeFile(file);
-    const storeBefore = Services.prefs.getStringPref(WORKSPACE_DATA_PREF_NAME);
-    const tabsBefore: XULElement[] = [];
+    const storeBefore = readStore();
+    const namesBefore = storeBefore.order.map((id) =>
+      storeBefore.data[id].name
+    );
+    const hubUrl = "about:hub#features/backup";
+    const hub = win.gBrowser.addTab(hubUrl, {
+      triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+      inBackground: true,
+    }) as XULElement;
+    await settle();
+    // Keep the Hub as the only candidate for capture. The other tabs belong
+    // to the test runner or are placeholders opened with the test window.
     for (const w of browserWindows()) {
       for (const tab of w.gBrowser.tabs as XULElement[]) {
+        if (tab === hub) continue;
         tab.setAttribute("floorp-disablehistory", "true");
-        tabsBefore.push(tab);
       }
     }
     const result = await backup.restoreBackup(fileName);
-    assert(!result.success, "restore is aborted without a safety copy");
-    assertEquals(result.error, "pre-restore-failed", "error code");
+    assert(result.success, `restore succeeds (${result.error ?? ""})`);
     await settle();
+    assert(hub.isConnected, "Hub tab survives the restore");
+    const [safety] = await listKind(backup, "pre-restore");
+    assert(safety, "workspace-only safety copy is written and listed");
+    assertEquals(safety.windowCount, 0, "no windows in the safety copy");
+    assertEquals(safety.tabCount, 0, "Hub URL stays out of the backup");
+
+    const liveTabs = [...win.gBrowser.tabs] as XULElement[];
+    const undo = await backup.restoreBackup(safety.fileName);
+    assert(undo.success, `workspace-only undo succeeds (${undo.error ?? ""})`);
+    await settle();
+    const storeAfter = readStore();
     assertEquals(
-      Services.prefs.getStringPref(WORKSPACE_DATA_PREF_NAME),
-      storeBefore,
-      "workspace store is untouched",
+      JSON.stringify(storeAfter.order.map((id) => storeAfter.data[id].name)),
+      JSON.stringify(namesBefore),
+      "workspace names and order are restored",
     );
-    for (const tab of tabsBefore) {
-      assert(tab.isConnected, "uncaptured tab kept");
+    for (const tab of liveTabs) {
+      assert(tab.isConnected, "live tabs survive undo");
     }
-    assertEquals(
-      (await listKind(backup, "pre-restore")).length,
-      0,
-      "no empty safety copy is written",
-    );
   });
 }
 
@@ -1220,7 +1235,10 @@ export async function runAllTests(): Promise<void> {
       name: "J-03 safety copy failure aborts",
       fn: testSafetyCopyFailureAborts,
     },
-    { name: "J-04 nothing to back up", fn: testNothingToBackUp },
+    {
+      name: "J-04 Hub-only restore and workspace-only undo keep live tabs",
+      fn: testMetadataOnlySafetyCopy,
+    },
     {
       name: "R-03 focused selected tab wins",
       fn: testFocusedWindowSelectedTabWins,
