@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useLocation } from "react-router-dom";
 import { ArrowUpRight } from "lucide-react";
@@ -190,7 +190,7 @@ export default function SearchPage() {
     [floorpDocuments, firefoxDocuments],
   );
 
-  const results = useMemo(
+  const rankedResults = useMemo(
     () =>
       buildSearchResults(
         documents.filter((document) =>
@@ -202,6 +202,13 @@ export default function SearchPage() {
       ),
     [contextMenuAvailable, documents, query],
   );
+  const floorpResults = rankedResults.filter((result) =>
+    result.document.source !== "firefox"
+  );
+  const firefoxResults = rankedResults.filter((result) =>
+    result.document.source === "firefox"
+  );
+  const results = [...floorpResults, ...firefoxResults];
 
   const hasQuery = normalizeSearchText(query).length > 0;
 
@@ -236,7 +243,7 @@ export default function SearchPage() {
           )
           : (
             <div className="grid gap-3">
-              {results.map((result) => {
+              {results.map((result, index) => {
                 const { document, matchSource, snippet } = result;
                 const Icon = document.icon;
                 const openLabel = t("pages.search.open", {
@@ -292,10 +299,24 @@ export default function SearchPage() {
                   </Card>
                 );
 
-                if (document.firefoxSettings) {
-                  return (
+                const heading = index === 0 && floorpResults.length > 0
+                  ? (
+                    <h2 className="mt-4 border-b border-base-content/10 pb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60">
+                      {t("pages.search.floorpSettingsSection")}
+                    </h2>
+                  )
+                  : document.source === "firefox" &&
+                      index === floorpResults.length
+                  ? (
+                    <h2 className="mt-4 border-b border-base-content/10 pb-2 text-sm font-semibold uppercase tracking-wide text-base-content/60">
+                      {t("pages.search.firefoxSettingsSection")}
+                    </h2>
+                  )
+                  : null;
+
+                const resultCard = document.firefoxSettings
+                  ? (
                     <button
-                      key={document.id}
                       type="button"
                       aria-label={openLabel}
                       className={cn(
@@ -316,21 +337,25 @@ export default function SearchPage() {
                     >
                       {card}
                     </button>
+                  )
+                  : (
+                    <Link
+                      to={document.route}
+                      aria-label={openLabel}
+                      className={cn(
+                        "group block focus:outline-none focus-visible:ring-2",
+                        "focus-visible:ring-primary/60 focus-visible:ring-offset-2 rounded-lg",
+                      )}
+                    >
+                      {card}
+                    </Link>
                   );
-                }
 
                 return (
-                  <Link
-                    key={document.id}
-                    to={document.route}
-                    aria-label={openLabel}
-                    className={cn(
-                      "group block focus:outline-none focus-visible:ring-2",
-                      "focus-visible:ring-primary/60 focus-visible:ring-offset-2 rounded-lg",
-                    )}
-                  >
-                    {card}
-                  </Link>
+                  <Fragment key={document.id}>
+                    {heading}
+                    {resultCard}
+                  </Fragment>
                 );
               })}
             </div>

@@ -92,7 +92,8 @@ async function resolveCatalog(
 
   const entries: FirefoxSettingsSearchEntry[] = [];
   for (const pane of FIREFOX_SETTINGS_SEARCH_DATA.panes) {
-    const paneTitle = textById.get(pane.l10nId) ?? pane.id;
+    const paneTitle = textById.get(pane.l10nId);
+    if (!paneTitle) continue;
     const groupTitles = pane.groups.map((group) =>
       textById.get(group.l10nId) ?? ""
     );
@@ -108,7 +109,8 @@ async function resolveCatalog(
     });
 
     for (const group of pane.groups) {
-      const groupTitle = textById.get(group.l10nId) ?? group.id;
+      const groupTitle = textById.get(group.l10nId);
+      if (!groupTitle) continue;
       const itemTexts = group.textL10nIds
         .filter((id) => id !== group.l10nId)
         .map((id) => textById.get(id) ?? "")
