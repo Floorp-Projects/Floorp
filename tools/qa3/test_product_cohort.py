@@ -72,6 +72,29 @@ class TestProductCohort(TestCase):
         prefs = (cohort.PLAN.parents[3] / "static/gecko/pref/override.ini").read_text(encoding="utf-8")
         self.assertIn('breakpad.reportURL = ""', prefs)
 
+    def test_experiments_default_endpoint_respects_nonlocal_automation(self):
+        source = (
+            cohort.PLAN.parents[3] /
+            "browser-features/modules/modules/experiments/Experiments.sys.mts"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            'Services.env.get("MOZ_DISABLE_NONLOCAL_CONNECTIONS") === "1"', source,
+        )
+        guard = """    if (
+      this.experimentsUrl === DEFAULT_EXPERIMENTS_URL &&
+      nonLocalConnectionsDisabled()
+    ) {
+      return this;
+    }
+"""
+        self.assertIn(guard, source)
+        load_state = "this.forceEnrolledExperiments = this.loadForceEnrolledExperiments()"
+        self.assertLess(source.index(load_state), source.index(guard))
+        self.assertLess(
+            source.index(guard),
+            source.index("const timeoutMs = options.timeoutMs || 5000;"),
+        )
+
     def test_changed_manifest_fails(self):
         (self.root / self.fixture["cohorts"][0]["manifest"]).write_text("")
         with self.assertRaisesRegex(ValueError, "manifest changed"):

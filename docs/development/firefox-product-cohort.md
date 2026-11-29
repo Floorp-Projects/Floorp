@@ -73,7 +73,10 @@ required. Three jobs run in order, so no single job exceeds the hosted limit:
    identity. `run_product_cohort.py` then runs all planned batches serially with
    the packaged stock `mochitest/runtests.py` under Xvfb with a window manager,
    each with stock discovery preflight, a fresh mochitest profile and a check
-   that no product process outlives the batch.
+   that no product process outlives the batch. The product Experiments client
+   does not fetch its default remote manifest when the harness environment has
+   disabled non-local connections; explicit manifest URL overrides remain
+   available for local test fixtures.
 
 The verdict is PASS only when all 289 originals end with an expected pass and
 every batch exits zero with `suite_end`, no unexpected subtest, crash, leakcheck
