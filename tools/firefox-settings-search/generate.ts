@@ -1,0 +1,207 @@
+import ts from "npm:typescript";
+import * as path from "jsr:@std/path";
+
+type StaticValue = string | number | boolean | StaticValue[] | {
+  [key: string]: StaticValue | undefined;
+} | undefined;
+
+const scriptDir = path.dirname(path.fromFileUrl(import.meta.url));
+const floorpRoot = path.resolve(scriptDir, "../..");
+const runtimeRoot = path.resolve(
+  Deno.args[0] ?? path.resolve(floorpRoot, "../Floorp-Runtime"),
+);
+const preferencesRoot = path.join(
+  runtimeRoot,
+  "browser/components/preferences",
+);
+const outputFile = path.join(
+  floorpRoot,
+  "browser-features/modules/common/firefox-settings-search/catalog-data.ts",
+);
+
+function propertyName(name: ts.PropertyName): string | null {
+  if (
+    ts.isIdentifier(name) || ts.isStringLiteral(name) ||
+    ts.isNumericLiteral(name)
+  ) {
+    return name.text;
+  }
+  return null;
+}
+
+function staticValue(node: ts.Expression): StaticValue {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    return node.text;
+  }
+  if (ts.isNumericLiteral(node)) return Number(node.text);
+  if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
+  if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
+  if (ts.isArrayLiteralExpression(node)) {
+    return node.elements.map((element) => staticValue(element));
+  }
+  if (ts.isObjectLiteralExpression(node)) {
+    const out: Record<string, StaticValue> = {};
+    for (const property of node.properties) {
+      if (!ts.isPropertyAssignment(property)) continue;
+      const key = propertyName(property.name);
+      if (!key) continue;
+      out[key] = staticValue(property.initializer);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function sourceFile(file: string): ts.SourceFile {
+  return ts.createSourceFile(
+    file,
+    Deno.readTextFileSync(file),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.JS,
+  );
+}
+
+function extractRegisteredGroups(file: string): Record<string, StaticValue> {
+  const source = sourceFile(file);
+  const groups: Record<string, StaticValue> = {};
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "registerGroups" &&
+      node.arguments.length
+    ) {
+      const value = staticValue(node.arguments[0]);
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        Object.assign(groups, value);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return groups;
+}
+
+function extractConfigPanes(): Record<string, StaticValue> {
+  const source = sourceFile(path.join(preferencesRoot, "preferences.js"));
+  let result: Record<string, StaticValue> = {};
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) &&
+      node.name.text === "CONFIG_PANES"
+    ) {
+      let initializer = node.initializer;
+      if (
+        initializer && ts.isCallExpression(initializer) &&
+        initializer.arguments.length
+      ) {
+        initializer = initializer.arguments[0];
+      }
+      const value = initializer ? staticValue(initializer) : undefined;
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        result = value as Record<string, StaticValue>;
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return result;
+}
+
+function asObject(value: StaticValue): Record<string, StaticValue> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, StaticValue>
+    : null;
+}
+
+function collectItemTextIds(item: StaticValue, ids: Set<string>): void {
+  const object = asObject(item);
+  if (!object) return;
+  if (typeof object.l10nId === "string") ids.add(object.l10nId);
+
+  const controlAttrs = asObject(object.controlAttrs);
+  const searchIds = controlAttrs?.["search-l10n-ids"];
+  if (typeof searchIds === "string") {
+    for (const entry of searchIds.split(",")) {
+      const id = entry.trim().split(".")[0];
+      if (id) ids.add(id);
+    }
+  }
+
+  if (Array.isArray(object.options)) {
+    for (const option of object.options) {
+      const optionObject = asObject(option);
+      if (typeof optionObject?.l10nId === "string") {
+        ids.add(optionObject.l10nId);
+      }
+    }
+  }
+  if (Array.isArray(object.items)) {
+    for (const child of object.items) collectItemTextIds(child, ids);
+  }
+}
+
+const allGroups: Record<string, StaticValue> = {};
+for (const file of Deno.readDirSync(path.join(preferencesRoot, "config"))) {
+  if (!file.name.endsWith(".mjs")) continue;
+  Object.assign(
+    allGroups,
+    extractRegisteredGroups(path.join(preferencesRoot, "config", file.name)),
+  );
+}
+
+const configPanes = extractConfigPanes();
+const panes: unknown[] = [];
+const usedGroups = new Set<string>();
+
+for (const [paneId, paneValue] of Object.entries(configPanes)) {
+  const pane = asObject(paneValue);
+  if (
+    !pane || typeof pane.l10nId !== "string" || !Array.isArray(pane.groupIds)
+  ) {
+    continue;
+  }
+  const groups: unknown[] = [];
+  for (const groupIdValue of pane.groupIds) {
+    if (typeof groupIdValue !== "string") continue;
+    const group = asObject(allGroups[groupIdValue]);
+    if (!group || typeof group.l10nId !== "string") continue;
+    usedGroups.add(groupIdValue);
+    const textIds = new Set<string>([group.l10nId]);
+    if (Array.isArray(group.items)) {
+      for (const item of group.items) collectItemTextIds(item, textIds);
+    }
+    groups.push({
+      id: groupIdValue,
+      l10nId: group.l10nId,
+      ...(typeof group.subcategory === "string"
+        ? { subcategory: group.subcategory }
+        : {}),
+      textL10nIds: [...textIds].sort(),
+    });
+  }
+  if (!groups.length) continue;
+  panes.push({
+    id: paneId,
+    l10nId: pane.l10nId,
+    ...(typeof pane.parent === "string" ? { parent: pane.parent } : {}),
+    groups,
+  });
+}
+
+const lock = JSON.parse(
+  Deno.readTextFileSync(path.join(floorpRoot, "floorp-runtime.lock.json")),
+);
+const generated =
+  `// Generated by tools/firefox-settings-search/generate.ts.\n` +
+  `// Source: Floorp-Runtime ${lock.source.ref} (${lock.source.commit}).\n` +
+  `// Regenerate with: deno run -A tools/firefox-settings-search/generate.ts\n\n` +
+  `export const FIREFOX_SETTINGS_SEARCH_DATA = ` +
+  JSON.stringify({ panes }, null, 2) +
+  ` as const;\n`;
+
+Deno.writeTextFileSync(outputFile, generated);
+console.log(
+  `wrote ${outputFile}: ${panes.length} panes, ${usedGroups.size} groups`,
+);

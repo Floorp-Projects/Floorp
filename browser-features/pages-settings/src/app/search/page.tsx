@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useLocation } from "react-router-dom";
 import { ArrowUpRight } from "lucide-react";
@@ -15,10 +15,12 @@ import {
   useContextMenuAvailability,
 } from "@/lib/experiments/context-menu-availability.tsx";
 import {
+  buildFirefoxSettingsSearchDocuments,
   buildSearchDocuments,
   normalizeSearchText,
   type SettingsSearchDocument,
 } from "@/lib/search/index.tsx";
+import { rpc } from "@/lib/rpc/rpc.ts";
 
 interface SearchResult {
   document: SettingsSearchDocument;
@@ -156,9 +158,36 @@ export default function SearchPage() {
   const query = useSearchQuery();
   const contextMenuAvailable = useContextMenuAvailability() === "available";
 
-  const documents = useMemo(
+  const floorpDocuments = useMemo(
     () => buildSearchDocuments(i18n),
     [i18n, i18n.language],
+  );
+  const [firefoxDocuments, setFirefoxDocuments] = useState<
+    SettingsSearchDocument[]
+  >([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    rpc.getFirefoxSettingsSearchCatalog()
+      .then((entries) => {
+        if (!cancelled) {
+          setFirefoxDocuments(buildFirefoxSettingsSearchDocuments(entries));
+        }
+      })
+      .catch((error) => {
+        console.error(
+          "[SettingsSearch] Failed to load Firefox settings",
+          error,
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const documents = useMemo(
+    () => [...floorpDocuments, ...firefoxDocuments],
+    [floorpDocuments, firefoxDocuments],
   );
 
   const results = useMemo(
@@ -166,6 +195,7 @@ export default function SearchPage() {
       buildSearchResults(
         documents.filter((document) =>
           contextMenuAvailable ||
+          document.source === "firefox" ||
           document.route.split("?")[0] !== CONTEXT_MENU_SETTINGS_ROUTE
         ),
         query,
@@ -213,6 +243,82 @@ export default function SearchPage() {
                   title: document.title,
                 });
 
+                const card = (
+                  <Card className="transition-colors group-hover:border-primary/40 group-hover:bg-base-200/60">
+                    <CardHeader className="flex flex-row items-center gap-3">
+                      {Icon
+                        ? (
+                          <Icon
+                            className="size-5 text-primary/80"
+                            aria-hidden
+                          />
+                        )
+                        : null}
+                      <CardTitle className="flex-1 text-base md:text-lg">
+                        {highlightText(document.title, hasQuery ? query : "")}
+                      </CardTitle>
+                      {document.source === "firefox" && (
+                        <span className="rounded-full border border-base-content/15 px-2 py-0.5 text-xs text-base-content/60">
+                          {t("pages.search.firefoxSettingsSource")}
+                        </span>
+                      )}
+                      <ArrowUpRight
+                        className="size-4 text-base-content/60"
+                        aria-hidden
+                      />
+                    </CardHeader>
+                    {(snippet || (!hasQuery && document.preview)) && (
+                      <CardContent className="space-y-2 text-sm text-base-content/70">
+                        {hasQuery && matchSource === "body"
+                          ? (
+                            <div className="space-y-1">
+                              <p className="text-xs font-medium uppercase tracking-wide text-base-content/50">
+                                {t("pages.search.matchedText")}
+                              </p>
+                              <p className="text-sm text-base-content/80">
+                                {highlightText(snippet, query)}
+                              </p>
+                            </div>
+                          )
+                          : snippet
+                          ? (
+                            <p>
+                              {highlightText(snippet, hasQuery ? query : "")}
+                            </p>
+                          )
+                          : null}
+                      </CardContent>
+                    )}
+                  </Card>
+                );
+
+                if (document.firefoxSettings) {
+                  return (
+                    <button
+                      key={document.id}
+                      type="button"
+                      aria-label={openLabel}
+                      className={cn(
+                        "group block w-full text-left focus:outline-none focus-visible:ring-2",
+                        "focus-visible:ring-primary/60 focus-visible:ring-offset-2 rounded-lg",
+                      )}
+                      onClick={() => {
+                        rpc.openFirefoxSettings(
+                          document.firefoxSettings!.paneId,
+                          document.firefoxSettings!.groupId,
+                        ).catch((error) => {
+                          console.error(
+                            "[SettingsSearch] Failed to open Firefox settings",
+                            error,
+                          );
+                        });
+                      }}
+                    >
+                      {card}
+                    </button>
+                  );
+                }
+
                 return (
                   <Link
                     key={document.id}
@@ -223,47 +329,7 @@ export default function SearchPage() {
                       "focus-visible:ring-primary/60 focus-visible:ring-offset-2 rounded-lg",
                     )}
                   >
-                    <Card className="transition-colors group-hover:border-primary/40 group-hover:bg-base-200/60">
-                      <CardHeader className="flex flex-row items-center gap-3">
-                        {Icon
-                          ? (
-                            <Icon
-                              className="size-5 text-primary/80"
-                              aria-hidden
-                            />
-                          )
-                          : null}
-                        <CardTitle className="flex-1 text-base md:text-lg">
-                          {highlightText(document.title, hasQuery ? query : "")}
-                        </CardTitle>
-                        <ArrowUpRight
-                          className="size-4 text-base-content/60"
-                          aria-hidden
-                        />
-                      </CardHeader>
-                      {(snippet || (!hasQuery && document.preview)) && (
-                        <CardContent className="space-y-2 text-sm text-base-content/70">
-                          {hasQuery && matchSource === "body"
-                            ? (
-                              <div className="space-y-1">
-                                <p className="text-xs font-medium uppercase tracking-wide text-base-content/50">
-                                  {t("pages.search.matchedText")}
-                                </p>
-                                <p className="text-sm text-base-content/80">
-                                  {highlightText(snippet, query)}
-                                </p>
-                              </div>
-                            )
-                            : snippet
-                            ? (
-                              <p>
-                                {highlightText(snippet, hasQuery ? query : "")}
-                              </p>
-                            )
-                            : null}
-                        </CardContent>
-                      )}
-                    </Card>
+                    {card}
                   </Link>
                 );
               })}

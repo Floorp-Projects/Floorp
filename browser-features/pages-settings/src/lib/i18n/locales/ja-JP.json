@@ -40,7 +40,8 @@
         "search": {
             "title": "設定を検索",
             "resultsFor": "[{{query}}] の検索結果",
-            "searchResultsDescription": "[{{query}}] の検索結果です。 {{productName}} の設定のみ表示されます。 Firefox の設定は含まれません。",
+            "firefoxSettingsSource": "Firefox 設定",
+            "searchResultsDescription": "[{{query}}] の検索結果です。 {{productName}} の設定と Firefox の設定を検索します。",
             "noResults": "何も見つかりませんでした",
             "open": "[{{title}}] を開く",
             "matchedText": "一致したテキスト",
@@ -498,11 +499,12 @@
     "search": {
         "title": "設定を検索",
         "resultsFor": "[{{query}}] の検索結果",
+        "firefoxSettingsSource": "Firefox 設定",
         "noResults": "何も見つかりませんでした",
         "open": "[{{title}}] を開く",
         "matchedText": "一致したテキスト",
         "results": "検索結果",
-        "searchResultsDescription": "[{{query}}] の検索結果です。 {{productName}} の設定のみ表示されます。 Firefox の設定は含まれません。"
+        "searchResultsDescription": "[{{query}}] の検索結果です。 {{productName}} の設定と Firefox の設定を検索します。"
     },
     "panelSidebar": {
         "overlay": "ページの上に重ねて表示",

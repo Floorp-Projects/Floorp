@@ -2,6 +2,7 @@
 import type { Experiment } from "../modules/experiments/types.ts";
 import type { AppLifecycleSettings } from "#libs/pwa/appLifecycleTypes.ts";
 import type { ContextMenuCatalogSnapshot } from "#features-chrome/common/context-menu/types.ts";
+import type { FirefoxSettingsSearchEntry } from "./firefox-settings-search/types.ts";
 
 export interface PrefGetParams {
   prefName: string;
@@ -56,6 +57,8 @@ export interface AvailableExperiment {
 
 export interface NRSettingsParentFunctions {
   getWebAppLifecycleSettings(): Promise<AppLifecycleSettings>;
+  getFirefoxSettingsSearchCatalog(): Promise<FirefoxSettingsSearchEntry[]>;
+  openFirefoxSettings(paneId: string, groupId?: string): Promise<boolean>;
   getBoolPref(prefName: string): Promise<boolean | null>;
   getIntPref(prefName: string): Promise<number | null>;
   getStringPref(prefName: string): Promise<string | null>;

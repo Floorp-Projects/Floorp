@@ -51,6 +51,8 @@ import type {
 } from "../common/notes-storage-types.ts";
 import { HUB_DEV_PAGES } from "#libs/shared/dev-ports/defines.ts";
 import { launchDevPorts } from "../common/dev-port-offset.ts";
+import { getFirefoxSettingsSearchCatalog } from "../common/firefox-settings-search/catalog.ts";
+import type { FirefoxLocalizationConstructor } from "../common/firefox-settings-search/types.ts";
 
 /** Launch-local dev port resolver (FDH Gate 2 task 2-B): resolves the
  * table names to the ports this launch actually uses (offset-aware). */
@@ -70,6 +72,32 @@ const { ContextMenuCatalogService } = ChromeUtils.importESModule(
 const { FloorpNotesStorage } = ChromeUtils.importESModule(
   "resource://noraneko/modules/notes/FloorpNotesStorage.sys.mjs",
 ) as { FloorpNotesStorage: NotesStorageService };
+
+type FirefoxBrowserWindow = Window & {
+  Localization?: FirefoxLocalizationConstructor;
+  openPreferences?: (
+    paneId?: string,
+    extraArgs?: { urlParams?: Record<string, string> },
+  ) => void;
+};
+
+function browserWindowForActor(
+  actor: NRSettingsParent,
+): FirefoxBrowserWindow | null {
+  const topChromeWindow = actor.browsingContext?.topChromeWindow as
+    | FirefoxBrowserWindow
+    | undefined;
+  if (topChromeWindow) return topChromeWindow;
+  const browser = actor.browsingContext?.top?.embedderElement;
+  return (browser?.ownerDocument?.defaultView as
+    | FirefoxBrowserWindow
+    | undefined) ??
+    null;
+}
+
+function validFirefoxSettingsTargetPart(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(value);
+}
 
 export class NRSettingsParent extends JSWindowActorParent {
   constructor() {
@@ -129,6 +157,27 @@ export class NRSettingsParent extends JSWindowActorParent {
         );
         NativeAppRuntime.isAvailable();
         return AppLifecycle.getSettings();
+      }
+      case "getFirefoxSettingsSearchCatalog": {
+        const win = browserWindowForActor(this);
+        if (!win?.Localization) return [];
+        return getFirefoxSettingsSearchCatalog(win.Localization);
+      }
+      case "openFirefoxSettings": {
+        const paneId = validFirefoxSettingsTargetPart(data?.paneId)
+          ? data.paneId
+          : null;
+        const groupId = validFirefoxSettingsTargetPart(data?.groupId)
+          ? data.groupId
+          : undefined;
+        const win = browserWindowForActor(this);
+        if (!paneId || typeof win?.openPreferences !== "function") {
+          return false;
+        }
+        win.openPreferences(paneId, {
+          urlParams: groupId ? { floorpSettingGroup: groupId } : undefined,
+        });
+        return true;
       }
       case "getBoolPref": {
         const name = data && typeof data.name === "string" ? data.name : null;

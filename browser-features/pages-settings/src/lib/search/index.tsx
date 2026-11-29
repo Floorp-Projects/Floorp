@@ -1,6 +1,7 @@
 import type { i18n as I18nInstance } from "i18next";
 import type { SectionDefinition, SettingsSearchDocument } from "./types.ts";
 import { SETTING_FIELDS } from "./fields.ts";
+import type { FirefoxSettingsSearchEntry } from "../../../../modules/common/firefox-settings-search/types.ts";
 export type { SettingsSearchDocument } from "./types.ts";
 import {
   AppWindow,
@@ -16,6 +17,7 @@ import {
   MousePointer,
   PanelLeft,
   PencilRuler,
+  SlidersHorizontal,
   Sparkles,
   UserRoundPen,
 } from "lucide-react";
@@ -265,6 +267,33 @@ export function buildSearchDocuments(
       preview,
       normalizedTitle: normalizeSearchText(title),
       normalizedText: normalizeSearchText(textContent),
+      source: "floorp",
     } satisfies SettingsSearchDocument;
   });
+}
+
+export function buildFirefoxSettingsSearchDocuments(
+  entries: FirefoxSettingsSearchEntry[],
+): SettingsSearchDocument[] {
+  return entries.map((entry) => ({
+    id: entry.id,
+    route: `firefox-settings:${entry.paneId}${
+      entry.groupId ? `:${entry.groupId}` : ""
+    }`,
+    title: entry.title,
+    icon: SlidersHorizontal,
+    priority: entry.kind === "pane" ? 68 : 74,
+    textContent: entry.textContent,
+    preview:
+      (entry.kind === "group"
+        ? `${entry.paneTitle}: ${entry.preview}`
+        : entry.preview).slice(0, PREVIEW_LENGTH),
+    normalizedTitle: normalizeSearchText(entry.title),
+    normalizedText: normalizeSearchText(entry.textContent),
+    source: "firefox",
+    firefoxSettings: {
+      paneId: entry.paneId,
+      ...(entry.groupId ? { groupId: entry.groupId } : {}),
+    },
+  }));
 }
