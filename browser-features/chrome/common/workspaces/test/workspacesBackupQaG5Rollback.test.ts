@@ -32,7 +32,7 @@ type BackupTestWindow = TestWindow & {
 
 interface SessionStoreApi {
   getTabState(tab: XULElement): string;
-  setTabState(tab: XULElement, state: string): void;
+  setTabState(tab: XULElement, state: string | Record<string, unknown>): void;
   readonly promiseInitialized: Promise<void>;
 }
 
@@ -320,8 +320,9 @@ async function testI01SetTabStateFailureRollsBack(): Promise<void> {
     const undo = shadow(
       SessionStore,
       "setTabState",
-      (tab: XULElement, state: string) => {
-        if (state.includes(s.capturedUrls[1])) {
+      (tab: XULElement, state: string | Record<string, unknown>) => {
+        // Gecko also passes objects when initializing lazy tabs internally.
+        if (typeof state === "string" && state.includes(s.capturedUrls[1])) {
           injected++;
           throw new Error("qa-g5 injected setTabState failure");
         }
@@ -513,8 +514,8 @@ async function testI04OtherWindowEditSurvivesRollback(): Promise<void> {
       const undo = shadow(
         SessionStore,
         "setTabState",
-        (tab: XULElement, state: string) => {
-          if (state.includes(s.capturedUrls[2])) {
+        (tab: XULElement, state: string | Record<string, unknown>) => {
+          if (typeof state === "string" && state.includes(s.capturedUrls[2])) {
             // Runs synchronously inside the restore, before the rollback.
             createdInOther = otherFuncs.createNoNameWorkspace();
             throw new Error("qa-g5 injected setTabState failure");
