@@ -35,6 +35,9 @@ function staticValue(node: ts.Expression): StaticValue {
   if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
     return node.text;
   }
+  if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+    return `__dynamic__:${node.getText()}`;
+  }
   if (ts.isNumericLiteral(node)) return Number(node.text);
   if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
   if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
@@ -183,7 +186,9 @@ for (const [paneId, paneValue] of Object.entries(configPanes)) {
       textL10nIds: [...textIds].sort(),
     });
   }
-  if (!groups.length) continue;
+  const visibility = typeof pane.visible === "string" ? pane.visible : "";
+  if (visibility.includes("NimbusFeatures")) continue;
+  if (!groups.length && pane.groupIds.length === 0) continue;
   panes.push({
     id: paneId,
     l10nId: pane.l10nId,

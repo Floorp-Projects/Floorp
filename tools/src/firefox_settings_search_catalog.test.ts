@@ -24,7 +24,6 @@ Deno.test("Firefox settings search catalog has safe unique targets", () => {
   for (const pane of FIREFOX_SETTINGS_SEARCH_DATA.panes) {
     assert(/^[A-Za-z0-9_-]+$/.test(pane.id), `unsafe pane id: ${pane.id}`);
     assert(pane.l10nId.length > 0, `missing pane l10nId: ${pane.id}`);
-    assert(pane.groups.length > 0, `pane has no groups: ${pane.id}`);
     for (const group of pane.groups) {
       groupCount += 1;
       assert(/^[A-Za-z0-9_-]+$/.test(group.id), `unsafe group id: ${group.id}`);
@@ -36,4 +35,10 @@ Deno.test("Firefox settings search catalog has safe unique targets", () => {
     }
   }
   assert(groupCount > 0, "catalog has no groups");
+  for (const paneId of ["home", "ai", "experimental"]) {
+    assert(
+      FIREFOX_SETTINGS_SEARCH_DATA.panes.some((pane) => pane.id === paneId),
+      `missing major settings category: ${paneId}`,
+    );
+  }
 });

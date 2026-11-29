@@ -195,6 +195,11 @@ export const FIREFOX_SETTINGS_SEARCH_DATA = {
       ]
     },
     {
+      "id": "ai",
+      "l10nId": "preferences-ai-controls-header3",
+      "groups": []
+    },
+    {
       "id": "downloads",
       "l10nId": "pane-downloads3",
       "groups": [
@@ -416,6 +421,11 @@ export const FIREFOX_SETTINGS_SEARCH_DATA = {
       ]
     },
     {
+      "id": "experimental",
+      "l10nId": "settings-pane-labs-header",
+      "groups": []
+    },
+    {
       "id": "history",
       "l10nId": "history-header2",
       "parent": "privacy",
@@ -449,6 +459,11 @@ export const FIREFOX_SETTINGS_SEARCH_DATA = {
           ]
         }
       ]
+    },
+    {
+      "id": "home",
+      "l10nId": "home-section",
+      "groups": []
     },
     {
       "id": "languages",
@@ -494,6 +509,30 @@ export const FIREFOX_SETTINGS_SEARCH_DATA = {
           ]
         }
       ]
+    },
+    {
+      "id": "manageAddresses",
+      "l10nId": "autofill-addresses-manage-addresses-title",
+      "parent": "passwordsAutofill",
+      "groups": []
+    },
+    {
+      "id": "managePersonalInfo",
+      "l10nId": "autofill-personal-info-manage-title",
+      "parent": "passwordsAutofill",
+      "groups": []
+    },
+    {
+      "id": "manageMemories",
+      "l10nId": "ai-window-manage-memories-header",
+      "parent": "personalizeSmartWindow",
+      "groups": []
+    },
+    {
+      "id": "managePayments",
+      "l10nId": "autofill-payment-methods-manage-payments-title",
+      "parent": "passwordsAutofill",
+      "groups": []
     },
     {
       "id": "profiles",
