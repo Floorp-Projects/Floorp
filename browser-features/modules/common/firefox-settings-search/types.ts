@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 /** Localized Firefox settings entry exposed to Floorp Hub search. */
 export interface FirefoxSettingsSearchEntry {
   /** Stable search result identifier. */

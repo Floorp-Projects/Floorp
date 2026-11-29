@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 import { FIREFOX_SETTINGS_SEARCH_DATA } from "./catalog-data.ts";
 import type {
   FirefoxL10nMessage,
