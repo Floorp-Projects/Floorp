@@ -1,7 +1,7 @@
 # QA matrix: workspaces / tab backup v2
 #
-# Source spec と対象ビルドの経緯は .agents/qa/harness.md §9「既知事項」を参照。
-# 対象ブランチは下の target.branch(リリースごとに更新するデータ)。
+# 特定リリースに依存する情報(対象ブランチ・検証ビルド・出典文書)はここに書かない。
+# 対象ビルドに機能があるかは下の target.featureCheck で起動後に判定する。
 #
 # tier:       L0 unit / L1 state / L2 functional / L3 device / L4 nonfunctional
 # automation: auto(完全自動) / semi(setupに特別な仕掛け) / manual(人間の目or実機)
@@ -10,8 +10,12 @@
 area: workspaces-backup
 title: Workspace / tab backup v2(データ損失・プライバシー最優先)
 target:
-  branch: devin/release-12.21.3
-  note: このブランチ以降のビルドでのみ機能が存在する。起動後に機能の存在を確認してから実施すること
+  featureCheck:
+    # どれか 1 つで存在を確認できればよい。どれも確認できなければ全項目 blocked
+    - about:hub#/features/backup を開き、ax-tree に backup 設定 UI が描画されること
+    - "dev/stage: ビルド元 worktree に browser-features/chrome/common/workspaces/utils/workspaces-backup-service.ts が存在すること"
+    - auto backup 有効時に <profile>/workspaces/backup/ に backup-*.jsonlz4 が生成されること
+  note: floorp.workspaces.backup.config には既定値が無く、設定を保存するまで prefs.js にも pref API にも現れない。pref が無いことは機能が無い根拠にならない
 code:
   service: browser-features/chrome/common/workspaces/utils/workspaces-backup-service.ts
   controller: browser-features/chrome/common/workspaces/utils/workspaces-backup-controller.ts

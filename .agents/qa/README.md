@@ -38,8 +38,9 @@ Floorp の全機能を包括的に QA するための skill + matrix + harness �
 
 1. **matrix を書く**: `.agents/qa/matrix/<area>.yaml`。
    `workspaces-backup.yaml` をテンプレートに、項目ごとに
-   `id / spec / tier / automation / approach / priority` を定義する。
-   spec は QA 候補ドキュメント(リリースごとに作るもの。12.21.3 での出典は harness.md §9)や
+   `id / spec / tier / automation / approach / priority` と、機能の有無を判定する
+   `target.featureCheck` を定義する(特定リリースのブランチ名や版は書かない)。
+   spec はリリースごとの QA 候補ドキュメントや
    機能の実装仕様から転記し、approach は harness のティアでどう検証するかを具体化する
 2. **skill を書く**: `.agents/skills/floorp-qa-<area>/SKILL.md`。
    `floorp-qa-workspaces-backup` をコピーし、matrix パスと領域固有の前提確認を差し替える
@@ -53,7 +54,7 @@ Floorp の全機能を包括的に QA するための skill + matrix + harness �
 | workspaces-backup | ✅ 作成済み | L1/L2 |
 | tab-unload (B: Auto Unload/memory) | 未 | L1 中心 |
 | pwa-ssb (C: PWA/SSB/OS integration) | 未 | L2/L3 |
-| runtime-os (D: Firefox 161/OS 個別) | 未 | L3 中心 |
+| runtime-os (D: Firefox ランタイム/OS 個別) | 未 | L3 中心 |
 | design-tabbar (E: デザイン/vertical tabs) | 未 | L2/L4 |
 | split-view (F) | 未 | L2 |
 | sidebar-panel (G: sidebar/web panel/PiP) | 未 | L2 |

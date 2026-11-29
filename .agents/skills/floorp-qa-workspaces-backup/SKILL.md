@@ -52,15 +52,13 @@ QA 対象ビルドが別 worktree の場合でも、ツールはメイン checko
 
 ### 0. 前提確認(最重要 — ここで間違えると全無駄)
 
-- backup 機能は matrix の `target.branch` 以降のビルドにのみ存在する
-  (リリースごとの経緯は harness.md §9)。対象ビルドが正しいことを最初に確認する:
+- backup 機能はこの機能を含むビルドにしか存在しない。対象ビルドが正しいことを最初に確認する:
   - 利用可能なビルドを調べる: `git worktree list` の worktree、
-    `_dist` の成果物、対象ブランチの GitHub validation package artifact
+    `_dist` の成果物、release ブランチの GitHub validation package artifact
   - qa-drive は macOS / Linux のみ対応。Windows しかない場合は blocked とする
   - dev worktree なら `deno task dev-tool start` で Marionette つき起動
   - packaged/staged ビルドなら qa-drive launch
-  - 起動後、backup 機能の存在を必ず確認: prefs.js に
-    `floorp.workspaces.backup` 系 pref があるか、`about:hub#/features/backup` が開けるか
+  - 起動後、matrix の `target.featureCheck` で backup 機能の存在を必ず確認する
 - 機能が存在しないビルドしかない場合: **全項目 blocked として記録し、
   理由を明確に書いて終了する。推測で検証したことにしない。**
 
