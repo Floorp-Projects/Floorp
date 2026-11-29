@@ -35,26 +35,24 @@
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  width: min(
-    calc(100% - 32px),
-    var(--visual-choice-card-illustration-max-width)
-  );
+  width: 100%;
   margin-inline: auto;
   margin-block-end: calc(var(--visual-choice-card-sink) * -1);
-  overflow: hidden;
-  border-radius: var(--visual-choice-card-illustration-radius);
-  filter: drop-shadow(0 3px 5px rgb(0 0 0 / 0.07));
   transform: translateY(0);
   transition: transform 160ms ease-out;
   pointer-events: none;
 }
 .illustrationFrame :where(img, svg) {
   display: block;
-  width: 100%;
+  width: auto;
   height: auto;
+  max-width: min(
+    calc(100% - 32px),
+    var(--visual-choice-card-illustration-max-width)
+  );
   max-height: var(--visual-choice-card-illustration-max-height);
-  object-fit: contain;
-  object-position: center bottom;
+  border-radius: var(--visual-choice-card-illustration-radius);
+  filter: drop-shadow(0 3px 5px rgb(0 0 0 / 0.07));
 }
 .label {
   position: relative;
@@ -110,15 +108,15 @@
 .card:hover .illustrationFrame {
   transform: translateY(calc(var(--visual-choice-card-hover-lift) * -1));
 }
-.card:has(input:focus-visible) {
+.card:has(:focus-visible) {
   outline: 3px solid var(--floorp-action);
   outline-offset: 4px;
 }
-.card:has(input:disabled) {
+.card:has(:disabled) {
   cursor: default;
 }
-.card:has(input:disabled) .illustrationFrame,
-.card:has(input:disabled):hover .illustrationFrame {
+.card:has(:disabled) .illustrationFrame,
+.card:has(:disabled):hover .illustrationFrame {
   transform: none;
 }
 @media (prefers-reduced-motion: reduce) {
