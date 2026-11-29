@@ -1,0 +1,509 @@
+// SPDX-License-Identifier: MPL-2.0
+
+import {
+  evaluateTargeting,
+  isAllowedActionUrl,
+  markHistoryField,
+  parseHistory,
+  recordImpression,
+  resolveContent,
+  shouldShowWithHistory,
+  validateNotificationFeed,
+} from "./notification-utils.ts";
+import type {
+  RemoteNotification,
+  RemoteNotificationButton,
+  RemoteNotificationFeed,
+  RemoteNotificationHistory,
+  RemoteNotificationPrefType,
+} from "./types.ts";
+
+const { AppConstants } = ChromeUtils.importESModule(
+  "resource://gre/modules/AppConstants.sys.mjs",
+);
+const { NoranekoConstants } = ChromeUtils.importESModule(
+  "resource://noraneko/modules/NoranekoConstants.sys.mjs",
+);
+const { setTimeout, clearTimeout } = ChromeUtils.importESModule(
+  "resource://gre/modules/Timer.sys.mjs",
+);
+
+const FEED_URL_PREF = "floorp.notifications.feedUrl";
+const ENABLED_PREF = "floorp.notifications.enabled";
+const HISTORY_PREF = "floorp.notifications.history.v1";
+const LAST_CHECK_PREF = "floorp.notifications.lastCheck";
+const INITIAL_DELAY_PREF = "floorp.notifications.initialDelayMs";
+const INTERVAL_PREF = "floorp.notifications.intervalHours";
+const DEFAULT_FEED_URL =
+  "https://updates.floorp.app/notifications/v1/notifications.json";
+const CACHE_FILE = "floorp-remote-notifications-cache-v1.json";
+const NOTIFICATION_VALUE_PREFIX = "floorp-remote-notification:";
+
+interface NotificationMessage {
+  close: () => void;
+}
+
+interface NotificationBoxLike {
+  PRIORITY_INFO_MEDIUM: number;
+  PRIORITY_WARNING_MEDIUM: number;
+  PRIORITY_CRITICAL_MEDIUM: number;
+  getNotificationWithValue: (value: string) => NotificationMessage | null;
+  appendNotification: (
+    value: string,
+    details: {
+      label: string;
+      priority: number;
+      eventCallback: (event: string) => void;
+    },
+    buttons: Array<{
+      label: string;
+      callback: () => boolean;
+    }>,
+  ) => Promise<unknown>;
+}
+
+type RemoteNotificationWindow = Window & {
+  gNotificationBox?: NotificationBoxLike;
+  openTrustedLinkIn?: (
+    url: string,
+    where: string,
+    options: {
+      triggeringPrincipal: unknown;
+      relatedToCurrent: boolean;
+      allowInheritPrincipal: boolean;
+    },
+  ) => void;
+};
+
+interface CachedPayload {
+  payloadText: string;
+  fetchedAt: string;
+}
+
+let initialized = false;
+let observerInstalled = false;
+let checkRunning = false;
+let activeNotifications: RemoteNotification[] = [];
+const presentingIds = new Set<string>();
+let usesProtonCustomTheme = false;
+
+function prefString(name: string, fallback: string): string {
+  try {
+    return Services.prefs.getStringPref(name, fallback);
+  } catch {
+    return fallback;
+  }
+}
+
+function prefBool(name: string, fallback: boolean): boolean {
+  try {
+    return Services.prefs.getBoolPref(name, fallback);
+  } catch {
+    return fallback;
+  }
+}
+
+function prefInt(name: string, fallback: number): number {
+  try {
+    return Services.prefs.getIntPref(name, fallback);
+  } catch {
+    return fallback;
+  }
+}
+
+function loadHistory(): RemoteNotificationHistory {
+  return parseHistory(prefString(HISTORY_PREF, ""));
+}
+
+function saveHistory(history: RemoteNotificationHistory): void {
+  try {
+    const entries = Object.entries(history)
+      .sort((a, b) => b[1].lastShownAt.localeCompare(a[1].lastShownAt))
+      .slice(0, 100);
+    Services.prefs.setStringPref(
+      HISTORY_PREF,
+      JSON.stringify(Object.fromEntries(entries)),
+    );
+  } catch (error) {
+    console.error("[FloorpRemoteNotifications] failed to save history", error);
+  }
+}
+
+function cachePath(): string {
+  return PathUtils.join(
+    Services.dirsvc.get("ProfD", Ci.nsIFile).path,
+    CACHE_FILE,
+  );
+}
+
+async function writeCache(payloadText: string): Promise<void> {
+  try {
+    const cached: CachedPayload = {
+      payloadText,
+      fetchedAt: new Date().toISOString(),
+    };
+    await IOUtils.writeUTF8(cachePath(), JSON.stringify(cached));
+  } catch (error) {
+    console.error("[FloorpRemoteNotifications] failed to write cache", error);
+  }
+}
+
+async function readCache(): Promise<CachedPayload | null> {
+  try {
+    if (!await IOUtils.exists(cachePath())) return null;
+    const parsed = JSON.parse(await IOUtils.readUTF8(cachePath())) as Partial<
+      CachedPayload
+    >;
+    if (typeof parsed.payloadText !== "string") return null;
+    return {
+      payloadText: parsed.payloadText,
+      fetchedAt: typeof parsed.fetchedAt === "string" ? parsed.fetchedAt : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchText(url: string, timeoutMs: number): Promise<string> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, {
+      cache: "no-store",
+      signal: controller.signal,
+      credentials: "omit",
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await response.text();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function usableFeedUrl(urlText: string): boolean {
+  try {
+    const url = new URL(urlText);
+    if (url.protocol === "https:") return true;
+    const startupMode = prefString("nora.startup.mode", "");
+    return (startupMode === "dev" || startupMode === "test") &&
+      (url.protocol === "http:") &&
+      ["localhost", "127.0.0.1"].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function parseFeed(payloadText: string): RemoteNotificationFeed | null {
+  try {
+    return validateNotificationFeed(JSON.parse(payloadText));
+  } catch {
+    return null;
+  }
+}
+
+async function fetchValidatedFeed(
+  feedUrl: string,
+): Promise<RemoteNotificationFeed> {
+  const payloadText = await fetchText(feedUrl, 8000);
+  const feed = parseFeed(payloadText);
+  if (!feed) {
+    throw new Error("feed validation failed");
+  }
+  await writeCache(payloadText);
+  return feed;
+}
+
+async function loadVerifiedFeed(): Promise<RemoteNotificationFeed | null> {
+  const feedUrl = prefString(FEED_URL_PREF, DEFAULT_FEED_URL);
+  if (!usableFeedUrl(feedUrl)) {
+    console.error(
+      "[FloorpRemoteNotifications] feed URL is not allowed",
+      feedUrl,
+    );
+    return null;
+  }
+  try {
+    return await fetchValidatedFeed(feedUrl);
+  } catch (error) {
+    console.warn(
+      "[FloorpRemoteNotifications] remote fetch failed; trying cache",
+      error,
+    );
+  }
+  const cached = await readCache();
+  if (!cached) return null;
+  const cachedFeed = parseFeed(cached.payloadText);
+  if (!cachedFeed) {
+    console.warn(
+      "[FloorpRemoteNotifications] cached payload failed validation",
+    );
+  }
+  return cachedFeed;
+}
+
+function readPrefValue(
+  name: string,
+  type: RemoteNotificationPrefType,
+): unknown {
+  try {
+    switch (type) {
+      case "bool":
+        return Services.prefs.getBoolPref(name);
+      case "int":
+        return Services.prefs.getIntPref(name);
+      case "string":
+        return Services.prefs.getStringPref(name);
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+function currentDesignInterface(): string | null {
+  try {
+    const parsed = JSON.parse(
+      prefString("floorp.design.configs", ""),
+    ) as unknown;
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const globalConfigs = (parsed as Record<string, unknown>).globalConfigs;
+    if (typeof globalConfigs !== "object" || globalConfigs === null) {
+      return null;
+    }
+    const value = (globalConfigs as Record<string, unknown>).userInterface;
+    return typeof value === "string" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+async function detectProtonCustomTheme(): Promise<boolean> {
+  const design = currentDesignInterface();
+  if (design && ["lepton", "photon", "protonfix"].includes(design)) return true;
+  try {
+    const profileDir = Services.dirsvc.get("ProfD", Ci.nsIFile).path;
+    const chromeDir = PathUtils.join(profileDir, "chrome");
+    if (await IOUtils.exists(PathUtils.join(chromeDir, "firefox-ui-fix"))) {
+      return true;
+    }
+    const userChromePath = PathUtils.join(chromeDir, "userChrome.css");
+    if (!await IOUtils.exists(userChromePath)) return false;
+    const userChrome = await IOUtils.readUTF8(userChromePath);
+    return /firefox-ui-fix|lepton|photon/i.test(userChrome);
+  } catch (error) {
+    console.warn(
+      "[FloorpRemoteNotifications] custom theme detection failed",
+      error,
+    );
+    return false;
+  }
+}
+
+function currentLocales(): string[] {
+  try {
+    const locales = Services.locale.appLocalesAsBCP47;
+    return locales.length > 0 ? [...locales] : ["en-US"];
+  } catch {
+    return ["en-US"];
+  }
+}
+
+function matchingNotifications(now: Date): RemoteNotification[] {
+  const context = {
+    now,
+    appVersion: String(NoranekoConstants.version2),
+    firefoxVersion: AppConstants.MOZ_APP_VERSION,
+    os: Services.appinfo.OS,
+    locales: currentLocales(),
+    designInterface: currentDesignInterface(),
+    usesProtonCustomTheme,
+    getPref: readPrefValue,
+  };
+  const history = loadHistory();
+  return activeNotifications.filter((notification) =>
+    evaluateTargeting(notification, context) &&
+    shouldShowWithHistory(notification, history, now)
+  );
+}
+
+function priorityFor(
+  box: NotificationBoxLike,
+  notification: RemoteNotification,
+): number {
+  switch (notification.priority) {
+    case "critical":
+      return box.PRIORITY_CRITICAL_MEDIUM;
+    case "warning":
+      return box.PRIORITY_WARNING_MEDIUM;
+    case "info":
+      return box.PRIORITY_INFO_MEDIUM;
+  }
+}
+
+function markNotification(
+  notification: RemoteNotification,
+  field: "dismissedAt" | "actionedAt",
+): void {
+  saveHistory(markHistoryField(loadHistory(), notification, field, new Date()));
+}
+
+function openNotificationUrl(win: RemoteNotificationWindow, url: string): void {
+  if (!isAllowedActionUrl(url)) return;
+  if (typeof win.openTrustedLinkIn !== "function") return;
+  win.openTrustedLinkIn(url, "tab", {
+    triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+    relatedToCurrent: false,
+    allowInheritPrincipal: false,
+  });
+}
+
+async function presentInWindow(
+  win: RemoteNotificationWindow,
+  notification: RemoteNotification,
+): Promise<boolean> {
+  const box = win.gNotificationBox;
+  if (!box) return false;
+  const value = `${NOTIFICATION_VALUE_PREFIX}${notification.id}`;
+  if (box.getNotificationWithValue(value)) return true;
+  const content = resolveContent(notification, currentLocales());
+  if (!content) return false;
+  if (presentingIds.has(notification.id)) return false;
+  presentingIds.add(notification.id);
+  try {
+    const buttons = (content.buttons ?? []).slice(0, 2).map((
+      button: RemoteNotificationButton,
+    ) => ({
+      label: button.label,
+      callback: () => {
+        try {
+          markNotification(notification, "actionedAt");
+          openNotificationUrl(win, button.action.url);
+        } catch (error) {
+          console.error(
+            "[FloorpRemoteNotifications] button action failed",
+            error,
+          );
+        }
+        return false;
+      },
+    }));
+    await box.appendNotification(
+      value,
+      {
+        label: content.message,
+        priority: priorityFor(box, notification),
+        eventCallback: (event: string) => {
+          if (event === "dismissed") {
+            markNotification(notification, "dismissedAt");
+          }
+        },
+      },
+      buttons,
+    );
+    saveHistory(recordImpression(loadHistory(), notification, new Date()));
+    return true;
+  } catch (error) {
+    console.error(
+      "[FloorpRemoteNotifications] failed to present notification",
+      error,
+    );
+    return false;
+  } finally {
+    presentingIds.delete(notification.id);
+  }
+}
+
+function browserWindows(): RemoteNotificationWindow[] {
+  const result: RemoteNotificationWindow[] = [];
+  const enumerator = Services.wm.getEnumerator("navigator:browser");
+  while (enumerator.hasMoreElements()) {
+    result.push(enumerator.getNext() as RemoteNotificationWindow);
+  }
+  return result;
+}
+
+async function presentMatchingInWindow(
+  win: RemoteNotificationWindow,
+): Promise<void> {
+  if (win.closed) return;
+  const matches = matchingNotifications(new Date());
+  for (const notification of matches) {
+    await presentInWindow(win, notification);
+  }
+}
+
+function observeWindow(win: RemoteNotificationWindow): void {
+  const present = () => {
+    presentMatchingInWindow(win).catch((error) => {
+      console.error(
+        "[FloorpRemoteNotifications] window presentation failed",
+        error,
+      );
+    });
+  };
+  if (win.document.readyState === "loading") {
+    win.addEventListener("DOMContentLoaded", present, { once: true });
+  } else {
+    present();
+  }
+}
+
+function installWindowObserver(): void {
+  if (observerInstalled) return;
+  observerInstalled = true;
+  Services.obs.addObserver((subject) => {
+    observeWindow(subject as RemoteNotificationWindow);
+  }, "domwindowopened");
+  for (const win of browserWindows()) observeWindow(win);
+}
+
+async function waitForSessionStore(): Promise<void> {
+  try {
+    const { SessionStore } = ChromeUtils.importESModule(
+      "resource:///modules/sessionstore/SessionStore.sys.mjs",
+    );
+    await SessionStore.promiseInitialized;
+  } catch {
+    // SessionStore is absent in some embedding/test contexts; notifications can still run.
+  }
+}
+
+async function runCheck(): Promise<void> {
+  if (checkRunning || !prefBool(ENABLED_PREF, true)) return;
+  checkRunning = true;
+  try {
+    const feed = await loadVerifiedFeed();
+    if (!feed) return;
+    usesProtonCustomTheme = await detectProtonCustomTheme();
+    activeNotifications = feed.notifications;
+    Services.prefs.setStringPref(LAST_CHECK_PREF, new Date().toISOString());
+    for (const win of browserWindows()) await presentMatchingInWindow(win);
+  } catch (error) {
+    console.error("[FloorpRemoteNotifications] check failed", error);
+  } finally {
+    checkRunning = false;
+  }
+}
+
+function scheduleChecks(): void {
+  const initialDelay = Math.max(0, prefInt(INITIAL_DELAY_PREF, 2500));
+  const intervalHours = Math.max(1, prefInt(INTERVAL_PREF, 6));
+  const run = () => {
+    runCheck().finally(() => {
+      setTimeout(run, intervalHours * 60 * 60 * 1000);
+    });
+  };
+  setTimeout(run, initialDelay);
+}
+
+export const FloorpRemoteNotificationService = {
+  async init(): Promise<void> {
+    if (initialized) return;
+    initialized = true;
+    installWindowObserver();
+    await waitForSessionStore();
+    scheduleChecks();
+  },
+  checkNow(): Promise<void> {
+    return runCheck();
+  },
+} as const;
