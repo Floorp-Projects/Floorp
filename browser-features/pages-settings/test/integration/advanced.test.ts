@@ -89,20 +89,42 @@ export async function runAdvancedTests() {
     fn: async () => {
       await route("features/design", "#favicon-color");
       const control = element<HTMLInputElement>(
-        'input[name="design"][value="lepton"]',
+        'input[name="design"][value="fluerial"]',
       );
       const card = control.closest("label");
-      assert(card, "Lepton control is not inside a card label");
+      assert(card, "Fluerial control is not inside a card label");
+      assertEquals(
+        control.checked,
+        false,
+        "Surface click test must start from an unselected card",
+      );
       card.click();
       await pause();
       await until(
-        () => valueAt(DESIGN, "globalConfigs.userInterface") === "lepton",
+        () => valueAt(DESIGN, "globalConfigs.userInterface") === "fluerial",
         "Card surface selection did not save",
       );
       assertEquals(
         control.checked,
         true,
         "Card surface click did not check the radio control",
+      );
+
+      const original = element<HTMLInputElement>(
+        'input[name="design"][value="lepton"]',
+      );
+      const originalCard = original.closest("label");
+      assert(originalCard, "Lepton control is not inside a card label");
+      originalCard.click();
+      await pause();
+      await until(
+        () => valueAt(DESIGN, "globalConfigs.userInterface") === "lepton",
+        "Card surface selection did not restore",
+      );
+      assertEquals(
+        original.checked,
+        true,
+        "Card surface click did not restore the radio control",
       );
     },
   });
