@@ -579,6 +579,10 @@ export async function runPageTests() {
         );
         await i18n.changeLanguage(missingTranslationLocale);
         await pause(80);
+        await until(
+          () => document.body.textContent?.includes("Test tab and appearance"),
+          "Design page did not switch to the test translation",
+        );
         assertEquals(
           i18n.t("design.tabAndAppearance", {
             lng: missingTranslationLocale,
