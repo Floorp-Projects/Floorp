@@ -930,26 +930,31 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
         );
       }
       try {
-        // Remove only what this restore added instead of writing back a
-        // snapshot, so workspace edits other windows made meanwhile survive.
+        // Remove only what this restore added so concurrent edits survive.
         batch(() => {
-          setWorkspacesDataStore("data", (prev) => {
-            const temp = this.cloneWorkspaceMap(prev);
-            for (const id of createdWorkspaceIds) {
-              temp.delete(id);
-            }
-            return temp as unknown as TWorkspacesStoreData["data"];
-          });
+          const surviving = this.cloneWorkspaceMap(workspacesDataStore.data);
+          for (const id of createdWorkspaceIds) surviving.delete(id);
+
+          const order = [
+            ...new Set([
+              ...workspacesDataStore.order.filter((id) => surviving.has(id)),
+              ...surviving.keys(),
+            ]),
+          ];
           setWorkspacesDataStore(
-            "order",
-            (prev) => prev.filter((id) => !createdWorkspaceIds.has(id)),
+            "data",
+            () => surviving as unknown as TWorkspacesStoreData["data"],
           );
-          if (
-            createdWorkspaceIds.has(
-              workspacesDataStore.defaultID as TWorkspaceID,
-            )
-          ) {
-            setWorkspacesDataStore("defaultID", previousDefaultID);
+          setWorkspacesDataStore("order", () => order);
+
+          // Concurrent deletion may have removed every original workspace
+          // while the staged workspaces made the store appear nonempty.
+          const fallbackId = order[0] ?? this.createNoNameWorkspace();
+          if (!this.isWorkspaceID(workspacesDataStore.defaultID as string)) {
+            setWorkspacesDataStore(
+              "defaultID",
+              surviving.has(previousDefaultID) ? previousDefaultID : fallbackId,
+            );
           }
         });
       } catch (error) {
@@ -961,6 +966,8 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       try {
         if (previousCurrentID && this.isWorkspaceID(previousCurrentID)) {
           this.changeWorkspace(previousCurrentID);
+        } else if (!this.isWorkspaceID(selectedWorkspaceID() ?? "")) {
+          this.changeWorkspace(workspacesDataStore.defaultID as TWorkspaceID);
         }
       } catch (error) {
         console.error(
