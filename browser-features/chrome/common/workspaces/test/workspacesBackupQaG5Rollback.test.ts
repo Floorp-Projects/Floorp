@@ -348,17 +348,22 @@ async function testI01SetTabStateFailureRollsBack(): Promise<void> {
   });
 }
 
-// I-05: gBrowser.addTab throws for the second restored tab.
-async function testI05AddTabFailureRollsBack(): Promise<void> {
+// I-05: gBrowser.addTab fails for the second restored tab.
+async function testI05AddTabFailureRollsBack(
+  failure: "throw" | "null",
+): Promise<void> {
   await runScenario(async (s) => {
     const gBrowser = s.win.gBrowser as unknown as {
-      addTab(url: string, options: object): XULElement;
+      addTab(url: string, options: object): XULElement | null;
     };
     const original = gBrowser.addTab.bind(gBrowser);
     let calls = 0;
     const undo = shadow(gBrowser, "addTab", (url: string, options: object) => {
       calls++;
-      if (calls === 2) throw new Error("qa-g5 injected addTab failure");
+      if (calls === 2) {
+        if (failure === "null") return null;
+        throw new Error("qa-g5 injected addTab failure");
+      }
       return original(url, options);
     });
     let result;
@@ -646,7 +651,11 @@ export async function runAllTests(): Promise<void> {
     },
     {
       name: "I-05 addTab failure rolls back",
-      fn: testI05AddTabFailureRollsBack,
+      fn: () => testI05AddTabFailureRollsBack("throw"),
+    },
+    {
+      name: "I-05 addTab returns null and rolls back",
+      fn: () => testI05AddTabFailureRollsBack("null"),
     },
     {
       name: "I-06 restoreTabsIntoWindow throws",
