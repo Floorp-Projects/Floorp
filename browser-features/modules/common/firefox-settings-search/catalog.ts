@@ -142,7 +142,7 @@ async function resolveCatalog(
       title: paneTitle,
       paneId: pane.id,
       paneTitle,
-      textContent: uniqueStrings([paneTitle, ...groupTitles]).join(" "),
+      textContent: uniqueStrings(groupTitles).join(" "),
       preview: uniqueStrings(groupTitles).slice(0, 3).join(" / "),
     });
 
@@ -163,9 +163,7 @@ async function resolveCatalog(
         ...("subcategory" in group && typeof group.subcategory === "string"
           ? { subcategory: group.subcategory }
           : {}),
-        textContent: uniqueStrings([groupTitle, paneTitle, ...itemTexts]).join(
-          " ",
-        ),
+        textContent: uniqueStrings([...itemTexts, paneTitle]).join(" "),
         preview: uniqueStrings(itemTexts).slice(0, 3).join(" / "),
       });
     }
