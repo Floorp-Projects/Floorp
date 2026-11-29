@@ -3,11 +3,11 @@
   --visual-choice-card-illustration-radius: calc(
     var(--visual-choice-card-radius) * 0.75
   );
-  --visual-choice-card-illustration-height: 72px;
-  --visual-choice-card-illustration-max-width: 208px;
-  --visual-choice-card-sink: 12px;
+  --visual-choice-card-illustration-max-height: 72px;
+  --visual-choice-card-illustration-max-width: 184px;
+  --visual-choice-card-sink: 10px;
   --visual-choice-card-hover-lift: 3px;
-  --visual-choice-card-hit-padding: 6px;
+  --visual-choice-card-hit-padding: 8px;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -39,20 +39,22 @@
     calc(100% - 32px),
     var(--visual-choice-card-illustration-max-width)
   );
-  height: var(--visual-choice-card-illustration-height);
   margin-inline: auto;
   margin-block-end: calc(var(--visual-choice-card-sink) * -1);
+  overflow: hidden;
+  border-radius: var(--visual-choice-card-illustration-radius);
+  filter: drop-shadow(0 3px 5px rgb(0 0 0 / 0.07));
   transform: translateY(0);
   transition: transform 160ms ease-out;
   pointer-events: none;
 }
 .illustrationFrame :where(img, svg) {
+  display: block;
   width: 100%;
-  height: 100%;
+  height: auto;
+  max-height: var(--visual-choice-card-illustration-max-height);
   object-fit: contain;
   object-position: center bottom;
-  border-radius: var(--visual-choice-card-illustration-radius);
-  filter: drop-shadow(0 3px 5px rgb(0 0 0 / 0.07));
 }
 .label {
   position: relative;
