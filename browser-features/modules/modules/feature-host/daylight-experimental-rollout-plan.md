@@ -327,11 +327,12 @@ larger production versions out of scope:
    rolling pre-release tagging, update XML generation, and a documented rollback
    or stop-publish procedure. Do not reuse the production release workflow by
    weakening its default-branch or release-channel checks.
-4. **Daylight trust root.** Generate a Daylight-specific Ed25519 signing key
-   pair. Embed only the public key and policy in the browser. Keep the private
-   key out of source and artifact output, store it in the organization secret
-   store, and use it only from an approval-gated signing workflow. Production
-   release keys remain separate.
+4. **Daylight trust roots.** Generate separate Daylight-specific Ed25519 key
+   pairs for package signing and distribution-manifest signing. Embed only the
+   public keys and policies in the browser. Keep private keys out of source and
+   artifact output, store them in the organization secret store, and use each
+   only from its approval-gated workflow. Production release keys remain
+   separate.
 5. **Rotation and revocation floor for Daylight.** Dynamic production-grade key
    rotation/revocation can remain deferred, but Daylight needs a written floor:
    release-sequence high-water never decreases; compromised or superseded keys
@@ -481,9 +482,11 @@ Public Daylight needs all of the following:
 
 ## Milestones
 
-Each implementation milestone is one PR targeting `future`. None of these PRs
-should be opened until this plan is approved. Workflow and repository-setting
-changes described here are proposals only until explicitly approved.
+Each Floorp implementation milestone is one PR targeting `future`, except D5b,
+which is explicitly a separate Floorp-Updates PR. None of these PRs should be
+opened until this plan is approved; D5b additionally requires its own approval
+before a Floorp-Updates PR is opened. Workflow and repository-setting changes
+described here are proposals only until explicitly approved.
 
 ### D0 — Catch up and protect the integration base
 
@@ -542,10 +545,48 @@ extend package signing tooling/workflows to produce Daylight experimental
 packages with approval-gated private-key use. Do not use production trust roots
 or expose private keys in the repository.
 
+#### Package signing order and BuildID authority
+
+Signed package manifests carry `runtimeBuildIds`, and verification compares them
+with `Services.appinfo.appBuildID`. That runtime value comes from the Runtime
+artifact's `floorp-application.ini`. In the v2 `package.yml` path the input
+`expected_build_id` is authoritative: it is validated as a 14-digit UTC
+timestamp, checked against the Runtime workflow run creation time, and then
+checked exactly against `floorp-application.ini` before packaging.
+
+Therefore the signing order for bundled packages is fixed:
+
+1. build and validate all Runtime artifacts for every platform intended for the
+   Daylight wave;
+2. collect the exact authoritative Runtime BuildID and immutable Runtime
+   artifact identities/digests for those platforms;
+3. run the approval-gated Daylight package-signing workflow before Floorp
+   browser packaging, passing that exact BuildID as a signing input and writing
+   it into `runtimeBuildIds` without guessing or reuse;
+4. only then run Floorp packaging, which consumes the signed baseline package by
+   exact artifact identity and digest.
+
+If the first wave ever uses platform artifacts with different authoritative
+BuildIDs, the signing input must be the exact per-platform set and
+`runtimeBuildIds` must contain each required value. Do not sign a package before
+the Runtime artifacts exist, do not infer a future BuildID, and do not reuse a
+package signed only for an older Runtime.
+
+Whenever Runtime is rebuilt, the Daylight release owner or a delegated release
+engineer must re-sign every actively distributed feature package for the new
+BuildID using the proposed approval-gated `feature-package-sign-daylight`
+workflow. The required order is: Runtime artifacts first; package re-signing
+second; Floorp browser packaging with the new bundled baseline third; Daylight
+browser-update publication fourth; distribution-manifest publication for the new
+packages last or atomically with that browser update. Browser publication must
+wait for the matching signed baseline. The first wave does not rely on overlap,
+although a transition package may include both old and new BuildIDs in
+`runtimeBuildIds` if that is deliberately tested.
+
 **Acceptance criteria:**
 
-- packages signed by the Daylight test key verify only under the Daylight
-  policy;
+- packages signed by the Daylight package-signing key verify only under the
+  Daylight package policy;
 - wrong key, wrong feature, wrong host/runtime tuple, disallowed capability, low
   sequence, sequence equivocation, malformed envelope, or tampered source fails
   closed with zero evaluation;
@@ -554,6 +595,12 @@ or expose private keys in the repository.
 - private key material is absent from source, artifacts, logs, and test output;
 - the signing flow emits an immutable baseline package artifact with an exact
   digest suitable for later browser packaging consumption;
+- the signing job records and revalidates the exact authoritative Runtime
+  BuildID and Runtime artifact identities/digests; a missing, malformed, stale,
+  or mismatched BuildID fails before signing;
+- the operational runbook names the responsible release owner/delegate, the
+  signing workflow, required inputs, re-signing order, and publication order
+  relative to the Daylight browser update;
 - key custody, rotation, compromise, and emergency removal steps are documented.
 
 **OS validation:** Linux x86_64 native package/lifecycle tests. Portable
@@ -593,6 +640,11 @@ distribution.
   cache without a candidate quarantines with zero evaluations and no stale menu;
 - reset/repair removes only owned FeatureHost roots and reports unproven
   cleanup;
+- after a simulated Runtime BuildID change, installed packages whose
+  `runtimeBuildIds` do not include the new `Services.appinfo.appBuildID`
+  evaluate nothing; when the bundled baseline matches the new BuildID, startup
+  can still use that bundled baseline, and when it does not match the legacy
+  menu remains in place;
 - private windows retain the legacy command behavior;
 - malformed journal/cache state does not crash startup or write over evidence.
 
@@ -621,6 +673,34 @@ separate from the signed package-envelope manifest: it selects publication
 state, exact package location, and exact package hash, but cannot widen feature
 identity, capabilities, compatibility, or trust roots.
 
+#### Distribution-manifest rollback resistance and key separation
+
+The distribution manifest must carry a dedicated positive integer
+`distributionSequence`, independent from each package's `releaseSequence`. The
+client persistently records the highest accepted distribution sequence in
+FeatureHost-owned durable state. A lower sequence is rejected. An equal sequence
+is accepted only when the canonical payload/hash is identical; different bytes
+at the same sequence are equivocation and fail closed. The high-water mark never
+decreases when a cache entry, CDN object, or manifest disappears. If durable
+high-water state cannot be read or written safely, network distribution fails
+closed while bundled/already healthy local state remains governed by the package
+lifecycle rules.
+
+An optional `expiresAt` may be added as defense in depth, but expiry is not a
+substitute for the monotonic sequence. Expired or malformed manifests do not
+lower the high-water mark and cannot re-enable distribution. An emergency empty
+or disabled manifest must itself carry a newer `distributionSequence`; once it
+is accepted, replaying an older active manifest from cache or an intermediary
+must not resume publication or activation.
+
+Use a separate Daylight distribution-manifest signing keypair rather than the
+package signing keypair. The browser embeds both public keys and distinct
+policies. The package key signs package envelopes; the distribution key signs
+only publication state. This separation limits either key's operational power:
+the distribution key cannot alter package identity, source, capabilities, or
+compatibility, and the package key cannot by itself alter publication state.
+Both private keys live in separate approval-gated workflows.
+
 Human setup tasks outside this code PR are: create the Cloudflare Pages project;
 attach and verify `features.floorp.app`; choose the deployment mechanism and
 production project separation; create least-privilege deploy credentials limited
@@ -648,6 +728,15 @@ disable gate.
   installed selection untouched;
 - a disabled/empty manifest stops new activation without deleting evidence or
   corrupting rollback state;
+- after a higher-sequence disabled/empty manifest has been accepted, replaying
+  an older active manifest from client cache or an intermediary does not resume
+  distribution or activation;
+- lower distribution sequences, different bytes at the same sequence, expired
+  manifests, malformed expiry fields, and unreadable high-water state fail
+  closed for network distribution;
+- a package signed by the package key but published by the wrong distribution
+  key is rejected, and a distribution manifest signed by the package key is
+  rejected;
 - publishing uses an approval-gated workflow and exact artifact identity; no
   public setting is changed by the code PR itself;
 - deploy logs and artifacts do not contain Cloudflare credentials or signing
@@ -658,23 +747,86 @@ composition. Portable host tests cover parsing and policy. Real
 `features.floorp.app` endpoint smoke is part of D5/D6 after the deployment route
 exists.
 
-### D5 — Daylight experimental build, browser update feed, and publish validation
+### D5a — Floorp experimental build, provenance, and publish validation
 
 **Depends on:** D0 branch control, D1-D4 code, and explicit approval to change
-workflow definitions.
+Floorp workflow definitions.
 
 **Scope:** add a stable-v2-like `experimental-v2` or equivalent provenance mode,
 wire `beta`/Daylight packaging to compile the Daylight flag and consume the
-exact signed baseline package artifact, and add a validation-then-publish path
-for Daylight. Do not weaken production release checks. Do not publish a Daylight
-release in this PR.
+exact signed baseline package artifact, and add the Floorp-side
+validation-then-publish path for Daylight. This includes `package.yml`,
+provenance binding, validation evidence, and the handoff contract for browser
+update metadata. It does not include the Floorp-Updates writer. Do not weaken
+production release checks. Do not publish a Daylight release in this PR.
 
-Daylight browser-update transport is separate from FeatureHost package
-transport. `features.floorp.app` is only for signed feature packages. For the
-browser itself, the recommended D5 design is to restore
-`updates.floorp.app/browser/beta/` in Floorp-Updates through a new explicit
-Daylight v2 writer rather than continuing to point at GitHub
-`releases/download/beta/` or reusing `browser/rc/`:
+The Floorp-side Runtime/signing/package order must be explicit:
+
+1. all Runtime artifacts for intended platforms are built and validated;
+2. the exact authoritative Runtime BuildID and immutable Runtime artifact
+   identities/digests are passed to the approval-gated signing workflow;
+3. the signing workflow re-signs the baseline and every actively distributed
+   `hub-panel-menu` package for that BuildID before Floorp packaging;
+4. Floorp packaging consumes the exact signed baseline artifact and embeds it;
+5. Daylight browser update publication waits for those signed artifacts and the
+   browser package containing the matching bundled baseline;
+6. feature-package manifest publication follows or is atomic with the browser
+   update, so the expected gap after a browser update is bounded and the bundled
+   baseline covers it.
+
+**Acceptance criteria:**
+
+- public Daylight artifacts cannot be produced with `legacy` mode;
+- `experimental-v2` binds exact Floorp SHA, exact Runtime artifact identity,
+  authoritative Runtime BuildID, channel, platform, signing status, baseline
+  package artifact identity, and output artifact identity;
+- the signing job runs after the Runtime artifacts and before Floorp packaging;
+  Floorp packaging rejects missing, stale, mismatched, or unauthenticated
+  baseline package artifacts;
+- release packaging still rejects Daylight inputs; Daylight packaging rejects
+  release-channel identity;
+- validation-only runs produce all intended platform artifacts or explicitly
+  exclude a platform from the first publication;
+- generated browser update metadata follows the approved Daylight feed contract,
+  while feature-package metadata points only to `features.floorp.app`;
+- immediately after a simulated Daylight browser update, installed packages
+  signed only for the previous Runtime BuildID are compatibility-rejected and
+  evaluate nothing, while the newly bundled baseline signed for the current
+  Runtime BuildID remains usable; if that bundled baseline is absent or
+  incompatible, the legacy menu remains available;
+- the workflow runbook states that every Runtime rebuild requires re-signing
+  active feature packages before the corresponding browser update is published;
+- post-approval revalidation detects artifact replacement;
+- publish, stop-publish, and rollback runbooks are included;
+- repository environment/protection changes and Cloudflare setup are listed as
+  human actions, not silently assumed.
+
+**OS validation:** workflow validation builds for Windows x86_64, Linux x86_64,
+macOS universal, and Linux aarch64 if that platform will be published. Artifact
+metadata and branding/channel inspection on every built platform. Behavioral
+install testing is D6.
+
+### D5b — Floorp-Updates Daylight v2 writer
+
+**Depends on:** approval of the D5a browser-update metadata contract and
+separate explicit approval to open a Floorp-Updates PR. It is not part of the
+`future` PR series.
+
+**Repository and approval boundary:** this milestone belongs to
+`Floorp-Projects/Floorp-Updates`. Do not open that PR until the user approves
+D5b separately. Any required Floorp-Updates branch protection, environment,
+deploy-credential, or Cloudflare permission changes are human actions after
+approval, not assumptions in the Floorp PR.
+
+**Scope:** implement the new exact-path Daylight v2 writer for
+`updates.floorp.app/browser/beta/`, plus tests extending
+`scripts/stable-update-v2_test.ts` coverage. The writer consumes the D5a
+metadata contract and writes only the Daylight beta endpoints. It must not
+reactivate or broaden the legacy delivery workflow.
+
+Recommended feed design: restore `updates.floorp.app/browser/beta/` rather than
+continuing to point at GitHub `releases/download/beta/` or reusing
+`browser/rc/`:
 
 - Floorp-Updates historically served `browser/beta/` as “Update Floorp Daylight”
   until 2025-02, moved that feed to `browser/rc/` on 2025-05-24, and deleted
@@ -683,47 +835,43 @@ Daylight v2 writer rather than continuing to point at GitHub
   host and separates browser-update ownership from feature-package ownership;
 - `browser/beta/` matches the baked update channel `beta`, while `rc/` already
   has a different meaning and should not be overloaded;
-- the legacy delivery workflow invariant must not change: legacy generation
-  still cannot write `stable`, `rc`, or `beta`, and
-  `scripts/stable-update-v2_test.ts` must keep proving that;
-- the new Daylight writer must be a separate exact-path writer with serialized
-  concurrency, immutable input artifact identities, base-SHA drift rejection, no
-  broad `git add`, no rebase-onto-drift behavior, and approval-gated deploy
-  credentials.
+- a separate hostname is not necessary for the first Daylight wave.
 
-If this recommendation is accepted, `package.yml` should point Daylight updates
-at `updates.floorp.app/browser/beta/` and use directory-style suffixes such as
+If this recommendation is accepted, `package.yml`/D5a metadata should use
+`updates.floorp.app/browser/beta/` with directory-style suffixes such as
 `WINNT/x86_64/`, `Linux/x86_64/`, `Linux/aarch64/`, and `Darwin/x86_64/` instead
 of the flattened GitHub asset names currently used for
-`releases/download/beta/`. A separate hostname is not necessary for the first
-Daylight wave.
+`releases/download/beta/`.
 
 **Acceptance criteria:**
 
-- public Daylight artifacts cannot be produced with `legacy` mode;
-- `experimental-v2` binds exact Floorp SHA, exact Runtime artifact identity,
-  BuildID, channel, platform, signing status, baseline package artifact
-  identity, and output artifact identity;
-- release packaging still rejects Daylight inputs; Daylight packaging rejects
-  release-channel identity;
-- validation-only runs produce all intended platform artifacts or explicitly
-  exclude a platform from the first publication;
-- generated browser update metadata points only to the approved Daylight feed,
-  while feature-package metadata points only to `features.floorp.app`;
-- the legacy stable/rc/beta write prohibition remains covered by tests;
-- post-approval revalidation detects artifact replacement;
-- publish, stop-publish, and rollback runbooks are included;
-- repository environment/protection changes and Floorp-Updates/Cloudflare setup
-  are listed as human actions, not silently assumed.
+- the legacy delivery workflow invariant does not change: legacy generation
+  still cannot write `stable`, `rc`, or `beta`, and
+  `scripts/stable-update-v2_test.ts` keeps proving that;
+- the new writer uses exact `browser/beta/<platform>/<arch>/update.xml` paths
+  and a Daylight-owned state file, never broad repository staging;
+- stable and rc endpoints are byte-identical unless their own approved workflows
+  change them;
+- serialized writer concurrency, immutable input artifact identities, base-SHA
+  drift rejection, no broad `git add`, no rebase-onto-drift behavior, and exact
+  pushed-SHA deployment are covered by tests;
+- metadata validation rejects channel/platform/version/BuildID/artifact digest
+  mismatches and partial platform sets unless an explicit platform exclusion is
+  approved;
+- dry-run output proves the exact files that would change before any approval;
+- deploy credentials are scoped to the Floorp-Updates deployment path and never
+  appear in logs or artifacts;
+- rollback/stop-publish means writing a newer approved Daylight state, not
+  manually editing deployed files.
 
-**OS validation:** workflow validation builds for Windows x86_64, Linux x86_64,
-macOS universal, and Linux aarch64 if that platform will be published. Artifact
-metadata and branding/channel inspection on every built platform. Behavioral
-install testing is D6.
+**OS validation:** Floorp-Updates host tests and workflow validation on Linux.
+End-to-end browser update behavior is validated from install artifacts in D6 on
+Windows x86_64, macOS universal, Linux x86_64, and Linux aarch64 if published.
 
 ### D6 — Cross-platform release-candidate evidence and hardening
 
-**Depends on:** D5 validation artifacts.
+**Depends on:** D5a validation artifacts; end-to-end browser-update feed
+validation also depends on D5b.
 
 **Scope:** fix only defects found by cross-platform candidate validation and add
 the evidence needed before the first public Daylight announcement. This PR may
@@ -825,8 +973,11 @@ become blocking again for each newly migrated feature.
 2. Approve the `future`/`main` catch-up and the required branch-control model.
 3. Approve Daylight key custody and the acceptance of browser-update-based key
    removal as the initial revocation floor.
-4. Approve the fixed distribution endpoint model.
-5. Approve workflow definition changes and the separate human repository,
-   Floorp-Updates, Cloudflare Pages, domain, deploy-credential, and approval
+4. Approve the fixed distribution endpoint model and separate
+   package/distribution-signing key custody.
+5. Approve D5a Floorp workflow definition changes and the separate human
+   repository, Cloudflare Pages, domain, deploy-credential, and approval
    environment settings needed for publication.
-6. Separately approve the first actual public Daylight publish after D6 passes.
+6. Separately approve D5b before any Floorp-Updates PR is opened, including its
+   exact-path writer contract and human repository/deploy-permission changes.
+7. Separately approve the first actual public Daylight publish after D6 passes.
