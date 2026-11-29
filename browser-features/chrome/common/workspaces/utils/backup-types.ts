@@ -78,6 +78,7 @@ export interface WorkspaceBackupFile {
   kind: WorkspaceBackupKind;
   mode: WorkspaceBackupMode;
   capturedAt: number;
+  /** Empty only for a pre-restore copy of the workspace store alone. */
   windows: WorkspaceBackupWindow[];
   /** Present only when `mode === "workspaces"`. */
   workspaceState?: WorkspaceBackupState;

@@ -303,6 +303,8 @@ export interface RestoreTabOutcome {
 }
 
 export interface RestoreTabsOptions<T extends RestorableTab> {
+  /** Observes creation so a caller can roll back even if this restore throws. */
+  onTabCreated?: (tab: XULElement) => void;
   /** Window that receives the tabs. */
   gBrowser: RestoreTargetBrowser;
   /**
@@ -607,6 +609,7 @@ export const restoreTabsIntoWindow = async <T extends RestorableTab>(
       continue;
     }
 
+    options.onTabCreated?.(tab);
     const workspaceId = options.resolveWorkspaceId(tabSnapshot);
 
     try {

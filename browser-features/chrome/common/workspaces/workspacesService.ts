@@ -34,12 +34,16 @@ import {
   applyWorkspaceSnapshotMetadata,
   WorkspacesArchiveService,
 } from "./utils/workspaces-archive-service";
-import { WorkspacesBackupService } from "./utils/workspaces-backup-service";
+import {
+  type RestoreWorkspaceStateOptions,
+  WorkspacesBackupService,
+} from "./utils/workspaces-backup-service";
 import { flattenWindowsForSingleWindowRestore } from "./utils/workspaces-backup-helpers";
-import type {
-  WorkspaceBackupFile,
-  WorkspaceBackupSummary,
-  WorkspaceBackupWorkspace,
+import {
+  WORKSPACE_BACKUP_LIMITS,
+  type WorkspaceBackupFile,
+  type WorkspaceBackupSummary,
+  type WorkspaceBackupWorkspace,
 } from "./utils/backup-types";
 import type { TWorkspaceSnapshotTab } from "./utils/type";
 import type { WorkspaceArchiveSummary } from "./utils/archive-types";
@@ -731,10 +735,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
    */
   public async restoreWorkspaceState(
     file: WorkspaceBackupFile,
-    options?: {
-      preserveTabs?: ReadonlySet<XULElement>;
-      concurrentBaselineIds?: ReadonlySet<string>;
-    },
+    options?: RestoreWorkspaceStateOptions,
   ): Promise<void> {
     const state = file.workspaceState;
     if (!state) {
@@ -779,12 +780,15 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     ) {
       throw new Error("invalid-current-workspace");
     }
-    // Restoring a file without tabs would only close the current ones.
+    // A workspace-only safety copy can restore the store while keeping
+    // every live tab open, since it has no tab state to replace them with.
+    const workspaceMetadataOnly = file.kind === "pre-restore" &&
+      file.mode === "workspaces" && file.windows.length === 0;
     const totalTabCount = file.windows.reduce(
       (count, window) => count + window.tabs.length,
       0,
     );
-    if (totalTabCount === 0) {
+    if (totalTabCount === 0 && !workspaceMetadataOnly) {
       throw new Error("empty-backup");
     }
 
@@ -829,12 +833,32 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     const preserveTabs = options?.preserveTabs;
     const tabsToReplace = new Set<XULElement>(
       [...globalThis.gBrowser.tabs].filter((tab) =>
-        !isExemptFromRestore(tab) && !preserveTabs?.has(tab)
+        !workspaceMetadataOnly && !isExemptFromRestore(tab) &&
+        !preserveTabs?.has(tab)
       ),
     );
 
     const idMap = new Map<TWorkspaceID, TWorkspaceID>();
     const restoredOrder: TWorkspaceID[] = [];
+    const createdWorkspaceIds = new Set<TWorkspaceID>();
+    const createdTabs = new Set<XULElement>();
+    const retainedWorkspaceIds = options?.retainedWorkspaceIds;
+    const concurrentBaselineIds = options?.concurrentBaselineIds;
+    const preservedBaseline =
+      retainedWorkspaceIds?.size && concurrentBaselineIds
+        ? new Set(
+          [...concurrentBaselineIds].filter((id) =>
+            !retainedWorkspaceIds.has(id as TWorkspaceID)
+          ),
+        )
+        : concurrentBaselineIds;
+    if (
+      retainedWorkspaceIds?.size &&
+      new Set([...orderedIds, ...retainedWorkspaceIds]).size >
+        WORKSPACE_BACKUP_LIMITS.maxWorkspaces
+    ) {
+      throw new Error("restore-state-changed");
+    }
     let outcomes: Awaited<ReturnType<typeof restoreTabsIntoWindow>> = [];
 
     const rollback = (): void => {
@@ -849,15 +873,12 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
         // `ensureSessionStore()` await in restoreTabsIntoWindow, so a tab the
         // user opens in one of them in that brief window is swept too; its
         // tab loop is synchronous. Revisit if an await is added inside it.
-        const restoredIds = new Set<string>(restoredOrder);
-        const created = new Set<XULElement>(
-          outcomes.flatMap((outcome) => (outcome.tab ? [outcome.tab] : [])),
-        );
+        const created = new Set(createdTabs);
         for (const tab of globalThis.gBrowser.tabs) {
           const workspaceId = tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID);
           if (
             !preRestoreTabs.has(tab) && workspaceId &&
-            restoredIds.has(workspaceId)
+            createdWorkspaceIds.has(workspaceId as TWorkspaceID)
           ) {
             created.add(tab);
           }
@@ -909,23 +930,31 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
         );
       }
       try {
-        // Remove only what this restore added instead of writing back a
-        // snapshot, so workspace edits other windows made meanwhile survive.
-        const restoredIds = new Set<TWorkspaceID>(restoredOrder);
+        // Remove only what this restore added so concurrent edits survive.
         batch(() => {
-          setWorkspacesDataStore("data", (prev) => {
-            const temp = this.cloneWorkspaceMap(prev);
-            for (const id of restoredIds) {
-              temp.delete(id);
-            }
-            return temp as unknown as TWorkspacesStoreData["data"];
-          });
+          const surviving = this.cloneWorkspaceMap(workspacesDataStore.data);
+          for (const id of createdWorkspaceIds) surviving.delete(id);
+
+          const order = [
+            ...new Set([
+              ...workspacesDataStore.order.filter((id) => surviving.has(id)),
+              ...surviving.keys(),
+            ]),
+          ];
           setWorkspacesDataStore(
-            "order",
-            (prev) => prev.filter((id) => !restoredIds.has(id)),
+            "data",
+            () => surviving as unknown as TWorkspacesStoreData["data"],
           );
-          if (restoredIds.has(workspacesDataStore.defaultID as TWorkspaceID)) {
-            setWorkspacesDataStore("defaultID", previousDefaultID);
+          setWorkspacesDataStore("order", () => order);
+
+          // Concurrent deletion may have removed every original workspace
+          // while the staged workspaces made the store appear nonempty.
+          const fallbackId = order[0] ?? this.createNoNameWorkspace();
+          if (!this.isWorkspaceID(workspacesDataStore.defaultID as string)) {
+            setWorkspacesDataStore(
+              "defaultID",
+              surviving.has(previousDefaultID) ? previousDefaultID : fallbackId,
+            );
           }
         });
       } catch (error) {
@@ -937,6 +966,8 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       try {
         if (previousCurrentID && this.isWorkspaceID(previousCurrentID)) {
           this.changeWorkspace(previousCurrentID);
+        } else if (!this.isWorkspaceID(selectedWorkspaceID() ?? "")) {
+          this.changeWorkspace(workspacesDataStore.defaultID as TWorkspaceID);
         }
       } catch (error) {
         console.error(
@@ -963,9 +994,15 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
           if (!meta) {
             continue;
           }
+          if (retainedWorkspaceIds?.has(oldId) && this.getRawWorkspace(oldId)) {
+            idMap.set(oldId, oldId);
+            restoredOrder.push(oldId);
+            continue;
+          }
           const restoredWorkspaceId = this.dataManagerCtx.createWorkspace(
             meta.name,
           );
+          createdWorkspaceIds.add(restoredWorkspaceId);
           idMap.set(oldId, restoredWorkspaceId);
           restoredOrder.push(restoredWorkspaceId);
         }
@@ -974,7 +1011,9 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
           for (const [oldId, restoredWorkspaceId] of idMap) {
             const meta = metaById.get(oldId);
             const workspace = temp.get(restoredWorkspaceId);
-            if (meta && workspace) {
+            if (
+              meta && workspace && createdWorkspaceIds.has(restoredWorkspaceId)
+            ) {
               temp.set(restoredWorkspaceId, {
                 ...workspace,
                 userContextId: meta.userContextId,
@@ -986,7 +1025,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
         });
         setWorkspacesDataStore(
           "order",
-          (prev) => [...prev, ...restoredOrder],
+          (prev) => [...prev, ...createdWorkspaceIds],
         );
       });
 
@@ -1004,18 +1043,23 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
             : null,
         }),
       );
-      outcomes = await restoreTabsIntoWindow(allTabs, {
-        gBrowser: globalThis.gBrowser as unknown as RestoreTargetBrowser,
-        resolveWorkspaceId: (tab) => {
-          if (tab.workspaceId) {
-            const mapped = idMap.get(tab.workspaceId);
-            if (mapped) {
-              return mapped;
+      if (!workspaceMetadataOnly) {
+        outcomes = await restoreTabsIntoWindow(allTabs, {
+          gBrowser: globalThis.gBrowser as unknown as RestoreTargetBrowser,
+          onTabCreated: (tab) => {
+            createdTabs.add(tab);
+          },
+          resolveWorkspaceId: (tab) => {
+            if (tab.workspaceId) {
+              const mapped = idMap.get(tab.workspaceId);
+              if (mapped) {
+                return mapped;
+              }
             }
-          }
-          return fallbackWorkspaceId;
-        },
-      });
+            return fallbackWorkspaceId;
+          },
+        });
+      }
 
       // Replacing existing tabs is only safe when every restorable tab came
       // back. Tabs skipped for an unsupported URL are not failures.
@@ -1031,10 +1075,27 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
         );
         throw new Error("restore-partial-failure");
       }
-      if (!outcomes.some((outcome) => outcome.ok)) {
+      if (!workspaceMetadataOnly && !outcomes.some((outcome) => outcome.ok)) {
         // Every tab was skipped: committing would close the current tabs and
         // restore nothing.
         throw new Error("empty-backup");
+      }
+      // Tab replay can yield while another window edits the workspace store.
+      // Abort if it removed a staged or reused ID. The commit needs each one
+      // to be present before it publishes the order and current selection.
+      if (restoredOrder.some((id) => !this.getRawWorkspace(id))) {
+        throw new Error("restore-state-changed");
+      }
+      if (retainedWorkspaceIds?.size && preservedBaseline) {
+        const resultIds = new Set(restoredOrder);
+        for (
+          const id of this.cloneWorkspaceMap(workspacesDataStore.data).keys()
+        ) {
+          if (!preservedBaseline.has(id)) resultIds.add(id);
+        }
+        if (resultIds.size > WORKSPACE_BACKUP_LIMITS.maxWorkspaces) {
+          throw new Error("restore-state-changed");
+        }
       }
     } catch (error) {
       try {
@@ -1054,7 +1115,9 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     this.commitRestoredWorkspaces({
       idMap,
       restoredOrder,
-      concurrentBaselineIds: options?.concurrentBaselineIds,
+      concurrentBaselineIds: preservedBaseline,
+      retainedWorkspaceIds,
+      metadata: metaById,
       defaultBackupId: state.defaultID,
       currentBackupId: state.currentWorkspaceId,
       restoredTabs: new Set(
@@ -1072,6 +1135,8 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     idMap: Map<TWorkspaceID, TWorkspaceID>;
     restoredOrder: TWorkspaceID[];
     concurrentBaselineIds?: ReadonlySet<string>;
+    retainedWorkspaceIds?: ReadonlySet<TWorkspaceID>;
+    metadata: ReadonlyMap<TWorkspaceID, WorkspaceBackupWorkspace>;
     defaultBackupId: TWorkspaceID | null;
     currentBackupId: TWorkspaceID | null;
     restoredTabs: ReadonlySet<XULElement>;
@@ -1135,13 +1200,26 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     //     the pref observers in other windows see an intermediate state.
     try {
       batch(() => {
-        // Keep only the restored workspaces; pre-restore ones are dropped.
+        // Keep restored workspaces and live groups that must survive the swap.
         const current = this.cloneWorkspaceMap(workspacesDataStore.data);
         const nextData = new Map<TWorkspaceID, TWorkspace>();
         for (const id of restoredOrder) {
           const workspace = current.get(id);
           if (workspace) {
-            nextData.set(id, workspace);
+            const meta = commit.retainedWorkspaceIds?.has(id)
+              ? commit.metadata.get(id)
+              : undefined;
+            nextData.set(
+              id,
+              meta
+                ? {
+                  ...workspace,
+                  name: meta.name,
+                  userContextId: meta.userContextId,
+                  icon: meta.icon ?? null,
+                }
+                : workspace,
+            );
           }
         }
         // The restore yields while recreating tabs, so another window can

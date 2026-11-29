@@ -171,6 +171,27 @@ function testValidatesTabsMode(): void {
   assert(isWorkspaceBackupFile(file), "valid tabs file");
 }
 
+function testWorkspaceOnlySafetyCopy(): void {
+  const file = makeFile({ kind: "pre-restore", windows: [] });
+  assert(isWorkspaceBackupFile(file), "valid workspace-only safety copy");
+  assert(
+    !isWorkspaceBackupFile({ ...file, kind: "auto" }),
+    "automatic backups still need a window",
+  );
+  assert(
+    !isWorkspaceBackupFile({
+      ...file,
+      mode: "tabs",
+      workspaceState: undefined,
+    }),
+    "tabs-mode safety copies still need a window",
+  );
+  assert(
+    !isWorkspaceBackupFile({ ...file, workspaceState: undefined }),
+    "workspace-only safety copies still need workspace metadata",
+  );
+}
+
 function testRejectsInvalidFiles(): void {
   const cases: Array<[string, unknown]> = [
     ["v1", { ...makeFile(), version: 1 }],
@@ -1109,6 +1130,10 @@ export function runAllTests(): void {
     },
     { name: "validates workspaces mode", fn: testValidatesWorkspacesMode },
     { name: "validates tabs mode", fn: testValidatesTabsMode },
+    {
+      name: "validates workspace-only safety copy",
+      fn: testWorkspaceOnlySafetyCopy,
+    },
     { name: "rejects invalid files", fn: testRejectsInvalidFiles },
     {
       name: "dangling workspace references",
