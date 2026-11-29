@@ -6,7 +6,7 @@
   --visual-choice-card-illustration-max-height: 72px;
   --visual-choice-card-illustration-max-width: 184px;
   --visual-choice-card-sink: 10px;
-  --visual-choice-card-hover-lift: 3px;
+  --visual-choice-card-hover-lift: 6px;
   --visual-choice-card-hit-padding: 8px;
   position: relative;
   display: flex;
