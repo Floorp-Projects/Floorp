@@ -1,0 +1,142 @@
+.card {
+  --visual-choice-card-radius: 8px;
+  --visual-choice-card-illustration-radius: calc(
+    var(--visual-choice-card-radius) * 0.75
+  );
+  --visual-choice-card-illustration-height: 72px;
+  --visual-choice-card-illustration-max-width: 208px;
+  --visual-choice-card-sink: 12px;
+  --visual-choice-card-hover-lift: 3px;
+  --visual-choice-card-hit-padding: 6px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-width: 0;
+  padding-top: calc(
+    var(--visual-choice-card-hit-padding) + var(--visual-choice-card-hover-lift)
+  );
+  cursor: pointer;
+  color: var(--floorp-ink);
+  font-size: 14px;
+}
+.control {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.illustrationFrame {
+  position: relative;
+  z-index: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  width: min(
+    calc(100% - 32px),
+    var(--visual-choice-card-illustration-max-width)
+  );
+  height: var(--visual-choice-card-illustration-height);
+  margin-inline: auto;
+  margin-block-end: calc(var(--visual-choice-card-sink) * -1);
+  transform: translateY(0);
+  transition: transform 160ms ease-out;
+  pointer-events: none;
+}
+.illustrationFrame :where(img, svg) {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center bottom;
+  border-radius: var(--visual-choice-card-illustration-radius);
+  filter: drop-shadow(0 3px 5px rgb(0 0 0 / 0.07));
+}
+.label {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 56px;
+  padding: 14px 16px;
+  background: var(--floorp-surface);
+  border-radius: var(--visual-choice-card-radius);
+  box-shadow: inset 0 0 0 1px var(--floorp-line);
+  font-weight: 600;
+}
+.content {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.indicator {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--floorp-control-border);
+}
+.card[data-selected="true"] .indicator {
+  background: var(--floorp-brand);
+  color: white;
+  box-shadow: none;
+}
+.card::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  inset: auto 16px 0;
+  height: 3px;
+  background: transparent;
+  pointer-events: none;
+}
+.card[data-selected="true"]::after {
+  background: var(--floorp-brand);
+}
+.card[data-selected="true"] .label {
+  font-weight: 700;
+}
+.card:hover .illustrationFrame {
+  transform: translateY(calc(var(--visual-choice-card-hover-lift) * -1));
+}
+.card:has(input:focus-visible) {
+  outline: 3px solid var(--floorp-action);
+  outline-offset: 4px;
+}
+.card:has(input:disabled) {
+  cursor: default;
+}
+.card:has(input:disabled) .illustrationFrame,
+.card:has(input:disabled):hover .illustrationFrame {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .illustrationFrame {
+    transition: none;
+  }
+  .card:hover .illustrationFrame {
+    transform: none;
+  }
+}
+@media (forced-colors: active) {
+  .label,
+  .indicator {
+    outline: 1px solid CanvasText;
+  }
+  .card[data-selected="true"]::after {
+    background: Highlight;
+  }
+  .card[data-selected="true"] .indicator {
+    background: Highlight;
+    color: HighlightText;
+  }
+}
