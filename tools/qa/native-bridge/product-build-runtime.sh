@@ -20,6 +20,9 @@ if [[ -z "${ACTIONS_RESULTS_URL:-}" ]]; then
 fi
 grep -Eq '^[[:space:]]*ac_add_options[[:space:]]+--disable-tests' mozconfig && {
   echo "tests are disabled in the release mozconfig" >&2; exit 1; }
+# browser_async_flushes.js is upstream run-if=crashreporter. Keep the reporter
+# built for the shadow product; Floorp preferences keep reports local.
+sed -i 's|^[[:space:]]*ac_add_options --disable-crashreporter.*$|ac_add_options --enable-crashreporter|' mozconfig
 if ! grep -Eq '^[[:space:]]*ac_add_options[[:space:]]+--enable-logrefcnt' mozconfig; then
   echo 'ac_add_options --enable-logrefcnt' >> mozconfig
 fi

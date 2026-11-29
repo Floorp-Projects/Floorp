@@ -66,6 +66,12 @@ class TestProductCohort(TestCase):
         self.assertIn('echo "$(cat ./noraneko/static/gecko/config/version_display.txt)@$(cat ./browser/config/version_display.txt)" > "${AUTOGEN_DIR}/version_display.txt"', script)
         self.assertLess(script.index("${AUTOGEN_DIR}/version.txt"), script.index("--with-version-file-path"))
 
+    def test_shadow_runtime_builds_crashreporter_for_upstream_run_if(self):
+        script = (BRIDGE / "product-build-runtime.sh").read_text(encoding="utf-8")
+        self.assertIn("ac_add_options --enable-crashreporter", script)
+        prefs = (cohort.PLAN.parents[3] / "static/gecko/pref/override.ini").read_text(encoding="utf-8")
+        self.assertIn('breakpad.reportURL = ""', prefs)
+
     def test_changed_manifest_fails(self):
         (self.root / self.fixture["cohorts"][0]["manifest"]).write_text("")
         with self.assertRaisesRegex(ValueError, "manifest changed"):
