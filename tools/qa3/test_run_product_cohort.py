@@ -61,6 +61,7 @@ class TestRunner(TestCase):
         record = raw([*ran(JOB["cases"][0]), *ran(JOB["cases"][1])])
         for overrides in ({"exit": 1}, {"exit": "timeout"}, {"suite_end": False},
                           {"teardown_survivors": [42]}, {"leaks": [{"bytes": 8}]},
+                          {"crashes": [{"signature": "x"}]},
                           {"unplanned_tests": ["x.js"]}, {"leak_total_count": 0}):
             with self.subTest(overrides=overrides):
                 self.assertEqual(runner.verdict([self.batch(record, **overrides)], 2)["verdict"], "FAIL")

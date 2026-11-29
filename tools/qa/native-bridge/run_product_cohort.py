@@ -162,7 +162,7 @@ def verdict(results: list[dict], planned: int) -> dict:
         len(outcomes) == planned
         and counts.get("pass", 0) == planned
         and all(r.get("exit") == 0 and r.get("suite_end") and not r.get("teardown_survivors")
-                and not r.get("leaks") and not r.get("unplanned_tests")
+                and not r.get("leaks") and not r.get("crashes") and not r.get("unplanned_tests")
                 and r.get("leak_total_count", 0) > 0 for r in results)
     )
     return {"verdict": "PASS" if clean else "FAIL", "planned": planned,
