@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "source_runtime": "741c4537e89b550b0297ed7ea493026506930d4d",
+  "source_runtime": "accff142bc844dc5b38c39cea2895e441f146031",
   "cohorts": [
     {
       "id": "tabs",
       "manifest": "browser/components/tabbrowser/test/browser/tabs/browser.toml",
-      "manifest_sha256": "0d4d0258c38928786e45227bbb9c603b108dc5ba2b7fea781f667c2b0a3045a7",
+      "manifest_sha256": "e91dc6eff4eb87c87db2252a5554f017fbfb39d762815498ab23e301f94757d3",
       "tests": [
         "browser/components/tabbrowser/test/browser/tabs/browser_1936752_lock_tab_sizing.js",
         "browser/components/tabbrowser/test/browser/tabs/browser_addTab_index.js",
@@ -139,7 +139,7 @@
     {
       "id": "sessionstore",
       "manifest": "browser/components/sessionstore/test/browser.toml",
-      "manifest_sha256": "f1daf5f03d3810486ca2a1f30a182964b1285983f8e353192cacfe418b9b14d5",
+      "manifest_sha256": "0a0eea8d38106ba8471bd67d1b5908aa98ee02d8f663d348bc12eca3a75ee59a",
       "tests": [
         "browser/components/sessionstore/test/browser_1933485_tab_groups_history.js",
         "browser/components/sessionstore/test/browser_1953801_tab_groups_history_close_other.js",
@@ -238,7 +238,7 @@
     {
       "id": "sessionstore-oldformat",
       "manifest": "browser/components/sessionstore/test/browser_oldformat.toml",
-      "manifest_sha256": "6ac04c92ee348bd20db927c734d60dd16ec4f9983901530ec6e0223605007d0c",
+      "manifest_sha256": "df1544add5541562eee271b0729d74b72039a367591487bfcc9d14e79d70ecdd",
       "tests": [
         "browser/components/sessionstore/test/browser_1234021.js",
         "browser/components/sessionstore/test/browser_1284886_suspend_tab.js",
