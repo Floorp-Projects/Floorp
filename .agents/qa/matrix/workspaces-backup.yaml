@@ -68,6 +68,13 @@ driverHints: |
   reject(e) は {__qaError: ...} として返る。Promise を resolve せずに終わると timeout になる。
   backup ファイル生成は非同期なので listBackups/ファイルシステムを数秒ポーリングで確認するのも堅い。
 
+runHints: |
+  時間のかかる項目の圧縮方法(実時間を待たない):
+  - A-64 系(scheduler): backup 間隔を pref で最小(1 分)にして capture を観測する。
+    待ちは最大でも数分まで。それ以上かかるなら blocked ではなく approach を時間圧縮に書き換えて検証する
+  - retention 系: backup ファイル名のタイムスタンプ(UTC)を過去に改変して配置する方が速い
+  - overdue 再現: floorp.workspaces.backup.lastRun を過去の epoch ms に書き換える
+
 items:
   # ---- A1. 既定値・初回導線・設定 UI ----
   - id: A-01

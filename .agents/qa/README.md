@@ -13,14 +13,15 @@ Floorp の全機能を包括的に QA するための skill + matrix + harness �
 │   ├── harness.md           検証ティア・qa-drive・証跡ルールの全知識(必読)
 │   ├── local.env.example    Discord 認証情報のテンプレート
 │   ├── matrix/              機能領域ごとの機械可読 QA 項目カタログ
+│   │   ├── _schema.md               matrix の書式
 │   │   └── workspaces-backup.yaml   (85項目: A-01〜A-80 + R-01〜R-05)
 │   └── tools/
 │       ├── qa-drive.ts      harness CLI (launch/os/eval/shot/stop/status)
 │       ├── mozlz4.py        .jsonlz4 展開(依存なし)
 │       └── discord-post.py  Discord レポート投稿
 └── skills/
-    ├── floorp-qa/                     オーケストレーター(ユーザー向け入口)
-    └── floorp-qa-workspaces-backup/   領域 QA エグゼキュータ(subagent)
+    ├── floorp-qa/       オーケストレーター(ユーザー向け入口)
+    └── floorp-qa-run/   全領域共通の QA エグゼキュータ(subagent。領域の知識は matrix から読む)
 ```
 
 ## 使い方
@@ -36,16 +37,16 @@ Floorp の全機能を包括的に QA するための skill + matrix + harness �
 
 ## 新しい領域を追加するには(横展開の手順)
 
-1. **matrix を書く**: `.agents/qa/matrix/<area>.yaml`。
-   `workspaces-backup.yaml` をテンプレートに、項目ごとに
-   `id / spec / tier / automation / approach / priority` と、機能の有無を判定する
-   `target.featureCheck` を定義する(特定リリースのブランチ名や版は書かない)。
+matrix を 1 枚書くだけでよい。skill の追加や登録は要らない。
+
+1. **matrix を書く**: `.agents/qa/matrix/<area>.yaml`。書式は `matrix/_schema.md`、
+   テンプレートは `workspaces-backup.yaml`。領域固有の前提・駆動方法・時間圧縮の方法は
+   `sharedContext` / `driverHints` / `runHints` に書く(実行役はそこからしか知識を得ない)。
+   特定リリースのブランチ名や版は書かない。
    spec はリリースごとの QA 候補ドキュメントや
    機能の実装仕様から転記し、approach は harness のティアでどう検証するかを具体化する
-2. **skill を書く**: `.agents/skills/floorp-qa-<area>/SKILL.md`。
-   `floorp-qa-workspaces-backup` をコピーし、matrix パスと領域固有の前提確認を差し替える
-3. **orchestrator の対応表に追加**: `.agents/skills/floorp-qa/SKILL.md` の領域テーブル
-4. 小さい項目セット(P0 相当)で試験実行し、approach の実現性を磨く
+2. 小さい項目セット(P0 相当)で `/floorp-qa-run <area> P0` を試験実行し、approach の実現性を磨く
+3. 下の候補表の「matrix」欄を更新する
 
 ## 領域の候補(QA 候補ドキュメントの分類より)
 

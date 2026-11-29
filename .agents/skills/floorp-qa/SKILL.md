@@ -13,16 +13,14 @@ triggers:
 
 # Floorp QA オーケストレーター
 
-Floorp の包括的 QA を統括する。領域ごとの QA は subagent skill に委譲し、
+Floorp の包括的 QA を統括する。領域ごとの QA は共通エグゼキュータ `floorp-qa-run` に委譲し、
 結果を集約して Discord にレポートする。
 
-## 領域と skill の対応
+## 領域
 
-| area | skill | matrix |
-|---|---|---|
-| workspaces-backup | floorp-qa-workspaces-backup | .agents/qa/matrix/workspaces-backup.yaml |
-
-(matrix にあって skill がない領域は未実装としてユーザーに伝える)
+`.agents/qa/matrix/<area>.yaml` があれば、その領域は実行できる。領域ごとの skill は無い。
+`all` なら `.agents/qa/matrix/*.yaml` を全部対象にする。
+matrix が無い領域を指定されたら、未実装としてユーザーに伝える(README の候補表を参照)。
 
 ## 実行手順
 
@@ -30,7 +28,7 @@ Floorp の包括的 QA を統括する。領域ごとの QA は subagent skill �
    引数がなければユーザーに対象を確認する
 2. `.agents/qa/harness.md` を読み、実行環境の前提(qa-drive が動くか、
    対象ビルドは何か)を把握する
-3. 対象領域の subagent skill を `/floorp-qa-<area> <scope>` で呼び出す。
+3. 領域ごとに `/floorp-qa-run <area> <scope>` を subagent として呼び出す。
    複数領域なら直列で1つずつ実行する(ブラウザインスタンスの競合を避けるため並列にしない)
 4. 各 subagent の報告を集約する:
    - `_dist/qa-results/<run>/` の verdicts.jsonl / report.md / summary.json を確認
