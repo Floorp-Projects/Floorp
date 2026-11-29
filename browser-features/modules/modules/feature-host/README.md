@@ -173,9 +173,9 @@ integration are not included.
 
 ## Design acceptance cases
 
-The case names and numbers below match §16 of `floorp-hotfix-design-v0.2.md`.
-Statuses describe this local prototype and its colocated tests, not full M0
-acceptance.
+The case names and numbers below match the reconstructed v0.2 design cases in
+`daylight-experimental-rollout-plan.md`. Statuses describe this local prototype
+and its colocated tests, not full M0 acceptance.
 
 | #  | Design case                                       | Slice status                                                                                                                                                                                                        |
 | -- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
