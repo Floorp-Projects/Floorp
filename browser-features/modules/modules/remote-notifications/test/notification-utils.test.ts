@@ -256,6 +256,85 @@ function testVersionComparison(): void {
   assert(compareVersions("154.0", "12.21.4") > 0, "major comparison");
 }
 
+function testProtonCustomThemesFalseExcludesThemeUsers(): void {
+  const notification = notificationFixture();
+  const negative = {
+    ...notification,
+    targeting: { protonCustomThemes: false },
+  };
+  assert(
+    !evaluateTargeting(negative, contextFixture()),
+    "protonCustomThemes:false must exclude detected theme users",
+  );
+  assert(
+    evaluateTargeting(
+      negative,
+      contextFixture({ usesProtonCustomTheme: false }),
+    ),
+    "protonCustomThemes:false must match users without themes",
+  );
+}
+
+function testZeroMaxImpressionsBlocksFirstDisplay(): void {
+  const notification = {
+    ...notificationFixture(),
+    frequency: { maxImpressions: 0 },
+  };
+  assert(
+    !shouldShowWithHistory(notification, {}, new Date("2026-12-01T00:00:00Z")),
+    "maxImpressions:0 must block even the first display",
+  );
+}
+
+function testImpossibleWindowRejected(): void {
+  const fixture = feedFixture() as {
+    notifications: Array<{ startAt?: string; endAt?: string }>;
+  };
+  fixture.notifications[0].startAt = "2026-12-10T00:00:00.000Z";
+  fixture.notifications[0].endAt = "2026-12-01T00:00:00.000Z";
+  assertEquals(
+    validateNotificationFeed(fixture),
+    null,
+    "endAt before startAt must be rejected",
+  );
+  fixture.notifications[0].endAt = "2026-12-10T00:00:00.000Z";
+  assertEquals(
+    validateNotificationFeed(fixture),
+    null,
+    "endAt equal to startAt must be rejected",
+  );
+}
+
+function testNonStringEnumsRejected(): void {
+  const fixture = feedFixture() as {
+    notifications: Array<{ priority: unknown }>;
+  };
+  fixture.notifications[0].priority = ["warning"];
+  assertEquals(
+    validateNotificationFeed(fixture),
+    null,
+    "array priority must be rejected despite String coercion",
+  );
+}
+
+function testInvalidFrequencyFieldsRejected(): void {
+  const fixture = feedFixture() as {
+    notifications: Array<{ frequency: Record<string, unknown> }>;
+  };
+  fixture.notifications[0].frequency = { once: false, cooldownHours: "24" };
+  assertEquals(
+    validateNotificationFeed(fixture),
+    null,
+    "string cooldownHours must be rejected, not silently dropped",
+  );
+  fixture.notifications[0].frequency = { maxImpressions: -1 };
+  assertEquals(
+    validateNotificationFeed(fixture),
+    null,
+    "negative maxImpressions must be rejected",
+  );
+}
+
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     { name: "fixture feed validates", fn: testFixtureValidates },
@@ -273,6 +352,23 @@ export async function runAllTests(): Promise<void> {
     },
     { name: "version comparison", fn: testVersionComparison },
     { name: "action URL policy", fn: testActionUrlPolicy },
+    {
+      name: "protonCustomThemes:false excludes theme users",
+      fn: testProtonCustomThemesFalseExcludesThemeUsers,
+    },
+    {
+      name: "maxImpressions:0 blocks first display",
+      fn: testZeroMaxImpressionsBlocksFirstDisplay,
+    },
+    {
+      name: "impossible active window rejected",
+      fn: testImpossibleWindowRejected,
+    },
+    { name: "non-string enums rejected", fn: testNonStringEnumsRejected },
+    {
+      name: "invalid frequency fields rejected",
+      fn: testInvalidFrequencyFieldsRejected,
+    },
   ];
   await runTests("remote-notifications/notification-utils.test.ts", tests);
 }

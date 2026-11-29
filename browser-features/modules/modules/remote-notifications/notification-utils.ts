@@ -77,12 +77,16 @@ function validateTargeting(value: unknown): RemoteNotificationTargeting | null {
       if (!isRecord(condition) || !isNonEmptyString(condition.name)) {
         return null;
       }
-      if (!["bool", "int", "string"].includes(String(condition.type))) {
+      if (
+        typeof condition.type !== "string" ||
+        !["bool", "int", "string"].includes(condition.type)
+      ) {
         return null;
       }
       if (
+        typeof condition.op !== "string" ||
         !["eq", "ne", "in", "contains", "gt", "gte", "lt", "lte"].includes(
-          String(condition.op),
+          condition.op,
         )
       ) return null;
       if (!("value" in condition)) return null;
@@ -112,7 +116,10 @@ export function validateNotificationFeed(
     if (!Number.isSafeInteger(item.revision) || (item.revision as number) < 1) {
       return null;
     }
-    if (!["info", "warning", "critical"].includes(String(item.priority))) {
+    if (
+      typeof item.priority !== "string" ||
+      !["info", "warning", "critical"].includes(item.priority)
+    ) {
       return null;
     }
     if (
@@ -120,6 +127,10 @@ export function validateNotificationFeed(
         (typeof item.startAt !== "string" || !isValidDate(item.startAt))) ||
       (item.endAt !== undefined &&
         (typeof item.endAt !== "string" || !isValidDate(item.endAt)))
+    ) return null;
+    if (
+      typeof item.startAt === "string" && typeof item.endAt === "string" &&
+      new Date(item.startAt) >= new Date(item.endAt)
     ) return null;
     if (!isRecord(item.content) || Object.keys(item.content).length === 0) {
       return null;
@@ -181,18 +192,20 @@ export function validateNotificationFeed(
     }
     if (item.frequency !== undefined) {
       if (!isRecord(item.frequency)) return null;
+      if (
+        (item.frequency.once !== undefined &&
+          typeof item.frequency.once !== "boolean") ||
+        (item.frequency.maxImpressions !== undefined &&
+          (typeof item.frequency.maxImpressions !== "number" ||
+            item.frequency.maxImpressions < 0)) ||
+        (item.frequency.cooldownHours !== undefined &&
+          (typeof item.frequency.cooldownHours !== "number" ||
+            item.frequency.cooldownHours < 0))
+      ) return null;
       notification.frequency = {
-        once: typeof item.frequency.once === "boolean"
-          ? item.frequency.once
-          : undefined,
-        maxImpressions: typeof item.frequency.maxImpressions === "number" &&
-            item.frequency.maxImpressions >= 0
-          ? item.frequency.maxImpressions
-          : undefined,
-        cooldownHours: typeof item.frequency.cooldownHours === "number" &&
-            item.frequency.cooldownHours >= 0
-          ? item.frequency.cooldownHours
-          : undefined,
+        once: item.frequency.once as boolean | undefined,
+        maxImpressions: item.frequency.maxImpressions as number | undefined,
+        cooldownHours: item.frequency.cooldownHours as number | undefined,
       };
     }
     notifications.push(notification);
@@ -295,9 +308,10 @@ export function evaluateTargeting(
     (!context.designInterface ||
       !targeting.designInterfaces.includes(context.designInterface))
   ) return false;
-  if (targeting.protonCustomThemes === true && !context.usesProtonCustomTheme) {
-    return false;
-  }
+  if (
+    targeting.protonCustomThemes !== undefined &&
+    targeting.protonCustomThemes !== context.usesProtonCustomTheme
+  ) return false;
   if (targeting.prefs) {
     for (const condition of targeting.prefs) {
       if (
@@ -359,11 +373,17 @@ export function shouldShowWithHistory(
 ): boolean {
   const entry = history[notification.id];
   const frequency = notification.frequency ?? {};
-  if (!entry || entry.revision !== notification.revision) return true;
   const maxImpressions = frequency.maxImpressions ??
     (frequency.once === false ? Number.POSITIVE_INFINITY : 1);
-  if (entry.impressions >= maxImpressions) return false;
-  if (frequency.cooldownHours && frequency.cooldownHours > 0) {
+  if (maxImpressions <= 0) return false;
+  const impressions = entry && entry.revision === notification.revision
+    ? entry.impressions
+    : 0;
+  if (impressions >= maxImpressions) return false;
+  if (
+    impressions > 0 && entry && frequency.cooldownHours &&
+    frequency.cooldownHours > 0
+  ) {
     const cooldownMs = frequency.cooldownHours * 60 * 60 * 1000;
     if (now.getTime() - new Date(entry.lastShownAt).getTime() < cooldownMs) {
       return false;

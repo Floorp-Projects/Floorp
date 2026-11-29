@@ -38,6 +38,9 @@ const DEFAULT_FEED_URL =
   "https://updates.floorp.app/notifications/v1/notifications.json";
 const CACHE_FILE = "floorp-remote-notifications-cache-v1.json";
 const NOTIFICATION_VALUE_PREFIX = "floorp-remote-notification:";
+const MAX_FEED_BYTES = 256 * 1024;
+const WINDOW_PRESENT_RETRY_LIMIT = 5;
+const WINDOW_PRESENT_RETRY_DELAY_MS = 500;
 
 interface NotificationMessage {
   close: () => void;
@@ -85,6 +88,9 @@ let observerInstalled = false;
 let checkRunning = false;
 let activeNotifications: RemoteNotification[] = [];
 const presentingIds = new Set<string>();
+const sessionPresented = new Map<string, number>();
+const displayedRevisions = new Map<string, number>();
+const dismissedKeys = new Set<string>();
 let usesProtonCustomTheme = false;
 
 function prefString(name: string, fallback: string): string {
@@ -117,9 +123,12 @@ function loadHistory(): RemoteNotificationHistory {
 
 function saveHistory(history: RemoteNotificationHistory): void {
   try {
-    const entries = Object.entries(history)
-      .sort((a, b) => b[1].lastShownAt.localeCompare(a[1].lastShownAt))
-      .slice(0, 100);
+    const activeIds = new Set(activeNotifications.map((item) => item.id));
+    const sorted = Object.entries(history)
+      .sort((a, b) => b[1].lastShownAt.localeCompare(a[1].lastShownAt));
+    const activeEntries = sorted.filter(([id]) => activeIds.has(id));
+    const inactiveEntries = sorted.filter(([id]) => !activeIds.has(id));
+    const entries = [...activeEntries, ...inactiveEntries].slice(0, 200);
     Services.prefs.setStringPref(
       HISTORY_PREF,
       JSON.stringify(Object.fromEntries(entries)),
@@ -172,9 +181,34 @@ async function fetchText(url: string, timeoutMs: number): Promise<string> {
       cache: "no-store",
       signal: controller.signal,
       credentials: "omit",
+      redirect: "error",
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return await response.text();
+    if (!response.body) {
+      const text = await response.text();
+      if (text.length > MAX_FEED_BYTES) throw new Error("feed too large");
+      return text;
+    }
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_FEED_BYTES) {
+        reader.cancel().catch(() => {});
+        throw new Error("feed too large");
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder().decode(bytes);
   } finally {
     clearTimeout(timeout);
   }
@@ -307,21 +341,46 @@ function currentLocales(): string[] {
   }
 }
 
-function matchingNotifications(now: Date): RemoteNotification[] {
-  const context = {
+function targetingLocales(): string[] {
+  try {
+    const requested = Services.locale.requestedLocales;
+    if (requested && requested.length > 0) return [...requested];
+  } catch {
+    // Fall through to the app locale chain below.
+  }
+  return currentLocales();
+}
+
+function targetingContext(now: Date) {
+  return {
     now,
     appVersion: String(NoranekoConstants.version2),
     firefoxVersion: AppConstants.MOZ_APP_VERSION,
     os: Services.appinfo.OS,
-    locales: currentLocales(),
+    locales: targetingLocales(),
     designInterface: currentDesignInterface(),
     usesProtonCustomTheme,
     getPref: readPrefValue,
   };
-  const history = loadHistory();
+}
+
+function dismissalKey(notification: RemoteNotification): string {
+  return `${notification.id}:${notification.revision}`;
+}
+
+function canPresentNow(notification: RemoteNotification, now: Date): boolean {
+  if (!prefBool(ENABLED_PREF, true)) return false;
+  if (dismissedKeys.has(dismissalKey(notification))) return false;
+  if (!evaluateTargeting(notification, targetingContext(now))) return false;
+  if (sessionPresented.get(notification.id) === notification.revision) {
+    return true;
+  }
+  return shouldShowWithHistory(notification, loadHistory(), now);
+}
+
+function matchingNotifications(now: Date): RemoteNotification[] {
   return activeNotifications.filter((notification) =>
-    evaluateTargeting(notification, context) &&
-    shouldShowWithHistory(notification, history, now)
+    canPresentNow(notification, now)
   );
 }
 
@@ -363,7 +422,15 @@ async function presentInWindow(
   const box = win.gNotificationBox;
   if (!box) return false;
   const value = `${NOTIFICATION_VALUE_PREFIX}${notification.id}`;
-  if (box.getNotificationWithValue(value)) return true;
+  const existing = box.getNotificationWithValue(value);
+  if (existing) {
+    if (displayedRevisions.get(notification.id) === notification.revision) {
+      return true;
+    }
+    existing.close();
+    displayedRevisions.delete(notification.id);
+  }
+  if (!canPresentNow(notification, new Date())) return false;
   const content = resolveContent(notification, currentLocales());
   if (!content) return false;
   if (presentingIds.has(notification.id)) return false;
@@ -393,13 +460,19 @@ async function presentInWindow(
         priority: priorityFor(box, notification),
         eventCallback: (event: string) => {
           if (event === "dismissed") {
+            dismissedKeys.add(dismissalKey(notification));
+            displayedRevisions.delete(notification.id);
             markNotification(notification, "dismissedAt");
           }
         },
       },
       buttons,
     );
-    saveHistory(recordImpression(loadHistory(), notification, new Date()));
+    displayedRevisions.set(notification.id, notification.revision);
+    if (sessionPresented.get(notification.id) !== notification.revision) {
+      sessionPresented.set(notification.id, notification.revision);
+      saveHistory(recordImpression(loadHistory(), notification, new Date()));
+    }
     return true;
   } catch (error) {
     console.error(
@@ -424,7 +497,7 @@ function browserWindows(): RemoteNotificationWindow[] {
 async function presentMatchingInWindow(
   win: RemoteNotificationWindow,
 ): Promise<void> {
-  if (win.closed) return;
+  if (win.closed || !prefBool(ENABLED_PREF, true)) return;
   const matches = matchingNotifications(new Date());
   for (const notification of matches) {
     await presentInWindow(win, notification);
@@ -432,7 +505,12 @@ async function presentMatchingInWindow(
 }
 
 function observeWindow(win: RemoteNotificationWindow): void {
-  const present = () => {
+  const present = (attempt = 0) => {
+    if (win.closed) return;
+    if (!win.gNotificationBox && attempt < WINDOW_PRESENT_RETRY_LIMIT) {
+      setTimeout(() => present(attempt + 1), WINDOW_PRESENT_RETRY_DELAY_MS);
+      return;
+    }
     presentMatchingInWindow(win).catch((error) => {
       console.error(
         "[FloorpRemoteNotifications] window presentation failed",
@@ -441,7 +519,7 @@ function observeWindow(win: RemoteNotificationWindow): void {
     });
   };
   if (win.document.readyState === "loading") {
-    win.addEventListener("DOMContentLoaded", present, { once: true });
+    win.addEventListener("DOMContentLoaded", () => present(), { once: true });
   } else {
     present();
   }
@@ -467,6 +545,41 @@ async function waitForSessionStore(): Promise<void> {
   }
 }
 
+interface OpenNotificationLike {
+  close: () => void;
+  getAttribute: (name: string) => string | null;
+}
+
+function closeStaleNotifications(): void {
+  const now = new Date();
+  for (const win of browserWindows()) {
+    const box = win.gNotificationBox as
+      | (NotificationBoxLike & { allNotifications?: OpenNotificationLike[] })
+      | undefined;
+    if (!box?.allNotifications) continue;
+    for (const openNotification of box.allNotifications) {
+      const value = openNotification.getAttribute("value");
+      if (!value?.startsWith(NOTIFICATION_VALUE_PREFIX)) continue;
+      const id = value.slice(NOTIFICATION_VALUE_PREFIX.length);
+      const notification = activeNotifications.find((item) => item.id === id);
+      const keep = notification !== undefined &&
+        displayedRevisions.get(id) === notification.revision &&
+        canPresentNow(notification, now);
+      if (!keep) {
+        displayedRevisions.delete(id);
+        try {
+          openNotification.close();
+        } catch (error) {
+          console.error(
+            "[FloorpRemoteNotifications] failed to close stale notification",
+            error,
+          );
+        }
+      }
+    }
+  }
+}
+
 async function runCheck(): Promise<void> {
   if (checkRunning || !prefBool(ENABLED_PREF, true)) return;
   checkRunning = true;
@@ -476,6 +589,7 @@ async function runCheck(): Promise<void> {
     usesProtonCustomTheme = await detectProtonCustomTheme();
     activeNotifications = feed.notifications;
     Services.prefs.setStringPref(LAST_CHECK_PREF, new Date().toISOString());
+    closeStaleNotifications();
     for (const win of browserWindows()) await presentMatchingInWindow(win);
   } catch (error) {
     console.error("[FloorpRemoteNotifications] check failed", error);
