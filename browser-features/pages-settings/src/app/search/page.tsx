@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useLocation } from "react-router-dom";
-import { ArrowUpRight } from "lucide-react";
+import { ArrowRight, ExternalLink } from "lucide-react";
 import {
   Card,
   CardContent,
@@ -249,6 +249,9 @@ export default function SearchPage() {
                 const openLabel = t("pages.search.open", {
                   title: document.title,
                 });
+                const ActionIcon = document.source === "firefox"
+                  ? ExternalLink
+                  : ArrowRight;
 
                 const card = (
                   <Card className="transition-colors group-hover:border-primary/40 group-hover:bg-base-200/60">
@@ -264,12 +267,13 @@ export default function SearchPage() {
                       <CardTitle className="flex-1 text-base md:text-lg">
                         {highlightText(document.title, hasQuery ? query : "")}
                       </CardTitle>
-                      {document.source === "firefox" && (
+                      {document.categoryTitle &&
+                        document.categoryTitle !== document.title && (
                         <span className="rounded-full border border-base-content/15 px-2 py-0.5 text-xs text-base-content/60">
-                          {t("pages.search.firefoxSettingsSource")}
+                          {document.categoryTitle}
                         </span>
                       )}
-                      <ArrowUpRight
+                      <ActionIcon
                         className="size-4 text-base-content/60"
                         aria-hidden
                       />

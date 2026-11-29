@@ -24,6 +24,7 @@ export interface SettingsSearchDocument {
   preview: string;
   normalizedTitle: string;
   normalizedText: string;
+  categoryTitle?: string;
   source?: "floorp" | "firefox";
   firefoxSettings?: {
     paneId: string;

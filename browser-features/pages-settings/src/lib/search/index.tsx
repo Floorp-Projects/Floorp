@@ -236,6 +236,16 @@ export function buildSearchDocuments(
         textKey: field.titleKey,
       })),
   ];
+  const sectionTitleByRoute = new Map<string, string>();
+  for (const section of SECTION_DEFINITIONS) {
+    if (!sectionTitleByRoute.has(section.route)) {
+      sectionTitleByRoute.set(
+        section.route,
+        i18nInstance.t(section.titleKey, { defaultValue: section.titleKey }),
+      );
+    }
+  }
+
   return definitions.map((definition) => {
     const title = i18nInstance.t(definition.titleKey, {
       defaultValue: definition.titleKey,
@@ -267,6 +277,13 @@ export function buildSearchDocuments(
       preview,
       normalizedTitle: normalizeSearchText(title),
       normalizedText: normalizeSearchText(textContent),
+      ...(definition.id.startsWith("field:")
+        ? {
+          categoryTitle: sectionTitleByRoute.get(
+            definition.route.split("?")[0],
+          ),
+        }
+        : {}),
       source: "floorp",
     } satisfies SettingsSearchDocument;
   });
@@ -290,6 +307,9 @@ export function buildFirefoxSettingsSearchDocuments(
         : entry.preview).slice(0, PREVIEW_LENGTH),
     normalizedTitle: normalizeSearchText(entry.title),
     normalizedText: normalizeSearchText(entry.textContent),
+    ...(entry.kind === "group" && entry.paneTitle !== entry.title
+      ? { categoryTitle: entry.paneTitle }
+      : {}),
     source: "firefox",
     firefoxSettings: {
       paneId: entry.paneId,

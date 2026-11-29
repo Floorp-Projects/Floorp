@@ -40,7 +40,6 @@
         "search": {
             "title": "Search Settings",
             "resultsFor": "Search results for \"{{query}}\"",
-            "firefoxSettingsSource": "Firefox settings",
             "firefoxSettingsSection": "Firefox settings",
             "searchResultsDescription": "Search results for \"{{query}}\". {{productName}} settings and Firefox settings are searched.",
             "noResults": "No results found",
@@ -504,7 +503,6 @@
     "search": {
         "title": "Search Settings",
         "resultsFor": "Search results for \"{{query}}\"",
-        "firefoxSettingsSource": "Firefox settings",
         "firefoxSettingsSection": "Firefox settings",
         "noResults": "No results found",
         "open": "Open \"{{title}}\"",
