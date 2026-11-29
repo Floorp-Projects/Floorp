@@ -10,6 +10,7 @@ import type { AccountsFormData } from "@/types/pref";
 import { ExternalLink, User } from "lucide-react";
 import { useState } from "react";
 import { openCurrentProfileDirectory } from "../dataManager.ts";
+import { openBrowserPageInTab } from "@/lib/open-browser-page.ts";
 
 type ProfileProps = {
   accountAndProfileData: AccountsFormData | null;
@@ -49,10 +50,7 @@ export function Profile({ accountAndProfileData }: ProfileProps) {
         <div className={styles.actions}>
           <a
             href="about:profiles"
-            onClick={(e) => {
-              e.preventDefault();
-              globalThis.NRAddTab("about:profiles");
-            }}
+            onClick={(event) => openBrowserPageInTab(event, "about:profiles")}
             className={styles.link}
           >
             {t("accounts.openProfileManager")}

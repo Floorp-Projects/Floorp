@@ -21,6 +21,7 @@ import {
   valueAt,
 } from "../../../../libs/ui/test/page-fixture.ts";
 import { route, toggle } from "./settings.test.ts";
+import { openBrowserPageInTab } from "../../src/lib/open-browser-page.ts";
 const GESTURE = "floorp.mousegesture.config";
 const SHORTCUT = "floorp.keyboardshortcut.config";
 const DESIGN = "floorp.design.configs";
@@ -591,6 +592,33 @@ export async function runAdvancedTests() {
       assert(
         calls.some((call) => call.method === "experiments.init"),
         "Policy was not applied to experiments",
+      );
+    },
+  });
+  tests.push({
+    name: "Browser page links preserve modified click behavior",
+    fn: () => {
+      const countAddTabCalls = () =>
+        calls.filter((call) => call.method === "NRAddTab").length;
+      const before = countAddTabCalls();
+      const normalClick = new MouseEvent("click", { cancelable: true });
+      openBrowserPageInTab(normalClick, "about:addons");
+      assert(normalClick.defaultPrevented, "Normal click was not intercepted");
+      assertEquals(countAddTabCalls(), before + 1, "Normal click did not open");
+
+      const modifiedClick = new MouseEvent("click", {
+        cancelable: true,
+        ctrlKey: true,
+      });
+      openBrowserPageInTab(modifiedClick, "about:addons");
+      assert(
+        !modifiedClick.defaultPrevented,
+        "Modified click should use native behavior",
+      );
+      assertEquals(
+        countAddTabCalls(),
+        before + 1,
+        "Modified click called NRAddTab",
       );
     },
   });

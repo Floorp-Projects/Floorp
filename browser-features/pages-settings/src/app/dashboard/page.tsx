@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { type MouseEvent, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Avatar, AvatarImage } from "@/components/common/avatar.tsx";
 import type { HomeData } from "@/types/pref.ts";
 import { useHomeData } from "./dataManager.ts";
@@ -12,6 +12,7 @@ import {
   Shield,
 } from "lucide-react";
 import { SettingPreview } from "./SettingPreview.tsx";
+import { openBrowserPageInTab } from "@/lib/open-browser-page.ts";
 import styles from "./home.module.css";
 
 const destinations = [
@@ -35,14 +36,6 @@ const resources = [
     icon: CircleHelp,
   },
 ];
-function openBrowserPage(
-  event: MouseEvent<HTMLAnchorElement>,
-  url: string,
-): void {
-  event.preventDefault();
-  globalThis.NRAddTab(url);
-}
-
 export default function Page() {
   const { t } = useTranslation();
   const [homeData, setHomeData] = useState<HomeData | null>(null);
@@ -111,7 +104,7 @@ export default function Page() {
                 target={isBrowserPage ? undefined : "_blank"}
                 rel={isBrowserPage ? undefined : "noopener noreferrer"}
                 onClick={isBrowserPage
-                  ? (event) => openBrowserPage(event, href)
+                  ? (event) => openBrowserPageInTab(event, href)
                   : undefined}
               >
                 <Icon size={24} aria-hidden="true" />
