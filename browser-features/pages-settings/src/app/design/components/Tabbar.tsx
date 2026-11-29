@@ -110,7 +110,7 @@ export function Tabbar() {
         {getValues("style") === "vertical" && (
           <div className="floorp-notice">
             <span className="text-sm">
-              {t("design.verticalTabIsRemovedFromBrowser")}
+              {t("design.verticalTabsUseFirefoxSidebar")}
             </span>
           </div>
         )}

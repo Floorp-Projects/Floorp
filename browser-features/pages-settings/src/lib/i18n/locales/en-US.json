@@ -104,7 +104,7 @@
         "horizontal": "Horizontal",
         "multirow": "Multi-row",
         "vertical": "Vertical",
-        "verticalTabIsRemovedFromBrowser": "Vertical tabs are displayed using Firefox's sidebar.",
+        "verticalTabsUseFirefoxSidebar": "Vertical tabs are displayed using Firefox's sidebar.",
         "learnMore": "Learn more",
         "position": "Position",
         "positionDescription": "Choose the tab bar position.",

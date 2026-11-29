@@ -556,6 +556,35 @@ export async function runPageTests() {
       );
     },
   });
+  tests.push({
+    name: "Vertical tab notice falls back to English before translation",
+    fn: async () => {
+      await route("features/design", 'input[name="style"]');
+      const originalLocale = i18n.language;
+      const originalStyle =
+        element<HTMLInputElement>('input[name="style"]:checked').value;
+      try {
+        await i18n.changeLanguage("ja-JP");
+        await pause(80);
+        await click('input[name="style"][value="vertical"]');
+        await until(
+          () =>
+            document.body.textContent?.includes(
+              "Vertical tabs are displayed using Firefox's sidebar.",
+            ),
+          "Vertical tab notice did not use the English fallback",
+        );
+        assert(
+          !document.body.textContent?.includes("垂直タブは"),
+          "Vertical tab notice used the stale Japanese translation",
+        );
+      } finally {
+        await click(`input[name="style"][value="${originalStyle}"]`);
+        await i18n.changeLanguage(originalLocale);
+        await pause(80);
+      }
+    },
+  });
   for (
     const [locale, draft, expected] of [
       ["ja-JP", "１２３", 123],
