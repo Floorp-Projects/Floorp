@@ -92,11 +92,29 @@ function sourceFile(file: string): ts.SourceFile {
 /**
  * Extracts statically declared groups registered by a preferences config module.
  *
+ * Static object literals referenced by same-file constant identifiers are
+ * resolved without executing browser-only module code.
+ *
  * @param file Absolute path to the preferences config module.
  * @returns Registered group objects keyed by group identifier.
  */
 function extractRegisteredGroups(file: string): Record<string, StaticValue> {
   const source = sourceFile(file);
+  const staticConstants = new Map<string, Record<string, StaticValue>>();
+  const collectConstants = (node: ts.Node): void => {
+    if (
+      ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) &&
+      node.initializer && ts.isObjectLiteralExpression(node.initializer)
+    ) {
+      const value = staticValue(node.initializer);
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        staticConstants.set(node.name.text, value);
+      }
+    }
+    ts.forEachChild(node, collectConstants);
+  };
+  collectConstants(source);
+
   const groups: Record<string, StaticValue> = {};
   const visit = (node: ts.Node): void => {
     if (
@@ -105,7 +123,11 @@ function extractRegisteredGroups(file: string): Record<string, StaticValue> {
       node.expression.name.text === "registerGroups" &&
       node.arguments.length
     ) {
-      const value = staticValue(node.arguments[0]);
+      const argument = node.arguments[0];
+      const value = staticValue(argument) ??
+        (ts.isIdentifier(argument)
+          ? staticConstants.get(argument.text)
+          : undefined);
       if (value && typeof value === "object" && !Array.isArray(value)) {
         Object.assign(groups, value);
       }
@@ -192,6 +214,29 @@ function collectItemTextIds(item: StaticValue, ids: Set<string>): void {
   }
 }
 
+/**
+ * Finds the localization identifier representing a settings group's heading.
+ *
+ * Some Firefox groups attach their visible heading to a direct `moz-fieldset`
+ * child rather than to the group object itself.
+ *
+ * @param group Static preferences group configuration.
+ * @returns Heading localization identifier, or null when unavailable.
+ */
+function groupHeadingL10nId(group: Record<string, StaticValue>): string | null {
+  if (typeof group.l10nId === "string") return group.l10nId;
+  if (!Array.isArray(group.items)) return null;
+  for (const child of group.items) {
+    const item = asObject(child);
+    if (
+      item?.control === "moz-fieldset" && typeof item.l10nId === "string"
+    ) {
+      return item.l10nId;
+    }
+  }
+  return null;
+}
+
 const allGroups: Record<string, StaticValue> = {};
 for (const file of Deno.readDirSync(path.join(preferencesRoot, "config"))) {
   if (!file.name.endsWith(".mjs")) continue;
@@ -216,15 +261,16 @@ for (const [paneId, paneValue] of Object.entries(configPanes)) {
   for (const groupIdValue of pane.groupIds) {
     if (typeof groupIdValue !== "string") continue;
     const group = asObject(allGroups[groupIdValue]);
-    if (!group || typeof group.l10nId !== "string") continue;
+    const headingL10nId = group ? groupHeadingL10nId(group) : null;
+    if (!group || !headingL10nId) continue;
     usedGroups.add(groupIdValue);
-    const textIds = new Set<string>([group.l10nId]);
+    const textIds = new Set<string>([headingL10nId]);
     if (Array.isArray(group.items)) {
       for (const item of group.items) collectItemTextIds(item, textIds);
     }
     groups.push({
       id: groupIdValue,
-      l10nId: group.l10nId,
+      l10nId: headingL10nId,
       ...(typeof group.subcategory === "string"
         ? { subcategory: group.subcategory }
         : {}),

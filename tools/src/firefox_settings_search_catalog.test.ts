@@ -41,4 +41,13 @@ Deno.test("Firefox settings search catalog has safe unique targets", () => {
       `missing major settings category: ${paneId}`,
     );
   }
+  for (const target of [
+    "search:firefoxSuggest",
+    "permissionsData:dataCollection",
+    "passwordsAutofill:payments",
+    "passwordsAutofill:addresses",
+    "passwordsAutofill:personalInfo",
+  ]) {
+    assert(entryIds.has(target), `missing extracted settings group: ${target}`);
+  }
 });

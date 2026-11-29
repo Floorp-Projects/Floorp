@@ -198,7 +198,26 @@ export const FIREFOX_SETTINGS_SEARCH_DATA = {
     {
       "id": "ai",
       "l10nId": "preferences-ai-controls-header3",
-      "groups": []
+      "groups": [
+        {
+          "id": "aiFeatures",
+          "l10nId": "preferences-ai-controls-on-device-group",
+          "textL10nIds": [
+            "ai-window-activate-link",
+            "ai-window-features-group",
+            "ai-window-personalize-button",
+            "preferences-ai-controls-block-ai",
+            "preferences-ai-controls-block-ai-description",
+            "preferences-ai-controls-blocked-message",
+            "preferences-ai-controls-on-device-group",
+            "preferences-ai-controls-sidebar-chatbot-control",
+            "preferences-ai-controls-sidebar-chatbot-group-3",
+            "preferences-ai-controls-state-available",
+            "preferences-ai-controls-state-blocked",
+            "smart-window-select-label"
+          ]
+        }
+      ]
     },
     {
       "id": "downloads",
@@ -629,6 +648,24 @@ export const FIREFOX_SETTINGS_SEARCH_DATA = {
             "permissions-speaker2",
             "permissions-xr2"
           ]
+        },
+        {
+          "id": "dataCollection",
+          "l10nId": "data-collection",
+          "textL10nIds": [
+            "addon-recommendations3",
+            "backup-multi-profile-warning-message",
+            "data-collection",
+            "data-collection-backlogged-crash-reports",
+            "data-collection-health-report-telemetry-disabled",
+            "data-collection-link",
+            "data-collection-preferences-across-profiles",
+            "data-collection-profiles-link",
+            "data-collection-run-studies",
+            "data-collection-studies-link",
+            "data-collection-usage-ping",
+            "nimbus-rollouts"
+          ]
         }
       ]
     },
@@ -695,6 +732,38 @@ export const FIREFOX_SETTINGS_SEARCH_DATA = {
             "permissions-address",
             "permissions-exceptions-saved-passwords-desc",
             "permissions-exceptions-saved-passwords-window"
+          ]
+        },
+        {
+          "id": "payments",
+          "l10nId": "payments-group",
+          "subcategory": "payment-methods-autofill credit-card-autofill",
+          "textL10nIds": [
+            "autofill-payment-methods-checkbox-message-2",
+            "autofill-payment-methods-manage-payments-button",
+            "autofill-payment-methods-require-device-sign-in-checkbox",
+            "autofill-payment-methods-save-security-codes-checkbox",
+            "payments-group"
+          ]
+        },
+        {
+          "id": "addresses",
+          "l10nId": "addresses-group",
+          "subcategory": "addresses-autofill address-autofill",
+          "textL10nIds": [
+            "addresses-group",
+            "autofill-addresses-checkbox-message",
+            "autofill-addresses-manage-addresses-button"
+          ]
+        },
+        {
+          "id": "personalInfo",
+          "l10nId": "personal-info-group",
+          "subcategory": "personal-info-autofill passport-autofill",
+          "textL10nIds": [
+            "autofill-personal-info-checkbox-message",
+            "autofill-personal-info-manage-button",
+            "personal-info-group"
           ]
         }
       ]
@@ -849,6 +918,28 @@ export const FIREFOX_SETTINGS_SEARCH_DATA = {
           ]
         },
         {
+          "id": "firefoxSuggest",
+          "l10nId": "addressbar-header-1",
+          "subcategory": "locationBar",
+          "textL10nIds": [
+            "addressbar-dismissed-suggestions-label-2",
+            "addressbar-firefox-suggest-online",
+            "addressbar-header-1",
+            "addressbar-locbar-bookmarks-option",
+            "addressbar-locbar-clipboard-option",
+            "addressbar-locbar-engines-option-1",
+            "addressbar-locbar-history-option",
+            "addressbar-locbar-openpage-option",
+            "addressbar-locbar-quickactions-option",
+            "addressbar-locbar-shortcuts-option",
+            "addressbar-locbar-showrecentsearches-option-2",
+            "addressbar-locbar-suggest-all-option-2",
+            "addressbar-locbar-suggest-sponsored-option-2",
+            "addressbar-locbar-suggest-temporal-seasonal-option",
+            "addressbar-restore-dismissed-suggestions-button-2"
+          ]
+        },
+        {
           "id": "addressBarNavigation",
           "l10nId": "addressbar-navigation-group",
           "subcategory": "addressBarNavigation",
@@ -863,6 +954,13 @@ export const FIREFOX_SETTINGS_SEARCH_DATA = {
       "id": "sync",
       "l10nId": "account-sync-section",
       "groups": [
+        {
+          "id": "accountDisabled",
+          "l10nId": "account-disabled-group",
+          "textL10nIds": [
+            "account-disabled-group"
+          ]
+        },
         {
           "id": "account",
           "l10nId": "account-group-label2",
