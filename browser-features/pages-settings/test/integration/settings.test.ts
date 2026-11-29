@@ -557,15 +557,35 @@ export async function runPageTests() {
     },
   });
   tests.push({
-    name: "Vertical tab notice falls back to English before translation",
+    name:
+      "Vertical tab notice falls back to English when translation is missing",
     fn: async () => {
       await route("features/design", 'input[name="style"]');
       const originalLocale = i18n.language;
+      const missingTranslationLocale = "test-missing-vertical-tab";
       const originalStyle =
         element<HTMLInputElement>('input[name="style"]:checked').value;
       try {
-        await i18n.changeLanguage("ja-JP");
+        i18n.addResourceBundle(
+          missingTranslationLocale,
+          "translations",
+          {
+            design: {
+              tabAndAppearance: "Test tab and appearance",
+            },
+          },
+          true,
+          true,
+        );
+        await i18n.changeLanguage(missingTranslationLocale);
         await pause(80);
+        assertEquals(
+          i18n.t("design.tabAndAppearance", {
+            lng: missingTranslationLocale,
+          }),
+          "Test tab and appearance",
+          "Partial test translation was not active",
+        );
         await click('input[name="style"][value="vertical"]');
         await until(
           () =>
@@ -574,13 +594,10 @@ export async function runPageTests() {
             ),
           "Vertical tab notice did not use the English fallback",
         );
-        assert(
-          !document.body.textContent?.includes("垂直タブは"),
-          "Vertical tab notice used the stale Japanese translation",
-        );
       } finally {
         await click(`input[name="style"][value="${originalStyle}"]`);
         await i18n.changeLanguage(originalLocale);
+        i18n.removeResourceBundle(missingTranslationLocale, "translations");
         await pause(80);
       }
     },
