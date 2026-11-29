@@ -372,6 +372,10 @@ function canPresentNow(notification: RemoteNotification, now: Date): boolean {
   if (!prefBool(ENABLED_PREF, true)) return false;
   if (dismissedKeys.has(dismissalKey(notification))) return false;
   if (!evaluateTargeting(notification, targetingContext(now))) return false;
+  const frequency = notification.frequency ?? {};
+  const maxImpressions = frequency.maxImpressions ??
+    (frequency.once === false ? Number.POSITIVE_INFINITY : 1);
+  if (maxImpressions <= 0) return false;
   if (sessionPresented.get(notification.id) === notification.revision) {
     return true;
   }
@@ -442,6 +446,8 @@ async function presentInWindow(
       label: button.label,
       callback: () => {
         try {
+          dismissedKeys.add(dismissalKey(notification));
+          displayedRevisions.delete(notification.id);
           markNotification(notification, "actionedAt");
           openNotificationUrl(win, button.action.url);
         } catch (error) {
@@ -450,6 +456,7 @@ async function presentInWindow(
             error,
           );
         }
+        // notificationbox closes the infobar when the callback is falsy.
         return false;
       },
     }));
