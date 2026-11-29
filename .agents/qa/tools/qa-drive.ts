@@ -22,6 +22,9 @@
 //   shot     [--out <path>] [--marionette-port N]
 //   wait     [--os-port N] [--timeout <sec>] [--token T|--profile <dir>]
 //
+// Platform: macOS / Linux only. Process identity checks use /bin/ps and stop
+// uses SIGTERM, so launch/stop refuse to run on Windows.
+//
 // All output is JSON on stdout so calling agents can parse it reliably.
 // Errors go to stderr and produce a non-zero exit code.
 
@@ -241,9 +244,49 @@ async function writePrivate(path: string, content: string): Promise<void> {
   await Deno.writeTextFile(path, content, { mode: 0o600 });
 }
 
+// Prefs that qa-drive owns. Overriding them through --pref would make the
+// browser read a different value than the one recorded in qa-instance.json,
+// so later os/stop/status calls would target the wrong token or port.
+const RESERVED_PREFS: Record<string, string> = {
+  "floorp.os.enabled": "(always enabled by launch)",
+  "floorp.os.server.token": "--token",
+  "floorp.os.server.port": "--os-port",
+  "marionette.enabled": "--no-marionette",
+  "marionette.port": "--marionette-port",
+};
+
+function requirePosix(command: string): void {
+  if (Deno.build.os === "windows") {
+    fail(`qa-drive ${command} supports macOS and Linux only (process checks use /bin/ps and SIGTERM)`);
+  }
+}
+
+function defaultBinary(): string {
+  if (Deno.build.os === "darwin") return "/Applications/Floorp.app/Contents/MacOS/floorp";
+  fail("--binary is required on this platform (the default path exists only on macOS)");
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// True only when cmdline is a Floorp process started with exactly this
+// profile: `-profile <path>` must be followed by whitespace or the end of the
+// line, so /tmp/p does not match a browser running /tmp/p-other.
+function isFloorpForProfile(cmdline: string, profile: string): boolean {
+  const pattern = new RegExp(`(?:^|\\s)-profile\\s+${escapeRegExp(profile)}(?:\\s|$)`);
+  return pattern.test(cmdline) && /floorp/i.test(cmdline);
+}
+
 async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<string, string[]>): Promise<void> {
-  const binary = strOpt(opts, "binary") ??
-    "/Applications/Floorp.app/Contents/MacOS/floorp";
+  for (const p of multi.pref ?? []) {
+    const name = p.slice(0, Math.max(p.indexOf("="), 0));
+    if (Object.hasOwn(RESERVED_PREFS, name)) {
+      fail(`--pref ${name} is managed by qa-drive; use ${RESERVED_PREFS[name]} instead`);
+    }
+  }
+  requirePosix("launch");
+  const binary = strOpt(opts, "binary") ?? defaultBinary();
   let profile = strOpt(opts, "profile") ?? fail("--profile is required");
   await Deno.mkdir(profile, { recursive: true, mode: 0o700 });
   // Normalize symlinks (macOS /tmp -> /private/tmp) so the process command line
@@ -288,9 +331,7 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
       const cmdline = await processAlive(existing.pid);
       if (
         cmdline !== undefined &&
-        cmdline.includes("-profile") &&
-        cmdline.includes(typeof existing.profile === "string" ? existing.profile : profile) &&
-        /floorp/i.test(cmdline)
+        isFloorpForProfile(cmdline, typeof existing.profile === "string" ? existing.profile : profile)
       ) {
         fail(
           `profile ${profile} is already owned by a running QA instance (pid ${existing.pid}) — stop it first`,
@@ -392,6 +433,7 @@ async function processAlive(pid: number): Promise<string | undefined> {
 }
 
 async function cmdStop(opts: Record<string, string | boolean>): Promise<void> {
+  requirePosix("stop");
   let profile = strOpt(opts, "profile") ?? fail("--profile is required");
   try {
     profile = await Deno.realPath(profile);
@@ -441,9 +483,7 @@ async function cmdStop(opts: Record<string, string | boolean>): Promise<void> {
     return;
   }
   const metaProfile = typeof meta.profile === "string" ? meta.profile : profile;
-  const verified = cmdline.includes("-profile") &&
-    cmdline.includes(metaProfile) &&
-    /floorp/i.test(cmdline);
+  const verified = isFloorpForProfile(cmdline, metaProfile);
   if (!verified) {
     fail(
       `pid ${pid} does not look like the Floorp instance for ${metaProfile} — refusing to signal it`,

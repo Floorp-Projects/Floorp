@@ -1,7 +1,7 @@
 # QA matrix: workspaces / tab backup v2
 #
-# Source spec: floorp-12.21.3-agentic-qa-candidates.md (category A + R-01..R-05)
-# Target: devin/release-12.21.3 以降のビルド (production 12.21.2 には存在しない)
+# Source spec と対象ビルドの経緯は .agents/qa/harness.md §9「既知事項」を参照。
+# 対象ブランチは下の target.branch(リリースごとに更新するデータ)。
 #
 # tier:       L0 unit / L1 state / L2 functional / L3 device / L4 nonfunctional
 # automation: auto(完全自動) / semi(setupに特別な仕掛け) / manual(人間の目or実機)
@@ -11,7 +11,7 @@ area: workspaces-backup
 title: Workspace / tab backup v2(データ損失・プライバシー最優先)
 target:
   branch: devin/release-12.21.3
-  note: production 12.21.2 には未搭載。対象ブランチの worktree/ビルドで実施すること
+  note: このブランチ以降のビルドでのみ機能が存在する。起動後に機能の存在を確認してから実施すること
 code:
   service: browser-features/chrome/common/workspaces/utils/workspaces-backup-service.ts
   controller: browser-features/chrome/common/workspaces/utils/workspaces-backup-controller.ts

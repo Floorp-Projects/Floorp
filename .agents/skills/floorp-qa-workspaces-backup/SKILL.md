@@ -23,8 +23,11 @@ allowed-tools:
 
 ```bash
 # カレントがリポジトリ内ならこれでルートが取れる。worktree でもよい
-git rev-parse --show-toplevel 2>/dev/null || echo ~/dev-source/floorp-browser-dev/Floorp
+git rev-parse --show-toplevel
 ```
+
+取れなければ(リポジトリ外で起動された場合)推測でパスを決めず、
+blocked としてユーザーにリポジトリの場所を尋ねて終了する。
 
 1. `.agents/qa/harness.md` — 検証ティア・qa-drive の使い方・証跡ルールの全知識
 2. `.agents/qa/matrix/workspaces-backup.yaml` — 検証項目カタログ
@@ -49,10 +52,11 @@ QA 対象ビルドが別 worktree の場合でも、ツールはメイン checko
 
 ### 0. 前提確認(最重要 — ここで間違えると全無駄)
 
-- backup 機能は `devin/release-12.21.3` 以降にのみ存在する。
-  **production 12.21.2 には存在しない。** 対象ビルドが正しいことを最初に確認する:
-  - 利用可能なビルドを調べる: `ls ~/dev-source/floorp-browser-dev/` の worktree、
-    `_dist` の成果物、GitHub validation package artifact (run 45811949301 以降)
+- backup 機能は matrix の `target.branch` 以降のビルドにのみ存在する
+  (リリースごとの経緯は harness.md §9)。対象ビルドが正しいことを最初に確認する:
+  - 利用可能なビルドを調べる: `git worktree list` の worktree、
+    `_dist` の成果物、対象ブランチの GitHub validation package artifact
+  - qa-drive は macOS / Linux のみ対応。Windows しかない場合は blocked とする
   - dev worktree なら `deno task dev-tool start` で Marionette つき起動
   - packaged/staged ビルドなら qa-drive launch
   - 起動後、backup 機能の存在を必ず確認: prefs.js に

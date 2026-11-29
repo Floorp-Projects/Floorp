@@ -3,6 +3,10 @@
 このドキュメントは Floorp QA skills すべてが共有する自動化基盤の知識です。
 QA 項目を実行する前に必ず読み、項目ごとに適切なティアを選んでください。
 
+**対応プラットフォーム: macOS / Linux のみ。** `qa-drive` はプロセス確認に `/bin/ps`、
+停止に SIGTERM を使うため Windows では動かない(launch/stop は Windows で明示的にエラー終了する)。
+特定リリースの実測結果は §9「既知事項」にまとめてあり、本文は版に依存しない手順だけを書く。
+
 ## 検証ティア
 
 | ティア | 手段 | 強み | 対象ビルド |
@@ -40,6 +44,11 @@ $QA launch --profile /tmp/floorp-qa-<run-id>/profile \
 - `floorp.os.enabled=true`・固定 bearer token・marionette を自動設定。
   **token は戻り値 JSON と `<profile>/qa-instance.json`・`user.js` から取得できる(prefs.js は flush 後の fallback)。**
 - `--pref name=value` は繰り返し可。`true/false`/整数は型付き、他は文字列になる。
+- qa-drive が管理する pref(`floorp.os.enabled`・`floorp.os.server.token`・`floorp.os.server.port`・
+  `marionette.enabled`・`marionette.port`)は `--pref` では渡せない(エラー終了)。
+  代わりに `--token`・`--os-port`・`--marionette-port`・`--no-marionette` を使う。
+  これで qa-instance.json に記録される値とブラウザが実際に読む値が常に一致する。
+- `--binary` の既定値は macOS のパッケージ版パス。Linux では `--binary` が必須。
 - `osServerReady:true` なら os-server が実際の HTTP 応答を返した確認済み。
 - macOS で `/tmp` は `/private/tmp` に正規化される。stop/status には launch が返した
   profile パスをそのまま使うこと。
@@ -67,8 +76,8 @@ $QA shot --out evidence/shot-01.png --marionette-port 28293
 ```
 
 - chrome context は `Services`/`gBrowser`/XUL DOM に完全アクセス。L1 検証の主力。
-- **本番パッケージ 12.21.2 ではポートは開くがハンドシェイクが完了しない
-  (2026-11-28 検証済み)。production では Marionette に頼らず、
+- **本番パッケージでは Marionette のポートが開いてもハンドシェイクが完了しないことがある
+  (§9 参照)。production では Marionette に頼らず、
   os-server + ファイルシステム検査 + Computer Use で検証する。**
   dev/stage ビルドではチームの開発フロー通り利用可能。
   必要なら `--remote-allow-system-access` + `MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1` が
@@ -88,7 +97,7 @@ $QA status --profile <profile> --os-port 58263
   滞留ハンドラを発生させる。readiness 確認は必ず実 HTTP GET で行う
   (qa-drive は内部でそうしている)。
 - **os-server が wedge した兆候**: それまで応答していた全エンドポイントが
-  タイムアウトする。12.21.2 実測では `/evaluate` 実行後に wedge する事象を確認。
+  タイムアウトする。`/evaluate` 実行後に wedge した実例がある(§9 参照)。
   対処: ブラウザを `stop` → 新プロファイルまたは同プロファイルで `launch` し直し。
   wedge 自体は QA の**発見**として記録すること(再現手順・直前の API 列)。
 - 1 回の QA セッションではテスト項目ごとに使い捨てインスタンス(tab instance)を
@@ -157,7 +166,7 @@ http:/https:/about:blank のみ受理する(about:hub 等の特権ページは n
 
 `/evaluate` はページ内で Function/eval を使うため、**CSP でブロックされるページでは
 使えない**(about:hub 等の特権ページでは `EvalError: call to Function() blocked by CSP`
-になる。12.21.2 実測)。したがって特権ページの操作は:
+になる。§9 参照)。したがって特権ページの操作は:
 
 - **クリック/入力は `click`/`input`/`pressKey`** — 合成 trusted event なので CSP と無関係に動く
 - **読み取りは `ax-tree`/`html`/`text`/`title`/`uri`/screenshot** — eval 不要で全文取れる
@@ -215,7 +224,7 @@ deno task test -- --near browser-features/chrome/common/workspaces/
 
 - dev-tool の Marionette ポートは `<repo>/_dist/marionette-port.txt`。
   qa-drive eval にそのポートを渡せば qa-drive からも chrome eval できる。
-- release 候補の QA は対象ブランチ (例: `devin/release-12.21.3`) の worktree で行う。
+- release 候補の QA は対象ブランチの worktree で行う(対象ブランチは matrix の `target.branch`)。
 - colocated テストで既にカバーされている項目 (例: workspaces backup の G1〜G8 テスト) は
   L0 済みとして記録し、QA skill は統合/実機観点に集中する。
 
@@ -306,8 +315,9 @@ python3 .agents/qa/tools/discord-post.py \
 ## 8. QA 実施の標準フロー
 
 1. matrix YAML を読み、対象項目と tier を確認
-2. 対象ビルドを決定 (dev/stage/packaged)。backup など 12.21.3 機能は
-   production 12.21.2 に存在しない — 必ず対象ブランチのビルドを使う
+2. 対象ビルドを決定 (dev/stage/packaged)。matrix の `target` に書かれたブランチ以降の
+   ビルドを使い、起動後に対象機能が実際に存在することを確認する。
+   存在しなければ全項目 blocked として理由を書いて終了する
 3. 使い捨てプロファイルで launch。前提条件 (workspaces 有効等) を pref/操作で構築
 4. 項目を実行し都度 verdict を記録。証跡は evidence/ に保存
 5. 全項目後に report.md を生成し、orchestrator に報告 (または Discord 投稿)
@@ -317,3 +327,18 @@ python3 .agents/qa/tools/discord-post.py \
 ## 注意: deno eval でリポジトリの deno.lock を汚染しない
 
 リポジトリ内で `deno eval 'import ... from "jsr:..."'` や `deno run` を新規 JSR 依存付きで実行すると、deno.lock が自動更新され、`git add -A` で誤コミットすると QA3 source ゲート(host import map/lock 契約)が fail する。matrix 検証など一時的なスクリプトは `deno eval --no-lock` を付けるかリポジトリ外で実行すること。コミット前に `git status` で deno.lock/deno.json の差分が無いことを確認する。
+
+---
+
+## 9. 既知事項(12.21.3 QA 時点、2026-11-28 実測)
+
+リリースごとに変わる事実はここだけに書く。新しいリリースで再確認したら日付と版を更新し、
+解消したものは消すこと。
+
+- **production 12.21.2**: Marionette はポートが開くがハンドシェイクが完了しない。
+  os-server `/evaluate` は about:hub 等の特権ページで CSP によりブロックされ、
+  実行後に os-server が wedge した事例がある。
+- **workspace/tab backup v2** は `devin/release-12.21.3` 以降にのみ存在し、production 12.21.2 には無い。
+  検証に使ったのは 12.21.3 validation package(GitHub Actions run 45811949301)。
+- matrix の spec の出典は QA 候補ドキュメント `floorp-12.21.3-agentic-qa-candidates.md`
+  (リポジトリ外)の A 領域と R-01〜R-05。

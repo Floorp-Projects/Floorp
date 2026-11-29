@@ -2,6 +2,8 @@
 
 Floorp の全機能を包括的に QA するための skill + matrix + harness 群。
 
+**対応プラットフォーム: macOS / Linux のみ。** harness CLI の `qa-drive` は Windows では動かない。
+
 ## 構成
 
 ```
@@ -37,7 +39,7 @@ Floorp の全機能を包括的に QA するための skill + matrix + harness �
 1. **matrix を書く**: `.agents/qa/matrix/<area>.yaml`。
    `workspaces-backup.yaml` をテンプレートに、項目ごとに
    `id / spec / tier / automation / approach / priority` を定義する。
-   spec は QA 候補ドキュメント(例: floorp-12.21.3-agentic-qa-candidates.md の B〜K 領域)や
+   spec は QA 候補ドキュメント(リリースごとに作るもの。12.21.3 での出典は harness.md §9)や
    機能の実装仕様から転記し、approach は harness のティアでどう検証するかを具体化する
 2. **skill を書く**: `.agents/skills/floorp-qa-<area>/SKILL.md`。
    `floorp-qa-workspaces-backup` をコピーし、matrix パスと領域固有の前提確認を差し替える
