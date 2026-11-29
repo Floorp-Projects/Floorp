@@ -34,7 +34,10 @@ import {
   applyWorkspaceSnapshotMetadata,
   WorkspacesArchiveService,
 } from "./utils/workspaces-archive-service";
-import { WorkspacesBackupService } from "./utils/workspaces-backup-service";
+import {
+  type RestoreWorkspaceStateOptions,
+  WorkspacesBackupService,
+} from "./utils/workspaces-backup-service";
 import { flattenWindowsForSingleWindowRestore } from "./utils/workspaces-backup-helpers";
 import type {
   WorkspaceBackupFile,
@@ -731,10 +734,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
    */
   public async restoreWorkspaceState(
     file: WorkspaceBackupFile,
-    options?: {
-      preserveTabs?: ReadonlySet<XULElement>;
-      concurrentBaselineIds?: ReadonlySet<string>;
-    },
+    options?: RestoreWorkspaceStateOptions,
   ): Promise<void> {
     const state = file.workspaceState;
     if (!state) {
@@ -839,6 +839,9 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
 
     const idMap = new Map<TWorkspaceID, TWorkspaceID>();
     const restoredOrder: TWorkspaceID[] = [];
+    const createdWorkspaceIds = new Set<TWorkspaceID>();
+    const createdTabs = new Set<XULElement>();
+    const retainedWorkspaceIds = options?.retainedWorkspaceIds;
     let outcomes: Awaited<ReturnType<typeof restoreTabsIntoWindow>> = [];
 
     const rollback = (): void => {
@@ -853,15 +856,12 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
         // `ensureSessionStore()` await in restoreTabsIntoWindow, so a tab the
         // user opens in one of them in that brief window is swept too; its
         // tab loop is synchronous. Revisit if an await is added inside it.
-        const restoredIds = new Set<string>(restoredOrder);
-        const created = new Set<XULElement>(
-          outcomes.flatMap((outcome) => (outcome.tab ? [outcome.tab] : [])),
-        );
+        const created = new Set(createdTabs);
         for (const tab of globalThis.gBrowser.tabs) {
           const workspaceId = tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID);
           if (
             !preRestoreTabs.has(tab) && workspaceId &&
-            restoredIds.has(workspaceId)
+            createdWorkspaceIds.has(workspaceId as TWorkspaceID)
           ) {
             created.add(tab);
           }
@@ -915,20 +915,23 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       try {
         // Remove only what this restore added instead of writing back a
         // snapshot, so workspace edits other windows made meanwhile survive.
-        const restoredIds = new Set<TWorkspaceID>(restoredOrder);
         batch(() => {
           setWorkspacesDataStore("data", (prev) => {
             const temp = this.cloneWorkspaceMap(prev);
-            for (const id of restoredIds) {
+            for (const id of createdWorkspaceIds) {
               temp.delete(id);
             }
             return temp as unknown as TWorkspacesStoreData["data"];
           });
           setWorkspacesDataStore(
             "order",
-            (prev) => prev.filter((id) => !restoredIds.has(id)),
+            (prev) => prev.filter((id) => !createdWorkspaceIds.has(id)),
           );
-          if (restoredIds.has(workspacesDataStore.defaultID as TWorkspaceID)) {
+          if (
+            createdWorkspaceIds.has(
+              workspacesDataStore.defaultID as TWorkspaceID,
+            )
+          ) {
             setWorkspacesDataStore("defaultID", previousDefaultID);
           }
         });
@@ -967,9 +970,15 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
           if (!meta) {
             continue;
           }
+          if (retainedWorkspaceIds?.has(oldId) && this.getRawWorkspace(oldId)) {
+            idMap.set(oldId, oldId);
+            restoredOrder.push(oldId);
+            continue;
+          }
           const restoredWorkspaceId = this.dataManagerCtx.createWorkspace(
             meta.name,
           );
+          createdWorkspaceIds.add(restoredWorkspaceId);
           idMap.set(oldId, restoredWorkspaceId);
           restoredOrder.push(restoredWorkspaceId);
         }
@@ -978,7 +987,9 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
           for (const [oldId, restoredWorkspaceId] of idMap) {
             const meta = metaById.get(oldId);
             const workspace = temp.get(restoredWorkspaceId);
-            if (meta && workspace) {
+            if (
+              meta && workspace && createdWorkspaceIds.has(restoredWorkspaceId)
+            ) {
               temp.set(restoredWorkspaceId, {
                 ...workspace,
                 userContextId: meta.userContextId,
@@ -990,7 +1001,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
         });
         setWorkspacesDataStore(
           "order",
-          (prev) => [...prev, ...restoredOrder],
+          (prev) => [...prev, ...createdWorkspaceIds],
         );
       });
 
@@ -1011,6 +1022,9 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       if (!workspaceMetadataOnly) {
         outcomes = await restoreTabsIntoWindow(allTabs, {
           gBrowser: globalThis.gBrowser as unknown as RestoreTargetBrowser,
+          onTabCreated: (tab) => {
+            createdTabs.add(tab);
+          },
           resolveWorkspaceId: (tab) => {
             if (tab.workspaceId) {
               const mapped = idMap.get(tab.workspaceId);
@@ -1057,10 +1071,21 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     // 4. Commit point. From here on nothing is rolled back: closing the
     //    replaced tabs is irreversible, and undoing earlier steps would only
     //    leave a store that disagrees with the tabs.
+    const concurrentBaselineIds = options?.concurrentBaselineIds;
+    const preservedBaseline =
+      retainedWorkspaceIds?.size && concurrentBaselineIds
+        ? new Set(
+          [...concurrentBaselineIds].filter((id) =>
+            !retainedWorkspaceIds.has(id as TWorkspaceID)
+          ),
+        )
+        : concurrentBaselineIds;
     this.commitRestoredWorkspaces({
       idMap,
       restoredOrder,
-      concurrentBaselineIds: options?.concurrentBaselineIds,
+      concurrentBaselineIds: preservedBaseline,
+      retainedWorkspaceIds,
+      metadata: metaById,
       defaultBackupId: state.defaultID,
       currentBackupId: state.currentWorkspaceId,
       restoredTabs: new Set(
@@ -1078,6 +1103,8 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     idMap: Map<TWorkspaceID, TWorkspaceID>;
     restoredOrder: TWorkspaceID[];
     concurrentBaselineIds?: ReadonlySet<string>;
+    retainedWorkspaceIds?: ReadonlySet<TWorkspaceID>;
+    metadata: ReadonlyMap<TWorkspaceID, WorkspaceBackupWorkspace>;
     defaultBackupId: TWorkspaceID | null;
     currentBackupId: TWorkspaceID | null;
     restoredTabs: ReadonlySet<XULElement>;
@@ -1141,13 +1168,26 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     //     the pref observers in other windows see an intermediate state.
     try {
       batch(() => {
-        // Keep only the restored workspaces; pre-restore ones are dropped.
+        // Keep restored workspaces and live groups that must survive the swap.
         const current = this.cloneWorkspaceMap(workspacesDataStore.data);
         const nextData = new Map<TWorkspaceID, TWorkspace>();
         for (const id of restoredOrder) {
           const workspace = current.get(id);
           if (workspace) {
-            nextData.set(id, workspace);
+            const meta = commit.retainedWorkspaceIds?.has(id)
+              ? commit.metadata.get(id)
+              : undefined;
+            nextData.set(
+              id,
+              meta
+                ? {
+                  ...workspace,
+                  name: meta.name,
+                  userContextId: meta.userContextId,
+                  icon: meta.icon ?? null,
+                }
+                : workspace,
+            );
           }
         }
         // The restore yields while recreating tabs, so another window can

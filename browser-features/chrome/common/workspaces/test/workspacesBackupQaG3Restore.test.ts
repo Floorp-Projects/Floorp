@@ -834,9 +834,11 @@ async function testSafetyCopyFailureAborts(): Promise<void> {
 // J-04
 async function testMetadataOnlySafetyCopy(): Promise<void> {
   await inWindow(async (win) => {
-    const { backup } = apis(win);
+    const { backup, workspaces } = apis(win);
     const { file } = threeWorkspaceFile("empty");
     const fileName = await writeFile(file);
+    const hubWorkspaceId = workspaces.getSelectedWorkspaceID();
+    const excludedWorkspaceId = workspaces.createNoNameWorkspace();
     const storeBefore = readStore();
     const namesBefore = storeBefore.order.map((id) =>
       storeBefore.data[id].name
@@ -847,8 +849,12 @@ async function testMetadataOnlySafetyCopy(): Promise<void> {
       inBackground: true,
     }) as XULElement;
     await settle();
-    // Keep the Hub as the only candidate for capture. The other tabs belong
-    // to the test runner or are placeholders opened with the test window.
+    const excluded = openTab(win, `${PREFIX}/empty/excluded`);
+    await settle();
+    hub.setAttribute(WORKSPACE_TAB_ATTRIBUTION_ID, hubWorkspaceId);
+    excluded.setAttribute(WORKSPACE_TAB_ATTRIBUTION_ID, excludedWorkspaceId);
+    // The backup allowlist excludes Hub. Mark the fixture and test runner's
+    // tabs as excluded from capture as well.
     for (const w of browserWindows()) {
       for (const tab of w.gBrowser.tabs as XULElement[]) {
         if (tab === hub) continue;
@@ -859,6 +865,16 @@ async function testMetadataOnlySafetyCopy(): Promise<void> {
     assert(result.success, `restore succeeds (${result.error ?? ""})`);
     await settle();
     assert(hub.isConnected, "Hub tab survives the restore");
+    assertEquals(
+      hub.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID),
+      hubWorkspaceId,
+      "Hub retains its workspace",
+    );
+    assertEquals(
+      excluded.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID),
+      excludedWorkspaceId,
+      "excluded tab retains its distinct workspace",
+    );
     const [safety] = await listKind(backup, "pre-restore");
     assert(safety, "workspace-only safety copy is written and listed");
     assertEquals(safety.windowCount, 0, "no windows in the safety copy");
@@ -870,9 +886,23 @@ async function testMetadataOnlySafetyCopy(): Promise<void> {
     await settle();
     const storeAfter = readStore();
     assertEquals(
-      JSON.stringify(storeAfter.order.map((id) => storeAfter.data[id].name)),
+      JSON.stringify(
+        storeAfter.order.slice(0, namesBefore.length).map((id) =>
+          storeAfter.data[id].name
+        ),
+      ),
       JSON.stringify(namesBefore),
-      "workspace names and order are restored",
+      "original workspace names and order are restored",
+    );
+    assertEquals(
+      hub.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID),
+      hubWorkspaceId,
+      "Hub retains its workspace after undo",
+    );
+    assertEquals(
+      excluded.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID),
+      excludedWorkspaceId,
+      "excluded tab retains its workspace after undo",
     );
     for (const tab of liveTabs) {
       assert(tab.isConnected, "live tabs survive undo");

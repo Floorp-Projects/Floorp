@@ -404,6 +404,8 @@ export interface RestoreWorkspaceStateOptions {
    * cover them. They are parked on a restored workspace instead of closed.
    */
   preserveTabs?: ReadonlySet<XULElement>;
+  /** Workspace IDs with live tabs that a metadata-only backup cannot represent. */
+  retainedWorkspaceIds?: ReadonlySet<TWorkspaceID>;
   /**
    * Workspace ids present in the live store when the safety copy was
    * captured. The commit step uses them to tell pre-restore workspaces
@@ -807,8 +809,12 @@ export class WorkspacesBackupService {
       // the copy (including a same-count swap, or tabs dropped by capture
       // limits) is parked on a restored workspace instead of being closed.
       let preserveTabs: Set<XULElement>;
+      const retainLiveWorkspaces = capturedTabs.size === 0 ||
+        file.windows.length === 0;
       try {
-        preserveTabs = this.collectTabsNotIn(capturedTabs);
+        preserveTabs = this.collectTabsNotIn(
+          retainLiveWorkspaces ? new Set() : capturedTabs,
+        );
       } catch (error) {
         console.error(
           "WorkspacesBackupService: failed to verify restore state",
@@ -816,8 +822,18 @@ export class WorkspacesBackupService {
         );
         return { success: false, error: "private-detection-failed" };
       }
+      const retainedWorkspaceIds = new Set<TWorkspaceID>();
+      if (retainLiveWorkspaces) {
+        for (const tab of preserveTabs) {
+          const id = tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID);
+          if (id && this.host.isWorkspaceID(id)) {
+            retainedWorkspaceIds.add(id);
+          }
+        }
+      }
       restoreOptions = {
         preserveTabs,
+        retainedWorkspaceIds,
         concurrentBaselineIds: restoreStartBaselineIds,
       };
     }
