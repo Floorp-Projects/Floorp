@@ -25,6 +25,7 @@ import {
 } from "../utils/workspaces-backup-helpers.ts";
 import {
   DEFAULT_WORKSPACE_BACKUP_CONFIG,
+  WORKSPACE_BACKUP_LIMITS,
   type WorkspaceBackupFile,
   type WorkspaceBackupKind,
   type WorkspaceBackupSummary,
@@ -861,6 +862,34 @@ async function testMetadataOnlySafetyCopy(): Promise<void> {
         tab.setAttribute("floorp-disablehistory", "true");
       }
     }
+    const crowdedWorkspaces = Array.from(
+      { length: WORKSPACE_BACKUP_LIMITS.maxWorkspaces },
+      (_, index) => ({
+        workspaceId: newWorkspaceId() as TWorkspaceID,
+        name: `Backup workspace ${index}`,
+        userContextId: 0,
+      }),
+    );
+    const crowded = await writeFile(craftFile("manual", crowdedWorkspaces, [
+      {
+        url: `${PREFIX}/empty/crowded`,
+        workspaceId: crowdedWorkspaces[0].workspaceId,
+      },
+    ], crowdedWorkspaces[0].workspaceId));
+    const prefBefore = Services.prefs.getStringPref(WORKSPACE_DATA_PREF_NAME);
+    const rejected = await backup.restoreBackup(crowded);
+    assertEquals(
+      rejected.error,
+      "restore-state-changed",
+      "reject an unbackable result",
+    );
+    assertEquals(
+      Services.prefs.getStringPref(WORKSPACE_DATA_PREF_NAME),
+      prefBefore,
+      "workspace store stays intact",
+    );
+    assert(hub.isConnected && excluded.isConnected, "existing tabs stay open");
+
     const result = await backup.restoreBackup(fileName);
     assert(result.success, `restore succeeds (${result.error ?? ""})`);
     await settle();

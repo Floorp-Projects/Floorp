@@ -39,10 +39,11 @@ import {
   WorkspacesBackupService,
 } from "./utils/workspaces-backup-service";
 import { flattenWindowsForSingleWindowRestore } from "./utils/workspaces-backup-helpers";
-import type {
-  WorkspaceBackupFile,
-  WorkspaceBackupSummary,
-  WorkspaceBackupWorkspace,
+import {
+  WORKSPACE_BACKUP_LIMITS,
+  type WorkspaceBackupFile,
+  type WorkspaceBackupSummary,
+  type WorkspaceBackupWorkspace,
 } from "./utils/backup-types";
 import type { TWorkspaceSnapshotTab } from "./utils/type";
 import type { WorkspaceArchiveSummary } from "./utils/archive-types";
@@ -842,6 +843,22 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     const createdWorkspaceIds = new Set<TWorkspaceID>();
     const createdTabs = new Set<XULElement>();
     const retainedWorkspaceIds = options?.retainedWorkspaceIds;
+    const concurrentBaselineIds = options?.concurrentBaselineIds;
+    const preservedBaseline =
+      retainedWorkspaceIds?.size && concurrentBaselineIds
+        ? new Set(
+          [...concurrentBaselineIds].filter((id) =>
+            !retainedWorkspaceIds.has(id as TWorkspaceID)
+          ),
+        )
+        : concurrentBaselineIds;
+    if (
+      retainedWorkspaceIds?.size &&
+      new Set([...orderedIds, ...retainedWorkspaceIds]).size >
+        WORKSPACE_BACKUP_LIMITS.maxWorkspaces
+    ) {
+      throw new Error("restore-state-changed");
+    }
     let outcomes: Awaited<ReturnType<typeof restoreTabsIntoWindow>> = [];
 
     const rollback = (): void => {
@@ -1056,6 +1073,17 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
         // restore nothing.
         throw new Error("empty-backup");
       }
+      if (retainedWorkspaceIds?.size && preservedBaseline) {
+        const resultIds = new Set(restoredOrder);
+        for (
+          const id of this.cloneWorkspaceMap(workspacesDataStore.data).keys()
+        ) {
+          if (!preservedBaseline.has(id)) resultIds.add(id);
+        }
+        if (resultIds.size > WORKSPACE_BACKUP_LIMITS.maxWorkspaces) {
+          throw new Error("restore-state-changed");
+        }
+      }
     } catch (error) {
       try {
         rollback();
@@ -1071,15 +1099,6 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     // 4. Commit point. From here on nothing is rolled back: closing the
     //    replaced tabs is irreversible, and undoing earlier steps would only
     //    leave a store that disagrees with the tabs.
-    const concurrentBaselineIds = options?.concurrentBaselineIds;
-    const preservedBaseline =
-      retainedWorkspaceIds?.size && concurrentBaselineIds
-        ? new Set(
-          [...concurrentBaselineIds].filter((id) =>
-            !retainedWorkspaceIds.has(id as TWorkspaceID)
-          ),
-        )
-        : concurrentBaselineIds;
     this.commitRestoredWorkspaces({
       idMap,
       restoredOrder,
