@@ -1375,6 +1375,13 @@ function initFloorpIPProtectionPreferences(): void {
   }
 }
 
+/**
+ * Initializes Floorp Hub deep links into lazily rendered Firefox settings groups.
+ *
+ * Firefox preferences attaches declarative groups asynchronously and may move
+ * focus back to its search input during initialization, so the initializer
+ * polls briefly and reapplies the target focus after the pane settles.
+ */
 function initFirefoxSettingsDeepLink(): void {
   const run = (): void => {
     const win = doc.defaultView;

@@ -2,6 +2,7 @@
 // Source: Floorp-Runtime daily-1188 (accff142bc844dc5b38c39cea2895e441f146031).
 // Regenerate with: deno task firefox-settings-search:generate
 
+/** Static Firefox preferences catalog extracted from the locked runtime source. */
 export const FIREFOX_SETTINGS_SEARCH_DATA = {
   "panes": [
     {

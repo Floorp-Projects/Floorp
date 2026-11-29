@@ -78,6 +78,7 @@ function readDirectPreference<T extends boolean | string>(
   });
 }
 
+/** Minimal browser-window surface needed to open Firefox preferences. */
 interface FirefoxBrowserWindow {
   openPreferences?: (
     paneId?: string,
@@ -137,6 +138,12 @@ const isSettingsLocalhost = isDevLaunchPage(
   devPort("settings", 0),
 );
 
+/**
+ * Creates the low-level transport used by the settings page RPC bridge.
+ *
+ * @param resolveBridge Resolver for the privileged window hosting the bridge.
+ * @returns Transport functions compatible with birpc.
+ */
 export function createSettingsBridgeTransport(
   resolveBridge: () => Promise<Window> = waitForSettingsBridge,
 ): {
@@ -193,6 +200,13 @@ function sendSettingsBridgeMessage(data: string): Promise<void> {
   return settingsBridgeTransport.post(data);
 }
 
+/**
+ * Opens Firefox preferences directly from a privileged about:hub document.
+ *
+ * @param paneId Firefox preferences pane identifier.
+ * @param groupId Optional Firefox preferences group identifier.
+ * @returns Whether a valid preferences target was opened.
+ */
 function openFirefoxSettingsInBrowser(
   paneId: string,
   groupId?: string,

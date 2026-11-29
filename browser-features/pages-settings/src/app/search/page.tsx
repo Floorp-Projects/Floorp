@@ -22,13 +22,23 @@ import {
 } from "@/lib/search/index.tsx";
 import { rpc } from "@/lib/rpc/rpc.ts";
 
+/** Ranked settings search result with display metadata. */
 interface SearchResult {
+  /** Source document being presented. */
   document: SettingsSearchDocument;
+  /** Preview or contextual snippet shown in the card. */
   snippet: string;
+  /** Whether the strongest match came from the title or body text. */
   matchSource: "title" | "body" | null;
+  /** Relative ranking score used for sorting. */
   score: number;
 }
 
+/**
+ * Reads the current settings search query from the route.
+ *
+ * @returns Trimmed search query, or an empty string when absent.
+ */
 function useSearchQuery() {
   const location = useLocation();
   return useMemo(() => {
@@ -37,10 +47,23 @@ function useSearchQuery() {
   }, [location.search]);
 }
 
+/**
+ * Escapes user input before using it in a regular expression.
+ *
+ * @param value Raw user input.
+ * @returns Input safe to embed in a RegExp pattern.
+ */
 function escapeRegExp(value: string) {
   return value.replace(/[-/^$*+?.()|[\]{}]/g, "\\$&");
 }
 
+/**
+ * Highlights query matches inside localized result text.
+ *
+ * @param text Text to render.
+ * @param query Search query to highlight.
+ * @returns React nodes with matching ranges wrapped in `mark` elements.
+ */
 function highlightText(text: string, query: string): ReactNode {
   if (!query) return text;
   const pattern = escapeRegExp(query);
@@ -76,6 +99,13 @@ function highlightText(text: string, query: string): ReactNode {
   return parts.length ? parts : text;
 }
 
+/**
+ * Extracts a compact result snippet around the first query match.
+ *
+ * @param text Searchable body text.
+ * @param query Search query to center in the snippet.
+ * @returns Snippet bounded to a user-readable length.
+ */
 function extractSnippet(text: string, query: string): string {
   const trimmed = text.trim();
   if (!trimmed) return "";
@@ -95,6 +125,13 @@ function extractSnippet(text: string, query: string): string {
   return `${prefix}${snippet}${suffix}`;
 }
 
+/**
+ * Matches and ranks settings search documents for a query.
+ *
+ * @param documents Floorp and Firefox settings search documents.
+ * @param query Raw user search query.
+ * @returns Ranked search results with display snippets.
+ */
 function buildSearchResults(
   documents: SettingsSearchDocument[],
   query: string,
@@ -153,6 +190,11 @@ function buildSearchResults(
   );
 }
 
+/**
+ * Renders the unified Floorp Hub and Firefox settings search page.
+ *
+ * @returns Settings search page element.
+ */
 export default function SearchPage() {
   const { t, i18n } = useTranslation();
   const query = useSearchQuery();

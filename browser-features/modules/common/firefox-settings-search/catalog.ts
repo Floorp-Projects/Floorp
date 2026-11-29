@@ -65,6 +65,12 @@ const PANE_VISIBILITY_PREFS: Record<
   },
 };
 
+/**
+ * Checks whether a Firefox preferences pane is exposed in the current runtime.
+ *
+ * @param paneId Firefox preferences pane identifier.
+ * @returns Whether the pane should appear in search results.
+ */
 function isVisiblePane(paneId: string): boolean {
   const rule = PANE_VISIBILITY_PREFS[paneId];
   if (!rule) return true;
@@ -86,6 +92,12 @@ function isVisiblePane(paneId: string): boolean {
   }
 }
 
+/**
+ * Extracts the most useful display text from a localized Fluent message.
+ *
+ * @param message Resolved Fluent message, or null when unavailable.
+ * @returns Trimmed message text, or an empty string when no text exists.
+ */
 function messageText(message: FirefoxL10nMessage | null): string {
   if (!message) return "";
   if (typeof message.value === "string" && message.value.trim()) {
@@ -101,10 +113,25 @@ function messageText(message: FirefoxL10nMessage | null): string {
   return attributes.find((entry) => entry.value.trim())?.value.trim() ?? "";
 }
 
+/**
+ * Removes empty and duplicate strings while preserving their original order.
+ *
+ * @param values Candidate localized strings.
+ * @returns Ordered unique non-empty strings.
+ */
 function uniqueStrings(values: string[]): string[] {
   return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
 }
 
+/**
+ * Resolves the generated Firefox settings catalog into localized search entries.
+ *
+ * Entries whose primary titles cannot be localized are omitted so internal
+ * Fluent identifiers never appear in user-facing search results.
+ *
+ * @param LocalizationCtor Window-exposed Firefox Localization constructor.
+ * @returns Localized pane and group entries visible in the current runtime.
+ */
 async function resolveCatalog(
   LocalizationCtor: FirefoxLocalizationConstructor,
 ): Promise<FirefoxSettingsSearchEntry[]> {
@@ -171,6 +198,15 @@ async function resolveCatalog(
   return entries;
 }
 
+/**
+ * Returns the localized Firefox settings catalog for Floorp Hub search.
+ *
+ * The catalog is intentionally resolved on every call so browser locale and
+ * feature-gate changes are reflected without requiring a browser restart.
+ *
+ * @param LocalizationCtor Window-exposed Firefox Localization constructor.
+ * @returns Localized Firefox settings entries available for search.
+ */
 export function getFirefoxSettingsSearchCatalog(
   LocalizationCtor: FirefoxLocalizationConstructor,
 ): Promise<FirefoxSettingsSearchEntry[]> {

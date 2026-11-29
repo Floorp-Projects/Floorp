@@ -73,6 +73,7 @@ const { FloorpNotesStorage } = ChromeUtils.importESModule(
   "resource://noraneko/modules/notes/FloorpNotesStorage.sys.mjs",
 ) as { FloorpNotesStorage: NotesStorageService };
 
+/** Browser-window surface used by Firefox preferences search actions. */
 type FirefoxBrowserWindow = Window & {
   Localization?: FirefoxLocalizationConstructor;
   openPreferences?: (
@@ -81,6 +82,12 @@ type FirefoxBrowserWindow = Window & {
   ) => void;
 };
 
+/**
+ * Resolves the top-level browser window associated with a settings actor.
+ *
+ * @param actor Settings parent actor requesting the window.
+ * @returns The associated browser window, or null when unavailable.
+ */
 function browserWindowForActor(
   actor: NRSettingsParent,
 ): FirefoxBrowserWindow | null {
@@ -95,6 +102,12 @@ function browserWindowForActor(
     null;
 }
 
+/**
+ * Validates a pane or group identifier before passing it to Firefox preferences.
+ *
+ * @param value Untrusted actor message value.
+ * @returns Whether the value is a safe preferences target identifier.
+ */
 function validFirefoxSettingsTargetPart(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(value);
 }

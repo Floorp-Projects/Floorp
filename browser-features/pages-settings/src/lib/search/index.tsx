@@ -178,12 +178,25 @@ const SECTION_DEFINITIONS: SectionDefinition[] = [
   },
 ];
 
+/**
+ * Collapses whitespace in localized text before indexing or display.
+ *
+ * @param value Text to normalize.
+ * @returns Text with consecutive whitespace collapsed.
+ */
 function sanitizeWhitespace(value: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
 
-// Search indexes translated labels and descriptions without mounting feature UI.
-// This keeps search independent of providers, IPC and route chunk loading.
+/**
+ * Collects translated strings in a settings namespace without mounting UI.
+ *
+ * This keeps search independent of providers, IPC and route chunk loading.
+ *
+ * @param key Root translation key to collect.
+ * @param instance Active i18next instance.
+ * @returns Whitespace-normalized localized text from every fallback language.
+ */
 function translatedSectionText(key: string, instance: I18nInstance): string {
   const keys = new Set<string>();
   const collect = (value: unknown, path: string): void => {
@@ -213,6 +226,12 @@ function translatedSectionText(key: string, instance: I18nInstance): string {
   );
 }
 
+/**
+ * Normalizes user input and indexed text for case-insensitive search.
+ *
+ * @param value Text to normalize.
+ * @returns Unicode-normalized lowercase text with collapsed whitespace.
+ */
 export function normalizeSearchText(value: string): string {
   return value
     .normalize("NFKD")
@@ -222,6 +241,12 @@ export function normalizeSearchText(value: string): string {
     .trim();
 }
 
+/**
+ * Builds normalized search documents for Floorp Hub sections and fields.
+ *
+ * @param i18nInstance Active i18next instance used to resolve labels and descriptions.
+ * @returns Search documents for Floorp Hub settings.
+ */
 export function buildSearchDocuments(
   i18nInstance: I18nInstance,
 ): SettingsSearchDocument[] {
@@ -289,6 +314,12 @@ export function buildSearchDocuments(
   });
 }
 
+/**
+ * Converts localized Firefox settings catalog entries into search documents.
+ *
+ * @param entries Localized Firefox settings entries.
+ * @returns Search documents that open Firefox preferences targets.
+ */
 export function buildFirefoxSettingsSearchDocuments(
   entries: FirefoxSettingsSearchEntry[],
 ): SettingsSearchDocument[] {
