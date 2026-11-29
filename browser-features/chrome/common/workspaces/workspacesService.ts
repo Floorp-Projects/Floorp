@@ -1073,6 +1073,12 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
         // restore nothing.
         throw new Error("empty-backup");
       }
+      // Tab replay can yield while another window edits the workspace store.
+      // Abort if it removed a staged or reused ID. The commit needs each one
+      // to be present before it publishes the order and current selection.
+      if (restoredOrder.some((id) => !this.getRawWorkspace(id))) {
+        throw new Error("restore-state-changed");
+      }
       if (retainedWorkspaceIds?.size && preservedBaseline) {
         const resultIds = new Set(restoredOrder);
         for (
