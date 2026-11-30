@@ -215,11 +215,14 @@ class i18nUtils {
   // A shared accessor for a translation provider (e.g. i18next) registered
   // by the UI bundle so chrome scripts can synchronously obtain translations
   // without racing on module initialization.
-  private _translationProvider: TranslationProvider | null = null;
+  private _translationProviders: TranslationProvider[] = [];
 
   public registerTranslationProvider(provider: TranslationProvider): void {
     try {
-      this._translationProvider = provider;
+      this._translationProviders = this._translationProviders.filter((p) =>
+        p !== provider
+      );
+      this._translationProviders.push(provider);
       if (
         provider?.isInitializedPromise &&
         typeof provider.isInitializedPromise.then === "function"
@@ -250,8 +253,15 @@ class i18nUtils {
     }
   }
 
+  public unregisterTranslationProvider(provider: TranslationProvider): void {
+    this._translationProviders = this._translationProviders.filter((p) =>
+      p !== provider
+    );
+  }
+
   public getTranslationProvider(): TranslationProvider | null {
-    return this._translationProvider;
+    return this._translationProviders[this._translationProviders.length - 1] ??
+      null;
   }
 
   /**
@@ -259,13 +269,13 @@ class i18nUtils {
    * or no initialization promise is exposed.
    */
   public async waitForProviderInit(timeoutMs = 3000): Promise<void> {
-    const p = this._translationProvider?.isInitializedPromise;
+    const p = this.getTranslationProvider()?.isInitializedPromise;
     if (!p) return;
     try {
       await Promise.race([
         p,
         new Promise((_, rej) =>
-          setTimeout(() => rej(new Error("timeout")), timeoutMs),
+          setTimeout(() => rej(new Error("timeout")), timeoutMs)
         ),
       ]);
     } catch {

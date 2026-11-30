@@ -9,7 +9,7 @@ import { addI18nObserver } from "#i18n/config-browser-chrome.ts";
 import { StyleElement } from "./styleElem.tsx";
 import { BrowserActionUtils } from "../../utils/browser-action.tsx";
 import i18next from "i18next";
-import { createSignal } from "solid-js";
+import { createSignal, onCleanup } from "solid-js";
 
 const { CustomizableUI } = ChromeUtils.importESModule(
   "moz-src:///browser/components/customizableui/CustomizableUI.sys.mjs",
@@ -60,18 +60,22 @@ export default class UndoClosedTab extends NoraComponentBase {
       CustomizableUI.AREA_NAVBAR,
       3,
       (aNode: XULElement) => {
-        const tooltip = document?.createXULElement("tooltip") as XULElement;
+        const ownerDocument = aNode.ownerDocument;
+        const tooltip = ownerDocument?.createXULElement(
+          "tooltip",
+        ) as XULElement;
         tooltip.id = "undo-closed-tab-tooltip";
         tooltip.setAttribute("hasbeenopened", "false");
 
-        document?.getElementById("mainPopupSet")?.appendChild(tooltip);
+        ownerDocument?.getElementById("mainPopupSet")?.appendChild(tooltip);
 
         aNode.setAttribute("tooltip", "undo-closed-tab-tooltip");
 
         createRootHMR(
           () => {
-            const [texts, setTexts] =
-              createSignal<UndoClosedTabTexts>(defaultTexts);
+            const [texts, setTexts] = createSignal<UndoClosedTabTexts>(
+              defaultTexts,
+            );
 
             aNode.setAttribute("label", texts().buttonLabel);
             tooltip.setAttribute("label", texts().tooltipText);
@@ -86,8 +90,13 @@ export default class UndoClosedTab extends NoraComponentBase {
               aNode.setAttribute("label", texts().buttonLabel);
               tooltip.setAttribute("label", texts().tooltipText);
             });
+            onCleanup(() => {
+              aNode.removeAttribute("tooltip");
+              tooltip.remove();
+            });
           },
           import.meta.hot,
+          ownerDocument?.defaultView ?? window,
         );
       },
     );

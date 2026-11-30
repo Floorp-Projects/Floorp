@@ -179,6 +179,33 @@ function browserWindows(): Array<Record<string, unknown>> {
   }
 }
 
+function forgetClosedBrowserWindows(): void {
+  try {
+    const chromeUtils = (globalThis as Record<string, unknown>).ChromeUtils as
+      | {
+        importESModule?: (specifier: string) => {
+          SessionStore?: { forgetClosedWindow?: (index: number) => void };
+        };
+      }
+      | undefined;
+    const sessionStore = chromeUtils?.importESModule?.(
+      "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
+    ).SessionStore;
+    if (!sessionStore?.forgetClosedWindow) {
+      return;
+    }
+    for (;;) {
+      try {
+        sessionStore.forgetClosedWindow(0);
+      } catch {
+        break;
+      }
+    }
+  } catch {
+    // SessionStore cleanup is best-effort test hygiene.
+  }
+}
+
 async function restorePrimaryBrowserWindow(): Promise<void> {
   const primaryWindow = globalThis as Record<string, unknown>;
   for (const browserWindow of browserWindows()) {
@@ -208,6 +235,119 @@ async function restorePrimaryBrowserWindow(): Promise<void> {
     )
   ) {
     await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  // Closed navigator windows remain in SessionStore for undo-close-window.
+  // Window-heavy tests otherwise carry their serialized tab state for the
+  // rest of the shared browser run.
+  forgetClosedBrowserWindows();
+}
+
+interface MemoryReporterManagerLike {
+  resident: number;
+  minimizeMemoryUsage(callback: { run(): void }): void;
+}
+
+interface ProcessInfoLike {
+  memory?: number;
+  children?: Array<{ memory?: number }>;
+}
+
+// Hundreds of browser tests share one long-lived browser. Gecko keeps freed
+// heap pages mapped until memory pressure, so windows and tabs closed by one
+// test otherwise remain as resident memory for every later test.
+const MEMORY_RECLAIM_THRESHOLD_BYTES = 1536 * 1024 * 1024;
+const MEMORY_RECLAIM_MIN_INTERVAL_MS = 20_000;
+let lastMemoryReclaimAtMs = 0;
+
+function memoryReporterManager(): MemoryReporterManagerLike | null {
+  try {
+    const components = (globalThis as Record<string, unknown>).Components as
+      | {
+        classes?: Record<string, {
+          getService(iface: unknown): unknown;
+        }>;
+        interfaces?: {
+          nsIMemoryReporterManager?: unknown;
+        };
+      }
+      | undefined;
+    const contract = components?.classes?.[
+      "@mozilla.org/memory-reporter-manager;1"
+    ];
+    const iface = components?.interfaces?.nsIMemoryReporterManager;
+    if (!contract || iface === undefined) {
+      return null;
+    }
+    return contract.getService(iface) as MemoryReporterManagerLike;
+  } catch {
+    return null;
+  }
+}
+
+async function totalResidentBytes(
+  manager: MemoryReporterManagerLike,
+): Promise<number> {
+  const chromeUtils = (globalThis as Record<string, unknown>).ChromeUtils as
+    | {
+      requestProcInfo?: () => Promise<ProcessInfoLike>;
+    }
+    | undefined;
+  if (typeof chromeUtils?.requestProcInfo === "function") {
+    const info = await chromeUtils.requestProcInfo();
+    return (info.memory ?? 0) +
+      (info.children ?? []).reduce(
+        (total, child) => total + (child.memory ?? 0),
+        0,
+      );
+  }
+  return manager.resident;
+}
+
+function mib(bytes: number): string {
+  return (bytes / (1024 * 1024)).toFixed(0);
+}
+
+async function reclaimBrowserMemoryIfNeeded(): Promise<void> {
+  const manager = memoryReporterManager();
+  if (!manager) {
+    return;
+  }
+
+  const now = Date.now();
+  if (now - lastMemoryReclaimAtMs < MEMORY_RECLAIM_MIN_INTERVAL_MS) {
+    return;
+  }
+
+  let before: number;
+  try {
+    before = await totalResidentBytes(manager);
+  } catch {
+    return;
+  }
+  if (before < MEMORY_RECLAIM_THRESHOLD_BYTES) {
+    return;
+  }
+
+  lastMemoryReclaimAtMs = now;
+  try {
+    await new Promise<void>((resolve) => {
+      manager.minimizeMemoryUsage({
+        run() {
+          resolve();
+        },
+      });
+    });
+    const after = await totalResidentBytes(manager);
+    console.log(
+      `[nora@test] Memory reclaim: ${mib(before)} MiB -> ${mib(after)} MiB`,
+    );
+  } catch (error) {
+    console.warn(
+      `[nora@test] Memory reclaim failed: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
   }
 }
 
@@ -966,6 +1106,7 @@ export default async function runBrowserTests(packaged = false): Promise<void> {
       console.log(`[nora@test] Running ${file}`);
       const result = await runSingleTest(file, loader);
       await restorePrimaryBrowserWindow();
+      await reclaimBrowserMemoryIfNeeded();
       results.push(result);
       publishRunState({ status: "running", results, discoveredFiles });
 
