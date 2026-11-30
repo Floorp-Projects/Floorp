@@ -376,9 +376,11 @@ export function shouldShowWithHistory(
   const maxImpressions = frequency.maxImpressions ??
     (frequency.once === false ? Number.POSITIVE_INFINITY : 1);
   if (maxImpressions <= 0) return false;
-  const impressions = entry && entry.revision === notification.revision
-    ? entry.impressions
-    : 0;
+  const currentEntry = entry && entry.revision === notification.revision
+    ? entry
+    : undefined;
+  if (currentEntry?.dismissedAt || currentEntry?.actionedAt) return false;
+  const impressions = currentEntry ? currentEntry.impressions : 0;
   if (impressions >= maxImpressions) return false;
   if (
     impressions > 0 && entry && frequency.cooldownHours &&

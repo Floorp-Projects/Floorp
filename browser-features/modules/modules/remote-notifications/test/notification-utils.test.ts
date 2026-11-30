@@ -242,6 +242,55 @@ function testOneTimeHistoryAndRevision(): void {
   );
 }
 
+function testDismissalAndActionSuppressAcrossSessions(): void {
+  const notification = {
+    ...notificationFixture(),
+    frequency: { once: false, maxImpressions: 5, cooldownHours: 0 },
+  };
+  const base = {
+    revision: 1,
+    impressions: 1,
+    firstShownAt: "2026-12-01T01:00:00.000Z",
+    lastShownAt: "2026-12-01T01:00:00.000Z",
+  };
+  const dismissed = {
+    [notification.id]: { ...base, dismissedAt: "2026-12-01T01:05:00.000Z" },
+  };
+  assert(
+    !shouldShowWithHistory(
+      notification,
+      dismissed,
+      new Date("2026-12-02T01:00:00.000Z"),
+    ),
+    "dismissed notification must not reappear with spare impressions",
+  );
+  const actioned = {
+    [notification.id]: { ...base, actionedAt: "2026-12-01T01:05:00.000Z" },
+  };
+  assert(
+    !shouldShowWithHistory(
+      notification,
+      actioned,
+      new Date("2026-12-02T01:00:00.000Z"),
+    ),
+    "actioned notification must not reappear with spare impressions",
+  );
+  const revised = { ...notification, revision: 2 };
+  assert(
+    shouldShowWithHistory(revised, dismissed, new Date("2026-12-02T01:00:00Z")),
+    "new revision resets dismissal",
+  );
+  const undismissed = { [notification.id]: base };
+  assert(
+    shouldShowWithHistory(
+      notification,
+      undismissed,
+      new Date("2026-12-02T01:00:00.000Z"),
+    ),
+    "undismissed notification with spare impressions may reappear",
+  );
+}
+
 function testHistoryParserIgnoresMalformedEntries(): void {
   const parsed = parseHistory(
     '{"good":{"revision":1,"impressions":1,"firstShownAt":"a","lastShownAt":"b"},"bad":{"revision":"x"}}',
@@ -345,6 +394,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "one-time history and revision reset",
       fn: testOneTimeHistoryAndRevision,
+    },
+    {
+      name: "dismissal and action suppress across sessions",
+      fn: testDismissalAndActionSuppressAcrossSessions,
     },
     {
       name: "history parser ignores malformed entries",

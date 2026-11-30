@@ -128,7 +128,11 @@ function saveHistory(history: RemoteNotificationHistory): void {
       .sort((a, b) => b[1].lastShownAt.localeCompare(a[1].lastShownAt));
     const activeEntries = sorted.filter(([id]) => activeIds.has(id));
     const inactiveEntries = sorted.filter(([id]) => !activeIds.has(id));
-    const entries = [...activeEntries, ...inactiveEntries].slice(0, 200);
+    const inactiveBudget = Math.max(0, 100 - activeEntries.length);
+    const entries = [
+      ...activeEntries,
+      ...inactiveEntries.slice(0, inactiveBudget),
+    ];
     Services.prefs.setStringPref(
       HISTORY_PREF,
       JSON.stringify(Object.fromEntries(entries)),
@@ -426,21 +430,21 @@ async function presentInWindow(
   const box = win.gNotificationBox;
   if (!box) return false;
   if (!activeNotifications.includes(notification)) return false;
-  const value = `${NOTIFICATION_VALUE_PREFIX}${notification.id}`;
-  const existing = box.getNotificationWithValue(value);
-  if (existing) {
-    if (displayedRevisions.get(notification.id) === notification.revision) {
-      return true;
-    }
-    existing.close();
-    displayedRevisions.delete(notification.id);
-  }
+  if (presentingIds.has(notification.id)) return false;
   if (!canPresentNow(notification, new Date())) return false;
   const content = resolveContent(notification, currentLocales());
   if (!content) return false;
-  if (presentingIds.has(notification.id)) return false;
   presentingIds.add(notification.id);
   try {
+    const value = `${NOTIFICATION_VALUE_PREFIX}${notification.id}`;
+    const existing = box.getNotificationWithValue(value);
+    if (existing) {
+      if (displayedRevisions.get(notification.id) === notification.revision) {
+        return true;
+      }
+      existing.close();
+      displayedRevisions.delete(notification.id);
+    }
     const buttons = (content.buttons ?? []).slice(0, 2).map((
       button: RemoteNotificationButton,
     ) => ({
