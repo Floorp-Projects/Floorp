@@ -141,7 +141,9 @@ export class PanelSidebarAddModal {
     const staticPanelOptions = Object.entries(STATIC_PANEL_DATA).map(
       ([key, panel]) => ({
         value: key,
-        label: panel.l10n,
+        label: i18next.t(`panelSidebar.modal.staticPanels.${panel.l10n}`, {
+          defaultValue: panel.l10n,
+        }),
         icon: "",
       }),
     );

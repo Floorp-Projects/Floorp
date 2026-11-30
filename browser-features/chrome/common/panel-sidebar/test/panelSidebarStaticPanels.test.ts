@@ -2,10 +2,13 @@
 // @colocated-env browser
 
 import { STATIC_PANEL_DATA } from "../data/static-panels.ts";
-import {
-  type TestCase,
-  assert,
-} from "../../../test/utils/test_harness.ts";
+import enUS from "#i18n/en-US/browser-chrome.json" with {
+  type: "json",
+};
+import jaJP from "#i18n/ja-JP/browser-chrome.json" with {
+  type: "json",
+};
+import { assert, type TestCase } from "../../../test/utils/test_harness.ts";
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -71,6 +74,24 @@ function testPanelKeysStartWithFloorp(): void {
   }
 }
 
+function testStaticPanelL10nKeysHaveTranslations(): void {
+  const bundles = [
+    enUS.panelSidebar.modal.staticPanels as unknown as Record<string, unknown>,
+    jaJP.panelSidebar.modal.staticPanels as unknown as Record<string, unknown>,
+  ];
+
+  for (const [key, panel] of Object.entries(STATIC_PANEL_DATA)) {
+    for (const bundle of bundles) {
+      const label = bundle[panel.l10n];
+      assert(
+        typeof label === "string" && label.length > 0 &&
+          label !== panel.l10n,
+        `${key}: ${panel.l10n} should have a localized display label`,
+      );
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
@@ -88,6 +109,10 @@ export function runAllTests(): void {
     {
       name: "panel keys start with floorp//",
       fn: testPanelKeysStartWithFloorp,
+    },
+    {
+      name: "static panel l10n keys have translations",
+      fn: testStaticPanelL10nKeysHaveTranslations,
     },
   ];
 
