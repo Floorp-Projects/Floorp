@@ -11,7 +11,10 @@ export let manager: DownloadBarManager;
 // TODO: REMOVE ALL CREATE_ROOT_HMR
 
 export function init() {
-  createRoot(() => {
+  let disposeRoot: (() => void) | undefined;
+  window.addEventListener("unload", () => disposeRoot?.(), { once: true });
+  createRoot((dispose) => {
+    disposeRoot = dispose;
     manager = new DownloadBarManager();
 
     manager.init();

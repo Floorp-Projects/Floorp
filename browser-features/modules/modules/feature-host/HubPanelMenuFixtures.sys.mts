@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import type { PinnedFixture } from "./FeatureHostTypes.ts";
+import { currentFixtureRuntimeBuildIds } from "./FixtureRuntimeBuildId.ts";
 
 export type HubPanelMenuVersion =
   | "hub-menu-v1"
@@ -10,7 +11,9 @@ export type HubPanelMenuVersion =
 const compatibility = Object.freeze({
   hostSchema: 2,
   hostBuildId: "m0-schema-2",
-  runtimeBuildIds: Object.freeze(["20261112140843"]),
+  get runtimeBuildIds() {
+    return currentFixtureRuntimeBuildIds();
+  },
   capabilities: Object.freeze(["app-menu"]),
 });
 

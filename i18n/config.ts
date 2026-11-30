@@ -3,7 +3,7 @@
 import { parse } from "@std/toml";
 import { createRootHMR } from "@nora/solid-xul";
 import i18next from "i18next";
-import { createEffect, createSignal } from "solid-js";
+import { createEffect, createSignal, onCleanup } from "solid-js";
 import type { Resources } from "./default.d.ts";
 
 const { I18nUtils } = ChromeUtils.importESModule(
@@ -55,6 +55,36 @@ export function initI18N(namespace: string[], defaultNamespace: string) {
     },
   });
 
+  const translationProvider = {
+    t: i18next.t.bind(i18next),
+    isInitializedPromise: i18nInitializedPromise!,
+    changeLanguage: (lng: string) => {
+      try {
+        return i18next.changeLanguage(lng);
+      } catch (e) {
+        // Keep changeLanguage robust: don't allow throwing from provider
+        // registration to break initialization. Log and re-throw so
+        // callers can still handle the rejection if they expect it.
+        try {
+          console.error("Failed to change language", e);
+          // deno-lint-ignore no-empty
+        } catch {}
+        throw e;
+      }
+    },
+    getI18next: () => i18next,
+  };
+  let translationProviderRegistered = false;
+  let translationProviderDisposed = false;
+  createRootHMR(() => {
+    onCleanup(() => {
+      translationProviderDisposed = true;
+      if (translationProviderRegistered) {
+        I18nUtils.unregisterTranslationProvider?.(translationProvider);
+      }
+    });
+  }, import.meta.hot);
+
   i18nInitializedPromise.then(() => {
     if (pendingLocale) {
       i18next.changeLanguage(pendingLocale).then(async () => {
@@ -72,25 +102,10 @@ export function initI18N(namespace: string[], defaultNamespace: string) {
     // module imports. This is a best-effort registration; callers should
     // gracefully handle absence of a provider.
     try {
-      I18nUtils.registerTranslationProvider?.({
-        t: i18next.t.bind(i18next),
-        isInitializedPromise: i18nInitializedPromise!,
-        changeLanguage: (lng: string) => {
-          try {
-            return i18next.changeLanguage(lng);
-          } catch (e) {
-            // Keep changeLanguage robust: don't allow throwing from provider
-            // registration to break initialization. Log and re-throw so
-            // callers can still handle the rejection if they expect it.
-            try {
-              console.error("Failed to change language", e);
-            // deno-lint-ignore no-empty
-            } catch {}
-            throw e;
-          }
-        },
-        getI18next: () => i18next,
-      });
+      if (!translationProviderDisposed) {
+        I18nUtils.registerTranslationProvider?.(translationProvider);
+        translationProviderRegistered = true;
+      }
     } catch (e) {
       // Keep initialization robust: don't throw if registration fails.
       try {
@@ -98,32 +113,35 @@ export function initI18N(namespace: string[], defaultNamespace: string) {
           "Failed to register translation provider on I18nUtils",
           e,
         );
-      // deno-lint-ignore no-empty
+        // deno-lint-ignore no-empty
       } catch {}
     }
   });
 }
-const [lang, setLang] = createRootHMR(
-  () => createSignal("ja-JP"),
-  import.meta.hot,
-);
+const [lang, setLang] = createRootHMR(() => {
+  const [lang, setLang] = createSignal("ja-JP");
+  const localeChangeListener = async (newLocale: string) => {
+    if (!i18nInitializedPromise) {
+      pendingLocale = newLocale;
+      return;
+    }
 
-I18nUtils.addLocaleChangeListener(async (newLocale: string) => {
-  if (!i18nInitializedPromise) {
-    pendingLocale = newLocale;
-    return;
-  }
+    await i18nInitializedPromise;
+    if (!isSupportedLocale(newLocale)) {
+      await i18next.changeLanguage(fallbackLng["default"] || "en-US");
+      setLang(i18next.language);
+      return;
+    }
 
-  await i18nInitializedPromise;
-  if (!isSupportedLocale(newLocale)) {
-    await i18next.changeLanguage(fallbackLng["default"] || "en-US");
-    setLang(i18next.language);
-    return;
-  }
-
-  await i18next.changeLanguage(newLocale);
-  setLang(newLocale);
-});
+    await i18next.changeLanguage(newLocale);
+    setLang(newLocale);
+  };
+  I18nUtils.addLocaleChangeListener(localeChangeListener);
+  onCleanup(() => {
+    I18nUtils.removeLocaleChangeListener(localeChangeListener);
+  });
+  return [lang, setLang] as const;
+}, import.meta.hot);
 
 /**
  * @param observer
