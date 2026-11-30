@@ -455,6 +455,7 @@ async function presentInWindow(
           displayedRevisions.delete(notification.id);
           markNotification(notification, "actionedAt");
           openNotificationUrl(win, button.action.url);
+          queueNextPresentation(win);
         } catch (error) {
           console.error(
             "[FloorpRemoteNotifications] button action failed",
@@ -475,6 +476,7 @@ async function presentInWindow(
             dismissedKeys.add(dismissalKey(notification));
             displayedRevisions.delete(notification.id);
             markNotification(notification, "dismissedAt");
+            queueNextPresentation(win);
           }
         },
       },
@@ -506,13 +508,44 @@ function browserWindows(): RemoteNotificationWindow[] {
   return result;
 }
 
+function priorityRank(notification: RemoteNotification): number {
+  switch (notification.priority) {
+    case "critical":
+      return 3;
+    case "warning":
+      return 2;
+    case "info":
+      return 1;
+  }
+}
+
+function queueNextPresentation(win: RemoteNotificationWindow): void {
+  setTimeout(() => {
+    presentMatchingInWindow(win).catch((error) => {
+      console.error(
+        "[FloorpRemoteNotifications] queued presentation failed",
+        error,
+      );
+    });
+  }, 0);
+}
+
 async function presentMatchingInWindow(
   win: RemoteNotificationWindow,
 ): Promise<void> {
   if (win.closed || !prefBool(ENABLED_PREF, true)) return;
-  const matches = matchingNotifications(new Date());
-  for (const notification of matches) {
+  const now = new Date();
+  const ordered = [...matchingNotifications(now)].sort(
+    (a, b) => priorityRank(b) - priorityRank(a),
+  );
+  for (const notification of ordered) {
+    if (!canPresentNow(notification, now)) continue;
+    if (!resolveContent(notification, currentLocales())) continue;
+    // At most one infobar per pass: stacking would burn impressions on
+    // notifications the user cannot see. The next candidate is presented
+    // when this one is dismissed/actioned or on the next trigger.
     await presentInWindow(win, notification);
+    break;
   }
 }
 
