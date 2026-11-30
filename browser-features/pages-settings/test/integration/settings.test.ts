@@ -20,6 +20,7 @@ import {
   writes,
 } from "../../../../libs/ui/test/page-fixture.ts";
 import i18n from "../../src/lib/i18n/i18n.ts";
+import { saveWorkspaceSettings } from "../../src/app/workspaces/dataManager.ts";
 
 const DESIGN = "floorp.design.configs";
 const WORKSPACES = "floorp.workspaces.v4.config";
@@ -506,7 +507,7 @@ export async function runPageTests() {
         WORKSPACES,
         "exitOnLastTabClose",
       ],
-      ["workspaces", "manage-bms", WORKSPACES, "manageOnBms"],
+      ["sidebar", "show-workspaces-sidebar", WORKSPACES, "manageOnBms"],
       ["sidebar", "enable-panel", "floorp.panelSidebar.enabled", ""],
       ["sidebar", "auto-unload", PANEL, "autoUnload"],
       [
@@ -547,6 +548,69 @@ export async function runPageTests() {
       },
     });
   }
+  tests.push({
+    name: "Workspace sidebar visibility preserves workspace settings",
+    fn: async () => {
+      await route("features/sidebar", "#show-workspaces-sidebar");
+      const before = JSON.parse(prefs.get(WORKSPACES) ?? "{}");
+      const beforeEnabled = prefs.get("floorp.workspaces.enabled");
+      await toggle(
+        "#show-workspaces-sidebar",
+        WORKSPACES,
+        "manageOnBms",
+      );
+      const after = JSON.parse(prefs.get(WORKSPACES) ?? "{}");
+      assertEquals(
+        after.showWorkspaceNameOnToolbar,
+        before.showWorkspaceNameOnToolbar,
+        "Workspace toolbar setting is preserved",
+      );
+      assertEquals(
+        after.closePopupAfterClick,
+        before.closePopupAfterClick,
+        "Workspace popup setting is preserved",
+      );
+      assertEquals(
+        after.exitOnLastTabClose,
+        before.exitOnLastTabClose,
+        "Workspace exit setting is preserved",
+      );
+      assertEquals(
+        after.futureKey,
+        "keep",
+        "Workspace hidden data is preserved",
+      );
+      assertEquals(
+        prefs.get("floorp.workspaces.enabled"),
+        beforeEnabled,
+        "Workspace feature enabled state is not changed",
+      );
+    },
+  });
+  tests.push({
+    name: "Workspace settings save preserves moved sidebar visibility",
+    fn: async () => {
+      const before = JSON.parse(prefs.get(WORKSPACES) ?? "{}");
+      await saveWorkspaceSettings({
+        enabled: prefs.get("floorp.workspaces.enabled") === true,
+        manageOnBms: !before.manageOnBms,
+        showWorkspaceNameOnToolbar: before.showWorkspaceNameOnToolbar,
+        closePopupAfterClick: !before.closePopupAfterClick,
+        exitOnLastTabClose: before.exitOnLastTabClose,
+      });
+      const after = JSON.parse(prefs.get(WORKSPACES) ?? "{}");
+      assertEquals(
+        after.manageOnBms,
+        before.manageOnBms,
+        "Workspace settings do not overwrite sidebar visibility",
+      );
+      assertEquals(
+        after.closePopupAfterClick,
+        !before.closePopupAfterClick,
+        "Workspace-owned setting still saves",
+      );
+    },
+  });
   tests.push({
     name: "Panel width and side save and reload",
     fn: async () => {
@@ -840,7 +904,11 @@ export async function runPageTests() {
           false,
           "IME-consumed arrow was suppressed",
         );
-        assertEquals(target.value, "61", "IME-consumed arrow stepped the value");
+        assertEquals(
+          target.value,
+          "61",
+          "IME-consumed arrow stepped the value",
+        );
         assertEquals(
           valueAt(MEMORY, "idleThresholdSec"),
           61,
@@ -1157,6 +1225,39 @@ export async function runPageTests() {
       await until(
         () => valueAt(WORKSPACES, "showWorkspaceNameOnToolbar") === !before,
         "Retry did not save",
+      );
+    },
+  });
+  tests.push({
+    name: "Workspace guidance opens sidebar settings in app",
+    fn: async () => {
+      await route("features/workspaces", "#show-name");
+      const link = [
+        ...document.querySelectorAll<HTMLAnchorElement>("a"),
+      ].find((item) =>
+        item.getAttribute("href") ===
+          "#/features/sidebar?setting=show-workspaces-sidebar"
+      );
+      assert(
+        link,
+        "Workspace guidance keeps a hash href for new-tab navigation",
+      );
+      const modifiedClick = new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        ctrlKey: true,
+        button: 0,
+      });
+      link.dispatchEvent(modifiedClick);
+      assertEquals(
+        modifiedClick.defaultPrevented,
+        false,
+        "Modified click keeps browser new-tab behavior",
+      );
+      link.click();
+      await until(
+        () => document.querySelector("#show-workspaces-sidebar"),
+        "Workspace guidance did not open sidebar settings",
       );
     },
   });

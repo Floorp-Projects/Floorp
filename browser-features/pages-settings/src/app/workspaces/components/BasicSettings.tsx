@@ -7,10 +7,11 @@ import {
 import { Switch } from "@/components/common/switch.tsx";
 import { useTranslation } from "react-i18next";
 import { useFormContext } from "react-hook-form";
+import { useNavigate } from "react-router-dom";
 import { InfoTip } from "@/components/common/infotip.tsx";
 import { ExternalLink } from "lucide-react";
 import { RestartModal } from "@/components/common/restart-modal.tsx";
-import { useState } from "react";
+import { type MouseEvent, useState } from "react";
 import { Button } from "@/components/common/button.tsx";
 import { ConfirmModal } from "@/components/common/ConfirmModal.tsx";
 import { initializeWorkspaces } from "../dataManager.ts";
@@ -20,6 +21,7 @@ import styles from "../workspace.module.css";
 
 export function BasicSettings() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const { getValues, setValue } = useFormContext<WorkspacesFormData>();
   const [showRestartModal, setShowRestartModal] = useState(false);
   const [showInitializeModal, setShowInitializeModal] = useState(false);
@@ -27,6 +29,18 @@ export function BasicSettings() {
   const [initializeStatus, setInitializeStatus] = useState<
     "idle" | "success" | "error"
   >("idle");
+
+  /** Opens sidebar settings in-app for normal clicks while keeping hash hrefs for new tabs. */
+  const openPanelSidebarSettings = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (
+      event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    event.preventDefault();
+    navigate("/features/sidebar?setting=show-workspaces-sidebar");
+  };
 
   const handleConfirmInitialize = async () => {
     setIsInitializing(true);
@@ -153,19 +167,16 @@ export function BasicSettings() {
             />
           </div>
 
-          <div className={styles.row}>
-            <label htmlFor="manage-bms" className="flex flex-col gap-1.5">
-              <span>{t("workspaces.manageOnBms")}</span>
-              <span className="font-normal text-sm text-base-content/70">
-                {t("workspaces.manageOnBmsDescription")}
-              </span>
-            </label>
-            <Switch
-              id="manage-bms"
-              checked={!!getValues("manageOnBms")}
-              onChange={(e) => setValue("manageOnBms", e.target.checked)}
-            />
-          </div>
+          <p className="text-sm text-base-content/70">
+            {t("workspaces.panelSidebarVisibilityMoved")}{" "}
+            <a
+              href="#/features/sidebar?setting=show-workspaces-sidebar"
+              onClick={openPanelSidebarSettings}
+              className="text-[var(--link-text-color)] underline"
+            >
+              {t("workspaces.panelSidebarVisibilityLink")}
+            </a>
+          </p>
         </CardContent>
       </Card>
       <Card className={styles.section}>

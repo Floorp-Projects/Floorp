@@ -10,7 +10,12 @@ import {
 import { Switch } from "@/components/common/switch.tsx";
 import { useTranslation } from "react-i18next";
 import { useFormContext } from "react-hook-form";
+import { useEffect, useRef, useState } from "react";
 import type { PanelSidebarFormData } from "@/types/pref.ts";
+import {
+  getWorkspaceSettings,
+  saveWorkspacePanelSidebarVisibility,
+} from "../../workspaces/dataManager.ts";
 
 const builtInItems = [
   {
@@ -35,6 +40,60 @@ export function BuiltInItemsSettings() {
   const { t } = useTranslation();
   const { watch, setValue } = useFormContext<PanelSidebarFormData>();
   const watchAll = watch();
+  const [showWorkspaces, setShowWorkspaces] = useState(false);
+  const [workspaceReady, setWorkspaceReady] = useState(false);
+  const [workspaceLoadError, setWorkspaceLoadError] = useState(false);
+  const [workspaceSaveError, setWorkspaceSaveError] = useState(false);
+  const mounted = useRef(false);
+  const version = useRef(0);
+
+  useEffect(() => {
+    mounted.current = true;
+    /** Loads the current workspace visibility, ignoring stale responses. */
+    const load = async () => {
+      const requestVersion = ++version.current;
+      try {
+        const settings = await getWorkspaceSettings();
+        if (!mounted.current || requestVersion !== version.current) return;
+        if (!settings) throw new Error("Workspace settings unavailable");
+        setShowWorkspaces(settings.manageOnBms);
+        setWorkspaceReady(true);
+        setWorkspaceLoadError(false);
+      } catch (error) {
+        if (!mounted.current || requestVersion !== version.current) return;
+        console.error(
+          "[Settings:sidebar] Workspace visibility load failed",
+          error,
+        );
+        setWorkspaceLoadError(true);
+      }
+    };
+    void load();
+    globalThis.addEventListener("focus", load);
+    return () => {
+      mounted.current = false;
+      ++version.current;
+      globalThis.removeEventListener("focus", load);
+    };
+  }, []);
+
+  /** Saves workspace visibility and rolls the switch back if saving fails. */
+  const updateWorkspaceVisibility = (checked: boolean) => {
+    const requestVersion = ++version.current;
+    const previous = showWorkspaces;
+    setShowWorkspaces(checked);
+    setWorkspaceSaveError(false);
+    void saveWorkspacePanelSidebarVisibility(checked).catch((error) => {
+      console.error(
+        "[Settings:sidebar] Workspace visibility save failed",
+        error,
+      );
+      if (mounted.current && requestVersion === version.current) {
+        setShowWorkspaces(previous);
+        setWorkspaceSaveError(true);
+      }
+    });
+  };
 
   return (
     <Card className={styles.section}>
@@ -45,7 +104,24 @@ export function BuiltInItemsSettings() {
         <p className="mb-4 text-sm text-base-content/70">
           {t("panelSidebar.builtInItemsDescription")}
         </p>
+        {workspaceLoadError && <p role="alert">{t("ui.loadError")}</p>}
+        {workspaceSaveError && <p role="alert">{t("ui.saveError")}</p>}
         <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="show-workspaces-sidebar"
+              className="text-sm font-medium"
+            >
+              {t("panelSidebar.showWorkspaces")}
+            </label>
+            <Switch
+              id="show-workspaces-sidebar"
+              checked={showWorkspaces}
+              disabled={!workspaceReady}
+              onChange={(event) =>
+                updateWorkspaceVisibility(event.currentTarget.checked)}
+            />
+          </div>
           {builtInItems.map((item) => (
             <div
               className="flex items-center justify-between gap-2"
