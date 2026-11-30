@@ -6,12 +6,16 @@
 import i18next from "i18next";
 import { STATIC_PANEL_DATA } from "../data/static-panels.ts";
 import type { TFormOption } from "#features-chrome/common/modal-parent/utils/type.ts";
+import type { StaticPanelTranslate } from "./type.ts";
 
-type StaticPanelTranslate = (
-  key: string,
-  options: { defaultValue: string },
-) => string;
-
+/**
+ * Create dropdown options for static panels with localized display labels.
+ * The option values remain internal panel keys because they are stored in
+ * panel-sidebar preferences.
+ *
+ * @param translate Translation function, injectable for locale-specific tests
+ * @returns Static panel dropdown options
+ */
 export function createStaticPanelOptions(
   translate: StaticPanelTranslate = (key, options) => i18next.t(key, options),
 ): TFormOption[] {

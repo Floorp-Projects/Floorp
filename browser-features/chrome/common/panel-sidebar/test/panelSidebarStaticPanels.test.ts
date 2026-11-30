@@ -76,6 +76,10 @@ function testPanelKeysStartWithFloorp(): void {
   }
 }
 
+/**
+ * Verify that the shared option generator maps each internal panel key to the
+ * matching localized label in the source locales.
+ */
 function testStaticPanelOptionsUseLocalizedLabels(): void {
   const cases = [
     {
@@ -106,6 +110,48 @@ function testStaticPanelOptionsUseLocalizedLabels(): void {
         `${locale}: ${key} should use the localized label for ${panel.l10n}`,
       );
     }
+  }
+}
+
+/**
+ * Verify the default translation path used by the add-panel dialog, without
+ * replacing the translation function with a locale-specific test double.
+ */
+function testStaticPanelOptionsUseDefaultTranslation(): void {
+  const options = createStaticPanelOptions();
+  const labelsByValue = new Map(
+    options.map((option) => [option.value, option.label]),
+  );
+  const localizedLabels = new Set([
+    ...Object.values(
+      enUS.panelSidebar.modal.staticPanels as unknown as Record<
+        string,
+        string
+      >,
+    ),
+    ...Object.values(
+      jaJP.panelSidebar.modal.staticPanels as unknown as Record<
+        string,
+        string
+      >,
+    ),
+  ]);
+
+  for (const [key, panel] of Object.entries(STATIC_PANEL_DATA)) {
+    const expected = i18next.t(
+      `panelSidebar.modal.staticPanels.${panel.l10n}`,
+      {
+        defaultValue: panel.l10n,
+      },
+    );
+    assert(
+      labelsByValue.get(key) === expected,
+      `${key} should use the default localized label for ${panel.l10n}`,
+    );
+    assert(
+      localizedLabels.has(expected),
+      `${key} should resolve to a localized label rather than a fallback key`,
+    );
   }
 }
 
@@ -152,6 +198,10 @@ export function runAllTests(): void {
     {
       name: "static panel options use localized labels",
       fn: testStaticPanelOptionsUseLocalizedLabels,
+    },
+    {
+      name: "static panel options use default translation",
+      fn: testStaticPanelOptionsUseDefaultTranslation,
     },
     {
       name: "static panel l10n keys have translations",
