@@ -8,7 +8,12 @@ import {
 import { Switch } from "@/components/common/switch.tsx";
 import { useTranslation } from "react-i18next";
 import { useFormContext } from "react-hook-form";
+import { useEffect, useState } from "react";
 import type { PanelSidebarFormData } from "@/types/pref.ts";
+import {
+  getWorkspaceSettings,
+  saveWorkspaceSettings,
+} from "../../workspaces/dataManager.ts";
 
 const builtInItems = [
   {
@@ -32,6 +37,34 @@ export function BuiltInItemsSettings() {
   const { t } = useTranslation();
   const { watch, setValue } = useFormContext<PanelSidebarFormData>();
   const watchAll = watch();
+  const [showWorkspaces, setShowWorkspaces] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    getWorkspaceSettings().then((settings) => {
+      setShowWorkspaces(settings?.manageOnBms ?? false);
+    }).catch((error) => {
+      console.error(
+        "[Settings:sidebar] Workspace visibility load failed",
+        error,
+      );
+    });
+  }, []);
+
+  const updateWorkspaceVisibility = async (checked: boolean) => {
+    const previous = showWorkspaces;
+    setShowWorkspaces(checked);
+    try {
+      const settings = await getWorkspaceSettings();
+      if (!settings) throw new Error("Workspace settings unavailable");
+      await saveWorkspaceSettings({ ...settings, manageOnBms: checked });
+    } catch (error) {
+      console.error(
+        "[Settings:sidebar] Workspace visibility save failed",
+        error,
+      );
+      setShowWorkspaces(previous);
+    }
+  };
 
   return (
     <Card className={styles.section}>
@@ -58,6 +91,21 @@ export function BuiltInItemsSettings() {
               />
             </div>
           ))}
+          <div className={styles.row}>
+            <label
+              htmlFor="show-workspaces-sidebar"
+              className="text-sm font-medium"
+            >
+              {t("panelSidebar.showWorkspaces")}
+            </label>
+            <Switch
+              id="show-workspaces-sidebar"
+              checked={!!showWorkspaces}
+              disabled={showWorkspaces === null}
+              onChange={(event) =>
+                updateWorkspaceVisibility(event.target.checked)}
+            />
+          </div>
         </div>
       </CardContent>
     </Card>

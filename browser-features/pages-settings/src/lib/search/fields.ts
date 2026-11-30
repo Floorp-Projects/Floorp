@@ -223,10 +223,9 @@ export const SETTING_FIELDS: SettingFieldDefinition[] = [
     "titleKey": "workspaces.exitOnLastTabClose",
   },
   {
-    "id": "manage-bms",
-    "route": "/features/workspaces",
-    "titleKey": "workspaces.manageOnBms",
-    "descriptionKey": "workspaces.manageOnBmsDescription",
+    "id": "show-workspaces-sidebar",
+    "route": "/features/sidebar",
+    "titleKey": "panelSidebar.showWorkspaces",
   },
   {
     "id": "backup-enabled",

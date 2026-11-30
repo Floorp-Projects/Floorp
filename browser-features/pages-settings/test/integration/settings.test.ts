@@ -506,7 +506,7 @@ export async function runPageTests() {
         WORKSPACES,
         "exitOnLastTabClose",
       ],
-      ["workspaces", "manage-bms", WORKSPACES, "manageOnBms"],
+      ["sidebar", "show-workspaces-sidebar", WORKSPACES, "manageOnBms"],
       ["sidebar", "enable-panel", "floorp.panelSidebar.enabled", ""],
       ["sidebar", "auto-unload", PANEL, "autoUnload"],
       [
