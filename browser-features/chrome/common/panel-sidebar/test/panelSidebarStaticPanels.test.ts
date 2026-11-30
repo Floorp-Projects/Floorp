@@ -80,13 +80,17 @@ function testStaticPanelL10nKeysHaveTranslations(): void {
     jaJP.panelSidebar.modal.staticPanels as unknown as Record<string, unknown>,
   ];
 
-  for (const [key, panel] of Object.entries(STATIC_PANEL_DATA)) {
+  const l10nKeys = new Set(
+    Object.values(STATIC_PANEL_DATA).map((panel) => panel.l10n),
+  );
+  l10nKeys.add("floorp-os-sidebar");
+
+  for (const l10nKey of l10nKeys) {
     for (const bundle of bundles) {
-      const label = bundle[panel.l10n];
+      const label = bundle[l10nKey];
       assert(
-        typeof label === "string" && label.length > 0 &&
-          label !== panel.l10n,
-        `${key}: ${panel.l10n} should have a localized display label`,
+        typeof label === "string" && label.length > 0 && label !== l10nKey,
+        `${l10nKey} should have a localized display label`,
       );
     }
   }
