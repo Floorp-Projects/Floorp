@@ -13,7 +13,7 @@
 //
 // Commands:
 //   launch   --binary <path> --profile <dir> [--os-port N] [--marionette-port N]
-//            [--token T] [--pref name=value]... [--system-access] [--no-marionette]
+//            [--token T] [--pref name=value]... [--system-access] [--no-marionette] [--no-os-server]
 //   stop     --profile <dir>
 //   status   [--os-port N] [--marionette-port N] [--token T|--profile <dir>]
 //   os       <METHOD> <path> [--data <json>] [--os-port N] [--token T|--profile <dir>]
@@ -29,6 +29,7 @@
 // Errors go to stderr and produce a non-zero exit code.
 
 import { MarionetteClient } from "../../../tools/src/browser_connector.ts";
+import { PROFILE_TOKEN_PREF } from "../../../libs/shared/os-server-token/defines.ts";
 
 type JsonValue = Record<string, unknown> | string | number | boolean | null;
 
@@ -52,7 +53,7 @@ function fail(message: string, detail?: unknown): never {
 
 // Switches that never take a value. Without this list, `eval --async 'script'`
 // would swallow the script as the value of --async.
-const BOOLEAN_OPTS = new Set(["async", "system-access", "no-marionette"]);
+const BOOLEAN_OPTS = new Set(["async", "system-access", "no-marionette", "no-os-server"]);
 
 function parseArgs(argv: string[]): {
   cmd: string | undefined;
@@ -240,10 +241,10 @@ function typedPrefValue(raw: string): string {
   return JSON.stringify(raw);
 }
 
-async function writePrivate(path: string, content: string): Promise<void> {
+async function writePrivate(path: string, content: string | Uint8Array): Promise<void> {
   const temp = await Deno.makeTempFile({ dir: path.slice(0, path.lastIndexOf("/")), prefix: ".qa-" });
   try {
-    await Deno.writeTextFile(temp, content);
+    await Deno.writeFile(temp, typeof content === "string" ? new TextEncoder().encode(content) : content);
     await Deno.rename(temp, path);
   } catch (error) {
     await Deno.remove(temp).catch(() => {});
@@ -266,7 +267,7 @@ async function lockProfile(profile: string): Promise<Deno.FsFile> {
   }
 }
 
-async function readInstance(profile: string): Promise<{ pid?: number; profile?: string }> {
+async function readInstance(profile: string): Promise<{ pid?: number; binary?: string }> {
   const path = `${profile}/qa-instance.json`;
   const info = await Deno.lstat(path);
   if (!info.isFile || info.uid !== Deno.uid() || info.mode === null || (info.mode & 0o077) !== 0) {
@@ -283,9 +284,11 @@ async function readInstance(profile: string): Promise<{ pid?: number; profile?: 
 // browser read a different value than the one recorded in qa-instance.json,
 // so later os/stop/status calls would target the wrong token or port.
 const RESERVED_PREFS: Record<string, string> = {
-  "floorp.os.enabled": "(always enabled by launch)",
+  "floorp.os.enabled": "--no-os-server",
+  "floorp.mcp.enabled": "(disabled by launch)",
   "floorp.os.server.token": "--token",
   "floorp.os.server.port": "--os-port",
+  [PROFILE_TOKEN_PREF]: "(always enabled by launch)",
   "marionette.enabled": "--no-marionette",
   "marionette.port": "--marionette-port",
 };
@@ -301,16 +304,12 @@ function defaultBinary(): string {
   fail("--binary is required on this platform (the default path exists only on macOS)");
 }
 
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-// True only when cmdline is a Floorp process started with exactly this
-// profile: `-profile <path>` must be followed by whitespace or the end of the
-// line, so /tmp/p does not match a browser running /tmp/p-other.
-function isFloorpForProfile(cmdline: string, profile: string): boolean {
-  const pattern = new RegExp(`(?:^|\\s)-profile\\s+${escapeRegExp(profile)}(?:\\s|$)`);
-  return pattern.test(cmdline) && /floorp/i.test(cmdline);
+function isFloorpForProfile(cmdline: string, profile: string, binary: string): boolean {
+  const prefix = `${binary} --no-remote -profile ${profile}`;
+  if (!cmdline.startsWith(prefix)) return false;
+  const suffix = cmdline.slice(prefix.length);
+  return suffix === "" || suffix === " --marionette" ||
+    suffix === " --marionette --remote-allow-system-access";
 }
 
 async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<string, string[]>): Promise<void> {
@@ -321,7 +320,7 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
     }
   }
   requirePosix("launch");
-  const binary = strOpt(opts, "binary") ?? defaultBinary();
+  const binary = await Deno.realPath(strOpt(opts, "binary") ?? defaultBinary());
   const profilePath = strOpt(opts, "profile") ?? fail("--profile is required");
   await Deno.mkdir(profilePath, { recursive: true, mode: 0o700 });
   // Normalize symlinks (macOS /tmp -> /private/tmp) so the process command line
@@ -330,11 +329,14 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
   const osPort = numOpt(opts, "os-port", 58262);
   const marionettePort = numOpt(opts, "marionette-port", 28292);
   const token = strOpt(opts, "token") ?? crypto.randomUUID();
+  const useOsServer = opts["no-os-server"] !== true;
   const useMarionette = opts["no-marionette"] !== true;
   const systemAccess = opts["system-access"] === true;
 
   const prefLines: string[] = [
-    `user_pref("floorp.os.enabled", true);`,
+    `user_pref("floorp.os.enabled", ${useOsServer});`,
+    `user_pref("floorp.mcp.enabled", false);`,
+    `user_pref(${JSON.stringify(PROFILE_TOKEN_PREF)}, true);`,
     `user_pref("floorp.os.server.port", ${osPort});`,
     `user_pref("floorp.os.server.token", ${JSON.stringify(token)});`,
     `user_pref("browser.shell.checkDefaultBrowser", false);`,
@@ -359,7 +361,7 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
     const existing = await readInstance(profile);
     if (typeof existing.pid === "number") {
       const cmdline = await processAlive(existing.pid);
-      if (cmdline !== undefined && isFloorpForProfile(cmdline, profile)) {
+      if (cmdline !== undefined) {
         fail(
           `profile ${profile} is already owned by a running QA instance (pid ${existing.pid}) — stop it first`,
         );
@@ -373,7 +375,13 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
     }
   }
 
-  await writePrivate(`${profile}/user.js`, prefLines.join("\n") + "\n");
+  if (useOsServer) {
+    try {
+      Deno.listen({ hostname: "127.0.0.1", port: osPort }).close();
+    } catch (error) {
+      fail(`os-server cannot bind to port ${osPort}: ${(error as Error).message}`);
+    }
+  }
 
   const args = [
     "--no-remote",
@@ -397,15 +405,30 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
     stderr: "null",
     stdin: "null",
   });
-  const child = command.spawn();
+  const userJs = `${profile}/user.js`;
+  const previousPrefs = await Deno.readFile(userJs).catch((error) => {
+    if (error instanceof Deno.errors.NotFound) return undefined;
+    throw error;
+  });
+  const restorePrefs = () => previousPrefs === undefined
+    ? Deno.remove(userJs)
+    : writePrivate(userJs, previousPrefs);
+  await writePrivate(userJs, prefLines.join("\n") + "\n");
+  let child: Deno.ChildProcess;
+  try {
+    child = command.spawn();
+  } catch (error) {
+    await restorePrefs();
+    throw error;
+  }
   // Detach: unref so this CLI can exit while the browser keeps running.
   child.unref();
 
   // Record instance identity before waiting so stop can target this exact
   // process instead of matching command-line substrings.
-  await writePrivate(
-    `${profile}/qa-instance.json`,
-    JSON.stringify({
+  const metaPath = `${profile}/qa-instance.json`;
+  try {
+    await writePrivate(metaPath, JSON.stringify({
       pid: child.pid,
       profile,
       osPort,
@@ -413,10 +436,19 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
       token,
       binary,
       launchedAt: new Date().toISOString(),
-    }, null, 2) + "\n",
-  );
+    }, null, 2) + "\n");
+  } catch (error) {
+    try {
+      child.kill("SIGTERM");
+    } catch (killError) {
+      if (!(killError instanceof Deno.errors.NotFound)) throw killError;
+    }
+    await restorePrefs();
+    throw error;
+  }
 
-  const osReady = await waitForOsServer(osPort, [token], 40);
+  const exited = child.status.then(() => false);
+  const osReady = useOsServer && await Promise.race([waitForOsServer(osPort, [token], 40), exited]);
   const result: Record<string, unknown> = {
     launched: true,
     pid: child.pid,
@@ -427,9 +459,17 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
   };
   if (useMarionette) {
     result.marionettePort = marionettePort;
-    result.marionetteListening = await waitForTcp(marionettePort, 5);
+    result.marionetteListening = await Promise.race([waitForTcp(marionettePort, 5), exited]);
   }
-  if (!osReady) {
+  if (!useOsServer && !useMarionette) {
+    await Promise.race([new Promise((resolve) => setTimeout(resolve, 750)), exited]);
+  }
+  if (await processAlive(child.pid) === undefined) {
+    await Deno.remove(metaPath);
+    await restorePrefs();
+    fail(`browser exited during launch (pid ${child.pid})`);
+  }
+  if (useOsServer && !osReady) {
     result.warning =
       "os-server did not answer an authenticated request within 40s — the port may be owned by another instance, or floorp.os.enabled is not active";
   }
@@ -466,7 +506,7 @@ async function cmdStop(opts: Record<string, string | boolean>): Promise<void> {
   const profile = await Deno.realPath(profilePath);
   using profileLock = await lockProfile(profile);
   const metaPath = `${profile}/qa-instance.json`;
-  let meta: { pid?: number; profile?: string };
+  let meta: { pid?: number; binary?: string };
   try {
     meta = await readInstance(profile);
   } catch {
@@ -490,7 +530,7 @@ async function cmdStop(opts: Record<string, string | boolean>): Promise<void> {
     out({ stopped: false, alreadyExited: true, pid, profile });
     return;
   }
-  if (!isFloorpForProfile(cmdline, profile)) {
+  if (typeof meta.binary !== "string" || !isFloorpForProfile(cmdline, profile, meta.binary)) {
     fail(
       `pid ${pid} does not look like the Floorp instance for ${profile} — refusing to signal it`,
       { cmdline },

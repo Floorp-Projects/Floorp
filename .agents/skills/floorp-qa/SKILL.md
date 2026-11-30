@@ -1,6 +1,6 @@
 ---
 name: floorp-qa
-description: Floorp 機能 QA の統括 — 領域別 subagent QA をオーケストレーションし Discord にレポートする
+description: 領域別の Floorp 機能 QA を subagent に割り当て、結果をローカルレポートにまとめる
 argument-hint: "<area|all> [scope] 例: /floorp-qa workspaces-backup P0"
 allowed-tools:
   - read
@@ -14,7 +14,7 @@ triggers:
 # Floorp QA オーケストレーター
 
 Floorp の包括的 QA を統括する。領域ごとの QA は共通エグゼキュータ `floorp-qa-run` に委譲し、
-結果を集約して Discord にレポートする。
+結果を集約してレポートにまとめる。
 
 ## 領域
 
@@ -33,14 +33,16 @@ matrix が無い領域を指定されたら、未実装としてユーザーに�
 4. 各 subagent の報告を集約する:
    - `_dist/qa-results/<run>/` の verdicts.jsonl / report.md / summary.json を確認
    - 報告と実ファイルの整合をスポットチェックする(pass 主張の証跡が存在するか)
-5. 統合レポートを作り Discord に投稿する:
+5. 統合レポートをローカルに保存する。ユーザーが Discord への投稿と宛先を明示的に許可した場合に限り、
+   本文と添付を確認して実 URL・トークン・ユーザーデータを除き、許可されたチャンネルに投稿する。
 
 ```bash
 python3 .agents/qa/tools/discord-post.py \
   --message "<統合要約>" \
   --file <run_dir>/report.md \
   --file <run_dir>/verdicts.jsonl \
-  --thread-name "Floorp QA <area> <date>"
+  --thread-name "Floorp QA <area> <date>" \
+  --channel "<許可されたチャンネル ID>"
 ```
 
    - 要約は **fail/blocked を先頭に**、項目 ID と1行理由を列挙し、
@@ -48,6 +50,7 @@ python3 .agents/qa/tools/discord-post.py \
    - 認証情報未設定(終了コード3)なら: ローカルの report.md パスを報告し、
      `.agents/qa/local.env` に `DISCORD_BOT_TOKEN`/`DISCORD_CHANNEL_ID` が必要なことを
      ユーザーに伝える(秘密はリポジトリに書かない)
+   - 途中失敗した場合は出力された投稿 ID を確認し、同じ要約を再投稿する前に宛先の状態を確認する
 6. 最終報告をユーザーに返す: 集計、fail/blocked の一覧、証跡パス、Discord 投稿状況
 
 ## カバレッジ追跡

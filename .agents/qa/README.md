@@ -33,7 +33,7 @@ Floorp の全機能を包括的に QA するための skill + matrix + harness �
 ```
 
 結果は `_dist/qa-results/<timestamp>-<area>/` に verdicts.jsonl + evidence + report.md
-として残り、要約が Discord に投稿される(認証情報は `.agents/qa/local.env`)。
+として残る。Discord 投稿にはユーザーによる投稿と宛先の明示的な許可が必要。
 
 ## 新しい領域を追加するには(横展開の手順)
 

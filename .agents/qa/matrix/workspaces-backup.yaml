@@ -12,9 +12,9 @@ title: Workspace / tab backup v2(データ損失・プライバシー最優先)
 target:
   featureCheck:
     # どれか 1 つで存在を確認できればよい。どれも確認できなければ全項目 blocked
-    - about:hub#/features/backup を開き、ax-tree に backup 設定 UI が描画されること
-    - "dev/stage: ビルド元 worktree に browser-features/chrome/common/workspaces/utils/workspaces-backup-service.ts が存在すること"
-    - auto backup 有効時に <profile>/workspaces/backup/ に backup-*.jsonlz4 が生成されること
+    - 起動したブラウザで about:hub#/features/backup を開き、ax-tree または画面で backup 設定 UI が描画されること
+    - 起動した dev/stage の chrome context で globalThis.workspacesBackupFuncs.listBackups が呼べること
+    - 起動した検証用ブラウザの auto backup により <profile>/workspaces/backup/ に新しい backup-*.jsonlz4 が生成されること
   note: floorp.workspaces.backup.config には既定値が無く、設定を保存するまで prefs.js にも pref API にも現れない。pref が無いことは機能が無い根拠にならない
 code:
   service: browser-features/chrome/common/workspaces/utils/workspaces-backup-service.ts
@@ -24,8 +24,8 @@ code:
   settingsUI: browser-features/pages-settings/src/app/backup/
   welcome: browser-features/pages-welcome/src/components/BackupDisclosure.tsx
 existingL0:
-  note: release ブランチに colocated browser test が存在。先に実行し、pass した観点は L0 カバー済みとして記録すること
-  command: deno task test -- --near browser-features/chrome/common/workspaces/
+  note: 対象ソースの colocated browser test を実行し、該当するテスト名と出力で検証観点を特定する。J-04 は A-39 の状態保全を扱う
+  command: deno task test -- --near browser-features/chrome/common/workspaces/test/workspacesBackupQaG3Restore.test.ts
   files: browser-features/chrome/common/workspaces/test/workspacesBackup*.test.ts
 
 sharedContext: |
@@ -41,8 +41,9 @@ driverHints: |
     UI 駆動とし、backup 成果物は使い捨て profile のファイルシステムで検証する。
     evaluate による bridge 直接呼出しは CSP が許すビルド限定の fallback とし、
     利用できない driver しかない項目は fail ではなく blocked と記録する。
-    os-server で about:hub (または about:hub#/features/backup) のタブを開き、
-    evaluate で window の backup bridge を呼ぶ(CSP が許すビルドのみ):
+    ブラウザ UI のアドレスバーで about:hub#/features/backup を開き、GET /tabs/list の
+    browserId を POST /tabs/attach に渡す。ブラウザ UI を操作できなければ該当項目は blocked。
+    接続済みのページで CSP が許す場合は evaluate で window の backup bridge を呼べる:
       NRWorkspacesBackupNow()          capture(manual) — Promise を返す bridge 関数
       NRWorkspacesListBackups()        一覧
       NRWorkspacesRestoreBackup(name)  restore
@@ -72,7 +73,7 @@ runHints: |
   時間のかかる項目の圧縮方法(実時間を待たない):
   - A-64 系(scheduler): backup 間隔を pref で最小(1 分)にして capture を観測する。
     待ちは最大でも数分まで。それ以上かかるなら blocked ではなく approach を時間圧縮に書き換えて検証する
-  - retention 系: backup ファイル名のタイムスタンプ(UTC)を過去に改変して配置する方が速い
+  - retention 系: JSON の capturedAt を調整した圧縮 fixture を配置し、展開してその値を確認する。G5Retention テストの writeBackup を参照
   - overdue 再現: floorp.workspaces.backup.lastRun を過去の epoch ms に書き換える
 
 items:
@@ -320,7 +321,7 @@ items:
     spec: タブが1つも capture できない状態で destructive restore したとき、workspace store が失われないこと(release-blocker 候補1の直接 repro)
     tier: L2
     automation: auto
-    approach: 全タブを復元不可 URL にした backup を作り restore。workspace store が保持されることを確認
+    approach: 有効な workspace backup を先に用意する。検証用ブラウザの現在のタブを Hub のみにするか J-04 と同様に capture 対象外にして restore を実行し、既存 Hub と workspace の帰属、workspace のみの pre-restore backup、undo 後の元の workspace 名と順序を確認
     priority: P0
     blocker: true
   - id: A-40
@@ -500,19 +501,19 @@ items:
     spec: 時計を未来へ進めた場合に未来日付 backup が retention を壊さないこと
     tier: L1
     automation: semi
-    approach: 未来日付の backup ファイルを配置し retention cleanup 実行。破壊的削除がないことを確認
+    approach: 未来の capturedAt を持つ圧縮 fixture と既知の新旧対照を配置し retention cleanup を実行。展開した日時ごとに残存結果を確認
     priority: P2
   - id: A-69
     spec: retention 期限切れの auto/manual は削除されるが、最新3件は残ること
     tier: L1
     automation: auto
-    approach: 古い日付名の backup ファイルを複数配置し retention 実行。最新3件生存を確認
+    approach: 期限を超えた capturedAt の auto/manual 圧縮 fixture を3件より多く配置し、retention 実行後に最新3件の保護と古い対象の削除を確認
     priority: P1
   - id: A-70
     spec: pre-restore backup は age retention ではなく件数 cap で管理されること
     tier: L1
     automation: semi
-    approach: pre-restore を cap 超過まで生成。古い日付でも cap 内なら残ることを確認
+    approach: 古い capturedAt の pre-restore を含む圧縮 fixture を用意。cap 内では保持され、cap 超過では古い順に除去されることを確認
     priority: P1
   - id: A-71
     spec: retention 変更時に即時 cleanup が走り、新規 backup が cleanup で消えないこと
@@ -586,7 +587,7 @@ items:
     spec: workspace を2つ以上作り、2 window で別々の workspace を表示した状態にする。非フォーカス window 側の scheduler から自動 backup を走らせ、backup JSON の currentWorkspaceId が実行 window ではなく focused window の workspace かを確認する
     tier: L2
     automation: semi
-    approach: 2 window 構成を os-api で構築。非フォーカス window の timer からの capture を時間圧縮で誘発。mozlz4 展開で currentWorkspaceId を検証
+    approach: ブラウザ UI または dev の chrome context で2つの window と workspace を作成し、各 window の選択を確認。非フォーカス window の timer からの capture を誘発し、デコードした currentWorkspaceId を確認。実行元を確認できる driver が無ければ blocked
     priority: P0
     blocker: true
   - id: R-02

@@ -66,6 +66,8 @@ QA 対象ビルドが別 worktree の場合でも、ツールはメイン checko
   - packaged/staged ビルドなら qa-drive launch
   - 起動後、matrix の `target.featureCheck` で対象機能の存在を必ず確認する
     (`target.note` に判定上の注意があれば従う)
+  - 使用したバイナリのパス、版またはビルド ID、確認に使った観測結果を記録する。
+    特定の driver を要する項目では、その操作を利用できるか項目ごとに確認する
 - 機能が存在しないビルドしかない場合: **全項目 blocked として記録し、
   理由を明確に書いて終了する。推測で検証したことにしない。**
 
@@ -94,14 +96,15 @@ mkdir -p "$run_dir/evidence"
 5. `fail` には必ず: 期待・実際・再現手順を notes に含める
 6. 検証できない項目は `blocked`(環境理由)または `manual-required`(人間判断必要)。
    推測で pass にしない。コード精読で「たぶん大丈夫」は pass ではない
-7. matrix に `existingL0` があれば、先にその `command` を実行し、その結果を参照して
-   既カバーの観点を `pass`(tier:L0)としてよい。テスト自体の失敗は fail として記録
+7. matrix に `existingL0` があれば `command` を実行して対象ソース、テスト名、対応する assertion、
+   ログのパスを記録する。項目の主張を検証したテストの実行結果に基づき、`pass` または `fail`(tier:L0)
+   を記録できる。ゼロ件の実行や別ビルドでの結果はその項目の判定に使えない
 
 ### 3. 時間のかかる項目(harness.md §6 参照)
 
 - 実時間を待たず、matrix の `runHints` に書かれた方法で時間を圧縮する。待ちは最大でも数分まで
 - `runHints` に方法が無く数分で終わらない項目は、blocked にする前に
-  pref・ファイル名・オブザーバ通知で前提を作れないか検討し、試した方法を notes に残す
+  pref・fixture・オブザーバ通知で前提を作れないか検討し、試した方法を notes に残す
 
 ### 4. 完了時
 
@@ -127,6 +130,7 @@ mkdir -p "$run_dir/evidence"
 
 - 本番プロファイル(macOS なら `~/Library/Application Support/Floorp/Profiles/` など OS 標準の置き場)での検証 — 必ず使い捨て
 - 実際の OS 時計の変更
+- 実行結果の外部投稿(親エージェントに証跡の場所を報告する)
 - ユーザーの実データを fixture に使う(秘密情報混入防止)
 - os-server への裸 TCP プローブ
 - 検証なしに推測で pass を付けること

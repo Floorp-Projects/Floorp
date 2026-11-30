@@ -149,34 +149,44 @@ def main():
 
     target_channel = channel
     thread_id = None
+    first_id = None
 
     # Discord rejects messages with neither content nor attachments, so when
     # there is no text the first attachment must ride on the initial message.
-    if parts:
-        first = api(token, "POST", f"/channels/{target_channel}/messages",
-                    {"content": parts[0]})
-        parts = parts[1:]
-    else:
-        first_file, attachments = attachments[:1], attachments[1:]
-        first = api(token, "POST", f"/channels/{target_channel}/messages",
-                    payload={}, files=first_file)
-    first_id = first.get("id")
+    try:
+        if parts:
+            first = api(token, "POST", f"/channels/{target_channel}/messages",
+                        {"content": parts[0]})
+            parts = parts[1:]
+        else:
+            first_file, attachments = attachments[:1], attachments[1:]
+            first = api(token, "POST", f"/channels/{target_channel}/messages",
+                        payload={}, files=first_file)
+        first_id = first["id"]
 
-    if opts["thread_name"] and first_id:
-        thread = api(token, "POST",
-                     f"/channels/{target_channel}/messages/{first_id}/threads",
-                     {"name": opts["thread_name"][:100]})
-        thread_id = thread.get("id")
-        if thread_id:
+        if opts["thread_name"]:
+            thread = api(token, "POST",
+                         f"/channels/{target_channel}/messages/{first_id}/threads",
+                         {"name": opts["thread_name"][:100]})
+            thread_id = thread["id"]
             target_channel = thread_id
 
-    for part in parts:
-        api(token, "POST", f"/channels/{target_channel}/messages",
-            {"content": part})
+        for part in parts:
+            api(token, "POST", f"/channels/{target_channel}/messages",
+                {"content": part})
 
-    for fname, data in attachments:
-        api(token, "POST", f"/channels/{target_channel}/messages",
-            payload={}, files=[(fname, data)])
+        for fname, data in attachments:
+            api(token, "POST", f"/channels/{target_channel}/messages",
+                payload={}, files=[(fname, data)])
+    except (OSError, ValueError, KeyError) as error:
+        print(f"ERROR: {error}. Check the destination before retrying.", file=sys.stderr)
+        print(json.dumps({
+            "posted": False,
+            "channel": channel,
+            "thread_id": thread_id,
+            "first_message_id": first_id,
+        }))
+        return 1
 
     print(json.dumps({
         "posted": True,

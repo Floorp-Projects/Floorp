@@ -28,13 +28,14 @@ L2 の UI 操作でぼんやり確認しない。逆に UI 統合が本質の項
 場所: `.agents/qa/tools/qa-drive.ts`。すべての出力は stdout の JSON。エラーは stderr + 非ゼロ終了。
 
 ```bash
-QA="deno run -A .agents/qa/tools/qa-drive.ts"   # 以下の例はこのエイリアス前提
+qa() { deno run -A .agents/qa/tools/qa-drive.ts "$@"; }
 ```
 
 ### launch — 検証用インスタンスの起動
 
 ```bash
-$QA launch --profile /tmp/floorp-qa-<run-id>/profile \
+profile=$(mktemp -d "${TMPDIR:-/tmp}/floorp-qa.XXXXXX")
+qa launch --profile "$profile" \
            --binary /Applications/Floorp.app/Contents/MacOS/floorp \
            --os-port 58263 --marionette-port 28293 \
            --pref floorp.workspaces.enabled=true \
@@ -46,9 +47,11 @@ $QA launch --profile /tmp/floorp-qa-<run-id>/profile \
 - `floorp.os.enabled=true`・固定 bearer token・marionette を自動設定。
   **起動時の token は戻り値 JSON と `<profile>/qa-instance.json`・`user.js` に記録される。**
 - `--pref name=value` は繰り返し可。`true/false`/整数は型付き、他は文字列になる。
-- qa-drive が管理する pref(`floorp.os.enabled`・`floorp.os.server.token`・`floorp.os.server.port`・
-  `marionette.enabled`・`marionette.port`)は `--pref` では渡せない(エラー終了)。
-  代わりに `--token`・`--os-port`・`--marionette-port`・`--no-marionette` を使う。
+- qa-drive はトークンの公開先を検証用プロファイルに限定するため、`nora.dev.os_server.profile_token_file`
+  を有効にする。この設定に対応するビルドを使う。対応を確認できないビルドでは `--no-os-server` で
+  OS API を無効にし、利用可能な別の手段で検証する。
+- qa-drive が管理する OS API・MCP・Marionette の pref は `--pref` では渡せない。
+  `--token`・`--os-port`・`--marionette-port`・`--no-marionette`・`--no-os-server` を使う。
   これで qa-instance.json に記録される値とブラウザが起動時に読む値が一致する。
 - `--binary` の既定値は macOS のパッケージ版パス。Linux では `--binary` が必須。
 - `osServerReady:true` なら os-server が実際の HTTP 応答を返した確認済み。
@@ -58,10 +61,9 @@ $QA launch --profile /tmp/floorp-qa-<run-id>/profile \
 ### os — os-server API 呼び出し
 
 ```bash
-$QA os GET  /tabs/list --profile <profile> --os-port 58263
-$QA os POST /tabs/instances --profile <profile> --os-port 58263 \
+qa os GET  /tabs/list --profile "$profile" --os-port 58263
+qa os POST /tabs/instances --profile "$profile" --os-port 58263 \
      --data '{"url":"https://example.com","waitForLoad":true}'
-$QA os POST /tabs/instances/<iid>/click --data '{"selector":"button.save"}' ...
 ```
 
 - `--token` 未指定なら `--profile` の `qa-instance.json`、`user.js`、`prefs.js` から候補を読み、
@@ -75,10 +77,10 @@ $QA os POST /tabs/instances/<iid>/click --data '{"selector":"button.save"}' ...
 ### eval / shot — Marionette (dev/stage ビルドのみ)
 
 ```bash
-$QA eval 'Services.prefs.getStringPref("floorp.workspaces.v4.store","")' \
+qa eval 'Services.prefs.getStringPref("floorp.workspaces.v4.store","")' \
      --marionette-port 28293 --context chrome
-$QA eval 'document.title' --marionette-port 28293 --context content
-$QA shot --out evidence/shot-01.png --marionette-port 28293
+qa eval 'document.title' --marionette-port 28293 --context content
+qa shot --out evidence/shot-01.png --marionette-port 28293
 ```
 
 - chrome context は `Services`/`gBrowser`/XUL DOM に完全アクセス。L1 検証の主力。
@@ -92,8 +94,8 @@ $QA shot --out evidence/shot-01.png --marionette-port 28293
 ### stop / status / wait
 
 ```bash
-$QA stop --profile <profile>     # プロファイルパスで QA インスタンスのみ kill
-$QA status --profile <profile> --os-port 58263
+qa stop --profile "$profile"
+qa status --profile "$profile" --os-port 58263 --marionette-port 28293
 ```
 
 ### 重要な運用注意
@@ -160,9 +162,9 @@ GET  /browser/history  /browser/downloads    履歴/ダウンロード (?limit=N
 GET  /browser/events                         イベントストリーム
 
 注意: ブラウザ情報系 endpoint は `/browser` namespace 配下(`GET /browser` 単体や
-`GET /history` は存在しない → 404)。また `POST /tabs/instances/:id/navigate` は
-http:/https:/about:blank のみ受理する(about:hub 等の特権ページは navigate では開けない。
-`POST /tabs/instances` の create か attach を使う)。
+`GET /history` は存在しない → 404)。タブの create と navigate が受理する URL は
+HTTP(S) と about:blank。特権ページはブラウザ UI または dev/stage の chrome context で開き、
+`GET /tabs/list` で `browserId` を取得して `POST /tabs/attach` で接続する。
 ```
 
 `fingerprint` は要素の安定識別子。`elements` や `ax-tree` で取得し、
@@ -178,8 +180,9 @@ http:/https:/about:blank のみ受理する(about:hub 等の特権ページは n
 - **読み取りは `ax-tree`/`html`/`text`/`title`/`uri`/screenshot** — eval 不要で全文取れる
 - `evaluate` は通常の web コンテンツでのみ使う
 
-backup bridge(NRWorkspacesBackupNow 等)を production で直接呼ぶことはできないが、
-設定 UI を click 操作すれば同等の操作はすべて実行でき、検証はファイルシステムで行える。
+backup bridge(NRWorkspacesBackupNow 等)の直接呼び出しが CSP で拒否される場合は、
+設定画面で操作できる項目を click とファイルシステムで検証する。画面を開く手段や
+必要な操作を提供する driver が無い項目は blocked と記録する。
 
 ---
 
@@ -270,11 +273,11 @@ AGENTS.md の実績メモを参照:
 scheduler/retention 系は実時間を待たず pref で圧縮する:
 
 - backup 間隔 15 分 → 設定 UI/pref で最小値に変更し capture を観測
-- retention 期限切れ → backup ファイル名のタイムスタンプを過去に改変して再現
-  (`backup-YYYYMMDD-HHMMSS-<id>.jsonlz4` は UTC 名)
+- retention 期限切れ → backup JSON の `capturedAt` を調整した圧縮 fixture を配置する。
+  `workspacesBackupQaG5Retention.test.ts` の `writeBackup` を参照し、配置後に展開して日時を確認する
 - system sleep → `wake_notification` は直接オブザーバ通知を chrome eval で発火可能
   (dev/stage のみ)
-- 時計操作は macOS 全体に影響するため**禁止**。代替としてファイル名/pref で再現する
+- OS の時計は変更せず、fixture または pref で再現する
 
 ---
 
@@ -302,6 +305,9 @@ verdicts.jsonl の1行:
 - 推測で pass にしない。検証不可能なら manual-required
 
 ### Discord レポート
+
+利用者が投稿と宛先を明示的に許可した場合に限り実行する。投稿前に本文と添付を確認し、
+トークン、実 URL、ユーザーデータなどを除く。普段の QA 結果はローカルに保存する。
 
 ```bash
 python3 .agents/qa/tools/discord-post.py \
