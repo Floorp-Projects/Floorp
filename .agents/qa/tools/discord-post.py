@@ -15,9 +15,10 @@ Behavior:
     remaining chunks + file attachments into the thread (matches the existing
     notify-channel convention).
   - --dry-run prints what would be posted without contacting Discord.
-  - Exit code 0 on success, 1 on error, 3 when credentials are not configured.
+  - Exit code 0 on success, 1 on error, 2 for invalid arguments, 3 when credentials are not configured.
 """
 
+import argparse
 import json
 import os
 import sys
@@ -44,32 +45,14 @@ def load_env_file(path):
 
 
 def parse_args(argv):
-    opts = {"files": [], "message": None, "thread_name": None, "env_file": None,
-            "dry_run": False, "channel": None}
-    i = 0
-    while i < len(argv):
-        a = argv[i]
-        if a in ("--message", "--file", "--thread-name", "--env-file", "--channel"):
-            if i + 1 >= len(argv):
-                print(f"ERROR: {a} requires a value", file=sys.stderr)
-                sys.exit(2)
-            if a == "--message":
-                opts["message"] = argv[i + 1]
-            elif a == "--file":
-                opts["files"].append(argv[i + 1])
-            elif a == "--thread-name":
-                opts["thread_name"] = argv[i + 1]
-            elif a == "--env-file":
-                opts["env_file"] = argv[i + 1]
-            else:
-                opts["channel"] = argv[i + 1]
-            i += 2
-        elif a == "--dry-run":
-            opts["dry_run"] = True; i += 1
-        else:
-            print(f"ERROR: unknown argument: {a}", file=sys.stderr)
-            sys.exit(2)
-    return opts
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--message")
+    parser.add_argument("--file", dest="files", action="append", default=[])
+    parser.add_argument("--thread-name")
+    parser.add_argument("--env-file")
+    parser.add_argument("--channel")
+    parser.add_argument("--dry-run", action="store_true")
+    return vars(parser.parse_args(argv))
 
 
 def api(token, method, path, payload=None, files=None):
@@ -118,7 +101,7 @@ def chunks(text):
         rest = rest[cut:].lstrip("\n")
     if rest.strip():
         out.append(rest)
-    return out or [""]
+    return out
 
 
 def main():

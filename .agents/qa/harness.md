@@ -41,14 +41,15 @@ $QA launch --profile /tmp/floorp-qa-<run-id>/profile \
            --pref some.int.pref=42 --pref some.bool.pref=true
 ```
 
-- 使い捨てプロファイルに `user.js` を書き、detached で起動する。
+- 現在のユーザーが所有する使い捨てプロファイルに `user.js` を書き、detached で起動する。
+  プロファイルが既存の場合は他ユーザーに権限のないディレクトリ(`0700`)を使う。
 - `floorp.os.enabled=true`・固定 bearer token・marionette を自動設定。
-  **token は戻り値 JSON と `<profile>/qa-instance.json`・`user.js` から取得できる(prefs.js は flush 後の fallback)。**
+  **起動時の token は戻り値 JSON と `<profile>/qa-instance.json`・`user.js` に記録される。**
 - `--pref name=value` は繰り返し可。`true/false`/整数は型付き、他は文字列になる。
 - qa-drive が管理する pref(`floorp.os.enabled`・`floorp.os.server.token`・`floorp.os.server.port`・
   `marionette.enabled`・`marionette.port`)は `--pref` では渡せない(エラー終了)。
   代わりに `--token`・`--os-port`・`--marionette-port`・`--no-marionette` を使う。
-  これで qa-instance.json に記録される値とブラウザが実際に読む値が常に一致する。
+  これで qa-instance.json に記録される値とブラウザが起動時に読む値が一致する。
 - `--binary` の既定値は macOS のパッケージ版パス。Linux では `--binary` が必須。
 - `osServerReady:true` なら os-server が実際の HTTP 応答を返した確認済み。
 - macOS で `/tmp` は `/private/tmp` に正規化される。stop/status には launch が返した
@@ -63,7 +64,11 @@ $QA os POST /tabs/instances --profile <profile> --os-port 58263 \
 $QA os POST /tabs/instances/<iid>/click --data '{"selector":"button.save"}' ...
 ```
 
-- `--token` 未指定なら `--profile` の qa-instance.json → user.js → prefs.js の順で自動読み出し。
+- `--token` 未指定なら `--profile` の `qa-instance.json`、`user.js`、`prefs.js` から候補を読み、
+  HTTP 401 のときだけ次の候補を試す。起動後に token を変更した場合は `prefs.js` への保存後に自動検出できる。
+  保存前は `--token` で明示する。
+- `os-token --profile <profile>` は、候補が複数あれば稼働中のサーバーで確認する。
+  確認できなければ最初の候補を返す。必要に応じて `--os-port` で照会先を指定する。
 - リクエストには 30 秒タイムアウトがある。**タイムアウトした場合はサーバーが
   wedge している可能性があるため、インスタンス再起動を検討すること**(後述)。
 
@@ -72,7 +77,7 @@ $QA os POST /tabs/instances/<iid>/click --data '{"selector":"button.save"}' ...
 ```bash
 $QA eval 'Services.prefs.getStringPref("floorp.workspaces.v4.store","")' \
      --marionette-port 28293 --context chrome
-$QA eval 'document.title' --context content
+$QA eval 'document.title' --marionette-port 28293 --context content
 $QA shot --out evidence/shot-01.png --marionette-port 28293
 ```
 

@@ -12,9 +12,11 @@ format is self-terminating at end of input; the size field is validated when
 present but decoding does not depend on it.
 """
 
+import argparse
 import json
 import struct
 import sys
+from pathlib import Path
 
 MAGIC = b"mozLz40\x00"
 
@@ -72,8 +74,8 @@ def lz4_block_decompress(data: bytes) -> bytes:
     return bytes(out)
 
 
-def decompress_mozlz4(path: str) -> bytes:
-    raw = open(path, "rb").read()
+def decompress_mozlz4(path: Path) -> bytes:
+    raw = path.read_bytes()
     if raw[:8] != MAGIC:
         raise ValueError(f"not a mozLz40 file (magic={raw[:8]!r})")
     if len(raw) < 12:
@@ -89,40 +91,27 @@ def decompress_mozlz4(path: str) -> bytes:
 
 
 def main() -> int:
-    args = []
-    skip_next = False
-    for a in sys.argv[1:]:
-        if skip_next:
-            skip_next = False
-            continue
-        if a == "--out":
-            skip_next = True
-            continue
-        if a.startswith("--"):
-            continue
-        args.append(a)
-    if not args:
-        print(__doc__)
-        return 2
-    path = args[0]
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("input", type=Path)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--keys", action="store_true")
+    args = parser.parse_args()
+    if (args.out and args.out.exists() and args.input.exists()
+            and args.input.samefile(args.out)):
+        parser.error("--out must refer to a different file from the input")
+
     try:
-        plain = decompress_mozlz4(path)
+        plain = decompress_mozlz4(args.input)
     except Exception as e:  # noqa: BLE001
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
 
-    if "--out" in sys.argv:
-        idx = sys.argv.index("--out")
-        if idx + 1 >= len(sys.argv) or sys.argv[idx + 1].startswith("--"):
-            print("ERROR: --out requires a file path", file=sys.stderr)
-            return 2
-        out_path = sys.argv[idx + 1]
-        with open(out_path, "wb") as f:
-            f.write(plain)
-        print(json.dumps({"written": out_path, "bytes": len(plain)}))
+    if args.out:
+        args.out.write_bytes(plain)
+        print(json.dumps({"written": str(args.out), "bytes": len(plain)}))
         return 0
 
-    if "--keys" in sys.argv:
+    if args.keys:
         try:
             doc = json.loads(plain)
             summary = {

@@ -17,7 +17,7 @@
 //   stop     --profile <dir>
 //   status   [--os-port N] [--marionette-port N] [--token T|--profile <dir>]
 //   os       <METHOD> <path> [--data <json>] [--os-port N] [--token T|--profile <dir>]
-//   os-token --profile <dir>
+//   os-token --profile <dir> [--os-port N]
 //   eval     <js> [--marionette-port N] [--context chrome|content] [--async] [--timeout ms]
 //   shot     [--out <path>] [--marionette-port N]
 //   wait     [--os-port N] [--timeout <sec>] [--token T|--profile <dir>]
@@ -111,19 +111,22 @@ function strOpt(opts: Record<string, string | boolean>, key: string): string | u
 // -- os-server helpers ----------------------------------------------------------
 
 function extractToken(prefsText: string): string | undefined {
-  const m = prefsText.match(/user_pref\("floorp\.os\.server\.token",\s*"([^"]+)"/);
-  return m?.[1];
+  const match = prefsText.match(/^\s*user_pref\("floorp\.os\.server\.token",\s*("(?:[^"\\]|\\.)*")\);/m);
+  if (!match) return undefined;
+  return JSON.parse(match[1]);
 }
 
-// Token sources in priority order. user.js is the effective pref at every
-// browser startup (it overrides prefs.js), and on a reused profile prefs.js
-// can still carry the *previous* launch's token until Firefox flushes, so
-// prefs.js must be the last resort. qa-instance.json is authoritative for
-// qa-drive-launched instances.
-async function readTokenFromProfileDir(profileDir: string): Promise<string | undefined> {
+async function readProfileTokens(profileDir: string): Promise<{ tokens: string[]; osPort?: number }> {
+  // Startup metadata and user.js can be newer than prefs.js on a reused
+  // profile. prefs.js can also carry a token rotated after startup.
+  const tokens = new Set<string>();
+  let osPort: number | undefined;
   try {
     const meta = JSON.parse(await Deno.readTextFile(`${profileDir}/qa-instance.json`));
-    if (typeof meta.token === "string" && meta.token) return meta.token;
+    if (typeof meta.token === "string" && meta.token) tokens.add(meta.token);
+    if (Number.isInteger(meta.osPort) && meta.osPort >= 1 && meta.osPort <= 65535) {
+      osPort = meta.osPort;
+    }
   } catch {
     // no instance metadata
   }
@@ -131,49 +134,55 @@ async function readTokenFromProfileDir(profileDir: string): Promise<string | und
     try {
       const text = await Deno.readTextFile(`${profileDir}/${name}`);
       const token = extractToken(text);
-      if (token) return token;
+      if (token) tokens.add(token);
     } catch {
       // try next file
     }
   }
-  return undefined;
+  return { tokens: [...tokens], osPort };
 }
 
-async function readTokenFromProfile(profileDir: string): Promise<string> {
-  const token = await readTokenFromProfileDir(profileDir);
-  if (token) return token;
-  fail(`os-server token not found in ${profileDir} — is floorp.os.enabled=true and the browser running?`);
-}
-
-// Best-effort token resolution for status/wait. Returns "" when unavailable;
-// an empty token still proves liveness via a 401 response.
-async function resolveOsToken(opts: Record<string, string | boolean>): Promise<string> {
+async function resolveOsTokens(opts: Record<string, string | boolean>, required = false): Promise<string[]> {
+  if (opts.token === true) fail("--token requires a value");
   const explicit = strOpt(opts, "token");
-  if (explicit) return explicit;
+  if (explicit) return [explicit];
   const profile = strOpt(opts, "profile");
   if (profile) {
-    return (await readTokenFromProfileDir(profile)) ?? "";
+    const { tokens } = await readProfileTokens(profile);
+    if (tokens.length > 0) return tokens;
+    if (required) fail(`os-server token not found in ${profile}`);
   }
-  return "";
+  if (required) fail("os: provide --token or --profile (to read token from the profile)");
+  return [];
 }
 
 async function osCall(
   port: number,
-  token: string,
+  tokens: string[],
   method: string,
   path: string,
   data?: unknown,
   timeoutMs = 30_000,
 ): Promise<{ status: number; body: unknown }> {
-  const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+  if (!path.startsWith("/")) fail("os-server paths must start with /");
+  const url = `http://127.0.0.1:${port}${path}`;
+  const requestBody = data === undefined ? undefined : JSON.stringify(data);
+  const signal = AbortSignal.timeout(timeoutMs);
+  const request = (token: string) => fetch(url, {
     method,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-    },
-    body: data === undefined ? undefined : JSON.stringify(data),
-    signal: AbortSignal.timeout(timeoutMs),
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: requestBody,
+    redirect: "error",
+    signal,
   });
+  let res = await request(tokens[0] ?? "");
+  for (const token of tokens.slice(1)) {
+    // os-server rejects credentials before calling a route. Only retry 401
+    // so a request that reached the route is not sent a second time.
+    if (res.status !== 401) break;
+    await res.body?.cancel();
+    res = await request(token);
+  }
   const text = await res.text();
   let body: unknown = text;
   try {
@@ -188,20 +197,19 @@ async function osCall(
 // incomplete HTTP request on the server side and produces socket errors / stuck
 // handlers on some versions. Readiness is checked with real HTTP GETs instead.
 //
-// When a token is supplied, readiness means HTTP 200: a 401 proves *some* other
-// instance owns the port but cannot serve our token. With an empty token a 401
+// When a token is supplied, readiness means HTTP 200. With no token a 401
 // is accepted as unauthenticated liveness evidence only.
 async function waitForOsServer(
   port: number,
-  token: string,
+  tokens: string[],
   timeoutSec: number,
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutSec * 1000;
   while (Date.now() < deadline) {
     try {
-      const res = await osCall(port, token, "GET", "/tabs/list", undefined, 4000);
+      const res = await osCall(port, tokens, "GET", "/tabs/list", undefined, 4000);
       if (res.status === 200) return true;
-      if (!token && res.status === 401) return true;
+      if (tokens.length === 0 && res.status === 401) return true;
     } catch {
       // not up yet
     }
@@ -233,15 +241,42 @@ function typedPrefValue(raw: string): string {
 }
 
 async function writePrivate(path: string, content: string): Promise<void> {
-  // QA profiles live under shared /tmp; the bearer token inside must not be
-  // readable by other local users. mode only applies at creation, so remove
-  // any pre-existing file first.
+  const temp = await Deno.makeTempFile({ dir: path.slice(0, path.lastIndexOf("/")), prefix: ".qa-" });
   try {
-    await Deno.remove(path);
-  } catch {
-    // did not exist
+    await Deno.writeTextFile(temp, content);
+    await Deno.rename(temp, path);
+  } catch (error) {
+    await Deno.remove(temp).catch(() => {});
+    throw error;
   }
-  await Deno.writeTextFile(path, content, { mode: 0o600 });
+}
+
+async function lockProfile(profile: string): Promise<Deno.FsFile> {
+  const info = await Deno.lstat(profile);
+  if (!info.isDirectory || info.uid !== Deno.uid() || info.mode === null || (info.mode & 0o077) !== 0) {
+    fail(`use a private profile directory owned by the current user (mode 0700): ${profile}`);
+  }
+  const lock = await Deno.open(`${profile}/.qa-drive.lock`, { create: true, write: true, mode: 0o600 });
+  try {
+    await lock.lock(true);
+    return lock;
+  } catch (error) {
+    lock.close();
+    throw error;
+  }
+}
+
+async function readInstance(profile: string): Promise<{ pid?: number; profile?: string }> {
+  const path = `${profile}/qa-instance.json`;
+  const info = await Deno.lstat(path);
+  if (!info.isFile || info.uid !== Deno.uid() || info.mode === null || (info.mode & 0o077) !== 0) {
+    fail(`refusing to trust QA instance metadata that is not a private file: ${path}`);
+  }
+  const meta = JSON.parse(await Deno.readTextFile(path));
+  if (meta.profile !== undefined && meta.profile !== profile) {
+    fail(`QA instance metadata does not match ${profile}`);
+  }
+  return meta;
 }
 
 // Prefs that qa-drive owns. Overriding them through --pref would make the
@@ -287,15 +322,11 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
   }
   requirePosix("launch");
   const binary = strOpt(opts, "binary") ?? defaultBinary();
-  let profile = strOpt(opts, "profile") ?? fail("--profile is required");
-  await Deno.mkdir(profile, { recursive: true, mode: 0o700 });
+  const profilePath = strOpt(opts, "profile") ?? fail("--profile is required");
+  await Deno.mkdir(profilePath, { recursive: true, mode: 0o700 });
   // Normalize symlinks (macOS /tmp -> /private/tmp) so the process command line
   // matches the path used for later stop/status operations.
-  try {
-    profile = await Deno.realPath(profile);
-  } catch {
-    // keep literal path
-  }
+  const profile = await Deno.realPath(profilePath);
   const osPort = numOpt(opts, "os-port", 58262);
   const marionettePort = numOpt(opts, "marionette-port", 28292);
   const token = strOpt(opts, "token") ?? crypto.randomUUID();
@@ -310,12 +341,10 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
     `user_pref("browser.sessionstore.resume_from_crash", false);`,
     `user_pref("datareporting.policy.dataSubmissionEnabled", false);`,
     `user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);`,
+    `user_pref("marionette.enabled", ${useMarionette});`,
   ];
   if (useMarionette) {
-    prefLines.push(
-      `user_pref("marionette.enabled", true);`,
-      `user_pref("marionette.port", ${marionettePort});`,
-    );
+    prefLines.push(`user_pref("marionette.port", ${marionettePort});`);
   }
   for (const p of multi.pref ?? []) {
     const eq = p.indexOf("=");
@@ -325,14 +354,12 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
   // Refuse to relaunch over a live instance: Gecko's profile lock would reject
   // the second browser, and overwriting qa-instance.json here would orphan the
   // real owner's PID so stop could no longer find it.
+  using profileLock = await lockProfile(profile);
   try {
-    const existing = JSON.parse(await Deno.readTextFile(`${profile}/qa-instance.json`));
+    const existing = await readInstance(profile);
     if (typeof existing.pid === "number") {
       const cmdline = await processAlive(existing.pid);
-      if (
-        cmdline !== undefined &&
-        isFloorpForProfile(cmdline, typeof existing.profile === "string" ? existing.profile : profile)
-      ) {
+      if (cmdline !== undefined && isFloorpForProfile(cmdline, profile)) {
         fail(
           `profile ${profile} is already owned by a running QA instance (pid ${existing.pid}) — stop it first`,
         );
@@ -389,7 +416,7 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
     }, null, 2) + "\n",
   );
 
-  const osReady = await waitForOsServer(osPort, token, 40);
+  const osReady = await waitForOsServer(osPort, [token], 40);
   const result: Record<string, unknown> = {
     launched: true,
     pid: child.pid,
@@ -418,9 +445,10 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
 // process identity before signaling it.
 
 async function processAlive(pid: number): Promise<string | undefined> {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
   try {
     const res = await new Deno.Command("/bin/ps", {
-      args: ["-p", String(pid), "-o", "command="],
+      args: ["-ww", "-p", String(pid), "-o", "command="],
       stdout: "piped",
       stderr: "null",
     }).output();
@@ -434,33 +462,13 @@ async function processAlive(pid: number): Promise<string | undefined> {
 
 async function cmdStop(opts: Record<string, string | boolean>): Promise<void> {
   requirePosix("stop");
-  let profile = strOpt(opts, "profile") ?? fail("--profile is required");
-  try {
-    profile = await Deno.realPath(profile);
-  } catch {
-    // keep literal path
-  }
+  const profilePath = strOpt(opts, "profile") ?? fail("--profile is required");
+  const profile = await Deno.realPath(profilePath);
+  using profileLock = await lockProfile(profile);
   const metaPath = `${profile}/qa-instance.json`;
-  // The metadata decides which process gets signaled, so it must not be
-  // replaceable by another local user (e.g. by swapping the whole profile
-  // directory in a shared /tmp). Require both the directory and the file to
-  // be owned by the current user.
-  if (Deno.build.os !== "windows") {
-    const euid = Deno.uid();
-    for (const target of [profile, metaPath]) {
-      try {
-        const info = await Deno.lstat(target);
-        if (info.uid !== euid) {
-          fail(`${target} is owned by uid ${info.uid}, not the current user ${euid} — refusing to trust its metadata`);
-        }
-      } catch (e) {
-        if (!(e instanceof Deno.errors.NotFound)) throw e;
-      }
-    }
-  }
   let meta: { pid?: number; profile?: string };
   try {
-    meta = JSON.parse(await Deno.readTextFile(metaPath));
+    meta = await readInstance(profile);
   } catch {
     fail(
       `no qa-instance.json in ${profile} — refusing to guess processes. ` +
@@ -468,7 +476,7 @@ async function cmdStop(opts: Record<string, string | boolean>): Promise<void> {
     );
   }
   const pid = meta.pid;
-  if (typeof pid !== "number" || pid <= 0) {
+  if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) {
     fail(`qa-instance.json in ${profile} has no valid pid`);
   }
 
@@ -482,11 +490,9 @@ async function cmdStop(opts: Record<string, string | boolean>): Promise<void> {
     out({ stopped: false, alreadyExited: true, pid, profile });
     return;
   }
-  const metaProfile = typeof meta.profile === "string" ? meta.profile : profile;
-  const verified = isFloorpForProfile(cmdline, metaProfile);
-  if (!verified) {
+  if (!isFloorpForProfile(cmdline, profile)) {
     fail(
-      `pid ${pid} does not look like the Floorp instance for ${metaProfile} — refusing to signal it`,
+      `pid ${pid} does not look like the Floorp instance for ${profile} — refusing to signal it`,
       { cmdline },
     );
   }
@@ -502,7 +508,7 @@ async function cmdStop(opts: Record<string, string | boolean>): Promise<void> {
     await new Promise((r) => setTimeout(r, 300));
   }
   let killed = false;
-  if ((await processAlive(pid)) !== undefined) {
+  if ((await processAlive(pid)) === cmdline) {
     try {
       Deno.kill(pid, "SIGKILL");
       killed = true;
@@ -538,8 +544,8 @@ switch (cmd) {
   case "status": {
     const osPort = numOpt(opts, "os-port", 58262);
     const marionettePort = numOpt(opts, "marionette-port", 28292);
-    const token = await resolveOsToken(opts);
-    const osOpen = await waitForOsServer(osPort, token, 4);
+    const tokens = await resolveOsTokens(opts);
+    const osOpen = await waitForOsServer(osPort, tokens, 4);
     const marionetteOpen = await waitForTcp(marionettePort, 1);
     out({ osPort, osOpen, marionettePort, marionetteOpen });
     if (!osOpen) Deno.exit(2);
@@ -550,12 +556,7 @@ switch (cmd) {
     const [method, path] = positional;
     if (!method || !path) fail("usage: os <METHOD> <path> [--data json] [--os-port N] [--token T|--profile dir]");
     const osPort = numOpt(opts, "os-port", 58262);
-    let token = strOpt(opts, "token");
-    if (!token) {
-      const profile = strOpt(opts, "profile");
-      if (!profile) fail("os: provide --token or --profile (to read token from the profile)");
-      token = await readTokenFromProfile(profile);
-    }
+    const tokens = await resolveOsTokens(opts, true);
     if (opts.data === true) fail("--data requires a JSON value");
     let data: unknown;
     const rawData = strOpt(opts, "data");
@@ -566,7 +567,7 @@ switch (cmd) {
         fail(`--data is not valid JSON: ${rawData}`);
       }
     }
-    const res = await osCall(osPort, token, method.toUpperCase(), path, data);
+    const res = await osCall(osPort, tokens, method.toUpperCase(), path, data);
     out({ status: res.status, body: res.body } as JsonValue);
     if (res.status >= 400) Deno.exit(3);
     break;
@@ -574,7 +575,22 @@ switch (cmd) {
 
   case "os-token": {
     const profile = strOpt(opts, "profile") ?? fail("--profile is required");
-    out({ token: await readTokenFromProfile(profile) });
+    const { tokens, osPort } = await readProfileTokens(profile);
+    if (tokens.length === 0) fail(`os-server token not found in ${profile}`);
+    let token = tokens[0];
+    if (tokens.length > 1) {
+      const port = numOpt(opts, "os-port", osPort ?? 58262);
+      for (const candidate of tokens) {
+        try {
+          const res = await osCall(port, [candidate], "GET", "/tabs/list", undefined, 1500);
+          if (res.status === 200) token = candidate;
+          if (res.status !== 401) break;
+        } catch {
+          break;
+        }
+      }
+    }
+    out({ token });
     break;
   }
 
@@ -645,8 +661,8 @@ switch (cmd) {
     const osPort = numOpt(opts, "os-port", 58262);
     // Real HTTP readiness — a bare TCP probe can wedge the os-server on some
     // builds (see harness.md) and does not prove the API answers.
-    const token = await resolveOsToken(opts);
-    const ready = await waitForOsServer(osPort, token, timeoutSec);
+    const tokens = await resolveOsTokens(opts);
+    const ready = await waitForOsServer(osPort, tokens, timeoutSec);
     out({ osPort, ready });
     if (!ready) Deno.exit(2);
     break;
