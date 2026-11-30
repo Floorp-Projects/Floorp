@@ -76,6 +76,21 @@ export function BuiltInItemsSettings() {
           {t("panelSidebar.builtInItemsDescription")}
         </p>
         <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="show-workspaces-sidebar"
+              className="text-sm font-medium"
+            >
+              {t("panelSidebar.showWorkspaces")}
+            </label>
+            <Switch
+              id="show-workspaces-sidebar"
+              checked={!!showWorkspaces}
+              disabled={showWorkspaces === null}
+              onChange={(event) =>
+                updateWorkspaceVisibility(event.target.checked)}
+            />
+          </div>
           {builtInItems.map((item) => (
             <div
               className="flex items-center justify-between gap-2"
@@ -91,21 +106,6 @@ export function BuiltInItemsSettings() {
               />
             </div>
           ))}
-          <div className={styles.row}>
-            <label
-              htmlFor="show-workspaces-sidebar"
-              className="text-sm font-medium"
-            >
-              {t("panelSidebar.showWorkspaces")}
-            </label>
-            <Switch
-              id="show-workspaces-sidebar"
-              checked={!!showWorkspaces}
-              disabled={showWorkspaces === null}
-              onChange={(event) =>
-                updateWorkspaceVisibility(event.target.checked)}
-            />
-          </div>
         </div>
       </CardContent>
     </Card>
