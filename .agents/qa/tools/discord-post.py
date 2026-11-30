@@ -19,6 +19,7 @@ Behavior:
 """
 
 import argparse
+import http.client
 import json
 import os
 import sys
@@ -178,7 +179,7 @@ def main():
         for fname, data in attachments:
             api(token, "POST", f"/channels/{target_channel}/messages",
                 payload={}, files=[(fname, data)])
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, ValueError, KeyError, http.client.HTTPException) as error:
         print(f"ERROR: {error}. Check the destination before retrying.", file=sys.stderr)
         print(json.dumps({
             "posted": False,

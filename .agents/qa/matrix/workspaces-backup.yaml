@@ -60,7 +60,7 @@ driverHints: |
     await globalThis.workspacesBackupFuncs.restoreBackup(name)  restore
     await globalThis.workspacesBackupFuncs.deleteBackup(name) / deleteAllBackups()
     globalThis.workspacesBackupFuncs.isRestoreInFlight()        restore ロック状態
-  pref:  floorp.workspaces.backup.config  (JSON: enabled/intervalMinutes/retentionDays/preRestoreCap)
+  pref:  floorp.workspaces.backup.config  (JSON: enabled/intervalMinutes/retentionDays/maxPreRestoreBackups)
          floorp.workspaces.backup.lastRun (epoch ms。過去に書き換えると overdue 再現)
          floorp.workspaces.enabled        (workspaces 有効/無効の切替)
   Marionette の非同期実行は qa-drive eval --async を使う(script 内で resolve(v) を呼ぶ):
@@ -549,10 +549,10 @@ items:
     priority: P1
     security: true
   - id: A-76
-    spec: 通常 web page、他の about page、spoofed about:hubfoo、余計な query/fragment で bridge が公開されないこと
+    spec: 通常 web page や許可外の about page に backup bridge の権限がないこと。正規 Hub は query/fragment 付きの URL でも利用できること
     tier: L1
     automation: auto
-    approach: 各種ページで bridge 非存在を eval 確認。spoof はナビゲーションして検査
+    approach: 正規 Hub と許可外ページで、bridge の有無と副作用のない一覧操作の許可または拒否を比較する。アクセスできないページは検証対象外として記録
     priority: P1
     security: true
   - id: A-77
@@ -601,7 +601,7 @@ items:
     spec: 2 window それぞれに選択タブがある backup を destructive restore し、focused window 側の選択タブだけが eager/selected になり、非 focused window 側の選択タブで上書きされないことを確認する
     tier: L2
     automation: semi
-    approach: A-45 と一体。復元後の selected タブを chrome eval/os-api で検証
+    approach: A-45 と一体。復元直後の selected タブと、別タブを選択する前のロード状態を確認する。別々のローカル fixture URL へのリクエスト記録を用いて eager と遅延ロードを区別する
     priority: P0
     blocker: true
   - id: R-04

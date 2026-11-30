@@ -55,6 +55,8 @@ qa launch --profile "$profile" \
   これで qa-instance.json に記録される値とブラウザが起動時に読む値が一致する。
 - `--binary` の既定値は macOS のパッケージ版パス。Linux では `--binary` が必須。
 - `osServerReady:true` なら os-server が実際の HTTP 応答を返した確認済み。
+- Marionette を使う場合は `marionetteListening:true` を確認する。起動したプロファイル内の
+  `MarionetteActivePort` が指定ポートを示す場合に限って `true` を報告する。
 - macOS で `/tmp` は `/private/tmp` に正規化される。stop/status には launch が返した
   profile パスをそのまま使うこと。
 
@@ -314,7 +316,8 @@ python3 .agents/qa/tools/discord-post.py \
   --message "<要約 markdown>" \
   --file _dist/qa-results/<run>/report.md \
   --file _dist/qa-results/<run>/verdicts.jsonl \
-  --thread-name "QA <area> <date>"
+  --thread-name "QA <area> <date>" \
+  --channel "<許可されたチャンネル ID>"
 ```
 
 - 認証情報は環境変数 `DISCORD_BOT_TOKEN`/`DISCORD_CHANNEL_ID` または

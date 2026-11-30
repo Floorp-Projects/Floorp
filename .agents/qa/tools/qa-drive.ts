@@ -29,6 +29,9 @@
 // Errors go to stderr and produce a non-zero exit code.
 
 import { MarionetteClient } from "../../../tools/src/browser_connector.ts";
+import { matchesDevIdentity } from "../../../tools/src/dev_process_selection.ts";
+import { listDevProcesses } from "../../../tools/src/dev_processes.ts";
+import type { DevProcessIdentity, DevProcessInfo } from "../../../tools/src/dev_process_types.ts";
 import { PROFILE_TOKEN_PREF } from "../../../libs/shared/os-server-token/defines.ts";
 
 type JsonValue = Record<string, unknown> | string | number | boolean | null;
@@ -233,6 +236,34 @@ async function waitForTcp(port: number, timeoutSec: number): Promise<boolean> {
   return false;
 }
 
+async function waitForMarionette(profile: string, port: number, startedAt: number): Promise<boolean> {
+  const portFile = `${profile}/MarionetteActivePort`;
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    try {
+      const info = await Deno.stat(portFile);
+      // Gecko publishes the bound port in the profile after listening.
+      if ((info.mtime?.getTime() ?? 0) >= startedAt &&
+        (await Deno.readTextFile(portFile)).trim() === String(port)) {
+        return true;
+      }
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return false;
+}
+
+function requireAvailablePort(port: number, service: string): void {
+  if (port < 1 || port > 65535) fail(`${service} port must be between 1 and 65535`);
+  try {
+    Deno.listen({ hostname: "127.0.0.1", port }).close();
+  } catch (error) {
+    fail(`${service} cannot bind to port ${port}: ${(error as Error).message}`);
+  }
+}
+
 // -- launch ---------------------------------------------------------------------
 
 function typedPrefValue(raw: string): string {
@@ -267,7 +298,9 @@ async function lockProfile(profile: string): Promise<Deno.FsFile> {
   }
 }
 
-async function readInstance(profile: string): Promise<{ pid?: number; binary?: string }> {
+type InstanceRecord = Partial<DevProcessIdentity> & { binary?: string };
+
+async function readInstance(profile: string): Promise<InstanceRecord> {
   const path = `${profile}/qa-instance.json`;
   const info = await Deno.lstat(path);
   if (!info.isFile || info.uid !== Deno.uid() || info.mode === null || (info.mode & 0o077) !== 0) {
@@ -304,10 +337,14 @@ function defaultBinary(): string {
   fail("--binary is required on this platform (the default path exists only on macOS)");
 }
 
-function isFloorpForProfile(cmdline: string, profile: string, binary: string): boolean {
+function isFloorpForProfile(process: DevProcessInfo, profile: string, binary: string): boolean {
+  if (process.argv) {
+    return process.argv[0] === binary && process.argv[1] === "--no-remote" &&
+      process.argv[2] === "-profile" && process.argv[3] === profile;
+  }
   const prefix = `${binary} --no-remote -profile ${profile}`;
-  if (!cmdline.startsWith(prefix)) return false;
-  const suffix = cmdline.slice(prefix.length);
+  if (!process.commandLine.startsWith(prefix)) return false;
+  const suffix = process.commandLine.slice(prefix.length);
   return suffix === "" || suffix === " --marionette" ||
     suffix === " --marionette --remote-allow-system-access";
 }
@@ -360,8 +397,8 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
   try {
     const existing = await readInstance(profile);
     if (typeof existing.pid === "number") {
-      const cmdline = await processAlive(existing.pid);
-      if (cmdline !== undefined) {
+      const live = await findProcess(existing.pid);
+      if (live && (typeof existing.startTime !== "string" || live.startTime === existing.startTime)) {
         fail(
           `profile ${profile} is already owned by a running QA instance (pid ${existing.pid}) — stop it first`,
         );
@@ -375,13 +412,11 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
     }
   }
 
-  if (useOsServer) {
-    try {
-      Deno.listen({ hostname: "127.0.0.1", port: osPort }).close();
-    } catch (error) {
-      fail(`os-server cannot bind to port ${osPort}: ${(error as Error).message}`);
-    }
+  if (useOsServer && useMarionette && osPort === marionettePort) {
+    fail("os-server and Marionette must use different ports");
   }
+  if (useOsServer) requireAvailablePort(osPort, "os-server");
+  if (useMarionette) requireAvailablePort(marionettePort, "Marionette");
 
   const args = [
     "--no-remote",
@@ -415,6 +450,7 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
     : writePrivate(userJs, previousPrefs);
   await writePrivate(userJs, prefLines.join("\n") + "\n");
   let child: Deno.ChildProcess;
+  const startedAt = Date.now();
   try {
     child = command.spawn();
   } catch (error) {
@@ -423,31 +459,60 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
   }
   // Detach: unref so this CLI can exit while the browser keeps running.
   child.unref();
+  let childExited = false;
+  const exited = child.status.then(() => {
+    childExited = true;
+    return false;
+  });
 
   // Record instance identity before waiting so stop can target this exact
   // process instead of matching command-line substrings.
   const metaPath = `${profile}/qa-instance.json`;
+  let identity: DevProcessIdentity;
   try {
+    const live = await findProcess(child.pid);
+    if (childExited || !live) throw new Error(`browser exited during launch (pid ${child.pid})`);
+    if (!live.startTime || !isFloorpForProfile(live, profile, binary)) {
+      throw new Error(`could not establish browser identity (pid ${child.pid})`);
+    }
+    identity = { pid: live.pid, startTime: live.startTime, commandLine: live.commandLine };
     await writePrivate(metaPath, JSON.stringify({
-      pid: child.pid,
+      ...identity,
       profile,
       osPort,
       marionettePort: useMarionette ? marionettePort : null,
       token,
       binary,
-      launchedAt: new Date().toISOString(),
+      launchedAt: new Date(startedAt).toISOString(),
     }, null, 2) + "\n");
   } catch (error) {
+    const cleanupErrors = [];
     try {
-      child.kill("SIGTERM");
+      if (!childExited) {
+        child.kill("SIGTERM");
+        await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 2000))]);
+        if (!childExited) {
+          child.kill("SIGKILL");
+          await exited;
+        }
+      }
     } catch (killError) {
-      if (!(killError instanceof Deno.errors.NotFound)) throw killError;
+      if (!childExited && !(killError instanceof Deno.errors.NotFound) &&
+        !(killError instanceof TypeError && killError.message === "Child process has already terminated")) {
+        cleanupErrors.push(killError);
+      }
     }
-    await restorePrefs();
+    try {
+      await restorePrefs();
+    } catch (restoreError) {
+      cleanupErrors.push(restoreError);
+    }
+    if (cleanupErrors.length > 0) {
+      throw new AggregateError([error, ...cleanupErrors], "launch and cleanup failed");
+    }
     throw error;
   }
 
-  const exited = child.status.then(() => false);
   const osReady = useOsServer && await Promise.race([waitForOsServer(osPort, [token], 40), exited]);
   const result: Record<string, unknown> = {
     launched: true,
@@ -459,12 +524,16 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
   };
   if (useMarionette) {
     result.marionettePort = marionettePort;
-    result.marionetteListening = await Promise.race([waitForTcp(marionettePort, 5), exited]);
+    result.marionetteListening = await Promise.race([
+      waitForMarionette(profile, marionettePort, startedAt),
+      exited,
+    ]);
   }
   if (!useOsServer && !useMarionette) {
     await Promise.race([new Promise((resolve) => setTimeout(resolve, 750)), exited]);
   }
-  if (await processAlive(child.pid) === undefined) {
+  const live = await findProcess(child.pid);
+  if (childExited || !live || !matchesDevIdentity(live, identity)) {
     await Deno.remove(metaPath);
     await restorePrefs();
     fail(`browser exited during launch (pid ${child.pid})`);
@@ -484,20 +553,9 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
 // command records the child PID in qa-instance.json and stop verifies the
 // process identity before signaling it.
 
-async function processAlive(pid: number): Promise<string | undefined> {
+async function findProcess(pid: number): Promise<DevProcessInfo | undefined> {
   if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
-  try {
-    const res = await new Deno.Command("/bin/ps", {
-      args: ["-ww", "-p", String(pid), "-o", "command="],
-      stdout: "piped",
-      stderr: "null",
-    }).output();
-    if (res.code !== 0) return undefined;
-    const cmdline = new TextDecoder().decode(res.stdout).trim();
-    return cmdline || undefined;
-  } catch {
-    return undefined;
-  }
+  return (await listDevProcesses(pid))[0];
 }
 
 async function cmdStop(opts: Record<string, string | boolean>): Promise<void> {
@@ -506,7 +564,7 @@ async function cmdStop(opts: Record<string, string | boolean>): Promise<void> {
   const profile = await Deno.realPath(profilePath);
   using profileLock = await lockProfile(profile);
   const metaPath = `${profile}/qa-instance.json`;
-  let meta: { pid?: number; binary?: string };
+  let meta: InstanceRecord;
   try {
     meta = await readInstance(profile);
   } catch {
@@ -520,8 +578,8 @@ async function cmdStop(opts: Record<string, string | boolean>): Promise<void> {
     fail(`qa-instance.json in ${profile} has no valid pid`);
   }
 
-  const cmdline = await processAlive(pid);
-  if (cmdline === undefined) {
+  const process = await findProcess(pid);
+  if (!process || (typeof meta.startTime === "string" && process.startTime !== meta.startTime)) {
     try {
       await Deno.remove(metaPath);
     } catch {
@@ -530,12 +588,18 @@ async function cmdStop(opts: Record<string, string | boolean>): Promise<void> {
     out({ stopped: false, alreadyExited: true, pid, profile });
     return;
   }
-  if (typeof meta.binary !== "string" || !isFloorpForProfile(cmdline, profile, meta.binary)) {
+  if (typeof meta.binary !== "string" || !meta.startTime || !meta.commandLine ||
+    !isFloorpForProfile(process, profile, meta.binary) ||
+    !matchesDevIdentity(process, { pid, startTime: meta.startTime, commandLine: meta.commandLine })) {
     fail(
       `pid ${pid} does not look like the Floorp instance for ${profile} — refusing to signal it`,
-      { cmdline },
     );
   }
+  const identity = { pid, startTime: meta.startTime, commandLine: meta.commandLine };
+  const isSameProcess = async () => {
+    const live = await findProcess(pid);
+    return live !== undefined && matchesDevIdentity(live, identity);
+  };
 
   try {
     Deno.kill(pid, "SIGTERM");
@@ -544,11 +608,11 @@ async function cmdStop(opts: Record<string, string | boolean>): Promise<void> {
   }
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
-    if ((await processAlive(pid)) === undefined) break;
+    if (!await isSameProcess()) break;
     await new Promise((r) => setTimeout(r, 300));
   }
   let killed = false;
-  if ((await processAlive(pid)) === cmdline) {
+  if (await isSameProcess()) {
     try {
       Deno.kill(pid, "SIGKILL");
       killed = true;
@@ -557,7 +621,7 @@ async function cmdStop(opts: Record<string, string | boolean>): Promise<void> {
     }
     await new Promise((r) => setTimeout(r, 500));
   }
-  const gone = (await processAlive(pid)) === undefined;
+  const gone = !await isSameProcess();
   if (gone) {
     try {
       await Deno.remove(metaPath);
