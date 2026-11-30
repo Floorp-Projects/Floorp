@@ -12,6 +12,10 @@ import {
 } from "./tabbbar-style/tabbar-style-element.tsx";
 import { config } from "#features-chrome/common/designs/configs.ts";
 
+/**
+ * Inserts, replaces, or removes the positional tabbar stylesheet without
+ * depending on Solid rendering.
+ */
 export function upsertTabbarPositionStyle(
   css: string | null,
   targetDocument: Document = document,
@@ -37,6 +41,10 @@ export function upsertTabbarPositionStyle(
   styleElement.textContent = css;
 }
 
+/**
+ * Applies the configured positional tabbar CSS before normal feature
+ * initialization so the first browser paint already reflects it.
+ */
 export function initBeforeSessionStoreInit() {
   // Solid rendering starts after SessionStore initialization. Insert the
   // stylesheet directly here; full initialization replaces it by ID.

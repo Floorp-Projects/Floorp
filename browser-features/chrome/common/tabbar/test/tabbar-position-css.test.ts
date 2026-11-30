@@ -30,6 +30,19 @@ function testHidePositionCss(): void {
   assert(css.includes("display: none"), "hide css should hide the tab strip");
 }
 
+function testVerticalPositionKeepsMovedWindowControlsVisible(): void {
+  const css = getTabbarPositionCSS("optimise-to-vertical-tabbar");
+  assert(css !== null, "vertical position should provide css");
+  assert(
+    css.includes("#nav-bar > #floorp-tabbar-window-manage-container"),
+    "vertical css should use a navbar-scoped selector for moved window controls",
+  );
+  assert(
+    css.includes("display: flex !important"),
+    "vertical css should keep moved window controls visible",
+  );
+}
+
 function testDefaultPositionCss(): void {
   assertEquals(
     getTabbarPositionCSS("default"),
@@ -98,6 +111,10 @@ function testUpsertRemovesStyleForNullCss(): void {
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     { name: "hide position css", fn: testHidePositionCss },
+    {
+      name: "vertical position keeps moved window controls visible",
+      fn: testVerticalPositionKeepsMovedWindowControlsVisible,
+    },
     { name: "default position css", fn: testDefaultPositionCss },
     {
       name: "all non-default positions have css",
