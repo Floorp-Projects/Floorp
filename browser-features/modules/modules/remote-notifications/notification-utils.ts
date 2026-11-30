@@ -19,7 +19,11 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
 }
 
+const ISO_WITH_OFFSET_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/;
+
 function isValidDate(value: string): boolean {
+  if (!ISO_WITH_OFFSET_RE.test(value)) return false;
   return !Number.isNaN(new Date(value).getTime());
 }
 
@@ -90,6 +94,24 @@ function validateTargeting(value: unknown): RemoteNotificationTargeting | null {
         )
       ) return null;
       if (!("value" in condition)) return null;
+      const cv = condition.value;
+      const matchesDeclaredType = (v: unknown): boolean =>
+        (condition.type === "bool" && typeof v === "boolean") ||
+        (condition.type === "int" && typeof v === "number" &&
+          Number.isFinite(v as number)) ||
+        (condition.type === "string" && typeof v === "string");
+      if (
+        condition.op === "in"
+          ? !(Array.isArray(cv) && cv.every(matchesDeclaredType))
+          : !matchesDeclaredType(cv)
+      ) return null;
+      if (
+        ["gt", "gte", "lt", "lte"].includes(condition.op) &&
+        condition.type !== "int"
+      ) return null;
+      if (condition.op === "contains" && condition.type !== "string") {
+        return null;
+      }
       prefs.push(condition as unknown as RemoteNotificationPrefCondition);
     }
     result.prefs = prefs;
@@ -197,9 +219,11 @@ export function validateNotificationFeed(
           typeof item.frequency.once !== "boolean") ||
         (item.frequency.maxImpressions !== undefined &&
           (typeof item.frequency.maxImpressions !== "number" ||
+            !Number.isFinite(item.frequency.maxImpressions) ||
             item.frequency.maxImpressions < 0)) ||
         (item.frequency.cooldownHours !== undefined &&
           (typeof item.frequency.cooldownHours !== "number" ||
+            !Number.isFinite(item.frequency.cooldownHours) ||
             item.frequency.cooldownHours < 0))
       ) return null;
       notification.frequency = {
@@ -240,10 +264,17 @@ function inVersionRange(
 
 function localeMatches(target: string, locales: string[]): boolean {
   const wanted = target.toLowerCase();
+  const wantedLang = wanted.split("-")[0];
+  const wantedHasRegion = wanted.includes("-");
   return locales.some((locale) => {
     const actual = locale.toLowerCase();
-    return actual === wanted || actual.split("-")[0] === wanted ||
-      wanted.split("-")[0] === actual.split("-")[0];
+    if (actual === wanted) return true;
+    // A language-only campaign matches any region of that language.
+    if (!wantedHasRegion && actual.split("-")[0] === wanted) return true;
+    // A user who requested only the language matches region-specific
+    // campaigns; a different explicit region (pt-PT vs pt-BR) does not.
+    if (!actual.includes("-") && wantedLang === actual) return true;
+    return false;
   });
 }
 
@@ -255,6 +286,7 @@ function comparePrimitive(
     case "eq":
       return actual === condition.value;
     case "ne":
+      if (actual === undefined) return false;
       return actual !== condition.value;
     case "in":
       return Array.isArray(condition.value) && condition.value.includes(actual);

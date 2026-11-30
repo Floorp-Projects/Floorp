@@ -354,6 +354,60 @@ function testImpossibleWindowRejected(): void {
   );
 }
 
+function testStrictValidationRules(): void {
+  type Mut = {
+    notifications: Array<Record<string, unknown>>;
+  };
+  const infFixture = feedFixture() as Mut;
+  infFixture.notifications[0].frequency = { maxImpressions: 1e400 };
+  assertEquals(
+    validateNotificationFeed(infFixture),
+    null,
+    "non-finite maxImpressions must be rejected",
+  );
+  const offsetless = feedFixture() as Mut;
+  (offsetless.notifications[0] as { endAt?: string }).endAt =
+    "2026-12-15T00:00:00";
+  assertEquals(
+    validateNotificationFeed(offsetless),
+    null,
+    "timestamp without timezone offset must be rejected",
+  );
+  const zoned = feedFixture() as Mut;
+  (zoned.notifications[0] as { endAt?: string }).endAt =
+    "2026-12-15T00:00:00+09:00";
+  assert(
+    validateNotificationFeed(zoned) !== null,
+    "timestamp with numeric offset accepted",
+  );
+  const badPref = feedFixture() as Mut;
+  badPref.notifications[0].targeting = {
+    prefs: [{ name: "x", type: "bool", op: "eq", value: "true" }],
+  };
+  assertEquals(
+    validateNotificationFeed(badPref),
+    null,
+    "bool pref condition with string value must be rejected",
+  );
+  const badOp = feedFixture() as Mut;
+  badOp.notifications[0].targeting = {
+    prefs: [{ name: "x", type: "string", op: "gt", value: "abc" }],
+  };
+  assertEquals(
+    validateNotificationFeed(badOp),
+    null,
+    "gt on string pref must be rejected",
+  );
+  const goodPref = feedFixture() as Mut;
+  goodPref.notifications[0].targeting = {
+    prefs: [{ name: "x", type: "int", op: "in", value: [1, 2] }],
+  };
+  assert(
+    validateNotificationFeed(goodPref) !== null,
+    "int pref condition with in array accepted",
+  );
+}
+
 function testNonStringEnumsRejected(): void {
   const fixture = feedFixture() as {
     notifications: Array<{ priority: unknown }>;
@@ -416,6 +470,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "impossible active window rejected",
       fn: testImpossibleWindowRejected,
+    },
+    {
+      name: "strict validation rules",
+      fn: testStrictValidationRules,
     },
     { name: "non-string enums rejected", fn: testNonStringEnumsRejected },
     {

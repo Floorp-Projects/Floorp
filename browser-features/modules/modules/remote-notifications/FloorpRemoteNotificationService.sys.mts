@@ -3,6 +3,7 @@
 import {
   evaluateTargeting,
   isAllowedActionUrl,
+  isNotificationActive,
   markHistoryField,
   parseHistory,
   recordImpression,
@@ -51,6 +52,7 @@ interface NotificationBoxLike {
   PRIORITY_WARNING_MEDIUM: number;
   PRIORITY_CRITICAL_MEDIUM: number;
   getNotificationWithValue: (value: string) => NotificationMessage | null;
+  allNotifications?: OpenNotificationLike[];
   appendNotification: (
     value: string,
     details: {
@@ -445,16 +447,36 @@ async function presentInWindow(
       existing.close();
       displayedRevisions.delete(notification.id);
     }
+    // Preempt any other remote infobar in this window so presentation stays
+    // serial across feed refreshes. Programmatic close fires "removed" (not
+    // "dismissed"), so preempted notifications stay eligible and resurface
+    // via queueNextPresentation once this one is dismissed or actioned.
+    for (const other of box.allNotifications ?? []) {
+      const otherValue = other.getAttribute("value") ?? "";
+      if (otherValue.startsWith(NOTIFICATION_VALUE_PREFIX) && otherValue !== value) {
+        other.close();
+      }
+    }
     const buttons = (content.buttons ?? []).slice(0, 2).map((
       button: RemoteNotificationButton,
     ) => ({
       label: button.label,
       callback: () => {
         try {
+          const priorEntry = loadHistory()[notification.id];
+          const alreadyActioned = !!priorEntry &&
+            priorEntry.revision === notification.revision &&
+            !!priorEntry.actionedAt;
           dismissedKeys.add(dismissalKey(notification));
           displayedRevisions.delete(notification.id);
           markNotification(notification, "actionedAt");
-          openNotificationUrl(win, button.action.url);
+          if (
+            !alreadyActioned && prefBool(ENABLED_PREF, true) &&
+            activeNotifications.includes(notification) &&
+            isNotificationActive(notification, new Date())
+          ) {
+            openNotificationUrl(win, button.action.url);
+          }
           queueNextPresentation(win);
         } catch (error) {
           console.error(
