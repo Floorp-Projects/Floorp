@@ -638,8 +638,8 @@ distribution.
   such generation exists;
 - corrupt selected cache with a verified rollback restores rollback; corrupt
   cache without a candidate quarantines with zero evaluations and no stale menu;
-- reset/repair removes only owned FeatureHost roots and reports unproven
-  cleanup;
+- reset/repair removes only resettable FeatureHost roots, preserves the D4
+  distribution-manifest high-water mark, and reports unproven cleanup;
 - after a simulated Runtime BuildID change, installed packages whose
   `runtimeBuildIds` do not include the new `Services.appinfo.appBuildID`
   evaluate nothing; when the bundled baseline matches the new BuildID, startup
@@ -684,7 +684,9 @@ at the same sequence are equivocation and fail closed. The high-water mark never
 decreases when a cache entry, CDN object, or manifest disappears. If durable
 high-water state cannot be read or written safely, network distribution fails
 closed while bundled/already healthy local state remains governed by the package
-lifecycle rules.
+lifecycle rules. The high-water record is outside the resettable roots; if it is
+missing or unreadable after reset, network distribution fails closed rather than
+restarting acceptance from zero.
 
 An optional `expiresAt` may be added as defense in depth, but expiry is not a
 substitute for the monotonic sequence. Expired or malformed manifests do not
