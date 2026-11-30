@@ -640,7 +640,7 @@ function installWindowObserver(): void {
 async function waitForSessionStore(): Promise<void> {
   try {
     const { SessionStore } = ChromeUtils.importESModule(
-      "resource:///modules/sessionstore/SessionStore.sys.mjs",
+      "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
     );
     await SessionStore.promiseInitialized;
   } catch {
