@@ -284,11 +284,14 @@ export class PanelSidebarFloating {
       | XULElement
       | null;
     if (el) {
+      const browserHeight = this.getBrowserHeight();
       el.style.height = `${
         Math.max(
           200,
-          this.getBrowserHeight() - FLOATING_DEFAULT_TOP -
-            FLOATING_BOTTOM_MARGIN,
+          Math.min(
+            browserHeight - FLOATING_DEFAULT_TOP - FLOATING_BOTTOM_MARGIN,
+            browserHeight * 0.9,
+          ),
         )
       }px`;
     }

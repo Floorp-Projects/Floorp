@@ -554,11 +554,15 @@ async function testFloatingAutoHeightStaysInBrowser(): Promise<void> {
     await nextFrame();
     const panel = element("panel-sidebar-box").getBoundingClientRect();
     const browser = element("browser").getBoundingClientRect();
+    const expectedHeight = Math.max(
+      200,
+      Math.min(browser.height - 120, browser.height * 0.9),
+    );
     assertApprox(
       panel.height,
-      browser.height - 120,
+      expectedHeight,
       1,
-      "automatic floating height should account for the default top position",
+      "automatic floating height should account for the default top position and resize limit",
     );
     assert(
       panel.bottom <= browser.bottom + 1,
