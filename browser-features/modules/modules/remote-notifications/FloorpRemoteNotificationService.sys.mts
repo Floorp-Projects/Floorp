@@ -45,6 +45,7 @@ const WINDOW_PRESENT_RETRY_DELAY_MS = 500;
 
 interface NotificationMessage {
   close: () => void;
+  getAttribute: (name: string) => string | null;
 }
 
 interface NotificationBoxLike {
@@ -52,7 +53,7 @@ interface NotificationBoxLike {
   PRIORITY_WARNING_MEDIUM: number;
   PRIORITY_CRITICAL_MEDIUM: number;
   getNotificationWithValue: (value: string) => NotificationMessage | null;
-  allNotifications?: OpenNotificationLike[];
+  allNotifications?: NotificationMessage[];
   appendNotification: (
     value: string,
     details: {
@@ -64,7 +65,7 @@ interface NotificationBoxLike {
       label: string;
       callback: () => boolean;
     }>,
-  ) => Promise<unknown>;
+  ) => Promise<NotificationMessage>;
 }
 
 type RemoteNotificationWindow = Window & {
@@ -89,9 +90,12 @@ let initialized = false;
 let observerInstalled = false;
 let checkRunning = false;
 let activeNotifications: RemoteNotification[] = [];
-const presentingIds = new Set<string>();
+const windowPresentations = new WeakMap<
+  RemoteNotificationWindow,
+  Promise<void>
+>();
 const sessionPresented = new Map<string, number>();
-const displayedRevisions = new Map<string, number>();
+const displayedRevisions = new WeakMap<NotificationMessage, number>();
 const dismissedKeys = new Set<string>();
 let usesProtonCustomTheme = false;
 
@@ -374,6 +378,14 @@ function dismissalKey(notification: RemoteNotification): string {
   return `${notification.id}:${notification.revision}`;
 }
 
+function currentFeedEntry(
+  notification: RemoteNotification,
+): RemoteNotification | undefined {
+  return activeNotifications.find((item) =>
+    item.id === notification.id && item.revision === notification.revision
+  );
+}
+
 function canPresentNow(notification: RemoteNotification, now: Date): boolean {
   if (!prefBool(ENABLED_PREF, true)) return false;
   if (dismissedKeys.has(dismissalKey(notification))) return false;
@@ -386,12 +398,6 @@ function canPresentNow(notification: RemoteNotification, now: Date): boolean {
     return true;
   }
   return shouldShowWithHistory(notification, loadHistory(), now);
-}
-
-function matchingNotifications(now: Date): RemoteNotification[] {
-  return activeNotifications.filter((notification) =>
-    canPresentNow(notification, now)
-  );
 }
 
 function priorityFor(
@@ -430,22 +436,19 @@ async function presentInWindow(
   notification: RemoteNotification,
 ): Promise<boolean> {
   const box = win.gNotificationBox;
-  if (!box) return false;
+  if (!box || win.closed) return false;
   if (!activeNotifications.includes(notification)) return false;
-  if (presentingIds.has(notification.id)) return false;
   if (!canPresentNow(notification, new Date())) return false;
   const content = resolveContent(notification, currentLocales());
   if (!content) return false;
-  presentingIds.add(notification.id);
   try {
     const value = `${NOTIFICATION_VALUE_PREFIX}${notification.id}`;
     const existing = box.getNotificationWithValue(value);
     if (existing) {
-      if (displayedRevisions.get(notification.id) === notification.revision) {
+      if (displayedRevisions.get(existing) === notification.revision) {
         return true;
       }
       existing.close();
-      displayedRevisions.delete(notification.id);
     }
     // Preempt any other remote infobar in this window so presentation stays
     // serial across feed refreshes. Programmatic close fires "removed" (not
@@ -453,7 +456,9 @@ async function presentInWindow(
     // via queueNextPresentation once this one is dismissed or actioned.
     for (const other of box.allNotifications ?? []) {
       const otherValue = other.getAttribute("value") ?? "";
-      if (otherValue.startsWith(NOTIFICATION_VALUE_PREFIX) && otherValue !== value) {
+      if (
+        otherValue.startsWith(NOTIFICATION_VALUE_PREFIX) && otherValue !== value
+      ) {
         other.close();
       }
     }
@@ -467,18 +472,15 @@ async function presentInWindow(
           const alreadyActioned = !!priorEntry &&
             priorEntry.revision === notification.revision &&
             !!priorEntry.actionedAt;
-          const current = activeNotifications.find((item) =>
-            item.id === notification.id && item.revision === notification.revision
-          );
+          const current = currentFeedEntry(notification);
           const canAct = !alreadyActioned && prefBool(ENABLED_PREF, true) &&
+            !dismissedKeys.has(dismissalKey(notification)) &&
             !!current && isNotificationActive(current, new Date());
           if (canAct) {
             dismissedKeys.add(dismissalKey(notification));
-            displayedRevisions.delete(notification.id);
             markNotification(notification, "actionedAt");
+            queueInOtherWindows(notification, win);
             openNotificationUrl(win, button.action.url);
-            closeInOtherWindows(notification, win);
-            queueNextPresentation(win);
           }
         } catch (error) {
           console.error(
@@ -487,27 +489,38 @@ async function presentInWindow(
           );
         }
         // notificationbox closes the infobar when the callback is falsy.
+        queueNextPresentation(win);
         return false;
       },
     }));
-    await box.appendNotification(
+    const appended = await box.appendNotification(
       value,
       {
         label: content.message,
         priority: priorityFor(box, notification),
         eventCallback: (event: string) => {
           if (event === "dismissed") {
-            dismissedKeys.add(dismissalKey(notification));
-            displayedRevisions.delete(notification.id);
-            markNotification(notification, "dismissedAt");
-            closeInOtherWindows(notification, win);
+            if (
+              currentFeedEntry(notification) &&
+              !dismissedKeys.has(dismissalKey(notification))
+            ) {
+              dismissedKeys.add(dismissalKey(notification));
+              markNotification(notification, "dismissedAt");
+              queueInOtherWindows(notification, win);
+            }
             queueNextPresentation(win);
           }
         },
       },
       buttons,
     );
-    displayedRevisions.set(notification.id, notification.revision);
+    const current = currentFeedEntry(notification);
+    if (win.closed || !current || !canPresentNow(current, new Date())) {
+      appended.close();
+      return false;
+    }
+    displayedRevisions.set(appended, notification.revision);
+    // Windows can append concurrently while sharing one profile impression.
     if (sessionPresented.get(notification.id) !== notification.revision) {
       sessionPresented.set(notification.id, notification.revision);
       saveHistory(recordImpression(loadHistory(), notification, new Date()));
@@ -519,25 +532,18 @@ async function presentInWindow(
       error,
     );
     return false;
-  } finally {
-    presentingIds.delete(notification.id);
   }
 }
 
-function closeInOtherWindows(
+function queueInOtherWindows(
   notification: RemoteNotification,
   exceptWin: RemoteNotificationWindow,
 ): void {
   const value = `${NOTIFICATION_VALUE_PREFIX}${notification.id}`;
   for (const other of browserWindows()) {
     if (other === exceptWin || other.closed) continue;
-    try {
-      other.gNotificationBox?.getNotificationWithValue(value)?.close();
-    } catch (error) {
-      console.error(
-        "[FloorpRemoteNotifications] failed to propagate close",
-        error,
-      );
+    if (other.gNotificationBox?.getNotificationWithValue(value)) {
+      queueNextPresentation(other);
     }
   }
 }
@@ -576,19 +582,28 @@ function queueNextPresentation(win: RemoteNotificationWindow): void {
 async function presentMatchingInWindow(
   win: RemoteNotificationWindow,
 ): Promise<void> {
-  if (win.closed || !prefBool(ENABLED_PREF, true)) return;
-  const now = new Date();
-  const ordered = [...matchingNotifications(now)].sort(
-    (a, b) => priorityRank(b) - priorityRank(a),
+  const present = async () => {
+    if (win.closed) return;
+    closeStaleNotifications(win);
+    const ordered = [...activeNotifications].sort(
+      (a, b) => priorityRank(b) - priorityRank(a),
+    );
+    for (const notification of ordered) {
+      if (await presentInWindow(win, notification)) break;
+    }
+  };
+  // Read the feed after any earlier append has settled in this window.
+  const pending = (windowPresentations.get(win) ?? Promise.resolve()).then(
+    present,
+    present,
   );
-  for (const notification of ordered) {
-    if (!canPresentNow(notification, now)) continue;
-    if (!resolveContent(notification, currentLocales())) continue;
-    // At most one infobar per pass: stacking would burn impressions on
-    // notifications the user cannot see. The next candidate is presented
-    // when this one is dismissed/actioned or on the next trigger.
-    await presentInWindow(win, notification);
-    break;
+  windowPresentations.set(win, pending);
+  try {
+    await pending;
+  } finally {
+    if (windowPresentations.get(win) === pending) {
+      windowPresentations.delete(win);
+    }
   }
 }
 
@@ -633,36 +648,24 @@ async function waitForSessionStore(): Promise<void> {
   }
 }
 
-interface OpenNotificationLike {
-  close: () => void;
-  getAttribute: (name: string) => string | null;
-}
-
-function closeStaleNotifications(): void {
+function closeStaleNotifications(win: RemoteNotificationWindow): void {
   const now = new Date();
-  for (const win of browserWindows()) {
-    const box = win.gNotificationBox as
-      | (NotificationBoxLike & { allNotifications?: OpenNotificationLike[] })
-      | undefined;
-    if (!box?.allNotifications) continue;
-    for (const openNotification of box.allNotifications) {
-      const value = openNotification.getAttribute("value");
-      if (!value?.startsWith(NOTIFICATION_VALUE_PREFIX)) continue;
-      const id = value.slice(NOTIFICATION_VALUE_PREFIX.length);
-      const notification = activeNotifications.find((item) => item.id === id);
-      const keep = notification !== undefined &&
-        displayedRevisions.get(id) === notification.revision &&
-        canPresentNow(notification, now);
-      if (!keep) {
-        displayedRevisions.delete(id);
-        try {
-          openNotification.close();
-        } catch (error) {
-          console.error(
-            "[FloorpRemoteNotifications] failed to close stale notification",
-            error,
-          );
-        }
+  for (const openNotification of win.gNotificationBox?.allNotifications ?? []) {
+    const value = openNotification.getAttribute("value");
+    if (!value?.startsWith(NOTIFICATION_VALUE_PREFIX)) continue;
+    const id = value.slice(NOTIFICATION_VALUE_PREFIX.length);
+    const notification = activeNotifications.find((item) => item.id === id);
+    const keep = notification !== undefined &&
+      displayedRevisions.get(openNotification) === notification.revision &&
+      canPresentNow(notification, now);
+    if (!keep) {
+      try {
+        openNotification.close();
+      } catch (error) {
+        console.error(
+          "[FloorpRemoteNotifications] failed to close stale notification",
+          error,
+        );
       }
     }
   }
@@ -677,7 +680,6 @@ async function runCheck(): Promise<void> {
     usesProtonCustomTheme = await detectProtonCustomTheme();
     activeNotifications = feed.notifications;
     Services.prefs.setStringPref(LAST_CHECK_PREF, new Date().toISOString());
-    closeStaleNotifications();
     for (const win of browserWindows()) await presentMatchingInWindow(win);
   } catch (error) {
     console.error("[FloorpRemoteNotifications] check failed", error);
