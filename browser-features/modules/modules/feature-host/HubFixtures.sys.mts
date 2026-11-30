@@ -5,7 +5,7 @@ import type { HubFixtureVersion, M0Fixture } from "./FeatureHostTypes.ts";
 const compatibility = Object.freeze({
   hostSchema: 2,
   hostBuildId: "m0-schema-2",
-  runtimeBuildIds: Object.freeze(["20261112140843"]),
+  runtimeBuildIds: Object.freeze([Services.appinfo.appBuildID]),
   capabilities: Object.freeze(["hub-pages"]),
 });
 
