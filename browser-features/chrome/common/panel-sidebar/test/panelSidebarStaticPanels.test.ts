@@ -9,6 +9,8 @@ import jaJP from "#i18n/ja-JP/browser-chrome.json" with {
   type: "json",
 };
 import { assert, type TestCase } from "../../../test/utils/test_harness.ts";
+import { createStaticPanelOptions } from "../utils/static-panel-options.ts";
+import i18next from "i18next";
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -74,6 +76,39 @@ function testPanelKeysStartWithFloorp(): void {
   }
 }
 
+function testStaticPanelOptionsUseLocalizedLabels(): void {
+  const cases = [
+    {
+      locale: "en-US",
+      bundle: enUS.panelSidebar.modal
+        .staticPanels as unknown as Record<string, unknown>,
+    },
+    {
+      locale: "ja-JP",
+      bundle: jaJP.panelSidebar.modal
+        .staticPanels as unknown as Record<string, unknown>,
+    },
+  ];
+
+  for (const { locale, bundle } of cases) {
+    const fixedT = i18next.getFixedT(locale);
+    const options = createStaticPanelOptions((key, options) =>
+      fixedT(key, options)
+    );
+    const labelsByValue = new Map(
+      options.map((option) => [option.value, option.label]),
+    );
+
+    for (const [key, panel] of Object.entries(STATIC_PANEL_DATA)) {
+      const expected = bundle[panel.l10n];
+      assert(
+        labelsByValue.get(key) === expected,
+        `${locale}: ${key} should use the localized label for ${panel.l10n}`,
+      );
+    }
+  }
+}
+
 function testStaticPanelL10nKeysHaveTranslations(): void {
   const bundles = [
     enUS.panelSidebar.modal.staticPanels as unknown as Record<string, unknown>,
@@ -113,6 +148,10 @@ export function runAllTests(): void {
     {
       name: "panel keys start with floorp//",
       fn: testPanelKeysStartWithFloorp,
+    },
+    {
+      name: "static panel options use localized labels",
+      fn: testStaticPanelOptionsUseLocalizedLabels,
     },
     {
       name: "static panel l10n keys have translations",
