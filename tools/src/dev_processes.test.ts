@@ -106,16 +106,26 @@ Deno.test(
   },
   async () => {
     const commandLine = "/Applications/Floorp.app/floorp -profile /tmp/検証 😺";
+    const legacyLine = "/Applications/Floorp.app/floorp -profile /tmp/escaped";
     await withCommandOutput((cmd, args, env) => {
       assertEquals(cmd, "ps");
-      assertEquals(env.LC_ALL, "");
-      assertEquals(env.LC_CTYPE, "UTF-8");
-      assertEquals(env.LC_TIME, "C");
+      const unicode = env.LC_ALL !== "C";
+      if (unicode) {
+        assertEquals(env.LC_ALL, "");
+        assertEquals(env.LC_CTYPE, "UTF-8");
+        assertEquals(env.LC_TIME, "C");
+      }
       if (args.includes("pid=,comm=")) return `${process.pid} floorp`;
-      return `${process.pid} 1 ${process.pid} ${process.startTime} ${commandLine}`;
+      const argsDisplay = unicode ? commandLine : legacyLine;
+      return `${process.pid} 1 ${process.pid} ${process.startTime} ${argsDisplay}`;
     }, async () => {
-      const [snapshot] = await listDevProcesses(process.pid);
+      const [legacy] = await listDevProcesses(process.pid);
+      const [snapshot] = await listDevProcesses(process.pid, {
+        unicodeArguments: true,
+      });
+      assertEquals(legacy.commandLine, legacyLine);
       assertEquals(snapshot.commandLine, commandLine);
+      assertEquals(legacy.startTime, process.startTime);
       assertEquals(snapshot.startTime, process.startTime);
     });
   },

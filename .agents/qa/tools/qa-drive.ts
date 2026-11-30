@@ -567,7 +567,7 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
 
 async function findProcess(pid: number): Promise<DevProcessInfo | undefined> {
   if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
-  return (await listDevProcesses(pid))[0];
+  return (await listDevProcesses(pid, { unicodeArguments: true }))[0];
 }
 
 async function cmdStatus(opts: Record<string, string | boolean>): Promise<void> {
