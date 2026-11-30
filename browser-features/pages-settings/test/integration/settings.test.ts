@@ -1229,6 +1229,24 @@ export async function runPageTests() {
     },
   });
   tests.push({
+    name: "Workspace guidance opens sidebar settings in app",
+    fn: async () => {
+      await route("features/workspaces", "#show-name");
+      const link = [
+        ...document.querySelectorAll<HTMLAnchorElement>("a"),
+      ].find((item) =>
+        item.getAttribute("href") ===
+          "/features/sidebar?setting=show-workspaces-sidebar"
+      );
+      assert(link, "Workspace guidance uses in-app sidebar navigation");
+      link.click();
+      await until(
+        () => document.querySelector("#show-workspaces-sidebar"),
+        "Workspace guidance did not open sidebar settings",
+      );
+    },
+  });
+  tests.push({
     name: "Unexposed workspace and PWA settings survive edits",
     fn: () => {
       assertEquals(
