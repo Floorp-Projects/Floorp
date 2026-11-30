@@ -236,9 +236,14 @@ async function waitForTcp(port: number, timeoutSec: number): Promise<boolean> {
   return false;
 }
 
-async function waitForMarionette(profile: string, port: number, startedAt: number): Promise<boolean> {
+async function waitForMarionette(
+  profile: string,
+  port: number,
+  startedAt: number,
+  timeoutMs = 5000,
+): Promise<boolean> {
   const portFile = `${profile}/MarionetteActivePort`;
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
       const info = await Deno.stat(portFile);
@@ -298,7 +303,13 @@ async function lockProfile(profile: string): Promise<Deno.FsFile> {
   }
 }
 
-type InstanceRecord = Partial<DevProcessIdentity> & { binary?: string };
+type InstanceRecord = Partial<DevProcessIdentity> & {
+  binary?: string;
+  osEnabled?: boolean;
+  osPort?: number;
+  marionettePort?: number | null;
+  launchedAt?: string;
+};
 
 async function readInstance(profile: string): Promise<InstanceRecord> {
   const path = `${profile}/qa-instance.json`;
@@ -479,6 +490,7 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
     await writePrivate(metaPath, JSON.stringify({
       ...identity,
       profile,
+      osEnabled: useOsServer,
       osPort,
       marionettePort: useMarionette ? marionettePort : null,
       token,
@@ -556,6 +568,42 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
 async function findProcess(pid: number): Promise<DevProcessInfo | undefined> {
   if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
   return (await listDevProcesses(pid))[0];
+}
+
+async function cmdStatus(opts: Record<string, string | boolean>): Promise<void> {
+  const profilePath = strOpt(opts, "profile");
+  let profile: string | undefined;
+  let instance: InstanceRecord | undefined;
+  if (profilePath) {
+    try {
+      profile = await Deno.realPath(profilePath);
+      instance = await readInstance(profile);
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) throw error;
+    }
+  }
+
+  let instanceAlive: boolean | undefined;
+  if (typeof instance?.pid === "number" && instance.startTime && instance.commandLine) {
+    const { pid, startTime, commandLine } = instance;
+    const live = await findProcess(pid);
+    instanceAlive = live !== undefined && matchesDevIdentity(live, { pid, startTime, commandLine });
+  }
+
+  const osEnabled = instance?.osEnabled !== false;
+  const marionetteEnabled = instance?.marionettePort !== null;
+  const osPort = numOpt(opts, "os-port", instance?.osPort ?? 58262);
+  const marionettePort = numOpt(opts, "marionette-port", instance?.marionettePort ?? 28292);
+  const osOpen = instanceAlive !== false && osEnabled &&
+    await waitForOsServer(osPort, await resolveOsTokens(opts), 4);
+  const marionetteOpen = instanceAlive !== false && marionetteEnabled &&
+    (profile && instance?.launchedAt
+      ? await waitForMarionette(profile, marionettePort, Date.parse(instance.launchedAt), 1000)
+      : await waitForTcp(marionettePort, 1));
+
+  out({ osPort, osOpen, osEnabled, marionettePort, marionetteOpen, marionetteEnabled, instanceAlive });
+  const ready = osEnabled ? osOpen : marionetteEnabled ? marionetteOpen : instanceAlive;
+  if (!ready) Deno.exit(2);
 }
 
 async function cmdStop(opts: Record<string, string | boolean>): Promise<void> {
@@ -645,16 +693,9 @@ switch (cmd) {
     await cmdStop(opts);
     break;
 
-  case "status": {
-    const osPort = numOpt(opts, "os-port", 58262);
-    const marionettePort = numOpt(opts, "marionette-port", 28292);
-    const tokens = await resolveOsTokens(opts);
-    const osOpen = await waitForOsServer(osPort, tokens, 4);
-    const marionetteOpen = await waitForTcp(marionettePort, 1);
-    out({ osPort, osOpen, marionettePort, marionetteOpen });
-    if (!osOpen) Deno.exit(2);
+  case "status":
+    await cmdStatus(opts);
     break;
-  }
 
   case "os": {
     const [method, path] = positional;

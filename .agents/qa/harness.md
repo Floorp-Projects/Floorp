@@ -97,8 +97,11 @@ qa shot --out evidence/shot-01.png --marionette-port 28293
 
 ```bash
 qa stop --profile "$profile"
-qa status --profile "$profile" --os-port 58263 --marionette-port 28293
+qa status --profile "$profile"
 ```
+
+`status --profile` は記録されたポートを使い、無効にしたドライバーの疎通確認を省く。
+OS API が無効なら Marionette を確認し、両方が無効なら起動したプロセスの生存を確認する。
 
 ### 重要な運用注意
 

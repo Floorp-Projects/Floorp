@@ -11,7 +11,7 @@ import {
 import type { DevProcessInfo } from "./dev_process_types.ts";
 
 async function withCommandOutput(
-  output: (cmd: string, args: string[]) => string,
+  output: (cmd: string, args: string[], env: Record<string, string>) => string,
   run: () => Promise<void>,
 ): Promise<void> {
   const original = Object.getOwnPropertyDescriptor(Deno, "Command");
@@ -24,7 +24,7 @@ async function withCommandOutput(
         code: 0,
         signal: null,
         stdout: new TextEncoder().encode(
-          output(this.cmd, this.options.args ?? []),
+          output(this.cmd, this.options.args ?? [], this.options.env ?? {}),
         ),
         stderr: new Uint8Array(),
       });
@@ -98,6 +98,28 @@ Deno.test("process reader tolerates a missing checkout registry", async () => {
     await Deno.remove(directory, { recursive: true });
   }
 });
+
+Deno.test(
+  "macOS process snapshots preserve Unicode paths and the start time format",
+  {
+    ignore: Deno.build.os !== "darwin",
+  },
+  async () => {
+    const commandLine = "/Applications/Floorp.app/floorp -profile /tmp/検証 😺";
+    await withCommandOutput((cmd, args, env) => {
+      assertEquals(cmd, "ps");
+      assertEquals(env.LC_ALL, "");
+      assertEquals(env.LC_CTYPE, "UTF-8");
+      assertEquals(env.LC_TIME, "C");
+      if (args.includes("pid=,comm=")) return `${process.pid} floorp`;
+      return `${process.pid} 1 ${process.pid} ${process.startTime} ${commandLine}`;
+    }, async () => {
+      const [snapshot] = await listDevProcesses(process.pid);
+      assertEquals(snapshot.commandLine, commandLine);
+      assertEquals(snapshot.startTime, process.startTime);
+    });
+  },
+);
 
 Deno.test(
   "Windows process snapshot handles zero and one entries and rejects malformed data",

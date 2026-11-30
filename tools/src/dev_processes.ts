@@ -33,12 +33,17 @@ async function commandOutput(
   args: string[],
   input?: string,
 ): Promise<string> {
+  // macOS ps escapes Unicode arguments in the C character locale. Keep its
+  // lstart field stable for existing process records and the parser.
+  const env: Record<string, string> = PLATFORM === "darwin" && cmd === "ps"
+    ? { LC_ALL: "", LANG: "C", LC_CTYPE: "UTF-8", LC_TIME: "C" }
+    : { LC_ALL: "C" };
   const command = new Deno.Command(cmd, {
     args,
     stdin: input === undefined ? "null" : "piped",
     stdout: "piped",
     stderr: "piped",
-    env: { LC_ALL: "C" },
+    env,
   });
   let output: Deno.CommandOutput;
   if (input === undefined) {
