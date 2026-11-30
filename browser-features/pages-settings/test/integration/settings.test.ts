@@ -1236,9 +1236,12 @@ export async function runPageTests() {
         ...document.querySelectorAll<HTMLAnchorElement>("a"),
       ].find((item) =>
         item.getAttribute("href") ===
-          "/features/sidebar?setting=show-workspaces-sidebar"
+          "#/features/sidebar?setting=show-workspaces-sidebar"
       );
-      assert(link, "Workspace guidance uses in-app sidebar navigation");
+      assert(
+        link,
+        "Workspace guidance keeps a hash href for new-tab navigation",
+      );
       link.click();
       await until(
         () => document.querySelector("#show-workspaces-sidebar"),
