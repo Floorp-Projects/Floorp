@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 import styles from "@/components/common/settings-sections.module.css";
 import {
   Card,
@@ -28,6 +30,7 @@ const builtInItems = [
   },
 ] as const;
 
+/** Renders visibility controls for built-in panel sidebar shortcuts. */
 export function BuiltInItemsSettings() {
   const { t } = useTranslation();
   const { watch, setValue } = useFormContext<PanelSidebarFormData>();

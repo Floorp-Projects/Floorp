@@ -18,6 +18,7 @@ const translationKeys = {
   firefoxSettings: "panelSidebar.bottomButtons.firefoxSettings",
 } as const;
 
+/** Returns the localized labels for the fixed bottom shortcut buttons. */
 const getTranslations = () => ({
   addonsManager: i18next.t(translationKeys.addonsManager),
   passwords: i18next.t(translationKeys.passwords),
@@ -28,12 +29,16 @@ export function SidebarSelectbox(props: { ctx: CPanelSidebar }) {
   const [texts, setTexts] = createSignal(getTranslations());
   addI18nObserver(() => setTexts(getTranslations()));
 
+  /** Returns whether the Add-ons Manager shortcut is visible. */
   const showAddonsManager = () =>
     panelSidebarConfig().showAddonsManagerShortcut !== false;
+  /** Returns whether the Passwords shortcut is visible. */
   const showPasswords = () =>
     panelSidebarConfig().showPasswordsShortcut !== false;
+  /** Returns whether the Firefox Settings shortcut is visible. */
   const showFirefoxSettings = () =>
     panelSidebarConfig().showFirefoxSettingsShortcut !== false;
+  /** Returns whether at least one fixed bottom shortcut is visible. */
   const showBottomButtons = () =>
     showAddonsManager() || showPasswords() || showFirefoxSettings();
 
