@@ -8,11 +8,11 @@ import {
 import { Switch } from "@/components/common/switch.tsx";
 import { useTranslation } from "react-i18next";
 import { useFormContext } from "react-hook-form";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PanelSidebarFormData } from "@/types/pref.ts";
 import {
   getWorkspaceSettings,
-  saveWorkspaceSettings,
+  saveWorkspacePanelSidebarVisibility,
 } from "../../workspaces/dataManager.ts";
 
 const builtInItems = [
@@ -37,33 +37,57 @@ export function BuiltInItemsSettings() {
   const { t } = useTranslation();
   const { watch, setValue } = useFormContext<PanelSidebarFormData>();
   const watchAll = watch();
-  const [showWorkspaces, setShowWorkspaces] = useState<boolean | null>(null);
+  const [showWorkspaces, setShowWorkspaces] = useState(false);
+  const [workspaceReady, setWorkspaceReady] = useState(false);
+  const [workspaceLoadError, setWorkspaceLoadError] = useState(false);
+  const [workspaceSaveError, setWorkspaceSaveError] = useState(false);
+  const mounted = useRef(false);
+  const version = useRef(0);
 
   useEffect(() => {
-    getWorkspaceSettings().then((settings) => {
-      setShowWorkspaces(settings?.manageOnBms ?? false);
-    }).catch((error) => {
-      console.error(
-        "[Settings:sidebar] Workspace visibility load failed",
-        error,
-      );
-    });
+    mounted.current = true;
+    const load = async () => {
+      const requestVersion = ++version.current;
+      try {
+        const settings = await getWorkspaceSettings();
+        if (!mounted.current || requestVersion !== version.current) return;
+        if (!settings) throw new Error("Workspace settings unavailable");
+        setShowWorkspaces(settings.manageOnBms);
+        setWorkspaceReady(true);
+        setWorkspaceLoadError(false);
+      } catch (error) {
+        if (!mounted.current || requestVersion !== version.current) return;
+        console.error(
+          "[Settings:sidebar] Workspace visibility load failed",
+          error,
+        );
+        setWorkspaceLoadError(true);
+      }
+    };
+    void load();
+    globalThis.addEventListener("focus", load);
+    return () => {
+      mounted.current = false;
+      ++version.current;
+      globalThis.removeEventListener("focus", load);
+    };
   }, []);
 
-  const updateWorkspaceVisibility = async (checked: boolean) => {
+  const updateWorkspaceVisibility = (checked: boolean) => {
+    const requestVersion = ++version.current;
     const previous = showWorkspaces;
     setShowWorkspaces(checked);
-    try {
-      const settings = await getWorkspaceSettings();
-      if (!settings) throw new Error("Workspace settings unavailable");
-      await saveWorkspaceSettings({ ...settings, manageOnBms: checked });
-    } catch (error) {
+    setWorkspaceSaveError(false);
+    void saveWorkspacePanelSidebarVisibility(checked).catch((error) => {
       console.error(
         "[Settings:sidebar] Workspace visibility save failed",
         error,
       );
-      setShowWorkspaces(previous);
-    }
+      if (mounted.current && requestVersion === version.current) {
+        setShowWorkspaces(previous);
+        setWorkspaceSaveError(true);
+      }
+    });
   };
 
   return (
@@ -75,6 +99,8 @@ export function BuiltInItemsSettings() {
         <p className="mb-4 text-sm text-base-content/70">
           {t("panelSidebar.builtInItemsDescription")}
         </p>
+        {workspaceLoadError && <p role="alert">{t("ui.loadError")}</p>}
+        {workspaceSaveError && <p role="alert">{t("ui.saveError")}</p>}
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-2">
             <label
@@ -85,10 +111,10 @@ export function BuiltInItemsSettings() {
             </label>
             <Switch
               id="show-workspaces-sidebar"
-              checked={!!showWorkspaces}
-              disabled={showWorkspaces === null}
+              checked={showWorkspaces}
+              disabled={!workspaceReady}
               onChange={(event) =>
-                updateWorkspaceVisibility(event.target.checked)}
+                updateWorkspaceVisibility(event.currentTarget.checked)}
             />
           </div>
           {builtInItems.map((item) => (

@@ -548,6 +548,45 @@ export async function runPageTests() {
     });
   }
   tests.push({
+    name: "Workspace sidebar visibility preserves workspace settings",
+    fn: async () => {
+      await route("features/sidebar", "#show-workspaces-sidebar");
+      const before = JSON.parse(prefs.get(WORKSPACES) ?? "{}");
+      const beforeEnabled = prefs.get("floorp.workspaces.enabled");
+      await toggle(
+        "#show-workspaces-sidebar",
+        WORKSPACES,
+        "manageOnBms",
+      );
+      const after = JSON.parse(prefs.get(WORKSPACES) ?? "{}");
+      assertEquals(
+        after.showWorkspaceNameOnToolbar,
+        before.showWorkspaceNameOnToolbar,
+        "Workspace toolbar setting is preserved",
+      );
+      assertEquals(
+        after.closePopupAfterClick,
+        before.closePopupAfterClick,
+        "Workspace popup setting is preserved",
+      );
+      assertEquals(
+        after.exitOnLastTabClose,
+        before.exitOnLastTabClose,
+        "Workspace exit setting is preserved",
+      );
+      assertEquals(
+        after.futureKey,
+        "keep",
+        "Workspace hidden data is preserved",
+      );
+      assertEquals(
+        prefs.get("floorp.workspaces.enabled"),
+        beforeEnabled,
+        "Workspace feature enabled state is not changed",
+      );
+    },
+  });
+  tests.push({
     name: "Panel width and side save and reload",
     fn: async () => {
       await route("features/sidebar", "#global-width");
