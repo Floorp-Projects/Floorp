@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import type { HubFixtureVersion, M0Fixture } from "./FeatureHostTypes.ts";
+import { currentFixtureRuntimeBuildIds } from "./FixtureRuntimeBuildId.ts";
 
 const compatibility = Object.freeze({
   hostSchema: 2,
   hostBuildId: "m0-schema-2",
   get runtimeBuildIds() {
-    return Object.freeze([Services.appinfo.appBuildID]);
+    return currentFixtureRuntimeBuildIds();
   },
   capabilities: Object.freeze(["hub-pages"]),
 });

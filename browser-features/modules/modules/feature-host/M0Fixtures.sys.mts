@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import type { M0Fixture, M0FixtureVersion } from "./FeatureHostTypes.ts";
+import { currentFixtureRuntimeBuildIds } from "./FixtureRuntimeBuildId.ts";
 
 export type { FixtureVersion, M0FixtureVersion } from "./FeatureHostTypes.ts";
 export type { M0Fixture } from "./FeatureHostTypes.ts";
@@ -9,7 +10,7 @@ const compatibility = Object.freeze({
   hostSchema: 2,
   hostBuildId: "m0-schema-2",
   get runtimeBuildIds() {
-    return Object.freeze([Services.appinfo.appBuildID]);
+    return currentFixtureRuntimeBuildIds();
   },
   capabilities: Object.freeze(["window-marker"]),
 });
