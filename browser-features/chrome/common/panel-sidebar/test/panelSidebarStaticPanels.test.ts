@@ -3,8 +3,9 @@
 
 import { STATIC_PANEL_DATA } from "../data/static-panels.ts";
 import {
-  type TestCase,
   assert,
+  assertEquals,
+  type TestCase,
 } from "../../../test/utils/test_harness.ts";
 
 // ---------------------------------------------------------------------------
@@ -71,6 +72,16 @@ function testPanelKeysStartWithFloorp(): void {
   }
 }
 
+function testDownloadsPanelHasDefaultFullZoom(): void {
+  const panel = STATIC_PANEL_DATA["floorp//downloads"];
+  assert(panel !== undefined, "downloads panel should exist");
+  assertEquals(
+    panel.defaultFullZoom,
+    0.9,
+    "downloads panel should use the compact default zoom",
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
@@ -80,6 +91,10 @@ export function runAllTests(): void {
     { name: "STATIC_PANEL_DATA exists", fn: testStaticPanelDataExists },
     { name: "bookmarks panel", fn: testBookmarksPanelExists },
     { name: "history panel", fn: testHistoryPanelExists },
+    {
+      name: "downloads panel has default full zoom",
+      fn: testDownloadsPanelHasDefaultFullZoom,
+    },
     { name: "BMT panel", fn: testBmtPanelExists },
     {
       name: "all panels have required fields",

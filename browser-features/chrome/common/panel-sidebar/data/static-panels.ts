@@ -29,6 +29,7 @@ export type StaticPanelConfig = {
   icon: string;
   l10n: string;
   defaultWidth: number;
+  defaultFullZoom?: number;
 };
 
 export type StaticPanelData = Record<string, StaticPanelConfig>;
@@ -64,6 +65,7 @@ const BASE_STATIC_PANEL_DATA: StaticPanelData = {
     icon: "chrome://browser/skin/downloads/downloads.svg",
     l10n: "download-sidebar",
     defaultWidth: 415,
+    defaultFullZoom: 0.9,
   },
 
   "floorp//notes": {
