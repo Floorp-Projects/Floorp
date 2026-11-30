@@ -49,6 +49,7 @@ export function BuiltInItemsSettings() {
 
   useEffect(() => {
     mounted.current = true;
+    /** Loads the current workspace visibility, ignoring stale responses. */
     const load = async () => {
       const requestVersion = ++version.current;
       try {
@@ -76,6 +77,7 @@ export function BuiltInItemsSettings() {
     };
   }, []);
 
+  /** Saves workspace visibility and rolls the switch back if saving fails. */
   const updateWorkspaceVisibility = (checked: boolean) => {
     const requestVersion = ++version.current;
     const previous = showWorkspaces;
