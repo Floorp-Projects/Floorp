@@ -5,9 +5,12 @@
 
 import { STATIC_PANEL_DATA } from "../data/static-panels.ts";
 import type { Panel } from "../utils/type.ts";
+import type { ChromePanelBrowser } from "./types.ts";
 
-type ChromePanelBrowser = XULElement & { fullZoom?: number };
-
+/**
+ * Applies zoom after the Gecko browser element exposes its zoom API.
+ * The API can be unavailable briefly while the underlying browsing context is initialized.
+ */
 function applyZoomWhenReady(
   browser: ChromePanelBrowser,
   zoom: number,
@@ -27,18 +30,29 @@ function applyZoomWhenReady(
     return;
   }
 
-  browser.addEventListener("load", () => apply(), { once: true });
+  const applyOnLoad = () => {
+    if (apply()) {
+      browser.removeEventListener("load", applyOnLoad);
+    }
+  };
+  browser.addEventListener("load", applyOnLoad);
   let attempts = 0;
   const retry = () => {
     attempts++;
-    if (!browser.isConnected || apply() || attempts >= 60) {
+    if (!browser.isConnected || apply()) {
+      browser.removeEventListener("load", applyOnLoad);
       return;
     }
-    globalThis.requestAnimationFrame(retry);
+    if (attempts < 60) {
+      globalThis.requestAnimationFrame(retry);
+    }
   };
   globalThis.requestAnimationFrame(retry);
 }
 
+/**
+ * Waits for the panel browser element to be inserted, then initializes its zoom.
+ */
 function applyPanelZoomWhenReady(panelId: string, zoom: number): void {
   let attempts = 0;
   const applyWhenReady = () => {

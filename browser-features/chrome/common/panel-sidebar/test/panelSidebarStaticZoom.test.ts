@@ -59,6 +59,23 @@ async function waitForZoom(expected: number, message: string): Promise<void> {
   );
 }
 
+function waitForBrowserLoad(
+  browser: XULElement & { contentDocument?: Document },
+): Promise<void> {
+  if (browser.contentDocument?.readyState === "complete") {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      reject(new Error("timed out waiting for about:downloads to load"));
+    }, 5000);
+    browser.addEventListener("load", () => {
+      clearTimeout(timeout);
+      resolve();
+    }, { once: true });
+  });
+}
+
 async function withStaticPanel(
   panel: Panel,
   test: () => void | Promise<void>,
@@ -103,16 +120,20 @@ async function testExplicitZoomLevelWins(): Promise<void> {
 }
 
 async function testMainTabDownloadsRemainsUnzoomed(): Promise<void> {
-  await withStaticPanel(testPanel(), () => {
+  await withStaticPanel(testPanel(), async () => {
     const principal = Services.scriptSecurityManager.getSystemPrincipal();
     const tab = globalThis.gBrowser.addTab("about:downloads", {
       triggeringPrincipal: principal,
       skipAnimation: true,
     });
     try {
-      const browser = globalThis.gBrowser.getBrowserForTab(tab) as unknown as {
-        fullZoom?: number;
-      };
+      const browser = globalThis.gBrowser.getBrowserForTab(tab) as unknown as
+        & XULElement
+        & {
+          fullZoom?: number;
+          contentDocument?: Document;
+        };
+      await waitForBrowserLoad(browser);
       assertApprox(
         browser.fullZoom ?? 0,
         1,
