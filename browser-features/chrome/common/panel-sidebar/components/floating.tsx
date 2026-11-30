@@ -21,6 +21,9 @@ const { AppConstants } = ChromeUtils.importESModule(
   "resource://gre/modules/AppConstants.sys.mjs",
 );
 
+const FLOATING_DEFAULT_TOP = 100;
+const FLOATING_BOTTOM_MARGIN = 20;
+
 export class PanelSidebarFloating {
   private static instance: PanelSidebarFloating;
   public static getInstance() {
@@ -187,8 +190,8 @@ export class PanelSidebarFloating {
       const docEl = document?.documentElement as unknown as XULElement | null;
       docEl?.style.setProperty("user-select", "none");
 
-      const startX = e.clientX;
-      const startY = e.clientY;
+      const startX = e.screenX;
+      const startY = e.screenY;
       const startLeft =
         Number.parseInt(sidebarBox.style.getPropertyValue("left") || "0", 10) ||
         sidebarBox.getBoundingClientRect().left;
@@ -213,8 +216,8 @@ export class PanelSidebarFloating {
       };
 
       const onMouseMove = (e: MouseEvent) => {
-        const deltaX = e.clientX - startX;
-        const deltaY = e.clientY - startY;
+        const deltaX = e.screenX - startX;
+        const deltaY = e.screenY - startY;
 
         const browserW = document?.getElementById("browser")?.clientWidth ??
           globalThis.innerWidth;
@@ -281,7 +284,13 @@ export class PanelSidebarFloating {
       | XULElement
       | null;
     if (el) {
-      el.style.height = `${this.getBrowserHeight() - 20}px`;
+      el.style.height = `${
+        Math.max(
+          200,
+          this.getBrowserHeight() - FLOATING_DEFAULT_TOP -
+            FLOATING_BOTTOM_MARGIN,
+        )
+      }px`;
     }
   }
 
@@ -329,11 +338,21 @@ export class PanelSidebarFloating {
 
     const width = sidebarBox.getBoundingClientRect().width;
     const height = sidebarBox.getBoundingClientRect().height;
+    const left = Number.parseInt(
+      sidebarBox.style.getPropertyValue("left") || "0",
+      10,
+    );
+    const top = Number.parseInt(
+      sidebarBox.style.getPropertyValue("top") || "0",
+      10,
+    );
 
     setPanelSidebarConfig({
       ...config,
       floatingWidth: width,
       floatingHeight: height,
+      floatingPositionLeft: left,
+      floatingPositionTop: top,
     });
   }
 
@@ -384,7 +403,7 @@ export class PanelSidebarFloating {
       const defaultLeft = isStart
         ? margin
         : Math.max(margin, browserW - currentWidth - margin);
-      const defaultTop = 100;
+      const defaultTop = FLOATING_DEFAULT_TOP;
       sidebarBox.style.setProperty("margin", "0");
       sidebarBox.style.setProperty("position", "absolute");
       sidebarBox.style.setProperty("right", "auto");

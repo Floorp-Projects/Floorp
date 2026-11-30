@@ -23,7 +23,7 @@ export function FloatingSplitter() {
       return;
     }
 
-    const startX = e.clientX;
+    const startX = e.screenX;
     const startWidth = sidebarBox.getBoundingClientRect().width;
     // left を offsetParent 座標系で取得
     const parentEl = (sidebarBox as unknown as HTMLElement).offsetParent as
@@ -57,7 +57,7 @@ export function FloatingSplitter() {
     };
 
     const onMouseMove = (e: MouseEvent) => {
-      const deltaX = e.clientX - startX;
+      const deltaX = e.screenX - startX;
       const browserW =
         (document?.getElementById("browser") as HTMLElement | null)
           ?.clientWidth ?? globalThis.innerWidth;
@@ -118,7 +118,7 @@ export function FloatingSplitter() {
       return;
     }
 
-    const startY = e.clientY;
+    const startY = e.screenY;
     const startHeight = sidebarBox.getBoundingClientRect().height;
     // top を offsetParent 座標系で取得
     const parentEl = (sidebarBox as unknown as HTMLElement).offsetParent as
@@ -152,7 +152,7 @@ export function FloatingSplitter() {
     };
 
     const onMouseMove = (e: MouseEvent) => {
-      const deltaY = e.clientY - startY;
+      const deltaY = e.screenY - startY;
       const browserH =
         (document?.getElementById("browser") as HTMLElement | null)
           ?.clientHeight ?? globalThis.innerHeight;
@@ -213,8 +213,8 @@ export function FloatingSplitter() {
       return;
     }
 
-    const startX = e.clientX;
-    const startY = e.clientY;
+    const startX = e.screenX;
+    const startY = e.screenY;
     const startWidth = sidebarBox.getBoundingClientRect().width;
     const startHeight = sidebarBox.getBoundingClientRect().height;
     // 左上座標を offsetParent（= #browser）基準で算出
@@ -270,8 +270,8 @@ export function FloatingSplitter() {
     };
 
     const onMouseMove = (e: MouseEvent) => {
-      const deltaX = e.clientX - startX;
-      const deltaY = e.clientY - startY;
+      const deltaX = e.screenX - startX;
+      const deltaY = e.screenY - startY;
 
       const browserW =
         (document?.getElementById("browser") as HTMLElement | null)

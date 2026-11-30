@@ -261,12 +261,16 @@ async function testFloatingFeatureToggleRestoresBehavior(): Promise<void> {
           bubbles: true,
           clientX: before.left + 10,
           clientY: before.top + 10,
+          screenX: before.left + 10,
+          screenY: before.top + 10,
         }),
       );
       document.dispatchEvent(
         new MouseEvent("mousemove", {
           clientX: before.left + 30,
           clientY: before.top + 25,
+          screenX: before.left + 30,
+          screenY: before.top + 25,
         }),
       );
       await nextFrame();
@@ -394,15 +398,20 @@ function resizeFloatingHandle(
   handle.dispatchEvent(
     new MouseEvent("mousedown", {
       bubbles: true,
-      clientX,
-      clientY,
+      // Embedded documents can report client coordinates in the wrong viewport.
+      clientX: 0,
+      clientY: 0,
+      screenX: clientX,
+      screenY: clientY,
     }),
   );
   // Release before the queued frame to cover short drags as well.
   document.dispatchEvent(
     new MouseEvent("mousemove", {
-      clientX: clientX + deltaX,
-      clientY: clientY + deltaY,
+      clientX: 0,
+      clientY: 0,
+      screenX: clientX + deltaX,
+      screenY: clientY + deltaY,
     }),
   );
   document.dispatchEvent(new MouseEvent("mouseup"));
@@ -531,6 +540,33 @@ async function testVerticalFloatingResizePreservesGlobalWidth(): Promise<void> {
   });
 }
 
+async function testFloatingAutoHeightStaysInBrowser(): Promise<void> {
+  await withPanel(async () => {
+    setPanelSidebarConfig((config) => {
+      const next = { ...config };
+      delete next.floatingWidth;
+      delete next.floatingHeight;
+      delete next.floatingPositionLeft;
+      delete next.floatingPositionTop;
+      return next;
+    });
+    setIsFloating(true);
+    await nextFrame();
+    const panel = element("panel-sidebar-box").getBoundingClientRect();
+    const browser = element("browser").getBoundingClientRect();
+    assertApprox(
+      panel.height,
+      browser.height - 120,
+      1,
+      "automatic floating height should account for the default top position",
+    );
+    assert(
+      panel.bottom <= browser.bottom + 1,
+      "automatic floating height should keep the bottom resize handle visible",
+    );
+  });
+}
+
 async function testModeSwitchRestoresIndependentWidths(): Promise<void> {
   await withPanel(async () => {
     const controller = PanelNavigator.gPanelSidebar!;
@@ -601,6 +637,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "vertical floating resize preserves the global-width sentinel",
       fn: testVerticalFloatingResizePreservesGlobalWidth,
+    },
+    {
+      name: "automatic floating height stays inside the browser area",
+      fn: testFloatingAutoHeightStaysInBrowser,
     },
     {
       name: "mode switches restore independent docked and floating widths",
