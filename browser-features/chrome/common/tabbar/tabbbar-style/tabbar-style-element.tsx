@@ -9,23 +9,31 @@ import bottomOfNavigationToolbar from "./styles/bottom-of-navigation-toolbar.css
 import bottomOfWindow from "./styles/bottom-of-window.css?inline";
 import type { TFloorpDesignConfigs } from "#features-chrome/common/designs/type.ts";
 
-type TabbarPosition = TFloorpDesignConfigs["tabbar"]["tabbarPosition"];
+export type TabbarPosition = TFloorpDesignConfigs["tabbar"]["tabbarPosition"];
+
+export const TABBAR_MODIFY_CSS_ELEMENT_ID = "floorp-tabbar-modify-css";
+
+export function getTabbarPositionCSS(
+  style: TabbarPosition,
+): string | null {
+  switch (style) {
+    case "hide-horizontal-tabbar":
+      return hideHorizontalTabbar;
+    case "optimise-to-vertical-tabbar":
+      return optimiseToVerticalTabbar;
+    case "bottom-of-navigation-toolbar":
+      return bottomOfNavigationToolbar;
+    case "bottom-of-window":
+      return bottomOfWindow;
+    default:
+      return null;
+  }
+}
 
 export function TabbarStyleModifyCSSElement(props: {
   style: TabbarPosition;
 }) {
-  const styleSheet = () => {
-    switch (props.style) {
-      case "hide-horizontal-tabbar":
-        return hideHorizontalTabbar;
-      case "optimise-to-vertical-tabbar":
-        return optimiseToVerticalTabbar;
-      case "bottom-of-navigation-toolbar":
-        return bottomOfNavigationToolbar;
-      case "bottom-of-window":
-        return bottomOfWindow;
-    }
-  };
+  const styleSheet = () => getTabbarPositionCSS(props.style);
 
-  return <style id="floorp-tabbar-modify-css">{styleSheet()}</style>;
+  return <style id={TABBAR_MODIFY_CSS_ELEMENT_ID}>{styleSheet()}</style>;
 }

@@ -5,7 +5,10 @@
 
 import { checkPaddingEnabled } from "./titilebar-padding.ts";
 import { config } from "../../designs/configs.ts";
-import { TabbarStyleModifyCSSElement } from "./tabbar-style-element.tsx";
+import {
+  TABBAR_MODIFY_CSS_ELEMENT_ID,
+  TabbarStyleModifyCSSElement,
+} from "./tabbar-style-element.tsx";
 import { render } from "@nora/solid-xul";
 
 // deno-lint-ignore no-namespace
@@ -40,7 +43,7 @@ export namespace gTabbarStyleFunctions {
       "#floorp-tabbar-window-manage-container",
     ) as Node;
     const tabbarModifyCss = document?.querySelector(
-      "#floorp-tabbar-modify-css",
+      `#${TABBAR_MODIFY_CSS_ELEMENT_ID}`,
     );
 
     // Add flex to tabbarElement
