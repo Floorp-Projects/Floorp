@@ -20,6 +20,7 @@ import {
   writes,
 } from "../../../../libs/ui/test/page-fixture.ts";
 import i18n from "../../src/lib/i18n/i18n.ts";
+import { saveWorkspaceSettings } from "../../src/app/workspaces/dataManager.ts";
 
 const DESIGN = "floorp.design.configs";
 const WORKSPACES = "floorp.workspaces.v4.config";
@@ -587,6 +588,30 @@ export async function runPageTests() {
     },
   });
   tests.push({
+    name: "Workspace settings save preserves moved sidebar visibility",
+    fn: async () => {
+      const before = JSON.parse(prefs.get(WORKSPACES) ?? "{}");
+      await saveWorkspaceSettings({
+        enabled: prefs.get("floorp.workspaces.enabled") === true,
+        manageOnBms: !before.manageOnBms,
+        showWorkspaceNameOnToolbar: before.showWorkspaceNameOnToolbar,
+        closePopupAfterClick: !before.closePopupAfterClick,
+        exitOnLastTabClose: before.exitOnLastTabClose,
+      });
+      const after = JSON.parse(prefs.get(WORKSPACES) ?? "{}");
+      assertEquals(
+        after.manageOnBms,
+        before.manageOnBms,
+        "Workspace settings do not overwrite sidebar visibility",
+      );
+      assertEquals(
+        after.closePopupAfterClick,
+        !before.closePopupAfterClick,
+        "Workspace-owned setting still saves",
+      );
+    },
+  });
+  tests.push({
     name: "Panel width and side save and reload",
     fn: async () => {
       await route("features/sidebar", "#global-width");
@@ -879,7 +904,11 @@ export async function runPageTests() {
           false,
           "IME-consumed arrow was suppressed",
         );
-        assertEquals(target.value, "61", "IME-consumed arrow stepped the value");
+        assertEquals(
+          target.value,
+          "61",
+          "IME-consumed arrow stepped the value",
+        );
         assertEquals(
           valueAt(MEMORY, "idleThresholdSec"),
           61,
