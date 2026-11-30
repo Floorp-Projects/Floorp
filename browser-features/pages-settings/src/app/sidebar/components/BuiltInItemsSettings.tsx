@@ -42,9 +42,12 @@ export function BuiltInItemsSettings() {
         <p className="mb-4 text-sm text-base-content/70">
           {t("panelSidebar.builtInItemsDescription")}
         </p>
-        <div className="space-y-4">
+        <div className="space-y-3">
           {builtInItems.map((item) => (
-            <div className={styles.row} key={item.id}>
+            <div
+              className="flex items-center justify-between gap-2"
+              key={item.id}
+            >
               <label htmlFor={item.id} className="text-sm font-medium">
                 {t(item.labelKey)}
               </label>
