@@ -32,13 +32,14 @@ async function commandOutput(
   cmd: string,
   args: string[],
   input?: string,
+  env: Record<string, string> = { LC_ALL: "C" },
 ): Promise<string> {
   const command = new Deno.Command(cmd, {
     args,
     stdin: input === undefined ? "null" : "piped",
     stdout: "piped",
     stderr: "piped",
-    env: { LC_ALL: "C" },
+    env,
   });
   let output: Deno.CommandOutput;
   if (input === undefined) {
@@ -60,6 +61,7 @@ async function commandOutput(
 
 export async function listDevProcesses(
   pid?: number,
+  { unicodeArguments = false }: { unicodeArguments?: boolean } = {},
 ): Promise<DevProcessInfo[]> {
   if (PLATFORM === "windows") {
     const filter = pid === undefined ? "" : ` -Filter 'ProcessId = ${pid}'`;
@@ -98,12 +100,27 @@ export async function listDevProcesses(
   }
   // An all-process snapshot also handles a requested PID that exited before ps.
   const selector = ["-axww"];
-  const output = await commandOutput("ps", [
-    ...selector,
-    "-o",
-    "pid=,ppid=,pgid=,lstart=,args=",
-  ]);
-  const names = await commandOutput("ps", [...selector, "-o", "pid=,comm="]);
+  // Existing dev and FDH records use the C locale. QA can opt into Unicode
+  // argv display on macOS without changing the lstart field or those records.
+  const psEnv = PLATFORM === "darwin" && unicodeArguments
+    ? { LC_ALL: "", LANG: "C", LC_CTYPE: "UTF-8", LC_TIME: "C" }
+    : undefined;
+  const output = await commandOutput(
+    "ps",
+    [
+      ...selector,
+      "-o",
+      "pid=,ppid=,pgid=,lstart=,args=",
+    ],
+    undefined,
+    psEnv,
+  );
+  const names = await commandOutput(
+    "ps",
+    [...selector, "-o", "pid=,comm="],
+    undefined,
+    psEnv,
+  );
   const byPid = new Map(
     names.split("\n").flatMap((line) => {
       const match = line.match(/^\s*(\d+)\s+(.*)$/);
