@@ -146,9 +146,27 @@ export class PanelSidebarFloating {
 
       if (isResizer) {
         this.userResizedHeight = true;
+        const startLeft = Number.parseInt(
+          sidebarBox.style.getPropertyValue("left") || "0",
+          10,
+        );
+        const startTop = Number.parseInt(
+          sidebarBox.style.getPropertyValue("top") || "0",
+          10,
+        );
 
         const onMouseUp = () => {
-          this.saveCurrentSidebarSize();
+          const left = Number.parseInt(
+            sidebarBox.style.getPropertyValue("left") || "0",
+            10,
+          );
+          const top = Number.parseInt(
+            sidebarBox.style.getPropertyValue("top") || "0",
+            10,
+          );
+          this.saveCurrentSidebarSize({
+            savePosition: left !== startLeft || top !== startTop,
+          });
           document?.removeEventListener("mouseup", onMouseUp);
         };
 
@@ -331,7 +349,9 @@ export class PanelSidebarFloating {
     );
   }
 
-  private saveCurrentSidebarSize() {
+  private saveCurrentSidebarSize(
+    { savePosition }: { savePosition: boolean },
+  ) {
     const sidebarBox = document?.getElementById(
       "panel-sidebar-box",
     ) as unknown as XULElement;
@@ -354,8 +374,12 @@ export class PanelSidebarFloating {
       ...config,
       floatingWidth: width,
       floatingHeight: height,
-      floatingPositionLeft: left,
-      floatingPositionTop: top,
+      ...(savePosition
+        ? {
+          floatingPositionLeft: left,
+          floatingPositionTop: top,
+        }
+        : {}),
     });
   }
 

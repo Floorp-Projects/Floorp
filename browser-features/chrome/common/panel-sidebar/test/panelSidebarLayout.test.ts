@@ -540,6 +540,10 @@ async function testVerticalFloatingResizePreservesGlobalWidth(): Promise<void> {
   });
 }
 
+/**
+ * Verifies that the automatic floating height keeps the bottom resize handle
+ * inside the browser area when no saved floating geometry exists.
+ */
 async function testFloatingAutoHeightStaysInBrowser(): Promise<void> {
   await withPanel(async () => {
     setPanelSidebarConfig((config) => {
@@ -567,6 +571,81 @@ async function testFloatingAutoHeightStaysInBrowser(): Promise<void> {
     assert(
       panel.bottom <= browser.bottom + 1,
       "automatic floating height should keep the bottom resize handle visible",
+    );
+  });
+}
+
+/**
+ * Verifies that top and left resize operations persist the floating position
+ * they intentionally move.
+ */
+async function testFloatingEdgeResizePersistsPosition(): Promise<void> {
+  await withPanel(async () => {
+    setPanelSidebarConfig((config) => ({
+      ...config,
+      floatingWidth: 400,
+      floatingHeight: 300,
+      floatingPositionLeft: 150,
+      floatingPositionTop: 200,
+    }));
+    setIsFloating(true);
+    await nextFrame();
+    resizeFloatingHandle("floating-splitter-left", -40, 0);
+    assertApprox(
+      panelSidebarConfig().floatingWidth ?? 0,
+      440,
+      1,
+      "left resize should persist the expanded floating width",
+    );
+    assertApprox(
+      panelSidebarConfig().floatingPositionLeft ?? 0,
+      110,
+      1,
+      "left resize should persist the moved floating position",
+    );
+    resizeFloatingHandle("floating-splitter-top", 0, -30);
+    assertApprox(
+      panelSidebarConfig().floatingHeight ?? 0,
+      330,
+      1,
+      "top resize should persist the expanded floating height",
+    );
+    assertApprox(
+      panelSidebarConfig().floatingPositionTop ?? 0,
+      170,
+      1,
+      "top resize should persist the moved floating position",
+    );
+  });
+}
+
+/**
+ * Verifies that a resize which does not move the panel does not overwrite a
+ * stored position merely because the current window clamps the visual position.
+ */
+async function testFloatingVerticalResizeKeepsClampedStoredPosition(): Promise<
+  void
+> {
+  await withPanel(async () => {
+    setPanelSidebarConfig((config) => ({
+      ...config,
+      floatingWidth: 400,
+      floatingHeight: 300,
+      floatingPositionLeft: 2000,
+      floatingPositionTop: 60,
+    }));
+    setIsFloating(true);
+    await nextFrame();
+    resizeFloatingHandle("floating-splitter-bottom", 0, 40);
+    assertEquals(
+      panelSidebarConfig().floatingPositionLeft,
+      2000,
+      "bottom resize should not overwrite a horizontally clamped position",
+    );
+    assertEquals(
+      panelSidebarConfig().floatingPositionTop,
+      60,
+      "bottom resize should not overwrite the stored vertical position",
     );
   });
 }
@@ -645,6 +724,14 @@ export async function runAllTests(): Promise<void> {
     {
       name: "automatic floating height stays inside the browser area",
       fn: testFloatingAutoHeightStaysInBrowser,
+    },
+    {
+      name: "top and left floating resize persist the moved position",
+      fn: testFloatingEdgeResizePersistsPosition,
+    },
+    {
+      name: "bottom-only floating resize preserves a clamped stored position",
+      fn: testFloatingVerticalResizeKeepsClampedStoredPosition,
     },
     {
       name: "mode switches restore independent docked and floating widths",
