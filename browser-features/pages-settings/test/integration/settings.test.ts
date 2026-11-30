@@ -1242,6 +1242,18 @@ export async function runPageTests() {
         link,
         "Workspace guidance keeps a hash href for new-tab navigation",
       );
+      const modifiedClick = new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        ctrlKey: true,
+        button: 0,
+      });
+      link.dispatchEvent(modifiedClick);
+      assertEquals(
+        modifiedClick.defaultPrevented,
+        false,
+        "Modified click keeps browser new-tab behavior",
+      );
       link.click();
       await until(
         () => document.querySelector("#show-workspaces-sidebar"),
