@@ -341,6 +341,7 @@
         "dangerZone": "Danger Zone",
         "initializeTitle": "Initialize workspaces",
         "panelSidebarVisibilityMoved": "Workspace visibility in the panel sidebar is now configured in Panel Sidebar settings.",
+        "panelSidebarVisibilityLink": "Open Panel Sidebar settings",
         "initializeDescription": "Reset workspace data to its default state. All custom workspaces will be removed and all tabs will be reassigned to the new workspace.",
         "initializeAction": "Initialize workspaces",
         "initializeSuccess": "Workspaces have been reset to their default state.",

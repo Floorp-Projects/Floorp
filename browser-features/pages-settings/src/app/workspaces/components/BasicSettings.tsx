@@ -155,8 +155,11 @@ export function BasicSettings() {
 
           <p className="text-sm text-base-content/70">
             {t("workspaces.panelSidebarVisibilityMoved")}{" "}
-            <a href="#/features/sidebar" className="link link-primary">
-              {t("panelSidebar.title")}
+            <a
+              href="#/features/sidebar"
+              className="text-[var(--link-text-color)] underline"
+            >
+              {t("workspaces.panelSidebarVisibilityLink")}
             </a>
           </p>
         </CardContent>

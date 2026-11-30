@@ -338,6 +338,7 @@
         "dangerZone": "危険な操作",
         "initializeTitle": "ワークスペースを初期化",
         "panelSidebarVisibilityMoved": "パネルサイドバーでのワークスペースの表示は、パネルサイドバー設定で行います。",
+        "panelSidebarVisibilityLink": "パネルサイドバー設定を開く",
         "initializeDescription": "ワークスペースのデータをデフォルトの状態にリセットします。すべてのカスタムワークスペースが削除され、既存のタブはすべて新規ワークスペースに割り当て直されます。",
         "initializeAction": "ワークスペースを初期化",
         "initializeSuccess": "ワークスペースがデフォルトの状態にリセットされました。",
