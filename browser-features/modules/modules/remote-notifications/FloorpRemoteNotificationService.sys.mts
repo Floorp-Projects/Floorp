@@ -470,9 +470,11 @@ async function presentInWindow(
           dismissedKeys.add(dismissalKey(notification));
           displayedRevisions.delete(notification.id);
           markNotification(notification, "actionedAt");
+          const stillInFeed = activeNotifications.some((item) =>
+            item.id === notification.id && item.revision === notification.revision
+          );
           if (
-            !alreadyActioned && prefBool(ENABLED_PREF, true) &&
-            activeNotifications.includes(notification) &&
+            !alreadyActioned && prefBool(ENABLED_PREF, true) && stillInFeed &&
             isNotificationActive(notification, new Date())
           ) {
             openNotificationUrl(win, button.action.url);
