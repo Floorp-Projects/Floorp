@@ -467,19 +467,19 @@ async function presentInWindow(
           const alreadyActioned = !!priorEntry &&
             priorEntry.revision === notification.revision &&
             !!priorEntry.actionedAt;
-          dismissedKeys.add(dismissalKey(notification));
-          displayedRevisions.delete(notification.id);
-          markNotification(notification, "actionedAt");
-          const stillInFeed = activeNotifications.some((item) =>
+          const current = activeNotifications.find((item) =>
             item.id === notification.id && item.revision === notification.revision
           );
-          if (
-            !alreadyActioned && prefBool(ENABLED_PREF, true) && stillInFeed &&
-            isNotificationActive(notification, new Date())
-          ) {
+          const canAct = !alreadyActioned && prefBool(ENABLED_PREF, true) &&
+            !!current && isNotificationActive(current, new Date());
+          if (canAct) {
+            dismissedKeys.add(dismissalKey(notification));
+            displayedRevisions.delete(notification.id);
+            markNotification(notification, "actionedAt");
             openNotificationUrl(win, button.action.url);
+            closeInOtherWindows(notification, win);
+            queueNextPresentation(win);
           }
-          queueNextPresentation(win);
         } catch (error) {
           console.error(
             "[FloorpRemoteNotifications] button action failed",
@@ -500,6 +500,7 @@ async function presentInWindow(
             dismissedKeys.add(dismissalKey(notification));
             displayedRevisions.delete(notification.id);
             markNotification(notification, "dismissedAt");
+            closeInOtherWindows(notification, win);
             queueNextPresentation(win);
           }
         },
@@ -520,6 +521,24 @@ async function presentInWindow(
     return false;
   } finally {
     presentingIds.delete(notification.id);
+  }
+}
+
+function closeInOtherWindows(
+  notification: RemoteNotification,
+  exceptWin: RemoteNotificationWindow,
+): void {
+  const value = `${NOTIFICATION_VALUE_PREFIX}${notification.id}`;
+  for (const other of browserWindows()) {
+    if (other === exceptWin || other.closed) continue;
+    try {
+      other.gNotificationBox?.getNotificationWithValue(value)?.close();
+    } catch (error) {
+      console.error(
+        "[FloorpRemoteNotifications] failed to propagate close",
+        error,
+      );
+    }
   }
 }
 

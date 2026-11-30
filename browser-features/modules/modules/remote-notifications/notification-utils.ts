@@ -98,7 +98,7 @@ function validateTargeting(value: unknown): RemoteNotificationTargeting | null {
       const matchesDeclaredType = (v: unknown): boolean =>
         (condition.type === "bool" && typeof v === "boolean") ||
         (condition.type === "int" && typeof v === "number" &&
-          Number.isFinite(v as number)) ||
+          Number.isInteger(v as number)) ||
         (condition.type === "string" && typeof v === "string");
       if (
         condition.op === "in"
@@ -264,17 +264,13 @@ function inVersionRange(
 
 function localeMatches(target: string, locales: string[]): boolean {
   const wanted = target.toLowerCase();
-  const wantedLang = wanted.split("-")[0];
-  const wantedHasRegion = wanted.includes("-");
   return locales.some((locale) => {
     const actual = locale.toLowerCase();
-    if (actual === wanted) return true;
-    // A language-only campaign matches any region of that language.
-    if (!wantedHasRegion && actual.split("-")[0] === wanted) return true;
-    // A user who requested only the language matches region-specific
-    // campaigns; a different explicit region (pt-PT vs pt-BR) does not.
-    if (!actual.includes("-") && wantedLang === actual) return true;
-    return false;
+    // Match when either tag refines the other at a hyphen boundary:
+    // a pt campaign reaches pt-PT users and vice versa, zh-Hant reaches
+    // zh-Hant-TW, but pt-BR never reaches pt-PT.
+    return actual === wanted || actual.startsWith(`${wanted}-`) ||
+      wanted.startsWith(`${actual}-`);
   });
 }
 
