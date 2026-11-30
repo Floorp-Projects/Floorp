@@ -9,11 +9,13 @@ import {
   type TestCase,
 } from "../../../test/utils/test_harness.ts";
 
+/** Waits until the sidebar has rendered pending reactive updates. */
 const nextFrame = () =>
   new Promise<void>((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
   });
 
+/** Asserts that a shortcut is visible and has matching accessible text. */
 function assertDefaultVisible(id: string): void {
   const button = document.getElementById(id);
   assert(button, `${id} should be visible by default`);
@@ -28,6 +30,7 @@ function assertDefaultVisible(id: string): void {
   );
 }
 
+/** Verifies that missing visibility prefs keep every shortcut visible. */
 async function testDefaultButtonsVisible(): Promise<void> {
   const original = panelSidebarConfig();
   const {
@@ -48,6 +51,7 @@ async function testDefaultButtonsVisible(): Promise<void> {
   }
 }
 
+/** Verifies that shortcuts can be hidden and restored independently. */
 async function testButtonsCanBeHidden(): Promise<void> {
   const original = panelSidebarConfig();
   try {
@@ -89,6 +93,16 @@ async function testButtonsCanBeHidden(): Promise<void> {
       document.getElementById("panel-sidebar-passwords-icon"),
       "Passwords shortcut should reappear independently",
     );
+    assertEquals(
+      document.getElementById("panel-sidebar-addons-icon"),
+      null,
+      "Add-ons Manager shortcut should remain hidden",
+    );
+    assertEquals(
+      document.getElementById("panel-sidebar-preferences-icon"),
+      null,
+      "Firefox Settings shortcut should remain hidden",
+    );
     assert(
       document.getElementById("panel-sidebar-bottomButtonBox"),
       "bottom button container should reappear with a visible shortcut",
@@ -99,6 +113,7 @@ async function testButtonsCanBeHidden(): Promise<void> {
   }
 }
 
+/** Runs the panel sidebar built-in shortcut test cases. */
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     {
