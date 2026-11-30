@@ -7,6 +7,7 @@ import {
 import { Switch } from "@/components/common/switch.tsx";
 import { useTranslation } from "react-i18next";
 import { useFormContext } from "react-hook-form";
+import { Link } from "react-router-dom";
 import { InfoTip } from "@/components/common/infotip.tsx";
 import { ExternalLink } from "lucide-react";
 import { RestartModal } from "@/components/common/restart-modal.tsx";
@@ -155,12 +156,12 @@ export function BasicSettings() {
 
           <p className="text-sm text-base-content/70">
             {t("workspaces.panelSidebarVisibilityMoved")}{" "}
-            <a
-              href="#/features/sidebar"
+            <Link
+              to="/features/sidebar?setting=show-workspaces-sidebar"
               className="text-[var(--link-text-color)] underline"
             >
               {t("workspaces.panelSidebarVisibilityLink")}
-            </a>
+            </Link>
           </p>
         </CardContent>
       </Card>
