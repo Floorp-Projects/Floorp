@@ -16,6 +16,13 @@ import type {
 } from "../../../modules/modules/feature-host/AppMenuRegistry.sys.mts";
 import type { HubPanelMenuBootstrapModule } from "../../../modules/modules/feature-host/HubPanelMenuBootstrap.sys.mts";
 import {
+  HUB_PANEL_MENU_BUTTON_ID,
+  HUB_PANEL_MENU_LOCALIZATION_KEY,
+  HUB_PANEL_MENU_TRIGGER_ID,
+  type HubMenuWindow,
+  openHubTab,
+} from "#modules/modules/feature-host/HubPanelMenuCommand.ts";
+import {
   cancelHubMenuFocusClaim,
   mountOwnedHubPanelMenuView,
   observeHubMenuReadiness,
@@ -75,11 +82,13 @@ export class HubPanelMenu {
 
   #renderExperimental(request: AppMenuRenderRequest): AppMenuAcknowledgement {
     const key = this.#renderKey(request.owner);
-    const trigger = this.#window.document.getElementById("PanelUI-menu-button");
+    const trigger = this.#window.document.getElementById(
+      HUB_PANEL_MENU_TRIGGER_ID,
+    );
     if (!trigger) {
       this.#watchReadiness(
         key,
-        () => !!this.#window.document.getElementById("PanelUI-menu-button"),
+        () => !!this.#window.document.getElementById(HUB_PANEL_MENU_TRIGGER_ID),
       );
       return null;
     }
@@ -109,7 +118,7 @@ export class HubPanelMenu {
     if (menuOpen) {
       this.#watchReadiness(key, () => {
         const currentTrigger = this.#window.document.getElementById(
-          "PanelUI-menu-button",
+          HUB_PANEL_MENU_TRIGGER_ID,
         );
         return currentTrigger?.getAttribute("open") === "true" &&
           !!this.#parentElement && !!this.#settingsButton;
@@ -120,7 +129,7 @@ export class HubPanelMenu {
 
   #watchExperimentalTrigger(): void {
     const trigger = this.#window.document.getElementById(
-      "PanelUI-menu-button",
+      HUB_PANEL_MENU_TRIGGER_ID,
     );
     if (!trigger || trigger === this.#observedTrigger) return;
     this.#triggerObserver?.disconnect();
@@ -139,7 +148,7 @@ export class HubPanelMenu {
   #watchMenuButton(onOpen: () => void): void {
     const attach = (): boolean => {
       const button = this.#window.document.getElementById(
-        "PanelUI-menu-button",
+        HUB_PANEL_MENU_TRIGGER_ID,
       );
       if (!button) return false;
       this.#triggerObserver?.disconnect();
@@ -188,7 +197,9 @@ export class HubPanelMenu {
   }
 
   #renderLegacy(): void {
-    const button = this.#window.document.getElementById("PanelUI-menu-button");
+    const button = this.#window.document.getElementById(
+      HUB_PANEL_MENU_TRIGGER_ID,
+    );
     if (
       button?.getAttribute("open") !== "true" || this.#legacyRendered ||
       !this.#parentElement || !this.#settingsButton
@@ -200,8 +211,8 @@ export class HubPanelMenu {
       true,
       () => this.#openHubLegacy(),
       undefined,
-      "appMenu-floorp-hub-button",
-      "hub.menu.title",
+      HUB_PANEL_MENU_BUTTON_ID,
+      HUB_PANEL_MENU_LOCALIZATION_KEY,
     );
     this.#legacyRendered = true;
   }
@@ -218,7 +229,7 @@ export class HubPanelMenu {
   ): void {
     this.#removeOwned(key, "replacement");
     const trigger = this.#window.document.getElementById(
-      "PanelUI-menu-button",
+      HUB_PANEL_MENU_TRIGGER_ID,
     );
     const focusContext: HubPanelMenuFocusContext | undefined = trigger
       ? {
@@ -271,7 +282,7 @@ export class HubPanelMenu {
       }
     } else if (reason === "remove") {
       const trigger = this.#window.document.getElementById(
-        "PanelUI-menu-button",
+        HUB_PANEL_MENU_TRIGGER_ID,
       );
       if (trigger) cancelHubMenuFocusClaim(trigger);
     }
@@ -286,24 +297,8 @@ export class HubPanelMenu {
   }
 
   #openHubLegacy(): void {
-    const browserWindow = this.#window as Window & {
-      gBrowser: {
-        addTab: (
-          url: string,
-          options: Parameters<typeof window.gBrowser.addTab>[1],
-        ) => XULElement;
-        selectedTab: XULElement;
-      };
-      PanelUI?: { hide?(): void };
-    };
-    browserWindow.gBrowser.selectedTab = browserWindow.gBrowser.addTab(
-      "about:hub",
-      {
-        relatedToCurrent: true,
-        triggeringPrincipal: Services.scriptSecurityManager
-          .getSystemPrincipal(),
-      } as Parameters<typeof window.gBrowser.addTab>[1],
-    );
+    const browserWindow = this.#window as HubMenuWindow;
+    openHubTab(browserWindow);
     browserWindow.PanelUI?.hide?.();
   }
 

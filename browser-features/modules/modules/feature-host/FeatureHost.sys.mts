@@ -2,7 +2,7 @@
 
 import { M0_FIXTURES } from "./M0Fixtures.sys.mts";
 import { HUB_FIXTURES } from "./HubFixtures.sys.mts";
-import { HUB_PANEL_MENU_FIXTURES } from "./HubPanelMenuFixtures.sys.mts";
+import { HUB_PANEL_MENU_DEFINITION as hubPanelMenuDefinition } from "../../../packages/hub-panel-menu/catalog.ts";
 import {
   type AppMenuGenerationLease,
   type AppMenuHostClaim,
@@ -793,11 +793,9 @@ const M0_FEATURE_DEFINITION = snapshotFeatureDefinition({
 const M0_DEFINITION_FINGERPRINT = featureDefinitionFingerprint(
   M0_FEATURE_DEFINITION,
 );
-const HUB_PANEL_MENU_DEFINITION = snapshotFeatureDefinition({
-  featureId: HUB_PANEL_MENU_FEATURE_ID,
-  fixtures: HUB_PANEL_MENU_FIXTURES,
-  initialState: { version: "hub-menu-v1", enabled: true },
-});
+const HUB_PANEL_MENU_DEFINITION = snapshotFeatureDefinition(
+  hubPanelMenuDefinition,
+);
 const HUB_PANEL_MENU_DEFINITION_FINGERPRINT = featureDefinitionFingerprint(
   HUB_PANEL_MENU_DEFINITION,
 );

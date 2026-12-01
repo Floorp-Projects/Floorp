@@ -85,6 +85,13 @@ deno run -A tools/feature-package.ts verify \
   --package feature-package.json --policy local-policy.json
 ```
 
+For the HUB menu, pass `browser-features/packages/hub-panel-menu/v1.js.txt`
+or `v2.js.txt` as `--source`. Each file contains the exact classic JavaScript
+bytes used by the pinned catalog and the signed menu tests. Keep existing
+versions byte-for-byte intact so profiles can still verify and roll them back.
+The package registers the `open-hub` command. The browser owns the destination,
+window eligibility checks, and tab creation.
+
 The authoring metadata JSON contains exactly `featureId`, `version`,
 `releaseSequence`, and `compatibility`. The local policy JSON contains the exact
 trusted policy fields described above. `pack` writes only a newly created output

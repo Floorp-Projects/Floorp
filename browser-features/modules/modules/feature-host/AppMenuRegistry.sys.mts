@@ -1,13 +1,25 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { isEligibleFeatureWindow } from "./WindowIdentity.sys.mts";
-
-export const HUB_PANEL_MENU_FEATURE_ID = "hub-panel-menu";
-export const HUB_PANEL_MENU_BUTTON_ID = "appMenu-floorp-hub-button";
-export const HUB_PANEL_MENU_TRIGGER_ID = "PanelUI-menu-button";
-export const HUB_PANEL_MENU_SLOT = "afterSettings";
-export const HUB_PANEL_MENU_LOCALIZATION_KEY = "hub.menu.title";
-export const HUB_PANEL_MENU_URL = "about:hub";
+import {
+  HUB_PANEL_MENU_BUTTON_ID,
+  HUB_PANEL_MENU_COMMAND,
+  HUB_PANEL_MENU_FEATURE_ID,
+  HUB_PANEL_MENU_LOCALIZATION_KEY,
+  HUB_PANEL_MENU_SLOT,
+  HUB_PANEL_MENU_TRIGGER_ID,
+  HUB_PANEL_MENU_URL,
+  type HubMenuWindow,
+  openHubTab,
+} from "./HubPanelMenuCommand.ts";
+export {
+  HUB_PANEL_MENU_BUTTON_ID,
+  HUB_PANEL_MENU_FEATURE_ID,
+  HUB_PANEL_MENU_LOCALIZATION_KEY,
+  HUB_PANEL_MENU_SLOT,
+  HUB_PANEL_MENU_TRIGGER_ID,
+  HUB_PANEL_MENU_URL,
+};
 const DEFAULT_READY_TIMEOUT_MS = 2_000;
 const { setTimeout, clearTimeout } = ChromeUtils.importESModule(
   "resource://gre/modules/Timer.sys.mjs",
@@ -20,7 +32,7 @@ export interface AppMenuOwner {
 }
 
 export interface AppMenuDescriptor {
-  readonly command: "open-hub";
+  readonly command: typeof HUB_PANEL_MENU_COMMAND;
 }
 
 export interface AppMenuRenderRequest {
@@ -101,17 +113,6 @@ interface LeaseState {
   enabled: boolean;
   revoked: boolean;
   failure: Error | null;
-}
-
-interface BrowserWindow extends Window {
-  gBrowser: {
-    addTab(
-      url: typeof HUB_PANEL_MENU_URL,
-      options: { relatedToCurrent: true; triggeringPrincipal: nsIPrincipal },
-    ): XULElement;
-    selectedTab: XULElement;
-  };
-  PanelUI: { hide(): void };
 }
 
 function asError(value: unknown): Error {
@@ -219,9 +220,9 @@ export class AppMenuRegistry {
     if (
       typeof value !== "object" || value === null ||
       Array.isArray(value) || Object.keys(value).length !== 1 ||
-      (value as Record<string, unknown>).command !== "open-hub"
+      (value as Record<string, unknown>).command !== HUB_PANEL_MENU_COMMAND
     ) throw new Error("invalid app-menu descriptor");
-    state.descriptor = Object.freeze({ command: "open-hub" });
+    state.descriptor = Object.freeze({ command: HUB_PANEL_MENU_COMMAND });
   }
 
   async stageAndWait(
@@ -864,14 +865,10 @@ export class AppMenuRegistry {
       owner.featureId !== state.owner.featureId ||
       owner.hostEpoch !== state.owner.hostEpoch ||
       owner.generation !== state.owner.generation ||
-      state.descriptor?.command !== "open-hub"
+      state.descriptor?.command !== HUB_PANEL_MENU_COMMAND
     ) return false;
-    const browserWindow = entry.window as BrowserWindow;
-    const tab = browserWindow.gBrowser.addTab(HUB_PANEL_MENU_URL, {
-      relatedToCurrent: true,
-      triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
-    });
-    browserWindow.gBrowser.selectedTab = tab;
+    const browserWindow = entry.window as HubMenuWindow;
+    openHubTab(browserWindow);
     browserWindow.PanelUI.hide();
     return true;
   }
