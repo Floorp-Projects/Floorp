@@ -16,6 +16,7 @@ const LIGHT_THEME_ID = "firefox-compact-light@mozilla.org";
 const ALPENGLOW_THEME_ID = "firefox-alpenglow@mozilla.org";
 const DEFAULT_THEME_ID = "default-theme@mozilla.org";
 const MINIMUM_NORMAL_TEXT_CONTRAST = 4.5;
+const THEME_TEXT_COLOR = "--lwt-text-color";
 
 const { AddonManager } = ChromeUtils.importESModule(
   "resource://gre/modules/AddonManager.sys.mjs",
@@ -139,13 +140,13 @@ function readInfobarContrast(notification: InfobarTestNotification): {
   ratio: number;
 } {
   const style = requiredStyle(notification);
-  const color = parseRgbColor(style.color);
   const background = parseRgbColor(style.backgroundColor);
-  assert(color, `infobar text color is parseable: ${style.color}`);
   assert(
     background,
     `infobar background color is parseable: ${style.backgroundColor}`,
   );
+  const color = parseRgbColor(style.color, background);
+  assert(color, `infobar text color is parseable: ${style.color}`);
   return {
     color,
     background,
@@ -171,21 +172,42 @@ function assertReadableInfobar(
   return reading;
 }
 
+/** Exercise the fallback regardless of the active design's theme overrides. */
+function withFallbackTextColor(check: () => void): void {
+  const root = document.documentElement;
+  const originalValue = root.style.getPropertyValue(THEME_TEXT_COLOR);
+  const originalPriority = root.style.getPropertyPriority(THEME_TEXT_COLOR);
+  root.style.setProperty(THEME_TEXT_COLOR, "initial", "important");
+  try {
+    assert(
+      requiredStyle(root).getPropertyValue(THEME_TEXT_COLOR).trim() === "",
+      "lightweight theme text color is unset for the fallback check",
+    );
+    check();
+  } finally {
+    if (originalValue) {
+      root.style.setProperty(THEME_TEXT_COLOR, originalValue, originalPriority);
+    } else {
+      root.style.removeProperty(THEME_TEXT_COLOR);
+    }
+  }
+}
+
 async function testDarkThemeFallbackContrast(): Promise<void> {
   await withThemeState(async () => {
     await activateTheme(DARK_THEME_ID);
     await withInfobar((notification) => {
-      assert(
-        requiredStyle(document.documentElement).getPropertyValue(
-          "--lwt-text-color",
-        ).trim() === "",
-        "compact dark does not provide --lwt-text-color, so the fallback is exercised",
-      );
-      const reading = assertReadableInfobar(notification, "compact dark");
-      assert(
-        !colorsApproxEqual(reading.color, [34, 34, 34], 1),
-        "compact dark must not fall back to the old #222 text color",
-      );
+      assertReadableInfobar(notification, "compact dark");
+      withFallbackTextColor(() => {
+        const reading = assertReadableInfobar(
+          notification,
+          "compact dark fallback",
+        );
+        assert(
+          !colorsApproxEqual(reading.color, [34, 34, 34], 1),
+          "compact dark must not fall back to the old #222 text color",
+        );
+      });
     });
   });
 }
@@ -194,13 +216,10 @@ async function testLightThemeFallbackContrast(): Promise<void> {
   await withThemeState(async () => {
     await activateTheme(LIGHT_THEME_ID);
     await withInfobar((notification) => {
-      assert(
-        requiredStyle(document.documentElement).getPropertyValue(
-          "--lwt-text-color",
-        ).trim() === "",
-        "compact light does not provide --lwt-text-color, so the fallback is exercised",
-      );
       assertReadableInfobar(notification, "compact light");
+      withFallbackTextColor(() => {
+        assertReadableInfobar(notification, "compact light fallback");
+      });
     });
   });
 }
@@ -209,13 +228,14 @@ async function testAlpenglowKeepsThemeTextColor(): Promise<void> {
   await withThemeState(async () => {
     await activateTheme(ALPENGLOW_THEME_ID);
     await withInfobar((notification) => {
+      const reading = assertReadableInfobar(notification, "Alpenglow");
       const lwtColor = parseRgbColor(
         requiredStyle(document.documentElement).getPropertyValue(
-          "--lwt-text-color",
+          THEME_TEXT_COLOR,
         ),
+        reading.background,
       );
       assert(lwtColor, "Alpenglow provides --lwt-text-color");
-      const reading = assertReadableInfobar(notification, "Alpenglow");
       assert(
         colorsApproxEqual(reading.color, lwtColor, 1),
         `Alpenglow infobar text should keep the lightweight theme color ` +
@@ -228,11 +248,11 @@ async function testAlpenglowKeepsThemeTextColor(): Promise<void> {
 export async function runAllTests(): Promise<void> {
   await runTests("infobar-contrast", [
     {
-      name: "compact dark fallback meets normal-text contrast",
+      name: "compact dark and its fallback meet normal-text contrast",
       fn: testDarkThemeFallbackContrast,
     },
     {
-      name: "compact light fallback meets normal-text contrast",
+      name: "compact light and its fallback meet normal-text contrast",
       fn: testLightThemeFallbackContrast,
     },
     {

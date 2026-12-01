@@ -604,6 +604,28 @@ function testSignedSrgbChannels(): void {
   );
 }
 
+/** Check exact compositing for translucent text on a dark infobar. */
+function testTranslucentColorsUseBackdrop(): void {
+  const backdrop: RgbTuple = [66, 65, 77];
+  const expected: RgbTuple = [226, 226, 228];
+  const rgba = parseRgbColor("rgba(255, 255, 255, 0.847)", backdrop);
+  assert(
+    rgba !== null && colorsApproxEqual(rgba, expected, 0),
+    "translucent rgba text should blend against the supplied backdrop",
+  );
+  const srgb = parseRgbColor("color(srgb 1 1 1 / 0.847)", backdrop);
+  assert(
+    srgb !== null && colorsApproxEqual(srgb, expected, 0),
+    "translucent sRGB text should blend against the supplied backdrop",
+  );
+  const defaultBackdrop = parseRgbColor("rgba(0, 0, 0, 0.847)");
+  assert(
+    defaultBackdrop !== null &&
+      colorsApproxEqual(defaultBackdrop, [39, 39, 39], 0),
+    "the default backdrop should remain white",
+  );
+}
+
 async function testDesignMatrix(): Promise<void> {
   captureOriginalDarkPref();
 
@@ -683,6 +705,10 @@ async function testCurrentStateSharesOneSurface(): Promise<void> {
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     { name: "signed sRGB channels are clamped", fn: testSignedSrgbChannels },
+    {
+      name: "translucent colors blend against their backdrop",
+      fn: testTranslucentColorsUseBackdrop,
+    },
     {
       name: "current state shares one surface color",
       fn: testCurrentStateSharesOneSurface,

@@ -4,11 +4,14 @@ import type { RgbTuple } from "./types.ts";
 
 /**
  * Parse a CSS color string into an `[r, g, b]` tuple. Supports `rgb(...)`,
- * `rgba(...)` (alpha composited over an opaque white background), and
+ * `rgba(...)` (alpha composited over the supplied backdrop, white by default),
  * `#rgb` / `#rrggbb` hex, and Gecko's computed `color(srgb ...)`.
  * Returns `null` for transparent / unparseable.
  */
-export function parseRgbColor(raw: string): RgbTuple | null {
+export function parseRgbColor(
+  raw: string,
+  backdrop: RgbTuple = [255, 255, 255],
+): RgbTuple | null {
   const value = raw.trim().toLowerCase();
   if (value === "" || value === "transparent" || value === "rgba(0, 0, 0, 0)") {
     return null;
@@ -40,14 +43,7 @@ export function parseRgbColor(raw: string): RgbTuple | null {
     const g = Math.round(parseFloat(rgbMatch[2]));
     const b = Math.round(parseFloat(rgbMatch[3]));
     const a = rgbMatch[4] !== undefined ? parseFloat(rgbMatch[4]) : 1;
-    if (a <= 0) return null;
-    if (a >= 1) return [r, g, b];
-    // Composite over opaque white to get a comparable opaque color.
-    return [
-      Math.round(r * a + 255 * (1 - a)),
-      Math.round(g * a + 255 * (1 - a)),
-      Math.round(b * a + 255 * (1 - a)),
-    ];
+    return compositeColor([r, g, b], a, backdrop);
   }
 
   // Gecko can serialize computed colors as color(srgb r g b).
@@ -59,17 +55,25 @@ export function parseRgbColor(raw: string): RgbTuple | null {
     const channel = (index: number) =>
       Math.round(Math.min(1, Math.max(0, parseFloat(srgbMatch[index]))) * 255);
     const a = srgbMatch[4] === undefined ? 1 : parseFloat(srgbMatch[4]);
-    if (a <= 0) return null;
-    const r = channel(1), g = channel(2), b = channel(3);
-    if (a >= 1) return [r, g, b];
-    return [
-      Math.round(r * a + 255 * (1 - a)),
-      Math.round(g * a + 255 * (1 - a)),
-      Math.round(b * a + 255 * (1 - a)),
-    ];
+    return compositeColor([channel(1), channel(2), channel(3)], a, backdrop);
   }
 
   return null;
+}
+
+/** Blend a color over an opaque backdrop, or return null at zero alpha. */
+function compositeColor(
+  color: RgbTuple,
+  alpha: number,
+  backdrop: RgbTuple,
+): RgbTuple | null {
+  if (alpha <= 0) return null;
+  if (alpha >= 1) return color;
+  return [
+    Math.round(color[0] * alpha + backdrop[0] * (1 - alpha)),
+    Math.round(color[1] * alpha + backdrop[1] * (1 - alpha)),
+    Math.round(color[2] * alpha + backdrop[2] * (1 - alpha)),
+  ];
 }
 
 /** True when each channel of `a` and `b` is within `tolerance`. */
