@@ -8,6 +8,7 @@ import {
   isFloating,
   isFloatingDragging,
   isPanelSidebarEnabled,
+  isPanelSidebarVisible,
   panelSidebarConfig,
   selectedPanelId,
   setIsFloatingDragging,
@@ -82,12 +83,29 @@ export class PanelSidebarFloating {
       });
     };
 
+    const exec3 = () => {
+      createEffect(() => {
+        const panelId = selectedPanelId();
+        if (!panelId || !isFloating() || !isPanelSidebarEnabled()) return;
+        requestAnimationFrame(() => {
+          if (
+            selectedPanelId() === panelId && isFloating() &&
+            isPanelSidebarEnabled()
+          ) {
+            this.applyStoredPositionToSidebarBox();
+          }
+        });
+      });
+    };
+
     if (owner) {
       runWithOwner(owner, exec1);
       runWithOwner(owner, exec2);
+      runWithOwner(owner, exec3);
     } else {
       createRoot(exec1);
       createRoot(exec2);
+      createRoot(exec3);
     }
   }
 
@@ -140,7 +158,10 @@ export class PanelSidebarFloating {
 
     this.resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        if (entry.target.id !== this.parentHeightTargetId || !isFloating()) {
+        if (
+          entry.target.id !== this.parentHeightTargetId || !isFloating() ||
+          !isPanelSidebarVisible()
+        ) {
           continue;
         }
         if (!this.userResizedHeight) {

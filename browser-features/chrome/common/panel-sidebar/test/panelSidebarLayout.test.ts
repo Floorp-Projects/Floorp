@@ -732,6 +732,73 @@ async function testFloatingVerticalResizeKeepsClampedStoredPosition(): Promise<
 }
 
 /**
+ * Verifies that the right-side default position is recalculated from the
+ * reopened panel width when the browser was resized while the panel was closed.
+ */
+async function testFloatingDefaultPositionRecalculatesAfterClosedResize(): Promise<
+  void
+> {
+  const originalOuterWidth = window.outerWidth;
+  const originalOuterHeight = window.outerHeight;
+  const wasMaximized =
+    document.documentElement.getAttribute("sizemode") === "maximized";
+
+  try {
+    await withPanel(async () => {
+      const controller = PanelNavigator.gPanelSidebar!;
+      setPanelSidebarConfig((config) => {
+        const next = {
+          ...config,
+          position_start: false,
+          floatingHeight: 300,
+        };
+        delete next.floatingWidth;
+        delete next.floatingPositionLeft;
+        delete next.floatingPositionTop;
+        return next;
+      });
+      setIsFloating(true);
+      await nextFrame();
+
+      setPanelSidebarData((panels) =>
+        panels.map((panel) =>
+          panel.id === testPanelId ? { ...panel, width: 600 } : panel
+        )
+      );
+      controller.closePanel();
+      await nextFrame();
+
+      const narrowOuterWidth = Math.max(
+        600,
+        Math.floor(originalOuterWidth * 0.65),
+      );
+      window.resizeTo(narrowOuterWidth, originalOuterHeight);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await nextFrame();
+
+      controller.changePanel(testPanelId);
+      await nextFrame();
+
+      const panel = element("panel-sidebar-box").getBoundingClientRect();
+      const browser = element("browser").getBoundingClientRect();
+      assertApprox(panel.width, 600, 1, "reopened panel should use its width");
+      assert(
+        panel.right <= browser.right + 1,
+        "default right-side floating position should be recalculated after reopening",
+      );
+    });
+  } finally {
+    if (wasMaximized) {
+      window.maximize();
+    } else {
+      window.resizeTo(originalOuterWidth, originalOuterHeight);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await nextFrame();
+  }
+}
+
+/**
  * Verifies that narrowing the browser window clamps the visible floating
  * position without rewriting the stored position, including across close/reopen.
  */
@@ -887,6 +954,11 @@ export async function runAllTests(): Promise<void> {
     {
       name: "bottom-only floating resize preserves a clamped stored position",
       fn: testFloatingVerticalResizeKeepsClampedStoredPosition,
+    },
+    {
+      name:
+        "right-side floating position recalculates after resizing while closed",
+      fn: testFloatingDefaultPositionRecalculatesAfterClosedResize,
     },
     {
       name: "window shrinking clamps floating position across close and reopen",
