@@ -2,6 +2,7 @@
 // @colocated-env browser
 
 import { assert, runTests } from "../../../test/utils/test_harness.ts";
+import { colorsApproxEqual, parseRgbColor } from "./color-helpers.ts";
 import type {
   InfobarTestAddonManager,
   InfobarTestBrowser,
@@ -19,31 +20,6 @@ const MINIMUM_NORMAL_TEXT_CONTRAST = 4.5;
 const { AddonManager } = ChromeUtils.importESModule(
   "resource://gre/modules/AddonManager.sys.mjs",
 ) as { AddonManager: InfobarTestAddonManager };
-
-/** Parse Gecko's computed rgb/rgba color into opaque RGB channels. */
-function parseRgbColor(raw: string): RgbTuple | null {
-  const value = raw.trim().toLowerCase();
-  if (value === "" || value === "transparent" || value === "rgba(0, 0, 0, 0)") {
-    return null;
-  }
-  const match = value.match(
-    /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)$/,
-  );
-  if (!match) return null;
-  const alpha = match[4] === undefined ? 1 : parseFloat(match[4]);
-  if (alpha <= 0) return null;
-  const channels: RgbTuple = [
-    Math.round(parseFloat(match[1])),
-    Math.round(parseFloat(match[2])),
-    Math.round(parseFloat(match[3])),
-  ];
-  if (alpha >= 1) return channels;
-  return [
-    Math.round(channels[0] * alpha + 255 * (1 - alpha)),
-    Math.round(channels[1] * alpha + 255 * (1 - alpha)),
-    Math.round(channels[2] * alpha + 255 * (1 - alpha)),
-  ];
-}
 
 /** Calculate the WCAG relative luminance of an RGB color. */
 function relativeLuminance([r, g, b]: RgbTuple): number {
@@ -63,16 +39,6 @@ function contrastRatio(foreground: RgbTuple, background: RgbTuple): number {
   const lighter = Math.max(foregroundLuminance, backgroundLuminance);
   const darker = Math.min(foregroundLuminance, backgroundLuminance);
   return (lighter + 0.05) / (darker + 0.05);
-}
-
-function colorsClose(
-  actual: RgbTuple,
-  expected: RgbTuple,
-  tolerance: number,
-): boolean {
-  return actual.every((channel, index) =>
-    Math.abs(channel - expected[index]!) <= tolerance
-  );
 }
 
 /** Wait for theme and style changes to reach the painted frame. */
@@ -217,7 +183,7 @@ async function testDarkThemeFallbackContrast(): Promise<void> {
       );
       const reading = assertReadableInfobar(notification, "compact dark");
       assert(
-        !colorsClose(reading.color, [34, 34, 34], 1),
+        !colorsApproxEqual(reading.color, [34, 34, 34], 1),
         "compact dark must not fall back to the old #222 text color",
       );
     });
@@ -251,7 +217,7 @@ async function testAlpenglowKeepsThemeTextColor(): Promise<void> {
       assert(lwtColor, "Alpenglow provides --lwt-text-color");
       const reading = assertReadableInfobar(notification, "Alpenglow");
       assert(
-        colorsClose(reading.color, lwtColor, 1),
+        colorsApproxEqual(reading.color, lwtColor, 1),
         `Alpenglow infobar text should keep the lightweight theme color ` +
           `(theme ${lwtColor.join(",")}, infobar ${reading.color.join(",")})`,
       );
