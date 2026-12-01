@@ -76,7 +76,7 @@ async function testHorizontalTabsWithSplit(): Promise<void> {
     }
     const group = browser.addTabGroup([tabs[14], tabs[15]], {
       label: "width regression",
-    });
+    }) as XULElement & { collapsed: boolean };
     browser.addTabSplitView([tabs[10], tabs[11]], { insertBefore: tabs[10] });
     browser.selectedTab = tabs[10];
     const toolbar = document.getElementById("TabsToolbar")!;
@@ -123,6 +123,24 @@ async function testHorizontalTabsWithSplit(): Promise<void> {
       assert(
         group.contains(tabs[14]) && group.contains(tabs[15]),
         "ordinary group remains intact",
+      );
+      const groupTabs = [tabs[14], tabs[15]];
+      group.collapsed = true;
+      await waitFor(
+        () => groupTabs.every((tab) => tab.getBoundingClientRect().width < 1),
+        `collapsed group members take no width with a split at ${width}px`,
+      );
+      assert(
+        Math.abs(tabs[8].getBoundingClientRect().width - width) < 1,
+        "collapsing a group does not change the ordinary tab minimum",
+      );
+      group.collapsed = false;
+      await waitFor(
+        () =>
+          groupTabs.every((tab) =>
+            Math.abs(tab.getBoundingClientRect().width - width) < 1
+          ),
+        `reopened group members retain their ${width}px width`,
       );
       for (let i = 0; i < 2; i++) {
         assert(
