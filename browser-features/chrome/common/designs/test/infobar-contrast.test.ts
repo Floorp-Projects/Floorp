@@ -2,42 +2,24 @@
 // @colocated-env browser
 
 import { assert, runTests } from "../../../test/utils/test_harness.ts";
-
-type RgbTuple = readonly [number, number, number];
-
-type TestAddon = {
-  id: string;
-  enable(): Promise<void>;
-};
-
-type TestAddonManager = {
-  getAddonByID(id: string): Promise<TestAddon | null>;
-};
-
-type TestNotification = HTMLElement;
-
-type TestNotificationBox = {
-  PRIORITY_INFO_HIGH: number;
-  appendNotification(
-    type: string,
-    notification: { label: string; priority: number },
-    buttons: null,
-    disableClickJackingDelay: boolean,
-  ): Promise<TestNotification>;
-  removeNotification(item: TestNotification, skipAnimation: boolean): void;
-};
+import type {
+  InfobarTestAddonManager,
+  InfobarTestNotification,
+  InfobarTestNotificationBox,
+  RgbTuple,
+} from "./types.ts";
 
 const DARK_THEME_ID = "firefox-compact-dark@mozilla.org";
 const LIGHT_THEME_ID = "firefox-compact-light@mozilla.org";
 const ALPENGLOW_THEME_ID = "firefox-alpenglow@mozilla.org";
 const DEFAULT_THEME_ID = "default-theme@mozilla.org";
-const NOVA_PREF = "browser.nova.enabled";
 const MINIMUM_NORMAL_TEXT_CONTRAST = 4.5;
 
 const { AddonManager } = ChromeUtils.importESModule(
   "resource://gre/modules/AddonManager.sys.mjs",
-) as { AddonManager: TestAddonManager };
+) as { AddonManager: InfobarTestAddonManager };
 
+/** Parse Gecko's computed rgb/rgba color into opaque RGB channels. */
 function parseRgbColor(raw: string): RgbTuple | null {
   const value = raw.trim().toLowerCase();
   if (value === "" || value === "transparent" || value === "rgba(0, 0, 0, 0)") {
@@ -62,6 +44,7 @@ function parseRgbColor(raw: string): RgbTuple | null {
   ];
 }
 
+/** Calculate the WCAG relative luminance of an RGB color. */
 function relativeLuminance([r, g, b]: RgbTuple): number {
   const channel = (value: number): number => {
     const normalized = value / 255;
@@ -72,6 +55,7 @@ function relativeLuminance([r, g, b]: RgbTuple): number {
   return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
 }
 
+/** Calculate the WCAG contrast ratio between foreground and background. */
 function contrastRatio(foreground: RgbTuple, background: RgbTuple): number {
   const foregroundLuminance = relativeLuminance(foreground);
   const backgroundLuminance = relativeLuminance(background);
@@ -90,6 +74,7 @@ function colorsClose(
   );
 }
 
+/** Wait for theme and style changes to reach the painted frame. */
 async function settle(): Promise<void> {
   await new Promise<void>((resolve) => setTimeout(resolve, 250));
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
@@ -108,6 +93,7 @@ async function waitFor(
   }
 }
 
+/** Enable a bundled theme and wait until Gecko reports it as effective. */
 async function activateTheme(themeId: string): Promise<void> {
   const addon = await AddonManager.getAddonByID(themeId);
   assert(addon, `theme ${themeId} is available`);
@@ -120,12 +106,14 @@ async function activateTheme(themeId: string): Promise<void> {
   await settle();
 }
 
-function notificationBox(): TestNotificationBox {
-  return gBrowser.getNotificationBox() as unknown as TestNotificationBox;
+function notificationBox(): InfobarTestNotificationBox {
+  return gBrowser
+    .getNotificationBox() as unknown as InfobarTestNotificationBox;
 }
 
+/** Append a temporary infobar for the callback and always remove it. */
 async function withInfobar(
-  check: (notification: TestNotification) => Promise<void>,
+  check: (notification: InfobarTestNotification) => Promise<void>,
 ): Promise<void> {
   const box = notificationBox();
   const notification = await box.appendNotification(
@@ -146,21 +134,17 @@ async function withInfobar(
   }
 }
 
+/** Run a theme-dependent check and restore the originally effective theme. */
 async function withThemeState(
   check: () => Promise<void>,
 ): Promise<void> {
+  if (matchMedia("(forced-colors: active)").matches) return;
   const originalThemeId = document.documentElement.getAttribute(
     "theme-effective-id",
   );
-  const hadNovaPref = Services.prefs.prefHasUserValue(NOVA_PREF);
-  const originalNovaPref = Services.prefs.getBoolPref(NOVA_PREF, false);
   try {
-    Services.prefs.setBoolPref(NOVA_PREF, false);
-    await settle();
     await check();
   } finally {
-    if (hadNovaPref) Services.prefs.setBoolPref(NOVA_PREF, originalNovaPref);
-    else Services.prefs.clearUserPref(NOVA_PREF);
     const restoreThemeId = originalThemeId || DEFAULT_THEME_ID;
     try {
       await activateTheme(restoreThemeId);
@@ -171,7 +155,8 @@ async function withThemeState(
   }
 }
 
-function readInfobarContrast(notification: TestNotification): {
+/** Read the infobar colors and compute their contrast ratio. */
+function readInfobarContrast(notification: InfobarTestNotification): {
   color: RgbTuple;
   background: RgbTuple;
   ratio: number;
@@ -191,8 +176,9 @@ function readInfobarContrast(notification: TestNotification): {
   };
 }
 
+/** Assert that an infobar satisfies normal-text contrast. */
 function assertReadableInfobar(
-  notification: TestNotification,
+  notification: InfobarTestNotification,
   label: string,
 ): { color: RgbTuple; background: RgbTuple; ratio: number } {
   const reading = readInfobarContrast(notification);

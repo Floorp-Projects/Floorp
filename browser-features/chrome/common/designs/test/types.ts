@@ -22,3 +22,30 @@ export type MenuIconPopup = Element & {
   ): void;
   hidePopup(): void;
 };
+
+export type RgbTuple = readonly [number, number, number];
+
+export type InfobarTestAddon = {
+  id: string;
+  enable(): Promise<void>;
+};
+
+export type InfobarTestAddonManager = {
+  getAddonByID(id: string): Promise<InfobarTestAddon | null>;
+};
+
+export type InfobarTestNotification = HTMLElement;
+
+export type InfobarTestNotificationBox = {
+  PRIORITY_INFO_HIGH: number;
+  appendNotification(
+    type: string,
+    notification: { label: string; priority: number },
+    buttons: null,
+    disableClickJackingDelay: boolean,
+  ): Promise<InfobarTestNotification>;
+  removeNotification(
+    item: InfobarTestNotification,
+    skipAnimation: boolean,
+  ): void;
+};
