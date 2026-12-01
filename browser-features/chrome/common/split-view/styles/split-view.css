@@ -763,6 +763,15 @@
   min-width: var(--floorp-tab-min-width) !important;
 }
 
+/* Gecko collapses non-active group members by setting their width to zero.
+ * Preserve that state even while another part of the tab strip uses Split View. */
+#TabsToolbar[splitview-multibar]
+  #tabbrowser-tabs:not([orient="vertical"])
+  tab-group[collapsed]
+  > .tabbrowser-tab:not([pinned]):not([data-floorp-split-tab]):not([visuallyselected], [multiselected]) {
+  min-width: 0 !important;
+}
+
 /* Stack members stay collapsed to the chip even while a split view exists;
  * the selector above would otherwise force each hidden member to the full
  * configured minimum width. */
