@@ -15,8 +15,8 @@ git diff --quiet HEAD -- || { echo "Runtime checkout is not clean" >&2; exit 1; 
 for patch in .github/patches/upstream/*.patch; do
   git apply --ignore-space-change --ignore-whitespace "$patch"
 done
-# The instrumented Runtime must finish teardown after dumping refcounts.
-refcount_patch="$FLOORP/.github/patches/floorp-runtime/common/refcount-logging-shutdown.patch"
+# Keep C++ and Rust refcount logging in sync and finish teardown after dumping.
+refcount_patch="$FLOORP/.github/patches/floorp-runtime/common/refcount-logging.patch"
 git apply --check "$refcount_patch"
 git apply "$refcount_patch"
 GITHUB_WORKSPACE="$PWD" bash .github/workflows/scripts/setup-floorp.sh linux x86_64 false false "" "" "$BUILD_DATE"

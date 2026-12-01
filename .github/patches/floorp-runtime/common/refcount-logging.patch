@@ -1,0 +1,104 @@
+diff --git a/toolkit/library/rust/gkrust-features.mozbuild b/toolkit/library/rust/gkrust-features.mozbuild
+--- a/toolkit/library/rust/gkrust-features.mozbuild
++++ b/toolkit/library/rust/gkrust-features.mozbuild
+@@ -7,10 +7,10 @@
+ ]
+
+ if CONFIG["MOZ_DEBUG"]:
+-    gkrust_features += [
+-        "gecko_debug",
+-        "gecko_refcount_logging",
+-    ]
++    gkrust_features += ["gecko_debug"]
++
++if CONFIG["NS_BUILD_REFCNT_LOGGING"]:
++    gkrust_features += ["gecko_refcount_logging"]
+
+ if CONFIG["MOZ_TSAN"]:
+     gkrust_features += ["thread_sanitizer"]
+diff --git a/toolkit/library/rust/shared/Cargo.toml b/toolkit/library/rust/shared/Cargo.toml
+--- a/toolkit/library/rust/shared/Cargo.toml
++++ b/toolkit/library/rust/shared/Cargo.toml
+@@ -158,7 +158,11 @@
+ cubeb_coreaudio_rust = ["cubeb-sys", "cubeb-coreaudio"]
+ cubeb_pulse_rust = ["cubeb-sys", "cubeb-pulse"]
+ gecko_debug = ["geckoservo/gecko_debug", "nsstring/gecko_debug"]
+-gecko_refcount_logging = ["geckoservo/gecko_refcount_logging", "xpcom/gecko_refcount_logging"]
++gecko_refcount_logging = [
++    "geckoservo/gecko_refcount_logging",
++    "nsstring/gecko_refcount_logging",
++    "xpcom/gecko_refcount_logging",
++]
+ simd-accel = ["encoding_glue/simd-accel", "jsrust_shared/simd-accel"]
+ moz_places = ["bookmark_sync"]
+ spidermonkey_rust = []
+diff --git a/toolkit/moz.configure b/toolkit/moz.configure
+--- a/toolkit/moz.configure
++++ b/toolkit/moz.configure
+@@ -3647,6 +3647,7 @@
+     help="{Enable|Disable} logging of refcounts",
+ )
+
++set_config("NS_BUILD_REFCNT_LOGGING", True, when="--enable-logrefcnt")
+ set_define("NS_BUILD_REFCNT_LOGGING", True, when="--enable-logrefcnt")
+
+
+diff --git a/xpcom/rust/nsstring/Cargo.toml b/xpcom/rust/nsstring/Cargo.toml
+--- a/xpcom/rust/nsstring/Cargo.toml
++++ b/xpcom/rust/nsstring/Cargo.toml
+@@ -8,6 +8,7 @@
+
+ [features]
+ gecko_debug = []
++gecko_refcount_logging = []
+
+ [dependencies]
+ bitflags = "2"
+diff --git a/xpcom/rust/nsstring/src/lib.rs b/xpcom/rust/nsstring/src/lib.rs
+--- a/xpcom/rust/nsstring/src/lib.rs
++++ b/xpcom/rust/nsstring/src/lib.rs
+@@ -1301,12 +1301,12 @@
+     }
+ }
+
+-#[cfg(not(feature = "gecko_debug"))]
++#[cfg(not(any(feature = "gecko_debug", feature = "gecko_refcount_logging")))]
+ #[allow(non_snake_case)]
+ unsafe fn Gecko_IncrementStringAdoptCount(_: *mut c_void) {}
+
+ extern "C" {
+-    #[cfg(feature = "gecko_debug")]
++    #[cfg(any(feature = "gecko_debug", feature = "gecko_refcount_logging"))]
+     fn Gecko_IncrementStringAdoptCount(data: *mut c_void);
+
+     // Gecko implementation in nsSubstring.cpp
+diff --git a/xpcom/string/RustStringAPI.cpp b/xpcom/string/RustStringAPI.cpp
+--- a/xpcom/string/RustStringAPI.cpp
++++ b/xpcom/string/RustStringAPI.cpp
+@@ -10,9 +10,9 @@
+ // Provide rust bindings to the nsA[C]String types
+ extern "C" {
+
+-// This is a no-op on release, so we ifdef it out such that using it in release
+-// results in a linker error.
+-#ifdef DEBUG
++// Rust and C++ must count both ends of ownership transfers whenever
++// refcount logging is enabled, including optimized builds.
++#if defined(NS_BUILD_REFCNT_LOGGING) || defined(DEBUG)
+ void Gecko_IncrementStringAdoptCount(void* aData) {
+   MOZ_LOG_CTOR(aData, "StringAdopt", 1);
+ }
+diff --git a/xpcom/base/nsTraceRefcnt.cpp b/xpcom/base/nsTraceRefcnt.cpp
+--- a/xpcom/base/nsTraceRefcnt.cpp
++++ b/xpcom/base/nsTraceRefcnt.cpp
+@@ -884,7 +884,10 @@ void LogTerm() {
+     if (gInitialized) {
+       nsTraceRefcnt::DumpStatistics();
+       nsTraceRefcnt::ResetStatistics();
+     }
++    // Reporting is complete. Late static destructors can run after the log
++    // mutex has been destroyed and must not attempt to acquire it.
++    gLogging = NoLogging;
+     nsTraceRefcnt::Shutdown();
+     nsTraceRefcnt::SetActivityIsLegal(false);
+     gActivityTLS = BAD_TLS_INDEX;
