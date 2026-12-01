@@ -100,6 +100,8 @@ def commands(cohorts, support, python, product, output, batch_size):
                 # Match Mozilla's empty add-on discovery response in the test profile.
                 "--setpref", "extensions.getAddons.langpacks.url=data:;base64,eyJyZXN1bHRzIjpbXX0%3D",
                 "--setpref", "floorp.notifications.enabled=false",
+                # The optimized build must finish shutdown to write the parent leak total.
+                "--setpref", "toolkit.shutdown.fastShutdownStage=0",
                 "--log-raw", str(output / f"{label}.jsonl"),
                 "--log-tbpl", str(output / f"{label}.tbpl"),
             ]

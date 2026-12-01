@@ -55,7 +55,8 @@ class TestProductCohort(TestCase):
                 self.assertEqual(
                     [value for option, value in zip(argv, argv[1:]) if option == "--setpref"],
                     ["extensions.getAddons.langpacks.url=data:;base64,eyJyZXN1bHRzIjpbXX0%3D",
-                     "floorp.notifications.enabled=false"],
+                     "floorp.notifications.enabled=false",
+                     "toolkit.shutdown.fastShutdownStage=0"],
                 )
             self.assertNotIn("--timeout", job["argv"])
             self.assertEqual(job["argv"][1], str(self.support / "mochitest/runtests.py"))

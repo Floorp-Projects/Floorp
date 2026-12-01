@@ -86,6 +86,8 @@ required. Three jobs run in order, so no single job exceeds the hosted limit:
    its non-local connection restriction. When an icon is unavailable locally,
    sidebar panels use the built-in globe and new-tab shortcuts use their
    title's first letter under that restriction.
+   The profile requests full shutdown so the optimized browser can write its
+   parent-process leak total before exiting.
 
 The assemble and test jobs download artifacts by the IDs returned by their
 producer jobs. A failed-job rerun can reuse artifacts from successful jobs in
