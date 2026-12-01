@@ -97,6 +97,9 @@ def commands(cohorts, support, python, product, output, batch_size):
                 "--certificate-path", str(support / "certs"),
                 "--extra-profile-file", str(support / "bin/plugins"),
                 "--testing-modules-dir", str(support / "modules"),
+                # Match Mozilla's empty add-on discovery response in the test profile.
+                "--setpref", "extensions.getAddons.langpacks.url=data:;base64,eyJyZXN1bHRzIjpbXX0%3D",
+                "--setpref", "floorp.notifications.enabled=false",
                 "--log-raw", str(output / f"{label}.jsonl"),
                 "--log-tbpl", str(output / f"{label}.tbpl"),
             ]

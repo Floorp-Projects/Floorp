@@ -51,7 +51,12 @@ class TestProductCohort(TestCase):
         self.assertFalse((self.root / "evidence").exists())
         for job in jobs:
             self.assertIn(str(self.product), job["argv"])
-            self.assertNotIn("--setpref", job["argv"])
+            for argv in (job["argv"], job["discovery_argv"]):
+                self.assertEqual(
+                    [value for option, value in zip(argv, argv[1:]) if option == "--setpref"],
+                    ["extensions.getAddons.langpacks.url=data:;base64,eyJyZXN1bHRzIjpbXX0%3D",
+                     "floorp.notifications.enabled=false"],
+                )
             self.assertNotIn("--timeout", job["argv"])
             self.assertEqual(job["argv"][1], str(self.support / "mochitest/runtests.py"))
             self.assertEqual(job["argv"][-len(job["cases"]):], job["cases"])

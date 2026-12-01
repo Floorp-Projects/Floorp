@@ -80,6 +80,11 @@ required. Three jobs run in order, so no single job exceeds the hosted limit:
    disabled non-local connections; explicit manifest URL overrides remain
    available for local test fixtures.
 
+   Each temporary mochitest profile receives an empty language-pack catalog
+   through a data URL and disables Floorp's remote notification feed. This
+   isolates startup requests from the network while the stock harness enforces
+   its non-local connection restriction.
+
 The verdict is PASS only when all 289 originals end with an expected pass and
 every batch exits zero with `suite_end`, no unexpected subtest, crash, leakcheck
 failure (the stock mozlog rule: missing totals, or bytes above the harness
