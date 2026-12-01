@@ -61,6 +61,7 @@ export function parseRgbColor(
   return null;
 }
 
+/** Blend a color over an opaque backdrop, or return null at zero alpha. */
 function compositeColor(
   color: RgbTuple,
   alpha: number,
