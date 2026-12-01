@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assertEquals, assertThrows } from "@std/assert";
+import { join, resolve } from "@std/path";
 import {
   assertHubPanelMenuM3eRestartJournal,
   resolveHubPanelMenuM3eSelectedCachePath,
@@ -11,9 +12,17 @@ Deno.test("restart mutation resolves only a unique exact selected digest beneath
   const id = "12345678-1234-1234-1234-123456789abc";
   const entry = { type: "file", path: `${digest}.json`, sha256: digest };
   const snapshot = { cache: { entries: [entry] } };
+  const profile = resolve("owned", "C");
   assertEquals(
-    resolveHubPanelMenuM3eSelectedCachePath("/owned/C", id, snapshot, digest),
-    `/owned/C/floorp-signed-package-cache-v1/tests/${id}/hub-panel-menu/${digest}.json`,
+    resolveHubPanelMenuM3eSelectedCachePath(profile, id, snapshot, digest),
+    join(
+      profile,
+      "floorp-signed-package-cache-v1",
+      "tests",
+      id,
+      "hub-panel-menu",
+      entry.path,
+    ),
   );
   for (
     const path of [
@@ -25,14 +34,14 @@ Deno.test("restart mutation resolves only a unique exact selected digest beneath
     ]
   ) {
     assertThrows(() =>
-      resolveHubPanelMenuM3eSelectedCachePath("/owned/C", id, {
+      resolveHubPanelMenuM3eSelectedCachePath(profile, id, {
         cache: { entries: [{ ...entry, path }] },
       }, digest)
     );
   }
   for (const entries of [[], [entry, entry], [{ ...entry, sha256: "other" }]]) {
     assertThrows(() =>
-      resolveHubPanelMenuM3eSelectedCachePath("/owned/C", id, {
+      resolveHubPanelMenuM3eSelectedCachePath(profile, id, {
         cache: { entries },
       }, digest)
     );
@@ -42,7 +51,7 @@ Deno.test("restart mutation resolves only a unique exact selected digest beneath
   );
   assertThrows(() =>
     resolveHubPanelMenuM3eSelectedCachePath(
-      "/owned/C",
+      profile,
       "invalid",
       snapshot,
       digest,
