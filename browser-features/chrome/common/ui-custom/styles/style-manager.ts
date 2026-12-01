@@ -15,7 +15,7 @@ import {
 } from "#features-chrome/common/designs/chrome-extras.ts";
 
 import navbarBottomCSS from "./css/options/navbar-botttom.css?inline";
-import movePageInsideSearchbarCSS from "./css/options/move_page_inside_searchbar.css?inline";
+import { followFindbarPlacementSetting } from "./findbar-placement.ts";
 import treestyletabCSS from "./css/options/treestyletab.css?inline";
 import msbuttonCSS from "./css/options/msbutton.css?inline";
 import disableFullScreenNotificationCSS from "./css/options/disableFullScreenNotification.css?inline";
@@ -33,7 +33,12 @@ export class StyleManager {
 
   setupStyleEffects() {
     this.setupNavbarEffects();
-    this.setupSearchbarEffects();
+    if (document) {
+      followFindbarPlacementSetting(
+        document,
+        () => config().uiCustomization.navbar.searchBarTop,
+      );
+    }
     this.setupDisplayEffects();
     this.setupSpecialEffects();
     this.setupMultirowTabEffects();
@@ -49,16 +54,6 @@ export class StyleManager {
         "floorp-navvarcss",
         navbarBottomCSS,
         config().uiCustomization.navbar.position === "bottom",
-      );
-    });
-  }
-
-  private setupSearchbarEffects() {
-    createEffect(() => {
-      this.applyStyle(
-        "floorp-searchbartop",
-        movePageInsideSearchbarCSS,
-        config().uiCustomization.navbar.searchBarTop,
       );
     });
   }

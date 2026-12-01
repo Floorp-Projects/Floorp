@@ -2,6 +2,12 @@
 // @colocated-env browser
 
 import movePageInsideSearchbarCSS from "../styles/css/options/move_page_inside_searchbar.css?inline";
+import { createRoot, createSignal } from "solid-js";
+import type { FindbarPlacementListener } from "../../../../modules/modules/feature-host/FindbarPlacement.sys.mts";
+import {
+  acquireTopFindbarPlacement,
+  followFindbarPlacementSetting,
+} from "../styles/findbar-placement.ts";
 import {
   assert,
   assertEquals,
@@ -88,6 +94,124 @@ function testRdmAndContentRowSizingRemainIntact(): void {
   );
 }
 
+function testPlacementEnableDisableAndHandoff(): void {
+  const doc = document.implementation.createHTMLDocument();
+  const selector = "#floorp-searchbartop";
+  const releaseFirst = acquireTopFindbarPlacement(doc);
+  const style = doc.querySelector(selector);
+  assert(style && style.parentNode === doc.head, "the style is in this head");
+  assertEquals(style.textContent, movePageInsideSearchbarCSS, "findbar rules");
+
+  const releaseSecond = acquireTopFindbarPlacement(doc);
+  assertEquals(doc.querySelectorAll(selector).length, 1, "one shared style");
+  releaseFirst();
+  releaseFirst();
+  assert(
+    doc.querySelector(selector) === style,
+    "the new owner keeps its style",
+  );
+  releaseSecond();
+  assert(!doc.querySelector(selector), "the last release restores the layout");
+
+  const releaseThird = acquireTopFindbarPlacement(doc);
+  const replacement = doc.querySelector(selector);
+  assert(
+    replacement && replacement !== style,
+    "re-enable installs a new style",
+  );
+  releaseSecond();
+  assert(doc.querySelector(selector) === replacement, "stale release is inert");
+  releaseThird();
+  assert(!doc.querySelector(selector), "re-enabled placement cleans up");
+}
+
+function testReactivePlacementSetting(): void {
+  const doc = document.implementation.createHTMLDocument();
+  const [enabled, setEnabled] = createSignal(false);
+  const dispose = createRoot((dispose) => {
+    followFindbarPlacementSetting(doc, enabled);
+    return dispose;
+  });
+  const style = () => doc.getElementById("floorp-searchbartop");
+  try {
+    assert(!style(), "initially disabled");
+    setEnabled(true);
+    assert(style(), "setting enables placement");
+    setEnabled(false);
+    assert(!style(), "setting disables placement");
+    setEnabled(true);
+    assert(style(), "setting re-enables placement");
+  } finally {
+    dispose();
+  }
+  assert(!style(), "disposing the setting observer releases its style");
+}
+
+function testHostedPlacementAndUserSetting(): void {
+  const doc = document.implementation.createHTMLDocument();
+  const [enabled, setEnabled] = createSignal(true);
+  const subscribers = new Set<FindbarPlacementListener>();
+  const dispose = createRoot((dispose) => {
+    followFindbarPlacementSetting(doc, enabled, (listen) => {
+      subscribers.add(listen);
+      listen(null);
+      return () => {
+        subscribers.delete(listen);
+      };
+    });
+    return dispose;
+  });
+  const style = () => doc.getElementById("floorp-searchbartop");
+  const publish: FindbarPlacementListener = (value) => {
+    for (const listener of subscribers) listener(value);
+  };
+  try {
+    assert(!style(), "hosted mode reserves the window before installation");
+    publish("top");
+    assert(style(), "top is applied when requested by the user");
+    setEnabled(false);
+    assert(!style(), "top respects the existing user setting");
+    setEnabled(true);
+    assert(style(), "changing the setting takes effect without an update");
+    publish("browser-default");
+    assert(!style(), "the package can select the browser's layout");
+    publish("top");
+    assert(style(), "restoring the package restores the top layout");
+    publish(null);
+    assert(!style(), "disabling the host feature restores the browser layout");
+    assert(enabled(), "the user setting survives the full lifecycle");
+  } finally {
+    dispose();
+  }
+  assertEquals(subscribers.size, 0, "disposing the window unsubscribes once");
+}
+
+function testPlacementPreservesForeignNodes(): void {
+  const doc = document.implementation.createHTMLDocument();
+  const release = acquireTopFindbarPlacement(doc);
+  const style = doc.getElementById("floorp-searchbartop");
+  assert(style, "initial owner installed its style");
+  const foreign = doc.createElement("style");
+  foreign.id = style.id;
+  foreign.textContent = "body { color: red; }";
+  style.replaceWith(foreign);
+  release();
+
+  const releaseWithConflict = acquireTopFindbarPlacement(doc);
+  assertEquals(
+    doc.querySelectorAll("#floorp-searchbartop").length,
+    1,
+    "unique ID",
+  );
+  releaseWithConflict();
+  assert(doc.getElementById(foreign.id) === foreign, "foreign style survives");
+  assertEquals(
+    foreign.textContent,
+    "body { color: red; }",
+    "foreign rules survive",
+  );
+}
+
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     {
@@ -101,6 +225,22 @@ export async function runAllTests(): Promise<void> {
     {
       name: "RDM and browser content retain their row sizing",
       fn: testRdmAndContentRowSizingRemainIntact,
+    },
+    {
+      name: "changing the window setting applies and releases placement",
+      fn: testReactivePlacementSetting,
+    },
+    {
+      name: "hosted placement honors package updates and the user setting",
+      fn: testHostedPlacementAndUserSetting,
+    },
+    {
+      name: "top findbar enable, disable and ownership handoff",
+      fn: testPlacementEnableDisableAndHandoff,
+    },
+    {
+      name: "top findbar releases only the style it installed",
+      fn: testPlacementPreservesForeignNodes,
     },
   ];
 

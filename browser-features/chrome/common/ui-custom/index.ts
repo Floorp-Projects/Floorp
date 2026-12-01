@@ -4,7 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { noraComponent, NoraComponentBase } from "#features-chrome/utils/base";
-import { createRoot, getOwner, runWithOwner } from "solid-js";
+import { createRoot, getOwner, onCleanup, runWithOwner } from "solid-js";
 import { StyleManager } from "./styles/style-manager.ts";
 import {
   DOMLayoutManager,
@@ -22,7 +22,14 @@ export default class UICustomization extends NoraComponentBase {
 
   init() {
     const owner = getOwner();
+    let disposed = false;
+    if (owner) {
+      onCleanup(() => {
+        disposed = true;
+      });
+    }
     globalThis.SessionStore.promiseInitialized.then(() => {
+      if (disposed) return;
       if (owner) {
         runWithOwner(owner, () => {
           this.styleManager = new StyleManager();

@@ -3,6 +3,13 @@
 import { M0_FIXTURES } from "./M0Fixtures.sys.mts";
 import { HUB_FIXTURES } from "./HubFixtures.sys.mts";
 import { HUB_PANEL_MENU_DEFINITION as hubPanelMenuDefinition } from "../../../packages/hub-panel-menu/catalog.ts";
+import { FINDBAR_PLACEMENT_DEFINITION as findbarPlacementDefinition } from "../../../packages/findbar-placement/catalog.ts";
+import { FINDBAR_PLACEMENT_FEATURE_ID } from "../../../packages/findbar-placement/identity.ts";
+import {
+  type FindbarPlacement,
+  findbarPlacementExperimentEnabled,
+  publishFindbarPlacement,
+} from "./FindbarPlacement.sys.mts";
 import {
   type AppMenuGenerationLease,
   type AppMenuHostClaim,
@@ -52,11 +59,16 @@ const HOST_CAPABILITIES = new Set([
   "window-marker",
   "hub-pages",
   "app-menu",
+  "findbar-placement",
 ]);
 const ROOT = PathUtils.join(PathUtils.profileDir, "floorp-hotfix-m0");
 const HUB_PANEL_MENU_ROOT = PathUtils.join(
   PathUtils.profileDir,
   "floorp-feature-hub-panel-menu",
+);
+const FINDBAR_PLACEMENT_ROOT = PathUtils.join(
+  PathUtils.profileDir,
+  "floorp-feature-findbar-placement",
 );
 const TEST_ROOT = PathUtils.join(
   PathUtils.profileDir,
@@ -674,9 +686,10 @@ function snapshotFeatureDefinition(input: unknown): FeatureDefinition {
       !hasExactKeys(input, ["featureId", "fixtures", "initialState"]))
   ) throw new Error("invalid feature definition");
   const value = input as Partial<FeatureDefinition>;
+  const featureId = value.featureId;
   if (
-    typeof value.featureId !== "string" ||
-    !isHubIdentifier(value.featureId) ||
+    typeof featureId !== "string" ||
+    !isHubIdentifier(featureId) ||
     typeof value.fixtures !== "object" || value.fixtures === null ||
     Array.isArray(value.fixtures)
   ) throw new Error("invalid feature definition");
@@ -722,12 +735,8 @@ function snapshotFeatureDefinition(input: unknown): FeatureDefinition {
       capabilities.length > HOST_CAPABILITIES.size ||
       !capabilities.every((capability) =>
         typeof capability === "string" &&
-        HOST_CAPABILITIES.has(capability)
-      ) || new Set(capabilities).size !== capabilities.length ||
-      (capabilities.includes("app-menu") &&
-        value.featureId !== HUB_PANEL_MENU_FEATURE_ID) ||
-      (value.featureId !== M0_FEATURE_ID &&
-        capabilities.includes("window-marker"))
+        isFeatureCapabilityAllowed(featureId, capability)
+      ) || new Set(capabilities).size !== capabilities.length
     ) throw new Error("invalid feature compatibility metadata");
     const immutableCompatibility = Object.freeze({
       hostSchema: compatibility.hostSchema,
@@ -758,7 +767,7 @@ function snapshotFeatureDefinition(input: unknown): FeatureDefinition {
     });
   }
   return Object.freeze({
-    featureId: value.featureId,
+    featureId,
     fixtures: Object.freeze(fixtures),
     ...(initialState ? { initialState } : {}),
   });
@@ -798,6 +807,12 @@ const HUB_PANEL_MENU_DEFINITION = snapshotFeatureDefinition(
 );
 const HUB_PANEL_MENU_DEFINITION_FINGERPRINT = featureDefinitionFingerprint(
   HUB_PANEL_MENU_DEFINITION,
+);
+const FINDBAR_PLACEMENT_DEFINITION = snapshotFeatureDefinition(
+  findbarPlacementDefinition,
+);
+const FINDBAR_PLACEMENT_FINGERPRINT = featureDefinitionFingerprint(
+  FINDBAR_PLACEMENT_DEFINITION,
 );
 
 function isFixtureCompatible(
@@ -1032,6 +1047,10 @@ export class M0FeatureHost {
   #hubClaim: HubHostClaim | null = null;
   readonly #hubWaitControllers = new Set<AbortController>();
   readonly #markerKeys = new Set<string>();
+  readonly #findbarPlacements = new WeakMap<M0ModuleHost, {
+    placement: FindbarPlacement;
+    published: WeakSet<Window>;
+  }>();
   readonly #testWritesEnabled: boolean;
   #windowObserverInstalled = false;
   #admissionsOpen = false;
@@ -1120,6 +1139,22 @@ export class M0FeatureHost {
       undefined,
       HUB_PANEL_MENU_DEFINITION,
       "m0",
+    );
+  }
+
+  static async openFindbarPlacement(): Promise<M0FeatureHost> {
+    if (!findbarPlacementExperimentEnabled()) {
+      throw new Error("findbar placement requires dev/test opt-in");
+    }
+    return await this.#openWithDefinition(
+      FINDBAR_PLACEMENT_ROOT,
+      true,
+      false,
+      false,
+      undefined,
+      undefined,
+      FINDBAR_PLACEMENT_DEFINITION,
+      "feature",
     );
   }
 
@@ -1222,7 +1257,9 @@ export class M0FeatureHost {
     const approvedBuiltIn =
       (root === ROOT && definitionFingerprint === M0_DEFINITION_FINGERPRINT) ||
       (root === HUB_PANEL_MENU_ROOT &&
-        definitionFingerprint === HUB_PANEL_MENU_DEFINITION_FINGERPRINT);
+        definitionFingerprint === HUB_PANEL_MENU_DEFINITION_FINGERPRINT) ||
+      (root === FINDBAR_PLACEMENT_ROOT &&
+        definitionFingerprint === FINDBAR_PLACEMENT_FINGERPRINT);
     const validTestRoot = testRootPrefix === "signed"
       ? signedOptions !== undefined &&
         root === PathUtils.join(
@@ -2514,7 +2551,10 @@ export class M0FeatureHost {
           this.#publishedToken = previousPublishedToken;
           if (previousAdmission && previousPublishedToken) {
             for (const [id, window] of this.#windows) {
-              this.#publishWindowMarker({ id, window }, previousPublishedToken);
+              this.#publishWindowEffects(
+                { id, window },
+                previousPublishedToken,
+              );
             }
             this.#scheduleWindowAdmissions();
           }
@@ -2606,6 +2646,12 @@ export class M0FeatureHost {
     this.#running = runtime;
     try {
       this.#assertGenerationCurrent(operationEpoch, runtime, token);
+      if (
+        this.#definition.featureId === FINDBAR_PLACEMENT_FEATURE_ID &&
+        !verifiedFixture.compatibility.capabilities.includes(
+          "findbar-placement",
+        )
+      ) throw new Error("findbar placement package lacks its capability");
       if (this.#definition.featureId === HUB_PANEL_MENU_FEATURE_ID) {
         if (!verifiedFixture.compatibility.capabilities.includes("app-menu")) {
           throw new Error("HUB menu fixture lacks app-menu capability");
@@ -2669,6 +2715,14 @@ export class M0FeatureHost {
       m0PayloadEvaluations += 1;
       await runtime.start();
       assertNoActivationFailure();
+      if (
+        this.#definition.featureId === FINDBAR_PLACEMENT_FEATURE_ID &&
+        !this.#findbarPlacements.has(runtime)
+      ) {
+        throw new Error(
+          "findbar placement was not registered during activation",
+        );
+      }
       const candidateHubLease = this.#hubGenerationLeases.get(runtime);
       if (candidateHubLease) {
         this.#hubRegistry.sealGeneration(candidateHubLease);
@@ -2795,7 +2849,7 @@ export class M0FeatureHost {
       }
       let outcome: Outcome;
       this.#publishedToken = token;
-      for (const entry of windows) this.#publishWindowMarker(entry, token);
+      for (const entry of windows) this.#publishWindowEffects(entry, token);
       if (appMenuLease) this.#appMenuRegistry.enable(appMenuLease);
       try {
         outcome = await this.#terminal(
@@ -3514,7 +3568,7 @@ export class M0FeatureHost {
         ) return false;
       }
       if (this.#publishedToken === token) {
-        this.#publishWindowMarker(entry, token);
+        this.#publishWindowEffects(entry, token);
       }
       return true;
     } catch (error) {
@@ -3542,8 +3596,7 @@ export class M0FeatureHost {
       });
   }
 
-  #publishWindowMarker(entry: WindowEntry, token: string): void {
-    if (this.#definition.featureId !== M0_FEATURE_ID) return;
+  #publishWindowEffects(entry: WindowEntry, token: string): void {
     const runtime = this.#running;
     if (
       !runtime || !this.#isCurrentGeneration(runtime, token) ||
@@ -3552,6 +3605,25 @@ export class M0FeatureHost {
     ) {
       return;
     }
+    const findbar = this.#findbarPlacements.get(runtime);
+    if (findbar) {
+      if (findbar.published.has(entry.window)) return;
+      const scope = runtime.scope.child(entry.id);
+      if (scope.revoked || !isEligibleFeatureWindow(entry.window)) return;
+      const release = publishFindbarPlacement(entry.window, findbar.placement);
+      try {
+        scope.register(() => {
+          findbar.published.delete(entry.window);
+          release();
+        });
+        findbar.published.add(entry.window);
+      } catch (error) {
+        release();
+        throw error;
+      }
+      return;
+    }
+    if (this.#definition.featureId !== M0_FEATURE_ID) return;
     const root = entry.window.document.documentElement;
     const attribute = "data-floorp-hotfix-m0";
     if (root.getAttribute(attribute) === `${token}:staged`) {
@@ -3727,6 +3799,21 @@ export class M0FeatureHost {
       throw new Error("invalid broker request");
     }
     const request = value as Record<string, unknown>;
+    if (request.type === "findbar-placement.register") {
+      if (
+        this.#definition.featureId !== FINDBAR_PLACEMENT_FEATURE_ID ||
+        !candidateCapabilities.includes("findbar-placement") ||
+        !hasExactKeys(request, ["type", "placement"]) ||
+        (request.placement !== "top" &&
+          request.placement !== "browser-default") ||
+        this.#findbarPlacements.has(runtime)
+      ) throw new Error("invalid findbar placement registration");
+      this.#findbarPlacements.set(runtime, {
+        placement: request.placement,
+        published: new WeakSet(),
+      });
+      return JSON.stringify({ ok: true });
+    }
     if (request.type === "app-menu.register") {
       if (
         this.#definition.featureId !== HUB_PANEL_MENU_FEATURE_ID ||
@@ -3925,15 +4012,24 @@ export function m0SignedPolicyBindingForTests(): Readonly<{
   });
 }
 
+function isFeatureCapabilityAllowed(
+  featureId: string,
+  capability: string,
+): boolean {
+  if (featureId === FINDBAR_PLACEMENT_FEATURE_ID) {
+    return capability === "findbar-placement";
+  }
+  if (capability === "app-menu") return featureId === HUB_PANEL_MENU_FEATURE_ID;
+  if (capability === "window-marker") return featureId === M0_FEATURE_ID;
+  return capability === "hub-pages";
+}
+
 export function m0SignedCapabilitiesAllowedForTests(
   featureId: string,
   capabilities: readonly string[],
 ): boolean {
   return capabilities.every((capability) =>
-    HOST_CAPABILITIES.has(capability) &&
-    (capability !== "app-menu" ||
-      featureId === HUB_PANEL_MENU_FEATURE_ID) &&
-    (capability !== "window-marker" || featureId === M0_FEATURE_ID)
+    isFeatureCapabilityAllowed(featureId, capability)
   );
 }
 

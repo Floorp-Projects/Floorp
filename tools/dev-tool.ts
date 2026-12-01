@@ -644,6 +644,7 @@ async function cmdRebuild() {
         denoPath,
         "task",
         "build",
+        "--env.MODE=dev",
         `--env.__BUILDID2__=${buildid2}`,
         `--env.__VERSION2__=${version}`,
       ],

@@ -7,6 +7,8 @@ const { ActorManagerParent } = ChromeUtils.importESModule(
 );
 import { initializeHubPageDiscovery } from "./feature-host/HubPageDiscovery.sys.mts";
 import { initializeHubPanelMenuFeature } from "./feature-host/HubPanelMenuBootstrap.sys.mts";
+import { M0FeatureHost } from "./feature-host/FeatureHost.sys.mts";
+import { findbarPlacementExperimentEnabled } from "./feature-host/FindbarPlacement.sys.mts";
 
 function localPathToResourceURI(path: string) {
   const re = new RegExp(/\.\.\/([a-zA-Z0-9-_/]+)\.sys\.mts/);
@@ -586,4 +588,9 @@ const JS_WINDOW_ACTORS: {
 
 initializeHubPageDiscovery();
 initializeHubPanelMenuFeature();
+if (findbarPlacementExperimentEnabled()) {
+  M0FeatureHost.openFindbarPlacement().catch((error: unknown) => {
+    console.error("[FindbarPlacement] FeatureHost startup failed", error);
+  });
+}
 ActorManagerParent.addJSWindowActors(JS_WINDOW_ACTORS);

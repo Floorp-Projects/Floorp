@@ -248,3 +248,26 @@ production-loader integration remain unverified. This development-mode packaged
 run does not establish production qualification or source/installed runtime
 equivalence. Core-only tests and development-mode Actor tests do not close those
 gaps or establish complete M0/M1 acceptance.
+
+## Local findbar placement experiment
+
+In a dev or test build, set `nora.dev.findbar_placement_feature` to `true`
+before startup to let FeatureHost manage findbar placement in normal browser
+windows. The package sources and pinned versions live in
+[`browser-features/packages/findbar-placement`](../../../packages/findbar-placement/).
+Version `v1` honors the existing `searchBarTop` setting. The `v2` test
+version selects the browser's default placement. Disabling the hosted feature
+also selects the browser default. Rolling back to `v1` reapplies the user's
+setting. Private windows continue to follow the built-in setting.
+
+The package registers one of two placement values during activation. After
+the lifecycle transaction commits its selection, the host publishes the value
+to each eligible window. Chrome owns the stylesheet and reads the setting.
+
+### Migration inventory
+
+| Feature | Package owns | Browser owns | Local status |
+| --- | --- | --- | --- |
+| HUB menu | Registration of the `open-hub` command | Menu rendering, tab creation and private-window behavior | Pinned and signed paths use the same authored scripts. |
+| Findbar placement | Selection of `top` or `browser-default` | Per-window stylesheet and the existing design setting | Opt-in in dev/test. Pinned and signed lifecycle tests cover update and rollback. |
+| Tab strip wheel guard | Candidate for extracting wheel classification | The tab strip listener, event cancellation and preference | Candidate. Validate synchronous decisions, RTL scrolling and listener cleanup before transferring ownership. |
