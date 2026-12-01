@@ -700,6 +700,72 @@ async function testFloatingVerticalResizeKeepsClampedStoredPosition(): Promise<
   });
 }
 
+/**
+ * Verifies that narrowing the browser window clamps the visible floating
+ * position without rewriting the stored position, including across close/reopen.
+ */
+async function testFloatingPositionClampsAfterWindowShrinkAndReopen(): Promise<
+  void
+> {
+  const originalOuterWidth = window.outerWidth;
+  const originalOuterHeight = window.outerHeight;
+  const wasMaximized =
+    document.documentElement.getAttribute("sizemode") === "maximized";
+
+  try {
+    await withPanel(async () => {
+      const controller = PanelNavigator.gPanelSidebar!;
+      const browser = element("browser");
+      const wideWidth = browser.clientWidth;
+      const floatingWidth = Math.min(400, Math.floor(wideWidth * 0.35));
+      const initialLeft = Math.max(0, wideWidth - floatingWidth - 20);
+
+      setPanelSidebarConfig((config) => ({
+        ...config,
+        floatingWidth,
+        floatingHeight: 300,
+        floatingPositionLeft: initialLeft,
+        floatingPositionTop: 60,
+      }));
+      setIsFloating(true);
+      await nextFrame();
+
+      const narrowOuterWidth = Math.max(
+        600,
+        Math.floor(originalOuterWidth * 0.65),
+      );
+      window.resizeTo(narrowOuterWidth, originalOuterHeight);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await nextFrame();
+
+      controller.changePanel(testPanelId);
+      await nextFrame();
+      controller.changePanel(testPanelId);
+      await nextFrame();
+
+      const panel = element("panel-sidebar-box").getBoundingClientRect();
+      const narrowBrowser = element("browser").getBoundingClientRect();
+      assert(
+        panel.right <= narrowBrowser.right + 1,
+        "floating panel should be clamped inside the narrowed browser after close/reopen",
+      );
+      assertEquals(
+        panelSidebarConfig().floatingPositionLeft,
+        initialLeft,
+        "visual clamping should not overwrite the stored floating position",
+      );
+    });
+  } finally {
+    if (wasMaximized) {
+      window.maximize();
+    } else {
+      window.resizeTo(originalOuterWidth, originalOuterHeight);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await nextFrame();
+  }
+}
+
 async function testModeSwitchRestoresIndependentWidths(): Promise<void> {
   await withPanel(async () => {
     const controller = PanelNavigator.gPanelSidebar!;
@@ -786,6 +852,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "bottom-only floating resize preserves a clamped stored position",
       fn: testFloatingVerticalResizeKeepsClampedStoredPosition,
+    },
+    {
+      name: "window shrinking clamps floating position across close and reopen",
+      fn: testFloatingPositionClampsAfterWindowShrinkAndReopen,
     },
     {
       name: "mode switches restore independent docked and floating widths",

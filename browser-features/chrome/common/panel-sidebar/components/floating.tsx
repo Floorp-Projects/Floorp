@@ -6,6 +6,7 @@
 import { createEffect, createRoot, getOwner, runWithOwner } from "solid-js";
 import {
   isFloating,
+  isFloatingDragging,
   isPanelSidebarEnabled,
   panelSidebarConfig,
   selectedPanelId,
@@ -139,12 +140,14 @@ export class PanelSidebarFloating {
 
     this.resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        if (
-          entry.target.id === this.parentHeightTargetId &&
-          isFloating() &&
-          !this.userResizedHeight
-        ) {
+        if (entry.target.id !== this.parentHeightTargetId || !isFloating()) {
+          continue;
+        }
+        if (!this.userResizedHeight) {
           this.applyHeightToSidebarBox();
+        }
+        if (!isFloatingDragging()) {
+          this.applyStoredPositionToSidebarBox();
         }
       }
     });
