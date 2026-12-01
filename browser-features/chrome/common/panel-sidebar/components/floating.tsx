@@ -429,7 +429,9 @@ export class PanelSidebarFloating {
     } else {
       // position_start に応じてデフォルトの左右を調整
       const isStart = panelSidebarConfig().position_start;
-      const currentWidth = sidebarBox.getBoundingClientRect().width || 400;
+      const currentWidth = config.floatingWidth ||
+        sidebarBox.getBoundingClientRect().width ||
+        400;
       const currentHeight = config.floatingHeight ||
         sidebarBox.getBoundingClientRect().height;
       const browserW = document?.getElementById("browser")?.clientWidth ??

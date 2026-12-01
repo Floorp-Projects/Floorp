@@ -589,6 +589,37 @@ async function testFloatingAutoHeightStaysInBrowser(): Promise<void> {
 }
 
 /**
+ * Verifies that the default right-side floating position accounts for a saved
+ * floating width rather than the smaller docked width it replaces.
+ */
+async function testFloatingDefaultRightPositionUsesStoredWidth(): Promise<
+  void
+> {
+  await withPanel(async () => {
+    element("panel-sidebar-box").style.width = "325px";
+    setPanelSidebarConfig((config) => {
+      const next = {
+        ...config,
+        position_start: false,
+        floatingWidth: 400,
+        floatingHeight: 300,
+      };
+      delete next.floatingPositionLeft;
+      delete next.floatingPositionTop;
+      return next;
+    });
+    setIsFloating(true);
+    await nextFrame();
+    const panel = element("panel-sidebar-box").getBoundingClientRect();
+    const browser = element("browser").getBoundingClientRect();
+    assert(
+      panel.right <= browser.right + 1,
+      "default right-side floating position should keep the panel inside the browser",
+    );
+  });
+}
+
+/**
  * Verifies that restoring a resized floating panel without a saved position
  * clamps the default top position so the bottom edge stays reachable.
  */
@@ -840,6 +871,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "automatic floating height stays inside the browser area",
       fn: testFloatingAutoHeightStaysInBrowser,
+    },
+    {
+      name: "default right-side floating position uses the stored width",
+      fn: testFloatingDefaultRightPositionUsesStoredWidth,
     },
     {
       name: "restored floating height clamps the default top position",
