@@ -83,8 +83,9 @@ required. Three jobs run in order, so no single job exceeds the hosted limit:
    Each temporary mochitest profile receives an empty language-pack catalog
    through a data URL and disables Floorp's remote notification feed. This
    isolates startup requests from the network while the stock harness enforces
-   its non-local connection restriction. Sidebar panels without saved favicons
-   use the built-in globe icon under that restriction.
+   its non-local connection restriction. When an icon is unavailable locally,
+   sidebar panels use the built-in globe and new-tab shortcuts use their
+   title's first letter under that restriction.
 
 The assemble and test jobs download artifacts by the IDs returned by their
 producer jobs. A failed-job rerun can reuse artifacts from successful jobs in
