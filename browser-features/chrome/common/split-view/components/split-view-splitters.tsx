@@ -8,7 +8,6 @@ import {
   persistPaneSizesForPanelIds,
   resolvePaneSizesForPanelIds,
 } from "../patches/session-restore.js";
-import { splitViewPaneSizes } from "../data/config.js";
 import { forceCleanupDragState } from "../utils/force-cleanup.js";
 
 const log = console.createInstance({ prefix: "nora@split-view-splitters" });
@@ -57,96 +56,81 @@ function remapFlexRatiosToOrder(
 
 // Track active drag cleanup so clearSplitHandles can abort in-progress drags
 let activeDragCleanup: (() => void) | null = null;
-let nativeWidthObserver: MutationObserver | null = null;
-let nativeWidthPersistTimeout: number | undefined;
-let nativeWidthRestoreFrame: number | undefined;
+let nativeSplitterCleanup: (() => void) | null = null;
+const MIN_PANE_SIZE = 140;
 
-function normalizedDefaultRatios(count: number): number[] {
-  return normalizeRatios(splitViewPaneSizes().flexRatios, count);
-}
-
-function ratiosDifferFromDefault(ratios: number[]): boolean {
-  const defaults = normalizedDefaultRatios(ratios.length);
-  return ratios.some((ratio, index) =>
-    Math.abs(ratio - defaults[index]!) > 0.005
-  );
-}
-
-function persistNativeHorizontalWidths(panelIds: string[]): void {
-  const panels = panelIds.map((id) =>
-    document?.getElementById(id) as HTMLElement | null
-  );
-  const [leftPanel, rightPanel] = panels;
-  if (!leftPanel || !rightPanel || !leftPanel.hasAttribute("width")) {
-    return;
-  }
-  const leftWidth = leftPanel.getBoundingClientRect().width;
-  const rightWidth = rightPanel.getBoundingClientRect().width;
-  const totalWidth = leftWidth + rightWidth;
-  if (!(totalWidth > 0)) {
-    return;
-  }
-  const leftRatio = leftWidth / totalWidth;
-  const ratios = normalizeRatios([leftRatio, 1 - leftRatio], 2);
-  const currentSizes = resolvePaneSizesForPanelIds(panelIds);
-  persistPaneSizesForPanelIds(panelIds, {
-    ...currentSizes,
-    flexRatios: ratios,
-  });
-}
-
-function observeNativeHorizontalWidths(panelIds: string[]): void {
-  const panels = panelIds
-    .map((id) => document?.getElementById(id) as HTMLElement | null)
-    .filter((panel): panel is HTMLElement => !!panel);
-  if (panels.length !== 2) {
-    return;
-  }
-  nativeWidthObserver = new MutationObserver(() => {
-    if (nativeWidthPersistTimeout !== undefined) {
-      self.clearTimeout(nativeWidthPersistTimeout);
-    }
-    nativeWidthPersistTimeout = self.setTimeout(() => {
-      nativeWidthPersistTimeout = undefined;
-      persistNativeHorizontalWidths(panelIds);
-    }, 300);
-  });
-  for (const panel of panels) {
-    nativeWidthObserver.observe(panel, {
-      attributes: true,
-      attributeFilter: ["width"],
-    });
-  }
-}
-
-function applyNativeHorizontalSizes(
+function setupNativeHorizontalSplitter(
+  tabpanels: Element,
   panelIds: string[],
-  ratios: number[],
+  firstRatio: number,
 ): void {
-  if (!ratiosDifferFromDefault(ratios)) {
-    return;
+  const splitter = tabpanels.querySelector<HTMLElement>(
+    ":scope > .split-view-splitter",
+  );
+  const [first, second] = panelIds.map((id) => document.getElementById(id));
+  if (!splitter || !first || !second) return;
+
+  const clearWidths = () => {
+    for (const panel of [first, second]) {
+      panel.removeAttribute("width");
+      panel.style.removeProperty("width");
+    }
+  };
+  const availableWidth = () =>
+    first.getBoundingClientRect().width + second.getBoundingClientRect().width;
+  const clampWidth = (width: number, total: number) => {
+    const min = Math.min(MIN_PANE_SIZE, total / 2);
+    return Math.max(min, Math.min(width, total - min));
+  };
+  const restoreWidth = (total: number) => {
+    if (total <= 0) return;
+    const width = Math.round(clampWidth(total * firstRatio, total));
+    first.setAttribute("width", String(width));
+    first.style.setProperty("width", `${width}px`);
+  };
+
+  let restoreFrame: number | undefined;
+  const cancelRestore = () => {
+    if (restoreFrame !== undefined) {
+      cancelAnimationFrame(restoreFrame);
+      restoreFrame = undefined;
+    }
+  };
+  const onResize = () => {
+    cancelRestore();
+    // Gecko sets this width before dispatching command. The CSS width
+    // transition can still be running when we save the completed resize.
+    const width = Number(first.getAttribute("width"));
+    const total = availableWidth();
+    if (!(width > 0 && total > 0)) return;
+    const ratio = clampWidth(width, total) / total;
+    persistPaneSizesForPanelIds(panelIds, {
+      ...resolvePaneSizesForPanelIds(panelIds),
+      flexRatios: [ratio, 1 - ratio],
+    });
+  };
+
+  clearWidths();
+  splitter.style.setProperty("--splitter-order", "1");
+  splitter.addEventListener("command", onResize);
+  nativeSplitterCleanup = () => {
+    cancelRestore();
+    splitter.removeEventListener("command", onResize);
+    splitter.style.removeProperty("--splitter-order");
+    clearWidths();
+  };
+
+  if (firstRatio !== 0.5) {
+    const total = availableWidth();
+    if (total > 0) {
+      restoreWidth(total);
+    } else {
+      restoreFrame = requestAnimationFrame(() => {
+        restoreFrame = undefined;
+        restoreWidth(availableWidth());
+      });
+    }
   }
-  nativeWidthRestoreFrame = requestAnimationFrame(() => {
-    nativeWidthRestoreFrame = undefined;
-    const [leftPanel, rightPanel] = panelIds.map((id) =>
-      document?.getElementById(id) as HTMLElement | null
-    );
-    if (!leftPanel || !rightPanel || leftPanel.hasAttribute("width")) {
-      return;
-    }
-    const totalWidth = leftPanel.getBoundingClientRect().width +
-      rightPanel.getBoundingClientRect().width;
-    if (!(totalWidth > 0)) {
-      return;
-    }
-    const minWidth = 140;
-    const requested = totalWidth * ratios[0]!;
-    const width = Math.round(
-      Math.max(minWidth, Math.min(requested, totalWidth - minWidth)),
-    );
-    leftPanel.setAttribute("width", String(width));
-    leftPanel.style.setProperty("width", `${width}px`);
-  });
 }
 
 function getTabpanels(): Element | null {
@@ -160,24 +144,12 @@ export function clearSplitHandles(): void {
     activeDragCleanup = null;
   }
 
-  nativeWidthObserver?.disconnect();
-  nativeWidthObserver = null;
-  if (nativeWidthPersistTimeout !== undefined) {
-    self.clearTimeout(nativeWidthPersistTimeout);
-    nativeWidthPersistTimeout = undefined;
-  }
-  if (nativeWidthRestoreFrame !== undefined) {
-    cancelAnimationFrame(nativeWidthRestoreFrame);
-    nativeWidthRestoreFrame = undefined;
-  }
+  nativeSplitterCleanup?.();
+  nativeSplitterCleanup = null;
 
   const tabpanels = getTabpanels();
   if (!tabpanels) return;
   tabpanels.removeAttribute("data-floorp-native-splitter");
-  const nativeSplitter = tabpanels.querySelector(
-    ":scope > .split-view-splitter",
-  ) as HTMLElement | null;
-  nativeSplitter?.style.removeProperty("--splitter-order");
   const handles = tabpanels.querySelectorAll(
     ".floorp-split-handle, .floorp-grid-handle",
   );
@@ -246,12 +218,6 @@ export function insertFlexHandles(
     orderedIds.length === 2;
   if (useNativeSplitter) {
     tabpanels.setAttribute("data-floorp-native-splitter", "true");
-    const nativeSplitter = tabpanels.querySelector(
-      ":scope > .split-view-splitter",
-    ) as HTMLElement | null;
-    nativeSplitter?.style.setProperty("--splitter-order", "1");
-    applyNativeHorizontalSizes(orderedIds, ratios);
-    observeNativeHorizontalWidths(orderedIds);
   }
 
   for (let i = 0; i < orderedIds.length; i++) {
@@ -269,7 +235,10 @@ export function insertFlexHandles(
     }
   }
 
-  if (useNativeSplitter) return;
+  if (useNativeSplitter) {
+    setupNativeHorizontalSplitter(tabpanels, orderedIds, ratios[0]!);
+    return;
+  }
 
   for (let i = 0; i < orderedIds.length - 1; i++) {
     const panelEl = document?.getElementById(orderedIds[i]!);
@@ -475,7 +444,6 @@ function onFlexHandleMouseDown(
   const startAfter = isHorizontal ? afterRect.width : afterRect.height;
   const totalSize = startBefore + startAfter;
 
-  const minPaneSize = 140;
   let frameRequested = false;
   let pendingBefore = startBefore;
   let pendingAfter = startAfter;
@@ -492,8 +460,8 @@ function onFlexHandleMouseDown(
     const currentPos = isHorizontal ? e.clientX : e.clientY;
     const delta = currentPos - startPos;
     const newBefore = Math.max(
-      minPaneSize,
-      Math.min(startBefore + delta, totalSize - minPaneSize),
+      MIN_PANE_SIZE,
+      Math.min(startBefore + delta, totalSize - MIN_PANE_SIZE),
     );
     const newAfter = totalSize - newBefore;
     pendingBefore = newBefore;

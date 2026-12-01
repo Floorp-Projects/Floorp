@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: MPL-2.0
+// @colocated-env browser
+
+import {
+  assert,
+  assertEquals,
+  runTests,
+} from "../../../test/utils/test_harness.ts";
+import { updateHandles } from "../components/split-view-splitters.tsx";
+import { getGBrowser, PREF_SPLIT_VIEW_SESSION_STATE } from "../data/types.ts";
+import {
+  getActiveSplitViewGroupId,
+  getPersistedGroupPaneSizes,
+  setPersistedGroupPaneSizes,
+} from "../patches/session-restore.ts";
+
+async function testNativeSplitterPersistence(): Promise<void> {
+  const browser = getGBrowser()!;
+  const originalTab = gBrowser.selectedTab;
+  const prefs = Services.prefs;
+  const enabledPref = "browser.tabs.splitView.enabled";
+  const originalEnabled = prefs.prefHasUserValue(enabledPref)
+    ? prefs.getBoolPref(enabledPref)
+    : undefined;
+  const originalState = prefs.prefHasUserValue(PREF_SPLIT_VIEW_SESSION_STATE)
+    ? prefs.getStringPref(PREF_SPLIT_VIEW_SESSION_STATE)
+    : undefined;
+  const options = {
+    triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+    inBackground: true,
+    skipAnimation: true,
+  };
+  const root = document.getElementById("tabbrowser-tabpanels")!;
+  const maxWidth = root.style.getPropertyValue("max-width");
+  const maxWidthPriority = root.style.getPropertyPriority("max-width");
+  const nextFrame = () =>
+    new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  prefs.setBoolPref(enabledPref, true);
+  const first = gBrowser.addTab("about:blank", options);
+  const second = gBrowser.addTab("about:blank", options);
+  try {
+    gBrowser.selectedTab = first;
+    const split = browser.addTabSplitView([first, second], {
+      insertBefore: first,
+    });
+    assert(split, "the split view was created");
+    await nextFrame();
+    const groupId = getActiveSplitViewGroupId();
+    assert(groupId, "the split group has a persistent ID");
+    const ids = [first.linkedPanel, second.linkedPanel];
+    const left = document.getElementById(ids[0])!;
+    const right = document.getElementById(ids[1])!;
+    const splitter = root.querySelector(":scope > .split-view-splitter")!;
+    const totalWidth = () =>
+      left.getBoundingClientRect().width + right.getBoundingClientRect().width;
+    const save = (ratio: number) =>
+      setPersistedGroupPaneSizes(groupId, {
+        flexRatios: [ratio, 1 - ratio],
+        gridColRatio: 0.5,
+        gridRowRatio: 0.5,
+      });
+
+    save(0.2);
+    root.style.setProperty("max-width", "500px");
+    updateHandles(ids, "horizontal");
+    assertEquals(left.getAttribute("width"), "140", "narrow restore clamps");
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    assertEquals(
+      getPersistedGroupPaneSizes(groupId)?.flexRatios[0],
+      0.2,
+      "restoring a clamped width leaves the stored ratio intact",
+    );
+
+    root.style.setProperty("max-width", "800px");
+    updateHandles(ids, "horizontal");
+    assert(
+      Number(left.getAttribute("width")) > 140,
+      "wider restore uses saved ratio",
+    );
+    const resizedWidth = Math.round(totalWidth() * 0.65);
+    left.setAttribute("width", String(resizedWidth));
+    left.style.setProperty("width", `${resizedWidth}px`);
+    splitter.dispatchEvent(new Event("command"));
+    gBrowser.selectedTab = originalTab;
+    assert(
+      Math.abs(
+        (getPersistedGroupPaneSizes(groupId)?.flexRatios[0] ?? 0) - 0.65,
+      ) < 0.01,
+      "completed resize is saved before switching to an ordinary tab",
+    );
+
+    gBrowser.selectedTab = first;
+    await nextFrame();
+    split.reverseTabs();
+    assert(
+      !left.hasAttribute("width"),
+      "the former first pane can flex after reversal",
+    );
+    assert(
+      right.hasAttribute("width"),
+      "the current first pane receives the saved width",
+    );
+
+    updateHandles([...ids].reverse(), "vertical");
+    assert(
+      !right.hasAttribute("width"),
+      "stacked layout clears the native width",
+    );
+    save(0.35);
+    updateHandles([...ids].reverse(), "horizontal");
+    assert(
+      Math.abs(Number(right.getAttribute("width")) / totalWidth() - 0.35) <
+        0.01,
+      "returning to side by side uses the updated ratio",
+    );
+  } finally {
+    root.style.setProperty("max-width", maxWidth, maxWidthPriority);
+    gBrowser.selectedTab = originalTab;
+    gBrowser.removeTab(second, { animate: false });
+    gBrowser.removeTab(first, { animate: false });
+    if (originalEnabled === undefined) prefs.clearUserPref(enabledPref);
+    else prefs.setBoolPref(enabledPref, originalEnabled);
+    if (originalState === undefined) {
+      prefs.clearUserPref(PREF_SPLIT_VIEW_SESSION_STATE);
+    } else prefs.setStringPref(PREF_SPLIT_VIEW_SESSION_STATE, originalState);
+  }
+}
+
+export async function runAllTests(): Promise<void> {
+  await runTests("split-view-splitter-persistence.test.ts", [{
+    name: "native split widths follow resize, restore, pane order and layout",
+    fn: testNativeSplitterPersistence,
+  }]);
+}
