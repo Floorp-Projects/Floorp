@@ -92,6 +92,9 @@ export class PanelSidebarFloating {
             selectedPanelId() === panelId && isFloating() &&
             isPanelSidebarEnabled()
           ) {
+            if (!this.userResizedHeight) {
+              this.applyHeightToSidebarBox();
+            }
             this.applyStoredPositionToSidebarBox();
           }
         });

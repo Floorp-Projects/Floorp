@@ -799,6 +799,80 @@ async function testFloatingDefaultPositionRecalculatesAfterClosedResize(): Promi
 }
 
 /**
+ * Verifies that automatic floating height is recalculated when the browser was
+ * resized while the panel was closed.
+ */
+async function testFloatingAutoHeightRecalculatesAfterClosedResize(): Promise<
+  void
+> {
+  const originalOuterWidth = window.outerWidth;
+  const originalOuterHeight = window.outerHeight;
+  const wasMaximized =
+    document.documentElement.getAttribute("sizemode") === "maximized";
+
+  try {
+    await withPanel(async () => {
+      const controller = PanelNavigator.gPanelSidebar!;
+      setPanelSidebarConfig((config) => {
+        const next = { ...config };
+        delete next.floatingWidth;
+        delete next.floatingHeight;
+        delete next.floatingPositionLeft;
+        delete next.floatingPositionTop;
+        return next;
+      });
+      setIsFloating(true);
+      await nextFrame();
+
+      const initialHeight =
+        element("panel-sidebar-box").getBoundingClientRect().height;
+      const initialBrowserHeight = element("browser").clientHeight;
+      controller.closePanel();
+      await nextFrame();
+
+      window.resizeTo(
+        originalOuterWidth,
+        Math.max(500, Math.floor(originalOuterHeight * 0.65)),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await nextFrame();
+
+      const narrowBrowserHeight = element("browser").clientHeight;
+      assert(
+        narrowBrowserHeight < initialBrowserHeight,
+        "window resize should be applied before reopening the panel",
+      );
+      assert(
+        initialHeight > narrowBrowserHeight,
+        "test setup should make the stale automatic height overflow",
+      );
+
+      controller.changePanel(testPanelId);
+      await nextFrame();
+
+      const panel = element("panel-sidebar-box").getBoundingClientRect();
+      const browser = element("browser").getBoundingClientRect();
+      assert(
+        panel.height <= browser.height + 1,
+        "automatic floating height should be recalculated after reopening",
+      );
+      assert(
+        panel.bottom <= browser.bottom + 1,
+        "recalculated floating height should keep the bottom edge inside the browser",
+      );
+    });
+  } finally {
+    if (wasMaximized) {
+      window.maximize();
+    } else {
+      window.resizeTo(originalOuterWidth, originalOuterHeight);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await nextFrame();
+  }
+}
+
+/**
  * Verifies that narrowing the browser window clamps the visible floating
  * position without rewriting the stored position, including across close/reopen.
  */
@@ -963,6 +1037,11 @@ export async function runAllTests(): Promise<void> {
       name:
         "right-side floating position recalculates after resizing while closed",
       fn: testFloatingDefaultPositionRecalculatesAfterClosedResize,
+    },
+    {
+      name:
+        "automatic floating height recalculates after resizing while closed",
+      fn: testFloatingAutoHeightRecalculatesAfterClosedResize,
     },
     {
       name: "window shrinking clamps floating position across close and reopen",
