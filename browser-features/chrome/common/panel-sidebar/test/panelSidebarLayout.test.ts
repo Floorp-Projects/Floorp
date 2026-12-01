@@ -844,6 +844,10 @@ async function testFloatingPositionClampsAfterWindowShrinkAndReopen(): Promise<
       const panel = element("panel-sidebar-box").getBoundingClientRect();
       const narrowBrowser = element("browser").getBoundingClientRect();
       assert(
+        initialLeft + floatingWidth > narrowBrowser.width + 1,
+        "test setup should narrow the window enough to require position clamping",
+      );
+      assert(
         panel.right <= narrowBrowser.right + 1,
         "floating panel should be clamped inside the narrowed browser after close/reopen",
       );
