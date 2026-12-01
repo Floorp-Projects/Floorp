@@ -24,6 +24,19 @@ const { AppConstants } = ChromeUtils.importESModule(
 const FLOATING_DEFAULT_TOP = 100;
 const FLOATING_BOTTOM_MARGIN = 20;
 
+/**
+ * Calculates the automatic floating height for a browser area height.
+ */
+export function getFloatingAutoHeight(browserHeight: number): number {
+  return Math.max(
+    200,
+    Math.min(
+      browserHeight - FLOATING_DEFAULT_TOP - FLOATING_BOTTOM_MARGIN,
+      browserHeight * 0.9,
+    ),
+  );
+}
+
 export class PanelSidebarFloating {
   private static instance: PanelSidebarFloating;
   public static getInstance() {
@@ -164,9 +177,9 @@ export class PanelSidebarFloating {
             sidebarBox.style.getPropertyValue("top") || "0",
             10,
           );
-          this.saveCurrentSidebarSize({
-            savePosition: left !== startLeft || top !== startTop,
-          });
+          this.saveCurrentSidebarSize(
+            left !== startLeft || top !== startTop,
+          );
           document?.removeEventListener("mouseup", onMouseUp);
         };
 
@@ -303,15 +316,7 @@ export class PanelSidebarFloating {
       | null;
     if (el) {
       const browserHeight = this.getBrowserHeight();
-      el.style.height = `${
-        Math.max(
-          200,
-          Math.min(
-            browserHeight - FLOATING_DEFAULT_TOP - FLOATING_BOTTOM_MARGIN,
-            browserHeight * 0.9,
-          ),
-        )
-      }px`;
+      el.style.height = `${getFloatingAutoHeight(browserHeight)}px`;
     }
   }
 
@@ -349,9 +354,7 @@ export class PanelSidebarFloating {
     );
   }
 
-  private saveCurrentSidebarSize(
-    { savePosition }: { savePosition: boolean },
-  ) {
+  private saveCurrentSidebarSize(savePosition: boolean) {
     const sidebarBox = document?.getElementById(
       "panel-sidebar-box",
     ) as unknown as XULElement;

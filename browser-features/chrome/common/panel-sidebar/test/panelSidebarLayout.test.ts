@@ -14,6 +14,7 @@ import {
   setSelectedPanelId,
 } from "../data/data.ts";
 import { PanelNavigator } from "../panel-navigator.ts";
+import { getFloatingAutoHeight } from "../components/floating.tsx";
 import { gFlexOrder } from "../../flex-order/flex-order.tsx";
 import {
   assert,
@@ -545,6 +546,21 @@ async function testVerticalFloatingResizePreservesGlobalWidth(): Promise<void> {
  * inside the browser area when no saved floating geometry exists.
  */
 async function testFloatingAutoHeightStaysInBrowser(): Promise<void> {
+  assertEquals(
+    getFloatingAutoHeight(1710),
+    1539,
+    "automatic floating height should use the 90% resize limit on tall windows",
+  );
+  assertEquals(
+    getFloatingAutoHeight(1000),
+    880,
+    "automatic floating height should preserve the default margins below the cap",
+  );
+  assertEquals(
+    getFloatingAutoHeight(300),
+    200,
+    "automatic floating height should keep the minimum height on short windows",
+  );
   await withPanel(async () => {
     setPanelSidebarConfig((config) => {
       const next = { ...config };
@@ -558,10 +574,7 @@ async function testFloatingAutoHeightStaysInBrowser(): Promise<void> {
     await nextFrame();
     const panel = element("panel-sidebar-box").getBoundingClientRect();
     const browser = element("browser").getBoundingClientRect();
-    const expectedHeight = Math.max(
-      200,
-      Math.min(browser.height - 120, browser.height * 0.9),
-    );
+    const expectedHeight = getFloatingAutoHeight(browser.height);
     assertApprox(
       panel.height,
       expectedHeight,
@@ -656,19 +669,27 @@ async function testFloatingVerticalResizeKeepsClampedStoredPosition(): Promise<
   void
 > {
   await withPanel(async () => {
+    const outsideLeft = element("browser").getBoundingClientRect().width + 1000;
     setPanelSidebarConfig((config) => ({
       ...config,
       floatingWidth: 400,
       floatingHeight: 300,
-      floatingPositionLeft: 2000,
+      floatingPositionLeft: outsideLeft,
       floatingPositionTop: 60,
     }));
     setIsFloating(true);
     await nextFrame();
+    const visualLeft = Number.parseFloat(
+      element("panel-sidebar-box").style.getPropertyValue("left") || "0",
+    );
+    assert(
+      visualLeft < outsideLeft,
+      "the visual position should be clamped inside the current browser width",
+    );
     resizeFloatingHandle("floating-splitter-bottom", 0, 40);
     assertEquals(
       panelSidebarConfig().floatingPositionLeft,
-      2000,
+      outsideLeft,
       "bottom resize should not overwrite a horizontally clamped position",
     );
     assertEquals(
