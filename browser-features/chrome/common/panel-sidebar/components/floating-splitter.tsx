@@ -6,6 +6,14 @@
 import { createEffect, createSignal } from "solid-js";
 import { panelSidebarConfig, setIsFloatingDragging } from "../data/data.ts";
 
+function getFloatingResizeCap(
+  startSize: number,
+  availableSize: number,
+  globalMaxSize: number,
+): number {
+  return Math.max(startSize, Math.min(globalMaxSize, availableSize));
+}
+
 export const [isResizeCooldown, setIsResizeCooldown] = createSignal<boolean>(
   false,
 );
@@ -73,7 +81,12 @@ export function FloatingSplitter() {
         );
       } else {
         const desiredWidth = startWidth + deltaX;
-        pendingWidth = Math.max(minW, Math.min(desiredWidth, maxW));
+        const visibleMaxW = getFloatingResizeCap(
+          startWidth,
+          browserW - startLeft,
+          maxW,
+        );
+        pendingWidth = Math.max(minW, Math.min(desiredWidth, visibleMaxW));
       }
       if (frameId === undefined) {
         frameId = globalThis.requestAnimationFrame(applyFrame);
@@ -168,7 +181,12 @@ export function FloatingSplitter() {
         );
       } else {
         const desiredHeight = startHeight + deltaY;
-        pendingHeight = Math.max(minH, Math.min(desiredHeight, maxH));
+        const visibleMaxH = getFloatingResizeCap(
+          startHeight,
+          browserH - startTop,
+          maxH,
+        );
+        pendingHeight = Math.max(minH, Math.min(desiredHeight, visibleMaxH));
       }
       if (frameId === undefined) {
         frameId = globalThis.requestAnimationFrame(applyFrame);
@@ -294,7 +312,12 @@ export function FloatingSplitter() {
         );
       } else {
         const desiredWidth = startWidth + deltaX;
-        pendingWidth = Math.max(minW, Math.min(desiredWidth, maxW));
+        const visibleMaxW = getFloatingResizeCap(
+          startWidth,
+          browserW - startLeft,
+          maxW,
+        );
+        pendingWidth = Math.max(minW, Math.min(desiredWidth, visibleMaxW));
       }
 
       if (isTopLeft || isTopRight) {
@@ -307,7 +330,12 @@ export function FloatingSplitter() {
         );
       } else {
         const desiredHeight = startHeight + deltaY;
-        pendingHeight = Math.max(minH, Math.min(desiredHeight, maxH));
+        const visibleMaxH = getFloatingResizeCap(
+          startHeight,
+          browserH - startTop,
+          maxH,
+        );
+        pendingHeight = Math.max(minH, Math.min(desiredHeight, visibleMaxH));
       }
 
       if (frameId === undefined) {

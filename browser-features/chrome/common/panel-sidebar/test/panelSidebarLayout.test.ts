@@ -440,6 +440,8 @@ async function testFloatingResizePersists(): Promise<void> {
       ...config,
       floatingWidth: 500,
       floatingHeight: 300,
+      floatingPositionLeft: 100,
+      floatingPositionTop: 60,
     }));
     setIsFloating(true);
     await nextFrame();
@@ -644,6 +646,78 @@ async function testFloatingRestoredHeightClampsDefaultTop(): Promise<void> {
       browser.bottom,
       1,
       "restored floating height should keep the bottom edge inside the browser",
+    );
+  });
+}
+
+/**
+ * Verifies that right, bottom, and corner resizing do not expand an in-bounds
+ * floating panel beyond the visible browser area.
+ */
+async function testFloatingResizeCapsAtVisibleBrowserEdges(): Promise<void> {
+  await withPanel(async () => {
+    const browserSize = element("browser").getBoundingClientRect();
+    const initialLeft = browserSize.width - 500;
+    const initialTop = browserSize.height - 400;
+    setPanelSidebarConfig((config) => ({
+      ...config,
+      floatingWidth: 400,
+      floatingHeight: 300,
+      floatingPositionLeft: initialLeft,
+      floatingPositionTop: initialTop,
+    }));
+    setIsFloating(true);
+    await nextFrame();
+
+    resizeFloatingHandle("floating-splitter-right", 200, 0);
+    let panel = element("panel-sidebar-box").getBoundingClientRect();
+    let browser = element("browser").getBoundingClientRect();
+    assertApprox(
+      panel.width,
+      500,
+      1,
+      "right resize should stop at the visible browser edge",
+    );
+    assertApprox(
+      panel.right,
+      browser.right,
+      1,
+      "right resize should leave the panel right edge inside the browser",
+    );
+
+    resizeFloatingHandle("floating-splitter-bottom", 0, 200);
+    panel = element("panel-sidebar-box").getBoundingClientRect();
+    browser = element("browser").getBoundingClientRect();
+    assertApprox(
+      panel.height,
+      400,
+      1,
+      "bottom resize should stop at the visible browser edge",
+    );
+    assertApprox(
+      panel.bottom,
+      browser.bottom,
+      1,
+      "bottom resize should leave the panel bottom edge inside the browser",
+    );
+
+    resizeFloatingHandle("floating-splitter-corner-bottomright", 100, 100);
+    panel = element("panel-sidebar-box").getBoundingClientRect();
+    assertApprox(
+      panel.width,
+      500,
+      1,
+      "corner resize should not expand width beyond the visible browser edge",
+    );
+    assertApprox(
+      panel.height,
+      400,
+      1,
+      "corner resize should not expand height beyond the visible browser edge",
+    );
+    assert(
+      panel.right <= browser.right + 1 && panel.bottom <= browser.bottom + 1,
+      "corner resize should keep the panel inside the visible browser area",
     );
   });
 }
@@ -1051,6 +1125,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "restored floating height clamps the default top position",
       fn: testFloatingRestoredHeightClampsDefaultTop,
+    },
+    {
+      name: "right bottom and corner floating resize cap at visible edges",
+      fn: testFloatingResizeCapsAtVisibleBrowserEdges,
     },
     {
       name: "top and left floating resize persist the moved position",
