@@ -4,6 +4,7 @@
 import { assert, runTests } from "../../../test/utils/test_harness.ts";
 import type {
   InfobarTestAddonManager,
+  InfobarTestBrowser,
   InfobarTestNotification,
   InfobarTestNotificationBox,
   RgbTuple,
@@ -106,14 +107,21 @@ async function activateTheme(themeId: string): Promise<void> {
   await settle();
 }
 
+/** Return the selected tab notification box with its test-specific API type. */
 function notificationBox(): InfobarTestNotificationBox {
-  return gBrowser
-    .getNotificationBox() as unknown as InfobarTestNotificationBox;
+  return (gBrowser as InfobarTestBrowser).getNotificationBox();
+}
+
+/** Return a non-null computed style or fail the test. */
+function requiredStyle(element: Element): CSSStyleDeclaration {
+  const style = getComputedStyle(element);
+  assert(style, "element has computed style");
+  return style;
 }
 
 /** Append a temporary infobar for the callback and always remove it. */
 async function withInfobar(
-  check: (notification: InfobarTestNotification) => Promise<void>,
+  check: (notification: InfobarTestNotification) => void | Promise<void>,
 ): Promise<void> {
   const box = notificationBox();
   const notification = await box.appendNotification(
@@ -138,7 +146,10 @@ async function withInfobar(
 async function withThemeState(
   check: () => Promise<void>,
 ): Promise<void> {
-  if (matchMedia("(forced-colors: active)").matches) return;
+  const forcedColors = typeof window.matchMedia === "function"
+    ? window.matchMedia("(forced-colors: active)")
+    : null;
+  if (forcedColors?.matches) return;
   const originalThemeId = document.documentElement.getAttribute(
     "theme-effective-id",
   );
@@ -161,7 +172,7 @@ function readInfobarContrast(notification: InfobarTestNotification): {
   background: RgbTuple;
   ratio: number;
 } {
-  const style = getComputedStyle(notification);
+  const style = requiredStyle(notification);
   const color = parseRgbColor(style.color);
   const background = parseRgbColor(style.backgroundColor);
   assert(color, `infobar text color is parseable: ${style.color}`);
@@ -197,9 +208,9 @@ function assertReadableInfobar(
 async function testDarkThemeFallbackContrast(): Promise<void> {
   await withThemeState(async () => {
     await activateTheme(DARK_THEME_ID);
-    await withInfobar(async (notification) => {
+    await withInfobar((notification) => {
       assert(
-        getComputedStyle(document.documentElement).getPropertyValue(
+        requiredStyle(document.documentElement).getPropertyValue(
           "--lwt-text-color",
         ).trim() === "",
         "compact dark does not provide --lwt-text-color, so the fallback is exercised",
@@ -216,9 +227,9 @@ async function testDarkThemeFallbackContrast(): Promise<void> {
 async function testLightThemeFallbackContrast(): Promise<void> {
   await withThemeState(async () => {
     await activateTheme(LIGHT_THEME_ID);
-    await withInfobar(async (notification) => {
+    await withInfobar((notification) => {
       assert(
-        getComputedStyle(document.documentElement).getPropertyValue(
+        requiredStyle(document.documentElement).getPropertyValue(
           "--lwt-text-color",
         ).trim() === "",
         "compact light does not provide --lwt-text-color, so the fallback is exercised",
@@ -231,9 +242,9 @@ async function testLightThemeFallbackContrast(): Promise<void> {
 async function testAlpenglowKeepsThemeTextColor(): Promise<void> {
   await withThemeState(async () => {
     await activateTheme(ALPENGLOW_THEME_ID);
-    await withInfobar(async (notification) => {
+    await withInfobar((notification) => {
       const lwtColor = parseRgbColor(
-        getComputedStyle(document.documentElement).getPropertyValue(
+        requiredStyle(document.documentElement).getPropertyValue(
           "--lwt-text-color",
         ),
       );

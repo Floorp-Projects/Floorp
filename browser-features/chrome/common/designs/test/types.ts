@@ -36,6 +36,10 @@ export type InfobarTestAddonManager = {
 
 export type InfobarTestNotification = HTMLElement;
 
+export interface InfobarTestBrowser extends GBrowser {
+  getNotificationBox(): InfobarTestNotificationBox;
+}
+
 export type InfobarTestNotificationBox = {
   PRIORITY_INFO_HIGH: number;
   appendNotification(
