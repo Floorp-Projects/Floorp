@@ -424,13 +424,20 @@ export class PanelSidebarFloating {
       // position_start に応じてデフォルトの左右を調整
       const isStart = panelSidebarConfig().position_start;
       const currentWidth = sidebarBox.getBoundingClientRect().width || 400;
+      const currentHeight = config.floatingHeight ||
+        sidebarBox.getBoundingClientRect().height;
       const browserW = document?.getElementById("browser")?.clientWidth ??
         globalThis.innerWidth;
+      const browserH = document?.getElementById("browser")?.clientHeight ??
+        globalThis.innerHeight;
       const margin = 20;
       const defaultLeft = isStart
         ? margin
         : Math.max(margin, browserW - currentWidth - margin);
-      const defaultTop = FLOATING_DEFAULT_TOP;
+      const defaultTop = Math.max(
+        0,
+        Math.min(browserH - currentHeight, FLOATING_DEFAULT_TOP),
+      );
       sidebarBox.style.setProperty("margin", "0");
       sidebarBox.style.setProperty("position", "absolute");
       sidebarBox.style.setProperty("right", "auto");

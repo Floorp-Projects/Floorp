@@ -576,6 +576,35 @@ async function testFloatingAutoHeightStaysInBrowser(): Promise<void> {
 }
 
 /**
+ * Verifies that restoring a resized floating panel without a saved position
+ * clamps the default top position so the bottom edge stays reachable.
+ */
+async function testFloatingRestoredHeightClampsDefaultTop(): Promise<void> {
+  await withPanel(async () => {
+    const browser = element("browser").getBoundingClientRect();
+    setPanelSidebarConfig((config) => {
+      const next = {
+        ...config,
+        floatingWidth: 400,
+        floatingHeight: browser.height - 50,
+      };
+      delete next.floatingPositionLeft;
+      delete next.floatingPositionTop;
+      return next;
+    });
+    setIsFloating(true);
+    await nextFrame();
+    const panel = element("panel-sidebar-box").getBoundingClientRect();
+    assertApprox(
+      panel.bottom,
+      browser.bottom,
+      1,
+      "restored floating height should keep the bottom edge inside the browser",
+    );
+  });
+}
+
+/**
  * Verifies that top and left resize operations persist the floating position
  * they intentionally move.
  */
@@ -724,6 +753,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "automatic floating height stays inside the browser area",
       fn: testFloatingAutoHeightStaysInBrowser,
+    },
+    {
+      name: "restored floating height clamps the default top position",
+      fn: testFloatingRestoredHeightClampsDefaultTop,
     },
     {
       name: "top and left floating resize persist the moved position",
