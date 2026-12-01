@@ -85,11 +85,16 @@ required. Three jobs run in order, so no single job exceeds the hosted limit:
    isolates startup requests from the network while the stock harness enforces
    its non-local connection restriction.
 
+The assemble and test jobs download artifacts by the IDs returned by their
+producer jobs. A failed-job rerun can reuse artifacts from successful jobs in
+the same workflow run. The test job records both IDs and verifies the product
+and test package identities before launching the browser.
+
 The verdict is PASS only when all 289 originals end with an expected pass and
 every batch exits zero with `suite_end`, no unexpected subtest, crash, leakcheck
-failure (the stock mozlog rule: missing totals, or bytes above the harness
-threshold), unplanned test or surviving process. Sub-threshold leak totals are
-kept in `summary.json` as warnings. Otherwise the job fails, and `summary.json`
+failure (an explicit leakcheck error, missing totals, or bytes above the
+harness threshold), unplanned test or surviving process. Sub-threshold leak
+totals are kept in `summary.json` as warnings. Otherwise the job fails, and `summary.json`
 lists every case as `pass`, `fail`, `crash`, `incomplete`, `unexecuted` or
 `preflight_rejected`. This lane is the compiled product only; DEV
 (`feles-build dev`) and STG (`feles-build stage`) are not exercised here.

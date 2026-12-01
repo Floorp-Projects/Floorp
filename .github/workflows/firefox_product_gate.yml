@@ -18,6 +18,8 @@ jobs:
     name: product runtime build (linux-x86_64)
     runs-on: ubuntu-24.04
     timeout-minutes: 340
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       SCCACHE_GHA_ENABLED: "on"
@@ -80,6 +82,7 @@ jobs:
             --lock floorp/floorp-runtime.lock.json --output runtime-support
 
       - uses: actions/upload-artifact@v4
+        id: upload
         with:
           name: product-runtime-${{ github.run_id }}-${{ github.run_attempt }}
           path: runtime-support
@@ -91,6 +94,8 @@ jobs:
     needs: runtime
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     env:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
@@ -125,9 +130,14 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h "$GITHUB_WORKSPACE"
 
-      - uses: actions/download-artifact@v4
+      - name: Require the Runtime artifact ID
+        env:
+          RUNTIME_ARTIFACT_ID: ${{ needs.runtime.outputs.artifact-id }}
+        run: '[[ "$RUNTIME_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: product-runtime-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.runtime.outputs.artifact-id }}
           path: runtime-support
 
       - uses: actions/setup-node@v4
@@ -151,6 +161,7 @@ jobs:
           cp assembly/obj-artifact-build-output/dist/floorp-*.tar.xz product-package/
 
       - uses: actions/upload-artifact@v4
+        id: upload
         with:
           name: product-floorp-${{ github.run_id }}-${{ github.run_attempt }}
           path: product-package
@@ -168,10 +179,19 @@ jobs:
       EVIDENCE: ${{ github.workspace }}/evidence
     steps:
       - name: Require compiled Runtime and assembled product
+        env:
+          RUNTIME_RESULT: ${{ needs.runtime.result }}
+          ASSEMBLE_RESULT: ${{ needs.assemble.result }}
+          RUNTIME_ARTIFACT_ID: ${{ needs.runtime.outputs.artifact-id }}
+          PRODUCT_ARTIFACT_ID: ${{ needs.assemble.outputs.artifact-id }}
         run: |
           mkdir -p "$EVIDENCE"
-          echo '{"runtime": "${{ needs.runtime.result }}", "assemble": "${{ needs.assemble.result }}"}' > "$EVIDENCE/needs.json"
-          [ "${{ needs.runtime.result }}" = success ] && [ "${{ needs.assemble.result }}" = success ]
+          jq -n --arg runtime "$RUNTIME_RESULT" --arg assemble "$ASSEMBLE_RESULT" \
+            --arg runtime_id "$RUNTIME_ARTIFACT_ID" --arg product_id "$PRODUCT_ARTIFACT_ID" \
+            '{runtime: $runtime, assemble: $assemble, runtime_artifact_id: $runtime_id,
+              product_artifact_id: $product_id}' > "$EVIDENCE/needs.json"
+          [[ "$RUNTIME_RESULT" = success && "$ASSEMBLE_RESULT" = success ]]
+          [[ "$RUNTIME_ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$PRODUCT_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
 
       - name: Checkout Floorp
         uses: actions/checkout@v4
@@ -199,14 +219,14 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: product-runtime-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.runtime.outputs.artifact-id }}
           path: runtime-support
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: product-floorp-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ needs.assemble.outputs.artifact-id }}
           path: product-package
 
       - name: Extract product and same-OBJDIR test packages

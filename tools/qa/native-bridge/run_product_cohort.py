@@ -74,6 +74,11 @@ def read_raw(path: Path) -> dict:
                 leaks.append(row)
             elif row.get("bytes"):
                 leak_warnings.append(row)
+        elif action == "log" and row.get("level") == "ERROR" and str(
+            row.get("message", "")
+        ).startswith("TEST-UNEXPECTED-FAIL | leakcheck |"):
+            # mozleak can emit an error and then report a zero-byte total.
+            leaks.append(row)
         elif action == "crash":
             crashes.append({"test": row.get("test"), "signature": row.get("signature")})
         elif action == "suite_end":

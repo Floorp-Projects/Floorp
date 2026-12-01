@@ -93,3 +93,15 @@ class TestRunner(TestCase):
                 record = raw([*cases, row, {"action": "suite_end"}])
                 self.assertEqual(bool(record["leaks"]), failed)
                 self.assertEqual(bool(record["leak_warnings"]), not failed and bool(row["bytes"]))
+
+    def test_leakcheck_error_fails_even_with_zero_byte_total(self):
+        error = {"action": "log", "level": "ERROR",
+                 "message": "TEST-UNEXPECTED-FAIL | leakcheck | default process: negative leaks caught!"}
+        record = raw([
+            *ran(JOB["cases"][0]), *ran(JOB["cases"][1]), error,
+            {"action": "mozleak_total", "process": "default", "bytes": 0, "threshold": 0},
+            {"action": "suite_end"},
+        ])
+        self.assertEqual(record["leaks"], [error])
+        batch = self.batch(record, leaks=record["leaks"], leak_total_count=record["leak_total_count"])
+        self.assertEqual(runner.verdict([batch], 2)["verdict"], "FAIL")
