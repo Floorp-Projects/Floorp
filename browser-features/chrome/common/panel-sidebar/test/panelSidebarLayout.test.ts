@@ -760,11 +760,7 @@ async function testFloatingDefaultPositionRecalculatesAfterClosedResize(): Promi
       setIsFloating(true);
       await nextFrame();
 
-      setPanelSidebarData((panels) =>
-        panels.map((panel) =>
-          panel.id === testPanelId ? { ...panel, width: 600 } : panel
-        )
-      );
+      const wideWidth = element("browser").clientWidth;
       controller.closePanel();
       await nextFrame();
 
@@ -776,12 +772,37 @@ async function testFloatingDefaultPositionRecalculatesAfterClosedResize(): Promi
       await new Promise((resolve) => setTimeout(resolve, 300));
       await nextFrame();
 
+      const narrowBrowserBeforeOpen = element("browser")
+        .getBoundingClientRect();
+      assert(
+        narrowBrowserBeforeOpen.width < wideWidth,
+        "window resize should be applied before reopening the panel",
+      );
+      assert(
+        narrowBrowserBeforeOpen.width > 440,
+        "test environment should leave enough width for a panel wider than the hidden fallback",
+      );
+      const reopenedWidth = Math.min(
+        600,
+        Math.floor(narrowBrowserBeforeOpen.width) - 40,
+      );
+      setPanelSidebarData((panels) =>
+        panels.map((panel) =>
+          panel.id === testPanelId ? { ...panel, width: reopenedWidth } : panel
+        )
+      );
+
       controller.changePanel(testPanelId);
       await nextFrame();
 
       const panel = element("panel-sidebar-box").getBoundingClientRect();
       const browser = element("browser").getBoundingClientRect();
-      assertApprox(panel.width, 600, 1, "reopened panel should use its width");
+      assertApprox(
+        panel.width,
+        reopenedWidth,
+        1,
+        "reopened panel should use its width",
+      );
       assert(
         panel.right <= browser.right + 1,
         "default right-side floating position should be recalculated after reopening",
