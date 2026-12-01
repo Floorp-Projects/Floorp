@@ -187,7 +187,7 @@ async function testHorizontalTabsWithSplit(): Promise<void> {
     assert(
       browser.selectedTab === tabs[14] &&
         tabs[14].getBoundingClientRect().width >= wideTabMinimum - 1 &&
-        getComputedStyle(tabs[14]).minWidth === `${wideTabMinimum}px`,
+        getComputedStyle(tabs[14])?.minWidth === `${wideTabMinimum}px`,
       "selected member keeps its configured width in the collapsed group",
     );
   } finally {
