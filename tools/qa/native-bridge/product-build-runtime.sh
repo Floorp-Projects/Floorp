@@ -5,6 +5,7 @@ set -euo pipefail
 RUNTIME="${1:?Runtime checkout at the locked commit}"
 LOCK="${2:?floorp-runtime.lock.json}"
 BUILD_DATE="${3:?MOZ_BUILD_DATE}"
+FLOORP="$(cd "$(dirname "$LOCK")" && pwd)"
 commit=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["source"]["commit"])' "$LOCK")
 tree=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["source"]["tree"])' "$LOCK")
 cd "$RUNTIME"
@@ -14,6 +15,10 @@ git diff --quiet HEAD -- || { echo "Runtime checkout is not clean" >&2; exit 1; 
 for patch in .github/patches/upstream/*.patch; do
   git apply --ignore-space-change --ignore-whitespace "$patch"
 done
+# The instrumented Runtime must finish teardown after dumping refcounts.
+refcount_patch="$FLOORP/.github/patches/floorp-runtime/common/refcount-logging-shutdown.patch"
+git apply --check "$refcount_patch"
+git apply "$refcount_patch"
 GITHUB_WORKSPACE="$PWD" bash .github/workflows/scripts/setup-floorp.sh linux x86_64 false false "" "" "$BUILD_DATE"
 if [[ -z "${ACTIONS_RESULTS_URL:-}" ]]; then
   sed -i "/^mk_add_options 'export SCCACHE_GHA_ENABLED=on'$/d" mozconfig

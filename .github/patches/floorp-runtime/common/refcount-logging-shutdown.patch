@@ -1,0 +1,14 @@
+diff --git a/xpcom/base/nsTraceRefcnt.cpp b/xpcom/base/nsTraceRefcnt.cpp
+--- a/xpcom/base/nsTraceRefcnt.cpp
++++ b/xpcom/base/nsTraceRefcnt.cpp
+@@ -884,7 +884,10 @@ void LogTerm() {
+     if (gInitialized) {
+       nsTraceRefcnt::DumpStatistics();
+       nsTraceRefcnt::ResetStatistics();
+     }
++    // Reporting is complete. Late static destructors can run after the log
++    // mutex has been destroyed and must not attempt to acquire it.
++    gLogging = NoLogging;
+     nsTraceRefcnt::Shutdown();
+     nsTraceRefcnt::SetActivityIsLegal(false);
+     gActivityTLS = BAD_TLS_INDEX;

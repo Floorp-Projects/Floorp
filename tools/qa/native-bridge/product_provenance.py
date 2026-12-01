@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import product_cohort as cohort  # noqa: E402
 
 PACKAGES = ("runtime", "common", "mochitest", "condprof")
+REFCOUNT_PATCH = Path(".github/patches/floorp-runtime/common/refcount-logging-shutdown.patch")
 
 
 def sha256(path: Path) -> str:
@@ -87,6 +88,7 @@ def runtime_identity(args) -> int:
         "runtime": {"repository": lock["source"]["repository"], "commit": head, "tree": tree,
                     "upstream_patches": {q.name: sha256(q) for q in sorted(
                         (args.runtime / ".github/patches/upstream").glob("*.patch"))},
+                    "floorp_refcount_patch_sha256": sha256(args.lock.parent / REFCOUNT_PATCH),
                     "platform": ini(dist / "bin/platform.ini", "Build"),
                     "mozinfo_sha256": sha256(args.objdir / "mozinfo.json")},
         "packages": packages,
@@ -108,6 +110,10 @@ def bind(args) -> int:
         failures.append("Runtime source or compiled identity is not the locked commit/tree")
     if plan["source_runtime"] != head:
         failures.append("cohort plan is not pinned to the compiled Runtime")
+    if identity["runtime"].get("floorp_refcount_patch_sha256") != sha256(
+        args.floorp_source / REFCOUNT_PATCH
+    ):
+        failures.append("compiled Runtime refcount patch differs from the reviewed Floorp source")
     packages = identity.get("packages", {})
     for kind in PACKAGES:
         item = packages.get(kind)
