@@ -6,6 +6,10 @@
 import { createEffect, createSignal } from "solid-js";
 import { panelSidebarConfig, setIsFloatingDragging } from "../data/data.ts";
 
+/**
+ * Returns the resize cap for a fixed edge. An already oversized panel keeps its
+ * current size as the cap so dragging outward never shrinks it unexpectedly.
+ */
 function getFloatingResizeCap(
   startSize: number,
   availableSize: number,
