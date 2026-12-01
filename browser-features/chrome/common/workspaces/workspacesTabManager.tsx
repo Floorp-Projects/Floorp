@@ -414,6 +414,7 @@ export class WorkspacesTabManager {
       // Set workspaceId if workspaceId is null
       const workspaceId = this.getWorkspaceIdFromAttribute(tab);
       if (!workspaceId) {
+        if (tab.hasAttribute("hidden")) continue;
         this.setWorkspaceIdToAttribute(tab, currentWorkspaceId);
       }
 
@@ -863,7 +864,10 @@ export class WorkspacesTabManager {
       >
     ) {
       if (!tab) continue;
-      if (!tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)) {
+      if (
+        !tab.hasAttribute("hidden") &&
+        !tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)
+      ) {
         return tab;
       }
     }
