@@ -669,9 +669,39 @@ async function testFloatingResizeCapsAtVisibleBrowserEdges(): Promise<void> {
     setIsFloating(true);
     await nextFrame();
 
-    resizeFloatingHandle("floating-splitter-right", 200, 0);
     let panel = element("panel-sidebar-box").getBoundingClientRect();
     let browser = element("browser").getBoundingClientRect();
+    resizeFloatingHandle("floating-splitter-corner-bottomright", 200, 200);
+    panel = element("panel-sidebar-box").getBoundingClientRect();
+    assertApprox(
+      panel.width,
+      500,
+      1,
+      "corner resize should not expand width beyond the visible browser edge",
+    );
+    assertApprox(
+      panel.height,
+      400,
+      1,
+      "corner resize should not expand height beyond the visible browser edge",
+    );
+    assert(
+      panel.right <= browser.right + 1 && panel.bottom <= browser.bottom + 1,
+      "corner resize should keep the panel inside the visible browser area",
+    );
+
+    setPanelSidebarConfig((config) => ({
+      ...config,
+      floatingWidth: 400,
+      floatingHeight: 300,
+      floatingPositionLeft: initialLeft,
+      floatingPositionTop: initialTop,
+    }));
+    await nextFrame();
+
+    resizeFloatingHandle("floating-splitter-right", 200, 0);
+    panel = element("panel-sidebar-box").getBoundingClientRect();
+    browser = element("browser").getBoundingClientRect();
     assertApprox(
       panel.width,
       500,
@@ -699,25 +729,6 @@ async function testFloatingResizeCapsAtVisibleBrowserEdges(): Promise<void> {
       browser.bottom,
       1,
       "bottom resize should leave the panel bottom edge inside the browser",
-    );
-
-    resizeFloatingHandle("floating-splitter-corner-bottomright", 100, 100);
-    panel = element("panel-sidebar-box").getBoundingClientRect();
-    assertApprox(
-      panel.width,
-      500,
-      1,
-      "corner resize should not expand width beyond the visible browser edge",
-    );
-    assertApprox(
-      panel.height,
-      400,
-      1,
-      "corner resize should not expand height beyond the visible browser edge",
-    );
-    assert(
-      panel.right <= browser.right + 1 && panel.bottom <= browser.bottom + 1,
-      "corner resize should keep the panel inside the visible browser area",
     );
   });
 }
