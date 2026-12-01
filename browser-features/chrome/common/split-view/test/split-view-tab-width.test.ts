@@ -100,7 +100,8 @@ async function testHorizontalTabsWithSplit(): Promise<void> {
       splitWidths.every((width) => width > 0),
       "split panes are visible in the strip",
     );
-    for (const width of [76, 200]) {
+    const wideTabMinimum = 200;
+    for (const width of [76, wideTabMinimum]) {
       setConfig((previous) => ({
         ...previous,
         tab: { ...previous.tab, tabMinWidth: width },
@@ -170,6 +171,25 @@ async function testHorizontalTabsWithSplit(): Promise<void> {
         "overflow scroll position advances",
       );
     }
+
+    browser.selectedTab = tabs[14];
+    await waitFor(
+      () =>
+        tabs[14].hasAttribute("visuallyselected") &&
+        toolbar.hasAttribute("splitview-multibar"),
+      "group member is visibly selected while the unrelated split remains",
+    );
+    group.collapsed = true;
+    await waitFor(
+      () => tabs[15].getBoundingClientRect().width < 1,
+      "inactive group member takes no width when the group is collapsed",
+    );
+    assert(
+      browser.selectedTab === tabs[14] &&
+        tabs[14].getBoundingClientRect().width >= wideTabMinimum - 1 &&
+        getComputedStyle(tabs[14]).minWidth === `${wideTabMinimum}px`,
+      "selected member keeps its configured width in the collapsed group",
+    );
   } finally {
     if (originalTab?.isConnected) browser.selectedTab = originalTab;
     for (const tab of tabs.reverse()) {

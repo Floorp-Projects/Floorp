@@ -768,7 +768,7 @@
 #TabsToolbar[splitview-multibar]
   #tabbrowser-tabs:not([orient="vertical"])
   tab-group[collapsed]
-  .tabbrowser-tab:not([pinned]):not([data-floorp-split-tab]):not([hasactivetab]) {
+  > .tabbrowser-tab:not([pinned]):not([data-floorp-split-tab]):not([visuallyselected], [multiselected]) {
   min-width: 0 !important;
 }
 
