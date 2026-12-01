@@ -1,5 +1,7 @@
 # Experimental local Hotfix host (M0)
 
+For the current local feature packages, see the [migration inventory](#migration-inventory).
+
 This is a local experiment, not the production loader and not a security
 sandbox. The parent ESM host evaluates one pinned, self-contained classic script
 fixture in a fresh system-principal `Cu.Sandbox` per activation. The fixture ABI
@@ -11,7 +13,7 @@ parent-Actor page discovery and the Settings React transport. This remains
 separate from the legacy loader and existing feature-data, preference, or
 arbitrary network integrations.
 
-Experimental FeatureHost activation does not start automatically.
+The M0 diagnostic host starts on explicit request.
 `getM0FeatureHostExperimental(true)` is the explicit profile-root singleton
 entrypoint and is restricted to `dev` or `test` mode. Browser tests use
 `createM0FeatureHostForTests(true)`, which creates a UUID-named root below
@@ -259,6 +261,8 @@ Version `v1` honors the existing `searchBarTop` setting. The `v2` test
 version selects the browser's default placement. Disabling the hosted feature
 also selects the browser default. Rolling back to `v1` reapplies the user's
 setting. Private windows continue to follow the built-in setting.
+To return all windows to the built-in behavior, turn off the experiment
+preference and restart. The package never writes the user's design setting.
 
 The package registers one of two placement values during activation. After
 the lifecycle transaction commits its selection, the host publishes the value
@@ -270,4 +274,16 @@ to each eligible window. Chrome owns the stylesheet and reads the setting.
 | --- | --- | --- | --- |
 | HUB menu | Registration of the `open-hub` command | Menu rendering, tab creation and private-window behavior | Pinned and signed paths use the same authored scripts. |
 | Findbar placement | Selection of `top` or `browser-default` | Per-window stylesheet and the existing design setting | Opt-in in dev/test. Pinned and signed lifecycle tests cover update and rollback. |
-| Tab strip wheel guard | Candidate for extracting wheel classification | The tab strip listener, event cancellation and preference | Candidate. Validate synchronous decisions, RTL scrolling and listener cleanup before transferring ownership. |
+
+The following candidates are ordered using the [migration criteria](./daylight-experimental-rollout-plan.md#expansion-beyond-the-first-feature).
+Each can read its existing setting in browser chrome without changing profile data.
+
+| Priority | Feature and package boundary | Checks before migration |
+| --- | --- | --- |
+| 1 | [Multirow new-tab button](../../../chrome/common/ui-custom/styles/style-manager.ts). The package can select the placement policy. Chrome owns the two existing buttons, the user's setting and the fixed stylesheets. | Verify that exactly one button is usable in multirow, that switching away removes both placement sheets, and that live setting changes, private windows and rollback preserve behavior. |
+| 2 | [Auto-hide the disabled Forward button](../../../chrome/common/designs/chrome-extras-css/autohide-forward-button.css). The package can select a visibility policy. Chrome keeps history, the toolbar and stylesheet composition. | Check the button reappears after Back, remains usable in customization mode, respects reduced motion and contributes its CSS once across theme changes. |
+| 3 | [Tab strip wheel guard](../../../chrome/common/tab-strip-wheel-guard/classifier.ts). The classifier has a narrow input. The tab strip owns the listener, stream state, preference and synchronous event cancellation. | Verify RTL, momentum reversal, overflow changes and cleanup during rollback. Measure the cost of any proposed package boundary in the wheel handler. |
+
+The local findbar tests cover the package lifecycle and the existing setting.
+Process interruption during a findbar transaction, macOS window behavior and
+assistive-technology checks remain open for this feature.
