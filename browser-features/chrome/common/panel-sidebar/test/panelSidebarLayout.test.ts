@@ -807,6 +807,12 @@ async function testFloatingDefaultPositionRecalculatesAfterClosedResize(): Promi
         panel.right <= browser.right + 1,
         "default right-side floating position should be recalculated after reopening",
       );
+      assertApprox(
+        browser.right - panel.right,
+        20,
+        1,
+        "default right-side floating position should use the reopened panel width",
+      );
     });
   } finally {
     if (wasMaximized) {
