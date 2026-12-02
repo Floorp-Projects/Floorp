@@ -10,6 +10,7 @@ import { initializeHubPanelMenuFeature } from "./feature-host/HubPanelMenuBootst
 import { M0FeatureHost } from "./feature-host/FeatureHost.sys.mts";
 import { findbarPlacementExperimentEnabled } from "./feature-host/FindbarPlacement.sys.mts";
 import { multirowNewtabPlacementExperimentEnabled } from "./feature-host/MultirowNewtabPlacement.sys.mts";
+import { forwardButtonVisibilityExperimentEnabled } from "./feature-host/ForwardButtonVisibility.sys.mts";
 
 function localPathToResourceURI(path: string) {
   const re = new RegExp(/\.\.\/([a-zA-Z0-9-_/]+)\.sys\.mts/);
@@ -598,6 +599,14 @@ if (multirowNewtabPlacementExperimentEnabled()) {
   M0FeatureHost.openMultirowNewtabPlacement().catch((error: unknown) => {
     console.error(
       "[MultirowNewtabPlacement] FeatureHost startup failed",
+      error,
+    );
+  });
+}
+if (forwardButtonVisibilityExperimentEnabled()) {
+  M0FeatureHost.openForwardButtonVisibility().catch((error: unknown) => {
+    console.error(
+      "[ForwardButtonVisibility] FeatureHost startup failed",
       error,
     );
   });

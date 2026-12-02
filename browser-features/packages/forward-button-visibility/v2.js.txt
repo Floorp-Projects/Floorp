@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: MPL-2.0
+
+globalThis.__floorpM0 = {
+  activate(_context, request) {
+    request(JSON.stringify({
+      type: "forward-button-visibility.register",
+      visibility: "browser-default",
+    }));
+  },
+  attachWindow() {},
+  health() { return "v2"; },
+  deactivate() {},
+};

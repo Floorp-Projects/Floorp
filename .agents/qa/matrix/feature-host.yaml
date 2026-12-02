@@ -1,5 +1,5 @@
 area: feature-host
-title: FeatureHost による HUB メニュー・ページ内検索バー・多段タブの新規タブボタンの更新と復旧
+title: FeatureHost による HUB メニュー・ページ内検索バー・多段タブの新規タブボタン・進むボタンの更新と復旧
 target:
   featureCheck:
     - >-
@@ -12,6 +12,9 @@ target:
     - >-
       同じインスタンスで resource://noraneko/modules/feature-host/MultirowNewtabPlacement.sys.mjs を読み、
       MULTIROW_NEWTAB_DEFINITION.featureId が multirow-newtab-placement であることを記録する。
+    - >-
+      同じインスタンスで resource://noraneko/modules/feature-host/ForwardButtonVisibility.sys.mjs を読み、
+      FORWARD_BUTTON_VISIBILITY_DEFINITION.featureId が forward-button-visibility であることを記録する。
   note: >-
     既定は opt-in 無効。HUB ボタンが見えることだけでは hosted 起動を識別できない。
     BuildID を Services.appinfo.appBuildID で取得し、使用するカタログの compatibility.runtimeBuildIds と照合する。
@@ -28,16 +31,21 @@ code:
   multirowCatalog: browser-features/packages/multirow-newtab-placement/catalog.ts
   multirowRegistry: browser-features/modules/modules/feature-host/MultirowNewtabPlacement.sys.mts
   multirowStyles: browser-features/chrome/common/ui-custom/styles/multirow-newtab-placement.ts
+  forwardCatalog: browser-features/packages/forward-button-visibility/catalog.ts
+  forwardRegistry: browser-features/modules/modules/feature-host/ForwardButtonVisibility.sys.mts
+  forwardStyles: browser-features/chrome/common/ui-custom/styles/forward-button-visibility.ts
 existingL0:
   command: deno task test --near browser-features/modules/modules/feature-host/test/FindbarPlacementLifecycle.test.mts --layer esm
   files:
     - browser-features/modules/modules/feature-host/test/FindbarPlacementLifecycle.test.mts
     - browser-features/modules/modules/feature-host/test/MultirowNewtabPlacementLifecycle.test.mts
+    - browser-features/modules/modules/feature-host/test/ForwardButtonVisibilityLifecycle.test.mts
     - browser-features/modules/modules/feature-host/test/M3aFeaturePackageVerifierAcceptance.test.mts
     - browser-features/modules/modules/feature-host/FeatureHostStage2.test.mts
     - browser-features/chrome/common/hub-panel-menu/test/HubPanelMenu.test.ts
     - browser-features/chrome/common/ui-custom/test/movePageInsideSearchbar.test.ts
     - browser-features/chrome/common/ui-custom/test/multirowNewtabPlacement.test.ts
+    - browser-features/chrome/common/ui-custom/test/forwardButtonVisibility.test.ts
     - tools/src/hub_panel_menu_startup_selection.test.ts
     - tools/src/hub_panel_menu_m3e_fixture.test.ts
   note: >-
@@ -49,8 +57,10 @@ sharedContext: |
   v2 はブラウザー既定位置を選ぶ。私用窓では組み込み表示が引き続き設定に従う。
   多段タブの新規タブボタンは多段レイアウト時だけが対象。v1=user-setting は newtabInsideEnabled に従い、
   v2=strip-end はタブ列の末尾を選ぶ。disable は専用 CSS を両方解除する。私用窓と opt-out 時は従来の設定に従う。
+  進むボタンの v1=user-setting は履歴を進めない時だけ既存の autohideForwardButton 設定に従う。
+  v2=browser-default と disable は通常窓の自動非表示を解除する。私用窓の設定、履歴、別設定による前後両ボタンの非表示はブラウザーが所有する。
   署名試験の鍵・パッケージは使い捨て。署名付き更新の合格範囲はローカル試験用の実行経路。
-  本番配信、公開チャンネルでの activation、新規タブボタン以外の多段タブ機能、進むボタン、ホイールガードはこの領域の判定対象外。
+  本番配信、公開チャンネルでの activation、新規タブボタン以外の多段タブ機能、ホイールガードはこの領域の判定対象外。
 driverHints: |
   L0 はリポジトリ直下で deno task test --near <完全なテストファイルパス> --layer esm または --layer chrome。
   Deno ホスト試験は deno test --allow-read <完全なテストファイルパス>。対象ソースとランタイムの版を記録する。
@@ -71,22 +81,22 @@ runHints: |
   実 UI・プロセス再起動・支援技術の項目には各手順の実測を用い、未実行や対象の異なる証跡で合格にしない。
   FH-01 は通常のビルドと同じ bridge/loader-modules の deno task build --env.MODE=<mode> を使う。
   他の実行と共有しない作業場所で各モードの _dist と分割 chunk をまとめて保存し、検査は各条件で新しいプロセスを使う。
-  各モードの feature-host モジュールディレクトリには FindbarPlacement.sys.mjs と MultirowNewtabPlacement.sys.mjs が必要。
-  両モジュールが相対参照する分割 chunk を元の位置に保った上で、リポジトリ直下から実行する。
+  各モードの feature-host モジュールディレクトリには FindbarPlacement.sys.mjs、MultirowNewtabPlacement.sys.mjs、
+  ForwardButtonVisibility.sys.mjs が必要。各モジュールが参照する分割 chunk を元の位置に保ち、リポジトリ直下から実行する。
     node .agents/qa/tools/feature-host-gates.mjs <devのfeature-hostモジュールdir> <testのdir> <stageのdir> <productionのdir>
   標準出力の JSON を evidence/FH-01.json に保存し、終了コードとビルドログを記録する。
 items:
   - id: FH-01
-    spec: findbar と多段タブは個別に opt-in でき、どちらも dev/test 成果物の起動時だけ有効になる。
+    spec: findbar・多段タブ・進むボタンは個別に opt-in でき、dev/test 成果物の dev/test 起動時だけ有効になる。
     tier: L0
     automation: auto
     priority: P0
     blocker: true
     approach: >-
-      runHints の手順で dev、test、stage、production の両システムモジュールを作る。
+      runHints の手順で dev、test、stage、production それぞれについて3種類のシステムモジュールを作る。
       4 つの feature-host モジュールディレクトリを runHints の feature-host-gates.mjs に渡す。
-      dev/test は startup=test で off/off、on/off、off/on、on/on の4組を確認し、startup=production・on/on は両方 false。
-      stage/production は startup=test・on/on でも両方 false。各条件で同一プロセス内の pref 反転後も初回値を維持する。
+      4ビルドそれぞれで起動モード dev/test/production と3設定の全8通りを掛け合わせ、96通りを個別プロセスで実測する。
+      ビルドと起動モードが共に dev/test の時は各設定に従い、それ以外は全機能 false。同一プロセス内で起動モードと各 pref を反転しても初回値を維持する。
       evidence/FH-01.json の条件別結果にビルドコマンドと成果物ハッシュの記録を対応付ける。
   - id: FH-02
     spec: HUB 起動選択は既定で legacy、dev/test で feature pref が真なら pinned、さらに manual pref が真なら manual になる。
@@ -212,7 +222,7 @@ items:
       次の正常終了後は実験 pref だけを false にして再起動。通常窓の usesHostedFindbarPlacement=false と
       #floorp-searchbartop が 1 個あることを確認する。各回の PID、BuildID、同一プロファイル識別子、観測を evidence/FH-12.json に保存する。
   - id: FH-13
-    spec: キーボードと支援技術で HUB、検索バー、多段タブの新規タブボタンを識別・操作でき、高コントラストでもフォーカスと入力内容を確認できる。
+    spec: キーボードと支援技術で HUB、検索バー、多段タブの新規タブボタン、履歴を進める時の進むボタンを識別・操作でき、高コントラストでもフォーカスと入力内容を確認できる。
     tier: L4
     automation: manual
     priority: P1
@@ -220,7 +230,8 @@ items:
       対象 OS のスクリーンリーダーと高コントラスト表示を有効にする。マウスなしでアプリメニューの設定行から HUB に移動し、
       読み上げ名・フォーカスを確認して開く。ページ内検索を開き、読み上げ・入力・次の一致・閉じた後のフォーカスを
       上部配置と既定位置で比較する。多段タブでは内側・末尾の両配置で「新しいタブ」が1回だけフォーカスと読み上げの対象になり、
-      キーボードで新しいタブを開けることを確認する。OS、支援技術・バージョン、キー列、読み上げ内容と画面を evidence/FH-13.md に記録する。
+      キーボードで新しいタブを開けることを確認する。履歴を戻った後に進むボタンの名前とフォーカスを確認し、キー操作で元のページへ進む。
+      OS、支援技術・バージョン、キー列、読み上げ内容と画面を evidence/FH-13.md に記録する。
       人の確認がなければ manual-required とする。
   - id: FH-14
     spec: 2 番目の通常窓で findbar の公開が失敗したとき、更新を隔離し、先に公開した窓を含めて全所有権を解放する。
@@ -295,3 +306,41 @@ items:
       アプリメニュー自身が発した popupshown と popuphidden を個別に追う。所有プロセス・ポートの終了、専用プロファイルの後片付け、
       共有プロファイルの不変も確認する。起動済みの試験で failed や not-run が残った場合は、
       最初の失敗と後続への影響を記録する。終了結果と生のレポート evidence/FH-19-acceptance.json を残す。
+  - id: FH-20
+    spec: 進むボタンの方針を許可されたパッケージだけが対象の通常窓に公開でき、署名付き更新・巻き戻しは選択した版に一致する。
+    tier: L0
+    automation: auto
+    priority: P0
+    blocker: true
+    privacy: true
+    approach: >-
+      ForwardButtonVisibilityLifecycle.test.mts を --layer esm で実行する。pinned の enable/update/rollback/disable と
+      私用窓・後から開く通常窓・他機能の配置への影響を確認し、別の featureId の権限要求が評価前に拒否されることを確認する。
+      署名した v1/v2 の sourceSha256 を各 pin と照合し、install は未公開、enable は user-setting、update は browser-default、
+      rollback は元のダイジェストと user-setting、close は未公開であることを evidence/FH-20.log に記録する。
+  - id: FH-21
+    spec: 表示方針・設定・テーマを切り替えても共通のスタイルシート内で進むボタンの規則を正しく交換し、他の設定を維持する。
+    tier: L0
+    automation: auto
+    priority: P0
+    blocker: true
+    approach: >-
+      forwardButtonVisibility.test.ts の hosted Forward visibility follows updates, settings and theme changes と
+      built-in Forward visibility keeps the user setting を --layer chrome で実行し、組み込みと hosted v1 の設定追従、v2 と disable での自動非表示解除、
+      rollback とテーマの切り替え、購読の解除を確認する。共通シートの重複と他の設定の消失を検出し、Lepton 系テーマでは
+      グローバルな従来の pref が有効でも hosted の方針を適用する。ケース名と対応する assertion を evidence/FH-21.log に保存する。
+  - id: FH-22
+    spec: 進むボタンは履歴・設定・適用するパッケージに対応して表示され、戻った後に1回押すと操作したタブで元のページへ進む。
+    tier: L2
+    automation: semi
+    priority: P0
+    blocker: true
+    privacy: true
+    approach: >-
+      nora.dev.forward_button_visibility_feature=true で専用プロファイルを起動し、通常窓と私用窓に2ページ分の履歴を作る。
+      autohideForwardButton の切り替え、v1、v2、rollback、disable で進めない時の #forward-button の disabled 属性、
+      computed style と矩形、私用窓の従来表示を記録する。「戻る」で再表示された進むボタンを実際に押し、履歴の位置と URI を確認する。
+      Lepton 系テーマ、カスタマイズ、動きを減らす設定、別設定による前後両ボタンの非表示も確認する。
+      窓ごとの操作・履歴・設定値・画面を evidence/FH-22.json に対応付ける。
+      Linux で自動操作するときは qa-drive で chrome のウィンドウと対象ボタンの矩形を読み、
+      ウィンドウを前面に出して OS の入力でクリックし、操作した窓の trusted click と他方の履歴が不変であることを照合する。

@@ -7,6 +7,8 @@ import { FINDBAR_PLACEMENT_DEFINITION as findbarPlacementDefinition } from "../.
 import { FINDBAR_PLACEMENT_FEATURE_ID } from "../../../packages/findbar-placement/identity.ts";
 import { MULTIROW_NEWTAB_DEFINITION as multirowNewtabDefinition } from "../../../packages/multirow-newtab-placement/catalog.ts";
 import { MULTIROW_NEWTAB_FEATURE_ID } from "../../../packages/multirow-newtab-placement/identity.ts";
+import { FORWARD_BUTTON_VISIBILITY_DEFINITION as forwardButtonDefinition } from "../../../packages/forward-button-visibility/catalog.ts";
+import { FORWARD_BUTTON_VISIBILITY_FEATURE_ID } from "../../../packages/forward-button-visibility/identity.ts";
 import {
   findbarPlacementExperimentEnabled,
   isFindbarPlacement,
@@ -17,6 +19,11 @@ import {
   multirowNewtabPlacementExperimentEnabled,
   publishMultirowNewtabPlacement,
 } from "./MultirowNewtabPlacement.sys.mts";
+import {
+  forwardButtonVisibilityExperimentEnabled,
+  isForwardButtonVisibility,
+  publishForwardButtonVisibility,
+} from "./ForwardButtonVisibility.sys.mts";
 import {
   type AppMenuGenerationLease,
   type AppMenuHostClaim,
@@ -67,12 +74,14 @@ function windowPlacementCapability<P extends string>(
   name: string,
   isPlacement: (value: unknown) => value is P,
   publish: (window: Window, placement: P) => () => void,
+  field: "placement" | "visibility" = "placement",
 ) {
   return {
-    name,
+    label: `${name} ${field}`,
+    field,
     publisher(value: unknown) {
       if (!isPlacement(value)) {
-        throw new Error(`invalid ${name} placement registration`);
+        throw new Error(`invalid ${name} ${field} registration`);
       }
       return (window: Window) => publish(window, value);
     },
@@ -100,6 +109,15 @@ const PLACEMENT_CAPABILITIES = new Map<
       publishMultirowNewtabPlacement,
     ),
   ],
+  [
+    FORWARD_BUTTON_VISIBILITY_FEATURE_ID,
+    windowPlacementCapability(
+      "forward button",
+      isForwardButtonVisibility,
+      publishForwardButtonVisibility,
+      "visibility",
+    ),
+  ],
 ]);
 const HOST_CAPABILITIES = new Set([
   "window-marker",
@@ -111,14 +129,6 @@ const ROOT = PathUtils.join(PathUtils.profileDir, "floorp-hotfix-m0");
 const HUB_PANEL_MENU_ROOT = PathUtils.join(
   PathUtils.profileDir,
   "floorp-feature-hub-panel-menu",
-);
-const FINDBAR_PLACEMENT_ROOT = PathUtils.join(
-  PathUtils.profileDir,
-  "floorp-feature-findbar-placement",
-);
-const MULTIROW_NEWTAB_ROOT = PathUtils.join(
-  PathUtils.profileDir,
-  "floorp-feature-multirow-newtab-placement",
 );
 const TEST_ROOT = PathUtils.join(
   PathUtils.profileDir,
@@ -858,18 +868,38 @@ const HUB_PANEL_MENU_DEFINITION = snapshotFeatureDefinition(
 const HUB_PANEL_MENU_DEFINITION_FINGERPRINT = featureDefinitionFingerprint(
   HUB_PANEL_MENU_DEFINITION,
 );
-const FINDBAR_PLACEMENT_DEFINITION = snapshotFeatureDefinition(
+function builtInWindowPolicy(
+  authored: FeatureDefinition,
+  experimentEnabled: () => boolean,
+) {
+  const definition = snapshotFeatureDefinition(authored);
+  return {
+    definition,
+    root: PathUtils.join(
+      PathUtils.profileDir,
+      `floorp-feature-${definition.featureId}`,
+    ),
+    fingerprint: featureDefinitionFingerprint(definition),
+    experimentEnabled,
+  };
+}
+const FINDBAR_POLICY = builtInWindowPolicy(
   findbarPlacementDefinition,
+  findbarPlacementExperimentEnabled,
 );
-const FINDBAR_PLACEMENT_FINGERPRINT = featureDefinitionFingerprint(
-  FINDBAR_PLACEMENT_DEFINITION,
-);
-const MULTIROW_NEWTAB_DEFINITION = snapshotFeatureDefinition(
+const MULTIROW_POLICY = builtInWindowPolicy(
   multirowNewtabDefinition,
+  multirowNewtabPlacementExperimentEnabled,
 );
-const MULTIROW_NEWTAB_FINGERPRINT = featureDefinitionFingerprint(
-  MULTIROW_NEWTAB_DEFINITION,
+const FORWARD_POLICY = builtInWindowPolicy(
+  forwardButtonDefinition,
+  forwardButtonVisibilityExperimentEnabled,
 );
+const BUILT_IN_WINDOW_POLICIES = [
+  FINDBAR_POLICY,
+  MULTIROW_POLICY,
+  FORWARD_POLICY,
+];
 
 function isFixtureCompatible(
   catalog: M0IdentityCatalog,
@@ -1199,33 +1229,35 @@ export class M0FeatureHost {
   }
 
   static async openFindbarPlacement(): Promise<M0FeatureHost> {
-    if (!findbarPlacementExperimentEnabled()) {
-      throw new Error("findbar placement requires dev/test opt-in");
-    }
-    return await this.#openWithDefinition(
-      FINDBAR_PLACEMENT_ROOT,
-      true,
-      false,
-      false,
-      undefined,
-      undefined,
-      FINDBAR_PLACEMENT_DEFINITION,
-      "feature",
-    );
+    return await this.#openWindowPolicy(FINDBAR_POLICY);
   }
 
   static async openMultirowNewtabPlacement(): Promise<M0FeatureHost> {
-    if (!multirowNewtabPlacementExperimentEnabled()) {
-      throw new Error("multirow newtab placement requires dev/test opt-in");
+    return await this.#openWindowPolicy(MULTIROW_POLICY);
+  }
+
+  static async openForwardButtonVisibility(): Promise<M0FeatureHost> {
+    return await this.#openWindowPolicy(FORWARD_POLICY);
+  }
+
+  static async #openWindowPolicy(
+    policy: ReturnType<typeof builtInWindowPolicy>,
+  ): Promise<M0FeatureHost> {
+    if (!policy.experimentEnabled()) {
+      throw new Error(
+        `${
+          policy.definition.featureId.replaceAll("-", " ")
+        } requires dev/test opt-in`,
+      );
     }
     return await this.#openWithDefinition(
-      MULTIROW_NEWTAB_ROOT,
+      policy.root,
       true,
       false,
       false,
       undefined,
       undefined,
-      MULTIROW_NEWTAB_DEFINITION,
+      policy.definition,
       "feature",
     );
   }
@@ -1330,10 +1362,9 @@ export class M0FeatureHost {
       (root === ROOT && definitionFingerprint === M0_DEFINITION_FINGERPRINT) ||
       (root === HUB_PANEL_MENU_ROOT &&
         definitionFingerprint === HUB_PANEL_MENU_DEFINITION_FINGERPRINT) ||
-      (root === FINDBAR_PLACEMENT_ROOT &&
-        definitionFingerprint === FINDBAR_PLACEMENT_FINGERPRINT) ||
-      (root === MULTIROW_NEWTAB_ROOT &&
-        definitionFingerprint === MULTIROW_NEWTAB_FINGERPRINT);
+      BUILT_IN_WINDOW_POLICIES.some((policy) =>
+        root === policy.root && definitionFingerprint === policy.fingerprint
+      );
     const validTestRoot = testRootPrefix === "signed"
       ? signedOptions !== undefined &&
         root === PathUtils.join(
@@ -2727,7 +2758,7 @@ export class M0FeatureHost {
         !verifiedFixture.compatibility.capabilities.includes(featureId)
       ) {
         throw new Error(
-          `${placementCapability.name} placement package lacks its capability`,
+          `${placementCapability.label} package lacks its capability`,
         );
       }
       if (this.#definition.featureId === HUB_PANEL_MENU_FEATURE_ID) {
@@ -2797,7 +2828,7 @@ export class M0FeatureHost {
         placementCapability && !this.#windowPlacements.has(runtime)
       ) {
         throw new Error(
-          `${placementCapability.name} placement was not registered during activation`,
+          `${placementCapability.label} was not registered during activation`,
         );
       }
       const candidateHubLease = this.#hubGenerationLeases.get(runtime);
@@ -3881,15 +3912,17 @@ export class M0FeatureHost {
     if (placementCapability && request.type === `${featureId}.register`) {
       if (
         !candidateCapabilities.includes(featureId) ||
-        !hasExactKeys(request, ["type", "placement"]) ||
+        !hasExactKeys(request, ["type", placementCapability.field]) ||
         this.#windowPlacements.has(runtime)
       ) {
         throw new Error(
-          `invalid ${placementCapability.name} placement registration`,
+          `invalid ${placementCapability.label} registration`,
         );
       }
       this.#windowPlacements.set(runtime, {
-        publish: placementCapability.publisher(request.placement),
+        publish: placementCapability.publisher(
+          request[placementCapability.field],
+        ),
         published: new WeakSet(),
       });
       return JSON.stringify({ ok: true });

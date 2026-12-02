@@ -53,7 +53,7 @@ matrix を 1 枚書くだけでよい。skill の追加や登録は要らない�
 | 領域 | matrix | 主なティア |
 |---|---|---|
 | workspaces-backup | ✅ 作成済み | L1/L2 |
-| [feature-host](matrix/feature-host.yaml) | HUB メニュー、ページ内検索バー、多段タブの「新しいタブ」ボタン | L0/L1/L2/L4 |
+| [feature-host](matrix/feature-host.yaml) | HUB メニュー、ページ内検索バー、多段タブの「新しいタブ」ボタン、進むボタンの自動非表示 | L0/L1/L2/L4 |
 | tab-unload (B: Auto Unload/memory) | 未 | L1 中心 |
 | pwa-ssb (C: PWA/SSB/OS integration) | 未 | L2/L3 |
 | runtime-os (D: Firefox ランタイム/OS 個別) | 未 | L3 中心 |
@@ -75,7 +75,7 @@ matrix に追加し、該当するテスト名と実行ログを残す。
 実ブラウザーの `buildId`、起動した機能を確認した `featureCheckEvidence`（`evidence/` 配下のファイル）、
 5 種類すべての判定件数を含む `counts` を記録する。
 ビルドを起動できず全件 blocked の場合は `buildId` を `null` として、起動を試みた証跡を指定する。
-Python 3.10 以降と PyYAML 6 を使い、リポジトリのルートで次を実行する。
+Python 3.10 以降、PyYAML 6、Node.js、Deno を使い、リポジトリのルートで次を実行する。
 
 ```sh
 python3 -B .agents/qa/tools/test_verify_run.py
@@ -86,6 +86,8 @@ python3 -B .agents/qa/tools/verify-run.py .agents/qa/matrix/feature-host.yaml "$
 終了コードは非ゼロになる。`--require-pass P0` は、全件分の証跡を照合したうえで、P0 と
 blocker が全件 pass かつ他の項目に fail がないことを判定する。
 P0 だけを実施した記録には `--scope P0` を指定する。
+FH-01 の pass 判定では3設定の全96条件について初回値と起動後の値を再照合する。
+FH-19 は元の M3e レポートから各ケースと終了処理の結果を再判定する。
 支援技術などの未確認項目は該当 ID で理由を残し、全件の合否と併記する。
 
 ## 設計原則

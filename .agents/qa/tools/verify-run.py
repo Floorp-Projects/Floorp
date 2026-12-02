@@ -138,6 +138,12 @@ def verify_run(matrix_path, run, scope="all", require_pass="all", expect_source=
         require(isinstance(evidence, list) and evidence, f"{key}: missing evidence")
         for name in evidence:
             check_evidence(run, name)
+        if matrix_path.stem == "feature-host" and key == "FH-01" and verdict == "pass":
+            raw = "evidence/FH-01.json"
+            require(raw in evidence, f"{key}: missing raw build gate results")
+            checker = Path(__file__).with_name("feature-host-gates.mjs")
+            result = subprocess.run(["node", str(checker), "--verify", str(run / raw)], capture_output=True)
+            require(result.returncode == 0, f"{key}: incomplete or incorrect build gate results")
         if matrix_path.stem == "feature-host" and key == "FH-19" and verdict == "pass":
             raw = "evidence/FH-19-acceptance.json"
             require(raw in evidence, f"{key}: missing raw M3e acceptance report")

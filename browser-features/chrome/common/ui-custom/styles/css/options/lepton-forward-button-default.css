@@ -1,0 +1,15 @@
+/* A hosted window can opt out while Lepton's legacy pref remains on. Use
+ * Gecko's disabled-toolbar-button opacity and preserve other toolbar settings. */
+:root:not([customizing="true"]) #forward-button[disabled="true"] {
+  opacity: var(--toolbarbutton-opacity-disabled) !important;
+  margin-left: 0 !important;
+  margin-inline-start: var(--uc-forward-button-margin, 0px) !important;
+  pointer-events: auto;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #forward-button,
+  #forward-button[disabled="true"] {
+    transition: revert !important;
+  }
+}

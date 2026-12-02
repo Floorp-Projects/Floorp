@@ -8,12 +8,52 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const modes = ["dev", "test", "stage", "production"];
-const entries = ["FindbarPlacement.sys.mjs", "MultirowNewtabPlacement.sys.mjs"];
-const prefNames = ["nora.dev.findbar_placement_feature", "nora.dev.multirow_newtab_feature"];
+const startups = ["dev", "test", "production"];
+const gates = [
+  { entry: "FindbarPlacement.sys.mjs", pref: "nora.dev.findbar_placement_feature", check: "findbarPlacementExperimentEnabled" },
+  { entry: "MultirowNewtabPlacement.sys.mjs", pref: "nora.dev.multirow_newtab_feature", check: "multirowNewtabPlacementExperimentEnabled" },
+  { entry: "ForwardButtonVisibility.sys.mjs", pref: "nora.dev.forward_button_visibility_feature", check: "forwardButtonVisibilityExperimentEnabled" },
+];
+const prefNames = gates.map((gate) => gate.pref);
+
+function inputsForMask(mask) {
+  return gates.map((_, i) => Boolean(mask & (1 << i)));
+}
+
+function expectedFor(buildMode, startup, inputs) {
+  const enabled = ["dev", "test"].includes(buildMode) && ["dev", "test"].includes(startup);
+  return inputs.map((optIn) => enabled && optIn);
+}
+
+function verify(report) {
+  assert.equal(report.passed, true);
+  assert.deepEqual(report.features, prefNames);
+  assert.deepEqual(report.builds.map((build) => build.buildMode).sort(), [...modes].sort());
+  for (const { entrySha256 } of report.builds) {
+    for (const { entry } of gates) assert.match(entrySha256[entry], /^[0-9a-f]{64}$/);
+  }
+  const pending = new Set();
+  for (const build of modes) {
+    for (const startup of startups) {
+      for (let mask = 0; mask < 2 ** gates.length; mask++) {
+        pending.add(JSON.stringify([build, startup, inputsForMask(mask)]));
+      }
+    }
+  }
+  for (const { buildMode, startup, inputs, expected, before, after, passed } of report.results) {
+    assert.ok(pending.delete(JSON.stringify([buildMode, startup, inputs])), "duplicate or unexpected probe");
+    const values = expectedFor(buildMode, startup, inputs);
+    assert.deepEqual(expected, values);
+    assert.deepEqual(before, values);
+    assert.deepEqual(after, values);
+    assert.equal(passed, true);
+  }
+  assert.equal(pending.size, 0, "incomplete probe coverage");
+}
 
 async function probe(dir, buildMode, startup, mask) {
-  const prefs = new Map(prefNames.map((name, i) => [name, Boolean(mask & (1 << i))]));
-  const inputs = [...prefs.values()];
+  const inputs = inputsForMask(mask);
+  const prefs = new Map(prefNames.map((name, i) => [name, inputs[i]]));
   let mode = startup;
   globalThis.Services = { prefs: {
     getStringPref(name) {
@@ -29,16 +69,13 @@ async function probe(dir, buildMode, startup, mask) {
     assert.equal(spec, "resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
     return { PrivateBrowsingUtils: {} };
   } };
-  const [findbar, multirow] = await Promise.all(entries.map(
-    (name) => import(pathToFileURL(join(dir, name)).href),
-  ));
-  const read = () => [
-    findbar.findbarPlacementExperimentEnabled(),
-    multirow.multirowNewtabPlacementExperimentEnabled(),
-  ];
+  const checks = await Promise.all(gates.map(async ({ entry, check }) => {
+    const module = await import(pathToFileURL(join(dir, entry)).href);
+    return module[check];
+  }));
+  const read = () => checks.map((check) => check());
   const before = read();
-  const enabled = ["dev", "test"].includes(buildMode) && ["dev", "test"].includes(startup);
-  const expected = inputs.map((optIn) => enabled && optIn);
+  const expected = expectedFor(buildMode, startup, inputs);
   for (const [name, value] of prefs) prefs.set(name, !value);
   mode = mode === "production" ? "test" : "production";
   const after = read();
@@ -46,7 +83,9 @@ async function probe(dir, buildMode, startup, mask) {
     passed: expected.every((value, i) => value === before[i] && value === after[i]) };
 }
 
-if (process.argv[2] === "--probe") {
+if (process.argv[2] === "--verify") {
+  verify(JSON.parse(readFileSync(process.argv[3], "utf8")));
+} else if (process.argv[2] === "--probe") {
   const [, , , dir, buildMode, startup, mask] = process.argv;
   console.log(JSON.stringify(await probe(dir, buildMode, startup, Number(mask))));
 } else {
@@ -57,12 +96,12 @@ if (process.argv[2] === "--probe") {
   const builds = [];
   for (const [index, buildMode] of modes.entries()) {
     const dir = dirs[index];
-    const entrySha256 = Object.fromEntries(entries.map((name) => [
-      name, createHash("sha256").update(readFileSync(join(dir, name))).digest("hex"),
+    const entrySha256 = Object.fromEntries(gates.map(({ entry }) => [
+      entry, createHash("sha256").update(readFileSync(join(dir, entry))).digest("hex"),
     ]));
     builds.push({ buildMode, entrySha256 });
-    for (const startup of ["dev", "test", "production"]) {
-      for (let mask = 0; mask < 4; mask++) {
+    for (const startup of startups) {
+      for (let mask = 0; mask < 2 ** gates.length; mask++) {
         results.push(JSON.parse(execFileSync(process.execPath, [
           fileURLToPath(import.meta.url), "--probe", dir, buildMode, startup, String(mask),
         ], { encoding: "utf8" })));
@@ -70,6 +109,7 @@ if (process.argv[2] === "--probe") {
     }
   }
   const passed = results.every((row) => row.passed);
-  console.log(JSON.stringify({ passed, features: prefNames, builds, results }, null, 2));
-  if (!passed) process.exitCode = 1;
+  const report = { passed, features: prefNames, builds, results };
+  console.log(JSON.stringify(report, null, 2));
+  verify(report);
 }

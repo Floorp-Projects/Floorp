@@ -9,13 +9,13 @@ import {
   getChromeExtrasSettings,
 } from "#features-chrome/common/designs/configs.ts";
 import {
-  buildChromeExtrasCSS,
   CHROME_EXTRAS_SIDEBAR_HEADER_PREF,
   CHROME_EXTRAS_STYLE_ID,
 } from "#features-chrome/common/designs/chrome-extras.ts";
 
 import navbarBottomCSS from "./css/options/navbar-botttom.css?inline";
 import { followFindbarPlacementSetting } from "./findbar-placement.ts";
+import { followChromeExtrasCSS } from "./forward-button-visibility.ts";
 import treestyletabCSS from "./css/options/treestyletab.css?inline";
 import msbuttonCSS from "./css/options/msbutton.css?inline";
 import disableFullScreenNotificationCSS from "./css/options/disableFullScreenNotification.css?inline";
@@ -163,8 +163,8 @@ export class StyleManager {
   }
 
   /**
-   * The 25 chrome-extras toggles. All of them share one `<style>` whose content
-   * is rebuilt whenever a toggle changes — see `designs/chrome-extras.ts`.
+   * Chrome extras share one `<style>` whose content follows the current
+   * design, toggle settings and Forward button policy.
    *
    * The second effect exists because of how the design sheets are inserted:
    * `browser-design-element.tsx` renders them through `<For>` inside
@@ -175,27 +175,27 @@ export class StyleManager {
    * Re-appending on every design change puts chrome-extras back on top.
    */
   private setupChromeExtrasEffects() {
-    createEffect(() => {
-      const settings = getChromeExtrasSettings();
-      // Revamped headers live in sidebar documents, including webext-panels.
-      // Keep their Runtime CSS in sync on every design and after startup.
-      if (
-        Services.prefs.getBoolPref(
-          CHROME_EXTRAS_SIDEBAR_HEADER_PREF,
-          !settings.hiddenSidebarHeader,
-        ) !== settings.hiddenSidebarHeader
-      ) {
-        Services.prefs.setBoolPref(
-          CHROME_EXTRAS_SIDEBAR_HEADER_PREF,
-          settings.hiddenSidebarHeader,
-        );
-      }
-      const css = buildChromeExtrasCSS(
-        settings,
-        config().globalConfigs.userInterface,
-      );
-      this.applyStyle(CHROME_EXTRAS_STYLE_ID, css, true);
-    });
+    followChromeExtrasCSS(
+      document?.defaultView ?? null,
+      getChromeExtrasSettings,
+      () => config().globalConfigs.userInterface,
+      (css, settings) => {
+        // Revamped headers live in sidebar documents, including webext-panels.
+        // Keep their Runtime CSS in sync on every design and after startup.
+        if (
+          Services.prefs.getBoolPref(
+            CHROME_EXTRAS_SIDEBAR_HEADER_PREF,
+            !settings.hiddenSidebarHeader,
+          ) !== settings.hiddenSidebarHeader
+        ) {
+          Services.prefs.setBoolPref(
+            CHROME_EXTRAS_SIDEBAR_HEADER_PREF,
+            settings.hiddenSidebarHeader,
+          );
+        }
+        this.applyStyle(CHROME_EXTRAS_STYLE_ID, css, true);
+      },
+    );
 
     createEffect(() => {
       void config().globalConfigs.userInterface;

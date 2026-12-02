@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 
 import importlib.util
+from itertools import product
 import json
 from pathlib import Path
 import tempfile
@@ -19,13 +20,13 @@ class VerifyRunTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.run_dir = Path(temp.name).resolve()
         self.matrix = self.run_dir / "feature-host.yaml"
-        self.case = dict(id="FH-01", spec="verify", approach="observe", automation="auto", priority="P0", tier="L0")
+        self.case = dict(id="UNIT-01", spec="verify", approach="observe", automation="auto", priority="P0", tier="L0")
         self.matrix_data = dict(area="feature-host", target=dict(featureCheck=["observe host"]), items=[self.case])
         self.write_matrix()
         evidence = self.run_dir / "evidence"
         evidence.mkdir()
         (evidence / "run.log").write_text("one assertion passed", encoding="utf-8")
-        self.row = dict(id="FH-01", tier="L0", verdict="pass", durationSec=0.2, ts="2026-01-01T00:00:00Z",
+        self.row = dict(id="UNIT-01", tier="L0", verdict="pass", durationSec=0.2, ts="2026-01-01T00:00:00Z",
                         notes="assertion passed", evidence=["evidence/run.log"])
         self.write_rows(self.row)
         self.counts = dict.fromkeys(gate.VERDICTS, 0)
@@ -92,10 +93,10 @@ class VerifyRunTests(unittest.TestCase):
     def test_selected_ids_do_not_count_as_full_coverage(self):
         self.matrix_data["items"].append(dict(self.case, id="FH-02"))
         self.write_matrix()
-        self.assertEqual(self.verify(scope="FH-01")[1], [])
+        self.assertEqual(self.verify(scope="UNIT-01")[1], [])
         with self.assertRaisesRegex(ValueError, "missing verdicts"):
             self.verify()
-        for scope in ("FH-01,FH-01", "FH-03"):
+        for scope in ("UNIT-01,UNIT-01", "FH-03"):
             with self.subTest(scope=scope), self.assertRaisesRegex(ValueError, "selection"):
                 self.verify(scope=scope)
 
@@ -107,7 +108,36 @@ class VerifyRunTests(unittest.TestCase):
         self.write_rows(dict(self.row, verdict="blocked", notes="no matching build"))
         self.counts.update({"pass": 0, "blocked": 1})
         self.write_summary()
-        self.assertEqual(self.verify()[1], ["FH-01 blocked"])
+        self.assertEqual(self.verify()[1], ["UNIT-01 blocked"])
+
+    def test_build_gate_requires_all_features_and_startups(self):
+        self.case["id"] = "FH-01"
+        self.write_matrix()
+        raw = "evidence/FH-01.json"
+        self.write_rows(dict(self.row, id="FH-01", evidence=[raw]))
+        entries = ["FindbarPlacement", "MultirowNewtabPlacement", "ForwardButtonVisibility"]
+        prefs = ["findbar_placement", "multirow_newtab", "forward_button_visibility"]
+        modes = ["dev", "test", "stage", "production"]
+        report = dict(passed=True, features=[f"nora.dev.{p}_feature" for p in prefs],
+                      builds=[dict(buildMode=m, entrySha256={e + ".sys.mjs": "a" * 64 for e in entries})
+                              for m in modes], results=[])
+        for mode, startup, inputs in product(modes, ["dev", "test", "production"], product([False, True], repeat=3)):
+            values = [m and mode in ("dev", "test") and startup != "production" for m in inputs]
+            report["results"].append(dict(buildMode=mode, startup=startup, inputs=inputs, expected=values,
+                                          before=values, after=values, passed=True))
+
+        def archive(data):
+            (self.run_dir / raw).write_text(json.dumps(data), encoding="utf-8")
+
+        archive(report)
+        self.assertEqual(self.verify()[1], [])
+        rows = report["results"]
+        for changed in (dict(features=report["features"][:2]), dict(results=rows[:-1]),
+                        dict(results=rows[:-1] + [rows[0]]),
+                        dict(results=[dict(rows[0], after=[True] * 3)] + rows[1:])):
+            with self.subTest(changed=list(changed)), self.assertRaisesRegex(ValueError, "build gate results"):
+                archive(report | changed)
+                self.verify()
 
     def test_m3e_aggregate_rejects_a_false_pass(self):
         self.case["id"] = "FH-19"
@@ -126,14 +156,14 @@ class VerifyRunTests(unittest.TestCase):
         self.counts.update({"pass": 0, "manual-required": 1})
         self.write_summary()
         self.write_rows(dict(self.row, verdict="manual-required"))
-        self.assertEqual(self.verify()[1], ["FH-01 manual-required"])
+        self.assertEqual(self.verify()[1], ["UNIT-01 manual-required"])
         self.assertEqual(self.verify(require_pass="P0")[1], [])
         self.case["blocker"] = True
         self.write_matrix()
-        self.assertEqual(self.verify(require_pass="P0")[1], ["FH-01 manual-required"])
+        self.assertEqual(self.verify(require_pass="P0")[1], ["UNIT-01 manual-required"])
         self.case.update(priority="P0", blocker=False)
         self.write_matrix()
-        self.assertEqual(self.verify(require_pass="P0")[1], ["FH-01 manual-required"])
+        self.assertEqual(self.verify(require_pass="P0")[1], ["UNIT-01 manual-required"])
 
 
 if __name__ == "__main__":

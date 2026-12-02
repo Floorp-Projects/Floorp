@@ -277,25 +277,42 @@ how the existing new-tab buttons are placed. With the multirow layout active,
 strip. Disabling the feature removes both placement sheets from hosted
 windows. Rolling back restores the current user setting. Other tab layouts
 use their original buttons and private windows follow the built-in setting.
-The findbar and multirow experiments can be enabled independently.
+The findbar, multirow and Forward experiments can be enabled independently.
 
-### Migration inventory
+## Local Forward button experiment
+
+Set `nora.dev.forward_button_visibility_feature` before starting a dev or test
+build. In normal windows, [v1 of the package](../../../packages/forward-button-visibility/)
+follows the existing `autohideForwardButton` setting. When enabled, it hides
+Forward at the end of history and shows it again after Back. With `v2` or the
+hosted feature disabled, the browser shows its ordinary disabled Forward
+button at the end of history. Rolling back to `v1` reapplies the current user
+setting. Private windows and startups with the experiment off keep the built-in
+behavior. The separate setting to hide both navigation buttons still applies.
+
+The package registers a visibility policy. Browser chrome renders it in the
+existing per-window stylesheet, including when a Lepton-family theme reads
+the shared legacy preference. The browser keeps ownership of the toolbar,
+navigation and settings. The experiment requires no profile data migration.
+
+## Migration inventory
 
 | Feature | Package owns | Browser owns | Local status |
 | --- | --- | --- | --- |
 | HUB menu | Registration of the `open-hub` command | Menu rendering, tab creation and private-window behavior | Pinned and signed paths use the same authored scripts. |
 | Findbar placement | Selection of `top` or `browser-default` | Per-window stylesheet and the existing design setting | Opt-in in dev/test. Pinned and signed lifecycle tests cover update and rollback. |
 | Multirow new-tab button | Selection of `user-setting` or `strip-end` | Existing buttons, layout, user setting and placement stylesheets | Opt-in in dev/test. Pinned and signed lifecycle tests cover window ownership and rollback. |
+| Forward button | Selection of `user-setting` or `browser-default` | Navigation history, toolbar command, user settings and theme styles | Opt-in in dev/test. FH-20–22 cover lifecycle, stylesheet composition and navigation in real windows. |
 
-The [FeatureHost QA matrix](../../../../.agents/qa/matrix/feature-host.yaml) lists acceptance criteria and evidence for all three features.
+The [FeatureHost QA matrix](../../../../.agents/qa/matrix/feature-host.yaml) lists acceptance criteria and evidence for all four features.
 
 The following candidates are ordered using the [migration criteria](./daylight-experimental-rollout-plan.md#expansion-beyond-the-first-feature).
-Each can read its existing setting in browser chrome without changing profile data.
 
 | Priority | Feature and package boundary | Checks before migration |
 | --- | --- | --- |
-| 1 | [Auto-hide the disabled Forward button](../../../chrome/common/designs/chrome-extras-css/autohide-forward-button.css). The package can select a visibility policy. Chrome keeps history, the toolbar and stylesheet composition. | Check the button reappears after Back, remains usable in customization mode, respects reduced motion and contributes its CSS once across theme changes. |
+| 1 | [Auto-hide the disabled Back button](../../../chrome/common/designs/chrome-extras-css/autohide-back-button.css). Chrome can use the same stylesheet boundary as Forward while keeping the independent Back setting. | Test the first and second history entries, all four combinations of Back and Forward policies, private windows and legacy Lepton preferences. |
 | 2 | [Tab strip wheel guard](../../../chrome/common/tab-strip-wheel-guard/classifier.ts). The classifier has a narrow input. The tab strip owns the listener, stream state, preference and synchronous event cancellation. | Verify RTL, momentum reversal, overflow changes and cleanup during rollback. Measure the cost of any proposed package boundary in the wheel handler. |
+| Deferred | [Split-view session restore](../../../chrome/common/split-view/patches/session-restore.ts) persists pane order and group identity per tab. Chrome currently owns both the stored data and its restoration. | Establish a compatible state format and verify restart, downgrade, private-window behavior and recovery of existing sessions before moving ownership. |
 
 The local findbar tests cover the package lifecycle and the existing setting.
 Process interruption during a findbar transaction, macOS window behavior and

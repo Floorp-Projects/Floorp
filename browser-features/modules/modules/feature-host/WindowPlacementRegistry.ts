@@ -42,7 +42,9 @@ export function createWindowPlacementRegistry<const P extends string>(
   pref: string,
   name: string,
   allowed: readonly P[],
+  field: "placement" | "visibility" = "placement",
 ) {
+  const label = `${name} ${field}`;
   // The canonical system module and bundled startup share each feature's
   // initial gate and window ownership, including when loaded independently.
   const registryGlobal = globalThis as typeof globalThis & {
@@ -74,10 +76,10 @@ export function createWindowPlacementRegistry<const P extends string>(
     if (!isEligibleFeatureWindow(window)) {
       throw new Error(`ineligible ${name} window`);
     }
-    if (!isPlacement(placement)) throw new Error(`invalid ${name} placement`);
+    if (!isPlacement(placement)) throw new Error(`invalid ${label}`);
     const entry = windowPlacement(window);
     if (entry.value !== null || entry.notifying) {
-      throw new Error(`${name} placement already owned`);
+      throw new Error(`${label} already owned`);
     }
     entry.notifying = true;
     entry.value = placement;
@@ -88,7 +90,7 @@ export function createWindowPlacementRegistry<const P extends string>(
         errors.push(...notify(entry));
         throw new AggregateError(
           errors,
-          `${name} placement publication failed`,
+          `${label} publication failed`,
         );
       }
     } finally {
@@ -103,7 +105,7 @@ export function createWindowPlacementRegistry<const P extends string>(
       try {
         const errors = notify(entry);
         if (errors.length) {
-          throw new AggregateError(errors, `${name} placement removal failed`);
+          throw new AggregateError(errors, `${label} removal failed`);
         }
       } finally {
         entry.notifying = false;
