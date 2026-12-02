@@ -145,10 +145,11 @@ export class SiteSpecificBrowserManager {
 
   private listener = {
     onLocationChange: (browser: Browser, webProgress: nsIWebProgress) => {
-      if (
-        !webProgress.isTopLevel ||
-        browser !== globalThis.gBrowser.selectedBrowser
-      ) {
+      if (!webProgress.isTopLevel) {
+        return;
+      }
+      this.manifestProcesser.invalidateWebManifestCache(browser);
+      if (browser !== globalThis.gBrowser.selectedBrowser) {
         return;
       }
       void this.onCurrentTabChangedOrLoaded(browser).catch((error) => {
@@ -233,7 +234,7 @@ export class SiteSpecificBrowserManager {
     }
 
     if (isInstalled) {
-      const currentTabSsb = await this.getCurrentTabSsb(browser);
+      const currentTabSsb = await this.getCurrentTabSsbMetadata(browser);
 
       if (!currentTabSsb || !browserStillShowsUrl(browser, currentPageUrl)) {
         return null;
@@ -286,12 +287,17 @@ export class SiteSpecificBrowserManager {
     }, 3000);
   }
 
-  public async checkCurrentPageIsInstalled(browser: Browser): Promise<boolean> {
+  public async checkCurrentPageIsInstalled(
+    browser: Browser,
+    currentTabSsb?: Manifest | null,
+  ): Promise<boolean> {
     if (!this.checkSiteCanBeInstall(browser.currentURI)) {
       return false;
     }
 
-    const currentTabSsb = await this.getCurrentTabSsb(browser);
+    if (currentTabSsb === undefined) {
+      currentTabSsb = await this.getCurrentTabSsbMetadata(browser);
+    }
     const ssbData = await this.dataManager.getCurrentSsbData();
 
     if (!currentTabSsb) {
@@ -313,12 +319,15 @@ export class SiteSpecificBrowserManager {
   public async checkPageIsInstalledForContainer(
     browser: Browser,
     userContextId: number,
+    currentTabSsb?: Manifest | null,
   ): Promise<boolean> {
     if (!this.checkSiteCanBeInstall(browser.currentURI)) {
       return false;
     }
 
-    const currentTabSsb = await this.getCurrentTabSsb(browser);
+    if (currentTabSsb === undefined) {
+      currentTabSsb = await this.getCurrentTabSsbMetadata(browser);
+    }
     const ssbData = await this.dataManager.getCurrentSsbData();
 
     if (!currentTabSsb) {
@@ -363,6 +372,13 @@ export class SiteSpecificBrowserManager {
 
   private async getCurrentTabSsb(browser: Browser) {
     return await this.manifestProcesser.getManifestFromBrowser(browser, true);
+  }
+
+  private async getCurrentTabSsbMetadata(browser: Browser) {
+    return await this.manifestProcesser.getManifestMetadataFromBrowser(
+      browser,
+      true,
+    );
   }
 
   private async createFromBrowser(
@@ -472,9 +488,10 @@ export class SiteSpecificBrowserManager {
     );
     if (!currentPageCanBeInstalled) return;
     const currentPageHasSsbManifest = await this.manifestProcesser
-      .getManifestFromBrowser(browser, true);
+      .getManifestMetadataFromBrowser(browser, true);
     const currentPageIsInstalled = await this.checkCurrentPageIsInstalled(
       browser,
+      currentPageHasSsbManifest,
     );
 
     if (
