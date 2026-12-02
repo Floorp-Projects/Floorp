@@ -417,6 +417,94 @@ async function testSignedPlacementLifecycle(): Promise<void> {
   }
 }
 
+async function testPartialWindowPublication(): Promise<void> {
+  const windows: Window[] = [];
+  const histories = new Map<Window, (FindbarPlacement | null)[]>();
+  const unsubscribe: (() => void)[] = [];
+  let candidateWindows = 0;
+  let session:
+    | Awaited<ReturnType<typeof createFeatureHostForTests>>
+    | undefined;
+  try {
+    windows.push(await openWindow(false));
+    windows.push(await openWindow(false));
+    for (const win of windows) {
+      const values: (FindbarPlacement | null)[] = [];
+      histories.set(win, values);
+      unsubscribe.push(observeFindbarPlacement(win, (placement) => {
+        values.push(placement);
+        if (placement === "browser-default" && ++candidateWindows === 2) {
+          throw new Error("second window rejected the candidate placement");
+        }
+      }));
+    }
+    session = await createFeatureHostForTests(
+      FINDBAR_PLACEMENT_DEFINITION,
+      true,
+      undefined,
+      false,
+      { onlyWindowsForTests: windows },
+    );
+    for (const values of histories.values()) {
+      assertEquals(
+        values.at(-1),
+        "top",
+        "v1 owns each window before the update",
+      );
+    }
+
+    const host = session.host;
+    const result = await host.update(
+      "partial-findbar-update",
+      host.diagnostics.stateRevision,
+      "v2",
+    );
+    assertEquals(
+      candidateWindows,
+      2,
+      "the failure follows a successful publication in another window",
+    );
+    assertEquals(
+      result.status,
+      "failed_quarantined",
+      "failure after the commit quarantines the update",
+    );
+    assertEquals(
+      host.diagnostics.lastOutcome?.status,
+      result.status,
+      "the journal records the failed publication",
+    );
+    assert(
+      host.diagnostics.blockedReason,
+      "the failed publication blocks further operations",
+    );
+    for (const [win, values] of histories) {
+      assert(
+        values.includes("browser-default"),
+        "each window saw the candidate",
+      );
+      assertEquals(
+        values.at(-1),
+        null,
+        "cleanup removes the candidate from each window",
+      );
+      const release = publishFindbarPlacement(win, "top");
+      try {
+        assertEquals(values.at(-1), "top", "each window accepts a new owner");
+      } finally {
+        release();
+      }
+    }
+  } finally {
+    try {
+      await session?.cleanup();
+    } finally {
+      for (const stop of unsubscribe) stop();
+      for (const win of windows) win.close();
+    }
+  }
+}
+
 async function testCorruptJournalReopen(): Promise<void> {
   const normal = await openWindow(false);
   const options = { onlyWindowsForTests: [normal] };
@@ -544,6 +632,11 @@ await runTests("FindbarPlacementLifecycle.test.mts", [
   {
     name: "corrupt findbar journal prevents evaluation and window ownership",
     fn: testCorruptJournalReopen,
+  },
+  {
+    name:
+      "partial findbar publication releases both windows and quarantines the failing update",
+    fn: testPartialWindowPublication,
   },
   {
     name: "findbar capability is reserved for its feature",
