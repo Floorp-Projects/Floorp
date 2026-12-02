@@ -21,13 +21,16 @@ const LEGACY_FORWARD_PREF = "userChrome.autohide.forward_button";
 const vendorForwardCSS =
   `@media -moz-pref("${LEGACY_FORWARD_PREF}") { ${CHROME_EXTRAS_CSS.autohideForwardButton} }`;
 
-function withLegacyPref(value: boolean, run: () => void) {
+async function withLegacyPref(value: boolean, run: () => void | Promise<void>) {
   const prefs = Services.prefs;
   const hadUserValue = prefs.prefHasUserValue(LEGACY_FORWARD_PREF);
   const previous = prefs.getBoolPref(LEGACY_FORWARD_PREF, false);
   try {
     prefs.setBoolPref(LEGACY_FORWARD_PREF, value);
-    run();
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => resolve())
+    );
+    await run();
   } finally {
     if (hadUserValue) prefs.setBoolPref(LEGACY_FORWARD_PREF, previous);
     else prefs.clearUserPref(LEGACY_FORWARD_PREF);
@@ -40,7 +43,7 @@ function forwardFixture() {
     "iframe",
   );
   assert(frame instanceof HTMLIFrameElement, "HTML iframe");
-  document.documentElement.appendChild(frame);
+  document.documentElement.append(frame);
   const doc = frame.contentDocument;
   assert(doc?.body && doc.defaultView, "isolated toolbar document");
   const win = doc.defaultView;
@@ -224,29 +227,70 @@ function testBuiltInVisibility() {
   }
 }
 
-function testDivergentLegacyPref() {
+async function testDivergentLegacyPref() {
+  const probeId = "floorp-test-forward-button";
+  const retarget = (css: string) =>
+    css.replaceAll("#forward-button", "#" + probeId);
+  const base = buildChromeExtrasCSS(CHROME_EXTRAS_DEFAULTS, "lepton");
   for (const legacy of [true, false]) {
-    withLegacyPref(legacy, () => {
-      const fixture = forwardFixture();
-      fixture.doc.documentElement.dir = "rtl";
-      fixture.native.textContent +=
-        "#forward-button { margin-left: 13px; margin-right: 17px; }";
-      fixture.vendor.textContent = vendorForwardCSS;
+    await withLegacyPref(legacy, () => {
+      // Exercise chrome-only media queries in the browser document. Retarget
+      // only the ID so the real toolbar and its own theme do not participate.
+      const html = "http://www.w3.org/1999/xhtml";
+      const fixture = document.createElementNS(html, "div");
+      fixture.dir = "rtl";
+      fixture.style.cssText =
+        "position:fixed;left:-10000px;top:0;--toolbarbutton-opacity-disabled:.45;--uc-toolbarbutton-hide-size:-24px";
+      const vendor = document.createElementNS(html, "style");
+      vendor.textContent = retarget(
+        "#forward-button { margin-left:13px; margin-right:17px; opacity:var(--toolbarbutton-opacity-disabled); }\n" +
+          vendorForwardCSS,
+      );
+      const style = document.createElementNS(html, "style");
+      fixture.append(vendor, style);
+      document.documentElement.append(fixture);
+      const render = (css: string) => {
+        assert(
+          css.startsWith(base),
+          "existing Lepton chrome extras are preserved",
+        );
+        // The other controls already have their stylesheet in the browser.
+        // Apply only the hosted Forward contribution to this probe.
+        style.textContent = retarget(css.slice(base.length));
+      };
+      const inspect = () => {
+        const button = document.createElementNS(html, "button");
+        button.id = probeId;
+        button.setAttribute("disabled", "true");
+        fixture.append(button);
+        try {
+          const computed = getComputedStyle(button);
+          assert(computed, "attached chrome Forward fixture");
+          return {
+            opacity: computed.opacity,
+            left: computed.marginLeft,
+            right: computed.marginRight,
+          };
+        } finally {
+          button.remove();
+        }
+      };
       let publish:
         | ((value: ForwardButtonVisibility | null) => void)
         | undefined;
-      // Prove the vendor media query is active in this document when the
-      // compatibility pref is on, before the hosted policy can compensate.
-      fixture.render(buildChromeExtrasCSS(CHROME_EXTRAS_DEFAULTS, "lepton"));
       let dispose: (() => void) | undefined;
       try {
-        fixture.check(legacy);
+        assertEquals(
+          inspect().opacity,
+          legacy ? "0" : "0.45",
+          "real chrome media query follows the compatibility pref before hosting",
+        );
         dispose = createRoot((dispose) => {
           followChromeExtrasCSS(
             null,
             () => CHROME_EXTRAS_DEFAULTS,
             () => "lepton",
-            fixture.render,
+            render,
             (listener) => {
               publish = listener;
               listener(null);
@@ -267,14 +311,19 @@ function testDivergentLegacyPref() {
           ] as const
         ) {
           publish(policy);
-          const margin = fixture.check(false);
+          const result = inspect();
           assertEquals(
-            margin.left,
+            result.opacity,
+            "0.45",
+            `hosted Forward visible with legacy=${legacy}, policy=${policy}`,
+          );
+          assertEquals(
+            result.left,
             legacy ? "0px" : "13px",
             "physical correction only while the vendor pref is active",
           );
           assertEquals(
-            margin.right,
+            result.right,
             "17px",
             "independent RTL start margin survives",
           );
@@ -286,7 +335,7 @@ function testDivergentLegacyPref() {
         }
       } finally {
         dispose?.();
-        fixture.frame.remove();
+        fixture.remove();
       }
     });
   }
