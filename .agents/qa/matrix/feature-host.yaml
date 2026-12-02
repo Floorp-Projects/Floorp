@@ -67,6 +67,9 @@ driverHints: |
   L1/L2 は使い捨てプロファイル。qa-drive がサポートする Linux/macOS では harness.md の launch/stop、chrome eval/shot を使う。
   メニューはブラウザー chrome の UI で操作する。コンテンツ側の DOM は対象を観測できない。
   Windows の native colocated 結果は OS を明記して対応する L0 の証跡に使える。qa-drive の対応 OS での実行と区別する。
+  Windows の署名試験は UUID とハッシュを含むサブディレクトリを作る。深い checkout に起因するパス長制限を避けるには、
+  PowerShell で短い使い捨てプロファイルを指定してから deno task test を実行する。
+    $env:FLOORP_TEST_PROFILE_DIR = Join-Path $env:TEMP ("fh" + [guid]::NewGuid().ToString("N").Substring(0, 8))
   Linux の実 HUB 署名試験は他の dev-tool 実行がない検証用 checkout で下記を実行する。
     p=$(mktemp -d)
     FLOORP_TEST_PROFILE_DIR="$p/profiles" deno run -A tools/src/hub_panel_menu_m3e_acceptance.ts --run-native
@@ -325,10 +328,10 @@ items:
     priority: P0
     blocker: true
     approach: >-
-      forwardButtonVisibility.test.ts の hosted Forward visibility follows updates, settings and theme changes と
-      built-in Forward visibility keeps the user setting を --layer chrome で実行し、組み込みと hosted v1 の設定追従、v2 と disable での自動非表示解除、
+      forwardButtonVisibility.test.ts の全ケースを --layer chrome で実行し、組み込みと hosted v1 の設定追従、v2 と disable での自動非表示解除、
       rollback とテーマの切り替え、購読の解除を確認する。共通シートの重複と他の設定の消失を検出し、Lepton 系テーマでは
-      グローバルな従来の pref が有効でも hosted の方針を適用する。ケース名と対応する assertion を evidence/FH-21.log に保存する。
+      autohideForwardButton=false かつ旧 pref のみ true の状態も作り、v1/v2/disable が無効な進むボタンを表示することを確認する。
+      RTL では自動非表示が操作しない側のマージンも確認する。ケース名と対応する assertion を evidence/FH-21.log に保存する。
   - id: FH-22
     spec: 進むボタンは履歴・設定・適用するパッケージに対応して表示され、戻った後に1回押すと操作したタブで元のページへ進む。
     tier: L2
@@ -340,7 +343,8 @@ items:
       nora.dev.forward_button_visibility_feature=true で専用プロファイルを起動し、通常窓と私用窓に2ページ分の履歴を作る。
       autohideForwardButton の切り替え、v1、v2、rollback、disable で進めない時の #forward-button の disabled 属性、
       computed style と矩形、私用窓の従来表示を記録する。「戻る」で再表示された進むボタンを実際に押し、履歴の位置と URI を確認する。
-      Lepton 系テーマ、カスタマイズ、動きを減らす設定、別設定による前後両ボタンの非表示も確認する。
+      Lepton 系テーマ、カスタマイズ画面の開始・終了（ルートに空の customizing 属性）、動きを減らす設定、
+      別設定による前後両ボタンの非表示も確認する。
       窓ごとの操作・履歴・設定値・画面を evidence/FH-22.json に対応付ける。
       Linux で自動操作するときは qa-drive で chrome のウィンドウと対象ボタンの矩形を読み、
       ウィンドウを前面に出して OS の入力でクリックし、操作した窓の trusted click と他方の履歴が不変であることを照合する。

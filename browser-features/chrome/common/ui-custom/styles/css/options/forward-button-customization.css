@@ -1,0 +1,9 @@
+/* CustomizeMode sets an empty boolean attribute. Lepton's original hide rule
+ * tests the literal "true" and would hide the disabled button while arranging
+ * the toolbar. Leave command availability to Gecko. */
+:root[customizing=""] #forward-button[disabled="true"] {
+  opacity: revert !important;
+  margin-left: 0 !important;
+  pointer-events: revert;
+  transition: revert !important;
+}

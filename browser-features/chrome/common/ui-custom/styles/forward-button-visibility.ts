@@ -8,6 +8,7 @@ import {
   isLeptonFamilyDesign,
 } from "../../designs/chrome-extras.ts";
 import leptonForwardDefaultCSS from "./css/options/lepton-forward-button-default.css?inline";
+import forwardCustomizationCSS from "./css/options/forward-button-customization.css?inline";
 
 function hostedObserver(win: Window | null) {
   if (!win) return;
@@ -35,19 +36,18 @@ export function followChromeExtrasCSS(
   createEffect(() => {
     const settings = readSettings();
     const design = readDesign();
-    if (visibility() === "user-setting" || !settings.autohideForwardButton) {
-      render(buildChromeExtrasCSS(settings, design), settings);
-      return;
+    const effective = visibility() === "user-setting"
+      ? settings
+      : { ...settings, autohideForwardButton: false };
+    let css = buildChromeExtrasCSS(effective, design);
+    // Lepton's compatibility pref can change independently of the design
+    // setting. The corrective rules have the same media query as the vendor.
+    if (observe && effective.autohideForwardButton) {
+      css += "\n" + forwardCustomizationCSS;
+    } else if (observe && isLeptonFamilyDesign(design)) {
+      css +=
+        `\n@media -moz-pref("userChrome.autohide.forward_button") {\n${leptonForwardDefaultCSS}\n${forwardCustomizationCSS}\n}`;
     }
-    const css = buildChromeExtrasCSS({
-      ...settings,
-      autohideForwardButton: false,
-    }, design);
-    // The vendored Lepton sheet also hides Forward via a profile-wide pref.
-    // Keep its effect in legacy windows and cancel it only in this window.
-    render(
-      isLeptonFamilyDesign(design) ? css + "\n" + leptonForwardDefaultCSS : css,
-      settings,
-    );
+    render(css, settings);
   });
 }
