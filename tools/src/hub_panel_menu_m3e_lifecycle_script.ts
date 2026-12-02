@@ -62,8 +62,43 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
         if (!popup || !trigger || popup.state !== "closed") return { passed: false, observations };
         win.focus();
         await waitFor(() => Services.focus.activeWindow === win, 3000, "interactive menu foreground");
+        const events = [];
+        const clickStarted = win.performance.now();
+        observation.openingEvents = events;
+        const eventTypes = ["popupshowing", "popuppositioned", "popupshown", "popuphiding", "popuphidden",
+          "transitionrun", "transitionstart", "transitionend", "transitioncancel"];
+        const onOpeningEvent = (event) => {
+          if (event.target === popup && events.length < 24) {
+            events.push({ type: event.type, property: event.propertyName ?? null, state: popup.state,
+              elapsedMs: Math.round(win.performance.now() - clickStarted) });
+          }
+        };
+        for (const type of eventTypes) popup.addEventListener(type, onOpeningEvent);
         const shown = waitForPopupEvent(popup, "popupshown", 5000);
-        try { trigger.click(); await shown.promise; observation.shown = true; } catch { observation.state = popup.state; observation.triggerOpen = trigger.open; observation.active = win.document.activeElement?.id ?? null; return { passed: false, observations }; } finally { shown.cancel(); }
+        try {
+          trigger.click();
+          await shown.promise;
+          observation.shown = true;
+        } catch {
+          observation.state = popup.state;
+          observation.triggerOpen = trigger.open;
+          observation.active = win.document.activeElement?.id ?? null;
+          observation.documentFocused = win.document.hasFocus();
+          observation.visibility = win.document.visibilityState;
+          observation.windowState = win.windowState;
+          observation.foreground = Services.focus.activeWindow === win;
+          observation.animate = popup.getAttribute("animate");
+          observation.animating = popup.hasAttribute("animating");
+          const bounds = popup.getBoundingClientRect();
+          observation.popupSize = [bounds.width, bounds.height];
+          observation.animations = popup.getAnimations().slice(0, 4).map((animation) => ({
+            property: animation.transitionProperty ?? null, playState: animation.playState, pending: animation.pending,
+          }));
+          return { passed: false, observations };
+        } finally {
+          shown.cancel();
+          for (const type of eventTypes) popup.removeEventListener(type, onOpeningEvent);
+        }
         try { await waitFor(() => {
           const nodes = win.document.querySelectorAll("#appMenu-floorp-hub-button");
           return nodes.length === input.expectedCount && (nodes.length === 0 || nodes[0].getAttribute("label")?.trim() === input.expectedLabel);

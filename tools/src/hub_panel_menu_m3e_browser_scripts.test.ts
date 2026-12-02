@@ -266,6 +266,22 @@ Deno.test("generated restart trigger interaction verifies live and quarantined m
   ) {
     class Popup extends EventTarget {
       state = "closed";
+      getAttribute() {
+        return "open";
+      }
+      hasAttribute() {
+        return stuck;
+      }
+      getBoundingClientRect() {
+        return { width: 288, height: 430 };
+      }
+      getAnimations() {
+        return [{
+          transitionProperty: "opacity",
+          playState: "running",
+          pending: false,
+        }];
+      }
       hidePopup() {
         this.state = "closed";
         this.dispatchEvent(new Event("popuphidden"));
@@ -296,18 +312,26 @@ Deno.test("generated restart trigger interaction verifies live and quarantined m
       const trigger = {
         click() {
           if (deferred) setTimeout(() => initialized = true, 1);
-          popup.state = stuck ? "showing" : "open";
-          if (!stuck) popup.dispatchEvent(new Event("popupshown"));
+          popup.state = "showing";
+          popup.dispatchEvent(new Event("popupshowing"));
+          if (!stuck) {
+            popup.state = "open";
+            popup.dispatchEvent(new Event("popupshown"));
+          }
         },
       };
       const win = {
         closed: false,
         browsingContext: { id },
+        performance,
+        windowState: 3,
         focus() {
           services.focus.activeWindow = win;
         },
         document: {
           activeElement: { id: "" },
+          hasFocus: () => true,
+          visibilityState: "visible",
           getElementById: (key: string) =>
             key === "appMenu-popup"
               ? popup
@@ -360,11 +384,23 @@ Deno.test("generated restart trigger interaction verifies live and quarantined m
       );
     });
     assertEquals(result.passed, !stuck);
+    const observation = (result.observations as Record<string, unknown>[])[0];
+    assertEquals(
+      (observation.openingEvents as { type: string }[]).map((event) =>
+        event.type
+      ),
+      stuck ? ["popupshowing"] : ["popupshowing", "popupshown"],
+    );
     if (stuck) {
-      assertEquals(
-        (result.observations as Record<string, unknown>[])[0].state,
-        "showing",
-      );
+      assertEquals(observation.state, "showing");
+      assertEquals(observation.documentFocused, true);
+      assertEquals(observation.visibility, "visible");
+      assertEquals(observation.popupSize, [288, 430]);
+      assertEquals(observation.animations, [{
+        property: "opacity",
+        playState: "running",
+        pending: false,
+      }]);
     }
   }
 });
