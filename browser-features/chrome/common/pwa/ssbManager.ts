@@ -145,11 +145,10 @@ export class SiteSpecificBrowserManager {
 
   private listener = {
     onLocationChange: (browser: Browser, webProgress: nsIWebProgress) => {
-      if (!webProgress.isTopLevel) {
-        return;
-      }
-      this.manifestProcesser.invalidateWebManifestCache(browser);
-      if (browser !== globalThis.gBrowser.selectedBrowser) {
+      if (
+        !webProgress.isTopLevel ||
+        browser !== globalThis.gBrowser.selectedBrowser
+      ) {
         return;
       }
       void this.onCurrentTabChangedOrLoaded(browser).catch((error) => {

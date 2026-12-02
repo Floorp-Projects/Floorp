@@ -185,8 +185,7 @@ const tests: TestCase[] = [
     },
   },
   {
-    name:
-      "web manifest metadata is deduped per browser and URL until invalidated",
+    name: "web manifest metadata is deduped per document and URL",
     async fn() {
       let reads = 0;
       await withMockedManifestObtainer(() => {
@@ -217,16 +216,59 @@ const tests: TestCase[] = [
           "cached metadata cannot be mutated by a consumer",
         );
 
-        processer.invalidateWebManifestCache(browser);
-        await processer.getWebManifestMetadata(browser);
-        assertEquals(reads, 2, "navigation invalidation forces one refresh");
+        const reloadedDocument = makeBrowserForManifest(
+          "https://example.com/app/",
+          {},
+        );
+        await processer.getWebManifestMetadata(reloadedDocument);
+        assertEquals(reads, 2, "a reloaded document is not reused");
 
         const otherUrl = makeBrowserForManifest(
           "https://example.com/other",
           windowGlobal,
         );
         await processer.getWebManifestMetadata(otherUrl);
-        assertEquals(reads, 3, "a different browser is not reused");
+        assertEquals(reads, 3, "a different document URL is not reused");
+      });
+    },
+  },
+  {
+    name: "failed web manifest lookups are deduped per document",
+    async fn() {
+      let reads = 0;
+      await withMockedManifestObtainer(() => {
+        reads++;
+        return Promise.reject(new Error("rate limited"));
+      }, async () => {
+        const processer = new ManifestProcesser();
+        const browser = makeBrowserForManifest(
+          "https://example.com/app/",
+          {},
+        );
+
+        const results = await Promise.allSettled([
+          processer.getWebManifestMetadata(browser),
+          processer.getWebManifestMetadata(browser),
+        ]);
+        assertEquals(reads, 1, "concurrent failures share one manifest read");
+        assert(
+          results.every((result) => result.status === "rejected"),
+          "all consumers observe the cached failure",
+        );
+
+        const reloadedDocument = makeBrowserForManifest(
+          "https://example.com/app/",
+          {},
+        );
+        const retry = await Promise.allSettled([
+          processer.getWebManifestMetadata(reloadedDocument),
+        ]);
+        assertEquals(reads, 2, "a reloaded document allows one retry");
+        assertEquals(
+          retry[0].status,
+          "rejected",
+          "the retried failure is still surfaced",
+        );
       });
     },
   },

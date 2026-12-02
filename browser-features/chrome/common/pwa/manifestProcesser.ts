@@ -27,7 +27,7 @@ function cloneManifest(manifest: Manifest | null): Manifest | null {
 export class ManifestProcesser {
   private iconProcesser: IconProcesser;
   private webManifestCache = new WeakMap<
-    Browser,
+    object,
     Map<string, Promise<Manifest | null>>
   >();
 
@@ -47,16 +47,17 @@ export class ManifestProcesser {
     }
   }
 
-  public invalidateWebManifestCache(browser: Browser): void {
-    this.webManifestCache.delete(browser);
-  }
-
   private getCachedWebManifest(browser: Browser): Promise<Manifest | null> {
+    const documentKey = browser.browsingContext.currentWindowGlobal;
+    if (!documentKey) {
+      return this.fetchWebManifest(browser);
+    }
+
     const cacheKey = browser.currentURI.spec;
-    let documentCache = this.webManifestCache.get(browser);
+    let documentCache = this.webManifestCache.get(documentKey);
     if (!documentCache) {
       documentCache = new Map();
-      this.webManifestCache.set(browser, documentCache);
+      this.webManifestCache.set(documentKey, documentCache);
     }
 
     const cached = documentCache.get(cacheKey);
@@ -66,19 +67,16 @@ export class ManifestProcesser {
 
     const pending = this.fetchWebManifest(browser);
     documentCache.set(cacheKey, pending);
-    void pending.catch(() => {
-      if (documentCache.get(cacheKey) === pending) {
-        documentCache.delete(cacheKey);
-      }
-    });
     return pending;
   }
 
   /**
    * Returns the site's actual web manifest metadata without downloading its
-   * icons. The result is shared per browser tab and URL so concurrent UI
-   * checks do not issue duplicate network requests. Top-level navigations
-   * invalidate this cache explicitly.
+   * icons. The result is shared per document and URL so concurrent UI checks
+   * do not issue duplicate network requests. Rejected lookups remain cached as
+   * well because retrying a rate-limited or failing endpoint within the same
+   * document can amplify the failure. The cache is keyed by the document's
+   * window global, so even a same-URL reload naturally uses a fresh entry.
    */
   public async getWebManifestMetadata(
     browser: Browser,
