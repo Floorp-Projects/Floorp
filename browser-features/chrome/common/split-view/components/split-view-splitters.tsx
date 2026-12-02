@@ -56,8 +56,19 @@ function remapFlexRatiosToOrder(
 
 // Track active drag cleanup so clearSplitHandles can abort in-progress drags
 let activeDragCleanup: (() => void) | null = null;
-let nativeSplitterCleanup: (() => void) | null = null;
+let nativeSplitter: {
+  panelIds: readonly [string, string];
+  cleanup: () => void;
+} | null = null;
 const MIN_PANE_SIZE = 140;
+
+export function hasNativeHorizontalSplitter(
+  panelIds: readonly string[],
+): boolean {
+  return nativeSplitter !== null && panelIds.length === 2 &&
+    nativeSplitter.panelIds[0] === panelIds[0] &&
+    nativeSplitter.panelIds[1] === panelIds[1];
+}
 
 function setupNativeHorizontalSplitter(
   tabpanels: Element,
@@ -113,11 +124,14 @@ function setupNativeHorizontalSplitter(
   clearWidths();
   splitter.style.setProperty("--splitter-order", "1");
   splitter.addEventListener("command", onResize);
-  nativeSplitterCleanup = () => {
-    cancelRestore();
-    splitter.removeEventListener("command", onResize);
-    splitter.style.removeProperty("--splitter-order");
-    clearWidths();
+  nativeSplitter = {
+    panelIds: [first.id, second.id],
+    cleanup: () => {
+      cancelRestore();
+      splitter.removeEventListener("command", onResize);
+      splitter.style.removeProperty("--splitter-order");
+      clearWidths();
+    },
   };
 
   if (firstRatio !== 0.5) {
@@ -144,8 +158,8 @@ export function clearSplitHandles(): void {
     activeDragCleanup = null;
   }
 
-  nativeSplitterCleanup?.();
-  nativeSplitterCleanup = null;
+  nativeSplitter?.cleanup();
+  nativeSplitter = null;
 
   const tabpanels = getTabpanels();
   if (!tabpanels) return;

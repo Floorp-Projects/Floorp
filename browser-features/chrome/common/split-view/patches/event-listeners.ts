@@ -6,7 +6,10 @@
 import { onCleanup } from "solid-js";
 import { getGBrowser } from "../data/types.js";
 import { applyLayoutAttribute } from "../layout.js";
-import { updateHandles } from "../components/split-view-splitters.js";
+import {
+  hasNativeHorizontalSplitter,
+  updateHandles,
+} from "../components/split-view-splitters.js";
 import { updatePaneDragGrips } from "../components/split-view-pane-drag.js";
 import { getEffectiveSplitViewLayout } from "../utils/effective-layout.js";
 import { resolveLayoutForSplitTabs } from "./session-restore.js";
@@ -48,9 +51,10 @@ export function initSplitViewEvents(
         panelIds: panels?.join(", ") ?? "(none)",
         match: tabs.length === panels?.length,
       });
-      if (!panels || panels.length < 2) return;
+      const activeTabs = gBrowser?.activeSplitView?.tabs;
+      if (!panels || panels.length < 2 || !activeTabs) return;
 
-      const layout = resolveLayoutForSplitTabs(tabs);
+      const layout = resolveLayoutForSplitTabs(activeTabs);
       const currentLayoutAttr =
         tabpanels.getAttribute("split-view-layout") ?? "";
       const expectedLayoutResolved = getEffectiveSplitViewLayout(
@@ -67,8 +71,13 @@ export function initSplitViewEvents(
         panelCount: panels?.length,
       });
 
-      // Only re-apply if layout attribute doesn't match expected state
       if (currentLayoutAttr === expectedLayout) {
+        // A pane selection within the same split should keep its native width.
+        if (
+          expectedLayoutResolved === "horizontal" &&
+          hasNativeHorizontalSplitter(panels)
+        ) return;
+
         const handleCount = tabpanels.querySelectorAll(
           ".floorp-split-handle, .floorp-grid-handle",
         ).length;

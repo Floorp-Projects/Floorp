@@ -97,6 +97,19 @@ async function testNativeSplitterPersistence(): Promise<void> {
 
     gBrowser.selectedTab = first;
     await nextFrame();
+    const restoredWidth = left.getAttribute("width");
+    const previousTotal = totalWidth();
+    root.style.setProperty("max-width", `${Math.floor(previousTotal * 0.9)}px`);
+    assert(totalWidth() < previousTotal - 20, "the pane area becomes narrower");
+    gBrowser.selectedTab = second;
+    await nextFrame();
+    assertEquals(
+      left.getAttribute("width"),
+      restoredWidth,
+      "selecting the other pane leaves the divider in place after resizing",
+    );
+
+    root.style.setProperty("max-width", "800px");
     split.reverseTabs();
     assert(
       !left.hasAttribute("width"),
