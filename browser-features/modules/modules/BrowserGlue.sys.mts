@@ -19,12 +19,13 @@ function localPathToResourceURI(path: string) {
 }
 
 const STARTUP_MODE = Services.prefs.getStringPref("nora.startup.mode", "");
-const IS_LOCAL_DEVELOPMENT_MODE = STARTUP_MODE === "dev" ||
-  STARTUP_MODE === "test";
-const DEVELOPMENT_LOCALHOST_MATCHES = IS_LOCAL_DEVELOPMENT_MODE
+const ALLOW_DEVELOPMENT_WEB_ACTORS =
+  (STARTUP_MODE === "dev" || STARTUP_MODE === "test") &&
+  Services.prefs.getBoolPref("nora.dev.allow_http_loader", false);
+const DEVELOPMENT_LOCALHOST_MATCHES = ALLOW_DEVELOPMENT_WEB_ACTORS
   ? ["*://localhost/*"]
   : [];
-const DEVELOPMENT_LOOPBACK_MATCHES = IS_LOCAL_DEVELOPMENT_MODE
+const DEVELOPMENT_LOOPBACK_MATCHES = ALLOW_DEVELOPMENT_WEB_ACTORS
   ? ["*://localhost/*", "*://127.0.0.1/*"]
   : [];
 const WEB_REMOTE_TYPES = ["web", "webIsolated", "webCOOP+COEP"];
@@ -35,7 +36,7 @@ const WEB_FILE_AND_ABOUT_REMOTE_TYPES = [
   "parent",
 ];
 const DEVELOPMENT_WEB_ACTOR_OPTIONS: Partial<WindowActorOptions> =
-  IS_LOCAL_DEVELOPMENT_MODE
+  ALLOW_DEVELOPMENT_WEB_ACTORS
     ? {
       // Firefox 154 treats even loopback documents as untrusted web-process
       // content. These options exist only in local development/test modes,
@@ -554,6 +555,27 @@ const JS_WINDOW_ACTORS: {
     allFrames: true,
     // This actor only performs validated DOM scrolling in content. Runtime
     // 154 rejects actors without this opt-in from web/webIsolated processes.
+    safeForUntrustedWebProcess: true,
+  },
+  NRWebPanelClipboard: {
+    parent: {
+      esModuleURI: localPathToResourceURI(
+        "../actors/NRWebPanelClipboardParent.sys.mts",
+      ),
+    },
+    child: {
+      esModuleURI: localPathToResourceURI(
+        "../actors/NRWebPanelClipboardChild.sys.mts",
+      ),
+      events: {
+        DOMDocElementInserted: {},
+      },
+    },
+    matches: ["http://*/*", "https://*/*"],
+    remoteTypes: WEB_REMOTE_TYPES,
+    allFrames: true,
+    // The parent only answers for focused web panel browsers, after the user
+    // confirms Gecko's paste menu, exactly like a clipboard read in a tab.
     safeForUntrustedWebProcess: true,
   },
 };

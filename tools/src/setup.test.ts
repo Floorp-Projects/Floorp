@@ -58,7 +58,7 @@ function withTempDir(
   const dir = Deno.makeTempDirSync({ prefix: "fdh-setup-" });
   return (async () => {
     try {
-      await fn(dir);
+      await fn(Deno.realPathSync(dir));
     } finally {
       Deno.removeSync(dir, { recursive: true });
     }
@@ -91,7 +91,7 @@ function runtimeMarker(overrides: Partial<RuntimeMarker> = {}): RuntimeMarker {
 function writeRuntimeTree(
   binRootDir: string,
   marker: RuntimeMarker = runtimeMarker(),
-): void {
+): string {
   Deno.mkdirSync(binRootDir, { recursive: true });
   Deno.writeTextFileSync(
     path.join(binRootDir, DEBUG_RUNTIME_MARKER_FILE),
@@ -100,7 +100,10 @@ function writeRuntimeTree(
   Deno.writeTextFileSync(path.join(binRootDir, "runtime.txt"), "runtime");
 
   const floorpRoot = path.join(binRootDir, "floorp");
-  const modulesDir = path.join(floorpRoot, "modules");
+  const appRoot = marker.platform === "macos"
+    ? path.join(floorpRoot, "Floorp.app", "Contents", "Resources")
+    : floorpRoot;
+  const modulesDir = path.join(appRoot, "modules");
   Deno.mkdirSync(modulesDir, { recursive: true });
   Deno.writeTextFileSync(
     path.join(modulesDir, "AppConstants.sys.mjs"),
@@ -112,10 +115,6 @@ function writeRuntimeTree(
 });
 `,
   );
-  const appRoot = marker.platform === "macos"
-    ? path.join(floorpRoot, "Floorp.app", "Contents", "Resources")
-    : floorpRoot;
-  Deno.mkdirSync(appRoot, { recursive: true });
   const glue = path.join(
     appRoot,
     "moz-src/browser/components/BrowserGlue.sys.mjs",
@@ -149,6 +148,7 @@ BuildID=${marker.buildId}
     : path.join(floorpRoot, "floorp-bin");
   Deno.mkdirSync(path.dirname(executable), { recursive: true });
   Deno.writeTextFileSync(executable, "binary");
+  return appRoot;
 }
 
 Deno.test("prepareDeps detects fflate and does not install twice", () =>
@@ -868,12 +868,12 @@ Deno.test("prepareRuntime revalidates the requested source before early already"
     );
     assertEquals(readRuntimeMarker(binRootDir)?.buildId, "20261114215908");
 
-    writeRuntimeTree(
+    const appRoot = writeRuntimeTree(
       source,
       runtimeMarker({ version: "160.0.1", buildId: "20261114215908" }),
     );
     Deno.writeTextFileSync(
-      path.join(source, "floorp", "modules", "AppConstants.sys.mjs"),
+      path.join(appRoot, "modules", "AppConstants.sys.mjs"),
       `export var AppConstants = Object.freeze({
   DEBUG: false,
   MOZ_APP_NAME: "floorp",

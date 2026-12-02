@@ -72,7 +72,9 @@
     .floorp-split-handle,
     .floorp-grid-handle
   ) {
-  display: none !important;
+  /* Keep browser frames alive while Gecko swaps split tabs between windows. */
+  position: absolute !important;
+  visibility: hidden !important;
 }
 
 /* ===== Custom drag handles ===== */
@@ -751,6 +753,33 @@
   #tabbrowser-tabs:not([orient="vertical"])
   .tabbrowser-tab:not([pinned]) {
   min-width: unset !important;
+}
+
+/* Ordinary tabs still need the configured minimum. Keep the reset above for
+ * tabs inside split wrappers so large configured widths cannot overlap them. */
+#TabsToolbar[splitview-multibar]
+  #tabbrowser-tabs:not([orient="vertical"])
+  .tabbrowser-tab:not([pinned]):not([data-floorp-split-tab]) {
+  min-width: var(--floorp-tab-min-width) !important;
+}
+
+/* Gecko collapses non-active group members by setting their width to zero.
+ * Preserve that state even while another part of the tab strip uses Split View. */
+#TabsToolbar[splitview-multibar]
+  #tabbrowser-tabs:not([orient="vertical"])
+  tab-group[collapsed]
+  > .tabbrowser-tab:not([pinned]):not([data-floorp-split-tab]):not([visuallyselected], [multiselected]) {
+  min-width: 0 !important;
+}
+
+/* Stack members stay collapsed to the chip even while a split view exists;
+ * the selector above would otherwise force each hidden member to the full
+ * configured minimum width. */
+#TabsToolbar[splitview-multibar]
+  #tabbrowser-tabs:not([orient="vertical"])
+  tab-group[data-floorp-stack]
+  > .tabbrowser-tab:not([pinned]):not([data-floorp-split-tab]) {
+  min-width: 0 !important;
 }
 
 

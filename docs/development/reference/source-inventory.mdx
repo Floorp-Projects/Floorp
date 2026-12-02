@@ -1,12 +1,12 @@
 ---
 title: "Source Inventory"
 sidebar_label: "Source Inventory"
-floorp_commit: "ce7919519c99afdea569d79db07f710e7b712106"
+floorp_commit: "02ff1d214e208990d70c363287e3ccf1752cf74d"
 generated: true
 ---
 # Source Inventory
 
-Inventory generated from Floorp commit `ce7919519c99afdea569d79db07f710e7b712106`.
+Inventory generated from Floorp commit `02ff1d214e208990d70c363287e3ccf1752cf74d`.
 
 ## Source Precedence
 
@@ -54,8 +54,8 @@ Inventory generated from Floorp commit `ce7919519c99afdea569d79db07f710e7b712106
 
 - Common chrome features: `browser-features/chrome/common` (37 entries)
 - Static chrome features: `browser-features/chrome/static` (3 entries)
-- Settings routes: `browser-features/pages-settings/src/App.tsx` (18 routes)
-- Window Actors: `browser-features/modules/modules/BrowserGlue.sys.mts` (24 actors)
+- Settings routes: `browser-features/pages-settings/src/App.tsx` (19 routes)
+- Window Actors: `browser-features/modules/modules/BrowserGlue.sys.mts` (25 actors)
 - Floorp OS API routes: `browser-features/modules/modules/os-server` (120 routes)
 
 ## CI Sources
@@ -65,16 +65,16 @@ Inventory generated from Floorp commit `ce7919519c99afdea569d79db07f710e7b712106
 - `.github/workflows/collect_firefox_tests.yml` - triggers: `workflow_dispatch`
 - `.github/workflows/colocated_runner_test.yml` - triggers: `pull_request`, `push`, `workflow_dispatch`
 - `.github/workflows/docs_pipeline.yml` - triggers: `pull_request`, `push`, `schedule`, `workflow_dispatch`
-- `.github/workflows/fdh-review-gate.yml` - triggers: `issue_comment`, `pull_request`
+- `.github/workflows/fdh-review-gate.yml` - triggers: `pull_request`
 - `.github/workflows/fdh-trusted-review-gate.yml` - triggers: `issue_comment`, `pull_request_target`
 - `.github/workflows/firefox_runtime_candidate.yml` - triggers: `schedule`, `workflow_dispatch`
 - `.github/workflows/moderation.yml` - triggers: `issue_comment`, `issues`, `pull_request`
 - `.github/workflows/organize_issue.yml` - triggers: `schedule`, `workflow_dispatch`
 - `.github/workflows/package_and_publish_alpha.yml` - triggers: `workflow_dispatch`
-- `.github/workflows/package_and_publish_release.yml` - triggers: `workflow_dispatch`
+- `.github/workflows/package_and_publish_release.yml` - triggers: `workflow_call`, `workflow_dispatch`
 - `.github/workflows/package.yml` - triggers: `workflow_call`, `workflow_dispatch`
 - `.github/workflows/ppa_index_check.yml` - triggers: `pull_request`, `push`
-- `.github/workflows/publish_alpha.yml` - triggers: `workflow_call`, `workflow_dispatch`
+- `.github/workflows/publish_alpha.yml` - triggers: `workflow_call`
 - `.github/workflows/publish_ppa.yml` - triggers: `workflow_call`, `workflow_dispatch`
 - `.github/workflows/publish_release.yml` - triggers: `workflow_call`
 - `.github/workflows/purge_ppa_cache.yml` - triggers: `workflow_dispatch`
@@ -82,6 +82,6 @@ Inventory generated from Floorp commit `ce7919519c99afdea569d79db07f710e7b712106
 - `.github/workflows/qa3-source-shadow.yml` - triggers: `pull_request`, `workflow_call`, `workflow_dispatch`
 - `.github/workflows/qa3-windows-supervisor.yml` - triggers: `pull_request`, `workflow_dispatch`
 - `.github/workflows/update_lepton.yml` - triggers: `schedule`, `workflow_dispatch`
-- `.github/workflows/validate-final-package-qa.yml` - triggers: `workflow_dispatch`
+- `.github/workflows/validate-final-package-qa.yml` - triggers: `workflow_call`, `workflow_dispatch`
 - `.github/workflows/validate-runtime-provenance.yml` - triggers: `workflow_call`
 - `.github/workflows/verify-release-artifact.yml` - triggers: `workflow_call`
