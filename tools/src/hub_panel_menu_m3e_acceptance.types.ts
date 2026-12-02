@@ -51,6 +51,12 @@ export interface HubPanelMenuM3eLaunchRecord {
   profilePath: string;
   identities: readonly DevProcessIdentity[];
   ports: readonly number[];
+  devToolStart: {
+    completed: boolean;
+    success: boolean;
+    exitCode: number | null;
+    stages: readonly string[];
+  } | null;
   failure: HubPanelMenuM3eFailure | null;
 }
 

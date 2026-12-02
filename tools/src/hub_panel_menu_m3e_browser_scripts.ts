@@ -178,9 +178,11 @@ const scriptBody = `async function runHubPanelMenuM3e(input) {
       let timer = null;
       const cleanup = () => { popup.removeEventListener(eventName, onEvent); if (timer !== null) clearTimeout(timer); };
       const finish = (callback) => { if (settled) return; settled = true; cleanup(); callback(); };
-      const onEvent = () => finish(() => resolve(true));
+      const onEvent = (event) => {
+        if (event.target === popup) finish(() => resolve(true));
+      };
       cancel = () => finish(() => resolve(false));
-      popup.addEventListener(eventName, onEvent, { once: true });
+      popup.addEventListener(eventName, onEvent);
       timer = setTimeout(() => finish(() => reject(new Error("app menu event timed out"))), timeoutMs);
     });
     return { promise, cancel: () => cancel() };

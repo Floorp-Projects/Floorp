@@ -1,11 +1,77 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { assertEquals, assertThrows } from "@std/assert";
+import { assert, assertEquals, assertThrows } from "@std/assert";
 import { join, resolve } from "@std/path";
+import { HUB_PANEL_MENU_M3E_WINDOW_MENU_SCRIPT } from "./hub_panel_menu_m3e_lifecycle_script.ts";
 import {
   assertHubPanelMenuM3eRestartJournal,
   resolveHubPanelMenuM3eSelectedCachePath,
 } from "./hub_panel_menu_m3e_restart.ts";
+
+Deno.test("restored menu preparation joins an in-flight panel transition before changing the requested state", async () => {
+  for (const initial of ["showing", "hiding"]) {
+    for (const open of [true, false]) {
+      const popup = Object.assign(new EventTarget(), { state: initial });
+      const calls: string[] = [];
+      const focus: { activeWindow: unknown } = { activeWindow: null };
+      const finish = (opening: boolean) => {
+        popup.state = opening ? "open" : "closed";
+        popup.dispatchEvent(new Event(opening ? "popupshown" : "popuphidden"));
+      };
+      const win = {
+        document: { getElementById: () => popup },
+        focus() {
+          queueMicrotask(() => focus.activeWindow = win);
+        },
+        PanelUI: {
+          show() {
+            assertEquals(popup.state, "closed");
+            assertEquals(focus.activeWindow, win);
+            calls.push("show");
+            finish(true);
+          },
+          hide() {
+            assertEquals(popup.state, "open");
+            calls.push("hide");
+            finish(false);
+          },
+        },
+      };
+      const events: string[] = [];
+      const waitForEvent = (target: EventTarget, event: string) => {
+        events.push(event);
+        const promise = new Promise((resolve) => {
+          target.addEventListener(event, resolve, { once: true });
+        });
+        if (events.length === 1) {
+          queueMicrotask(() => finish(initial === "showing"));
+        }
+        return { promise, cancel() {} };
+      };
+      const menu = new Function(
+        "Services",
+        "waitFor",
+        "waitForPopupEvent",
+        "requireState",
+        HUB_PANEL_MENU_M3E_WINDOW_MENU_SCRIPT + "; return menu;",
+      )(
+        { focus },
+        async (check: () => boolean) => {
+          await Promise.resolve();
+          assert(check());
+        },
+        waitForEvent,
+        assert,
+      );
+      await menu(win, open);
+      const first = initial === "showing" ? "popupshown" : "popuphidden";
+      const requested = open ? "popupshown" : "popuphidden";
+      assertEquals(events, first === requested ? [first] : [first, requested]);
+      assertEquals(calls, first === requested ? [] : [open ? "show" : "hide"]);
+      assertEquals(popup.state, open ? "open" : "closed");
+    }
+  }
+});
 
 Deno.test("restart mutation resolves only a unique exact selected digest beneath the owned cache", () => {
   const digest = "a".repeat(64);

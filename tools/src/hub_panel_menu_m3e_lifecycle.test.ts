@@ -6,7 +6,13 @@ import {
   assertHubPanelMenuM3eLateDelivery,
   assertHubPanelMenuM3eReplacement,
   assertHubPanelMenuM3eSignedState,
+  HubPanelMenuM3eLifecycleFailure,
+  runHubPanelMenuM3eSignedLifecycle,
 } from "./hub_panel_menu_m3e_lifecycle.ts";
+import { bindHubPanelMenuM3eBrowserSandbox } from "./hub_panel_menu_m3e_observations.ts";
+import { createHubPanelMenuM3eFixtureBundle } from "./hub_panel_menu_m3e_fixture.ts";
+import type { MarionetteClient } from "./browser_connector.ts";
+import type { M3dPackageHttpsFixture } from "./m3d_package_https_fixture.types.ts";
 import { HUB_PANEL_MENU_FIXTURES } from "../../browser-features/modules/modules/feature-host/HubPanelMenuFixtures.sys.mts";
 
 Deno.test("real command probe counts the HUB document load once across the default same-document route", async () => {
@@ -32,6 +38,10 @@ Deno.test("real command probe counts the HUB document load once across the defau
       ["wrong-browser", false],
       ["same-document-only", false],
       ["duplicate-load", false],
+      ["disabled-button", false],
+      ["no-command", false],
+      ["private-url", false],
+      ["cleanup-failed", false],
     ] as const
   ) {
     const finalURI = mode === "no-fragment"
@@ -72,7 +82,9 @@ Deno.test("real command probe counts the HUB document load once across the defau
       addTabsProgressListener(listener: { onLocationChange: typeof location }) {
         location = listener.onLocationChange;
       },
-      removeTabsProgressListener() {},
+      removeTabsProgressListener() {
+        if (mode === "cleanup-failed") throw new Error("private marker");
+      },
       addTab(_url: string) {
         opened({ target: tab });
         const report = (url: string, flags: number, topLevel = true) =>
@@ -90,16 +102,29 @@ Deno.test("real command probe counts the HUB document load once across the defau
         return tab;
       },
     };
+    const focus = { activeWindow: null as object | null };
     const win = {
       gBrowser: browser,
+      focus() {
+        focus.activeWindow = win;
+      },
       document: {
         getElementById(id: string) {
           if (id === "appMenu-floorp-hub-button") {
-            return {
+            return Object.assign(new EventTarget(), {
+              disabled: mode === "disabled-button",
               click() {
-                browser.addTab(mode === "wrong-request" ? home : "about:hub");
+                if (mode === "no-command") return;
+                this.dispatchEvent(new Event("command"));
+                browser.addTab(
+                  mode === "private-url"
+                    ? "https://private.invalid/path"
+                    : mode === "wrong-request"
+                    ? home
+                    : "about:hub",
+                );
               },
-            };
+            } as { disabled: boolean; click(this: EventTarget): void });
           }
           return { state: "open" };
         },
@@ -109,6 +134,7 @@ Deno.test("real command probe counts the HUB document load once across the defau
       run(
         () => ({ windows: { initial: win }, hosts: {}, closedHosts: {} }),
         {
+          focus,
           wm: {
             getEnumerator() {
               let pending = true;
@@ -135,6 +161,7 @@ Deno.test("real command probe counts the HUB document load once across the defau
       );
     if (expected) {
       assertEquals(await execute(), {
+        passed: true,
         tabOpens: 1,
         hubLoads: 1,
         addTabCalls: 1,
@@ -145,13 +172,92 @@ Deno.test("real command probe counts the HUB document load once across the defau
         documentURI: finalURI,
       });
     } else {
-      await assertRejects(
-        execute,
-        Error,
-        mode === "error-document" ||
-          mode === "wrong-route" || mode === "same-document-only"
-          ? "load missing"
-          : "precondition differs",
+      const observed = await execute();
+      assertEquals(observed.passed, false);
+      const checkpoints = {
+        "wrong-route": "wait-for-hub-load",
+        "error-document": "wait-for-hub-load",
+        "same-document-only": "wait-for-hub-load",
+        "wrong-request": "requested-tab",
+        "wrong-browser": "top-level-load",
+        "duplicate-load": "top-level-load",
+        "disabled-button": "button-ready",
+        "no-command": "wait-for-hub-load",
+        "private-url": "requested-tab",
+        "cleanup-failed": "probe-cleanup",
+      };
+      assertEquals(observed.checkpoint, checkpoints[mode]);
+      if (mode === "cleanup-failed") {
+        assertEquals(observed.cleanupFailed, true);
+      } else {
+        assertEquals(
+          observed.commandEvents,
+          mode === "disabled-button" || mode === "no-command" ? 0 : 1,
+        );
+        assertEquals(observed.commandRole, "initial");
+      }
+      if (mode === "private-url") {
+        assertEquals(observed.requestedURI, "other");
+        assertEquals(
+          JSON.stringify(observed).includes("private.invalid"),
+          false,
+        );
+      }
+    }
+  }
+});
+
+Deno.test("signed enable retains its failing checkpoint and completed observations in the case error", async () => {
+  const bundle = await createHubPanelMenuM3eFixtureBundle({
+    hostSchema: 2,
+    hostBuildId: "m0-schema-2",
+    runtimeBuildId: "20261112140843",
+    capabilities: ["app-menu"],
+  });
+  const testId = crypto.randomUUID();
+  for (
+    const [checkpoint, responses] of [
+      ["before-enable-snapshot", [null]],
+      ["enable-operation", [{ diagnostics: { revision: 2 } }, null]],
+      ["enable-outcome", [{ diagnostics: { revision: 2 } }, {
+        request: {},
+        status: "failed",
+      }]],
+    ] as const
+  ) {
+    let index = 0;
+    const client = {
+      sendWithTimeout() {
+        return Promise.resolve({ value: responses[index++] });
+      },
+    } as unknown as MarionetteClient;
+    bindHubPanelMenuM3eBrowserSandbox(client, testId, "C");
+    const failure = await assertRejects(
+      () =>
+        runHubPanelMenuM3eSignedLifecycle({
+          client,
+          testId,
+          bundle,
+          fixture: {} as M3dPackageHttpsFixture,
+          inputDiagnosticsPath: "",
+          label: "Floorp Hub",
+          v1DownloadedBase64: "",
+          async runCase(id, run) {
+            if (id === "enabled-command-opens-hub") await run();
+          },
+        }),
+      HubPanelMenuM3eLifecycleFailure,
+    );
+    assertEquals(failure.evidence.checkpoint, checkpoint);
+    if (checkpoint !== "before-enable-snapshot") {
+      assertEquals(failure.evidence.expectedRevision, 2);
+      assertEquals(JSON.parse(String(failure.evidence.before)), responses[0]);
+    }
+    if (checkpoint === "enable-outcome") {
+      assertEquals(JSON.parse(String(failure.evidence.outcome)), responses[1]);
+      assertEquals(
+        failure.evidence.assertion,
+        "M3e lifecycle terminal outcome differs",
       );
     }
   }

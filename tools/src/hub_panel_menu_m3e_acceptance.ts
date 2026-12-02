@@ -16,6 +16,7 @@ import {
   hubPanelMenuM3eFailure,
   hubPanelMenuM3eLaunchPids,
   hubPanelMenuM3eProcessExited,
+  hubPanelMenuM3eStartEvidence,
   hubPanelMenuM3eStatusStages,
   listHubPanelMenuM3eOwnedListeningPorts,
   ownedM3eProcesses,
@@ -63,7 +64,10 @@ import {
   hubPanelMenuM3eVerdict,
 } from "./hub_panel_menu_m3e_verdict.ts";
 import { buildHubPanelMenuM3eBrowserScriptSuite } from "./hub_panel_menu_m3e_browser_scripts.ts";
-import { runHubPanelMenuM3eSignedLifecycle } from "./hub_panel_menu_m3e_lifecycle.ts";
+import {
+  HubPanelMenuM3eLifecycleFailure,
+  runHubPanelMenuM3eSignedLifecycle,
+} from "./hub_panel_menu_m3e_lifecycle.ts";
 import { HubPanelMenuM3eFocusFailure } from "./hub_panel_menu_m3e_focus.ts";
 import { runHubPanelMenuM3eOperationClose } from "./hub_panel_menu_m3e_operation_close.ts";
 import type { HubPanelMenuM3eLifecycleContext } from "./hub_panel_menu_m3e_lifecycle.types.ts";
@@ -321,6 +325,7 @@ async function startStartupRow(
     profilePath,
     identities: [],
     ports: [],
+    devToolStart: null,
     failure: null,
   };
   launches.push(launchRecord);
@@ -345,6 +350,7 @@ async function startStartupRow(
         cleanup,
         launchToken,
       );
+      launchRecord.devToolStart = hubPanelMenuM3eStartEvidence(startResult);
     } catch (error) {
       startError = error;
     }
@@ -1084,6 +1090,7 @@ async function main(): Promise<void> {
         currentCaseId,
         "failed",
         error instanceof HubPanelMenuM3eFocusFailure ||
+          error instanceof HubPanelMenuM3eLifecycleFailure ||
           error instanceof HubPanelMenuM3eRestartFailure
           ? error.evidence
           : {},

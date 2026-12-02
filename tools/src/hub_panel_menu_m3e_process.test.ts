@@ -15,6 +15,7 @@ import {
   hubPanelMenuM3eLaunchEnvironment,
   hubPanelMenuM3eLaunchPids,
   hubPanelMenuM3eProcessExited,
+  hubPanelMenuM3eStartEvidence,
   hubPanelMenuM3eStatusStages,
   preexistingHubPanelMenuM3eProcesses,
   readHubPanelMenuM3eBoundedOutput,
@@ -35,6 +36,38 @@ import type {
 import type { HubPanelMenuM3eOwnedCommandOperations } from "./hub_panel_menu_m3e_process.types.ts";
 
 const encode = (value: string): Uint8Array => new TextEncoder().encode(value);
+
+Deno.test("failed M3e start retains the launch stage before process capture without raw output", () => {
+  for (
+    const reason of [
+      "startup-failed",
+      "launcher-exited-before-marionette",
+      "marionette-ready",
+    ]
+  ) {
+    const success = reason === "marionette-ready";
+    const result = hubPanelMenuM3eStartEvidence({
+      stdout: "SECRET_SENTINEL",
+      stderr: [
+        "[m3e-start] launch-requested",
+        "[m3e-start] launcher-spawned\r",
+        "[m3e-start] launcher-spawned SECRET_SENTINEL",
+        "[m3e-start] SECRET_SENTINEL",
+        `[m3e-start] ${reason}`,
+      ].join("\n"),
+      completed: true,
+      cleanupProven: true,
+      success,
+      exitCode: success ? 0 : 1,
+    });
+    assertEquals(result, {
+      completed: true,
+      success,
+      exitCode: success ? 0 : 1,
+      stages: ["launch-requested", "launcher-spawned", reason],
+    });
+  }
+});
 
 Deno.test("M3e status diagnostics retain only bounded allowlisted stages, never error text or session identifiers", async () => {
   assertEquals(hubPanelMenuM3eStatusStages(""), []);
@@ -491,6 +524,7 @@ Deno.test("M3e environment and all retained command artifacts exclude session an
       launches: [{
         rowId: "C",
         profilePath: "/owned",
+        devToolStart: null,
         identities: [{ pid: 81, startTime: "boot:100", commandLine: marker }],
         ports: [],
         failure: hubPanelMenuM3eFailure("launch", new Error(marker), "C"),

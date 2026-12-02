@@ -15,6 +15,14 @@ function check(value: unknown, label: string): asserts value {
   if (!value) throw new Error(`M3e lifecycle ${label}`);
 }
 
+type CommandEvidence = Record<string, boolean | number | string | null>;
+
+export class HubPanelMenuM3eLifecycleFailure extends Error {
+  constructor(readonly evidence: HubPanelMenuM3eLifecycleEvidence) {
+    super("M3e signed menu command verification failed");
+  }
+}
+
 function record(value: unknown): Record<string, unknown> {
   check(
     typeof value === "object" && value !== null && !Array.isArray(value),
@@ -337,8 +345,14 @@ export async function runHubPanelMenuM3eSignedLifecycle(
     target?: HubPanelMenuM3eSignedPackage,
     status = "succeeded",
     health: "verified" | "unverified" = "verified",
+    trace?: CommandEvidence,
   ) {
+    const checkpoint = (name: string) => {
+      if (trace) trace.checkpoint = name;
+    };
+    checkpoint("before-enable-snapshot");
     const before = await snapshot();
+    if (trace) trace.before = JSON.stringify(before);
     const expectedRevision = record(before.diagnostics).revision;
     const txId = crypto.randomUUID();
     const input = {
@@ -348,12 +362,16 @@ export async function runHubPanelMenuM3eSignedLifecycle(
       expectedRevision,
       packageSha256: target?.packageSha256,
     };
+    checkpoint("enable-operation");
+    if (trace) trace.expectedRevision = Number(expectedRevision);
     const outcome = record(
       await executeHubPanelMenuM3eBrowserScript(client, {
         kind: "host-operation",
         payload: input,
       }),
     );
+    if (trace) trace.outcome = JSON.stringify(outcome);
+    checkpoint("enable-outcome");
     const request = record(outcome.request);
     check(
       outcome.txId === txId && outcome.status === status &&
@@ -363,13 +381,20 @@ export async function runHubPanelMenuM3eSignedLifecycle(
         request.target === (target?.packageSha256 ?? null),
       "terminal outcome differs",
     );
+    checkpoint("enable-query");
     const query = await executeHubPanelMenuM3eBrowserScript(client, {
       kind: "host-operation",
       payload: { ...payload, operation: "query", txId },
     });
+    if (trace) trace.query = JSON.stringify(query);
+    checkpoint("enable-query-result");
     check(same(outcome, query), "query outcome differs");
+    checkpoint("after-enable-snapshot");
     current = await snapshot();
+    if (trace) trace.snapshot = JSON.stringify(current);
+    checkpoint("enabled-state");
     stateIs(current, selected, highWater, enabled, health);
+    checkpoint("enabled-journal");
     const journal = record(current.journal);
     const lifecycle = record(journal.lifecycle);
     check(
@@ -377,6 +402,7 @@ export async function runHubPanelMenuM3eSignedLifecycle(
         Number(record(current.diagnostics).revision) > Number(expectedRevision),
       "journal terminal/revision differs",
     );
+    checkpoint("enabled-catalog");
     check(same(journal.packages, current.metadata), "durable catalog differs");
     for (const value of current.metadata as unknown[]) {
       const item = record(value);
@@ -458,12 +484,33 @@ export async function runHubPanelMenuM3eSignedLifecycle(
     });
   });
   await runCase("enabled-command-opens-hub", async () => {
-    const outcome = await transact("enable", v1, v1, true);
-    const command = record(await invoke("command"));
-    return evidence(current, {
-      outcome: JSON.stringify(outcome),
-      command: JSON.stringify(command),
-    });
+    const trace: CommandEvidence = { checkpoint: "before-enable-snapshot" };
+    try {
+      await transact(
+        "enable",
+        v1,
+        v1,
+        true,
+        undefined,
+        "succeeded",
+        "verified",
+        trace,
+      );
+      trace.checkpoint = "invoke-command";
+      const command = record(await invoke("command"));
+      trace.command = JSON.stringify(command);
+      check(command.passed === true, "browser command failed");
+      trace.checkpoint = "complete";
+      return trace;
+    } catch (error) {
+      if (
+        error instanceof Error && (error.message.startsWith("M3e lifecycle ") ||
+          /^M3e browser script failed \[[\w/-]+\]$/.test(error.message))
+      ) {
+        trace.assertion = error.message.slice(0, 200);
+      }
+      throw new HubPanelMenuM3eLifecycleFailure(trace);
+    }
   });
   await runCase("active-acquisition-inert", async () => {
     const before = await capture();

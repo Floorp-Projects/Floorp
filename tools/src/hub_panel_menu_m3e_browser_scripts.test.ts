@@ -314,6 +314,12 @@ Deno.test("generated restart trigger interaction verifies live and quarantined m
           if (deferred) setTimeout(() => initialized = true, 1);
           popup.state = "showing";
           popup.dispatchEvent(new Event("popupshowing"));
+          // A submenu's bubbling event can reach the panel before its own event.
+          const nestedShown = new Event("popupshown", { bubbles: true });
+          Object.defineProperty(nestedShown, "target", {
+            value: new EventTarget(),
+          });
+          popup.dispatchEvent(nestedShown);
           if (!stuck) {
             popup.state = "open";
             popup.dispatchEvent(new Event("popupshown"));

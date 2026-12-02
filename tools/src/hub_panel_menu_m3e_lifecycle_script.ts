@@ -13,6 +13,30 @@ export const HUB_PANEL_MENU_M3E_INITIAL_WINDOW_SCRIPT = `
   }
 `;
 
+export const HUB_PANEL_MENU_M3E_WINDOW_MENU_SCRIPT = `
+  async function menu(win, open) {
+    const popup = win.document.getElementById("appMenu-popup");
+    const trigger = win.document.getElementById("PanelUI-menu-button");
+    requireState(popup && trigger);
+    if (open) {
+      win.focus();
+      await waitFor(() => Services.focus.activeWindow === win, 3000, "lifecycle menu foreground");
+    }
+    const target = open ? "open" : "closed";
+    if (popup.state === "showing" || popup.state === "hiding") {
+      const pending = waitForPopupEvent(popup, popup.state === "showing" ? "popupshown" : "popuphidden", 5000);
+      try { await pending.promise; } finally { pending.cancel(); }
+    }
+    if (popup.state === target) return;
+    requireState(popup.state === (open ? "closed" : "open"));
+    const event = waitForPopupEvent(popup, open ? "popupshown" : "popuphidden", 5000);
+    try {
+      await Promise.all([event.promise, open ? win.PanelUI.show() : win.PanelUI.hide()]);
+      requireState(popup.state === target);
+    } finally { event.cancel(); }
+  }
+`;
+
 export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
   if (input.kind === "lifecycle") {
     const task = getTaskState(input.testId, "C");
@@ -33,14 +57,7 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
       const handle = (win) => win && !win.closed ? NavigableManager.getIdForBrowsingContext(win.browsingContext) : null;
       return { scriptWindow: handle(window), preparation: task.preparationWindows ?? null, windows: windows().filter((win) => !win.closed).map((win) => ({ handle: handle(win), role: Object.entries(task.windows ?? {}).find(([, entry]) => entry === win)?.[0] ?? null, private: PrivateBrowsingUtils.isWindowPrivate(win), foreground: Services.focus.activeWindow === win })) };
     }
-    async function menu(win, open) {
-      const popup = win.document.getElementById("appMenu-popup");
-      const trigger = win.document.getElementById("PanelUI-menu-button");
-      requireState(popup && trigger);
-      if ((popup.state === "open") === open) return;
-      const event = waitForPopupEvent(popup, open ? "popupshown" : "popuphidden", 5000);
-      try { if (open) { win.focus(); await win.PanelUI.show(); } else popup.hidePopup(); await event.promise; } finally { event.cancel(); }
-    }
+    ${HUB_PANEL_MENU_M3E_WINDOW_MENU_SCRIPT}
     async function ready(win, isPrivate) {
       await waitFor(() => !win.closed && win.gBrowserInit?.delayedStartupFinished && win.document.getElementById("PanelUI-menu-button"), 15000, "lifecycle window readiness");
       requireState(PrivateBrowsingUtils.isWindowPrivate(win) === isPrivate);
@@ -188,7 +205,16 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
       const calls = [];
       const opened = [];
       const locations = [];
+      const navigationEvents = [];
       const hubHome = (url) => url === "about:hub" || url === "about:hub#/overview/home";
+      const safeURI = (url) => url == null ? null : hubHome(url) || url === "about:blank" ? url :
+        typeof url === "string" && url.startsWith("about:neterror") ? "about:neterror" : "other";
+      const roleOf = (win) => Object.entries(task.windows).find(([, candidate]) => candidate === win)?.[0] ?? "other";
+      const commandWindow = task.windows[input.role ?? "initial"];
+      let button = null;
+      let commandEvents = 0;
+      const onButtonCommand = () => { commandEvents++; };
+      let checkpoint = "install-probes";
       const homeLoaded = (tab) => {
         const browser = tab.linkedBrowser;
         return hubHome(browser.currentURI.spec) &&
@@ -204,7 +230,11 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
           const before = new Set(browser.tabs);
           const selected = browser.selectedTab;
           const listener = { onLocationChange(target, progress, request, location, flags) {
-            if (!progress.isTopLevel || (flags & Components.interfaces.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) return;
+            const sameDocument = !!(flags & Components.interfaces.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT);
+            if (input.action === "command" && progress.isTopLevel && navigationEvents.length < 12) {
+              navigationEvents.push({ role: roleOf(win), uri: safeURI(location.spec), sameDocument });
+            }
+            if (!progress.isTopLevel || sameDocument) return;
             const baseURI = location.spec.split(/[?#]/)[0];
             if (baseURI === "about:hub" || baseURI === "about:hub/" || baseURI === "chrome://noraneko-hub/content/index.html") {
               locations.push({ target, uri: location.spec });
@@ -218,18 +248,32 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
           Object.defineProperty(browser, "addTab", { configurable: true, writable: true, value: function(url, options) { const tab = original.call(this, url, options); calls.push({ url, tab, win }); return tab; } });
         }
         if (input.action === "command") {
-          const win = task.windows[input.role ?? "initial"];
+          checkpoint = "command-window";
+          const win = commandWindow;
+          requireState(win && !win.closed);
+          checkpoint = "menu-open";
           await menu(win, true);
-          const button = win.document.getElementById("appMenu-floorp-hub-button");
+          checkpoint = "button-ready";
+          button = win.document.getElementById("appMenu-floorp-hub-button");
           requireState(button && !button.disabled);
+          button.addEventListener("command", onButtonCommand, true);
+          checkpoint = "button-click";
           button.click();
+          checkpoint = "wait-for-hub-load";
           await waitFor(() => calls.length && locations.length && homeLoaded(calls[0].tab), 15000, "actual about hub load");
           await delay(100);
           const { tab } = calls[0];
-          requireState(calls.length === 1 && calls[0].url === "about:hub" && calls[0].win === win &&
-            opened.length === 1 && opened[0] === tab && win.gBrowser.selectedTab === tab &&
-            locations.length === 1 && locations[0].target === tab.linkedBrowser && hubHome(locations[0].uri) && homeLoaded(tab));
-          result = { tabOpens: opened.length, hubLoads: locations.length, addTabCalls: calls.length, selected: true,
+          checkpoint = "requested-tab";
+          requireState(calls.length === 1 && calls[0].url === "about:hub" && calls[0].win === win);
+          checkpoint = "opened-tab";
+          requireState(opened.length === 1 && opened[0] === tab);
+          checkpoint = "selected-tab";
+          requireState(win.gBrowser.selectedTab === tab);
+          checkpoint = "top-level-load";
+          requireState(locations.length === 1 && locations[0].target === tab.linkedBrowser && hubHome(locations[0].uri));
+          checkpoint = "loaded-document";
+          requireState(homeLoaded(tab));
+          result = { passed: true, tabOpens: opened.length, hubLoads: locations.length, addTabCalls: calls.length, selected: true,
             requestedURI: calls[0].url, loadURI: locations[0].uri, currentURI: tab.linkedBrowser.currentURI.spec,
             documentURI: tab.linkedBrowser.browsingContext.currentWindowGlobal.documentURI.spec };
         } else {
@@ -250,13 +294,34 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
           requireState(opened.length === 0 && calls.length === 0 && locations.length === 0);
           result = { detachedNodes: retained.length, handlersInvoked, tabOpens: 0, hubLoads: 0 };
         }
+      } catch (error) {
+        if (input.action !== "command") throw error;
+        const tab = calls[0]?.tab;
+        const browser = tab?.linkedBrowser;
+        result = { passed: false, checkpoint,
+          commandRole: commandWindow ? roleOf(commandWindow) : null,
+          popupState: commandWindow?.document.getElementById("appMenu-popup")?.state ?? null,
+          buttonPresent: !!button, buttonDisabled: button?.disabled ?? null, commandEvents,
+          addTabCalls: calls.length, tabOpens: opened.length, hubLoads: locations.length,
+          callRole: calls.length ? roleOf(calls[0].win) : null, requestedURI: safeURI(calls[0]?.url),
+          tabOpenMatches: !!tab && opened[0] === tab, selected: !!tab && commandWindow?.gBrowser.selectedTab === tab,
+          loadTargetMatches: !!browser && locations[0]?.target === browser, loadURI: safeURI(locations[0]?.uri),
+          currentURI: safeURI(browser?.currentURI?.spec),
+          documentURI: safeURI(browser?.browsingContext.currentWindowGlobal?.documentURI?.spec),
+          loading: browser?.webProgress.isLoadingDocument ?? null, navigationEvents };
       } finally {
+        if (button) button.removeEventListener("command", onButtonCommand, true);
         for (const probe of probes.reverse()) {
-          if (probe.descriptor) Object.defineProperty(probe.browser, "addTab", probe.descriptor); else delete probe.browser.addTab;
-          probe.browser.tabContainer.removeEventListener("TabOpen", probe.onTab);
-          probe.browser.removeTabsProgressListener(probe.listener);
-          for (const tab of [...probe.browser.tabs]) if (!probe.before.has(tab)) probe.browser.removeTab(tab, { animate: false });
-          if (probe.before.has(probe.selected)) probe.browser.selectedTab = probe.selected;
+          try {
+            if (probe.descriptor) Object.defineProperty(probe.browser, "addTab", probe.descriptor); else delete probe.browser.addTab;
+            probe.browser.tabContainer.removeEventListener("TabOpen", probe.onTab);
+            probe.browser.removeTabsProgressListener(probe.listener);
+            for (const tab of [...probe.browser.tabs]) if (!probe.before.has(tab)) probe.browser.removeTab(tab, { animate: false });
+            if (probe.before.has(probe.selected)) probe.browser.selectedTab = probe.selected;
+          } catch (error) {
+            if (input.action !== "command") throw error;
+            result = { ...result, passed: false, checkpoint: result?.checkpoint ?? "probe-cleanup", cleanupFailed: true };
+          }
         }
       }
       return result;

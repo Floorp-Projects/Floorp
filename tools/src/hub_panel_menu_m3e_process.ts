@@ -309,6 +309,24 @@ export function hubPanelMenuM3eStatusStages(stderr: string): MarionetteStage[] {
   return stages.slice(-32);
 }
 
+export function hubPanelMenuM3eStartEvidence(
+  result: HubPanelMenuM3eOwnedCommandResult,
+) {
+  const stages: string[] = [];
+  for (const line of result.stderr.slice(-OUTPUT_LIMIT).split("\n")) {
+    const match =
+      /^\[m3e-start\] (launch-requested|no-launcher-pid|launcher-spawned|launcher-exited-before-marionette|marionette-ready|port-conflict|registration-failed|startup-timeout|startup-failed)\r?$/
+        .exec(line);
+    if (match) stages.push(match[1]);
+  }
+  return {
+    completed: result.completed,
+    success: result.success,
+    exitCode: result.exitCode ?? null,
+    stages: stages.slice(-16),
+  };
+}
+
 export async function writeHubPanelMenuM3eCommandArtifacts(
   result: HubPanelMenuM3eOwnedCommandResult,
   stdoutLogPath: string,
