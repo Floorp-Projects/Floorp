@@ -1,0 +1,78 @@
+diff --git a/browser/components/tabbrowser/content/tabgroup-menu.js b/browser/components/tabbrowser/content/tabgroup-menu.js
+--- a/browser/components/tabbrowser/content/tabgroup-menu.js
++++ b/browser/components/tabbrowser/content/tabgroup-menu.js
+@@ -238,6 +238,12 @@
+         <toolbarseparator />
+
+         <html:div
++          class="tab-group-editor-swatches"
++          role="radiogroup"
++          data-l10n-id="tab-group-editor-color-selector"
++        />
++
++        <html:div
+           class="tab-group-editor-name">
+           <html:label
+             for="tab-group-name"
+@@ -254,12 +260,6 @@
+
+         <html:div id="tab-group-main" class="panel-subview-body">
+           <html:div id="tab-group-properties-and-actions">
+-            <html:div
+-              class="tab-group-editor-swatches"
+-              role="radiogroup"
+-              data-l10n-id="tab-group-editor-color-selector"
+-            />
+-
+             <toolbarseparator class="tab-group-edit-mode-only"/>
+
+             ${this.editActions}
+@@ -912,8 +912,6 @@
+         ? MozTabbrowserTabGroupMenu.State.CREATE_AI_INITIAL
+         : MozTabbrowserTabGroupMenu.State.CREATE_STANDARD_INITIAL;
+
+-      this.#maybeUpdateLayoutForNova();
+-
+       this.#panel.openPopup(group.firstChild, {
+         position: this.#panelPosition,
+       });
+@@ -956,8 +954,6 @@
+       this.suggestionState = this.smartTabGroupsEnabled
+         ? MozTabbrowserTabGroupMenu.State.EDIT_AI_INITIAL
+         : MozTabbrowserTabGroupMenu.State.EDIT_STANDARD_INITIAL;
+-
+-      this.#maybeUpdateLayoutForNova();
+
+       this.#panel.openPopup(group.firstChild, {
+         position: this.#panelPosition,
+@@ -972,18 +968,6 @@
+       );
+       this.#commandButtons.copyAllLinks.disabled = !linkCount;
+       this.#maybeDisableOrHideSaveButton();
+-    }
+-
+-    #maybeUpdateLayoutForNova() {
+-      const isNovaEnabled = Services.prefs.getBoolPref(
+-        "browser.nova.enabled",
+-        false
+-      );
+-      if (isNovaEnabled) {
+-        this.#nameContainer.before(this.#swatchesContainer);
+-      } else {
+-        this.#tabGroupPropertiesActions.prepend(this.#swatchesContainer);
+-      }
+     }
+
+     #maybeDisableOrHideSaveButton() {
+@@ -1396,6 +1380,11 @@
+      * @param {boolean} value
+      */
+     #setSuggestModeSuggestionState(value) {
++      if (value) {
++        this.#tabGroupPropertiesActions.prepend(this.#swatchesContainer);
++      } else {
++        this.#nameContainer.before(this.#swatchesContainer);
++      }
+       this.#setElementVisibility(this.#tabGroupPropertiesActions, !value);
+       this.#setElementVisibility(this.#createTabGroupHeading, !value);
+       this.#setElementVisibility(this.#editTabGroupHeading, !value);

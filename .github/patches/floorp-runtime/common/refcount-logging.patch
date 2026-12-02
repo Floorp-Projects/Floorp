@@ -102,3 +102,89 @@ diff --git a/xpcom/base/nsTraceRefcnt.cpp b/xpcom/base/nsTraceRefcnt.cpp
      nsTraceRefcnt::Shutdown();
      nsTraceRefcnt::SetActivityIsLegal(false);
      gActivityTLS = BAD_TLS_INDEX;
+diff --git a/security/sandbox/linux/broker/SandboxBrokerPolicyFactory.cpp b/security/sandbox/linux/broker/SandboxBrokerPolicyFactory.cpp
+--- a/security/sandbox/linux/broker/SandboxBrokerPolicyFactory.cpp
++++ b/security/sandbox/linux/broker/SandboxBrokerPolicyFactory.cpp
+@@ -41,6 +41,7 @@
+ #include "mozilla/SandboxLaunch.h"
+ #include "mozilla/SandboxSettings.h"
+ #include "mozilla/StaticMutex.h"
++#include "mozilla/StaticPtr.h"
+ #include "mozilla/StaticPrefs_security.h"
+ #include "mozilla/UniquePtr.h"
+ #include "mozilla/UniquePtrExtensions.h"
+@@ -87,35 +88,56 @@
+ // The needed paths are resolved once on the main thread, when the factory
+ // is created, and reused afterwards.
+ static StaticMutex sSpecialDirMutex;
+-static nsCString sGreDirPath;
+-static nsCString sProfileDirPath;
+-
+-static void CacheSpecialDirectories() {
++struct SpecialDirectoryPaths {
++  nsCString mGre;
++  nsCString mProfile;
++};
++
++static StaticAutoPtr<SpecialDirectoryPaths> sSpecialDirectoryPaths
++    MOZ_GUARDED_BY(sSpecialDirMutex);
++
++static void CacheSpecialDirectories() MOZ_REQUIRES(sSpecialDirMutex) {
+   MOZ_ASSERT(NS_IsMainThread());
++  sSpecialDirMutex.AssertCurrentThreadOwns();
++  if (PastShutdownPhase(ShutdownPhase::XPCOMShutdownFinal)) {
++    return;
++  }
++  if (!sSpecialDirectoryPaths) {
++    sSpecialDirectoryPaths = new SpecialDirectoryPaths();
++    RunOnShutdown([] {
++      StaticMutexAutoLock lock(sSpecialDirMutex);
++      sSpecialDirectoryPaths = nullptr;
++    });
++  }
++
+   nsCOMPtr<nsIFile> dir;
+   if (NS_SUCCEEDED(NS_GetSpecialDirectory(NS_GRE_DIR, getter_AddRefs(dir)))) {
+-    (void)dir->GetNativePath(sGreDirPath);
++    (void)dir->GetNativePath(sSpecialDirectoryPaths->mGre);
+   }
+   if (NS_SUCCEEDED(NS_GetSpecialDirectory(NS_APP_USER_PROFILE_50_DIR,
+                                           getter_AddRefs(dir)))) {
+-    (void)dir->GetNativePath(sProfileDirPath);
++    (void)dir->GetNativePath(sSpecialDirectoryPaths->mProfile);
+   }
+ }
+
+ static nsCString GreDirPath() {
+   StaticMutexAutoLock lock(sSpecialDirMutex);
+-  if (sGreDirPath.IsEmpty() && NS_IsMainThread()) {
++  if (NS_IsMainThread() &&
++      (!sSpecialDirectoryPaths || sSpecialDirectoryPaths->mGre.IsEmpty())) {
+     CacheSpecialDirectories();
+   }
+-  return sGreDirPath;
++  return sSpecialDirectoryPaths ? sSpecialDirectoryPaths->mGre
++                                : nsCString();
+ }
+
+ static nsCString ProfileDirPath() {
+   StaticMutexAutoLock lock(sSpecialDirMutex);
+-  if (sProfileDirPath.IsEmpty() && NS_IsMainThread()) {
++  if (NS_IsMainThread() &&
++      (!sSpecialDirectoryPaths || sSpecialDirectoryPaths->mProfile.IsEmpty())) {
+     CacheSpecialDirectories();
+   }
+-  return sProfileDirPath;
++  return sSpecialDirectoryPaths ? sSpecialDirectoryPaths->mProfile
++                                : nsCString();
+ }
+
+ static void AddDriPaths(SandboxBroker::Policy* aPolicy) {
+@@ -516,6 +538,7 @@
+
+ SandboxBrokerPolicyFactory::SandboxBrokerPolicyFactory() {
+   if (NS_IsMainThread()) {
++    StaticMutexAutoLock lock(sSpecialDirMutex);
+     CacheSpecialDirectories();
+   }
+ }
