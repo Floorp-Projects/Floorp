@@ -22,7 +22,6 @@ import {
   readHubPanelMenuM3eListeningPorts,
   refreshHubPanelMenuM3eOwnedProcesses,
   refreshHubPanelMenuM3eProcessSnapshot,
-  runHubPanelMenuM3eOwnedCommand,
   seedHubPanelMenuM3eProfile,
   serializeHubPanelMenuM3eEvidence,
   superviseHubPanelMenuM3eOwnedCommandOperations,
@@ -38,29 +37,29 @@ import type { HubPanelMenuM3eOwnedCommandOperations } from "./hub_panel_menu_m3e
 
 const encode = (value: string): Uint8Array => new TextEncoder().encode(value);
 
-Deno.test({
-  name:
-    "M3e child uses the locked Release startup that applies the HUB about-module patch",
-  ignore: Deno.build.os !== "linux",
-  async fn() {
-    const root = await Deno.makeTempDir();
-    try {
-      const result = await runHubPanelMenuM3eOwnedCommand(
-        Deno.execPath(),
-        [
-          "eval",
-          "console.log(JSON.stringify([Deno.env.get('FLOORP_DEV_RUNTIME_DISTRIBUTION'), Deno.env.get('FLOORP_SKIP_PATCHER')]))",
-        ],
-        root,
-        `${root}/stdout.json`,
-        `${root}/stderr.json`,
-      );
-      assertEquals(result.success, true);
-      assertEquals(JSON.parse(result.stdout), ["release", null]);
-    } finally {
-      await Deno.remove(root, { recursive: true });
-    }
-  },
+Deno.test("M3e child uses the locked Release startup that applies the HUB about-module patch", () => {
+  const parent = {
+    FLOORP_SKIP_PATCHER: "1",
+    FLOORP_DEV_RUNTIME_DISTRIBUTION: "debug",
+  };
+  const expected = {
+    FLOORP_TEST_PROFILE_DIR: "/owned",
+    FLOORP_DEV_RUNTIME_DISTRIBUTION: "release",
+    FLOORP_M3E_LAUNCH_TOKEN: "run-token",
+  };
+  for (const action of ["start", "status", "stop"]) {
+    assertEquals(
+      hubPanelMenuM3eLaunchEnvironment(parent, "/owned", [
+        "task",
+        "dev-tool",
+        action,
+      ], "run-token"),
+      {
+        ...expected,
+        ...(action === "status" ? { FLOORP_M3E_STATUS_DIAGNOSTICS: "1" } : {}),
+      },
+    );
+  }
 });
 
 Deno.test("failed M3e start retains the launch stage before process capture without raw output", () => {
@@ -498,13 +497,22 @@ Deno.test("M3e process ownership refuses checkout runtimes, not unrelated identi
 Deno.test("M3e environment and all retained command artifacts exclude session and secret sentinels", async () => {
   const marker = "SESSION_SECRET_SENTINEL";
   assertEquals(
-    hubPanelMenuM3eLaunchEnvironment({
+    hubPanelMenuM3eLaunchEnvironment(
+      {
+        PATH: "/bin",
+        DISPLAY: ":0",
+        API_KEY: marker,
+        MARIONETTE_SESSION: marker,
+      },
+      "/owned",
+      [],
+    ),
+    {
       PATH: "/bin",
       DISPLAY: ":0",
-      API_KEY: marker,
-      MARIONETTE_SESSION: marker,
-    }),
-    { PATH: "/bin", DISPLAY: ":0" },
+      FLOORP_TEST_PROFILE_DIR: "/owned",
+      FLOORP_DEV_RUNTIME_DISTRIBUTION: "release",
+    },
   );
   const root = await Deno.makeTempDir();
   try {

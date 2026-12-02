@@ -37,6 +37,9 @@ const CLEANUP_TIMEOUT_MS = 10_000;
 
 export function hubPanelMenuM3eLaunchEnvironment(
   environment: Record<string, string>,
+  profilePath: string,
+  args: readonly string[],
+  launchToken?: string,
 ): Record<string, string> {
   const names = [
     "PATH",
@@ -52,11 +55,21 @@ export function hubPanelMenuM3eLaunchEnvironment(
     "DENO_INSTALL",
     DEV_STATE_TOKEN_ENV,
   ];
-  return Object.fromEntries(
+  const inherited = Object.fromEntries(
     names.filter((name) => environment[name] !== undefined).map((
       name,
     ) => [name, environment[name]]),
   );
+  return {
+    ...inherited,
+    ...(launchToken ? { FLOORP_M3E_LAUNCH_TOKEN: launchToken } : {}),
+    FLOORP_TEST_PROFILE_DIR: profilePath,
+    FLOORP_DEV_RUNTIME_DISTRIBUTION: "release",
+    ...(args.length === 3 && args[0] === "task" && args[1] === "dev-tool" &&
+        args[2] === "status"
+      ? { FLOORP_M3E_STATUS_DIAGNOSTICS: "1" }
+      : {}),
+  };
 }
 
 export function hubPanelMenuM3eFailure(
@@ -254,16 +267,12 @@ export async function runHubPanelMenuM3eOwnedCommand(
     args: [...args],
     cwd: PROJECT_ROOT,
     clearEnv: true,
-    env: {
-      ...hubPanelMenuM3eLaunchEnvironment(Deno.env.toObject()),
-      ...(launchToken ? { FLOORP_M3E_LAUNCH_TOKEN: launchToken } : {}),
-      FLOORP_TEST_PROFILE_DIR: profilePath,
-      FLOORP_DEV_RUNTIME_DISTRIBUTION: "release",
-      ...(args.length === 3 && args[0] === "task" && args[1] === "dev-tool" &&
-          args[2] === "status"
-        ? { FLOORP_M3E_STATUS_DIAGNOSTICS: "1" }
-        : {}),
-    },
+    env: hubPanelMenuM3eLaunchEnvironment(
+      Deno.env.toObject(),
+      profilePath,
+      args,
+      launchToken,
+    ),
     stdin: "null",
     stdout: "piped",
     stderr: "piped",
