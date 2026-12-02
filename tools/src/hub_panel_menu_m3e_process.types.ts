@@ -22,4 +22,6 @@ export interface HubPanelMenuM3eOwnedProcessRefresh {
   readonly identities: readonly DevProcessIdentity[];
   readonly liveIdentities: readonly DevProcessIdentity[];
   readonly ownershipProven: boolean;
+  readonly sameStartCommandMismatchPids: readonly number[];
+  readonly otherIdentityMismatch: boolean;
 }

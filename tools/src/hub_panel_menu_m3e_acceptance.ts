@@ -12,6 +12,7 @@ import {
   assertNoPreexistingHubPanelMenuM3eProcesses,
   captureHubPanelMenuM3eLaunchProcesses,
   cleanupHubPanelMenuM3eLaunches,
+  confirmHubPanelMenuM3eTeardownOwnership,
   connectHubPanelMenuM3eBrowser,
   hubPanelMenuM3eFailure,
   hubPanelMenuM3eLaunchPids,
@@ -21,7 +22,6 @@ import {
   listHubPanelMenuM3eOwnedListeningPorts,
   ownedM3eProcesses,
   readHubPanelMenuM3eProcessRegistry,
-  refreshHubPanelMenuM3eOwnedProcesses,
   runHubPanelMenuM3eOwnedCommand,
   seedHubPanelMenuM3eProfile,
   serializeHubPanelMenuM3eEvidence,
@@ -540,10 +540,6 @@ async function refreshAndStopOwnedLaunch(
     cleanup.ownedCommandCleanupProven = false;
     return false;
   }
-  let refreshed = refreshHubPanelMenuM3eOwnedProcesses(
-    launch.identities,
-    processes,
-  );
   const token = launchTokens.get(launch);
   if (token) {
     const pids = await hubPanelMenuM3eLaunchPids(processes, token);
@@ -555,23 +551,18 @@ async function refreshAndStopOwnedLaunch(
       }));
     launch.identities = [
       ...new Map(
-        [...launch.identities, ...recovered].map((
+        [...recovered, ...launch.identities].map((
           identity,
         ) => [identity.pid, identity]),
       ).values(),
     ];
-    refreshed = refreshHubPanelMenuM3eOwnedProcesses(
-      launch.identities,
-      processes,
-    );
   }
-  if (!refreshed.ownershipProven) {
-    processes = await ownedM3eProcesses();
-    refreshed = refreshHubPanelMenuM3eOwnedProcesses(
-      launch.identities,
-      processes,
-    );
-  }
+  const confirmed = await confirmHubPanelMenuM3eTeardownOwnership(
+    launch.identities,
+    processes,
+  );
+  const { refreshed } = confirmed;
+  processes = [...confirmed.processes];
   let stopped = false;
   let portInventoryProven = false;
   try {
@@ -591,6 +582,7 @@ async function refreshAndStopOwnedLaunch(
         JSON.stringify(
           {
             ownershipProven: refreshed.ownershipProven,
+            ownershipObservations: confirmed.observations,
             identities: launch.identities.map((identity) => {
               const current = processes.find((process) =>
                 process.pid === identity.pid
@@ -613,7 +605,7 @@ async function refreshAndStopOwnedLaunch(
       );
     }, async () => {
       stopped = await terminateHubPanelMenuM3eOwnedProcesses(
-        refreshed.liveIdentities,
+        refreshed,
       ).catch(() => false);
     });
   } catch {

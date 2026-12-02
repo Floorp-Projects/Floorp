@@ -566,13 +566,21 @@ export function refreshHubPanelMenuM3eOwnedProcesses(
     ownedIdentities.map((identity) => [identity.pid, identity]),
   );
   const refreshed = new Map<number, DevProcessInfo>();
-  let ownershipProven = true;
+  const sameStartCommandMismatchPids: number[] = [];
+  let otherIdentityMismatch = false;
 
   for (const identity of ownedIdentities) {
     const current = byPid.get(identity.pid);
     if (!current) continue;
     if (!matchesDevIdentity(current, identity)) {
-      ownershipProven = false;
+      if (
+        identity.startTime && current.startTime === identity.startTime &&
+        current.commandLine !== identity.commandLine
+      ) {
+        sameStartCommandMismatchPids.push(identity.pid);
+      } else {
+        otherIdentityMismatch = true;
+      }
       continue;
     }
     refreshed.set(current.pid, current);
@@ -583,19 +591,16 @@ export function refreshHubPanelMenuM3eOwnedProcesses(
     changed = false;
     for (const process of processes) {
       if (refreshed.has(process.pid)) continue;
-      const previousIdentity = knownByPid.get(process.pid);
-      if (previousIdentity) {
-        ownershipProven = false;
-        continue;
-      }
+      // Known PIDs (including mismatches) were checked above.
+      if (knownByPid.has(process.pid)) continue;
       const parent = refreshed.get(process.ppid);
       if (!parent) continue;
       if (!startedNoEarlier(process.startTime, parent.startTime)) {
-        ownershipProven = false;
+        otherIdentityMismatch = true;
         continue;
       }
       if (!process.startTime || !process.commandLine) {
-        ownershipProven = false;
+        otherIdentityMismatch = true;
         continue;
       }
       refreshed.set(process.pid, process);
@@ -619,8 +624,44 @@ export function refreshHubPanelMenuM3eOwnedProcesses(
       startTime: process.startTime,
       commandLine: process.commandLine,
     })),
-    ownershipProven,
+    ownershipProven: !otherIdentityMismatch &&
+      !sameStartCommandMismatchPids.length,
+    sameStartCommandMismatchPids,
+    otherIdentityMismatch,
   };
+}
+
+export async function confirmHubPanelMenuM3eTeardownOwnership(
+  identities: readonly DevProcessIdentity[],
+  initialProcesses: readonly DevProcessInfo[],
+  readProcesses = ownedM3eProcesses,
+  pause = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms)),
+) {
+  let processes = initialProcesses;
+  let refreshed = refreshHubPanelMenuM3eOwnedProcesses(identities, processes);
+  const observations = [];
+  // Linux helpers may change their displayed command immediately before exit.
+  // Keep their original identities and make no signals during confirmation.
+  // Check again immediately, then allow six 100 ms intervals for teardown.
+  for (let attempt = 0;; attempt++) {
+    observations.push({
+      ownershipProven: refreshed.ownershipProven,
+      sameStartCommandMismatchPids: refreshed.sameStartCommandMismatchPids,
+      otherIdentityMismatch: refreshed.otherIdentityMismatch,
+    });
+    if (
+      refreshed.ownershipProven || refreshed.otherIdentityMismatch ||
+      attempt === 7
+    ) break;
+    if (attempt > 0) await pause(100);
+    processes = await readProcesses();
+    refreshed = refreshHubPanelMenuM3eOwnedProcesses(
+      refreshed.identities,
+      processes,
+    );
+  }
+  return { processes, refreshed, observations };
 }
 
 export async function listHubPanelMenuM3eOwnedListeningPorts(
@@ -680,9 +721,13 @@ export function hubPanelMenuM3eProcessExited(
 }
 
 export async function terminateHubPanelMenuM3eOwnedProcesses(
-  identities: readonly DevProcessIdentity[],
+  refreshed: HubPanelMenuM3eOwnedProcessRefresh,
+  readProcesses = ownedM3eProcesses,
+  terminate = terminateDevProcesses,
 ): Promise<boolean> {
-  const before = await ownedM3eProcesses();
+  if (!refreshed.ownershipProven) return false;
+  const identities = refreshed.identities;
+  const before = await readProcesses();
   const byPid = new Map(before.map((process) => [process.pid, process]));
   const targets: DevProcessInfo[] = [];
   for (const identity of identities) {
@@ -691,8 +736,8 @@ export async function terminateHubPanelMenuM3eOwnedProcesses(
     if (!matchesDevIdentity(process, identity)) return false;
     targets.push(process);
   }
-  await terminateDevProcesses(targets);
-  const after = await ownedM3eProcesses();
+  await terminate(targets);
+  const after = await readProcesses();
   return identities.every((identity) => {
     const current = after.find((process) => process.pid === identity.pid);
     return !current || !matchesDevIdentity(current, identity);
