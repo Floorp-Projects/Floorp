@@ -47,6 +47,14 @@ export class ManifestProcesser {
     }
   }
 
+  public invalidateWebManifestCache(browser: Browser): void {
+    const documentKey = browser.browsingContext.currentWindowGlobal;
+    if (!documentKey) {
+      return;
+    }
+    this.webManifestCache.get(documentKey)?.delete(browser.currentURI.spec);
+  }
+
   private getCachedWebManifest(browser: Browser): Promise<Manifest | null> {
     const documentKey = browser.browsingContext.currentWindowGlobal;
     if (!documentKey) {
@@ -77,6 +85,8 @@ export class ManifestProcesser {
    * well because retrying a rate-limited or failing endpoint within the same
    * document can amplify the failure. The cache is keyed by the document's
    * window global, so even a same-URL reload naturally uses a fresh entry.
+   * Explicit install/open actions may invalidate the current entry to avoid
+   * installing metadata mutated after the passive check.
    */
   public async getWebManifestMetadata(
     browser: Browser,

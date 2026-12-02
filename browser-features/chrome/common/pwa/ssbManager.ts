@@ -223,6 +223,7 @@ export class SiteSpecificBrowserManager {
     );
     const currentPageUrl = browser.currentURI.spec;
 
+    this.manifestProcesser.invalidateWebManifestCache(browser);
     const isInstalled = await this.checkPageIsInstalledForContainer(
       browser,
       effectiveUserContextId,

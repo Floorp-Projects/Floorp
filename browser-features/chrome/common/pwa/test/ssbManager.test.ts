@@ -84,6 +84,11 @@ function installOrRunWithManagerLike(
   // browser listeners; only the test's external dependencies are replaced.
   const manager = Object.assign(
     Object.create(SiteSpecificBrowserManager.prototype),
+    {
+      manifestProcesser: {
+        invalidateWebManifestCache: () => {},
+      },
+    },
     managerLike,
   ) as SiteSpecificBrowserManager;
   return SiteSpecificBrowserManager.prototype.installOrRunCurrentPageAsSsb

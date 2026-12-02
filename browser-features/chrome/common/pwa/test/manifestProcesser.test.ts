@@ -216,19 +216,23 @@ const tests: TestCase[] = [
           "cached metadata cannot be mutated by a consumer",
         );
 
+        processer.invalidateWebManifestCache(browser);
+        await processer.getWebManifestMetadata(browser);
+        assertEquals(reads, 2, "explicit invalidation refreshes metadata");
+
         const reloadedDocument = makeBrowserForManifest(
           "https://example.com/app/",
           {},
         );
         await processer.getWebManifestMetadata(reloadedDocument);
-        assertEquals(reads, 2, "a reloaded document is not reused");
+        assertEquals(reads, 3, "a reloaded document is not reused");
 
         const otherUrl = makeBrowserForManifest(
           "https://example.com/other",
           windowGlobal,
         );
         await processer.getWebManifestMetadata(otherUrl);
-        assertEquals(reads, 3, "a different document URL is not reused");
+        assertEquals(reads, 4, "a different document URL is not reused");
       });
     },
   },
