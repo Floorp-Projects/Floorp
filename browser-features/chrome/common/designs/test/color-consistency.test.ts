@@ -511,6 +511,19 @@ function requiredComputedStyle(element: Element): CSSStyleDeclaration {
   return style;
 }
 
+function isOpaqueColor(raw: string): boolean {
+  const value = raw.trim().toLowerCase();
+  if (value === "" || value === "transparent" || value === "rgba(0, 0, 0, 0)") {
+    return false;
+  }
+  if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/.test(value)) return true;
+  if (/^rgb\(/.test(value)) return true;
+  const rgba = value.match(/^rgba\(.*[,/]\s*([\d.]+)\s*\)$/);
+  if (rgba) return parseFloat(rgba[1]) >= 1;
+  const srgb = value.match(/^color\(\s*srgb\s+[^/)]+(?:\/\s*([\d.]+))?\s*\)$/);
+  return srgb !== null && (srgb[1] === undefined || parseFloat(srgb[1]) >= 1);
+}
+
 /**
  * Gecko clips `.browserContainer` itself. Its ancestors must stay transparent
  * so translucent chrome colors are composited once, while the container keeps
@@ -536,12 +549,12 @@ function assertContentAreaLayers(label: string): void {
 
   const container = document.querySelector(".browserContainer");
   assert(container !== null, `${label}: .browserContainer must exist`);
-  const containerColor = parseRgbColor(
-    requiredComputedStyle(container!).getPropertyValue("background-color"),
+  const containerColor = requiredComputedStyle(container!).getPropertyValue(
+    "background-color",
   );
   assert(
-    containerColor !== null,
-    `${label}: .browserContainer must keep an opaque content backdrop`,
+    isOpaqueColor(containerColor),
+    `${label}: .browserContainer must keep an opaque content backdrop, got ${containerColor}`,
   );
 
   const panels = document.querySelector("#tabbrowser-tabpanels");
