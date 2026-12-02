@@ -27,6 +27,14 @@ export class NRPwaManagerChild extends JSWindowActorChild {
 
       // sendQuery promises are privileged objects. Return a promise created in
       // the content compartment so settings code can await it across XPConnect.
+      const errorMessage = (error: unknown): string => {
+        try {
+          if (error instanceof Error) return error.message;
+          return typeof error === "undefined" ? "Unknown error" : String(error);
+        } catch {
+          return "Unknown error";
+        }
+      };
       const exportAsync = (
         name: string,
         fn: (...args: unknown[]) => Promise<unknown>,
@@ -39,15 +47,12 @@ export class NRPwaManagerChild extends JSWindowActorChild {
                 reject: (reason?: unknown) => void,
               ) => {
                 try {
-                  fn(...argsWrapped).then(resolve, (error: unknown) => {
-                    reject(
-                      error instanceof Error ? error.message : String(error),
-                    );
-                  });
-                } catch (error) {
-                  reject(
-                    error instanceof Error ? error.message : String(error),
+                  Promise.resolve(fn(...argsWrapped)).then(
+                    resolve,
+                    (error: unknown) => reject(errorMessage(error)),
                   );
+                } catch (error) {
+                  reject(errorMessage(error));
                 }
               },
             );
