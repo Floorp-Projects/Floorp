@@ -5,11 +5,18 @@ import { HUB_FIXTURES } from "./HubFixtures.sys.mts";
 import { HUB_PANEL_MENU_DEFINITION as hubPanelMenuDefinition } from "../../../packages/hub-panel-menu/catalog.ts";
 import { FINDBAR_PLACEMENT_DEFINITION as findbarPlacementDefinition } from "../../../packages/findbar-placement/catalog.ts";
 import { FINDBAR_PLACEMENT_FEATURE_ID } from "../../../packages/findbar-placement/identity.ts";
+import { MULTIROW_NEWTAB_DEFINITION as multirowNewtabDefinition } from "../../../packages/multirow-newtab-placement/catalog.ts";
+import { MULTIROW_NEWTAB_FEATURE_ID } from "../../../packages/multirow-newtab-placement/identity.ts";
 import {
-  type FindbarPlacement,
   findbarPlacementExperimentEnabled,
+  isFindbarPlacement,
   publishFindbarPlacement,
 } from "./FindbarPlacement.sys.mts";
+import {
+  isMultirowNewtabPlacement,
+  multirowNewtabPlacementExperimentEnabled,
+  publishMultirowNewtabPlacement,
+} from "./MultirowNewtabPlacement.sys.mts";
 import {
   type AppMenuGenerationLease,
   type AppMenuHostClaim,
@@ -55,11 +62,50 @@ import {
 
 const M0_FEATURE_ID = "experimental-local-sample";
 const HOST_BUILD_ID = "m0-schema-2";
+
+function windowPlacementCapability<P extends string>(
+  name: string,
+  isPlacement: (value: unknown) => value is P,
+  publish: (window: Window, placement: P) => () => void,
+) {
+  return {
+    name,
+    publisher(value: unknown) {
+      if (!isPlacement(value)) {
+        throw new Error(`invalid ${name} placement registration`);
+      }
+      return (window: Window) => publish(window, value);
+    },
+  };
+}
+
+// Each feature can register only its own enum on its own window registry.
+const PLACEMENT_CAPABILITIES = new Map<
+  string,
+  ReturnType<typeof windowPlacementCapability>
+>([
+  [
+    FINDBAR_PLACEMENT_FEATURE_ID,
+    windowPlacementCapability(
+      "findbar",
+      isFindbarPlacement,
+      publishFindbarPlacement,
+    ),
+  ],
+  [
+    MULTIROW_NEWTAB_FEATURE_ID,
+    windowPlacementCapability(
+      "multirow newtab",
+      isMultirowNewtabPlacement,
+      publishMultirowNewtabPlacement,
+    ),
+  ],
+]);
 const HOST_CAPABILITIES = new Set([
   "window-marker",
   "hub-pages",
   "app-menu",
-  "findbar-placement",
+  ...PLACEMENT_CAPABILITIES.keys(),
 ]);
 const ROOT = PathUtils.join(PathUtils.profileDir, "floorp-hotfix-m0");
 const HUB_PANEL_MENU_ROOT = PathUtils.join(
@@ -69,6 +115,10 @@ const HUB_PANEL_MENU_ROOT = PathUtils.join(
 const FINDBAR_PLACEMENT_ROOT = PathUtils.join(
   PathUtils.profileDir,
   "floorp-feature-findbar-placement",
+);
+const MULTIROW_NEWTAB_ROOT = PathUtils.join(
+  PathUtils.profileDir,
+  "floorp-feature-multirow-newtab-placement",
 );
 const TEST_ROOT = PathUtils.join(
   PathUtils.profileDir,
@@ -814,6 +864,12 @@ const FINDBAR_PLACEMENT_DEFINITION = snapshotFeatureDefinition(
 const FINDBAR_PLACEMENT_FINGERPRINT = featureDefinitionFingerprint(
   FINDBAR_PLACEMENT_DEFINITION,
 );
+const MULTIROW_NEWTAB_DEFINITION = snapshotFeatureDefinition(
+  multirowNewtabDefinition,
+);
+const MULTIROW_NEWTAB_FINGERPRINT = featureDefinitionFingerprint(
+  MULTIROW_NEWTAB_DEFINITION,
+);
 
 function isFixtureCompatible(
   catalog: M0IdentityCatalog,
@@ -1047,8 +1103,8 @@ export class M0FeatureHost {
   #hubClaim: HubHostClaim | null = null;
   readonly #hubWaitControllers = new Set<AbortController>();
   readonly #markerKeys = new Set<string>();
-  readonly #findbarPlacements = new WeakMap<M0ModuleHost, {
-    placement: FindbarPlacement;
+  readonly #windowPlacements = new WeakMap<M0ModuleHost, {
+    publish: (window: Window) => () => void;
     published: WeakSet<Window>;
   }>();
   readonly #testWritesEnabled: boolean;
@@ -1158,6 +1214,22 @@ export class M0FeatureHost {
     );
   }
 
+  static async openMultirowNewtabPlacement(): Promise<M0FeatureHost> {
+    if (!multirowNewtabPlacementExperimentEnabled()) {
+      throw new Error("multirow newtab placement requires dev/test opt-in");
+    }
+    return await this.#openWithDefinition(
+      MULTIROW_NEWTAB_ROOT,
+      true,
+      false,
+      false,
+      undefined,
+      undefined,
+      MULTIROW_NEWTAB_DEFINITION,
+      "feature",
+    );
+  }
+
   static async openHubPanelMenuForTests(
     root: string,
     reopenTestRoot: boolean,
@@ -1259,7 +1331,9 @@ export class M0FeatureHost {
       (root === HUB_PANEL_MENU_ROOT &&
         definitionFingerprint === HUB_PANEL_MENU_DEFINITION_FINGERPRINT) ||
       (root === FINDBAR_PLACEMENT_ROOT &&
-        definitionFingerprint === FINDBAR_PLACEMENT_FINGERPRINT);
+        definitionFingerprint === FINDBAR_PLACEMENT_FINGERPRINT) ||
+      (root === MULTIROW_NEWTAB_ROOT &&
+        definitionFingerprint === MULTIROW_NEWTAB_FINGERPRINT);
     const validTestRoot = testRootPrefix === "signed"
       ? signedOptions !== undefined &&
         root === PathUtils.join(
@@ -2646,12 +2720,16 @@ export class M0FeatureHost {
     this.#running = runtime;
     try {
       this.#assertGenerationCurrent(operationEpoch, runtime, token);
+      const featureId = this.#definition.featureId;
+      const placementCapability = PLACEMENT_CAPABILITIES.get(featureId);
       if (
-        this.#definition.featureId === FINDBAR_PLACEMENT_FEATURE_ID &&
-        !verifiedFixture.compatibility.capabilities.includes(
-          "findbar-placement",
-        )
-      ) throw new Error("findbar placement package lacks its capability");
+        placementCapability &&
+        !verifiedFixture.compatibility.capabilities.includes(featureId)
+      ) {
+        throw new Error(
+          `${placementCapability.name} placement package lacks its capability`,
+        );
+      }
       if (this.#definition.featureId === HUB_PANEL_MENU_FEATURE_ID) {
         if (!verifiedFixture.compatibility.capabilities.includes("app-menu")) {
           throw new Error("HUB menu fixture lacks app-menu capability");
@@ -2716,11 +2794,10 @@ export class M0FeatureHost {
       await runtime.start();
       assertNoActivationFailure();
       if (
-        this.#definition.featureId === FINDBAR_PLACEMENT_FEATURE_ID &&
-        !this.#findbarPlacements.has(runtime)
+        placementCapability && !this.#windowPlacements.has(runtime)
       ) {
         throw new Error(
-          "findbar placement was not registered during activation",
+          `${placementCapability.name} placement was not registered during activation`,
         );
       }
       const candidateHubLease = this.#hubGenerationLeases.get(runtime);
@@ -3605,18 +3682,18 @@ export class M0FeatureHost {
     ) {
       return;
     }
-    const findbar = this.#findbarPlacements.get(runtime);
-    if (findbar) {
-      if (findbar.published.has(entry.window)) return;
+    const placement = this.#windowPlacements.get(runtime);
+    if (placement) {
+      if (placement.published.has(entry.window)) return;
       const scope = runtime.scope.child(entry.id);
       if (scope.revoked || !isEligibleFeatureWindow(entry.window)) return;
-      const release = publishFindbarPlacement(entry.window, findbar.placement);
+      const release = placement.publish(entry.window);
       try {
         scope.register(() => {
-          findbar.published.delete(entry.window);
+          placement.published.delete(entry.window);
           release();
         });
-        findbar.published.add(entry.window);
+        placement.published.add(entry.window);
       } catch (error) {
         release();
         throw error;
@@ -3799,17 +3876,20 @@ export class M0FeatureHost {
       throw new Error("invalid broker request");
     }
     const request = value as Record<string, unknown>;
-    if (request.type === "findbar-placement.register") {
+    const featureId = this.#definition.featureId;
+    const placementCapability = PLACEMENT_CAPABILITIES.get(featureId);
+    if (placementCapability && request.type === `${featureId}.register`) {
       if (
-        this.#definition.featureId !== FINDBAR_PLACEMENT_FEATURE_ID ||
-        !candidateCapabilities.includes("findbar-placement") ||
+        !candidateCapabilities.includes(featureId) ||
         !hasExactKeys(request, ["type", "placement"]) ||
-        (request.placement !== "top" &&
-          request.placement !== "browser-default") ||
-        this.#findbarPlacements.has(runtime)
-      ) throw new Error("invalid findbar placement registration");
-      this.#findbarPlacements.set(runtime, {
-        placement: request.placement,
+        this.#windowPlacements.has(runtime)
+      ) {
+        throw new Error(
+          `invalid ${placementCapability.name} placement registration`,
+        );
+      }
+      this.#windowPlacements.set(runtime, {
+        publish: placementCapability.publisher(request.placement),
         published: new WeakSet(),
       });
       return JSON.stringify({ ok: true });
@@ -4016,8 +4096,8 @@ function isFeatureCapabilityAllowed(
   featureId: string,
   capability: string,
 ): boolean {
-  if (featureId === FINDBAR_PLACEMENT_FEATURE_ID) {
-    return capability === "findbar-placement";
+  if (PLACEMENT_CAPABILITIES.has(featureId)) {
+    return capability === featureId;
   }
   if (capability === "app-menu") return featureId === HUB_PANEL_MENU_FEATURE_ID;
   if (capability === "window-marker") return featureId === M0_FEATURE_ID;

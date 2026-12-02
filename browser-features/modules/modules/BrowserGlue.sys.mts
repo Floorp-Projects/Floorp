@@ -9,6 +9,7 @@ import { initializeHubPageDiscovery } from "./feature-host/HubPageDiscovery.sys.
 import { initializeHubPanelMenuFeature } from "./feature-host/HubPanelMenuBootstrap.sys.mts";
 import { M0FeatureHost } from "./feature-host/FeatureHost.sys.mts";
 import { findbarPlacementExperimentEnabled } from "./feature-host/FindbarPlacement.sys.mts";
+import { multirowNewtabPlacementExperimentEnabled } from "./feature-host/MultirowNewtabPlacement.sys.mts";
 
 function localPathToResourceURI(path: string) {
   const re = new RegExp(/\.\.\/([a-zA-Z0-9-_/]+)\.sys\.mts/);
@@ -591,6 +592,14 @@ initializeHubPanelMenuFeature();
 if (findbarPlacementExperimentEnabled()) {
   M0FeatureHost.openFindbarPlacement().catch((error: unknown) => {
     console.error("[FindbarPlacement] FeatureHost startup failed", error);
+  });
+}
+if (multirowNewtabPlacementExperimentEnabled()) {
+  M0FeatureHost.openMultirowNewtabPlacement().catch((error: unknown) => {
+    console.error(
+      "[MultirowNewtabPlacement] FeatureHost startup failed",
+      error,
+    );
   });
 }
 ActorManagerParent.addJSWindowActors(JS_WINDOW_ACTORS);

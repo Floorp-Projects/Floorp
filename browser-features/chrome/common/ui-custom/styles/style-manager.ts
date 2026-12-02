@@ -21,8 +21,7 @@ import msbuttonCSS from "./css/options/msbutton.css?inline";
 import disableFullScreenNotificationCSS from "./css/options/disableFullScreenNotification.css?inline";
 import deleteBorderCSS from "./css/options/delete-border.css?inline";
 import stgLikeFloorpWorkspacesCSS from "./css/options/STG-like-floorp-workspaces.css?inline";
-import multirowTabShowNewtabInTabbarCSS from "./css/options/multirowtab-show-newtab-button-in-tabbar.css?inline";
-import multirowTabShowNewtabAtEndCSS from "./css/options/multirowtab-show-newtab-button-at-end.css?inline";
+import { followMultirowNewtabSetting } from "./multirow-newtab-placement.ts";
 import multirowTabLeptonFixCSS from "./css/options/multirowtab-lepton-fix.css?inline";
 import multirowTabMacOSWindowControlsCSS from "./css/options/multirowtab-macos-window-controls.css?inline";
 import bookmarkbarFocusExpandCSS from "./css/options/bookmarkbar_focus_expand.css?inline";
@@ -97,22 +96,15 @@ export class StyleManager {
   }
 
   private setupMultirowTabEffects() {
+    if (document) {
+      followMultirowNewtabSetting(
+        document,
+        () => config().tabbar.tabbarStyle === "multirow",
+        () => config().uiCustomization.multirowTab.newtabInsideEnabled,
+      );
+    }
     createEffect(() => {
       const isMultirowStyle = config().tabbar.tabbarStyle === "multirow";
-      const newtabInsideEnabled =
-        config().uiCustomization.multirowTab.newtabInsideEnabled;
-
-      this.applyStyle(
-        "floorp-newtabbuttoninmultirowtabbbar",
-        multirowTabShowNewtabInTabbarCSS,
-        newtabInsideEnabled && isMultirowStyle,
-      );
-
-      this.applyStyle(
-        "floorp-newtabbuttonatendofmultirowtabbar",
-        multirowTabShowNewtabAtEndCSS,
-        !newtabInsideEnabled && isMultirowStyle,
-      );
 
       this.applyStyle(
         "floorp-multirowtabforlepton",

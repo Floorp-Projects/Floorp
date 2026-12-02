@@ -6,9 +6,7 @@ import type {
   FindbarPlacementListener,
 } from "../../../../modules/modules/feature-host/FindbarPlacement.sys.mts";
 import topFindbarCSS from "./css/options/move_page_inside_searchbar.css?inline";
-
-const STYLE_ID = "floorp-searchbartop";
-const references = new WeakMap<Element, number>();
+import { acquireWindowStyle } from "./window-style.ts";
 
 function hostedObserver(window: Window | null) {
   if (!window) return;
@@ -36,27 +34,5 @@ export function followFindbarPlacementSetting(
 
 /** Keep the findbar above page content in this document until released. */
 export function acquireTopFindbarPlacement(doc: Document): () => void {
-  let style = doc.getElementById(STYLE_ID);
-  if (style && !references.has(style)) return () => {};
-  if (!style) {
-    if (!doc.head) return () => {};
-    style = doc.createElementNS("http://www.w3.org/1999/xhtml", "style");
-    style.id = STYLE_ID;
-    style.textContent = topFindbarCSS;
-    doc.head.appendChild(style);
-  }
-
-  references.set(style, (references.get(style) ?? 0) + 1);
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    const remaining = references.get(style)! - 1;
-    if (remaining > 0) {
-      references.set(style, remaining);
-    } else {
-      references.delete(style);
-      style.remove();
-    }
-  };
+  return acquireWindowStyle(doc, "floorp-searchbartop", topFindbarCSS);
 }
