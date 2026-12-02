@@ -13,6 +13,7 @@ export class NRPwaManagerChild extends JSWindowActorChild {
   actorCreated() {
     console.debug("NRPwaManagerChild created!");
     const window = this.contentWindow;
+    if (!window) return;
     if (
       launchDevPort.isTrustedPort(window?.location.port, ["settings"]) ||
       window?.location.href.startsWith("chrome://") ||
@@ -23,16 +24,53 @@ export class NRPwaManagerChild extends JSWindowActorChild {
           launchDevPort.portString("settings")
         } ! or Chrome Page!`,
       );
+
+      // sendQuery promises are privileged objects. Return a promise created in
+      // the content compartment so settings code can await it across XPConnect.
+      const exportAsync = (
+        name: string,
+        fn: (...args: unknown[]) => Promise<unknown>,
+      ) => {
+        Cu.exportFunction(
+          (...argsWrapped: unknown[]) => {
+            return new window.Promise(
+              (
+                resolve: (value: unknown) => void,
+                reject: (reason?: unknown) => void,
+              ) => {
+                try {
+                  fn(...argsWrapped).then(resolve, (error: unknown) => {
+                    reject(
+                      error instanceof Error ? error.message : String(error),
+                    );
+                  });
+                } catch (error) {
+                  reject(
+                    error instanceof Error ? error.message : String(error),
+                  );
+                }
+              },
+            );
+          },
+          window,
+          { defineAs: name },
+        );
+      };
+
       Cu.exportFunction(this.NRGetInstalledApps.bind(this), window, {
         defineAs: "NRGetInstalledApps",
       });
-      Cu.exportFunction(this.NRRenameSsb.bind(this), window, {
-        defineAs: "NRRenameSsb",
-        asAsync: true,
+      exportAsync("NRRenameSsb", (id: unknown, newName: unknown) => {
+        if (typeof id !== "string" || typeof newName !== "string") {
+          return Promise.reject("invalid-arguments");
+        }
+        return this.NRRenameSsb(id, newName);
       });
-      Cu.exportFunction(this.NRUninstallSsb.bind(this), window, {
-        defineAs: "NRUninstallSsb",
-        asAsync: true,
+      exportAsync("NRUninstallSsb", (id: unknown) => {
+        if (typeof id !== "string") {
+          return Promise.reject("invalid-arguments");
+        }
+        return this.NRUninstallSsb(id);
       });
 
       // Only export container functions when the experiment is enabled
@@ -44,10 +82,15 @@ export class NRPwaManagerChild extends JSWindowActorChild {
           Cu.exportFunction(this.NRGetContainers.bind(this), window, {
             defineAs: "NRGetContainers",
           });
-          Cu.exportFunction(this.NRSetSsbContainer.bind(this), window, {
-            defineAs: "NRSetSsbContainer",
-            asAsync: true,
-          });
+          exportAsync(
+            "NRSetSsbContainer",
+            (id: unknown, userContextId: unknown) => {
+              if (typeof id !== "string" || typeof userContextId !== "number") {
+                return Promise.reject("invalid-arguments");
+              }
+              return this.NRSetSsbContainer(id, userContextId);
+            },
+          );
         }
       } catch (error) {
         console.error(
