@@ -203,6 +203,7 @@ Deno.test("takeover excludes former delegation while the old marker still exists
   const remove = Deno.remove;
   const takingOver = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
+  const releaseSuccessor = Promise.withResolvers<void>();
   let successor: Promise<void> | undefined;
   let admission: Deno.FsFile | undefined;
   let entered = false;
@@ -218,12 +219,13 @@ Deno.test("takeover excludes former delegation while the old marker still exists
       return await remove(target, options);
     };
     successor = withDevStateLock(
-      () => Promise.resolve(),
+      // Keep the new marker published until the former delegate checks it.
+      () => releaseSuccessor.promise,
       "new",
       path,
       testEnvironment(),
     );
-    await takingOver.promise;
+    await Promise.race([takingOver.promise, successor]);
     assertEquals(
       (await Deno.readTextFile(`${path}.owner`)).trim(),
       "dead-parent",
@@ -246,14 +248,17 @@ Deno.test("takeover excludes former delegation while the old marker still exists
     );
     resume.resolve();
     await former;
-    await successor;
     assertEquals(entered, false);
   } finally {
     resume.resolve();
-    await successor;
-    Deno.remove = remove;
-    admission?.close();
-    await remove(root, { recursive: true });
+    releaseSuccessor.resolve();
+    try {
+      await successor;
+    } finally {
+      Deno.remove = remove;
+      admission?.close();
+      await remove(root, { recursive: true });
+    }
   }
 });
 
