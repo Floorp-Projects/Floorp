@@ -34,6 +34,7 @@ Deno.test("real command probe counts the HUB document load once across the defau
       ["no-fragment", true],
       ["wrong-route", false],
       ["error-document", false],
+      ["unregistered-document", false],
       ["wrong-request", false],
       ["wrong-browser", false],
       ["same-document-only", false],
@@ -55,7 +56,10 @@ Deno.test("real command probe counts the HUB document load once across the defau
         browsingContext: {
           currentWindowGlobal: {
             documentURI: {
-              spec: mode === "error-document" ? "about:neterror" : finalURI,
+              spec:
+                mode === "error-document" || mode === "unregistered-document"
+                  ? "about:neterror?e=malformedURI&u=private-marker"
+                  : finalURI,
             },
           },
         },
@@ -135,6 +139,7 @@ Deno.test("real command probe counts the HUB document load once across the defau
         () => ({ windows: { initial: win }, hosts: {}, closedHosts: {} }),
         {
           focus,
+          io: { newURI: (spec: string) => ({ spec }) },
           wm: {
             getEnumerator() {
               let pending = true;
@@ -150,6 +155,17 @@ Deno.test("real command probe counts the HUB document load once across the defau
         },
         { importESModule: () => ({ getSharedAppMenuRegistry: () => ({}) }) },
         {
+          classes: mode === "unregistered-document" ? {} : {
+            "@mozilla.org/network/protocol/about;1?what=hub": {
+              getService: () => ({
+                getChromeURI: () => ({
+                  scheme: "http",
+                  host: "localhost",
+                  port: 5183,
+                }),
+              }),
+            },
+          },
           interfaces: {
             nsIWebProgressListener: { LOCATION_CHANGE_SAME_DOCUMENT: 1 },
           },
@@ -177,6 +193,7 @@ Deno.test("real command probe counts the HUB document load once across the defau
       const checkpoints = {
         "wrong-route": "wait-for-hub-load",
         "error-document": "wait-for-hub-load",
+        "unregistered-document": "wait-for-hub-load",
         "same-document-only": "wait-for-hub-load",
         "wrong-request": "requested-tab",
         "wrong-browser": "top-level-load",
@@ -200,6 +217,20 @@ Deno.test("real command probe counts the HUB document load once across the defau
         assertEquals(observed.requestedURI, "other");
         assertEquals(
           JSON.stringify(observed).includes("private.invalid"),
+          false,
+        );
+      }
+      if (mode === "error-document" || mode === "unregistered-document") {
+        assertEquals(observed.documentURI, "about:neterror");
+        assertEquals(observed.netErrorCode, "malformedURI");
+        assertEquals(observed.aboutModule, {
+          registered: mode === "error-document",
+          destination: mode === "error-document"
+            ? { scheme: "http", host: "localhost", port: 5183 }
+            : null,
+        });
+        assertEquals(
+          JSON.stringify(observed).includes("private-marker"),
           false,
         );
       }

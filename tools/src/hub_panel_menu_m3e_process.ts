@@ -259,7 +259,6 @@ export async function runHubPanelMenuM3eOwnedCommand(
       ...(launchToken ? { FLOORP_M3E_LAUNCH_TOKEN: launchToken } : {}),
       FLOORP_TEST_PROFILE_DIR: profilePath,
       FLOORP_DEV_RUNTIME_DISTRIBUTION: "release",
-      FLOORP_SKIP_PATCHER: "1",
       ...(args.length === 3 && args[0] === "task" && args[1] === "dev-tool" &&
           args[2] === "status"
         ? { FLOORP_M3E_STATUS_DIAGNOSTICS: "1" }

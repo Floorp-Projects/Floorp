@@ -22,6 +22,7 @@ import {
   readHubPanelMenuM3eListeningPorts,
   refreshHubPanelMenuM3eOwnedProcesses,
   refreshHubPanelMenuM3eProcessSnapshot,
+  runHubPanelMenuM3eOwnedCommand,
   seedHubPanelMenuM3eProfile,
   serializeHubPanelMenuM3eEvidence,
   superviseHubPanelMenuM3eOwnedCommandOperations,
@@ -36,6 +37,31 @@ import type {
 import type { HubPanelMenuM3eOwnedCommandOperations } from "./hub_panel_menu_m3e_process.types.ts";
 
 const encode = (value: string): Uint8Array => new TextEncoder().encode(value);
+
+Deno.test({
+  name:
+    "M3e child uses the locked Release startup that applies the HUB about-module patch",
+  ignore: Deno.build.os !== "linux",
+  async fn() {
+    const root = await Deno.makeTempDir();
+    try {
+      const result = await runHubPanelMenuM3eOwnedCommand(
+        Deno.execPath(),
+        [
+          "eval",
+          "console.log(JSON.stringify([Deno.env.get('FLOORP_DEV_RUNTIME_DISTRIBUTION'), Deno.env.get('FLOORP_SKIP_PATCHER')]))",
+        ],
+        root,
+        `${root}/stdout.json`,
+        `${root}/stderr.json`,
+      );
+      assertEquals(result.success, true);
+      assertEquals(JSON.parse(result.stdout), ["release", null]);
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  },
+});
 
 Deno.test("failed M3e start retains the launch stage before process capture without raw output", () => {
   for (

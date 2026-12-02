@@ -298,6 +298,28 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
         if (input.action !== "command") throw error;
         const tab = calls[0]?.tab;
         const browser = tab?.linkedBrowser;
+        const actualDocument = browser?.browsingContext.currentWindowGlobal?.documentURI?.spec;
+        let netErrorCode = null;
+        if (safeURI(actualDocument) === "about:neterror") {
+          const code = new URL(actualDocument).searchParams.get("e");
+          netErrorCode = ["malformedURI", "unknownProtocolFound", "connectionFailure", "fileNotFound",
+            "dnsNotFound", "netReset", "netTimeout", "netOffline", "netInterrupt", "netError",
+            "deniedPortAccess", "cspBlocked", "contentEncodingError", "corruptedContentError"].includes(code) ? code : "other";
+        }
+        const aboutModule = { registered: null, destination: null };
+        try {
+          const contract = "@mozilla.org/network/protocol/about;1?what=hub";
+          aboutModule.registered = contract in Components.classes;
+          if (aboutModule.registered) {
+            const module = Components.classes[contract].getService(Components.interfaces.nsIAboutModule);
+            const uri = module.getChromeURI(Services.io.newURI("about:hub"));
+            aboutModule.destination = {
+              scheme: ["http", "https", "chrome"].includes(uri.scheme) ? uri.scheme : "other",
+              host: ["localhost", "127.0.0.1", "[::1]", "::1", "noraneko-settings"].includes(uri.host) ? uri.host : "other",
+              port: uri.port,
+            };
+          }
+        } catch { aboutModule.lookupFailed = true; }
         result = { passed: false, checkpoint,
           commandRole: commandWindow ? roleOf(commandWindow) : null,
           popupState: commandWindow?.document.getElementById("appMenu-popup")?.state ?? null,
@@ -307,7 +329,7 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
           tabOpenMatches: !!tab && opened[0] === tab, selected: !!tab && commandWindow?.gBrowser.selectedTab === tab,
           loadTargetMatches: !!browser && locations[0]?.target === browser, loadURI: safeURI(locations[0]?.uri),
           currentURI: safeURI(browser?.currentURI?.spec),
-          documentURI: safeURI(browser?.browsingContext.currentWindowGlobal?.documentURI?.spec),
+          documentURI: safeURI(actualDocument), netErrorCode, aboutModule,
           loading: browser?.webProgress.isLoadingDocument ?? null, navigationEvents };
       } finally {
         if (button) button.removeEventListener("command", onButtonCommand, true);

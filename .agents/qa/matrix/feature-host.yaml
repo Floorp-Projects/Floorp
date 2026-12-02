@@ -174,7 +174,10 @@ items:
     approach: >-
       driverHints の Linux M3e 実ブラウザー受入試験を実行。acceptance-report.json の
       enabled-command-opens-hub、update-v2-generation-fencing、new-window-v2-only、rollback-retains-high-water
-      の各 status と observations を確認する。更新後は旧ハンドラーが無効で新しい窓にも v2 だけがあり、rollback で v1 に戻る。
+      の各 status と observations を確認する。クリックした窓で addTab の引数、選択タブ、トップレベル遷移の回数、
+      読み込み完了時の currentURI と documentURI を照合する。documentURI が about:neterror の場合は失敗とし、
+      その起動での about:hub の登録と設定ページの提供先を調べる。
+      更新後は旧ハンドラーが無効で新しい窓にも v2 だけがあり、rollback で v1 に戻る。
       tools/src/hub_panel_menu_m3e_fixture.test.ts の signed HUB menu packages contain the exact pinned authoring files で
       両経路のソース一致も確認し、レポートの対象行・元ファイル・fixture ログを evidence/FH-09.json に対応付ける。
   - id: FH-10
@@ -288,6 +291,7 @@ items:
       FH-09 と同じ Linux 専用実行の acceptance-report.json を使う。ハーネスの終了コードが 0、
       passed が true、必須ケースが各1件で全件 passed であることを照合する。
       reopen-corrupt-with-verified-rollback、検証済みの復旧先を持たないケース、
-      shared-profile-owned-cleanup の観測を読む。所有プロセス・ポートの終了、専用プロファイルの後片付け、
+      shared-profile-owned-cleanup の観測を読む。再起動の成否、復元した署名とジャーナル、各通常窓で
+      アプリメニュー自身が発した popupshown と popuphidden を個別に追う。所有プロセス・ポートの終了、専用プロファイルの後片付け、
       共有プロファイルの不変も確認する。起動済みの試験で failed や not-run が残った場合は、
       最初の失敗と後続への影響を記録する。終了結果と生のレポート evidence/FH-19-acceptance.json を残す。
