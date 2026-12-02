@@ -25,20 +25,30 @@ function removeAllGripsFrom(tabpanels: Element | null): void {
 }
 
 /**
- * Inserts or refreshes drag grips on each split-view panel (same cadence as split handles).
+ * Keeps one drag grip on each active split-view panel.
  */
 export function updatePaneDragGrips(
   logger: ConsoleInstance,
   panelIds: string[],
 ): void {
   const tabpanels = getTabpanels();
-  removeAllGripsFrom(tabpanels);
-
   if (!tabpanels || panelIds.length < 2) {
+    removeAllGripsFrom(tabpanels);
     return;
   }
 
-  for (const pid of panelIds) {
+  const missingPanelIds = new Set(panelIds);
+  for (const grip of tabpanels.querySelectorAll(".floorp-pane-drag-grip")) {
+    const panel = grip.parentElement;
+    if (
+      !panel?.classList.contains("split-view-panel") ||
+      !missingPanelIds.delete(panel.id)
+    ) {
+      grip.remove();
+    }
+  }
+
+  for (const pid of missingPanelIds) {
     const panel = document?.getElementById(pid);
     if (!panel?.classList.contains("split-view-panel")) {
       continue;

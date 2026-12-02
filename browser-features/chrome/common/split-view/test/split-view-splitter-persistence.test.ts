@@ -4,6 +4,7 @@
 import {
   assert,
   assertEquals,
+  assertStringArrayEqual,
   runTests,
 } from "../../../test/utils/test_harness.ts";
 import { updateHandles } from "../components/split-view-splitters.tsx";
@@ -44,6 +45,7 @@ async function testNativeSplitterPersistence(): Promise<void> {
   prefs.setBoolPref(enabledPref, true);
   const first = gBrowser.addTab("about:blank", options) as TestTab;
   const second = gBrowser.addTab("about:blank", options) as TestTab;
+  const testTabs = [first, second];
   try {
     gBrowser.selectedTab = first;
     const split = browser.addTabSplitView([first, second], {
@@ -132,11 +134,42 @@ async function testNativeSplitterPersistence(): Promise<void> {
         0.01,
       "returning to side by side uses the updated ratio",
     );
+
+    const third = gBrowser.addTab("about:blank", options) as TestTab;
+    const fourth = gBrowser.addTab("about:blank", options) as TestTab;
+    testTabs.push(third, fourth);
+    const secondSplit = browser.addTabSplitView([third, fourth], {
+      insertBefore: third,
+    });
+    assert(secondSplit, "the second split view was created");
+    const gripPanelIds = () =>
+      Array.from(
+        root.querySelectorAll(".floorp-pane-drag-grip"),
+        (grip) => grip.parentElement!.id,
+      ).sort();
+    gBrowser.selectedTab = third;
+    await nextFrame();
+    assertStringArrayEqual(
+      gripPanelIds(),
+      [third.linkedPanel, fourth.linkedPanel].sort(),
+      "the newer split has one drag grip on each active pane",
+    );
+    gBrowser.selectedTab = first;
+    await nextFrame();
+    assertStringArrayEqual(
+      gripPanelIds(),
+      [...ids].sort(),
+      "switching back restores the older split's drag grips",
+    );
+    gBrowser.selectedTab = originalTab;
+    await nextFrame();
+    assertEquals(gripPanelIds().length, 0, "ordinary tabs have no drag grips");
   } finally {
     root.style.setProperty("max-width", maxWidth, maxWidthPriority);
     gBrowser.selectedTab = originalTab;
-    gBrowser.removeTab(second, { animate: false });
-    gBrowser.removeTab(first, { animate: false });
+    for (const tab of testTabs.reverse()) {
+      gBrowser.removeTab(tab, { animate: false });
+    }
     if (originalEnabled === undefined) prefs.clearUserPref(enabledPref);
     else prefs.setBoolPref(enabledPref, originalEnabled);
     if (originalState === undefined) {
@@ -147,7 +180,7 @@ async function testNativeSplitterPersistence(): Promise<void> {
 
 export async function runAllTests(): Promise<void> {
   await runTests("split-view-splitter-persistence.test.ts", [{
-    name: "native split widths follow resize, restore, pane order and layout",
+    name: "native split widths and drag grips follow pane and layout changes",
     fn: testNativeSplitterPersistence,
   }]);
 }

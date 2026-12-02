@@ -15,8 +15,7 @@ import { getEffectiveSplitViewLayout } from "../utils/effective-layout.js";
 import { resolveLayoutForSplitTabs } from "./session-restore.js";
 
 /**
- * Listens for TabSplitViewActivate/Deactivate events and re-applies
- * layout when returning to a split view from a non-split tab.
+ * Keeps split view controls aligned with the active split.
  */
 export function initSplitViewEvents(
   logger: ConsoleInstance,
@@ -25,10 +24,7 @@ export function initSplitViewEvents(
   if (!tabContainer) return;
 
   const onSplitViewActivate = (e: Event): void => {
-    // Re-apply layout AFTER the entire event cascade has settled.
-    // Only needed when returning to a split view from a non-split tab,
-    // where the deactivation cleared the layout attributes.
-    // Skip if layout was already applied by the splitViewPanels setter.
+    // Reconcile controls after the entire event cascade has settled.
     const detail = (e as CustomEvent).detail;
     const tabs = detail?.tabs;
     console.debug("[event-listeners:onSplitViewActivate]", "event fired", {
@@ -53,6 +49,9 @@ export function initSplitViewEvents(
       });
       const activeTabs = gBrowser?.activeSplitView?.tabs;
       if (!panels || panels.length < 2 || !activeTabs) return;
+
+      // The outgoing split can clear the new grips later in the TabSelect event.
+      updatePaneDragGrips(logger, panels);
 
       const layout = resolveLayoutForSplitTabs(activeTabs);
       const currentLayoutAttr =
@@ -96,7 +95,6 @@ export function initSplitViewEvents(
       );
       applyLayoutAttribute(logger, layout, panels.length);
       updateHandles(panels, layout);
-      updatePaneDragGrips(logger, panels);
     });
   };
 
