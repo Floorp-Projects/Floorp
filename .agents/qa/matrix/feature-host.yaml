@@ -275,3 +275,16 @@ items:
       後に通常窓は末尾だけが表示され操作可能、私用窓は内側のまま。rollback して通常窓も内側に戻る。
       通常の単段に切り替え、両専用シートが外れブラウザーのタブ追加が引き続き使えることを確認。
       窓ごとの操作前後の記録とスクリーンショットを evidence/FH-18.json に対応付ける。
+  - id: FH-19
+    spec: 署名付き HUB の再起動・破損時の復旧・終了処理を含む Linux M3e 受け入れ試験が全件成功する。
+    tier: L2
+    automation: auto
+    priority: P0
+    blocker: true
+    approach: >-
+      FH-09 と同じ Linux 専用実行の acceptance-report.json を使う。ハーネスの終了コードが 0、
+      passed が true、必須ケースが各1件で全件 passed であることを照合する。
+      reopen-corrupt-with-verified-rollback、検証済みの復旧先を持たないケース、
+      shared-profile-owned-cleanup の観測を読む。所有プロセス・ポートの終了、専用プロファイルの後片付け、
+      共有プロファイルの不変も確認する。起動済みの試験で failed や not-run が残った場合は、
+      最初の失敗と後続への影響を記録する。終了結果と生のレポート evidence/FH-19-acceptance.json を残す。

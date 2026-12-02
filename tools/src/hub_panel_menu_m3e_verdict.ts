@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import type {
+  HubPanelMenuM3eAcceptanceReport,
   HubPanelMenuM3eCaseResult,
   HubPanelMenuM3eCleanup,
   HubPanelMenuM3eProfileSnapshot,
@@ -110,4 +111,20 @@ function hasRequiredCleanupProof(
     HUB_PANEL_MENU_M3E_REQUIRED_CLEANUP_FIELDS.every((field) =>
       Object.hasOwn(cleanup, field) && cleanup[field] === true
     );
+}
+
+// Re-evaluate a saved native run with the same required cases and cleanup
+// checks used by the runner before accepting its result in the QA ledger.
+if (import.meta.main) {
+  if (Deno.args.length !== 1) {
+    throw new Error("expected an M3e acceptance report path");
+  }
+  const report: HubPanelMenuM3eAcceptanceReport = JSON.parse(
+    await Deno.readTextFile(Deno.args[0]),
+  );
+  const passed = report.schemaVersion === 1 && report.passed === true &&
+    Boolean(report.runId && report.completedAt) &&
+    hubPanelMenuM3eVerdict({ ...report, complete: true });
+  console.log(JSON.stringify({ runId: report.runId, passed }));
+  if (!passed) Deno.exitCode = 1;
 }

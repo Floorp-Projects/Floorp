@@ -109,6 +109,17 @@ class VerifyRunTests(unittest.TestCase):
         self.write_summary()
         self.assertEqual(self.verify()[1], ["FH-01 blocked"])
 
+    def test_m3e_aggregate_rejects_a_false_pass(self):
+        self.case["id"] = "FH-19"
+        self.write_matrix()
+        raw = "evidence/FH-19-acceptance.json"
+        (self.run_dir / raw).write_text(json.dumps(dict(schemaVersion=1, passed=True,
+            runId="partial", completedAt="2026-01-01T00:00:00Z", runFailure=None, cases=[],
+            launchFailures=[], sharedProfileBefore=None, sharedProfileAfter=None, cleanup={})), encoding="utf-8")
+        self.write_rows(dict(self.row, id="FH-19", evidence=[raw]))
+        with self.assertRaisesRegex(ValueError, "M3e did not confirm"):
+            self.verify()
+
     def test_manual_and_blocker_verdicts_stay_visible(self):
         self.case["priority"] = "P1"
         self.write_matrix()

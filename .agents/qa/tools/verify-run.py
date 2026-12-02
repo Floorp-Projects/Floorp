@@ -9,6 +9,7 @@ import json
 import math
 from pathlib import Path, PurePosixPath
 import re
+import subprocess
 import sys
 
 import yaml
@@ -137,6 +138,13 @@ def verify_run(matrix_path, run, scope="all", require_pass="all", expect_source=
         require(isinstance(evidence, list) and evidence, f"{key}: missing evidence")
         for name in evidence:
             check_evidence(run, name)
+        if matrix_path.stem == "feature-host" and key == "FH-19" and verdict == "pass":
+            raw = "evidence/FH-19-acceptance.json"
+            require(raw in evidence, f"{key}: missing raw M3e acceptance report")
+            checker = Path(__file__).resolve().parents[3] / "tools/src/hub_panel_menu_m3e_verdict.ts"
+            result = subprocess.run(["deno", "run", "--no-config", "--cached-only", "--allow-read",
+                                     str(checker), str(run / raw)], capture_output=True, text=True)
+            require(result.returncode == 0, f"{key}: M3e did not confirm all cases and cleanup")
         seen.add(key)
         counts[verdict] += 1
         if verdict != "pass" and (
