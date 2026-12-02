@@ -7,12 +7,18 @@ import {
   runTests,
 } from "../../../test/utils/test_harness.ts";
 import { updateHandles } from "../components/split-view-splitters.tsx";
-import { getGBrowser, PREF_SPLIT_VIEW_SESSION_STATE } from "../data/types.ts";
+import {
+  getGBrowser,
+  PREF_SPLIT_VIEW_SESSION_STATE,
+  type SplitViewTab,
+} from "../data/types.ts";
 import {
   getActiveSplitViewGroupId,
   getPersistedGroupPaneSizes,
   setPersistedGroupPaneSizes,
 } from "../patches/session-restore.ts";
+
+type TestTab = XULElement & SplitViewTab;
 
 async function testNativeSplitterPersistence(): Promise<void> {
   const browser = getGBrowser()!;
@@ -36,8 +42,8 @@ async function testNativeSplitterPersistence(): Promise<void> {
   const nextFrame = () =>
     new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   prefs.setBoolPref(enabledPref, true);
-  const first = gBrowser.addTab("about:blank", options);
-  const second = gBrowser.addTab("about:blank", options);
+  const first = gBrowser.addTab("about:blank", options) as TestTab;
+  const second = gBrowser.addTab("about:blank", options) as TestTab;
   try {
     gBrowser.selectedTab = first;
     const split = browser.addTabSplitView([first, second], {
@@ -48,8 +54,8 @@ async function testNativeSplitterPersistence(): Promise<void> {
     const groupId = getActiveSplitViewGroupId();
     assert(groupId, "the split group has a persistent ID");
     const ids = [first.linkedPanel, second.linkedPanel];
-    const left = document.getElementById(ids[0])!;
-    const right = document.getElementById(ids[1])!;
+    const left = document.getElementById(first.linkedPanel)!;
+    const right = document.getElementById(second.linkedPanel)!;
     const splitter = root.querySelector(":scope > .split-view-splitter")!;
     const totalWidth = () =>
       left.getBoundingClientRect().width + right.getBoundingClientRect().width;
