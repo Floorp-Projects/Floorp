@@ -404,6 +404,8 @@ export interface RestoreWorkspaceStateOptions {
    * cover them. They are parked on a restored workspace instead of closed.
    */
   preserveTabs?: ReadonlySet<XULElement>;
+  /** Workspace IDs with live tabs that a metadata-only backup cannot represent. */
+  retainedWorkspaceIds?: ReadonlySet<TWorkspaceID>;
   /**
    * Workspace ids present in the live store when the safety copy was
    * captured. The commit step uses them to tell pre-restore workspaces
@@ -592,8 +594,10 @@ export class WorkspacesBackupService {
     kind: WorkspaceBackupKind,
     validateCapture?: (captured: {
       file: WorkspaceBackupFile;
+      capturedTabs: ReadonlySet<XULElement>;
       workspacesTruncated: boolean;
     }) => boolean,
+    deferRetention = false,
   ): Promise<{
     summary: WorkspaceBackupSummary;
     capturedTabs: Set<XULElement>;
@@ -610,7 +614,10 @@ export class WorkspacesBackupService {
       await this.captureAllWorkspaces(kind);
     // Validate before writing or applying retention: a rejected pre-restore
     // copy must never enter the backup list nor evict an older usable one.
-    if (validateCapture && !validateCapture({ file, workspacesTruncated })) {
+    if (
+      validateCapture &&
+      !validateCapture({ file, capturedTabs, workspacesTruncated })
+    ) {
       throw new Error("capture-validation-failed");
     }
     if (!isWorkspaceBackupFile(file)) {
@@ -637,7 +644,7 @@ export class WorkspacesBackupService {
     }
     // The file just written must survive retention: a pre-restore copy that is
     // deleted before the destructive restore runs is worse than no copy.
-    await this.cleanupRetention(fileName);
+    if (!deferRetention) await this.cleanupRetention(fileName);
     if (!(await IOUtils.exists(path))) {
       throw new Error("backup-retention-removed-new-file");
     }
@@ -767,6 +774,9 @@ export class WorkspacesBackupService {
     const file = loaded.file;
 
     const workspacesEnabled = isWorkspacesEnabled();
+    if (!workspacesEnabled && file.windows.length === 0) {
+      return { success: false, error: "empty-backup" };
+    }
     const destructive = workspacesEnabled && file.mode === "workspaces";
     let restoreOptions: RestoreWorkspaceStateOptions | undefined;
 
@@ -779,6 +789,7 @@ export class WorkspacesBackupService {
 
     // A safety copy is only needed when the restore replaces existing state.
     let capturedFingerprint = "";
+    let safetyFileName: string | undefined;
     if (destructive) {
       let capturedTabs: Set<XULElement>;
       try {
@@ -788,19 +799,34 @@ export class WorkspacesBackupService {
           // SessionStore, so a mid-restore settings change can produce a
           // tabs-mode copy, and the workspace count limit can truncate one.
           // Neither can roll the store back, so reject before writing.
-          ({ file, workspacesTruncated }) =>
-            file.mode === "workspaces" && !workspacesTruncated,
+          ({ file: safety, capturedTabs, workspacesTruncated }) => {
+            if (safety.mode !== "workspaces" || workspacesTruncated) {
+              return false;
+            }
+            if (capturedTabs.size === 0 || file.windows.length === 0) {
+              const retained = this.getRetainedWorkspaceIds(
+                this.collectTabsNotIn(new Set()),
+              );
+              const resultIds = new Set([
+                ...(file.workspaceState?.order ?? []),
+                ...retained,
+              ]);
+              if (resultIds.size > WORKSPACE_BACKUP_LIMITS.maxWorkspaces) {
+                throw new Error("restore-state-changed");
+              }
+            }
+            return true;
+          },
+          true,
         );
+        safetyFileName = captured.summary.fileName;
         capturedTabs = captured.capturedTabs;
         capturedFingerprint = captured.storeFingerprint;
       } catch (error) {
-        if (error instanceof Error && error.message === "nothing-to-back-up") {
-          // Tabs can be preserved without a copy, but workspace metadata
-          // cannot. Abort rather than replacing the store without a rollback.
-          console.error(
-            "WorkspacesBackupService: pre-restore backup has no capturable state",
-          );
-          return { success: false, error: "pre-restore-failed" };
+        if (
+          error instanceof Error && error.message === "restore-state-changed"
+        ) {
+          return { success: false, error: error.message };
         }
         console.error(
           "WorkspacesBackupService: failed to capture pre-restore backup",
@@ -812,17 +838,25 @@ export class WorkspacesBackupService {
       // the copy (including a same-count swap, or tabs dropped by capture
       // limits) is parked on a restored workspace instead of being closed.
       let preserveTabs: Set<XULElement>;
+      const retainLiveWorkspaces = capturedTabs.size === 0 ||
+        file.windows.length === 0;
       try {
-        preserveTabs = this.collectTabsNotIn(capturedTabs);
+        preserveTabs = this.collectTabsNotIn(
+          retainLiveWorkspaces ? new Set() : capturedTabs,
+        );
       } catch (error) {
         console.error(
           "WorkspacesBackupService: failed to verify restore state",
           error,
         );
+        if (safetyFileName) await this.deleteBackup(safetyFileName);
         return { success: false, error: "private-detection-failed" };
       }
       restoreOptions = {
         preserveTabs,
+        retainedWorkspaceIds: retainLiveWorkspaces
+          ? this.getRetainedWorkspaceIds(preserveTabs)
+          : undefined,
         concurrentBaselineIds: restoreStartBaselineIds,
       };
     }
@@ -830,7 +864,7 @@ export class WorkspacesBackupService {
     try {
       if (destructive) {
         // The copy was validated before writing, but the live store can still
-        // change while the write and retention are awaited. A store that no
+        // change while the write is awaited. A store that no
         // longer matches the capture cannot be rolled back by it.
         if (
           capturedFingerprint !== "" &&
@@ -839,9 +873,18 @@ export class WorkspacesBackupService {
           console.error(
             "WorkspacesBackupService: workspace store changed during pre-restore capture",
           );
+          if (safetyFileName) await this.deleteBackup(safetyFileName);
           return { success: false, error: "pre-restore-failed" };
         }
         await this.host.restoreWorkspaceState(file, restoreOptions);
+        // Only a committed restore may evict older recovery points. Leave the
+        // verified copy available if the host throws and rollback is needed.
+        await this.cleanupRetention(safetyFileName).catch((error) => {
+          console.error(
+            "WorkspacesBackupService: retention after restore failed",
+            error,
+          );
+        });
         // restoreTabsIntoWindow skips exactly the tabs the URL allowlist
         // rejects, so the count can be derived from the file.
         const skippedCount = file.windows.reduce(
@@ -1077,6 +1120,7 @@ export class WorkspacesBackupService {
     protectedFileName?: string,
   ): Promise<void> {
     const summaries = await this.listBackups();
+    if (!protectedFileName && this.isRestoreInFlightInAnyWindow()) return;
     const now = Date.now();
     const expired = selectExpiredBackups(
       summaries,
@@ -1318,6 +1362,17 @@ export class WorkspacesBackupService {
       }
     }
     return preserve;
+  }
+
+  private getRetainedWorkspaceIds(
+    tabs: ReadonlySet<XULElement>,
+  ): Set<TWorkspaceID> {
+    const ids = new Set<TWorkspaceID>();
+    for (const tab of tabs) {
+      const id = tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID);
+      if (id && this.host.isWorkspaceID(id)) ids.add(id);
+    }
+    return ids;
   }
 
   private resolveWindowWorkspaceId(
@@ -1613,7 +1668,8 @@ export class WorkspacesBackupService {
    * tabs are kept preferentially. Tabs left out are not in `capturedTabs`, so a
    * destructive restore preserves them instead of closing them.
    *
-   * Throws `nothing-to-back-up` when no capturable tab exists.
+   * A pre-restore copy can protect just the workspace store when every live
+   * tab is excluded. Those tabs are preserved by the restore.
    */
   private async captureAllWorkspaces(
     kind: WorkspaceBackupKind,
@@ -1692,7 +1748,10 @@ export class WorkspacesBackupService {
         tabs: kept.map((entry) => entry.backupTab),
       });
     }
-    if (capturedWindows.length === 0) {
+    if (
+      capturedWindows.length === 0 &&
+      !(kind === "pre-restore" && mode === "workspaces")
+    ) {
       throw new Error("nothing-to-back-up");
     }
     if (

@@ -164,6 +164,25 @@ export function onFinalUIStartup(): void {
   ChromeUtils.importESModule(
     "resource://noraneko/modules/i18n/I18n-Utils.sys.mjs",
   );
+
+  try {
+    const { FloorpRemoteNotificationService } = ChromeUtils.importESModule(
+      "resource://noraneko/modules/remote-notifications/FloorpRemoteNotificationService.sys.mjs",
+    ) as {
+      FloorpRemoteNotificationService: { init: () => Promise<void> };
+    };
+    FloorpRemoteNotificationService.init().catch((error) => {
+      console.error(
+        "[NoranekoStartup] remote notification startup failed:",
+        error,
+      );
+    });
+  } catch (error) {
+    console.error(
+      "[NoranekoStartup] remote notification module load failed:",
+      error,
+    );
+  }
 }
 
 async function openReleaseNotesInRecentWindow(): Promise<void> {

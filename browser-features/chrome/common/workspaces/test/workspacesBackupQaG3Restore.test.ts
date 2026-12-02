@@ -25,6 +25,7 @@ import {
 } from "../utils/workspaces-backup-helpers.ts";
 import {
   DEFAULT_WORKSPACE_BACKUP_CONFIG,
+  WORKSPACE_BACKUP_LIMITS,
   type WorkspaceBackupFile,
   type WorkspaceBackupKind,
   type WorkspaceBackupSummary,
@@ -832,36 +833,115 @@ async function testSafetyCopyFailureAborts(): Promise<void> {
 }
 
 // J-04
-async function testNothingToBackUp(): Promise<void> {
+async function testMetadataOnlySafetyCopy(): Promise<void> {
   await inWindow(async (win) => {
-    const { backup } = apis(win);
+    const { backup, workspaces } = apis(win);
     const { file } = threeWorkspaceFile("empty");
     const fileName = await writeFile(file);
-    const storeBefore = Services.prefs.getStringPref(WORKSPACE_DATA_PREF_NAME);
-    const tabsBefore: XULElement[] = [];
+    const hubWorkspaceId = workspaces.getSelectedWorkspaceID();
+    const excludedWorkspaceId = workspaces.createNoNameWorkspace();
+    const storeBefore = readStore();
+    const namesBefore = storeBefore.order.map((id) =>
+      storeBefore.data[id].name
+    );
+    const hubUrl = "about:hub#features/backup";
+    const hub = win.gBrowser.addTab(hubUrl, {
+      triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+      inBackground: true,
+    }) as XULElement;
+    await settle();
+    const excluded = openTab(win, `${PREFIX}/empty/excluded`);
+    await settle();
+    hub.setAttribute(WORKSPACE_TAB_ATTRIBUTION_ID, hubWorkspaceId);
+    excluded.setAttribute(WORKSPACE_TAB_ATTRIBUTION_ID, excludedWorkspaceId);
+    // The backup allowlist excludes Hub. Mark the fixture and test runner's
+    // tabs as excluded from capture as well.
     for (const w of browserWindows()) {
       for (const tab of w.gBrowser.tabs as XULElement[]) {
+        if (tab === hub) continue;
         tab.setAttribute("floorp-disablehistory", "true");
-        tabsBefore.push(tab);
       }
     }
-    const result = await backup.restoreBackup(fileName);
-    assert(!result.success, "restore is aborted without a safety copy");
-    assertEquals(result.error, "pre-restore-failed", "error code");
-    await settle();
-    assertEquals(
-      Services.prefs.getStringPref(WORKSPACE_DATA_PREF_NAME),
-      storeBefore,
-      "workspace store is untouched",
+    const crowdedWorkspaces = Array.from(
+      { length: WORKSPACE_BACKUP_LIMITS.maxWorkspaces },
+      (_, index) => ({
+        workspaceId: newWorkspaceId() as TWorkspaceID,
+        name: `Backup workspace ${index}`,
+        userContextId: 0,
+      }),
     );
-    for (const tab of tabsBefore) {
-      assert(tab.isConnected, "uncaptured tab kept");
-    }
+    const crowded = await writeFile(craftFile("manual", crowdedWorkspaces, [
+      {
+        url: `${PREFIX}/empty/crowded`,
+        workspaceId: crowdedWorkspaces[0].workspaceId,
+      },
+    ], crowdedWorkspaces[0].workspaceId));
+    const prefBefore = Services.prefs.getStringPref(WORKSPACE_DATA_PREF_NAME);
+    const safetyBefore = await listKind(backup, "pre-restore");
+    const rejected = await backup.restoreBackup(crowded);
     assertEquals(
       (await listKind(backup, "pre-restore")).length,
-      0,
-      "no empty safety copy is written",
+      safetyBefore.length,
+      "rejected restore does not write or prune safety copies",
     );
+    assertEquals(
+      rejected.error,
+      "restore-state-changed",
+      "reject an unbackable result",
+    );
+    assertEquals(
+      Services.prefs.getStringPref(WORKSPACE_DATA_PREF_NAME),
+      prefBefore,
+      "workspace store stays intact",
+    );
+    assert(hub.isConnected && excluded.isConnected, "existing tabs stay open");
+
+    const result = await backup.restoreBackup(fileName);
+    assert(result.success, `restore succeeds (${result.error ?? ""})`);
+    await settle();
+    assert(hub.isConnected, "Hub tab survives the restore");
+    assertEquals(
+      hub.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID),
+      hubWorkspaceId,
+      "Hub retains its workspace",
+    );
+    assertEquals(
+      excluded.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID),
+      excludedWorkspaceId,
+      "excluded tab retains its distinct workspace",
+    );
+    const [safety] = await listKind(backup, "pre-restore");
+    assert(safety, "workspace-only safety copy is written and listed");
+    assertEquals(safety.windowCount, 0, "no windows in the safety copy");
+    assertEquals(safety.tabCount, 0, "Hub URL stays out of the backup");
+
+    const liveTabs = [...win.gBrowser.tabs] as XULElement[];
+    const undo = await backup.restoreBackup(safety.fileName);
+    assert(undo.success, `workspace-only undo succeeds (${undo.error ?? ""})`);
+    await settle();
+    const storeAfter = readStore();
+    assertEquals(
+      JSON.stringify(
+        storeAfter.order.slice(0, namesBefore.length).map((id) =>
+          storeAfter.data[id].name
+        ),
+      ),
+      JSON.stringify(namesBefore),
+      "original workspace names and order are restored",
+    );
+    assertEquals(
+      hub.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID),
+      hubWorkspaceId,
+      "Hub retains its workspace after undo",
+    );
+    assertEquals(
+      excluded.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID),
+      excludedWorkspaceId,
+      "excluded tab retains its workspace after undo",
+    );
+    for (const tab of liveTabs) {
+      assert(tab.isConnected, "live tabs survive undo");
+    }
   });
 }
 
@@ -1220,7 +1300,10 @@ export async function runAllTests(): Promise<void> {
       name: "J-03 safety copy failure aborts",
       fn: testSafetyCopyFailureAborts,
     },
-    { name: "J-04 nothing to back up", fn: testNothingToBackUp },
+    {
+      name: "J-04 Hub-only restore and workspace-only undo keep live tabs",
+      fn: testMetadataOnlySafetyCopy,
+    },
     {
       name: "R-03 focused selected tab wins",
       fn: testFocusedWindowSelectedTabWins,

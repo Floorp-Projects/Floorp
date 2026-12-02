@@ -577,7 +577,13 @@ export const isWorkspaceBackupFile = (
   ) {
     return false;
   }
-  if (!Array.isArray(value.windows) || value.windows.length === 0) {
+  if (!Array.isArray(value.windows)) {
+    return false;
+  }
+  if (
+    value.windows.length === 0 &&
+    !(value.kind === "pre-restore" && value.mode === "workspaces")
+  ) {
     return false;
   }
   if (value.windows.length > WORKSPACE_BACKUP_LIMITS.maxWindows) {

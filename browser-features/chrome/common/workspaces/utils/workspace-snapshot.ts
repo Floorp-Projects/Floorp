@@ -303,6 +303,8 @@ export interface RestoreTabOutcome {
 }
 
 export interface RestoreTabsOptions<T extends RestorableTab> {
+  /** Observes creation so a caller can roll back even if this restore throws. */
+  onTabCreated?: (tab: XULElement) => void;
   /** Window that receives the tabs. */
   gBrowser: RestoreTargetBrowser;
   /**
@@ -601,12 +603,14 @@ export const restoreTabsIntoWindow = async <T extends RestorableTab>(
           ? Services.scriptSecurityManager.getSystemPrincipal()
           : triggeringPrincipal,
       });
+      if (!tab) throw new Error("tab-creation-failed");
     } catch (error) {
       recordFailure(error, "tab");
       outcomes.push({ index, ok: false, error: errorMessage });
       continue;
     }
 
+    options.onTabCreated?.(tab);
     const workspaceId = options.resolveWorkspaceId(tabSnapshot);
 
     try {
