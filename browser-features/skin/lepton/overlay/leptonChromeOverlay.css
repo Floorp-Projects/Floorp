@@ -39,9 +39,9 @@
 
 /* Modern Gecko clips .browserContainer itself; painting the fully-dark color
  * on #tabbrowser-tabbox / #tabbrowser-tabpanels makes translucent chrome
- * colors compound at the clipped corners and suppresses the native
- * pendingpaint indicator. Keep the flash-prevention color on the clipped
- * content surface instead. */
+ * colors compound at the clipped corners and the vendored background
+ * shorthand resets the native pendingpaint image. Keep the flash-prevention
+ * color on the clipped content surface instead. */
 @media -moz-pref("userChrome.theme.fully_dark") {
   #tabbrowser-tabbox,
   #tabbrowser-tabpanels {
