@@ -9,6 +9,154 @@ import {
 } from "./hub_panel_menu_m3e_lifecycle.ts";
 import { HUB_PANEL_MENU_FIXTURES } from "../../browser-features/modules/modules/feature-host/HubPanelMenuFixtures.sys.mts";
 
+Deno.test("real command probe counts the HUB document load once across the default same-document route", async () => {
+  const run = new Function(
+    "getTaskState",
+    "Services",
+    "ChromeUtils",
+    "Components",
+    "waitFor",
+    "delay",
+    `const input = { kind: "lifecycle", action: "command" };
+    const REGISTRY_URI = "registry"; const FEATURE_HOST_URI = "host";
+    return (async () => { ${HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT} })();`,
+  );
+  const home = "about:hub#/overview/home";
+  for (
+    const [mode, expected] of [
+      ["default-route", true],
+      ["no-fragment", true],
+      ["wrong-route", false],
+      ["error-document", false],
+      ["wrong-request", false],
+      ["wrong-browser", false],
+      ["same-document-only", false],
+      ["duplicate-load", false],
+    ] as const
+  ) {
+    const finalURI = mode === "no-fragment"
+      ? "about:hub"
+      : mode === "wrong-route"
+      ? "about:hub#/other"
+      : home;
+    const tab = {
+      linkedBrowser: {
+        currentURI: { spec: finalURI },
+        browsingContext: {
+          currentWindowGlobal: {
+            documentURI: {
+              spec: mode === "error-document" ? "about:neterror" : finalURI,
+            },
+          },
+        },
+        webProgress: { isLoadingDocument: false },
+      },
+    };
+    let opened: (event: { target: typeof tab }) => void;
+    let location: (
+      target: object,
+      progress: { isTopLevel: boolean },
+      request: null,
+      uri: { spec: string },
+      flags: number,
+    ) => void;
+    const browser = {
+      tabs: [tab],
+      selectedTab: tab,
+      tabContainer: {
+        addEventListener(_type: string, callback: typeof opened) {
+          opened = callback;
+        },
+        removeEventListener() {},
+      },
+      addTabsProgressListener(listener: { onLocationChange: typeof location }) {
+        location = listener.onLocationChange;
+      },
+      removeTabsProgressListener() {},
+      addTab(_url: string) {
+        opened({ target: tab });
+        const report = (url: string, flags: number, topLevel = true) =>
+          location(
+            mode === "wrong-browser" ? {} : tab.linkedBrowser,
+            { isTopLevel: topLevel },
+            null,
+            { spec: url },
+            flags,
+          );
+        report("about:hub", 0, false);
+        if (mode !== "same-document-only") report("about:hub", 0);
+        if (mode === "duplicate-load") report("about:hub", 0);
+        if (mode !== "no-fragment") report(finalURI, 1);
+        return tab;
+      },
+    };
+    const win = {
+      gBrowser: browser,
+      document: {
+        getElementById(id: string) {
+          if (id === "appMenu-floorp-hub-button") {
+            return {
+              click() {
+                browser.addTab(mode === "wrong-request" ? home : "about:hub");
+              },
+            };
+          }
+          return { state: "open" };
+        },
+      },
+    };
+    const execute = () =>
+      run(
+        () => ({ windows: { initial: win }, hosts: {}, closedHosts: {} }),
+        {
+          wm: {
+            getEnumerator() {
+              let pending = true;
+              return {
+                hasMoreElements: () => pending,
+                getNext() {
+                  pending = false;
+                  return win;
+                },
+              };
+            },
+          },
+        },
+        { importESModule: () => ({ getSharedAppMenuRegistry: () => ({}) }) },
+        {
+          interfaces: {
+            nsIWebProgressListener: { LOCATION_CHANGE_SAME_DOCUMENT: 1 },
+          },
+        },
+        (condition: () => boolean) => {
+          if (!condition()) throw new Error("load missing");
+        },
+        () => {},
+      );
+    if (expected) {
+      assertEquals(await execute(), {
+        tabOpens: 1,
+        hubLoads: 1,
+        addTabCalls: 1,
+        selected: true,
+        requestedURI: "about:hub",
+        loadURI: "about:hub",
+        currentURI: finalURI,
+        documentURI: finalURI,
+      });
+    } else {
+      await assertRejects(
+        execute,
+        Error,
+        mode === "error-document" ||
+          mode === "wrong-route" || mode === "same-document-only"
+          ? "load missing"
+          : "precondition differs",
+      );
+    }
+  }
+});
+
 Deno.test("late-window evidence requires rendered active-v2 delivery and rejects any v1 delivery", () => {
   const owner = {
     featureId: "hub-panel-menu",

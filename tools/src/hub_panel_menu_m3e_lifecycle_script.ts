@@ -153,7 +153,13 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
       const calls = [];
       const opened = [];
       const locations = [];
-      const hubUrl = (url) => url === "about:hub" || url === "about:hub/" || url.startsWith("chrome://noraneko-hub/content/index.html");
+      const hubHome = (url) => url === "about:hub" || url === "about:hub#/overview/home";
+      const homeLoaded = (tab) => {
+        const browser = tab.linkedBrowser;
+        return hubHome(browser.currentURI.spec) &&
+          hubHome(browser.browsingContext.currentWindowGlobal?.documentURI?.spec) &&
+          !browser.webProgress.isLoadingDocument;
+      };
       let result;
       try {
         for (const win of windows()) {
@@ -162,7 +168,13 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
           const descriptor = Object.getOwnPropertyDescriptor(browser, "addTab");
           const before = new Set(browser.tabs);
           const selected = browser.selectedTab;
-          const listener = { onLocationChange(target, progress, request, location, flags) { if (progress.isTopLevel && hubUrl(location.spec) && !(flags & Components.interfaces.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) locations.push(target); } };
+          const listener = { onLocationChange(target, progress, request, location, flags) {
+            if (!progress.isTopLevel || (flags & Components.interfaces.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) return;
+            const baseURI = location.spec.split(/[?#]/)[0];
+            if (baseURI === "about:hub" || baseURI === "about:hub/" || baseURI === "chrome://noraneko-hub/content/index.html") {
+              locations.push({ target, uri: location.spec });
+            }
+          } };
           const onTab = (event) => opened.push(event.target);
           const probe = { win, browser, original, descriptor, before, selected, listener, onTab };
           probes.push(probe);
@@ -176,10 +188,15 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
           const button = win.document.getElementById("appMenu-floorp-hub-button");
           requireState(button && !button.disabled);
           button.click();
-          await waitFor(() => calls.length && hubUrl(calls[0].tab.linkedBrowser.currentURI.spec) && !calls[0].tab.linkedBrowser.webProgress.isLoadingDocument, 15000, "actual about hub load");
+          await waitFor(() => calls.length && locations.length && homeLoaded(calls[0].tab), 15000, "actual about hub load");
           await delay(100);
-          requireState(calls.length === 1 && calls[0].url === "about:hub" && opened.length === 1 && locations.length === 1 && calls[0].win.gBrowser.selectedTab === calls[0].tab);
-          result = { tabOpens: opened.length, hubLoads: locations.length, addTabCalls: calls.length, selected: true };
+          const { tab } = calls[0];
+          requireState(calls.length === 1 && calls[0].url === "about:hub" && calls[0].win === win &&
+            opened.length === 1 && opened[0] === tab && win.gBrowser.selectedTab === tab &&
+            locations.length === 1 && locations[0].target === tab.linkedBrowser && hubHome(locations[0].uri) && homeLoaded(tab));
+          result = { tabOpens: opened.length, hubLoads: locations.length, addTabCalls: calls.length, selected: true,
+            requestedURI: calls[0].url, loadURI: locations[0].uri, currentURI: tab.linkedBrowser.currentURI.spec,
+            documentURI: tab.linkedBrowser.browsingContext.currentWindowGlobal.documentURI.spec };
         } else {
           const retained = task.retained?.[input.tag];
           requireState(retained?.length > 0);
