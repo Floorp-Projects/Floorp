@@ -6,6 +6,10 @@
       "id": "tabs",
       "manifest": "browser/components/tabbrowser/test/browser/tabs/browser.toml",
       "manifest_sha256": "e91dc6eff4eb87c87db2252a5554f017fbfb39d762815498ab23e301f94757d3",
+      "firefox_home_tests": [
+        "browser/components/tabbrowser/test/browser/tabs/browser_bfcache_exemption_about_pages.js",
+        "browser/components/tabbrowser/test/browser/tabs/browser_e10s_about_process.js"
+      ],
       "tests": [
         "browser/components/tabbrowser/test/browser/tabs/browser_1936752_lock_tab_sizing.js",
         "browser/components/tabbrowser/test/browser/tabs/browser_addTab_index.js",

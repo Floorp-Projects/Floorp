@@ -16,6 +16,7 @@ MANIFESTS = {
     "sessionstore-oldformat": "browser/components/sessionstore/test/browser_oldformat.toml",
 }
 TEST_NAME = re.compile(r"browser_[A-Za-z0-9_.-]+[.]js\Z")
+FIREFOX_HOME_PREF = 'floorp.design.configs={"uiCustomization":{"disableFloorpStart":true}}'
 
 
 def under(root: Path, relative: str) -> Path:
@@ -49,6 +50,17 @@ def materialize(plan: dict, source: Path) -> list[dict]:
         tests = c["tests"]
         if not tests or tests != sorted(set(tests)):
             raise ValueError(f"empty, duplicated or unordered cohort: {c['id']}")
+        if "firefox_home_tests" in c:
+            home_tests = c["firefox_home_tests"]
+            if (
+                not isinstance(home_tests, list)
+                or not all(isinstance(path, str) for path in home_tests)
+                or len(home_tests) < 2
+                or home_tests != sorted(set(home_tests))
+                or not set(home_tests).issubset(tests)
+                or len(tests) - len(home_tests) < 2
+            ):
+                raise ValueError(f"invalid Firefox Home profile cases for {c['id']}")
         parent = PurePosixPath(name).parent
         for path in tests:
             key = PurePosixPath(path).name
@@ -62,6 +74,23 @@ def materialize(plan: dict, source: Path) -> list[dict]:
             under(source, path)
             seen.add(path)
     return cohorts
+
+
+def profile_batches(cohort: dict, batch_size: int):
+    home_tests = cohort.get("firefox_home_tests", [])
+    default_tests = [path for path in cohort["tests"] if path not in home_tests]
+    profiles = [("default", default_tests, [])]
+    if home_tests:
+        profiles.append(("firefox-home", home_tests, ["--setpref", FIREFOX_HOME_PREF]))
+    for profile, tests, options in profiles:
+        batches = [tests[i : i + batch_size] for i in range(0, len(tests), batch_size)]
+        if len(batches[-1]) == 1:
+            if len(batches) == 1:
+                raise ValueError("one-case discovery can ignore the original skip condition")
+            batches[-1].insert(0, batches[-2].pop())
+        prefix = cohort["id"] if profile == "default" else f"{cohort['id']}-{profile}"
+        for index, batch in enumerate(batches, 1):
+            yield f"{prefix}-{index:03d}", profile, batch, options
 
 
 def commands(cohorts, support, python, product, output, batch_size):
@@ -83,13 +112,7 @@ def commands(cohorts, support, python, product, output, batch_size):
     output = output.resolve()
     result = []
     for c in cohorts:
-        batches = [c["tests"][i : i + batch_size] for i in range(0, len(c["tests"]), batch_size)]
-        if len(batches[-1]) == 1:
-            if len(batches) == 1:
-                raise ValueError("one-case discovery can ignore the original skip condition")
-            batches[-1].insert(0, batches[-2].pop())
-        for index, batch in enumerate(batches, 1):
-            label = f"{c['id']}-{index:03d}"
+        for label, profile, batch, profile_options in profile_batches(c, batch_size):
             argv = [
                 str(python.absolute()), str(harness),
                 "--flavor", "browser", "--appname", str(binary),
@@ -102,12 +125,14 @@ def commands(cohorts, support, python, product, output, batch_size):
                 "--setpref", "floorp.notifications.enabled=false",
                 # The optimized build must finish shutdown to write the parent leak total.
                 "--setpref", "toolkit.shutdown.fastShutdownStage=0",
+                *profile_options,
                 "--log-raw", str(output / f"{label}.jsonl"),
                 "--log-tbpl", str(output / f"{label}.tbpl"),
             ]
             result.append(
                 {
                     "id": label,
+                    "product_profile": profile,
                     "original_manifest": c["manifest"],
                     "cases": batch,
                     "argv": [*argv, *batch],

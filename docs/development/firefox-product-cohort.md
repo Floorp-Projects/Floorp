@@ -59,8 +59,10 @@ required. Three jobs run in order, so no single job exceeds the hosted limit:
    on it; Floorp's packaged preferences keep reports local and unsubmitted.
    The instrumented Runtime enables matching C++ and Rust refcount hooks.
    It stops logging after writing the final totals so that late static
-   destructors can exit without using its destroyed logging mutex. The build
-   records the patch digest for the test job to check.
+   destructors can exit without using its destroyed logging mutex. At shutdown,
+   the sandbox broker releases its directory cache and Glean waits for its
+   metrics scheduler thread to exit. The build records the patch digest for
+   the test job to check.
    `product_provenance.py
    runtime` records the
    locked commit and tree, `platform.ini`, `mozinfo.json`, the package digests
@@ -92,6 +94,13 @@ required. Three jobs run in order, so no single job exceeds the hosted limit:
    title's first letter under that restriction.
    The profile requests full shutdown so the optimized browser can write its
    parent-process leak total before exiting.
+
+   Two original about-page tests run in a dedicated Firefox Home profile
+   using Floorp's supported `disableFloorpStart` setting. The BFCache test
+   assumes Firefox's content-process `about:home` implementation. Its batch
+   also runs the about-page process isolation test, preserving stock
+   multi-case discovery. The other 287 originals run with Floorp Start
+   enabled. Each batch records its profile in `summary.json`.
 
 The assemble and test jobs download artifacts by the IDs returned by their
 producer jobs. A failed-job rerun can reuse artifacts from successful jobs in

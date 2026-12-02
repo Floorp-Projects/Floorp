@@ -107,7 +107,12 @@ def classify(job: dict, raw: dict | None, exit_code: int | None) -> dict:
 
 
 def run_job(job: dict, product_root: Path, timeout: int, env: dict) -> dict:
-    out = {"id": job["id"], "cases": job["cases"], "original_manifest": job["original_manifest"]}
+    out = {
+        "id": job["id"],
+        "cases": job["cases"],
+        "original_manifest": job["original_manifest"],
+        "product_profile": job["product_profile"],
+    }
     discovery = Path(job["discovery_argv"][job["discovery_argv"].index("--dump-tests") + 1])
     # Outside the packaged mochitest root so stock normalize_paths keeps the
     # original "browser/..." paths instead of stripping them to "components/...".

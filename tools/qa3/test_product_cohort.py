@@ -45,18 +45,23 @@ class TestProductCohort(TestCase):
         )
         cases = [case for job in jobs for case in job["cases"]]
         self.assertEqual([len(c["tests"]) for c in self.plan["cohorts"]], [127, 92, 70])
-        self.assertEqual(cases, [p for c in self.plan["cohorts"] for p in c["tests"]])
+        self.assertCountEqual(cases, [p for c in self.plan["cohorts"] for p in c["tests"]])
         self.assertEqual(len(set(cases)), 289)
-        self.assertEqual(len(jobs), 19)
+        self.assertEqual(len(jobs), 20)
         self.assertFalse((self.root / "evidence").exists())
         for job in jobs:
             self.assertIn(str(self.product), job["argv"])
+            prefs = [
+                "extensions.getAddons.langpacks.url=data:;base64,eyJyZXN1bHRzIjpbXX0%3D",
+                "floorp.notifications.enabled=false",
+                "toolkit.shutdown.fastShutdownStage=0",
+            ]
+            if job["product_profile"] == "firefox-home":
+                prefs.append(cohort.FIREFOX_HOME_PREF)
             for argv in (job["argv"], job["discovery_argv"]):
                 self.assertEqual(
                     [value for option, value in zip(argv, argv[1:]) if option == "--setpref"],
-                    ["extensions.getAddons.langpacks.url=data:;base64,eyJyZXN1bHRzIjpbXX0%3D",
-                     "floorp.notifications.enabled=false",
-                     "toolkit.shutdown.fastShutdownStage=0"],
+                    prefs,
                 )
             self.assertNotIn("--timeout", job["argv"])
             self.assertEqual(job["argv"][1], str(self.support / "mochitest/runtests.py"))
@@ -145,11 +150,36 @@ class TestProductCohort(TestCase):
             self.root / "evidence", 14,
         )
         self.assertTrue(all(2 <= len(j["cases"]) <= 14 for j in jobs))
-        self.assertEqual(
+        self.assertCountEqual(
             [path for j in jobs for path in j["cases"]],
             [path for c in cohorts for path in c["tests"]],
         )
         self.assertTrue(all("--dump-tests" in j["discovery_argv"] for j in jobs))
+
+    def test_firefox_home_profile_contains_only_its_two_originals(self):
+        cohorts = cohort.materialize(self.fixture, self.root)
+        jobs = cohort.commands(
+            cohorts, self.support, Path(sys.executable), self.product,
+            self.root / "evidence", 16,
+        )
+        [job] = [j for j in jobs if j["product_profile"] == "firefox-home"]
+        self.assertEqual(job["id"], "tabs-firefox-home-001")
+        self.assertEqual(
+            [Path(test).name for test in job["cases"]],
+            ["browser_bfcache_exemption_about_pages.js", "browser_e10s_about_process.js"],
+        )
+        for default in (j for j in jobs if j != job):
+            self.assertEqual(default["product_profile"], "default")
+            self.assertFalse(set(default["cases"]) & set(job["cases"]))
+
+    def test_firefox_home_profile_rejects_singleton_duplicate_and_foreign_cases(self):
+        tabs = self.fixture["cohorts"][0]
+        first, second = tabs["firefox_home_tests"]
+        for invalid in ([first], [first, first], [second, self.fixture["cohorts"][1]["tests"][0]]):
+            with self.subTest(invalid=invalid):
+                tabs["firefox_home_tests"] = invalid
+                with self.assertRaisesRegex(ValueError, "invalid Firefox Home profile cases"):
+                    cohort.materialize(self.fixture, self.root)
 
     def test_stock_discovery_requires_exact_active_cases(self):
         item = self.fixture["cohorts"][0]
