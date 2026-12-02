@@ -15,13 +15,6 @@
   list-style-image: url("chrome://floorp/skin/icons/verticaltab.svg");
 }
 
-:root[lwt-default-theme-in-dark-mode="true"] #tabbrowser-tabpanels,
-:root[style*="--lwt-accent-color: rgb(28, 27, 34)"]
-  #tabbrowser-tabpanels[flex] {
-  background: var(--toolbar-background-color, var(--toolbar-bgcolor)) !important;
-  background-color: var(--toolbar-background-color, var(--toolbar-bgcolor)) !important;
-}
-
 #panel-sidebar-box,
 #panel-sidebar-splitter,
 #panel-sidebar-splitter-box {
@@ -29,19 +22,6 @@
     &:not([fullscreentoolbar="true"]) {
     visibility: collapse !important;
   }
-}
-
-#tabbrowser-tabbox[flex],
-#tabbrowser-tabpanels,
-browser[type="content-primary"],
-browser[type="content"] > html {
-  background: var(--toolbar-background-color, var(--toolbar-bgcolor)) !important;
-  background-color: var(--toolbar-background-color, var(--toolbar-bgcolor)) !important;
-}
-
-#tabbrowser-tabbox {
-  background: var(--toolbar-background-color, var(--toolbar-bgcolor)) !important;
-  background-color: var(--toolbar-background-color, var(--toolbar-bgcolor)) !important;
 }
 
 #fxa-toolbar-menu-button {

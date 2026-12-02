@@ -505,6 +505,62 @@ function designTracksTab(design: DesignName): boolean {
   return (TAB_TRACKS_TOOLBAR_DESIGNS as readonly string[]).includes(design);
 }
 
+function requiredComputedStyle(element: Element): CSSStyleDeclaration {
+  const style = globalThis.getComputedStyle(element);
+  if (!style) throw new Error("computed style unavailable");
+  return style;
+}
+
+/**
+ * Gecko clips `.browserContainer` itself. Its ancestors must stay transparent
+ * so translucent chrome colors are composited once, while the container keeps
+ * the opaque content backdrop and the native pendingpaint indicator.
+ */
+function assertContentAreaLayers(label: string): void {
+  for (
+    const [selector, elementLabel] of [
+      ["#tabbrowser-tabbox", "tabbrowser-tabbox"],
+      ["#tabbrowser-tabpanels", "tabbrowser-tabpanels"],
+    ] as const
+  ) {
+    const element = document.querySelector(selector);
+    assert(element !== null, `${label}: ${selector} must exist`);
+    const raw = requiredComputedStyle(element!).getPropertyValue(
+      "background-color",
+    );
+    assert(
+      parseRgbColor(raw) === null,
+      `${label}: ${elementLabel} must stay transparent, got ${raw}`,
+    );
+  }
+
+  const container = document.querySelector(".browserContainer");
+  assert(container !== null, `${label}: .browserContainer must exist`);
+  const containerColor = parseRgbColor(
+    requiredComputedStyle(container!).getPropertyValue("background-color"),
+  );
+  assert(
+    containerColor !== null,
+    `${label}: .browserContainer must keep an opaque content backdrop`,
+  );
+
+  const panels = document.querySelector("#tabbrowser-tabpanels");
+  assert(panels !== null, `${label}: #tabbrowser-tabpanels must exist`);
+  const hadPendingPaint = panels.hasAttribute("pendingpaint");
+  panels.setAttribute("pendingpaint", "");
+  try {
+    const image = requiredComputedStyle(panels!).getPropertyValue(
+      "background-image",
+    );
+    assert(
+      image.includes("pendingpaint.png"),
+      `${label}: pendingpaint indicator must survive theme overrides, got ${image}`,
+    );
+  } finally {
+    if (!hadPendingPaint) panels.removeAttribute("pendingpaint");
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Per-design per-theme case
 // ---------------------------------------------------------------------------
@@ -551,6 +607,10 @@ async function runMatrixCase(
     if (designTracksTab(design)) {
       assertTabTracksToolbar(assertLabel, reading);
     }
+
+    // Content area ancestors stay transparent in every design; the clipped
+    // container owns the content backdrop.
+    assertContentAreaLayers(assertLabel);
     return { label: caseLabel, ran: true, error: null };
   } catch (e) {
     return {
