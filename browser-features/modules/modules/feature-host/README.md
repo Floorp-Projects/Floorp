@@ -268,21 +268,34 @@ The package registers one of two placement values during activation. After
 the lifecycle transaction commits its selection, the host publishes the value
 to each eligible window. Chrome owns the stylesheet and reads the setting.
 
+## Local multirow new-tab button experiment
+
+Set `nora.dev.multirow_newtab_feature` before starting a dev or test build.
+The [multirow package](../../../packages/multirow-newtab-placement/) selects
+how the existing new-tab buttons are placed. With the multirow layout active,
+`v1` follows the user's placement setting and `v2` selects the end of the
+strip. Disabling the feature removes both placement sheets from hosted
+windows. Rolling back restores the current user setting. Other tab layouts
+use their original buttons and private windows follow the built-in setting.
+The findbar and multirow experiments can be enabled independently.
+
 ### Migration inventory
 
 | Feature | Package owns | Browser owns | Local status |
 | --- | --- | --- | --- |
 | HUB menu | Registration of the `open-hub` command | Menu rendering, tab creation and private-window behavior | Pinned and signed paths use the same authored scripts. |
 | Findbar placement | Selection of `top` or `browser-default` | Per-window stylesheet and the existing design setting | Opt-in in dev/test. Pinned and signed lifecycle tests cover update and rollback. |
+| Multirow new-tab button | Selection of `user-setting` or `strip-end` | Existing buttons, layout, user setting and placement stylesheets | Opt-in in dev/test. Pinned and signed lifecycle tests cover window ownership and rollback. |
+
+The [FeatureHost QA matrix](../../../../.agents/qa/matrix/feature-host.yaml) lists acceptance criteria and evidence for all three features.
 
 The following candidates are ordered using the [migration criteria](./daylight-experimental-rollout-plan.md#expansion-beyond-the-first-feature).
 Each can read its existing setting in browser chrome without changing profile data.
 
 | Priority | Feature and package boundary | Checks before migration |
 | --- | --- | --- |
-| 1 | [Multirow new-tab button](../../../chrome/common/ui-custom/styles/style-manager.ts). The package can select the placement policy. Chrome owns the two existing buttons, the user's setting and the fixed stylesheets. | Verify that exactly one button is usable in multirow, that switching away removes both placement sheets, and that live setting changes, private windows and rollback preserve behavior. |
-| 2 | [Auto-hide the disabled Forward button](../../../chrome/common/designs/chrome-extras-css/autohide-forward-button.css). The package can select a visibility policy. Chrome keeps history, the toolbar and stylesheet composition. | Check the button reappears after Back, remains usable in customization mode, respects reduced motion and contributes its CSS once across theme changes. |
-| 3 | [Tab strip wheel guard](../../../chrome/common/tab-strip-wheel-guard/classifier.ts). The classifier has a narrow input. The tab strip owns the listener, stream state, preference and synchronous event cancellation. | Verify RTL, momentum reversal, overflow changes and cleanup during rollback. Measure the cost of any proposed package boundary in the wheel handler. |
+| 1 | [Auto-hide the disabled Forward button](../../../chrome/common/designs/chrome-extras-css/autohide-forward-button.css). The package can select a visibility policy. Chrome keeps history, the toolbar and stylesheet composition. | Check the button reappears after Back, remains usable in customization mode, respects reduced motion and contributes its CSS once across theme changes. |
+| 2 | [Tab strip wheel guard](../../../chrome/common/tab-strip-wheel-guard/classifier.ts). The classifier has a narrow input. The tab strip owns the listener, stream state, preference and synchronous event cancellation. | Verify RTL, momentum reversal, overflow changes and cleanup during rollback. Measure the cost of any proposed package boundary in the wheel handler. |
 
 The local findbar tests cover the package lifecycle and the existing setting.
 Process interruption during a findbar transaction, macOS window behavior and

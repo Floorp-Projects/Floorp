@@ -53,6 +53,7 @@ matrix を 1 枚書くだけでよい。skill の追加や登録は要らない�
 | 領域 | matrix | 主なティア |
 |---|---|---|
 | workspaces-backup | ✅ 作成済み | L1/L2 |
+| [feature-host](matrix/feature-host.yaml) | HUB メニュー、ページ内検索バー、多段タブの「新しいタブ」ボタン | L0/L1/L2/L4 |
 | tab-unload (B: Auto Unload/memory) | 未 | L1 中心 |
 | pwa-ssb (C: PWA/SSB/OS integration) | 未 | L2/L3 |
 | runtime-os (D: Firefox ランタイム/OS 個別) | 未 | L3 中心 |
@@ -63,6 +64,28 @@ matrix を 1 枚書くだけでよい。skill の追加や登録は要らない�
 | os-api-security (I: OS server/自動化セキュリティ) | 未 | L1 |
 | settings-i18n (J: welcome/settings/i18n) | 未 | L2/L4 |
 | packaging (K: release pipeline) | 未 | 手順中心 |
+
+## FeatureHost の合格判定
+
+`/floorp-qa feature-host all` で全項目を実施する。新しい API やパッケージを追加するときは、
+そのパッケージの対象ウィンドウ、許可された操作、更新・ロールバック・無効化の期待値を
+matrix に追加し、該当するテスト名と実行ログを残す。
+
+実行結果の `summary.json` には `area`、対象ソースの `sourceCommit`（40 桁）、
+実ブラウザーの `buildId`、起動した機能を確認した `featureCheckEvidence`（`evidence/` 配下のファイル）、
+5 種類すべての判定件数を含む `counts` を記録する。
+Python 3.10 以降と PyYAML 6 を使い、リポジトリのルートで次を実行する。
+
+```sh
+python3 -B .agents/qa/tools/test_verify_run.py
+python3 -B .agents/qa/tools/verify-run.py .agents/qa/matrix/feature-host.yaml "$run_dir" --expect-source "$tested_commit"
+```
+
+既定の判定では全項目に pass が必要。証跡の欠落・重複 ID・ティアの違い・集計の不一致でも
+終了コードは非ゼロになる。`--require-pass P0` は、全件分の証跡を照合したうえで、P0 と
+blocker が全件 pass かつ他の項目に fail がないことを判定する。
+P0 だけを実施した記録には `--scope P0` を指定する。
+支援技術などの未確認項目は該当 ID で理由を残し、全件の合否と併記する。
 
 ## 設計原則
 
