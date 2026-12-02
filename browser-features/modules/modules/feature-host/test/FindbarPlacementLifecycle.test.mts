@@ -17,9 +17,10 @@ import {
   testId,
 } from "./M3cSignedExecutionAcceptance.test.mts";
 
-const { createFeatureHostForTests } = ChromeUtils.importESModule(
-  "resource://noraneko/modules/feature-host/FeatureHost.sys.mjs",
-) as typeof import("../FeatureHost.sys.mts");
+const { createFeatureHostForTests, m0PayloadEvaluationsForTests } = ChromeUtils
+  .importESModule(
+    "resource://noraneko/modules/feature-host/FeatureHost.sys.mjs",
+  ) as typeof import("../FeatureHost.sys.mts");
 const {
   FINDBAR_PLACEMENT_DEFINITION,
   observeFindbarPlacement,
@@ -416,6 +417,97 @@ async function testSignedPlacementLifecycle(): Promise<void> {
   }
 }
 
+async function testCorruptJournalReopen(): Promise<void> {
+  const normal = await openWindow(false);
+  const options = { onlyWindowsForTests: [normal] };
+  const values: (FindbarPlacement | null)[] = [];
+  let unsubscribe: (() => void) | undefined;
+  let session:
+    | Awaited<ReturnType<typeof createFeatureHostForTests>>
+    | undefined;
+  let reopened: typeof session;
+  try {
+    unsubscribe = observeFindbarPlacement(
+      normal,
+      (value) => values.push(value),
+    );
+    session = await createFeatureHostForTests(
+      FINDBAR_PLACEMENT_DEFINITION,
+      true,
+      undefined,
+      false,
+      options,
+    );
+    assertEquals(values.at(-1), "top", "the healthy host owns the test window");
+    const stopped = await session.shutdownForRestartForTests();
+    assert(!stopped.timedOut && !stopped.errors.length, "healthy host stops");
+    assertEquals(values.at(-1), null, "shutdown releases placement");
+
+    const journal = PathUtils.join(session.root, "state.json");
+    const record = await IOUtils.readJSON(journal) as Record<string, unknown>;
+    const { featureId, fixtures } = FINDBAR_PLACEMENT_DEFINITION;
+    assertEquals(record.featureId, featureId, "persisted findbar journal");
+    assertEquals(record.selectedDigest, fixtures.v1.digest, "persisted v1");
+    // Keep the real journal intact except for the selected version/digest pair.
+    const corrupt = JSON.stringify({
+      ...record,
+      selectedDigest: fixtures.v2.digest,
+    });
+    await IOUtils.write(journal, new TextEncoder().encode(corrupt));
+    const evaluations = m0PayloadEvaluationsForTests();
+    const publications = values.length;
+    let error = "";
+    try {
+      reopened = await createFeatureHostForTests(
+        FINDBAR_PLACEMENT_DEFINITION,
+        true,
+        session.root,
+        true,
+        options,
+      );
+    } catch (cause) {
+      error = String(cause);
+    }
+    assert(
+      error.includes("invalid M0 state record"),
+      "reopen rejects the mismatched digest",
+    );
+    assertEquals(
+      m0PayloadEvaluationsForTests(),
+      evaluations,
+      "rejection evaluates no package",
+    );
+    assertEquals(
+      values.length,
+      publications,
+      "rejection never publishes a placement",
+    );
+    assertEquals(
+      new TextDecoder().decode(await IOUtils.read(journal)),
+      corrupt,
+      "reopen preserves the corrupt evidence",
+    );
+    const release = publishFindbarPlacement(normal, "browser-default");
+    try {
+      assertEquals(
+        values.at(-1),
+        "browser-default",
+        "the window is available to a new owner",
+      );
+    } finally {
+      release();
+    }
+  } finally {
+    try {
+      await reopened?.cleanup();
+      await session?.cleanup();
+    } finally {
+      unsubscribe?.();
+      normal.close();
+    }
+  }
+}
+
 async function testWrongOwner(): Promise<void> {
   let message = "";
   let session:
@@ -448,6 +540,10 @@ await runTests("FindbarPlacementLifecycle.test.mts", [
   {
     name: "pinned placement lifecycle owns only eligible windows",
     fn: testPlacementLifecycle,
+  },
+  {
+    name: "corrupt findbar journal prevents evaluation and window ownership",
+    fn: testCorruptJournalReopen,
   },
   {
     name: "findbar capability is reserved for its feature",
