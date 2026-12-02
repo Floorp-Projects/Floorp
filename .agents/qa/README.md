@@ -74,6 +74,7 @@ matrix に追加し、該当するテスト名と実行ログを残す。
 実行結果の `summary.json` には `area`、対象ソースの `sourceCommit`（40 桁）、
 実ブラウザーの `buildId`、起動した機能を確認した `featureCheckEvidence`（`evidence/` 配下のファイル）、
 5 種類すべての判定件数を含む `counts` を記録する。
+ビルドを起動できず全件 blocked の場合は `buildId` を `null` として、起動を試みた証跡を指定する。
 Python 3.10 以降と PyYAML 6 を使い、リポジトリのルートで次を実行する。
 
 ```sh

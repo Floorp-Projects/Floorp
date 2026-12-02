@@ -33,6 +33,10 @@ matrix が無い領域を指定されたら、未実装としてユーザーに�
 4. 各 subagent の報告を集約する:
    - `_dist/qa-results/<run>/` の verdicts.jsonl / report.md / summary.json を確認
    - 報告と実ファイルの整合をスポットチェックする(pass 主張の証跡が存在するか)
+   - `feature-host` では、対象ソースの完全なコミット ID を指定し、次のコマンドで要求した範囲を照合する。
+     `python3 -B .agents/qa/tools/verify-run.py .agents/qa/matrix/feature-host.yaml "$run_dir" --scope "$scope" --expect-source "$tested_commit"`。
+     証跡の不備は修正・再実施し、未合格の項目は ID と理由を報告する。全件実施時には
+     `--require-pass P0` でも検算して、P0 の判定と全件の判定を両方記載する。
 5. 統合レポートをローカルに保存する。ユーザーが Discord への投稿と宛先を明示的に許可した場合に限り、
    本文と添付を確認して実 URL・トークン・ユーザーデータを除き、許可されたチャンネルに投稿する。
 

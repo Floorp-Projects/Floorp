@@ -89,6 +89,26 @@ class VerifyRunTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "counts"):
             self.verify()
 
+    def test_selected_ids_do_not_count_as_full_coverage(self):
+        self.matrix_data["items"].append(dict(self.case, id="FH-02"))
+        self.write_matrix()
+        self.assertEqual(self.verify(scope="FH-01")[1], [])
+        with self.assertRaisesRegex(ValueError, "missing verdicts"):
+            self.verify()
+        for scope in ("FH-01,FH-01", "FH-03"):
+            with self.subTest(scope=scope), self.assertRaisesRegex(ValueError, "selection"):
+                self.verify(scope=scope)
+
+    def test_unavailable_build_can_only_produce_a_blocked_run(self):
+        self.summary["buildId"] = None
+        self.write_summary()
+        with self.assertRaisesRegex(ValueError, "buildId"):
+            self.verify()
+        self.write_rows(dict(self.row, verdict="blocked", notes="no matching build"))
+        self.counts.update({"pass": 0, "blocked": 1})
+        self.write_summary()
+        self.assertEqual(self.verify()[1], ["FH-01 blocked"])
+
     def test_manual_and_blocker_verdicts_stay_visible(self):
         self.case["priority"] = "P1"
         self.write_matrix()

@@ -119,7 +119,10 @@ mkdir -p "$run_dir/evidence"
 ## 所見(release-blocker 候補に関わる発見を最上位に)
 ```
 
-`summary.json` に集計を書く。最終出力(親エージェントへの報告)は:
+`summary.json` に集計を書く。`feature-host` では
+[`qa/README.md` の合格判定](../../qa/README.md#featurehost-の合格判定) に沿って
+対象ソース、実測した BuildID、起動確認の証跡、全判定の件数を記録する。
+最終出力(親エージェントへの報告)は:
 
 - 集計サマリ
 - fail/blocked 項目の ID と1行理由

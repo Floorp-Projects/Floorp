@@ -91,7 +91,13 @@ def matrix_items(matrix_path, scope):
         for flag in ("blocker", "privacy", "security"):
             require(flag not in row or type(row[flag]) is bool, f"{key}: invalid {flag} flag")
         items[key] = row
-    selected = {k: v for k, v in items.items() if scope == "all" or v["priority"] <= scope}
+    if scope in ("all", "P0", "P1"):
+        selected = {k: v for k, v in items.items() if scope == "all" or v["priority"] <= scope}
+    else:
+        ids = scope.split(",")
+        require(len(ids) == len(set(ids)) and all(key in items for key in ids),
+                f"unknown or duplicate selection: {scope}")
+        selected = {key: items[key] for key in ids}
     require(selected, f"empty selection: {scope}")
     return selected
 
@@ -106,7 +112,6 @@ def verify_run(matrix_path, run, scope="all", require_pass="all", expect_source=
     require(isinstance(source, str) and re.fullmatch(r"[0-9a-f]{40}", source),
             "missing or invalid sourceCommit")
     require(expect_source is None or source == expect_source, "sourceCommit differs from requested revision")
-    require(has_text(summary.get("buildId")), "missing buildId")
     check_evidence(run, summary.get("featureCheckEvidence"))
     require(has_text((run / "report.md").read_text(encoding="utf-8")), "empty report.md")
 
@@ -140,6 +145,8 @@ def verify_run(matrix_path, run, scope="all", require_pass="all", expect_source=
         ):
             outstanding.append(f"{key} {verdict}")
     require(seen == items.keys(), f"missing verdicts: {', '.join(sorted(items.keys() - seen))}")
+    require(has_text(summary.get("buildId")) or ("buildId" in summary and summary["buildId"] is None
+            and counts["blocked"] == len(items)), "missing buildId for executed QA")
     reported = summary.get("counts")
     require(isinstance(reported, dict) and all(type(n) is int for n in reported.values())
             and reported == dict(counts), "summary counts differ from the ledger")
@@ -150,8 +157,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("matrix", type=Path)
     parser.add_argument("run", type=Path)
-    parser.add_argument("--scope", choices=("P0", "P1", "all"), default="all",
-                        help="items expected in the ledger (P1 includes P0)")
+    parser.add_argument("--scope", default="all",
+                        help="all, P0, P1 (includes P0), or comma-separated matrix IDs")
     parser.add_argument("--require-pass", choices=("P0", "all"), default="all",
                         help="P0 also requires all selected blocker items to pass")
     parser.add_argument("--expect-source", help="expected full Git commit of the source tested")
