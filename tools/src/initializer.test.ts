@@ -1879,7 +1879,10 @@ function writePreparedDebugTree(
     JSON.stringify(marker),
   );
   const floorpRoot = path.join(root, "floorp");
-  const modulesDir = path.join(floorpRoot, "modules");
+  const appRoot = marker.platform === "macos"
+    ? path.join(floorpRoot, "Floorp.app", "Contents", "Resources")
+    : floorpRoot;
+  const modulesDir = path.join(appRoot, "modules");
   Deno.mkdirSync(modulesDir, { recursive: true });
   Deno.writeTextFileSync(
     path.join(modulesDir, "AppConstants.sys.mjs"),
@@ -1891,10 +1894,6 @@ function writePreparedDebugTree(
 });
 `,
   );
-  const appRoot = marker.platform === "macos"
-    ? path.join(floorpRoot, "Floorp.app", "Contents", "Resources")
-    : floorpRoot;
-  Deno.mkdirSync(appRoot, { recursive: true });
   Deno.writeTextFileSync(
     path.join(appRoot, "application.ini"),
     `[App]
