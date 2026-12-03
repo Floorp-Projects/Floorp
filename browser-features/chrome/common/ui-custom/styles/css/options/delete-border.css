@@ -4,8 +4,10 @@
 
 /* Keep the rounded-page card on the element Gecko already clips. Painting
  * #tabbrowser-tabbox or #tabbrowser-tabpanels instead compounds translucent
- * chrome colors at the clipped corners. */
-.browserContainer {
+ * chrome colors at the clipped corners. Split-view panels keep Gecko's own
+ * per-panel card because their focus ring, footer, and clipping are designed
+ * around its smaller border and radius. */
+.browserSidebarContainer:not(.split-view-panel) > .browserContainer {
   --floorp-rounded-page-radius: 15px;
   --floorp-rounded-page-border-width: 5px;
 
@@ -17,7 +19,7 @@
   box-shadow: none !important;
 }
 
-.browserContainer > .browserStack > browser {
+.browserSidebarContainer:not(.split-view-panel) > .browserContainer > .browserStack > browser {
   border: 1px solid var(--chrome-content-separator-color);
   border-radius: calc(
     var(--floorp-rounded-page-radius) -
@@ -26,14 +28,14 @@
 }
 
 @media (-moz-platform: macos) {
-  .browserContainer {
+  .browserSidebarContainer:not(.split-view-panel) > .browserContainer {
     --content-scrollbar-inset-block: var(--floorp-rounded-page-radius) !important;
     --content-scrollbar-inset-inline-start: var(--floorp-rounded-page-radius) !important;
     --content-scrollbar-inset-inline-end: var(--floorp-rounded-page-radius) !important;
   }
 
-  :root[inDOMFullscreen] .browserContainer,
-  :root[inFullscreen]:not([macOSNativeFullscreen]) .browserContainer {
+  :root[inDOMFullscreen] .browserSidebarContainer:not(.split-view-panel) > .browserContainer,
+  :root[inFullscreen]:not([macOSNativeFullscreen]) .browserSidebarContainer:not(.split-view-panel) > .browserContainer {
     --content-scrollbar-inset-block: 0 !important;
     --content-scrollbar-inset-inline-start: 0 !important;
     --content-scrollbar-inset-inline-end: 0 !important;
@@ -49,14 +51,14 @@
   clip-path: inset(0px 0px 0px round 10px 0) !important;
 }
 
-:root[inDOMFullscreen] .browserContainer,
-:root[inFullscreen]:not([macOSNativeFullscreen]) .browserContainer {
+:root[inDOMFullscreen] .browserSidebarContainer:not(.split-view-panel) > .browserContainer,
+:root[inFullscreen]:not([macOSNativeFullscreen]) .browserSidebarContainer:not(.split-view-panel) > .browserContainer {
   border: none !important;
   border-radius: 0 !important;
 }
 
-:root[inDOMFullscreen] .browserContainer > .browserStack > browser,
-:root[inFullscreen]:not([macOSNativeFullscreen]) .browserContainer > .browserStack > browser {
+:root[inDOMFullscreen] .browserSidebarContainer:not(.split-view-panel) > .browserContainer > .browserStack > browser,
+:root[inFullscreen]:not([macOSNativeFullscreen]) .browserSidebarContainer:not(.split-view-panel) > .browserContainer > .browserStack > browser {
   border: none !important;
   border-radius: 0 !important;
 }
