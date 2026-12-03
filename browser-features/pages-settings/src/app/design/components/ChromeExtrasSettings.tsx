@@ -1,5 +1,5 @@
 import { Button } from "../../../../../../libs/ui/button.tsx";
-import { useEffect, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useRef, useState } from "react";
 import {
   Card,
   CardContent,
@@ -8,7 +8,7 @@ import {
 } from "@/components/common/card.tsx";
 import { Switch } from "@/components/common/switch.tsx";
 import { useTranslation } from "react-i18next";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import {
   Eye,
   EyeOff,
@@ -83,6 +83,18 @@ export function ChromeExtrasSettings({ onClose }: ChromeExtrasSettingsProps) {
       pendingSavesRef.current--;
       if (mountedRef.current) setSaving(pendingSavesRef.current > 0);
     });
+  };
+
+  const positionSettingsPath =
+    "/features/design?setting=position-hide-horizontal-tabbar";
+
+  const openPositionSettings = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (
+      event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey ||
+      event.altKey
+    ) return;
+    event.preventDefault();
+    navigate(positionSettingsPath);
   };
 
   const handleSettingChange = (
@@ -343,12 +355,13 @@ export function ChromeExtrasSettings({ onClose }: ChromeExtrasSettingsProps) {
                   className="text-sm text-muted-foreground"
                 >
                   {t("design.chrome-extras.hidden.tabbarNote")}{" "}
-                  <Link
-                    to="/features/design?setting=position-hide-horizontal-tabbar"
+                  <a
+                    href={`#${positionSettingsPath}`}
+                    onClick={openPositionSettings}
                     className="text-[var(--link-text-color)] hover:underline"
                   >
                     {t("design.chrome-extras.hidden.openTabPositionSettings")}
-                  </Link>
+                  </a>
                 </p>
               </div>
               <Switch
