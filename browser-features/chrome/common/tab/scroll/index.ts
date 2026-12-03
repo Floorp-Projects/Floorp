@@ -5,6 +5,11 @@
 
 import { config } from "#features-chrome/common/designs/configs.ts";
 import { createEffect } from "solid-js";
+import {
+  classifyTabScrollWheel,
+  emptyTabScrollWheelState,
+} from "./classifier.ts";
+import type { TabScrollWheelState } from "./types.ts";
 
 type XULTabElement = XULElement & {
   onwheel?: EventHandler;
@@ -13,16 +18,27 @@ type XULTabElement = XULElement & {
 };
 
 export class TabScroll {
+  private wheelState: TabScrollWheelState = emptyTabScrollWheelState();
+
   private handleOnWheel = (
     event: WheelEvent,
     tabBrowserTabs: XULTabElement,
   ) => {
     if (Services.prefs.getBoolPref("toolkit.tabbox.switchByScrolling")) {
-      const delta = event.deltaY || event.deltaX;
-      if ((delta > 0) !== config().tab.tabScroll.reverse) {
-        tabBrowserTabs?.advanceSelectedTab(1, config().tab.tabScroll.wrap);
-      } else {
-        tabBrowserTabs?.advanceSelectedTab(-1, config().tab.tabScroll.wrap);
+      const decision = classifyTabScrollWheel({
+        deltaMode: event.deltaMode,
+        deltaX: event.deltaX,
+        deltaY: event.deltaY,
+        timestamp: event.timeStamp,
+      }, this.wheelState);
+      this.wheelState = decision.state;
+
+      if (decision.shouldSwitch && decision.direction !== null) {
+        if ((decision.direction > 0) !== config().tab.tabScroll.reverse) {
+          tabBrowserTabs?.advanceSelectedTab(1, config().tab.tabScroll.wrap);
+        } else {
+          tabBrowserTabs?.advanceSelectedTab(-1, config().tab.tabScroll.wrap);
+        }
       }
       event.preventDefault();
       event.stopPropagation();

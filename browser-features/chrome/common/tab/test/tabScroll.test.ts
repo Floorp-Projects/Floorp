@@ -2,6 +2,19 @@
 // @colocated-env browser
 
 import { TabScroll } from "../scroll/index.ts";
+import {
+  classifyTabScrollWheel,
+  emptyTabScrollWheelState,
+} from "../scroll/classifier.ts";
+import {
+  TAB_SCROLL_CONTINUOUS_COOLDOWN_MS,
+  TAB_SCROLL_PIXEL_THRESHOLD,
+  TAB_SCROLL_STREAM_GAP_MS,
+  type TabScrollWheelInput,
+  type TabScrollWheelState,
+  WHEEL_DELTA_LINE,
+  WHEEL_DELTA_PIXEL,
+} from "../scroll/types.ts";
 import { config, setConfig } from "../../designs/configs.ts";
 import { createRoot } from "solid-js";
 import {
@@ -51,6 +64,244 @@ function withTabConfigPatch(
   }
 }
 
+function wheelInput(
+  deltaX: number,
+  deltaY: number,
+  timestamp: number,
+  deltaMode = WHEEL_DELTA_PIXEL,
+): TabScrollWheelInput {
+  return { deltaMode, deltaX, deltaY, timestamp };
+}
+
+function testWheelClassifierIgnoresZeroDelta(): void {
+  const state = emptyTabScrollWheelState();
+  const decision = classifyTabScrollWheel(wheelInput(0, 0, 0), state);
+  assertEquals(decision.shouldSwitch, false, "zero delta should not switch");
+  assertEquals(decision.reason, "zero-delta", "zero delta reason");
+  assertEquals(
+    decision.state.accumulatedDelta,
+    0,
+    "zero delta should not accumulate",
+  );
+}
+
+function testWheelClassifierKeepsDiscreteInputImmediate(): void {
+  let state: TabScrollWheelState = emptyTabScrollWheelState();
+  let decision = classifyTabScrollWheel(
+    wheelInput(1, 0, 0, WHEEL_DELTA_LINE),
+    state,
+  );
+  assertEquals(decision.shouldSwitch, true, "line input should switch");
+  assertEquals(decision.reason, "discrete-mode", "line input reason");
+
+  state = decision.state;
+  decision = classifyTabScrollWheel(
+    wheelInput(TAB_SCROLL_PIXEL_THRESHOLD, 0, 10),
+    state,
+  );
+  assertEquals(decision.shouldSwitch, true, "large pixel input should switch");
+  assertEquals(decision.reason, "discrete-pixel", "large pixel input reason");
+
+  state = decision.state;
+  decision = classifyTabScrollWheel(
+    wheelInput(TAB_SCROLL_PIXEL_THRESHOLD, 0, 20),
+    state,
+  );
+  assertEquals(
+    decision.shouldSwitch,
+    true,
+    "rapid large pixel input should not be cooled down",
+  );
+}
+
+function testWheelClassifierAccumulatesSmallPixelDeltas(): void {
+  const smallDelta = TAB_SCROLL_PIXEL_THRESHOLD / 4;
+  let state = emptyTabScrollWheelState();
+  const outcomes: boolean[] = [];
+
+  for (const timestamp of [0, 10, 20, 30]) {
+    const decision = classifyTabScrollWheel(
+      wheelInput(0, smallDelta, timestamp),
+      state,
+    );
+    outcomes.push(decision.shouldSwitch);
+    state = decision.state;
+  }
+
+  assertEquals(
+    outcomes.join(","),
+    "false,false,false,true",
+    "small pixel deltas should accumulate before switching",
+  );
+  assertEquals(
+    state.accumulatedDelta,
+    0,
+    "continuous trigger should reset accumulation",
+  );
+}
+
+function testWheelClassifierUsesSelectiveContinuousCooldown(): void {
+  const smallDelta = TAB_SCROLL_PIXEL_THRESHOLD / 4;
+  let state = emptyTabScrollWheelState();
+  let decision = classifyTabScrollWheel(wheelInput(0, smallDelta, 0), state);
+
+  for (const timestamp of [10, 20, 30]) {
+    decision = classifyTabScrollWheel(
+      wheelInput(0, smallDelta, timestamp),
+      decision.state,
+    );
+  }
+  assertEquals(decision.shouldSwitch, true, "setup should trigger once");
+  state = decision.state;
+
+  decision = classifyTabScrollWheel(
+    wheelInput(TAB_SCROLL_PIXEL_THRESHOLD, 0, 40),
+    state,
+  );
+  assertEquals(
+    decision.shouldSwitch,
+    true,
+    "large pixel input should bypass continuous cooldown",
+  );
+
+  state = emptyTabScrollWheelState();
+  for (const timestamp of [0, 10, 20, 30]) {
+    decision = classifyTabScrollWheel(
+      wheelInput(0, smallDelta, timestamp),
+      state,
+    );
+    state = decision.state;
+  }
+
+  for (const timestamp of [40, 50, 60]) {
+    decision = classifyTabScrollWheel(
+      wheelInput(0, smallDelta, timestamp),
+      state,
+    );
+    state = decision.state;
+    assertEquals(
+      decision.shouldSwitch,
+      false,
+      "continuous input below threshold should not switch during cooldown",
+    );
+  }
+
+  decision = classifyTabScrollWheel(wheelInput(0, smallDelta, 70), state);
+  assertEquals(
+    decision.shouldSwitch,
+    false,
+    "continuous input at threshold should wait for cooldown",
+  );
+  assertEquals(
+    decision.reason,
+    "continuous-cooldown",
+    "cooldown decision reason",
+  );
+
+  decision = classifyTabScrollWheel(
+    wheelInput(0, smallDelta, 30 + TAB_SCROLL_CONTINUOUS_COOLDOWN_MS),
+    decision.state,
+  );
+  assertEquals(
+    decision.shouldSwitch,
+    true,
+    "continuous input should switch after cooldown",
+  );
+}
+
+function testWheelClassifierResetsOnReversalAndStreamGap(): void {
+  const smallDelta = TAB_SCROLL_PIXEL_THRESHOLD / 4;
+  let state = emptyTabScrollWheelState();
+  let decision = classifyTabScrollWheel(wheelInput(0, smallDelta, 0), state);
+
+  for (const timestamp of [10, 20]) {
+    decision = classifyTabScrollWheel(
+      wheelInput(0, smallDelta, timestamp),
+      decision.state,
+    );
+  }
+  assertEquals(decision.shouldSwitch, false, "setup should not switch");
+
+  decision = classifyTabScrollWheel(
+    wheelInput(0, -smallDelta, 30),
+    decision.state,
+  );
+  assertEquals(
+    decision.shouldSwitch,
+    false,
+    "first reversed delta should not switch",
+  );
+  assertEquals(
+    decision.state.accumulatedDelta,
+    -smallDelta,
+    "reversal should restart accumulation",
+  );
+
+  for (const timestamp of [40, 50]) {
+    decision = classifyTabScrollWheel(
+      wheelInput(0, -smallDelta, timestamp),
+      decision.state,
+    );
+  }
+  assertEquals(
+    decision.shouldSwitch,
+    false,
+    "reversed stream should still be below threshold",
+  );
+  decision = classifyTabScrollWheel(
+    wheelInput(0, -smallDelta, 60),
+    decision.state,
+  );
+  assertEquals(
+    decision.shouldSwitch,
+    true,
+    "reversed stream should switch after reaching threshold",
+  );
+
+  state = emptyTabScrollWheelState();
+  for (const timestamp of [0, 10, 20]) {
+    decision = classifyTabScrollWheel(
+      wheelInput(0, smallDelta, timestamp),
+      state,
+    );
+    state = decision.state;
+  }
+  decision = classifyTabScrollWheel(
+    wheelInput(0, smallDelta, 20 + TAB_SCROLL_STREAM_GAP_MS + 1),
+    state,
+  );
+  assertEquals(
+    decision.shouldSwitch,
+    false,
+    "stream gap should reset accumulated delta",
+  );
+  assertEquals(
+    decision.state.accumulatedDelta,
+    smallDelta,
+    "stream gap should keep only the current delta",
+  );
+}
+
+function testWheelClassifierAccumulatesHorizontalPixelDeltas(): void {
+  const smallDelta = TAB_SCROLL_PIXEL_THRESHOLD / 4;
+  const state = emptyTabScrollWheelState();
+  let decision = classifyTabScrollWheel(wheelInput(smallDelta, 0, 0), state);
+
+  for (const timestamp of [10, 20, 30]) {
+    decision = classifyTabScrollWheel(
+      wheelInput(smallDelta, 0, timestamp),
+      decision.state,
+    );
+  }
+
+  assertEquals(
+    decision.shouldSwitch,
+    true,
+    "horizontal small pixel deltas should accumulate",
+  );
+  assertEquals(decision.direction, 1, "horizontal direction should be kept");
+}
+
 function testTabScrollWheelInput(): void {
   const browser = window.gBrowser;
   const originalTab = browser.selectedTab;
@@ -69,6 +320,7 @@ function testTabScrollWheelInput(): void {
           ["positive deltaY", middle, 0, 80, false, false, true, last],
           ["negative deltaY", middle, 0, -80, false, false, true, first],
           ["reverse", middle, 80, 0, true, false, true, first],
+          ["zero delta", middle, 0, 0, false, false, true, middle],
           ["no wrap", last, 80, 0, false, false, true, last],
           ["wrap", last, 80, 0, false, true, true, browser.visibleTabs[0]],
           ["disabled", middle, 80, 0, false, false, false, middle],
@@ -87,6 +339,7 @@ function testTabScrollWheelInput(): void {
           composed: true,
           deltaX,
           deltaY,
+          deltaMode: WHEEL_DELTA_LINE,
         });
         start.dispatchEvent(wheel);
         assert(browser.selectedTab === expected, `${label}: selected tab`);
@@ -97,6 +350,35 @@ function testTabScrollWheelInput(): void {
         );
       });
     }
+
+    withTabConfigPatch({ tabScrollEnabled: true }, () => {
+      Services.prefs.setBoolPref(pref, true);
+      browser.selectedTab = middle;
+      const smallDelta = TAB_SCROLL_PIXEL_THRESHOLD / 4;
+      const dispatchSmallPixelWheel = (): void => {
+        const wheel = new WheelEvent("wheel", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          deltaY: smallDelta,
+          deltaMode: WHEEL_DELTA_PIXEL,
+        });
+        middle.dispatchEvent(wheel);
+      };
+
+      for (let index = 0; index < 3; index++) {
+        dispatchSmallPixelWheel();
+        assert(
+          browser.selectedTab === middle,
+          `small pixel stream should not switch on event ${index + 1}`,
+        );
+      }
+      dispatchSmallPixelWheel();
+      assert(
+        browser.selectedTab === last,
+        "small pixel stream should switch after reaching the threshold",
+      );
+    });
   } finally {
     Services.prefs.setBoolPref(pref, originalPref);
     browser.selectedTab = originalTab;
@@ -366,6 +648,30 @@ function testTabScrollHandlesAllConfigCombinations(): void {
 }
 
 const tests: TestCase[] = [
+  {
+    name: "wheel classifier ignores zero delta",
+    fn: testWheelClassifierIgnoresZeroDelta,
+  },
+  {
+    name: "wheel classifier keeps discrete input immediate",
+    fn: testWheelClassifierKeepsDiscreteInputImmediate,
+  },
+  {
+    name: "wheel classifier accumulates small pixel deltas",
+    fn: testWheelClassifierAccumulatesSmallPixelDeltas,
+  },
+  {
+    name: "wheel classifier uses selective continuous cooldown",
+    fn: testWheelClassifierUsesSelectiveContinuousCooldown,
+  },
+  {
+    name: "wheel classifier resets on reversal and stream gap",
+    fn: testWheelClassifierResetsOnReversalAndStreamGap,
+  },
+  {
+    name: "wheel classifier accumulates horizontal pixel deltas",
+    fn: testWheelClassifierAccumulatesHorizontalPixelDeltas,
+  },
   { name: "Tab strip wheel input switches tabs", fn: testTabScrollWheelInput },
   {
     name: "TabScroll class is defined and constructable",
