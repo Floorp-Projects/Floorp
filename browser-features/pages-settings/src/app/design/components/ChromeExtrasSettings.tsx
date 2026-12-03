@@ -8,7 +8,7 @@ import {
 } from "@/components/common/card.tsx";
 import { Switch } from "@/components/common/switch.tsx";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Eye,
   EyeOff,
@@ -333,12 +333,27 @@ export function ChromeExtrasSettings({ onClose }: ChromeExtrasSettingsProps) {
                   )}
               />
             </div>
-            <div className="flex items-center justify-between">
-              <label htmlFor="hidden-tabbar">
-                {t("design.chrome-extras.hidden.tabbar")}
-              </label>
+            <div className="flex items-center justify-between gap-4">
+              <div className="space-y-1">
+                <label htmlFor="hidden-tabbar">
+                  {t("design.chrome-extras.hidden.tabbar")}
+                </label>
+                <p
+                  id="hidden-tabbar-note"
+                  className="text-sm text-muted-foreground"
+                >
+                  {t("design.chrome-extras.hidden.tabbarNote")}{" "}
+                  <Link
+                    to="/features/design?setting=position-hide-horizontal-tabbar"
+                    className="text-[var(--link-text-color)] hover:underline"
+                  >
+                    {t("design.chrome-extras.hidden.openTabPositionSettings")}
+                  </Link>
+                </p>
+              </div>
               <Switch
                 id="hidden-tabbar"
+                aria-describedby="hidden-tabbar-note"
                 checked={settings.hiddenTabbar}
                 onChange={(e) =>
                   handleSettingChange("hiddenTabbar", e.target.checked)}
