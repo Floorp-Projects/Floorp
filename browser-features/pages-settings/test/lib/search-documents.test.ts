@@ -118,6 +118,15 @@ const tests: TestCase[] = [
         ]),
         "All three tab bar hiding destinations are indexed",
       );
+      const windowControlMatches = documents.filter((document) =>
+        document.id.startsWith("field:") &&
+        document.normalizedText.includes("window control buttons")
+      );
+      assertEquals(
+        windowControlMatches.length,
+        3,
+        "Window control button descriptions are searchable on each direct destination",
+      );
       assertEquals(
         new Set(documents.map((document) => document.id)).size,
         documents.length,
