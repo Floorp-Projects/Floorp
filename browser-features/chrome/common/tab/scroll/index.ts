@@ -29,6 +29,8 @@ export class TabScroll {
         deltaMode: event.deltaMode,
         deltaX: event.deltaX,
         deltaY: event.deltaY,
+        wheelDeltaX: event.wheelDeltaX,
+        wheelDeltaY: event.wheelDeltaY,
         timestamp: event.timeStamp,
       }, this.wheelState);
       this.wheelState = decision.state;
