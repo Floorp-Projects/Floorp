@@ -2,9 +2,41 @@
    - License, v. 2.0. If a copy of the MPL was not distributed with this
    - file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-.browserStack > * {
+/* Keep the rounded-page card on the element Gecko already clips. Painting
+ * #tabbrowser-tabbox or #tabbrowser-tabpanels instead compounds translucent
+ * chrome colors at the clipped corners. */
+.browserContainer {
+  --floorp-rounded-page-radius: 15px;
+  --floorp-rounded-page-border-width: 5px;
+
+  border: solid var(--floorp-rounded-page-border-width)
+    var(--panel-sidebar-background-color) !important;
+  border-block-start: none !important;
+  border-radius: var(--floorp-rounded-page-radius) !important;
+  overflow: clip;
+}
+
+.browserContainer > .browserStack > browser {
   border: 1px solid var(--chrome-content-separator-color);
-  border-radius: 15px;
+  border-radius: calc(
+    var(--floorp-rounded-page-radius) -
+    var(--floorp-rounded-page-border-width)
+  );
+}
+
+@media (-moz-platform: macos) {
+  .browserContainer {
+    --content-scrollbar-inset-block: var(--floorp-rounded-page-radius) !important;
+    --content-scrollbar-inset-inline-start: var(--floorp-rounded-page-radius) !important;
+    --content-scrollbar-inset-inline-end: var(--floorp-rounded-page-radius) !important;
+  }
+
+  :root[inDOMFullscreen] .browserContainer,
+  :root[inFullscreen]:not([macOSNativeFullscreen]) .browserContainer {
+    --content-scrollbar-inset-block: 0 !important;
+    --content-scrollbar-inset-inline-start: 0 !important;
+    --content-scrollbar-inset-inline-end: 0 !important;
+  }
 }
 
 #statuspanel {
@@ -16,67 +48,16 @@
   clip-path: inset(0px 0px 0px round 10px 0) !important;
 }
 
-.browserContainer {
-  border: solid 5px var(--panel-sidebar-background-color);
-  border-top: none;
-}
-
-#tabbrowser-tabpanels {
-  background: var(--panel-sidebar-background-color) !important;
-  background-color: var(--panel-sidebar-background-color) !important;
-}
-
-#appcontent[flex] {
-  background: var(--panel-sidebar-background-color) !important;
-  background-color: var(--panel-sidebar-background-color) !important;
-}
-
-:root[inDOMFullscreen] :is(.browserContainer),
-:root[inFullscreen]:not([macOSNativeFullscreen]) :is(.browserContainer) {
-  border: none !important;
-}
-
-:root[inDOMFullscreen] :is(.browserContainer) > .browserStack > *,
-:root[inFullscreen]:not([macOSNativeFullscreen])
-  :is(.browserContainer)
-  > .browserStack
-  > * {
+:root[inDOMFullscreen] .browserContainer,
+:root[inFullscreen]:not([macOSNativeFullscreen]) .browserContainer {
   border: none !important;
   border-radius: 0 !important;
 }
 
-:root[inFullscreen]:not([macOSNativeFullscreen]) #tabbrowser-tabbox[flex],
-:root[inFullscreen]:not([macOSNativeFullscreen]) #tabbrowser-tabpanels[flex] {
-  clip-path: inset(0px 0px 0px round 0 0) !important;
-  border-radius: 0 !important;
+:root[inDOMFullscreen] .browserContainer > .browserStack > browser,
+:root[inFullscreen]:not([macOSNativeFullscreen]) .browserContainer > .browserStack > browser {
   border: none !important;
-}
-
-#tabbrowser-tabpanels[flex] {
-  background: var(--panel-sidebar-background-color) !important;
-  background-color: var(--panel-sidebar-background-color) !important;
-}
-
-:root[lwt-default-theme-in-dark-mode="true"] #tabbrowser-tabpanels,
-:root[style*="--lwt-accent-color: rgb(28, 27, 34)"]
-  #tabbrowser-tabpanels[flex] {
-  background: var(--panel-sidebar-background-color) !important;
-  background-color: var(--panel-sidebar-background-color) !important;
-}
-
-#tabbrowser-tabbox[flex],
-#tabbrowser-tabpanels,
-browser[type="content-primary"],
-browser[type="content"] > html {
-  background: var(--panel-sidebar-background-color) !important;
-  background-color: var(--panel-sidebar-background-color) !important;
-  border-radius: 15px !important;
-  overflow: clip;
-}
-
-#tabbrowser-tabbox {
-  background: var(--panel-sidebar-background-color) !important;
-  background-color: var(--panel-sidebar-background-color) !important;
+  border-radius: 0 !important;
 }
 
 #navigator-toolbox {
