@@ -53,6 +53,7 @@ function testModernContainerCardRulesExist(): void {
       "border-radius: var(--floorp-rounded-page-radius) !important;",
       "border: solid var(--floorp-rounded-page-border-width)",
       "overflow: clip;",
+      "box-shadow: none !important;",
       ".browserContainer > .browserStack > browser",
     ]
   ) {
@@ -108,6 +109,11 @@ function testComputedStylesUseContainerOnly(): void {
       containerStyle.getPropertyValue("overflow"),
       "clip",
       "the modern content container must clip descendants",
+    );
+    assertEquals(
+      containerStyle.getPropertyValue("box-shadow"),
+      "none",
+      "the rounded card must not cast the upstream content-area shadow into the sidebar",
     );
     assertEquals(
       containerStyle.getPropertyValue("border-top-width"),

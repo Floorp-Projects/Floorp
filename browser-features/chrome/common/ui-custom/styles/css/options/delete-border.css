@@ -14,6 +14,7 @@
   border-block-start: none !important;
   border-radius: var(--floorp-rounded-page-radius) !important;
   overflow: clip;
+  box-shadow: none !important;
 }
 
 .browserContainer > .browserStack > browser {
