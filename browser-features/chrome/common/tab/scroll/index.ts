@@ -32,6 +32,8 @@ export class TabScroll {
         wheelDeltaX: event.wheelDeltaX,
         wheelDeltaY: event.wheelDeltaY,
         timestamp: event.timeStamp,
+        isTrusted: event.isTrusted,
+        os: Services.appinfo.OS,
       }, this.wheelState);
       this.wheelState = decision.state;
 

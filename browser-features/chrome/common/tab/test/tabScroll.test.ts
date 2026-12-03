@@ -72,6 +72,8 @@ function wheelInput(
   deltaMode = WHEEL_DELTA_PIXEL,
   wheelDeltaY = 0,
   wheelDeltaX = 0,
+  isTrusted = true,
+  os = "Linux",
 ): TabScrollWheelInput {
   return {
     deltaMode,
@@ -80,6 +82,8 @@ function wheelInput(
     wheelDeltaX,
     wheelDeltaY,
     timestamp,
+    isTrusted,
+    os,
   };
 }
 
@@ -185,6 +189,23 @@ function testWheelClassifierAccumulatesSmallLineDeltas(): void {
     outcomes.join(","),
     "false,false,false,true",
     "small native line ticks should accumulate before switching",
+  );
+
+  state = emptyTabScrollWheelState();
+  outcomes = [];
+  for (const timestamp of [0, 10, 20]) {
+    const decision = classifyTabScrollWheel(
+      wheelInput(0, 1, timestamp, WHEEL_DELTA_LINE, -40),
+      state,
+    );
+    outcomes.push(decision.shouldSwitch);
+    state = decision.state;
+  }
+
+  assertEquals(
+    outcomes.join(","),
+    "false,false,true",
+    "whole line deltas with fractional native ticks should still accumulate",
   );
 
   state = emptyTabScrollWheelState();
@@ -392,6 +413,65 @@ function testWheelClassifierAccumulatesHorizontalPixelDeltas(): void {
     "horizontal small pixel deltas should accumulate",
   );
   assertEquals(decision.direction, 1, "horizontal direction should be kept");
+}
+
+function testWheelClassifierKeepsUntickedLineDeltaDiscrete(): void {
+  let state = emptyTabScrollWheelState();
+
+  for (const timestamp of [0, 450, 900]) {
+    const decision = classifyTabScrollWheel(
+      wheelInput(0, 1, timestamp, WHEEL_DELTA_LINE, -54, 0, true, "Darwin"),
+      state,
+    );
+    assertEquals(
+      decision.shouldSwitch,
+      true,
+      "integer line input should switch even with a synthesized wheel delta",
+    );
+    state = decision.state;
+  }
+
+  const untrustedDecision = classifyTabScrollWheel(
+    wheelInput(0, 1, 0, WHEEL_DELTA_LINE, -54, 0, false),
+    emptyTabScrollWheelState(),
+  );
+  assertEquals(
+    untrustedDecision.shouldSwitch,
+    true,
+    "untrusted line input should use its line delta rather than a synthetic wheel delta",
+  );
+}
+
+function testWheelClassifierUsesSelectedAxisForLineInput(): void {
+  const state = emptyTabScrollWheelState();
+  let decision = classifyTabScrollWheel(
+    wheelInput(0.9, 0.015, 0, WHEEL_DELTA_LINE, 0, -36),
+    state,
+  );
+
+  for (const timestamp of [10, 20, 30]) {
+    decision = classifyTabScrollWheel(
+      wheelInput(0.9, 0.015, timestamp, WHEEL_DELTA_LINE, 0, -36),
+      decision.state,
+    );
+  }
+
+  assertEquals(
+    decision.shouldSwitch,
+    false,
+    "the unselected horizontal axis should not trigger vertical tab switching",
+  );
+  assertEquals(decision.direction, 1, "vertical direction should be kept");
+
+  decision = classifyTabScrollWheel(
+    wheelInput(0.75, 0, 40, WHEEL_DELTA_LINE, 0, -30),
+    emptyTabScrollWheelState(),
+  );
+  assertEquals(
+    decision.state.accumulatedDelta,
+    0.25,
+    "horizontal line input should use horizontal native ticks",
+  );
 }
 
 function testTabScrollWheelInput(): void {
@@ -767,6 +847,14 @@ const tests: TestCase[] = [
   {
     name: "wheel classifier accumulates horizontal pixel deltas",
     fn: testWheelClassifierAccumulatesHorizontalPixelDeltas,
+  },
+  {
+    name: "wheel classifier keeps unticked line deltas discrete",
+    fn: testWheelClassifierKeepsUntickedLineDeltaDiscrete,
+  },
+  {
+    name: "wheel classifier uses selected axis for line input",
+    fn: testWheelClassifierUsesSelectedAxisForLineInput,
   },
   { name: "Tab strip wheel input switches tabs", fn: testTabScrollWheelInput },
   {

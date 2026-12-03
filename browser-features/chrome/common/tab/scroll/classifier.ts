@@ -52,19 +52,34 @@ function continuingStream(
   return copyState(state);
 }
 
+function dominantDeltas(input: TabScrollWheelInput): {
+  delta: number;
+  legacyWheelDelta: number;
+} {
+  return input.deltaY !== 0
+    ? { delta: input.deltaY, legacyWheelDelta: input.wheelDeltaY }
+    : { delta: input.deltaX, legacyWheelDelta: input.wheelDeltaX };
+}
+
+function shouldUseLegacyLineTicks(input: TabScrollWheelInput): boolean {
+  return input.isTrusted && input.os !== "Darwin";
+}
+
 function normalizedDelta(
   input: TabScrollWheelInput,
   direction: TabScrollWheelDirection,
 ): number {
-  // Legacy wheelDelta can preserve native wheel ticks even when line deltas
-  // are scaled. It is zero when the platform or event has no tick information.
-  if (input.deltaMode === WHEEL_DELTA_LINE) {
-    const legacyWheelDelta = input.wheelDeltaY || input.wheelDeltaX;
-    if (legacyWheelDelta !== 0) {
-      return direction * Math.abs(legacyWheelDelta) / WHEEL_DELTA_PER_TICK;
-    }
+  const { delta, legacyWheelDelta } = dominantDeltas(input);
+  // Legacy wheelDelta preserves fractional ticks on trusted Windows/GTK input,
+  // but macOS and untrusted events can synthesize it from pixels instead.
+  if (
+    input.deltaMode === WHEEL_DELTA_LINE &&
+    shouldUseLegacyLineTicks(input) &&
+    legacyWheelDelta !== 0
+  ) {
+    return direction * Math.abs(legacyWheelDelta) / WHEEL_DELTA_PER_TICK;
   }
-  return input.deltaY || input.deltaX;
+  return delta;
 }
 
 function continuousThreshold(input: TabScrollWheelInput): number {
@@ -96,7 +111,7 @@ export function classifyTabScrollWheel(
   input: TabScrollWheelInput,
   previousState: TabScrollWheelState,
 ): TabScrollWheelDecision {
-  const delta = input.deltaY || input.deltaX;
+  const { delta } = dominantDeltas(input);
   if (delta === 0) {
     return {
       shouldSwitch: false,

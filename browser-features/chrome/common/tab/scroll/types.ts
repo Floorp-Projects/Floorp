@@ -25,6 +25,8 @@ export interface TabScrollWheelInput {
   wheelDeltaX: number;
   wheelDeltaY: number;
   timestamp: number;
+  isTrusted: boolean;
+  os: string;
 }
 
 export interface TabScrollWheelState {
