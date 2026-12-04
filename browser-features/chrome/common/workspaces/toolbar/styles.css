@@ -275,7 +275,11 @@
   position: relative;
 
   &:hover {
-    background-color: unset !important;
+    background-color: var(--toolbarbutton-hover-background) !important;
+  }
+
+  &:hover:active {
+    background-color: var(--toolbarbutton-active-background) !important;
   }
 
   &[data-selected="true"] {
