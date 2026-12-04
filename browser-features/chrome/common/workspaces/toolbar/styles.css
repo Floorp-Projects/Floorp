@@ -262,7 +262,6 @@
   list-style-image: url("chrome://branding/content/icon32.png");
   border-radius: var(--tab-border-radius);
   margin: 0 !important;
-  margin-right: 5px !important;
   width: -moz-available;
   min-height: 52px;
   max-height: 52px;
