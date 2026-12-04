@@ -263,7 +263,7 @@
 
 /* Separator */
 #workspacesPopupSeparator {
-  margin: 0px !important;
+  margin: 5px 0px !important;
 }
 
 /* Select Workspace buttons */
@@ -375,8 +375,8 @@
 /* open workspace manager button */
 #workspacesManageworkspacesServicesButton {
   list-style-image: url("chrome://global/skin/icons/settings.svg");
-  height: 52px;
-  width: 52px;
+  height: 35px;
+  width: 35px;
 
   & > .toolbarbutton-icon {
     background-color: unset !important;
@@ -389,8 +389,8 @@
 
 .workspaceRestoreToggle {
   list-style-image: url("chrome://global/skin/icons/folder.svg");
-  height: 52px;
-  width: 52px;
+  height: 35px;
+  width: 35px;
 
   & > .toolbarbutton-icon {
     background-color: unset !important;
@@ -529,7 +529,7 @@
   border-radius: var(--panel-menuitem-border-radius, 4px) !important;
   border-left: 3px solid transparent;
   box-sizing: border-box;
-  height: 52px;
+  height: 35px;
 
   &:hover {
     background-color: var(--toolbarbutton-hover-background) !important;
