@@ -88,7 +88,7 @@ async function fixture() {
   const guard = between(
     source,
     "    const state = operation &&",
-    "    Services.clearData.deleteDataFromOriginAttributesPattern",
+    "    const deletedOutput =",
   );
   const listeners = new Map<string, (detail: Notification) => void>();
   const notifications: { topic: string; detail: Notification }[] = [];
@@ -131,6 +131,9 @@ async function fixture() {
   )(services, { error() {} }) as Service;
   Object.assign(service, {
     ensureDataReady() {},
+    _containerId(id: number) {
+      return Number.isInteger(id) && id >= 0 && id <= 0xffffffff ? id : null;
+    },
     getPublicIdentityFromId(id: number) {
       return identities.has(id) ? { userContextId: id } : undefined;
     },
