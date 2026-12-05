@@ -68,21 +68,38 @@ async function testNativeSplitterPersistence(): Promise<void> {
         gridRowRatio: 0.5,
       });
 
-    save(0.2);
-    root.style.setProperty("max-width", "500px");
+    // A max-width caps the pane area without enlarging a narrow window.
+    // Choose a ratio whose requested width crosses the minimum in this viewport.
+    const minPaneWidth = 140;
+    root.style.setProperty("max-width", "800px");
+    const wideWidth = totalWidth();
+    root.style.setProperty("max-width", `${Math.floor(wideWidth * 0.75)}px`);
+    const narrowWidth = totalWidth();
+    assert(
+      narrowWidth >= 2 * minPaneWidth && wideWidth - narrowWidth > 20,
+      "the test can fit two minimum-width panes and widen their container",
+    );
+    const savedRatio = 2 * minPaneWidth / (narrowWidth + wideWidth);
+    save(savedRatio);
     updateHandles(ids, "horizontal");
-    assertEquals(left.getAttribute("width"), "140", "narrow restore clamps");
+    assertEquals(
+      left.getAttribute("width"),
+      String(minPaneWidth),
+      "narrow restore clamps",
+    );
     await new Promise((resolve) => setTimeout(resolve, 350));
     assertEquals(
       getPersistedGroupPaneSizes(groupId)?.flexRatios[0],
-      0.2,
+      savedRatio,
       "restoring a clamped width leaves the stored ratio intact",
     );
 
     root.style.setProperty("max-width", "800px");
     updateHandles(ids, "horizontal");
+    const widerRestoredWidth = Number(left.getAttribute("width"));
     assert(
-      Number(left.getAttribute("width")) > 140,
+      widerRestoredWidth > minPaneWidth &&
+        Math.abs(widerRestoredWidth - totalWidth() * savedRatio) <= 1,
       "wider restore uses saved ratio",
     );
     const resizedWidth = Math.round(totalWidth() * 0.65);
