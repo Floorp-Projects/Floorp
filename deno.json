@@ -3,12 +3,6 @@
   "links": [
     "libs/@types/gecko"
   ],
-  "workspace": [
-    "./libs/*",
-    "./browser-features/*",
-    "./bridge/*",
-    "./i18n"
-  ],
   "imports": {
     "@std/cli": "jsr:@std/cli@^1.0.25",
     "@std/encoding": "jsr:@std/encoding@^1.0.10",
@@ -95,5 +89,5 @@
     "test:os-api:effects": "deno run -A tools/os-test/test-enhanced-effects.ts",
     "test:integration": "deno task test && deno task test:os-api --quick"
   },
-  "nodeModulesDir": "manual"
+  "nodeModulesDir": "none"
 }

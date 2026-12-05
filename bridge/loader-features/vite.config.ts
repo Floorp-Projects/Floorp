@@ -119,8 +119,6 @@ export default defineConfig({
   },
 
   plugins: [
-    // deno(),
-
     swc.vite({
       exclude: ["*solid-xul*", "*solid-js*", REACT_UI_PATH],
       jsc: {
@@ -256,7 +254,7 @@ export default defineConfig({
       "solid-js/html",
       "solid-js/h",
     ],
-    preserveSymlinks: true,
+    preserveSymlinks: false,
     alias: [
       { find: "@chakra-ui/react", replacement: chakraReactDir },
       { find: "@emotion/react", replacement: emotionReactDir },
