@@ -4,13 +4,13 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { createEffect, createRoot, getOwner, runWithOwner } from "solid-js";
-import { isFloatingDragging } from "../data/data";
+import { isFloatingDragging, isPanelSidebarResizing } from "../data/data";
 
 export function BrowserBox() {
   const owner = getOwner?.();
   const exec = () =>
     createEffect(() => {
-      if (isFloatingDragging()) {
+      if (isFloatingDragging() || isPanelSidebarResizing()) {
         document
           ?.getElementById("panel-sidebar-browser-box-wrapper")
           ?.classList.add("warp");
