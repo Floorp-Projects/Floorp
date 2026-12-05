@@ -69,7 +69,11 @@ export async function runAllTests(): Promise<void> {
           restoredTab.removeAttribute(WORKSPACE_TAB_ATTRIBUTION_ID);
 
           win.gBrowser.showTab(restoredTab);
-          assertEquals(win.gBrowser.selectedTab, selectedTab);
+          assertEquals(
+            win.gBrowser.selectedTab,
+            selectedTab,
+            "revealing a background tab keeps the selected tab",
+          );
           workspaces.changeWorkspace(secondWorkspace);
 
           assertEquals(
@@ -77,7 +81,10 @@ export async function runAllTests(): Promise<void> {
             firstWorkspace,
             "the revealed tab belongs to the workspace where it was shown",
           );
-          assert(restoredTab.hasAttribute("hidden"));
+          assert(
+            restoredTab.hasAttribute("hidden"),
+            "the revealed tab is hidden when a different workspace is active",
+          );
         }),
     },
     {
@@ -112,8 +119,10 @@ export async function runAllTests(): Promise<void> {
             ),
             "Firefox reveals both split tabs",
           );
+          const splitStyle = win.getComputedStyle(splitView);
+          assert(splitStyle, "the split view has a computed style");
           assert(
-            win.getComputedStyle(splitView).display !== "none",
+            splitStyle.display !== "none",
             "the split view is visible in the tab strip",
           );
         }),
