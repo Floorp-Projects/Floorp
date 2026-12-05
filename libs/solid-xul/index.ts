@@ -164,18 +164,29 @@ const _render = (
   let startMarker: Comment | undefined;
   let endMarker: Comment | undefined;
   let insertionMarker: Node | undefined = options?.marker;
-  if (options?.marker && node instanceof Node) {
+  if (
+    options?.marker &&
+    node instanceof Node &&
+    options.marker.parentNode === node
+  ) {
     startMarker = document.createComment("nora-render-start");
     endMarker = document.createComment("nora-render-end");
     node.insertBefore(startMarker, options.marker);
     node.insertBefore(endMarker, options.marker);
     insertionMarker = endMarker;
   }
-  const elem: unknown = insert(
-    node,
-    code(),
-    insertionMarker,
-  );
+  let elem: unknown;
+  try {
+    elem = insert(
+      node,
+      code(),
+      insertionMarker,
+    );
+  } catch (error) {
+    startMarker?.parentNode?.removeChild(startMarker);
+    endMarker?.parentNode?.removeChild(endMarker);
+    throw error;
+  }
   const disposer = onCleanup(() => {
     console.log("[nora@solid-xul] cleanup");
     if (startMarker && endMarker) {
