@@ -890,6 +890,114 @@ async function testFloatingEdgeResizePreservesClampedUnrelatedAxis(): Promise<
 }
 
 /**
+ * Verifies that a position saved for only one axis is restored without
+ * discarding the default position of the other axis.
+ */
+async function testFloatingPartiallySavedPositionRestoresIndependentAxes(): Promise<
+  void
+> {
+  await withPanel(async () => {
+    const resetPositions = () => {
+      setPanelSidebarConfig((config) => {
+        const next = {
+          ...config,
+          position_start: false,
+          floatingWidth: 400,
+          floatingHeight: 300,
+        };
+        delete next.floatingPositionLeft;
+        delete next.floatingPositionTop;
+        return next;
+      });
+    };
+    const restartFloating = async () => {
+      setIsFloating(false);
+      await nextFrame();
+      setIsFloating(true);
+      await nextFrame();
+    };
+    const visualLeft = () =>
+      Number.parseFloat(
+        element("panel-sidebar-box").style.getPropertyValue("left") || "0",
+      );
+    const visualTop = () =>
+      Number.parseFloat(
+        element("panel-sidebar-box").style.getPropertyValue("top") || "0",
+      );
+
+    resetPositions();
+    setIsFloating(true);
+    await nextFrame();
+    const defaultLeft = visualLeft();
+    const defaultTop = visualTop();
+
+    resizeFloatingHandle("floating-splitter-top", 0, -30);
+    const savedTop = panelSidebarConfig().floatingPositionTop;
+    assert(
+      savedTop !== undefined,
+      "top resize should save the vertical position",
+    );
+    assertEquals(
+      panelSidebarConfig().floatingPositionLeft,
+      undefined,
+      "top resize should not create a horizontal position",
+    );
+    assertApprox(
+      savedTop,
+      defaultTop - 30,
+      1,
+      "top resize should move the panel upward",
+    );
+    await restartFloating();
+    assertApprox(
+      visualTop(),
+      savedTop,
+      1,
+      "reopening should restore the saved vertical position",
+    );
+    assertApprox(
+      visualLeft(),
+      defaultLeft,
+      1,
+      "reopening should keep the default horizontal position",
+    );
+
+    resetPositions();
+    await restartFloating();
+    resizeFloatingHandle("floating-splitter-left", -40, 0);
+    const savedLeft = panelSidebarConfig().floatingPositionLeft;
+    assert(
+      savedLeft !== undefined,
+      "left resize should save the horizontal position",
+    );
+    assertEquals(
+      panelSidebarConfig().floatingPositionTop,
+      undefined,
+      "left resize should not create a vertical position",
+    );
+    assertApprox(
+      savedLeft,
+      defaultLeft - 40,
+      1,
+      "left resize should move the panel leftward",
+    );
+    await restartFloating();
+    assertApprox(
+      visualLeft(),
+      savedLeft,
+      1,
+      "reopening should restore the saved horizontal position",
+    );
+    assertApprox(
+      visualTop(),
+      defaultTop,
+      1,
+      "reopening should keep the default vertical position",
+    );
+  });
+}
+
+/**
  * Verifies that the right-side default position is recalculated from the
  * reopened panel width when the browser was resized while the panel was closed.
  */
@@ -1225,6 +1333,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "edge resize preserves the clamped unrelated stored axis",
       fn: testFloatingEdgeResizePreservesClampedUnrelatedAxis,
+    },
+    {
+      name: "partially saved floating position restores axes independently",
+      fn: testFloatingPartiallySavedPositionRestoresIndependentAxes,
     },
     {
       name:
