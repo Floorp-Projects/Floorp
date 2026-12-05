@@ -17,6 +17,7 @@ import { WebSiteBrowser } from "../browsers/web-site-browser.tsx";
 import {
   isFloating,
   isPanelSidebarHoverPreview,
+  isPanelSidebarVisible,
   panelSidebarConfig,
   panelSidebarData,
   selectedPanelId,
@@ -26,7 +27,10 @@ import {
   setSelectedPanelId,
 } from "../data/data.ts";
 import type { Panel } from "../utils/type.ts";
-import type { DownloadsProgressState } from "../utils/download-progress.ts";
+import {
+  type DownloadsProgressState,
+  isDownloadsStaticPanel,
+} from "../utils/download-progress.ts";
 import { createEffect } from "solid-js";
 import { getExtensionSidebarAction } from "../extension-panels.ts";
 import { WebsitePanel } from "../website-panel-window-parent.ts";
@@ -56,6 +60,22 @@ export class CPanelSidebar {
   ) {
     this.owner = getOwner();
     const exec = () => {
+      createEffect(() => {
+        // Embedded about:downloads does not receive visibility changes when
+        // the sidebar hides it. Unload it so Firefox clears download attention
+        // suppression instead of suppressing later completion notifications.
+        const visible = isPanelSidebarVisible();
+        const selectedId = selectedPanelId();
+        for (const panel of panelSidebarData()) {
+          if (
+            isDownloadsStaticPanel(panel) &&
+            (!visible || panel.id !== selectedId) &&
+            this.getBrowserElement(panel.id)
+          ) {
+            this.unloadPanel(panel.id);
+          }
+        }
+      });
       createEffect(() => {
         // Only clear selection marker from sidebar panels (not workspaces).
         const currentCheckedPanels = Array.from(
@@ -295,7 +315,9 @@ export class CPanelSidebar {
       browser.remove();
     }
 
-    setSelectedPanelId(null);
+    if (selectedPanelId() === panelId) {
+      setSelectedPanelId(null);
+    }
   }
 
   public mutePanel(panelId: string) {
