@@ -31,11 +31,11 @@ export function OverlaySplitter(props: { onResizeEnd: () => void }) {
     event.preventDefault();
     cancelResize?.();
     setIsPanelSidebarResizing(true);
-    const startX = event.clientX;
+    const startX = event.screenX;
     const startWidth = panel.getBoundingClientRect().width;
     const direction = panelSidebarConfig().position_start ? -1 : 1;
     const applyWidth = (move: MouseEvent): void => {
-      setWidth(startWidth + direction * (move.clientX - startX));
+      setWidth(startWidth + direction * (move.screenX - startX));
     };
     const finish = (): void => {
       document.removeEventListener("mousemove", applyWidth, true);
