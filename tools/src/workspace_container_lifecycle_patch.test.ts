@@ -82,13 +82,13 @@ async function fixture() {
   const preamble = between(
     source,
     "const floorpRemovalOperations",
-    "// Canonical container colors",
+    "const SAVE_DELAY_MS",
   );
   const methods = between(source, "  async prepareRemoval(", "  remove(");
   const guard = between(
     source,
-    "    const state = operation &&",
-    "    const deletedOutput =",
+    "    let normalizedUserContextId = userContextId;",
+    "      let remoteTabIds = new Set();",
   );
   const listeners = new Map<string, (detail: Notification) => void>();
   const notifications: { topic: string; detail: Notification }[] = [];

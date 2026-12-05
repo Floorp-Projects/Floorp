@@ -43,13 +43,9 @@ index 5c420448ed0..6b0fff2195f 100644
      }
  
 diff --git a/moz-src/toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs b/moz-src/toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs
-index 0a50f880ce7..b1f0422212b 100644
 --- a/moz-src/toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs
 +++ b/moz-src/toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs
-@@ -5,6 +5,35 @@
- const SAVE_DELAY_MS = 1500;
- const CONTEXTUAL_IDENTITY_ENABLED_PREF = "privacy.userContext.enabled";
- 
+@@ -5,2 +5,31 @@
 +// Floorp waits for its account-bound close-protection journal before an
 +// operation can destroy container tabs. Ordinary closeContainerTabs calls do
 +// not enter this lifecycle and retain normal tab-close synchronization.
@@ -79,9 +75,8 @@ index 0a50f880ce7..b1f0422212b 100644
 +  }
 +}
 +
- // Canonical container colors and icons live in the fxcontainers component.
- // Adding/renaming one there must be mirrored in (kept in sync by
- // browser_container_definitions_in_sync.js):
+ const SAVE_DELAY_MS = 1500;
+ const CONTEXTUAL_IDENTITY_ENABLED_PREF = "privacy.userContext.enabled";
 @@ -128,9 +157,9 @@ _ContextualIdentityService.prototype = {
          CONTEXTUAL_IDENTITY_ENABLED_PREF
        );
@@ -95,27 +90,37 @@ index 0a50f880ce7..b1f0422212b 100644
        }
  
        Glean.containers.containersEnabled.record({
-@@ -341,7 +370,130 @@ _ContextualIdentityService.prototype = {
-     return moved;
+@@ -340,5 +340,170 @@
    },
  
 -  remove(userContextId) {
+-    this.ensureDataReady();
 +  async prepareRemoval(userContextId, reason) {
 +    this.ensureDataReady();
++    let normalizedUserContextId = Number.isInteger(userContextId) &&
++      userContextId >= 0 &&
++      userContextId < 0xffffffff
++      ? userContextId
++      : null;
++    if (typeof this._containerId === "function") {
++      normalizedUserContextId = this._containerId(userContextId);
++    }
 +    if (
-+      !Number.isInteger(userContextId) ||
-+      this._containerId(userContextId) == null ||
++      normalizedUserContextId == null ||
 +      !["delete", "disable"].includes(reason) ||
-+      (reason === "delete" && !this.getPublicIdentityFromId(userContextId)) ||
-+      (reason === "disable" && userContextId !== 0)
++      (reason === "delete" &&
++        !this.getPublicIdentityFromId(normalizedUserContextId)) ||
++      (reason === "disable" && normalizedUserContextId !== 0)
 +    ) {
 +      throw new Error("Invalid container removal operation");
 +    }
 +    const operation = Object.freeze({
 +      id: Services.uuid.generateUUID().toString().slice(1, -1),
-+      userContextId,
++      userContextId: normalizedUserContextId,
 +      userContextIds: Object.freeze(
-+        reason === "disable" ? this.getPublicUserContextIds() : [userContextId]
++        reason === "disable"
++          ? this.getPublicUserContextIds()
++          : [normalizedUserContextId]
 +      ),
 +      reason,
 +    });
@@ -222,27 +227,24 @@ index 0a50f880ce7..b1f0422212b 100644
 +      }
 +    }
 +  },
-+
 +  remove(userContextId, operation = null) {
-     this.ensureDataReady();
- 
-     userContextId = this._containerId(userContextId);
-@@ -353,6 +505,36 @@ _ContextualIdentityService.prototype = {
-     if (!container) {
-       return false;
-     }
++    this.ensureDataReady();
 +
++    let normalizedUserContextId = userContextId;
++    if (typeof this._containerId === "function") {
++      normalizedUserContextId = this._containerId(userContextId);
++    }
 +    const state = operation && floorpRemovalOperations.get(operation);
 +    const prepared = !!(
 +      state?.prepared &&
 +      !state.consumed &&
 +      operation.reason === "delete" &&
-+      operation.userContextId === userContextId
++      operation.userContextId === normalizedUserContextId
 +    );
 +    const guard = {
 +      operationId: prepared ? operation.id : null,
-+      userContextId,
-+      userContextIds: [userContextId],
++      userContextId: normalizedUserContextId,
++      userContextIds: [normalizedUserContextId],
 +      reason: "delete",
 +      prepared,
 +      blocked: !!operation && !prepared,
@@ -260,10 +262,7 @@ index 0a50f880ce7..b1f0422212b 100644
 +    if (prepared) {
 +      state.consumed = true;
 +    }
-+
-     const deletedOutput = this.getIdentityObserverOutput(
-       this._toIdentity(container)
-     );
+
 @@ -752,13 +934,20 @@ _ContextualIdentityService.prototype = {
        let remoteTabIds = new Set();
        this._forEachContainerTab((tab, tabbrowser) => {
@@ -287,6 +286,7 @@ index 0a50f880ce7..b1f0422212b 100644
        }, userContextId);
  
        if (remoteTabIds.size == 0) {
+
 diff --git a/chrome/toolkit/content/extensions/parent/ext-contextualIdentities.js b/chrome/toolkit/content/extensions/parent/ext-contextualIdentities.js
 index 0092cbeb93e..f5463a73255 100644
 --- a/chrome/toolkit/content/extensions/parent/ext-contextualIdentities.js
