@@ -1,4 +1,4 @@
-# Firefox product cohort (nonrequired shadow)
+# Firefox product cohort
 
 This expands the Floorp product-side work beyond the first 17-case evidence
 contract. It records 289 original paths: 127 Tabs, 92 modern SessionStore, 70
@@ -32,10 +32,9 @@ profile/display, network and teardown safeguards; compare active native
 discovery to each planned batch; and keep original raw logs, actual process
 exits, settings and leak results. DEV, STG and compiled product are separate
 outcomes. Missing, inactive, unexpected, or unrun originals remain non-green;
-never replace them with a smaller cohort. An ordinary PR result must be observed
-before setting any required check. This changes no merge rule, public package,
-or acceptance threshold. The existing 17-case receipt verifier remains
-independent and cannot qualify this cohort.
+never replace them with a smaller cohort. Adding the check to branch protection
+requires a successful ordinary PR run. The existing 17-case receipt verifier
+remains independent and cannot qualify this cohort.
 
 Each job also emits the same invocation with stock `--dump-tests` for preflight.
 Call `validate_discovery(job, document)` on that JSON before launching the
@@ -45,11 +44,12 @@ this Runtime's original harness can remove the `disabled` entry when only one
 test matches. A preflight mismatch is evidence to record, not a reason to
 force-enable a test.
 
-## Shadow workflow
+## CI workflow
 
 `.github/workflows/firefox_product_gate.yml` runs check
-`firefox-product-cohort (linux-x86_64)` on pull requests to `main`. It is not
-required. Three jobs run in order, so no single job exceeds the hosted limit:
+`firefox-product-cohort (linux-x86_64)` on pull requests to `main`. The repository's
+branch protection controls whether a merge requires this check. Three jobs run
+in order, so no single job exceeds the hosted limit:
 
 1. `product runtime build (linux-x86_64)` builds the locked Runtime with its
    release mozconfig (non-PGO), then `mach package` and the stock `test_archive`
