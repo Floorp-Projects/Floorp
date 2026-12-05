@@ -82,13 +82,13 @@ async function fixture() {
   const preamble = between(
     source,
     "const floorpRemovalOperations",
-    "// Canonical container colors",
+    "const SAVE_DELAY_MS",
   );
   const methods = between(source, "  async prepareRemoval(", "  remove(");
   const guard = between(
     source,
-    "    const state = operation &&",
-    "    Services.clearData.deleteDataFromOriginAttributesPattern",
+    "    let normalizedUserContextId = userContextId;",
+    "      let remoteTabIds = new Set();",
   );
   const listeners = new Map<string, (detail: Notification) => void>();
   const notifications: { topic: string; detail: Notification }[] = [];
@@ -131,6 +131,9 @@ async function fixture() {
   )(services, { error() {} }) as Service;
   Object.assign(service, {
     ensureDataReady() {},
+    _containerId(id: number) {
+      return Number.isInteger(id) && id >= 0 && id <= 0xffffffff ? id : null;
+    },
     getPublicIdentityFromId(id: number) {
       return identities.has(id) ? { userContextId: id } : undefined;
     },

@@ -3,16 +3,16 @@
   "source": {
     "repository": "Floorp-Projects/Floorp-Runtime",
     "trackingRef": "nora-0.2.0",
-    "ref": "daily-1188",
-    "commit": "accff142bc844dc5b38c39cea2895e441f146031",
-    "tree": "aa40af9f73935f2774482cb8ca93670eb432cdab",
+    "ref": "daily-1212",
+    "commit": "f973a69fb0b48680d441d3e682580a905efee4ff",
+    "tree": "fed0d282a858ae9e42c6bbb27952ca7e6dab86d6",
     "release": {
-      "id": 457462766,
+      "id": 470553069,
       "immutable": false
     },
     "materials": {
       "count": 54,
-      "totalBytes": 218029,
+      "totalBytes": 215803,
       "entries": [
         {
           "path": "browser/base/content/test/browser-caps/browser.toml",
@@ -57,10 +57,10 @@
         {
           "path": "browser/base/content/test/browser-general/browser.toml",
           "role": "manifest",
-          "bytes": 13465,
+          "bytes": 13428,
           "mode": "100644",
-          "gitBlob": "d03be062fd935c8dd5ba499b1a02aef36bac32a4",
-          "sha256": "7e727e9673a8933eb29f633f5221d7c9b88416182bc1744439a83161eacba264"
+          "gitBlob": "84799419d111704a62917022c1da6de2997429cb",
+          "sha256": "a81cd946466f1011486943b689c01507d26483ec8fd2919496ef1f35ca206640"
         },
         {
           "path": "browser/base/content/test/browser-general/browser_bug479408_sample.html",
@@ -289,10 +289,10 @@
         {
           "path": "browser/components/customizableui/test/browser.toml",
           "role": "manifest",
-          "bytes": 10739,
+          "bytes": 10492,
           "mode": "100644",
-          "gitBlob": "0c6a04d9ae834ce93d5a93962cc7d458ea80d304",
-          "sha256": "722e72c6e41ef57e333a981f94e7992af2d4060328689142e2af7b3de3d136e8"
+          "gitBlob": "84a306a59c5f46c33b15cbd4a5ac62f48faf3b9d",
+          "sha256": "d4850c63bff6e63f87c6b3d83f69aa15be96f6ebb369189001d97858b5b9b160"
         },
         {
           "path": "browser/components/customizableui/test/browser_996364_registerArea_different_properties.js",
@@ -329,10 +329,10 @@
         {
           "path": "browser/components/tabbrowser/test/browser/tabs/browser.toml",
           "role": "manifest",
-          "bytes": 16140,
+          "bytes": 16211,
           "mode": "100644",
-          "gitBlob": "4ac2cc8af6c7159c169bf1e55d7b7f74be25bb52",
-          "sha256": "e91dc6eff4eb87c87db2252a5554f017fbfb39d762815498ab23e301f94757d3"
+          "gitBlob": "8804841741d55075a07071e61cde8c984f3c6bc3",
+          "sha256": "28b35a14ea6ed2fecf34811b7c65df0b96b494833e6ea1e1aed9fd5ef4266ebe"
         },
         {
           "path": "browser/components/tabbrowser/test/browser/tabs/browser_open_newtab_start_observer_notification.js",
@@ -385,10 +385,10 @@
         {
           "path": "browser/components/tabbrowser/test/browser/tabs/head.js",
           "role": "head-support",
-          "bytes": 14802,
+          "bytes": 14940,
           "mode": "100644",
-          "gitBlob": "c6b01118f8899b7567b1f57d39f38177f35b9281",
-          "sha256": "acec32eefad1ba8a91fa6bc826f57a62b1321aed41a941c36db91cb42c4a52a2"
+          "gitBlob": "74e68fdc81c65c98603286123f802cf14015f269",
+          "sha256": "935514ba91b05d035f9ce3942fee4961d4d56991ff92469c05461a6df04c0534"
         },
         {
           "path": "browser/components/tabbrowser/test/browser/tabs/helper_origin_attrs_testing.js",
@@ -417,18 +417,18 @@
         {
           "path": "browser/components/urlbar/tests/browser-UrlbarInput/head.js",
           "role": "head-support",
-          "bytes": 2939,
+          "bytes": 1315,
           "mode": "100644",
-          "gitBlob": "2e7804e1cd0fd0c44c1972a3146e2b2c95f81fc8",
-          "sha256": "e0f4020ed0c1cf3dc6780e656b644374f86a7b7db7f89a87dcb9c72fb8574ad0"
+          "gitBlob": "1bf74a354df92ed6ad12c716643cfc51da5ea133",
+          "sha256": "c68fdb0aa2359e042b54db78b8b8dbfb22430154435391c747fe415c9951adc8"
         },
         {
           "path": "browser/components/urlbar/tests/browser/head-common.js",
           "role": "support",
-          "bytes": 16020,
+          "bytes": 15493,
           "mode": "100644",
-          "gitBlob": "77a6623169c587c20acd1c3c8605a6ea61fab277",
-          "sha256": "b6fcf392c4480608ca7d321392c391be33ea79086159c417032576384bb6d1dd"
+          "gitBlob": "07e9afdf8d34543b59c9298a04cef75b744c0fab",
+          "sha256": "8770c6f251884abe5467cf8c260f26fa1f131f1e29a315d920d3a4a4d49e5353"
         },
         {
           "path": "image/test/mochitest/blue.png",
@@ -680,19 +680,19 @@
       "format": "tar.xz",
       "extractionPolicy": "tar-xz-floorp",
       "asset": {
-        "id": 789294431,
+        "id": 837720293,
         "name": "floorp-linux-aarch64-moz-artifact.tar.xz",
-        "size": 80241964,
-        "sha256": "99ca3f4b863d09ed9cd08db0541504a553b39c42cebfd38c66b54c7fd254e927"
+        "size": 82861916,
+        "sha256": "6cfb701c465526ec47ec2e5251cac35b2168999ae5e20a4354f80e4822918c19"
       },
       "applicationIniAsset": {
-        "id": 789294417,
+        "id": 837720308,
         "name": "linux-aarch64-application-ini.zip",
-        "size": 534,
-        "sha256": "cddc36cf02feddfe7d9216d2a367d9844d6d8f95f7b3762e32b2215c4e27a7e6"
+        "size": 550,
+        "sha256": "5aebeca24c7a56f85bb8804ab1269d1d17b99dde1a2f9aa333f739f59d0af48c"
       },
-      "version": "161.0",
-      "buildId": "20261124142337"
+      "version": "162.0",
+      "buildId": "20261205121243"
     },
     {
       "platform": "linux",
@@ -700,19 +700,19 @@
       "format": "tar.xz",
       "extractionPolicy": "tar-xz-floorp",
       "asset": {
-        "id": 789294419,
+        "id": 837720303,
         "name": "floorp-linux-x86_64-moz-artifact.tar.xz",
-        "size": 88445636,
-        "sha256": "97aa7f653afd8dbfdc1e95f3ecf7eead2f4662c897ac5a63a18d9d7b149b9b1d"
+        "size": 92137216,
+        "sha256": "41692fbd9e99165221629dc48dbf16ab4b1dc1bf0961684ecf65c1d571cabdee"
       },
       "applicationIniAsset": {
-        "id": 789294429,
+        "id": 837720316,
         "name": "linux-x86_64-application-ini.zip",
-        "size": 534,
-        "sha256": "b94cf95ed497a37e79f380095dfabaa00be2f073c70800644ea3d4de3c4c60f4"
+        "size": 550,
+        "sha256": "84fcfe7399971f000a67154a9f8f82414abf009f2583a3f7b1ca72684876fedd"
       },
-      "version": "161.0",
-      "buildId": "20261124142337"
+      "version": "162.0",
+      "buildId": "20261205121243"
     },
     {
       "platform": "macos",
@@ -720,19 +720,19 @@
       "format": "dmg",
       "extractionPolicy": "dmg-floorp-app",
       "asset": {
-        "id": 789294424,
+        "id": 837720296,
         "name": "floorp-macOS-universal-moz-artifact.dmg",
-        "size": 199823067,
-        "sha256": "f1173da4ea03f1853e16a86be276aa26bfcd885ad3f524e5681d7ade4c82f776"
+        "size": 205990348,
+        "sha256": "7fc06a807103b6f0c028ec16f32c97f7f72c067780e58006c365548a6ed044a8"
       },
       "applicationIniAsset": {
-        "id": 789294426,
+        "id": 837720304,
         "name": "macOS-universal-application-ini.zip",
-        "size": 534,
-        "sha256": "c796c79d1fa7187bafadfbbae8f4d7fe123788a6f6d5d05219a5623cb12bc092"
+        "size": 550,
+        "sha256": "3de651cfcb7d5037e91421c8cb4e1fdc6433cbecb806666075195967b2ae45fb"
       },
-      "version": "161.0",
-      "buildId": "20261124142337"
+      "version": "162.0",
+      "buildId": "20261205121243"
     },
     {
       "platform": "windows",
@@ -740,19 +740,19 @@
       "format": "zip",
       "extractionPolicy": "zip-direct-floorp",
       "asset": {
-        "id": 789294415,
+        "id": 837720301,
         "name": "floorp-windows-x86_64-moz-artifact.zip",
-        "size": 142803244,
-        "sha256": "0cea7b163947f7085cf77dc6648007d503aa247e7aa7419d33065c37415b3a36"
+        "size": 145788461,
+        "sha256": "176cc3869a891acdfc32f54c4c977e905c9c4fc396bc7a71e8f2794353bea445"
       },
       "applicationIniAsset": {
-        "id": 789294423,
+        "id": 837720306,
         "name": "windows-x86_64-application-ini.zip",
-        "size": 534,
-        "sha256": "24e338af8722ef978770d8ae613b8cf07674e1a9f3606f83303cdc239d8602d0"
+        "size": 550,
+        "sha256": "0d6b32d4f1fce41a018b31926441ceee1306e32b537ad9d5fdc1394cd5d4a3be"
       },
-      "version": "161.0",
-      "buildId": "20261124142337"
+      "version": "162.0",
+      "buildId": "20261205121243"
     }
   ]
 }
