@@ -12,6 +12,17 @@ import { assert, type TestCase } from "../../../test/utils/test_harness.ts";
 import { createStaticPanelOptions } from "../utils/static-panel-options.ts";
 import i18next from "i18next";
 
+function decodeSvgDataUrl(dataUrl: string): string {
+  const base64Prefix = "data:image/svg+xml;base64,";
+  assert(
+    dataUrl.startsWith(base64Prefix),
+    "icon should be a base64 SVG data URL",
+  );
+  const binary = atob(dataUrl.slice(base64Prefix.length));
+  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -43,6 +54,18 @@ function testBmtPanelExists(): void {
   assert(
     STATIC_PANEL_DATA["floorp//bmt"] !== undefined,
     "BMT panel should exist",
+  );
+}
+
+function testBmtIconUsesCorrectToolboxGeometry(): void {
+  const svg = decodeSvgDataUrl(STATIC_PANEL_DATA["floorp//bmt"].icon);
+  assert(
+    svg.includes("v2H4v-.375"),
+    "BMT icon should use the corrected horizontal segment",
+  );
+  assert(
+    !svg.includes("v2H1v-.375"),
+    "BMT icon should not reuse the regressed horizontal segment",
   );
 }
 
@@ -187,6 +210,10 @@ export function runAllTests(): void {
     { name: "bookmarks panel", fn: testBookmarksPanelExists },
     { name: "history panel", fn: testHistoryPanelExists },
     { name: "BMT panel", fn: testBmtPanelExists },
+    {
+      name: "BMT icon uses correct toolbox geometry",
+      fn: testBmtIconUsesCorrectToolboxGeometry,
+    },
     {
       name: "all panels have required fields",
       fn: testAllPanelsHaveRequiredFields,
