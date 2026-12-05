@@ -38,11 +38,7 @@
   max-width: var(--panel-sidebar-width);
   min-width: var(--panel-sidebar-width);
   color: var(--toolbar-color);
-  background-color: var(--panel-sidebar-background-color);
-  background-image: var(--lwt-additional-images);
-  background-repeat: no-repeat;
-  background-position: center;
-  background-size: cover;
+  background: transparent;
   scrollbar-width: thin;
   border-inline: 1px solid var(--chrome-content-separator-color);
   overflow-y: auto;
@@ -52,6 +48,24 @@
 #panel-sidebar-box {
   background: var(--panel-sidebar-background-color);
   min-width: 225px;
+}
+
+#panel-sidebar-box:not([data-overlay="true"]):not([data-floating="true"]) {
+  background: transparent;
+}
+
+/* Overlay surfaces cover web content, so translucent theme colors need an
+   opaque backing. */
+#panel-sidebar-box:is([data-overlay="true"], [data-floating="true"]) {
+  color: var(
+    --sidebar-text-color,
+    var(--toolbox-text-color, var(--toolbar-color))
+  );
+  background-color: light-dark(#e8e8e8, #202020);
+  background-image: image(var(
+    --sidebar-background-color,
+    var(--panel-sidebar-background-color, Canvas)
+  ));
 }
 
 /* Panel Sidebar Splitter */
@@ -147,11 +161,7 @@
 /* Header */
 #panel-sidebar-header {
   height: var(--panel-sidebar-header-height);
-  background-color: var(--panel-sidebar-background-color);
-  background-image: var(--lwt-additional-images);
-  background-repeat: no-repeat;
-  background-position: center;
-  background-size: cover;
+  background: transparent;
   padding: 0 6px;
 }
 
