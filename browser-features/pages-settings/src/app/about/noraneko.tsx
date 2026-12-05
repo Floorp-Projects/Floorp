@@ -12,6 +12,7 @@ import { useEffect, useState } from "react";
 import { useConstantsData } from "./dataManager";
 import { useTranslation } from "react-i18next";
 import type { ConstantsData } from "@/types/pref";
+import { openBrowserPageInTab } from "@/lib/open-browser-page.ts";
 
 export default function Page() {
   const { t } = useTranslation();
@@ -61,7 +62,9 @@ export default function Page() {
           <CardFooter>
             <Button asChild>
               <a
-                href="https://floorp.app"
+                href="https://blog.floorp.app/categories/release/"
+                target="_blank"
+                rel="noopener noreferrer"
                 className="flex items-center gap-2"
               >
                 {t("about.releaseNotes")}
@@ -89,6 +92,7 @@ export default function Page() {
             <Button asChild className="w-full">
               <a
                 href="about:license"
+                onClick={(event) => openBrowserPageInTab(event, "about:license")}
                 className="flex items-center gap-2"
               >
                 <Scale className="size-4" />
@@ -99,6 +103,8 @@ export default function Page() {
             <Button asChild className="w-full">
               <a
                 href="https://github.com/Floorp-Projects/Floorp"
+                target="_blank"
+                rel="noopener noreferrer"
                 className="flex items-center gap-2"
               >
                 <SiGithub className="size-4" />

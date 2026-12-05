@@ -28,7 +28,16 @@ export function Tabbar() {
             {t("design.style")}
           </label>
           <p className="text-sm text-muted-foreground mb-4">
-            {t("design.styleDescription")}
+            {t("design.styleDescription")}{" "}
+            <a
+              href="https://docs.floorp.app/docs/features/tab-bar-layout"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[var(--link-text-color)] hover:underline inline-flex items-center gap-2"
+            >
+              {t("design.learnMore")}
+              <ExternalLink className="size-4" />
+            </a>
           </p>
           <div className="flex space-x-4">
             <label className="flex items-center space-x-2">
@@ -98,19 +107,13 @@ export function Tabbar() {
           )}
         </div>
 
-        <div className="floorp-notice floorp-notice-warning">
-          <span className="text-sm">
-            {t("design.verticalTabIsRemovedFromBrowser")}{" "}
-            <a
-              href="https://docs.floorp.app/docs/features/tab-bar-layout"
-              target="_blank"
-              className="text-[var(--link-text-color)] hover:underline inline-flex items-center gap-2"
-            >
-              {t("design.learnMore")}
-              <ExternalLink className="size-4" />
-            </a>
-          </span>
-        </div>
+        {getValues("style") === "vertical" && (
+          <div className="floorp-notice">
+            <span className="text-sm">
+              {t("design.verticalTabsUseFirefoxSidebar")}
+            </span>
+          </div>
+        )}
 
         <div className="mt-4">
           <label className="block mb-2 text-base font-medium">
