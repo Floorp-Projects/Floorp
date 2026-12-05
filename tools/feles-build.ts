@@ -269,6 +269,7 @@ async function runTest(
       BrowserLauncher.run({
         marionette: true,
         ownLinuxSession: ownNativeSession,
+        env: { FLOORP_DISABLE_REMOTE_NOTIFICATIONS: "1" },
       }).catch((e: unknown) => {
         logger.error(
           `Browser launcher failed: ${e instanceof Error ? e.message : e}`,
