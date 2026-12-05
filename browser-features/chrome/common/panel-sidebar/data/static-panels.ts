@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { launchDevPorts } from "#modules/common/dev-port-offset.ts";
+import toolboxSvg from "@nora/skin/lepton/icons/toolbox.svg?raw";
 
 /** Launch-local dev port resolver (FDH Gate 2 task 2-B). */
 const launchDevPort = launchDevPorts();
@@ -24,6 +25,8 @@ const osIconRaw = import.meta.glob("../icons/os.svg", {
 
 const osIcon = svgToDataUrl(Object.values(osIconRaw)[0]);
 
+const toolboxIcon = svgToDataUrl(toolboxSvg);
+
 export type StaticPanelConfig = {
   url: string;
   icon: string;
@@ -40,8 +43,7 @@ export type StaticPanelData = Record<string, StaticPanelConfig>;
 const BASE_STATIC_PANEL_DATA: StaticPanelData = {
   "floorp//bmt": {
     url: "chrome://browser/content/places/places.xhtml",
-    icon:
-      "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNiIgaGVpZ2h0PSIxNiIgdmlld0JveD0iMCAwIDE2IDE2IiBmaWxsPSJjb250ZXh0LWZpbGwiIGZpbGwtb3BhY2l0eT0iY29udGV4dC1maWxsLW9wYWNpdHkiPjxwYXRoIGZpbGwtcnVsZT0iZXZlbm9kZCIgZD0iTTEgNmEyIDIgMCAwIDEgMi0yaDFWM2EyIDIgMCAwIDEgMi0yaDRhMiAyIDAgMCAxIDIgMnYxaDFhMiAyIDAgMCAxIDIgMnY3YTIgMiAwIDAgMS0yIDJIM2EyIDIgMCAwIDEtMi0yVjZabTMtLjc1SDNhLjc1Ljc1IDAgMCAwLS43NS43NXYySDF2LS4zNzVhLjYyNS42MjUgMCAxIDEgMS4yNSAwVjhoNS41di0uMzc1YS42MjUuNjI1IDAgMSAxIDEuMjUgMFY4aDEuNzVWNmEuNzUuNzUgMCAwIDAtLjc1LS43NUg0Wk0yLjI1IDEzYzAgLjQxNC4zMzYuNzUuNzUuNzVoMTBhLjc1Ljc1IDAgMCAwIC43NS0uNzVWOS4yNUgxMnYxLjEyNWEuNjI1LjYyNSAwIDEgMS0xLjI1IDBWOS4yNWgtNS41djEuMTI1YS42MjUuNjI1IDAgMSAxLTEuMjUgMFY5LjI1SDIuMjVWMTNaTTEwIDIuMjVINmEuNzUuNzUgMCAwIDAtLjc1Ljc1djFoNS41VjNhLjc1Ljc1IDAgMCAwLS43NS0uNzVaIiBjbGlwLXJ1bGU9ImV2ZW5vZGQiLz48L3N2Zz4=",
+    icon: toolboxIcon,
     l10n: "browser-manager-sidebar",
     defaultWidth: 600,
   },
