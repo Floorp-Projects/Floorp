@@ -340,6 +340,16 @@
   },
   "panelSidebar": {
     "resize": "Resize panel sidebar",
+    "downloadsIndicator": {
+      "label": "Downloads",
+      "progressLabel": "Downloads, {{percent}}% complete",
+      "attention": {
+        "success": "Download completed",
+        "info": "Download information is available",
+        "warning": "A download needs attention",
+        "severe": "A download was blocked"
+      }
+    },
     "modal": {
       "type": "Panel Type",
       "typeOptions": {

@@ -3,7 +3,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { createResource, Suspense } from "solid-js";
+import { createResource, createSignal, Suspense } from "solid-js";
+import i18next from "i18next";
+import { addI18nObserver } from "#i18n/config-browser-chrome.ts";
 import { getFaviconURLForPanel } from "../utils/favicon-getter";
 import type { CPanelSidebar } from "./panel-sidebar";
 import {
@@ -16,6 +18,11 @@ import type { Panel } from "../utils/type";
 import { isExtensionExist } from "../extension-panels";
 import { getUserContextColor } from "../utils/userContextColor-getter";
 import { setContextPanel } from "./sidebar-contextMenu";
+import {
+  downloadsProgressRingPercent,
+  isDownloadsStaticPanel,
+  shouldShowDownloadsProgress,
+} from "../utils/download-progress.ts";
 
 export function PanelSidebarButton(props: {
   panel: Panel;
@@ -26,6 +33,30 @@ export function PanelSidebarButton(props: {
     () => props.panel,
     async () => await getFaviconURLForPanel(props.panel),
   );
+  const [locale, setLocale] = createSignal(i18next.language);
+  addI18nObserver((changedLocale) => setLocale(changedLocale));
+
+  const isDownloadsPanel = () => isDownloadsStaticPanel(props.panel);
+  const downloadsProgress = () => props.ctx.downloadsProgress();
+  const downloadsProgressVisible = () =>
+    isDownloadsPanel() && shouldShowDownloadsProgress(downloadsProgress());
+  const downloadsAttention = () =>
+    isDownloadsPanel() ? downloadsProgress().attention : "";
+  const downloadsLabel = () => {
+    locale();
+    if (downloadsProgressVisible()) {
+      return i18next.t("panelSidebar.downloadsIndicator.progressLabel", {
+        percent: downloadsProgress().percentComplete,
+      });
+    }
+    const attention = downloadsAttention();
+    if (attention) {
+      return i18next.t(
+        `panelSidebar.downloadsIndicator.attention.${attention}`,
+      );
+    }
+    return i18next.t("panelSidebar.downloadsIndicator.label");
+  };
 
   const handleDragStart = (e: DragEvent) => {
     e.dataTransfer?.setData("text/floorp-panel-id", props.panel.id);
@@ -107,10 +138,15 @@ export function PanelSidebarButton(props: {
         data-panel-id={props.panel.id}
         role="button"
         tabindex={0}
-        aria-label={props.panel.url || props.panel.extensionId ||
-          props.panel.id}
+        aria-label={isDownloadsPanel()
+          ? downloadsLabel()
+          : props.panel.url || props.panel.extensionId || props.panel.id}
         aria-expanded={selectedPanelId() === props.panel.id &&
           isPanelSidebarVisible()}
+        data-download-progress={downloadsProgressVisible() ? "true" : undefined}
+        data-download-attention={isDownloadsPanel()
+          ? downloadsAttention()
+          : undefined}
         onKeyDown={(event: KeyboardEvent) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
@@ -129,8 +165,33 @@ export function PanelSidebarButton(props: {
         }}
       >
         <Suspense fallback={<div>I</div>}>
-          <img src={faviconURL()} width="16" height="16" />
+          <img
+            class={isDownloadsPanel()
+              ? "panel-sidebar-download-icon"
+              : undefined}
+            src={faviconURL()}
+            width="16"
+            height="16"
+          />
         </Suspense>
+        {isDownloadsPanel() && (
+          <>
+            <div class="panel-sidebar-download-progress" aria-hidden="true">
+              <div
+                class="panel-sidebar-download-progress-inner"
+                style={{
+                  "--download-progress-pcent": `${
+                    downloadsProgressRingPercent(downloadsProgress())
+                  }%`,
+                }}
+              />
+            </div>
+            <div
+              class="panel-sidebar-download-attention-badge"
+              aria-hidden="true"
+            />
+          </>
+        )}
       </div>
     </div>
   );

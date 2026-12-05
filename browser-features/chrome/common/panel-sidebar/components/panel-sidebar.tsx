@@ -4,7 +4,13 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { render } from "@nora/solid-xul";
-import { createRoot, getOwner, type Owner, runWithOwner } from "solid-js";
+import {
+  type Accessor,
+  createRoot,
+  getOwner,
+  type Owner,
+  runWithOwner,
+} from "solid-js";
 import { ChromeSiteBrowser } from "../browsers/chrome-site-browser.tsx";
 import { ExtensionSiteBrowser } from "../browsers/extension-site-browser.tsx";
 import { WebSiteBrowser } from "../browsers/web-site-browser.tsx";
@@ -20,6 +26,7 @@ import {
   setSelectedPanelId,
 } from "../data/data.ts";
 import type { Panel } from "../utils/type.ts";
+import type { DownloadsProgressState } from "../utils/download-progress.ts";
 import { createEffect } from "solid-js";
 import { getExtensionSidebarAction } from "../extension-panels.ts";
 import { WebsitePanel } from "../website-panel-window-parent.ts";
@@ -44,7 +51,9 @@ export class CPanelSidebar {
       | undefined;
   }
 
-  constructor() {
+  constructor(
+    public readonly downloadsProgress: Accessor<DownloadsProgressState>,
+  ) {
     this.owner = getOwner();
     const exec = () => {
       createEffect(() => {

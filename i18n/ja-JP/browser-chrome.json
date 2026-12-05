@@ -340,6 +340,16 @@
   },
   "panelSidebar": {
     "resize": "パネルサイドバーのサイズを変更",
+    "downloadsIndicator": {
+      "label": "ダウンロード",
+      "progressLabel": "ダウンロード、{{percent}}% 完了",
+      "attention": {
+        "success": "ダウンロードが完了しました",
+        "info": "ダウンロードに関する情報があります",
+        "warning": "ダウンロードに注意が必要です",
+        "severe": "ダウンロードがブロックされました"
+      }
+    },
     "modal": {
       "type": "パネルの種類",
       "typeOptions": {

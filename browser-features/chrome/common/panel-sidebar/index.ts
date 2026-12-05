@@ -16,6 +16,7 @@ import { selectedPanelId } from "./data/data";
 import { noraComponent, NoraComponentBase } from "#features-chrome/utils/base";
 import { createEffect, onCleanup } from "solid-js";
 import { observeWebPanelRequests } from "./utils/webRequest.ts";
+import { createPanelDownloadsProgress } from "./data/download-progress.ts";
 
 //TODO: refactor needed
 
@@ -36,7 +37,9 @@ export default class PanelSidebar extends NoraComponentBase {
       popupRouter.refresh();
     });
 
-    const ctx = new CPanelSidebar();
+    const downloadsProgress = createPanelDownloadsProgress(window);
+    onCleanup(downloadsProgress.dispose);
+    const ctx = new CPanelSidebar(downloadsProgress.progress);
     new PanelSidebarElem(ctx);
     new SidebarContextMenuElem(ctx);
     PanelSidebarAddModal.getInstance();
