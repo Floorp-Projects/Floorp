@@ -2050,8 +2050,7 @@ export async function runLegacyInitializerForCompatibility(): Promise<void> {
   }
 }
 
-export function savePrefsForProfile(): void {
-  const profileDir = PATHS.profile_test;
+export function savePrefsForProfile(profileDir = PATHS.profile_test): void {
   const userJsPath = path.join(profileDir, "user.js");
 
   const userJsContent = `/**
@@ -2068,6 +2067,7 @@ user_pref("marionette.enabled", true);
 user_pref("marionette.port", 2828);
 user_pref("devtools.chrome.enabled", true);
 user_pref("browser.newtabpage.enabled", true);
+user_pref("floorp.notifications.enabled", false);
 `;
 
   Deno.mkdirSync(profileDir, { recursive: true });

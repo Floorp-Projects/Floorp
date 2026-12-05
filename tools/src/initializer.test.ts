@@ -17,6 +17,7 @@ import {
   resolveNativeRuntimeTarget,
   run,
   runtimeLayoutFor,
+  savePrefsForProfile,
   scoreRuntimeEntry,
   selectDebugRuntimeEntry,
   validateLockedRuntimeArtifact,
@@ -636,6 +637,17 @@ Deno.test("run does not install or save when the Runtime lock fails to load", as
     installDebug: 0,
     savePrefs: 0,
   });
+});
+
+Deno.test("savePrefsForProfile disables remote notifications in test profiles", async () => {
+  const profileDir = await Deno.makeTempDir();
+  try {
+    savePrefsForProfile(profileDir);
+    const prefs = await Deno.readTextFile(path.join(profileDir, "user.js"));
+    assert(prefs.includes('user_pref("floorp.notifications.enabled", false);'));
+  } finally {
+    await Deno.remove(profileDir, { recursive: true });
+  }
 });
 
 Deno.test("combined browser workflow does not require a Runtime opt-in", async () => {
