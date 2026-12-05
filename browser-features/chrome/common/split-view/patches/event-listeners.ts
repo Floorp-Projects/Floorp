@@ -6,14 +6,16 @@
 import { onCleanup } from "solid-js";
 import { getGBrowser } from "../data/types.js";
 import { applyLayoutAttribute } from "../layout.js";
-import { updateHandles } from "../components/split-view-splitters.js";
+import {
+  hasNativeHorizontalSplitter,
+  updateHandles,
+} from "../components/split-view-splitters.js";
 import { updatePaneDragGrips } from "../components/split-view-pane-drag.js";
 import { getEffectiveSplitViewLayout } from "../utils/effective-layout.js";
 import { resolveLayoutForSplitTabs } from "./session-restore.js";
 
 /**
- * Listens for TabSplitViewActivate/Deactivate events and re-applies
- * layout when returning to a split view from a non-split tab.
+ * Keeps split view controls aligned with the active split.
  */
 export function initSplitViewEvents(
   logger: ConsoleInstance,
@@ -22,10 +24,7 @@ export function initSplitViewEvents(
   if (!tabContainer) return;
 
   const onSplitViewActivate = (e: Event): void => {
-    // Re-apply layout AFTER the entire event cascade has settled.
-    // Only needed when returning to a split view from a non-split tab,
-    // where the deactivation cleared the layout attributes.
-    // Skip if layout was already applied by the splitViewPanels setter.
+    // Reconcile controls after the entire event cascade has settled.
     const detail = (e as CustomEvent).detail;
     const tabs = detail?.tabs;
     console.debug("[event-listeners:onSplitViewActivate]", "event fired", {
@@ -48,9 +47,13 @@ export function initSplitViewEvents(
         panelIds: panels?.join(", ") ?? "(none)",
         match: tabs.length === panels?.length,
       });
-      if (!panels || panels.length < 2) return;
+      const activeTabs = gBrowser?.activeSplitView?.tabs;
+      if (!panels || panels.length < 2 || !activeTabs) return;
 
-      const layout = resolveLayoutForSplitTabs(tabs);
+      // The outgoing split can clear the new grips later in the TabSelect event.
+      updatePaneDragGrips(logger, panels);
+
+      const layout = resolveLayoutForSplitTabs(activeTabs);
       const currentLayoutAttr =
         tabpanels.getAttribute("split-view-layout") ?? "";
       const expectedLayoutResolved = getEffectiveSplitViewLayout(
@@ -67,8 +70,13 @@ export function initSplitViewEvents(
         panelCount: panels?.length,
       });
 
-      // Only re-apply if layout attribute doesn't match expected state
       if (currentLayoutAttr === expectedLayout) {
+        // A pane selection within the same split should keep its native width.
+        if (
+          expectedLayoutResolved === "horizontal" &&
+          hasNativeHorizontalSplitter(panels)
+        ) return;
+
         const handleCount = tabpanels.querySelectorAll(
           ".floorp-split-handle, .floorp-grid-handle",
         ).length;
@@ -87,7 +95,6 @@ export function initSplitViewEvents(
       );
       applyLayoutAttribute(logger, layout, panels.length);
       updateHandles(panels, layout);
-      updatePaneDragGrips(logger, panels);
     });
   };
 

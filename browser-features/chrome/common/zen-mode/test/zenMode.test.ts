@@ -81,7 +81,9 @@ function createTestWindow(): TestWindowBundle {
     clearTimeout: hostWindow.clearTimeout.bind(hostWindow),
     addEventListener: windowEvents.addEventListener.bind(windowEvents),
     removeEventListener: windowEvents.removeEventListener.bind(windowEvents),
-    gNavToolbox: toolbox,
+    get gNavToolbox() {
+      throw new Error("Zen mode must leave the native lazy getter untouched");
+    },
   } as unknown as Window;
 
   return {
@@ -222,7 +224,8 @@ const tests: TestCase[] = [
     },
   },
   {
-    name: "owning gNavToolbox customization disables locally without restore",
+    name:
+      "owning navigator toolbox customization disables locally without restore",
     async fn() {
       await withSeed(true, () => {
         const bundle = createTestWindow();
