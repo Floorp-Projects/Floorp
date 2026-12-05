@@ -98,6 +98,7 @@
 /* Panel Sidebar Panel */
 .panel-sidebar-panel {
   scale: 1;
+  position: relative;
   min-width: var(--panel-sidebar-panel-size);
   min-height: var(--panel-sidebar-panel-size);
   margin: 5px 1px 0;
@@ -142,6 +143,87 @@
 
 :root[uidensity="touch"] {
   --panel-sidebar-width: var(--panel-sidebar-touch-width);
+}
+
+/* Downloads progress indication */
+
+.panel-sidebar-download-icon {
+  -moz-context-properties: fill, fill-opacity;
+  fill: currentColor;
+}
+.panel-sidebar-download-progress {
+  visibility: hidden;
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 20px;
+  height: 20px;
+  background: url("chrome://browser/skin/downloads/progress-ring-20.svg")
+    no-repeat center;
+  -moz-context-properties: fill;
+  fill: var(--toolbarbutton-icon-fill, currentColor);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.panel-sidebar-panel[data-download-progress="true"] .panel-sidebar-download-progress {
+  visibility: visible;
+}
+
+.panel-sidebar-panel[data-download-progress="true"] .panel-sidebar-download-icon {
+  visibility: hidden;
+}
+
+.panel-sidebar-download-progress-inner {
+  --download-progress-pcent: 0%;
+
+  width: var(--icon-size-xsmall, 12px);
+  height: var(--icon-size-xsmall, 12px);
+  background: conic-gradient(
+    var(--toolbarbutton-icon-fill-attention, AccentColor)
+    var(--download-progress-pcent),
+    transparent var(--download-progress-pcent)
+  );
+  border-radius: var(--border-radius-circle, 50%);
+}
+
+.panel-sidebar-panel[data-download-attention="success"]:not([data-download-progress="true"]) .panel-sidebar-download-icon {
+  fill: var(--toolbarbutton-icon-fill-attention, AccentColor);
+  fill-opacity: 1;
+}
+
+.panel-sidebar-download-attention-badge {
+  display: none;
+  position: absolute;
+  inset-inline-end: 4px;
+  bottom: 4px;
+  width: 12px;
+  height: 12px;
+  -moz-context-properties: fill;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 12px;
+  pointer-events: none;
+}
+
+.panel-sidebar-panel[data-download-attention="info"] .panel-sidebar-download-attention-badge {
+  display: block;
+  background-image: url("chrome://browser/skin/notification-fill-12.svg");
+  fill: var(--icon-color-information);
+}
+
+.panel-sidebar-panel[data-download-attention="warning"] .panel-sidebar-download-attention-badge {
+  display: block;
+  background-image: url("chrome://global/skin/icons/warning-fill-12.svg");
+  fill: var(--icon-color-warning);
+}
+
+.panel-sidebar-panel[data-download-attention="severe"] .panel-sidebar-download-attention-badge {
+  display: block;
+  background-image: url("chrome://browser/skin/notification-fill-12.svg");
+  fill: var(--icon-color-critical);
 }
 
 /* Header */
