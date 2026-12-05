@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 from unittest import TestCase
+from unittest.mock import patch
 
 BRIDGE = Path(__file__).resolve().parents[1] / "qa" / "native-bridge"
 sys.path.insert(0, str(BRIDGE))
@@ -27,6 +28,30 @@ def ran(test, status="OK", **extra):
 
 
 class TestRunner(TestCase):
+    def test_discovery_timeout_records_partial_log_and_rejects_batch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            discovery = root / "tabs-001.discovery.json"
+            job = {
+                **JOB,
+                "product_profile": "default",
+                "discovery_argv": ["harness", "--dump-tests", str(discovery)],
+                "argv": ["harness", "--log-raw", str(root / "tabs-001.jsonl")],
+            }
+
+            def timeout(argv, *, stdout, timeout, **kwargs):
+                stdout.write(b"partial discovery output\n")
+                raise runner.subprocess.TimeoutExpired(argv, timeout)
+
+            with patch.object(runner.subprocess, "run", side_effect=timeout) as run:
+                batch = runner.run_job(job, root, 5400, {})
+            run.assert_called_once()
+            self.assertEqual(discovery.with_suffix(".json.log").read_bytes(), b"partial discovery output\n")
+            self.assertEqual(batch["discovery_exit"], "timeout")
+            self.assertIn("native discovery timed out", batch["discovery"])
+            self.assertEqual(batch["outcomes"], dict.fromkeys(job["cases"], "preflight_rejected"))
+            self.assertEqual(runner.verdict([batch], 2)["verdict"], "FAIL")
+
     def batch(self, record, **overrides):
         result = {"exit": 0, "suite_end": True, "teardown_survivors": [], "leaks": [],
                   "unplanned_tests": [], "leak_total_count": 1,

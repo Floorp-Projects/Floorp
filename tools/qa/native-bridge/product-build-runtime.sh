@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Release-equivalent (non-PGO) Runtime build at the locked commit, keeping the
+# Instrumented Runtime build at the locked release source commit. Keep the
 # compile OBJDIR so the stock harness, manifests and fixtures come from it.
 set -euo pipefail
 RUNTIME="${1:?Runtime checkout at the locked commit}"
@@ -15,8 +15,8 @@ git diff --quiet HEAD -- || { echo "Runtime checkout is not clean" >&2; exit 1; 
 for patch in .github/patches/upstream/*.patch; do
   git apply --ignore-space-change --ignore-whitespace "$patch"
 done
-# Keep C++ and Rust refcount logging in sync and finish teardown after dumping.
-refcount_patch="$FLOORP/.github/patches/floorp-runtime/common/refcount-logging.patch"
+# Keep C++ and Rust refcount logging in sync and finish instrumented teardown.
+refcount_patch="$FLOORP/tools/qa/native-bridge/runtime-refcount-logging.patch"
 git apply --check "$refcount_patch"
 git apply "$refcount_patch"
 GITHUB_WORKSPACE="$PWD" bash .github/workflows/scripts/setup-floorp.sh linux x86_64 false false "" "" "$BUILD_DATE"
@@ -27,7 +27,10 @@ grep -Eq '^[[:space:]]*ac_add_options[[:space:]]+--disable-tests' mozconfig && {
   echo "tests are disabled in the release mozconfig" >&2; exit 1; }
 # browser_async_flushes.js is upstream run-if=crashreporter. Keep the reporter
 # built for the shadow product; Floorp preferences keep reports local.
-sed -i 's|^[[:space:]]*ac_add_options --disable-crashreporter.*$|ac_add_options --enable-crashreporter|' mozconfig
+sed -Ei 's/^[[:space:]]*ac_add_options[[:space:]]+--disable-crashreporter([[:space:]].*)?$/ac_add_options --enable-crashreporter/' mozconfig
+if ! grep -Eq '^[[:space:]]*ac_add_options[[:space:]]+--enable-crashreporter([[:space:]]|$)' mozconfig; then
+  echo 'ac_add_options --enable-crashreporter' >> mozconfig
+fi
 if ! grep -Eq '^[[:space:]]*ac_add_options[[:space:]]+--enable-logrefcnt' mozconfig; then
   echo 'ac_add_options --enable-logrefcnt' >> mozconfig
 fi

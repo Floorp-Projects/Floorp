@@ -117,17 +117,23 @@ def run_job(job: dict, product_root: Path, timeout: int, env: dict) -> dict:
     # Outside the packaged mochitest root so stock normalize_paths keeps the
     # original "browser/..." paths instead of stripping them to "components/...".
     cwd = Path(job["argv"][job["argv"].index("--log-raw") + 1]).parent
-    proc = subprocess.run(job["discovery_argv"], env=env, timeout=600, cwd=cwd,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    Path(str(discovery) + ".log").write_bytes(proc.stdout)
-    out["discovery_exit"] = proc.returncode
     try:
-        if proc.returncode != 0 or not discovery.is_file():
+        with discovery.with_suffix(discovery.suffix + ".log").open("wb") as sink:
+            out["discovery_exit"] = subprocess.run(
+                job["discovery_argv"], env=env, timeout=600, cwd=cwd,
+                stdout=sink, stderr=subprocess.STDOUT,
+            ).returncode
+        if out["discovery_exit"] != 0 or not discovery.is_file():
             raise ValueError("native discovery did not complete")
         cohort.validate_discovery(job, json.loads(discovery.read_text(encoding="utf-8")))
-        out["discovery"] = "matched"
+    except subprocess.TimeoutExpired:
+        out["discovery_exit"] = "timeout"
+        out["discovery"] = "rejected: native discovery timed out after 600 seconds"
     except ValueError as error:
         out["discovery"] = f"rejected: {error}"
+    else:
+        out["discovery"] = "matched"
+    if out["discovery"] != "matched":
         out["outcomes"] = {case: "preflight_rejected" for case in job["cases"]}
         return out
     raw_path = Path(job["argv"][job["argv"].index("--log-raw") + 1])

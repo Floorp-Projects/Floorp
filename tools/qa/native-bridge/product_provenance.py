@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import product_cohort as cohort  # noqa: E402
 
 PACKAGES = ("runtime", "common", "mochitest", "condprof")
-REFCOUNT_PATCH = Path(".github/patches/floorp-runtime/common/refcount-logging.patch")
+REFCOUNT_PATCH = Path("tools/qa/native-bridge/runtime-refcount-logging.patch")
 
 
 def sha256(path: Path) -> str:
