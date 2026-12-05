@@ -185,6 +185,12 @@ function testDownloadsIndicatorTranslationsExist(): void {
         bundle.progressLabel.includes("{{percent}}"),
       "progress label should interpolate percent",
     );
+    assert(
+      typeof bundle.progressAndAttentionLabel === "string" &&
+        bundle.progressAndAttentionLabel.includes("{{percent}}") &&
+        bundle.progressAndAttentionLabel.includes("{{attention}}"),
+      "combined label should interpolate percent and attention",
+    );
     const attention = bundle.attention as Record<string, unknown>;
     for (const key of ["success", "info", "warning", "severe"]) {
       assert(
@@ -204,6 +210,27 @@ function testProgressTranslationInterpolatesPercent(): void {
     assert(
       label.includes("62"),
       `${locale} progress label should include the progress percent`,
+    );
+  }
+}
+
+function testProgressAndAttentionTranslationIncludesBothStates(): void {
+  for (const locale of ["en-US", "ja-JP"]) {
+    const fixedT = i18next.getFixedT(locale);
+    const attention = fixedT(
+      "panelSidebar.downloadsIndicator.attention.severe",
+    );
+    const label = fixedT(
+      "panelSidebar.downloadsIndicator.progressAndAttentionLabel",
+      { percent: 62, attention },
+    );
+    assert(
+      label.includes("62"),
+      `${locale} combined label should include the progress percent`,
+    );
+    assert(
+      label.includes(attention),
+      `${locale} combined label should include the attention state`,
     );
   }
 }
@@ -228,6 +255,10 @@ export function runAllTests(): void {
     {
       name: "progress translation interpolates percent",
       fn: testProgressTranslationInterpolatesPercent,
+    },
+    {
+      name: "combined translation includes progress and attention",
+      fn: testProgressAndAttentionTranslationIncludesBothStates,
     },
   ];
 

@@ -342,7 +342,8 @@
     "resize": "Resize panel sidebar",
     "downloadsIndicator": {
       "label": "Downloads",
-      "progressLabel": "Downloads, {{percent}}% complete",
+      "progressLabel": "Downloading ({{percent}}% complete)",
+      "progressAndAttentionLabel": "Downloading ({{percent}}% complete). {{attention}}",
       "attention": {
         "success": "Download completed",
         "info": "Download information is available",

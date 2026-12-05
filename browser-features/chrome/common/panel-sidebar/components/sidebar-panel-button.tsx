@@ -42,18 +42,31 @@ export function PanelSidebarButton(props: {
     isDownloadsPanel() && shouldShowDownloadsProgress(downloadsProgress());
   const downloadsAttention = () =>
     isDownloadsPanel() ? downloadsProgress().attention : "";
+  const downloadsAttentionLabel = () => {
+    const attention = downloadsAttention();
+    return attention
+      ? i18next.t(`panelSidebar.downloadsIndicator.attention.${attention}`)
+      : "";
+  };
   const downloadsLabel = () => {
     locale();
+    const attentionLabel = downloadsAttentionLabel();
     if (downloadsProgressVisible()) {
+      if (attentionLabel) {
+        return i18next.t(
+          "panelSidebar.downloadsIndicator.progressAndAttentionLabel",
+          {
+            percent: downloadsProgress().percentComplete,
+            attention: attentionLabel,
+          },
+        );
+      }
       return i18next.t("panelSidebar.downloadsIndicator.progressLabel", {
         percent: downloadsProgress().percentComplete,
       });
     }
-    const attention = downloadsAttention();
-    if (attention) {
-      return i18next.t(
-        `panelSidebar.downloadsIndicator.attention.${attention}`,
-      );
+    if (attentionLabel) {
+      return attentionLabel;
     }
     return i18next.t("panelSidebar.downloadsIndicator.label");
   };

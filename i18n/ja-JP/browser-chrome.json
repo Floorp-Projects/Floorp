@@ -342,7 +342,8 @@
     "resize": "パネルサイドバーのサイズを変更",
     "downloadsIndicator": {
       "label": "ダウンロード",
-      "progressLabel": "ダウンロード、{{percent}}% 完了",
+      "progressLabel": "ダウンロード中 ({{percent}}% 完了)",
+      "progressAndAttentionLabel": "ダウンロード中 ({{percent}}% 完了)。{{attention}}",
       "attention": {
         "success": "ダウンロードが完了しました",
         "info": "ダウンロードに関する情報があります",
