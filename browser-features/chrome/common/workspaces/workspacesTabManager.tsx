@@ -396,6 +396,13 @@ export class WorkspacesTabManager {
       tab,
       this.dataManagerCtx.getSelectedWorkspaceID(),
     );
+
+    // Firefox has revealed the tab. Clear the workspace visibility override
+    // on its containers so the native group and split visibility can apply.
+    tab.closest<HTMLElement>("tab-group")?.style.removeProperty("display");
+    tab.closest<HTMLElement>("tab-split-view-wrapper")?.style.removeProperty(
+      "display",
+    );
   };
 
   public updateTabsVisibility() {

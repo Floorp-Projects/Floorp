@@ -81,6 +81,44 @@ export async function runAllTests(): Promise<void> {
         }),
     },
     {
+      name: "revealing an unattributed split view restores its tab strip",
+      fn: () =>
+        withWindows(false, false, async (open) => {
+          const win = await open();
+          const workspaces = win.workspacesFuncs!;
+          const browser = win.gBrowser as typeof win.gBrowser & {
+            addTabSplitView(tabs: XULElement[]): XULElement | null;
+          };
+          const tabs = Array.from({ length: 2 }, () =>
+            browser.addTab("about:blank", {
+              triggeringPrincipal: Services.scriptSecurityManager
+                .getSystemPrincipal(),
+              inBackground: true,
+            }) as XULElement);
+          const splitView = browser.addTabSplitView(tabs);
+          assert(splitView, "native split view was created");
+          browser.hideTab(tabs[0]);
+          for (const tab of tabs) {
+            assert(tab.hasAttribute("hidden"), "both split tabs are hidden");
+            tab.removeAttribute(WORKSPACE_TAB_ATTRIBUTION_ID);
+          }
+          workspaces.changeWorkspace(workspaces.getSelectedWorkspaceID());
+
+          browser.showTab(tabs[0]);
+
+          assert(
+            tabs.every((tab) =>
+              !tab.hasAttribute("hidden")
+            ),
+            "Firefox reveals both split tabs",
+          );
+          assert(
+            win.getComputedStyle(splitView).display !== "none",
+            "the split view is visible in the tab strip",
+          );
+        }),
+    },
+    {
       name:
         "workspace exit preserves hidden tabs in the closed window's session",
       fn: () =>
