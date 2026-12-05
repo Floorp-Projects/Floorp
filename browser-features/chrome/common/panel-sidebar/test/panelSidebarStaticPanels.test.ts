@@ -8,7 +8,11 @@ import enUS from "#i18n/en-US/browser-chrome.json" with {
 import jaJP from "#i18n/ja-JP/browser-chrome.json" with {
   type: "json",
 };
-import { assert, type TestCase } from "../../../test/utils/test_harness.ts";
+import {
+  assert,
+  assertEquals,
+  type TestCase,
+} from "../../../test/utils/test_harness.ts";
 import { createStaticPanelOptions } from "../utils/static-panel-options.ts";
 import i18next from "i18next";
 
@@ -74,6 +78,16 @@ function testPanelKeysStartWithFloorp(): void {
       `panel key "${key}" should start with "floorp//"`,
     );
   }
+}
+
+function testDownloadsPanelHasDefaultFullZoom(): void {
+  const panel = STATIC_PANEL_DATA["floorp//downloads"];
+  assert(panel !== undefined, "downloads panel should exist");
+  assertEquals(
+    panel.defaultFullZoom,
+    0.9,
+    "downloads panel should use the compact default zoom",
+  );
 }
 
 /**
@@ -186,6 +200,10 @@ export function runAllTests(): void {
     { name: "STATIC_PANEL_DATA exists", fn: testStaticPanelDataExists },
     { name: "bookmarks panel", fn: testBookmarksPanelExists },
     { name: "history panel", fn: testHistoryPanelExists },
+    {
+      name: "downloads panel has default full zoom",
+      fn: testDownloadsPanelHasDefaultFullZoom,
+    },
     { name: "BMT panel", fn: testBmtPanelExists },
     {
       name: "all panels have required fields",
