@@ -119,15 +119,15 @@ Deno.test("canonical Runtime lock pins the complete reviewed source closure", ()
   }, {
     "repository": "Floorp-Projects/Floorp-Runtime",
     "trackingRef": "nora-0.2.0",
-    "ref": "daily-1188",
-    "commit": "accff142bc844dc5b38c39cea2895e441f146031",
-    "tree": "aa40af9f73935f2774482cb8ca93670eb432cdab",
+    "ref": "daily-1212",
+    "commit": "f973a69fb0b48680d441d3e682580a905efee4ff",
+    "tree": "fed0d282a858ae9e42c6bbb27952ca7e6dab86d6",
     "release": {
-      "id": 457462766,
+      "id": 470553069,
       "immutable": false,
     },
     "materialsCount": 54,
-    "materialBytes": 218029,
+    "materialBytes": 215803,
     "testsCount": 9,
     "totalTasks": 17,
     "supportDependencyEdges": 100,
@@ -160,51 +160,51 @@ Deno.test("canonical Runtime lock pins each platform's own binary identity", () 
   const expected = [
     {
       "tuple": "linux/aarch64",
-      "assetId": 789294431,
-      "assetSize": 80241964,
+      "assetId": 837720293,
+      "assetSize": 82861916,
       "assetSha":
-        "99ca3f4b863d09ed9cd08db0541504a553b39c42cebfd38c66b54c7fd254e927",
-      "iniId": 789294417,
-      "iniSize": 534,
+        "6cfb701c465526ec47ec2e5251cac35b2168999ae5e20a4354f80e4822918c19",
+      "iniId": 837720308,
+      "iniSize": 550,
       "iniSha":
-        "cddc36cf02feddfe7d9216d2a367d9844d6d8f95f7b3762e32b2215c4e27a7e6",
-      "buildId": "20261124142337",
+        "5aebeca24c7a56f85bb8804ab1269d1d17b99dde1a2f9aa333f739f59d0af48c",
+      "buildId": "20261205121243",
     },
     {
       "tuple": "linux/x86_64",
-      "assetId": 789294419,
-      "assetSize": 88445636,
+      "assetId": 837720303,
+      "assetSize": 92137216,
       "assetSha":
-        "97aa7f653afd8dbfdc1e95f3ecf7eead2f4662c897ac5a63a18d9d7b149b9b1d",
-      "iniId": 789294429,
-      "iniSize": 534,
+        "41692fbd9e99165221629dc48dbf16ab4b1dc1bf0961684ecf65c1d571cabdee",
+      "iniId": 837720316,
+      "iniSize": 550,
       "iniSha":
-        "b94cf95ed497a37e79f380095dfabaa00be2f073c70800644ea3d4de3c4c60f4",
-      "buildId": "20261124142337",
+        "84fcfe7399971f000a67154a9f8f82414abf009f2583a3f7b1ca72684876fedd",
+      "buildId": "20261205121243",
     },
     {
       "tuple": "macos/universal",
-      "assetId": 789294424,
-      "assetSize": 199823067,
+      "assetId": 837720296,
+      "assetSize": 205990348,
       "assetSha":
-        "f1173da4ea03f1853e16a86be276aa26bfcd885ad3f524e5681d7ade4c82f776",
-      "iniId": 789294426,
-      "iniSize": 534,
+        "7fc06a807103b6f0c028ec16f32c97f7f72c067780e58006c365548a6ed044a8",
+      "iniId": 837720304,
+      "iniSize": 550,
       "iniSha":
-        "c796c79d1fa7187bafadfbbae8f4d7fe123788a6f6d5d05219a5623cb12bc092",
-      "buildId": "20261124142337",
+        "3de651cfcb7d5037e91421c8cb4e1fdc6433cbecb806666075195967b2ae45fb",
+      "buildId": "20261205121243",
     },
     {
       "tuple": "windows/x86_64",
-      "assetId": 789294415,
-      "assetSize": 142803244,
+      "assetId": 837720301,
+      "assetSize": 145788461,
       "assetSha":
-        "0cea7b163947f7085cf77dc6648007d503aa247e7aa7419d33065c37415b3a36",
-      "iniId": 789294423,
-      "iniSize": 534,
+        "176cc3869a891acdfc32f54c4c977e905c9c4fc396bc7a71e8f2794353bea445",
+      "iniId": 837720306,
+      "iniSize": 550,
       "iniSha":
-        "24e338af8722ef978770d8ae613b8cf07674e1a9f3606f83303cdc239d8602d0",
-      "buildId": "20261124142337",
+        "0d6b32d4f1fce41a018b31926441ceee1306e32b537ad9d5fdc1394cd5d4a3be",
+      "buildId": "20261205121243",
     },
   ];
 
@@ -223,7 +223,7 @@ Deno.test("canonical Runtime lock pins each platform's own binary identity", () 
   );
   assertEquals(
     canonicalLock.artifacts.map((entry) => entry.version),
-    ["161.0", "161.0", "161.0", "161.0"],
+    ["162.0", "162.0", "162.0", "162.0"],
   );
   assertEquals(
     artifact(canonicalLock, "windows", "x86_64").extractionPolicy,
