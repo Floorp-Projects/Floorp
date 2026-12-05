@@ -817,6 +817,79 @@ async function testFloatingVerticalResizeKeepsClampedStoredPosition(): Promise<
 }
 
 /**
+ * Verifies that moving one edge while the other axis is visually clamped does
+ * not overwrite the unrelated stored coordinate.
+ */
+async function testFloatingEdgeResizePreservesClampedUnrelatedAxis(): Promise<
+  void
+> {
+  await withPanel(async () => {
+    const browser = element("browser").getBoundingClientRect();
+    const outsideLeft = browser.width + 1000;
+    setPanelSidebarConfig((config) => ({
+      ...config,
+      floatingWidth: 400,
+      floatingHeight: 300,
+      floatingPositionLeft: outsideLeft,
+      floatingPositionTop: 200,
+    }));
+    setIsFloating(true);
+    await nextFrame();
+    const visualLeft = Number.parseFloat(
+      element("panel-sidebar-box").style.getPropertyValue("left") || "0",
+    );
+    assert(
+      visualLeft < outsideLeft,
+      "the horizontal visual position should be clamped",
+    );
+    resizeFloatingHandle("floating-splitter-top", 0, -30);
+    assertEquals(
+      panelSidebarConfig().floatingPositionLeft,
+      outsideLeft,
+      "top resize should preserve the horizontally clamped stored position",
+    );
+    assertApprox(
+      panelSidebarConfig().floatingPositionTop ?? 0,
+      170,
+      1,
+      "top resize should persist the intentionally moved vertical position",
+    );
+
+    const outsideTop = browser.height + 1000;
+    setPanelSidebarConfig((config) => ({
+      ...config,
+      floatingWidth: 400,
+      floatingHeight: 300,
+      floatingPositionLeft: 150,
+      floatingPositionTop: outsideTop,
+    }));
+    setIsFloating(false);
+    await nextFrame();
+    setIsFloating(true);
+    await nextFrame();
+    const visualTop = Number.parseFloat(
+      element("panel-sidebar-box").style.getPropertyValue("top") || "0",
+    );
+    assert(
+      visualTop < outsideTop,
+      "the vertical visual position should be clamped",
+    );
+    resizeFloatingHandle("floating-splitter-left", -40, 0);
+    assertEquals(
+      panelSidebarConfig().floatingPositionTop,
+      outsideTop,
+      "left resize should preserve the vertically clamped stored position",
+    );
+    assertApprox(
+      panelSidebarConfig().floatingPositionLeft ?? 0,
+      110,
+      1,
+      "left resize should persist the intentionally moved horizontal position",
+    );
+  });
+}
+
+/**
  * Verifies that the right-side default position is recalculated from the
  * reopened panel width when the browser was resized while the panel was closed.
  */
@@ -1148,6 +1221,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "bottom-only floating resize preserves a clamped stored position",
       fn: testFloatingVerticalResizeKeepsClampedStoredPosition,
+    },
+    {
+      name: "edge resize preserves the clamped unrelated stored axis",
+      fn: testFloatingEdgeResizePreservesClampedUnrelatedAxis,
     },
     {
       name:
