@@ -170,6 +170,7 @@ export function PanelSidebarButton(props: {
               ? "panel-sidebar-download-icon"
               : undefined}
             src={faviconURL()}
+            alt=""
             width="16"
             height="16"
           />

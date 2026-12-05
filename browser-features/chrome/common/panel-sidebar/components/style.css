@@ -146,6 +146,11 @@
 }
 
 /* Downloads progress indication */
+
+.panel-sidebar-download-icon {
+  -moz-context-properties: fill, fill-opacity;
+  fill: currentColor;
+}
 .panel-sidebar-download-progress {
   visibility: hidden;
   position: absolute;

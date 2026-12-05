@@ -35,7 +35,6 @@ export class PanelSidebarElem {
   ctx: CPanelSidebar;
   private readonly sidebarReady: Promise<void>;
   private sidebarMounted = false;
-  private renderedTopLevelNodes: Node[] = [];
 
   private get documentElement() {
     return document?.documentElement as unknown as XULElement;
@@ -51,10 +50,6 @@ export class PanelSidebarElem {
       onCleanup(() => {
         startup.abort();
         this.sidebarMounted = false;
-        for (const node of this.renderedTopLevelNodes) {
-          node.parentNode?.removeChild(node);
-        }
-        this.renderedTopLevelNodes = [];
       });
     }
     const SidebarController = (globalThis as unknown as {
@@ -71,13 +66,9 @@ export class PanelSidebarElem {
       if (!targets || window.closed || startup.signal.aborted) return;
       const { parent, before } = targets;
       const exec = () => {
-        const previousTopLevelNodes = new Set(parent.childNodes);
         render(() => this.sidebar(), parent, {
           marker: before as unknown as XULElement,
         });
-        this.renderedTopLevelNodes = Array.from(parent.childNodes).filter(
-          (node) => !previousTopLevelNodes.has(node),
-        );
         this.sidebarMounted = true;
       };
       if (owner) runWithOwner(owner, exec);

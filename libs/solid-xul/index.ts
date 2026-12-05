@@ -144,25 +144,51 @@ const {
  * @returns
  */
 
+const removeRenderedValue = (value: unknown): void => {
+  let current = value;
+  while (typeof current === "function") {
+    current = current();
+  }
+  if (current instanceof Node) {
+    current.parentNode?.removeChild(current);
+  } else if (Array.isArray(current)) {
+    current.forEach(removeRenderedValue);
+  }
+};
+
 const _render = (
   code: () => JSX.Element,
   node: JSX.Element,
   options?: { marker?: Element; hotCtx?: ViteHotContext },
 ) => {
-  let elem: unknown = insert(
+  let startMarker: Comment | undefined;
+  let endMarker: Comment | undefined;
+  let insertionMarker: Node | undefined = options?.marker;
+  if (options?.marker && node instanceof Node) {
+    startMarker = document.createComment("nora-render-start");
+    endMarker = document.createComment("nora-render-end");
+    node.insertBefore(startMarker, options.marker);
+    node.insertBefore(endMarker, options.marker);
+    insertionMarker = endMarker;
+  }
+  const elem: unknown = insert(
     node,
     code(),
-    options ? options.marker : undefined,
+    insertionMarker,
   );
   const disposer = onCleanup(() => {
     console.log("[nora@solid-xul] cleanup");
-    if (typeof elem === "function") {
-      elem = elem();
-    }
-    if (elem instanceof Element) {
-      elem.remove();
-    } else if (Array.isArray(elem) && elem.every((e) => e instanceof Element)) {
-      elem.forEach((e) => e.remove());
+    if (startMarker && endMarker) {
+      let current = endMarker.previousSibling;
+      while (current && current !== startMarker) {
+        const previous = current.previousSibling;
+        current.parentNode?.removeChild(current);
+        current = previous;
+      }
+      startMarker.parentNode?.removeChild(startMarker);
+      endMarker.parentNode?.removeChild(endMarker);
+    } else {
+      removeRenderedValue(elem);
     }
   });
   return disposer;

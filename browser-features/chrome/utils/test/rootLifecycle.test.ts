@@ -5,6 +5,7 @@ import {
   createRootHMR,
   disposeRoot,
   isUnloadDisposalInProgress,
+  render,
 } from "@nora/solid-xul";
 import { onCleanup } from "solid-js";
 import type { ViteHotContext } from "vite/types/hot";
@@ -282,6 +283,69 @@ function testWindowClosedDuringInitialization() {
   assertEquals(target.listeners.size, 0, "closed root releases its listener");
 }
 
+function testRenderCleanupRemovesMixedFragments() {
+  const host = document.createElement("div");
+  document.documentElement.appendChild(host);
+  const target = new LifetimeTarget();
+  const dispose = createRootHMR(
+    (dispose) => {
+      render(() => [
+        document.createElement("span"),
+        document.createTextNode("progress"),
+      ], host);
+      return dispose;
+    },
+    undefined,
+    target,
+  );
+
+  assertEquals(host.childNodes.length, 2, "fragment should be rendered");
+  dispose();
+  assertEquals(
+    host.childNodes.length,
+    0,
+    "cleanup should remove elements and text nodes",
+  );
+  host.remove();
+}
+
+function testRenderCleanupRemovesMarkedInsertionRange() {
+  const host = document.createElement("div");
+  const marker = document.createElement("span");
+  host.appendChild(marker);
+  document.documentElement.appendChild(host);
+  const target = new LifetimeTarget();
+  const dispose = createRootHMR(
+    (dispose) => {
+      render(
+        () => [
+          document.createElement("span"),
+          document.createTextNode("progress"),
+        ],
+        host,
+        { marker },
+      );
+      return dispose;
+    },
+    undefined,
+    target,
+  );
+
+  assertEquals(
+    host.childNodes.length,
+    5,
+    "marked render should include boundaries, content, and the original marker",
+  );
+  dispose();
+  assertEquals(
+    host.childNodes.length,
+    1,
+    "cleanup should leave only the original marker",
+  );
+  assertEquals(host.firstChild, marker, "the original marker should remain");
+  host.remove();
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("rootLifecycle.test.ts", [
     {
@@ -323,6 +387,14 @@ export async function runAllTests(): Promise<void> {
     {
       name: "closing during initialization disposes the root",
       fn: testWindowClosedDuringInitialization,
+    },
+    {
+      name: "render cleanup removes mixed fragments",
+      fn: testRenderCleanupRemovesMixedFragments,
+    },
+    {
+      name: "render cleanup removes marked insertion ranges",
+      fn: testRenderCleanupRemovesMarkedInsertionRange,
     },
   ]);
 }

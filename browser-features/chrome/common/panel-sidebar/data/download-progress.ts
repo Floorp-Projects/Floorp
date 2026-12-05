@@ -48,28 +48,34 @@ export function createPanelDownloadsProgress(
 
     const view: DownloadsIndicatorView = {
       set hasDownloads(value: boolean) {
-        setProgress((previous) => ({
-          ...previous,
-          hasDownloads: value === true,
-        }));
+        const hasDownloads = value === true;
+        setProgress((previous) =>
+          previous.hasDownloads === hasDownloads
+            ? previous
+            : { ...previous, hasDownloads }
+        );
       },
       get hasDownloads() {
         return progress().hasDownloads;
       },
       set percentComplete(value: number) {
-        setProgress((previous) => ({
-          ...previous,
-          percentComplete: normalizeDownloadsPercentComplete(value),
-        }));
+        const percentComplete = normalizeDownloadsPercentComplete(value);
+        setProgress((previous) =>
+          previous.percentComplete === percentComplete
+            ? previous
+            : { ...previous, percentComplete }
+        );
       },
       get percentComplete() {
         return progress().percentComplete;
       },
       set attention(value: string) {
-        setProgress((previous) => ({
-          ...previous,
-          attention: normalizeDownloadsAttention(value),
-        }));
+        const attention = normalizeDownloadsAttention(value);
+        setProgress((previous) =>
+          previous.attention === attention
+            ? previous
+            : { ...previous, attention }
+        );
       },
       get attention() {
         return progress().attention;
