@@ -42,10 +42,6 @@ const MEASURED_ELEMENTS = [
 
 type MeasuredElement = (typeof MEASURED_ELEMENTS)[number];
 
-type BrowserWindowWithToolbox = Window & {
-  gNavToolbox?: EventTarget | null;
-};
-
 type BrowserWindowWithZenController = Window & {
   __floorpZenModeController?: ZenModeController;
 };
@@ -294,11 +290,11 @@ export class ZenModeController {
 
     this.ensureStyleElement();
 
-    const explicitToolbox = (this.targetWindow as BrowserWindowWithToolbox)
-      .gNavToolbox;
-    const toolbox = explicitToolbox ??
-      this.document.getElementById("navigator-toolbox");
-    this.setCustomizationTarget(toolbox);
+    // Reading Gecko's lazy gNavToolbox getter before the parser creates the
+    // toolbox would cache null for the rest of this window's startup.
+    this.setCustomizationTarget(
+      this.document.getElementById("navigator-toolbox"),
+    );
 
     for (const measured of MEASURED_ELEMENTS) {
       const previous = this.observedElements.get(measured.id) ?? null;

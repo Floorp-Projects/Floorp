@@ -49,6 +49,85 @@ export async function runAllTests(): Promise<void> {
         }),
     })),
     {
+      name: "revealing a hidden tab keeps it in the active workspace",
+      fn: () =>
+        withWindows(false, false, async (open) => {
+          const win = await open();
+          const workspaces = win.workspacesFuncs!;
+          const firstWorkspace = workspaces.getSelectedWorkspaceID();
+          const secondWorkspaceTab = addHiddenWorkspace(win);
+          const secondWorkspace = secondWorkspaceTab.getAttribute(
+            WORKSPACE_TAB_ATTRIBUTION_ID,
+          )!;
+          const selectedTab = win.gBrowser.selectedTab;
+          const restoredTab = win.gBrowser.addTab("about:blank", {
+            triggeringPrincipal: Services.scriptSecurityManager
+              .getSystemPrincipal(),
+            inBackground: true,
+          }) as XULElement;
+          win.gBrowser.hideTab(restoredTab);
+          restoredTab.removeAttribute(WORKSPACE_TAB_ATTRIBUTION_ID);
+
+          win.gBrowser.showTab(restoredTab);
+          assertEquals(
+            win.gBrowser.selectedTab,
+            selectedTab,
+            "revealing a background tab keeps the selected tab",
+          );
+          workspaces.changeWorkspace(secondWorkspace);
+
+          assertEquals(
+            restoredTab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID),
+            firstWorkspace,
+            "the revealed tab belongs to the workspace where it was shown",
+          );
+          assert(
+            restoredTab.hasAttribute("hidden"),
+            "the revealed tab is hidden when a different workspace is active",
+          );
+        }),
+    },
+    {
+      name: "revealing an unattributed split view restores its tab strip",
+      fn: () =>
+        withWindows(false, false, async (open) => {
+          const win = await open();
+          const workspaces = win.workspacesFuncs!;
+          const browser = win.gBrowser as typeof win.gBrowser & {
+            addTabSplitView(tabs: XULElement[]): XULElement | null;
+          };
+          const tabs = Array.from({ length: 2 }, () =>
+            browser.addTab("about:blank", {
+              triggeringPrincipal: Services.scriptSecurityManager
+                .getSystemPrincipal(),
+              inBackground: true,
+            }) as XULElement);
+          const splitView = browser.addTabSplitView(tabs);
+          assert(splitView, "native split view was created");
+          browser.hideTab(tabs[0]);
+          for (const tab of tabs) {
+            assert(tab.hasAttribute("hidden"), "both split tabs are hidden");
+            tab.removeAttribute(WORKSPACE_TAB_ATTRIBUTION_ID);
+          }
+          workspaces.changeWorkspace(workspaces.getSelectedWorkspaceID());
+
+          browser.showTab(tabs[0]);
+
+          assert(
+            tabs.every((tab) =>
+              !tab.hasAttribute("hidden")
+            ),
+            "Firefox reveals both split tabs",
+          );
+          const splitStyle = win.getComputedStyle(splitView);
+          assert(splitStyle, "the split view has a computed style");
+          assert(
+            splitStyle.display !== "none",
+            "the split view is visible in the tab strip",
+          );
+        }),
+    },
+    {
       name:
         "workspace exit preserves hidden tabs in the closed window's session",
       fn: () =>
