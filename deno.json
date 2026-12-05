@@ -93,7 +93,9 @@
     "test:os-api:network-idle": "deno run -A tools/os-test/verify_network_idle_rigorous.ts",
     "test:os-api:local-page": "deno run -A tools/os-test/test-with-local-page.ts",
     "test:os-api:effects": "deno run -A tools/os-test/test-enhanced-effects.ts",
-    "test:integration": "deno task test && deno task test:os-api --quick"
+    "test:integration": "deno task test && deno task test:os-api --quick",
+    "firefox-settings-search:generate": "deno run -A tools/firefox-settings-search/generate.ts",
+    "firefox-settings-search:check": "deno run -A tools/firefox-settings-search/generate.ts --check"
   },
   "nodeModulesDir": "manual"
 }
