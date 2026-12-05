@@ -355,6 +355,14 @@
       "userAgent": "Use Mobile User Agent",
       "extension": "Display Extension",
       "sideBarTool": "Display Sidebar Tool",
+      "staticPanels": {
+        "browser-manager-sidebar": "Browser Manager Tool",
+        "bookmark-sidebar": "Bookmarks",
+        "history-sidebar": "History",
+        "download-sidebar": "Downloads",
+        "notes-sidebar": "Notes",
+        "floorp-os-sidebar": "Floorp OS"
+      },
       "title": "Add Panel",
       "add": "Add",
       "cancel": "Cancel"
