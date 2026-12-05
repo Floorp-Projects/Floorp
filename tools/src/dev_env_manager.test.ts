@@ -129,6 +129,7 @@ Deno.test(
           'user_pref("marionette.port", 5280);',
           'user_pref("nora.dev.port_offset", 100);',
           'user_pref("floorp.os.server.port", 5275);',
+          'user_pref("floorp.notifications.enabled", false);',
         ].join("\n"),
       );
 
@@ -137,6 +138,7 @@ Deno.test(
       assertEquals(/marionette\.port/.test(prefs), false);
       assertEquals(/nora\.dev\.port_offset/.test(prefs), false);
       assertEquals(/floorp\.os\.server\.port/.test(prefs), false);
+      assertEquals(/floorp\.notifications\.enabled/.test(prefs), false);
       assertStringIncludes(
         prefs,
         'user_pref("browser.startup.homepage", "https://example.com");',

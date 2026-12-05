@@ -95,7 +95,11 @@ function clearStaleLaunchPrefs(profileDir: string): void {
       !trimmed.startsWith('user_pref("marionette.port"') &&
       // KAN-135: a reused profile must not keep a stale shifted OS-Server
       // port from a previous launch of this profile.
-      !trimmed.startsWith('user_pref("floorp.os.server.port"');
+      !trimmed.startsWith('user_pref("floorp.os.server.port"') &&
+      // Browser tests may disable remote notifications through user.js, but a
+      // reused development profile must not keep that test-only setting in
+      // prefs.js after user.js no longer contains it.
+      !trimmed.startsWith('user_pref("floorp.notifications.enabled"');
   });
   if (kept.length === content.split("\n").length) return;
   try {
