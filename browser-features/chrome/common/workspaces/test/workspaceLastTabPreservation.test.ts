@@ -49,6 +49,38 @@ export async function runAllTests(): Promise<void> {
         }),
     })),
     {
+      name: "revealing a hidden tab keeps it in the active workspace",
+      fn: () =>
+        withWindows(false, false, async (open) => {
+          const win = await open();
+          const workspaces = win.workspacesFuncs!;
+          const firstWorkspace = workspaces.getSelectedWorkspaceID();
+          const secondWorkspaceTab = addHiddenWorkspace(win);
+          const secondWorkspace = secondWorkspaceTab.getAttribute(
+            WORKSPACE_TAB_ATTRIBUTION_ID,
+          )!;
+          const selectedTab = win.gBrowser.selectedTab;
+          const restoredTab = win.gBrowser.addTab("about:blank", {
+            triggeringPrincipal: Services.scriptSecurityManager
+              .getSystemPrincipal(),
+            inBackground: true,
+          }) as XULElement;
+          win.gBrowser.hideTab(restoredTab);
+          restoredTab.removeAttribute(WORKSPACE_TAB_ATTRIBUTION_ID);
+
+          win.gBrowser.showTab(restoredTab);
+          assertEquals(win.gBrowser.selectedTab, selectedTab);
+          workspaces.changeWorkspace(secondWorkspace);
+
+          assertEquals(
+            restoredTab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID),
+            firstWorkspace,
+            "the revealed tab belongs to the workspace where it was shown",
+          );
+          assert(restoredTab.hasAttribute("hidden"));
+        }),
+    },
+    {
       name:
         "workspace exit preserves hidden tabs in the closed window's session",
       fn: () =>

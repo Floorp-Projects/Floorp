@@ -67,6 +67,7 @@ export class WorkspacesTabManager {
             this.boundHandleTabClose as EventListener,
           );
           globalThis.addEventListener("TabOpen", this.boundHandleTabOpen);
+          globalThis.addEventListener("TabShow", this.handleTabShow);
         })
         .catch((error: Error) => {
           console.error("Error waiting for windows restore:", error);
@@ -76,6 +77,7 @@ export class WorkspacesTabManager {
             this.boundHandleTabClose as EventListener,
           );
           globalThis.addEventListener("TabOpen", this.boundHandleTabOpen);
+          globalThis.addEventListener("TabShow", this.handleTabShow);
         });
     };
 
@@ -195,6 +197,7 @@ export class WorkspacesTabManager {
       this.boundHandleTabClose as EventListener,
     );
     globalThis.removeEventListener("TabOpen", this.boundHandleTabOpen);
+    globalThis.removeEventListener("TabShow", this.handleTabShow);
   }
 
   private handleTabClose = (event: TabEvent) => {
@@ -381,6 +384,18 @@ export class WorkspacesTabManager {
     } catch {
       // ignore tab-open handler error
     }
+  };
+
+  private handleTabShow = (event: Event) => {
+    const tab = event.target as XULElement;
+    if (!enabled() || tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)) {
+      return;
+    }
+    // A hidden restored tab may have no workspace until Firefox reveals it.
+    this.setWorkspaceIdToAttribute(
+      tab,
+      this.dataManagerCtx.getSelectedWorkspaceID(),
+    );
   };
 
   public updateTabsVisibility() {
