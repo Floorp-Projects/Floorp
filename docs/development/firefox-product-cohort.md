@@ -64,9 +64,10 @@ required. Three jobs run in order, so no single job exceeds the hosted limit:
    applied during the cohort's native compile.
    It stops logging after writing the final totals so that late static
    destructors can exit without using its destroyed logging mutex. At shutdown,
-   the sandbox broker releases its directory cache and Glean waits for its
-   metrics scheduler thread to exit. The build records the patch digest for
-   the test job to check.
+   the sandbox broker releases its directory cache and Glean signals its
+   metrics scheduler directly before waiting for the thread to exit. This
+   avoids depending on a cancellation queued during dispatcher startup. The
+   build records the patch digest for the test job to check.
    `product_provenance.py
    runtime` records the
    locked commit and tree, `platform.ini`, `mozinfo.json`, the package digests
