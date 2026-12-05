@@ -2050,8 +2050,7 @@ export async function runLegacyInitializerForCompatibility(): Promise<void> {
   }
 }
 
-export function savePrefsForProfile(): void {
-  const profileDir = PATHS.profile_test;
+export function savePrefsForProfile(profileDir = PATHS.profile_test): void {
   const userJsPath = path.join(profileDir, "user.js");
 
   const userJsContent = `/**
