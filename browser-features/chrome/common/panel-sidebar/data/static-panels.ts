@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { launchDevPorts } from "#modules/common/dev-port-offset.ts";
+import toolboxSvg from "@nora/skin/lepton/icons/toolbox.svg?raw";
 
 /** Launch-local dev port resolver (FDH Gate 2 task 2-B). */
 const launchDevPort = launchDevPorts();
@@ -24,13 +25,7 @@ const osIconRaw = import.meta.glob("../icons/os.svg", {
 
 const osIcon = svgToDataUrl(Object.values(osIconRaw)[0]);
 
-const toolboxIconRaw = import.meta.glob("../icons/toolbox.svg", {
-  query: "?raw",
-  import: "default",
-  eager: true,
-}) as { [key: string]: string };
-
-const toolboxIcon = svgToDataUrl(Object.values(toolboxIconRaw)[0]);
+const toolboxIcon = svgToDataUrl(toolboxSvg);
 
 export type StaticPanelConfig = {
   url: string;
