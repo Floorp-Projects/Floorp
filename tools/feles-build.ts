@@ -250,7 +250,11 @@ async function runTest(
     allowBrowserHttpLoader: true,
     portOffset,
   });
-  DevEnvManager.setup({ allowBrowserHttpLoader: true, portOffset });
+  DevEnvManager.setup({
+    allowBrowserHttpLoader: true,
+    portOffset,
+    disableRemoteNotifications: true,
+  });
 
   // Graceful shutdown
   Deno.addSignalListener("SIGINT", () => {

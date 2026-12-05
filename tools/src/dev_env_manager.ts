@@ -29,6 +29,7 @@ export type DevEnvProfileOptions = {
    * catch that occupied port instead of silently sharing it).
    */
   portOffset?: number;
+  disableRemoteNotifications?: boolean;
 };
 
 const CHROME_BASELINE_CSP_PREF =
@@ -60,6 +61,10 @@ user_pref("${OS_SERVER_PORT_PREF}", ${osServerPortForOffset(portOffset)});
 user_pref("browser.sessionstore.resume_from_crash", false);
 user_pref("nora.dev.allow_http_loader", ${allowBrowserHttpLoader});
 ${
+    options.disableRemoteNotifications
+      ? 'user_pref("floorp.notifications.enabled", false);\n'
+      : ""
+  }${
     portOffset > 0
       ? `user_pref("marionette.port", ${marionettePortForOffset(portOffset)});
 user_pref("nora.dev.port_offset", ${portOffset});

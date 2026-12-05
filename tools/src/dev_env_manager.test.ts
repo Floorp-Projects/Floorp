@@ -16,6 +16,34 @@ Deno.test("dev/test and stage profiles opt into profile token isolation", async 
 const BASELINE_CSP_PREF =
   'user_pref("security.chrome_baseline_csp.enabled", false);';
 
+Deno.test("savePrefs can disable remote notifications in browser test profiles", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const profileDir = path.join(root, "profile");
+    savePrefs(profileDir, {
+      allowBrowserHttpLoader: true,
+      disableRemoteNotifications: true,
+    });
+    const userJs = await Deno.readTextFile(path.join(profileDir, "user.js"));
+    assertStringIncludes(
+      userJs,
+      'user_pref("floorp.notifications.enabled", false);',
+    );
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("feles-build test profiles disable remote notifications", async () => {
+  const source = await Deno.readTextFile(
+    new URL("../feles-build.ts", import.meta.url),
+  );
+  const runTest = source.split("async function runTest")[1]?.split(
+    "async function runBuild",
+  )[0];
+  assertStringIncludes(runTest ?? "", "disableRemoteNotifications: true");
+});
+
 function countOccurrences(text: string, needle: string): number {
   return text.split(needle).length - 1;
 }
