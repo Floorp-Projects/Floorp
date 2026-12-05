@@ -359,6 +359,11 @@
       "add": "追加",
       "cancel": "キャンセル"
     },
+    "bottomButtons": {
+      "addonsManager": "アドオンマネージャー",
+      "passwords": "パスワード",
+      "firefoxSettings": "Firefox の設定"
+    },
     "contextMenu": {
       "unload": "このウェブパネルを解放",
       "mute": "このウェブパネルをミュート/ミュート解除",
