@@ -17,7 +17,6 @@ import {
   resolveNativeRuntimeTarget,
   run,
   runtimeLayoutFor,
-  savePrefsForProfile,
   scoreRuntimeEntry,
   selectDebugRuntimeEntry,
   validateLockedRuntimeArtifact,
