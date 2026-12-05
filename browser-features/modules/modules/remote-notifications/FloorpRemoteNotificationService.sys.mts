@@ -31,6 +31,7 @@ const { setTimeout, clearTimeout } = ChromeUtils.importESModule(
 
 const FEED_URL_PREF = "floorp.notifications.feedUrl";
 const ENABLED_PREF = "floorp.notifications.enabled";
+const DISABLE_ENV = "FLOORP_DISABLE_REMOTE_NOTIFICATIONS";
 const HISTORY_PREF = "floorp.notifications.history.v1";
 const LAST_CHECK_PREF = "floorp.notifications.lastCheck";
 const INITIAL_DELAY_PREF = "floorp.notifications.initialDelayMs";
@@ -121,6 +122,10 @@ function prefInt(name: string, fallback: number): number {
   } catch {
     return fallback;
   }
+}
+
+function disabledByEnvironment(): boolean {
+  return Services.env.get(DISABLE_ENV) !== "";
 }
 
 function loadHistory(): RemoteNotificationHistory {
@@ -672,7 +677,11 @@ function closeStaleNotifications(win: RemoteNotificationWindow): void {
 }
 
 async function runCheck(): Promise<void> {
-  if (checkRunning || !prefBool(ENABLED_PREF, true)) return;
+  if (
+    checkRunning || disabledByEnvironment() || !prefBool(ENABLED_PREF, true)
+  ) {
+    return;
+  }
   checkRunning = true;
   try {
     const feed = await loadVerifiedFeed();
@@ -701,7 +710,7 @@ function scheduleChecks(): void {
 
 export const FloorpRemoteNotificationService = {
   async init(): Promise<void> {
-    if (initialized) return;
+    if (initialized || disabledByEnvironment()) return;
     initialized = true;
     installWindowObserver();
     await waitForSessionStore();

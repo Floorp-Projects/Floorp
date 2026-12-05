@@ -29,7 +29,6 @@ export type DevEnvProfileOptions = {
    * catch that occupied port instead of silently sharing it).
    */
   portOffset?: number;
-  disableRemoteNotifications?: boolean;
 };
 
 const CHROME_BASELINE_CSP_PREF =
@@ -61,10 +60,6 @@ user_pref("${OS_SERVER_PORT_PREF}", ${osServerPortForOffset(portOffset)});
 user_pref("browser.sessionstore.resume_from_crash", false);
 user_pref("nora.dev.allow_http_loader", ${allowBrowserHttpLoader});
 ${
-    options.disableRemoteNotifications
-      ? 'user_pref("floorp.notifications.enabled", false);\n'
-      : ""
-  }${
     portOffset > 0
       ? `user_pref("marionette.port", ${marionettePortForOffset(portOffset)});
 user_pref("nora.dev.port_offset", ${portOffset});
@@ -95,11 +90,7 @@ function clearStaleLaunchPrefs(profileDir: string): void {
       !trimmed.startsWith('user_pref("marionette.port"') &&
       // KAN-135: a reused profile must not keep a stale shifted OS-Server
       // port from a previous launch of this profile.
-      !trimmed.startsWith('user_pref("floorp.os.server.port"') &&
-      // Browser tests may disable remote notifications through user.js, but a
-      // reused development profile must not keep that test-only setting in
-      // prefs.js after user.js no longer contains it.
-      !trimmed.startsWith('user_pref("floorp.notifications.enabled"');
+      !trimmed.startsWith('user_pref("floorp.os.server.port"');
   });
   if (kept.length === content.split("\n").length) return;
   try {

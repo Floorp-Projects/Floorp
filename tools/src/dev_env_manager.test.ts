@@ -16,32 +16,36 @@ Deno.test("dev/test and stage profiles opt into profile token isolation", async 
 const BASELINE_CSP_PREF =
   'user_pref("security.chrome_baseline_csp.enabled", false);';
 
-Deno.test("savePrefs can disable remote notifications in browser test profiles", async () => {
-  const root = await Deno.makeTempDir();
-  try {
-    const profileDir = path.join(root, "profile");
-    savePrefs(profileDir, {
-      allowBrowserHttpLoader: true,
-      disableRemoteNotifications: true,
-    });
-    const userJs = await Deno.readTextFile(path.join(profileDir, "user.js"));
-    assertStringIncludes(
-      userJs,
-      'user_pref("floorp.notifications.enabled", false);',
-    );
-  } finally {
-    await Deno.remove(root, { recursive: true });
-  }
+Deno.test("generated profiles do not persist a remote notification override", async () => {
+  const userJs = await generateUserJs(true);
+  assertEquals(userJs.includes("floorp.notifications.enabled"), false);
 });
 
-Deno.test("feles-build test profiles disable remote notifications", async () => {
+Deno.test("feles-build test launches disable remote notifications only in the child environment", async () => {
   const source = await Deno.readTextFile(
     new URL("../feles-build.ts", import.meta.url),
   );
   const runTest = source.split("async function runTest")[1]?.split(
     "async function runBuild",
   )[0];
-  assertStringIncludes(runTest ?? "", "disableRemoteNotifications: true");
+  assertStringIncludes(
+    runTest ?? "",
+    'env: { FLOORP_DISABLE_REMOTE_NOTIFICATIONS: "1" }',
+  );
+});
+
+Deno.test("remote notification service honors the child environment opt-out", async () => {
+  const source = await Deno.readTextFile(
+    new URL(
+      "../../browser-features/modules/modules/remote-notifications/FloorpRemoteNotificationService.sys.mts",
+      import.meta.url,
+    ),
+  );
+  assertStringIncludes(
+    source,
+    'DISABLE_ENV = "FLOORP_DISABLE_REMOTE_NOTIFICATIONS"',
+  );
+  assertStringIncludes(source, "disabledByEnvironment()");
 });
 
 function countOccurrences(text: string, needle: string): number {
@@ -138,7 +142,10 @@ Deno.test(
       assertEquals(/marionette\.port/.test(prefs), false);
       assertEquals(/nora\.dev\.port_offset/.test(prefs), false);
       assertEquals(/floorp\.os\.server\.port/.test(prefs), false);
-      assertEquals(/floorp\.notifications\.enabled/.test(prefs), false);
+      assertStringIncludes(
+        prefs,
+        'user_pref("floorp.notifications.enabled", false);',
+      );
       assertStringIncludes(
         prefs,
         'user_pref("browser.startup.homepage", "https://example.com");',
