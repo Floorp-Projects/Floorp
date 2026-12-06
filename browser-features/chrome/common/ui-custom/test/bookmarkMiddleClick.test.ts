@@ -26,7 +26,7 @@ async function checkDetachedBookmark(
   const label = `Middle click regression ${Date.now()}`;
   const previousTabs = new Set(gBrowser.tabs);
   const previousSelected = gBrowser.selectedTab;
-  const pref = "browser.tabs.loadBookmarksInBackground";
+  const pref = "browser.tabs.loadUILinkInBackground";
   const hadPref = Services.prefs.prefHasUserValue(pref);
   const oldPref = Services.prefs.getBoolPref(pref);
   const oldCollapsed = bar.getAttribute("collapsed");

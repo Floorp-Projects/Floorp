@@ -725,12 +725,12 @@ function testGetPrivateContainerUserContextIdWithUndefinedId(): void {
     ];
 
     const id = PrivateContainer.getPrivateContainerUserContextId();
-    // The source returns: privateContainer ? privateContainer.userContextId : null
-    // When the container exists but userContextId is undefined, it returns undefined (not null)
+    // A missing or non-numeric userContextId is normalized to null so callers
+    // can narrow the value before constructing container principals.
     assertEquals(
       id,
-      undefined,
-      "should return undefined when private container has undefined userContextId",
+      null,
+      "should return null when private container has undefined userContextId",
     );
   });
 }

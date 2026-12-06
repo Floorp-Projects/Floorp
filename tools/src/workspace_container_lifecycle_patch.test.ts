@@ -299,6 +299,19 @@ Deno.test("direct mapped removal is guarded and tokens cannot authorize another 
   );
 });
 
+Deno.test("resetting the store invalidates a prepared delete before data destruction", async () => {
+  const f = await fixture();
+  const mutable = f.service as Service & { _store?: object };
+  mutable._store = {};
+  const operation = await f.service.prepareRemoval(7, "delete");
+  mutable._store = {};
+
+  assertEquals(f.service.remove(7, operation), false);
+  assert(f.identities.has(7), "replacement identity must survive");
+  assertEquals(f.actions, [], "stale token must not remove or clear data");
+  await f.service.finishRemoval(operation, "cancelled");
+});
+
 Deno.test("disable snapshots all identities and protects before close/clear/reset", async () => {
   const f = await fixture();
   const saved = Promise.withResolvers<void>();

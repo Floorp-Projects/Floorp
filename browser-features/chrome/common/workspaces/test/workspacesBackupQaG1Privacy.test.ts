@@ -357,17 +357,53 @@ async function testPrivateContainerAndNoHistoryExcluded(): Promise<void> {
 
 // B-06
 async function testNoPrivateContainer(): Promise<void> {
-  // A normal tab is retained even when no Floorp private container is active.
-  // Firefox 162 does not permit destructively removing the profile's real
-  // container identity from this integration test, so this case exercises the
-  // same include path with a normal container id.
+  // A normal tab is retained when the real store has no active Floorp private
+  // marker. Hide the marker only through an own-method override; the stored
+  // identity and its serialized lifecycle are not modified.
   await withTestWindow(async (win, backup) => {
     urlTab(win, `${PREFIX}/b06`);
     await settle();
-    const file = await readBackup((await backup.backupNow()).fileName);
+    ContextualIdentityService.ensureDataReady();
+    const target = ContextualIdentityService as unknown as Record<
+      string,
+      unknown
+    >;
+    const hadOwnPublicIdentities = Object.hasOwn(
+      target,
+      "getPublicIdentities",
+    );
+    const original = target.getPublicIdentities;
+    Object.defineProperty(target, "getPublicIdentities", {
+      configurable: true,
+      writable: true,
+      value(this: IdentityService) {
+        const identities = typeof original === "function"
+          ? (original as () => Identity[]).call(this)
+          : this._identities ?? [];
+        return identities.map((identity) => {
+          const copy = { ...identity };
+          delete copy.floorpPrivateContainer;
+          return copy;
+        });
+      },
+    });
+    let file: WorkspaceBackupFile;
+    try {
+      file = await readBackup((await backup.backupNow()).fileName);
+    } finally {
+      if (hadOwnPublicIdentities) {
+        Object.defineProperty(target, "getPublicIdentities", {
+          configurable: true,
+          writable: true,
+          value: original,
+        });
+      } else {
+        Reflect.deleteProperty(target, "getPublicIdentities");
+      }
+    }
     assert(
       JSON.stringify(file).includes(`${PREFIX}/b06`),
-      "B-06 backup succeeds without a private-container tab",
+      "B-06 backup succeeds without a private-container marker",
     );
   });
 }
@@ -383,7 +419,7 @@ async function testPrivateContainerLookupThrows(): Promise<void> {
       string,
       unknown
     >;
-    const hadPublicIdentities = "getPublicIdentities" in target;
+    const hadPublicIdentities = Object.hasOwn(target, "getPublicIdentities");
     const original = target.getPublicIdentities;
     Object.defineProperty(target, "getPublicIdentities", {
       configurable: true,

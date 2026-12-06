@@ -90,7 +90,7 @@ diff --git a/moz-src/toolkit/components/contextualidentity/ContextualIdentitySer
        }
  
        Glean.containers.containersEnabled.record({
-@@ -340,5 +340,170 @@
+@@ -340,5 +340,175 @@
    },
  
 -  remove(userContextId) {
@@ -124,7 +124,11 @@ diff --git a/moz-src/toolkit/components/contextualidentity/ContextualIdentitySer
 +      ),
 +      reason,
 +    });
-+    const state = { prepared: false, consumed: false };
++    const state = {
++      prepared: false,
++      consumed: false,
++      store: this._store,
++    };
 +    floorpRemovalOperations.set(operation, state);
 +    try {
 +      await notifyFloorpContainerRemoval(
@@ -237,6 +241,7 @@ diff --git a/moz-src/toolkit/components/contextualidentity/ContextualIdentitySer
 +    const state = operation && floorpRemovalOperations.get(operation);
 +    const prepared = !!(
 +      state?.prepared &&
++      state?.store === this._store &&
 +      !state.consumed &&
 +      operation.reason === "delete" &&
 +      operation.userContextId === normalizedUserContextId
