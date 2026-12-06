@@ -28,7 +28,9 @@ export class FloorpPrivateContainer {
     const item = this.privateContainerMenuItem;
     const openLink = this.openLinkMenuItem;
     if (!item || !openLink) return;
-    item.hidden = openLink.hidden;
+    if (item.hidden !== openLink.hidden) {
+      item.hidden = openLink.hidden;
+    }
     const accessKey = getWorkspaceMenuAccessKey(item, "v", [
       "C",
       "a",

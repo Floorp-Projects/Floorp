@@ -188,7 +188,9 @@ export class ExternalBrowserLinkContextMenu {
     );
 
     const shouldHide = isOpenLinkHidden || !hasLink;
-    menu.hidden = shouldHide;
+    if (menu.hidden !== shouldHide) {
+      menu.hidden = shouldHide;
+    }
     this.updateAccessKey(menu);
   }
 
