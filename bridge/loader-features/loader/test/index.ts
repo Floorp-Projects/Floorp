@@ -754,6 +754,13 @@ function shouldLoadPagesTests(requestedTestFiles: Set<string>): boolean {
   return false;
 }
 
+function moduleTestTimeoutMs(mod: unknown): number {
+  const value = (mod as { testTimeoutMs?: unknown }).testTimeoutMs;
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : PER_TEST_TIMEOUT_MS;
+}
+
 function currentSubtestTimeoutDetail(): string {
   const progress = globalThis.__NORA_TEST_PROGRESS__;
   if (!progress || progress.status !== "running") {
@@ -807,6 +814,7 @@ export async function runSingleTest(
     mozillaTasks.install();
     const loaded = await withTimeout(loader(), PER_TEST_TIMEOUT_MS);
     const mod = normalizeLoadedModule(loaded);
+    const testTimeoutMs = moduleTestTimeoutMs(mod);
     marker = readDownloadedFirefoxTestMarker(mod);
 
     if (marker) {
@@ -821,7 +829,7 @@ export async function runSingleTest(
 
       await withTimeout(
         marker.load(),
-        PER_TEST_TIMEOUT_MS,
+        testTimeoutMs,
         currentSubtestTimeoutDetail,
       );
       if (mozillaTasks.taskCount !== marker.expectedTaskCount) {
@@ -833,7 +841,7 @@ export async function runSingleTest(
       cleanupsHandled = true;
       await withTimeout(
         mozillaTasks.runTasks(),
-        PER_TEST_TIMEOUT_MS,
+        testTimeoutMs,
         currentSubtestTimeoutDetail,
       );
     } else {
@@ -842,7 +850,7 @@ export async function runSingleTest(
         mode = "runAllTests";
         const result = await withTimeout(
           Promise.resolve((runAllTests as () => unknown)()),
-          PER_TEST_TIMEOUT_MS,
+          testTimeoutMs,
           currentSubtestTimeoutDetail,
         );
         if (result === false) {
@@ -858,7 +866,7 @@ export async function runSingleTest(
         cleanupsHandled = true;
         await withTimeout(
           mozillaTasks.runTasks(),
-          PER_TEST_TIMEOUT_MS,
+          testTimeoutMs,
           currentSubtestTimeoutDetail,
         );
       } else {

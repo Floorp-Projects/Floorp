@@ -36,6 +36,8 @@ const { E10SUtils } = ChromeUtils.importESModule(
 const PREFIX = `https://example.com/floorp-backup-qa-g8/${Date.now()}`;
 const BACKUP_DIR = PathUtils.join(PathUtils.profileDir, "workspaces", "backup");
 
+export const testTimeoutMs = 240_000;
+
 const measurements: string[] = [];
 
 function log(message: string): void {
