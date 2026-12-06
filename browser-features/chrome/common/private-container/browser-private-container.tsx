@@ -7,6 +7,7 @@ import { ContextMenuUtils } from "#features-chrome/utils/context-menu.tsx";
 import { PrivateContainer } from "./PrivateContainer.ts";
 import { createRootHMR } from "@nora/solid-xul";
 import { getLiveTabIndex } from "#features-chrome/utils/tab-identity.ts";
+import { getWorkspaceMenuAccessKey } from "#features-chrome/common/workspaces/utils/menu-accesskey.ts";
 
 export class FloorpPrivateContainer {
   private get privateContainerMenuItem() {
@@ -70,9 +71,19 @@ export class FloorpPrivateContainer {
           const openLink = this.openLinkMenuItem;
           if (!item || !openLink) return;
           item.hidden = openLink.hidden;
+          const accessKey = getWorkspaceMenuAccessKey(item, "v", [
+            "C",
+            "a",
+            "t",
+            "q",
+          ]);
+          if (accessKey) {
+            item.setAttribute("accesskey", accessKey);
+          } else {
+            item.removeAttribute("accesskey");
+          }
         },
         "floorp.private-container.open-link",
-        "v",
       );
     }, import.meta.hot);
   }

@@ -4,6 +4,7 @@
 export function getWorkspaceMenuAccessKey(
   menu: Element,
   preferredAccessKey: string,
+  fallbackAccessKeys: string[] = ["K", "W", "F"],
 ): string {
   const usedKeys = new Set<string>();
   for (const sibling of menu.parentElement?.children ?? []) {
@@ -30,7 +31,7 @@ export function getWorkspaceMenuAccessKey(
   }
 
   // Source-language fallbacks also cover locales awaiting a Crowdin update.
-  return [preferredAccessKey.trim(), "K", "W", "F"].find((key) =>
+  return [preferredAccessKey.trim(), ...fallbackAccessKeys].find((key) =>
     Array.from(key).length === 1 && !usedKeys.has(key.toLowerCase())
   ) ?? "";
 }

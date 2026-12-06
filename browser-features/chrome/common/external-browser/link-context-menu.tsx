@@ -6,6 +6,7 @@ import { render } from "@nora/solid-xul";
 import i18next from "i18next";
 import { addI18nObserver } from "#i18n/config-browser-chrome.ts";
 import { ContextMenuUtils } from "#features-chrome/utils/context-menu.tsx";
+import { getWorkspaceMenuAccessKey } from "#features-chrome/common/workspaces/utils/menu-accesskey.ts";
 import { externalBrowserService } from "./external-browser-service.ts";
 import type { ExternalBrowser } from "./types.ts";
 
@@ -126,6 +127,20 @@ export class ExternalBrowserLinkContextMenu {
     }
   }
 
+  private updateAccessKey(menu: Element): void {
+    const accessKey = getWorkspaceMenuAccessKey(menu, "E", [
+      "x",
+      "B",
+      "r",
+      "z",
+    ]);
+    if (accessKey) {
+      menu.setAttribute("accesskey", accessKey);
+    } else {
+      menu.removeAttribute("accesskey");
+    }
+  }
+
   private updateVisibility(): void {
     const menu = document?.getElementById(MENU_ID) as XULElement | null;
     const openLink = document?.getElementById(LINK_OPEN_MENU_ID) as
@@ -149,6 +164,7 @@ export class ExternalBrowserLinkContextMenu {
 
     const shouldHide = isOpenLinkHidden || !hasLink;
     menu.hidden = shouldHide;
+    this.updateAccessKey(menu);
   }
 
   private menu() {
@@ -156,7 +172,6 @@ export class ExternalBrowserLinkContextMenu {
       <xul:menu
         id={MENU_ID}
         label={t("externalBrowser.menu.openLinkIn")}
-        accesskey="E"
         data-floorp-context-menu-key="floorp.external-browser.open-link"
       >
         <xul:menupopup
