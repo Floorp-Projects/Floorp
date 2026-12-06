@@ -158,8 +158,10 @@ export class ExternalBrowserLinkContextMenu {
       "z",
     ]);
     if (accessKey) {
-      menu.setAttribute("accesskey", accessKey);
-    } else {
+      if (menu.getAttribute("accesskey") !== accessKey) {
+        menu.setAttribute("accesskey", accessKey);
+      }
+    } else if (menu.hasAttribute("accesskey")) {
       menu.removeAttribute("accesskey");
     }
   }

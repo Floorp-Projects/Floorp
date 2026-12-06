@@ -243,7 +243,13 @@ async function evaluateInContent(
       "NRWebScraper",
     );
     if (!actor) return { success: false, error: "NRWebScraper actor missing" };
-    return await actor.sendQuery("WebScraper:Evaluate", { script });
+    return await Promise.race([
+      actor.sendQuery("WebScraper:Evaluate", { script }),
+      sleep(1_000).then((): EvaluateResult => ({
+        success: false,
+        error: "WebScraper:Evaluate timed out",
+      })),
+    ]);
   } catch (error) {
     return {
       success: false,

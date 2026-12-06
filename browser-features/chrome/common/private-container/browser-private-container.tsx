@@ -36,8 +36,10 @@ export class FloorpPrivateContainer {
       "q",
     ]);
     if (accessKey) {
-      item.setAttribute("accesskey", accessKey);
-    } else {
+      if (item.getAttribute("accesskey") !== accessKey) {
+        item.setAttribute("accesskey", accessKey);
+      }
+    } else if (item.hasAttribute("accesskey")) {
       item.removeAttribute("accesskey");
     }
   }
