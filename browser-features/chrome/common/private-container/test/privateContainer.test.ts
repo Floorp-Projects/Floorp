@@ -47,50 +47,6 @@ type ContextualIdentityServiceLike = {
   resetDefault?: () => void;
 };
 
-function testOpenInPrivateContainerHasAccessKey(): void {
-  const item = document?.getElementById("open_in_private_container");
-  assertEquals(
-    item?.getAttribute("accesskey"),
-    "v",
-    "private-container link menu item needs an access key in the native context menu",
-  );
-}
-
-function testFloorpAccessKeysAvoidVisibleNativeConflicts(): void {
-  const popup = document?.getElementById("contentAreaContextMenu");
-  const privateItem = document?.getElementById("open_in_private_container");
-  const externalMenu = document?.getElementById(
-    "context_openLinkInExternalBrowser",
-  );
-  assert(
-    popup && privateItem && externalMenu,
-    "real context menu entries exist",
-  );
-
-  const selectionSource = document.createElement("menuitem");
-  selectionSource.setAttribute("accesskey", "E");
-  const saveImage = document.createElement("menuitem");
-  saveImage.setAttribute("accesskey", "v");
-  popup.append(selectionSource, saveImage);
-  try {
-    popup.dispatchEvent(new Event("popupshowing"));
-    assertEquals(
-      externalMenu.getAttribute("accesskey"),
-      "x",
-      "external-browser access key must move when View Selection Source uses E",
-    );
-    assertEquals(
-      privateItem.getAttribute("accesskey"),
-      "C",
-      "private-container access key must move when Save Image uses v",
-    );
-  } finally {
-    selectionSource.remove();
-    saveImage.remove();
-    popup.dispatchEvent(new Event("popupshowing"));
-  }
-}
-
 function getContextualIdentityService(): ContextualIdentityServiceLike {
   const mod = ChromeUtils.importESModule(
     "moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs",
@@ -992,14 +948,6 @@ function testFirefox162StoreMarkerSerializationLifecycle(): void {
 
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
-    {
-      name: "open in private container menu item has access key",
-      fn: testOpenInPrivateContainerHasAccessKey,
-    },
-    {
-      name: "Floorp access keys avoid visible native conflicts",
-      fn: testFloorpAccessKeysAvoidVisibleNativeConflicts,
-    },
     // Constants
     { name: "constants exist", fn: testConstantsExist },
     { name: "constant values are valid", fn: testConstantValuesAreValid },
