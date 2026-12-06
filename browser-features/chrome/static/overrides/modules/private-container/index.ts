@@ -23,12 +23,11 @@ export const overrides = [
 
       try {
         const options = args[0] as { userContextId?: number } | undefined;
-        const privateContainerUserContextId =
-          PrivateContainer.getPrivateContainerUserContextId();
-
         if (
           options?.userContextId != null &&
-          options.userContextId === privateContainerUserContextId
+          options.userContextId !== 0 &&
+          options.userContextId ===
+            PrivateContainer.getPrivateContainerUserContextId()
         ) {
           browser.setAttribute("disableglobalhistory", "true");
           browser.setAttribute("disablehistory", "true");

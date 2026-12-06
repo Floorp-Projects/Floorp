@@ -6,7 +6,12 @@
 import { ContextMenuUtils } from "#features-chrome/utils/context-menu.tsx";
 import { PrivateContainer } from "./PrivateContainer.ts";
 import { createRootHMR } from "@nora/solid-xul";
+import { onCleanup } from "solid-js";
 import { getLiveTabIndex } from "#features-chrome/utils/tab-identity.ts";
+import {
+  getWorkspaceMenuAccessKey,
+  observeMenuAccessKeySiblingChanges,
+} from "#features-chrome/common/workspaces/utils/menu-accesskey.ts";
 
 export class FloorpPrivateContainer {
   private get privateContainerMenuItem() {
@@ -16,6 +21,36 @@ export class FloorpPrivateContainer {
   }
   private get openLinkMenuItem() {
     return document?.querySelector("#context-openlink") as XULElement | null;
+  }
+  private accessKeySiblingObserver: MutationObserver | null = null;
+
+  private updateContextMenuItemVisibilityAndAccessKey(): void {
+    const item = this.privateContainerMenuItem;
+    const openLink = this.openLinkMenuItem;
+    if (!item || !openLink) return;
+    if (item.hidden !== openLink.hidden) {
+      item.hidden = openLink.hidden;
+    }
+    const accessKey = getWorkspaceMenuAccessKey(item, "v", [
+      "C",
+      "a",
+      "t",
+      "q",
+    ]);
+    if (accessKey) {
+      if (item.getAttribute("accesskey") !== accessKey) {
+        item.setAttribute("accesskey", accessKey);
+      }
+    } else if (item.hasAttribute("accesskey")) {
+      item.removeAttribute("accesskey");
+    }
+  }
+
+  private updateContextMenuItemAfterGecko(): void {
+    this.updateContextMenuItemVisibilityAndAccessKey();
+    // Gecko can assign WebExtension access keys in the system group
+    // after this normal popupshowing listener; reconcile afterward.
+    queueMicrotask(() => this.updateContextMenuItemVisibilityAndAccessKey());
   }
 
   constructor() {
@@ -65,14 +100,21 @@ export class FloorpPrivateContainer {
           );
         },
         "context-openlink",
-        () => {
-          const item = this.privateContainerMenuItem;
-          const openLink = this.openLinkMenuItem;
-          if (!item || !openLink) return;
-          item.hidden = openLink.hidden;
-        },
+        () => this.updateContextMenuItemAfterGecko(),
         "floorp.private-container.open-link",
       );
+
+      const item = this.privateContainerMenuItem;
+      if (item) {
+        this.accessKeySiblingObserver = observeMenuAccessKeySiblingChanges(
+          item,
+          () => this.updateContextMenuItemVisibilityAndAccessKey(),
+        );
+        onCleanup(() => {
+          this.accessKeySiblingObserver?.disconnect();
+          this.accessKeySiblingObserver = null;
+        });
+      }
     }, import.meta.hot);
   }
 
@@ -134,32 +176,42 @@ export class FloorpPrivateContainer {
     }
   }
 
-  private static checkTabIsPrivateContainer(tab: { userContextId: number }) {
-    const privateContainerUserContextID = PrivateContainer
-      .getPrivateContainerUserContextId();
-    return tab.userContextId === privateContainerUserContextID;
-  }
+  private static handleTabModifications(event?: Event) {
+    const target = event?.target as
+      | (XULElement & { userContextId?: unknown })
+      | null
+      | undefined;
+    const tabs = target && typeof target.userContextId === "number"
+      ? [target]
+      : globalThis.gBrowser.tabs;
+    let privateContainerUserContextID: number | null | undefined;
 
-  private static handleTabModifications() {
-    const tabs = globalThis.gBrowser.tabs;
     for (const tab of tabs) {
+      const userContextId = (tab as unknown as { userContextId?: unknown })
+        .userContextId;
+      if (typeof userContextId !== "number" || userContextId <= 0) {
+        continue;
+      }
+      if (privateContainerUserContextID === undefined) {
+        privateContainerUserContextID = PrivateContainer
+          .getPrivateContainerUserContextId();
+      }
       if (
-        FloorpPrivateContainer.checkTabIsPrivateContainer(
-          tab as unknown as { userContextId: number },
-        ) &&
-        !FloorpPrivateContainer.tabIsSaveHistory(
+        userContextId !== privateContainerUserContextID ||
+        FloorpPrivateContainer.tabIsSaveHistory(
           tab as unknown as { getAttribute: (arg0: string) => string },
         )
       ) {
-        FloorpPrivateContainer.applyDoNotSaveHistoryToTab(
-          tab as unknown as {
-            linkedBrowser: {
-              setAttribute: (arg0: string, arg1: string) => void;
-            };
-            setAttribute: (arg0: string, arg1: string) => void;
-          },
-        );
+        continue;
       }
+      FloorpPrivateContainer.applyDoNotSaveHistoryToTab(
+        tab as unknown as {
+          linkedBrowser: {
+            setAttribute: (arg0: string, arg1: string) => void;
+          };
+          setAttribute: (arg0: string, arg1: string) => void;
+        },
+      );
     }
   }
 
@@ -252,7 +304,15 @@ export class FloorpPrivateContainer {
     const gBrowser = globalThis.gBrowser;
     const contextTab = globalThis.TabContextMenu.contextTab;
     if (!gBrowser || !contextTab) return;
-    let userContextId = PrivateContainer.getPrivateContainerUserContextId();
+    const privateContainerUserContextId = PrivateContainer
+      .getPrivateContainerUserContextId();
+    if (privateContainerUserContextId == null) {
+      console.error(
+        "[FloorpPrivateContainer] Private container is unavailable; cannot reopen tabs.",
+      );
+      return;
+    }
+    let userContextId: number = privateContainerUserContextId;
     const reopenedTabs = contextTab.multiselected
       ? Array.from(gBrowser.selectedTabs)
       : [contextTab];

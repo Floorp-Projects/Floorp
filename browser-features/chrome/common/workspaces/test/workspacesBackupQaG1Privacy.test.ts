@@ -44,10 +44,12 @@ interface Identity {
 }
 
 interface IdentityService {
-  _identities: Identity[] | null;
+  _identities?: Identity[] | null;
   ensureDataReady(): void;
   create(name: string, icon: string, color: string): Identity;
   remove(userContextId: number): boolean;
+  getPublicIdentities?: () => Identity[];
+  setFloorpPrivateContainer?: (userContextId: number) => boolean;
 }
 
 interface PrivateBrowsingUtilsApi {
@@ -190,7 +192,8 @@ async function withPrivateContainer(
   check: (userContextId: number) => Promise<void>,
 ): Promise<void> {
   ContextualIdentityService.ensureDataReady();
-  const identities = ContextualIdentityService._identities ?? [];
+  const identities = ContextualIdentityService.getPublicIdentities?.() ??
+    ContextualIdentityService._identities ?? [];
   const existing = identities.find((identity) =>
     identity.floorpPrivateContainer === true
   );
@@ -201,11 +204,20 @@ async function withPrivateContainer(
       "fingerprint",
       "purple",
     );
-    const stored = (ContextualIdentityService._identities ?? []).find((
-      identity,
-    ) => identity.userContextId === created?.userContextId);
-    assert(stored, "created identity is stored");
-    stored.floorpPrivateContainer = true;
+    if (ContextualIdentityService.setFloorpPrivateContainer) {
+      assert(
+        ContextualIdentityService.setFloorpPrivateContainer(
+          created.userContextId,
+        ),
+        "created identity is marked as Floorp private",
+      );
+    } else {
+      const stored = (ContextualIdentityService._identities ?? []).find((
+        identity,
+      ) => identity.userContextId === created?.userContextId);
+      assert(stored, "created identity is stored");
+      stored.floorpPrivateContainer = true;
+    }
   }
   try {
     await check((existing ?? created as Identity).userContextId);
@@ -345,24 +357,55 @@ async function testPrivateContainerAndNoHistoryExcluded(): Promise<void> {
 
 // B-06
 async function testNoPrivateContainer(): Promise<void> {
-  ContextualIdentityService.ensureDataReady();
-  const flagged = (ContextualIdentityService._identities ?? []).filter((
-    identity,
-  ) => identity.floorpPrivateContainer === true);
-  for (const identity of flagged) identity.floorpPrivateContainer = false;
-  try {
-    await withTestWindow(async (win, backup) => {
-      urlTab(win, `${PREFIX}/b06`);
-      await settle();
-      const file = await readBackup((await backup.backupNow()).fileName);
-      assert(
-        JSON.stringify(file).includes(`${PREFIX}/b06`),
-        "B-06 backup succeeds without a private container",
-      );
+  // A normal tab is retained when the real store has no active Floorp private
+  // marker. Hide the marker only through an own-method override; the stored
+  // identity and its serialized lifecycle are not modified.
+  await withTestWindow(async (win, backup) => {
+    urlTab(win, `${PREFIX}/b06`);
+    await settle();
+    ContextualIdentityService.ensureDataReady();
+    const target = ContextualIdentityService as unknown as Record<
+      string,
+      unknown
+    >;
+    const hadOwnPublicIdentities = Object.hasOwn(
+      target,
+      "getPublicIdentities",
+    );
+    const original = target.getPublicIdentities;
+    Object.defineProperty(target, "getPublicIdentities", {
+      configurable: true,
+      writable: true,
+      value(this: IdentityService) {
+        const identities = typeof original === "function"
+          ? (original as () => Identity[]).call(this)
+          : this._identities ?? [];
+        return identities.map((identity) => {
+          const copy = { ...identity };
+          delete copy.floorpPrivateContainer;
+          return copy;
+        });
+      },
     });
-  } finally {
-    for (const identity of flagged) identity.floorpPrivateContainer = true;
-  }
+    let file: WorkspaceBackupFile;
+    try {
+      file = await readBackup((await backup.backupNow()).fileName);
+    } finally {
+      if (hadOwnPublicIdentities) {
+        Object.defineProperty(target, "getPublicIdentities", {
+          configurable: true,
+          writable: true,
+          value: original,
+        });
+      } else {
+        Reflect.deleteProperty(target, "getPublicIdentities");
+      }
+    }
+    assert(
+      JSON.stringify(file).includes(`${PREFIX}/b06`),
+      "B-06 backup succeeds without a private-container marker",
+    );
+  });
 }
 
 // B-07
@@ -376,10 +419,12 @@ async function testPrivateContainerLookupThrows(): Promise<void> {
       string,
       unknown
     >;
-    const value = target._identities;
-    Object.defineProperty(target, "_identities", {
+    const hadPublicIdentities = Object.hasOwn(target, "getPublicIdentities");
+    const original = target.getPublicIdentities;
+    Object.defineProperty(target, "getPublicIdentities", {
       configurable: true,
-      get() {
+      writable: true,
+      value() {
         throw new Error("qa-g1 injected identity failure");
       },
     });
@@ -387,12 +432,15 @@ async function testPrivateContainerLookupThrows(): Promise<void> {
     try {
       message = await rejection(backup.backupNow());
     } finally {
-      Object.defineProperty(target, "_identities", {
-        configurable: true,
-        writable: true,
-        enumerable: true,
-        value,
-      });
+      if (hadPublicIdentities) {
+        Object.defineProperty(target, "getPublicIdentities", {
+          configurable: true,
+          writable: true,
+          value: original,
+        });
+      } else {
+        Reflect.deleteProperty(target, "getPublicIdentities");
+      }
     }
     assertEquals(
       message,

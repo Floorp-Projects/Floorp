@@ -611,6 +611,53 @@ index 68e8cb51e3b..1f9cf0cbdc8 100644
      if (tab.pinned) {
        tabData.pinned = true;
      }
+diff --git a/browser/components/sessionstore/session.schema.json b/browser/components/sessionstore/session.schema.json
+index 109e8adc83bc1b89955c3a5e6afbc8be41e40c5a..1820331ec0dab9caa0a301eb89b10b4ee594d573 100644
+--- a/browser/components/sessionstore/session.schema.json
++++ b/browser/components/sessionstore/session.schema.json
+@@ -428,6 +428,42 @@
+         "canonicalUrl": {
+           "type": "string"
+         },
++        "floorpWorkspaceId": {
++          "$comment": "Floorp workspace attribution",
++          "type": [
++            "null",
++            "string"
++          ]
++        },
++        "floorpLastShowWorkspaceId": {
++          "$comment": "Floorp last-shown workspace attribution",
++          "type": [
++            "null",
++            "string"
++          ]
++        },
++        "floorpDisableHistory": {
++          "$comment": "Floorp private-container history suppression",
++          "type": [
++            "null",
++            "boolean",
++            "string"
++          ]
++        },
++        "floorpSplitViewGroupId": {
++          "$comment": "Floorp split-view group attribution",
++          "type": [
++            "null",
++            "string"
++          ]
++        },
++        "floorpSSB": {
++          "$comment": "Floorp site-specific-browser attribution",
++          "type": [
++            "null",
++            "string"
++          ]
++        },
+         "splitViewId": {
+           "$comment": "Introduced Firefox 149, bug 1995818",
+           "type": "integer"
 diff --git a/browser/themes/shared/tabbrowser/content-area.css b/browser/themes/shared/tabbrowser/content-area.css
 index cb629200627..2f2bfe0bd3e 100644
 --- a/browser/themes/shared/tabbrowser/content-area.css

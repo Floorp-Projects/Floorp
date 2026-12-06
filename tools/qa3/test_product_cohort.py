@@ -83,6 +83,11 @@ class TestProductCohort(TestCase):
         prefs = (cohort.PLAN.parents[3] / "static/gecko/pref/override.ini").read_text(encoding="utf-8")
         self.assertIn('breakpad.reportURL = ""', prefs)
 
+    def test_shadow_runtime_test_staging_avoids_removed_firefox162_target(self):
+        script = (BRIDGE / "product-build-runtime.sh").read_text(encoding="utf-8")
+        self.assertIn("stage-config stage-mach stage-extensions", script)
+        self.assertNotIn("stage-mochitest", script)
+
     def test_product_assembly_keeps_shadow_crashreporter_configuration(self):
         script = (BRIDGE / "product-assemble.sh").read_text(encoding="utf-8")
         copy_mozconfig = "cp .github/workflows/mozconfigs/linux-x86_64.mozconfig mozconfig"
