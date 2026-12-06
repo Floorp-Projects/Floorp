@@ -8,10 +8,20 @@ export function Card({ className = "", ...props }: SectionProps) {
 export function CardHeader({ className = "", ...props }: SectionProps) {
   return <div className={`${styles.sectionHeader} ${className}`} {...props} />;
 }
+/**
+ * Renders a section card title with a configurable heading level.
+ *
+ * @param props Standard heading attributes plus an optional heading element override.
+ * @returns The card title heading element.
+ */
 export function CardTitle(
-  { className = "", ...props }: HTMLAttributes<HTMLHeadingElement>,
+  { className = "", as: Component = "h2", ...props }:
+    & HTMLAttributes<HTMLHeadingElement>
+    & { as?: "h1" | "h2" | "h3" | "h4" },
 ) {
-  return <h2 className={`${styles.sectionTitle} ${className}`} {...props} />;
+  return (
+    <Component className={`${styles.sectionTitle} ${className}`} {...props} />
+  );
 }
 export function CardDescription(
   { className = "", ...props }: HTMLAttributes<HTMLParagraphElement>,

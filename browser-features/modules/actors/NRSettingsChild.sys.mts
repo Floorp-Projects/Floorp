@@ -138,6 +138,12 @@ export class NRSettingsChild extends JSWindowActorChild {
         getWebAppLifecycleSettings: () => {
           return this.sendQuery("getWebAppLifecycleSettings");
         },
+        getFirefoxSettingsSearchCatalog: () => {
+          return this.sendQuery("getFirefoxSettingsSearchCatalog");
+        },
+        openFirefoxSettings: (paneId: string, groupId?: string) => {
+          return this.sendQuery("openFirefoxSettings", { paneId, groupId });
+        },
         getBoolPref: (prefName: string): Promise<boolean | null> => {
           return this.NRSPrefGet({ prefName, prefType: "boolean" });
         },

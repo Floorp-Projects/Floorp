@@ -1375,6 +1375,96 @@ function initFloorpIPProtectionPreferences(): void {
   }
 }
 
+/**
+ * Initializes Floorp Hub deep links into lazily rendered Firefox settings groups.
+ *
+ * Firefox preferences attaches declarative groups asynchronously and may move
+ * focus back to its search input during initialization, so the initializer
+ * polls briefly and reapplies the target focus after the pane settles.
+ */
+function initFirefoxSettingsDeepLink(): void {
+  const focusableSelector =
+    "input, select, button, moz-button, moz-box-button, moz-checkbox, moz-radio-group, moz-select, [tabindex]";
+  const focusFirstControl = (group: HTMLElement): void => {
+    group.querySelector<HTMLElement>(focusableSelector)?.focus({
+      preventScroll: true,
+    });
+  };
+  const run = (): void => {
+    const win = doc.defaultView;
+    if (!win) return;
+    let completed = false;
+    const reveal = (): boolean => {
+      if (completed) return true;
+      const groupId = new URLSearchParams(doc.location.search).get(
+        "floorpSettingGroup",
+      );
+      if (!groupId || !/^[A-Za-z0-9_-]{1,100}$/.test(groupId)) {
+        return false;
+      }
+      const group = doc.querySelector<HTMLElement>(
+        `setting-group[groupid="${groupId}"]`,
+      );
+      if (
+        !group ||
+        !group.querySelector("moz-card, setting-control, moz-fieldset")
+      ) {
+        return false;
+      }
+
+      group.classList.remove("visually-hidden");
+      group.scrollIntoView({ block: "center" });
+      focusFirstControl(group);
+      // Firefox preferences moves focus back to its search input while pane
+      // initialization finishes, so reapply the target focus once it settles.
+      win.setTimeout(() => {
+        const settledGroup = doc.querySelector<HTMLElement>(
+          `setting-group[groupid="${groupId}"]`,
+        ) ?? group;
+        settledGroup.scrollIntoView({ block: "center" });
+        focusFirstControl(settledGroup);
+      }, 1000);
+
+      try {
+        const url = new URL(doc.location.href);
+        url.searchParams.delete("floorpSettingGroup");
+        doc.defaultView?.history.replaceState(
+          doc.defaultView.history.state,
+          "",
+          `${url.pathname}${url.search}${url.hash}`,
+        );
+      } catch {
+        // Retaining the query parameter is harmless if about:preferences rejects replacement.
+      }
+      completed = true;
+      return true;
+    };
+
+    if (reveal()) return;
+
+    // Preferences panes and their declarative groups are attached lazily; the
+    // exact timing differs between first load and in-place pane navigation.
+    let attempts = 0;
+    const interval = win.setInterval(() => {
+      attempts += 1;
+      if (reveal() || attempts >= 100) {
+        win.clearInterval(interval);
+      }
+    }, 100);
+    doc.addEventListener(
+      "paneshown",
+      () => win.setTimeout(() => reveal(), 0),
+    );
+  };
+
+  if (doc.readyState === "loading") {
+    doc.addEventListener("DOMContentLoaded", run, { once: true });
+  } else {
+    run();
+  }
+}
+
+initFirefoxSettingsDeepLink();
 ensureI18NInitialized();
 addFloorpHubCategory();
 ensureFloorpHubWarning();

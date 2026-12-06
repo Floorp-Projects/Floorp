@@ -40,11 +40,13 @@
         "search": {
             "title": "Search Settings",
             "resultsFor": "Search results for \"{{query}}\"",
-            "searchResultsDescription": "Search results for \"{{query}}\". Only {{productName}} settings are searched; Firefox settings are not included.",
+            "firefoxSettingsSection": "Firefox settings",
+            "searchResultsDescription": "Search results for \"{{query}}\". {{productName}} settings and Firefox settings are searched.",
             "noResults": "No results found",
             "open": "Open \"{{title}}\"",
             "matchedText": "Matched Text",
-            "results": "Search Results"
+            "results": "Search Results",
+            "openFirefoxSettings": "Open \"{{title}}\" in Firefox settings"
         },
         "commandPalette": "Command Palette"
     },
@@ -502,11 +504,13 @@
     "search": {
         "title": "Search Settings",
         "resultsFor": "Search results for \"{{query}}\"",
+        "firefoxSettingsSection": "Firefox settings",
         "noResults": "No results found",
         "open": "Open \"{{title}}\"",
         "matchedText": "Matched Text",
         "results": "Search Results",
-        "searchResultsDescription": "Search results for \"{{query}}\". Only {{productName}} settings are searched; Firefox settings are not included."
+        "searchResultsDescription": "Search results for \"{{query}}\". {{productName}} settings and Firefox settings are searched.",
+        "openFirefoxSettings": "Open \"{{title}}\" in Firefox settings"
     },
     "panelSidebar": {
         "overlay": "Display over the page",

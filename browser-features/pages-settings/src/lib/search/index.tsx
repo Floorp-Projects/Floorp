@@ -1,6 +1,7 @@
 import type { i18n as I18nInstance } from "i18next";
 import type { SectionDefinition, SettingsSearchDocument } from "./types.ts";
 import { SETTING_FIELDS } from "./fields.ts";
+import type { FirefoxSettingsSearchEntry } from "../../../../modules/common/firefox-settings-search/types.ts";
 export type { SettingsSearchDocument } from "./types.ts";
 import {
   AppWindow,
@@ -16,6 +17,7 @@ import {
   MousePointer,
   PanelLeft,
   PencilRuler,
+  SlidersHorizontal,
   Sparkles,
   UserRoundPen,
 } from "lucide-react";
@@ -176,12 +178,25 @@ const SECTION_DEFINITIONS: SectionDefinition[] = [
   },
 ];
 
+/**
+ * Collapses whitespace in localized text before indexing or display.
+ *
+ * @param value Text to normalize.
+ * @returns Text with consecutive whitespace collapsed.
+ */
 function sanitizeWhitespace(value: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
 
-// Search indexes translated labels and descriptions without mounting feature UI.
-// This keeps search independent of providers, IPC and route chunk loading.
+/**
+ * Collects translated strings in a settings namespace without mounting UI.
+ *
+ * This keeps search independent of providers, IPC and route chunk loading.
+ *
+ * @param key Root translation key to collect.
+ * @param instance Active i18next instance.
+ * @returns Whitespace-normalized localized text from every fallback language.
+ */
 function translatedSectionText(key: string, instance: I18nInstance): string {
   const keys = new Set<string>();
   const collect = (value: unknown, path: string): void => {
@@ -211,6 +226,12 @@ function translatedSectionText(key: string, instance: I18nInstance): string {
   );
 }
 
+/**
+ * Normalizes user input and indexed text for case-insensitive search.
+ *
+ * @param value Text to normalize.
+ * @returns Unicode-normalized lowercase text with collapsed whitespace.
+ */
 export function normalizeSearchText(value: string): string {
   return value
     .normalize("NFKD")
@@ -220,6 +241,12 @@ export function normalizeSearchText(value: string): string {
     .trim();
 }
 
+/**
+ * Builds normalized search documents for Floorp Hub sections and fields.
+ *
+ * @param i18nInstance Active i18next instance used to resolve labels and descriptions.
+ * @returns Search documents for Floorp Hub settings.
+ */
 export function buildSearchDocuments(
   i18nInstance: I18nInstance,
 ): SettingsSearchDocument[] {
@@ -234,6 +261,16 @@ export function buildSearchDocuments(
         textKey: field.titleKey,
       })),
   ];
+  const sectionTitleByRoute = new Map<string, string>();
+  for (const section of SECTION_DEFINITIONS) {
+    if (!sectionTitleByRoute.has(section.route)) {
+      sectionTitleByRoute.set(
+        section.route,
+        i18nInstance.t(section.titleKey, { defaultValue: section.titleKey }),
+      );
+    }
+  }
+
   return definitions.map((definition) => {
     const title = i18nInstance.t(definition.titleKey, {
       defaultValue: definition.titleKey,
@@ -265,6 +302,46 @@ export function buildSearchDocuments(
       preview,
       normalizedTitle: normalizeSearchText(title),
       normalizedText: normalizeSearchText(textContent),
+      ...(definition.id.startsWith("field:")
+        ? {
+          categoryTitle: sectionTitleByRoute.get(
+            definition.route.split("?")[0],
+          ),
+        }
+        : {}),
+      source: "floorp",
     } satisfies SettingsSearchDocument;
   });
+}
+
+/**
+ * Converts localized Firefox settings catalog entries into search documents.
+ *
+ * @param entries Localized Firefox settings entries.
+ * @returns Search documents that open Firefox preferences targets.
+ */
+export function buildFirefoxSettingsSearchDocuments(
+  entries: FirefoxSettingsSearchEntry[],
+): SettingsSearchDocument[] {
+  return entries.map((entry) => ({
+    id: entry.id,
+    route: `firefox-settings:${entry.paneId}${
+      entry.groupId ? `:${entry.groupId}` : ""
+    }`,
+    title: entry.title,
+    icon: SlidersHorizontal,
+    priority: entry.kind === "pane" ? 68 : 74,
+    textContent: entry.textContent,
+    preview: entry.preview.slice(0, PREVIEW_LENGTH),
+    normalizedTitle: normalizeSearchText(entry.title),
+    normalizedText: normalizeSearchText(entry.textContent),
+    ...(entry.kind === "group" && entry.paneTitle !== entry.title
+      ? { categoryTitle: entry.paneTitle }
+      : {}),
+    source: "firefox",
+    firefoxSettings: {
+      paneId: entry.paneId,
+      ...(entry.groupId ? { groupId: entry.groupId } : {}),
+    },
+  }));
 }
