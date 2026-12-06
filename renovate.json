@@ -1,0 +1,234 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigestsToSemver"
+  ],
+  "timezone": "Asia/Tokyo",
+  "schedule": [
+    "after 02:00 and before 06:00 on Monday"
+  ],
+  "dependencyDashboard": {
+    "enabled": true,
+    "title": "Dependency Dashboard"
+  },
+  "automerge": false,
+  "separateMajorMinor": true,
+  "rebaseWhen": "conflicted",
+  "prConcurrentLimit": 4,
+  "prCreation": "not-pending",
+  "minimumReleaseAge": "3 days",
+  "semanticCommits": "enabled",
+  "semanticCommitType": "chore",
+  "semanticCommitScope": "deps",
+  "enabledManagers": [
+    "deno",
+    "npm",
+    "cargo",
+    "github-actions"
+  ],
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/_dist/**",
+    "browser-features/skin/lepton/**",
+    "browser-features/chrome/test/firefox-downloaded/**",
+    "libs/@types/gecko/**",
+    "tools/build/tasks/inject/mixins/**",
+    "tools/qa3/deno-host.lock",
+    ".github/workflows/fdh-trusted-review-gate.yml"
+  ],
+  "lockFileMaintenance": {
+    "enabled": false
+  },
+  "packageRules": [
+    {
+      "description": "GitHub Actions (minor/patch/digest): group into one weekly PR",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "digest"
+      ],
+      "groupName": "github-actions",
+      "pinDigests": true
+    },
+    {
+      "description": "GitHub Actions (major): separate PRs with Dashboard approval",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "pinDigests": true,
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Deno / JSR (minor/patch): group workspace updates",
+      "matchManagers": [
+        "deno"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "digest"
+      ],
+      "groupName": "deno-workspace"
+    },
+    {
+      "description": "Sync deno.lock and QA3 host lock on workspace deno/npm updates",
+      "matchManagers": [
+        "deno",
+        "npm"
+      ],
+      "matchFileNames": [
+        "!static/installers/stub-win64-installer/**"
+      ],
+      "postUpgradeTasks": {
+        "commands": [
+          "deno install",
+          "deno run --allow-read --allow-write tools/src/sync_deno_host_lock.ts"
+        ],
+        "fileFilters": [
+          "deno.lock",
+          "tools/qa3/deno-host-imports.json",
+          "tools/qa3/deno-host.lock"
+        ],
+        "executionMode": "branch",
+        "installTools": {
+          "deno": {}
+        }
+      }
+    },
+    {
+      "description": "React ecosystem (minor/patch): group workspace page updates",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchFileNames": [
+        "!static/installers/stub-win64-installer/**"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "digest"
+      ],
+      "matchPackageNames": [
+        "react",
+        "react-dom",
+        "@types/react",
+        "@types/react-dom",
+        "react-router-dom",
+        "react-hook-form",
+        "react-refresh"
+      ],
+      "groupName": "react-ecosystem"
+    },
+    {
+      "description": "Vite, SolidJS, Tailwind CSS, and build tooling (minor/patch): group workspace updates",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchFileNames": [
+        "!static/installers/stub-win64-installer/**"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "digest"
+      ],
+      "matchPackageNames": [
+        "vite",
+        "@vitejs/**",
+        "vite-plugin-*",
+        "vite-tsconfig-paths",
+        "solid-js",
+        "@solid-primitives/**",
+        "tailwindcss",
+        "@tailwindcss/**",
+        "lightningcss",
+        "oxlint",
+        "prettier",
+        "@prettier/**",
+        "typescript",
+        "@swc/core",
+        "unplugin-swc"
+      ],
+      "groupName": "frontend-build-and-ui"
+    },
+    {
+      "description": "Stub Installer Tauri packages (minor/patch): keep Rust crates and npm packages in sync",
+      "matchFileNames": [
+        "static/installers/stub-win64-installer/**"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "digest"
+      ],
+      "matchPackageNames": [
+        "tauri",
+        "tauri-build",
+        "tauri-utils",
+        "tauri-plugin-*",
+        "tauri-runtime-wry",
+        "@tauri-apps/**"
+      ],
+      "groupName": "stub-installer-tauri"
+    },
+    {
+      "description": "Stub Installer Tauri packages (major): keep Rust crates and npm packages paired in a separate major PR",
+      "matchFileNames": [
+        "static/installers/stub-win64-installer/**"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "matchPackageNames": [
+        "tauri",
+        "tauri-build",
+        "tauri-utils",
+        "tauri-plugin-*",
+        "tauri-runtime-wry",
+        "@tauri-apps/**"
+      ],
+      "groupName": "stub-installer-tauri-major",
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Stub Installer non-Tauri dependencies (minor/patch): group into one PR",
+      "matchFileNames": [
+        "static/installers/stub-win64-installer/**"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "digest"
+      ],
+      "matchPackageNames": [
+        "!tauri",
+        "!tauri-build",
+        "!tauri-utils",
+        "!tauri-plugin-*",
+        "!tauri-runtime-wry",
+        "!@tauri-apps/**"
+      ],
+      "groupName": "stub-installer-other"
+    },
+    {
+      "description": "Require Dashboard approval for all major updates",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "dependencyDashboardApproval": true
+    }
+  ]
+}

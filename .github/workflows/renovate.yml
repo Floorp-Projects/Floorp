@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: MPL-2.0
+
+name: "(CI) 🔄 Renovate"
+
+on:
+  schedule:
+    # Weekly Monday 03:00 JST (18:00 UTC Sunday)
+    - cron: "0 18 * * 0"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry-run mode (validate updates & lockfiles without pushing or opening PRs)"
+        type: boolean
+        default: false
+      log_level:
+        description: "Renovate log level"
+        type: choice
+        default: "info"
+        options:
+          - info
+          - debug
+
+permissions: {}
+
+concurrency:
+  group: renovate-bot
+  cancel-in-progress: false
+
+jobs:
+  renovate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      actions: write
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Prepare self-hosted Renovate runner config
+        env:
+          REPO: ${{ github.repository }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+          HAS_CUSTOM_TOKEN: ${{ secrets.RENOVATE_TOKEN != '' && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          mkdir -p _dist
+          jq -n \
+            --arg repo "$REPO" \
+            --arg dry_run "$DRY_RUN" \
+            --arg has_custom_token "$HAS_CUSTOM_TOKEN" \
+            '{
+              onboarding: false,
+              requireConfig: "required",
+              repositories: [$repo],
+              allowedCommands: [
+                "^deno install$",
+                "^deno run --allow-read --allow-write tools/src/sync_deno_host_lock\\.ts$"
+              ]
+            }
+            + (if $dry_run == "true" then { dryRun: "full" } else {} end)
+            + (if $has_custom_token == "true" then {} else { enabledManagers: ["deno", "npm", "cargo"] } end)' \
+            > _dist/renovate-runner-config.json
+
+      - name: Run Renovate
+        uses: renovatebot/github-action@6ade2f452bcca36cb9f578a9ca21cb1f16894fa5 # v48.0.1
+        env:
+          LOG_LEVEL: ${{ inputs.log_level || 'info' }}
+        with:
+          configurationFile: _dist/renovate-runner-config.json
+          token: ${{ secrets.RENOVATE_TOKEN || github.token }}
+
+      - name: Dispatch CI workflows for unverified Renovate PRs
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ secrets.RENOVATE_TOKEN || github.token }}
+          HAS_CUSTOM_TOKEN: ${{ secrets.RENOVATE_TOKEN != '' && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_CUSTOM_TOKEN" = "true" ]; then
+            echo "Custom RENOVATE_TOKEN is configured; pull_request triggers handle CI automatically."
+            exit 0
+          fi
+
+          gh pr list --repo "$GITHUB_REPOSITORY" --state open --base main \
+            --json number,headRefName,headRefOid,isCrossRepository \
+            --jq '.[] | select((.isCrossRepository | not) and (.headRefName | startswith("renovate/"))) | [.number, .headRefName, .headRefOid] | @tsv' \
+          | while IFS=$'\t' read -r pr_num branch head_sha; do
+            [ -n "${pr_num:-}" ] || continue
+            for wf in colocated_runner_test.yml fdh-review-gate.yml; do
+              existing="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}/runs?head_sha=${head_sha}&per_page=10" \
+                --jq '[.workflow_runs[] | select(.head_branch == "'"$branch"'")] | length')"
+              if [ "$existing" = "0" ]; then
+                echo "Dispatching ${wf} for PR #${pr_num} (${branch}@${head_sha})"
+                gh workflow run "$wf" --repo "$GITHUB_REPOSITORY" --ref "$branch"
+              fi
+            done
+          done
