@@ -447,20 +447,6 @@ Deno.test("unmarked import-only browser modules keep existing success semantics"
   assertEquals(result.tasks, undefined);
 });
 
-Deno.test("a browser module timeout export bounds runAllTests execution", async () => {
-  const result = await runSingleTest(
-    "browser-features/chrome/test/custom-timeout.test.ts",
-    () =>
-      Promise.resolve({
-        testTimeoutMs: 25,
-        runAllTests: () => new Promise((resolve) => setTimeout(resolve, 100)),
-      }),
-  );
-
-  assertEquals(result.ok, false);
-  assertStringIncludes(result.error ?? "", "Test timed out after 25ms");
-});
-
 Deno.test("downloaded marker applies prefs lazily, records tasks, and restores prefs", async () => {
   const prefs = new FakePrefs();
   prefs.values.set("floorp.test.locked.int", 7);

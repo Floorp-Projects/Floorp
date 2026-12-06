@@ -134,32 +134,42 @@ export class FloorpPrivateContainer {
     }
   }
 
-  private static checkTabIsPrivateContainer(tab: { userContextId: number }) {
-    const privateContainerUserContextID = PrivateContainer
-      .getPrivateContainerUserContextId();
-    return tab.userContextId === privateContainerUserContextID;
-  }
+  private static handleTabModifications(event?: Event) {
+    const target = event?.target as
+      | (XULElement & { userContextId?: unknown })
+      | null
+      | undefined;
+    const tabs = target && typeof target.userContextId === "number"
+      ? [target]
+      : globalThis.gBrowser.tabs;
+    let privateContainerUserContextID: number | null | undefined;
 
-  private static handleTabModifications() {
-    const tabs = globalThis.gBrowser.tabs;
     for (const tab of tabs) {
+      const userContextId = (tab as unknown as { userContextId?: unknown })
+        .userContextId;
+      if (typeof userContextId !== "number" || userContextId <= 0) {
+        continue;
+      }
+      if (privateContainerUserContextID === undefined) {
+        privateContainerUserContextID = PrivateContainer
+          .getPrivateContainerUserContextId();
+      }
       if (
-        FloorpPrivateContainer.checkTabIsPrivateContainer(
-          tab as unknown as { userContextId: number },
-        ) &&
-        !FloorpPrivateContainer.tabIsSaveHistory(
+        userContextId !== privateContainerUserContextID ||
+        FloorpPrivateContainer.tabIsSaveHistory(
           tab as unknown as { getAttribute: (arg0: string) => string },
         )
       ) {
-        FloorpPrivateContainer.applyDoNotSaveHistoryToTab(
-          tab as unknown as {
-            linkedBrowser: {
-              setAttribute: (arg0: string, arg1: string) => void;
-            };
-            setAttribute: (arg0: string, arg1: string) => void;
-          },
-        );
+        continue;
       }
+      FloorpPrivateContainer.applyDoNotSaveHistoryToTab(
+        tab as unknown as {
+          linkedBrowser: {
+            setAttribute: (arg0: string, arg1: string) => void;
+          };
+          setAttribute: (arg0: string, arg1: string) => void;
+        },
+      );
     }
   }
 
