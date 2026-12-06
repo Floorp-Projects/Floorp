@@ -64,7 +64,7 @@ jobs:
               ]
             }
             + (if $dry_run == "true" then { dryRun: "full" } else {} end)
-            + (if $has_custom_token == "true" then {} else { enabledManagers: ["deno", "npm", "cargo"] } end)' \
+            + (if $has_custom_token == "true" then { enabledManagers: ["deno", "npm", "cargo", "github-actions"] } else { enabledManagers: ["deno", "npm", "cargo"] } end)' \
             > _dist/renovate-runner-config.json
 
       - name: Run Renovate
@@ -80,6 +80,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.RENOVATE_TOKEN || github.token }}
           HAS_CUSTOM_TOKEN: ${{ secrets.RENOVATE_TOKEN != '' && 'true' || 'false' }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           if [ "$HAS_CUSTOM_TOKEN" = "true" ]; then
@@ -87,7 +88,7 @@ jobs:
             exit 0
           fi
 
-          gh pr list --repo "$GITHUB_REPOSITORY" --state open --base main \
+          gh pr list --repo "$GITHUB_REPOSITORY" --state open --base "$BASE_BRANCH" \
             --json number,headRefName,headRefOid,isCrossRepository \
             --jq '.[] | select((.isCrossRepository | not) and (.headRefName | startswith("renovate/"))) | [.number, .headRefName, .headRefOid] | @tsv' \
           | while IFS=$'\t' read -r pr_num branch head_sha; do

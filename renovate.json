@@ -5,9 +5,6 @@
     "helpers:pinGitHubActionDigestsToSemver"
   ],
   "timezone": "Asia/Tokyo",
-  "schedule": [
-    "after 02:00 and before 06:00 on Monday"
-  ],
   "dependencyDashboard": {
     "enabled": true,
     "title": "Dependency Dashboard"
@@ -21,12 +18,6 @@
   "semanticCommits": "enabled",
   "semanticCommitType": "chore",
   "semanticCommitScope": "deps",
-  "enabledManagers": [
-    "deno",
-    "npm",
-    "cargo",
-    "github-actions"
-  ],
   "ignorePaths": [
     "**/node_modules/**",
     "**/_dist/**",
@@ -41,6 +32,18 @@
     "enabled": false
   },
   "packageRules": [
+    {
+      "description": "Use JSR npm compatibility registry for @jsr/* packages",
+      "matchDatasources": [
+        "npm"
+      ],
+      "matchPackageNames": [
+        "@jsr/**"
+      ],
+      "registryUrls": [
+        "https://npm.jsr.io"
+      ]
+    },
     {
       "description": "GitHub Actions (minor/patch/digest): group into one weekly PR",
       "matchManagers": [
@@ -107,6 +110,7 @@
     {
       "description": "React ecosystem (minor/patch): group workspace page updates",
       "matchManagers": [
+        "deno",
         "npm"
       ],
       "matchFileNames": [
@@ -132,6 +136,7 @@
     {
       "description": "Vite, SolidJS, Tailwind CSS, and build tooling (minor/patch): group workspace updates",
       "matchManagers": [
+        "deno",
         "npm"
       ],
       "matchFileNames": [
