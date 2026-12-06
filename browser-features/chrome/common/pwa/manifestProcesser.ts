@@ -14,8 +14,22 @@ const { ManifestProcessor } = ChromeUtils.importESModule(
   "moz-src:///dom/manifest/ManifestProcessor.sys.mjs",
 );
 
+function cloneManifest(manifest: Manifest | null): Manifest | null {
+  if (!manifest) {
+    return null;
+  }
+  return {
+    ...manifest,
+    icons: manifest.icons?.map((icon) => ({ ...icon })),
+  };
+}
+
 export class ManifestProcesser {
   private iconProcesser: IconProcesser;
+  private webManifestCache = new WeakMap<
+    object,
+    Map<string, Promise<Manifest | null>>
+  >();
 
   constructor() {
     this.iconProcesser = new IconProcesser();
@@ -25,25 +39,74 @@ export class ManifestProcesser {
     return Services.uuid.generateUUID().toString();
   }
 
-  /**
-   * Generates an app manifest for Browser. It should be called if Browser has a manifest file.
-   * If you want generate SSB Manifest file, You should call generateManifestForBrowser.
-   *
-   * @param {Browser} browser the browser element the site is loaded in.
-   * @returns {Promise<Manifest>} an app manifest.
-   */
-  public async getManifestFromBrowser(
-    browser: Browser,
-    useWebManifest: boolean,
-  ): Promise<Manifest | null> {
-    let manifest = null;
+  private async fetchWebManifest(browser: Browser): Promise<Manifest | null> {
     try {
-      if (useWebManifest) {
-        manifest = await ManifestObtainer.browserObtainManifest(browser);
-      }
+      return await ManifestObtainer.browserObtainManifest(browser);
     } catch {
       throw new Error("Failed to obtain manifest from browser");
     }
+  }
+
+  public invalidateWebManifestCache(browser: Browser): void {
+    const documentKey = browser.browsingContext.currentWindowGlobal;
+    if (!documentKey) {
+      return;
+    }
+    this.webManifestCache.get(documentKey)?.delete(browser.currentURI.spec);
+  }
+
+  private getCachedWebManifest(browser: Browser): Promise<Manifest | null> {
+    const documentKey = browser.browsingContext.currentWindowGlobal;
+    if (!documentKey) {
+      return this.fetchWebManifest(browser);
+    }
+
+    const cacheKey = browser.currentURI.spec;
+    let documentCache = this.webManifestCache.get(documentKey);
+    if (!documentCache) {
+      documentCache = new Map();
+      this.webManifestCache.set(documentKey, documentCache);
+    }
+
+    const cached = documentCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
+    const pending = this.fetchWebManifest(browser);
+    documentCache.set(cacheKey, pending);
+    return pending;
+  }
+
+  /**
+   * Returns the site's actual web manifest metadata without downloading its
+   * icons. The result is shared per document and URL so concurrent UI checks
+   * do not issue duplicate network requests. Rejected lookups remain cached as
+   * well because retrying a rate-limited or failing endpoint within the same
+   * document can amplify the failure. The cache is keyed by the document's
+   * window global, so even a same-URL reload naturally uses a fresh entry.
+   * Explicit install/open actions may invalidate the current entry to avoid
+   * installing metadata mutated after the passive check.
+   */
+  public async getWebManifestMetadata(
+    browser: Browser,
+  ): Promise<Manifest | null> {
+    return cloneManifest(await this.getCachedWebManifest(browser));
+  }
+
+  /**
+   * Returns manifest metadata suitable for passive install-state checks.
+   * Unlike getManifestFromBrowser, this does not download manifest icons or
+   * favicons. If the site has no usable web manifest, a local SSB manifest is
+   * generated without network access.
+   */
+  public async getManifestMetadataFromBrowser(
+    browser: Browser,
+    useWebManifest: boolean,
+  ): Promise<Manifest | null> {
+    let manifest = useWebManifest
+      ? await this.getWebManifestMetadata(browser)
+      : null;
 
     // YouTube returns monoChrome icon at default. Floorp(Noraneko) will reject monoChrome icon.
     if (manifest?.icons && manifest.icons.length !== 1) {
@@ -57,7 +120,7 @@ export class ManifestProcesser {
     if (
       !manifest ||
       !this.scopeIncludes(
-        Services.io.newURI(manifest.scope),
+        Services.io.newURI(manifest.scope as string),
         browser.currentURI,
       )
     ) {
@@ -68,11 +131,43 @@ export class ManifestProcesser {
       return null;
     }
 
+    if (!manifest.name) {
+      manifest.name = browser.contentTitle;
+    }
+
+    return manifest;
+  }
+
+  /**
+   * Generates an app manifest for Browser. It should be called if Browser has a manifest file.
+   * If you want generate SSB Manifest file, You should call generateManifestForBrowser.
+   *
+   * This full form downloads manifest icons and is intended for explicit
+   * install/open UI, not passive page-state checks.
+   *
+   * @param {Browser} browser the browser element the site is loaded in.
+   * @returns {Promise<Manifest>} an app manifest.
+   */
+  public async getManifestFromBrowser(
+    browser: Browser,
+    useWebManifest: boolean,
+  ): Promise<Manifest | null> {
+    const manifest = await this.getManifestMetadataFromBrowser(
+      browser,
+      useWebManifest,
+    );
+
+    if (!manifest) {
+      return null;
+    }
+
+    let icons = manifest.icons ?? [];
+
     // Cache all the icons as data URIs since we can need access to them when
     // the website is not loaded.
-    manifest.icons = (
+    icons = (
       await Promise.all(
-        manifest.icons.map(async (icon: Icon) => {
+        icons.map(async (icon: Icon) => {
           if (icon.src.startsWith("data:")) {
             return icon;
           }
@@ -96,25 +191,22 @@ export class ManifestProcesser {
           return icon;
         }),
       )
-    ).filter((icon) => icon);
+    ).filter((icon): icon is Icon => icon !== null);
+    manifest.icons = icons;
 
     // If the site provided no icons then try to use the normal page icons.
-    if (!manifest.icons.length) {
+    if (!icons.length) {
       const icon = await this.iconProcesser.getIconForBrowser(browser);
-      manifest.icons.push({ src: icon });
-    }
-
-    if (!manifest.name) {
-      manifest.name = browser.contentTitle;
+      icons.push({ src: icon, sizes: [] });
     }
 
     manifest.id = this.uuid;
 
     // Find the largest icon
-    let bestIcon = manifest.icons[0];
+    let bestIcon = icons[0];
     let bestSize = 0;
 
-    for (const icon of manifest.icons) {
+    for (const icon of icons) {
       // Ensure icon.sizes is an array of strings
       let sizes: string[] = [];
       if (Array.isArray(icon.sizes)) {
@@ -125,7 +217,7 @@ export class ManifestProcesser {
       } else {
         // If no sizes provided, consider it as a candidate if we haven't found anything better.
         // Assuming unknown size is small unless we have nothing else.
-        if (bestSize === 0 && bestIcon === manifest.icons[0]) {
+        if (bestSize === 0 && bestIcon === icons[0]) {
           // Keep the first icon as fallback, but don't update bestSize/bestIcon explicitly
           // unless we want to prioritize "no size" over "tiny size".
           // For now, just continue.
@@ -170,8 +262,9 @@ export class ManifestProcesser {
 
   private async fetchIconAsDataURI(url: string): Promise<string> {
     const response = await fetch(url, { credentials: "omit" });
-    if (!response.ok)
+    if (!response.ok) {
       throw new Error(`Failed to fetch icon: ${response.status}`);
+    }
     const blob = await response.blob();
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -182,7 +275,7 @@ export class ManifestProcesser {
   }
 
   public async checkBrowserCanBeInstallAsPwa(browser: Browser) {
-    const manifest = await ManifestObtainer.browserObtainManifest(browser);
+    const manifest = await this.getWebManifestMetadata(browser);
     return manifest !== null;
   }
 
