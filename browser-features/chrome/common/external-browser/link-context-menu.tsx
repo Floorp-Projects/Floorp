@@ -156,6 +156,7 @@ export class ExternalBrowserLinkContextMenu {
       <xul:menu
         id={MENU_ID}
         label={t("externalBrowser.menu.openLinkIn")}
+        accesskey="E"
         data-floorp-context-menu-key="floorp.external-browser.open-link"
       >
         <xul:menupopup

@@ -46,8 +46,15 @@ export namespace ContextMenuUtils {
     checkID: string,
     checkedFunction: () => void,
     semanticKey?: string,
+    accessKey?: string,
   ) {
-    const contextMenu = ContextMenu(id, l10n, runFunction, semanticKey);
+    const contextMenu = ContextMenu(
+      id,
+      l10n,
+      runFunction,
+      semanticKey,
+      accessKey,
+    );
     const targetNode = document?.getElementById(checkID) as unknown as
       | XULElement
       | null;
@@ -164,6 +171,7 @@ export function ContextMenu(
   l10n: string,
   runFunction: () => void,
   semanticKey?: string,
+  accessKey?: string,
 ) {
   const [label, setLabel] = createSignal(i18next.t(l10n));
 
@@ -176,6 +184,7 @@ export function ContextMenu(
     <xul:menuitem
       label={label()}
       id={id}
+      accesskey={accessKey}
       data-floorp-context-menu-key={semanticKey}
       onCommand={runFunction}
     />

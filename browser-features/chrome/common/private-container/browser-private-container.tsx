@@ -72,6 +72,7 @@ export class FloorpPrivateContainer {
           item.hidden = openLink.hidden;
         },
         "floorp.private-container.open-link",
+        "v",
       );
     }, import.meta.hot);
   }

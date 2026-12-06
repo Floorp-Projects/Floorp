@@ -47,6 +47,15 @@ type ContextualIdentityServiceLike = {
   resetDefault?: () => void;
 };
 
+function testOpenInPrivateContainerHasAccessKey(): void {
+  const item = document?.getElementById("open_in_private_container");
+  assertEquals(
+    item?.getAttribute("accesskey"),
+    "v",
+    "private-container link menu item needs an access key in the native context menu",
+  );
+}
+
 function getContextualIdentityService(): ContextualIdentityServiceLike {
   const mod = ChromeUtils.importESModule(
     "moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs",
@@ -948,6 +957,10 @@ function testFirefox162StoreMarkerSerializationLifecycle(): void {
 
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
+    {
+      name: "open in private container menu item has access key",
+      fn: testOpenInPrivateContainerHasAccessKey,
+    },
     // Constants
     { name: "constants exist", fn: testConstantsExist },
     { name: "constant values are valid", fn: testConstantValuesAreValid },
