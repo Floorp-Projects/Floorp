@@ -100,4 +100,35 @@ Deno.test("Private container identity patch matches in production and local buil
       "moz-src/toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs",
     ),
   );
+
+  // The marker must be bound to containers.json rather than a profile pref.
+  assertEquals(
+    source.includes("floorp.privateContainer.userContextId"),
+    false,
+    "private-container identity must not use a stale numeric pref",
+  );
+  assertEquals(
+    source.includes("+    this._readSerializedFloorpPrivateContainers(bytes);"),
+    true,
+    "shared store opening must migrate serialized markers",
+  );
+  assertEquals(
+    source.includes("+    this._floorpPrivateContainers().clear();"),
+    true,
+    "resetDefault must clear private-container markers",
+  );
+  assertEquals(
+    source.includes(
+      "+    this._floorpPrivateContainers().delete(userContextId);",
+    ),
+    true,
+    "remove must clear the deleted identity's marker",
+  );
+  assertEquals(
+    source.includes(
+      "const bytes = this._serializeWithFloorpPrivateContainers();",
+    ),
+    true,
+    "save must serialize the marker into containers.json",
+  );
 });

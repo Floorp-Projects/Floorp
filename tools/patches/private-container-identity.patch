@@ -1,17 +1,8 @@
 diff --git a/moz-src/toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs b/moz-src/toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs
-index 0a50f880ce768..1bec2b984393e 100644
+index 0a50f880ce768..86e3796d7ee89 100644
 --- a/moz-src/toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs
 +++ b/moz-src/toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs
-@@ -4,6 +4,8 @@
- 
- const SAVE_DELAY_MS = 1500;
- const CONTEXTUAL_IDENTITY_ENABLED_PREF = "privacy.userContext.enabled";
-+const FLOORP_PRIVATE_CONTAINER_ID_PREF =
-+  "floorp.privateContainer.userContextId";
- 
- // Canonical container colors and icons live in the fxcontainers component.
- // Adding/renaming one there must be mirrored in (kept in sync by
-@@ -109,6 +111,7 @@ _ContextualIdentityService.prototype = {
+@@ -109,6 +109,7 @@ _ContextualIdentityService.prototype = {
    _path: null,
    _saver: null,
    _saverCallback: null,
@@ -19,50 +10,80 @@ index 0a50f880ce768..1bec2b984393e 100644
  
    init(path) {
      this._path = path;
-@@ -492,6 +495,76 @@ _ContextualIdentityService.prototype = {
+@@ -167,6 +168,8 @@ _ContextualIdentityService.prototype = {
+       return;
+     }
+ 
++    this._readSerializedFloorpPrivateContainers(bytes);
++
+     const service = this;
+     const callback = new (class extends lazy.ContainersCallback {
+       persist() {
+@@ -199,6 +202,7 @@ _ContextualIdentityService.prototype = {
+   },
+ 
+   resetDefault() {
++    this._floorpPrivateContainers().clear();
+     this._store?.unsetCallback();
+     this._store = null;
+     this._openStore(null);
+@@ -228,7 +232,8 @@ _ContextualIdentityService.prototype = {
+     this._saver = null;
+     this._saverCallback = null;
+ 
+-    return IOUtils.write(this._path, this._store.serialize(), {
++    const bytes = this._serializeWithFloorpPrivateContainers();
++    return IOUtils.write(this._path, bytes, {
+       tmpPath: this._path + ".tmp",
+     });
+   },
+@@ -361,6 +366,7 @@ _ContextualIdentityService.prototype = {
+     // which sites those were; clearing the data it held is this service's job.
+     const before = this._store.getSiteAssociations(userContextId);
+     this._store.remove(userContextId);
++    this._floorpPrivateContainers().delete(userContextId);
+ 
+     this.saveSoon();
+     Services.clearData.deleteDataFromOriginAttributesPattern({ userContextId });
+@@ -492,6 +498,92 @@ _ContextualIdentityService.prototype = {
      return { wrappedJSObject };
    },
  
 +  _floorpPrivateContainers() {
 +    if (!this._floorpPrivateContainerIds) {
 +      this._floorpPrivateContainerIds = new Set();
-+      const stored = Services.prefs.getIntPref(
-+        FLOORP_PRIVATE_CONTAINER_ID_PREF,
-+        0
-+      );
-+      if (stored > 0) {
-+        this._floorpPrivateContainerIds.add(stored);
-+      }
 +    }
 +    return this._floorpPrivateContainerIds;
 +  },
 +
 +  setFloorpPrivateContainer(userContextId) {
++    this.ensureDataReady();
++
 +    const id = this._containerId(userContextId);
-+    if (id == null) {
++    if (id == null || !this._store.publicIdentityFromId(id)) {
 +      return false;
 +    }
 +
 +    const ids = this._floorpPrivateContainers();
-+    const previous = Services.prefs.getIntPref(
-+      FLOORP_PRIVATE_CONTAINER_ID_PREF,
-+      0
-+    );
-+    ids.delete(previous);
-+    ids.add(id);
-+    Services.prefs.setIntPref(FLOORP_PRIVATE_CONTAINER_ID_PREF, id);
++    if (!ids.has(id)) {
++      ids.clear();
++      ids.add(id);
++      this.saveSoon();
++    }
 +    return true;
 +  },
 +
-+  _readLegacyFloorpPrivateContainers(bytes) {
++  _readSerializedFloorpPrivateContainers(bytes) {
++    const ids = this._floorpPrivateContainers();
++    ids.clear();
 +    if (!bytes) {
 +      return;
 +    }
 +
 +    let identities;
 +    try {
-+      const legacy = JSON.parse(new TextDecoder().decode(bytes));
-+      identities = legacy.identities;
++      const serialized = JSON.parse(new TextDecoder().decode(bytes));
++      identities = serialized.identities;
 +    } catch (_) {
 +      return;
 +    }
@@ -70,41 +91,54 @@ index 0a50f880ce768..1bec2b984393e 100644
 +      return;
 +    }
 +
-+    const stored = Services.prefs.getIntPref(
-+      FLOORP_PRIVATE_CONTAINER_ID_PREF,
-+      0
-+    );
-+    if (stored > 0) {
-+      this._floorpPrivateContainers().add(stored);
-+      return;
++    for (const identity of identities) {
++      if (
++        identity?.floorpPrivateContainer === true &&
++        identity.public === true &&
++        Number.isInteger(identity.userContextId)
++      ) {
++        ids.add(identity.userContextId);
++      }
++    }
++  },
++
++  _serializeWithFloorpPrivateContainers() {
++    const bytes = this._store.serialize();
++    const ids = this._floorpPrivateContainers();
++
++    let serialized;
++    try {
++      serialized = JSON.parse(new TextDecoder().decode(bytes));
++    } catch (_) {
++      return bytes;
++    }
++    if (!Array.isArray(serialized.identities)) {
++      return bytes;
 +    }
 +
-+    const legacyPrivate = identities.find(
-+      identity =>
-+        identity?.floorpPrivateContainer === true &&
-+        Number.isInteger(identity.userContextId)
-+    );
-+    if (legacyPrivate) {
-+      this._floorpPrivateContainers().add(legacyPrivate.userContextId);
-+      Services.prefs.setIntPref(
-+        FLOORP_PRIVATE_CONTAINER_ID_PREF,
-+        legacyPrivate.userContextId
-+      );
++    let changed = false;
++    for (const identity of serialized.identities) {
++      const marked =
++        Number.isInteger(identity.userContextId) &&
++        ids.has(identity.userContextId);
++      if (marked && identity.floorpPrivateContainer !== true) {
++        identity.floorpPrivateContainer = true;
++        changed = true;
++      } else if (!marked && identity.floorpPrivateContainer === true) {
++        delete identity.floorpPrivateContainer;
++        changed = true;
++      }
 +    }
++
++    return changed
++      ? new TextEncoder().encode(JSON.stringify(serialized))
++      : bytes;
 +  },
 +
    ensureDataReady() {
      if (this._store) {
        return;
-@@ -524,6 +597,7 @@ _ContextualIdentityService.prototype = {
-       console.error(error);
-     }
- 
-+    this._readLegacyFloorpPrivateContainers(bytes);
-     this._openStore(bytes);
-   },
- 
-@@ -577,6 +651,10 @@ _ContextualIdentityService.prototype = {
+@@ -577,6 +669,10 @@ _ContextualIdentityService.prototype = {
        identity.policyId = container.policyId;
      }
  

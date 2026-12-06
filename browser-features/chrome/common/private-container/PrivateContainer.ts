@@ -29,6 +29,7 @@ type ContextualIdentityServiceLike = {
   getPublicIdentityFromId?: (
     userContextId: number,
   ) => ContextualIdentity | undefined;
+  remove?: (userContextId: number) => boolean;
   setFloorpPrivateContainer?: (userContextId: number) => boolean;
 };
 
@@ -41,8 +42,6 @@ export namespace PrivateContainer {
   export const ENABLE_PRIVATE_CONTAINER_PREF =
     "floorp.privateContainer.enabled";
   export const PRIVATE_CONTAINER_L10N_ID = "floorp-private-container-name";
-  export const PRIVATE_CONTAINER_USER_CONTEXT_ID_PREF =
-    "floorp.privateContainer.userContextId";
 
   function legacyIdentities(): ContextualIdentity[] | null {
     return Array.isArray(ContextualIdentityService._identities)
@@ -58,35 +57,11 @@ export namespace PrivateContainer {
     return ContextualIdentityService.getPublicIdentities?.() ?? [];
   }
 
-  function storedPrivateContainerUserContextId(): number | null {
-    const userContextId = Services.prefs.getIntPref(
-      PRIVATE_CONTAINER_USER_CONTEXT_ID_PREF,
-      0,
-    );
-    return userContextId > 0 ? userContextId : null;
-  }
-
   export function getPrivateContainer() {
     const identities = publicIdentities();
-    const flagged = identities.find(
+    return identities.find(
       (container) => container.floorpPrivateContainer === true,
     );
-    if (flagged) {
-      return flagged;
-    }
-
-    const userContextId = storedPrivateContainerUserContextId();
-    if (!userContextId) {
-      return undefined;
-    }
-
-    const legacy = legacyIdentities();
-    if (legacy) {
-      return legacy.find((container) =>
-        container.userContextId === userContextId
-      );
-    }
-    return ContextualIdentityService.getPublicIdentityFromId?.(userContextId);
   }
 
   export function getPrivateContainerUserContextId(): number | null {
@@ -129,10 +104,6 @@ export namespace PrivateContainer {
       };
 
       legacy.push(identity);
-      Services.prefs.setIntPref(
-        PRIVATE_CONTAINER_USER_CONTEXT_ID_PREF,
-        userContextId,
-      );
       ContextualIdentityService.saveSoon();
       Services.obs.notifyObservers(
         ContextualIdentityService.getIdentityObserverOutput(identity),
@@ -160,9 +131,9 @@ export namespace PrivateContainer {
     if (
       !ContextualIdentityService.setFloorpPrivateContainer?.(userContextId)
     ) {
-      Services.prefs.setIntPref(
-        PRIVATE_CONTAINER_USER_CONTEXT_ID_PREF,
-        userContextId,
+      ContextualIdentityService.remove?.(userContextId);
+      console.error(
+        "[PrivateContainer] Runtime could not mark the private container",
       );
     }
   }
