@@ -1604,7 +1604,8 @@ jobs:
           if [[ "$CANON_PLATFORM" == "Windows-x86_64" ]]; then
             sudo apt update
             sudo apt install -y wine winetricks
-            curl -Lo ./rcedit-x64.exe https://github.com/electron/rcedit/releases/latest/download/rcedit-x64.exe
+            curl --fail -Lo ./rcedit-x64.exe https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe
+            echo "3e7801db1a5edbec91b49a24a094aad776cb4515488ea5a4ca2289c400eade2a  ./rcedit-x64.exe" | sha256sum -c -
             TARGET_EXE=""
             for candidate in ./obj-artifact-build-output/dist/bin/noraneko.exe ./obj-artifact-build-output/dist/bin/floorp.exe; do
               if [ -f "$candidate" ]; then

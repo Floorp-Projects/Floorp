@@ -83,4 +83,16 @@ Deno.test("Windows application manifest source, Runtime patch, and packaging agr
     workflow.includes('--application-manifest "$MANIFEST_PATH"'),
     "package.yml embeds the manifest in the prebuilt Windows executable",
   );
+  assert(
+    workflow.includes(
+      "https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe",
+    ),
+    "package.yml pins the rcedit release",
+  );
+  assert(
+    workflow.includes(
+      "3e7801db1a5edbec91b49a24a094aad776cb4515488ea5a4ca2289c400eade2a",
+    ),
+    "package.yml verifies the pinned rcedit executable",
+  );
 });
