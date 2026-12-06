@@ -4,7 +4,7 @@ import { assertEquals } from "@std/assert";
 
 // Production patches source modules before packaging; local browser tests patch
 // extracted modules. Keep the actual changes identical across both build paths.
-Deno.test("Firefox 159 session and split patches match in production and local builds", async () => {
+Deno.test("Firefox 162 session and split patches match in production and local builds", async () => {
   const source = await Deno.readTextFile(
     ".github/patches/floorp-runtime/common/tab-state-and-split-view.patch",
   );
@@ -24,6 +24,11 @@ Deno.test("Firefox 159 session and split patches match in production and local b
       "browser/components/sessionstore/TabState.sys.mjs",
       "moz-src/browser/components/sessionstore/TabState.sys.mjs",
       "browser-modules-sessionstore-TabState.sys.patch",
+    ],
+    [
+      "browser/components/sessionstore/session.schema.json",
+      "moz-src/browser/components/sessionstore/session.schema.json",
+      "browser-modules-sessionstore-session.schema.patch",
     ],
     [
       "browser/themes/shared/tabbrowser/content-area.css",
