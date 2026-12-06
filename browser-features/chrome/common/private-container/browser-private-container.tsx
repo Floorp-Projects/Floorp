@@ -252,7 +252,15 @@ export class FloorpPrivateContainer {
     const gBrowser = globalThis.gBrowser;
     const contextTab = globalThis.TabContextMenu.contextTab;
     if (!gBrowser || !contextTab) return;
-    let userContextId = PrivateContainer.getPrivateContainerUserContextId();
+    const privateContainerUserContextId = PrivateContainer
+      .getPrivateContainerUserContextId();
+    if (privateContainerUserContextId == null) {
+      console.error(
+        "[FloorpPrivateContainer] Private container is unavailable; cannot reopen tabs.",
+      );
+      return;
+    }
+    let userContextId: number = privateContainerUserContextId;
     const reopenedTabs = contextTab.multiselected
       ? Array.from(gBrowser.selectedTabs)
       : [contextTab];
