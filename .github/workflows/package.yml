@@ -1606,14 +1606,13 @@ jobs:
             sudo apt install -y wine
             curl --fail -Lo ./rcedit-x64.exe https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe
             echo "3e7801db1a5edbec91b49a24a094aad776cb4515488ea5a4ca2289c400eade2a  ./rcedit-x64.exe" | sha256sum -c -
-            TARGET_EXE=""
+            TARGET_EXES=()
             for candidate in ./obj-artifact-build-output/dist/bin/noraneko.exe ./obj-artifact-build-output/dist/bin/floorp.exe; do
               if [ -f "$candidate" ]; then
-                TARGET_EXE="$candidate"
-                break
+                TARGET_EXES+=("$candidate")
               fi
             done
-            if [ -z "$TARGET_EXE" ]; then
+            if [ ${#TARGET_EXES[@]} -eq 0 ]; then
               echo "Browser executable not found for resource patching" >&2
               exit 1
             fi
@@ -1622,9 +1621,8 @@ jobs:
               echo "Windows application manifest not found" >&2
               exit 1
             fi
-            wine ./rcedit-x64.exe "$TARGET_EXE" --application-manifest "$MANIFEST_PATH"
+            ICON_PATH=""
             if [ "${{inputs.beta}}" == "true" ]; then
-              ICON_PATH=""
               for candidate in ./browser/branding/noraneko-daylight/firefox.ico ./browser/branding/floorp-daylight/firefox.ico; do
                 if [ -f "$candidate" ]; then
                   ICON_PATH="$candidate"
@@ -1635,8 +1633,13 @@ jobs:
                 echo "Beta icon file not found" >&2
                 exit 1
               fi
-              wine ./rcedit-x64.exe "$TARGET_EXE" --set-icon "$ICON_PATH"
             fi
+            for TARGET_EXE in "${TARGET_EXES[@]}"; do
+              wine ./rcedit-x64.exe "$TARGET_EXE" --application-manifest "$MANIFEST_PATH"
+              if [ -n "$ICON_PATH" ]; then
+                wine ./rcedit-x64.exe "$TARGET_EXE" --set-icon "$ICON_PATH"
+              fi
+            done
           fi
 
       - name: Package noraneko
