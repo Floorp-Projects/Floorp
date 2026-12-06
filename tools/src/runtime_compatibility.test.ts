@@ -85,3 +85,19 @@ Deno.test("Crashed tab session history patch matches in production and local bui
   assertEquals(call >= 0, true);
   assertEquals(lines[call + 1], "     this.#enterCrashedState(aBrowser);");
 });
+
+Deno.test("Private container identity patch matches in production and local builds", async () => {
+  const source = await Deno.readTextFile(
+    ".github/patches/floorp-runtime/common/private-container-identity.patch",
+  );
+  const packed = await Deno.readTextFile(
+    "tools/patches/private-container-identity.patch",
+  );
+  assertEquals(
+    packed.replaceAll("\r\n", "\n"),
+    source.replaceAll("\r\n", "\n").replaceAll(
+      "toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs",
+      "moz-src/toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs",
+    ),
+  );
+});

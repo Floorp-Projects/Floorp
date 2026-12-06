@@ -3,10 +3,10 @@
 
 import { PrivateContainer } from "../PrivateContainer.ts";
 import {
-  type TestCase,
   assert,
   assertEquals,
   runTests,
+  type TestCase,
 } from "../../../test/utils/test_harness.ts";
 
 // ---------------------------------------------------------------------------
@@ -40,23 +40,43 @@ function getContextualIdentityService(): ContextualIdentityServiceLike {
 function withContextualIdentitySnapshot(run: () => void): void {
   const ContextualIdentityService = getContextualIdentityService();
 
-  const originalIdentities = [...ContextualIdentityService._identities];
-  const originalLastUserContextId =
-    ContextualIdentityService._lastUserContextId;
+  const hadIdentities = Array.isArray(ContextualIdentityService._identities);
+  const originalIdentities = hadIdentities
+    ? [...ContextualIdentityService._identities!]
+    : [];
+  const hadLastUserContextId =
+    typeof ContextualIdentityService._lastUserContextId === "number";
+  const originalLastUserContextId = hadLastUserContextId
+    ? ContextualIdentityService._lastUserContextId!
+    : 0;
+
+  ContextualIdentityService._identities = [...originalIdentities];
+  ContextualIdentityService._lastUserContextId = originalLastUserContextId;
 
   try {
     run();
   } finally {
-    ContextualIdentityService._identities = originalIdentities;
-    ContextualIdentityService._lastUserContextId = originalLastUserContextId;
+    if (hadIdentities) {
+      ContextualIdentityService._identities = originalIdentities;
+    } else {
+      Reflect.deleteProperty(ContextualIdentityService, "_identities");
+    }
+    if (hadLastUserContextId) {
+      ContextualIdentityService._lastUserContextId = originalLastUserContextId;
+    } else {
+      Reflect.deleteProperty(ContextualIdentityService, "_lastUserContextId");
+    }
   }
 }
 
 /** Remove all private containers from the identities array within a snapshot. */
 function removePrivateContainers(): void {
   const ContextualIdentityService = getContextualIdentityService();
-  ContextualIdentityService._identities =
-    ContextualIdentityService._identities.filter(
+  if (!Array.isArray(ContextualIdentityService._identities)) {
+    ContextualIdentityService._identities = [];
+  }
+  ContextualIdentityService._identities = ContextualIdentityService._identities
+    .filter(
       (c) => c.floorpPrivateContainer !== true,
     );
 }
@@ -575,7 +595,10 @@ function testStartupCreatePrivateContainerWithEmptyNameFromI18n(): void {
     let mockApplied = false;
     try {
       const i18nextModule = (globalThis as Record<string, unknown>)["i18next"];
-      if (i18nextModule && typeof (i18nextModule as { t: unknown }).t === "function") {
+      if (
+        i18nextModule &&
+        typeof (i18nextModule as { t: unknown }).t === "function"
+      ) {
         const originalT = (i18nextModule as { t: (key: string) => string }).t;
         (i18nextModule as { t: (key: string) => string }).t = () => "";
         mockApplied = true;
@@ -601,7 +624,10 @@ function testStartupCreatePrivateContainerWithEmptyNameFromI18n(): void {
       // If i18next is not available, the startup should still work with whatever name is provided
       PrivateContainer.StartupCreatePrivateContainer();
       const container = PrivateContainer.getPrivateContainer();
-      assert(container !== undefined, "container should exist even without i18next mock");
+      assert(
+        container !== undefined,
+        "container should exist even without i18next mock",
+      );
       assert(
         typeof container.name === "string",
         "name should be a string",
@@ -622,7 +648,10 @@ function testGetPrivateContainerWithFalsyUserContextId(): void {
     ];
 
     const container = PrivateContainer.getPrivateContainer();
-    assert(container !== undefined, "should find container with userContextId 0");
+    assert(
+      container !== undefined,
+      "should find container with userContextId 0",
+    );
     assertEquals(
       container.userContextId,
       0,
@@ -639,7 +668,10 @@ function testGetPrivateContainerWithUndefinedUserContextId(): void {
     ];
 
     const container = PrivateContainer.getPrivateContainer();
-    assert(container !== undefined, "should find container even without userContextId");
+    assert(
+      container !== undefined,
+      "should find container even without userContextId",
+    );
     assertEquals(
       container.userContextId,
       undefined,
