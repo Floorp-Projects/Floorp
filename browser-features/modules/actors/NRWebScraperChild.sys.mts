@@ -469,7 +469,7 @@ export class NRWebScraperChild extends JSWindowActorChild {
     }
     try {
       // Wrap in async IIFE to support `await` expressions in the script
-      const wrapped = `(async () => {\n${script}\n})()`;
+      const wrapped = `return (async () => {\n${script}\n})()`;
       // Use the content window's Function constructor so the code runs
       // in the page's scope (not chrome-privileged).
       const fn = new win.Function(wrapped);
