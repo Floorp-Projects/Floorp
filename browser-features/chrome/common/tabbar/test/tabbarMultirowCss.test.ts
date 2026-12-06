@@ -242,8 +242,8 @@ async function testPermanentMenubarHidesMultirowWindowControls(): Promise<void> 
       const controls = document.querySelector(
         "#TabsToolbar > .titlebar-buttonbox-container",
       );
-      return controls !== null &&
-        getComputedStyle(controls).display === "none";
+      if (!controls) return false;
+      return globalThis.getComputedStyle(controls)?.display === "none";
     });
     assert(
       controlsHidden,
