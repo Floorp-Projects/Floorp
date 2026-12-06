@@ -33,7 +33,13 @@ export class ExternalBrowserLinkContextMenu {
   private cachedBrowsers: ExternalBrowser[] = [];
   private observer: MutationObserver | null = null;
   private readonly contentContextMenu: XULElement | null = null;
-  private readonly boundUpdateVisibility = () => this.updateVisibility();
+  private readonly boundUpdateVisibility = () => {
+    this.updateVisibility();
+    // Gecko assigns WebExtension access keys in a system-group popupshowing
+    // listener after normal listeners. Re-scan after event dispatch so a late
+    // extension key cannot duplicate the key chosen here.
+    queueMicrotask(() => this.updateVisibility());
+  };
   private readonly unloadTarget: UnloadTarget;
   private readonly boundCleanup = () => this.cleanup();
 

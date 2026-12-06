@@ -67,21 +67,27 @@ export class FloorpPrivateContainer {
         },
         "context-openlink",
         () => {
-          const item = this.privateContainerMenuItem;
-          const openLink = this.openLinkMenuItem;
-          if (!item || !openLink) return;
-          item.hidden = openLink.hidden;
-          const accessKey = getWorkspaceMenuAccessKey(item, "v", [
-            "C",
-            "a",
-            "t",
-            "q",
-          ]);
-          if (accessKey) {
-            item.setAttribute("accesskey", accessKey);
-          } else {
-            item.removeAttribute("accesskey");
-          }
+          const updateAccessKey = () => {
+            const item = this.privateContainerMenuItem;
+            const openLink = this.openLinkMenuItem;
+            if (!item || !openLink) return;
+            item.hidden = openLink.hidden;
+            const accessKey = getWorkspaceMenuAccessKey(item, "v", [
+              "C",
+              "a",
+              "t",
+              "q",
+            ]);
+            if (accessKey) {
+              item.setAttribute("accesskey", accessKey);
+            } else {
+              item.removeAttribute("accesskey");
+            }
+          };
+          updateAccessKey();
+          // Gecko can assign WebExtension access keys in the system group
+          // after this normal popupshowing listener; reconcile afterward.
+          queueMicrotask(updateAccessKey);
         },
         "floorp.private-container.open-link",
       );

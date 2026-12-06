@@ -220,8 +220,38 @@ async function testRealContextMenuAccessKeys(): Promise<void> {
     assertContextKeys("x", "v", "selected text link");
     closeContextMenu(popup);
 
-    await openRealContextMenuAt(20, 20);
-    assertContextKeys("E", "v", "reopened plain link");
+    // The selected text intentionally remains selected in the first fixture
+    // tab. Reopen the plain-link case in a fresh fixture so the selection
+    // cannot retain View Selection Source and force the conflict fallback.
+    const reopenedTab = await utils.openNewForegroundTab(
+      gBrowser,
+      fixtureUrl(),
+      true,
+    );
+    try {
+      await openRealContextMenuAt(20, 20);
+      assertContextKeys("E", "v", "reopened plain link");
+      closeContextMenu(popup);
+
+      // Gecko assigns auto-accesskey items in a system-group popupshowing
+      // listener after Floorp's normal listeners. This row reproduces an
+      // extension such as "Export Link" claiming E only after Floorp's first
+      // scan; the microtask reconciliation must move Floorp off that key.
+      const extensionItem = document.createXULElement("menuitem");
+      extensionItem.id = "floorp-test-auto-accesskey-extension";
+      extensionItem.setAttribute("label", "Export Link");
+      extensionItem.setAttribute("auto-accesskey", "true");
+      popup.appendChild(extensionItem);
+      try {
+        await openRealContextMenuAt(20, 20);
+        assertContextKeys("x", "v", "late extension access key");
+      } finally {
+        extensionItem.remove();
+      }
+    } finally {
+      closeContextMenu(popup);
+      utils.removeTab(reopenedTab);
+    }
   } finally {
     closeContextMenu(popup);
     utils.removeTab(tab);
