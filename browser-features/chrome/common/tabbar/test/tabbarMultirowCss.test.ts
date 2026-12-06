@@ -146,10 +146,10 @@ function testContainsNewTabButtonSelector(): void {
   );
 }
 
-function testContainsTitlebarButtonboxContainerSelector(): void {
+function testDoesNotOverrideTitlebarButtonboxVisibility(): void {
   assert(
-    MULTIROW_TABBAR_BASE_CSS.includes(".titlebar-buttonbox-container"),
-    "should include .titlebar-buttonbox-container selector",
+    !MULTIROW_TABBAR_BASE_CSS.includes(".titlebar-buttonbox-container"),
+    "window-control visibility should be controlled by Firefox, not multi-row CSS",
   );
 }
 
@@ -499,8 +499,8 @@ export async function runAllTests(): Promise<void> {
       fn: testContainsNewTabButtonSelector,
     },
     {
-      name: "contains .titlebar-buttonbox-container selector",
-      fn: testContainsTitlebarButtonboxContainerSelector,
+      name: "does not override window-control visibility",
+      fn: testDoesNotOverrideTitlebarButtonboxVisibility,
     },
     {
       name: "contains .scrollbox-clip selector",
