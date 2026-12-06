@@ -13,7 +13,6 @@
   "separateMajorMinor": true,
   "rebaseWhen": "conflicted",
   "prConcurrentLimit": 4,
-  "prCreation": "not-pending",
   "minimumReleaseAge": "3 days",
   "semanticCommits": "enabled",
   "semanticCommitType": "chore",
@@ -32,6 +31,17 @@
     "enabled": false
   },
   "packageRules": [
+    {
+      "description": "Ignore unpinned CLI specifiers in deno.json tasks so deno.lock updates succeed",
+      "matchManagers": [
+        "deno"
+      ],
+      "matchDepTypes": [
+        "tasks",
+        "tasks.command"
+      ],
+      "enabled": false
+    },
     {
       "description": "Use JSR npm compatibility registry for @jsr/* packages",
       "matchDatasources": [
