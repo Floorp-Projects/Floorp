@@ -6,8 +6,12 @@
 import { ContextMenuUtils } from "#features-chrome/utils/context-menu.tsx";
 import { PrivateContainer } from "./PrivateContainer.ts";
 import { createRootHMR } from "@nora/solid-xul";
+import { onCleanup } from "solid-js";
 import { getLiveTabIndex } from "#features-chrome/utils/tab-identity.ts";
-import { getWorkspaceMenuAccessKey } from "#features-chrome/common/workspaces/utils/menu-accesskey.ts";
+import {
+  getWorkspaceMenuAccessKey,
+  observeMenuAccessKeySiblingChanges,
+} from "#features-chrome/common/workspaces/utils/menu-accesskey.ts";
 
 export class FloorpPrivateContainer {
   private get privateContainerMenuItem() {
@@ -17,6 +21,32 @@ export class FloorpPrivateContainer {
   }
   private get openLinkMenuItem() {
     return document?.querySelector("#context-openlink") as XULElement | null;
+  }
+  private accessKeySiblingObserver: MutationObserver | null = null;
+
+  private updateContextMenuItemVisibilityAndAccessKey(): void {
+    const item = this.privateContainerMenuItem;
+    const openLink = this.openLinkMenuItem;
+    if (!item || !openLink) return;
+    item.hidden = openLink.hidden;
+    const accessKey = getWorkspaceMenuAccessKey(item, "v", [
+      "C",
+      "a",
+      "t",
+      "q",
+    ]);
+    if (accessKey) {
+      item.setAttribute("accesskey", accessKey);
+    } else {
+      item.removeAttribute("accesskey");
+    }
+  }
+
+  private updateContextMenuItemAfterGecko(): void {
+    this.updateContextMenuItemVisibilityAndAccessKey();
+    // Gecko can assign WebExtension access keys in the system group
+    // after this normal popupshowing listener; reconcile afterward.
+    queueMicrotask(() => this.updateContextMenuItemVisibilityAndAccessKey());
   }
 
   constructor() {
@@ -66,31 +96,21 @@ export class FloorpPrivateContainer {
           );
         },
         "context-openlink",
-        () => {
-          const updateAccessKey = () => {
-            const item = this.privateContainerMenuItem;
-            const openLink = this.openLinkMenuItem;
-            if (!item || !openLink) return;
-            item.hidden = openLink.hidden;
-            const accessKey = getWorkspaceMenuAccessKey(item, "v", [
-              "C",
-              "a",
-              "t",
-              "q",
-            ]);
-            if (accessKey) {
-              item.setAttribute("accesskey", accessKey);
-            } else {
-              item.removeAttribute("accesskey");
-            }
-          };
-          updateAccessKey();
-          // Gecko can assign WebExtension access keys in the system group
-          // after this normal popupshowing listener; reconcile afterward.
-          queueMicrotask(updateAccessKey);
-        },
+        () => this.updateContextMenuItemAfterGecko(),
         "floorp.private-container.open-link",
       );
+
+      const item = this.privateContainerMenuItem;
+      if (item) {
+        this.accessKeySiblingObserver = observeMenuAccessKeySiblingChanges(
+          item,
+          () => this.updateContextMenuItemVisibilityAndAccessKey(),
+        );
+        onCleanup(() => {
+          this.accessKeySiblingObserver?.disconnect();
+          this.accessKeySiblingObserver = null;
+        });
+      }
     }, import.meta.hot);
   }
 

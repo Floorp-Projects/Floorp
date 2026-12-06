@@ -6,7 +6,10 @@ import { render } from "@nora/solid-xul";
 import i18next from "i18next";
 import { addI18nObserver } from "#i18n/config-browser-chrome.ts";
 import { ContextMenuUtils } from "#features-chrome/utils/context-menu.tsx";
-import { getWorkspaceMenuAccessKey } from "#features-chrome/common/workspaces/utils/menu-accesskey.ts";
+import {
+  getWorkspaceMenuAccessKey,
+  observeMenuAccessKeySiblingChanges,
+} from "#features-chrome/common/workspaces/utils/menu-accesskey.ts";
 import { externalBrowserService } from "./external-browser-service.ts";
 import type { ExternalBrowser } from "./types.ts";
 
@@ -32,6 +35,7 @@ const t = (key: string): string => (i18next.t as (k: string) => string)(key);
 export class ExternalBrowserLinkContextMenu {
   private cachedBrowsers: ExternalBrowser[] = [];
   private observer: MutationObserver | null = null;
+  private accessKeySiblingObserver: MutationObserver | null = null;
   private readonly contentContextMenu: XULElement | null = null;
   private readonly boundUpdateVisibility = () => {
     this.updateVisibility();
@@ -78,6 +82,17 @@ export class ExternalBrowserLinkContextMenu {
 
     this.updateVisibility();
 
+    // Gecko and WebExtensions can insert, replace, or re-key direct siblings
+    // while the popup is open. Reconcile this row after those mutations too;
+    // the helper ignores mutations to this row itself, so this cannot feed back.
+    const renderedMenu = document?.getElementById(MENU_ID);
+    if (renderedMenu) {
+      this.accessKeySiblingObserver = observeMenuAccessKeySiblingChanges(
+        renderedMenu,
+        () => this.updateVisibility(),
+      );
+    }
+
     // Observe changes to the open link menu item to sync visibility
     const openLinkElement = document?.getElementById(LINK_OPEN_MENU_ID);
     if (openLinkElement) {
@@ -108,6 +123,8 @@ export class ExternalBrowserLinkContextMenu {
     this.unloadTarget.removeEventListener("unload", this.boundCleanup);
     this.observer?.disconnect();
     this.observer = null;
+    this.accessKeySiblingObserver?.disconnect();
+    this.accessKeySiblingObserver = null;
     this.contentContextMenu?.removeEventListener(
       "popupshowing",
       this.boundUpdateVisibility,

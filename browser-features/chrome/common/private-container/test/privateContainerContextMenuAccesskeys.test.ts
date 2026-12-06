@@ -11,16 +11,32 @@ import {
 const CONTENT_MENU_ID = "contentAreaContextMenu";
 const PRIVATE_ITEM_ID = "open_in_private_container";
 const EXTERNAL_MENU_ID = "context_openLinkInExternalBrowser";
-
-type OpenNewForegroundTab = (
-  gBrowser: unknown,
-  opening?: unknown,
-  waitForLoad?: unknown,
-) => Promise<unknown>;
+const SELECTED_URL = "https://example.com/selected";
 
 type BrowserTestUtilsAccesskeys = {
-  openNewForegroundTab: OpenNewForegroundTab;
   removeTab(tab: unknown): void;
+};
+
+type EvaluateResult = {
+  success: boolean;
+  result?: unknown;
+  error?: string;
+  resultType?: string;
+};
+
+type ContentBrowser = {
+  currentURI?: { spec?: string };
+  focus?(): void;
+  browsingContext?: {
+    currentWindowGlobal?: {
+      getActor?(name: string): {
+        sendQuery(
+          name: string,
+          data: { script: string },
+        ): Promise<EvaluateResult>;
+      };
+    };
+  };
 };
 
 type MouseWindow = {
@@ -63,6 +79,19 @@ async function waitForCondition(
   throw new Error(message);
 }
 
+async function waitForAsyncCondition(
+  condition: () => Promise<boolean>,
+  message: string,
+  timeoutMs = 5_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await condition()) return;
+    await sleep(25);
+  }
+  throw new Error(message);
+}
+
 function contextMenuPopup(): XULPopupElement {
   const popup = document.getElementById(CONTENT_MENU_ID) as
     | XULPopupElement
@@ -75,7 +104,7 @@ function nativeMouse(
   type: string,
   x: number,
   y: number,
-  button: 0 | 2,
+  button: 2,
   buttons: number,
   clickCount = 1,
 ): void {
@@ -122,20 +151,6 @@ async function openRealContextMenuAt(
   // Floorp mirrors some native rows in popupshowing listeners and applies one
   // final separator/visibility pass in a microtask before paint.
   await sleep(0);
-}
-
-async function selectFixtureText(): Promise<void> {
-  const start = browserContentPoint(8, 153);
-  const end = browserContentPoint(240, 153);
-  nativeMouse("mousemove", start.x, start.y, 0, 0, 0);
-  nativeMouse("mousedown", start.x, start.y, 0, 1);
-  for (let step = 1; step <= 8; step++) {
-    const x = start.x + ((end.x - start.x) * step) / 8;
-    nativeMouse("mousemove", x, start.y, 0, 1, 0);
-    await sleep(10);
-  }
-  nativeMouse("mouseup", end.x, end.y, 0, 0);
-  await sleep(100);
 }
 
 function isVisibleMenuElement(element: Element): boolean {
@@ -192,21 +207,141 @@ function assertContextKeys(
   assertVisibleConflictFreeAccessKey(privateItem, privateExpected, contextName);
 }
 
-function fixtureUrl(): string {
-  const html = `<!doctype html>
-<html><body style="margin:0;overflow:hidden;font:16px sans-serif">
-<a href="https://example.com/plain" style="position:absolute;left:10px;top:10px;width:180px;height:30px;display:block">plain link</a>
-<a href="https://example.com/image" style="position:absolute;left:10px;top:60px;width:130px;height:60px;display:block"><img alt="" width="100" height="50" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></a>
-<span style="position:absolute;left:10px;top:145px;user-select:text">https://example.com/selected</span>
-</body></html>`;
-  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+function fixtureHtml(): string {
+  return `
+<a data-test-plain-link href="https://example.com/plain" style="position:absolute;left:10px;top:10px;width:180px;height:30px;display:block">plain link</a>
+<a data-test-image-link href="https://example.com/image" style="position:absolute;left:10px;top:60px;width:130px;height:60px;display:block"><img alt="" width="100" height="50" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></a>
+<span data-test-selected-url style="position:absolute;left:10px;top:145px;user-select:text">${SELECTED_URL}</span>`;
+}
+
+function browserForTab(tab: unknown): ContentBrowser {
+  const browser = (tab as { linkedBrowser?: unknown }).linkedBrowser as
+    | ContentBrowser
+    | undefined;
+  assert(browser, "fixture tab has a linked browser");
+  return browser;
+}
+
+function createFixtureTab(): unknown {
+  // about:blank is matched by the existing content actor, unlike a data: URL.
+  // addTab returns the handle synchronously; the caller enters try/finally
+  // before the first await, so even a load/assertion timeout cannot leak it.
+  const tab = gBrowser.addTab("about:blank", {
+    triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+    skipAnimation: true,
+  });
+  gBrowser.selectedTab = tab;
+  return tab;
+}
+
+async function evaluateInContent(
+  browser: ContentBrowser,
+  script: string,
+): Promise<EvaluateResult> {
+  try {
+    const actor = browser.browsingContext?.currentWindowGlobal?.getActor?.(
+      "NRWebScraper",
+    );
+    if (!actor) return { success: false, error: "NRWebScraper actor missing" };
+    return await actor.sendQuery("WebScraper:Evaluate", { script });
+  } catch (error) {
+    return {
+      success: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+async function initializeFixtureTab(tab: unknown): Promise<ContentBrowser> {
+  const browser = browserForTab(tab);
+  await waitForCondition(
+    () => browser.currentURI?.spec === "about:blank",
+    "fixture tab should remain on about:blank before initialization",
+  );
+  await waitForAsyncCondition(
+    async () => {
+      const result = await evaluateInContent(
+        browser,
+        "return document.readyState;",
+      );
+      return result.success && result.result === "complete";
+    },
+    "fixture content actor should report a completely loaded about:blank document",
+  );
+
+  const result = await evaluateInContent(
+    browser,
+    `document.body.style.margin = "0";
+document.body.style.overflow = "hidden";
+document.body.style.font = "16px sans-serif";
+document.body.innerHTML = ${JSON.stringify(fixtureHtml())};
+return {
+  plain: Boolean(document.querySelector("[data-test-plain-link]")),
+  image: Boolean(document.querySelector("[data-test-image-link]")),
+  selected: document.querySelector("[data-test-selected-url]")?.textContent,
+};`,
+  );
+  assert(
+    result.success,
+    `fixture HTML injection should succeed: ${result.error ?? "no error"}`,
+  );
+  const fixtureState = result.result as {
+    plain?: boolean;
+    image?: boolean;
+    selected?: string;
+  };
+  assert(fixtureState.plain, "fixture contains the plain link");
+  assert(fixtureState.image, "fixture contains the image link");
+  assertEquals(
+    fixtureState.selected,
+    SELECTED_URL,
+    "fixture contains the selectable URL",
+  );
+  await waitForAsyncCondition(async () => {
+    const imageState = await evaluateInContent(
+      browser,
+      `const image = document.querySelector("img");
+return image?.complete === true && image.naturalWidth > 0;`,
+    );
+    return imageState.success && imageState.result === true;
+  }, "fixture image should finish loading before image-link hit testing");
+  // Gecko reads document-level selections through the focused content window.
+  // Focus the browser element explicitly instead of relying on tab-open focus.
+  browser.focus?.();
+  return browser;
+}
+
+async function selectFixtureText(tab: unknown): Promise<void> {
+  const result = await evaluateInContent(
+    browserForTab(tab),
+    `const span = document.querySelector("[data-test-selected-url]");
+if (!span) return "";
+window.focus();
+const range = document.createRange();
+range.selectNodeContents(span);
+const selection = window.getSelection();
+selection?.removeAllRanges();
+selection?.addRange(range);
+return selection?.toString() ?? "";`,
+  );
+  assert(
+    result.success,
+    `content-side selection should succeed: ${result.error ?? "no error"}`,
+  );
+  assertEquals(
+    result.result,
+    SELECTED_URL,
+    "DOM range selects exactly the plaintext URL",
+  );
 }
 
 async function testRealContextMenuAccessKeys(): Promise<void> {
   const popup = contextMenuPopup();
   const utils = browserTestUtils();
-  const tab = await utils.openNewForegroundTab(gBrowser, fixtureUrl(), true);
+  const tab = createFixtureTab();
   try {
+    await initializeFixtureTab(tab);
+
     await openRealContextMenuAt(20, 20);
     assertContextKeys("E", "v", "plain link");
     closeContextMenu(popup);
@@ -215,20 +350,29 @@ async function testRealContextMenuAccessKeys(): Promise<void> {
     assertContextKeys("E", "C", "image link");
     closeContextMenu(popup);
 
-    await selectFixtureText();
+    await selectFixtureText(tab);
     await openRealContextMenuAt(30, 153);
+    const geckoContext = globalThis.gContextMenu as
+      | { onPlainTextLink?: boolean; linkURL?: string }
+      | undefined;
+    assert(
+      geckoContext?.onPlainTextLink === true,
+      "Gecko should classify the exact URL selection as a plaintext link",
+    );
+    assertEquals(
+      geckoContext?.linkURL,
+      SELECTED_URL,
+      "Gecko should use the exact selected URL as the plaintext link target",
+    );
     assertContextKeys("x", "v", "selected text link");
     closeContextMenu(popup);
 
     // The selected text intentionally remains selected in the first fixture
     // tab. Reopen the plain-link case in a fresh fixture so the selection
     // cannot retain View Selection Source and force the conflict fallback.
-    const reopenedTab = await utils.openNewForegroundTab(
-      gBrowser,
-      fixtureUrl(),
-      true,
-    );
+    const reopenedTab = createFixtureTab();
     try {
+      await initializeFixtureTab(reopenedTab);
       await openRealContextMenuAt(20, 20);
       assertContextKeys("E", "v", "reopened plain link");
       closeContextMenu(popup);
@@ -236,7 +380,7 @@ async function testRealContextMenuAccessKeys(): Promise<void> {
       // Gecko assigns auto-accesskey items in a system-group popupshowing
       // listener after Floorp's normal listeners. This row reproduces an
       // extension such as "Export Link" claiming E only after Floorp's first
-      // scan; the microtask reconciliation must move Floorp off that key.
+      // scan; reconciliation must move Floorp off that key.
       const extensionItem = document.createXULElement("menuitem");
       extensionItem.id = "floorp-test-auto-accesskey-extension";
       extensionItem.setAttribute("label", "Export Link");
@@ -245,6 +389,25 @@ async function testRealContextMenuAccessKeys(): Promise<void> {
       try {
         await openRealContextMenuAt(20, 20);
         assertContextKeys("x", "v", "late extension access key");
+
+        // WebExtension menus.refresh() can remove and reinsert rows while the
+        // popup is already open. Removal frees E immediately.
+        extensionItem.remove();
+        await sleep(0);
+        assertContextKeys("E", "v", "extension row removed while open");
+
+        // Reinsertion with an explicit key reproduces the replacement row
+        // created by menus.refresh(). It must reclaim the conflict again.
+        extensionItem.setAttribute("accesskey", "E");
+        popup.appendChild(extensionItem);
+        await sleep(0);
+        assertContextKeys("x", "v", "extension row reinserted while open");
+
+        // If the extension changes its key while open, Floorp must release its
+        // fallback and move back to the preferred key.
+        extensionItem.setAttribute("accesskey", "x");
+        await sleep(0);
+        assertContextKeys("E", "v", "extension key changed while open");
       } finally {
         extensionItem.remove();
       }
