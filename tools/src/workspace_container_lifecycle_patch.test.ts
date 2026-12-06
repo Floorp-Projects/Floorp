@@ -312,6 +312,28 @@ Deno.test("resetting the store invalidates a prepared delete before data destruc
   await f.service.finishRemoval(operation, "cancelled");
 });
 
+Deno.test("settings revalidates a prepared delete before closing replacement tabs", async () => {
+  const f = await fixture();
+  const mutable = f.service as Service & { _store?: object };
+  mutable._store = {};
+  f.listeners.set(PREPARING, (detail) => {
+    detail.blockers?.push(
+      Promise.resolve().then(() => {
+        mutable._store = {};
+      }),
+    );
+  });
+
+  await assertRejects(
+    () => f.removeInSettings(7),
+    Error,
+    "Container removal operation is stale",
+  );
+  assertEquals(f.actions, [], "stale operation must not close any tabs");
+  assert(f.identities.has(7), "replacement identity must survive");
+  assertEquals(f.notifications.at(-1)?.detail.outcome, "cancelled");
+});
+
 Deno.test("disable snapshots all identities and protects before close/clear/reset", async () => {
   const f = await fixture();
   const saved = Promise.withResolvers<void>();

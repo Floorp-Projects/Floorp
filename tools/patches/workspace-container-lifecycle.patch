@@ -2,7 +2,7 @@ diff --git a/browser/chrome/browser/content/browser/preferences/config/container
 index 3d64aee48ba..0f9b95217ae 100644
 --- a/browser/chrome/browser/content/browser/preferences/config/containers.mjs
 +++ b/browser/chrome/browser/content/browser/preferences/config/containers.mjs
-@@ -121,9 +121,24 @@ async function removeContainer(userContextId) {
+@@ -121,9 +121,32 @@ async function removeContainer(userContextId) {
      if (rv != 0) {
        return;
      }
@@ -13,6 +13,14 @@ index 3d64aee48ba..0f9b95217ae 100644
 +  );
 +  let outcome = "cancelled";
 +  try {
++    if (
++      !lazy.ContextualIdentityService.isFloorpRemovalCurrent(
++        operation,
++        userContextId
++      )
++    ) {
++      throw new Error("Container removal operation is stale");
++    }
      await lazy.ContextualIdentityService.closeContainerTabs(userContextId);
 +    if (lazy.ContextualIdentityService.countContainerTabs(userContextId)) {
 +      return;
@@ -45,7 +53,7 @@ index 5c420448ed0..6b0fff2195f 100644
 diff --git a/moz-src/toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs b/moz-src/toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs
 --- a/moz-src/toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs
 +++ b/moz-src/toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs
-@@ -5,2 +5,31 @@
+@@ -5,2 +5,47 @@
 +// Floorp waits for its account-bound close-protection journal before an
 +// operation can destroy container tabs. Ordinary closeContainerTabs calls do
 +// not enter this lifecycle and retain normal tab-close synchronization.
@@ -75,6 +83,22 @@ diff --git a/moz-src/toolkit/components/contextualidentity/ContextualIdentitySer
 +  }
 +}
 +
++function floorpIsPreparedRemoval(service, operation, userContextId) {
++  if (!operation) return false;
++  let normalizedUserContextId = userContextId;
++  if (typeof service._containerId === "function") {
++    normalizedUserContextId = service._containerId(userContextId);
++  }
++  const state = floorpRemovalOperations.get(operation);
++  return !!(
++    state?.prepared &&
++    state?.store === service._store &&
++    !state.consumed &&
++    operation.reason === "delete" &&
++    operation.userContextId === normalizedUserContextId
++  );
++}
++
  const SAVE_DELAY_MS = 1500;
  const CONTEXTUAL_IDENTITY_ENABLED_PREF = "privacy.userContext.enabled";
 @@ -128,9 +157,9 @@ _ContextualIdentityService.prototype = {
@@ -90,7 +114,7 @@ diff --git a/moz-src/toolkit/components/contextualidentity/ContextualIdentitySer
        }
  
        Glean.containers.containersEnabled.record({
-@@ -340,5 +340,175 @@
+@@ -340,5 +340,174 @@
    },
  
 -  remove(userContextId) {
@@ -170,6 +194,11 @@ diff --git a/moz-src/toolkit/components/contextualidentity/ContextualIdentitySer
 +    floorpRemovalOperations.delete(operation);
 +  },
 +
++  isFloorpRemovalCurrent(operation, userContextId) {
++    this.ensureDataReady();
++    return floorpIsPreparedRemoval(this, operation, userContextId);
++  },
++
 +  requestDisableForFloorpRemoval() {
 +    floorpDisableRequested = true;
 +    if (!floorpDisableInProgress) {
@@ -239,13 +268,7 @@ diff --git a/moz-src/toolkit/components/contextualidentity/ContextualIdentitySer
 +      normalizedUserContextId = this._containerId(userContextId);
 +    }
 +    const state = operation && floorpRemovalOperations.get(operation);
-+    const prepared = !!(
-+      state?.prepared &&
-+      state?.store === this._store &&
-+      !state.consumed &&
-+      operation.reason === "delete" &&
-+      operation.userContextId === normalizedUserContextId
-+    );
++    const prepared = floorpIsPreparedRemoval(this, operation, userContextId);
 +    const guard = {
 +      operationId: prepared ? operation.id : null,
 +      userContextId: normalizedUserContextId,

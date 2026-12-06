@@ -178,7 +178,7 @@ index 9a89d2b669a..f38cdc13cf9 100644
 +
  ChromeUtils.defineLazyGetter(lazy, "logConsole", function () {
    return console.createInstance({
-     prefix: "CustomIconManager",
+     logModule: "CustomIconManager",
 @@ -159,10 +132,7 @@ ChromeUtils.defineLazyGetter(lazy, "logConsole", function () {
  });
 
