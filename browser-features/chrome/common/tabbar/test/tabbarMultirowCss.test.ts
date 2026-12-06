@@ -31,6 +31,71 @@ function cssHasDeclaration(css: string, property: string): boolean {
   return regex.test(css);
 }
 
+type TestCustomizableUI = {
+  setToolbarVisibility: (toolbarId: string, visible: boolean) => void;
+};
+
+function getCustomizableUI(): TestCustomizableUI | null {
+  const value = (globalThis as { CustomizableUI?: unknown }).CustomizableUI;
+  if (!value || typeof value !== "object") return null;
+  const candidate = value as TestCustomizableUI;
+  return typeof candidate.setToolbarVisibility === "function" ? candidate : null;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForCondition(
+  predicate: () => boolean,
+  timeoutMs = 3000,
+  intervalMs = 50,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await sleep(intervalMs);
+  }
+  return predicate();
+}
+
+async function activateMultirowTabbar(): Promise<boolean> {
+  const prefName = "floorp.design.configs";
+  let raw = "";
+  try {
+    raw = Services.prefs.getStringPref(prefName, "");
+  } catch {
+    return false;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = raw ? JSON.parse(raw) : {};
+  } catch {
+    return false;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return false;
+  }
+
+  const designConfig = parsed as Record<string, unknown>;
+  const existingTabbar = designConfig.tabbar;
+  const tabbar =
+    existingTabbar && typeof existingTabbar === "object" &&
+      !Array.isArray(existingTabbar)
+      ? { ...(existingTabbar as Record<string, unknown>) }
+      : {};
+  tabbar.tabbarStyle = "multirow";
+  designConfig.tabbar = tabbar;
+  Services.prefs.setStringPref(prefName, JSON.stringify(designConfig));
+
+  return await waitForCondition(
+    () =>
+      document.getElementById("TabsToolbar")?.getAttribute("multibar") ===
+      "true",
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Basic structure tests
 // ---------------------------------------------------------------------------
@@ -151,6 +216,51 @@ function testDoesNotOverrideTitlebarButtonboxVisibility(): void {
     !MULTIROW_TABBAR_BASE_CSS.includes(".titlebar-buttonbox-container"),
     "window-control visibility should be controlled by Firefox, not multi-row CSS",
   );
+}
+
+async function testPermanentMenubarHidesMultirowWindowControls(): Promise<void> {
+  const customizableUI = getCustomizableUI();
+  const menubar = document.getElementById("toolbar-menubar");
+  assert(customizableUI, "CustomizableUI should be available");
+  assert(menubar, "toolbar-menubar should be available");
+
+  const prefName = "floorp.design.configs";
+  const hadConfigPref = Services.prefs.prefHasUserValue(prefName);
+  const originalConfig = hadConfigPref
+    ? Services.prefs.getStringPref(prefName)
+    : "";
+  const initiallyAutohidden = menubar.hasAttribute("autohide");
+
+  try {
+    assert(
+      await activateMultirowTabbar(),
+      "multirow tabbar should become active",
+    );
+    customizableUI.setToolbarVisibility("toolbar-menubar", true);
+
+    const controlsHidden = await waitForCondition(() => {
+      const controls = document.querySelector(
+        "#TabsToolbar > .titlebar-buttonbox-container",
+      );
+      return controls !== null &&
+        getComputedStyle(controls).display === "none";
+    });
+    assert(
+      controlsHidden,
+      "permanent menubar should hide the duplicate tabbar window controls",
+    );
+  } finally {
+    if (hadConfigPref) {
+      Services.prefs.setStringPref(prefName, originalConfig);
+    } else {
+      Services.prefs.clearUserPref(prefName);
+    }
+    customizableUI.setToolbarVisibility(
+      "toolbar-menubar",
+      !initiallyAutohidden,
+    );
+    await sleep(150);
+  }
 }
 
 function testContainsScrollboxClipSelector(): void {
@@ -501,6 +611,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "does not override window-control visibility",
       fn: testDoesNotOverrideTitlebarButtonboxVisibility,
+    },
+    {
+      name: "permanent menubar hides duplicate tabbar window controls",
+      fn: testPermanentMenubarHidesMultirowWindowControls,
     },
     {
       name: "contains .scrollbox-clip selector",
