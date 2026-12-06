@@ -177,7 +177,9 @@ export class ExternalBrowserLinkContextMenu {
     }
 
     if (!openLink) {
-      menu.hidden = true;
+      if (!menu.hidden) {
+        menu.hidden = true;
+      }
       return;
     }
 
