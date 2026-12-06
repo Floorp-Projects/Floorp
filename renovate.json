@@ -14,6 +14,10 @@
   "rebaseWhen": "conflicted",
   "prConcurrentLimit": 4,
   "minimumReleaseAge": "3 days",
+  "minimumReleaseAgeBehaviour": "timestamp-optional",
+  "statusCheckWhen": {
+    "minimumReleaseAge": "never"
+  },
   "semanticCommits": "enabled",
   "semanticCommitType": "chore",
   "semanticCommitScope": "deps",
