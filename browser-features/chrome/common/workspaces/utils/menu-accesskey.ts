@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
+const GENERIC_ACCESS_KEY_FALLBACKS = [
+  ..."abcdefghijklmnopqrstuvwxyz",
+  ..."0123456789",
+];
+
 /** Keep the localized workspace key clear of the visible native tab commands. */
 export function getWorkspaceMenuAccessKey(
   menu: Element,
@@ -31,7 +36,10 @@ export function getWorkspaceMenuAccessKey(
   }
 
   // Source-language fallbacks also cover locales awaiting a Crowdin update.
+  // Native context-menu tests treat a visible item without any access key as a
+  // failure, so keep scanning printable alphanumeric keys after the preferred
+  // list instead of dropping the key in extension-populated menus.
   return [preferredAccessKey.trim(), ...fallbackAccessKeys].find((key) =>
     Array.from(key).length === 1 && !usedKeys.has(key.toLowerCase())
-  ) ?? "";
+  ) ?? GENERIC_ACCESS_KEY_FALLBACKS.find((key) => !usedKeys.has(key)) ?? "";
 }
