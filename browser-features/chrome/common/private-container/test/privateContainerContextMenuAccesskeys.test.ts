@@ -11,16 +11,20 @@ import {
 const CONTENT_MENU_ID = "contentAreaContextMenu";
 const PRIVATE_ITEM_ID = "open_in_private_container";
 const EXTERNAL_MENU_ID = "context_openLinkInExternalBrowser";
+const PLAIN_URL = "https://example.com/plain";
+const IMAGE_URL = "https://example.com/image";
 const SELECTED_URL = "https://example.com/selected";
 
 type BrowserTestUtilsAccesskeys = {
   removeTab(tab: unknown): void;
+  switchTab(tabbrowser: unknown, tab: unknown): Promise<unknown>;
 };
 
 type EvaluateResult = {
   success: boolean;
   result?: unknown;
   error?: string;
+  errorType?: string;
   resultType?: string;
 };
 
@@ -37,6 +41,11 @@ type ContentBrowser = {
       };
     };
   };
+};
+
+type GeckoMenuContext = {
+  onPlainTextLink?: boolean;
+  linkURL?: string;
 };
 
 type MouseWindow = {
@@ -56,6 +65,10 @@ type MouseWindow = {
 function browserTestUtils(): BrowserTestUtilsAccesskeys {
   return (globalThis as { BrowserTestUtils?: BrowserTestUtilsAccesskeys })
     .BrowserTestUtils!;
+}
+
+function geckoMenuContext(): GeckoMenuContext | undefined {
+  return globalThis.gContextMenu as GeckoMenuContext | undefined;
 }
 
 function mouseWindow(): MouseWindow {
@@ -100,6 +113,12 @@ function contextMenuPopup(): XULPopupElement {
   return popup;
 }
 
+function closeContextMenu(popup: XULPopupElement): void {
+  if (popup.state !== "closed") {
+    popup.hidePopup();
+  }
+}
+
 function nativeMouse(
   type: string,
   x: number,
@@ -115,21 +134,52 @@ function nativeMouse(
   }, { toWindow: false, isAsyncEnabled: false });
 }
 
-function browserContentPoint(x: number, y: number): { x: number; y: number } {
-  const browser = gBrowser.selectedBrowser as unknown as Element;
-  const rect = browser.getBoundingClientRect();
-  return { x: rect.left + x, y: rect.top + y };
-}
-
-function closeContextMenu(popup: XULPopupElement): void {
-  if (popup.state !== "closed") {
-    popup.hidePopup();
-  }
-}
-
-async function openRealContextMenuAt(
+async function contentTargetPointInChrome(
+  browser: ContentBrowser,
+  targetSelector: string,
   xOffset: number,
   yOffset: number,
+): Promise<{ x: number; y: number }> {
+  const result = await evaluateInContent(
+    browser,
+    `const target = document.querySelector(${JSON.stringify(targetSelector)});
+if (!target) throw new Error("context-menu hit target is missing");
+const rect = target.getBoundingClientRect();
+if (!(rect.width > 0) || !(rect.height > 0)) {
+  throw new Error("context-menu hit target is not laid out");
+}
+return { x: rect.left + ${xOffset}, y: rect.top + ${yOffset} };`,
+  );
+  assert(
+    result.success,
+    `content hit target should resolve before trusted input: ${
+      result.error ?? "no error"
+    }`,
+  );
+  const contentPoint = result.result as { x?: unknown; y?: unknown };
+  assert(
+    typeof contentPoint.x === "number" && Number.isFinite(contentPoint.x) &&
+      typeof contentPoint.y === "number" && Number.isFinite(contentPoint.y),
+    "content hit target should resolve to finite coordinates",
+  );
+  const browserRect = (browser as unknown as Element).getBoundingClientRect();
+  assert(
+    browserRect.width > 0 && browserRect.height > 0,
+    "fixture browser should be laid out before trusted input",
+  );
+  return {
+    x: browserRect.left + contentPoint.x,
+    y: browserRect.top + contentPoint.y,
+  };
+}
+
+async function openRealContextMenuOn(
+  targetSelector: string,
+  xOffset: number,
+  yOffset: number,
+  browser: ContentBrowser,
+  expectedLinkURL: string,
+  contextName: string,
 ): Promise<void> {
   const popup = contextMenuPopup();
   closeContextMenu(popup);
@@ -138,11 +188,15 @@ async function openRealContextMenuAt(
     "context menu should close before the next real opening",
   );
 
-  const point = browserContentPoint(xOffset, yOffset);
-  // Dispatch the same trusted Gecko contextmenu input used by Mozilla's
-  // browser-context menu tests. Delivering it through the widget gives the
-  // content process real hit context instead of synthetically firing
-  // popupshowing in the parent.
+  // Resolve the intended element in the live content document immediately
+  // before dispatch, then translate that layout point into chrome coordinates
+  // for Gecko's trusted widget input path.
+  const point = await contentTargetPointInChrome(
+    browser,
+    targetSelector,
+    xOffset,
+    yOffset,
+  );
   nativeMouse("contextmenu", point.x, point.y, 2, 0, 1);
   await waitForCondition(
     () => popup.state === "open",
@@ -151,6 +205,11 @@ async function openRealContextMenuAt(
   // Floorp mirrors some native rows in popupshowing listeners and applies one
   // final separator/visibility pass in a microtask before paint.
   await sleep(0);
+  assertEquals(
+    geckoMenuContext()?.linkURL,
+    expectedLinkURL,
+    `${contextName}: Gecko hit test should use the expected link target`,
+  );
 }
 
 function isVisibleMenuElement(element: Element): boolean {
@@ -209,8 +268,8 @@ function assertContextKeys(
 
 function fixtureHtml(): string {
   return `
-<a data-test-plain-link href="https://example.com/plain" style="position:absolute;left:10px;top:10px;width:180px;height:30px;display:block">plain link</a>
-<a data-test-image-link href="https://example.com/image" style="position:absolute;left:10px;top:60px;width:130px;height:60px;display:block"><img alt="" width="100" height="50" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></a>
+<a data-test-plain-link href="${PLAIN_URL}" style="position:absolute;left:10px;top:10px;width:180px;height:30px;display:block">plain link</a>
+<a data-test-image-link href="${IMAGE_URL}" style="position:absolute;left:10px;top:60px;width:130px;height:60px;display:block"><img alt="" width="100" height="50" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></a>
 <span data-test-selected-url style="position:absolute;left:10px;top:145px;user-select:text">${SELECTED_URL}</span>`;
 }
 
@@ -226,12 +285,17 @@ function createFixtureTab(): unknown {
   // about:blank is matched by the existing content actor, unlike a data: URL.
   // addTab returns the handle synchronously; the caller enters try/finally
   // before the first await, so even a load/assertion timeout cannot leak it.
-  const tab = gBrowser.addTab("about:blank", {
+  return gBrowser.addTab("about:blank", {
     triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
     skipAnimation: true,
+    inBackground: true,
   });
-  gBrowser.selectedTab = tab;
-  return tab;
+}
+
+async function switchToFixtureTab(tab: unknown): Promise<void> {
+  // BrowserTestUtils arms TabSwitched before it selects the tab. Window-wide
+  // input must not be dispatched until that presentation transition finishes.
+  await browserTestUtils().switchTab(gBrowser, tab);
 }
 
 async function evaluateInContent(
@@ -314,7 +378,64 @@ return image?.complete === true && image.naturalWidth > 0;`,
   // Gecko reads document-level selections through the focused content window.
   // Focus the browser element explicitly instead of relying on tab-open focus.
   browser.focus?.();
+  await waitForFixtureHitTesting(browser);
   return browser;
+}
+
+async function fixtureHitTestPasses(browser: ContentBrowser): Promise<boolean> {
+  const result = await evaluateInContent(
+    browser,
+    `const plain = document.querySelector("[data-test-plain-link]");
+const imageLink = document.querySelector("[data-test-image-link]");
+const selected = document.querySelector("[data-test-selected-url]");
+if (!plain || !imageLink || !selected) return false;
+const inside = (element, x, y) => {
+  const rect = element.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0 &&
+    x >= rect.left && x <= rect.right &&
+    y >= rect.top && y <= rect.bottom;
+};
+const plainHit = document.elementFromPoint(20, 20);
+const imageHit = document.elementFromPoint(20, 75);
+const selectedHit = document.elementFromPoint(30, 153);
+return inside(plain, 20, 20) && plainHit === plain &&
+  inside(imageLink, 20, 75) &&
+  (imageHit === imageLink || imageLink.contains(imageHit)) &&
+  inside(selected, 30, 153) && selectedHit === selected;`,
+  );
+  return result.success && result.result === true;
+}
+
+async function waitForContentFrames(browser: ContentBrowser): Promise<void> {
+  const result = await evaluateInContent(
+    browser,
+    `await new Promise((resolve) => {
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => resolve(undefined));
+  });
+});
+return true;`,
+  );
+  assert(
+    result.success && result.result === true,
+    `fixture content should paint frames before trusted input: ${
+      result.error ?? "no error"
+    }`,
+  );
+}
+
+async function waitForFixtureHitTesting(
+  browser: ContentBrowser,
+): Promise<void> {
+  await waitForAsyncCondition(
+    () => fixtureHitTestPasses(browser),
+    "fixture elements should be laid out at the trusted-input coordinates",
+  );
+  await waitForContentFrames(browser);
+  assert(
+    await fixtureHitTestPasses(browser),
+    "fixture hit targets should remain stable after painted frames",
+  );
 }
 
 async function selectFixtureText(tab: unknown): Promise<void> {
@@ -341,26 +462,79 @@ return selection?.toString() ?? "";`,
   );
 }
 
+async function testEvaluatePreservesContentErrorTypes(): Promise<void> {
+  const utils = browserTestUtils();
+  const tab = createFixtureTab();
+  try {
+    await switchToFixtureTab(tab);
+    const browser = await initializeFixtureTab(tab);
+    const syncTypeError = await evaluateInContent(
+      browser,
+      `throw new TypeError("synchronous content type failure");`,
+    );
+    assert(!syncTypeError.success, "synchronous content error should fail");
+    assertEquals(
+      syncTypeError.errorType,
+      "TypeError",
+      "synchronous content TypeError keeps its cross-realm type",
+    );
+
+    const asyncRangeError = await evaluateInContent(
+      browser,
+      `await Promise.resolve();
+throw new RangeError("asynchronous content range failure");`,
+    );
+    assert(!asyncRangeError.success, "asynchronous content error should fail");
+    assertEquals(
+      asyncRangeError.errorType,
+      "RangeError",
+      "asynchronous content RangeError keeps its cross-realm type",
+    );
+  } finally {
+    utils.removeTab(tab);
+  }
+}
+
 async function testRealContextMenuAccessKeys(): Promise<void> {
   const popup = contextMenuPopup();
   const utils = browserTestUtils();
   const tab = createFixtureTab();
   try {
-    await initializeFixtureTab(tab);
+    await switchToFixtureTab(tab);
+    const browser = await initializeFixtureTab(tab);
 
-    await openRealContextMenuAt(20, 20);
+    await openRealContextMenuOn(
+      "[data-test-plain-link]",
+      10,
+      10,
+      browser,
+      PLAIN_URL,
+      "plain link",
+    );
     assertContextKeys("E", "v", "plain link");
     closeContextMenu(popup);
 
-    await openRealContextMenuAt(20, 75);
+    await openRealContextMenuOn(
+      "[data-test-image-link]",
+      10,
+      15,
+      browser,
+      IMAGE_URL,
+      "image link",
+    );
     assertContextKeys("E", "C", "image link");
     closeContextMenu(popup);
 
     await selectFixtureText(tab);
-    await openRealContextMenuAt(30, 153);
-    const geckoContext = globalThis.gContextMenu as
-      | { onPlainTextLink?: boolean; linkURL?: string }
-      | undefined;
+    await openRealContextMenuOn(
+      "[data-test-selected-url]",
+      20,
+      8,
+      browser,
+      SELECTED_URL,
+      "selected text link",
+    );
+    const geckoContext = geckoMenuContext();
     assert(
       geckoContext?.onPlainTextLink === true,
       "Gecko should classify the exact URL selection as a plaintext link",
@@ -378,8 +552,16 @@ async function testRealContextMenuAccessKeys(): Promise<void> {
     // cannot retain View Selection Source and force the conflict fallback.
     const reopenedTab = createFixtureTab();
     try {
-      await initializeFixtureTab(reopenedTab);
-      await openRealContextMenuAt(20, 20);
+      await switchToFixtureTab(reopenedTab);
+      const reopenedBrowser = await initializeFixtureTab(reopenedTab);
+      await openRealContextMenuOn(
+        "[data-test-plain-link]",
+        10,
+        10,
+        reopenedBrowser,
+        PLAIN_URL,
+        "reopened plain link",
+      );
       assertContextKeys("E", "v", "reopened plain link");
       closeContextMenu(popup);
 
@@ -393,7 +575,14 @@ async function testRealContextMenuAccessKeys(): Promise<void> {
       extensionItem.setAttribute("auto-accesskey", "true");
       popup.appendChild(extensionItem);
       try {
-        await openRealContextMenuAt(20, 20);
+        await openRealContextMenuOn(
+          "[data-test-plain-link]",
+          10,
+          10,
+          reopenedBrowser,
+          PLAIN_URL,
+          "late extension access key",
+        );
         assertContextKeys("x", "v", "late extension access key");
 
         // WebExtension menus.refresh() can remove and reinsert rows while the
@@ -429,6 +618,10 @@ async function testRealContextMenuAccessKeys(): Promise<void> {
 
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
+    {
+      name: "content evaluation preserves cross-realm error types",
+      fn: testEvaluatePreservesContentErrorTypes,
+    },
     {
       name:
         "real link image-link and selection contexts use conflict-free access keys",
