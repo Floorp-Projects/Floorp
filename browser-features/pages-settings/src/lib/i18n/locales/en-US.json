@@ -104,7 +104,7 @@
         "horizontal": "Horizontal",
         "multirow": "Multi-row",
         "vertical": "Vertical",
-        "verticalTabIsRemovedFromBrowser": "Vertical Tabs have been removed from {{productName}}. Please use Firefox's native Vertical Tab Bar instead.",
+        "verticalTabsUseFirefoxSidebar": "Vertical tabs are displayed using Firefox's sidebar.",
         "learnMore": "Learn more",
         "position": "Position",
         "positionDescription": "Choose the tab bar position.",
@@ -397,33 +397,33 @@
         "mozillaAccountSyncSettings": "Mozilla Account Sync Settings",
         "syncedTo": "Synced to {{email}}",
         "manageMozillaAccount": "Manage Mozilla Account",
-        "manageFirefoxFeatureSync": "Manage Firefox Feature Sync",
+        "manageFirefoxFeatureSync": "Open sync settings",
         "aboutMozillaAccount": "About Mozilla Account",
         "notLoggedIn": "Not logged in",
         "notSynced": "Log in to Mozilla Account to enable sync feature"
     },
     "about": {
         "aboutBrowser": "About {{productName}}",
-        "releaseNotes": "Release Notes & More Information",
+        "releaseNotes": "Release Notes",
         "browserVersion": "{{productName}} version: {{browserVersion}} | Firefox version: {{firefoxVersion}}",
         "isOfficialBuild": "(Official Build)",
-        "browserDescription": "{{productName}} is a browser developed in Japan. It's built on Firefox under Ablaze to improve the web.",
+        "browserDescription": "{{productName}} is an open-source browser built on Firefox. It began in Ablaze, a Japanese developer community, and is now independently developed and operated by Floorp Projects.",
         "browser": "{{productName}}",
-        "copyright": "© 2024 {{productName}} Project. All rights reserved.",
+        "copyright": "© 2026 Floorp Projects. All rights reserved.",
         "openSourceLicense": "{{productName}} is open-source software available under the Mozilla Public License 2.0, made possible by the Firefox open-source project and other open-source software.",
         "openSourceLicenseNotice": "Open Source License",
         "versionInfo": "Version",
         "license": "License",
         "noraneko": {
             "logoAlt": "Browser Logo",
-            "description": "Noraneko is a browser as testhead of Floorp 12. Floorp is based on Firefox & Noraneko.",
+            "description": "Noraneko is the testbed browser project that helped shape Floorp 12.",
             "communityCredit": "Made by Noraneko Community with ❤",
             "repositoryLabel": "GitHub Repository: Floorp-Projects/Floorp"
         }
     },
     "updates": {
         "releaseNotes": {
-            "learnMore": "Read about our funding and this setting (Japanese)",
+            "learnMore": "Read about our funding and this setting",
             "title": "Release notes after updates",
             "description": "Choose how Floorp opens release notes after an update.",
             "disabled": {
@@ -530,7 +530,6 @@
         "positionRight": "Right",
         "globalWidth": "Global Web Panel Width",
         "globalWidthDescription": "Global width is applied when panel width is set to 0.",
-        "iconProviderRemoved": "The icon provider setting has been removed as {{productName}} now tries to get panel icons directly from web pages when possible.",
         "needRestartDescriptionForEnableAndDisable": "{{productName}}'s restart is required to completely enable or disable the panel sidebar feature.",
         "staticPanel": "Sidebar Tool Panel",
         "extensionPanel": "Extension Panel",
@@ -580,16 +579,16 @@
         "basicSettings": "Basic Settings",
         "learnMore": "Learn more about Web Apps",
         "enableDisable": "Enable/Disable",
-        "enablePwa": "Enable Progressive Web Apps",
+        "enablePwa": "Enable Web Apps",
         "enablePwaDescription": "Allow websites to be installed as desktop apps",
-        "needRestartDescriptionForEnableAndDisable": "{{productName}}'s restart is required to completely enable or disable the progressive web app feature.",
+        "needRestartDescriptionForEnableAndDisable": "A restart of {{productName}} is required to completely enable or disable Web Apps.",
         "otherSettings": "Other Settings",
         "showToolbar": "Show Toolbar",
-        "showToolbarDescription": "Display the toolbar in Progressive Web App windows",
+        "showToolbarDescription": "Display the toolbar in Web App windows",
         "keepRunningAfterBrowserQuit": "Keep Web Apps running after quitting {{productName}}",
         "keepRunningAfterBrowserQuitDescription": "Close browser windows and keep running Web Apps open. Turn this off to quit them together. Quitting a Web App closes only that app. Restarting {{productName}} or logging out closes all apps.",
         "installedApps": "Installed Apps",
-        "noInstalledApps": "No Progressive Web Apps installed",
+        "noInstalledApps": "No Web Apps installed",
         "removeApp": "Remove App",
         "renameApp": "Rename App",
         "enterNewName": "Enter new name",
@@ -1014,7 +1013,7 @@
             "performance": "Adjust memory usage"
         },
         "resources": {
-            "privacy": "About privacy",
+            "privacy": "Privacy settings",
             "extensions": "Manage extensions",
             "help": "Get help"
         }
