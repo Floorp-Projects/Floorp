@@ -32,7 +32,6 @@
     ],
     "types": [
       "./@types/xul-window.d.ts",
-      "./@types/sudachi-wasm-asset.d.ts",
       "npm:vite/client",
       "jsr:@types/gecko",
       "./@types/css.d.ts",

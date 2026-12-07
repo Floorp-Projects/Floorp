@@ -1,21 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import initSudachiUntyped, {
-  loadDictionary,
-  tokenize,
-} from "@f3liz/sudachi-wasm";
-import sudachiWasmUrl from "@f3liz/sudachi-wasm/pkg/sudachi_wasm_bg.wasm?url";
-
-type InitSudachi = (input: { module_or_path: string }) => Promise<unknown>;
-const initSudachi = initSudachiUntyped as unknown as InitSudachi;
-
-function resolveSudachiWasmUrl(url: string): string {
-  try {
-    return new URL(url, import.meta.url).href;
-  } catch {
-    return url;
-  }
-}
+import type {
+  SudachiTokenizerInitData,
+  SudachiTokenizerTokenizeResult,
+} from "#modules/common/NRSudachiTokenizerTypes.ts";
 
 const SUDACHI_DICTIONARY_URL =
   "https://github.com/f3liz-casa/sudachi.rs/releases/download/v0.1.7/system_core.xdic";
@@ -24,6 +12,9 @@ const SUDACHI_DICTIONARY_SHA256 =
 const SUDACHI_DICTIONARY_SIZE = 74_559_720;
 const SUDACHI_INIT_RETRY_DELAY_MS = 60_000;
 const MAX_TEXT_LENGTH_FOR_TOKENIZE = 1_000;
+const SUDACHI_WASM_SCRIPT_URL = "resource://noraneko/assets/sudachi_wasm.js";
+const SUDACHI_WASM_BINARY_URL =
+  "resource://noraneko/assets/sudachi_wasm_bg.wasm";
 
 const KANJI_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u3005\u3007]/;
 const HIRAGANA_RE = /[\u3041-\u3096\u309D-\u309F]/;
@@ -133,27 +124,6 @@ export function extractJapaneseReadingVariants(
   return buildReadingVariantsFromTokens(tokenizeText(text));
 }
 
-function tokenizeWithSudachi(
-  handle: number,
-  text: string,
-): readonly SudachiTokenLike[] {
-  const rawTokens = tokenize(handle, text, 0) as unknown;
-  if (!Array.isArray(rawTokens)) return [];
-
-  return (rawTokens as readonly unknown[]).map((raw) => {
-    const token = raw as {
-      surface?: unknown;
-      reading?: unknown;
-      pos?: unknown;
-    };
-    return {
-      surface: typeof token.surface === "string" ? token.surface : "",
-      reading: typeof token.reading === "string" ? token.reading : "",
-      pos: typeof token.pos === "string" ? token.pos : "",
-    };
-  });
-}
-
 function dictionaryCacheDirectory(): string {
   return PathUtils.join(
     PathUtils.profileDir,
@@ -252,26 +222,156 @@ async function loadDictionaryBytes(): Promise<Uint8Array> {
   return downloaded;
 }
 
-let dictionaryHandle: number | null = null;
+interface SudachiTokenizerActor {
+  isTokenizerInitialized(): boolean;
+  isTokenizerProcessUsable(): boolean;
+  initializeTokenizer(data: SudachiTokenizerInitData): Promise<boolean>;
+  tokenizeTexts(
+    texts: readonly string[],
+  ): Promise<SudachiTokenizerTokenizeResult>;
+}
+
+interface SudachiRuntimeAssets {
+  script: string;
+  wasmBytes: Uint8Array;
+}
+
+interface BrowserWindowWithGBrowser {
+  gBrowser?: {
+    selectedBrowser?: XULBrowserElement;
+    browsers?: ArrayLike<XULBrowserElement>;
+  };
+}
+
+let runtimeAssetsPromise: Promise<SudachiRuntimeAssets> | null = null;
+let cachedTokenizerActor: SudachiTokenizerActor | null = null;
 let tokenizerInitPromise: Promise<boolean> | null = null;
 let lastInitFailureAt = 0;
 
+function loadSudachiRuntimeAssets(): Promise<SudachiRuntimeAssets> {
+  runtimeAssetsPromise ??= (async () => {
+    const [scriptResponse, wasmResponse] = await Promise.all([
+      fetch(SUDACHI_WASM_SCRIPT_URL, { credentials: "omit" }),
+      fetch(SUDACHI_WASM_BINARY_URL, { credentials: "omit" }),
+    ]);
+    if (!scriptResponse.ok || !wasmResponse.ok) {
+      throw new Error("Sudachi runtime assets could not be loaded");
+    }
+    return {
+      script: await scriptResponse.text(),
+      wasmBytes: new Uint8Array(await wasmResponse.arrayBuffer()),
+    };
+  })().catch((error) => {
+    runtimeAssetsPromise = null;
+    throw error;
+  });
+  return runtimeAssetsPromise;
+}
+
+function actorFromBrowser(
+  browser: XULBrowserElement,
+): SudachiTokenizerActor | null {
+  try {
+    const domProcess = browser.browsingContext?.currentWindowGlobal?.domProcess;
+    if (!domProcess?.canSend) return null;
+    const actor = domProcess.getActor("NRSudachiTokenizer") as unknown;
+    if (
+      typeof actor !== "object" || actor === null ||
+      typeof (actor as Partial<SudachiTokenizerActor>).initializeTokenizer !==
+        "function" ||
+      typeof (actor as Partial<SudachiTokenizerActor>).tokenizeTexts !==
+        "function"
+    ) {
+      return null;
+    }
+    return actor as SudachiTokenizerActor;
+  } catch {
+    return null;
+  }
+}
+
+function candidateBrowsers(): XULBrowserElement[] {
+  const candidates: XULBrowserElement[] = [];
+  const seen = new Set<XULBrowserElement>();
+  const enumerator = Services.wm.getEnumerator("navigator:browser");
+  while (enumerator.hasMoreElements()) {
+    const win = enumerator.getNext() as unknown as BrowserWindowWithGBrowser;
+    const gBrowser = win.gBrowser;
+    if (!gBrowser) continue;
+
+    if (gBrowser.selectedBrowser) {
+      candidates.push(gBrowser.selectedBrowser);
+      seen.add(gBrowser.selectedBrowser);
+    }
+    const browsers = gBrowser.browsers;
+    if (!browsers) continue;
+    for (let index = 0; index < browsers.length; index++) {
+      const browser = browsers[index];
+      if (!seen.has(browser)) {
+        candidates.push(browser);
+        seen.add(browser);
+      }
+    }
+  }
+  return candidates;
+}
+
+function usableTokenizerActor(
+  actor: SudachiTokenizerActor | null,
+): actor is SudachiTokenizerActor {
+  if (!actor) return false;
+  try {
+    return actor.isTokenizerProcessUsable();
+  } catch {
+    return false;
+  }
+}
+
+function findTokenizerActor(): SudachiTokenizerActor | null {
+  if (usableTokenizerActor(cachedTokenizerActor)) {
+    return cachedTokenizerActor;
+  }
+  cachedTokenizerActor = null;
+  for (const browser of candidateBrowsers()) {
+    const actor = actorFromBrowser(browser);
+    if (usableTokenizerActor(actor)) {
+      cachedTokenizerActor = actor;
+      return actor;
+    }
+  }
+  return null;
+}
+
+function invalidateTokenizerActor(actor: SudachiTokenizerActor): void {
+  if (cachedTokenizerActor === actor) cachedTokenizerActor = null;
+}
+
 function ensureSudachiTokenizer(): Promise<boolean> {
-  if (dictionaryHandle !== null) return Promise.resolve(true);
+  const existingActor = findTokenizerActor();
+  if (existingActor?.isTokenizerInitialized()) return Promise.resolve(true);
   if (tokenizerInitPromise) return tokenizerInitPromise;
   if (Date.now() - lastInitFailureAt < SUDACHI_INIT_RETRY_DELAY_MS) {
     return Promise.resolve(false);
   }
+  if (!existingActor) return Promise.resolve(false);
 
   tokenizerInitPromise = (async () => {
     try {
-      await initSudachi({
-        module_or_path: resolveSudachiWasmUrl(sudachiWasmUrl),
+      const [assets, dictionaryBytes] = await Promise.all([
+        loadSudachiRuntimeAssets(),
+        loadDictionaryBytes(),
+      ]);
+      const initialized = await existingActor.initializeTokenizer({
+        script: assets.script,
+        wasmBytes: assets.wasmBytes,
+        dictionaryBytes,
       });
-      const dictionaryBytes = await loadDictionaryBytes();
-      dictionaryHandle = loadDictionary(dictionaryBytes);
+      if (!initialized) {
+        throw new Error("Sudachi child process rejected initialization");
+      }
       return true;
     } catch (error) {
+      invalidateTokenizerActor(existingActor);
       lastInitFailureAt = Date.now();
       console.error("[CommandPalette] Sudachi initialization failed", error);
       return false;
@@ -329,24 +429,26 @@ export async function warmJapaneseReadings(
   if (targets.size === 0) return 0;
   if (!(await ensureSudachiTokenizer())) return 0;
 
-  const handle = dictionaryHandle;
-  if (handle === null) return 0;
+  const actor = findTokenizerActor();
+  if (!actor?.isTokenizerInitialized()) return 0;
+
+  let tokenized: SudachiTokenizerTokenizeResult;
+  try {
+    tokenized = await actor.tokenizeTexts([...targets]);
+  } catch (error) {
+    invalidateTokenizerActor(actor);
+    lastInitFailureAt = Date.now();
+    console.error("[CommandPalette] Sudachi tokenization failed", error);
+    return 0;
+  }
 
   let warmed = 0;
   for (const text of targets) {
     if (readingCache.has(text)) continue;
-    try {
-      readingCache.set(
-        text,
-        extractJapaneseReadingVariants(
-          text,
-          (value) => tokenizeWithSudachi(handle, value),
-        ),
-      );
-      warmed++;
-    } catch (error) {
-      console.error("[CommandPalette] Sudachi tokenization failed", error);
-    }
+    const tokens = tokenized[text];
+    if (!tokens) continue;
+    readingCache.set(text, buildReadingVariantsFromTokens(tokens));
+    warmed++;
   }
   return warmed;
 }
