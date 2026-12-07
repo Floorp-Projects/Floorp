@@ -5,6 +5,12 @@ import type {
   SudachiTokenizerTokenizeResult,
 } from "#modules/common/NRSudachiTokenizerTypes.ts";
 
+const { E10SUtils } = ChromeUtils.importESModule(
+  "resource://gre/modules/E10SUtils.sys.mjs",
+) as {
+  E10SUtils: { PRIVILEGEDABOUT_REMOTE_TYPE: string };
+};
+
 const SUDACHI_DICTIONARY_URL =
   "https://github.com/f3liz-casa/sudachi.rs/releases/download/v0.1.7/system_core.xdic";
 const SUDACHI_DICTIONARY_SHA256 =
@@ -236,15 +242,9 @@ interface SudachiRuntimeAssets {
   wasmBytes: Uint8Array;
 }
 
-interface BrowserWindowWithGBrowser {
-  gBrowser?: {
-    selectedBrowser?: XULBrowserElement;
-    browsers?: ArrayLike<XULBrowserElement>;
-  };
-}
-
 let runtimeAssetsPromise: Promise<SudachiRuntimeAssets> | null = null;
 let cachedTokenizerActor: SudachiTokenizerActor | null = null;
+let tokenizerProcessKeepAlive: nsIContentParentKeepAlive | null = null;
 let tokenizerInitPromise: Promise<boolean> | null = null;
 let lastInitFailureAt = 0;
 
@@ -268,11 +268,10 @@ function loadSudachiRuntimeAssets(): Promise<SudachiRuntimeAssets> {
   return runtimeAssetsPromise;
 }
 
-function actorFromBrowser(
-  browser: XULBrowserElement,
+function actorFromDomProcess(
+  domProcess: nsIDOMProcessParent | null,
 ): SudachiTokenizerActor | null {
   try {
-    const domProcess = browser.browsingContext?.currentWindowGlobal?.domProcess;
     if (!domProcess?.canSend) return null;
     const actor = domProcess.getActor("NRSudachiTokenizer") as unknown;
     if (
@@ -290,32 +289,6 @@ function actorFromBrowser(
   }
 }
 
-function candidateBrowsers(): XULBrowserElement[] {
-  const candidates: XULBrowserElement[] = [];
-  const seen = new Set<XULBrowserElement>();
-  const enumerator = Services.wm.getEnumerator("navigator:browser");
-  while (enumerator.hasMoreElements()) {
-    const win = enumerator.getNext() as unknown as BrowserWindowWithGBrowser;
-    const gBrowser = win.gBrowser;
-    if (!gBrowser) continue;
-
-    if (gBrowser.selectedBrowser) {
-      candidates.push(gBrowser.selectedBrowser);
-      seen.add(gBrowser.selectedBrowser);
-    }
-    const browsers = gBrowser.browsers;
-    if (!browsers) continue;
-    for (let index = 0; index < browsers.length; index++) {
-      const browser = browsers[index];
-      if (!seen.has(browser)) {
-        candidates.push(browser);
-        seen.add(browser);
-      }
-    }
-  }
-  return candidates;
-}
-
 function usableTokenizerActor(
   actor: SudachiTokenizerActor | null,
 ): actor is SudachiTokenizerActor {
@@ -327,17 +300,24 @@ function usableTokenizerActor(
   }
 }
 
-function findTokenizerActor(): SudachiTokenizerActor | null {
+async function findTokenizerActor(): Promise<SudachiTokenizerActor | null> {
   if (usableTokenizerActor(cachedTokenizerActor)) {
     return cachedTokenizerActor;
   }
   cachedTokenizerActor = null;
-  for (const browser of candidateBrowsers()) {
-    const actor = actorFromBrowser(browser);
+  try {
+    tokenizerProcessKeepAlive = await ChromeUtils.ensureHeadlessContentProcess(
+      E10SUtils.PRIVILEGEDABOUT_REMOTE_TYPE,
+    );
+    const actor = actorFromDomProcess(
+      tokenizerProcessKeepAlive?.domProcess ?? null,
+    );
     if (usableTokenizerActor(actor)) {
       cachedTokenizerActor = actor;
       return actor;
     }
+  } catch {
+    return null;
   }
   return null;
 }
@@ -347,15 +327,16 @@ function invalidateTokenizerActor(actor: SudachiTokenizerActor): void {
 }
 
 function ensureSudachiTokenizer(): Promise<boolean> {
-  const existingActor = findTokenizerActor();
-  if (existingActor?.isTokenizerInitialized()) return Promise.resolve(true);
   if (tokenizerInitPromise) return tokenizerInitPromise;
   if (Date.now() - lastInitFailureAt < SUDACHI_INIT_RETRY_DELAY_MS) {
     return Promise.resolve(false);
   }
-  if (!existingActor) return Promise.resolve(false);
 
   tokenizerInitPromise = (async () => {
+    const existingActor = await findTokenizerActor();
+    if (!existingActor) return false;
+    if (existingActor.isTokenizerInitialized()) return true;
+
     try {
       const [assets, dictionaryBytes] = await Promise.all([
         loadSudachiRuntimeAssets(),
@@ -429,7 +410,7 @@ export async function warmJapaneseReadings(
   if (targets.size === 0) return 0;
   if (!(await ensureSudachiTokenizer())) return 0;
 
-  const actor = findTokenizerActor();
+  const actor = await findTokenizerActor();
   if (!actor?.isTokenizerInitialized()) return 0;
 
   let tokenized: SudachiTokenizerTokenizeResult;

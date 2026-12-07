@@ -594,8 +594,7 @@ const JS_PROCESS_ACTORS: {
         "../actors/NRSudachiTokenizerChild.sys.mts",
       ),
     },
-    remoteTypes: WEB_FILE_AND_ABOUT_REMOTE_TYPES,
-    safeForUntrustedWebProcess: true,
+    remoteTypes: ["privilegedabout"],
   },
 };
 
