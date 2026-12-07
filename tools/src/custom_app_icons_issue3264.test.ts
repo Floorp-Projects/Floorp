@@ -143,7 +143,7 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
-    'if (writeResult.failed) {',
+    "writeResult.failed ||",
     "failed shortcut writes must remain repairable even when no target succeeds",
   );
   assertStringIncludes(
@@ -213,13 +213,23 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
-    'PREF_SHORTCUT_WRITE_STATE = "browser.shell.customIcon.shortcutWriteState"',
-    "shortcut write completion must persist across restart so partial writes can be repaired without rewriting every startup",
+    'SHORTCUT_WRITE_STATE_FILE = "shortcut-write-state.json"',
+    "shortcut write completion must persist across restart in install-local state rather than selectable-profile shared prefs",
   );
   assertStringIncludes(
     added,
-    "loadPersistedShortcutIconState();",
+    "await loadPersistedShortcutIconState();",
     "startup reconciliation must load the persisted physical shortcut write state",
+  );
+  assertStringIncludes(
+    added,
+    "IOUtils.writeJSON",
+    "physical shortcut write state must be stored atomically as one JSON record rather than torn across multiple shared prefs",
+  );
+  assertStringIncludes(
+    added,
+    "floorp-custom-icons-${installId}",
+    "shortcut ICO files and write state must live in a stable per-user per-install location outside deletable profiles",
   );
   assertStringIncludes(
     added,

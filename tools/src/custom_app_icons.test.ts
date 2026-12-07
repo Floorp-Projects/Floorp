@@ -43,13 +43,6 @@ const PATCH_PAIRS = [
     sourcePath: "browser/components/shell/CustomIconManager.sys.mjs",
     runtimePath: "moz-src/browser/components/shell/CustomIconManager.sys.mjs",
   },
-  {
-    name: "selectable profile shared prefs",
-    sourcePatch: "custom-app-icons-profiles.patch",
-    runtimePatch: "custom-app-icons-profiles.windows.patch",
-    sourcePath: "browser/components/profiles/SelectableProfileService.sys.mjs",
-    runtimePath: "moz-src/browser/components/profiles/SelectableProfileService.sys.mjs",
-  },
 ] as const;
 
 function normalizeNewlines(value: string): string {
