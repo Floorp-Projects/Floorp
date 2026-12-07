@@ -36,6 +36,13 @@
   },
   "packageRules": [
     {
+      "description": "Disable automatic package replacements (e.g. rolldown-vite / framer-motion) to avoid broken Deno npm: alias rewrites and unreviewed breaking migrations",
+      "matchUpdateTypes": [
+        "replacement"
+      ],
+      "enabled": false
+    },
+    {
       "description": "Ignore unpinned CLI specifiers in deno.json tasks so deno.lock updates succeed",
       "matchManagers": [
         "deno"

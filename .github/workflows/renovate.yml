@@ -95,7 +95,7 @@ jobs:
           | while IFS=$'\t' read -r pr_num branch head_sha; do
             [ -n "${pr_num:-}" ] || continue
             for wf in colocated_runner_test.yml fdh-review-gate.yml; do
-              existing="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}/runs?head_sha=${head_sha}&per_page=10" \
+              existing="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${wf}/runs?event=workflow_dispatch&head_sha=${head_sha}&per_page=10" \
                 --jq '[.workflow_runs[] | select(.head_branch == "'"$branch"'")] | length')"
               if [ "$existing" = "0" ]; then
                 echo "Dispatching ${wf} for PR #${pr_num} (${branch}@${head_sha})"
