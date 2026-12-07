@@ -148,7 +148,7 @@ diff --git a/browser/components/preferences/config/browser-icon.mjs b/browser/co
  
  // Tracks the icon pref so the pickers re-render when the active icon changes
  // (including from another window or the startup reconcile).
-@@ -222,140 +124,101 @@ Preferences.addSetting({
+@@ -222,140 +124,98 @@ Preferences.addSetting({
    pref: PREF_ICON_ID,
  });
  
@@ -168,10 +168,7 @@ diff --git a/browser/components/preferences/config/browser-icon.mjs b/browser/co
 +    let action;
 +    if (val) {
 +      refreshShortcutOverrideUnavailable();
-+      let id = Services.prefs.getStringPref(PREF_ICON_ID, "");
-+      action = lazy.ICON_CATALOG[id]
-+        ? lazy.CustomIconManager.apply(id)
-+        : lazy.CustomIconManager.ensureAppliedOrRevert();
++      action = lazy.CustomIconManager.restoreSavedSelection();
 +    } else {
 +      action = lazy.CustomIconManager.revert({ preserveSelection: true });
 +    }

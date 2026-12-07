@@ -224,7 +224,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
      );
    } catch (ex) {
      if (ex.result == Cr.NS_ERROR_NOT_AVAILABLE) {
-@@ -306,26 +273,156 @@ async function applyIconToWindowsShortcuts(iconPath, iconResourceId) {
+@@ -306,28 +273,158 @@ async function applyIconToWindowsShortcuts(iconPath, iconResourceId) {
    }
  
    lazy.logConsole.debug(
@@ -298,9 +298,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +/**
 + * Apply the image to one browser window. Private and taskbar-tab windows own
 + * their own visual identity and must keep it.
-  *
-- * @param {number} iconResourceId Win32 resource ID of an icon embedded in the
-- *        executable, or 0 to clear.
++ *
 + * @param {Window} win Browser window.
 + * @param {imgIContainer} image Decoded icon image.
 + */
@@ -343,11 +341,14 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +
 +/**
 + * Push the decoded image to all currently open browser windows.
-+ *
+  *
+- * @param {number} iconResourceId Win32 resource ID of an icon embedded in the
+- *        executable, or 0 to clear.
 + * @param {string} id Catalog id.
 + * @param {"dark"|"light"} scheme OS color scheme.
 + * @returns {Promise<boolean>} True if the image was still current and applied.
-+ */
+  */
+-function applyRuntimeWindowsIcon(iconResourceId) {
 +async function applyRuntimeWindowsIcon(id, scheme) {
 +  let image = await iconImage(id, scheme);
 +  if (!isRuntimeIconCurrent(id, scheme)) {
@@ -362,8 +363,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +
 +/**
 + * Clear the custom runtime icon and restore the executable's native icon.
-  */
--function applyRuntimeWindowsIcon(iconResourceId) {
++ */
 +function revertRuntimeWindowsIcon() {
    try {
 -    lazy.WinTaskbar.setAllWindowIcons(iconResourceId);
@@ -371,9 +371,9 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
    } catch (ex) {
 -    lazy.logConsole.error("setAllWindowIcons failed", ex);
 +    lazy.logConsole.error("Restoring the default runtime icon failed", ex);
-+  }
-+}
-+
+   }
+ }
+ 
 +/**
 + * Apply the decoded image to a newly initialized browser window.
 + *
@@ -385,11 +385,13 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +  let image = await iconImage(id, scheme);
 +  if (!isRuntimeIconCurrent(id, scheme)) {
 +    return;
-   }
++  }
 +  applyWindowIcon(win, image);
- }
- 
++}
++
  // Values of the Personalize\SystemUsesLightTheme registry value (the OS "Windows
+ // mode" that governs the taskbar). Exported so tests can drive osColorScheme().
+ export const OS_LIGHT = 1;
 @@ -376,6 +473,15 @@ function osColorScheme() {
  let gLastAppliedScheme = null;
  let gObserversRegistered = false;
@@ -698,7 +700,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
    /**
     * Create a per-user Start Menu shortcut for this install if required.
     *
-@@ -817,6 +985,23 @@ export const CustomIconManager = {
+@@ -817,6 +985,36 @@ export const CustomIconManager = {
    },
  };
  
@@ -717,6 +719,19 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +  return enqueueIconOperation(() =>
 +    ensureAppliedOrRevertOperation(...args)
 +  );
++};
++
++async function restoreSavedIconOperation() {
++  let id = CustomIconManager.currentId;
++  if (ICON_CATALOG[id]) {
++    await applyIconOperation(id);
++    return;
++  }
++  await ensureAppliedOrRevertOperation();
++}
++
++CustomIconManager.restoreSavedSelection = function() {
++  return enqueueIconOperation(restoreSavedIconOperation);
 +};
 +
  XPCOMUtils.defineLazyPreferenceGetter(

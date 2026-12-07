@@ -56,6 +56,16 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
     'Services.prefs.getStringPref(PREF_ICON_ID, "") === id',
     "a decode that finishes after another selection must not overwrite the newer icon",
   );
+  assertStringIncludes(
+    added,
+    "restoreSavedIconOperation",
+    "queued restoration must resolve the saved id only after earlier operations finish",
+  );
+  assertStringIncludes(
+    added,
+    "await applyIconOperation(id);",
+    "queued restoration must use the unqueued apply body inside the outer serialized operation",
+  );
 });
 
 Deno.test("issue 3264 browser icon UI keeps an explicit recovery path", async () => {
@@ -78,8 +88,8 @@ Deno.test("issue 3264 browser icon UI keeps an explicit recovery path", async ()
   );
   assertStringIncludes(
     added,
-    "lazy.CustomIconManager.apply(id)",
-    "turning the feature back on must rewrite shortcuts as well as runtime windows",
+    "lazy.CustomIconManager.restoreSavedSelection()",
+    "turning the feature back on must restore the selection current when the queued operation starts",
   );
   assertStringIncludes(
     added,
