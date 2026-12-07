@@ -7,11 +7,8 @@ import type {
   PlacesUtilsModule,
   UrlLike,
 } from "./types.ts";
-import { fuzzySearch } from "./fuzzy.ts";
-import {
-  containsJapaneseKana,
-  warmJapaneseReadings,
-} from "./utils/sudachiReadings.ts";
+import { containsJapaneseKana } from "./utils/sudachiReadings.ts";
+import { searchReadingAwareCommands } from "./utils/readingAwareSearch.ts";
 
 const BOOKMARK_COMMAND_PREFIX = "__bookmark__";
 const BOOKMARK_TREE_CACHE_TTL_MS = 30_000;
@@ -172,30 +169,6 @@ async function loadBookmarkReadingCandidates(
   return commands;
 }
 
-function mergeCommands(commands: readonly PaletteCommand[]): PaletteCommand[] {
-  const merged = new Map<string, PaletteCommand>();
-  for (const command of commands) {
-    const existing = merged.get(command.id);
-    if (!existing) {
-      merged.set(command.id, { ...command, keywords: [...command.keywords] });
-      continue;
-    }
-    merged.set(command.id, {
-      ...existing,
-      keywords: uniqueStrings([...existing.keywords, ...command.keywords]),
-    });
-  }
-  return [...merged.values()];
-}
-
-function collectReadingTexts(commands: readonly PaletteCommand[]): string[] {
-  const texts: string[] = [];
-  for (const command of commands) {
-    texts.push(command.label, command.description, ...command.keywords);
-  }
-  return texts;
-}
-
 export async function searchBookmarks(
   query: string,
   limit: number = 10,
@@ -234,11 +207,10 @@ export async function searchBookmarks(
       const readingCandidates = await loadBookmarkReadingCandidates(
         PlacesUtils,
       );
-      const merged = mergeCommands([...directResults, ...readingCandidates]);
-      await warmJapaneseReadings(collectReadingTexts(merged));
-      const readingMatches = fuzzySearch(query, readingCandidates, limit);
-      return mergeCommands([...directResults, ...readingMatches]).slice(
-        0,
+      return searchReadingAwareCommands(
+        query,
+        directResults,
+        readingCandidates,
         limit,
       );
     } catch (error) {

@@ -2,11 +2,8 @@
 
 import type { PaletteCommand } from "./types.ts";
 import type { ChromeWindow, PlacesUtilsModule } from "./types.ts";
-import { fuzzySearch } from "./fuzzy.ts";
-import {
-  containsJapaneseKana,
-  warmJapaneseReadings,
-} from "./utils/sudachiReadings.ts";
+import { containsJapaneseKana } from "./utils/sudachiReadings.ts";
+import { searchReadingAwareCommands } from "./utils/readingAwareSearch.ts";
 
 const HISTORY_COMMAND_PREFIX = "__history__";
 const HISTORY_READING_CANDIDATE_LIMIT = 500;
@@ -68,22 +65,6 @@ function executeHistoryQuery(
   return commands;
 }
 
-function mergeCommands(commands: readonly PaletteCommand[]): PaletteCommand[] {
-  const merged = new Map<string, PaletteCommand>();
-  for (const command of commands) {
-    if (!merged.has(command.id)) merged.set(command.id, command);
-  }
-  return [...merged.values()];
-}
-
-function collectReadingTexts(commands: readonly PaletteCommand[]): string[] {
-  const texts: string[] = [];
-  for (const command of commands) {
-    texts.push(command.label, command.description, ...command.keywords);
-  }
-  return texts;
-}
-
 export async function searchHistory(
   query: string,
   limit: number = 10,
@@ -102,10 +83,12 @@ export async function searchHistory(
       Math.max(HISTORY_READING_CANDIDATE_LIMIT, limit * 10),
       true,
     );
-    const merged = mergeCommands([...directResults, ...readingCandidates]);
-    await warmJapaneseReadings(collectReadingTexts(merged));
-    const readingMatches = fuzzySearch(query, readingCandidates, limit);
-    return mergeCommands([...directResults, ...readingMatches]).slice(0, limit);
+    return await searchReadingAwareCommands(
+      query,
+      directResults,
+      readingCandidates,
+      limit,
+    );
   } catch (e) {
     console.error("[command-palette] History search failed", e);
     return [];
