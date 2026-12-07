@@ -148,8 +148,18 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
-    'state.locations.has("Desktop") || state.locations.has("Taskbar")',
-    "shortcut creation must not claim complete state when other writable shortcuts exist",
+    'state.locations.has("Desktop")',
+    "shortcut creation must account for existing Desktop shortcuts",
+  );
+  assertStringIncludes(
+    added,
+    'state.locations.has("Taskbar")',
+    "shortcut creation must account for existing taskbar pins",
+  );
+  assertStringIncludes(
+    added,
+    '!isWriteCurrent() ||',
+    "a shortcut created before a newer synced state arrives must remain incomplete/repairable",
   );
   assertStringIncludes(
     added,
