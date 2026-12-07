@@ -3,6 +3,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this file,
  * You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { isTextEntryElement } from "#modules/common/keyboard-shortcut-text-entry.ts";
+
 export interface KeyboardShortcutFocusStoreReader {
   isEditableFocused(browser: object): boolean;
 }
@@ -45,7 +47,7 @@ export function isChromeEditableFocused(win: Window): boolean {
 
   const localName = element.localName?.toLowerCase() ?? "";
   if (localName === "input" || localName === "textarea") {
-    return true;
+    return isTextEntryElement(element);
   }
   if (element.isContentEditable === true) {
     return true;

@@ -75,10 +75,15 @@ function applyShortcut(key: string, modifiers: Modifiers): void {
 
 function createFocusElement(
   localName: string,
-  options: { contentEditable?: boolean; chromeHost?: boolean } = {},
+  options: {
+    contentEditable?: boolean;
+    chromeHost?: boolean;
+    type?: string;
+  } = {},
 ): FocusElement {
   const element = {
     localName,
+    type: options.type,
     isContentEditable: options.contentEditable ?? false,
     closest: () => options.chromeHost ? element : null,
   };
@@ -178,6 +183,13 @@ function testChromeEditableCoverage(): void {
     );
   }
   assertEquals(
+    isChromeEditableFocused(
+      createFakeWindow(createFocusElement("input", { type: "checkbox" })),
+    ),
+    false,
+    "a chrome checkbox should not be guarded",
+  );
+  assertEquals(
     isChromeEditableFocused(createFakeWindow(createFocusElement("button"))),
     false,
     "a non-editable chrome control should not be guarded",
@@ -238,6 +250,27 @@ function testRemoteInputSuppressesShiftedPrintableShortcut(): void {
       event.defaultPrevented,
       false,
       'Shift+/ should type "?" in remote editable content',
+    );
+    controller.destroy();
+  });
+}
+
+function testCheckboxKeepsShiftedShortcut(): void {
+  withPrefs(() => {
+    applyShortcut("Slash", modifiers({ shift: true }));
+    const win = createFakeWindow(
+      createFocusElement("input", { type: "checkbox" }),
+    );
+    const controller = new KeyboardShortcutController(win);
+    const event = dispatchKey(win, {
+      key: "?",
+      code: "Slash",
+      shiftKey: true,
+    });
+    assertEquals(
+      event.defaultPrevented,
+      true,
+      "a focused checkbox cannot type, so Shift+/ should still run",
     );
     controller.destroy();
   });
@@ -359,6 +392,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "remote input suppresses shifted printable shortcut",
       fn: testRemoteInputSuppressesShiftedPrintableShortcut,
+    },
+    {
+      name: "checkbox keeps shifted shortcut",
+      fn: testCheckboxKeepsShiftedShortcut,
     },
     {
       name: "missing remote state preserves behavior",
