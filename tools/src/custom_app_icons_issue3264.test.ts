@@ -278,6 +278,21 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
+    "SHORTCUT_WRITE_EPOCH_FILE",
+    "completion records must carry a publication epoch so an overwritten mixed marker cannot certify stale shortcut bytes",
+  );
+  assertStringIncludes(
+    added,
+    "advanceShortcutWriteEpoch",
+    "uncertain physical writes must advance the publication epoch before recording mixed state",
+  );
+  assertStringIncludes(
+    added,
+    "creationState.wrote",
+    "a successful Start Menu creation must remain recoverable even when the later shortcut batch is superseded before its first write",
+  );
+  assertStringIncludes(
+    added,
     "triggerEnabled",
     "an explicit Default choice must compare the post-lease state with the state that triggered it before clearing the saved selection",
   );
