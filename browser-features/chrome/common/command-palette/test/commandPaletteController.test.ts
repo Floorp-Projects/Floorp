@@ -3313,6 +3313,80 @@ const rawTests: TestCase[] = [
     },
   },
   {
+    name: "step choice filter ranks whole-phrase direct matches first",
+    async fn() {
+      const command = makeStepCommand([
+        {
+          id: "phrase-choice-step",
+          label: "Choose",
+          placeholder: "Pick one",
+          choices: [
+            { label: "alpha gamma beta", value: "split" },
+            {
+              label: "exact choice",
+              value: "exact",
+              description: "alpha beta",
+            },
+          ],
+        },
+      ]);
+      const ctrl = createController();
+      ctrl.executeCommand(command);
+      ctrl.updateSearch("alpha beta");
+      await flushDebounce();
+      assertEquals(
+        ctrl.state.filteredStepChoices()[0]?.value,
+        "exact",
+        "the whole-phrase direct match should be the default choice",
+      );
+    },
+  },
+  {
+    name: "loading more step choices preserves the selected choice identity",
+    async fn() {
+      const command = makeStepCommand([
+        {
+          id: "paged-choice-step",
+          label: "Choose",
+          placeholder: "Pick one",
+          choicesLoader: () =>
+            Promise.resolve({
+              choices: [
+                { label: "Zeta alp", value: "first" },
+                { label: "Beta alp", value: "selected" },
+              ],
+              hasMore: true,
+              loadMore: () =>
+                Promise.resolve({
+                  choices: [{ label: "Alpha", value: "new-top" }],
+                  hasMore: false,
+                }),
+            }),
+        },
+      ]);
+      const ctrl = createController();
+      ctrl.executeCommand(command);
+      await flushDebounce();
+      ctrl.updateSearch("alp");
+      ctrl.state.setSelectedChoiceIndex(1);
+      assertEquals(
+        ctrl.state.filteredStepChoices()[1]?.value,
+        "selected",
+        "test setup must select the second choice",
+      );
+
+      (ctrl as unknown as { loadMoreChoices(): void }).loadMoreChoices();
+      await flushDebounce();
+
+      const selectedIndex = ctrl.state.selectedChoiceIndex();
+      assertEquals(
+        ctrl.state.filteredStepChoices()[selectedIndex]?.value,
+        "selected",
+        "the same choice should remain selected after pagination",
+      );
+    },
+  },
+  {
     name: "empty query restores all choices",
     async fn() {
       const ctrl = createController();

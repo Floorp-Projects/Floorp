@@ -69,7 +69,11 @@ function filterStepChoices(
   const q = query.trim().toLowerCase();
   if (!q) return [...choices];
 
-  const scored: Array<{ choice: CommandStepChoice; score: number }> = [];
+  const scored: Array<{
+    choice: CommandStepChoice;
+    score: number;
+    directMatch: boolean;
+  }> = [];
   for (const choice of choices) {
     const directMatch = choice.label.toLowerCase().includes(q) ||
       choice.value.toLowerCase().includes(q) ||
@@ -82,10 +86,13 @@ function filterStepChoices(
       keywords: [choice.value],
     });
     if (directMatch || score > 0) {
-      scored.push({ choice, score: Math.max(score, 1) });
+      scored.push({ choice, score: Math.max(score, 1), directMatch });
     }
   }
-  scored.sort((a, b) => b.score - a.score);
+  scored.sort((a, b) => {
+    if (a.directMatch !== b.directMatch) return a.directMatch ? -1 : 1;
+    return b.score - a.score;
+  });
   return scored.map(({ choice }) => choice);
 }
 
@@ -257,6 +264,23 @@ export class CommandPaletteController {
     });
   }
 
+  private preserveStepChoiceSelection(
+    previousChoice: CommandStepChoice | undefined,
+  ): void {
+    const filtered = this.state.filteredStepChoices();
+    const previousIndex = previousChoice
+      ? filtered.indexOf(previousChoice)
+      : -1;
+    if (previousIndex >= 0) {
+      this.state.setSelectedChoiceIndex(previousIndex);
+      return;
+    }
+    const maxIndex = Math.max(filtered.length - 1, 0);
+    this.state.setSelectedChoiceIndex(
+      Math.min(this.state.selectedChoiceIndex(), maxIndex),
+    );
+  }
+
   private updateStepChoices(query: string, resetSelection = true): void {
     const baseChoices = this.state.stepChoicesBase();
     if (baseChoices.length === 0) {
@@ -264,6 +288,9 @@ export class CommandPaletteController {
       return;
     }
 
+    const previousChoice = resetSelection
+      ? undefined
+      : this.state.filteredStepChoices()[this.state.selectedChoiceIndex()];
     if (query.trim()) {
       this.scheduleStepChoiceReadingRefresh(query, baseChoices);
     }
@@ -271,13 +298,7 @@ export class CommandPaletteController {
     if (resetSelection) {
       this.state.setSelectedChoiceIndex(0);
     } else {
-      const maxIndex = Math.max(
-        this.state.filteredStepChoices().length - 1,
-        0,
-      );
-      this.state.setSelectedChoiceIndex(
-        Math.min(this.state.selectedChoiceIndex(), maxIndex),
-      );
+      this.preserveStepChoiceSelection(previousChoice);
     }
   }
 
@@ -802,12 +823,16 @@ export class CommandPaletteController {
         // Re-apply current filter to the expanded list without resetting the
         // selection position where "load more" was triggered.
         const query = this.state.query();
+        const previousChoice = this.state.filteredStepChoices()[
+          this.state.selectedChoiceIndex()
+        ];
         if (query.trim()) {
           this.scheduleStepChoiceReadingRefresh(query, updatedBase);
         }
         this.state.setFilteredStepChoices(
           filterStepChoices(query, updatedBase),
         );
+        this.preserveStepChoiceSelection(previousChoice);
 
         // Keep selection at the same position (where "load more" was triggered)
         // Don't reset selectedChoiceIndex — keep it where it was
