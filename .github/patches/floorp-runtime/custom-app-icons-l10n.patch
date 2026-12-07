@@ -4,7 +4,7 @@ diff --git a/browser/locales/en-US/browser/preferences/browserIcon.ftl b/browser
 @@ -26,6 +26,16 @@ appearance-browser-icon-subpage-title =
  appearance-browser-icon-basic-group =
      .label = Standard
- 
+
 +# Toggle at the top of the browser-icon sub-page. Turning this off keeps the
 +# selected icon saved but uses the default browser icon until it is turned on.
 +appearance-browser-icon-enabled =

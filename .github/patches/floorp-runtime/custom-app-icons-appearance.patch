@@ -4,7 +4,7 @@ diff --git a/browser/components/preferences/config/appearance.mjs b/browser/comp
 @@ -45,12 +45,17 @@ function isAutoTouchModeAvailable() {
    );
  }
- 
+
 -// The custom browser-icon picker is gated behind a feature pref, is
 -// Windows-only, and is not yet offered on MSIX builds.
 +// The custom browser-icon picker is Windows-only and is not yet offered on

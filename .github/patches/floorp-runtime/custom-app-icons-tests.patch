@@ -693,7 +693,7 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
 -    );
 +function shortcutWriteStatePath() {
 +  let installId = TEST_AUMID.replace(/[^A-Za-z0-9._-]/g, "_");
-+  let folder = Services.dirsvc.get("UAppData", Ci.nsIFile).clone();
++  let folder = Services.dirsvc.get("DefProfLRt", Ci.nsIFile).parent.clone();
 +  folder.append(`floorp-custom-icons-${installId}`);
 +  folder.append("shortcut-write-state.json");
 +  return folder.path;

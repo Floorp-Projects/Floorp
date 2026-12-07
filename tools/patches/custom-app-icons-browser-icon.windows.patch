@@ -2,7 +2,7 @@ diff --git a/browser/chrome/browser/content/browser/preferences/config/browser-i
 --- a/browser/chrome/browser/content/browser/preferences/config/browser-icon.mjs
 +++ b/browser/chrome/browser/content/browser/preferences/config/browser-icon.mjs
 @@ -4,12 +4,6 @@
- 
+
  import { Preferences } from "chrome://global/content/preferences/Preferences.mjs";
  import { SettingGroupManager } from "chrome://browser/content/preferences/config/SettingGroupManager.mjs";
 -import { DefaultBrowserHelper } from "chrome://browser/content/preferences/DefaultBrowserHelper.mjs";
@@ -116,11 +116,11 @@ diff --git a/browser/chrome/browser/content/browser/preferences/config/browser-i
 -  }
 -});
 +const PREF_ENABLED = "browser.shell.customIcon.enabled";
- 
+
  /**
   * Build a moz-visual-picker option for a catalog icon.
 @@ -190,11 +89,10 @@ function resolveOptionPreviews(config) {
- 
+
  // Which ids each card owns. The active icon is a single value (the pref); each
  // picker shows it only if it owns that id, otherwise it shows nothing selected.
 -function isBonusId(id) {
@@ -133,7 +133,7 @@ diff --git a/browser/chrome/browser/content/browser/preferences/config/browser-i
 +    : null;
    return !!entry && !entry.gated;
  }
- 
+
 @@ -209,11 +107,17 @@ async function selectIcon(val) {
    if (val === "default") {
      await lazy.CustomIconManager.revert();
@@ -144,19 +144,19 @@ diff --git a/browser/chrome/browser/content/browser/preferences/config/browser-i
      await lazy.CustomIconManager.apply(val);
    }
  }
- 
+
 -Preferences.addAll([{ id: PREF_ICON_ID, type: "string" }]);
 +Preferences.addAll([
 +  { id: PREF_ICON_ID, type: "string" },
 +  { id: PREF_ENABLED, type: "bool" },
 +]);
- 
+
  // Tracks the icon pref so the pickers re-render when the active icon changes
  // (including from another window or the startup reconcile).
 @@ -222,140 +126,98 @@ Preferences.addSetting({
    pref: PREF_ICON_ID,
  });
- 
+
 -// Basic card picker: shows the active icon if it is a Basic id, else nothing.
 +// Explicit feature switch. Turning the feature off reverts the visible icons
 +// without clearing the saved selection; turning it back on reapplies it. The
@@ -185,7 +185,7 @@ diff --git a/browser/chrome/browser/content/browser/preferences/config/browser-i
 -  setup: watchScheme,
 -  getControlConfig: resolveOptionPreviews,
  });
- 
+
 -// Bonus card picker: shows the active icon if it is a Bonus id, else nothing,
 -// and disables every option until the icons are unlocked.
 +// Warning shown when Windows shortcut ownership prevents the taskbar icon
@@ -251,7 +251,7 @@ diff --git a/browser/chrome/browser/content/browser/preferences/config/browser-i
      return config;
    },
  });
- 
+
 -// Header promo on the Bonus card, shown only while the icons are locked.
 -Preferences.addSetting({
 -  id: "customBrowserIconRequirement",

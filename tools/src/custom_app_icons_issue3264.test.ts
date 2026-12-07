@@ -183,8 +183,8 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
-    "recordShortcutWrite(id, writeResult, creationIncomplete);",
-    "creation failure must not be masked by a successful write to another shortcut",
+    "creationIncomplete,",
+    "creation failure must not be masked by a successful write to another shortcut, and cleanly superseded writes must restore the prior physical state",
   );
   assertStringIncludes(
     added,
@@ -230,6 +230,41 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
     added,
     "floorp-custom-icons-${installId}",
     "shortcut ICO files and write state must live in a stable per-user per-install location outside deletable profiles",
+  );
+  assertStringIncludes(
+    added,
+    'Services.dirsvc.get("DefProfLRt", Ci.nsIFile)',
+    "physical shortcut state must be machine-local rather than roaming with the user profile",
+  );
+  assertStringIncludes(
+    added,
+    "let leasePreviousState = await persistShortcutWriteLease(id);",
+    "custom application must revalidate the triggering selection after the asynchronous write lease is acquired",
+  );
+  assertStringIncludes(
+    added,
+    "let leasePreviousState = await persistShortcutWriteLease(null);",
+    "default application must revalidate the triggering selection after the asynchronous write lease is acquired",
+  );
+  assertStringIncludes(
+    added,
+    "releaseShortcutWriteLease",
+    "an operation superseded before any shortcut write must not turn the previous complete state into a false partial-write state",
+  );
+  assertStringIncludes(
+    added,
+    "triggerEnabled",
+    "an explicit Default choice must compare the post-lease state with the state that triggered it before clearing the saved selection",
+  );
+  assertStringIncludes(
+    added,
+    "remoteProfileUpdated && isShortcutWriteLeaseCurrent(id)",
+    "startup crash recovery must not treat a fresh lease from a dead process as an active writer",
+  );
+  assertStringIncludes(
+    added,
+    "!(remoteProfileUpdated && isShortcutWriteLeaseCurrent(null))",
+    "startup default repair must not be blocked by a fresh lease from a dead process",
   );
   assertStringIncludes(
     added,
