@@ -1,0 +1,15 @@
+diff --git a/browser/chrome/browser/content/browser/preferences/preferences.js b/browser/chrome/browser/content/browser/preferences/preferences.js
+--- a/browser/chrome/browser/content/browser/preferences/preferences.js
++++ b/browser/chrome/browser/content/browser/preferences/preferences.js
+@@ -618,7 +618,10 @@ function init_all() {
+   if (redesignEnabled) {
+     if (
+       AppConstants.platform == "win" &&
+-      Services.prefs.getBoolPref("browser.shell.customIcon.enabled", false) &&
++      !(
++        Services.prefs.prefIsLocked("browser.shell.customIcon.enabled") &&
++        !Services.prefs.getBoolPref("browser.shell.customIcon.enabled", false)
++      ) &&
+       !Services.sysinfo.getProperty("hasWinPackageId")
+     ) {
+       SettingPaneManager.registerPane("browserIcon", {

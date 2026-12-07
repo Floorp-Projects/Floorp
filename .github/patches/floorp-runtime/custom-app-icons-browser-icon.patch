@@ -148,7 +148,7 @@ diff --git a/browser/components/preferences/config/browser-icon.mjs b/browser/co
  
  // Tracks the icon pref so the pickers re-render when the active icon changes
  // (including from another window or the startup reconcile).
-@@ -222,140 +124,75 @@ Preferences.addSetting({
+@@ -222,140 +124,87 @@ Preferences.addSetting({
    pref: PREF_ICON_ID,
  });
  
@@ -165,12 +165,37 @@ diff --git a/browser/components/preferences/config/browser-icon.mjs b/browser/co
 +  id: "customIconEnabled",
 +  pref: PREF_ENABLED,
 +  onUserChange(val) {
-+    let action = val
-+      ? lazy.CustomIconManager.ensureAppliedOrRevert()
-+      : lazy.CustomIconManager.revert({ preserveSelection: true });
++    let action;
++    if (val) {
++      let id = Services.prefs.getStringPref(PREF_ICON_ID, "");
++      action = lazy.ICON_CATALOG[id]
++        ? lazy.CustomIconManager.apply(id)
++        : lazy.CustomIconManager.ensureAppliedOrRevert();
++    } else {
++      action = lazy.CustomIconManager.revert({ preserveSelection: true });
++    }
 +    action.catch(ex =>
 +      console.error("Failed to update the custom browser icon state", ex)
 +    );
++  },
++});
++
++// Warning shown when Windows shortcut ownership prevents the taskbar icon
++// from being overridden. This is intentionally not persisted as a pref state.
++let gShortcutOverrideUnavailable = false;
++Preferences.addSetting({
++  id: "customIconShortcutWarning",
++  deps: ["customIconEnabled"],
++  setup(emitChange) {
++    lazy.CustomIconManager.isTaskbarOverrideUnavailable()
++      .then(unavailable => {
++        gShortcutOverrideUnavailable = unavailable;
++        emitChange();
++      })
++      .catch(ex => console.error("Failed to check shortcut availability", ex));
++  },
++  visible({ customIconEnabled }) {
++    return !!customIconEnabled?.value && gShortcutOverrideUnavailable;
    },
 -  set: selectIcon,
 -  setup: watchScheme,
@@ -179,23 +204,10 @@ diff --git a/browser/components/preferences/config/browser-icon.mjs b/browser/co
  
 -// Bonus card picker: shows the active icon if it is a Bonus id, else nothing,
 -// and disables every option until the icons are unlocked.
-+// Warning shown when Windows shortcut ownership prevents the taskbar icon
-+// from being overridden. This is intentionally not persisted as a pref state.
++// Basic card picker: shows the active icon if it is a Basic id, else nothing.
  Preferences.addSetting({
 -  id: "customBrowserIconBonus",
 -  deps: ["customIconIdPref"],
-+  id: "customIconShortcutWarning",
-+  deps: ["customIconEnabled"],
-+  async visible({ customIconEnabled }) {
-+    return (
-+      !!customIconEnabled?.value &&
-+      (await lazy.CustomIconManager.isTaskbarOverrideUnavailable())
-+    );
-+  },
-+});
-+
-+// Basic card picker: shows the active icon if it is a Basic id, else nothing.
-+Preferences.addSetting({
 +  id: "customBrowserIconBasic",
 +  deps: ["customIconIdPref", "customIconEnabled"],
    get(_, { customIconIdPref }) {
@@ -272,17 +284,14 @@ diff --git a/browser/components/preferences/config/browser-icon.mjs b/browser/co
 -        control: "moz-visual-picker",
 -        controlAttrs: { orientation: "vertical" },
 -        options: getOptions(false /* isGated */),
-+        id: "customIconEnabled",
-+        l10nId: "appearance-browser-icon-enabled",
-+        control: "moz-toggle",
-       },
+-      },
 -    ],
 -  },
 -  browserIconBonus: {
 -    l10nId: "appearance-browser-icon-bonus-group2",
 -    headingLevel: 2,
 -    items: [
-       {
+-      {
 -        id: "customBrowserIconRequirement",
 -        l10nId: "appearance-browser-icon-requirement",
 -        control: "moz-promo",
@@ -305,10 +314,9 @@ diff --git a/browser/components/preferences/config/browser-icon.mjs b/browser/co
 -            slot: "actions",
 -          },
 -        ],
-+        id: "customIconShortcutWarning",
-+        l10nId: "appearance-browser-icon-shortcut-unavailable",
-+        control: "moz-message-bar",
-+        controlAttrs: { type: "warning", role: "status" },
++        id: "customIconEnabled",
++        l10nId: "appearance-browser-icon-enabled",
++        control: "moz-toggle",
        },
        {
 -        id: "customBrowserIconUnlocked",
@@ -319,8 +327,12 @@ diff --git a/browser/components/preferences/config/browser-icon.mjs b/browser/co
 -          imagewidth: "small",
 -          imagedisplay: "cover",
 -        },
--      },
--      {
++        id: "customIconShortcutWarning",
++        l10nId: "appearance-browser-icon-shortcut-unavailable",
++        control: "moz-message-bar",
++        controlAttrs: { type: "warning", role: "status" },
+       },
+       {
 -        id: "customBrowserIconBonus",
 +        id: "customBrowserIconBasic",
          control: "moz-visual-picker",

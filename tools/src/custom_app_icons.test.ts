@@ -21,6 +21,14 @@ const PATCH_PAIRS = [
       "browser/chrome/browser/content/browser/preferences/config/appearance.mjs",
   },
   {
+    name: "preferences pane registration",
+    sourcePatch: "custom-app-icons-preferences.patch",
+    runtimePatch: "custom-app-icons-preferences.windows.patch",
+    sourcePath: "browser/components/preferences/preferences.js",
+    runtimePath:
+      "browser/chrome/browser/content/browser/preferences/preferences.js",
+  },
+  {
     name: "localization",
     sourcePatch: "custom-app-icons-l10n.patch",
     runtimePatch: "custom-app-icons-l10n.windows.patch",
