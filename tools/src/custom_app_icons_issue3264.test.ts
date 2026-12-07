@@ -293,6 +293,41 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
+    "SHORTCUT_WRITE_LOCK_FILE",
+    "cross-process shortcut write state read-modify-write transitions must use an atomic create-file mutex",
+  );
+  assertStringIncludes(
+    added,
+    'mode: "create"',
+    "the shortcut write state mutex must use atomic exclusive file creation rather than check-then-create",
+  );
+  assertStringIncludes(
+    added,
+    "writeMixedShortcutWriteStateLocked",
+    "mixed outcomes must advance the publication epoch inside the cross-process state critical section",
+  );
+  assertStringIncludes(
+    added,
+    'leasePreviousState?.state == "writing"',
+    "a batch that superseded a foreign active writer must remain recoverable as mixed rather than certify completion while that writer can still land",
+  );
+  assertStringIncludes(
+    added,
+    "Reading the shortcut write epoch failed",
+    "a corrupt or unreadable write epoch must fail closed instead of being treated as the initial empty epoch",
+  );
+  assertStringIncludes(
+    added,
+    "epoch = await advanceShortcutWriteEpoch();",
+    "lease acquisition must repair a corrupt epoch before writing a recoverable lease",
+  );
+  assertStringIncludes(
+    added,
+    "aborted: !isWriteCurrent(),",
+    "even a zero-target shortcut batch must revalidate selection freshness before it can publish completion",
+  );
+  assertStringIncludes(
+    added,
     "triggerEnabled",
     "an explicit Default choice must compare the post-lease state with the state that triggered it before clearing the saved selection",
   );

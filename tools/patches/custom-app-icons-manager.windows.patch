@@ -1,13 +1,15 @@
 diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-src/browser/components/shell/CustomIconManager.sys.mjs
 --- a/moz-src/browser/components/shell/CustomIconManager.sys.mjs
 +++ b/moz-src/browser/components/shell/CustomIconManager.sys.mjs
-@@ -10,95 +10,60 @@ const PREF_ENABLED = "browser.shell.customIcon.enabled";
+@@ -10,95 +10,62 @@ const PREF_ENABLED = "browser.shell.customIcon.enabled";
  // True once we have ever created the shortcut.
  const PREF_PER_USER_START_MENU_SHORTCUT_CREATED =
    "browser.shell.customIcon.perUserStartMenuShortcutCreated";
 +const SHORTCUT_WRITE_STATE_FILE = "shortcut-write-state.json";
 +const SHORTCUT_WRITE_EPOCH_FILE = "shortcut-write-epoch.json";
-+const SHORTCUT_WRITE_LEASE_MS = 30000;
++const SHORTCUT_WRITE_LOCK_FILE = "shortcut-write.lock";
++const SHORTCUT_WRITE_LOCK_STALE_MS = 30000;
++const SHORTCUT_WRITE_LOCK_RETRY_MS = 20;
 
  // governingStartMenuShortcut() return values.
  const kUserShortcut = "user";
@@ -137,7 +139,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
  });
 
  /**
-@@ -108,22 +73,22 @@ export const ICON_CATALOG = Object.freeze({
+@@ -108,22 +75,22 @@ export const ICON_CATALOG = Object.freeze({
   *
   * @param {object} entry A catalog entry.
   * @param {"dark"|"light"} scheme
@@ -164,7 +166,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
  }
 
  /**
-@@ -139,6 +104,10 @@ export function resolvePreview(entry, scheme) {
+@@ -139,6 +106,10 @@ export function resolvePreview(entry, scheme) {
    return resolveVariant(entry, scheme).preview;
  }
 
@@ -175,7 +177,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
  const lazy = {};
 
  XPCOMUtils.defineLazyServiceGetters(lazy, {
-@@ -147,13 +116,24 @@ XPCOMUtils.defineLazyServiceGetters(lazy, {
+@@ -147,13 +118,25 @@ XPCOMUtils.defineLazyServiceGetters(lazy, {
      Ci.nsIWindowsShellService,
    ],
    WinTaskbar: ["@mozilla.org/windows-taskbar;1", Ci.nsIWinTaskbar],
@@ -189,6 +191,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +    "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
 +  TaskbarTabsUtils:
 +    "moz-src:///browser/components/taskbartabs/TaskbarTabsUtils.sys.mjs",
++  setTimeout: "resource://gre/modules/Timer.sys.mjs",
  });
 
 +ChromeUtils.defineLazyGetter(lazy, "ShellServiceModule", () =>
@@ -200,7 +203,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
  ChromeUtils.defineLazyGetter(lazy, "logConsole", function () {
    return console.createInstance({
      logModule: "CustomIconManager",
-@@ -167,10 +147,7 @@ ChromeUtils.defineLazyGetter(lazy, "logConsole", function () {
+@@ -167,10 +150,7 @@ ChromeUtils.defineLazyGetter(lazy, "logConsole", function () {
  });
 
  /**
@@ -212,7 +215,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
   *
   * @returns {string}
   */
-@@ -247,24 +224,310 @@ export function testOnlyShouldDisableCustomIcon(state, everCreatedShortcut) {
+@@ -247,24 +227,338 @@ export function testOnlyShouldDisableCustomIcon(state, everCreatedShortcut) {
    return shouldDisableCustomIcon(state, everCreatedShortcut);
  }
 
@@ -274,6 +277,10 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +    return { state: "mixed", id: null, owner: "", updatedAt: 0 };
 +  }
 +  if (!exists) {
++    let epoch = await readShortcutWriteEpoch();
++    if (epoch === null || epoch) {
++      return { state: "mixed", id: null, owner: "", updatedAt: 0 };
++    }
 +    return null;
 +  }
 +  try {
@@ -337,8 +344,6 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +  let data = await readShortcutIconStateFile();
 +  gShortcutIconState = data?.state || "unknown";
 +  gShortcutIconId = data?.id || null;
-+  gShortcutWriteOwner = data?.owner || "";
-+  gShortcutWriteUpdatedAt = data?.updatedAt || 0;
 +  gShortcutWritePaths = normalizeShortcutWritePaths(data?.paths);
 +  gShortcutWriteEpoch = data?.epoch || "";
 +  if (gShortcutIconState == "custom" && !gShortcutIconId) {
@@ -359,49 +364,57 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +}
 +
 +async function persistShortcutWriteLease(id) {
-+  let previous = await readShortcutIconStateFile();
-+  let epoch = await readShortcutWriteEpoch();
-+  await writeShortcutIconStateFile(
-+    "writing",
-+    id || null,
-+    gShortcutWriteProcessToken,
-+    Date.now(),
-+    null,
-+    epoch
-+  );
++  let previous = null;
++  await withShortcutWriteStateLock(async () => {
++    previous = await readShortcutIconStateFile();
++    let epoch = await readShortcutWriteEpoch();
++    if (epoch === null) {
++      epoch = await advanceShortcutWriteEpoch();
++    }
++    await writeShortcutIconStateFile(
++      "writing",
++      id || null,
++      gShortcutWriteProcessToken,
++      Date.now(),
++      null,
++      epoch
++    );
++  });
 +  return previous;
 +}
 +
 +async function releaseShortcutWriteLease(previous) {
-+  let data = await readShortcutIconStateFile();
-+  if (
-+    data?.state != "writing" ||
-+    data.owner != gShortcutWriteProcessToken
-+  ) {
-+    return;
-+  }
-+  if (previous) {
-+    await writeShortcutIconStateFile(
-+      previous.state,
-+      previous.id,
-+      previous.owner,
-+      previous.updatedAt,
-+      previous.paths,
-+      previous.epoch || ""
-+    );
-+    return;
-+  }
-+  let file = shortcutWriteStateFile();
-+  try {
-+    await IOUtils.remove(file.path);
-+  } catch (ex) {
-+    if (ex.result != Cr.NS_ERROR_FILE_NOT_FOUND) {
-+      lazy.logConsole.warn("Removing an aborted shortcut write lease failed", ex);
++  await withShortcutWriteStateLock(async () => {
++    let data = await readShortcutIconStateFile();
++    if (
++      data?.state != "writing" ||
++      data.owner != gShortcutWriteProcessToken
++    ) {
++      return;
 +    }
-+  }
++    if (previous) {
++      await writeShortcutIconStateFile(
++        previous.state,
++        previous.id,
++        previous.owner,
++        previous.updatedAt,
++        previous.paths,
++        previous.epoch || ""
++      );
++      return;
++    }
++    let file = shortcutWriteStateFile();
++    try {
++      await IOUtils.remove(file.path);
++    } catch (ex) {
++      if (ex.result != Cr.NS_ERROR_FILE_NOT_FOUND) {
++        lazy.logConsole.warn("Removing an aborted shortcut write lease failed", ex);
++      }
++    }
++  });
 +}
 +
-+async function markShortcutWriteStateMixed() {
++async function writeMixedShortcutWriteStateLocked() {
 +  let epoch = await advanceShortcutWriteEpoch();
 +  gShortcutIconState = "mixed";
 +  gShortcutIconId = null;
@@ -410,21 +423,25 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +  await persistShortcutIconState();
 +}
 +
++async function markShortcutWriteStateMixed() {
++  await withShortcutWriteStateLock(writeMixedShortcutWriteStateLocked);
++}
++
 +async function finishAbortedShortcutWriteLease() {
-+  let data = await readShortcutIconStateFile();
-+  if (
-+    data?.state == "writing" &&
-+    data.owner == gShortcutWriteProcessToken
-+  ) {
-+    await markShortcutWriteStateMixed();
-+  }
++  await withShortcutWriteStateLock(async () => {
++    let data = await readShortcutIconStateFile();
++    if (
++      data?.state == "writing" &&
++      data.owner == gShortcutWriteProcessToken
++    ) {
++      await writeMixedShortcutWriteStateLocked();
++    }
++  });
 +}
 +
 +export function testOnlyResetShortcutIconState() {
 +  gShortcutIconState = "unknown";
 +  gShortcutIconId = null;
-+  gShortcutWriteOwner = "";
-+  gShortcutWriteUpdatedAt = 0;
 +  gShortcutWritePaths = null;
 +  gShortcutWriteEpoch = "";
 +  gLastAppliedScheme = null;
@@ -437,21 +454,27 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +  invalidateIfOwnershipLost = false,
 +  paths = null
 +) {
-+  let data = await readShortcutIconStateFile();
-+  if (
-+    data?.state == "writing" &&
-+    data.owner == gShortcutWriteProcessToken
-+  ) {
-+    gShortcutIconState = state;
-+    gShortcutIconId = id;
-+    gShortcutWritePaths = normalizeShortcutWritePaths(paths);
-+    gShortcutWriteEpoch = data.epoch || "";
-+    await persistShortcutIconState();
-+    return;
-+  }
-+  if (invalidateIfOwnershipLost) {
-+    await markShortcutWriteStateMixed();
-+  }
++  await withShortcutWriteStateLock(async () => {
++    let data = await readShortcutIconStateFile();
++    if (
++      data?.state == "writing" &&
++      data.owner == gShortcutWriteProcessToken
++    ) {
++      if (state == "mixed") {
++        await writeMixedShortcutWriteStateLocked();
++        return;
++      }
++      gShortcutIconState = state;
++      gShortcutIconId = id;
++      gShortcutWritePaths = normalizeShortcutWritePaths(paths);
++      gShortcutWriteEpoch = data.epoch || "";
++      await persistShortcutIconState();
++      return;
++    }
++    if (invalidateIfOwnershipLost) {
++      await writeMixedShortcutWriteStateLocked();
++    }
++  });
 +}
 +
 +/**
@@ -470,6 +493,14 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +  incomplete = false,
 +  leasePreviousState = null
 +) {
++  if (
++    leasePreviousState?.state == "writing" &&
++    leasePreviousState.owner &&
++    leasePreviousState.owner != gShortcutWriteProcessToken
++  ) {
++    await publishShortcutWriteOutcome("mixed", null, true);
++    return;
++  }
 +  if (
 +    writeResult.failed ||
 +    ((writeResult.aborted || incomplete) && writeResult.updated)
@@ -532,12 +563,17 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
    }
 
    lazy.logConsole.debug(
-@@ -284,48 +547,257 @@ async function applyIconToWindowsShortcuts(iconPath, iconResourceId) {
+@@ -284,48 +578,343 @@ async function applyIconToWindowsShortcuts(iconPath, iconResourceId) {
          `Only shortcuts created by Firefox carry this AUMID - hand-made ` +
          `Explorer shortcuts are not modified.`
      );
 -    return false;
-+    return { updated: 0, failed: 0, paths: [] };
++    return {
++      updated: 0,
++      failed: 0,
++      aborted: !isWriteCurrent(),
++      paths: [],
++    };
 +  }
 +
 +  // The native batch API resolves when any target succeeds. Invoke it per
@@ -568,8 +604,8 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +        );
 +      }
 +    }
-+  }
-+
+   }
+
 +  if (!isWriteCurrent()) {
 +    result.aborted = true;
 +  }
@@ -628,6 +664,100 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +  return file;
 +}
 +
++function shortcutWriteLockFile() {
++  let file = installIconFolder().clone();
++  file.append(SHORTCUT_WRITE_LOCK_FILE);
++  return file;
++}
++
++async function shortcutWriteLockIsStale(path) {
++  let createdAt = 0;
+   try {
+-    await lazy.ShellService.setShortcutsIcon(
+-      shortcuts,
+-      iconPath,
+-      iconResourceId
+-    );
++    let data = JSON.parse(await IOUtils.readUTF8(path));
++    if (typeof data?.createdAt == "number") {
++      createdAt = data.createdAt;
++    }
+   } catch (ex) {
+-    if (ex.result == Cr.NS_ERROR_NOT_AVAILABLE) {
+-      lazy.logConsole.error("Could not update any shortcut icons.");
++    // The stat fallback below also covers a partially written or corrupt lock.
++  }
++  if (!createdAt) {
++    try {
++      let info = await IOUtils.stat(path);
++      createdAt = info.creationTime || info.lastModified || 0;
++    } catch (ex) {
+       return false;
+     }
+-    lazy.logConsole.error(
+-      "Fatal error while attempting to update short icons:",
+-      ex
++  }
++  return Date.now() - createdAt > SHORTCUT_WRITE_LOCK_STALE_MS;
++}
++
++async function acquireShortcutWriteStateLock() {
++  let file = shortcutWriteLockFile();
++  let owner = gShortcutWriteProcessToken;
++  for (;;) {
++    try {
++      await IOUtils.writeUTF8(
++        file.path,
++        JSON.stringify({ owner, createdAt: Date.now() }),
++        { mode: "create", flush: true }
++      );
++      return;
++    } catch (ex) {
++      if (ex?.name != "NoModificationAllowedError") {
++        throw ex;
++      }
++    }
++    if (await shortcutWriteLockIsStale(file.path)) {
++      try {
++        await IOUtils.remove(file.path);
++      } catch (ex) {
++        // Another process may have won the stale-lock cleanup race.
++      }
++      continue;
++    }
++    await new Promise(resolve =>
++      lazy.setTimeout(resolve, SHORTCUT_WRITE_LOCK_RETRY_MS)
+     );
+-    return false;
+   }
++}
+
+-  lazy.logConsole.debug(
+-    `Set icon resource ${iconResourceId} from "${iconPath}" on ` +
+-      `${shortcuts.length} shortcut(s).`
++async function releaseShortcutWriteStateLock() {
++  let file = shortcutWriteLockFile();
++  try {
++    let data = JSON.parse(await IOUtils.readUTF8(file.path));
++    if (data?.owner == gShortcutWriteProcessToken) {
++      await IOUtils.remove(file.path);
++    }
++  } catch (ex) {
++    if (ex?.name != "NotFoundError") {
++      lazy.logConsole.warn("Releasing the shortcut write state lock failed", ex);
++    }
++  }
++}
++
++async function withShortcutWriteStateLock(callback) {
++  await acquireShortcutWriteStateLock();
++  try {
++    return await callback();
++  } finally {
++    await releaseShortcutWriteStateLock();
++  }
++}
++
 +async function readShortcutWriteEpoch() {
 +  let file = shortcutWriteEpochFile();
 +  try {
@@ -640,29 +770,23 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +    }
 +  } catch (ex) {
 +    lazy.logConsole.warn("Reading the shortcut write epoch failed", ex);
-   }
-+  return "";
++  }
++  return null;
 +}
-
++
 +async function advanceShortcutWriteEpoch() {
 +  let file = shortcutWriteEpochFile();
 +  let token = `${gShortcutWriteProcessToken}:${Date.now()}:${Math.random()}`;
 +  let tmpToken = gShortcutWriteProcessToken.replace(/[^A-Za-z0-9._-]/g, "_");
-   try {
--    await lazy.ShellService.setShortcutsIcon(
--      shortcuts,
--      iconPath,
--      iconResourceId
++  try {
 +    await IOUtils.writeJSON(
 +      file.path,
 +      { version: 1, token },
 +      { tmpPath: `${file.path}.${tmpToken}.${Date.now()}.tmp` }
-     );
-   } catch (ex) {
--    if (ex.result == Cr.NS_ERROR_NOT_AVAILABLE) {
--      lazy.logConsole.error("Could not update any shortcut icons.");
--      return false;
++    );
++  } catch (ex) {
 +    lazy.logConsole.warn("Writing the shortcut write epoch failed", ex);
++    throw ex;
 +  }
 +  return token;
 +}
@@ -726,21 +850,13 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +      win.document.documentElement.hasAttribute("ai-window")
 +    ) {
 +      return;
-     }
--    lazy.logConsole.error(
--      "Fatal error while attempting to update short icons:",
--      ex
--    );
--    return false;
++    }
 +    lazy.WindowsUIUtils.setWindowIcon(win, image, image);
 +  } catch (ex) {
 +    lazy.logConsole.warn("setWindowIcon failed", ex);
-   }
++  }
 +}
-
--  lazy.logConsole.debug(
--    `Set icon resource ${iconResourceId} from "${iconPath}" on ` +
--      `${shortcuts.length} shortcut(s).`
++
 +/**
 + * Whether a decoded runtime image still represents the current user-visible
 + * state. Decoding is asynchronous, so the selection, enabled state, or OS
@@ -771,7 +887,8 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 + * @param {string} id Catalog id.
 + * @param {"dark"|"light"} scheme OS color scheme.
 + * @returns {Promise<boolean>} True if the image was still current and applied.
-+ */
+  */
+-function applyRuntimeWindowsIcon(iconResourceId) {
 +async function applyRuntimeWindowsIcon(id, scheme) {
 +  let image = await iconImage(id, scheme);
 +  if (!isRuntimeIconCurrent(id, scheme)) {
@@ -786,8 +903,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +
 +/**
 + * Clear the custom runtime icon and restore the executable's native icon.
-  */
--function applyRuntimeWindowsIcon(iconResourceId) {
++ */
 +function revertRuntimeWindowsIcon() {
    try {
 -    lazy.WinTaskbar.setAllWindowIcons(iconResourceId);
@@ -815,14 +931,12 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
  }
 
  // Values of the Personalize\SystemUsesLightTheme registry value (the OS "Windows
-@@ -374,8 +846,23 @@ function osColorScheme() {
+@@ -374,8 +963,21 @@ function osColorScheme() {
  // look-and-feel change that doesn't flip the taskbar theme (font/color changes
  // also fire the notification) is ignored.
  let gLastAppliedScheme = null;
 +let gShortcutIconState = "unknown";
 +let gShortcutIconId = null;
-+let gShortcutWriteOwner = "";
-+let gShortcutWriteUpdatedAt = 0;
 +let gShortcutWritePaths = null;
 +let gShortcutWriteEpoch = "";
  let gObserversRegistered = false;
@@ -839,7 +953,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
  export const CustomIconManager = {
    /**
     * Whether the custom icon is supported on this install.
-@@ -390,21 +877,19 @@ export const CustomIconManager = {
+@@ -390,21 +992,19 @@ export const CustomIconManager = {
    },
 
    /**
@@ -869,7 +983,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
      if (AppConstants.platform !== "win") {
        throw new Error("Custom icon is only supported on Windows.");
      }
-@@ -415,78 +900,172 @@ export const CustomIconManager = {
+@@ -415,78 +1015,175 @@ export const CustomIconManager = {
        );
      }
 
@@ -940,8 +1054,11 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +    } else {
 +      writeResult.aborted = true;
 +    }
-+    if (writeResult.aborted && creationState.wrote) {
-+      creationIncomplete = true;
++    if (creationState.wrote) {
++      writeResult.updated += 1;
++      if (writeResult.aborted) {
++        creationIncomplete = true;
++      }
 +    }
 +    await recordShortcutWrite(
 +      id,
@@ -1070,7 +1187,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
     *
     * Intended to be called from a browser-before-ui-startup hook.
     */
-@@ -497,11 +1076,23 @@ export const CustomIconManager = {
+@@ -497,11 +1194,23 @@ export const CustomIconManager = {
      // Register before the no-icon early-return so icons chosen later in the
      // session are still re-applied when the OS theme flips.
      this.registerObservers();
@@ -1096,7 +1213,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
    },
 
    /**
-@@ -515,6 +1106,7 @@ export const CustomIconManager = {
+@@ -515,6 +1224,7 @@ export const CustomIconManager = {
      }
      lazy.logConsole.debug("Adding observers");
      Services.obs.addObserver(this, "look-and-feel-changed");
@@ -1104,7 +1221,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
      Services.obs.addObserver(this, "xpcom-shutdown");
      Services.obs.addObserver(this, "sps-profiles-updated");
      gObserversRegistered = true;
-@@ -530,6 +1122,7 @@ export const CustomIconManager = {
+@@ -530,6 +1240,7 @@ export const CustomIconManager = {
      }
      lazy.logConsole.debug("Removing observers");
      Services.obs.removeObserver(this, "look-and-feel-changed");
@@ -1112,7 +1229,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
      Services.obs.removeObserver(this, "xpcom-shutdown");
      Services.obs.removeObserver(this, "sps-profiles-updated");
      gObserversRegistered = false;
-@@ -543,9 +1136,13 @@ export const CustomIconManager = {
+@@ -543,9 +1254,13 @@ export const CustomIconManager = {
          break;
        }
        case "look-and-feel-changed": {
@@ -1129,7 +1246,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
              lazy.logConsole.error(
                "Re-applying icon after theme change failed",
                ex
-@@ -554,6 +1151,19 @@ export const CustomIconManager = {
+@@ -554,6 +1269,19 @@ export const CustomIconManager = {
          }
          break;
        }
@@ -1149,7 +1266,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
        case "sps-profiles-updated": {
          // The selectable profiles issued an update, which might mean that our icon
          // needs to change. If the writer is remote, then re-evaluate which icon
-@@ -576,9 +1186,8 @@ export const CustomIconManager = {
+@@ -576,9 +1304,8 @@ export const CustomIconManager = {
    /**
     * Reconcile pref state with the shipped catalog at startup. If a custom icon
     * is recorded in prefs and still exists in this build's catalog, push it to
@@ -1161,7 +1278,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
     *
     * Intended to be called from StartupOSIntegration once per process, or when
     * we are notified that selectable profiles have been updated.
-@@ -603,31 +1212,41 @@ export const CustomIconManager = {
+@@ -603,31 +1330,40 @@ export const CustomIconManager = {
        // through the microtask queue during the non-startup case.
        await lazy.SelectableProfileService.init();
      }
@@ -1178,7 +1295,6 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 -        await this.revert();
 +      if (
 +        (defaultCoverageChanged ||
-+          (this.currentId && gShortcutIconState !== "default") ||
 +          gShortcutIconState === "custom" ||
 +          gShortcutIconState === "mixed" ||
 +          gShortcutIconState === "writing")
@@ -1217,7 +1333,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
      }
 
      let id = this.currentId;
-@@ -637,32 +1256,77 @@ export const CustomIconManager = {
+@@ -637,32 +1373,77 @@ export const CustomIconManager = {
      Glean.customIcon.current.set(id || "default");
 
      if (!id) {
@@ -1310,7 +1426,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
    },
 
    /**
-@@ -689,20 +1353,54 @@ export const CustomIconManager = {
+@@ -689,20 +1470,54 @@ export const CustomIconManager = {
 
      // The per-user Start Menu path maybeCreatePerUserStartMenuShortcut()
      // would create, named the way the installer names shortcuts.
@@ -1375,7 +1491,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
    },
 
    /**
-@@ -716,25 +1414,45 @@ export const CustomIconManager = {
+@@ -716,25 +1531,45 @@ export const CustomIconManager = {
     *
     * Intended to run after ensureAppliedOrRevert() has finished.
     *
@@ -1427,7 +1543,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
      }
 
      let governing = governingStartMenuShortcut(state.locations);
-@@ -745,21 +1463,74 @@ export const CustomIconManager = {
+@@ -745,21 +1580,74 @@ export const CustomIconManager = {
          PREF_PER_USER_START_MENU_SHORTCUT_CREATED,
          true
        );
@@ -1505,7 +1621,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 
      // The installer names shortcuts "${BrandShortName}.lnk"
      // (from MOZ_APP_DISPLAYNAME in defines.nsi.in), so we use the
-@@ -773,23 +1544,34 @@ export const CustomIconManager = {
+@@ -773,23 +1661,34 @@ export const CustomIconManager = {
        "browser-shortcut-description",
      ]);
 
@@ -1541,7 +1657,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
      }
    },
 
-@@ -817,6 +1599,43 @@ export const CustomIconManager = {
+@@ -817,6 +1716,43 @@ export const CustomIconManager = {
    },
  };
 
