@@ -861,7 +861,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
      }
  
      let id = this.currentId;
-@@ -637,32 +917,56 @@ export const CustomIconManager = {
+@@ -637,32 +917,55 @@ export const CustomIconManager = {
      Glean.customIcon.current.set(id || "default");
  
      if (!id) {
@@ -909,7 +909,6 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
 +    let missingRequiredStartMenu =
 +      state &&
 +      governingStartMenuShortcut(state.locations) == kCommonShortcut &&
-+      !state.locations.has("Taskbar") &&
 +      !state.slotTakenByOtherInstall &&
 +      !everCreatedShortcut;
 +    let needsShortcutRepair =
@@ -933,7 +932,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
    },
  
    /**
-@@ -705,6 +1009,30 @@ export const CustomIconManager = {
+@@ -705,6 +1008,30 @@ export const CustomIconManager = {
      return { locations, slotTakenByOtherInstall };
    },
  
@@ -964,7 +963,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
    /**
     * Create a per-user Start Menu shortcut for this install if required.
     *
-@@ -716,25 +1044,44 @@ export const CustomIconManager = {
+@@ -716,25 +1043,44 @@ export const CustomIconManager = {
     *
     * Intended to run after ensureAppliedOrRevert() has finished.
     *
@@ -1015,7 +1014,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
      }
  
      let governing = governingStartMenuShortcut(state.locations);
-@@ -745,21 +1092,74 @@ export const CustomIconManager = {
+@@ -745,21 +1091,74 @@ export const CustomIconManager = {
          PREF_PER_USER_START_MENU_SHORTCUT_CREATED,
          true
        );
@@ -1093,7 +1092,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
  
      // The installer names shortcuts "${BrandShortName}.lnk"
      // (from MOZ_APP_DISPLAYNAME in defines.nsi.in), so we use the
-@@ -773,12 +1173,15 @@ export const CustomIconManager = {
+@@ -773,12 +1172,15 @@ export const CustomIconManager = {
        "browser-shortcut-description",
      ]);
  
@@ -1110,7 +1109,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
          0,
          lazy.WinTaskbar.defaultGroupId,
          "Programs",
-@@ -788,8 +1191,24 @@ export const CustomIconManager = {
+@@ -788,8 +1190,24 @@ export const CustomIconManager = {
          PREF_PER_USER_START_MENU_SHORTCUT_CREATED,
          true
        );
@@ -1135,7 +1134,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
      }
    },
  
-@@ -817,6 +1236,43 @@ export const CustomIconManager = {
+@@ -817,6 +1235,43 @@ export const CustomIconManager = {
    },
  };
  

@@ -615,7 +615,7 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
    shellServiceMock.enumerateInstallShortcuts.reset();
    shellServiceMock.enumerateInstallShortcuts.resolves(TEST_SHORTCUTS.slice());
    shellServiceMock.setShortcutsIcon.reset();
-@@ -141,1141 +192,1345 @@ function resetMocks() {
+@@ -141,1141 +192,1348 @@ function resetMocks() {
    shellServiceMock.createShortcut.resolves();
    winTaskbarMock.setAllWindowIcons.reset();
    winTaskbarMock.refreshTaskbarButtons.reset();
@@ -1693,7 +1693,10 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
 +  async function test_stale_standalone_creation_is_repaired() {
 +    resetMocks();
 +    await withFakeProgramsDir(async () => {
-+      let entries = [COMMON_PROGRAMS_ENTRY];
++      let entries = [
++        COMMON_PROGRAMS_ENTRY,
++        { path: "C:\\fake\\Taskbar\\Floorp.lnk", location: "Taskbar" },
++      ];
 +      shellServiceMock.enumerateInstallShortcuts.callsFake(async () =>
 +        entries.slice()
 +      );
