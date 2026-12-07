@@ -376,7 +376,7 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
  const lazy = {};
  ChromeUtils.defineESModuleGetters(lazy, {
    SelectableProfileService:
-@@ -48,26 +41,30 @@ const PREF_ICON_ID = "browser.shell.customIcon.id";
+@@ -48,26 +41,31 @@ const PREF_ICON_ID = "browser.shell.customIcon.id";
  const PREF_ENABLED = "browser.shell.customIcon.enabled";
  const PREF_PER_USER_START_MENU_SHORTCUT_CREATED =
    "browser.shell.customIcon.perUserStartMenuShortcutCreated";
@@ -402,6 +402,7 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
 +  earlyStartup: "floorpExplorer",
 +  startupReconcile: "floorpFloat",
 +  remoteReconcile: "floorpFloor",
++  shortcutUnavailable: "floorpHello",
 +};
  
 -const TEST_SHORTCUTS = [DESKTOP_ENTRY, COMMON_PROGRAMS_ENTRY];
@@ -420,7 +421,7 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
  function skipOnMsix() {
    return { skip_if: () => ON_MSIX };
  }
-@@ -76,9 +73,6 @@ function exePath() {
+@@ -76,9 +74,6 @@ function exePath() {
    return Services.dirsvc.get("XREExeF", Ci.nsIFile).path;
  }
  
@@ -430,7 +431,7 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
  async function withFakeProgramsDir(callback) {
    let dir = do_get_tempdir().clone();
    dir.append("fake-programs");
-@@ -86,7 +80,7 @@ async function withFakeProgramsDir(callback) {
+@@ -86,7 +81,7 @@ async function withFakeProgramsDir(callback) {
    try {
      Services.dirsvc.undefine("Progs");
    } catch (ex) {
@@ -439,7 +440,7 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
    }
    Services.dirsvc.set("Progs", dir);
    try {
-@@ -97,14 +91,14 @@ async function withFakeProgramsDir(callback) {
+@@ -97,14 +92,14 @@ async function withFakeProgramsDir(callback) {
    }
  }
  
@@ -456,7 +457,7 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
    QueryInterface: ChromeUtils.generateQI([Ci.nsIWinTaskbar]),
    setAllWindowIcons: sinon.stub(),
    refreshTaskbarButtons: sinon.stub(),
-@@ -113,26 +107,76 @@ let winTaskbarMock = {
+@@ -113,26 +108,76 @@ let winTaskbarMock = {
    },
  };
  
@@ -547,7 +548,7 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
    shellServiceMock.enumerateInstallShortcuts.reset();
    shellServiceMock.enumerateInstallShortcuts.resolves(TEST_SHORTCUTS.slice());
    shellServiceMock.setShortcutsIcon.reset();
-@@ -141,1141 +185,601 @@ function resetMocks() {
+@@ -141,1141 +186,605 @@ function resetMocks() {
    shellServiceMock.createShortcut.resolves();
    winTaskbarMock.setAllWindowIcons.reset();
    winTaskbarMock.refreshTaskbarButtons.reset();
@@ -829,11 +830,12 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
      Assert.ok(
        shellServiceMock.setShortcutsIcon.calledOnce,
 -      "setShortcutsIcon called once"
--    );
++      "the retry applied"
+     );
 -    let [, iconPath, resourceId] =
 -      shellServiceMock.setShortcutsIcon.getCall(0).args;
 -    Assert.equal(iconPath, exePath(), "reverts using the executable path");
--    Assert.equal(
+     Assert.equal(
 -      resourceId,
 -      0,
 -      "resource ID 0 selects the executable's default icon"
@@ -842,13 +844,12 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
 -    Assert.ok(
 -      winTaskbarMock.setAllWindowIcons.calledOnceWithExactly(0),
 -      "runtime window icon cleared (0)"
-+      "the retry applied"
-     );
+-    );
 -    Assert.ok(!Services.prefs.prefHasUserValue(PREF_ICON_ID), "pref cleared");
 -
 -    let event = singleChangedEvent();
 -    Assert.ok(event, "reverting from a custom icon records a changed event");
-     Assert.equal(
+-    Assert.equal(
 -      event.extra.icon_id,
 -      "default",
 -      "revert records the default id as the new selection"
@@ -1120,11 +1121,11 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
 +  async function test_reapply_records_no_duplicate_change() {
      resetMocks();
 -    Services.prefs.setStringPref(PREF_ICON_ID, "icon-from-a-newer-build");
--
--    await CustomIconManager.ensureAppliedOrRevert();
 +    await CustomIconManager.apply(IDS.same);
 +    Assert.equal(singleChangedEvent().extra.icon_id, IDS.same, "first change");
  
+-    await CustomIconManager.ensureAppliedOrRevert();
+-
 -    // Unknown id -> revert: shortcuts reset to default, runtime cleared, pref
 -    // cleared.
 -    Assert.ok(
@@ -1189,10 +1190,11 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
      Assert.ok(
        winTaskbarMock.setAllWindowIcons.notCalled,
 -      "no runtime work when no custom icon is recorded"
--    );
++      "the PNG is not treated as an executable resource id"
+     );
 -  }
 -);
--
+ 
 -/**
 - * This test checks that ensureAppliedOrRevert() will run setShortcutsIcon
 - * even if no custom ID is set, but only if it's being called because a remote
@@ -1205,9 +1207,8 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
 -
 -    await CustomIconManager.ensureAppliedOrRevert(
 -      true /* remoteProfileUpdated */
-+      "the PNG is not treated as an executable resource id"
-     );
- 
+-    );
+-
 -    Assert.ok(
 -      shellServiceMock.setShortcutsIcon.notCalled,
 -      "Shortcuts were not modified if a remote profile cleared the icon"
@@ -1555,13 +1556,11 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
 -
 -    await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
 -
--    Assert.ok(
+     Assert.ok(
 -      shellServiceMock.createShortcut.notCalled,
 -      "createShortcut not called once the created pref is set"
-+    Assert.equal(
-+      Services.prefs.getStringPref(PREF_ICON_ID, ""),
-+      IDS.revert,
-+      "the saved selection survives explicit disablement"
++      winTaskbarMock.setAllWindowIcons.calledOnceWithExactly(0),
++      "disabled reconciliation restores live windows to the default icon"
      );
 -  }
 -);
@@ -1582,6 +1581,30 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
 -      shellServiceMock.createShortcut.notCalled,
 -      "createShortcut not called when there is no common shortcut to mirror"
 +    Assert.equal(
++      Services.prefs.getStringPref(PREF_ICON_ID, ""),
++      IDS.revert,
++      "the saved selection survives explicit disablement"
+     );
+-  }
+-);
+-
+-/**
+- * This test verifies that maybeCreatePerUserStartMenuShortcut() never
+- * overwrites another install's shortcut of the same name as the
+- * current install.
+- */
+-add_task(
+-  skipOnMsix(),
+-  async function test_maybeCreatePerUserStartMenuShortcut_slot_taken() {
+-    resetMocks();
+-    shortcutStateStub.resolves(fakeState(["Desktop", "CommonPrograms"], true));
+-
+-    await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
+-
+-    Assert.ok(
+-      shellServiceMock.createShortcut.notCalled,
+-      "createShortcut not called when another install owns the shortcut name"
++    Assert.equal(
 +      Glean.customIcon.changed.testGetValue(),
 +      undefined,
 +      "temporary disablement is not a user icon change"
@@ -1590,57 +1613,32 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
  );
  
 -/**
-- * This test verifies that maybeCreatePerUserStartMenuShortcut() never
-- * overwrites another install's shortcut of the same name as the
-- * current install.
+- * This test verifies that once a per-user shortcut has been successfully
+- * created, a later call does not attempt to create another one.
 - */
  add_task(
    skipOnMsix(),
--  async function test_maybeCreatePerUserStartMenuShortcut_slot_taken() {
+-  async function test_maybeCreatePerUserStartMenuShortcut_second_call_is_noop() {
 +  async function test_shortcut_unavailability_does_not_persist_disabled() {
      resetMocks();
--    shortcutStateStub.resolves(fakeState(["Desktop", "CommonPrograms"], true));
 -
+-    await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
 -    await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
 -
 -    Assert.ok(
--      shellServiceMock.createShortcut.notCalled,
--      "createShortcut not called when another install owns the shortcut name"
+-      shellServiceMock.createShortcut.calledOnce,
+-      "the second call does not attempt to recreate a user-deleted shortcut"
 +    shellServiceMock.enumerateInstallShortcuts.resolves([
 +      COMMON_PROGRAMS_ENTRY,
 +    ]);
-+    Services.prefs.setStringPref(PREF_ICON_ID, IDS.startupReconcile);
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.shortcutUnavailable);
 +    Services.prefs.setBoolPref(
 +      PREF_PER_USER_START_MENU_SHORTCUT_CREATED,
 +      true
      );
 -  }
 -);
--
--/**
-- * This test verifies that once a per-user shortcut has been successfully
-- * created, a later call does not attempt to create another one.
-- */
--add_task(
--  skipOnMsix(),
--  async function test_maybeCreatePerUserStartMenuShortcut_second_call_is_noop() {
--    resetMocks();
  
--    await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
--    await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
-+    await CustomIconManager.ensureAppliedOrRevert();
- 
--    Assert.ok(
--      shellServiceMock.createShortcut.calledOnce,
--      "the second call does not attempt to recreate a user-deleted shortcut"
-+    Assert.equal(
-+      Services.prefs.getBoolPref(PREF_ENABLED, false),
-+      true,
-+      "transient shortcut unavailability must not overwrite the shared enabled pref"
-     );
--  }
--);
--
 -/**
 - * This test verifies that when the Start Menu state cannot be assessed,
 - * maybeCreatePerUserStartMenuShortcut() does not attempt to create a
@@ -1653,10 +1651,16 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
 -    shortcutStateStub.resolves(null);
 -
 -    await CustomIconManager.maybeCreatePerUserStartMenuShortcut();
--
++    await CustomIconManager.ensureAppliedOrRevert();
+ 
++    Assert.equal(
++      Services.prefs.getBoolPref(PREF_ENABLED, false),
++      true,
++      "transient shortcut unavailability must not overwrite the shared enabled pref"
++    );
 +    Assert.equal(
 +      Services.prefs.getStringPref(PREF_ICON_ID, ""),
-+      IDS.startupReconcile,
++      IDS.shortcutUnavailable,
 +      "the saved selection survives transient shortcut unavailability"
 +    );
 +    Assert.ok(decodeImageStub.calledOnce, "the runtime icon was still decoded");
