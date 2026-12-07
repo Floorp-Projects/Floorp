@@ -141,6 +141,16 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
     'gShortcutIconState === "mixed"',
     "mixed shortcut state must be repaired by later reconciliation",
   );
+  assertStringIncludes(
+    added,
+    'if (writeResult.failed) {',
+    "failed shortcut writes must remain repairable even when no target succeeds",
+  );
+  assertStringIncludes(
+    added,
+    'state.locations.has("Desktop") || state.locations.has("Taskbar")',
+    "shortcut creation must not claim complete state when other writable shortcuts exist",
+  );
 });
 
 Deno.test("issue 3264 browser icon UI keeps an explicit recovery path", async () => {
