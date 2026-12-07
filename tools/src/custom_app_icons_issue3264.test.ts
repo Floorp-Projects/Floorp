@@ -151,6 +151,21 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
     'state.locations.has("Desktop") || state.locations.has("Taskbar")',
     "shortcut creation must not claim complete state when other writable shortcuts exist",
   );
+  assertStringIncludes(
+    added,
+    "isWriteCurrent",
+    "creation and per-shortcut writes must revalidate the state that triggered them",
+  );
+  assertStringIncludes(
+    added,
+    "writeResult.aborted",
+    "aborted partial writes must remain incomplete rather than being recorded as complete",
+  );
+  assertStringIncludes(
+    added,
+    "return { updated: 0, failed: 1 };",
+    "enumeration failure must be retryable unlike a successful empty enumeration",
+  );
 });
 
 Deno.test("issue 3264 browser icon UI keeps an explicit recovery path", async () => {
