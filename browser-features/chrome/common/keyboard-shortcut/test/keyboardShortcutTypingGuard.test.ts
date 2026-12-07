@@ -8,8 +8,8 @@ import {
 } from "../../../test/utils/test_harness.ts";
 import { KeyboardShortcutController } from "../controller.ts";
 import {
-  isBarePrintableKeyEvent,
   isChromeEditableFocused,
+  isTextKeyEvent,
   type KeyboardShortcutFocusStoreReader,
 } from "../editable-focus.ts";
 import {
@@ -132,11 +132,16 @@ function predicateEvent(
   } as KeyboardEvent;
 }
 
-function testBarePrintablePredicateIsExact(): void {
+function testTextKeyPredicateIsExact(): void {
   assertEquals(
-    isBarePrintableKeyEvent(predicateEvent()),
+    isTextKeyEvent(predicateEvent()),
     true,
     "a single unmodified printable key should be guarded",
+  );
+  assertEquals(
+    isTextKeyEvent(predicateEvent({ key: "?", shiftKey: true })),
+    true,
+    "a shifted printable key types text and should be guarded",
   );
   for (
     const event of [
@@ -144,15 +149,14 @@ function testBarePrintablePredicateIsExact(): void {
       predicateEvent({ altKey: true }),
       predicateEvent({ ctrlKey: true }),
       predicateEvent({ metaKey: true }),
-      predicateEvent({ shiftKey: true }),
       predicateEvent({ isComposing: true }),
       predicateEvent({ getModifierState: (name) => name === "AltGraph" }),
     ]
   ) {
     assertEquals(
-      isBarePrintableKeyEvent(event),
+      isTextKeyEvent(event),
       false,
-      "non-bare, non-printable, composing, and AltGraph events stay active",
+      "modified chords, non-printable, composing, and AltGraph events stay active",
     );
   }
 }
@@ -211,6 +215,29 @@ function testRemoteInputSuppressesBarePrintableShortcut(): void {
       event.defaultPrevented,
       false,
       "remote editable state should suppress a bare printable shortcut",
+    );
+    controller.destroy();
+  });
+}
+
+function testRemoteInputSuppressesShiftedPrintableShortcut(): void {
+  withPrefs(() => {
+    applyShortcut("Slash", modifiers({ shift: true }));
+    const browser = createFocusElement("browser");
+    const win = createFakeWindow(browser);
+    const store: KeyboardShortcutFocusStoreReader = {
+      isEditableFocused: (candidate) => candidate === browser,
+    };
+    const controller = new KeyboardShortcutController(win, store);
+    const event = dispatchKey(win, {
+      key: "?",
+      code: "Slash",
+      shiftKey: true,
+    });
+    assertEquals(
+      event.defaultPrevented,
+      false,
+      'Shift+/ should type "?" in remote editable content',
     );
     controller.destroy();
   });
@@ -296,14 +323,14 @@ function testNonPrintableCommandRemainsActiveWhileRemoteTyping(): void {
 function testUnicodePrintableKeys(): void {
   for (const key of ["😀", "ḍ\u0307", "👩‍💻", "\u0307", " "]) {
     assertEquals(
-      isBarePrintableKeyEvent(predicateEvent({ key })),
+      isTextKeyEvent(predicateEvent({ key })),
       true,
       `text key ${key} must be protected`,
     );
   }
   for (const key of ["", "Enter", "ArrowLeft", "F1", "\n", "\u007f"]) {
     assertEquals(
-      isBarePrintableKeyEvent(predicateEvent({ key })),
+      isTextKeyEvent(predicateEvent({ key })),
       false,
       `non-text key ${key} is not a text shortcut`,
     );
@@ -317,8 +344,8 @@ export async function runAllTests(): Promise<void> {
       fn: testUnicodePrintableKeys,
     },
     {
-      name: "bare printable predicate is exact",
-      fn: testBarePrintablePredicateIsExact,
+      name: "text key predicate is exact",
+      fn: testTextKeyPredicateIsExact,
     },
     { name: "chrome editable coverage", fn: testChromeEditableCoverage },
     {
@@ -328,6 +355,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "remote input suppresses bare printable shortcut",
       fn: testRemoteInputSuppressesBarePrintableShortcut,
+    },
+    {
+      name: "remote input suppresses shifted printable shortcut",
+      fn: testRemoteInputSuppressesShiftedPrintableShortcut,
     },
     {
       name: "missing remote state preserves behavior",

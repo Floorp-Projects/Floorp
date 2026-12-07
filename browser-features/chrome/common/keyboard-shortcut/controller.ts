@@ -7,9 +7,9 @@ import { getConfig, isEnabled, isSafeErrorHandling } from "./config.ts";
 import { getKeyboardShortcutAction } from "./actions.ts";
 import type { ShortcutConfig } from "./type.ts";
 import {
-  isBarePrintableKeyEvent,
   isKeyboardShortcutTypingContext,
   isPrintableKeyValue,
+  isTextKeyEvent,
   type KeyboardShortcutFocusStoreReader,
 } from "./editable-focus.ts";
 
@@ -93,7 +93,7 @@ export class KeyboardShortcutController {
     if (!code) return;
 
     if (
-      (isBarePrintableKeyEvent(event) ||
+      (isTextKeyEvent(event) ||
         (this.platform === "macosx" && event.altKey &&
           !event.ctrlKey && !event.metaKey &&
           (isPrintableKeyValue(event.key) || event.key === "Dead"))) &&
