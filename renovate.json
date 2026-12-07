@@ -73,17 +73,6 @@
       "pinDigests": true
     },
     {
-      "description": "GitHub Actions (major): separate PRs with Dashboard approval",
-      "matchManagers": [
-        "github-actions"
-      ],
-      "matchUpdateTypes": [
-        "major"
-      ],
-      "pinDigests": true,
-      "dependencyDashboardApproval": true
-    },
-    {
       "description": "Deno / JSR (minor/patch): group workspace updates",
       "matchManagers": [
         "deno"
@@ -203,25 +192,6 @@
       "groupName": "stub-installer-tauri"
     },
     {
-      "description": "Stub Installer Tauri packages (major): keep Rust crates and npm packages paired in a separate major PR",
-      "matchFileNames": [
-        "static/installers/stub-win64-installer/**"
-      ],
-      "matchUpdateTypes": [
-        "major"
-      ],
-      "matchPackageNames": [
-        "tauri",
-        "tauri-build",
-        "tauri-utils",
-        "tauri-plugin-*",
-        "tauri-runtime-wry",
-        "@tauri-apps/**"
-      ],
-      "groupName": "stub-installer-tauri-major",
-      "dependencyDashboardApproval": true
-    },
-    {
       "description": "Stub Installer non-Tauri dependencies (minor/patch): group into one PR",
       "matchFileNames": [
         "static/installers/stub-win64-installer/**"
@@ -243,10 +213,46 @@
       "groupName": "stub-installer-other"
     },
     {
-      "description": "Require Dashboard approval for all major updates",
+      "description": "Separate major updates per module, include module path in PR title, and require Dashboard approval",
       "matchUpdateTypes": [
         "major"
       ],
+      "additionalBranchPrefix": "{{#if packageFileDir}}{{{replace '/' '-' packageFileDir}}}-{{else}}root-{{/if}}",
+      "commitMessageSuffix": "{{#if packageFileDir}}({{{packageFileDir}}}){{else}}(root){{/if}}",
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "GitHub Actions (major): separate PRs with Dashboard approval",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "pinDigests": true,
+      "additionalBranchPrefix": "github-actions-",
+      "commitMessageSuffix": "(.github/workflows)",
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "Stub Installer Tauri packages (major): keep Rust crates and npm packages paired in a separate major PR",
+      "matchFileNames": [
+        "static/installers/stub-win64-installer/**"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "matchPackageNames": [
+        "tauri",
+        "tauri-build",
+        "tauri-utils",
+        "tauri-plugin-*",
+        "tauri-runtime-wry",
+        "@tauri-apps/**"
+      ],
+      "groupName": "stub-installer-tauri-major",
+      "additionalBranchPrefix": "",
+      "commitMessageSuffix": "(static/installers/stub-win64-installer)",
       "dependencyDashboardApproval": true
     }
   ]
