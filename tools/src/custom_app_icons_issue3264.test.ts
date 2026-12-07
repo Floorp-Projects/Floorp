@@ -178,7 +178,7 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
-    "let creationIncomplete = await maybeCreatePerUserStartMenuShortcutOperation({",
+    "creationIncomplete = await maybeCreatePerUserStartMenuShortcutOperation({",
     "apply must observe whether required Start Menu creation completed",
   );
   assertStringIncludes(
@@ -228,7 +228,7 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
-    "!enabled || !iconCatalogEntry(currentId)",
+    "enabled && !iconCatalogEntry(currentId)",
     "an unknown preserved id must allow the executable fallback while a catalog-known custom id must not",
   );
 });

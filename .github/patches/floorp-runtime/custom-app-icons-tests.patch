@@ -48,16 +48,26 @@ diff --git a/browser/components/preferences/tests/browser_browserIcon.js b/brows
  
  /**
   * Stub CustomIconManager.apply()/revert() so they only drive the icon pref
-@@ -29,6 +59,8 @@ function stubCustomIconManager() {
-   sandbox.stub(CustomIconManager, "revert").callsFake(async () => {
-     Services.prefs.clearUserPref(PREF_ICON_ID);
+@@ -26,9 +56,15 @@ function stubCustomIconManager() {
+   sandbox.stub(CustomIconManager, "apply").callsFake(async id => {
+     Services.prefs.setStringPref(PREF_ICON_ID, id);
    });
+-  sandbox.stub(CustomIconManager, "revert").callsFake(async () => {
+-    Services.prefs.clearUserPref(PREF_ICON_ID);
+-  });
++  sandbox.stub(CustomIconManager, "revert").callsFake(
++    async ({ preserveSelection = false } = {}) => {
++      if (!preserveSelection) {
++        Services.prefs.clearUserPref(PREF_ICON_ID);
++      }
++    }
++  );
 +  sandbox.stub(CustomIconManager, "restoreSavedSelection").resolves();
 +  sandbox.stub(CustomIconManager, "isTaskbarOverrideUnavailable").resolves(false);
    return sandbox;
  }
  
-@@ -49,16 +81,18 @@ async function selectPickerValue(control, value) {
+@@ -49,16 +85,18 @@ async function selectPickerValue(control, value) {
  }
  
  /**
@@ -82,7 +92,7 @@ diff --git a/browser/components/preferences/tests/browser_browserIcon.js b/brows
    });
    Services.prefs.clearUserPref(PREF_ICON_ID);
    let sandbox = stubCustomIconManager();
-@@ -97,219 +131,128 @@ add_task(async function test_appearance_readout_reflects_pref() {
+@@ -97,219 +135,128 @@ add_task(async function test_appearance_readout_reflects_pref() {
        "Readout shows the default branding icon"
      );
  
@@ -286,14 +296,14 @@ diff --git a/browser/components/preferences/tests/browser_browserIcon.js b/brows
 -      );
 -      let unlockedPromo = await settingControlRenders(
 -        "customBrowserIconUnlocked",
--        win
--      );
--      let setDefaultButton = await settingControlRenders(
--        "browserIconSetDefaultButton",
 +      let pickerControl = await settingControlRenders(
 +        "customBrowserIconBasic",
          win
        );
+-      let setDefaultButton = await settingControlRenders(
+-        "browserIconSetDefaultButton",
+-        win
+-      );
 -      let pinButton = await settingControlRenders("browserIconPinButton", win);
 -
 -      // Locked: every Bonus option is disabled, the requirement promo shows,
