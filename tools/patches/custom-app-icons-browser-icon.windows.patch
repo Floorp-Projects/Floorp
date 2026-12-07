@@ -148,7 +148,7 @@ diff --git a/browser/chrome/browser/content/browser/preferences/config/browser-i
  
  // Tracks the icon pref so the pickers re-render when the active icon changes
  // (including from another window or the startup reconcile).
-@@ -222,140 +124,93 @@ Preferences.addSetting({
+@@ -222,81 +124,74 @@ Preferences.addSetting({
    pref: PREF_ICON_ID,
  });
  
@@ -201,44 +201,34 @@ diff --git a/browser/chrome/browser/content/browser/preferences/config/browser-i
  Preferences.addSetting({
 -  id: "customBrowserIconBonus",
 -  deps: ["customIconIdPref"],
+-  get(_, { customIconIdPref }) {
+-    let id = customIconIdPref.value || "default";
+-    return isBonusId(id) ? id : "";
+-  },
+-  set: selectIcon,
 +  id: "customIconShortcutWarning",
 +  deps: ["customIconEnabled"],
-+  setup(emitChange) {
-+    gShortcutWarningEmitChange = emitChange;
-+    refreshShortcutOverrideUnavailable();
-+  },
-+  visible({ customIconEnabled }) {
-+    return !!customIconEnabled?.value && gShortcutOverrideUnavailable;
-+  },
-+});
-+
-+// Basic card picker: shows the active icon if it is a Basic id, else nothing.
-+Preferences.addSetting({
-+  id: "customBrowserIconBasic",
-+  deps: ["customIconIdPref", "customIconEnabled"],
-   get(_, { customIconIdPref }) {
-     let id = customIconIdPref.value || "default";
--    return isBonusId(id) ? id : "";
-+    return isBasicId(id) ? id : "";
-   },
-   set: selectIcon,
--  setup(emitChange) {
+   setup(emitChange) {
 -    let stopUnlock = watchUnlockState(emitChange);
 -    let stopScheme = watchScheme(emitChange);
--    return () => {
++    gShortcutWarningEmitChange = emitChange;
++    refreshShortcutOverrideUnavailable();
+     return () => {
 -      stopUnlock();
 -      stopScheme();
--    };
--  },
++      if (gShortcutWarningEmitChange === emitChange) {
++        gShortcutWarningEmitChange = null;
++      }
+     };
+   },
 -  getControlConfig(config) {
-+  setup: watchScheme,
-+  getControlConfig(config, { customIconEnabled }) {
-     resolveOptionPreviews(config);
-     for (let option of config.options) {
+-    resolveOptionPreviews(config);
+-    for (let option of config.options) {
 -      option.disabled = !gIconsUnlocked;
-+      option.disabled = !customIconEnabled.value;
-     }
-     return config;
+-    }
+-    return config;
++  visible({ customIconEnabled }) {
++    return !!customIconEnabled?.value && gShortcutOverrideUnavailable;
    },
  });
  
@@ -261,14 +251,20 @@ diff --git a/browser/chrome/browser/content/browser/preferences/config/browser-i
 -// Action buttons in the promo header. Each is shown only while its condition is
 -// unmet, performs that single action, then re-checks state so the UI (buttons,
 -// promo, Bonus picker) updates.
--Preferences.addSetting({
++// Basic card picker: shows the active icon if it is a Basic id, else nothing.
+ Preferences.addSetting({
 -  id: "browserIconSetDefaultButton",
 -  setup: watchUnlockState,
 -  visible: () => !gIsDefault,
 -  async onUserClick() {
 -    await DefaultBrowserHelper.setDefaultBrowser();
 -    refreshUnlockState();
--  },
++  id: "customBrowserIconBasic",
++  deps: ["customIconIdPref", "customIconEnabled"],
++  get(_, { customIconIdPref }) {
++    let id = customIconIdPref.value || "default";
++    return isBasicId(id) ? id : "";
+   },
 -});
 -Preferences.addSetting({
 -  id: "browserIconPinButton",
@@ -277,12 +273,18 @@ diff --git a/browser/chrome/browser/content/browser/preferences/config/browser-i
 -  async onUserClick() {
 -    await window.getShellService().pinToTaskbar();
 -    refreshUnlockState();
--  },
--});
--
- SettingGroupManager.registerGroups({
-   browserIconBasic: {
-     l10nId: "appearance-browser-icon-basic-group",
++  set: selectIcon,
++  setup: watchScheme,
++  getControlConfig(config, { customIconEnabled }) {
++    resolveOptionPreviews(config);
++    for (let option of config.options) {
++      option.disabled = !customIconEnabled.value;
++    }
++    return config;
+   },
+ });
+ 
+@@ -306,56 +201,21 @@ SettingGroupManager.registerGroups({
      headingLevel: 2,
      items: [
        {
