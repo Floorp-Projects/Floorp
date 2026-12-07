@@ -148,7 +148,7 @@ diff --git a/browser/chrome/browser/content/browser/preferences/config/browser-i
  
  // Tracks the icon pref so the pickers re-render when the active icon changes
  // (including from another window or the startup reconcile).
-@@ -222,81 +124,79 @@ Preferences.addSetting({
+@@ -222,140 +124,101 @@ Preferences.addSetting({
    pref: PREF_ICON_ID,
  });
  
@@ -189,7 +189,7 @@ diff --git a/browser/chrome/browser/content/browser/preferences/config/browser-i
 +// Warning shown when Windows shortcut ownership prevents the taskbar icon
 +// from being overridden. This is intentionally not persisted as a pref state.
 +let gShortcutOverrideUnavailable = false;
-+let gShortcutWarningEmitChange = null;
++const gShortcutWarningEmitChanges = new Set();
 +let gShortcutOverrideProbe = 0;
 +function refreshShortcutOverrideUnavailable() {
 +  let probe = ++gShortcutOverrideProbe;
@@ -199,41 +199,54 @@ diff --git a/browser/chrome/browser/content/browser/preferences/config/browser-i
 +        return;
 +      }
 +      gShortcutOverrideUnavailable = unavailable;
-+      gShortcutWarningEmitChange?.();
++      for (let emitChange of gShortcutWarningEmitChanges) {
++        emitChange();
++      }
 +    })
 +    .catch(ex => console.error("Failed to check shortcut availability", ex));
 +}
  Preferences.addSetting({
 -  id: "customBrowserIconBonus",
 -  deps: ["customIconIdPref"],
--  get(_, { customIconIdPref }) {
--    let id = customIconIdPref.value || "default";
--    return isBonusId(id) ? id : "";
--  },
--  set: selectIcon,
 +  id: "customIconShortcutWarning",
 +  deps: ["customIconEnabled"],
-   setup(emitChange) {
--    let stopUnlock = watchUnlockState(emitChange);
--    let stopScheme = watchScheme(emitChange);
-+    gShortcutWarningEmitChange = emitChange;
++  setup(emitChange) {
++    gShortcutWarningEmitChanges.add(emitChange);
 +    refreshShortcutOverrideUnavailable();
-     return () => {
--      stopUnlock();
--      stopScheme();
-+      if (gShortcutWarningEmitChange === emitChange) {
-+        gShortcutWarningEmitChange = null;
-+      }
-     };
-   },
--  getControlConfig(config) {
--    resolveOptionPreviews(config);
--    for (let option of config.options) {
--      option.disabled = !gIconsUnlocked;
--    }
--    return config;
++    return () => gShortcutWarningEmitChanges.delete(emitChange);
++  },
 +  visible({ customIconEnabled }) {
 +    return !!customIconEnabled?.value && gShortcutOverrideUnavailable;
++  },
++});
++
++// Basic card picker: shows the active icon if it is a Basic id, else nothing.
++Preferences.addSetting({
++  id: "customBrowserIconBasic",
++  deps: ["customIconIdPref", "customIconEnabled"],
+   get(_, { customIconIdPref }) {
+     let id = customIconIdPref.value || "default";
+-    return isBonusId(id) ? id : "";
++    return isBasicId(id) ? id : "";
+   },
+   set: selectIcon,
+-  setup(emitChange) {
+-    let stopUnlock = watchUnlockState(emitChange);
+-    let stopScheme = watchScheme(emitChange);
+-    return () => {
+-      stopUnlock();
+-      stopScheme();
+-    };
+-  },
+-  getControlConfig(config) {
++  setup: watchScheme,
++  getControlConfig(config, { customIconEnabled }) {
+     resolveOptionPreviews(config);
+     for (let option of config.options) {
+-      option.disabled = !gIconsUnlocked;
++      option.disabled = !customIconEnabled.value;
+     }
+     return config;
    },
  });
  
@@ -256,20 +269,14 @@ diff --git a/browser/chrome/browser/content/browser/preferences/config/browser-i
 -// Action buttons in the promo header. Each is shown only while its condition is
 -// unmet, performs that single action, then re-checks state so the UI (buttons,
 -// promo, Bonus picker) updates.
-+// Basic card picker: shows the active icon if it is a Basic id, else nothing.
- Preferences.addSetting({
+-Preferences.addSetting({
 -  id: "browserIconSetDefaultButton",
 -  setup: watchUnlockState,
 -  visible: () => !gIsDefault,
 -  async onUserClick() {
 -    await DefaultBrowserHelper.setDefaultBrowser();
 -    refreshUnlockState();
-+  id: "customBrowserIconBasic",
-+  deps: ["customIconIdPref", "customIconEnabled"],
-+  get(_, { customIconIdPref }) {
-+    let id = customIconIdPref.value || "default";
-+    return isBasicId(id) ? id : "";
-   },
+-  },
 -});
 -Preferences.addSetting({
 -  id: "browserIconPinButton",
@@ -278,18 +285,12 @@ diff --git a/browser/chrome/browser/content/browser/preferences/config/browser-i
 -  async onUserClick() {
 -    await window.getShellService().pinToTaskbar();
 -    refreshUnlockState();
-+  set: selectIcon,
-+  setup: watchScheme,
-+  getControlConfig(config, { customIconEnabled }) {
-+    resolveOptionPreviews(config);
-+    for (let option of config.options) {
-+      option.disabled = !customIconEnabled.value;
-+    }
-+    return config;
-   },
- });
- 
-@@ -306,56 +206,21 @@ SettingGroupManager.registerGroups({
+-  },
+-});
+-
+ SettingGroupManager.registerGroups({
+   browserIconBasic: {
+     l10nId: "appearance-browser-icon-basic-group",
      headingLevel: 2,
      items: [
        {

@@ -46,6 +46,16 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
     "const revertIconOperation = CustomIconManager.revert.bind(CustomIconManager);",
     "the internal disabled-state revert must use the bound unqueued operation",
   );
+  assertStringIncludes(
+    added,
+    "isRuntimeIconCurrent",
+    "deferred image decoding must not apply stale icon, enabled, or OS-scheme state",
+  );
+  assertStringIncludes(
+    added,
+    'Services.prefs.getStringPref(PREF_ICON_ID, "") === id',
+    "a decode that finishes after another selection must not overwrite the newer icon",
+  );
 });
 
 Deno.test("issue 3264 browser icon UI keeps an explicit recovery path", async () => {
@@ -85,6 +95,11 @@ Deno.test("issue 3264 browser icon UI keeps an explicit recovery path", async ()
     added,
     "gShortcutOverrideProbe",
     "overlapping shortcut probes must not allow stale results to win",
+  );
+  assertStringIncludes(
+    added,
+    "gShortcutWarningEmitChanges",
+    "warning refresh must support independently opened preferences instances",
   );
 });
 
