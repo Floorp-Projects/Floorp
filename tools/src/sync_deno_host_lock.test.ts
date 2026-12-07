@@ -1,4 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
+//
+// Unit tests for tools/src/sync_deno_host_lock.ts (run via `deno task test:host`).
+//
+// Verifies JSR-only lockfile projection (filtering out `npm:` specifiers),
+// rejection of missing or non-`jsr:@std/` host imports, formatted file output
+// in a temporary directory, and exact parity with the committed
+// tools/qa3/deno-host-imports.json and tools/qa3/deno-host.lock files.
 
 import { assertEquals, assertThrows } from "@std/assert";
 import { fromFileUrl, join } from "@std/path";

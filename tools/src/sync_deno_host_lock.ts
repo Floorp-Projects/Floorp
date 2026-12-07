@@ -1,4 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
+//
+// Synchronize QA3's isolated Deno host inputs (tools/qa3/deno-host-imports.json
+// and tools/qa3/deno-host.lock) from the repository root deno.json and deno.lock.
+//
+// Keeps QA3's JSR-only host test environment aligned with the strict contract
+// enforced by tools/qa3/source.py (`validate_deno_inputs`) when dependencies are
+// updated (e.g. via Renovate `postUpgradeTasks` in renovate.json).
+//
+// CLI usage (from repository root):
+//   deno run --allow-read --allow-write tools/src/sync_deno_host_lock.ts
 
 import { join } from "@std/path";
 
