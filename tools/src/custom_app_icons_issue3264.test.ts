@@ -63,13 +63,18 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
-    "await applyIconOperation(id);",
-    "queued restoration must use the unqueued apply body inside the outer serialized operation",
+    "await applyIconOperation(id, { persistSelection: false });",
+    "queued restoration must use the unqueued apply body without overwriting the synced selection",
   );
   assertStringIncludes(
     added,
-    'await this.maybeCreatePerUserStartMenuShortcut({',
-    "explicit application must create the missing per-user Start Menu shortcut needed by the taskbar",
+    'await maybeCreatePerUserStartMenuShortcutOperation({',
+    "explicit application must create the missing per-user Start Menu shortcut through the unqueued internal helper",
+  );
+  assertStringIncludes(
+    added,
+    "CustomIconManager.maybeCreatePerUserStartMenuShortcut = function(...args)",
+    "startup shortcut creation must be serialized with apply and revert",
   );
   assertStringIncludes(
     added,
@@ -83,13 +88,38 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
-    'if (remoteProfileUpdated && gShortcutIconState === "default") {',
-    "remote re-enable must repair shortcuts reverted by this process",
+    "let needsShortcutRepair =",
+    "remote reconciliation must decide whether this process's last shortcut write needs repair",
   );
   assertStringIncludes(
     added,
     "revertRuntimeWindowsIcon();",
     "an unknown synced id must not leave a stale custom icon on open windows",
+  );
+  assertStringIncludes(
+    added,
+    "await applyIconOperation(id, { persistSelection: false });",
+    "shortcut repair and restoration must not overwrite newer synced selections",
+  );
+  assertStringIncludes(
+    added,
+    'gShortcutIconState === "custom" && gShortcutIconId !== id',
+    "a remote icon change must repair shortcuts when this process wrote a different icon",
+  );
+  assertStringIncludes(
+    added,
+    "Object.hasOwn(ICON_CATALOG, id)",
+    "synced ids must not resolve inherited Object properties as catalog entries",
+  );
+  assertStringIncludes(
+    added,
+    "iconId: id,",
+    "apply must tell shortcut creation which custom icon is being written",
+  );
+  assertStringIncludes(
+    added,
+    'gShortcutIconId = shortcutIconId;',
+    "shortcut creation must record the physical icon it wrote for later remote reconciliation",
   );
 });
 

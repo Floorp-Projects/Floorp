@@ -155,7 +155,18 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
  }
  
  /**
-@@ -147,13 +109,24 @@ XPCOMUtils.defineLazyServiceGetters(lazy, {
+@@ -139,6 +101,10 @@ export function resolvePreview(entry, scheme) {
+   return resolveVariant(entry, scheme).preview;
+ }
+ 
++function iconCatalogEntry(id) {
++  return Object.hasOwn(ICON_CATALOG, id) ? ICON_CATALOG[id] : null;
++}
++
+ const lazy = {};
+ 
+ XPCOMUtils.defineLazyServiceGetters(lazy, {
+@@ -147,13 +113,24 @@ XPCOMUtils.defineLazyServiceGetters(lazy, {
      Ci.nsIWindowsShellService,
    ],
    WinTaskbar: ["@mozilla.org/windows-taskbar;1", Ci.nsIWinTaskbar],
@@ -180,7 +191,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
  ChromeUtils.defineLazyGetter(lazy, "logConsole", function () {
    return console.createInstance({
      logModule: "CustomIconManager",
-@@ -167,10 +140,7 @@ ChromeUtils.defineLazyGetter(lazy, "logConsole", function () {
+@@ -167,10 +144,7 @@ ChromeUtils.defineLazyGetter(lazy, "logConsole", function () {
  });
  
  /**
@@ -192,12 +203,13 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
   *
   * @returns {string}
   */
-@@ -247,20 +217,21 @@ export function testOnlyShouldDisableCustomIcon(state, everCreatedShortcut) {
+@@ -247,20 +221,22 @@ export function testOnlyShouldDisableCustomIcon(state, everCreatedShortcut) {
    return shouldDisableCustomIcon(state, everCreatedShortcut);
  }
  
 +export function testOnlyResetShortcutIconState() {
 +  gShortcutIconState = "unknown";
++  gShortcutIconId = null;
 +}
 +
  /**
@@ -220,7 +232,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
    let aumid = lazy.WinTaskbar.defaultGroupId;
    let entries = await installShortcutEntries();
    if (!entries) {
-@@ -291,7 +262,7 @@ async function applyIconToWindowsShortcuts(iconPath, iconResourceId) {
+@@ -291,7 +267,7 @@ async function applyIconToWindowsShortcuts(iconPath, iconResourceId) {
      await lazy.ShellService.setShortcutsIcon(
        shortcuts,
        iconPath,
@@ -229,7 +241,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
      );
    } catch (ex) {
      if (ex.result == Cr.NS_ERROR_NOT_AVAILABLE) {
-@@ -306,26 +277,156 @@ async function applyIconToWindowsShortcuts(iconPath, iconResourceId) {
+@@ -306,26 +282,156 @@ async function applyIconToWindowsShortcuts(iconPath, iconResourceId) {
    }
  
    lazy.logConsole.debug(
@@ -276,7 +288,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +async function iconImage(id, scheme) {
 +  let cacheKey = `${id}:${scheme}`;
 +  if (!gImageCache.has(cacheKey)) {
-+    let entry = ICON_CATALOG[id] || ICON_CATALOG.default;
++    let entry = iconCatalogEntry(id) || ICON_CATALOG.default;
 +    let uri = Services.io.newURI(resolvePreview(entry, scheme));
 +    let promise = lazy.TaskbarTabsUtils._imageFromLocalURI(uri).catch(ex => {
 +      if (gImageCache.get(cacheKey) === promise) {
@@ -340,7 +352,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 + * @returns {boolean}
 + */
 +function isRuntimeIconCurrent(id, scheme) {
-+  let entry = ICON_CATALOG[id];
++  let entry = iconCatalogEntry(id);
 +  return (
 +    Services.prefs.getBoolPref(PREF_ENABLED, false) &&
 +    Services.prefs.getStringPref(PREF_ICON_ID, "") === id &&
@@ -395,11 +407,12 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
  }
  
  // Values of the Personalize\SystemUsesLightTheme registry value (the OS "Windows
-@@ -374,8 +475,18 @@ function osColorScheme() {
+@@ -374,8 +480,19 @@ function osColorScheme() {
  // look-and-feel change that doesn't flip the taskbar theme (font/color changes
  // also fire the notification) is ignored.
  let gLastAppliedScheme = null;
 +let gShortcutIconState = "unknown";
++let gShortcutIconId = null;
  let gObserversRegistered = false;
  
 +
@@ -414,7 +427,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
  export const CustomIconManager = {
    /**
     * Whether the custom icon is supported on this install.
-@@ -393,8 +504,8 @@ export const CustomIconManager = {
+@@ -393,18 +510,22 @@ export const CustomIconManager = {
     * Make the icon identified by `id` the active custom icon for this
     * install. On Windows this:
     *
@@ -425,9 +438,39 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
     *   2. Records the choice in a pref.
     *   3. Pushes the icon to live windows via WM_SETICON.
     *
-@@ -421,17 +532,21 @@ export const CustomIconManager = {
+    * @param {string} id A key in ICON_CATALOG.
++   * @param {object} [options]
++   * @param {boolean} [options.persistSelection=true]
++   *   True for an explicit user selection. False for reconciliation repair,
++   *   which must not overwrite a newer synchronized selection.
+    * @returns {Promise<void>}
+    * @throws {Error} If `id` is not in the catalog, the platform is not Windows,
+    *         or this is an MSIX (packaged) build, where the feature is
+    *         unsupported.
+    */
+-  async apply(id) {
++  async apply(id, { persistSelection = true } = {}) {
+     if (AppConstants.platform !== "win") {
+       throw new Error("Custom icon is only supported on Windows.");
+     }
+@@ -415,23 +536,45 @@ export const CustomIconManager = {
+       );
      }
  
+-    let entry = ICON_CATALOG[id];
++    let entry = iconCatalogEntry(id);
+     if (!entry) {
+       throw new Error(`Unknown icon id: ${id}`);
+     }
+ 
++    if (
++      !persistSelection &&
++      (!Services.prefs.getBoolPref(PREF_ENABLED, false) ||
++        this.currentId !== id)
++    ) {
++      return;
++    }
++
      // Captured before the pref is written so re-applies of the already-active
 -    // icon (the theme observer, the startup reconcile) can be distinguished
 -    // from a genuine change to a different icon.
@@ -436,40 +479,55 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
  
      let scheme = osColorScheme();
 -    let iconResourceId = resolveResourceId(entry, scheme);
--
++    let image = await iconImage(id, scheme);
++    let iconFile = await writeProfileIcon(id, image);
+ 
 -    let updated = await applyIconToWindowsShortcuts(
 -      browserExePath(),
 -      iconResourceId
 -    );
-+    let image = await iconImage(id, scheme);
-+    let iconFile = await writeProfileIcon(id, image);
++    if (
++      !persistSelection &&
++      (!Services.prefs.getBoolPref(PREF_ENABLED, false) ||
++        this.currentId !== id)
++    ) {
++      return;
++    }
 +
-+    await this.maybeCreatePerUserStartMenuShortcut({
++    await maybeCreatePerUserStartMenuShortcutOperation({
 +      force: true,
 +      iconFile,
++      iconId: id,
 +    });
 +    let updated = await applyIconToWindowsShortcuts(iconFile.path);
 +    if (updated) {
 +      gShortcutIconState = "custom";
++      gShortcutIconId = id;
 +    }
      if (!updated) {
        lazy.logConsole.warn(
          `apply("${id}"): no Windows shortcuts were updated. The running ` +
-@@ -441,8 +556,11 @@ export const CustomIconManager = {
+@@ -440,53 +583,73 @@ export const CustomIconManager = {
+       );
      }
  
-     Services.prefs.setStringPref(PREF_ICON_ID, id);
+-    Services.prefs.setStringPref(PREF_ICON_ID, id);
 -    applyRuntimeWindowsIcon(iconResourceId);
 -    gLastAppliedScheme = scheme;
++    if (persistSelection) {
++      Services.prefs.setStringPref(PREF_ICON_ID, id);
++    }
 +    let applied = await applyRuntimeWindowsIcon(id, scheme);
 +    this.refreshTaskbarButtons();
 +    if (applied) {
 +      gLastAppliedScheme = scheme;
 +    }
  
-     if (id !== previousId) {
+-    if (id !== previousId) {
++    if (persistSelection && id !== previousId) {
        Glean.customIcon.changed.record({ icon_id: id });
-@@ -451,42 +569,56 @@ export const CustomIconManager = {
+     }
+   },
  
    /**
     * Revert all per-user shortcuts and the runtime icon for this process back
@@ -497,6 +555,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +    let reverted = await applyIconToWindowsShortcuts(browserExePath());
 +    if (reverted) {
 +      gShortcutIconState = "default";
++      gShortcutIconId = null;
 +    }
  
 -    Services.prefs.clearUserPref(PREF_ICON_ID);
@@ -516,7 +575,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 -    if (ICON_CATALOG[previousId] && previousId !== "default") {
 +    if (
 +      !preserveSelection &&
-+      ICON_CATALOG[previousId] &&
++      iconCatalogEntry(previousId) &&
 +      previousId !== "default"
 +    ) {
        Glean.customIcon.changed.record({ icon_id: "default" });
@@ -539,14 +598,15 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
     *
     * Intended to be called from a browser-before-ui-startup hook.
     */
-@@ -497,11 +629,23 @@ export const CustomIconManager = {
+@@ -497,11 +660,23 @@ export const CustomIconManager = {
      // Register before the no-icon early-return so icons chosen later in the
      // session are still re-applied when the OS theme flips.
      this.registerObservers();
+-    let entry = ICON_CATALOG[this.currentId];
 +    if (!Services.prefs.getBoolPref(PREF_ENABLED, false)) {
 +      return;
 +    }
-     let entry = ICON_CATALOG[this.currentId];
++    let entry = iconCatalogEntry(this.currentId);
      if (!entry) {
        return;
      }
@@ -564,7 +624,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
    },
  
    /**
-@@ -515,6 +659,7 @@ export const CustomIconManager = {
+@@ -515,6 +690,7 @@ export const CustomIconManager = {
      }
      lazy.logConsole.debug("Adding observers");
      Services.obs.addObserver(this, "look-and-feel-changed");
@@ -572,7 +632,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
      Services.obs.addObserver(this, "xpcom-shutdown");
      Services.obs.addObserver(this, "sps-profiles-updated");
      gObserversRegistered = true;
-@@ -530,6 +675,7 @@ export const CustomIconManager = {
+@@ -530,6 +706,7 @@ export const CustomIconManager = {
      }
      lazy.logConsole.debug("Removing observers");
      Services.obs.removeObserver(this, "look-and-feel-changed");
@@ -580,11 +640,13 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
      Services.obs.removeObserver(this, "xpcom-shutdown");
      Services.obs.removeObserver(this, "sps-profiles-updated");
      gObserversRegistered = false;
-@@ -544,7 +690,11 @@ export const CustomIconManager = {
+@@ -543,8 +720,12 @@ export const CustomIconManager = {
+         break;
        }
        case "look-and-feel-changed": {
-         let entry = ICON_CATALOG[this.currentId];
+-        let entry = ICON_CATALOG[this.currentId];
 -        if (entry?.variants && osColorScheme() !== gLastAppliedScheme) {
++        let entry = iconCatalogEntry(this.currentId);
 +        if (
 +          Services.prefs.getBoolPref(PREF_ENABLED, false) &&
 +          entry?.variants &&
@@ -593,7 +655,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
            this.apply(this.currentId).catch(ex =>
              lazy.logConsole.error(
                "Re-applying icon after theme change failed",
-@@ -554,6 +704,19 @@ export const CustomIconManager = {
+@@ -554,6 +735,19 @@ export const CustomIconManager = {
          }
          break;
        }
@@ -602,7 +664,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +        if (
 +          Services.prefs.getBoolPref(PREF_ENABLED, false) &&
 +          id &&
-+          ICON_CATALOG[id]
++          iconCatalogEntry(id)
 +        ) {
 +          applyRuntimeWindowIcon(_subject, id, osColorScheme()).catch(ex =>
 +            lazy.logConsole.error("Applying icon to a new window failed", ex)
@@ -613,7 +675,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
        case "sps-profiles-updated": {
          // The selectable profiles issued an update, which might mean that our icon
          // needs to change. If the writer is remote, then re-evaluate which icon
-@@ -576,9 +739,8 @@ export const CustomIconManager = {
+@@ -576,9 +770,8 @@ export const CustomIconManager = {
    /**
     * Reconcile pref state with the shipped catalog at startup. If a custom icon
     * is recorded in prefs and still exists in this build's catalog, push it to
@@ -625,16 +687,22 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
     *
     * Intended to be called from StartupOSIntegration once per process, or when
     * we are notified that selectable profiles have been updated.
-@@ -606,7 +768,7 @@ export const CustomIconManager = {
+@@ -605,8 +798,12 @@ export const CustomIconManager = {
+     }
  
      if (!Services.prefs.getBoolPref(PREF_ENABLED, false)) {
-       if (this.currentId) {
+-      if (this.currentId) {
 -        await this.revert();
++      if (this.currentId || gShortcutIconState === "custom") {
 +        await revertIconOperation({ preserveSelection: true });
++      } else {
++        revertRuntimeWindowsIcon();
++        this.refreshTaskbarButtons();
++        gLastAppliedScheme = null;
        }
        return;
      }
-@@ -623,11 +785,8 @@ export const CustomIconManager = {
+@@ -623,11 +820,8 @@ export const CustomIconManager = {
        )
      ) {
        lazy.logConsole.warn(
@@ -647,19 +715,28 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
      }
  
      let id = this.currentId;
-@@ -642,27 +801,36 @@ export const CustomIconManager = {
-         // a remote profile cleared it. In that case, we can assume that the other
-         // profile did most of the reversion work, but we'll go ahead and update
-         // the icon we're setting for windows at runtime to the default.
+@@ -638,31 +832,44 @@ export const CustomIconManager = {
+ 
+     if (!id) {
+       if (remoteProfileUpdated) {
+-        // It's possible that we previously had an ID, but don't any longer, since
+-        // a remote profile cleared it. In that case, we can assume that the other
+-        // profile did most of the reversion work, but we'll go ahead and update
+-        // the icon we're setting for windows at runtime to the default.
 -        applyRuntimeWindowsIcon(0);
-+        revertRuntimeWindowsIcon();
-+        this.refreshTaskbarButtons();
-+        gLastAppliedScheme = null;
++        if (gShortcutIconState === "custom") {
++          await revertIconOperation({ preserveSelection: true });
++        } else {
++          revertRuntimeWindowsIcon();
++          this.refreshTaskbarButtons();
++          gLastAppliedScheme = null;
++        }
        }
        return;
      }
  
-     let entry = ICON_CATALOG[id];
+-    let entry = ICON_CATALOG[id];
++    let entry = iconCatalogEntry(id);
      if (!entry) {
 -      lazy.logConsole.warn(`Custom icon id not in catalog, reverting: ${id}`);
 -      await this.revert();
@@ -677,8 +754,12 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 -      // the matching variant to shortcuts + runtime, and start watching for
 -      // further changes.
 -      await this.apply(id);
-+    if (remoteProfileUpdated && gShortcutIconState === "default") {
-+      await applyIconOperation(id);
++    let needsShortcutRepair =
++      remoteProfileUpdated &&
++      (gShortcutIconState === "default" ||
++        (gShortcutIconState === "custom" && gShortcutIconId !== id));
++    if (needsShortcutRepair) {
++      await applyIconOperation(id, { persistSelection: false });
        return;
      }
  
@@ -693,7 +774,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
    },
  
    /**
-@@ -705,6 +873,30 @@ export const CustomIconManager = {
+@@ -705,6 +912,30 @@ export const CustomIconManager = {
      return { locations, slotTakenByOtherInstall };
    },
  
@@ -724,14 +805,24 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
    /**
     * Create a per-user Start Menu shortcut for this install if required.
     *
-@@ -718,12 +910,15 @@ export const CustomIconManager = {
+@@ -716,14 +947,25 @@ export const CustomIconManager = {
     *
+    * Intended to run after ensureAppliedOrRevert() has finished.
+    *
++   * @param {object} [options]
++   * @param {boolean} [options.force=false]
++   *   True when called as part of explicit icon application.
++   * @param {nsIFile} [options.iconFile]
++   *   Already-encoded custom icon file to use for the new shortcut.
++   * @param {string} [options.iconId]
++   *   Catalog id represented by iconFile.
     * @returns {Promise<void>}
     */
 -  async maybeCreatePerUserStartMenuShortcut() {
 +  async maybeCreatePerUserStartMenuShortcut({
 +    force = false,
 +    iconFile = null,
++    iconId = null,
 +  } = {}) {
      if (!this.supported) {
        return;
@@ -742,21 +833,23 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
        Services.prefs.getBoolPref(
          PREF_PER_USER_START_MENU_SHORTCUT_CREATED,
          false
-@@ -760,6 +955,28 @@ export const CustomIconManager = {
+@@ -760,6 +1002,31 @@ export const CustomIconManager = {
      }
  
      let exeFile = Services.dirsvc.get("XREExeF", Ci.nsIFile);
 +    let shortcutIconFile = iconFile;
++    let shortcutIconId = iconFile ? iconId : null;
 +    if (!shortcutIconFile) {
 +      let id = this.currentId;
 +      if (
 +        Services.prefs.getBoolPref(PREF_ENABLED, false) &&
-+        ICON_CATALOG[id]
++        iconCatalogEntry(id)
 +      ) {
 +        try {
 +          let scheme = osColorScheme();
 +          let image = await iconImage(id, scheme);
 +          shortcutIconFile = await writeProfileIcon(id, image);
++          shortcutIconId = id;
 +        } catch (ex) {
 +          lazy.logConsole.warn(
 +            "Could not prepare the custom shortcut icon; using the executable icon.",
@@ -767,11 +860,12 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +    }
 +    if (!shortcutIconFile) {
 +      shortcutIconFile = exeFile;
++      shortcutIconId = null;
 +    }
  
      // The installer names shortcuts "${BrandShortName}.lnk"
      // (from MOZ_APP_DISPLAYNAME in defines.nsi.in), so we use the
-@@ -778,7 +995,7 @@ export const CustomIconManager = {
+@@ -778,7 +1045,7 @@ export const CustomIconManager = {
          exeFile,
          [],
          description,
@@ -780,7 +874,21 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
          0,
          lazy.WinTaskbar.defaultGroupId,
          "Programs",
-@@ -817,6 +1034,36 @@ export const CustomIconManager = {
+@@ -788,6 +1055,13 @@ export const CustomIconManager = {
+         PREF_PER_USER_START_MENU_SHORTCUT_CREATED,
+         true
+       );
++      if (shortcutIconId) {
++        gShortcutIconState = "custom";
++        gShortcutIconId = shortcutIconId;
++      } else {
++        gShortcutIconState = "default";
++        gShortcutIconId = null;
++      }
+     } catch (ex) {
+       lazy.logConsole.error("Creating per-user install shortcut failed", ex);
+     }
+@@ -817,6 +1091,43 @@ export const CustomIconManager = {
    },
  };
  
@@ -788,6 +896,8 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +const revertIconOperation = CustomIconManager.revert.bind(CustomIconManager);
 +const ensureAppliedOrRevertOperation =
 +  CustomIconManager.ensureAppliedOrRevert.bind(CustomIconManager);
++const maybeCreatePerUserStartMenuShortcutOperation =
++  CustomIconManager.maybeCreatePerUserStartMenuShortcut.bind(CustomIconManager);
 +
 +CustomIconManager.apply = function(...args) {
 +  return enqueueIconOperation(() => applyIconOperation(...args));
@@ -800,11 +910,16 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +    ensureAppliedOrRevertOperation(...args)
 +  );
 +};
++CustomIconManager.maybeCreatePerUserStartMenuShortcut = function(...args) {
++  return enqueueIconOperation(() =>
++    maybeCreatePerUserStartMenuShortcutOperation(...args)
++  );
++};
 +
 +async function restoreSavedIconOperation() {
 +  let id = CustomIconManager.currentId;
-+  if (ICON_CATALOG[id]) {
-+    await applyIconOperation(id);
++  if (iconCatalogEntry(id)) {
++    await applyIconOperation(id, { persistSelection: false });
 +    return;
 +  }
 +  await ensureAppliedOrRevertOperation();
