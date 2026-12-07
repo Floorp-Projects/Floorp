@@ -389,15 +389,21 @@ export function getJapaneseSearchVariants(text: string): string[] {
   return [...variants];
 }
 
+export interface JapaneseReadingWarmResult {
+  /** Japanese texts that were not cached when this warm operation started. */
+  targetCount: number;
+  /** Entries newly added to the reading cache by this operation. */
+  warmedCount: number;
+}
+
 /**
  * Tokenizes and caches readings for Japanese texts that contain kanji.
- * Returns the number of entries newly added to the reading cache. Initialization
- * is lazy because the Sudachi system dictionary is large and is downloaded only
- * when a kana query needs reading-aware search.
+ * Initialization is lazy because the Sudachi system dictionary is large and is
+ * downloaded only when a kana query needs reading-aware search.
  */
 export async function warmJapaneseReadings(
   texts: readonly string[],
-): Promise<number> {
+): Promise<JapaneseReadingWarmResult> {
   const targets = new Set<string>();
   for (const text of texts) {
     if (
@@ -409,11 +415,12 @@ export async function warmJapaneseReadings(
       targets.add(text);
     }
   }
-  if (targets.size === 0) return 0;
-  if (!(await ensureSudachiTokenizer())) return 0;
+  const result = { targetCount: targets.size, warmedCount: 0 };
+  if (targets.size === 0) return result;
+  if (!(await ensureSudachiTokenizer())) return result;
 
   const actor = await findTokenizerActor();
-  if (!actor?.isTokenizerInitialized()) return 0;
+  if (!actor?.isTokenizerInitialized()) return result;
 
   let tokenized: SudachiTokenizerTokenizeResult;
   try {
@@ -421,16 +428,15 @@ export async function warmJapaneseReadings(
   } catch (error) {
     invalidateTokenizerActor(actor);
     console.error("[CommandPalette] Sudachi tokenization failed", error);
-    return 0;
+    return result;
   }
 
-  let warmed = 0;
   for (const text of targets) {
     if (readingCache.has(text)) continue;
     const tokens = tokenized[text];
     if (!tokens) continue;
     readingCache.set(text, buildReadingVariantsFromTokens(tokens));
-    warmed++;
+    result.warmedCount++;
   }
-  return warmed;
+  return result;
 }

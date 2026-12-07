@@ -226,8 +226,12 @@ export class CommandPaletteController {
   ): void {
     if (!containsJapaneseKana(query)) return;
     warmJapaneseReadings(texts)
-      .then((warmedCount) => {
-        if (warmedCount > 0) onWarmed();
+      .then(({ targetCount }) => {
+        // A concurrent warmup for an older keypress may populate the cache
+        // first. In that case this operation warms zero entries itself, but
+        // the current query still needs one refresh because its synchronous
+        // scoring ran before either warmup completed.
+        if (targetCount > 0) onWarmed();
       })
       .catch((error) => {
         console.error("[command-palette] Sudachi warmup failed", error);
@@ -251,7 +255,7 @@ export class CommandPaletteController {
       this.collectCommandReadingTexts(),
       () => {
         if (generation !== this.searchGeneration) return;
-        this.doUpdateSearch(query);
+        this.doUpdateSearch(query, { skipReadingWarmup: true });
       },
     );
   }
@@ -267,7 +271,7 @@ export class CommandPaletteController {
     this.warmReadingsForQuery(query, texts, () => {
       if (this.state.mode() !== "input") return;
       if (this.state.query() !== query) return;
-      this.updateStepChoices(query, false);
+      this.updateStepChoices(query, false, { skipReadingWarmup: true });
     });
   }
 
@@ -292,7 +296,11 @@ export class CommandPaletteController {
     );
   }
 
-  private updateStepChoices(query: string, resetSelection = true): void {
+  private updateStepChoices(
+    query: string,
+    resetSelection = true,
+    options: { skipReadingWarmup?: boolean } = {},
+  ): void {
     const baseChoices = this.state.stepChoicesBase();
     if (baseChoices.length === 0) {
       this.state.setFilteredStepChoices([]);
@@ -302,7 +310,7 @@ export class CommandPaletteController {
     const previousChoice = resetSelection
       ? undefined
       : this.state.filteredStepChoices()[this.state.selectedChoiceIndex()];
-    if (query.trim()) {
+    if (query.trim() && !options.skipReadingWarmup) {
       this.scheduleStepChoiceReadingRefresh(query, baseChoices);
     }
     this.state.setFilteredStepChoices(filterStepChoices(query, baseChoices));
@@ -1547,7 +1555,10 @@ export class CommandPaletteController {
     return reserved;
   }
 
-  private doUpdateSearch(query: string): void {
+  private doUpdateSearch(
+    query: string,
+    options: { skipReadingWarmup?: boolean } = {},
+  ): void {
     // In input mode, don't search — just update query state
     if (this.state.mode() === "input") {
       this.state.setQuery(query);
@@ -1563,7 +1574,9 @@ export class CommandPaletteController {
     const hasTrailingSpace = /\s$/.test(query);
     const trimmed = query.trim();
     const results: PaletteCommand[] = [];
-    this.scheduleCommandReadingRefresh(query, this.searchGeneration);
+    if (!options.skipReadingWarmup) {
+      this.scheduleCommandReadingRefresh(query, this.searchGeneration);
+    }
 
     // @prefix shortcut matching — pinned to the very top, above everything else.
     // When query starts with "@", show matching shortcuts (exact prefix match
