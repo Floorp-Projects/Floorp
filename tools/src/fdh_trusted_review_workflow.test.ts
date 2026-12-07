@@ -13,7 +13,7 @@ const CANDIDATE_WORKFLOW = new URL(
 const RUNNER = new URL("./fdh_trusted_review_runner.ts", import.meta.url);
 
 Deno.test("FDH trusted receipt workflow is base-trusted and does not execute candidate code", async () => {
-  const workflow = await Deno.readTextFile(WORKFLOW);
+  const workflow = (await Deno.readTextFile(WORKFLOW)).replaceAll("\r\n", "\n");
   assertStringIncludes(workflow, "pull_request_target:");
   assertStringIncludes(workflow, "issue_comment:");
   assertStringIncludes(
@@ -86,7 +86,10 @@ Deno.test("FDH trusted receipt workflow is base-trusted and does not execute can
 });
 
 Deno.test("FDH candidate workflow retains the required host test and build job", async () => {
-  const workflow = await Deno.readTextFile(CANDIDATE_WORKFLOW);
+  const workflow = (await Deno.readTextFile(CANDIDATE_WORKFLOW)).replaceAll(
+    "\r\n",
+    "\n",
+  );
   assertStringIncludes(workflow, "\n  pull_request:\n");
   assertStringIncludes(workflow, "\n  review-gate:\n");
   assertStringIncludes(workflow, "deno task test:host");

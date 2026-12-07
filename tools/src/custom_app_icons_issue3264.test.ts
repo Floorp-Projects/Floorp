@@ -1,9 +1,12 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { DatabaseSync } from "node:sqlite";
 
-const MANAGER_PATCH = ".github/patches/floorp-runtime/custom-app-icons-manager.patch";
-const BROWSER_ICON_PATCH = ".github/patches/floorp-runtime/custom-app-icons-browser-icon.patch";
-const APPEARANCE_PATCH = ".github/patches/floorp-runtime/custom-app-icons-appearance.patch";
+const MANAGER_PATCH =
+  ".github/patches/floorp-runtime/custom-app-icons-manager.patch";
+const BROWSER_ICON_PATCH =
+  ".github/patches/floorp-runtime/custom-app-icons-browser-icon.patch";
+const APPEARANCE_PATCH =
+  ".github/patches/floorp-runtime/custom-app-icons-appearance.patch";
 
 async function addedLines(path: string): Promise<string> {
   return (await Deno.readTextFile(path))
@@ -19,8 +22,14 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
     !added.includes("Services.prefs.setBoolPref(PREF_ENABLED, false);"),
     "the shortcut-unavailable path must not recreate the persisted false state",
   );
-  assertStringIncludes(added, "async revert({ preserveSelection = false } = {})");
-  assertStringIncludes(added, "await revertIconOperation({ preserveSelection: true });");
+  assertStringIncludes(
+    added,
+    "async revert({ preserveSelection = false } = {})",
+  );
+  assertStringIncludes(
+    added,
+    "await revertIconOperation({ preserveSelection: true });",
+  );
   assertStringIncludes(
     added,
     "preserving custom icon state",
@@ -68,7 +77,7 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
-    'await maybeCreatePerUserStartMenuShortcutOperation({',
+    "await maybeCreatePerUserStartMenuShortcutOperation({",
     "explicit application must create the missing per-user Start Menu shortcut through the unqueued internal helper",
   );
   assertStringIncludes(
@@ -83,8 +92,8 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
-    'gShortcutIconState = "default";',
-    "a process that reverts shared shortcuts must remember that they need repair after re-enable",
+    "shortcutWritePathsEqual",
+    "a shortcut created after a zero-target write must be detected by comparing target coverage",
   );
   assertStringIncludes(
     added,
@@ -118,8 +127,13 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
-    'gShortcutIconId = shortcutIconId;',
-    "shortcut creation must record the physical icon it wrote for later remote reconciliation",
+    "defaultCoverageChanged",
+    "shortcut creation must not publish completion before the full shortcut batch; later target changes must repair Default writes",
+  );
+  assertStringIncludes(
+    added,
+    "customCoverageChanged",
+    "later-created shortcuts must repair an otherwise complete custom write",
   );
   assertStringIncludes(
     added,
@@ -158,7 +172,7 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
-    '!isIconWriteCurrent() ||',
+    "!isIconWriteCurrent() ||",
     "a shortcut created before a newer synced state arrives must remain incomplete/repairable",
   );
   assertStringIncludes(
@@ -253,18 +267,18 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
+    "invalidateIfOwnershipLost",
+    "a superseded native write that may have changed a shortcut must invalidate any completed cross-process write record",
+  );
+  assertStringIncludes(
+    added,
     "triggerEnabled",
     "an explicit Default choice must compare the post-lease state with the state that triggered it before clearing the saved selection",
   );
   assertStringIncludes(
     added,
-    "remoteProfileUpdated && isShortcutWriteLeaseCurrent(id)",
-    "startup crash recovery must not treat a fresh lease from a dead process as an active writer",
-  );
-  assertStringIncludes(
-    added,
-    "!(remoteProfileUpdated && isShortcutWriteLeaseCurrent(null))",
-    "startup default repair must not be blocked by a fresh lease from a dead process",
+    'gShortcutIconState === "writing"',
+    "an interrupted writing state must itself be repaired rather than deferring recovery to a dead peer lease",
   );
   assertStringIncludes(
     added,
@@ -291,15 +305,27 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
 Deno.test("issue 3264 browser icon UI keeps an explicit recovery path", async () => {
   const added = await addedLines(BROWSER_ICON_PATCH);
 
-  assertStringIncludes(added, 'const PREF_ENABLED = "browser.shell.customIcon.enabled";');
+  assertStringIncludes(
+    added,
+    'const PREF_ENABLED = "browser.shell.customIcon.enabled";',
+  );
   assertStringIncludes(added, '{ id: PREF_ENABLED, type: "bool" }');
   assertStringIncludes(added, 'id: "customIconEnabled"');
   assertStringIncludes(added, 'control: "moz-toggle"');
   assertStringIncludes(added, 'id: "customIconShortcutWarning"');
-  assertStringIncludes(added, "lazy.CustomIconManager.isTaskbarOverrideUnavailable()");
+  assertStringIncludes(
+    added,
+    "lazy.CustomIconManager.isTaskbarOverrideUnavailable()",
+  );
   assertStringIncludes(added, "onUserChange(val)");
-  assertStringIncludes(added, "Services.prefs.setBoolPref(PREF_ENABLED, true);");
-  assertStringIncludes(added, 'deps: ["customIconIdPref", "customIconEnabled"]');
+  assertStringIncludes(
+    added,
+    "Services.prefs.setBoolPref(PREF_ENABLED, true);",
+  );
+  assertStringIncludes(
+    added,
+    'deps: ["customIconIdPref", "customIconEnabled"]',
+  );
   assertStringIncludes(added, "option.disabled = !customIconEnabled.value;");
   assertStringIncludes(
     added,
@@ -336,10 +362,18 @@ Deno.test("issue 3264 browser icon UI keeps an explicit recovery path", async ()
 Deno.test("issue 3264 appearance entry distinguishes unlocked false from administrative disablement", async () => {
   const added = await addedLines(APPEARANCE_PATCH);
 
-  assertStringIncludes(added, 'Services.prefs.prefIsLocked("browser.shell.customIcon.enabled")');
-  assertStringIncludes(added, '!Services.prefs.getBoolPref("browser.shell.customIcon.enabled", false)');
+  assertStringIncludes(
+    added,
+    'Services.prefs.prefIsLocked("browser.shell.customIcon.enabled")',
+  );
+  assertStringIncludes(
+    added,
+    '!Services.prefs.getBoolPref("browser.shell.customIcon.enabled", false)',
+  );
   assert(
-    !added.includes('Services.prefs.getBoolPref("browser.shell.customIcon.enabled", false) &&'),
+    !added.includes(
+      'Services.prefs.getBoolPref("browser.shell.customIcon.enabled", false) &&',
+    ),
     "an unlocked false value must not hide the recovery UI",
   );
   assertStringIncludes(
@@ -369,7 +403,11 @@ function createSharedPrefsDb(path: string): DatabaseSync {
   return db;
 }
 
-function setDBPref(db: DatabaseSync, name: string, value: string | number | boolean): void {
+function setDBPref(
+  db: DatabaseSync,
+  name: string,
+  value: string | number | boolean,
+): void {
   db.prepare(
     "INSERT INTO SharedPrefs(id, name, value, isBoolean) VALUES (NULL, :name, :value, :isBoolean) " +
       "ON CONFLICT(name) DO UPDATE SET value=excluded.value, isBoolean=excluded.isBoolean;",
@@ -381,17 +419,26 @@ function setDBPref(db: DatabaseSync, name: string, value: string | number | bool
 }
 
 function markDBPrefDeleted(db: DatabaseSync, name: string): void {
-  db.prepare("UPDATE SharedPrefs SET value=NULL, isBoolean=FALSE WHERE name=:name;").run({ name });
+  db.prepare(
+    "UPDATE SharedPrefs SET value=NULL, isBoolean=FALSE WHERE name=:name;",
+  ).run({ name });
 }
 
-function getSharedPref(db: DatabaseSync, name: string): SharedPrefRow | undefined {
-  return db.prepare("SELECT name, value, isBoolean FROM SharedPrefs WHERE name=:name;").get({ name }) as
+function getSharedPref(
+  db: DatabaseSync,
+  name: string,
+): SharedPrefRow | undefined {
+  return db.prepare(
+    "SELECT name, value, isBoolean FROM SharedPrefs WHERE name=:name;",
+  ).get({ name }) as
     | SharedPrefRow
     | undefined;
 }
 
 Deno.test("shared-pref SQLite fixture preserves explicit re-enable and rollback semantics", async () => {
-  const dir = await Deno.makeTempDir({ prefix: "floorp-issue3264-sharedprefs-" });
+  const dir = await Deno.makeTempDir({
+    prefix: "floorp-issue3264-sharedprefs-",
+  });
   const path = `${dir}/group.sqlite`;
   const pref = "browser.shell.customIcon.enabled";
 
