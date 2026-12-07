@@ -3313,6 +3313,32 @@ const rawTests: TestCase[] = [
     },
   },
   {
+    name:
+      "step choice filter ranks exact normalized kana above partial matches",
+    async fn() {
+      const command = makeStepCommand([
+        {
+          id: "kana-choice-step",
+          label: "Choose",
+          placeholder: "Pick one",
+          choices: [
+            { label: "おおきなかめ", value: "partial" },
+            { label: "カメ", value: "exact" },
+          ],
+        },
+      ]);
+      const ctrl = createController();
+      ctrl.executeCommand(command);
+      ctrl.updateSearch("かめ");
+      await flushDebounce();
+      assertEquals(
+        ctrl.state.filteredStepChoices()[0]?.value,
+        "exact",
+        "the exact normalized kana match should be the default choice",
+      );
+    },
+  },
+  {
     name: "step choice filter ranks whole-phrase direct matches first",
     async fn() {
       const command = makeStepCommand([
@@ -3368,11 +3394,20 @@ const rawTests: TestCase[] = [
       ctrl.executeCommand(command);
       await flushDebounce();
       ctrl.updateSearch("alp");
-      ctrl.state.setSelectedChoiceIndex(1);
+      ctrl.state.setIsVisible(true);
+      globalThis.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown" }),
+      );
+      ctrl.state.setIsVisible(false);
       assertEquals(
         ctrl.state.filteredStepChoices()[1]?.value,
         "selected",
         "test setup must select the second choice",
+      );
+      assertEquals(
+        ctrl.state.selectedChoiceIndex(),
+        1,
+        "the arrow key should move selection to the second choice",
       );
 
       (ctrl as unknown as { loadMoreChoices(): void }).loadMoreChoices();
@@ -3383,6 +3418,46 @@ const rawTests: TestCase[] = [
         ctrl.state.filteredStepChoices()[selectedIndex]?.value,
         "selected",
         "the same choice should remain selected after pagination",
+      );
+    },
+  },
+  {
+    name: "untouched step choice selection follows a reordered top choice",
+    async fn() {
+      const initialChoice = { label: "おおきなかめ", value: "initial-top" };
+      const readingChoice = { label: "カメ", value: "reading-match" };
+      const command = makeStepCommand([
+        {
+          id: "reading-refresh-choice-step",
+          label: "Choose",
+          placeholder: "Pick one",
+          choices: [initialChoice],
+        },
+      ]);
+      const ctrl = createController();
+      ctrl.executeCommand(command);
+      ctrl.updateSearch("かめ");
+      await flushDebounce();
+      assertEquals(ctrl.state.selectedChoiceIndex(), 0);
+      assertEquals(
+        ctrl.state.filteredStepChoices()[0]?.value,
+        "initial-top",
+      );
+
+      ctrl.state.setStepChoicesBase([initialChoice, readingChoice]);
+      (ctrl as unknown as {
+        updateStepChoices(query: string, resetSelection?: boolean): void;
+      }).updateStepChoices("かめ", false);
+
+      assertEquals(
+        ctrl.state.selectedChoiceIndex(),
+        0,
+        "the untouched selection should remain at the top position",
+      );
+      assertEquals(
+        ctrl.state.filteredStepChoices()[0]?.value,
+        "reading-match",
+        "the newly top-ranked choice should be selected",
       );
     },
   },

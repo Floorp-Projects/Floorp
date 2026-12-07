@@ -141,6 +141,10 @@ function segmentQuery(query: string): string[] {
   return trimmed.split(/\s+/).filter(Boolean);
 }
 
+export function hasMultipleSearchTerms(query: string): boolean {
+  return segmentQuery(query).length > 1;
+}
+
 export function fuzzyScore(query: string, target: FuzzyTarget): number {
   const words = segmentQuery(query);
 

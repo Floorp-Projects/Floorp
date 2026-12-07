@@ -29,7 +29,7 @@ import {
   searchHistoryCommands,
 } from "./command-registry.ts";
 import { shareModeEnabled } from "../browser-share-mode/browser-share-mode.tsx";
-import { fuzzyScore, fuzzySearch } from "./fuzzy.ts";
+import { fuzzyScore, fuzzySearch, hasMultipleSearchTerms } from "./fuzzy.ts";
 import { getTabCommands } from "./tab-provider.ts";
 import { searchBookmarks } from "./bookmark-provider.ts";
 import { searchHistory } from "./history-provider.ts";
@@ -69,6 +69,7 @@ function filterStepChoices(
   const q = query.trim().toLowerCase();
   if (!q) return [...choices];
 
+  const prioritizeWholePhraseMatches = hasMultipleSearchTerms(query);
   const scored: Array<{
     choice: CommandStepChoice;
     score: number;
@@ -90,7 +91,12 @@ function filterStepChoices(
     }
   }
   scored.sort((a, b) => {
-    if (a.directMatch !== b.directMatch) return a.directMatch ? -1 : 1;
+    if (
+      prioritizeWholePhraseMatches &&
+      a.directMatch !== b.directMatch
+    ) {
+      return a.directMatch ? -1 : 1;
+    }
     return b.score - a.score;
   });
   return scored.map(({ choice }) => choice);
@@ -98,6 +104,7 @@ function filterStepChoices(
 
 export class CommandPaletteController {
   private eventListenersAttached = false;
+  private stepChoiceSelectionTouched = false;
   private targetWindow: Window;
   readonly state: PaletteState = createPaletteState();
 
@@ -268,6 +275,10 @@ export class CommandPaletteController {
     previousChoice: CommandStepChoice | undefined,
   ): void {
     const filtered = this.state.filteredStepChoices();
+    if (!this.stepChoiceSelectionTouched) {
+      this.state.setSelectedChoiceIndex(0);
+      return;
+    }
     const previousIndex = previousChoice
       ? filtered.indexOf(previousChoice)
       : -1;
@@ -296,6 +307,7 @@ export class CommandPaletteController {
     }
     this.state.setFilteredStepChoices(filterStepChoices(query, baseChoices));
     if (resetSelection) {
+      this.stepChoiceSelectionTouched = false;
       this.state.setSelectedChoiceIndex(0);
     } else {
       this.preserveStepChoiceSelection(previousChoice);
@@ -323,6 +335,7 @@ export class CommandPaletteController {
 
       case "ArrowDown":
         if (hasChoices) {
+          this.stepChoiceSelectionTouched = true;
           event.preventDefault();
           event.stopPropagation();
           const choices = this.state.filteredStepChoices();
@@ -347,6 +360,7 @@ export class CommandPaletteController {
 
       case "ArrowUp":
         if (hasChoices) {
+          this.stepChoiceSelectionTouched = true;
           event.preventDefault();
           event.stopPropagation();
           const choices = this.state.filteredStepChoices();
@@ -361,6 +375,7 @@ export class CommandPaletteController {
 
       case "Tab":
         if (hasChoices) {
+          this.stepChoiceSelectionTouched = true;
           event.preventDefault();
           event.stopPropagation();
           const choices = this.state.filteredStepChoices();
@@ -677,6 +692,7 @@ export class CommandPaletteController {
     this.state.setHasMoreChoices(false);
     this.state.setLoadMoreCallback(null);
     this.state.setLoadingMore(false);
+    this.stepChoiceSelectionTouched = false;
 
     // Static choices take priority
     if (step.choices && step.choices.length > 0) {
