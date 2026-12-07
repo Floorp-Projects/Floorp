@@ -49,6 +49,10 @@ import {
   isPaletteTargetAvailable,
   resolvePaletteTarget,
 } from "./utils/targetContext.ts";
+import {
+  containsJapaneseKana,
+  warmJapaneseReadings,
+} from "./utils/sudachiReadings.ts";
 
 function looksLikeUrl(query: string): boolean {
   if (query.startsWith("http://") || query.startsWith("https://")) return true;
@@ -174,6 +178,58 @@ export class CommandPaletteController {
     );
   }
 
+  private warmReadingsForQuery(
+    query: string,
+    texts: readonly string[],
+    onWarmed: () => void,
+  ): void {
+    if (!containsJapaneseKana(query)) return;
+    warmJapaneseReadings(texts)
+      .then((warmedCount) => {
+        if (warmedCount > 0) onWarmed();
+      })
+      .catch((error) => {
+        console.error("[command-palette] Sudachi warmup failed", error);
+      });
+  }
+
+  private collectCommandReadingTexts(): string[] {
+    const texts: string[] = [];
+    for (const command of getPaletteCommands(this.targetWindow)) {
+      texts.push(command.label, command.description, ...command.keywords);
+    }
+    return texts;
+  }
+
+  private scheduleCommandReadingRefresh(
+    query: string,
+    generation: number,
+  ): void {
+    this.warmReadingsForQuery(
+      query,
+      this.collectCommandReadingTexts(),
+      () => {
+        if (generation !== this.searchGeneration) return;
+        this.doUpdateSearch(query);
+      },
+    );
+  }
+
+  private scheduleStepChoiceReadingRefresh(
+    query: string,
+    choices: readonly CommandStepChoice[],
+  ): void {
+    const texts: string[] = [];
+    for (const choice of choices) {
+      texts.push(choice.label, choice.value, choice.description ?? "");
+    }
+    this.warmReadingsForQuery(query, texts, () => {
+      if (this.state.mode() !== "input") return;
+      if (this.state.query() !== query) return;
+      this.updateStepChoices(query);
+    });
+  }
+
   private updateStepChoices(query: string): void {
     const baseChoices = this.state.stepChoicesBase();
     if (baseChoices.length === 0) {
@@ -185,12 +241,21 @@ export class CommandPaletteController {
     if (!q) {
       this.state.setFilteredStepChoices(baseChoices);
     } else {
-      const filtered = baseChoices.filter(
-        (c) =>
-          c.label.toLowerCase().includes(q) ||
-          c.value.toLowerCase().includes(q) ||
-          (c.description?.toLowerCase().includes(q) ?? false),
-      );
+      this.scheduleStepChoiceReadingRefresh(query, baseChoices);
+      const filtered = baseChoices.filter((choice) => {
+        const directMatch = choice.label.toLowerCase().includes(q) ||
+          choice.value.toLowerCase().includes(q) ||
+          (choice.description?.toLowerCase().includes(q) ?? false);
+        if (directMatch) return true;
+
+        return fuzzyScore(query, {
+          id: choice.value,
+          label: choice.label,
+          description: choice.description ?? "",
+          category: "step-choice",
+          keywords: [choice.value],
+        }) > 0;
+      });
       this.state.setFilteredStepChoices(filtered);
     }
     this.state.setSelectedChoiceIndex(0);
@@ -1441,6 +1506,7 @@ export class CommandPaletteController {
     const hasTrailingSpace = /\s$/.test(query);
     const trimmed = query.trim();
     const results: PaletteCommand[] = [];
+    this.scheduleCommandReadingRefresh(query, this.searchGeneration);
 
     // @prefix shortcut matching — pinned to the very top, above everything else.
     // When query starts with "@", show matching shortcuts (exact prefix match

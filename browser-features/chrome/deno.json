@@ -22,6 +22,7 @@
     "@types/chroma-js": "npm:@types/chroma-js@^3.1.2",
     "@types/gecko": "jsr:@types/gecko",
     "budoux": "npm:budoux@^0.6.4",
+    "@f3liz/sudachi-wasm": "npm:@f3liz/sudachi-wasm@0.1.7",
     "#features-chrome/": "./"
   },
   "compilerOptions": {
@@ -31,6 +32,7 @@
     ],
     "types": [
       "./@types/xul-window.d.ts",
+      "./@types/sudachi-wasm-asset.d.ts",
       "npm:vite/client",
       "jsr:@types/gecko",
       "./@types/css.d.ts",
