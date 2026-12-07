@@ -66,6 +66,31 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
     "await applyIconOperation(id);",
     "queued restoration must use the unqueued apply body inside the outer serialized operation",
   );
+  assertStringIncludes(
+    added,
+    'await this.maybeCreatePerUserStartMenuShortcut({',
+    "explicit application must create the missing per-user Start Menu shortcut needed by the taskbar",
+  );
+  assertStringIncludes(
+    added,
+    "shortcutIconFile = iconFile;",
+    "a shortcut created during recovery must use the selected profile ICO rather than the executable default",
+  );
+  assertStringIncludes(
+    added,
+    'gShortcutIconState = "default";',
+    "a process that reverts shared shortcuts must remember that they need repair after re-enable",
+  );
+  assertStringIncludes(
+    added,
+    'if (remoteProfileUpdated && gShortcutIconState === "default") {',
+    "remote re-enable must repair shortcuts reverted by this process",
+  );
+  assertStringIncludes(
+    added,
+    "revertRuntimeWindowsIcon();",
+    "an unknown synced id must not leave a stale custom icon on open windows",
+  );
 });
 
 Deno.test("issue 3264 browser icon UI keeps an explicit recovery path", async () => {
