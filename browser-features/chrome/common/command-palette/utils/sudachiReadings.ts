@@ -12,10 +12,10 @@ const { E10SUtils } = ChromeUtils.importESModule(
 };
 
 const SUDACHI_DICTIONARY_URL =
-  "https://github.com/f3liz-casa/sudachi.rs/releases/download/v0.1.7/system_core.xdic";
+  "https://github.com/f3liz-casa/sudachi.rs/releases/download/v0.1.7/system_small.xdic";
 const SUDACHI_DICTIONARY_SHA256 =
-  "60cbb3c206e9df365acc8cf590038d1e178ac32a4bf73f1cb6ae32843791c424";
-const SUDACHI_DICTIONARY_SIZE = 74_559_720;
+  "0a06c9b7bdd8022e8b86f6945bfa20163d7a10383f5c72afd89d70d80fa0efc6";
+const SUDACHI_DICTIONARY_SIZE = 40_491_362;
 const SUDACHI_INIT_RETRY_DELAY_MS = 60_000;
 const MAX_TEXT_LENGTH_FOR_TOKENIZE = 1_000;
 const SUDACHI_WASM_SCRIPT_URL = "resource://noraneko/assets/sudachi_wasm.js";
@@ -141,7 +141,7 @@ function dictionaryCacheDirectory(): string {
 function dictionaryCachePath(): string {
   return PathUtils.join(
     dictionaryCacheDirectory(),
-    `system_core-${SUDACHI_DICTIONARY_SHA256.slice(0, 16)}.xdic`,
+    `system_small-${SUDACHI_DICTIONARY_SHA256.slice(0, 16)}.xdic`,
   );
 }
 
