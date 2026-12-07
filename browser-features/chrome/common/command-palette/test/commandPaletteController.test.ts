@@ -3287,6 +3287,32 @@ const rawTests: TestCase[] = [
     },
   },
   {
+    name:
+      "step choice filter ranks direct matches above weak subsequence matches",
+    async fn() {
+      const command = makeStepCommand([
+        {
+          id: "ranked-choice-step",
+          label: "Choose",
+          placeholder: "Pick one",
+          choices: [
+            { label: "Tally alpha beta", value: "weak" },
+            { label: "Tab", value: "exact" },
+          ],
+        },
+      ]);
+      const ctrl = createController();
+      ctrl.executeCommand(command);
+      ctrl.updateSearch("tab");
+      await flushDebounce();
+      assertEquals(
+        ctrl.state.filteredStepChoices()[0]?.value,
+        "exact",
+        "the direct match should be the default choice",
+      );
+    },
+  },
+  {
     name: "empty query restores all choices",
     async fn() {
       const ctrl = createController();
