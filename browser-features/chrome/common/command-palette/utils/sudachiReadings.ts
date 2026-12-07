@@ -353,7 +353,9 @@ function ensureSudachiTokenizer(): Promise<boolean> {
       return true;
     } catch (error) {
       invalidateTokenizerActor(existingActor);
-      lastInitFailureAt = Date.now();
+      if (usableTokenizerActor(existingActor)) {
+        lastInitFailureAt = Date.now();
+      }
       console.error("[CommandPalette] Sudachi initialization failed", error);
       return false;
     } finally {
@@ -418,7 +420,6 @@ export async function warmJapaneseReadings(
     tokenized = await actor.tokenizeTexts([...targets]);
   } catch (error) {
     invalidateTokenizerActor(actor);
-    lastInitFailureAt = Date.now();
     console.error("[CommandPalette] Sudachi tokenization failed", error);
     return 0;
   }

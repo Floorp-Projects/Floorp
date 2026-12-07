@@ -8,6 +8,13 @@ import type {
 export class NRSudachiTokenizerParent extends JSProcessActorParent {
   private initializePromise: Promise<boolean> | null = null;
   private initialized = false;
+  private destroyed = false;
+
+  didDestroy(): void {
+    this.destroyed = true;
+    this.initialized = false;
+    this.initializePromise = null;
+  }
 
   isTokenizerInitialized(): boolean {
     return this.initialized;
@@ -15,7 +22,7 @@ export class NRSudachiTokenizerParent extends JSProcessActorParent {
 
   isTokenizerProcessUsable(): boolean {
     try {
-      return this.manager?.canSend !== false;
+      return !this.destroyed && this.manager?.canSend !== false;
     } catch {
       return false;
     }
