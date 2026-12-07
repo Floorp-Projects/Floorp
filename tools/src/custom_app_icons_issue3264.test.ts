@@ -213,6 +213,16 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
+    "!remoteProfileUpdated ||",
+    "startup reconciliation must conservatively retry shortcut writes because partial write state does not survive restart",
+  );
+  assertStringIncludes(
+    added,
+    "if (persistSelection) {",
+    "explicit selection persistence must happen before asynchronous shell writes so staleness checks compare the live selection",
+  );
+  assertStringIncludes(
+    added,
     "let isIconWriteCurrent = () =>",
     "shortcut creation must validate the prepared icon rather than only the state captured before discovery",
   );
