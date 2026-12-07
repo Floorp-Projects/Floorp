@@ -22,3 +22,14 @@ diff --git a/browser/chrome/browser/content/browser/preferences/config/appearanc
      !Services.sysinfo.getProperty("hasWinPackageId")
    );
  }
+@@ -249,7 +254,9 @@ Preferences.addSetting({
+     let id = Services.prefs.getStringPref(PREF_ICON_ID, "");
+     // An unset/unknown pref is the "default" (no-override) state, which is
+     // itself a catalog entry, so the label/preview come from the catalog.
+-    let entry = lazy.ICON_CATALOG[id] || lazy.ICON_CATALOG.default;
++    let entry = Object.hasOwn(lazy.ICON_CATALOG, id)
++      ? lazy.ICON_CATALOG[id]
++      : lazy.ICON_CATALOG.default;
+     let scheme = COLOR_SCHEME_QUERY.matches ? "dark" : "light";
+     return {
+       ...config,

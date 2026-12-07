@@ -121,6 +121,26 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
     'gShortcutIconId = shortcutIconId;',
     "shortcut creation must record the physical icon it wrote for later remote reconciliation",
   );
+  assertStringIncludes(
+    added,
+    "recordShortcutWrite",
+    "shortcut writes must record complete, default, and partial outcomes separately",
+  );
+  assertStringIncludes(
+    added,
+    'gShortcutIconState = "mixed";',
+    "partial shortcut writes must not be mistaken for complete state",
+  );
+  assertStringIncludes(
+    added,
+    "setShortcutsIcon([shortcut], iconPath, 0)",
+    "native batch writes must be split per shortcut so partial failures are visible",
+  );
+  assertStringIncludes(
+    added,
+    'gShortcutIconState === "mixed"',
+    "mixed shortcut state must be repaired by later reconciliation",
+  );
 });
 
 Deno.test("issue 3264 browser icon UI keeps an explicit recovery path", async () => {
@@ -176,6 +196,11 @@ Deno.test("issue 3264 appearance entry distinguishes unlocked false from adminis
   assert(
     !added.includes('Services.prefs.getBoolPref("browser.shell.customIcon.enabled", false) &&'),
     "an unlocked false value must not hide the recovery UI",
+  );
+  assertStringIncludes(
+    added,
+    "Object.hasOwn(lazy.ICON_CATALOG, id)",
+    "the appearance readout must treat prototype-like synced ids as unknown/default",
   );
 });
 
