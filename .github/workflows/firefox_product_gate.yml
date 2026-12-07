@@ -2,8 +2,9 @@
 name: "Firefox product gate"
 
 on:
-  pull_request:
-    branches: [main]
+  # Manual-only: the gate compiles the lock-pinned Runtime (identical across
+  # nearly all PRs) for hours and is cancelled by the next push in ~61% of
+  # runs while remaining a nonrequired shadow check.
   workflow_dispatch:
 
 permissions:
