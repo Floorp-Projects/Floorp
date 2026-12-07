@@ -9,6 +9,14 @@ import sudachiWasmUrl from "@f3liz/sudachi-wasm/pkg/sudachi_wasm_bg.wasm?url";
 type InitSudachi = (input: { module_or_path: string }) => Promise<unknown>;
 const initSudachi = initSudachiUntyped as unknown as InitSudachi;
 
+function resolveSudachiWasmUrl(url: string): string {
+  try {
+    return new URL(url, import.meta.url).href;
+  } catch {
+    return url;
+  }
+}
+
 const SUDACHI_DICTIONARY_URL =
   "https://github.com/f3liz-casa/sudachi.rs/releases/download/v0.1.7/system_core.xdic";
 const SUDACHI_DICTIONARY_SHA256 =
@@ -257,7 +265,9 @@ function ensureSudachiTokenizer(): Promise<boolean> {
 
   tokenizerInitPromise = (async () => {
     try {
-      await initSudachi({ module_or_path: sudachiWasmUrl });
+      await initSudachi({
+        module_or_path: resolveSudachiWasmUrl(sudachiWasmUrl),
+      });
       const dictionaryBytes = await loadDictionaryBytes();
       dictionaryHandle = loadDictionary(dictionaryBytes);
       return true;
