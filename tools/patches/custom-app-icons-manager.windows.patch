@@ -821,21 +821,20 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
     *
     * Intended to be called from StartupOSIntegration once per process, or when
     * we are notified that selectable profiles have been updated.
-@@ -605,29 +888,47 @@ export const CustomIconManager = {
+@@ -605,29 +888,45 @@ export const CustomIconManager = {
      }
  
      if (!Services.prefs.getBoolPref(PREF_ENABLED, false)) {
 -      if (this.currentId) {
 -        await this.revert();
 +      if (
-+        this.currentId ||
++        (this.currentId && gShortcutIconState !== "default") ||
 +        gShortcutIconState === "custom" ||
 +        gShortcutIconState === "mixed"
 +      ) {
 +        await revertIconOperation({ preserveSelection: true });
-+      } else {
++      } else if (gLastAppliedScheme !== null) {
 +        revertRuntimeWindowsIcon();
-+        this.refreshTaskbarButtons();
 +        gLastAppliedScheme = null;
        }
        return;
@@ -844,14 +843,13 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
      let state = await this.getInstallShortcutState();
 +    if (!Services.prefs.getBoolPref(PREF_ENABLED, false)) {
 +      if (
-+        this.currentId ||
++        (this.currentId && gShortcutIconState !== "default") ||
 +        gShortcutIconState === "custom" ||
 +        gShortcutIconState === "mixed"
 +      ) {
 +        await revertIconOperation({ preserveSelection: true });
-+      } else {
++      } else if (gLastAppliedScheme !== null) {
 +        revertRuntimeWindowsIcon();
-+        this.refreshTaskbarButtons();
 +        gLastAppliedScheme = null;
 +      }
 +      return;
@@ -882,7 +880,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
      }
  
      let id = this.currentId;
-@@ -637,32 +938,56 @@ export const CustomIconManager = {
+@@ -637,32 +936,56 @@ export const CustomIconManager = {
      Glean.customIcon.current.set(id || "default");
  
      if (!id) {
@@ -897,12 +895,11 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +        gShortcutIconState === "mixed"
 +      ) {
 +        await revertIconOperation({ preserveSelection: true });
-+      } else {
++      } else if (gLastAppliedScheme !== null) {
 +        // Startup can briefly apply this profile's cached selection before the
-+        // shared Default loads. Always clear that runtime override when the
-+        // reconciled selection is empty, even outside a remote notification.
++        // shared Default loads. Clear that runtime override when it reached
++        // the windows; a still-pending decode revalidates the empty selection.
 +        revertRuntimeWindowsIcon();
-+        this.refreshTaskbarButtons();
 +        gLastAppliedScheme = null;
        }
        return;
@@ -916,9 +913,10 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +      lazy.logConsole.warn(
 +        `Custom icon id not in catalog, preserving saved state: ${id}`
 +      );
-+      revertRuntimeWindowsIcon();
-+      this.refreshTaskbarButtons();
-+      gLastAppliedScheme = null;
++      if (gLastAppliedScheme !== null) {
++        revertRuntimeWindowsIcon();
++        gLastAppliedScheme = null;
++      }
        return;
      }
  
@@ -954,7 +952,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
    },
  
    /**
-@@ -694,17 +1019,46 @@ export const CustomIconManager = {
+@@ -694,17 +1017,46 @@ export const CustomIconManager = {
        AppConstants.MOZ_APP_DISPLAYNAME_DO_NOT_USE + ".lnk"
      );
      let slotTakenByOtherInstall = false;
@@ -1007,7 +1005,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
    /**
     * Create a per-user Start Menu shortcut for this install if required.
     *
-@@ -716,25 +1070,44 @@ export const CustomIconManager = {
+@@ -716,25 +1068,44 @@ export const CustomIconManager = {
     *
     * Intended to run after ensureAppliedOrRevert() has finished.
     *
@@ -1058,7 +1056,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
      }
  
      let governing = governingStartMenuShortcut(state.locations);
-@@ -745,21 +1118,74 @@ export const CustomIconManager = {
+@@ -745,21 +1116,74 @@ export const CustomIconManager = {
          PREF_PER_USER_START_MENU_SHORTCUT_CREATED,
          true
        );
@@ -1136,7 +1134,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
  
      // The installer names shortcuts "${BrandShortName}.lnk"
      // (from MOZ_APP_DISPLAYNAME in defines.nsi.in), so we use the
-@@ -773,12 +1199,15 @@ export const CustomIconManager = {
+@@ -773,12 +1197,15 @@ export const CustomIconManager = {
        "browser-shortcut-description",
      ]);
  
@@ -1153,7 +1151,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
          0,
          lazy.WinTaskbar.defaultGroupId,
          "Programs",
-@@ -788,8 +1217,24 @@ export const CustomIconManager = {
+@@ -788,8 +1215,24 @@ export const CustomIconManager = {
          PREF_PER_USER_START_MENU_SHORTCUT_CREATED,
          true
        );
@@ -1178,7 +1176,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
      }
    },
  
-@@ -817,6 +1262,43 @@ export const CustomIconManager = {
+@@ -817,6 +1260,43 @@ export const CustomIconManager = {
    },
  };
  
