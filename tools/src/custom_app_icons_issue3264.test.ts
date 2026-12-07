@@ -213,8 +213,13 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
-    "!remoteProfileUpdated ||",
-    "startup reconciliation must conservatively retry shortcut writes because partial write state does not survive restart",
+    'PREF_SHORTCUT_WRITE_STATE = "browser.shell.customIcon.shortcutWriteState"',
+    "shortcut write completion must persist across restart so partial writes can be repaired without rewriting every startup",
+  );
+  assertStringIncludes(
+    added,
+    "loadPersistedShortcutIconState();",
+    "startup reconciliation must load the persisted physical shortcut write state",
   );
   assertStringIncludes(
     added,
