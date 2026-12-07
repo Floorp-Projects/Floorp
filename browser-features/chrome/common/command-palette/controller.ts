@@ -62,6 +62,33 @@ function looksLikeUrl(query: string): boolean {
   return false;
 }
 
+function filterStepChoices(
+  query: string,
+  choices: readonly CommandStepChoice[],
+): CommandStepChoice[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [...choices];
+
+  const scored: Array<{ choice: CommandStepChoice; score: number }> = [];
+  for (const choice of choices) {
+    const directMatch = choice.label.toLowerCase().includes(q) ||
+      choice.value.toLowerCase().includes(q) ||
+      (choice.description?.toLowerCase().includes(q) ?? false);
+    const score = fuzzyScore(query, {
+      id: choice.value,
+      label: choice.label,
+      description: choice.description ?? "",
+      category: "step-choice",
+      keywords: [choice.value],
+    });
+    if (directMatch || score > 0) {
+      scored.push({ choice, score: Math.max(score, 1) });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored.map(({ choice }) => choice);
+}
+
 export class CommandPaletteController {
   private eventListenersAttached = false;
   private targetWindow: Window;
@@ -226,39 +253,32 @@ export class CommandPaletteController {
     this.warmReadingsForQuery(query, texts, () => {
       if (this.state.mode() !== "input") return;
       if (this.state.query() !== query) return;
-      this.updateStepChoices(query);
+      this.updateStepChoices(query, false);
     });
   }
 
-  private updateStepChoices(query: string): void {
+  private updateStepChoices(query: string, resetSelection = true): void {
     const baseChoices = this.state.stepChoicesBase();
     if (baseChoices.length === 0) {
       this.state.setFilteredStepChoices([]);
       return;
     }
 
-    const q = query.trim().toLowerCase();
-    if (!q) {
-      this.state.setFilteredStepChoices(baseChoices);
-    } else {
+    if (query.trim()) {
       this.scheduleStepChoiceReadingRefresh(query, baseChoices);
-      const filtered = baseChoices.filter((choice) => {
-        const directMatch = choice.label.toLowerCase().includes(q) ||
-          choice.value.toLowerCase().includes(q) ||
-          (choice.description?.toLowerCase().includes(q) ?? false);
-        if (directMatch) return true;
-
-        return fuzzyScore(query, {
-          id: choice.value,
-          label: choice.label,
-          description: choice.description ?? "",
-          category: "step-choice",
-          keywords: [choice.value],
-        }) > 0;
-      });
-      this.state.setFilteredStepChoices(filtered);
     }
-    this.state.setSelectedChoiceIndex(0);
+    this.state.setFilteredStepChoices(filterStepChoices(query, baseChoices));
+    if (resetSelection) {
+      this.state.setSelectedChoiceIndex(0);
+    } else {
+      const maxIndex = Math.max(
+        this.state.filteredStepChoices().length - 1,
+        0,
+      );
+      this.state.setSelectedChoiceIndex(
+        Math.min(this.state.selectedChoiceIndex(), maxIndex),
+      );
+    }
   }
 
   private handleInputModeKeyDown(event: KeyboardEvent): void {
@@ -779,19 +799,15 @@ export class CommandPaletteController {
         const updatedBase = [...currentBase, ...newChoices];
         this.state.setStepChoicesBase(updatedBase);
 
-        // Re-apply current filter to the expanded list
-        const q = this.state.query().trim().toLowerCase();
-        if (!q) {
-          this.state.setFilteredStepChoices(updatedBase);
-        } else {
-          const filtered = updatedBase.filter(
-            (c) =>
-              c.label.toLowerCase().includes(q) ||
-              c.value.toLowerCase().includes(q) ||
-              (c.description?.toLowerCase().includes(q) ?? false),
-          );
-          this.state.setFilteredStepChoices(filtered);
+        // Re-apply current filter to the expanded list without resetting the
+        // selection position where "load more" was triggered.
+        const query = this.state.query();
+        if (query.trim()) {
+          this.scheduleStepChoiceReadingRefresh(query, updatedBase);
         }
+        this.state.setFilteredStepChoices(
+          filterStepChoices(query, updatedBase),
+        );
 
         // Keep selection at the same position (where "load more" was triggered)
         // Don't reset selectedChoiceIndex — keep it where it was
