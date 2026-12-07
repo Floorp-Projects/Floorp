@@ -97,6 +97,11 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
+    "shortcutCoverageFromPaths",
+    "shortcut replacement at the same path must be detected by content coverage rather than path equality alone",
+  );
+  assertStringIncludes(
+    added,
     "let needsShortcutRepair =",
     "remote reconciliation must decide whether this process's last shortcut write needs repair",
   );
@@ -162,13 +167,14 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
-    'state.locations.has("Desktop")',
-    "shortcut creation must account for existing Desktop shortcuts",
+    "if (!isIconWriteCurrent() || (shortcutIconId && !isWriteCurrent)) {",
+    "standalone custom Start Menu creation must leave an incomplete repair marker, while an enclosing batch retains ownership for its final outcome",
   );
-  assertStringIncludes(
-    added,
-    'state.locations.has("Taskbar")',
-    "shortcut creation must account for existing taskbar pins",
+  assert(
+    !added.includes(
+      '(gShortcutIconState === "unknown" && state?.paths.length)',
+    ),
+    "default startup without a Floorp write record must not rewrite shortcuts users customized through Windows",
   );
   assertStringIncludes(
     added,
