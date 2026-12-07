@@ -223,6 +223,11 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
+    "let isPreparationCurrent = () =>",
+    "explicit selection persistence must wait until image preparation succeeds and must not overwrite a superseded selection",
+  );
+  assertStringIncludes(
+    added,
     "let isIconWriteCurrent = () =>",
     "shortcut creation must validate the prepared icon rather than only the state captured before discovery",
   );
