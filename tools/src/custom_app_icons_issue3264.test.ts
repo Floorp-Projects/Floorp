@@ -20,7 +20,7 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
     "the shortcut-unavailable path must not recreate the persisted false state",
   );
   assertStringIncludes(added, "async revert({ preserveSelection = false } = {})");
-  assertStringIncludes(added, "await this.revert({ preserveSelection: true });");
+  assertStringIncludes(added, "await revertIconOperation({ preserveSelection: true });");
   assertStringIncludes(
     added,
     "preserving custom icon state",
@@ -35,6 +35,16 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
     added,
     "Services.prefs.getBoolPref(PREF_ENABLED, false)",
     "runtime window observers must respect the explicit disabled state",
+  );
+  assertStringIncludes(
+    added,
+    "enqueueIconOperation",
+    "apply/revert/reconcile operations must be serialized against rapid toggles",
+  );
+  assertStringIncludes(
+    added,
+    "const revertIconOperation = CustomIconManager.revert.bind(CustomIconManager);",
+    "the internal disabled-state revert must use the bound unqueued operation",
   );
 });
 
@@ -55,6 +65,16 @@ Deno.test("issue 3264 browser icon UI keeps an explicit recovery path", async ()
     added,
     "lazy.CustomIconManager.revert({ preserveSelection: true })",
     "turning the feature off must not erase the saved icon selection",
+  );
+  assertStringIncludes(
+    added,
+    "lazy.CustomIconManager.apply(id)",
+    "turning the feature back on must rewrite shortcuts as well as runtime windows",
+  );
+  assertStringIncludes(
+    added,
+    "gShortcutOverrideUnavailable",
+    "shortcut warning visibility must be a resolved boolean rather than a Promise",
   );
 });
 
@@ -89,11 +109,15 @@ function createSharedPrefsDb(path: string): DatabaseSync {
   return db;
 }
 
-function setDBPref(db: DatabaseSync, name: string, value: string | number): void {
+function setDBPref(db: DatabaseSync, name: string, value: string | number | boolean): void {
   db.prepare(
     "INSERT INTO SharedPrefs(id, name, value, isBoolean) VALUES (NULL, :name, :value, :isBoolean) " +
       "ON CONFLICT(name) DO UPDATE SET value=excluded.value, isBoolean=excluded.isBoolean;",
-  ).run({ name, value, isBoolean: typeof value === "boolean" ? 1 : 0 });
+  ).run({
+    name,
+    value: typeof value === "boolean" ? Number(value) : value,
+    isBoolean: typeof value === "boolean" ? 1 : 0,
+  });
 }
 
 function markDBPrefDeleted(db: DatabaseSync, name: string): void {
@@ -117,36 +141,40 @@ Deno.test("shared-pref SQLite fixture preserves explicit re-enable and rollback 
       // The 12.20.x failure mode persisted a boolean false row. Reopening the
       // database must still see it; this is why editing prefs.js alone did not
       // repair affected selectable-profile groups.
-      setDBPref(db, pref, 0);
+      setDBPref(db, pref, false);
       db.close();
     }
     {
       const db = new DatabaseSync(path);
       assertEquals(getSharedPref(db, pref)?.value, 0);
+      assertEquals(getSharedPref(db, pref)?.isBoolean, 1);
 
       // An interrupted explicit repair must not be treated as complete.
       db.exec("BEGIN");
-      setDBPref(db, pref, 1);
+      setDBPref(db, pref, true);
       db.exec("ROLLBACK");
       assertEquals(getSharedPref(db, pref)?.value, 0);
 
       // The committed explicit re-enable is the durable recovery state.
       db.exec("BEGIN");
-      setDBPref(db, pref, 1);
+      setDBPref(db, pref, true);
       db.exec("COMMIT");
       assertEquals(getSharedPref(db, pref)?.value, 1);
+      assertEquals(getSharedPref(db, pref)?.isBoolean, 1);
       db.close();
     }
     {
       const db = new DatabaseSync(path);
       assertEquals(getSharedPref(db, pref)?.value, 1);
+      assertEquals(getSharedPref(db, pref)?.isBoolean, 1);
 
       // The shared-pref deletion sentinel is a tombstone, not row removal. A
       // permanent shared pref can be written again later without losing the row.
       markDBPrefDeleted(db, pref);
       assertEquals(getSharedPref(db, pref)?.value, null);
-      setDBPref(db, pref, 1);
+      setDBPref(db, pref, true);
       assertEquals(getSharedPref(db, pref)?.value, 1);
+      assertEquals(getSharedPref(db, pref)?.isBoolean, 1);
       db.close();
     }
   } finally {
