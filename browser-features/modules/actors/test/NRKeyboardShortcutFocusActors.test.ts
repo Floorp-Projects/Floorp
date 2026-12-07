@@ -38,28 +38,6 @@ function testChildRecognizesInputTextareaAndContenteditable(): void {
   }
 }
 
-function testChildIgnoresNonTextInputs(): void {
-  const doc = requireDocument();
-  for (const type of ["checkbox", "radio", "button", "submit", "range"]) {
-    const input = doc.createElement("input");
-    input.type = type;
-    assertEquals(
-      isKeyboardShortcutEditableTarget(input, "off"),
-      false,
-      `input type=${type} cannot take typed text`,
-    );
-  }
-  for (const type of ["search", "email", "password", "url", "number"]) {
-    const input = doc.createElement("input");
-    input.type = type;
-    assertEquals(
-      isKeyboardShortcutEditableTarget(input, "off"),
-      true,
-      `input type=${type} takes typed text`,
-    );
-  }
-}
-
 function testContenteditableFalseStopsInheritance(): void {
   const doc = requireDocument();
   const editable = doc.createElement("div");
@@ -142,10 +120,6 @@ export async function runAllTests(): Promise<void> {
     {
       name: "child recognizes input textarea and contenteditable",
       fn: testChildRecognizesInputTextareaAndContenteditable,
-    },
-    {
-      name: "child ignores non-text inputs",
-      fn: testChildIgnoresNonTextInputs,
     },
     {
       name: "contenteditable false stops inheritance",

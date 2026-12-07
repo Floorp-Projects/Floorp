@@ -8,8 +8,8 @@ import {
 } from "../../../test/utils/test_harness.ts";
 import { KeyboardShortcutController } from "../controller.ts";
 import {
+  isBarePrintableKeyEvent,
   isChromeEditableFocused,
-  isTextKeyEvent,
   type KeyboardShortcutFocusStoreReader,
 } from "../editable-focus.ts";
 import {
@@ -75,15 +75,10 @@ function applyShortcut(key: string, modifiers: Modifiers): void {
 
 function createFocusElement(
   localName: string,
-  options: {
-    contentEditable?: boolean;
-    chromeHost?: boolean;
-    type?: string;
-  } = {},
+  options: { contentEditable?: boolean; chromeHost?: boolean } = {},
 ): FocusElement {
   const element = {
     localName,
-    type: options.type,
     isContentEditable: options.contentEditable ?? false,
     closest: () => options.chromeHost ? element : null,
   };
@@ -137,14 +132,14 @@ function predicateEvent(
   } as KeyboardEvent;
 }
 
-function testTextKeyPredicateIsExact(): void {
+function testBarePrintablePredicateIsExact(): void {
   assertEquals(
-    isTextKeyEvent(predicateEvent()),
+    isBarePrintableKeyEvent(predicateEvent()),
     true,
     "a single unmodified printable key should be guarded",
   );
   assertEquals(
-    isTextKeyEvent(predicateEvent({ key: "?", shiftKey: true })),
+    isBarePrintableKeyEvent(predicateEvent({ key: "?", shiftKey: true })),
     true,
     "a shifted printable key types text and should be guarded",
   );
@@ -159,9 +154,9 @@ function testTextKeyPredicateIsExact(): void {
     ]
   ) {
     assertEquals(
-      isTextKeyEvent(event),
+      isBarePrintableKeyEvent(event),
       false,
-      "modified chords, non-printable, composing, and AltGraph events stay active",
+      "non-bare, non-printable, composing, and AltGraph events stay active",
     );
   }
 }
@@ -182,13 +177,6 @@ function testChromeEditableCoverage(): void {
       `${name} focus should be recognized as chrome editable`,
     );
   }
-  assertEquals(
-    isChromeEditableFocused(
-      createFakeWindow(createFocusElement("input", { type: "checkbox" })),
-    ),
-    false,
-    "a chrome checkbox should not be guarded",
-  );
   assertEquals(
     isChromeEditableFocused(createFakeWindow(createFocusElement("button"))),
     false,
@@ -227,50 +215,6 @@ function testRemoteInputSuppressesBarePrintableShortcut(): void {
       event.defaultPrevented,
       false,
       "remote editable state should suppress a bare printable shortcut",
-    );
-    controller.destroy();
-  });
-}
-
-function testRemoteInputSuppressesShiftedPrintableShortcut(): void {
-  withPrefs(() => {
-    applyShortcut("Slash", modifiers({ shift: true }));
-    const browser = createFocusElement("browser");
-    const win = createFakeWindow(browser);
-    const store: KeyboardShortcutFocusStoreReader = {
-      isEditableFocused: (candidate) => candidate === browser,
-    };
-    const controller = new KeyboardShortcutController(win, store);
-    const event = dispatchKey(win, {
-      key: "?",
-      code: "Slash",
-      shiftKey: true,
-    });
-    assertEquals(
-      event.defaultPrevented,
-      false,
-      'Shift+/ should type "?" in remote editable content',
-    );
-    controller.destroy();
-  });
-}
-
-function testCheckboxKeepsShiftedShortcut(): void {
-  withPrefs(() => {
-    applyShortcut("Slash", modifiers({ shift: true }));
-    const win = createFakeWindow(
-      createFocusElement("input", { type: "checkbox" }),
-    );
-    const controller = new KeyboardShortcutController(win);
-    const event = dispatchKey(win, {
-      key: "?",
-      code: "Slash",
-      shiftKey: true,
-    });
-    assertEquals(
-      event.defaultPrevented,
-      true,
-      "a focused checkbox cannot type, so Shift+/ should still run",
     );
     controller.destroy();
   });
@@ -356,14 +300,14 @@ function testNonPrintableCommandRemainsActiveWhileRemoteTyping(): void {
 function testUnicodePrintableKeys(): void {
   for (const key of ["😀", "ḍ\u0307", "👩‍💻", "\u0307", " "]) {
     assertEquals(
-      isTextKeyEvent(predicateEvent({ key })),
+      isBarePrintableKeyEvent(predicateEvent({ key })),
       true,
       `text key ${key} must be protected`,
     );
   }
   for (const key of ["", "Enter", "ArrowLeft", "F1", "\n", "\u007f"]) {
     assertEquals(
-      isTextKeyEvent(predicateEvent({ key })),
+      isBarePrintableKeyEvent(predicateEvent({ key })),
       false,
       `non-text key ${key} is not a text shortcut`,
     );
@@ -377,8 +321,8 @@ export async function runAllTests(): Promise<void> {
       fn: testUnicodePrintableKeys,
     },
     {
-      name: "text key predicate is exact",
-      fn: testTextKeyPredicateIsExact,
+      name: "bare printable predicate is exact",
+      fn: testBarePrintablePredicateIsExact,
     },
     { name: "chrome editable coverage", fn: testChromeEditableCoverage },
     {
@@ -388,14 +332,6 @@ export async function runAllTests(): Promise<void> {
     {
       name: "remote input suppresses bare printable shortcut",
       fn: testRemoteInputSuppressesBarePrintableShortcut,
-    },
-    {
-      name: "remote input suppresses shifted printable shortcut",
-      fn: testRemoteInputSuppressesShiftedPrintableShortcut,
-    },
-    {
-      name: "checkbox keeps shifted shortcut",
-      fn: testCheckboxKeepsShiftedShortcut,
     },
     {
       name: "missing remote state preserves behavior",

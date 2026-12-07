@@ -3,8 +3,6 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this file,
  * You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { isTextEntryElement } from "#modules/common/keyboard-shortcut-text-entry.ts";
-
 export interface KeyboardShortcutFocusStoreReader {
   isEditableFocused(browser: object): boolean;
 }
@@ -26,10 +24,10 @@ export function isPrintableKeyValue(key: string): boolean {
 
 /**
  * Identify text input for the editable typing guard. Shift only changes the
- * typed character (capitals, "?", "!", ...), so Shift+key is text as well.
+ * typed character, so Shift+key counts as text too.
  * Matching still uses KeyboardEvent.code in the controller.
  */
-export function isTextKeyEvent(event: KeyboardEvent): boolean {
+export function isBarePrintableKeyEvent(event: KeyboardEvent): boolean {
   return isPrintableKeyValue(event.key) &&
     !event.altKey &&
     !event.ctrlKey &&
@@ -47,7 +45,7 @@ export function isChromeEditableFocused(win: Window): boolean {
 
   const localName = element.localName?.toLowerCase() ?? "";
   if (localName === "input" || localName === "textarea") {
-    return isTextEntryElement(element);
+    return true;
   }
   if (element.isContentEditable === true) {
     return true;

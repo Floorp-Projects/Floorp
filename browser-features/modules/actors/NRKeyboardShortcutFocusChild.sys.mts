@@ -7,7 +7,6 @@ import {
   NR_KEYBOARD_SHORTCUT_FOCUS_MESSAGE,
   type NRKeyboardShortcutFocusUpdate,
 } from "../common/NRKeyboardShortcutFocusTypes.ts";
-import { isTextEntryElement } from "../common/keyboard-shortcut-text-entry.ts";
 
 type EditableElement = Element & {
   isContentEditable?: boolean;
@@ -24,7 +23,7 @@ export function isKeyboardShortcutEditableTarget(
   const element = target as EditableElement | null;
   const localName = element?.localName?.toLowerCase() ?? "";
   if (localName === "input" || localName === "textarea") {
-    return element !== null && isTextEntryElement(element);
+    return true;
   }
   if (element?.isContentEditable === true) {
     return true;
