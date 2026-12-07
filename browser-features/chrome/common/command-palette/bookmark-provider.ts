@@ -44,15 +44,59 @@ function toUrlString(url: UrlLike | null): string {
   return String(url);
 }
 
-function createBookmarkCommand(title: string, url: string): PaletteCommand {
+function uniqueStrings(values: readonly string[]): string[] {
+  return [...new Set(values.filter((value) => value.length > 0))];
+}
+
+function createBookmarkCommand(
+  title: string,
+  url: string,
+  aliases: readonly string[] = [],
+): PaletteCommand {
   return {
     id: `${BOOKMARK_COMMAND_PREFIX}${encodeURIComponent(url)}`,
     label: title || url,
     description: url,
     category: "bookmark-suggestions",
-    keywords: [url, title].filter((keyword): keyword is string => !!keyword),
+    keywords: uniqueStrings([url, title, ...aliases]),
     fn: (win) => navigateToUrl(win, url),
   };
+}
+
+interface BookmarkTitlesForUrl {
+  url: string;
+  title: string;
+  aliases: Set<string>;
+}
+
+function addBookmarkTitle(
+  entries: Map<string, BookmarkTitlesForUrl>,
+  url: string,
+  title: string,
+  maxEntries: number,
+): boolean {
+  let entry = entries.get(url);
+  if (!entry) {
+    if (entries.size >= maxEntries) return false;
+    entry = { url, title: title || url, aliases: new Set<string>() };
+    entries.set(url, entry);
+  }
+  if (title) entry.aliases.add(title);
+  return true;
+}
+
+function commandsFromBookmarkEntries(
+  entries: Map<string, BookmarkTitlesForUrl>,
+  limit: number,
+): PaletteCommand[] {
+  const commands: PaletteCommand[] = [];
+  for (const entry of entries.values()) {
+    commands.push(
+      createBookmarkCommand(entry.title, entry.url, [...entry.aliases]),
+    );
+    if (commands.length >= limit) break;
+  }
+  return commands;
 }
 
 function commandsFromBookmarkItems(
@@ -60,35 +104,39 @@ function commandsFromBookmarkItems(
   limit: number,
   typeBookmark: number,
 ): PaletteCommand[] {
-  const seenUrls = new Set<string>();
-  const commands: PaletteCommand[] = [];
+  const entries = new Map<string, BookmarkTitlesForUrl>();
 
   for (const item of items) {
     if (item.type !== typeBookmark) continue;
     const urlString = toUrlString(item.url);
-    if (!urlString || seenUrls.has(urlString)) continue;
-    seenUrls.add(urlString);
-
-    commands.push(createBookmarkCommand(item.title || urlString, urlString));
-    if (commands.length >= limit) break;
+    if (!urlString) continue;
+    addBookmarkTitle(
+      entries,
+      urlString,
+      item.title || "",
+      Number.MAX_SAFE_INTEGER,
+    );
   }
-  return commands;
+  return commandsFromBookmarkEntries(entries, limit);
 }
 
-function flattenBookmarkTree(
+function collectBookmarkTreeTitles(
   node: BookmarkTreeNode,
-  commands: PaletteCommand[],
-  seenUrls: Set<string>,
+  entries: Map<string, BookmarkTitlesForUrl>,
 ): void {
-  if (commands.length >= MAX_BOOKMARK_READING_CANDIDATES) return;
+  if (entries.size >= MAX_BOOKMARK_READING_CANDIDATES) return;
 
-  if (node.uri && !seenUrls.has(node.uri)) {
-    seenUrls.add(node.uri);
-    commands.push(createBookmarkCommand(node.title || node.uri, node.uri));
+  if (node.uri) {
+    addBookmarkTitle(
+      entries,
+      node.uri,
+      node.title || "",
+      MAX_BOOKMARK_READING_CANDIDATES,
+    );
   }
   for (const child of node.children ?? []) {
-    flattenBookmarkTree(child, commands, seenUrls);
-    if (commands.length >= MAX_BOOKMARK_READING_CANDIDATES) return;
+    collectBookmarkTreeTitles(child, entries);
+    if (entries.size >= MAX_BOOKMARK_READING_CANDIDATES) return;
   }
 }
 
@@ -114,8 +162,12 @@ async function loadBookmarkReadingCandidates(
   );
   if (!tree) return [];
 
-  const commands: PaletteCommand[] = [];
-  flattenBookmarkTree(tree, commands, new Set<string>());
+  const entries = new Map<string, BookmarkTitlesForUrl>();
+  collectBookmarkTreeTitles(tree, entries);
+  const commands = commandsFromBookmarkEntries(
+    entries,
+    MAX_BOOKMARK_READING_CANDIDATES,
+  );
   bookmarkReadingCandidatesCache = { createdAt: now, commands };
   return commands;
 }
@@ -123,7 +175,15 @@ async function loadBookmarkReadingCandidates(
 function mergeCommands(commands: readonly PaletteCommand[]): PaletteCommand[] {
   const merged = new Map<string, PaletteCommand>();
   for (const command of commands) {
-    if (!merged.has(command.id)) merged.set(command.id, command);
+    const existing = merged.get(command.id);
+    if (!existing) {
+      merged.set(command.id, { ...command, keywords: [...command.keywords] });
+      continue;
+    }
+    merged.set(command.id, {
+      ...existing,
+      keywords: uniqueStrings([...existing.keywords, ...command.keywords]),
+    });
   }
   return [...merged.values()];
 }
