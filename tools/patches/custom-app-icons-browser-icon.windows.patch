@@ -148,7 +148,7 @@ diff --git a/browser/chrome/browser/content/browser/preferences/config/browser-i
  
  // Tracks the icon pref so the pickers re-render when the active icon changes
  // (including from another window or the startup reconcile).
-@@ -222,81 +124,74 @@ Preferences.addSetting({
+@@ -222,81 +124,79 @@ Preferences.addSetting({
    pref: PREF_ICON_ID,
  });
  
@@ -190,9 +190,14 @@ diff --git a/browser/chrome/browser/content/browser/preferences/config/browser-i
 +// from being overridden. This is intentionally not persisted as a pref state.
 +let gShortcutOverrideUnavailable = false;
 +let gShortcutWarningEmitChange = null;
++let gShortcutOverrideProbe = 0;
 +function refreshShortcutOverrideUnavailable() {
++  let probe = ++gShortcutOverrideProbe;
 +  lazy.CustomIconManager.isTaskbarOverrideUnavailable()
 +    .then(unavailable => {
++      if (probe !== gShortcutOverrideProbe) {
++        return;
++      }
 +      gShortcutOverrideUnavailable = unavailable;
 +      gShortcutWarningEmitChange?.();
 +    })
@@ -284,7 +289,7 @@ diff --git a/browser/chrome/browser/content/browser/preferences/config/browser-i
    },
  });
  
-@@ -306,56 +201,21 @@ SettingGroupManager.registerGroups({
+@@ -306,56 +206,21 @@ SettingGroupManager.registerGroups({
      headingLevel: 2,
      items: [
        {

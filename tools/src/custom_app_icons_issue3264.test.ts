@@ -76,6 +76,16 @@ Deno.test("issue 3264 browser icon UI keeps an explicit recovery path", async ()
     "gShortcutOverrideUnavailable",
     "shortcut warning visibility must be a resolved boolean rather than a Promise",
   );
+  assertStringIncludes(
+    added,
+    "refreshShortcutOverrideUnavailable();",
+    "enabling the feature must refresh the shortcut warning rather than waiting for a pane reload",
+  );
+  assertStringIncludes(
+    added,
+    "gShortcutOverrideProbe",
+    "overlapping shortcut probes must not allow stale results to win",
+  );
 });
 
 Deno.test("issue 3264 appearance entry distinguishes unlocked false from administrative disablement", async () => {
