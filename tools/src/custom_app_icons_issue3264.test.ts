@@ -176,6 +176,31 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
     "return { updated: 0, failed: 1 };",
     "enumeration failure must be retryable unlike a successful empty enumeration",
   );
+  assertStringIncludes(
+    added,
+    "let creationIncomplete = await maybeCreatePerUserStartMenuShortcutOperation({",
+    "apply must observe whether required Start Menu creation completed",
+  );
+  assertStringIncludes(
+    added,
+    "recordShortcutWrite(id, writeResult, creationIncomplete);",
+    "creation failure must not be masked by a successful write to another shortcut",
+  );
+  assertStringIncludes(
+    added,
+    "if (customIconPreparationFailed) {",
+    "a transient custom ICO failure must not create a Default Start Menu shortcut",
+  );
+  assertStringIncludes(
+    added,
+    "creation will be retried",
+    "custom ICO preparation failure must leave creation retryable",
+  );
+  assertStringIncludes(
+    added,
+    "if (isRevertCurrent()) {",
+    "a stale automatic Default operation must not reset newer live window state",
+  );
 });
 
 Deno.test("issue 3264 browser icon UI keeps an explicit recovery path", async () => {
