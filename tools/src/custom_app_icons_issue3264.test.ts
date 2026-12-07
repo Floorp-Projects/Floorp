@@ -158,7 +158,7 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
-    '!isWriteCurrent() ||',
+    '!isIconWriteCurrent() ||',
     "a shortcut created before a newer synced state arrives must remain incomplete/repairable",
   );
   assertStringIncludes(
@@ -200,6 +200,21 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
     added,
     "if (isRevertCurrent()) {",
     "a stale automatic Default operation must not reset newer live window state",
+  );
+  assertStringIncludes(
+    added,
+    "!Services.prefs.getBoolPref(PREF_ENABLED, false) ||",
+    "automatic preservation reverts must remain valid for disabled/default states but stale for enabled custom selections",
+  );
+  assertStringIncludes(
+    added,
+    "let missingRequiredStartMenu =",
+    "reconciliation must repair a required Start Menu shadow even when process-local shortcut state is unknown",
+  );
+  assertStringIncludes(
+    added,
+    "let isIconWriteCurrent = () =>",
+    "shortcut creation must validate the prepared icon rather than only the state captured before discovery",
   );
 });
 
