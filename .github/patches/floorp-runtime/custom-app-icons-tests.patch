@@ -378,7 +378,7 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
  const lazy = {};
  ChromeUtils.defineESModuleGetters(lazy, {
    SelectableProfileService:
-@@ -48,26 +42,32 @@ const PREF_ICON_ID = "browser.shell.customIcon.id";
+@@ -48,26 +42,33 @@ const PREF_ICON_ID = "browser.shell.customIcon.id";
  const PREF_ENABLED = "browser.shell.customIcon.enabled";
  const PREF_PER_USER_START_MENU_SHORTCUT_CREATED =
    "browser.shell.customIcon.perUserStartMenuShortcutCreated";
@@ -406,6 +406,7 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
 +  remoteReconcile: "floorpFloor",
 +  shortcutUnavailable: "floorpHello",
 +  partial: "floorpMetal",
++  startupDefault: "floorpMidnight",
 +};
  
 -const TEST_SHORTCUTS = [DESKTOP_ENTRY, COMMON_PROGRAMS_ENTRY];
@@ -424,7 +425,7 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
  function skipOnMsix() {
    return { skip_if: () => ON_MSIX };
  }
-@@ -76,9 +76,6 @@ function exePath() {
+@@ -76,9 +77,6 @@ function exePath() {
    return Services.dirsvc.get("XREExeF", Ci.nsIFile).path;
  }
  
@@ -434,7 +435,7 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
  async function withFakeProgramsDir(callback) {
    let dir = do_get_tempdir().clone();
    dir.append("fake-programs");
-@@ -86,7 +83,7 @@ async function withFakeProgramsDir(callback) {
+@@ -86,7 +84,7 @@ async function withFakeProgramsDir(callback) {
    try {
      Services.dirsvc.undefine("Progs");
    } catch (ex) {
@@ -443,7 +444,7 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
    }
    Services.dirsvc.set("Progs", dir);
    try {
-@@ -97,14 +94,14 @@ async function withFakeProgramsDir(callback) {
+@@ -97,14 +95,14 @@ async function withFakeProgramsDir(callback) {
    }
  }
  
@@ -460,7 +461,7 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
    QueryInterface: ChromeUtils.generateQI([Ci.nsIWinTaskbar]),
    setAllWindowIcons: sinon.stub(),
    refreshTaskbarButtons: sinon.stub(),
-@@ -113,26 +110,77 @@ let winTaskbarMock = {
+@@ -113,26 +111,77 @@ let winTaskbarMock = {
    },
  };
  
@@ -552,7 +553,7 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
    shellServiceMock.enumerateInstallShortcuts.reset();
    shellServiceMock.enumerateInstallShortcuts.resolves(TEST_SHORTCUTS.slice());
    shellServiceMock.setShortcutsIcon.reset();
-@@ -141,1141 +189,1016 @@ function resetMocks() {
+@@ -141,1141 +190,1016 @@ function resetMocks() {
    shellServiceMock.createShortcut.resolves();
    winTaskbarMock.setAllWindowIcons.reset();
    winTaskbarMock.refreshTaskbarButtons.reset();
@@ -1353,7 +1354,7 @@ diff --git a/browser/components/shell/test/unit/test_customIconManager.js b/brow
 +  async function test_startup_default_clears_cached_runtime_icon() {
      resetMocks();
 -
-+    Services.prefs.setStringPref(PREF_ICON_ID, IDS.earlyStartup);
++    Services.prefs.setStringPref(PREF_ICON_ID, IDS.startupDefault);
 +    CustomIconManager.applyRuntimeOverrideForStartup();
 +    await TestUtils.waitForCondition(
 +      () => decodeImageStub.calledOnce,
