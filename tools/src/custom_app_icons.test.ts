@@ -13,6 +13,14 @@ const PATCH_PAIRS = [
       "browser/chrome/browser/content/browser/preferences/config/browser-icon.mjs",
   },
   {
+    name: "appearance entry",
+    sourcePatch: "custom-app-icons-appearance.patch",
+    runtimePatch: "custom-app-icons-appearance.windows.patch",
+    sourcePath: "browser/components/preferences/config/appearance.mjs",
+    runtimePath:
+      "browser/chrome/browser/content/browser/preferences/config/appearance.mjs",
+  },
+  {
     name: "localization",
     sourcePatch: "custom-app-icons-l10n.patch",
     runtimePatch: "custom-app-icons-l10n.windows.patch",

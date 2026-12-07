@@ -1,0 +1,24 @@
+diff --git a/browser/chrome/browser/content/browser/preferences/config/appearance.mjs b/browser/chrome/browser/content/browser/preferences/config/appearance.mjs
+--- a/browser/chrome/browser/content/browser/preferences/config/appearance.mjs
++++ b/browser/chrome/browser/content/browser/preferences/config/appearance.mjs
+@@ -45,12 +45,17 @@ function isAutoTouchModeAvailable() {
+   );
+ }
+ 
+-// The custom browser-icon picker is gated behind a feature pref, is
+-// Windows-only, and is not yet offered on MSIX builds.
++// The custom browser-icon picker is Windows-only and is not yet offered on
++// MSIX builds. Do not hide the recovery path merely because the shared enabled
++// pref is false; only a locked false value is treated as an administrative
++// decision and keeps the section hidden.
+ function isBrowserIconAvailable() {
+   return (
+     isWindows &&
+-    Services.prefs.getBoolPref("browser.shell.customIcon.enabled", false) &&
++    !(
++      Services.prefs.prefIsLocked("browser.shell.customIcon.enabled") &&
++      !Services.prefs.getBoolPref("browser.shell.customIcon.enabled", false)
++    ) &&
+     !Services.sysinfo.getProperty("hasWinPackageId")
+   );
+ }

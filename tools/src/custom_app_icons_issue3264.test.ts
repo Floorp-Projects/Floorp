@@ -1,0 +1,155 @@
+import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import { DatabaseSync } from "node:sqlite";
+
+const MANAGER_PATCH = ".github/patches/floorp-runtime/custom-app-icons-manager.patch";
+const BROWSER_ICON_PATCH = ".github/patches/floorp-runtime/custom-app-icons-browser-icon.patch";
+const APPEARANCE_PATCH = ".github/patches/floorp-runtime/custom-app-icons-appearance.patch";
+
+async function addedLines(path: string): Promise<string> {
+  return (await Deno.readTextFile(path))
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith("+") && !line.startsWith("+++"))
+    .join("\n");
+}
+
+Deno.test("issue 3264 manager patch preserves selection and never auto-persists disabled", async () => {
+  const added = await addedLines(MANAGER_PATCH);
+
+  assert(
+    !added.includes("Services.prefs.setBoolPref(PREF_ENABLED, false);"),
+    "the shortcut-unavailable path must not recreate the persisted false state",
+  );
+  assertStringIncludes(added, "async revert({ preserveSelection = false } = {})");
+  assertStringIncludes(added, "await this.revert({ preserveSelection: true });");
+  assertStringIncludes(
+    added,
+    "preserving custom icon state",
+    "temporary shortcut unavailability must be non-destructive",
+  );
+  assertStringIncludes(
+    added,
+    "preserving saved state",
+    "unknown catalog ids must survive rollback or older-build use",
+  );
+  assertStringIncludes(
+    added,
+    "Services.prefs.getBoolPref(PREF_ENABLED, false)",
+    "runtime window observers must respect the explicit disabled state",
+  );
+});
+
+Deno.test("issue 3264 browser icon UI keeps an explicit recovery path", async () => {
+  const added = await addedLines(BROWSER_ICON_PATCH);
+
+  assertStringIncludes(added, 'const PREF_ENABLED = "browser.shell.customIcon.enabled";');
+  assertStringIncludes(added, '{ id: PREF_ENABLED, type: "bool" }');
+  assertStringIncludes(added, 'id: "customIconEnabled"');
+  assertStringIncludes(added, 'control: "moz-toggle"');
+  assertStringIncludes(added, 'id: "customIconShortcutWarning"');
+  assertStringIncludes(added, "lazy.CustomIconManager.isTaskbarOverrideUnavailable()");
+  assertStringIncludes(added, "onUserChange(val)");
+  assertStringIncludes(added, "Services.prefs.setBoolPref(PREF_ENABLED, true);");
+  assertStringIncludes(added, 'deps: ["customIconIdPref", "customIconEnabled"]');
+  assertStringIncludes(added, "option.disabled = !customIconEnabled.value;");
+  assertStringIncludes(
+    added,
+    "lazy.CustomIconManager.revert({ preserveSelection: true })",
+    "turning the feature off must not erase the saved icon selection",
+  );
+});
+
+Deno.test("issue 3264 appearance entry distinguishes unlocked false from administrative disablement", async () => {
+  const added = await addedLines(APPEARANCE_PATCH);
+
+  assertStringIncludes(added, 'Services.prefs.prefIsLocked("browser.shell.customIcon.enabled")');
+  assertStringIncludes(added, '!Services.prefs.getBoolPref("browser.shell.customIcon.enabled", false)');
+  assert(
+    !added.includes('Services.prefs.getBoolPref("browser.shell.customIcon.enabled", false) &&'),
+    "an unlocked false value must not hide the recovery UI",
+  );
+});
+
+type SharedPrefRow = {
+  name: string;
+  value: string | number | null;
+  isBoolean: number;
+};
+
+function createSharedPrefsDb(path: string): DatabaseSync {
+  const db = new DatabaseSync(path);
+  db.exec(`
+    CREATE TABLE SharedPrefs (
+      id        INTEGER NOT NULL,
+      name      TEXT NOT NULL UNIQUE,
+      value     BLOB,
+      isBoolean INTEGER,
+      PRIMARY KEY(id)
+    );
+  `);
+  return db;
+}
+
+function setDBPref(db: DatabaseSync, name: string, value: string | number): void {
+  db.prepare(
+    "INSERT INTO SharedPrefs(id, name, value, isBoolean) VALUES (NULL, :name, :value, :isBoolean) " +
+      "ON CONFLICT(name) DO UPDATE SET value=excluded.value, isBoolean=excluded.isBoolean;",
+  ).run({ name, value, isBoolean: typeof value === "boolean" ? 1 : 0 });
+}
+
+function markDBPrefDeleted(db: DatabaseSync, name: string): void {
+  db.prepare("UPDATE SharedPrefs SET value=NULL, isBoolean=FALSE WHERE name=:name;").run({ name });
+}
+
+function getSharedPref(db: DatabaseSync, name: string): SharedPrefRow | undefined {
+  return db.prepare("SELECT name, value, isBoolean FROM SharedPrefs WHERE name=:name;").get({ name }) as
+    | SharedPrefRow
+    | undefined;
+}
+
+Deno.test("shared-pref SQLite fixture preserves explicit re-enable and rollback semantics", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "floorp-issue3264-sharedprefs-" });
+  const path = `${dir}/group.sqlite`;
+  const pref = "browser.shell.customIcon.enabled";
+
+  try {
+    {
+      const db = createSharedPrefsDb(path);
+      // The 12.20.x failure mode persisted a boolean false row. Reopening the
+      // database must still see it; this is why editing prefs.js alone did not
+      // repair affected selectable-profile groups.
+      setDBPref(db, pref, 0);
+      db.close();
+    }
+    {
+      const db = new DatabaseSync(path);
+      assertEquals(getSharedPref(db, pref)?.value, 0);
+
+      // An interrupted explicit repair must not be treated as complete.
+      db.exec("BEGIN");
+      setDBPref(db, pref, 1);
+      db.exec("ROLLBACK");
+      assertEquals(getSharedPref(db, pref)?.value, 0);
+
+      // The committed explicit re-enable is the durable recovery state.
+      db.exec("BEGIN");
+      setDBPref(db, pref, 1);
+      db.exec("COMMIT");
+      assertEquals(getSharedPref(db, pref)?.value, 1);
+      db.close();
+    }
+    {
+      const db = new DatabaseSync(path);
+      assertEquals(getSharedPref(db, pref)?.value, 1);
+
+      // The shared-pref deletion sentinel is a tombstone, not row removal. A
+      // permanent shared pref can be written again later without losing the row.
+      markDBPrefDeleted(db, pref);
+      assertEquals(getSharedPref(db, pref)?.value, null);
+      setDBPref(db, pref, 1);
+      assertEquals(getSharedPref(db, pref)?.value, 1);
+      db.close();
+    }
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
