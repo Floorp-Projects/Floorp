@@ -104,7 +104,8 @@ export async function searchHistory(
     );
     const merged = mergeCommands([...directResults, ...readingCandidates]);
     await warmJapaneseReadings(collectReadingTexts(merged));
-    return fuzzySearch(query, merged, limit);
+    const readingMatches = fuzzySearch(query, readingCandidates, limit);
+    return mergeCommands([...directResults, ...readingMatches]).slice(0, limit);
   } catch (e) {
     console.error("[command-palette] History search failed", e);
     return [];

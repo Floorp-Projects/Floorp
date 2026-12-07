@@ -176,7 +176,11 @@ export async function searchBookmarks(
       );
       const merged = mergeCommands([...directResults, ...readingCandidates]);
       await warmJapaneseReadings(collectReadingTexts(merged));
-      return fuzzySearch(query, merged, limit);
+      const readingMatches = fuzzySearch(query, readingCandidates, limit);
+      return mergeCommands([...directResults, ...readingMatches]).slice(
+        0,
+        limit,
+      );
     } catch (error) {
       console.error(
         "[command-palette] Reading-aware bookmark search failed",
