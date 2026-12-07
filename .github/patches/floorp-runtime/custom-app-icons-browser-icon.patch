@@ -148,7 +148,7 @@ diff --git a/browser/components/preferences/config/browser-icon.mjs b/browser/co
  
  // Tracks the icon pref so the pickers re-render when the active icon changes
  // (including from another window or the startup reconcile).
-@@ -222,140 +124,87 @@ Preferences.addSetting({
+@@ -222,140 +124,93 @@ Preferences.addSetting({
    pref: PREF_ICON_ID,
  });
  
@@ -167,6 +167,7 @@ diff --git a/browser/components/preferences/config/browser-icon.mjs b/browser/co
 +  onUserChange(val) {
 +    let action;
 +    if (val) {
++      refreshShortcutOverrideUnavailable();
 +      let id = Services.prefs.getStringPref(PREF_ICON_ID, "");
 +      action = lazy.ICON_CATALOG[id]
 +        ? lazy.CustomIconManager.apply(id)
@@ -177,25 +178,6 @@ diff --git a/browser/components/preferences/config/browser-icon.mjs b/browser/co
 +    action.catch(ex =>
 +      console.error("Failed to update the custom browser icon state", ex)
 +    );
-+  },
-+});
-+
-+// Warning shown when Windows shortcut ownership prevents the taskbar icon
-+// from being overridden. This is intentionally not persisted as a pref state.
-+let gShortcutOverrideUnavailable = false;
-+Preferences.addSetting({
-+  id: "customIconShortcutWarning",
-+  deps: ["customIconEnabled"],
-+  setup(emitChange) {
-+    lazy.CustomIconManager.isTaskbarOverrideUnavailable()
-+      .then(unavailable => {
-+        gShortcutOverrideUnavailable = unavailable;
-+        emitChange();
-+      })
-+      .catch(ex => console.error("Failed to check shortcut availability", ex));
-+  },
-+  visible({ customIconEnabled }) {
-+    return !!customIconEnabled?.value && gShortcutOverrideUnavailable;
    },
 -  set: selectIcon,
 -  setup: watchScheme,
@@ -204,10 +186,34 @@ diff --git a/browser/components/preferences/config/browser-icon.mjs b/browser/co
  
 -// Bonus card picker: shows the active icon if it is a Bonus id, else nothing,
 -// and disables every option until the icons are unlocked.
-+// Basic card picker: shows the active icon if it is a Basic id, else nothing.
++// Warning shown when Windows shortcut ownership prevents the taskbar icon
++// from being overridden. This is intentionally not persisted as a pref state.
++let gShortcutOverrideUnavailable = false;
++let gShortcutWarningEmitChange = null;
++function refreshShortcutOverrideUnavailable() {
++  lazy.CustomIconManager.isTaskbarOverrideUnavailable()
++    .then(unavailable => {
++      gShortcutOverrideUnavailable = unavailable;
++      gShortcutWarningEmitChange?.();
++    })
++    .catch(ex => console.error("Failed to check shortcut availability", ex));
++}
  Preferences.addSetting({
 -  id: "customBrowserIconBonus",
 -  deps: ["customIconIdPref"],
++  id: "customIconShortcutWarning",
++  deps: ["customIconEnabled"],
++  setup(emitChange) {
++    gShortcutWarningEmitChange = emitChange;
++    refreshShortcutOverrideUnavailable();
++  },
++  visible({ customIconEnabled }) {
++    return !!customIconEnabled?.value && gShortcutOverrideUnavailable;
++  },
++});
++
++// Basic card picker: shows the active icon if it is a Basic id, else nothing.
++Preferences.addSetting({
 +  id: "customBrowserIconBasic",
 +  deps: ["customIconIdPref", "customIconEnabled"],
    get(_, { customIconIdPref }) {
