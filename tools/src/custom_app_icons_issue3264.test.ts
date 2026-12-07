@@ -216,6 +216,11 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
     "let isIconWriteCurrent = () =>",
     "shortcut creation must validate the prepared icon rather than only the state captured before discovery",
   );
+  assertStringIncludes(
+    added,
+    "!enabled || !iconCatalogEntry(currentId)",
+    "an unknown preserved id must allow the executable fallback while a catalog-known custom id must not",
+  );
 });
 
 Deno.test("issue 3264 browser icon UI keeps an explicit recovery path", async () => {

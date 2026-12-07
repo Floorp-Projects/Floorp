@@ -1087,7 +1087,7 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +      if (shortcutIconId) {
 +        return enabled && currentId === shortcutIconId;
 +      }
-+      return !enabled || !currentId;
++      return !enabled || !iconCatalogEntry(currentId);
 +    };
  
      // The installer names shortcuts "${BrandShortName}.lnk"
