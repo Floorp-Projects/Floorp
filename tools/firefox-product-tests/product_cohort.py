@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -29,10 +28,8 @@ def under(root: Path, relative: str) -> Path:
 
 
 def materialize(plan: dict, source: Path) -> list[dict]:
-    """Validate every path against the original pinned TOML, without editing it."""
-    if plan.get("schema") != 1 or not re.fullmatch(
-        r"[0-9a-f]{40}", plan.get("source_runtime", "")
-    ):
+    """Validate each selected path against the original manifest from the Daily build."""
+    if plan.get("schema") != 1:
         raise ValueError("unsupported upstream plan")
     source = source.resolve(strict=True)
     cohorts = plan["cohorts"]
@@ -44,8 +41,6 @@ def materialize(plan: dict, source: Path) -> list[dict]:
         if c["manifest"] != name:
             raise ValueError(f"wrong original manifest for {c['id']}")
         raw = under(source, name).read_bytes()
-        if hashlib.sha256(raw).hexdigest() != c["manifest_sha256"]:
-            raise ValueError(f"original manifest changed: {name}")
         actual = tomllib.loads(raw.decode("utf-8"))
         tests = c["tests"]
         if not tests or tests != sorted(set(tests)):
@@ -185,7 +180,6 @@ def main():
     )
     print(json.dumps({
         "status": "PLAN_ONLY_NOT_EXECUTED",
-        "source_runtime": plan["source_runtime"],
         "case_count": sum(len(j["cases"]) for j in jobs),
         "jobs_serial": jobs,
     }, indent=2))

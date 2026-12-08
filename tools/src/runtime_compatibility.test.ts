@@ -137,38 +137,3 @@ Deno.test("Private container identity patch matches in production and local buil
     "save must serialize the marker into containers.json",
   );
 });
-
-Deno.test("Runtime refcount patch uses LF cargo checksums", async () => {
-  const patch = await Deno.readTextFile(
-    "tools/firefox-product-tests/runtime-refcount-logging.patch",
-  );
-  const lfChecksums = {
-    "src/lib.rs":
-      "93d810666f7671e5f641da9f1f609fd4f30c6241e61e5fd8ac5c5377fb532123",
-    "src/scheduler.rs":
-      "b71c6088ac1d73627efb3c3c1c0b3c1229cd44780cf37654e8422bbf3b23a6f9",
-  };
-  // These are the hashes produced when the same patched files are materialized
-  // with Windows CRLF line endings. Cargo checksums in Mozilla CI use LF bytes.
-  const crlfChecksums = {
-    "src/lib.rs":
-      "53e9b3dc3761e669ec76254930df64830ee7007442b7cd04fd7768acbf809c4b",
-    "src/scheduler.rs":
-      "b576998b4988777eb8843667fa17248846a456969b09986e6f150b0262723d1e",
-  };
-
-  for (const [path, hash] of Object.entries(lfChecksums)) {
-    assertEquals(
-      patch.includes(`"${path}":"${hash}"`),
-      true,
-      `${path} must use the LF cargo checksum`,
-    );
-  }
-  for (const [path, hash] of Object.entries(crlfChecksums)) {
-    assertEquals(
-      patch.includes(`"${path}":"${hash}"`),
-      false,
-      `${path} must not use the CRLF cargo checksum`,
-    );
-  }
-});

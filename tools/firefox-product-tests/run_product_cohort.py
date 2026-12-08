@@ -198,6 +198,9 @@ def main():
     jobs = cohort.commands(cohorts, args.support, args.python, args.floorp,
                            args.output, args.batch_size)
     planned = sum(len(j["cases"]) for j in jobs)
+    revision = subprocess.check_output(
+        ["git", "-C", str(args.source), "rev-parse", "HEAD"], text=True,
+    ).strip()
     product_root = args.floorp.resolve().parent
     if product_processes(product_root):
         raise SystemExit("product processes already running before the first batch")
@@ -205,7 +208,7 @@ def main():
     summary_path = args.output / "summary.json"
     for job in jobs:
         results.append(run_job(job, product_root, args.batch_timeout, dict(os.environ)))
-        summary = {"source_runtime": plan["source_runtime"],
+        summary = {"source_runtime": revision,
                    "floorp_sha256": digest(args.floorp.resolve()),
                    "jobs_planned": len(jobs), "jobs_run": len(results),
                    **verdict(results, planned), "batches": results}

@@ -544,7 +544,7 @@ Deno.test("run uses locked initialization by default", async () => {
   });
 });
 
-Deno.test("run selects the Debug FTP initializer without loading the Release lock", async () => {
+Deno.test("run selects the Daily Debug initializer without loading the Release lock", async () => {
   const probe = runProbe();
   await run({ ...probe.dependencies, distribution: "debug" });
   assertEquals(probe.calls, {
@@ -1845,20 +1845,20 @@ Deno.test("matching locked Runtime marker still validates the installed tree", a
   }
 });
 
-Deno.test("Debug initializer retries FTP index failures", async () => {
+Deno.test("Debug initializer retries release lookup failures", async () => {
   const root = await Deno.makeTempDir();
   try {
     let fetchCalls = 0;
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (() => {
       fetchCalls += 1;
-      return Promise.reject(new Error("FTP index fetch failed"));
+      return Promise.reject(new Error("Daily Debug release fetch failed"));
     }) as unknown as typeof fetch;
     try {
       await assertRejects(
         () => installDebugRuntime(root),
         Error,
-        "FTP index fetch failed",
+        "Daily Debug release fetch failed",
       );
     } finally {
       globalThis.fetch = originalFetch;
