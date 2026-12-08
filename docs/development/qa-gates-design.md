@@ -11,14 +11,14 @@ PR の QA は、新機能をマージできるかを判定する。リリース�
 
 ## PR の QA
 
-1. 仕様と PR の差分から新機能の対象範囲を確認し、実装と同じ PR で該当する `_qa/` に項目を追加する。
-2. 監査 Agent が、項目が仕様に沿っているか、重要ケースを網羅しているか、観測結果から合否を判定できるかを確認する。承認または根拠付きの差し戻しを記録する。差し戻し後に項目を修正し、再監査する。
-3. 承認した項目を、その PR のビルドで Linux・Windows・macOS の Agentic QA にかける。必須項目の結果を CI が検証し、マージ可否を判定する。
+1. 実装担当が仕様と PR の差分から新機能の対象範囲を確認し、同じ PR で該当する `_qa/` に項目を追加する。
+2. Devin Review の Custom Reviewer が、Floorp の `main` にある監査 Skill に従って、仕様と差分を照合する。`_qa/` の追加漏れ、重要ケースの不足、合否を観測できない手順を修正必須として PR に指摘し、必要な操作と確認すべき結果を示す。軽微な改善は通常のレビューで参考提案とする。修正後のコミットで再監査する。 [Custom Reviewers とリポジトリの Skill](https://docs.devin.ai/work-with-devin/devin-review#custom-reviewers)
+3. 監査の専用チェック `Devin Review / QA` は、監査が完了し、未解決の指摘がゼロなら合格とする。CI は PR の最新コミットでの合格を確認し、そのコミットのビルドで Linux・Windows・macOS の QA を実行する。必須項目の結果を検証し、マージ可否を判定する。 [専用チェックの合格条件](https://docs.devin.ai/work-with-devin/devin-review#findings-and-ci-checks)
 
 ## リリースの QA
 
-1. 共通項目に、前回の Stable と候補版の差分に応じた項目を加える。共通項目には新規インストール、初回起動、タブとウィンドウ、設定の保存、セッション復元を含める。差分項目では変更の影響範囲と、旧版から更新したときのプロファイルや設定の移行を確認する。
-2. 監査 Agent が今回の項目一式を前回の Stable からの差分と照合し、基本機能・変更の影響範囲・更新時の移行を確認できるかを審査する。承認後、実際に公開する署名済みパッケージで Linux・Windows・macOS の QA を実行する。更新の検証には前回の Stable で作ったテスト用プロファイルを使う。
+1. 作成を担当する Devin セッションが、共通項目に前回の Stable と候補版の差分に応じた項目を加える。共通項目には新規インストール、初回起動、タブとウィンドウ、設定の保存、セッション復元を含める。差分項目では変更の影響範囲と、旧版から更新したときのプロファイルや設定の移行を確認する。
+2. 作成とは別の Devin セッションが今回の項目一式を監査し、基本機能・変更の影響範囲・更新時の移行を確認できるかを審査する。承認後、実際に公開する署名済みパッケージで Linux・Windows・macOS の QA を実行する。更新の検証には前回の Stable で作ったテスト用プロファイルを使う。
 3. 現行の成果物検証の後に QA を実行し、合格してから公開承認に進む。 [公開ワークフロー](https://github.com/Floorp-Projects/Floorp/blob/main/.github/workflows/publish_release.yml)
 
 ## Skills と CI の役割
@@ -36,6 +36,9 @@ CI の合格条件は、承認済みの必須項目が対象の全 OS で証跡�
 
 ## Agent の実行方式
 
-監査と実行には、Devin CLI の ACP 接続で SWE-2 Flash を使う。項目作成、監査、各 OS の QA でセッションを分ける。実行 Agent は承認済みの項目に沿って各 OS のランナー上で対象ビルドを操作し、項目ごとの観測結果と証跡を残す。 [Devin CLI の ACP](https://docs.devin.ai/cli/reference/commands#devin-acp) · [SWE-2 Flash](https://cognition.com/blog/swe-2-flash)
+リリースの監査と、PR・リリース両方の各 OS での QA には、Devin CLI の ACP 接続で SWE-2 Flash を使う。各 OS の実行 Agent は承認済みの項目に沿ってランナー上で対象ビルドを操作し、項目ごとの観測結果と証跡を残す。 [Devin CLI の ACP](https://docs.devin.ai/cli/reference/commands#devin-acp) · [SWE-2 Flash](https://cognition.com/blog/swe-2-flash)
 
-ゲート導入前に、契約中のアカウントで CI から認証とモデル選択ができることを確かめる。Linux・Windows・macOS でそれぞれ代表項目を１件通し、Floorp の操作から判定と証跡の保存までを検証する。
+## 導入前の確認
+
+- 契約中のアカウントで Custom Reviewer と専用チェックを使えることを確認する。必要な `_qa/` が欠けた PR に指摘が付き、修正後のコミットで再監査が合格してから各 OS の QA が始まることを確かめる。
+- CI から Devin CLI の認証とモデル選択ができることを確認する。Linux・Windows・macOS でそれぞれ代表項目を１件通し、Floorp の操作から判定と証跡の保存までを検証する。
