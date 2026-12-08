@@ -27,6 +27,40 @@ Deno.test("QA launch prefs preserve custom lines and replace the previous launch
   );
 });
 
+Deno.test("QA launch prefs drop omitted overrides after a CRLF save", () => {
+  const encoder = new TextEncoder();
+  const original = '// Tester settings\nuser_pref("qa.keep", true);';
+  const override = 'user_pref("qa.keep", false);';
+  const saved = mergeLaunchPreferences(encoder.encode(original), [override])
+    .replaceAll("\n", "\r\n");
+  const appended = 'user_pref("qa.late", 1);\r\n';
+  const next = mergeLaunchPreferences(encoder.encode(saved + appended), [
+    'user_pref("qa.next", 2);',
+  ]);
+
+  assert(!next.includes(override), "the omitted override must be removed");
+  assert(
+    next.startsWith(original.replaceAll("\n", "\r\n") + "\r\n" + appended),
+    "keep the tester's preference bytes and line endings",
+  );
+});
+
+Deno.test("QA launch prefs remove duplicate generated blocks with mixed line endings", () => {
+  const encoder = new TextEncoder();
+  const original = 'user_pref("qa.keep", true);';
+  const first = mergeLaunchPreferences(encoder.encode(original), [
+    'user_pref("qa.keep", false);',
+  ]).replaceAll("\n", "\r\n");
+  const second = mergeLaunchPreferences(undefined, [
+    'user_pref("qa.other", false);',
+  ]);
+
+  assertEquals(
+    mergeLaunchPreferences(encoder.encode(first + second), []),
+    mergeLaunchPreferences(encoder.encode(original), []),
+  );
+});
+
 Deno.test("QA launch prefs refuse an incomplete block or malformed UTF-8", () => {
   const encoder = new TextEncoder();
   assertThrows(
