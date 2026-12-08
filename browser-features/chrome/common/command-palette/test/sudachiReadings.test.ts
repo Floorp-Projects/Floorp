@@ -125,6 +125,22 @@ function testMeaningfulSymbolReadingHasIncludedAndOmittedVariants(): void {
   );
 }
 
+function testIchidouIsIncludedWhenSmallDictionaryReadsHitotabi(): void {
+  const variants = buildReadingVariantsFromTokens([
+    { surface: "もう", reading: "モウ", pos: "副詞" },
+    { surface: "一度", reading: "ヒトタビ", pos: "名詞" },
+    { surface: "試す", reading: "タメス", pos: "動詞" },
+  ]);
+  assert(
+    variants.includes("もうひとたびためす"),
+    `dictionary reading missing: ${variants.join(",")}`,
+  );
+  assert(
+    variants.includes("もういちどためす"),
+    `alternative いちど reading missing: ${variants.join(",")}`,
+  );
+}
+
 function testJapaneseSearchVariants(): void {
   const variants = getJapaneseSearchVariants("新しいタブ");
   assert(
@@ -182,6 +198,10 @@ const rawTests: TestCase[] = [
   {
     name: "meaningful symbol reading has included and omitted variants",
     fn: testMeaningfulSymbolReadingHasIncludedAndOmittedVariants,
+  },
+  {
+    name: "ichidou is included when small dictionary reads hitotabi",
+    fn: testIchidouIsIncludedWhenSmallDictionaryReadsHitotabi,
   },
   {
     name: "Japanese search variants",

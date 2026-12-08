@@ -26,6 +26,14 @@ const KANJI_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u3005\u3007]/;
 const HIRAGANA_RE = /[\u3041-\u3096\u309D-\u309F]/;
 const KATAKANA_RE = /[\u30A1-\u30FA\u30FD-\u30FF\u31F0-\u31FF\uFF66-\uFF9D]/;
 const PUNCTUATION_OR_SYMBOL_RE = /[\p{P}\p{S}\s]+/gu;
+const MAX_READING_SEQUENCE_VARIANTS = 32;
+
+// Some heteronymous words need both readings even when the selected Sudachi
+// dictionary only contains one of them.
+const AMBIGUOUS_TOKEN_READINGS: ReadonlyMap<string, readonly string[]> =
+  new Map([
+    ["一度", ["ヒトタビ", "イチド"]],
+  ]);
 
 export interface SudachiTokenLike {
   surface: string;
@@ -91,6 +99,46 @@ function normalizeTokenSurface(surface: string, reading: string): string {
   return reading || surface;
 }
 
+function readingsForToken(token: SudachiTokenLike): string[] {
+  const reading = normalizeTokenSurface(token.surface, token.reading);
+  const alternatives = AMBIGUOUS_TOKEN_READINGS.get(token.surface);
+  if (!alternatives) return [reading];
+  return [...new Set([reading, ...alternatives])];
+}
+
+function pronounceParticle(token: SudachiTokenLike, reading: string): string {
+  if (!token.pos.includes("助詞")) return reading;
+  if (token.surface === "は") return "ワ";
+  if (token.surface === "へ") return "エ";
+  if (token.surface === "を") return "オ";
+  return reading;
+}
+
+function buildReadingSequences(
+  tokens: readonly SudachiTokenLike[],
+  options: { pronounced: boolean; omitSymbols: boolean },
+): string[] {
+  let sequences = [""];
+  for (const token of tokens) {
+    if (options.omitSymbols && isPunctuationOrSymbolSurface(token.surface)) {
+      continue;
+    }
+    const readings = readingsForToken(token).map((reading) =>
+      options.pronounced ? pronounceParticle(token, reading) : reading
+    );
+    const next: string[] = [];
+    for (const sequence of sequences) {
+      for (const reading of readings) {
+        if (next.length < MAX_READING_SEQUENCE_VARIANTS) {
+          next.push(sequence + reading);
+        }
+      }
+    }
+    sequences = next;
+  }
+  return sequences;
+}
+
 /**
  * Builds hiragana search variants from Sudachi tokens.
  *
@@ -104,38 +152,20 @@ export function buildReadingVariantsFromTokens(
 ): string[] {
   if (tokens.length === 0) return [];
 
-  const surfaceParts: string[] = [];
-  const orthographicParts: string[] = [];
-  const pronouncedParts: string[] = [];
-  const orthographicWithoutSymbolsParts: string[] = [];
-  const pronouncedWithoutSymbolsParts: string[] = [];
-
-  for (const token of tokens) {
-    const surface = token.surface;
-    const reading = normalizeTokenSurface(surface, token.reading);
-    surfaceParts.push(surface);
-    orthographicParts.push(reading);
-
-    let pronounced = reading;
-    if (token.pos.includes("助詞")) {
-      if (surface === "は") pronounced = "ワ";
-      else if (surface === "へ") pronounced = "エ";
-      else if (surface === "を") pronounced = "オ";
-    }
-    pronouncedParts.push(pronounced);
-
-    if (!isPunctuationOrSymbolSurface(surface)) {
-      orthographicWithoutSymbolsParts.push(reading);
-      pronouncedWithoutSymbolsParts.push(pronounced);
+  const variants = new Set<string>();
+  addVariant(variants, tokens.map((token) => token.surface).join(""));
+  for (const omitSymbols of [false, true]) {
+    for (const pronounced of [false, true]) {
+      for (
+        const sequence of buildReadingSequences(tokens, {
+          pronounced,
+          omitSymbols,
+        })
+      ) {
+        addVariant(variants, sequence);
+      }
     }
   }
-
-  const variants = new Set<string>();
-  addVariant(variants, surfaceParts.join(""));
-  addVariant(variants, orthographicParts.join(""));
-  addVariant(variants, pronouncedParts.join(""));
-  addVariant(variants, orthographicWithoutSymbolsParts.join(""));
-  addVariant(variants, pronouncedWithoutSymbolsParts.join(""));
   return [...variants];
 }
 
