@@ -288,6 +288,16 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
+    "preserveForeign: !persistSelection",
+    "an explicit icon picker selection may replace foreign shortcut customization",
+  );
+  assertStringIncludes(
+    added,
+    "preserveForeign: preserveSelection",
+    "an explicit Default choice may replace foreign customization while automatic preservation reverts cannot",
+  );
+  assertStringIncludes(
+    added,
     "let leasePreviousState = await persistShortcutWriteLease(id);",
     "custom application must revalidate the triggering selection after the asynchronous write lease is acquired",
   );
