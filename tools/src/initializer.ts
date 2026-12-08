@@ -30,11 +30,6 @@ import {
   findSingleTopLevelAppDirectory,
 } from "./runtime_archive.ts";
 import { exists, Logger, runCommand, safeRemove } from "./utils.ts";
-import {
-  assertPreparedRuntimeReceiptMatchesTree,
-  readPreparedRuntimeReceipt,
-  runtimePathsOverlap,
-} from "./prepared_runtime.ts";
 import { applyPatchesToTree } from "./patcher.ts";
 
 const logger = new Logger("initializer");
@@ -1574,6 +1569,42 @@ function defaultLocalRuntimeOperations(
   };
 }
 
+function canonicalRuntimePath(value: string): string {
+  let existing = path.resolve(value);
+  const suffix: string[] = [];
+  for (;;) {
+    try {
+      const resolved = path.join(Deno.realPathSync(existing), ...suffix);
+      return Deno.build.os === "windows" ? resolved.toLowerCase() : resolved;
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) throw error;
+      const parent = path.dirname(existing);
+      if (parent === existing) throw error;
+      suffix.unshift(path.basename(existing));
+      existing = parent;
+    }
+  }
+}
+
+/** True when one path is the other, an ancestor or a descendant after canonical resolution. */
+function runtimePathsOverlap(
+  sourcePath: string,
+  destinationRoot: string,
+): boolean {
+  const source = canonicalRuntimePath(sourcePath);
+  const destination = canonicalRuntimePath(destinationRoot);
+  const separator = Deno.build.os === "windows" ? "\\" : "/";
+  return [
+    path.relative(source, destination),
+    path.relative(destination, source),
+  ]
+    .some((relative) =>
+      relative === "" ||
+      (!path.isAbsolute(relative) && relative !== ".." &&
+        !relative.startsWith(`..${separator}`))
+    );
+}
+
 /**
  * Install a user-supplied native Runtime artifact without contacting the FTP
  * index or GitHub releases. The artifact is hashed, extracted into a staging
@@ -2568,24 +2599,6 @@ export async function installDebugRuntime(
   binRootDir: string = BIN_ROOT_DIR,
 ): Promise<void> {
   const target = resolveNativeRuntimeTarget(Deno.build.os, Deno.build.arch);
-  const receiptState = readPreparedRuntimeReceipt(binRootDir);
-  if (receiptState.status === "invalid") {
-    throw new Error(
-      `Invalid explicit FDH prepared Runtime receipt: ${receiptState.reason}. Refusing FTP fallback.`,
-    );
-  }
-  if (receiptState.status === "present") {
-    assertPreparedRuntimeReceiptMatchesTree(
-      binRootDir,
-      receiptState.receipt,
-      target,
-    );
-    logger.info(
-      `Explicit FDH prepared Runtime ${receiptState.receipt.identity.artifactName} is installed; reusing without FTP index/network/download.`,
-    );
-    return;
-  }
-
   const binArchive = getBinArchive();
   const index = await fetchRuntimeIndex();
   const entry = selectDebugRuntimeEntry(
