@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 /**
- * CLI-side machinery for the `dev-tool start --port-offset <n|auto>` flag
- * (FDH Gate 2 task 2-B). Parsing/validation delegates to the shared table
+ * CLI-side machinery for the `dev-tool start --port-offset <n|auto>` flag. Parsing/validation delegates to the shared table
  * helpers; `auto` probes the smallest admissible offset whose shifted port set
  * is completely free on this machine.
  */
@@ -128,8 +127,7 @@ export async function isTcpPortInUse(port: number): Promise<boolean> {
  * All ports a launch with the given offset would bind: the Vite/Marionette
  * table plus the dev-only Floorp OS-Server port (KAN-135). The OS port is
  * appended last so existing index-based consumers keep their table ports;
- * it is also what makes the auto-offset probe and the pre-launch guard
- * (tools/src/fdh_task.ts) check OS-Server port availability for free.
+ * it is also what makes the auto-offset probe check OS-Server port availability.
  */
 export function launchPortsForOffset(offset: number): number[] {
   return [

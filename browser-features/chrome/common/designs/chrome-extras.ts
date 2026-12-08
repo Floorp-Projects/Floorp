@@ -89,7 +89,7 @@ import urlViewGoButtonWhenTypingCSS from "./chrome-extras-css/url-view-go-button
 import urlViewMoveIconToLeftCSS from "./chrome-extras-css/url-view-move-icon-to-left.css?inline";
 import { launchDevPorts } from "#modules/common/dev-port-offset.ts";
 
-/** Launch-local dev port resolver (FDH Gate 2 task 2-B). */
+/** Launch-local dev port resolver. */
 const launchDevPort = launchDevPorts();
 
 /**

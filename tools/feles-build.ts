@@ -27,8 +27,7 @@ import { Logger } from "./src/utils.ts";
 const logger = new Logger("feles-build");
 
 /**
- * Parse the optional `--port-offset <n|auto>` argument from feles-build argv
- * (FDH Gate 2 task 2-B). `auto` probes the smallest free admissible offset.
+ * Parse the optional `--port-offset <n|auto>` argument. `auto` probes the smallest free admissible offset.
  * Without the flag the offset is 0 and every port/pref write stays
  * byte-identical to the pre-offset behavior.
  */
@@ -102,8 +101,7 @@ async function runDev(
     localArtifactPath,
   });
   CustomAppIcons.run();
-  // A packaged Debug Runtime has no moz-src; `fdh task prepare` records
-  // FLOORP_SKIP_PATCHER=1 so the local loop can start without aborting.
+  // Packaged Debug Runtime builds can start without a moz-src checkout.
   if (Deno.env.get("FLOORP_SKIP_PATCHER") !== "1") Patcher.run("apply");
   Pref.run();
   Symlinker.run();
@@ -178,8 +176,7 @@ async function runStage(
   // Initial setup
   await Initializer.run();
   CustomAppIcons.run();
-  // A packaged Debug Runtime has no moz-src; `fdh task prepare` records
-  // FLOORP_SKIP_PATCHER=1 so the local loop can start without aborting.
+  // Packaged Debug Runtime builds can start without a moz-src checkout.
   if (Deno.env.get("FLOORP_SKIP_PATCHER") !== "1") Patcher.run("apply");
   Pref.run();
   Symlinker.run();
@@ -244,8 +241,7 @@ async function runTest(
   // Initial setup
   await Initializer.run();
   CustomAppIcons.run();
-  // A packaged Debug Runtime has no moz-src; `fdh task prepare` records
-  // FLOORP_SKIP_PATCHER=1 so the local loop can start without aborting.
+  // Packaged Debug Runtime builds can start without a moz-src checkout.
   if (Deno.env.get("FLOORP_SKIP_PATCHER") !== "1") Patcher.run("apply");
   Pref.run();
   Symlinker.run();

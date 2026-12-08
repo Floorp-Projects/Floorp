@@ -140,7 +140,7 @@ Deno.test("Private container identity patch matches in production and local buil
 
 Deno.test("Runtime refcount patch uses LF cargo checksums", async () => {
   const patch = await Deno.readTextFile(
-    "tools/qa/native-bridge/runtime-refcount-logging.patch",
+    "tools/firefox-product-tests/runtime-refcount-logging.patch",
   );
   const lfChecksums = {
     "src/lib.rs":
