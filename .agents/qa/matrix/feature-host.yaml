@@ -1,5 +1,5 @@
 area: feature-host
-title: FeatureHost による HUB メニュー・ページ内検索バー・多段タブの新規タブボタン・進むボタンの更新と復旧
+title: FeatureHost による HUB メニュー・ページ内検索バー・多段タブの新規タブボタン・戻る／進むボタンの更新と復旧
 target:
   featureCheck:
     - >-
@@ -15,6 +15,9 @@ target:
     - >-
       同じインスタンスで resource://noraneko/modules/feature-host/ForwardButtonVisibility.sys.mjs を読み、
       FORWARD_BUTTON_VISIBILITY_DEFINITION.featureId が forward-button-visibility であることを記録する。
+    - >-
+      同じインスタンスで resource://noraneko/modules/feature-host/BackButtonVisibility.sys.mjs を読み、
+      BACK_BUTTON_VISIBILITY_DEFINITION.featureId が back-button-visibility であることを記録する。
   note: >-
     既定は opt-in 無効。HUB ボタンが見えることだけでは hosted 起動を識別できない。
     BuildID を Services.appinfo.appBuildID で取得し、使用するカタログの compatibility.runtimeBuildIds と照合する。
@@ -33,13 +36,16 @@ code:
   multirowStyles: browser-features/chrome/common/ui-custom/styles/multirow-newtab-placement.ts
   forwardCatalog: browser-features/packages/forward-button-visibility/catalog.ts
   forwardRegistry: browser-features/modules/modules/feature-host/ForwardButtonVisibility.sys.mts
-  forwardStyles: browser-features/chrome/common/ui-custom/styles/forward-button-visibility.ts
+  backCatalog: browser-features/packages/back-button-visibility/catalog.ts
+  backRegistry: browser-features/modules/modules/feature-host/BackButtonVisibility.sys.mts
+  navigationButtonStyles: browser-features/chrome/common/ui-custom/styles/navigation-button-visibility.ts
 existingL0:
   command: deno task test --near browser-features/modules/modules/feature-host/test/FindbarPlacementLifecycle.test.mts --layer esm
   files:
     - browser-features/modules/modules/feature-host/test/FindbarPlacementLifecycle.test.mts
     - browser-features/modules/modules/feature-host/test/MultirowNewtabPlacementLifecycle.test.mts
     - browser-features/modules/modules/feature-host/test/ForwardButtonVisibilityLifecycle.test.mts
+    - browser-features/modules/modules/feature-host/test/BackButtonVisibilityLifecycle.test.mts
     - browser-features/modules/modules/feature-host/test/M3aFeaturePackageVerifierAcceptance.test.mts
     - browser-features/modules/modules/feature-host/FeatureHostStage2.test.mts
     - browser-features/chrome/common/hub-panel-menu/test/HubPanelMenu.test.ts
@@ -59,6 +65,7 @@ sharedContext: |
   v2=strip-end はタブ列の末尾を選ぶ。disable は専用 CSS を両方解除する。私用窓と opt-out 時は従来の設定に従う。
   進むボタンの v1=user-setting は履歴を進めない時だけ既存の autohideForwardButton 設定に従う。
   v2=browser-default と disable は通常窓の自動非表示を解除する。私用窓の設定、履歴、別設定による前後両ボタンの非表示はブラウザーが所有する。
+  戻るボタンは履歴を戻れないときに同じ方針で独自の autohideBackButton 設定に従う。
   署名試験の鍵・パッケージは使い捨て。署名付き更新の合格範囲はローカル試験用の実行経路。
   本番配信、公開チャンネルでの activation、新規タブボタン以外の多段タブ機能、ホイールガードはこの領域の判定対象外。
 driverHints: |
@@ -85,20 +92,20 @@ runHints: |
   FH-01 は通常のビルドと同じ bridge/loader-modules の deno task build --env.MODE=<mode> を使う。
   他の実行と共有しない作業場所で各モードの _dist と分割 chunk をまとめて保存し、検査は各条件で新しいプロセスを使う。
   各モードの feature-host モジュールディレクトリには FindbarPlacement.sys.mjs、MultirowNewtabPlacement.sys.mjs、
-  ForwardButtonVisibility.sys.mjs が必要。各モジュールが参照する分割 chunk を元の位置に保ち、リポジトリ直下から実行する。
+  ForwardButtonVisibility.sys.mjs、BackButtonVisibility.sys.mjs が必要。各モジュールが参照する分割 chunk を元の位置に保ち、リポジトリ直下から実行する。
     node .agents/qa/tools/feature-host-gates.mjs <devのfeature-hostモジュールdir> <testのdir> <stageのdir> <productionのdir>
   標準出力の JSON を evidence/FH-01.json に保存し、終了コードとビルドログを記録する。
 items:
   - id: FH-01
-    spec: findbar・多段タブ・進むボタンは個別に opt-in でき、dev/test 成果物の dev/test 起動時だけ有効になる。
+    spec: findbar・多段タブ・戻る／進むボタンは個別に opt-in でき、dev/test 成果物の dev/test 起動時だけ有効になる。
     tier: L0
     automation: auto
     priority: P0
     blocker: true
     approach: >-
-      runHints の手順で dev、test、stage、production それぞれについて3種類のシステムモジュールを作る。
+      runHints の手順で dev、test、stage、production それぞれについて4種類のシステムモジュールを作る。
       4 つの feature-host モジュールディレクトリを runHints の feature-host-gates.mjs に渡す。
-      4ビルドそれぞれで起動モード dev/test/production と3設定の全8通りを掛け合わせ、96通りを個別プロセスで実測する。
+      4ビルドそれぞれで起動モード dev/test/production と4設定の全16通りを掛け合わせ、192通りを個別プロセスで実測する。
       ビルドと起動モードが共に dev/test の時は各設定に従い、それ以外は全機能 false。同一プロセス内で起動モードと各 pref を反転しても初回値を維持する。
       evidence/FH-01.json の条件別結果にビルドコマンドと成果物ハッシュの記録を対応付ける。
   - id: FH-02
@@ -350,3 +357,23 @@ items:
       窓ごとの操作・履歴・設定値・画面を evidence/FH-22.json に対応付ける。
       Linux で自動操作するときは qa-drive で chrome のウィンドウと対象ボタンの矩形を読み、
       ウィンドウを前面に出して OS の入力でクリックし、操作した窓の trusted click と他方の履歴が不変であることを照合する。
+  - id: FH-23
+    spec: 戻るボタンの署名付きパッケージは通常窓だけに独立した表示方針を適用し、無効化と終了でその方針を解除する。
+    tier: L0
+    automation: auto
+    priority: P0
+    blocker: true
+    approach: >-
+      BackButtonVisibilityLifecycle.test.mts を --layer esm、forwardButtonVisibility.test.ts を --layer chrome で実行する。
+      署名した v1/v2 のソースを pin と照合し、enable、update、rollback、disable、close と後から開く通常窓の値を追う。
+      別 ID による権限要求、私用窓、Back と Forward の全4組合せ、Lepton の互換 pref、ツールバー編集中の表示、購読解除を確認する。
+  - id: FH-24
+    spec: 実際の戻るボタンは履歴がないときに表示方針に従い、2ページ目から1回押すと1ページ目へ戻る。
+    tier: L2
+    automation: semi
+    priority: P0
+    blocker: true
+    approach: >-
+      nora.dev.back_button_visibility_feature=true の専用プロファイルで autohideBackButton を有効にする。
+      履歴の先頭における実ボタンの disabled 属性、computed opacity、矩形を v1、v2、rollback、disable で記録する。
+      2ページ目から同じボタンを押し、元の URI に戻って再び disabled になること、設定値と私用窓の独立を確認する。

@@ -1,0 +1,13 @@
+/* Undo the vendor auto-hide when the old Lepton pref is still enabled. */
+:root:not([customizing]) #back-button[disabled="true"] {
+  opacity: var(--toolbarbutton-opacity-disabled) !important;
+  margin-left: 0 !important;
+  pointer-events: auto;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #back-button,
+  #back-button[disabled="true"] {
+    transition: revert !important;
+  }
+}

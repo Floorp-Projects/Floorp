@@ -295,6 +295,24 @@ existing per-window stylesheet, including when a Lepton-family theme reads
 the shared legacy preference. The browser keeps ownership of the toolbar,
 navigation and settings. The experiment requires no profile data migration.
 
+## Local Back button experiment
+
+Set `nora.dev.back_button_visibility_feature` before starting a dev or test
+build. In normal windows, the [Back package](../../../packages/back-button-visibility/)
+registers `back-button-visibility.register` with `visibility: "user-setting"`
+in v1 or `visibility: "browser-default"` in v2. Version 1 hides the disabled
+Back button if `autohideBackButton` is on. Version 2 and disable show the
+ordinary disabled button. Rollback reapplies the user's current setting.
+Both versions display the enabled Back button when there is a prior page.
+
+Each package can register only its own policy in eligible normal windows. The
+browser reads the registry, applies the relevant Back rules in the existing
+chrome-extras sheet and keeps ownership of the command, history and settings.
+On disable, the registry releases the window policy and the sheet drops the
+hosted auto-hide rule. Closing a window removes its subscription. Forward,
+private windows, and the option to hide both navigation buttons keep their
+own behavior.
+
 ## Migration inventory
 
 The local signed HUB acceptance flow covers verification, a working
@@ -313,15 +331,15 @@ registry ownership, evaluation counts and the actual HUB navigation.
 | Findbar placement | Selection of `top` or `browser-default` | Per-window stylesheet and the existing design setting | Opt-in in dev/test. Pinned and signed lifecycle tests cover update and rollback. |
 | Multirow new-tab button | Selection of `user-setting` or `strip-end` | Existing buttons, layout, user setting and placement stylesheets | Opt-in in dev/test. Pinned and signed lifecycle tests cover window ownership and rollback. |
 | Forward button | Selection of `user-setting` or `browser-default` | Navigation history, toolbar command, user settings and theme styles | Opt-in in dev/test. FH-20–22 cover lifecycle, stylesheet composition and navigation in real windows. |
+| Back button | Selection of `user-setting` or `browser-default` | Navigation history, toolbar command, user settings and theme styles | Opt-in in dev/test. FH-23–24 cover local signed lifecycle, independent stylesheet composition and navigation. |
 
-The [FeatureHost QA matrix](../../../../.agents/qa/matrix/feature-host.yaml) lists acceptance criteria and evidence for all four features.
+The [FeatureHost QA matrix](../../../../.agents/qa/matrix/feature-host.yaml) lists acceptance criteria and evidence for these features.
 
 The following candidates are ordered using the [migration criteria](./daylight-experimental-rollout-plan.md#expansion-beyond-the-first-feature).
 
 | Priority | Feature and package boundary | Checks before migration |
 | --- | --- | --- |
-| 1 | [Auto-hide the disabled Back button](../../../chrome/common/designs/chrome-extras-css/autohide-back-button.css). Chrome can use the same stylesheet boundary as Forward while keeping the independent Back setting. | Test the first and second history entries, all four combinations of Back and Forward policies, private windows and legacy Lepton preferences. |
-| 2 | [Tab strip wheel guard](../../../chrome/common/tab-strip-wheel-guard/classifier.ts). The classifier has a narrow input. The tab strip owns the listener, stream state, preference and synchronous event cancellation. | Verify RTL, momentum reversal, overflow changes and cleanup during rollback. Measure the cost of any proposed package boundary in the wheel handler. |
+| 1 | [Tab strip wheel guard](../../../chrome/common/tab-strip-wheel-guard/classifier.ts). The classifier has a narrow input. The tab strip owns the listener, stream state, preference and synchronous event cancellation. | Verify RTL, momentum reversal, overflow changes and cleanup during rollback. Measure the cost of any proposed package boundary in the wheel handler. |
 | Deferred | [Split-view session restore](../../../chrome/common/split-view/patches/session-restore.ts) persists pane order and group identity per tab. Chrome currently owns both the stored data and its restoration. | Establish a compatible state format and verify restart, downgrade, private-window behavior and recovery of existing sessions before moving ownership. |
 
 The local findbar tests cover the package lifecycle and the existing setting.

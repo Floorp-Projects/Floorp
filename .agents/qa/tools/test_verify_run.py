@@ -115,13 +115,13 @@ class VerifyRunTests(unittest.TestCase):
         self.write_matrix()
         raw = "evidence/FH-01.json"
         self.write_rows(dict(self.row, id="FH-01", evidence=[raw]))
-        entries = ["FindbarPlacement", "MultirowNewtabPlacement", "ForwardButtonVisibility"]
-        prefs = ["findbar_placement", "multirow_newtab", "forward_button_visibility"]
+        entries = ["FindbarPlacement", "MultirowNewtabPlacement", "ForwardButtonVisibility", "BackButtonVisibility"]
+        prefs = ["findbar_placement", "multirow_newtab", "forward_button_visibility", "back_button_visibility"]
         modes = ["dev", "test", "stage", "production"]
         report = dict(passed=True, features=[f"nora.dev.{p}_feature" for p in prefs],
                       builds=[dict(buildMode=m, entrySha256={e + ".sys.mjs": "a" * 64 for e in entries})
                               for m in modes], results=[])
-        for mode, startup, inputs in product(modes, ["dev", "test", "production"], product([False, True], repeat=3)):
+        for mode, startup, inputs in product(modes, ["dev", "test", "production"], product([False, True], repeat=len(prefs))):
             values = [m and mode in ("dev", "test") and startup != "production" for m in inputs]
             report["results"].append(dict(buildMode=mode, startup=startup, inputs=inputs, expected=values,
                                           before=values, after=values, passed=True))
@@ -132,9 +132,9 @@ class VerifyRunTests(unittest.TestCase):
         archive(report)
         self.assertEqual(self.verify()[1], [])
         rows = report["results"]
-        for changed in (dict(features=report["features"][:2]), dict(results=rows[:-1]),
+        for changed in (dict(features=report["features"][:-1]), dict(results=rows[:-1]),
                         dict(results=rows[:-1] + [rows[0]]),
-                        dict(results=[dict(rows[0], after=[True] * 3)] + rows[1:])):
+                        dict(results=[dict(rows[0], after=[True] * len(prefs))] + rows[1:])):
             with self.subTest(changed=list(changed)), self.assertRaisesRegex(ValueError, "build gate results"):
                 archive(report | changed)
                 self.verify()

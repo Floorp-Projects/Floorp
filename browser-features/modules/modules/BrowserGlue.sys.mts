@@ -11,6 +11,7 @@ import { M0FeatureHost } from "./feature-host/FeatureHost.sys.mts";
 import { findbarPlacementExperimentEnabled } from "./feature-host/FindbarPlacement.sys.mts";
 import { multirowNewtabPlacementExperimentEnabled } from "./feature-host/MultirowNewtabPlacement.sys.mts";
 import { forwardButtonVisibilityExperimentEnabled } from "./feature-host/ForwardButtonVisibility.sys.mts";
+import { backButtonVisibilityExperimentEnabled } from "./feature-host/BackButtonVisibility.sys.mts";
 
 function localPathToResourceURI(path: string) {
   const re = new RegExp(/\.\.\/([a-zA-Z0-9-_/]+)\.sys\.mts/);
@@ -609,6 +610,11 @@ if (forwardButtonVisibilityExperimentEnabled()) {
       "[ForwardButtonVisibility] FeatureHost startup failed",
       error,
     );
+  });
+}
+if (backButtonVisibilityExperimentEnabled()) {
+  M0FeatureHost.openBackButtonVisibility().catch((error: unknown) => {
+    console.error("[BackButtonVisibility] FeatureHost startup failed", error);
   });
 }
 ActorManagerParent.addJSWindowActors(JS_WINDOW_ACTORS);

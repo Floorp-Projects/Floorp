@@ -10,7 +10,7 @@ import {
   CHROME_EXTRAS_STYLE_ID,
 } from "../../designs/chrome-extras.ts";
 import { GECKO_152_VAR_ALIASES_CSS } from "../../designs/utils/gecko-152-var-aliases.css.ts";
-import { followChromeExtrasCSS } from "../styles/forward-button-visibility.ts";
+import { followChromeExtrasCSS } from "../styles/navigation-button-visibility.ts";
 import {
   assert,
   assertEquals,
@@ -21,19 +21,23 @@ const LEGACY_FORWARD_PREF = "userChrome.autohide.forward_button";
 const vendorForwardCSS =
   `@media -moz-pref("${LEGACY_FORWARD_PREF}") { ${CHROME_EXTRAS_CSS.autohideForwardButton} }`;
 
-async function withLegacyPref(value: boolean, run: () => void | Promise<void>) {
+async function withLegacyPref(
+  value: boolean,
+  run: () => void | Promise<void>,
+  pref = LEGACY_FORWARD_PREF,
+) {
   const prefs = Services.prefs;
-  const hadUserValue = prefs.prefHasUserValue(LEGACY_FORWARD_PREF);
-  const previous = prefs.getBoolPref(LEGACY_FORWARD_PREF, false);
+  const hadUserValue = prefs.prefHasUserValue(pref);
+  const previous = prefs.getBoolPref(pref, false);
   try {
-    prefs.setBoolPref(LEGACY_FORWARD_PREF, value);
+    prefs.setBoolPref(pref, value);
     await new Promise<void>((resolve) =>
       requestAnimationFrame(() => resolve())
     );
     await run();
   } finally {
-    if (hadUserValue) prefs.setBoolPref(LEGACY_FORWARD_PREF, previous);
-    else prefs.clearUserPref(LEGACY_FORWARD_PREF);
+    if (hadUserValue) prefs.setBoolPref(pref, previous);
+    else prefs.clearUserPref(pref);
   }
 }
 
@@ -51,7 +55,7 @@ function forwardFixture() {
   native.textContent = `
     ${GECKO_152_VAR_ALIASES_CSS}
     :root { --toolbarbutton-opacity-disabled: .45; --toolbarbutton-padding-outer: 2px; --toolbarbutton-padding-inner: 2px; }
-    :root:not([customizing]) #forward-button[disabled="true"] { opacity: var(--toolbarbutton-opacity-disabled); }
+    :root:not([customizing]) :is(#back-button, #forward-button)[disabled="true"] { opacity: var(--toolbarbutton-opacity-disabled); }
   `;
   const vendor = doc.createElement("style");
   const extras = doc.createElement("style");
@@ -64,9 +68,10 @@ function forwardFixture() {
     hidden: boolean,
     disabled = true,
     removedFromLayout = false,
+    buttonId = "forward-button",
   ) => {
     const button = doc.createElement("button");
-    button.id = "forward-button";
+    button.id = buttonId;
     if (disabled) button.setAttribute("disabled", "true");
     doc.body.appendChild(button);
     try {
@@ -84,17 +89,17 @@ function forwardFixture() {
           : disabled && !doc.documentElement.hasAttribute("customizing")
           ? "0.45"
           : "1",
-        "Forward opacity",
+        `${buttonId} opacity`,
       );
       assertEquals(
         computed.pointerEvents,
         hidden ? "none" : "auto",
-        "Forward pointer events",
+        `${buttonId} pointer events`,
       );
       assertEquals(
         parseFloat(computed.marginLeft) < 0,
         hidden,
-        "Forward occupies toolbar space",
+        `${buttonId} occupies toolbar space`,
       );
       assertEquals(
         doc.querySelectorAll(`#${CHROME_EXTRAS_STYLE_ID}`).length,
@@ -227,10 +232,76 @@ function testBuiltInVisibility() {
   }
 }
 
-async function testDivergentLegacyPref() {
-  const probeId = "floorp-test-forward-button";
-  const retarget = (css: string) =>
-    css.replaceAll("#forward-button", "#" + probeId);
+function testIndependentBackVisibility() {
+  const fixture = forwardFixture();
+  const [hideBack, setHideBack] = createSignal(true);
+  type Policy = "user-setting" | "browser-default" | null;
+  const listeners = new Map<string, (policy: Policy) => void>();
+  const subscribe = (id: string) => (listener: (policy: Policy) => void) => {
+    listeners.set(id, listener);
+    listener(id === "forward" ? "user-setting" : "browser-default");
+    return () => listeners.delete(id);
+  };
+  const dispose = createRoot((dispose) => {
+    followChromeExtrasCSS(
+      null,
+      () => ({
+        ...CHROME_EXTRAS_DEFAULTS,
+        autohideForwardButton: true,
+        autohideBackButton: hideBack(),
+      }),
+      () => "proton",
+      fixture.render,
+      subscribe("forward"),
+      subscribe("back"),
+    );
+    return dispose;
+  });
+  const checkBack = (hidden: boolean, disabled = true) =>
+    fixture.check(hidden, disabled, false, "back-button");
+  try {
+    checkBack(false);
+    fixture.check(true);
+    const back = listeners.get("back");
+    const forward = listeners.get("forward");
+    assert(back && forward, "both policies have a window subscription");
+    back("user-setting");
+    checkBack(true);
+    checkBack(false, false);
+    forward("browser-default");
+    checkBack(true);
+    fixture.check(false);
+    back("browser-default");
+    checkBack(false);
+    fixture.check(false);
+    back("user-setting");
+    fixture.doc.documentElement.toggleAttribute("customizing", true);
+    checkBack(false);
+    fixture.doc.documentElement.toggleAttribute("customizing", false);
+    setHideBack(false);
+    checkBack(false);
+    setHideBack(true);
+    checkBack(true);
+    back(null);
+    checkBack(false);
+    forward("user-setting");
+    fixture.check(true);
+    checkBack(false);
+  } finally {
+    dispose();
+    fixture.frame.remove();
+  }
+  assertEquals(listeners.size, 0, "closing releases both subscriptions");
+}
+
+async function testDivergentLegacyPref(direction: "back" | "forward") {
+  const preference = `userChrome.autohide.${direction}_button`;
+  const button = `#${direction}-button`;
+  const probeId = `floorp-test-${direction}-button`;
+  const vendorRule = direction === "back"
+    ? CHROME_EXTRAS_CSS.autohideBackButton
+    : CHROME_EXTRAS_CSS.autohideForwardButton;
+  const retarget = (css: string) => css.replaceAll(button, "#" + probeId);
   const base = buildChromeExtrasCSS(CHROME_EXTRAS_DEFAULTS, "lepton");
   for (const legacy of [true, false]) {
     await withLegacyPref(legacy, () => {
@@ -243,8 +314,8 @@ async function testDivergentLegacyPref() {
         "position:fixed;left:-10000px;top:0;--toolbarbutton-opacity-disabled:.45;--uc-toolbarbutton-hide-size:-24px";
       const vendor = document.createElementNS(html, "style");
       vendor.textContent = retarget(
-        "#forward-button { margin-left:13px; margin-right:17px; opacity:var(--toolbarbutton-opacity-disabled); }\n" +
-          vendorForwardCSS,
+        `${button} { margin-left:13px; margin-right:17px; opacity:var(--toolbarbutton-opacity-disabled); }\n` +
+          `@media -moz-pref("${preference}") { ${vendorRule} }`,
       );
       const style = document.createElementNS(html, "style");
       fixture.append(vendor, style);
@@ -255,7 +326,7 @@ async function testDivergentLegacyPref() {
           "existing Lepton chrome extras are preserved",
         );
         // The other controls already have their stylesheet in the browser.
-        // Apply only the hosted Forward contribution to this probe.
+        // Apply only the hosted navigation contribution to this probe.
         style.textContent = retarget(css.slice(base.length));
       };
       const inspect = () => {
@@ -265,7 +336,7 @@ async function testDivergentLegacyPref() {
         fixture.append(button);
         try {
           const computed = getComputedStyle(button);
-          assert(computed, "attached chrome Forward fixture");
+          assert(computed, "attached chrome button fixture");
           return {
             opacity: computed.opacity,
             left: computed.marginLeft,
@@ -286,18 +357,22 @@ async function testDivergentLegacyPref() {
           "real chrome media query follows the compatibility pref before hosting",
         );
         dispose = createRoot((dispose) => {
+          const subscribe = (
+            listener: (value: ForwardButtonVisibility | null) => void,
+          ) => {
+            publish = listener;
+            listener(null);
+            return () => {
+              publish = undefined;
+            };
+          };
           followChromeExtrasCSS(
             null,
             () => CHROME_EXTRAS_DEFAULTS,
             () => "lepton",
             render,
-            (listener) => {
-              publish = listener;
-              listener(null);
-              return () => {
-                publish = undefined;
-              };
-            },
+            direction === "forward" ? subscribe : undefined,
+            direction === "back" ? subscribe : undefined,
           );
           return dispose;
         });
@@ -315,7 +390,7 @@ async function testDivergentLegacyPref() {
           assertEquals(
             result.opacity,
             "0.45",
-            `hosted Forward visible with legacy=${legacy}, policy=${policy}`,
+            `hosted ${direction} visible with legacy=${legacy}, policy=${policy}`,
           );
           assertEquals(
             result.left,
@@ -328,7 +403,7 @@ async function testDivergentLegacyPref() {
             "independent RTL start margin survives",
           );
           assertEquals(
-            Services.prefs.getBoolPref(LEGACY_FORWARD_PREF),
+            Services.prefs.getBoolPref(preference),
             legacy,
             "package keeps the pref",
           );
@@ -337,7 +412,7 @@ async function testDivergentLegacyPref() {
         dispose?.();
         fixture.remove();
       }
-    });
+    }, preference);
   }
 }
 
@@ -354,8 +429,18 @@ export async function runAllTests(): Promise<void> {
     },
     {
       name:
+        "hosted Back visibility follows its own policy and preserves Forward",
+      fn: testIndependentBackVisibility,
+    },
+    {
+      name:
         "hosted Forward visibility honors the setting with a divergent Lepton pref and RTL margins",
-      fn: testDivergentLegacyPref,
+      fn: () => testDivergentLegacyPref("forward"),
+    },
+    {
+      name:
+        "hosted Back visibility honors the setting with a divergent Lepton pref and RTL margins",
+      fn: () => testDivergentLegacyPref("back"),
     },
   ]);
 }

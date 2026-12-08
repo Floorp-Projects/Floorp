@@ -15,7 +15,7 @@ import {
 
 import navbarBottomCSS from "./css/options/navbar-botttom.css?inline";
 import { followFindbarPlacementSetting } from "./findbar-placement.ts";
-import { followChromeExtrasCSS } from "./forward-button-visibility.ts";
+import { followChromeExtrasCSS } from "./navigation-button-visibility.ts";
 import treestyletabCSS from "./css/options/treestyletab.css?inline";
 import msbuttonCSS from "./css/options/msbutton.css?inline";
 import disableFullScreenNotificationCSS from "./css/options/disableFullScreenNotification.css?inline";
@@ -164,7 +164,7 @@ export class StyleManager {
 
   /**
    * Chrome extras share one `<style>` whose content follows the current
-   * design, toggle settings and Forward button policy.
+   * design, toggle settings and navigation button policies.
    *
    * The second effect exists because of how the design sheets are inserted:
    * `browser-design-element.tsx` renders them through `<For>` inside

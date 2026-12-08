@@ -9,6 +9,8 @@ import { MULTIROW_NEWTAB_DEFINITION as multirowNewtabDefinition } from "../../..
 import { MULTIROW_NEWTAB_FEATURE_ID } from "../../../packages/multirow-newtab-placement/identity.ts";
 import { FORWARD_BUTTON_VISIBILITY_DEFINITION as forwardButtonDefinition } from "../../../packages/forward-button-visibility/catalog.ts";
 import { FORWARD_BUTTON_VISIBILITY_FEATURE_ID } from "../../../packages/forward-button-visibility/identity.ts";
+import { BACK_BUTTON_VISIBILITY_DEFINITION as backButtonDefinition } from "../../../packages/back-button-visibility/catalog.ts";
+import { BACK_BUTTON_VISIBILITY_FEATURE_ID } from "../../../packages/back-button-visibility/identity.ts";
 import {
   findbarPlacementExperimentEnabled,
   isFindbarPlacement,
@@ -24,6 +26,11 @@ import {
   isForwardButtonVisibility,
   publishForwardButtonVisibility,
 } from "./ForwardButtonVisibility.sys.mts";
+import {
+  backButtonVisibilityExperimentEnabled,
+  isBackButtonVisibility,
+  publishBackButtonVisibility,
+} from "./BackButtonVisibility.sys.mts";
 import {
   type AppMenuGenerationLease,
   type AppMenuHostClaim,
@@ -115,6 +122,15 @@ const PLACEMENT_CAPABILITIES = new Map<
       "forward button",
       isForwardButtonVisibility,
       publishForwardButtonVisibility,
+      "visibility",
+    ),
+  ],
+  [
+    BACK_BUTTON_VISIBILITY_FEATURE_ID,
+    windowPlacementCapability(
+      "back button",
+      isBackButtonVisibility,
+      publishBackButtonVisibility,
       "visibility",
     ),
   ],
@@ -895,10 +911,15 @@ const FORWARD_POLICY = builtInWindowPolicy(
   forwardButtonDefinition,
   forwardButtonVisibilityExperimentEnabled,
 );
+const BACK_POLICY = builtInWindowPolicy(
+  backButtonDefinition,
+  backButtonVisibilityExperimentEnabled,
+);
 const BUILT_IN_WINDOW_POLICIES = [
   FINDBAR_POLICY,
   MULTIROW_POLICY,
   FORWARD_POLICY,
+  BACK_POLICY,
 ];
 
 function isFixtureCompatible(
@@ -1238,6 +1259,10 @@ export class M0FeatureHost {
 
   static async openForwardButtonVisibility(): Promise<M0FeatureHost> {
     return await this.#openWindowPolicy(FORWARD_POLICY);
+  }
+
+  static async openBackButtonVisibility(): Promise<M0FeatureHost> {
+    return await this.#openWindowPolicy(BACK_POLICY);
   }
 
   static async #openWindowPolicy(

@@ -13,6 +13,7 @@ const gates = [
   { entry: "FindbarPlacement.sys.mjs", pref: "nora.dev.findbar_placement_feature", check: "findbarPlacementExperimentEnabled" },
   { entry: "MultirowNewtabPlacement.sys.mjs", pref: "nora.dev.multirow_newtab_feature", check: "multirowNewtabPlacementExperimentEnabled" },
   { entry: "ForwardButtonVisibility.sys.mjs", pref: "nora.dev.forward_button_visibility_feature", check: "forwardButtonVisibilityExperimentEnabled" },
+  { entry: "BackButtonVisibility.sys.mjs", pref: "nora.dev.back_button_visibility_feature", check: "backButtonVisibilityExperimentEnabled" },
 ];
 const prefNames = gates.map((gate) => gate.pref);
 
