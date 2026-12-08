@@ -80,8 +80,14 @@ function addVariant(variants: Set<string>, value: string): void {
   }
 }
 
+function isPunctuationOrSymbolSurface(surface: string): boolean {
+  return /^[\p{P}\p{S}\s]+$/u.test(surface);
+}
+
 function normalizeTokenSurface(surface: string, reading: string): string {
-  if (/^[\p{P}\p{S}\s]+$/u.test(surface)) return surface;
+  if (isPunctuationOrSymbolSurface(surface) && reading === "キゴウ") {
+    return surface;
+  }
   return reading || surface;
 }
 
@@ -101,6 +107,8 @@ export function buildReadingVariantsFromTokens(
   const surfaceParts: string[] = [];
   const orthographicParts: string[] = [];
   const pronouncedParts: string[] = [];
+  const orthographicWithoutSymbolsParts: string[] = [];
+  const pronouncedWithoutSymbolsParts: string[] = [];
 
   for (const token of tokens) {
     const surface = token.surface;
@@ -115,12 +123,19 @@ export function buildReadingVariantsFromTokens(
       else if (surface === "を") pronounced = "オ";
     }
     pronouncedParts.push(pronounced);
+
+    if (!isPunctuationOrSymbolSurface(surface)) {
+      orthographicWithoutSymbolsParts.push(reading);
+      pronouncedWithoutSymbolsParts.push(pronounced);
+    }
   }
 
   const variants = new Set<string>();
   addVariant(variants, surfaceParts.join(""));
   addVariant(variants, orthographicParts.join(""));
   addVariant(variants, pronouncedParts.join(""));
+  addVariant(variants, orthographicWithoutSymbolsParts.join(""));
+  addVariant(variants, pronouncedWithoutSymbolsParts.join(""));
   return [...variants];
 }
 

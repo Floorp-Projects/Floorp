@@ -109,6 +109,22 @@ function testWhitespaceAndPlaceholderPunctuationDoNotBecomeKigou(): void {
   );
 }
 
+function testMeaningfulSymbolReadingHasIncludedAndOmittedVariants(): void {
+  const variants = buildReadingVariantsFromTokens([
+    { surface: "東京", reading: "トウキョウ", pos: "名詞" },
+    { surface: "&", reading: "アンド", pos: "補助記号" },
+    { surface: "大阪", reading: "オオサカ", pos: "名詞" },
+  ]);
+  assert(
+    variants.includes("とうきょうあんどおおさか"),
+    `symbol reading variant missing: ${variants.join(",")}`,
+  );
+  assert(
+    variants.includes("とうきょうおおさか"),
+    `symbol-omitted reading variant missing: ${variants.join(",")}`,
+  );
+}
+
 function testJapaneseSearchVariants(): void {
   const variants = getJapaneseSearchVariants("新しいタブ");
   assert(
@@ -162,6 +178,10 @@ const rawTests: TestCase[] = [
   {
     name: "whitespace and placeholder punctuation do not become kigou",
     fn: testWhitespaceAndPlaceholderPunctuationDoNotBecomeKigou,
+  },
+  {
+    name: "meaningful symbol reading has included and omitted variants",
+    fn: testMeaningfulSymbolReadingHasIncludedAndOmittedVariants,
   },
   {
     name: "Japanese search variants",
