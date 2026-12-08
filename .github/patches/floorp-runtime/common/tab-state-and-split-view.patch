@@ -2,7 +2,7 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
 index e41d07a03d5..1a06b53b97e 100644
 --- a/browser/components/tabbrowser/Tabbrowser.sys.mjs
 +++ b/browser/components/tabbrowser/Tabbrowser.sys.mjs
-@@ -4975,6 +4975,45 @@ export class Tabbrowser {
+@@ -4975,6 +4975,50 @@ export class Tabbrowser {
      for (var i = 0; i < tabDataList.length; i++) {
        let tabData = tabDataList[i];
  
@@ -30,7 +30,12 @@ index e41d07a03d5..1a06b53b97e 100644
 +      let floorpLastShowWorkspaceId = tabData.floorpLastShowWorkspaceId;
 +      let floorpSSB = tabData.floorpSSB;
 +
-+      if (!isPrivateContainerPlaceholder && !floorpWorkspaceId) {
++      if (
++        !isPrivateContainerPlaceholder &&
++        !floorpWorkspaceId &&
++        !tabData.hidden &&
++        Services.prefs.getBoolPref("floorp.workspaces.enabled", true)
++      ) {
 +        try {
 +          floorpWorkspaceId = JSON.parse(
 +            Services.prefs.getStringPref("floorp.workspaces.v4.store", "{}")
@@ -48,7 +53,7 @@ index e41d07a03d5..1a06b53b97e 100644
        let userContextId = tabData.userContextId;
        let select = i == selectTab - 1;
        let tab;
-@@ -4992,6 +5031,36 @@ export class Tabbrowser {
+@@ -4992,6 +5036,36 @@ export class Tabbrowser {
        ) {
          tabWasReused = true;
          tab = this.selectedTab;
@@ -85,7 +90,7 @@ index e41d07a03d5..1a06b53b97e 100644
          if (!tabData.pinned) {
            this.unpinTab(tab);
          } else {
-@@ -5036,6 +5105,37 @@ export class Tabbrowser {
+@@ -5036,6 +5110,37 @@ export class Tabbrowser {
            preferredRemoteType,
          });
  
@@ -123,6 +128,21 @@ index e41d07a03d5..1a06b53b97e 100644
          if (select) {
            tabToSelect = tab;
          }
+@@ -5330,8 +5435,13 @@ export class Tabbrowser {
+-      for (let tab of tabs) {
++      for (const [i, tab] of tabs.entries()) {
+         // If tabToSelect is a tab, we didn't reuse the selected tab.
+         if (tabToSelect || !tab.selected) {
+           // Fire a TabOpen event for all unpinned tabs, except reused selected
+           // tabs.
+           if (!tab.pinned) {
+             this.#fireTabOpen(tab, {});
++            // TabOpen listeners can claim tabs before SessionStore hides them.
++            // Preserve ownership only when it was saved with the hidden tab.
++            if (tabDataList[i].hidden && !tabDataList[i].floorpWorkspaceId) {
++              tab.removeAttribute("floorpWorkspaceId");
++            }
+           }
 diff --git a/browser/components/sessionstore/SessionStore.sys.mjs b/browser/components/sessionstore/SessionStore.sys.mjs
 index 9fa4c8e8ccd..03a41e7c401 100644
 --- a/browser/components/sessionstore/SessionStore.sys.mjs
@@ -591,6 +611,53 @@ index 68e8cb51e3b..1f9cf0cbdc8 100644
      if (tab.pinned) {
        tabData.pinned = true;
      }
+diff --git a/browser/components/sessionstore/session.schema.json b/browser/components/sessionstore/session.schema.json
+index 109e8adc83bc1b89955c3a5e6afbc8be41e40c5a..1820331ec0dab9caa0a301eb89b10b4ee594d573 100644
+--- a/browser/components/sessionstore/session.schema.json
++++ b/browser/components/sessionstore/session.schema.json
+@@ -428,6 +428,42 @@
+         "canonicalUrl": {
+           "type": "string"
+         },
++        "floorpWorkspaceId": {
++          "$comment": "Floorp workspace attribution",
++          "type": [
++            "null",
++            "string"
++          ]
++        },
++        "floorpLastShowWorkspaceId": {
++          "$comment": "Floorp last-shown workspace attribution",
++          "type": [
++            "null",
++            "string"
++          ]
++        },
++        "floorpDisableHistory": {
++          "$comment": "Floorp private-container history suppression",
++          "type": [
++            "null",
++            "boolean",
++            "string"
++          ]
++        },
++        "floorpSplitViewGroupId": {
++          "$comment": "Floorp split-view group attribution",
++          "type": [
++            "null",
++            "string"
++          ]
++        },
++        "floorpSSB": {
++          "$comment": "Floorp site-specific-browser attribution",
++          "type": [
++            "null",
++            "string"
++          ]
++        },
+         "splitViewId": {
+           "$comment": "Introduced Firefox 149, bug 1995818",
+           "type": "integer"
 diff --git a/browser/themes/shared/tabbrowser/content-area.css b/browser/themes/shared/tabbrowser/content-area.css
 index cb629200627..2f2bfe0bd3e 100644
 --- a/browser/themes/shared/tabbrowser/content-area.css

@@ -119,21 +119,21 @@ Deno.test("canonical Runtime lock pins the complete reviewed source closure", ()
   }, {
     "repository": "Floorp-Projects/Floorp-Runtime",
     "trackingRef": "nora-0.2.0",
-    "ref": "daily-1179",
-    "commit": "8965ffc346d426ccdf919bd18585e4d4a0c21654",
-    "tree": "53216e352ae9a27c402b707e1384bb5d62e9db7e",
+    "ref": "daily-1212",
+    "commit": "f973a69fb0b48680d441d3e682580a905efee4ff",
+    "tree": "fed0d282a858ae9e42c6bbb27952ca7e6dab86d6",
     "release": {
-      "id": 433288890,
+      "id": 470553069,
       "immutable": false,
     },
-    "materialsCount": 53,
-    "materialBytes": 220075,
-    "testsCount": 8,
-    "totalTasks": 16,
-    "supportDependencyEdges": 93,
+    "materialsCount": 54,
+    "materialBytes": 215803,
+    "testsCount": 9,
+    "totalTasks": 17,
+    "supportDependencyEdges": 100,
     "roleCounts": {
       "manifest": 6,
-      "test": 8,
+      "test": 9,
       "head-support": 5,
       "support": 34,
     },
@@ -147,6 +147,8 @@ Deno.test("canonical Runtime lock pins the complete reviewed source closure", ()
         1,
       "browser/components/customizableui/test/browser_996364_registerArea_different_properties.js":
         7,
+      "browser/components/tabbrowser/test/browser/tabs/browser_open_newtab_start_observer_notification.js":
+        1,
       "browser/components/tabbrowser/test/browser/tabs/browser_pinned_and_hidden_tabs.js":
         1,
       "browser/components/urlbar/tests/browser-UrlbarInput/browser_a11y.js": 2,
@@ -158,51 +160,51 @@ Deno.test("canonical Runtime lock pins each platform's own binary identity", () 
   const expected = [
     {
       "tuple": "linux/aarch64",
-      "assetId": 707330206,
-      "assetSize": 78273412,
+      "assetId": 837720293,
+      "assetSize": 82861916,
       "assetSha":
-        "56d0188571bf1e61c2466cb4c3861cdb758679fd5597b88fe044e89dea81be18",
-      "iniId": 707330201,
-      "iniSize": 535,
+        "6cfb701c465526ec47ec2e5251cac35b2168999ae5e20a4354f80e4822918c19",
+      "iniId": 837720308,
+      "iniSize": 550,
       "iniSha":
-        "4763c671d0e3ed447b91aaa1aecd3224e442de03d4c77f766f11d1cefbcc27ca",
-      "buildId": "20261103153232",
+        "5aebeca24c7a56f85bb8804ab1269d1d17b99dde1a2f9aa333f739f59d0af48c",
+      "buildId": "20261205121243",
     },
     {
       "tuple": "linux/x86_64",
-      "assetId": 707330202,
-      "assetSize": 86774264,
+      "assetId": 837720303,
+      "assetSize": 92137216,
       "assetSha":
-        "cb9b01283d5ce3167f4ba046ee7b39ae9d98a692e1beba73bd9f85f460157772",
-      "iniId": 707330199,
-      "iniSize": 535,
+        "41692fbd9e99165221629dc48dbf16ab4b1dc1bf0961684ecf65c1d571cabdee",
+      "iniId": 837720316,
+      "iniSize": 550,
       "iniSha":
-        "742bd72ce869d127abefdcbfdd0a0e785786dbd7afd133c6a930833e54d6b956",
-      "buildId": "20261103153232",
+        "84fcfe7399971f000a67154a9f8f82414abf009f2583a3f7b1ca72684876fedd",
+      "buildId": "20261205121243",
     },
     {
       "tuple": "macos/universal",
-      "assetId": 707330210,
-      "assetSize": 197496588,
+      "assetId": 837720296,
+      "assetSize": 205990348,
       "assetSha":
-        "6c24cc4562a51e542afe9b47eba9e92923b05d172bc5181818ddb07225d99b58",
-      "iniId": 707330200,
-      "iniSize": 535,
+        "7fc06a807103b6f0c028ec16f32c97f7f72c067780e58006c365548a6ed044a8",
+      "iniId": 837720304,
+      "iniSize": 550,
       "iniSha":
-        "1bce59ef5427d41292d26a8eb141331af84ad18f5976abf087ad823f674f104d",
-      "buildId": "20261103153232",
+        "3de651cfcb7d5037e91421c8cb4e1fdc6433cbecb806666075195967b2ae45fb",
+      "buildId": "20261205121243",
     },
     {
       "tuple": "windows/x86_64",
-      "assetId": 707330207,
-      "assetSize": 140973940,
+      "assetId": 837720301,
+      "assetSize": 145788461,
       "assetSha":
-        "a657a3fd9a6376e6f9c894dc76f6c72a0504f2ad2bba1c03bfdf02c637bf74e8",
-      "iniId": 707330198,
-      "iniSize": 535,
+        "176cc3869a891acdfc32f54c4c977e905c9c4fc396bc7a71e8f2794353bea445",
+      "iniId": 837720306,
+      "iniSize": 550,
       "iniSha":
-        "6ef48a28dcb906edf2bf0cb5d1907d1ed1bf998ca1395db3c8051709fb6806b1",
-      "buildId": "20261103153232",
+        "0d6b32d4f1fce41a018b31926441ceee1306e32b537ad9d5fdc1394cd5d4a3be",
+      "buildId": "20261205121243",
     },
   ];
 
@@ -221,7 +223,7 @@ Deno.test("canonical Runtime lock pins each platform's own binary identity", () 
   );
   assertEquals(
     canonicalLock.artifacts.map((entry) => entry.version),
-    ["159.0.1", "159.0.1", "159.0.1", "159.0.1"],
+    ["162.0", "162.0", "162.0", "162.0"],
   );
   assertEquals(
     artifact(canonicalLock, "windows", "x86_64").extractionPolicy,

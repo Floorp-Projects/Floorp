@@ -17,8 +17,9 @@
  * has evidence that counts and a valid receipt set.
  *
  * Trust model (until principal authentication, D-18, and a central
- * append-only store): only comments by OWNER, MEMBER or COLLABORATOR count,
- * as for receipts; the binding (repository, task, PR, commit) is what that
+ * append-only store): evidence comments need an OWNER, MEMBER or COLLABORATOR
+ * association. Receipts also require effective repository write access.
+ * The evidence binding (repository, task, PR, commit) is what that
  * author's comment says. The SHA-256 is not a signature: it catches a
  * manifest that no longer matches its marker, not an author who rewrites
  * both. An edited evidence comment (updated after it was posted) therefore
@@ -29,7 +30,14 @@ import * as path from "@std/path";
 import { decodeBase64, encodeBase64 } from "@std/encoding/base64";
 import { encodeHex } from "@std/encoding/hex";
 import type { EvidenceManifest } from "../qa3/evidence/types.ts";
-import { evidenceIds, validateEvidenceManifest } from "./fdh_evidence.ts";
+import {
+  evidenceIds,
+  PLATFORM_AT_HEAD_RE,
+  platformAtHeadName,
+  validateEvidenceManifest,
+} from "./fdh_evidence.ts";
+import { platformAssertionName, QA_PLATFORMS } from "./fdh_platform_qa.ts";
+import receiptPermissions from "./fdh_receipt_permissions.cjs";
 import {
   parseReceiptComments,
   type ReviewCommentInput,
@@ -39,6 +47,7 @@ import {
 } from "./fdh_review.ts";
 import {
   defaultGhRunner,
+  GhNotFound,
   type GhRunner,
   validateRepoSlug,
 } from "./fdh_ext_poll.ts";
@@ -427,6 +436,41 @@ export interface ParsedEvidence {
   state: string | null;
   assertions: number;
   failedAssertions: number;
+  /**
+   * Platform QA results in the manifest (KAN-146): the commit each one's
+   * latest `platform-qa-<p>-at-head` assertion names, and whether it passed.
+   */
+  platforms: PlatformBinding[];
+}
+
+export interface PlatformBinding {
+  platform: string;
+  /** Commit the result was bound to, or null when the manifest names none. */
+  boundTo: string | null;
+  passed: boolean;
+}
+
+/** Platform results of a decoded manifest and the commit each is bound to. */
+export function platformBindings(
+  manifest: EvidenceManifest,
+): PlatformBinding[] {
+  const out: PlatformBinding[] = [];
+  for (const platform of QA_PLATFORMS) {
+    const name = platformAssertionName(platform);
+    const result = manifest.assertions.filter((a) => a.name === name).at(-1);
+    if (result === undefined) continue;
+    const atHead = manifest.assertions.filter((a) =>
+      a.name === platformAtHeadName(platform)
+    ).at(-1);
+    out.push({
+      platform,
+      boundTo: atHead === undefined
+        ? null
+        : PLATFORM_AT_HEAD_RE.exec(atHead.expected)?.[1] ?? null,
+      passed: result.passed && (atHead?.passed ?? false),
+    });
+  }
+  return out;
 }
 
 export interface EvidenceCommentSource extends ReviewCommentInput {
@@ -499,6 +543,7 @@ export async function parseEvidenceComments(
       state: null,
       assertions: 0,
       failedAssertions: 0,
+      platforms: [],
     };
     out.push(entry);
     const parsed = readMarker(body);
@@ -575,6 +620,7 @@ export async function parseEvidenceComments(
     entry.assertions = manifest.assertions.length;
     entry.failedAssertions = manifest.assertions.filter((a) => !a.passed)
       .length;
+    entry.platforms = platformBindings(manifest);
     entry.ok = true;
   }
   return out;
@@ -674,21 +720,47 @@ export async function traceEvidence(
     .map((e) => {
       const b = e.binding;
       const atHead = b?.commit === headSha;
+      // A platform result counts only for the commit the comment is bound
+      // to, so a manifest built at another commit cannot be posted for this
+      // head (KAN-146).
+      const platformsBound = e.platforms.every((p) =>
+        p.passed && b !== null && p.boundTo === b.commit
+      );
       const counts = e.ok && e.trusted && !e.edited && b !== null &&
         sameRepo(b.repo, slug) && b.pr === pr && atHead && !b.uncommitted &&
-        e.state === "succeeded" && e.assertions > 0;
+        e.state === "succeeded" && e.assertions > 0 && platformsBound;
       return { ...e, atHead, counts };
     });
-  const { trusted, ignored } = selectTrustedReceiptComments(comments);
   const receipts: TraceReport["receipts"] = {
     atHead: 0,
     reviewers: [],
     models: [],
     stale: 0,
-    ignored: ignored.length,
+    ignored: 0,
     error: null,
   };
   try {
+    const enriched = await receiptPermissions.loadReceiptAuthorPermissions(
+      comments,
+      async (login) => {
+        try {
+          const result: { permission?: unknown } = JSON.parse(
+            await gh([
+              "api",
+              `repos/${slug}/collaborators/${
+                encodeURIComponent(login)
+              }/permission`,
+            ]),
+          );
+          return result?.permission;
+        } catch (error) {
+          if (error instanceof GhNotFound) return null;
+          throw error;
+        }
+      },
+    );
+    const { trusted, ignored } = selectTrustedReceiptComments(enriched);
+    receipts.ignored = ignored.length;
     const summary = validateReceiptSet(parseReceiptComments(trusted), headSha);
     receipts.atHead = summary.receipts.length;
     receipts.reviewers = summary.reviewers;
@@ -717,6 +789,12 @@ export async function traceEvidence(
       ...(e.ok && e.state !== "succeeded"
         ? [`the manifest's state is ${e.state}`]
         : []),
+      ...e.platforms.filter((p) => !p.passed || p.boundTo !== b?.commit).map(
+        (p) =>
+          `${p.platform} QA is bound to ${p.boundTo ?? "no commit"}${
+            p.passed ? "" : " and did not pass"
+          }, not ${b?.commit ?? "the comment's commit"}`,
+      ),
     ];
     notes.push(
       `not counted (${e.author}${e.url ? `, ${e.url}` : ""}): ${

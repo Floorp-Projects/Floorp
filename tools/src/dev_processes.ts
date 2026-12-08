@@ -8,6 +8,15 @@ import {
   parseDevProcessRegistry,
   parseUnixDevProcesses,
 } from "./dev_process_selection.ts";
+import {
+  captureWindowsBrowserListenerIdentity,
+  listWindowsBrowserListeners,
+  listWindowsBrowserProcesses,
+} from "./dev_browser_identity.ts";
+import type {
+  WindowsBrowserIdentityTarget,
+  WindowsBrowserListenerIdentity,
+} from "./dev_browser_identity_types.ts";
 import type {
   DevProcessIdentity,
   DevProcessInfo,
@@ -23,13 +32,14 @@ async function commandOutput(
   cmd: string,
   args: string[],
   input?: string,
+  env: Record<string, string> = { LC_ALL: "C" },
 ): Promise<string> {
   const command = new Deno.Command(cmd, {
     args,
     stdin: input === undefined ? "null" : "piped",
     stdout: "piped",
     stderr: "piped",
-    env: { LC_ALL: "C" },
+    env,
   });
   let output: Deno.CommandOutput;
   if (input === undefined) {
@@ -51,6 +61,7 @@ async function commandOutput(
 
 export async function listDevProcesses(
   pid?: number,
+  { unicodeArguments = false }: { unicodeArguments?: boolean } = {},
 ): Promise<DevProcessInfo[]> {
   if (PLATFORM === "windows") {
     const filter = pid === undefined ? "" : ` -Filter 'ProcessId = ${pid}'`;
@@ -89,12 +100,27 @@ export async function listDevProcesses(
   }
   // An all-process snapshot also handles a requested PID that exited before ps.
   const selector = ["-axww"];
-  const output = await commandOutput("ps", [
-    ...selector,
-    "-o",
-    "pid=,ppid=,pgid=,lstart=,args=",
-  ]);
-  const names = await commandOutput("ps", [...selector, "-o", "pid=,comm="]);
+  // Existing dev and FDH records use the C locale. QA can opt into Unicode
+  // argv display on macOS without changing the lstart field or those records.
+  const psEnv = PLATFORM === "darwin" && unicodeArguments
+    ? { LC_ALL: "", LANG: "C", LC_CTYPE: "UTF-8", LC_TIME: "C" }
+    : undefined;
+  const output = await commandOutput(
+    "ps",
+    [
+      ...selector,
+      "-o",
+      "pid=,ppid=,pgid=,lstart=,args=",
+    ],
+    undefined,
+    psEnv,
+  );
+  const names = await commandOutput(
+    "ps",
+    [...selector, "-o", "pid=,comm="],
+    undefined,
+    psEnv,
+  );
   const byPid = new Map(
     names.split("\n").flatMap((line) => {
       const match = line.match(/^\s*(\d+)\s+(.*)$/);
@@ -146,7 +172,8 @@ export function readDevProcesses(
 export async function recordDevProcess(
   pid: number,
   file = DEV_PROCESSES_FILE,
-): Promise<void> {
+  expected?: DevProcessIdentity,
+): Promise<boolean> {
   try {
     const process = (await listDevProcesses(pid)).find((entry) =>
       entry.pid === pid
@@ -154,12 +181,20 @@ export async function recordDevProcess(
     if (!process?.startTime) {
       throw new Error(`Cannot capture identity for PID ${pid}`);
     }
-    const entries = readDevProcesses(file).filter((entry) => entry.pid !== pid);
-    entries.push({
+    const identity: DevProcessIdentity = {
       pid,
       startTime: process.startTime,
       commandLine: process.commandLine,
-    });
+    };
+    // Reused PID detection happens before any registry write.
+    if (expected && !matchesDevIdentity(process, expected)) {
+      console.error(
+        `[dev-tool] PID ${pid} no longer matches the expected browser generation.`,
+      );
+      return false;
+    }
+    const entries = readDevProcesses(file).filter((entry) => entry.pid !== pid);
+    entries.push(identity);
     Deno.mkdirSync(path.dirname(file), { recursive: true });
     const temporary = `${file}.${Deno.pid}.tmp`;
     Deno.writeTextFileSync(
@@ -167,9 +202,31 @@ export async function recordDevProcess(
       JSON.stringify({ version: 1, processes: entries }, null, 2) + "\n",
     );
     Deno.renameSync(temporary, file);
+    return true;
   } catch (error) {
     console.error("[dev-tool] Cannot record dev process:", error);
+    return false;
   }
+}
+
+/** Register the actual Windows browser listener child before readiness. */
+export async function registerWindowsBrowserListenerIdentity(
+  target: WindowsBrowserIdentityTarget,
+): Promise<WindowsBrowserListenerIdentity> {
+  return await captureWindowsBrowserListenerIdentity(target, {
+    listListeners: listWindowsBrowserListeners,
+    listProcesses: listWindowsBrowserProcesses,
+    async recordIdentity(identity) {
+      return await recordDevProcess(
+        identity.pid,
+        DEV_PROCESSES_FILE,
+        identity,
+      );
+    },
+    async sleep(ms) {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+    },
+  });
 }
 
 export async function terminateDevProcesses(

@@ -4,14 +4,16 @@
 /**
  * `fdh` — thin CLI for the FDH Gate 3 local loop (KAN-113).
  *
- * This is not an agent loop: it has no interactive conversation, no LLM calls
- * and no GitHub/network operations. It only records task state and runs the
+ * This is not an agent loop: it has no interactive conversation or LLM calls.
+ * Local commands record task state and run the
  * existing Floorp tools (dev-tool, feles-build, host tests) so an already
  * running agent (DSH/Codex/Claude) can drive: task -> edit -> build -> test ->
- * browser confirmation -> evidence.
+ * browser confirmation -> evidence. The separate qa collect route performs
+ * bounded read-only GitHub collection and never authorizes publication.
  */
 
 import * as path from "@std/path";
+import { encodeHex } from "@std/encoding/hex";
 import { isTcpPortInUse, parsePortOffsetSpec } from "./src/port_offset.ts";
 import {
   appendEvent,
@@ -115,6 +117,13 @@ import {
   summarizeJob,
   waitForJob,
 } from "./src/fdh_job.ts";
+import type { PlatformStepOptions } from "./src/fdh_job.ts";
+import {
+  activePlatformJobs,
+  parsePlatform,
+  payloadKindFor,
+  validateStartUrl,
+} from "./src/fdh_platform_qa.ts";
 import {
   INTENT_OPS,
   type IntentOp,
@@ -154,6 +163,9 @@ const HELP = `
 Usage: deno run -A tools/fdh.ts <command> [options]
 
 Commands:
+  auth probe --help         Explicit Google Workspace OAuth code/refresh/logout probe (memory-only; not an AS/MCP grant)
+  qa collect --help         Read-only QA collection (explicit pinned IDs/heads/policy)
+  qa discover --help        Bounded read-only QA discovery (no publication authority)
   task start --task-id <id> --worktree <abs-dir> [--port-offset <n|auto>] [--base <sha>]
                             Create the local task state under
                             <worktree>/_dist/fdh/tasks/<id>.json
@@ -184,6 +196,17 @@ Commands:
                             execution digest) and start a detached executor
                             that runs the same commands as 'verify build|test';
                             returns at once (B-02 ADR, D-23)
+  job start --task-id <id> --step platform --platform <macos|linux>
+            --target <config.json> --payload <packaged build>
+            [--eval <js> [--expect <text>]] [--start-url <url>]
+                            Cross-platform Agentic QA (KAN-145): run the
+                            packaged build on the platform's QA target
+                            ('fdh platform-qa run') as a durable job; records
+                            assertion platform-qa-<platform>. An early check,
+                            not QA3 or release qualification
+  platform-qa <run|cleanup> --help
+                            The QA run itself, and removing what a task left
+                            on a QA target after its job gave up
   job wait --task-id <id> --job-id <id> [--timeout-ms <n>]
                             Reconcile until the job is terminal or awaits
                             approval; exits 1 unless it succeeded
@@ -1125,7 +1148,7 @@ async function cmdRecord(parsed: ParsedArgs): Promise<void> {
  *
  * The CLI is still local-only: it writes the receipt JSON under
  * `<worktree>/_dist/fdh/reviews/` and prints the exact comment body. The agent
- * (or human) posts that body to the PR; the `fdh-review-gate` workflow parses
+ * (or human) posts that body to the PR; the `fdh-trusted-review-gate` workflow parses
  * the marker and checks distinct reviewers at the PR head.
  */
 async function cmdReviewRecord(parsed: ParsedArgs): Promise<void> {
@@ -1227,9 +1250,13 @@ async function cmdEvidencePublish(parsed: ParsedArgs): Promise<void> {
     requireOption(parsed, "out"),
   );
   assertNoSecretReferences(state);
+  // Platform QA results count only at this commit (KAN-146), the same one
+  // the comment is bound to.
+  const commit = (await defaultGitRunner(state.worktree, ["rev-parse", "HEAD"]))
+    .trim();
   let manifest;
   try {
-    manifest = await buildEvidenceManifest(state);
+    manifest = await buildEvidenceManifest(state, { head: commit });
   } catch (error) {
     if (error instanceof EvidenceValidationError) {
       printValidationErrors(error.errors);
@@ -1242,8 +1269,6 @@ async function cmdEvidencePublish(parsed: ParsedArgs): Promise<void> {
     printValidationErrors(errors);
     Deno.exit(1);
   }
-  const commit = (await defaultGitRunner(state.worktree, ["rev-parse", "HEAD"]))
-    .trim();
   const uncommitted = (await defaultGitRunner(state.worktree, [
     "status",
     "--porcelain",
@@ -1326,9 +1351,11 @@ async function cmdEvidence(parsed: ParsedArgs): Promise<void> {
   });
   writeTaskState(state);
 
+  const head = (await defaultGitRunner(state.worktree, ["rev-parse", "HEAD"]))
+    .trim();
   let manifest;
   try {
-    manifest = await buildEvidenceManifest(state);
+    manifest = await buildEvidenceManifest(state, { head });
   } catch (error) {
     if (error instanceof EvidenceValidationError) {
       printValidationErrors(error.errors);
@@ -1563,10 +1590,55 @@ async function cmdExt(parsed: ParsedArgs, sub: ExtSubcommand): Promise<void> {
   }
 }
 
+/** Platform step inputs, with the payload and target hashes fixed now. */
+async function platformStepOptions(
+  parsed: ParsedArgs,
+): Promise<PlatformStepOptions> {
+  const platform = parsePlatform(requireOption(parsed, "platform"));
+  const targetFile = path.resolve(requireOption(parsed, "target"));
+  const payloadFile = path.resolve(requireOption(parsed, "payload"));
+  payloadKindFor(platform, payloadFile);
+  const evalScript = hasOption(parsed, "eval")
+    ? requireOption(parsed, "eval")
+    : undefined;
+  const expect = hasOption(parsed, "expect")
+    ? requireOption(parsed, "expect")
+    : undefined;
+  if (expect !== undefined && evalScript === undefined) {
+    throw new Error("--expect needs --eval");
+  }
+  const sha256 = async (file: string) =>
+    encodeHex(await crypto.subtle.digest("SHA-256", await Deno.readFile(file)));
+  return {
+    platform,
+    targetFile,
+    targetSha256: await sha256(targetFile),
+    payloadFile,
+    payloadSha256: await sha256(payloadFile),
+    evalScript,
+    expect,
+    startUrl: hasOption(parsed, "start-url")
+      ? validateStartUrl(requireOption(parsed, "start-url"))
+      : undefined,
+  };
+}
+
 async function cmdJob(parsed: ParsedArgs, sub: JobSubcommand): Promise<void> {
   assertNoPositional(parsed, 2);
   const allowed: Record<JobSubcommand, string[]> = {
-    start: ["task-id", "step", "phase", "lease-ttl-ms", "max-attempts"],
+    start: [
+      "task-id",
+      "step",
+      "phase",
+      "lease-ttl-ms",
+      "max-attempts",
+      "platform",
+      "target",
+      "payload",
+      "eval",
+      "expect",
+      "start-url",
+    ],
     exec: ["task-id", "job-id", "epoch"],
     status: ["task-id", "job-id"],
     wait: ["task-id", "job-id", "timeout-ms"],
@@ -1592,10 +1664,41 @@ async function cmdJob(parsed: ParsedArgs, sub: JobSubcommand): Promise<void> {
   switch (sub) {
     case "start": {
       const step = requireOption(parsed, "step");
-      if (step !== "build" && step !== "test") {
+      if (step !== "build" && step !== "test" && step !== "platform") {
         throw new Error(
-          `--step must be build or test, got ${JSON.stringify(step)}`,
+          `--step must be build, test or platform, got ${JSON.stringify(step)}`,
         );
+      }
+      const platformOnly = [
+        "platform",
+        "target",
+        "payload",
+        "eval",
+        "expect",
+        "start-url",
+      ];
+      if (step !== "platform") {
+        const extra = platformOnly.find((name) => hasOption(parsed, name));
+        if (extra !== undefined) {
+          throw new Error(`--${extra} applies to --step platform only`);
+        }
+      }
+      const platform = step === "platform"
+        ? await platformStepOptions(parsed)
+        : undefined;
+      if (platform !== undefined) {
+        const active = activePlatformJobs(
+          state.worktree,
+          taskId,
+          platform.platform,
+        );
+        if (active.length > 0) {
+          throw new Error(
+            `platform job ${
+              active.join(", ")
+            } of this task is not finished on ${platform.platform}; wait for it or cancel it first`,
+          );
+        }
       }
       const phase = step === "build"
         ? parseBuildPhase(
@@ -1604,7 +1707,7 @@ async function cmdJob(parsed: ParsedArgs, sub: JobSubcommand): Promise<void> {
             : undefined,
         )
         : undefined;
-      if (step === "test" && hasOption(parsed, "phase")) {
+      if (step !== "build" && hasOption(parsed, "phase")) {
         throw new Error("--phase applies to --step build only");
       }
       // 3 s at least: a respawn's stop and executor start take ~1-2 s.
@@ -1632,6 +1735,7 @@ async function cmdJob(parsed: ParsedArgs, sub: JobSubcommand): Promise<void> {
         state,
         kind: step,
         phase,
+        platform,
         leaseTtlMs,
         maxAttempts,
       });
@@ -1788,6 +1892,28 @@ async function cmdJob(parsed: ParsedArgs, sub: JobSubcommand): Promise<void> {
 }
 
 async function main(argv: string[]): Promise<void> {
+  // Intercept RAW argv: the generic parser below collapses duplicate options.
+  // Neither this module nor the QA CLI imports the collector for help/invalid.
+  if (argv[0] === "auth") {
+    const { runWorkspaceAuthCli } = await import(
+      "./src/fdh_workspace_auth_cli.ts"
+    );
+    const result = await runWorkspaceAuthCli(argv);
+    console.log(result.stdout);
+    Deno.exit(result.exitCode);
+  }
+  if (argv[0] === "platform-qa") {
+    const { runPlatformQaCli } = await import("./src/fdh_platform_qa.ts");
+    const result = await runPlatformQaCli(argv.slice(1));
+    console.log(result.stdout);
+    Deno.exit(result.exitCode);
+  }
+  if (argv[0] === "qa") {
+    const { runQaCli } = await import("./src/fdh_qa_cli.ts");
+    const result = await runQaCli(argv);
+    console.log(result.stdout);
+    Deno.exit(result.exitCode);
+  }
   const parsed = parseArgv(argv);
   if (
     parsed.flags.has("help") || parsed.positional.length === 0 ||

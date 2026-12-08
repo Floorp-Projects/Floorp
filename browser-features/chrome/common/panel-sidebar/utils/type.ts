@@ -71,3 +71,8 @@ export type Sidebar = {
 };
 
 export type MapSidebars = [string, Sidebar][];
+
+export type StaticPanelTranslate = (
+  key: string,
+  options: { defaultValue: string },
+) => string;

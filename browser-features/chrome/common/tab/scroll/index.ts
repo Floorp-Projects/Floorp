@@ -18,7 +18,8 @@ export class TabScroll {
     tabBrowserTabs: XULTabElement,
   ) => {
     if (Services.prefs.getBoolPref("toolkit.tabbox.switchByScrolling")) {
-      if (event.deltaY > 0 !== config().tab.tabScroll.reverse) {
+      const delta = event.deltaY || event.deltaX;
+      if ((delta > 0) !== config().tab.tabScroll.reverse) {
         tabBrowserTabs?.advanceSelectedTab(1, config().tab.tabScroll.wrap);
       } else {
         tabBrowserTabs?.advanceSelectedTab(-1, config().tab.tabScroll.wrap);

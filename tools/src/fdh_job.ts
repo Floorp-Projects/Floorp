@@ -71,17 +71,87 @@ import {
   stopProcessTree,
 } from "./fdh_job_process.ts";
 
+import {
+  parsePlatform,
+  platformActual,
+  platformAssertionName,
+  platformReportRef,
+  readPlatformQaRecord,
+} from "./fdh_platform_qa.ts";
+import type {
+  PlatformQaRecord,
+  PlatformStepOptions,
+} from "./fdh_platform_qa_types.ts";
+
 /** `fdh.ts`, which the detached executor runs as `job exec`. */
 const FDH_CLI = path.fromFileUrl(new URL("../fdh.ts", import.meta.url));
 
-export type StepKind = "build" | "test";
+export type StepKind = "build" | "test" | "platform";
 
-/** The commands of a step job: the same ones `verify build|test` runs. */
+export type { PlatformStepOptions } from "./fdh_platform_qa_types.ts";
+
+/** Report directory of a task's platform QA runs. */
+export function platformQaOutDir(worktree: string, taskId: string): string {
+  return path.join(worktree, "_dist", "fdh", "platform", taskId);
+}
+
+/**
+ * The commands of a step job: the same ones `verify build|test` runs, or
+ * `fdh platform-qa run` for a platform QA step.
+ */
 export function stepSpecFor(
   kind: StepKind,
   cwd: string,
   phase: BuildPhase = "all",
+  platform?: PlatformStepOptions & { taskId: string },
 ): StepSpec {
+  if (kind === "platform") {
+    if (platform === undefined) {
+      throw new Error("a platform step needs its platform options");
+    }
+    const optional: string[] = [];
+    if (platform.evalScript !== undefined) {
+      optional.push(`--eval=${platform.evalScript}`);
+    }
+    if (platform.expect !== undefined) {
+      optional.push(`--expect=${platform.expect}`);
+    }
+    if (platform.startUrl !== undefined) {
+      optional.push(`--start-url=${platform.startUrl}`);
+    }
+    const display = `fdh platform-qa run --platform ${platform.platform}` +
+      ` --payload ${path.basename(platform.payloadFile)}` +
+      ` (sha256 ${platform.payloadSha256.slice(0, 12)})` +
+      (platform.expect === undefined
+        ? ""
+        : ` --expect ${JSON.stringify(platform.expect)}`);
+    return {
+      cwd,
+      displayCommand: display,
+      commands: [{
+        argv: [
+          "deno",
+          "run",
+          "-A",
+          FDH_CLI,
+          "platform-qa",
+          "run",
+          `--platform=${platform.platform}`,
+          `--task-id=${platform.taskId}`,
+          `--target=${platform.targetFile}`,
+          `--target-sha256=${platform.targetSha256}`,
+          `--payload=${platform.payloadFile}`,
+          `--payload-sha256=${platform.payloadSha256}`,
+          `--out=${platformQaOutDir(cwd, platform.taskId)}`,
+          ...optional,
+        ],
+        displayCommand: display,
+        assertionName: platformAssertionName(platform.platform),
+        expected: `exit code 0 (QA passed on ${platform.platform})`,
+        platformReport: platformReportRef(platform.taskId, platform.platform),
+      }],
+    };
+  }
   if (kind === "test") {
     return {
       cwd,
@@ -234,6 +304,7 @@ export interface StartStepJobOptions {
   state: FdhTaskState;
   kind: StepKind;
   phase?: BuildPhase;
+  platform?: PlatformStepOptions;
   leaseTtlMs?: number;
   maxAttempts?: number;
   git?: GitRunner;
@@ -245,7 +316,14 @@ export async function startStepJob(
   options: StartStepJobOptions,
 ): Promise<JobJournal> {
   const { state } = options;
-  const step = stepSpecFor(options.kind, state.worktree, options.phase);
+  const step = stepSpecFor(
+    options.kind,
+    state.worktree,
+    options.phase,
+    options.platform === undefined
+      ? undefined
+      : { ...options.platform, taskId: state.taskId },
+  );
   const inputs = await currentInputs(state, options.git);
   const job = createJob({
     jobId: newJobId(options.kind),
@@ -355,13 +433,60 @@ export async function settleJob(
   // The whole copy runs under the journal lock with `recordedToTask` as the
   // guard, so two settlers (the executor after its ACK and a controller) do
   // not both record. Lock order: journal, then task state.
-  const { value } = await updateJob(worktree, taskId, jobId, (job) => {
+  const { value } = await updateJob(worktree, taskId, jobId, async (job) => {
     if (!isTerminal(job.state) || job.recordedToTask) return false;
-    copyResultToTask(worktree, taskId, job);
+    // A platform step's report and screenshot are pinned under the same
+    // lock, before the task state is read for the copy.
+    const records = await platformRecordsOf(worktree, taskId, job);
+    copyResultToTask(worktree, taskId, job, records);
     markRecordedToTask(job);
     return true;
   });
   return value;
+}
+
+/** Pinned platform QA results of a job's commands, by command index. */
+async function platformRecordsOf(
+  worktree: string,
+  taskId: string,
+  job: JobJournal,
+): Promise<Map<number, PlatformQaRecord>> {
+  const records = new Map<number, PlatformQaRecord>();
+  for (const result of job.commandResults) {
+    const command = job.step?.commands[result.index];
+    if (command?.platformReport === undefined) continue;
+    const option = (name: string) =>
+      command.argv.find((a) => a.startsWith(`--${name}=`))?.slice(
+        name.length + 3,
+      );
+    let platform;
+    try {
+      platform = parsePlatform(option("platform") ?? "");
+    } catch {
+      // A damaged journal: no record, so a failed "not read" assertion.
+      continue;
+    }
+    try {
+      records.set(
+        result.index,
+        await readPlatformQaRecord({
+          worktree,
+          taskId,
+          platform,
+          jobId: job.jobId,
+          reportRef: command.platformReport,
+          head: job.inputs.head,
+          worktreeState: job.inputs.worktreeState,
+          payloadSha256: option("payload-sha256"),
+          window: { startedAt: result.startedAt, endedAt: result.endedAt },
+        }),
+      );
+    } catch {
+      // Never block the settle on a report: without a record the command
+      // gets a failed "the report was not read" assertion.
+    }
+  }
+  return records;
 }
 
 /**
@@ -374,6 +499,7 @@ function copyResultToTask(
   worktree: string,
   taskId: string,
   job: JobJournal,
+  platformRecords: Map<number, PlatformQaRecord> = new Map(),
 ): void {
   const marker = `job result ${job.jobId}`;
   const state = readTaskState(worktree, taskId);
@@ -401,7 +527,27 @@ function copyResultToTask(
         exitCode: result.exitCode,
         output,
       });
-      if (command.assertionName !== undefined) {
+      const record = platformRecords.get(result.index);
+      if (command.assertionName !== undefined && record !== undefined) {
+        // A platform step passes only on a report that holds up (KAN-146).
+        recordAssertion(state, {
+          name: command.assertionName,
+          expected: command.expected ?? "exit code 0",
+          actual: platformActual(result.exitCode, record),
+          passed: result.exitCode === 0 && record.outcome === "passed" &&
+            record.problems.length === 0,
+          at: result.endedAt,
+          platform: record,
+        });
+      } else if (command.platformReport !== undefined) {
+        recordAssertion(state, {
+          name: command.assertionName ?? "platform-qa",
+          expected: command.expected ?? "exit code 0",
+          actual: `exit code ${result.exitCode}; the report was not read`,
+          passed: false,
+          at: result.endedAt,
+        });
+      } else if (command.assertionName !== undefined) {
         recordAssertion(state, {
           name: command.assertionName,
           expected: command.expected ?? "exit code 0",
