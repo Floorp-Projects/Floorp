@@ -70,7 +70,11 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
       return windowContext();
     } else if (input.action === "interactive-menu") {
       const observations = [];
-      for (const [role, win] of Object.entries(task.windows)) {
+      const entries = Object.entries(task.windows);
+      if (input.leaveOpenRole) {
+        entries.sort(([left], [right]) => Number(left === input.leaveOpenRole) - Number(right === input.leaveOpenRole));
+      }
+      for (const [role, win] of entries) {
         if (PrivateBrowsingUtils.isWindowPrivate(win)) continue;
         const popup = win.document.getElementById("appMenu-popup");
         const trigger = win.document.getElementById("PanelUI-menu-button");
@@ -126,11 +130,14 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
         observation.nodeId = nodeId(task, nodes[0]);
         const settings = win.document.getElementById("appMenu-settings-button");
         observation.verified = nodes.length === input.expectedCount && (nodes.length === 0 || (!nodes[0].disabled && nodes[0].isConnected && observation.label === input.expectedLabel && nodes[0].previousElementSibling === settings));
-        const hidden = waitForPopupEvent(popup, "popuphidden", 5000);
-        try { popup.hidePopup(); await hidden.promise; observation.hidden = true; } finally { hidden.cancel(); }
+        if (role !== input.leaveOpenRole) {
+          const hidden = waitForPopupEvent(popup, "popuphidden", 5000);
+          try { popup.hidePopup(); await hidden.promise; observation.hidden = true; } finally { hidden.cancel(); }
+        }
         observation.after = popup.state;
       }
-      return { passed: observations.length === 2 && observations.every((entry) => entry.shown && entry.hidden && entry.verified && entry.after === "closed"), observations };
+      return { passed: observations.length === 2 && observations.every((entry) => entry.shown && entry.verified &&
+        (entry.role === input.leaveOpenRole ? entry.after === "open" : entry.hidden && entry.after === "closed")), observations };
     } else if (input.action === "observe-generations") {
       requireState(!task.registryObserver);
       const original = registry.beginGeneration;
@@ -261,6 +268,10 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
           button.click();
           checkpoint = "wait-for-hub-load";
           await waitFor(() => calls.length && locations.length && homeLoaded(calls[0].tab), 15000, "actual about hub load");
+          if (input.expectPopupClosed) {
+            checkpoint = "command-closes-popup";
+            await waitFor(() => win.document.getElementById("appMenu-popup")?.state === "closed", 5000, "built-in HUB closes the app menu");
+          }
           await delay(100);
           const { tab } = calls[0];
           checkpoint = "requested-tab";
@@ -412,7 +423,7 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
       if (nodes.length) await waitFor(() => nodes[0].getAttribute("label")?.trim(), 5000, "translated lifecycle label");
         const node = nodes[0] ?? null;
         const settings = win.document.getElementById("appMenu-settings-button");
-        ui.push({ role, private: PrivateBrowsingUtils.isWindowPrivate(win), count: nodes.length, nodeId: nodeId(task, node), enabled: node ? !node.disabled : null, label: node?.getAttribute("label") ?? null, afterSettings: !!node && node.parentElement === settings?.parentElement && node.previousElementSibling === settings, privateNodeUnchanged: !PrivateBrowsingUtils.isWindowPrivate(win) || node === task.privateNode });
+        ui.push({ role, private: PrivateBrowsingUtils.isWindowPrivate(win), count: nodes.length, nodeId: nodeId(task, node), enabled: node ? !node.disabled : null, label: node?.getAttribute("label") ?? null, afterSettings: !!node && node.parentElement === settings?.parentElement && node.previousElementSibling === settings, privateNodeUnchanged: !PrivateBrowsingUtils.isWindowPrivate(win) || node === task.privateNode, fallbackReason: node?.getAttribute("data-floorp-feature-host-fallback") ?? null });
     }
     input.__check = "snapshot-journal";
     const root = PathUtils.join(PathUtils.profileDir, "floorp-hotfix-signed-tests-v1", input.testId, "hub-panel-menu");

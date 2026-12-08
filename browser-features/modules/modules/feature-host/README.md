@@ -297,6 +297,16 @@ navigation and settings. The experiment requires no profile data migration.
 
 ## Migration inventory
 
+The local signed HUB acceptance flow covers verification, a working
+`about:hub` menu command, restartless update, disable and rollback, and
+fresh-process recovery using the same test profile. A corrupt selected
+envelope with a verified rollback restores that generation. Without one,
+the host quarantines the selection without evaluating it and the browser
+supplies the built-in HUB command. A rejected local envelope can also leave
+the built-in command available before a usable package starts. The
+[M3e runner](../../../../tools/src/hub_panel_menu_m3e_acceptance.ts) records
+registry ownership, evaluation counts and the actual HUB navigation.
+
 | Feature | Package owns | Browser owns | Local status |
 | --- | --- | --- | --- |
 | HUB menu | Registration of the `open-hub` command | Menu rendering, tab creation and private-window behavior | Pinned and signed paths use the same authored scripts. |

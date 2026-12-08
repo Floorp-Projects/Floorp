@@ -47,11 +47,15 @@ export interface AppMenuRenderRequest {
 
 export type AppMenuAcknowledgement = "rendered" | "deferred" | null;
 export type AppMenuRemovalReason = "replacement" | "remove";
+export type AppMenuFallbackReason =
+  | "verification-failed"
+  | "recovery-unavailable";
 
 export interface AppMenuAdapter {
   render(request: AppMenuRenderRequest): AppMenuAcknowledgement;
   setEnabled(owner: AppMenuOwner, enabled: boolean): void;
   remove(request: AppMenuRenderRequest, reason: AppMenuRemovalReason): void;
+  setFallback?(reason: AppMenuFallbackReason | null): void;
 }
 
 export interface AppMenuGenerationLease {
@@ -141,6 +145,23 @@ export class AppMenuRegistry {
   #active: AppMenuGenerationLease | null = null;
   readonly #claims = new Map<string, AppMenuHostClaim>();
   readonly #highestGeneration = new WeakMap<AppMenuHostClaim, number>();
+  #fallback: { owner: symbol; reason: AppMenuFallbackReason } | null = null;
+
+  setFallback(owner: symbol, reason: AppMenuFallbackReason | null): void {
+    if (reason === null && this.#fallback?.owner !== owner) return;
+    const previous = this.#fallback?.reason ?? null;
+    this.#fallback = reason === null ? null : { owner, reason };
+    if (previous === reason) return;
+    for (const entry of this.#entries) this.#notifyFallback(entry.adapter);
+  }
+
+  #notifyFallback(adapter: AppMenuAdapter): void {
+    try {
+      adapter.setFallback?.(this.#fallback?.reason ?? null);
+    } catch (error) {
+      console.error("[AppMenuRegistry] HUB fallback rendering failed", error);
+    }
+  }
 
   claimHost(featureId: string, hostEpoch: string): AppMenuHostClaim {
     if (featureId !== HUB_PANEL_MENU_FEATURE_ID || !hostEpoch) {
@@ -390,6 +411,7 @@ export class AppMenuRegistry {
         this.#deliver(entry, lease);
       }
     }
+    this.#notifyFallback(adapter);
     return connection;
   }
 

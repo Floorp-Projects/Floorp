@@ -172,9 +172,11 @@ export function assertHubPanelMenuM3eRestartJournal(
         next.ui.map(record).every((item) =>
           item.private === true
             ? item.count === 1 && item.privateNodeUnchanged === true
-            : item.count === 0
+            : item.count === 1 && item.enabled === true &&
+              item.afterSettings === true &&
+              item.fallbackReason === "recovery-unavailable"
         ),
-      "quarantined UI published",
+      "quarantined package did not leave a usable built-in menu",
     );
   }
 }
@@ -473,8 +475,9 @@ export async function runHubPanelMenuM3eRestartRecovery(
           evidence.checkpoint = "interactive-menu";
           evidence.interactiveMenu = JSON.stringify(
             await lifecycle("interactive-menu", {
-              expectedCount: quarantine ? 0 : 1,
+              expectedCount: 1,
               expectedLabel: context.label,
+              leaveOpenRole: quarantine ? "initial" : undefined,
             }),
           );
           check(
@@ -482,6 +485,20 @@ export async function runHubPanelMenuM3eRestartRecovery(
               true,
             "interactive menu did not open, verify and close",
           );
+          if (quarantine) {
+            const command = record(
+              await lifecycle("command", {
+                role: "initial",
+                expectPopupClosed: true,
+              }),
+            );
+            evidence.fallbackCommand = JSON.stringify(command);
+            check(
+              command.passed === true && command.requestedURI === "about:hub" &&
+                command.tabOpens === 1 && command.selected === true,
+              "built-in fallback did not open the actual HUB",
+            );
+          }
         }
         const after = await snapshot();
         evidence.after = JSON.stringify(after);

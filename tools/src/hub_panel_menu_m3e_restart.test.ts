@@ -224,11 +224,16 @@ Deno.test("quarantined recovery retains historical health but cannot evaluate or
       staged: false,
       pendingAcknowledgements: 0,
     },
-    ui: [{ private: false, count: 0 }, { private: false, count: 0 }, {
-      private: true,
-      count: 1,
-      privateNodeUnchanged: true,
-    }],
+    ui: [
+      ...[0, 1].map(() => ({
+        private: false,
+        count: 1,
+        enabled: true,
+        afterSettings: true,
+        fallbackReason: "recovery-unavailable",
+      })),
+      { private: true, count: 1, privateNodeUnchanged: true },
+    ],
     journal: {
       ...before.journal,
       lifecycle: {
@@ -248,6 +253,7 @@ Deno.test("quarantined recovery retains historical health but cannot evaluate or
       { ...after, evaluationCount: 1 },
       { ...after, registry: { ...after.registry, published: true } },
       { ...after, ui: [] },
+      { ...after, ui: [{ private: false, count: 0 }, ...after.ui.slice(1)] },
       { ...after, diagnostics: { ...after.diagnostics, blocked: false } },
     ]
   ) {

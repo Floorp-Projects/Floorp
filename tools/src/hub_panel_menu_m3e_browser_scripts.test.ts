@@ -258,11 +258,17 @@ Deno.test("restored window preparation retains the owner and one peer while isol
 
 Deno.test("generated restart trigger interaction verifies live and quarantined menus and retains a showing failure", async () => {
   for (
-    const [count, stuck, deferred] of [[1, false, false], [0, false, false], [
-      1,
-      true,
-      false,
-    ], [1, false, true]] as const
+    const [count, stuck, deferred, leaveOpenRole] of [
+      [1, false, false],
+      [0, false, false],
+      [
+        1,
+        true,
+        false,
+      ],
+      [1, false, true],
+      [1, false, false, "initial"],
+    ] as const
   ) {
     class Popup extends EventTarget {
       state = "closed";
@@ -378,6 +384,7 @@ Deno.test("generated restart trigger interaction verifies live and quarantined m
         action: "interactive-menu",
         expectedCount: count,
         expectedLabel: "Floorp Hub",
+        leaveOpenRole,
       },
     });
     const result = await new Promise<Record<string, unknown>>((resolve) => {
@@ -390,6 +397,14 @@ Deno.test("generated restart trigger interaction verifies live and quarantined m
       );
     });
     assertEquals(result.passed, !stuck);
+    if (leaveOpenRole) {
+      assertEquals(
+        wins.map((win) =>
+          (win.document.getElementById("appMenu-popup") as Popup).state
+        ),
+        ["open", "closed"],
+      );
+    }
     const observation = (result.observations as Record<string, unknown>[])[0];
     assertEquals(
       (observation.openingEvents as { type: string }[]).map((event) =>

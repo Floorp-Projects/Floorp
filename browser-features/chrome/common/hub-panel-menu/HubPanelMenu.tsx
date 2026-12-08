@@ -10,6 +10,7 @@ import type {
   AppMenuAcknowledgement,
   AppMenuAdapter,
   AppMenuAdapterConnection,
+  AppMenuFallbackReason,
   AppMenuOwner,
   AppMenuRemovalReason,
   AppMenuRenderRequest,
@@ -47,6 +48,7 @@ export class HubPanelMenu {
   #discoveryObserver: MutationObserver | null = null;
   readonly #readinessObservers = new Map<string, () => void>();
   #legacyRendered = false;
+  #fallbackReason: AppMenuFallbackReason | null = null;
   #disposed = false;
 
   constructor(targetWindow: Window = window) {
@@ -77,6 +79,18 @@ export class HubPanelMenu {
       },
       remove: (request, reason) =>
         this.#removeOwned(this.#renderKey(request.owner), reason),
+      setFallback: (reason) => {
+        this.#fallbackReason = reason;
+        if (reason) {
+          this.#renderLegacy();
+          this.#owned.get("legacy")?.node.setAttribute(
+            "data-floorp-feature-host-fallback",
+            reason,
+          );
+        } else if (this.#legacyRendered) {
+          this.#removeOwned("legacy");
+        }
+      },
     };
   }
 
@@ -102,6 +116,7 @@ export class HubPanelMenu {
       return "rendered";
     }
     if (parent && settings) {
+      if (this.#legacyRendered) this.#removeOwned("legacy", "replacement");
       this.#mount(
         key,
         parent,
@@ -131,18 +146,34 @@ export class HubPanelMenu {
     const trigger = this.#window.document.getElementById(
       HUB_PANEL_MENU_TRIGGER_ID,
     );
-    if (!trigger || trigger === this.#observedTrigger) return;
+    if (!trigger) {
+      if (!this.#discoveryObserver && this.#window.document.documentElement) {
+        this.#discoveryObserver = new MutationObserver(() =>
+          this.#watchExperimentalTrigger()
+        );
+        this.#discoveryObserver.observe(this.#window.document.documentElement, {
+          childList: true,
+          subtree: true,
+        });
+      }
+      return;
+    }
+    this.#discoveryObserver?.disconnect();
+    this.#discoveryObserver = null;
+    if (trigger === this.#observedTrigger) return;
     this.#triggerObserver?.disconnect();
     this.#observedTrigger = trigger;
     this.#triggerObserver = new MutationObserver(() => {
       if (trigger.getAttribute("open") === "true") {
         this.#connection?.notifyReady();
+        if (this.#fallbackReason) this.#renderLegacy();
       }
     });
     this.#triggerObserver.observe(trigger, {
       attributes: true,
       attributeFilter: ["open"],
     });
+    if (this.#fallbackReason) this.#renderLegacy();
   }
 
   #watchMenuButton(onOpen: () => void): void {
@@ -201,7 +232,7 @@ export class HubPanelMenu {
       HUB_PANEL_MENU_TRIGGER_ID,
     );
     if (
-      button?.getAttribute("open") !== "true" || this.#legacyRendered ||
+      button?.getAttribute("open") !== "true" || this.#owned.size !== 0 ||
       !this.#parentElement || !this.#settingsButton
     ) return;
     this.#mount(
@@ -214,6 +245,12 @@ export class HubPanelMenu {
       HUB_PANEL_MENU_BUTTON_ID,
       HUB_PANEL_MENU_LOCALIZATION_KEY,
     );
+    if (this.#fallbackReason) {
+      this.#owned.get("legacy")?.node.setAttribute(
+        "data-floorp-feature-host-fallback",
+        this.#fallbackReason,
+      );
+    }
     this.#legacyRendered = true;
   }
 
