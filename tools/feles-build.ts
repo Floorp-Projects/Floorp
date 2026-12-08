@@ -95,16 +95,18 @@ async function runDev(
   // Initial setup
   // Prefer the Debug FTP channel. Allow the locked Release runtime when the
   // latest Debug runtime is incompatible with this checkout's patches.
+  const skipPatcher = Deno.env.get("FLOORP_SKIP_PATCHER") === "1";
   await Initializer.run({
     distribution: Deno.env.get("FLOORP_DEV_RUNTIME_DISTRIBUTION") === "release"
       ? "release"
       : "debug",
     localArtifactPath,
+    skipPatcher,
   });
   CustomAppIcons.run();
   // A packaged Debug Runtime has no moz-src; `fdh task prepare` records
   // FLOORP_SKIP_PATCHER=1 so the local loop can start without aborting.
-  if (Deno.env.get("FLOORP_SKIP_PATCHER") !== "1") Patcher.run("apply");
+  if (!skipPatcher) Patcher.run("apply");
   Pref.run();
   Symlinker.run();
 

@@ -33,7 +33,9 @@ import { exists, Logger, runCommand, safeRemove } from "./utils.ts";
 import {
   assertPreparedRuntimeReceiptMatchesTree,
   readPreparedRuntimeReceipt,
+  runtimePathsOverlap,
 } from "./prepared_runtime.ts";
+import { applyPatchesToTree } from "./patcher.ts";
 
 const logger = new Logger("initializer");
 
@@ -130,6 +132,7 @@ export interface InitializerRunOptions
   extends Partial<InitializerRunDependencies> {
   distribution?: RuntimeDistribution;
   localArtifactPath?: string;
+  skipPatcher?: boolean;
 }
 
 interface LockedRuntimeMarker {
@@ -194,12 +197,14 @@ export interface LocalRuntimeOperations {
   rename(from: string, to: string): Promise<void>;
   nonce(): string;
   hostArchitecture(): string;
+  applyPatches(resourceRoot: string, appliedPatchesDir: string): void;
 }
 
 export interface LocalRuntimeInstallOptions {
   artifactPath: string;
   target?: NativeRuntimeTarget;
   binRootDir?: string;
+  skipPatchApplication?: boolean;
   operations?: Partial<LocalRuntimeOperations>;
 }
 
@@ -1561,6 +1566,11 @@ function defaultLocalRuntimeOperations(
     rename: (from, to) => Deno.rename(from, to),
     nonce: () => crypto.randomUUID(),
     hostArchitecture: () => Deno.build.arch,
+    applyPatches: (resourceRoot, appliedPatchesDir) =>
+      applyPatchesToTree({
+        targetDir: resourceRoot,
+        appliedPatchesDir,
+      }),
   };
 }
 
@@ -1599,12 +1609,7 @@ export async function installLocalRuntime(
   const binRootDir = path.resolve(options.binRootDir ?? BIN_ROOT_DIR);
   // An artifact inside the install directory would be renamed into the
   // backup tree by the swap and deleted, destroying the artifact itself.
-  const artifactRelativeToBinRoot = path.relative(binRootDir, artifactPath);
-  const artifactIsOutsideBinRoot = artifactRelativeToBinRoot === ".." ||
-    artifactRelativeToBinRoot.startsWith(`..${path.SEPARATOR}`) ||
-    artifactRelativeToBinRoot.startsWith("../") ||
-    path.isAbsolute(artifactRelativeToBinRoot);
-  if (artifactRelativeToBinRoot === "" || !artifactIsOutsideBinRoot) {
+  if (runtimePathsOverlap(artifactPath, binRootDir)) {
     throw new Error(
       `Local Runtime artifact must be outside the Runtime install directory: ${artifactPath} is inside ${binRootDir}.`,
     );
@@ -1725,6 +1730,12 @@ export async function installLocalRuntime(
     if (!(await pathExists(unpackedXhtml))) {
       throw new Error(
         `Local Runtime artifact is an omnijar-packaged build and cannot be used with 'dev': ${unpackedXhtml} is missing. Use an unpacked-tree Runtime artifact (for example the Debug FTP artifact).`,
+      );
+    }
+    if (!options.skipPatchApplication) {
+      operations.applyPatches(
+        path.dirname(layout.applicationIni),
+        path.join(stageRoot, "applied_patches"),
       );
     }
     await Deno.mkdir(path.dirname(layout.legacyVersionFile), {
@@ -2686,7 +2697,10 @@ export async function run(
     installDebug: overrides.installDebug ?? installDebugRuntime,
     installLocal: overrides.installLocal ??
       (async (artifactPath) => {
-        await installLocalRuntime({ artifactPath });
+        await installLocalRuntime({
+          artifactPath,
+          skipPatchApplication: overrides.skipPatcher,
+        });
       }),
     savePrefs: overrides.savePrefs ?? savePrefsForProfile,
   };

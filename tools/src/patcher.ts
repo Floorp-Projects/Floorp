@@ -20,9 +20,9 @@ export function patchAppliesToCurrentPlatform(filename: string): boolean {
   return match[1] === PLATFORM;
 }
 
-function listPatchFiles(): string[] {
-  if (!exists(PATCHES_DIR)) return [];
-  return Array.from(Deno.readDirSync(PATCHES_DIR))
+function listPatchFiles(patchesDir = PATCHES_DIR): string[] {
+  if (!exists(patchesDir)) return [];
+  return Array.from(Deno.readDirSync(patchesDir))
     .map((entry) => entry.name)
     .filter((name) =>
       name.endsWith(".patch") && patchAppliesToCurrentPlatform(name)
@@ -85,6 +85,56 @@ export function patchNeeded(): boolean {
   return false;
 }
 
+export interface ApplyPatchesToTreeOptions {
+  targetDir: string;
+  appliedPatchesDir: string;
+  patchesDir?: string;
+  runCommand?: typeof runCommandChecked;
+}
+
+export function applyPatchesToTree(options: ApplyPatchesToTreeOptions): void {
+  const patchesDir = options.patchesDir ?? PATCHES_DIR;
+  const runCommandImpl = options.runCommand ?? runCommandChecked;
+  logger.info("Applying new patches.");
+  Deno.mkdirSync(options.appliedPatchesDir, { recursive: true });
+  let aborted = false;
+  for (const patch of listPatchFiles(patchesDir)) {
+    const patchPath = path.join(patchesDir, patch);
+    logger.info(`Applying patch: ${patchPath}`);
+    const result = runCommandImpl(
+      "git",
+      [
+        "apply",
+        "--reject",
+        "--whitespace=fix",
+        "--unsafe-paths",
+        "--directory",
+        options.targetDir,
+        patchPath,
+      ],
+      undefined,
+    );
+    if (result.success) {
+      try {
+        Deno.copyFileSync(
+          patchPath,
+          path.join(options.appliedPatchesDir, patch),
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        logger.warn(`Failed to copy patch to tmp: ${message}`);
+        aborted = true;
+      }
+    } else {
+      logger.warn(`Failed to apply patch: ${patchPath}`);
+      logger.warn(result.stderr);
+      aborted = true;
+    }
+  }
+  if (aborted) throw new Error("Patch failed: aborted");
+  logger.success("All patches applied successfully.");
+}
+
 export function applyPatches(): void {
   if (!patchNeeded()) {
     logger.info("No patches needed to apply.");
@@ -129,42 +179,10 @@ export function applyPatches(): void {
     }
   }
 
-  // Apply new patches
-  logger.info("Applying new patches.");
-  Deno.mkdirSync(PATCHES_TMP, { recursive: true });
-  let aborted = false;
-  for (const patch of listPatchFiles()) {
-    const patchPath = path.join(PATCHES_DIR, patch);
-    logger.info(`Applying patch: ${patchPath}`);
-    const result = runCommandChecked(
-      "git",
-      [
-        "apply",
-        "--reject",
-        "--whitespace=fix",
-        "--unsafe-paths",
-        "--directory",
-        binDir(),
-        patchPath,
-      ],
-      undefined,
-    );
-    if (result.success) {
-      try {
-        Deno.copyFileSync(patchPath, path.join(PATCHES_TMP, patch));
-        // deno-lint-ignore no-explicit-any
-      } catch (e: any) {
-        logger.warn(`Failed to copy patch to tmp: ${e?.message ?? e}`);
-        aborted = true;
-      }
-    } else {
-      logger.warn(`Failed to apply patch: ${patchPath}`);
-      logger.warn(result.stderr);
-      aborted = true;
-    }
-  }
-  if (aborted) throw new Error("Patch failed: aborted");
-  logger.success("All patches applied successfully.");
+  applyPatchesToTree({
+    targetDir: binDir(),
+    appliedPatchesDir: PATCHES_TMP,
+  });
 }
 
 export function createPatches(): void {

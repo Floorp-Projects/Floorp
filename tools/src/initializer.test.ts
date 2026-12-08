@@ -38,6 +38,7 @@ import {
   writePreparedRuntimeReceipt,
 } from "./prepared_runtime.ts";
 import type { PreparedRuntimeMarkerIdentity } from "./prepared_runtime_types.ts";
+import { applyPatchesToTree } from "./patcher.ts";
 
 // --- filterRuntimeEntries ---
 
@@ -2141,6 +2142,8 @@ interface FakeLocalOperationOptions {
   wrongExecutableArchitecture?: boolean;
   hostArchitecture?: string;
   machOHeader?: FakeMachOHeader;
+  patchApplicationCalls?: { count: number };
+  writePatchState?: boolean;
 }
 
 const MACHO_CPU_X86_64 = 0x01000007;
@@ -2238,6 +2241,18 @@ function fakeLocalOperations(
   return {
     sha256: () => Promise.resolve(options.sha256 ?? LOCAL_ARTIFACT_SHA256),
     hostArchitecture: () => options.hostArchitecture ?? Deno.build.arch,
+    applyPatches: (_resourceRoot, appliedPatchesDir) => {
+      if (options.patchApplicationCalls) {
+        options.patchApplicationCalls.count += 1;
+      }
+      if (options.writePatchState) {
+        Deno.mkdirSync(appliedPatchesDir, { recursive: true });
+        Deno.writeTextFileSync(
+          path.join(appliedPatchesDir, "fake.patch"),
+          "fake patch",
+        );
+      }
+    },
     extract: async (_artifactPath, destinationRoot) => {
       if (options.extractCalls) options.extractCalls.count += 1;
       if (options.extractionFailure) {
@@ -2918,6 +2933,200 @@ for (const forbiddenState of ["applied_patches", "floorp-git"] as const) {
     },
   );
 }
+
+Deno.test("local Runtime rejects artifacts reached through a symlinked install parent", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const target: NativeRuntimeTarget = {
+      platform: "windows",
+      architecture: "x86_64",
+    };
+    const binRoot = path.join(root, "real-bin");
+    await Deno.mkdir(path.join(binRoot, "floorp"), { recursive: true });
+    await Deno.writeTextFile(
+      path.join(binRoot, "floorp", "old.txt"),
+      "old-runtime",
+    );
+    const aliasRoot = path.join(root, "runtime-alias");
+    await Deno.symlink(
+      binRoot,
+      aliasRoot,
+      { type: Deno.build.os === "windows" ? "junction" : "dir" },
+    );
+    const artifactPath = path.join(aliasRoot, "floorp-runtime.zip");
+    await Deno.writeFile(artifactPath, new Uint8Array([1, 2, 3]));
+
+    await assertRejects(
+      () =>
+        installLocalRuntime({
+          artifactPath,
+          target,
+          binRootDir: binRoot,
+          operations: fakeLocalOperations(target, { nonce: "unused" }),
+        }),
+      Error,
+      "outside the Runtime install directory",
+    );
+
+    assertEquals(
+      await Deno.stat(artifactPath).then((stat) => stat.isFile),
+      true,
+    );
+    assertEquals(
+      await Deno.readTextFile(path.join(binRoot, "floorp", "old.txt")),
+      "old-runtime",
+    );
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("local Runtime applies patches in staging before install", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const target: NativeRuntimeTarget = {
+      platform: "windows",
+      architecture: "x86_64",
+    };
+    const artifactPath = await writeLocalArtifact(root);
+    const binRoot = path.join(root, "bin");
+    const patchApplicationCalls = { count: 0 };
+
+    await installLocalRuntime({
+      artifactPath,
+      target,
+      binRootDir: binRoot,
+      operations: fakeLocalOperations(target, {
+        nonce: "local-patches",
+        patchApplicationCalls,
+        writePatchState: true,
+      }),
+    });
+
+    assertEquals(patchApplicationCalls.count, 1);
+    assertEquals(
+      await Deno.readTextFile(
+        path.join(binRoot, "applied_patches", "fake.patch"),
+      ),
+      "fake patch",
+    );
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("local Runtime can skip patch application for prepared artifacts", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const target: NativeRuntimeTarget = {
+      platform: "windows",
+      architecture: "x86_64",
+    };
+    const artifactPath = await writeLocalArtifact(root);
+    const binRoot = path.join(root, "bin");
+    const patchApplicationCalls = { count: 0 };
+
+    await installLocalRuntime({
+      artifactPath,
+      target,
+      binRootDir: binRoot,
+      skipPatchApplication: true,
+      operations: fakeLocalOperations(target, {
+        nonce: "local-skip-patches",
+        patchApplicationCalls,
+        writePatchState: true,
+      }),
+    });
+
+    assertEquals(patchApplicationCalls.count, 0);
+    await assertRejects(() =>
+      Deno.stat(path.join(binRoot, "applied_patches", "fake.patch"))
+    );
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("local Runtime missing patch target leaves the existing install untouched", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const target: NativeRuntimeTarget = {
+      platform: "windows",
+      architecture: "x86_64",
+    };
+    const artifactPath = await writeLocalArtifact(root);
+    const binRoot = path.join(root, "bin");
+    await Deno.mkdir(path.join(binRoot, "floorp"), { recursive: true });
+    await Deno.writeTextFile(
+      path.join(binRoot, "floorp", "old.txt"),
+      "old-runtime",
+    );
+    const patchesDir = path.join(root, "patches");
+    await Deno.mkdir(patchesDir, { recursive: true });
+    await Deno.writeTextFile(
+      path.join(patchesDir, "missing-target.patch"),
+      `--- a/moz-src/missing.txt
++++ b/moz-src/missing.txt
+@@ -1 +1 @@
+-before
++after
+`,
+    );
+    const operations = fakeLocalOperations(target, {
+      nonce: "local-patch-failure",
+    });
+
+    await assertRejects(
+      () =>
+        installLocalRuntime({
+          artifactPath,
+          target,
+          binRootDir: binRoot,
+          operations: {
+            ...operations,
+            applyPatches: (resourceRoot, appliedPatchesDir) =>
+              applyPatchesToTree({
+                targetDir: resourceRoot,
+                appliedPatchesDir,
+                patchesDir,
+                runCommand: () => {
+                  try {
+                    Deno.lstatSync(
+                      path.join(resourceRoot, "moz-src", "missing.txt"),
+                    );
+                    return {
+                      stdout: "",
+                      stderr: "",
+                      success: true,
+                      code: 0,
+                    };
+                  } catch {
+                    return {
+                      stdout: "",
+                      stderr: "missing patch target",
+                      success: false,
+                      code: 1,
+                    };
+                  }
+                },
+              }),
+          },
+        }),
+      Error,
+      "Patch failed: aborted",
+    );
+
+    assertEquals(
+      await Deno.readTextFile(path.join(binRoot, "floorp", "old.txt")),
+      "old-runtime",
+    );
+    await assertRejects(() =>
+      Deno.stat(path.join(root, ".runtime-local-staging-local-patch-failure"))
+    );
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
 
 Deno.test("local Runtime extraction failure leaves the existing install untouched", async () => {
   const root = await Deno.makeTempDir();
