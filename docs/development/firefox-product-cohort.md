@@ -16,7 +16,7 @@ checks, and existing production protections are unchanged.
 Run the plan generator with Python 3.11+ from a provisioned checkout:
 
 ```sh
-python3 tools/qa/native-bridge/product_cohort.py \
+python3 tools/firefox-product-tests/product_cohort.py \
   --source /absolute/matched-runtime-source \
   --support /absolute/extracted-common-and-mochitest-test-packages \
   --python /absolute/runtime-python \
@@ -60,7 +60,7 @@ in order, so no single job exceeds the hosted limit:
    The cohort builds a separate instrumented Runtime with matching C++ and Rust
    refcount hooks. The release package workflow uses the prebuilt artifact in
    `floorp-runtime.lock.json`. The refcount instrumentation and its shutdown
-   changes live in `tools/qa/native-bridge/runtime-refcount-logging.patch`,
+   changes live in `tools/firefox-product-tests/runtime-refcount-logging.patch`,
    applied during the cohort's native compile.
    It stops logging after writing the final totals so that late static
    destructors can exit without using its destroyed logging mutex. At shutdown,

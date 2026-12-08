@@ -100,7 +100,7 @@ export async function listDevProcesses(
   }
   // An all-process snapshot also handles a requested PID that exited before ps.
   const selector = ["-axww"];
-  // Existing dev and FDH records use the C locale. QA can opt into Unicode
+  // Existing dev records use the C locale. QA can opt into Unicode
   // argv display on macOS without changing the lstart field or those records.
   const psEnv = PLATFORM === "darwin" && unicodeArguments
     ? { LC_ALL: "", LANG: "C", LC_CTYPE: "UTF-8", LC_TIME: "C" }
