@@ -2120,6 +2120,15 @@ function localSyntheticArtifact(
   };
 }
 
+type FakeMachOHeader =
+  | "thin-x86_64"
+  | "thin-arm64"
+  | "universal-x86_64"
+  | "universal-arm64"
+  | "universal-both"
+  | "truncated"
+  | "incompatible-cpu";
+
 interface FakeLocalOperationOptions {
   nonce: string;
   sha256?: string;
@@ -2130,11 +2139,8 @@ interface FakeLocalOperationOptions {
   forbiddenState?: "applied_patches" | "floorp-git";
   packagedTree?: boolean;
   wrongExecutableArchitecture?: boolean;
-  machOHeader?:
-    | "universal-x86_64"
-    | "universal-arm64"
-    | "truncated"
-    | "incompatible-cpu";
+  hostArchitecture?: string;
+  machOHeader?: FakeMachOHeader;
 }
 
 const MACHO_CPU_X86_64 = 0x01000007;
@@ -2157,14 +2163,35 @@ function machOThinBytes(
   return bytes;
 }
 
-/** Universal (fat) big-endian Mach-O header with a single slice. */
-function machOUniversalBytes(cpuType: number): Uint8Array {
-  const bytes = new Uint8Array(28);
+/** Universal (fat) big-endian Mach-O header with the given slices. */
+function machOUniversalBytes(...cpuTypes: number[]): Uint8Array {
+  const bytes = new Uint8Array(8 + cpuTypes.length * 20);
   const view = new DataView(bytes.buffer);
   view.setUint32(0, 0xcafebabe, false); // fat magic
-  view.setUint32(4, 1, false); // nfat_arch
-  view.setUint32(8, cpuType, false); // cputype of the first slice
+  view.setUint32(4, cpuTypes.length, false); // nfat_arch
+  cpuTypes.forEach((cpuType, index) => {
+    view.setUint32(8 + index * 20, cpuType, false);
+  });
   return bytes;
+}
+
+function fakeMachOExecutableBytes(header: FakeMachOHeader): Uint8Array {
+  switch (header) {
+    case "thin-x86_64":
+      return machOThinBytes(MACHO_CPU_X86_64);
+    case "thin-arm64":
+      return machOThinBytes(MACHO_CPU_ARM64);
+    case "universal-x86_64":
+      return machOUniversalBytes(MACHO_CPU_X86_64);
+    case "universal-arm64":
+      return machOUniversalBytes(MACHO_CPU_ARM64);
+    case "universal-both":
+      return machOUniversalBytes(MACHO_CPU_X86_64, MACHO_CPU_ARM64);
+    case "truncated":
+      return machOThinBytes(MACHO_CPU_ARM64, false, true);
+    case "incompatible-cpu":
+      return machOThinBytes(18);
+  }
 }
 
 /** Minimal valid executable headers so the architecture sniff accepts them. */
@@ -2199,8 +2226,8 @@ function syntheticExecutableBytes(target: NativeRuntimeTarget): Uint8Array {
     );
     return bytes;
   }
-  // Thin 64-bit Mach-O with an arm64 CPU type.
-  return machOThinBytes(MACHO_CPU_ARM64);
+  // Thin 64-bit Mach-O with an x86_64 CPU type.
+  return machOThinBytes(MACHO_CPU_X86_64);
 }
 
 function fakeLocalOperations(
@@ -2210,6 +2237,7 @@ function fakeLocalOperations(
   const artifact = localSyntheticArtifact(target);
   return {
     sha256: () => Promise.resolve(options.sha256 ?? LOCAL_ARTIFACT_SHA256),
+    hostArchitecture: () => options.hostArchitecture ?? Deno.build.arch,
     extract: async (_artifactPath, destinationRoot) => {
       if (options.extractCalls) options.extractCalls.count += 1;
       if (options.extractionFailure) {
@@ -2235,13 +2263,7 @@ function fakeLocalOperations(
       if (options.machOHeader) {
         await Deno.writeFile(
           layout.executable,
-          options.machOHeader === "universal-x86_64"
-            ? machOUniversalBytes(MACHO_CPU_X86_64)
-            : options.machOHeader === "universal-arm64"
-            ? machOUniversalBytes(MACHO_CPU_ARM64)
-            : options.machOHeader === "truncated"
-            ? machOThinBytes(MACHO_CPU_ARM64, false, true)
-            : machOThinBytes(18), // 18 = CPU_TYPE_POWERPC: unsupported here
+          fakeMachOExecutableBytes(options.machOHeader),
         );
       } else if (options.wrongExecutableArchitecture) {
         await Deno.writeFile(
@@ -2576,7 +2598,44 @@ Deno.test("local Runtime rejects executables with a mismatched architecture", as
   }
 });
 
-Deno.test("local Runtime accepts universal Mach-O slices for x86_64 and arm64", async () => {
+Deno.test("local Runtime accepts Mach-O slices runnable on the macOS host", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const target: NativeRuntimeTarget = {
+      platform: "macos",
+      architecture: "universal",
+    };
+    const artifactPath = await writeLocalArtifact(root);
+    const cases = [
+      ["x86_64", "thin-x86_64"],
+      ["x86_64", "universal-x86_64"],
+      ["x86_64", "universal-both"],
+      ["aarch64", "thin-arm64"],
+      ["aarch64", "universal-arm64"],
+      ["aarch64", "universal-both"],
+      ["aarch64", "thin-x86_64"],
+    ] as const;
+
+    for (const [hostArchitecture, machOHeader] of cases) {
+      const binRoot = path.join(root, `bin-${hostArchitecture}-${machOHeader}`);
+      const result = await installLocalRuntime({
+        artifactPath,
+        target,
+        binRootDir: binRoot,
+        operations: fakeLocalOperations(target, {
+          nonce: `local-${hostArchitecture}-${machOHeader}`,
+          hostArchitecture,
+          machOHeader,
+        }),
+      });
+      assertEquals(result.reused, false);
+    }
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("local Runtime rejects arm64-only Mach-O slices on x86_64 macOS", async () => {
   const root = await Deno.makeTempDir();
   try {
     const target: NativeRuntimeTarget = {
@@ -2585,20 +2644,36 @@ Deno.test("local Runtime accepts universal Mach-O slices for x86_64 and arm64", 
     };
     const artifactPath = await writeLocalArtifact(root);
 
-    for (
-      const machOHeader of ["universal-x86_64", "universal-arm64"] as const
-    ) {
-      const binRoot = path.join(root, `bin-${machOHeader}`);
-      const result = await installLocalRuntime({
-        artifactPath,
-        target,
-        binRootDir: binRoot,
-        operations: fakeLocalOperations(target, {
-          nonce: `local-${machOHeader}`,
-          machOHeader,
-        }),
-      });
-      assertEquals(result.reused, false);
+    for (const machOHeader of ["thin-arm64", "universal-arm64"] as const) {
+      const binRoot = path.join(root, `bin-x86_64-${machOHeader}`);
+      await Deno.mkdir(path.join(binRoot, "floorp"), { recursive: true });
+      await Deno.writeTextFile(
+        path.join(binRoot, "floorp", "old.txt"),
+        "old-runtime",
+      );
+      const nonce = `local-x86_64-${machOHeader}`;
+      await assertRejects(
+        () =>
+          installLocalRuntime({
+            artifactPath,
+            target,
+            binRootDir: binRoot,
+            operations: fakeLocalOperations(target, {
+              nonce,
+              hostArchitecture: "x86_64",
+              machOHeader,
+            }),
+          }),
+        Error,
+        "runnable on macOS host x86_64",
+      );
+      assertEquals(
+        await Deno.readTextFile(path.join(binRoot, "floorp", "old.txt")),
+        "old-runtime",
+      );
+      await assertRejects(() =>
+        Deno.stat(path.join(root, `.runtime-local-staging-${nonce}`))
+      );
     }
   } finally {
     await Deno.remove(root, { recursive: true });
@@ -2742,6 +2817,54 @@ Deno.test("local Runtime rejects artifacts inside the Runtime install directory"
     );
     await assertRejects(() =>
       Deno.stat(path.join(root, ".runtime-local-staging-local-inside"))
+    );
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("local Runtime rejects dot-dot-prefixed artifacts inside the Runtime install directory", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const target: NativeRuntimeTarget = {
+      platform: "windows",
+      architecture: "x86_64",
+    };
+    const binRoot = path.join(root, "bin");
+    await Deno.mkdir(path.join(binRoot, "floorp"), { recursive: true });
+    await Deno.writeTextFile(
+      path.join(binRoot, "floorp", "old.txt"),
+      "old-runtime",
+    );
+    const artifactPath = await writeLocalArtifact(
+      binRoot,
+      "..runtime.tar.xz",
+    );
+
+    await assertRejects(
+      () =>
+        installLocalRuntime({
+          artifactPath,
+          target,
+          binRootDir: binRoot,
+          operations: fakeLocalOperations(target, {
+            nonce: "local-dotdot-inside",
+          }),
+        }),
+      Error,
+      "outside the Runtime install directory",
+    );
+
+    assertEquals(
+      await Deno.readTextFile(path.join(binRoot, "floorp", "old.txt")),
+      "old-runtime",
+    );
+    assertEquals(
+      (await Deno.stat(artifactPath)).isFile,
+      true,
+    );
+    await assertRejects(() =>
+      Deno.stat(path.join(root, ".runtime-local-staging-local-dotdot-inside"))
     );
   } finally {
     await Deno.remove(root, { recursive: true });

@@ -193,6 +193,7 @@ export interface LocalRuntimeOperations {
   ): Promise<void>;
   rename(from: string, to: string): Promise<void>;
   nonce(): string;
+  hostArchitecture(): string;
 }
 
 export interface LocalRuntimeInstallOptions {
@@ -1203,13 +1204,14 @@ function localRuntimeArtifactForTarget(
 /**
  * Sniffs the executable's binary header and rejects artifacts whose CPU
  * architecture cannot run on the target. Linux/Windows binaries must match
- * the target architecture exactly; macOS ("universal") accepts Mach-O
- * binaries with an x86_64 or arm64 slice, because thin x86_64 binaries still
- * run under Rosetta on Apple silicon.
+ * the target architecture exactly; macOS ("universal") accepts only Mach-O
+ * slices that can run on the installation host, with x86_64 also allowed on
+ * Apple silicon through Rosetta.
  */
 async function assertExecutableArchitecture(
   executable: string,
   target: NativeRuntimeTarget,
+  hostArchitecture: string,
 ): Promise<void> {
   const header = new Uint8Array(0x10000);
   const file = await Deno.open(executable, { read: true });
@@ -1274,7 +1276,9 @@ async function assertExecutableArchitecture(
     // Mach-O CPU types: 0x01000007 = x86_64, 0x0100000c = arm64
     // (CPU_TYPE_X86_64 / CPU_TYPE_ARM64, including the CPU_ARCH_ABI64 mask).
     const runnableMachOCpuType = (cpuType: number): boolean =>
-      cpuType === 0x01000007 || cpuType === 0x0100000c;
+      (cpuType === 0x01000007 &&
+        (hostArchitecture === "x86_64" || hostArchitecture === "aarch64")) ||
+      (cpuType === 0x0100000c && hostArchitecture === "aarch64");
 
     const magic = u32le(0);
     if (magic === 0xcafebabe || magic === 0xbebafeca) {
@@ -1287,7 +1291,9 @@ async function assertExecutableArchitecture(
       for (let index = 0; index < architectures; index++) {
         if (runnableMachOCpuType(u32be(8 + index * 20))) return;
       }
-      throw reject("Mach-O universal binary has no x86_64/arm64 slice");
+      throw reject(
+        `Mach-O universal binary has no slice runnable on macOS host ${hostArchitecture}`,
+      );
     }
     if (magic === 0xfeedfacf || magic === 0xcffaedfe) {
       // MH_MAGIC_64 files are little-endian; MH_CIGAM_64 big-endian.
@@ -1298,7 +1304,9 @@ async function assertExecutableArchitecture(
       const cpuType = magic === 0xfeedfacf ? u32le(4) : u32be(4);
       if (runnableMachOCpuType(cpuType)) return;
       throw reject(
-        `Mach-O CPU type 0x${cpuType.toString(16)} is not runnable on macOS`,
+        `Mach-O CPU type 0x${
+          cpuType.toString(16)
+        } is not runnable on macOS host ${hostArchitecture}`,
       );
     }
     throw reject("not a Mach-O binary");
@@ -1314,6 +1322,7 @@ async function assertExecutableArchitecture(
 async function assertLocalRuntimeTree(
   binRootDir: string,
   target: NativeRuntimeTarget,
+  hostArchitecture: string,
 ): Promise<{ version: string; buildId: string }> {
   const artifact = localRuntimeArtifactForTarget(target);
   const layout = runtimeLayoutFor(binRootDir, artifact);
@@ -1332,7 +1341,11 @@ async function assertLocalRuntimeTree(
       `Local Runtime executable is not executable: ${layout.executable}`,
     );
   }
-  await assertExecutableArchitecture(layout.executable, target);
+  await assertExecutableArchitecture(
+    layout.executable,
+    target,
+    hostArchitecture,
+  );
 
   const parsed = parseApplicationIni(
     await Deno.readTextFile(layout.applicationIni),
@@ -1376,6 +1389,7 @@ async function matchingLocalRuntimeIdentity(
   binRootDir: string,
   expected: LocalRuntimeMarker,
   target: NativeRuntimeTarget,
+  hostArchitecture: string,
 ): Promise<{ version: string; buildId: string } | undefined> {
   try {
     const marker = JSON.parse(
@@ -1385,7 +1399,11 @@ async function matchingLocalRuntimeIdentity(
     for (const key of LOCAL_RUNTIME_MARKER_IDENTITY_KEYS) {
       if (marker[key] !== expected[key]) return undefined;
     }
-    const identity = await assertLocalRuntimeTree(binRootDir, target);
+    const identity = await assertLocalRuntimeTree(
+      binRootDir,
+      target,
+      hostArchitecture,
+    );
     if (
       marker.version !== identity.version ||
       marker.buildId !== identity.buildId
@@ -1542,6 +1560,7 @@ function defaultLocalRuntimeOperations(
     },
     rename: (from, to) => Deno.rename(from, to),
     nonce: () => crypto.randomUUID(),
+    hostArchitecture: () => Deno.build.arch,
   };
 }
 
@@ -1581,11 +1600,11 @@ export async function installLocalRuntime(
   // An artifact inside the install directory would be renamed into the
   // backup tree by the swap and deleted, destroying the artifact itself.
   const artifactRelativeToBinRoot = path.relative(binRootDir, artifactPath);
-  if (
-    artifactRelativeToBinRoot === "" ||
-    (!artifactRelativeToBinRoot.startsWith("..") &&
-      !path.isAbsolute(artifactRelativeToBinRoot))
-  ) {
+  const artifactIsOutsideBinRoot = artifactRelativeToBinRoot === ".." ||
+    artifactRelativeToBinRoot.startsWith(`..${path.SEPARATOR}`) ||
+    artifactRelativeToBinRoot.startsWith("../") ||
+    path.isAbsolute(artifactRelativeToBinRoot);
+  if (artifactRelativeToBinRoot === "" || !artifactIsOutsideBinRoot) {
     throw new Error(
       `Local Runtime artifact must be outside the Runtime install directory: ${artifactPath} is inside ${binRootDir}.`,
     );
@@ -1594,6 +1613,7 @@ export async function installLocalRuntime(
     ...defaultLocalRuntimeOperations(path.dirname(binRootDir)),
     ...options.operations,
   };
+  const hostArchitecture = operations.hostArchitecture();
   const artifactSha256 = normalizeSha256(
     await operations.sha256(artifactPath),
   );
@@ -1613,6 +1633,7 @@ export async function installLocalRuntime(
     binRootDir,
     expectedMarker,
     target,
+    hostArchitecture,
   );
   if (reusableIdentity) {
     logger.info(
@@ -1678,7 +1699,11 @@ export async function installLocalRuntime(
         }.`,
       );
     }
-    const identity = await assertLocalRuntimeTree(stageRoot, target);
+    const identity = await assertLocalRuntimeTree(
+      stageRoot,
+      target,
+      hostArchitecture,
+    );
     if (target.platform === "macos") {
       await prepareDebugMacInfoPlist(stageRoot, binRootDir);
     }
