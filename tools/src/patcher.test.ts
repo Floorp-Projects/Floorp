@@ -73,6 +73,7 @@ Deno.test("applyPatchesToTree applies patches into an explicit runtime tree", as
       patchesDir,
       runCommand: (_command, args) => {
         const commandArgs = args ?? [];
+        assertEquals(commandArgs.slice(0, 2), ["-c", "core.longpaths=true"]);
         appliedToTargetDir = commandArgs.includes("--directory") &&
           commandArgs.includes(targetDir);
         Deno.writeTextFileSync(

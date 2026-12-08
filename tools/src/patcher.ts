@@ -6,6 +6,12 @@ import { BIN_DIR, PLATFORM } from "./defines.ts";
 
 const logger = new Logger("patcher");
 
+// Git for Windows cannot open files beyond MAX_PATH unless long path support
+// is enabled explicitly. Runtime staging directories add a UUID to the final
+// install path, so patch application must not depend on the user's global
+// core.longpaths setting.
+const GIT_LONGPATH_ARGS = ["-c", "core.longpaths=true"];
+
 const PATCHES_DIR = "tools/patches";
 const PATCHES_TMP = "_dist/bin/applied_patches";
 const PLATFORM_PATCH_SUFFIX_RE = /\.(darwin|linux|windows)\.patch$/;
@@ -104,6 +110,7 @@ export function applyPatchesToTree(options: ApplyPatchesToTreeOptions): void {
     const result = runCommandImpl(
       "git",
       [
+        ...GIT_LONGPATH_ARGS,
         "apply",
         "--reject",
         "--whitespace=fix",
@@ -154,6 +161,7 @@ export function applyPatches(): void {
       const result = runCommandChecked(
         "git",
         [
+          ...GIT_LONGPATH_ARGS,
           "apply",
           "-R",
           "--reject",
