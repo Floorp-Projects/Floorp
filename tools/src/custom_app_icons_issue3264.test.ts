@@ -333,13 +333,38 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
-    "SHORTCUT_WRITE_LOCK_FILE",
-    "cross-process shortcut write state read-modify-write transitions must use an atomic create-file mutex",
+    "CreateMutexW",
+    "cross-process shortcut write state read-modify-write transitions must use an OS-backed named mutex",
   );
   assertStringIncludes(
     added,
-    'mode: "create"',
-    "the shortcut write state mutex must use atomic exclusive file creation rather than check-then-create",
+    "WaitForSingleObject",
+    "the cross-process mutex must wait for live owners instead of stealing their lock after a timeout",
+  );
+  assertStringIncludes(
+    added,
+    "ReleaseMutex",
+    "the cross-process mutex must be released after each critical section",
+  );
+  assertStringIncludes(
+    added,
+    "enqueueShortcutWriteStateCriticalSection",
+    "same-process async critical sections must also be serialized because Windows mutex ownership is thread-based",
+  );
+  assertStringIncludes(
+    added,
+    "IOUtils.move(temporary.path, file.path)",
+    "install-local ICO replacement must encode to a temporary file and move it into place rather than truncating the previous icon first",
+  );
+  assertStringIncludes(
+    added,
+    "iconCoverage",
+    "completion coverage must include ICO integrity so a corrupted install-local icon is repaired instead of certified forever",
+  );
+  assertStringIncludes(
+    added,
+    'new TextDecoder("utf-16le", { fatal: true })',
+    "malformed UTF-16 shell-link strings must fail closed instead of becoming replacement-character paths",
   );
   assertStringIncludes(
     added,
