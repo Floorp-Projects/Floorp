@@ -1736,8 +1736,8 @@ diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-sr
 +      state &&
 +      gShortcutIconState === "custom" &&
 +      gShortcutIconId === id &&
-+      !shortcutWritePathsEqual(gShortcutWritePaths, state.paths) ||
-+      state.iconCoverage !== gShortcutWriteIconCoverage;
++      (!shortcutWritePathsEqual(gShortcutWritePaths, state.paths) ||
++        state.iconCoverage !== gShortcutWriteIconCoverage);
 +    let needsShortcutRepair =
 +      missingRequiredStartMenu ||
 +        customCoverageChanged ||
