@@ -93,6 +93,22 @@ function testPunctuationCompactVariant(): void {
   );
 }
 
+function testWhitespaceAndPlaceholderPunctuationDoNotBecomeKigou(): void {
+  const variants = buildReadingVariantsFromTokens([
+    { surface: "保存", reading: "ホゾン", pos: "動詞" },
+    { surface: " ", reading: "キゴウ", pos: "空白" },
+    { surface: "}", reading: "キゴウ", pos: "補助記号" },
+  ]);
+  assert(
+    variants.includes("ほぞん"),
+    `symbol token readings should not add きごう: ${variants.join(",")}`,
+  );
+  assert(
+    !variants.some((variant) => variant.includes("きごう")),
+    `variants should not contain きごう: ${variants.join(",")}`,
+  );
+}
+
 function testJapaneseSearchVariants(): void {
   const variants = getJapaneseSearchVariants("新しいタブ");
   assert(
@@ -142,6 +158,10 @@ const rawTests: TestCase[] = [
   {
     name: "punctuation compact variant",
     fn: testPunctuationCompactVariant,
+  },
+  {
+    name: "whitespace and placeholder punctuation do not become kigou",
+    fn: testWhitespaceAndPlaceholderPunctuationDoNotBecomeKigou,
   },
   {
     name: "Japanese search variants",

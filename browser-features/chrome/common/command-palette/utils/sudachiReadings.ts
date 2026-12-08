@@ -81,6 +81,7 @@ function addVariant(variants: Set<string>, value: string): void {
 }
 
 function normalizeTokenSurface(surface: string, reading: string): string {
+  if (/^[\p{P}\p{S}\s]+$/u.test(surface)) return surface;
   return reading || surface;
 }
 
