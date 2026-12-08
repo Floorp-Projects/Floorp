@@ -21,7 +21,7 @@ PR の QA は、新機能や既存機能の操作・データ・更新に影響�
 2. 作成とは別の Devin セッションが今回の項目一式を監査し、基本機能・変更の影響範囲・更新時の移行を確認できるかを審査する。承認後、実際に公開する署名済みパッケージで Linux・Windows・macOS の QA を実行する。更新の検証には前回の Stable で作ったテスト用プロファイルを使う。
 3. 現行の成果物検証の後に QA を実行し、合格してから公開承認に進む。 [公開ワークフロー](https://github.com/Floorp-Projects/Floorp/blob/main/.github/workflows/publish_release.yml)
 
-Stable の実機 QA で必須とする構成は検討中。現行の成果物検証は Windows x86_64、Linux x86_64・aarch64、macOS x86_64・aarch64 の５構成を対象にしている。これらすべてで新規インストールや初回起動などの共通項目を確認する案と、DEB・PPA・Portable などの配布経路ごとの必須項目を検討する。 [現行の成果物検証](https://github.com/Floorp-Projects/Floorp/blob/main/.github/workflows/package_and_publish_release.yml#L439-L451)
+Stable の公開には、Windows x86_64、Linux x86_64・aarch64、macOS x86_64・aarch64 の５構成すべてで、実際に公開するパッケージの共通項目の合格を必須とする。差分項目は影響を受ける構成で実行する。DEB・PPA・Portable などの配布経路ごとの必須項目は別途決める。 [現行の成果物検証](https://github.com/Floorp-Projects/Floorp/blob/main/.github/workflows/package_and_publish_release.yml#L439-L451)
 
 ## Skills と CI の役割
 
@@ -45,4 +45,5 @@ CI の合格条件は、承認済みの必須項目が対象の全構成で証�
 ## 導入前の確認
 
 - 契約中のアカウントで Custom Reviewer と専用チェックを使えることを確認する。必要な `_qa/` が欠けた PR に指摘が付き、修正後のコミットで再監査が合格してから各 OS の QA が始まることを確かめる。
-- CI から Devin CLI の認証とモデル選択ができることを確認する。Linux・Windows・macOS でそれぞれ代表項目を１件通し、Floorp の操作から判定と証跡の保存までを検証する。
+- CI から Devin CLI の認証とモデル選択ができることを確認する。まず現行の成果物検証と同じ GitHub-hosted runner を使い、Stable の５構成でそれぞれ代表項目を１件通し、インストール、Floorp の起動と画面操作、証跡保存までを検証する。PR でも代表３構成で実行できることを確認する。 [ランナーの指定](https://github.com/Floorp-Projects/Floorp/blob/main/.github/workflows/verify-release-artifact.yml#L110-L126) · [GitHub-hosted runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories)
+- GitHub-hosted runner で必要な操作ができない構成は、同じ OS とアーキテクチャの別ランナーを検討する。環境障害時の手動確認も同じ構成と候補で行い、必須の結果がそろうまで公開を止める。
