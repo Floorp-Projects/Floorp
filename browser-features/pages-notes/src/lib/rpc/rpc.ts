@@ -17,7 +17,7 @@ declare global {
   }
 }
 
-// Dev-mode detection is offset-agnostic (FDH Gate 2 task 2-B): the page
+// Dev-mode detection is offset-agnostic: the page
 // module is served either by the chrome:// build or by a localhost http dev
 // server, whichever port the launch actually bound.
 const isNotesDev = moduleUrlServedByDevHttpServer(import.meta.url);

@@ -28,10 +28,6 @@ import {
   findSingleTopLevelAppDirectory,
 } from "./runtime_archive.ts";
 import { exists, Logger, runCommand, safeRemove } from "./utils.ts";
-import {
-  assertPreparedRuntimeReceiptMatchesTree,
-  readPreparedRuntimeReceipt,
-} from "./prepared_runtime.ts";
 
 const logger = new Logger("initializer");
 
@@ -1870,24 +1866,6 @@ export async function installDebugRuntime(
   binRootDir: string = BIN_ROOT_DIR,
 ): Promise<void> {
   const target = resolveNativeRuntimeTarget(Deno.build.os, Deno.build.arch);
-  const receiptState = readPreparedRuntimeReceipt(binRootDir);
-  if (receiptState.status === "invalid") {
-    throw new Error(
-      `Invalid explicit FDH prepared Runtime receipt: ${receiptState.reason}. Refusing FTP fallback.`,
-    );
-  }
-  if (receiptState.status === "present") {
-    assertPreparedRuntimeReceiptMatchesTree(
-      binRootDir,
-      receiptState.receipt,
-      target,
-    );
-    logger.info(
-      `Explicit FDH prepared Runtime ${receiptState.receipt.identity.artifactName} is installed; reusing without FTP index/network/download.`,
-    );
-    return;
-  }
-
   const binArchive = getBinArchive();
   const index = await fetchRuntimeIndex();
   const entry = selectDebugRuntimeEntry(

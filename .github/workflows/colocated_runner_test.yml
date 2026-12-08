@@ -43,10 +43,9 @@ jobs:
         with:
           deno-version: v2.9.6
       - run: deno install
-      - name: Check development evidence and final intake separation
+      - name: Test the development browser runner
         run: |
           python3 -B -m unittest discover -s tools/workspace-development -p 'test_*.py' -v
-          node --test tools/workspace-development/test_final_separation.mjs
           deno test --no-config tools/workspace-development/harness.test.ts
       - name: Install the authenticated canonical Runtime
         env:
@@ -86,11 +85,10 @@ jobs:
         with:
           deno-version: v2.9.6
       - run: deno install
-      - name: Check development evidence and final intake separation
+      - name: Test the development browser runner
         run: |
           python3 -B -m unittest discover -s tools/workspace-expanded-development -p 'test_*.py' -v
           python3 -B -m unittest discover -s tools/workspace-development -p 'test_*.py' -v
-          node --test tools/workspace-development/test_final_separation.mjs
           deno test --no-config tools/workspace-development/harness.test.ts tools/workspace-expanded-development/harness.test.ts tools/workspace-expanded-development/menu_cleanup.test.ts
       - name: Install the authenticated canonical Runtime
         env:
@@ -137,7 +135,6 @@ jobs:
           python3 -B -m unittest discover -s tools/workspace-restart-development -p 'test_*.py' -v
           python3 -B -m unittest discover -s tools/workspace-expanded-development -p 'test_*.py' -v
           python3 -B -m unittest discover -s tools/workspace-development -p 'test_*.py' -v
-          node --test tools/workspace-development/test_final_separation.mjs
           node --test tools/workspace-restart-development/test_restore_oracle.mjs
       - name: Install the authenticated canonical Runtime
         env:
@@ -207,8 +204,6 @@ jobs:
         run: python3 -m unittest discover -s tools -p 'test_validate_runtime_*provenance.py'
       - name: Test macOS privileged helper trust verifier
         run: python3 -m unittest discover -s tools -p 'test_validate_macos_helper_trust.py' -v
-      - name: Test final package QA source intake
-        run: node --test tools/test-final-package-qa-source.mjs
       - name: Check shared restart oracle and synthetic failure diagnostics
         run: |
           node --test tools/workspace-restart-development/test_restore_oracle.mjs
@@ -619,7 +614,7 @@ jobs:
   # Read-only contract: builds the real bridge/loader-modules adapter and runs
   # the built-adapter integration tests plus the shared lifecycle host tests.
   # No secrets, no packaging, signing, publishing, or browser startup.
-  token-adapter-contract:
+  floorp-build:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -640,24 +635,6 @@ jobs:
           tools/integration/os-server-token.test.ts
           tools/integration/windows-profile-token.test.ts
           tools/src/os_server_token.test.ts
-      - name: Run focused FDH observation contracts
-        run: >-
-          deno test --allow-read --allow-write --deny-net --deny-env
-          tools/src/fdh_workspace_oidc.test.ts
-          tools/src/fdh_workspace_oidc_subject.test.ts
-          tools/src/fdh_workspace_oauth.test.ts
-          tools/src/fdh_workspace_sessions.test.ts
-          tools/src/fdh_workspace_auth_cli.test.ts
-          tools/src/fdh_workspace_auth_cli_runtime.test.ts
-          tools/src/fdh_workspace_auth_cli_validation.test.ts
-          tools/src/fdh_workspace_auth_roundtrip.test.ts
-          tools/src/fdh_qa_discovery.test.ts
-          tools/src/fdh_qa_discovery_cli.test.ts
-          tools/src/fdh_qa_gh_transport.test.ts
-          tools/src/fdh_qa_cli.test.ts
-          tools/src/fdh_token_integration_workflow.test.ts
-          tools/src/fdh_windows_profile_token_patch.test.ts
-          tools/src/os_server_token.test.ts
 
   # Real Windows kernel contract, not a Gecko API mock or a shipped Runtime.
   # Native source changes still require a fresh Runtime compilation before use.
@@ -675,14 +652,14 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - name: Configure native Windows private token contract
-        run: cmake -S native/windows-profile-token -B _dist/fdh/windows-profile-native-ci -A x64
+        run: cmake -S native/windows-profile-token -B _dist/windows-profile-native-ci -A x64
       - name: Compile native Windows contract
-        run: cmake --build _dist/fdh/windows-profile-native-ci --config ${{ matrix.configuration }}
+        run: cmake --build _dist/windows-profile-native-ci --config ${{ matrix.configuration }}
       - name: Run real ACL, reparse, hardlink, and ownership contracts
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          ctest --test-dir _dist/fdh/windows-profile-native-ci -C ${{ matrix.configuration }} --output-on-failure -V 2>&1 | Tee-Object -FilePath _dist/fdh/windows-profile-native-ci.log
+          ctest --test-dir _dist/windows-profile-native-ci -C ${{ matrix.configuration }} --output-on-failure -V 2>&1 | Tee-Object -FilePath _dist/windows-profile-native-ci.log
           exit $LASTEXITCODE
       - name: Upload native contract evidence
         if: always()
@@ -690,8 +667,8 @@ jobs:
         with:
           name: windows-native-profile-token-${{ matrix.configuration }}
           path: |
-            _dist/fdh/windows-profile-native-ci.log
-            _dist/fdh/windows-profile-native-ci/Testing/Temporary/LastTest.log
+            _dist/windows-profile-native-ci.log
+            _dist/windows-profile-native-ci/Testing/Temporary/LastTest.log
 
   python-os-api-auth:
     name: Python OS API Auth / ${{ matrix.runner }}

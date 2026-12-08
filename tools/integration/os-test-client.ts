@@ -4,7 +4,7 @@
 import { assertEquals, assertRejects } from "@std/assert";
 import { createOsTestClient } from "../src/os_test_client.ts";
 
-const syntheticToken = "FDH-SYNTHETIC-NOT-A-CREDENTIAL";
+const syntheticToken = "FLOORP-SYNTHETIC-NOT-A-CREDENTIAL";
 let redirectedRequests = 0;
 let sameOriginRedirects = 0;
 let authenticatedRequests = 0;
