@@ -1,34 +1,22 @@
 ---
 title: "Bridge Directory"
 sidebar_label: "Bridge"
-floorp_commit: "d63287a47fedee13db50dd4da56798400da392c6"
+floorp_commit: "17236d1ddbdd48b2779c884df6603e34a3d2bba9"
 generated: true
 ---
 # Bridge Directory
 
-This page is intentionally seeded before Codex rewrites it from the source inventory and allowed source files.
+`bridge/startup/src/chrome_root.ts` chooses the loader for each launch
+mode. Development starts the HTTP feature loader. Browser test launches
+load the feature loader and have one window run the test entry point.
+Packaged launches load `chrome://noraneko/content/core.js`. The HTTP modes
+require the development-only loader preference.
 
-## Source Anchors
+`bridge/loader-features/loader/index.ts` imports BrowserGlue and
+initializes browser chrome localization, loads enabled features, and
+initializes them around SessionStore startup. Features that depend on
+another feature's initialization can use `onModuleLoaded` from
+`bridge/loader-features/loader/modules-hooks.ts`.
 
-- Firefox Base: `static/gecko/pref/override.ini`
-- ESM Modules: `browser-features/modules/modules/BrowserGlue.sys.mts`
-- Bridge: `bridge/startup/src/chrome_root.ts`
-- Chrome UI: `browser-features/chrome/common/mod.ts`
-- Pages: `browser-features/pages-settings/vite.config.ts`
-- Loader entrypoint: `bridge/loader-features/loader/index.ts`
-- Loader module registry: `bridge/loader-features/loader/modules.ts`
-- Loader module hooks: `bridge/loader-features/loader/modules-hooks.ts`
-- Chrome feature overview: `browser-features/chrome/README.md`
-- Static chrome feature discovery: `browser-features/chrome/static/mod.ts`
-- Gecko version configuration: `static/gecko/config/README.md`
-- Settings app entry: `browser-features/pages-settings/src/main.tsx`
-- Settings routes: `browser-features/pages-settings/src/App.tsx`
-- Browser test runner: `tools/src/colocated_test_runner.ts`
-- Browser test result collector: `tools/src/browser_test_collector.ts`
-- Development inspection CLI: `tools/dev-tool.ts`
-- Build CLI: `tools/feles-build.ts`
-- Root Deno tasks: `deno.json`
-- Chrome feature discovery: `browser-features/chrome/common/mod.ts`
-- Window Actors: `browser-features/modules/modules/BrowserGlue.sys.mts`
-- Bridge loader: `bridge/startup/src/chrome_root.ts`
-- Loader dev server: `bridge/loader-features/vite.config.ts`
+See the [architecture overview](../architecture-overview.mdx) for the
+relationship between the bridge and the other layers.
