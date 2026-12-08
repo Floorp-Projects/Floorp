@@ -278,6 +278,16 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
+    "classifyShortcutIcon",
+    "shortcut writes must classify current icon ownership before rewriting a shortcut",
+  );
+  assertStringIncludes(
+    added,
+    "result.preserved++",
+    "foreign or unreadable shortcut customizations must be preserved during later coverage repairs",
+  );
+  assertStringIncludes(
+    added,
     "let leasePreviousState = await persistShortcutWriteLease(id);",
     "custom application must revalidate the triggering selection after the asynchronous write lease is acquired",
   );

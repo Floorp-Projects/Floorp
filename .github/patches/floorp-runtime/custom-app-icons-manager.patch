@@ -215,7 +215,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
   *
   * @returns {string}
   */
-@@ -247,24 +227,403 @@ export function testOnlyShouldDisableCustomIcon(state, everCreatedShortcut) {
+@@ -247,24 +227,428 @@ export function testOnlyShouldDisableCustomIcon(state, everCreatedShortcut) {
    return shouldDisableCustomIcon(state, everCreatedShortcut);
  }
 
@@ -312,6 +312,31 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
 +
 +function normalizeShortcutFilePath(path) {
 +  return path.toLowerCase().replaceAll("\\", "/");
++}
++
++async function classifyShortcutIcon(shortcutPath, executablePath, installIconPath) {
++  let iconLocation = await readShortcutIconLocation(shortcutPath);
++  if (iconLocation.unreadable) {
++    return "unreadable";
++  }
++  if (!iconLocation.location) {
++    return "foreign";
++  }
++  let location = iconLocation.location;
++  if (!location.path) {
++    return "default";
++  }
++  let iconPath = normalizeShortcutFilePath(location.path);
++  if (
++    (iconPath == executablePath && location.iconIndex < 0) ||
++    iconPath.startsWith(installIconPath)
++  ) {
++    return "floorp-owned";
++  }
++  if (iconPath == executablePath && location.iconIndex == 0) {
++    return "default";
++  }
++  return "foreign";
 +}
 +
 +async function shortcutCoverageFromPaths(paths) {
@@ -542,8 +567,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
 +  });
 +}
 +
- /**
-- * Apply the given executable icon to every Windows .lnk file that this install
++/**
 + * Record the outcome of a physical shortcut write. A partial write is marked
 + * as mixed so a later reconciliation does not mistake it for a complete write
 + * of either the old or new icon.
@@ -599,7 +623,8 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
 +  }
 +}
 +
-+/**
+ /**
+- * Apply the given executable icon to every Windows .lnk file that this install
 + * Apply the given icon source to every Windows .lnk file that this install
   * owns (taskbar pin, per-user Desktop, per-user Start Menu).
   *
@@ -628,7 +653,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
    }
 
    lazy.logConsole.debug(
-@@ -284,48 +643,343 @@ async function applyIconToWindowsShortcuts(iconPath, iconResourceId) {
+@@ -284,50 +668,357 @@ async function applyIconToWindowsShortcuts(iconPath, iconResourceId) {
          `Only shortcuts created by Firefox carry this AUMID - hand-made ` +
          `Explorer shortcuts are not modified.`
      );
@@ -641,19 +666,36 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
 +    };
    }
 
+-  try {
+-    await lazy.ShellService.setShortcutsIcon(
+-      shortcuts,
+-      iconPath,
+-      iconResourceId
 +  // The native batch API resolves when any target succeeds. Invoke it per
 +  // shortcut so partial writes are visible to this process and cannot be
 +  // mistaken for a complete update of the whole install.
 +  let result = {
 +    updated: 0,
 +    failed: 0,
++    preserved: 0,
 +    aborted: false,
 +    paths: [],
 +  };
++  let executablePath = normalizeShortcutFilePath(browserExePath());
++  let installIconPath = normalizeShortcutFilePath(installIconFolder().path) + "/";
 +  for (let shortcut of shortcuts) {
 +    if (!isWriteCurrent()) {
 +      result.aborted = true;
 +      break;
++    }
++    let kind = await classifyShortcutIcon(
++      shortcut,
++      executablePath,
++      installIconPath
+     );
++    if (kind == "foreign" || kind == "unreadable") {
++      result.preserved++;
++      continue;
 +    }
 +    try {
 +      await lazy.ShellService.setShortcutsIcon([shortcut], iconPath, 0);
@@ -737,12 +779,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
 +
 +async function shortcutWriteLockIsStale(path) {
 +  let createdAt = 0;
-   try {
--    await lazy.ShellService.setShortcutsIcon(
--      shortcuts,
--      iconPath,
--      iconResourceId
--    );
++  try {
 +    let data = JSON.parse(await IOUtils.readUTF8(path));
 +    if (typeof data?.createdAt == "number") {
 +      createdAt = data.createdAt;
@@ -952,7 +989,8 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
 + * @param {string} id Catalog id.
 + * @param {"dark"|"light"} scheme OS color scheme.
 + * @returns {Promise<boolean>} True if the image was still current and applied.
-+ */
+  */
+-function applyRuntimeWindowsIcon(iconResourceId) {
 +async function applyRuntimeWindowsIcon(id, scheme) {
 +  let image = await iconImage(id, scheme);
 +  if (!isRuntimeIconCurrent(id, scheme)) {
@@ -967,8 +1005,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
 +
 +/**
 + * Clear the custom runtime icon and restore the executable's native icon.
-  */
--function applyRuntimeWindowsIcon(iconResourceId) {
++ */
 +function revertRuntimeWindowsIcon() {
    try {
 -    lazy.WinTaskbar.setAllWindowIcons(iconResourceId);
@@ -976,9 +1013,9 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
    } catch (ex) {
 -    lazy.logConsole.error("setAllWindowIcons failed", ex);
 +    lazy.logConsole.error("Restoring the default runtime icon failed", ex);
-+  }
-+}
-+
+   }
+ }
+
 +/**
 + * Apply the decoded image to a newly initialized browser window.
 + *
@@ -990,13 +1027,15 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
 +  let image = await iconImage(id, scheme);
 +  if (!isRuntimeIconCurrent(id, scheme)) {
 +    return;
-   }
++  }
 +  applyWindowIcon(win, image);
 +  gLastAppliedScheme = scheme;
- }
-
++}
++
  // Values of the Personalize\SystemUsesLightTheme registry value (the OS "Windows
-@@ -374,8 +1028,21 @@ function osColorScheme() {
+ // mode" that governs the taskbar). Exported so tests can drive osColorScheme().
+ export const OS_LIGHT = 1;
+@@ -374,8 +1065,21 @@ function osColorScheme() {
  // look-and-feel change that doesn't flip the taskbar theme (font/color changes
  // also fire the notification) is ignored.
  let gLastAppliedScheme = null;
@@ -1018,7 +1057,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
  export const CustomIconManager = {
    /**
     * Whether the custom icon is supported on this install.
-@@ -390,21 +1057,19 @@ export const CustomIconManager = {
+@@ -390,21 +1094,19 @@ export const CustomIconManager = {
    },
 
    /**
@@ -1048,7 +1087,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
      if (AppConstants.platform !== "win") {
        throw new Error("Custom icon is only supported on Windows.");
      }
-@@ -415,78 +1080,175 @@ export const CustomIconManager = {
+@@ -415,78 +1117,175 @@ export const CustomIconManager = {
        );
      }
 
@@ -1252,7 +1291,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
     *
     * Intended to be called from a browser-before-ui-startup hook.
     */
-@@ -497,11 +1259,23 @@ export const CustomIconManager = {
+@@ -497,11 +1296,23 @@ export const CustomIconManager = {
      // Register before the no-icon early-return so icons chosen later in the
      // session are still re-applied when the OS theme flips.
      this.registerObservers();
@@ -1278,7 +1317,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
    },
 
    /**
-@@ -515,6 +1289,7 @@ export const CustomIconManager = {
+@@ -515,6 +1326,7 @@ export const CustomIconManager = {
      }
      lazy.logConsole.debug("Adding observers");
      Services.obs.addObserver(this, "look-and-feel-changed");
@@ -1286,7 +1325,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
      Services.obs.addObserver(this, "xpcom-shutdown");
      Services.obs.addObserver(this, "sps-profiles-updated");
      gObserversRegistered = true;
-@@ -530,6 +1305,7 @@ export const CustomIconManager = {
+@@ -530,6 +1342,7 @@ export const CustomIconManager = {
      }
      lazy.logConsole.debug("Removing observers");
      Services.obs.removeObserver(this, "look-and-feel-changed");
@@ -1294,7 +1333,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
      Services.obs.removeObserver(this, "xpcom-shutdown");
      Services.obs.removeObserver(this, "sps-profiles-updated");
      gObserversRegistered = false;
-@@ -543,9 +1319,13 @@ export const CustomIconManager = {
+@@ -543,9 +1356,13 @@ export const CustomIconManager = {
          break;
        }
        case "look-and-feel-changed": {
@@ -1311,7 +1350,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
              lazy.logConsole.error(
                "Re-applying icon after theme change failed",
                ex
-@@ -554,6 +1334,19 @@ export const CustomIconManager = {
+@@ -554,6 +1371,19 @@ export const CustomIconManager = {
          }
          break;
        }
@@ -1331,7 +1370,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
        case "sps-profiles-updated": {
          // The selectable profiles issued an update, which might mean that our icon
          // needs to change. If the writer is remote, then re-evaluate which icon
-@@ -576,9 +1369,8 @@ export const CustomIconManager = {
+@@ -576,9 +1406,8 @@ export const CustomIconManager = {
    /**
     * Reconcile pref state with the shipped catalog at startup. If a custom icon
     * is recorded in prefs and still exists in this build's catalog, push it to
@@ -1343,7 +1382,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
     *
     * Intended to be called from StartupOSIntegration once per process, or when
     * we are notified that selectable profiles have been updated.
-@@ -603,31 +1395,47 @@ export const CustomIconManager = {
+@@ -603,31 +1432,46 @@ export const CustomIconManager = {
        // through the microtask queue during the non-startup case.
        await lazy.SelectableProfileService.init();
      }
@@ -1362,8 +1401,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
 +        state &&
 +        this.currentId &&
 +        gShortcutIconState === "unknown" &&
-+        (state.floorpOwnedIcons || state.unclassifiedIcons) &&
-+        !state.foreignCustomizedIcons;
++        (state.floorpOwnedIcons || state.unclassifiedIcons);
 +      if (
 +        (defaultCoverageChanged ||
 +          missingRecordLegacyFloorpWrite ||
@@ -1405,7 +1443,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
      }
 
      let id = this.currentId;
-@@ -637,32 +1445,77 @@ export const CustomIconManager = {
+@@ -637,32 +1481,77 @@ export const CustomIconManager = {
      Glean.customIcon.current.set(id || "default");
 
      if (!id) {
@@ -1498,7 +1536,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
    },
 
    /**
-@@ -689,20 +1542,91 @@ export const CustomIconManager = {
+@@ -689,20 +1578,81 @@ export const CustomIconManager = {
 
      // The per-user Start Menu path maybeCreatePerUserStartMenuShortcut()
      // would create, named the way the installer names shortcuts.
@@ -1542,27 +1580,17 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
 +    let foreignCustomizedIcons = 0;
 +    let unclassifiedIcons = 0;
 +    for (let shortcutPath of shortcutPaths) {
-+      let iconLocation = await readShortcutIconLocation(shortcutPath);
-+      if (iconLocation.unreadable) {
-+        unclassifiedIcons++;
-+        continue;
-+      }
-+      if (!iconLocation.location) {
-+        foreignCustomizedIcons++;
-+        continue;
-+      }
-+      let location = iconLocation.location;
-+      if (!location.path) {
-+        continue;
-+      }
-+      let iconPath = normalizeShortcutFilePath(location.path);
-+      let floorpOwned =
-+        (iconPath == executablePath && location.iconIndex < 0) ||
-+        iconPath.startsWith(installIconPath);
-+      if (floorpOwned) {
++      let kind = await classifyShortcutIcon(
++        shortcutPath,
++        executablePath,
++        installIconPath
++      );
++      if (kind == "floorp-owned") {
 +        floorpOwnedIcons++;
-+      } else if (iconPath != executablePath || location.iconIndex != 0) {
++      } else if (kind == "foreign") {
 +        foreignCustomizedIcons++;
++      } else if (kind == "unreadable") {
++        unclassifiedIcons++;
 +      }
 +    }
 +    return {
@@ -1600,7 +1628,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
    },
 
    /**
-@@ -716,25 +1640,45 @@ export const CustomIconManager = {
+@@ -716,25 +1666,45 @@ export const CustomIconManager = {
     *
     * Intended to run after ensureAppliedOrRevert() has finished.
     *
@@ -1652,7 +1680,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
      }
 
      let governing = governingStartMenuShortcut(state.locations);
-@@ -745,21 +1689,74 @@ export const CustomIconManager = {
+@@ -745,21 +1715,74 @@ export const CustomIconManager = {
          PREF_PER_USER_START_MENU_SHORTCUT_CREATED,
          true
        );
@@ -1730,7 +1758,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
 
      // The installer names shortcuts "${BrandShortName}.lnk"
      // (from MOZ_APP_DISPLAYNAME in defines.nsi.in), so we use the
-@@ -773,23 +1770,34 @@ export const CustomIconManager = {
+@@ -773,23 +1796,34 @@ export const CustomIconManager = {
        "browser-shortcut-description",
      ]);
 
@@ -1766,7 +1794,7 @@ diff --git a/browser/components/shell/CustomIconManager.sys.mjs b/browser/compon
      }
    },
 
-@@ -817,6 +1825,43 @@ export const CustomIconManager = {
+@@ -817,6 +1851,43 @@ export const CustomIconManager = {
    },
  };
 
