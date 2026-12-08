@@ -21,7 +21,7 @@ Use `deno task dev-tool --help` for local browser inspection. `deno task dev-too
 
 ## Feature placement
 
-- **Browser chrome** lives in [browser-features/chrome](browser-features/chrome/README.md). The [common feature loader](browser-features/chrome/common/mod.ts) discovers each feature's `index.ts`. Use `@noraComponent(import.meta.hot)` with the existing SolidJS/XUL lifecycle and reactive primitives.
+- **Browser chrome** lives in [browser-features/chrome](browser-features/chrome/README.md). The [common loader](browser-features/chrome/common/mod.ts) discovers `browser-features/chrome/common/*/index.ts` and the [static loader](browser-features/chrome/static/mod.ts) discovers `browser-features/chrome/static/*/index.ts`. Use `@noraComponent(import.meta.hot)` with the existing SolidJS/XUL lifecycle and reactive primitives for common features.
 - **Privileged Firefox modules** use `.sys.mts` under [browser-features/modules](browser-features/modules). Register Window Actors in `JS_WINDOW_ACTORS` in [BrowserGlue.sys.mts](browser-features/modules/modules/BrowserGlue.sys.mts).
 - **Full-page UIs** use React. Start with the existing routes under [pages-settings](browser-features/pages-settings/src/App.tsx) or the relevant page package. Settings and Welcome share components and tokens in [libs/ui](libs/ui/README.md).
 
