@@ -77,9 +77,9 @@ function assertRegularEntry(
 
 function validateDirectoryEntries(
   entries: readonly FeaturePackageCacheEntry[],
-): { readonly packageCount: number; readonly hasStaging: boolean } {
+): { readonly packageHashes: string[]; readonly hasStaging: boolean } {
   if (entries.length >= MAX_DIRECTORY_ENTRIES) fail("cache-capacity");
-  let packageCount = 0;
+  const packageHashes: string[] = [];
   let hasStaging = false;
   for (const entry of entries) {
     if (entry.kind !== "file") fail("cache-unsafe-layout");
@@ -87,13 +87,33 @@ function validateDirectoryEntries(
       if (hasStaging) fail("cache-unsafe-layout");
       hasStaging = true;
     } else if (packageHashPattern.test(entry.name)) {
-      packageCount++;
+      packageHashes.push(entry.name);
     } else {
       fail("cache-unsafe-layout");
     }
   }
-  if (packageCount > MAX_PACKAGES) fail("cache-capacity");
-  return { packageCount, hasStaging };
+  if (packageHashes.length > MAX_PACKAGES) fail("cache-capacity");
+  return { packageHashes, hasStaging };
+}
+
+function snapshotRetainedPackages(
+  hashes: readonly string[] | undefined,
+): ReadonlySet<string> | undefined {
+  if (hashes === undefined) return undefined;
+  if (!Array.isArray(hashes)) fail("cache-invalid-package-hash");
+  const count = hashes.length;
+  if (!Number.isSafeInteger(count) || count < 0 || count > MAX_PACKAGES) {
+    fail("cache-capacity");
+  }
+  const retained = new Set<string>();
+  for (let index = 0; index < count; index++) {
+    const hash: unknown = hashes[index];
+    if (typeof hash !== "string" || !packageHashPattern.test(hash)) {
+      fail("cache-invalid-package-hash");
+    }
+    retained.add(hash);
+  }
+  return retained;
 }
 
 export function openFeaturePackageCache(
@@ -208,11 +228,12 @@ export function openFeaturePackageCache(
     }
 
     const cache: FeaturePackageCache = {
-      put(bytesInput, policyInput) {
+      put(bytesInput, policyInput, retainedInput) {
         return schedule(() => {
           const bytes = snapshotFeaturePackageBytes(bytesInput);
           const policy = snapshotFeaturePackagePolicy(policyInput);
           if (policy.featureId !== featureId) fail("cache-policy-mismatch");
+          const retained = snapshotRetainedPackages(retainedInput);
           return async () => {
             const verified = await verifySignedFeaturePackage(bytes, policy);
             const hash = verified.packageSha256;
@@ -235,7 +256,26 @@ export function openFeaturePackageCache(
               return fail("cache-storage");
             }
             const layout = validateDirectoryEntries(entries);
-            if (layout.packageCount >= MAX_PACKAGES) fail("cache-capacity");
+            let reclaim: string | undefined;
+            if (layout.packageHashes.length === MAX_PACKAGES) {
+              if (!retained) fail("cache-capacity");
+              for (const candidate of layout.packageHashes.sort()) {
+                if (retained.has(candidate)) continue;
+                try {
+                  await readAndVerify(candidate, policy);
+                  reclaim = candidate;
+                  break;
+                } catch (error) {
+                  // Leave unusable envelopes in place, including corrupt evidence.
+                  if (
+                    !(error instanceof FeaturePackageError) &&
+                    !(error instanceof FeaturePackageCacheError &&
+                      error.code === "cache-corrupt")
+                  ) throw error;
+                }
+              }
+              if (!reclaim) fail("cache-capacity");
+            }
             if (layout.hasStaging) {
               try {
                 await storage.removeStaging();
@@ -247,6 +287,7 @@ export function openFeaturePackageCache(
               await storage.writeStaging(bytes);
               const destination = await storage.inspect(hash);
               if (destination) fail("cache-unsafe-layout");
+              if (reclaim) await storage.removePackage(reclaim);
               await storage.moveStaging(hash);
             } catch (error: unknown) {
               throw boundedError(error);

@@ -535,7 +535,10 @@ function createFacade(
         return async () => {
           let verified: VerifiedFeaturePackage;
           try {
-            verified = await cache.put(snapshot, policy);
+            const retained = catalog.values().map(({ packageSha256 }) =>
+              packageSha256
+            );
+            verified = await cache.put(snapshot, policy, retained);
           } catch (error) {
             throw safeError(error);
           }

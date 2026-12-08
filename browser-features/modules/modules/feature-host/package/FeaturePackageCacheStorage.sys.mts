@@ -109,6 +109,16 @@ export class GeckoFeaturePackageCacheStorage
     if (fileKind(staging) !== "file") failUnsafe();
     await IOUtils.remove(staging.path);
   }
+
+  async removePackage(packageSha256: string): Promise<void> {
+    if (!/^[a-f0-9]{64}$/.test(packageSha256)) failUnsafe();
+    for (const directory of this.directories) {
+      if (directory.isSymlink() || !directory.isDirectory()) failUnsafe();
+    }
+    const file = child(this.root, packageSha256);
+    if (fileKind(file) !== "file") failUnsafe();
+    await IOUtils.remove(file.path);
+  }
 }
 
 export function createProfileFeaturePackageCacheStorage(

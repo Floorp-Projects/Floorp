@@ -174,6 +174,14 @@ class MemoryStorage implements FeaturePackageCacheStorage {
     this.value.files.delete("candidate.tmp");
     return Promise.resolve();
   }
+
+  removePackage(name: string): Promise<void> {
+    this.#fail("removePackage");
+    if (this.value.specialEntries.has(name) || !this.value.files.delete(name)) {
+      throw new Error("expected package file");
+    }
+    return Promise.resolve();
+  }
 }
 
 async function expectCode(
@@ -700,6 +708,107 @@ Deno.test("cache refuses unsafe layouts and full capacity without deleting entri
   );
   assertEquals(full.files.size, 32);
   await fullCache.close();
+});
+
+async function fillCacheForReclamation() {
+  const data = state();
+  const cache = await openFeaturePackageCache(
+    basePolicy.featureId,
+    "profile/reclamation",
+    new MemoryStorage(data),
+  );
+  const retained: string[] = [];
+  for (let index = 0; index < 30; index++) {
+    const bytes = await packageBytes(`retained ${index}`);
+    retained.push((await cache.put(bytes, basePolicy)).packageSha256);
+  }
+  const orphan = (await cache.put(await packageBytes("orphan"), basePolicy))
+    .packageSha256;
+  const corrupt = "0".repeat(64);
+  data.files.set(corrupt, new Uint8Array([1]));
+  return { data, cache, retained, orphan, corrupt };
+}
+
+Deno.test("a full cache reclaims one verified package outside the retained set", async () => {
+  const { data, cache, retained, orphan, corrupt } =
+    await fillCacheForReclamation();
+  try {
+    const next = await packageBytes("new candidate");
+    const retainedBytes = retained.map((hash) => data.files.get(hash));
+    await expectCode(cache.put(next, basePolicy), "cache-capacity");
+
+    const admitted = await cache.put(next, basePolicy, retained);
+
+    assertEquals(data.files.size, 32);
+    assertEquals(
+      await cache.read(admitted.packageSha256, basePolicy),
+      admitted,
+    );
+    assertEquals(retained.map((hash) => data.files.get(hash)), retainedBytes);
+    await expectCode(cache.read(orphan, basePolicy), "cache-missing");
+    assertEquals(data.files.get(corrupt), new Uint8Array([1]));
+  } finally {
+    await cache.close();
+  }
+});
+
+Deno.test("reclamation preserves a full cache when all verifiable files are retained", async () => {
+  const { data, cache, retained, orphan } = await fillCacheForReclamation();
+  try {
+    const before = new Map(data.files);
+    const next = await packageBytes("blocked candidate");
+
+    await expectCode(
+      cache.put(next, basePolicy, [...retained, orphan]),
+      "cache-capacity",
+    );
+
+    assertEquals(data.files, before);
+  } finally {
+    await cache.close();
+  }
+});
+
+Deno.test("reclamation snapshots retention before queued work can mutate it", async () => {
+  const { data, cache, retained, orphan } = await fillCacheForReclamation();
+  try {
+    const next = await packageBytes("queued candidate");
+    const protectedHashes = [...retained, orphan];
+    const put = cache.put(next, basePolicy, protectedHashes);
+    protectedHashes.pop();
+
+    await expectCode(put, "cache-capacity");
+    assert(data.files.has(orphan));
+    assertEquals(data.files.size, 32);
+  } finally {
+    await cache.close();
+  }
+});
+
+Deno.test("a failed staging or removal can be retried without losing the orphan", async () => {
+  const { data, cache, retained, orphan } = await fillCacheForReclamation();
+  try {
+    const next = await packageBytes("retry candidate");
+    data.failurePoints.add("writeStaging");
+    await expectCode(cache.put(next, basePolicy, retained), "cache-storage");
+    assert(data.files.has(orphan));
+    data.failurePoints.delete("writeStaging");
+
+    data.failurePoints.add("removePackage");
+    await expectCode(cache.put(next, basePolicy, retained), "cache-storage");
+    assert(data.files.has(orphan));
+    data.failurePoints.delete("removePackage");
+
+    const admitted = await cache.put(next, basePolicy, retained);
+    assertEquals(data.files.size, 32);
+    assertEquals(
+      await cache.read(admitted.packageSha256, basePolicy),
+      admitted,
+    );
+    assert(!data.files.has(orphan));
+  } finally {
+    await cache.close();
+  }
 });
 
 Deno.test("close stops admission synchronously, drains accepted work and reuses its promise", async () => {
