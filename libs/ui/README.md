@@ -27,6 +27,6 @@ SVG・CSS・遅延チャンクは既存の Vite / jar manifest 経路で配信�
 
 Inter / Noto Sans JP の Unicode サブセットを `fonts/` に同梱し、`fonts.css` から読み込む。元ファイルと SHA-256 は `fonts/provenance.json` に記録。131 ファイルの合計は約5.44MBで、現在は各ページのビルドにそれぞれ含まれる。`vite-font-licenses.ts` が OFL ライセンスをビルド出力と jar manifest に含める。インライン化を無効にし、既存 CSP のままローカル配信する。実 Floorp で欧文・日本語のフォント読み込みを確認済み。
 
-検証範囲と次の移行対象は `docs/settings-welcome-design-migration-results.md` を参照。
+[回帰テストの実行方法](test/README.md)と[移行時の検証記録](../../docs/settings-welcome-design-migration-results.md)を参照。
 
 全131フォントで可変ウェイト軸100–900を確認済み。元のウェイト別定義は同一ファイル・同一Unicode範囲の重複だったため、`fonts.css` では一つにまとめている。フォントバイナリーとUnicode範囲は変更していない。
