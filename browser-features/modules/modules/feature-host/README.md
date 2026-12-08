@@ -321,7 +321,9 @@ fresh-process recovery using the same test profile. A corrupt selected
 envelope with a verified rollback restores that generation. Without one,
 the host quarantines the selection without evaluating it and the browser
 supplies the built-in HUB command. A rejected local envelope can also leave
-the built-in command available before a usable package starts. The
+the built-in command available before a usable package starts. If a verified
+package fails its first activation, the built-in command remains available
+when the inactive journal is reopened. The
 [M3e runner](../../../../tools/src/hub_panel_menu_m3e_acceptance.ts) records
 registry ownership, evaluation counts and the actual HUB navigation.
 

@@ -143,10 +143,104 @@ async function testRejectedAndCorruptPackageKeepTheBuiltInCommand() {
   }
 }
 
+async function testFailedFirstActivationKeepsTheBuiltInCommand() {
+  const featureId = "hub-panel-menu";
+  const id = testId();
+  const authority = await createSigningAuthority();
+  const authorization = authorizationFor(authority, featureId);
+  const policy = {
+    ...authorization,
+    policy: { ...authorization.policy, allowedCapabilities: ["app-menu"] },
+  };
+  const bytes = await signFeaturePackage(
+    {
+      featureId,
+      version: "broken-first",
+      releaseSequence: 1,
+      compatibility: {
+        hostSchema: 2,
+        hostBuildId: "m0-schema-2",
+        runtimeBuildIds: [Services.appinfo.appBuildID],
+        capabilities: ["app-menu"],
+      },
+    },
+    `globalThis.__floorpM0 = {
+      activate(_context, request) {
+        request(JSON.stringify({type: "app-menu.register", descriptor: {command: "open-hub"}}));
+      },
+      attachWindow() {}, health() { throw new Error("broken feature"); }, deactivate() {},
+    };`,
+    authority.keyId,
+    authority.keyPair.privateKey,
+  );
+  const fallback: (string | null)[] = [];
+  const connection = getSharedAppMenuRegistry().registerAdapter(
+    currentNormalWindow(),
+    {
+      render: () => "rendered",
+      setEnabled: () => {},
+      remove: () => {},
+      setFallback: (reason) => fallback.push(reason),
+    },
+  );
+  const hooks = { excludeWindowsForTests: true };
+  let host = await signedModule.createSignedFeatureHostForTests(
+    id,
+    featureId,
+    true,
+    policy,
+    hooks,
+  );
+  try {
+    const staged = await host.stage(bytes);
+    assertEquals(
+      (await host.install("broken-install", 0, staged.packageSha256)).status,
+      "succeeded",
+      "signature and installation succeed",
+    );
+    const revision = host.diagnostics().revision;
+    assert(typeof revision === "number", "numeric revision");
+    assertEquals(
+      (await host.enable("broken-enable", revision)).status,
+      "failed_restored",
+      "failed first activation restores the inactive state",
+    );
+    assertEquals(
+      fallback.at(-1),
+      "recovery-unavailable",
+      "built-in menu is available",
+    );
+    await host.close();
+    host = await signedModule.reopenSignedFeatureHostForTests(
+      id,
+      featureId,
+      true,
+      policy,
+      hooks,
+    );
+    assertEquals(
+      fallback.at(-1),
+      "recovery-unavailable",
+      "reopen restores the built-in menu",
+    );
+  } finally {
+    try {
+      await host.close();
+      await removeTestRoots(id);
+    } finally {
+      connection.dispose();
+    }
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("SignedHubFallback.test.mts", [{
     name:
       "a signed HUB owner exposes built-in fallback after rejection or quarantine",
     fn: testRejectedAndCorruptPackageKeepTheBuiltInCommand,
+  }, {
+    name:
+      "a signed HUB package that fails its first activation leaves the built-in menu",
+    fn: testFailedFirstActivationKeepsTheBuiltInCommand,
   }]);
 }

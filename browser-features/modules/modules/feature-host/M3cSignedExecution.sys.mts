@@ -536,9 +536,16 @@ function createFacade(
     ) {
       verificationFailed = false;
     }
+    const lastOutcome = state.desiredEnabled
+      ? null
+      : engine.diagnostics.lastOutcome;
+    // The first failed enable can restore an inactive journal without blocking
+    // the host. There is still no active generation to render the HUB command.
+    const activationUnavailable = lastOutcome?.request.op === "enable" &&
+      lastOutcome.status === "failed_restored";
     appMenu.setFallback(
       ownerToken,
-      state.blocked
+      state.blocked || activationUnavailable
         ? "recovery-unavailable"
         : verificationFailed
         ? "verification-failed"
