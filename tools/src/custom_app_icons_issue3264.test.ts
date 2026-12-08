@@ -258,6 +258,26 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
+    "parseShortcutIconLocation",
+    "legacy resource-based Floorp shortcut writes must be distinguishable from foreign Windows shortcut customization",
+  );
+  assertStringIncludes(
+    added,
+    "floorpOwnedIcons",
+    "startup reconciliation must recognize legacy executable-resource and install-local ICO shortcuts as Floorp-owned",
+  );
+  assertStringIncludes(
+    added,
+    "unclassifiedIcons",
+    "unreadable shortcut metadata must not disable legacy recovery when no foreign customization is visible",
+  );
+  assertStringIncludes(
+    added,
+    "missingRecordLegacyFloorpWrite",
+    "disabled startup must restore legacy Floorp shortcuts without overwriting visible foreign customization",
+  );
+  assertStringIncludes(
+    added,
     "let leasePreviousState = await persistShortcutWriteLease(id);",
     "custom application must revalidate the triggering selection after the asynchronous write lease is acquired",
   );
