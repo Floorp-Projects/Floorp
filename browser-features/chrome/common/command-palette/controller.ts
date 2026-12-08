@@ -53,6 +53,7 @@ import {
   containsJapaneseKana,
   warmJapaneseReadings,
 } from "./utils/sudachiReadings.ts";
+import { collectReadingTexts } from "./utils/providerUtils.ts";
 
 function looksLikeUrl(query: string): boolean {
   if (query.startsWith("http://") || query.startsWith("https://")) return true;
@@ -238,21 +239,13 @@ export class CommandPaletteController {
       });
   }
 
-  private collectCommandReadingTexts(): string[] {
-    const texts: string[] = [];
-    for (const command of getPaletteCommands(this.targetWindow)) {
-      texts.push(command.label, command.description, ...command.keywords);
-    }
-    return texts;
-  }
-
   private scheduleCommandReadingRefresh(
     query: string,
     generation: number,
   ): void {
     this.warmReadingsForQuery(
       query,
-      this.collectCommandReadingTexts(),
+      collectReadingTexts(getPaletteCommands(this.targetWindow)),
       () => {
         if (generation !== this.searchGeneration) return;
         this.doUpdateSearch(query, { skipReadingWarmup: true });

@@ -9,29 +9,11 @@ import type {
 } from "./types.ts";
 import { containsJapaneseKana } from "./utils/sudachiReadings.ts";
 import { searchReadingAwareCommands } from "./utils/readingAwareSearch.ts";
+import { navigateToUrl, uniqueStrings } from "./utils/providerUtils.ts";
 
 const BOOKMARK_COMMAND_PREFIX = "__bookmark__";
 const BOOKMARK_TREE_CACHE_TTL_MS = 30_000;
 const MAX_BOOKMARK_READING_CANDIDATES = 5_000;
-
-interface ChromeWindow extends Window {
-  gBrowser?: {
-    selectedBrowser?: { contentPrincipal?: unknown };
-    loadURI?(uri: nsIURI, options: { triggeringPrincipal?: unknown }): void;
-  };
-}
-
-function navigateToUrl(win: Window, url: string): void {
-  try {
-    const { gBrowser } = win as ChromeWindow;
-    const principal = gBrowser?.selectedBrowser?.contentPrincipal;
-    gBrowser?.loadURI?.(Services.io.newURI(url), {
-      triggeringPrincipal: principal,
-    });
-  } catch (e) {
-    console.error("[command-palette] Bookmark navigation failed", e);
-  }
-}
 
 function toUrlString(url: UrlLike | null): string {
   if (!url) return "";
@@ -39,10 +21,6 @@ function toUrlString(url: UrlLike | null): string {
   if ("href" in url) return url.href;
   if ("spec" in url) return url.spec;
   return String(url);
-}
-
-function uniqueStrings(values: readonly string[]): string[] {
-  return [...new Set(values.filter((value) => value.length > 0))];
 }
 
 function createBookmarkCommand(

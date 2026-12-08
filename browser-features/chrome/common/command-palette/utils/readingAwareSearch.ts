@@ -3,10 +3,7 @@
 import { fuzzyScore } from "../fuzzy.ts";
 import type { PaletteCommand } from "../types.ts";
 import { warmJapaneseReadings } from "./sudachiReadings.ts";
-
-function uniqueStrings(values: readonly string[]): string[] {
-  return [...new Set(values.filter((value) => value.length > 0))];
-}
+import { collectReadingTexts, uniqueStrings } from "./providerUtils.ts";
 
 function mergeCommands(commands: readonly PaletteCommand[]): PaletteCommand[] {
   const merged = new Map<string, PaletteCommand>();
@@ -22,14 +19,6 @@ function mergeCommands(commands: readonly PaletteCommand[]): PaletteCommand[] {
     });
   }
   return [...merged.values()];
-}
-
-function collectReadingTexts(commands: readonly PaletteCommand[]): string[] {
-  const texts: string[] = [];
-  for (const command of commands) {
-    texts.push(command.label, command.description, ...command.keywords);
-  }
-  return texts;
 }
 
 /**

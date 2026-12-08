@@ -1,24 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import type { PaletteCommand } from "./types.ts";
-import type { ChromeWindow, PlacesUtilsModule } from "./types.ts";
+import type { PlacesUtilsModule } from "./types.ts";
 import { containsJapaneseKana } from "./utils/sudachiReadings.ts";
 import { searchReadingAwareCommands } from "./utils/readingAwareSearch.ts";
+import { navigateToUrl } from "./utils/providerUtils.ts";
 
 const HISTORY_COMMAND_PREFIX = "__history__";
 const HISTORY_READING_CANDIDATE_LIMIT = 500;
-
-function navigateToUrl(win: Window, url: string): void {
-  try {
-    const { gBrowser } = win as ChromeWindow;
-    const principal = gBrowser?.selectedBrowser?.contentPrincipal;
-    gBrowser?.loadURI?.(Services.io.newURI(url), {
-      triggeringPrincipal: principal,
-    });
-  } catch (e) {
-    console.error("[command-palette] History navigation failed", e);
-  }
-}
 
 function executeHistoryQuery(
   query: string,
