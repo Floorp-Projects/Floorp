@@ -7,6 +7,8 @@ import type {
 } from "./hub_panel_menu_m3e_acceptance.types.ts";
 import type { M3dPackageHttpsFixture } from "./m3d_package_https_fixture.types.ts";
 
+export type CommandEvidence = Record<string, boolean | number | string | null>;
+
 export interface HubPanelMenuM3eLifecycleExpected {
   readonly selected: HubPanelMenuM3eSignedPackage | null;
   readonly highWater: HubPanelMenuM3eSignedPackage | null;

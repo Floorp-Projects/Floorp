@@ -33,6 +33,7 @@ import { matchesDevIdentity } from "../../../tools/src/dev_process_selection.ts"
 import { listDevProcesses } from "../../../tools/src/dev_processes.ts";
 import type { DevProcessIdentity, DevProcessInfo } from "../../../tools/src/dev_process_types.ts";
 import { PROFILE_TOKEN_PREF } from "../../../libs/shared/os-server-token/defines.ts";
+import { mergeLaunchPreferences } from "./qa-drive-launch-preferences.ts";
 
 type JsonValue = Record<string, unknown> | string | number | boolean | null;
 
@@ -115,7 +116,7 @@ function strOpt(opts: Record<string, string | boolean>, key: string): string | u
 // -- os-server helpers ----------------------------------------------------------
 
 function extractToken(prefsText: string): string | undefined {
-  const match = prefsText.match(/^\s*user_pref\("floorp\.os\.server\.token",\s*("(?:[^"\\]|\\.)*")\);/m);
+  const match = Array.from(prefsText.matchAll(/^\s*user_pref\("floorp\.os\.server\.token",\s*("(?:[^"\\]|\\.)*")\);/gm)).at(-1);
   if (!match) return undefined;
   return JSON.parse(match[1]);
 }
@@ -459,7 +460,7 @@ async function cmdLaunch(opts: Record<string, string | boolean>, multi: Record<s
   const restorePrefs = () => previousPrefs === undefined
     ? Deno.remove(userJs)
     : writePrivate(userJs, previousPrefs);
-  await writePrivate(userJs, prefLines.join("\n") + "\n");
+  await writePrivate(userJs, mergeLaunchPreferences(previousPrefs, prefLines));
   let child: Deno.ChildProcess;
   const startedAt = Date.now();
   try {

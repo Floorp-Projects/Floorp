@@ -6,6 +6,7 @@ import { executeHubPanelMenuM3eBrowserScript } from "./hub_panel_menu_m3e_observ
 import { waitForHubPanelMenuM3eFixtureIdle } from "./hub_panel_menu_m3e_fixture.ts";
 import type { HubPanelMenuM3eSignedPackage } from "./hub_panel_menu_m3e_acceptance.types.ts";
 import type {
+  CommandEvidence,
   HubPanelMenuM3eLifecycleContext,
   HubPanelMenuM3eLifecycleEvidence,
   HubPanelMenuM3eLifecycleExpected,
@@ -14,8 +15,6 @@ import type {
 function check(value: unknown, label: string): asserts value {
   if (!value) throw new Error(`M3e lifecycle ${label}`);
 }
-
-type CommandEvidence = Record<string, boolean | number | string | null>;
 
 export class HubPanelMenuM3eLifecycleFailure extends Error {
   constructor(readonly evidence: HubPanelMenuM3eLifecycleEvidence) {

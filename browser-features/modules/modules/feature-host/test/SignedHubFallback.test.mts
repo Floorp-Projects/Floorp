@@ -97,6 +97,40 @@ async function testRejectedAndCorruptPackageKeepTheBuiltInCommand() {
     );
     const revision = host.diagnostics().revision;
     assert(typeof revision === "number", "numeric revision");
+    const file = featureRoot("floorp-signed-package-cache-v1", id, featureId);
+    file.append(selected.packageSha256);
+
+    // Reopen clears the fallback from the rejected stage. The installed
+    // package has yet to be evaluated, so first enable must verify it again.
+    await host.close();
+    host = await signedModule.reopenSignedFeatureHostForTests(
+      id,
+      featureId,
+      true,
+      policy,
+      hooks,
+    );
+    assertEquals(
+      fallback.at(-1),
+      null,
+      "healthy install opens without fallback",
+    );
+    await IOUtils.write(file.path, corrupt);
+    await assertFacadeRejects(
+      host.enable("fallback-unavailable-enable", revision),
+      "package-unavailable",
+    );
+    assertEquals(
+      fallback.at(-1),
+      "verification-failed",
+      "failed re-verification leaves a built-in command",
+    );
+    assertEquals(
+      hostModule.m0PayloadEvaluationsForTests(),
+      evaluations,
+      "first enable never evaluates a corrupt envelope",
+    );
+    await IOUtils.write(file.path, bytes);
     assertEquals(
       (await host.enable("fallback-enable", revision)).status,
       "succeeded",
@@ -105,8 +139,6 @@ async function testRejectedAndCorruptPackageKeepTheBuiltInCommand() {
     assertEquals(fallback.at(-1), null, "enabled package supersedes fallback");
     await host.close();
 
-    const file = featureRoot("floorp-signed-package-cache-v1", id, featureId);
-    file.append(selected.packageSha256);
     await IOUtils.write(file.path, corrupt);
     const beforeReopen = hostModule.m0PayloadEvaluationsForTests();
     host = await signedModule.reopenSignedFeatureHostForTests(

@@ -625,7 +625,16 @@ function createFacade(
       return schedule(() => {
         const id = assertString(txId, "invalid-transaction-id");
         const revision = assertRevision(expectedRevision);
-        return async () => detached(await engine.enable(id, revision));
+        return async () => {
+          try {
+            return detached(await engine.enable(id, revision));
+          } catch (error) {
+            if (appMenu && error instanceof CandidateUnavailable) {
+              verificationFailed = true;
+            }
+            throw error;
+          }
+        };
       });
     },
     disable(txId, expectedRevision) {

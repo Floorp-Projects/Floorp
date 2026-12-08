@@ -44,6 +44,7 @@ qa launch --profile "$profile" \
 
 - 現在のユーザーが所有する使い捨てプロファイルに `user.js` を書き、detached で起動する。
   プロファイルが既存の場合は他ユーザーに権限のないディレクトリ(`0700`)を使う。
+  既存の設定は保持し、起動ごとに `qa-drive` が生成した設定ブロックだけを更新する。
 - `floorp.os.enabled=true`・固定 bearer token・marionette を自動設定。
   **起動時の token は戻り値 JSON と `<profile>/qa-instance.json`・`user.js` に記録される。**
 - `--pref name=value` は繰り返し可。`true/false`/整数は型付き、他は文字列になる。

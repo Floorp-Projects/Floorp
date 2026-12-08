@@ -9,9 +9,9 @@ import {
   HUB_PANEL_MENU_SLOT,
   HUB_PANEL_MENU_TRIGGER_ID,
   HUB_PANEL_MENU_URL,
-  type HubMenuWindow,
   openHubTab,
 } from "./HubPanelMenuCommand.ts";
+import type { HubMenuWindow } from "./HubPanelMenuCommand.types.ts";
 export {
   HUB_PANEL_MENU_BUTTON_ID,
   HUB_PANEL_MENU_FEATURE_ID,

@@ -1,19 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { isEligibleFeatureWindow } from "./WindowIdentity.sys.mts";
-
-type Listener<P extends string> = (value: P | null) => void;
-
-interface WindowPlacement<P extends string> {
-  value: P | null;
-  notifying: boolean;
-  listeners: Set<Listener<P>>;
-}
-
-interface PlacementState<P extends string> {
-  readonly enabled: boolean;
-  readonly windows: WeakMap<Window, WindowPlacement<P>>;
-}
+import type {
+  Listener,
+  PlacementState,
+  WindowPlacement,
+} from "./WindowPlacementRegistry.types.ts";
 
 function readExperimentEnabled(pref: string): boolean {
   if (import.meta.env.MODE !== "dev" && import.meta.env.MODE !== "test") {

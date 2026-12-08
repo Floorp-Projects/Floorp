@@ -20,9 +20,9 @@ import {
   HUB_PANEL_MENU_BUTTON_ID,
   HUB_PANEL_MENU_LOCALIZATION_KEY,
   HUB_PANEL_MENU_TRIGGER_ID,
-  type HubMenuWindow,
   openHubTab,
 } from "#modules/modules/feature-host/HubPanelMenuCommand.ts";
+import type { HubMenuWindow } from "#modules/modules/feature-host/HubPanelMenuCommand.types.ts";
 import {
   cancelHubMenuFocusClaim,
   mountOwnedHubPanelMenuView,
