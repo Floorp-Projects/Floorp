@@ -134,7 +134,7 @@ diff --git a/browser/components/preferences/config/browser-icon.mjs b/browser/co
    return !!entry && !entry.gated;
  }
 
-@@ -209,11 +107,17 @@ async function selectIcon(val) {
+@@ -209,11 +107,18 @@ async function selectIcon(val) {
    if (val === "default") {
      await lazy.CustomIconManager.revert();
    } else {
@@ -143,6 +143,7 @@ diff --git a/browser/components/preferences/config/browser-icon.mjs b/browser/co
 +    Services.prefs.setBoolPref(PREF_ENABLED, true);
      await lazy.CustomIconManager.apply(val);
    }
++  refreshShortcutOverrideUnavailable();
  }
 
 -Preferences.addAll([{ id: PREF_ICON_ID, type: "string" }]);
@@ -153,7 +154,7 @@ diff --git a/browser/components/preferences/config/browser-icon.mjs b/browser/co
 
  // Tracks the icon pref so the pickers re-render when the active icon changes
  // (including from another window or the startup reconcile).
-@@ -222,140 +126,98 @@ Preferences.addSetting({
+@@ -222,140 +127,109 @@ Preferences.addSetting({
    pref: PREF_ICON_ID,
  });
 
@@ -172,22 +173,18 @@ diff --git a/browser/components/preferences/config/browser-icon.mjs b/browser/co
 +  onUserChange(val) {
 +    let action;
 +    if (val) {
-+      refreshShortcutOverrideUnavailable();
-+      action = lazy.CustomIconManager.restoreSavedSelection();
++      action = lazy.CustomIconManager.restoreSavedSelection().then(
++        refreshShortcutOverrideUnavailable
++      );
 +    } else {
 +      action = lazy.CustomIconManager.revert({ preserveSelection: true });
 +    }
 +    action.catch(ex =>
 +      console.error("Failed to update the custom browser icon state", ex)
 +    );
-   },
--  set: selectIcon,
--  setup: watchScheme,
--  getControlConfig: resolveOptionPreviews,
- });
-
--// Bonus card picker: shows the active icon if it is a Bonus id, else nothing,
--// and disables every option until the icons are unlocked.
++  },
++});
++
 +// Warning shown when Windows shortcut ownership prevents the taskbar icon
 +// from being overridden. This is intentionally not persisted as a pref state.
 +let gShortcutOverrideUnavailable = false;
@@ -207,9 +204,17 @@ diff --git a/browser/components/preferences/config/browser-icon.mjs b/browser/co
 +    })
 +    .catch(ex => console.error("Failed to check shortcut availability", ex));
 +}
- Preferences.addSetting({
--  id: "customBrowserIconBonus",
--  deps: ["customIconIdPref"],
++document.addEventListener("paneshown", event => {
++  if (event.detail.category === "paneBrowserIcon") {
++    refreshShortcutOverrideUnavailable();
++  }
++});
++window.addEventListener("focus", () => {
++  if (document.location.hash === "#browserIcon") {
++    refreshShortcutOverrideUnavailable();
++  }
++});
++Preferences.addSetting({
 +  id: "customIconShortcutWarning",
 +  deps: ["customIconEnabled"],
 +  setup(emitChange) {
@@ -219,11 +224,18 @@ diff --git a/browser/components/preferences/config/browser-icon.mjs b/browser/co
 +  },
 +  visible({ customIconEnabled }) {
 +    return !!customIconEnabled?.value && gShortcutOverrideUnavailable;
-+  },
-+});
-+
+   },
+-  set: selectIcon,
+-  setup: watchScheme,
+-  getControlConfig: resolveOptionPreviews,
+ });
+
+-// Bonus card picker: shows the active icon if it is a Bonus id, else nothing,
+-// and disables every option until the icons are unlocked.
 +// Basic card picker: shows the active icon if it is a Basic id, else nothing.
-+Preferences.addSetting({
+ Preferences.addSetting({
+-  id: "customBrowserIconBonus",
+-  deps: ["customIconIdPref"],
 +  id: "customBrowserIconBasic",
 +  deps: ["customIconIdPref", "customIconEnabled"],
    get(_, { customIconIdPref }) {
