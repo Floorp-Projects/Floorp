@@ -368,6 +368,16 @@ Deno.test("issue 3264 manager patch preserves selection and never auto-persists 
   );
   assertStringIncludes(
     added,
+    "SHORTCUT_STRING_DATA_MAX_CHARS",
+    "overlong MS-SHLLINK StringData must fail closed instead of being trusted as ownership evidence",
+  );
+  assertStringIncludes(
+    added,
+    "LEGACY_FLOORP_ICON_RESOURCE_MIN",
+    "executable negative resource references must be limited to the known legacy Floorp/upstream resource id range",
+  );
+  assertStringIncludes(
+    added,
     "writeMixedShortcutWriteStateLocked",
     "mixed outcomes must advance the publication epoch inside the cross-process state critical section",
   );
