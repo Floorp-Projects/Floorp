@@ -29,6 +29,12 @@ on:
           - legacy
           - stable-v2
           - stable-v2-validation
+          - experimental-v2-validation
+      experimental_candidate_pin:
+        description: "Exact approval JSON for the private Linux Starlight preview"
+        type: string
+        default: ""
+        required: false
       runtime_repository:
         type: string
         default: ""
@@ -97,6 +103,10 @@ on:
         type: string
         required: false
         default: legacy
+      experimental_candidate_pin:
+        type: string
+        default: ""
+        required: false
       runtime_repository:
         type: string
         default: ""
@@ -205,6 +215,12 @@ on:
       deb_artifact_digest:
         description: "Linux x64 DEB artifact digest, otherwise empty"
         value: ${{ jobs.main.outputs.deb_artifact_digest }}
+      private_preview_artifact_id:
+        description: "Unsigned Starlight preview artifact ID, otherwise empty"
+        value: ${{ jobs.experimental-linux-preview.outputs.artifact-id }}
+      private_preview_artifact_digest:
+        description: "Unsigned Starlight preview artifact digest, otherwise empty"
+        value: ${{ jobs.experimental-linux-preview.outputs.artifact-digest }}
 
 run-name: 📦️ Package ${{ inputs.platform }}${{ inputs.skip_signing && ' (Unsigned)' || '' }}
 
@@ -213,7 +229,130 @@ permissions:
   contents: read
 
 jobs:
+  experimental-linux-preview:
+    if: inputs.provenance_mode == 'experimental-v2-validation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.preview-upload.outputs.artifact-id }}
+      artifact-digest: >-
+        ${{ steps.preview-upload.outputs.artifact-digest &&
+            format('sha256:{0}', steps.preview-upload.outputs.artifact-digest) || '' }}
+    steps:
+      - name: Validate private candidate dispatch
+        shell: bash
+        env:
+          APPROVED_PIN: ${{ inputs.experimental_candidate_pin }}
+          APPROVED_FLOORP_SHA: ${{ inputs.floorp_head_sha }}
+          PLATFORM: ${{ inputs.platform }}
+          SKIP_SIGNING: ${{ inputs.skip_signing }}
+          SIGNED_VALIDATION: ${{ inputs.signed_validation }}
+          BETA: ${{ inputs.beta }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == 'workflow_dispatch' ]]
+          [[ "$PLATFORM" == 'Linux-x64' || "$PLATFORM" == 'Linux-x86_64' ]]
+          [[ "$SKIP_SIGNING" == 'true' && "${SIGNED_VALIDATION:-false}" == 'false' && "$BETA" == 'false' ]]
+          [[ "$APPROVED_FLOORP_SHA" =~ ^[0-9a-f]{40}$ ]]
+          case "${GITHUB_REPOSITORY,,}" in
+            floorp-projects/floorp) [[ "$GITHUB_SHA" == "$APPROVED_FLOORP_SHA" ]] ;;
+            floorp-projects/floorp-runtime) ;;
+            *) echo 'Unexpected candidate workflow caller repository' >&2; exit 1 ;;
+          esac
+          input="$RUNNER_TEMP/private-preview-input"
+          mkdir -- "$input"
+          printf '%s\n' "$APPROVED_PIN" > "$input/pin.json"
+          jq -e --arg sha "$APPROVED_FLOORP_SHA" \
+            '.schema == "experimental-v2-validation" and .target == "Linux/x86_64" and .flavor == "starlight" and .floorpSha == $sha' \
+            "$input/pin.json" > /dev/null
+
+      - name: Acquire exact Runtime archive and native observation
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          input="$RUNNER_TEMP/private-preview-input"
+          repo='Floorp-Projects/Floorp-Runtime'
+          run=$(jq -er '.runtimeRunId | tostring' "$input/pin.json")
+          archive=$(jq -er '.archive.id | tostring' "$input/pin.json")
+          observation=$(jq -er '.observation.id | tostring' "$input/pin.json")
+          for item in "$run" "$archive" "$observation"; do
+            [[ "$item" =~ ^[1-9][0-9]{0,15}$ ]]
+          done
+          [[ "$archive" != "$observation" ]]
+          gh api "repos/$repo/actions/runs/$run" > "$input/run.json"
+          gh api "repos/$repo/actions/artifacts/$archive" > "$input/archive.json"
+          gh api "repos/$repo/actions/artifacts/$observation" > "$input/observation.json"
+          gh api "repos/$repo/actions/artifacts/$archive/zip" > "$input/archive.zip"
+          gh api "repos/$repo/actions/artifacts/$observation/zip" > "$input/observation.zip"
+
+      - name: Checkout exact approved Floorp source
+        uses: actions/checkout@v4
+        with:
+          repository: Floorp-Projects/Floorp
+          ref: ${{ inputs.floorp_head_sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Verify inputs and build the unsigned Floorp Linux preview
+        shell: bash
+        env:
+          APPROVED_FLOORP_SHA: ${{ inputs.floorp_head_sha }}
+        run: |
+          set -euo pipefail
+          unset GH_TOKEN GITHUB_TOKEN ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN
+          deno install --frozen --allow-scripts
+          NODE_ENV=production deno run -A --frozen tools/experimental-candidate.ts package \
+            "$RUNNER_TEMP/private-preview-input" "$RUNNER_TEMP/private-preview-output" \
+            "$APPROVED_FLOORP_SHA"
+
+      - name: Upload the private unsigned Linux candidate
+        id: preview-upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: floorp-starlight-linux-x86_64-private-preview
+          path: ${{ runner.temp }}/private-preview-output/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Bind the preview receipt to its uploaded artifact
+        env:
+          PREVIEW_ID: ${{ steps.preview-upload.outputs.artifact-id }}
+          PREVIEW_DIGEST: ${{ steps.preview-upload.outputs.artifact-digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PREVIEW_ID" =~ ^[1-9][0-9]*$ && "$PREVIEW_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          preview="$RUNNER_TEMP/private-preview-output/experimental-candidate.json"
+          sha=$(sha256sum "$preview" | cut -d' ' -f1)
+          jq -n --arg repository "$GITHUB_REPOSITORY" \
+            --argjson run "$GITHUB_RUN_ID" --argjson attempt "$GITHUB_RUN_ATTEMPT" \
+            --argjson artifact "$PREVIEW_ID" --arg digest "sha256:$PREVIEW_DIGEST" \
+            --arg preview_metadata_sha256 "$sha" \
+            '{schema:"private-preview-upload-v1",repository:$repository,run_id:$run,run_attempt:$attempt,artifact_id:$artifact,artifact_digest:$digest,preview_metadata_sha256:$preview_metadata_sha256}' \
+            > "$RUNNER_TEMP/private-preview-upload.json"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: floorp-starlight-private-preview-upload
+          path: ${{ runner.temp }}/private-preview-upload.json
+          if-no-files-found: error
+          retention-days: 7
+
   main:
+    if: >-
+      inputs.provenance_mode != 'experimental-v2-validation' &&
+      inputs.experimental_candidate_pin == ''
     runs-on: ubuntu-22.04
     outputs:
       run_id: ${{ github.run_id }}
