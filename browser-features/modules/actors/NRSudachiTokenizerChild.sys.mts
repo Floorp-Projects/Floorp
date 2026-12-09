@@ -16,28 +16,6 @@ interface SudachiSandboxApi {
   ): readonly unknown[];
 }
 
-function sandboxSource(script: string): string {
-  const withoutDeclarations = script.replace(
-    /^export\s+(class\s|function\s)/gm,
-    "$1",
-  );
-  const withoutModuleSyntax = withoutDeclarations.replace(
-    "new URL('sudachi_wasm_bg.wasm', import.meta.url)",
-    "'sudachi_wasm_bg.wasm'",
-  );
-  const withoutExportList = withoutModuleSyntax.replace(
-    /\n?export\s*\{[^}]+\}\s*;?\s*$/,
-    "",
-  );
-  if (
-    /^export\s/m.test(withoutExportList) ||
-    /\bimport\.meta\b/.test(withoutExportList)
-  ) {
-    throw new Error("Unsupported Sudachi wasm module export shape");
-  }
-  return `${withoutExportList}\n;({ init: __wbg_init, loadDictionary, tokenize });`;
-}
-
 function tokenString(
   token: unknown,
   key: "surface" | "reading" | "pos",
@@ -73,10 +51,7 @@ export class NRSudachiTokenizerChild extends JSProcessActorChild {
     // Xrays hide callable properties on the sandbox object. This object graph
     // is created only by the pinned wasm-bindgen script evaluated just above.
     const api = Cu.waiveXrays(
-      Cu.evalInSandbox(
-        sandboxSource(script),
-        this.sandbox,
-      ),
+      Cu.evalInSandbox(script, this.sandbox),
     ) as unknown;
     if (
       typeof api !== "object" || api === null ||
