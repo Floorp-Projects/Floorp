@@ -123,3 +123,28 @@ Deno.test("Daily Debug lookup distinguishes secondary throttling from a forbidde
     globalThis.fetch = originalFetch;
   }
 });
+
+Deno.test("Daily Debug retries when a successful response body is interrupted", async () => {
+  const originalFetch = globalThis.fetch;
+  let attempts = 0;
+  globalThis.fetch = () => {
+    if (++attempts === 1) {
+      return Promise.resolve(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new TypeError("release response interrupted"));
+            },
+          }),
+        ),
+      );
+    }
+    return Promise.resolve(Response.json([release("daily-debug-1222-1")]));
+  };
+  try {
+    assertEquals((await latestDailyDebugRelease()).tag, "daily-debug-1222-1");
+    assertEquals(attempts, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

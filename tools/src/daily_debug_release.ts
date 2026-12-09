@@ -127,17 +127,17 @@ async function fetchReleasePage(
         headers,
         redirect: "manual",
       });
+      if (response.ok) {
+        const releases = await response.json();
+        if (!Array.isArray(releases)) {
+          throw new Error("GitHub releases did not return a release list");
+        }
+        return releases;
+      }
     } catch (error) {
       if (attempt === 5) throw error;
       await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
       continue;
-    }
-    if (response.ok) {
-      const releases = await response.json();
-      if (!Array.isArray(releases)) {
-        throw new Error("GitHub releases did not return a release list");
-      }
-      return releases;
     }
     const delay = rateLimitDelay(response);
     if (delay === undefined && response.status === 403) {
