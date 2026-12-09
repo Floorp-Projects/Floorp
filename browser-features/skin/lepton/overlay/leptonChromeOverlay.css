@@ -36,3 +36,41 @@
     }
   }
 }
+
+@media -moz-pref("browser.nova.enabled") {
+  /* Nova sets the compact margin on :root[uidensity], which outranks the
+   * existing :root alias. Retain Lepton's configured horizontal spacing. */
+  @media -moz-pref("userChrome.tab.lepton_like_padding") and (not
+    -moz-pref("sidebar.verticalTabs")) {
+    :root[uidensity="compact"] {
+      --tab-margin-block: var(--tab-block-margin);
+    }
+  }
+
+  /* The Nova accent gradient occupies the transparent border of the tab.
+   * Fill that border with the toolbar color for connected tab backgrounds.
+   * Container, group, and split-view accents still use their native styles. */
+  @media -moz-pref("userChrome.tab.connect_to_window") and
+    -moz-pref("userChrome.tab.color_like_toolbar") {
+    :root[theme-in-app]:not([lwtheme]) #tabbrowser-tabs[orient="horizontal"] {
+      .tabbrowser-tab:not([usercontextid], tab-group *, tab-split-view-wrapper *) {
+        > .tab-stack > .tab-background[selected]:not([multiselected]) {
+          background-image: none;
+          background-clip: border-box;
+        }
+      }
+    }
+  }
+
+  /* Nova paints the pinned container marker as an absolutely positioned
+   * horizontal border, including in the vertical strip. Restore its height
+   * and centering after the legacy Photon vertical marker rules. */
+  @media -moz-pref("userChrome.tab.photon_like_contextline") {
+    #tabbrowser-tabs[orient="vertical"] .tabbrowser-tab[pinned][usercontextid] {
+      > .tab-stack > .tab-background > .tab-context-line {
+        height: 0 !important;
+        margin-inline: auto !important;
+      }
+    }
+  }
+}
