@@ -10,7 +10,7 @@
 
 import { launchDevPorts } from "../../common/dev-port-offset.ts";
 
-/** Launch-local dev port resolver (FDH Gate 2 task 2-B): resolves the
+/** Launch-local dev port resolver: resolves the
  * table names to the ports this launch actually uses (offset-aware). */
 const launchDevPort = launchDevPorts();
 
@@ -21,7 +21,7 @@ const { BrowserWindowTracker } = ChromeUtils.importESModule(
 const { setTimeout, setInterval, clearInterval } = ChromeUtils.importESModule(
   "resource://gre/modules/Timer.sys.mjs",
 );
-/** Workflow progress window URL of this launch (FDH Gate 2 task 2-B):
+/** Workflow progress window URL of this launch:
  * resolves the table name to the port the launch actually serves. */
 const PROGRESS_WINDOW_URL = () =>
   launchDevPort.httpOrigin("workflowProgress", "/");

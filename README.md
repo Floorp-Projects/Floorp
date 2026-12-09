@@ -187,6 +187,8 @@ Floorp's dev workflow is orchestrated by `feles-build` (a Deno task).
 
 To build and run Floorp, follow the [Building section of the documentation](https://docs.floorp.app/docs/building/).
 
+For architecture, tests, and feature-specific guides, see the [repository documentation](docs/README.md).
+
 #### Useful commands
 
 - `deno task feles-build stage` (build production assets, run browser in dev mode)

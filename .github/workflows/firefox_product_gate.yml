@@ -1,4 +1,3 @@
-# Nonrequired shadow until the repository owner promotes the check.
 name: "Firefox product gate"
 
 on:
@@ -58,7 +57,7 @@ jobs:
 
       - name: Host tests for the planner and aggregator
         working-directory: floorp
-        run: python3 -B -m unittest discover -s tools/qa3 -p 'test_*product_cohort.py' -v
+        run: python3 -B -m unittest discover -s tools/firefox-product-tests -p 'test_*product_cohort.py' -v
 
       - uses: mozilla-actions/sccache-action@v0.0.9
 
@@ -70,14 +69,14 @@ jobs:
 
       - name: Build Runtime with same-OBJDIR test packages
         run: |
-          floorp/tools/qa/native-bridge/product-build-runtime.sh \
+          floorp/tools/firefox-product-tests/product-build-runtime.sh \
             "$GITHUB_WORKSPACE/runtime" "$GITHUB_WORKSPACE/floorp/floorp-runtime.lock.json" \
             "$(date -u +%Y%m%d%H%M%S)"
 
       - name: Record compiled Runtime identity
         run: |
           git -C runtime worktree add --detach "$GITHUB_WORKSPACE/runtime-clean" HEAD
-          python3 -B floorp/tools/qa/native-bridge/product_provenance.py runtime \
+          python3 -B floorp/tools/firefox-product-tests/product_provenance.py runtime \
             --runtime runtime-clean --objdir runtime/obj-x86_64-pc-linux-gnu \
             --lock floorp/floorp-runtime.lock.json --output runtime-support
 
@@ -156,7 +155,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends patchelf
           RUNTIME_PACKAGE=$(python3 -c 'import json;print(json.load(open("runtime-support/runtime-identity.json"))["packages"]["runtime"]["name"])')
-          floorp/tools/qa/native-bridge/product-assemble.sh \
+          floorp/tools/firefox-product-tests/product-assemble.sh \
             "$GITHUB_WORKSPACE/runtime-support/$RUNTIME_PACKAGE" "$GITHUB_WORKSPACE/runtime" \
             "$GITHUB_WORKSPACE/floorp" "$GITHUB_WORKSPACE/assembly"
           mkdir product-package
@@ -248,7 +247,7 @@ jobs:
 
       - name: Bind product provenance
         run: |
-          python3 -B floorp/tools/qa/native-bridge/product_provenance.py bind \
+          python3 -B floorp/tools/firefox-product-tests/product_provenance.py bind \
             --runtime runtime --runtime-support runtime-support --support support \
             --floorp-source floorp --product-archive "$(ls product-package/floorp-*.tar.xz)" \
             --product-root product/floorp --output "$EVIDENCE/provenance.json"
@@ -263,7 +262,7 @@ jobs:
           pulseaudio --start --exit-idle-time=-1
           pactl load-module module-null-sink
           xvfb-run -a -s "-screen 0 1600x1200x24" bash -c 'openbox & sleep 2; exec "$@"' _ \
-            venv/bin/python -B floorp/tools/qa/native-bridge/run_product_cohort.py \
+            venv/bin/python -B floorp/tools/firefox-product-tests/run_product_cohort.py \
             --source runtime --support support --python venv/bin/python \
             --floorp product/floorp/floorp --output "$EVIDENCE/cohort"
 

@@ -9,7 +9,7 @@ const { NoranekoConstants } = ChromeUtils.importESModule(
 );
 import { launchDevPorts } from "../common/dev-port-offset.ts";
 
-/** Launch-local dev port resolver (FDH Gate 2 task 2-B). */
+/** Launch-local dev port resolver. */
 const launchDevPort = launchDevPorts();
 
 const PREF_OLD_VERSION2 = "floorp.startup.oldVersion2";
