@@ -78,7 +78,7 @@ function normalizeShortcutBindings(
 /**
  * Normalize the current JSON preference to schema version 3.
  *
- * Only schema-less/older configurations receive the Zen shortcut. A version 3
+ * Only schema-less/pre-v2 configurations receive the Zen shortcut. A v2 or v3
  * configuration without Zen is an intentional user deletion and is preserved.
  */
 export function migrateConfigToV3(
@@ -102,8 +102,10 @@ export function migrateConfigToV3(
     }
   }
 
+  const isPreV2Config = typeof source.schemaVersion !== "number" ||
+    source.schemaVersion < 2;
   if (
-    source.schemaVersion !== KEYBOARD_SHORTCUT_SCHEMA_VERSION &&
+    isPreV2Config &&
     !Object.values(shortcuts).some((bindings) =>
       bindings.some((shortcut) => shortcut.action === ZEN_MODE_ACTION)
     )

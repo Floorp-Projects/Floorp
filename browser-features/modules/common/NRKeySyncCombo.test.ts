@@ -16,11 +16,12 @@ import {
   codeToXulKey,
   comboToCanonicalCode,
   formatXulComboText,
-  modifiersToXulString,
   type Modifiers,
+  modifiersToXulString,
+  recordingEventToXulKey,
   type XulCombo,
-  type XulKeyDefinition,
   xulComboToCanonicalCode,
+  type XulKeyDefinition,
   xulKeyToCode,
   xulStringToModifiers,
 } from "./NRKeySyncCombo.ts";
@@ -343,6 +344,66 @@ function testCanonicalCodesMatchAcrossFormats(): void {
   );
 }
 
+function makeRecordingEvent(
+  key: string,
+  code: string,
+  options: {
+    keyCode?: number;
+    altGraph?: boolean;
+    repeat?: boolean;
+    shiftKey?: boolean;
+  } = {},
+) {
+  return {
+    key,
+    code,
+    keyCode: options.keyCode ?? 0,
+    repeat: options.repeat ?? false,
+    shiftKey: options.shiftKey ?? false,
+    getModifierState: (modifier: string) =>
+      modifier === "AltGraph" && options.altGraph === true,
+  };
+}
+
+function testRecordingEventToXulKeyUsesLayoutCharacters(): void {
+  assertEquals(
+    xulKeySignature(
+      recordingEventToXulKey(makeRecordingEvent("a", "KeyQ", { keyCode: 65 })),
+    ),
+    "key:A",
+    "AZERTY A records the layout character rather than the physical US key",
+  );
+  assertEquals(
+    xulKeySignature(recordingEventToXulKey(makeRecordingEvent("F5", "F5"))),
+    "keycode:VK_F5",
+    "non-character keys still use the fixed keycode table",
+  );
+  assertEquals(
+    xulKeySignature(
+      recordingEventToXulKey(
+        makeRecordingEvent("ä", "KeyQ", { keyCode: 65, altGraph: true }),
+      ),
+    ),
+    "key:A",
+    "AltGraph uses the layout-independent letter like Firefox about:keyboard",
+  );
+  assertEquals(
+    recordingEventToXulKey(makeRecordingEvent("Dead", "Minus")),
+    null,
+    "the recording fallback never uses the US punctuation table",
+  );
+  assertEquals(
+    recordingEventToXulKey(makeRecordingEvent("a", "KeyQ", { repeat: true })),
+    null,
+    "repeat keydown is ignored",
+  );
+  assertEquals(
+    recordingEventToXulKey(makeRecordingEvent("Control", "ControlLeft")),
+    null,
+    "pure modifiers do not finish recording",
+  );
+}
+
 function testFormatXulComboTextPerPlatform(): void {
   assertEquals(
     formatXulComboText({ modifiers: "accel,shift", key: "t" }, false),
@@ -449,6 +510,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "canonical codes match across Floorp and XUL formats",
       fn: testCanonicalCodesMatchAcrossFormats,
+    },
+    {
+      name: "recordingEventToXulKey uses layout characters",
+      fn: testRecordingEventToXulKeyUsesLayoutCharacters,
     },
     {
       name: "formatXulComboText renders per platform",

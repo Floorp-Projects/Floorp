@@ -238,6 +238,66 @@ export function codeToXulKey(code: string): XulKeyDefinition | null {
   return CODE_TO_XUL_KEY[code];
 }
 
+/** KeyboardEvent fields needed to record a Firefox/XUL key body. */
+export interface XulKeyRecordingEvent {
+  key: string;
+  code: string;
+  keyCode: number;
+  repeat: boolean;
+  shiftKey: boolean;
+  getModifierState(modifier: string): boolean;
+}
+
+const graphemeSegmenter = new Intl.Segmenter(undefined, {
+  granularity: "grapheme",
+});
+
+function isSingleCharacter(key: string): boolean {
+  const segments = graphemeSegmenter.segment(key)[Symbol.iterator]();
+  if (segments.next().done) {
+    return false;
+  }
+  return segments.next().done === true;
+}
+
+function getAlphanumericKey(keyCode: number, isShiftHeld: boolean): string {
+  const isLetter = keyCode >= 65 && keyCode <= 90;
+  const isDigit = !isShiftHeld && keyCode >= 48 && keyCode <= 57;
+  return isLetter || isDigit ? String.fromCharCode(keyCode) : "";
+}
+
+/**
+ * Record a Firefox/XUL key body from a keydown event. Unlike Floorp's
+ * physical-key recording, printable keys use the character produced by the
+ * current keyboard layout (`event.key`). AltGraph follows Firefox's own
+ * about:keyboard capture logic and prefers the layout-independent letter or
+ * digit from the legacy keyCode. Keys producing no character fall back to the
+ * fixed non-character table in `event.code` space.
+ */
+export function recordingEventToXulKey(
+  event: XulKeyRecordingEvent,
+): XulKeyDefinition | null {
+  if (
+    event.repeat ||
+    event.key === "Alt" ||
+    event.key === "Control" ||
+    event.key === "Meta" ||
+    event.key === "Shift"
+  ) {
+    return null;
+  }
+
+  const alphanumericKey = event.getModifierState("AltGraph")
+    ? getAlphanumericKey(event.keyCode, event.shiftKey)
+    : "";
+  if (alphanumericKey || isSingleCharacter(event.key)) {
+    return { key: alphanumericKey || event.key.toUpperCase() };
+  }
+
+  const fallback = codeToXulKey(event.code);
+  return fallback !== null && "keycode" in fallback ? fallback : null;
+}
+
 /**
  * Convert an XUL key body back into an `event.code`. When both `key` and
  * `keycode` are present the `key` wins (mirroring Gecko's precedence).

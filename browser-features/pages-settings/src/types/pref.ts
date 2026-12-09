@@ -383,8 +383,10 @@ export function migrateKeyboardShortcutConfig(
     }
   }
 
+  const isPreV2Config = typeof source.schemaVersion !== "number" ||
+    source.schemaVersion < 2;
   if (
-    source.schemaVersion !== KEYBOARD_SHORTCUT_SCHEMA_VERSION &&
+    isPreV2Config &&
     !Object.values(shortcuts).some((bindings) =>
       bindings.some((shortcut) => shortcut.action === ZEN_MODE_ACTION)
     )

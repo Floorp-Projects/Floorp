@@ -8,19 +8,18 @@ import { Modal } from "../../../../../../libs/ui/modal.tsx";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  codeToXulKey,
   comboToCanonicalCode,
+  formatXulComboText,
   type Modifiers,
   modifiersToXulString,
+  recordingEventToXulKey,
   type XulCombo,
+  type XulKeyDefinition,
   xulKeyToCode,
   xulStringToModifiers,
 } from "../../../../../modules/common/NRKeySyncCombo.ts";
 import type { FirefoxKeyEntry } from "../../../../../modules/common/NRKeySyncTypes.ts";
-import {
-  getRecordedShortcutCode,
-  type ShortcutConfig,
-} from "../../../types/pref.ts";
+import type { ShortcutConfig } from "../../../types/pref.ts";
 import { Input } from "@/components/common/input.tsx";
 import { keySync } from "../../../lib/rpc/keysync.ts";
 import { useKeyboardShortcutConfig } from "../dataManager.ts";
@@ -38,11 +37,36 @@ interface FloorpConflict {
   shortcutText: string;
 }
 
+function lookupForXulKey(definition: XulKeyDefinition) {
+  return "key" in definition
+    ? { key: definition.key }
+    : { keycode: definition.keycode };
+}
+
+function formatXulKeyDefinition(
+  definition: XulKeyDefinition,
+  mac: boolean,
+): string {
+  return formatXulComboText(
+    { modifiers: "", ...lookupForXulKey(definition) },
+    mac,
+  );
+}
+
+function canonicalCodeForXulKey(
+  modifiers: Modifiers,
+  definition: XulKeyDefinition,
+): string | null {
+  const code = xulKeyToCode(lookupForXulKey(definition));
+  return code === null ? null : comboToCanonicalCode(modifiers, code);
+}
+
 /**
- * Editor dialog for one mirrored Firefox `<key>`. Records a combo the same
- * way as ShortcutEditor, warns about (non-blocking) conflicts with sibling
- * Firefox keys and with Floorp's own shortcuts (which keep runtime
- * priority), and persists the change through keySync.changeKey so it lands
+ * Editor dialog for one mirrored Firefox `<key>`. Records the key body with
+ * Firefox's layout-dependent XUL semantics (unlike Floorp's physical-key
+ * recorder), warns about non-blocking conflicts with sibling Firefox keys and
+ * Floorp's own shortcuts (which keep runtime priority), and persists the
+ * change through keySync.changeKey so it lands
  * in customKeys.json. The list refreshes via the push subscription.
  */
 export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
@@ -50,9 +74,11 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
   const [modifiers, setModifiers] = useState<Modifiers>(() =>
     xulStringToModifiers(entry.modifiers, isMac())
   );
-  const [code, setCode] = useState<string>(
-    () => xulKeyToCode({ key: entry.key, keycode: entry.keycode }) ?? "",
-  );
+  const [xulKey, setXulKey] = useState<XulKeyDefinition | null>(() => {
+    if (entry.key) return { key: entry.key };
+    if (entry.keycode) return { keycode: entry.keycode };
+    return null;
+  });
   const [isRecording, setIsRecording] = useState(false);
   const [keyConflict, setKeyConflict] = useState<FirefoxKeyEntry | null>(null);
   const [floorpConflict, setFloorpConflict] = useState<FloorpConflict | null>(
@@ -110,14 +136,16 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
   };
   const checkConflicts = (
     nextModifiers: Modifiers,
-    nextCode: string,
+    nextKey: XulKeyDefinition | null,
   ): void => {
-    if (!nextCode) {
+    const canonical = nextKey
+      ? canonicalCodeForXulKey(nextModifiers, nextKey)
+      : null;
+    if (!canonical) {
       setKeyConflict(null);
       setFloorpConflict(null);
       return;
     }
-    const canonical = comboToCanonicalCode(nextModifiers, nextCode);
 
     const otherKey = keys.find(
       (candidate) =>
@@ -152,12 +180,12 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
       e.preventDefault();
       e.stopPropagation();
 
-      const recorded = getRecordedShortcutCode(e);
+      const recorded = recordingEventToXulKey(e);
       if (!recorded) {
         return;
       }
 
-      setCode(recorded);
+      setXulKey(recorded);
       setIsRecording(false);
     };
 
@@ -173,10 +201,10 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
   }, [isRecording, modifiers]);
 
   useEffect(() => {
-    checkConflicts(modifiers, normalizeKeyCode(code));
+    checkConflicts(modifiers, xulKey);
     // Recheck when asynchronously loaded mirror/config values arrive so the
     // warning never stays based on stale recording-time values.
-  }, [code, modifiers, keys, config]);
+  }, [xulKey, modifiers, keys, config]);
 
   const previewText = (): string => {
     const parts: string[] = [];
@@ -184,23 +212,18 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
     if (modifiers.ctrl) parts.push(formatModifierSymbol("ctrl"));
     if (modifiers.meta) parts.push(formatModifierSymbol("meta"));
     if (modifiers.shift) parts.push(formatModifierSymbol("shift"));
-    if (code) parts.push(formatKeyCode(code).toUpperCase());
+    if (xulKey) parts.push(formatXulKeyDefinition(xulKey, isMac()));
     return parts.join(" + ");
   };
 
-  // Null when the recorded code has no XUL representation and cannot be saved.
-  const xulKeyDefinition = code ? codeToXulKey(normalizeKeyCode(code)) : null;
-
   const handleSave = async (): Promise<void> => {
-    if (saving || !code || !xulKeyDefinition) return;
+    if (saving || !xulKey) return;
     setSaving(true);
     setSaveError(null);
     try {
       const combo: XulCombo = {
         modifiers: modifiersToXulString(modifiers, isMac()),
-        ...("key" in xulKeyDefinition
-          ? { key: xulKeyDefinition.key }
-          : { keycode: xulKeyDefinition.keycode }),
+        ...lookupForXulKey(xulKey),
       };
       const result = await keySync.changeKey(entry.id, combo);
       if (result.ok) {
@@ -254,12 +277,6 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
             {previewText() || t("keyboardShortcut.pressKey")}
           </div>
         </div>
-
-        {!xulKeyDefinition && code && (
-          <div role="alert" className="floorp-notice floorp-notice-error">
-            <span>{t("keyboardShortcut.invalidKey")}</span>
-          </div>
-        )}
 
         {saveError && (
           <div role="alert" className="floorp-notice floorp-notice-error">
@@ -360,7 +377,7 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
               type="text"
               className="w-full"
               aria-invalid={Boolean(keyConflict)}
-              value={formatKeyCode(code)}
+              value={xulKey ? formatXulKeyDefinition(xulKey, isMac()) : ""}
               readOnly
               placeholder={t("keyboardShortcut.pressKey")}
               onFocus={() => setIsRecording(true)}
@@ -387,7 +404,7 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
           onClick={handleSave}
           aria-disabled={saving}
           aria-busy={saving}
-          disabled={!code || !xulKeyDefinition}
+          disabled={!xulKey}
         >
           {t("keyboardShortcut.save")}
         </Button>

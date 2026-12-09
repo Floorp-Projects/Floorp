@@ -97,6 +97,51 @@ function testFirefoxKeyMappingUsesStableIdsAndCommands(): void {
   );
 }
 
+function testGotoHistoryDoesNotHideHistorySearchRow(): void {
+  const actions = [
+    { id: "gecko-search-history", name: "Search History" },
+    { id: "gecko-show-history-sidebar", name: "Show History Sidebar" },
+  ];
+  const historySidebarKey = createFirefoxKey("ctrl+KeyH", {
+    id: "key_gotoHistory",
+    key: "H",
+    label: "History sidebar",
+    shortcutText: "Ctrl+H",
+  });
+
+  assertEquals(
+    getFirefoxKeyActionId(historySidebarKey),
+    "gecko-show-history-sidebar",
+    "key_gotoHistory should map to the history sidebar rather than history search",
+  );
+
+  const result = buildUnifiedShortcutRows(actions, {}, [historySidebarKey]);
+  const searchAddRow = result.rows.find((row) =>
+    row.actionId === "gecko-search-history" && row.isAddRow === true
+  );
+  const historySidebarFirefoxRow = result.rows.find((row) =>
+    row.source === "firefox" && row.firefoxKey?.id === "key_gotoHistory"
+  );
+
+  assert(searchAddRow, "the history search add row should remain visible");
+  assert(
+    historySidebarFirefoxRow,
+    "the Firefox history sidebar row should remain visible",
+  );
+  assertEquals(
+    historySidebarFirefoxRow?.actionId,
+    "gecko-show-history-sidebar",
+    "the Firefox row should use the sidebar action identity",
+  );
+  assertEquals(
+    result.rows.some((row) =>
+      row.source === "firefox" && row.actionId === "gecko-search-history"
+    ),
+    false,
+    "no Firefox row should be labeled as history search",
+  );
+}
+
 function testUnifiedRowsUseOneCanonicalNamePerSource(): void {
   const actions = [
     { id: "gecko-back", name: "Go Back" },
@@ -400,6 +445,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "Firefox key mapping uses stable IDs and commands",
       fn: testFirefoxKeyMappingUsesStableIdsAndCommands,
+    },
+    {
+      name: "key_gotoHistory does not hide the history search row",
+      fn: testGotoHistoryDoesNotHideHistorySearchRow,
     },
     {
       name: "unified rows use one canonical name per function",

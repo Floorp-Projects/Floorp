@@ -10,6 +10,10 @@ import type {
   KeySyncChangeResult,
 } from "../common/NRKeySyncTypes.ts";
 import type { XulCombo } from "../common/NRKeySyncCombo.ts";
+import { launchDevPorts } from "../common/dev-port-offset.ts";
+
+const launchDevPort = launchDevPorts();
+const KEYSYNC_DEV_PAGES = ["settings"] as const;
 
 /**
  * Settings-page bridge for the key sync service. Exposes three functions on
@@ -38,7 +42,10 @@ export class NRKeySyncChild extends JSWindowActorChild {
       !document ||
       !window ||
       !(
-        document.location.port === "5183" ||
+        launchDevPort.isTrustedPort(
+          document.location.port,
+          KEYSYNC_DEV_PAGES,
+        ) ||
         document.location.href.startsWith("chrome://noraneko-settings/") ||
         document.location.href.split(/[?#]/)[0] === "about:hub"
       )

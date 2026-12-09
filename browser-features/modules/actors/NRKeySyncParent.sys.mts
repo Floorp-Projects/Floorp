@@ -9,6 +9,7 @@ import type {
   KeySyncChangeResult,
 } from "../common/NRKeySyncTypes.ts";
 import type { XulCombo } from "../common/NRKeySyncCombo.ts";
+import { launchDevPorts } from "../common/dev-port-offset.ts";
 
 /** Structural type of the key sync module loaded via resource URI. */
 interface KeySyncServiceModule {
@@ -27,6 +28,9 @@ interface KeySyncServiceModule {
 const { keySyncService } = ChromeUtils.importESModule(
   "resource://noraneko/modules/NRKeySyncService.sys.mjs",
 ) as KeySyncServiceModule;
+
+const launchDevPort = launchDevPorts();
+const KEYSYNC_DEV_PAGES = ["settings"] as const;
 
 /**
  * Validate a XUL combo coming from the settings page. `modifiers` is
@@ -65,6 +69,11 @@ const INVALID_ARGUMENTS: KeySyncChangeResult = {
   error: "Invalid arguments",
 };
 
+const UNAUTHORIZED_DOCUMENT: KeySyncChangeResult = {
+  ok: false,
+  error: "Unauthorized document",
+};
+
 export class NRKeySyncParent extends JSWindowActorParent {
   /** Push listener registered with the key sync service, null when detached. */
   private keyListener: KeySyncChangeListener | null = null;
@@ -93,7 +102,47 @@ export class NRKeySyncParent extends JSWindowActorParent {
     keySyncService.addListener(listener);
   }
 
+  /**
+   * The actor matches loopback dev pages broadly because match patterns cannot
+   * constrain ports. Before exposing the privileged bridge, verify that the
+   * exact sender is the top-level settings document (packaged chrome, its
+   * about:hub alias, or one of the trusted dev pages). This keeps other
+   * loopback pages and child frames from reaching the persistent write API.
+   */
+  private isTrustedKeySyncDocument(): boolean {
+    try {
+      const context = this.browsingContext;
+      const manager = this.manager;
+      const uri = manager?.documentURI;
+      if (
+        !uri || !context || context.parent ||
+        context.currentWindowGlobal !== manager
+      ) {
+        return false;
+      }
+      if (
+        (uri.schemeIs("chrome") && uri.host === "noraneko-settings") ||
+        uri.spec.split(/[?#]/)[0] === "about:hub"
+      ) {
+        return true;
+      }
+      return uri.schemeIs("http") &&
+        (uri.host === "localhost" || uri.host === "127.0.0.1") &&
+        launchDevPort.isTrustedPort(uri.port, KEYSYNC_DEV_PAGES);
+    } catch (error) {
+      console.error("[NRKeySync] document trust check failed", error);
+      return false;
+    }
+  }
+
   receiveMessage(message: { name: string; data?: unknown }): unknown {
+    if (!this.isTrustedKeySyncDocument()) {
+      return message.name === "changeFirefoxKey" ||
+          message.name === "resetFirefoxKey"
+        ? UNAUTHORIZED_DOCUMENT
+        : undefined;
+    }
+
     // init() is idempotent; guarantee the mirror is populated even when the
     // keyboard-shortcut feature has not run yet.
     try {

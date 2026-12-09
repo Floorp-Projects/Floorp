@@ -190,7 +190,7 @@ const FIREFOX_KEY_ACTION_BY_ID: Readonly<Record<string, string>> = Object
     "bookmarkAllTabsKb": "gecko-open-bookmark-add-tool",
     "viewBookmarksSidebarKb": "gecko-show-bookmark-sidebar",
     "viewBookmarksToolbarKb": "gecko-toggle-bookmark-toolbar",
-    "key_gotoHistory": "gecko-search-history",
+    "key_gotoHistory": "gecko-show-history-sidebar",
     "showAllHistoryKb": "gecko-manage-history",
     "key_openDownloads": "gecko-open-downloads",
     "key_screenshot": "gecko-open-screen-capture",

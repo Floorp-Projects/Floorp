@@ -156,6 +156,36 @@ function testExistingZenBindingIsPreserved(): void {
   );
 }
 
+function testV2ZenDeletionPersists(): void {
+  const migrated = migrateKeyboardShortcutConfig(
+    {
+      schemaVersion: 2,
+      enabled: true,
+      shortcuts: {
+        "floorp-toggle-command-palette": {
+          key: "F2",
+          modifiers: { alt: false, ctrl: false, meta: false, shift: false },
+          action: "floorp-toggle-command-palette",
+        },
+      },
+    },
+    true,
+    "win",
+  );
+
+  assertEquals(migrated.schemaVersion, 3, "v2 config migrates to v3");
+  assertEquals(
+    migrated.shortcuts["floorp-toggle-command-palette"]?.length,
+    1,
+    "v2 binding is arrayified",
+  );
+  assertEquals(
+    Object.hasOwn(migrated.shortcuts, ZEN_MODE_ACTION),
+    false,
+    "v2 Zen deletion is preserved",
+  );
+}
+
 function testV3DeletionSurvivesRoundTrip(): void {
   const deleted = {
     schemaVersion: 3 as const,
@@ -220,6 +250,10 @@ const tests: TestCase[] = [
   {
     name: "legacy migration preserves existing Zen",
     fn: testExistingZenBindingIsPreserved,
+  },
+  {
+    name: "v2 Zen deletion persists",
+    fn: testV2ZenDeletionPersists,
   },
   {
     name: "v3 deletion survives round trip",

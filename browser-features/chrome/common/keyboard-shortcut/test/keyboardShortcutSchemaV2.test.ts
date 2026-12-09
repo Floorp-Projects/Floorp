@@ -98,6 +98,33 @@ function testExistingZenBindingIsPreserved(): void {
   );
 }
 
+function testV2ZenDeletionPersists(): void {
+  const deleted = {
+    schemaVersion: 2,
+    enabled: true,
+    shortcuts: {
+      "floorp-toggle-command-palette": {
+        key: "F2",
+        modifiers: { alt: false, ctrl: false, meta: false, shift: false },
+        action: "floorp-toggle-command-palette",
+      },
+    },
+  } as const;
+  const migrated = migrateConfigToV3(deleted, createDefaultConfig("win"));
+
+  assertEquals(migrated.schemaVersion, 3, "v2 config migrates to v3");
+  assertEquals(
+    migrated.shortcuts["floorp-toggle-command-palette"]?.length,
+    1,
+    "v2 binding is arrayified",
+  );
+  assertEquals(
+    Object.hasOwn(migrated.shortcuts, ZEN_MODE_ACTION),
+    false,
+    "v2 Zen deletion is preserved",
+  );
+}
+
 function testV3DeletionPersists(): void {
   const deleted = {
     schemaVersion: 3,
@@ -130,6 +157,7 @@ const tests: TestCase[] = [
     name: "legacy migration preserves existing Zen binding",
     fn: testExistingZenBindingIsPreserved,
   },
+  { name: "v2 Zen deletion persists", fn: testV2ZenDeletionPersists },
   { name: "v3 deletion persists", fn: testV3DeletionPersists },
 ];
 
