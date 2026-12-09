@@ -34,13 +34,20 @@ jobs:
         working-directory: floorp
         run: python3 -B -m unittest discover -s tools/firefox-product-tests -p 'test_*product_cohort.py' -v
 
+      - name: Select the latest complete Daily Debug prerelease
+        env:
+          FLOORP_RUNTIME_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir runtime-support
+          deno run --allow-net=api.github.com --allow-env=FLOORP_RUNTIME_GITHUB_TOKEN \
+            floorp/tools/src/daily_debug_release.ts > runtime-support/daily-release.json
+          jq -r '.url' runtime-support/daily-release.json | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Download the Linux Runtime and test packages from one Debug prerelease
         id: runtime
         run: |
           set -euo pipefail
-          mkdir runtime-support
-          deno run --allow-net=api.github.com floorp/tools/src/daily_debug_release.ts > runtime-support/daily-release.json
-          jq -r '.url' runtime-support/daily-release.json | tee -a "$GITHUB_STEP_SUMMARY"
           for name in linux-x86_64-artifacts.zip firefox-pr-tests-linux-x86_64.tar; do
             url=$(jq -er --arg name "$name" '.assets[$name].downloadUrl' runtime-support/daily-release.json)
             hash=$(jq -er --arg name "$name" '.assets[$name].hash' runtime-support/daily-release.json)

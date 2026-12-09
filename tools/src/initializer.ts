@@ -28,14 +28,18 @@ import {
   findSingleTopLevelAppDirectory,
 } from "./runtime_archive.ts";
 import { exists, Logger, runCommand, safeRemove } from "./utils.ts";
-import { latestDailyDebugRelease } from "./daily_debug_release.ts";
+import {
+  GitHubReleaseRateLimitError,
+  latestDailyDebugRelease,
+  RUNTIME_GITHUB_TOKEN_ENV,
+} from "./daily_debug_release.ts";
 
 const logger = new Logger("initializer");
 
 const RUNTIME_BASE_URL = "https://dev-assets.floorp.app/floorp-runtime-builds/";
 const RUNTIME_INDEX_URL = `${RUNTIME_BASE_URL}.ftp-deploy-sync-state.json`;
 
-export const LOCKED_RUNTIME_GITHUB_TOKEN_ENV = "FLOORP_RUNTIME_GITHUB_TOKEN";
+export const LOCKED_RUNTIME_GITHUB_TOKEN_ENV = RUNTIME_GITHUB_TOKEN_ENV;
 export const LOCKED_RUNTIME_MARKER = ".floorp-runtime-lock.json";
 
 /**
@@ -1081,54 +1085,46 @@ async function assertDebugRuntimeTree(binRootDir: string): Promise<{
   return parsed;
 }
 
-function debugRuntimeMarkerFields(
-  marker: DebugRuntimeMarker,
-): Record<string, unknown> {
-  return {
-    schemaVersion: marker.schemaVersion,
-    distribution: marker.distribution,
-    platform: marker.platform,
-    architecture: marker.architecture,
-    artifactName: marker.artifactName,
-    artifactSize: marker.artifactSize,
-    artifactSha256: marker.artifactSha256,
-  };
-}
-
-async function isMatchingDebugRuntime(
+async function installedDebugRuntime(
   binRootDir: string,
-  entry: RuntimeDeployEntry,
+  artifactName: string,
   target: NativeRuntimeTarget,
-): Promise<boolean> {
+): Promise<DebugRuntimeMarker | undefined> {
   try {
     const marker = JSON.parse(
       await Deno.readTextFile(path.join(binRootDir, DEBUG_RUNTIME_MARKER)),
     ) as unknown;
-    const expected: DebugRuntimeMarker = {
+    if (
+      !isRecord(marker) || marker.schemaVersion !== 1 ||
+      marker.distribution !== "debug" || marker.platform !== target.platform ||
+      marker.architecture !== target.architecture ||
+      marker.artifactName !== artifactName ||
+      typeof marker.artifactSize !== "number" ||
+      !Number.isSafeInteger(marker.artifactSize) || marker.artifactSize <= 0 ||
+      typeof marker.artifactSha256 !== "string" ||
+      !/^[0-9a-f]{64}$/.test(marker.artifactSha256)
+    ) return;
+
+    const identity = await assertDebugRuntimeTree(binRootDir);
+    if (
+      marker.version !== identity.version || marker.buildId !== identity.buildId
+    ) {
+      return;
+    }
+    return {
       schemaVersion: 1,
       distribution: "debug",
-      platform: target.platform,
-      architecture: target.architecture,
-      artifactName: entry.name,
-      artifactSize: entry.size!,
-      artifactSha256: normalizeSha256(entry.hash!),
-      version: "",
-      buildId: "",
+      ...target,
+      artifactName,
+      artifactSize: marker.artifactSize,
+      artifactSha256: marker.artifactSha256,
+      ...identity,
     };
-    if (!isRecord(marker)) return false;
-    for (
-      const [key, value] of Object.entries(debugRuntimeMarkerFields(expected))
-    ) {
-      if (marker[key] !== value) return false;
-    }
-    await assertDebugRuntimeTree(binRootDir);
-    return true;
   } catch (error) {
     if (!(error instanceof Deno.errors.NotFound)) {
       const message = error instanceof Error ? error.message : String(error);
       logger.warn(`Existing Debug Runtime needs replacement: ${message}`);
     }
-    return false;
   }
 }
 
@@ -1868,12 +1864,39 @@ export async function installDebugRuntime(
 ): Promise<void> {
   const target = resolveNativeRuntimeTarget(Deno.build.os, Deno.build.arch);
   const binArchive = getBinArchive();
-  const release = await latestDailyDebugRelease();
-  const asset = release.assets[debugRuntimeArchiveName(binArchive)];
+  const artifactName = debugRuntimeArchiveName(binArchive);
+  let release: Awaited<ReturnType<typeof latestDailyDebugRelease>>;
+  try {
+    release = await latestDailyDebugRelease();
+  } catch (error) {
+    if (error instanceof GitHubReleaseRateLimitError) {
+      const installed = await installedDebugRuntime(
+        binRootDir,
+        artifactName,
+        target,
+      );
+      if (installed) {
+        logger.warn(
+          `${error.message} Using installed Debug Runtime ${installed.version}/${installed.buildId}.`,
+        );
+        return;
+      }
+    }
+    throw error;
+  }
+  const asset = release.assets[artifactName];
   const entry = { ...asset, type: "file" };
   logger.info("Using Daily Debug Runtime from " + release.url);
 
-  if (await isMatchingDebugRuntime(binRootDir, entry, target)) {
+  const installed = await installedDebugRuntime(
+    binRootDir,
+    artifactName,
+    target,
+  );
+  if (
+    installed?.artifactSha256 === entry.hash &&
+    installed.artifactSize === entry.size
+  ) {
     logger.info(
       `Debug Runtime ${entry.name} (${entry.hash}) is already installed.`,
     );

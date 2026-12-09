@@ -12,6 +12,11 @@ the same Daily build. The gate checks the packaged selected tests and
 manifests against the original source from that build and uses them without
 editing their contents.
 
+The CI job uses its read-only GitHub token to look up release metadata. Local
+Debug startup can use `FLOORP_RUNTIME_GITHUB_TOKEN` for the same lookup. If
+GitHub's quota cannot reset within the retry window, local startup can reuse
+an installed Debug Runtime whose marker and application identity match.
+
 Run the plan generator with Python 3.11+ from a provisioned checkout:
 
 ```sh
