@@ -63,7 +63,7 @@ async function withDesign(
 async function testConnectedSelectedSurface(): Promise<void> {
   if (
     !document.documentElement.matches(":root[theme-in-app]:not([lwtheme])") ||
-    matchMedia("(prefers-contrast), (-moz-native-theme)").matches
+    matchMedia("(prefers-contrast), (-moz-native-theme)")?.matches
   ) return;
 
   const original = gBrowser.selectedTab;
