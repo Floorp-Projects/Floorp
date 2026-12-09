@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -28,6 +29,35 @@ def ran(test, status="OK", **extra):
 
 
 class TestRunner(TestCase):
+    def test_long_test_phase_reports_progress_without_waiting_for_exit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            partial = root / "tabs-001.jsonl"
+            rows = [*ran(JOB["cases"][0]), {"action": "test_start", "test": "Shutdown"}]
+            partial.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+            heartbeat = threading.Event()
+            messages = []
+
+            def print_message(message, *, flush):
+                messages.append(message)
+                if "still running" in message:
+                    heartbeat.set()
+
+            def run_harness(argv, **kwargs):
+                self.assertTrue(heartbeat.wait(2), "no progress while the harness was active")
+                return runner.subprocess.CompletedProcess(argv, 0)
+
+            with (patch.object(runner, "PROGRESS_INTERVAL", 0.01),
+                  patch.object(runner, "print", side_effect=print_message, create=True),
+                  patch.object(runner.subprocess, "run", side_effect=run_harness),
+                  (root / "terminal.log").open("wb") as sink):
+                result = runner.run_with_progress(
+                    "tabs-001 tests", ["harness"], env={}, cwd=root, timeout=600,
+                    stdout=sink, raw_path=partial, cases=JOB["cases"],
+                )
+            self.assertEqual(result, 0)
+            self.assertIn("1/2 original cases ended", "\n".join(messages))
+
     def test_discovery_timeout_records_partial_log_and_rejects_batch(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -81,6 +111,51 @@ class TestRunner(TestCase):
             with self.subTest(rows=rows):
                 record = raw(rows)
                 self.assertEqual(runner.verdict([self.batch(record)], 2)["verdict"], "FAIL")
+
+    def test_debug_assertion_failure_is_not_hidden_by_passing_test_end(self):
+        failing = JOB["cases"][0]
+        record = raw([
+            *ran(failing), *ran(JOB["cases"][1]),
+            {"action": "test_status", "test": failing, "subtest": None,
+             "status": "FAIL", "message": "Assertion count 1 is greater than expected range 0-0 assertions."},
+        ])
+        self.assertEqual(runner.classify(JOB, record, 0)[failing], "fail")
+
+    def test_only_the_single_stock_firefox_204_assertion_is_accepted(self):
+        case = "browser/components/tabbrowser/test/browser/tabs/browser_dont_process_switch_204.js"
+        assertion = {
+            "action": "assertion_failure", "test": case, "kind": "NS_ASSERTION",
+            "process_type": "Parent", "file": "netwerk/ipc/ParentProcessDocumentChannel.cpp",
+            "lineno": 67,
+            "message": "Attempt to load a non-authorised load in the parent process: "
+                       "https://example.com/browser/browser/components/tabbrowser/test/browser/tabs/204.sjs: 'false'",
+        }
+        count = {
+            "action": "test_status", "test": case, "subtest": None, "status": "FAIL",
+            "message": "Assertion count 1 is greater than expected range 0-0 assertions.",
+        }
+        job = {"cases": [case]}
+        start, end = ran(case)
+        record = raw([start, assertion, count, end])
+        self.assertEqual(runner.classify(job, record, 0), {case: "pass"})
+        self.assertEqual(record["known_assertions"], [assertion])
+        for extra in (
+            [count],
+            [{**assertion, "lineno": 68}, count],
+            [{**assertion, "message": "Different native assertion"}, count],
+            [{**assertion, "process_type": "Content"}, count],
+            [assertion, assertion, count],
+            [assertion, count, count],
+            [assertion, {**count, "expected": "PASS"}],
+            [assertion, {**count, "message": count["message"].replace("count 1", "count 2")}],
+            [assertion, count, {**count, "subtest": "Functional check", "expected": "PASS",
+                                "message": "The navigation changed process"}],
+        ):
+            with self.subTest(extra=extra):
+                record = raw([start, *extra, end])
+                self.assertEqual(runner.classify(job, record, 0), {case: "fail"})
+        record = raw([start, assertion, count, {**end, "status": "FAIL", "expected": "OK"}])
+        self.assertEqual(runner.classify(job, record, 0), {case: "fail"})
 
     def test_batch_level_evidence_gaps_fail_closed(self):
         record = raw([*ran(JOB["cases"][0]), *ran(JOB["cases"][1])])
