@@ -167,7 +167,7 @@ For architecture, tests, and feature-specific guides, see the [repository docume
 | <a href="https://www.cube-soft.jp/"><img src="https://avatars.githubusercontent.com/u/346808?s=200&v=4" alt="" width="42" height="42"><br>CubeSoft</a> | Development funding through GitHub Sponsors. |
 | <a href="https://ishosting.com/en"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/sponsors/ishosting-light.svg"><img src="docs/assets/sponsors/ishosting-dark.svg" alt="" width="128" height="26"></picture><br>is*hosting</a> | VPS hosting for development, builds, and testing through Hosting for Good. |
 | <a href="https://signpath.org/projects/floorp-browser"><img src="https://avatars.githubusercontent.com/u/34448643?s=200&v=4" alt="" width="42" height="42"><br>SignPath Foundation</a> | Code signing for Windows releases. |
-| <a href="https://1password.com/"><img src="https://avatars.githubusercontent.com/1Password?s=200&v=4" alt="" width="42" height="42"><br>1Password</a> | A team password manager through 1Password for Open Source. |
+| <a href="https://1password.com/"><img src="https://avatars.githubusercontent.com/1Password?s=200&v=4" alt="" width="42" height="42"><br>1Password</a> | |
 
 [Support Floorp on GitHub Sponsors](https://github.com/sponsors/Ryosuke-Asano) to help fund development and server costs. You may advertise if you continuously sponsor a minimum of $100 per month.
 
