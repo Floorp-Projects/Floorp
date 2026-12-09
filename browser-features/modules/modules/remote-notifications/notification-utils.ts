@@ -9,7 +9,46 @@ import type {
   RemoteNotificationHistoryEntry,
   RemoteNotificationPrefCondition,
   RemoteNotificationTargeting,
+  RemoteNotificationVersionRange,
+  SnapshotNotificationChannel,
 } from "./types.ts";
+import {
+  compareMachineVersions,
+  parseMachineVersion,
+} from "../../common/channel-machine-version.ts";
+
+export function notificationFeedUrl(
+  channel?: SnapshotNotificationChannel,
+): string {
+  const path = channel ? `v2/${channel}` : "v1";
+  return `https://updates.floorp.app/notifications/${path}/notifications.json`;
+}
+
+function isGeckoVersion(version: string): boolean {
+  return /^(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){1,2}(?:b[1-9][0-9]*)?$/u
+    .exec(version)?.[0] === version;
+}
+
+function validSnapshotBounds(
+  targeting: RemoteNotificationTargeting,
+  channel: SnapshotNotificationChannel,
+): boolean {
+  const { appVersion, firefoxVersion } = targeting;
+  const min = appVersion?.min === undefined
+    ? null
+    : parseMachineVersion(appVersion.min);
+  const max = appVersion?.max === undefined
+    ? null
+    : parseMachineVersion(appVersion.max);
+  if (
+    (appVersion?.min !== undefined && min?.channel !== channel) ||
+    (appVersion?.max !== undefined && max?.channel !== channel) ||
+    (min && max && compareMachineVersions(min, max).comparison === -1)
+  ) return false;
+  return [firefoxVersion?.min, firefoxVersion?.max].every((bound) =>
+    bound === undefined || isGeckoVersion(bound)
+  );
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -121,9 +160,12 @@ function validateTargeting(value: unknown): RemoteNotificationTargeting | null {
 
 export function validateNotificationFeed(
   value: unknown,
+  channel?: SnapshotNotificationChannel,
 ): RemoteNotificationFeed | null {
+  const schemaVersion = channel ? 2 : 1;
   if (
-    !isRecord(value) || value.schemaVersion !== 1 ||
+    !isRecord(value) || value.schemaVersion !== schemaVersion ||
+    (channel !== undefined && value.channel !== channel) ||
     !isNonEmptyString(value.generatedAt) || !isValidDate(value.generatedAt) ||
     !Array.isArray(value.notifications)
   ) return null;
@@ -209,7 +251,9 @@ export function validateNotificationFeed(
     }
     if (item.targeting !== undefined) {
       const targeting = validateTargeting(item.targeting);
-      if (!targeting) return null;
+      if (!targeting || (channel && !validSnapshotBounds(targeting, channel))) {
+        return null;
+      }
       notification.targeting = targeting;
     }
     if (item.frequency !== undefined) {
@@ -234,7 +278,7 @@ export function validateNotificationFeed(
     }
     notifications.push(notification);
   }
-  return { schemaVersion: 1, generatedAt: value.generatedAt, notifications };
+  return { schemaVersion, generatedAt: value.generatedAt, notifications };
 }
 
 export function compareVersions(left: string, right: string): number {
@@ -254,12 +298,46 @@ export function compareVersions(left: string, right: string): number {
 
 function inVersionRange(
   version: string,
-  range?: { min?: string; max?: string },
+  range?: RemoteNotificationVersionRange,
+  compare = compareVersions,
 ): boolean {
   if (!range) return true;
-  if (range.min && compareVersions(version, range.min) < 0) return false;
-  if (range.max && compareVersions(version, range.max) > 0) return false;
+  if (range.min && compare(version, range.min) < 0) return false;
+  if (range.max && compare(version, range.max) > 0) return false;
   return true;
+}
+
+function matchesSnapshotVersions(
+  context: RemoteNotificationContext,
+  targeting: RemoteNotificationTargeting,
+): boolean {
+  const local = parseMachineVersion(context.appVersion);
+  if (
+    !local || !context.channel || local.channel !== context.channel ||
+    !validSnapshotBounds(targeting, context.channel)
+  ) return false;
+  const { appVersion, firefoxVersion } = targeting;
+  if (
+    appVersion?.min &&
+    compareMachineVersions(parseMachineVersion(appVersion.min), local)
+        .comparison === -1
+  ) {
+    return false;
+  }
+  if (
+    appVersion?.max &&
+    compareMachineVersions(local, parseMachineVersion(appVersion.max))
+        .comparison === -1
+  ) {
+    return false;
+  }
+  return !firefoxVersion ||
+    (!!context.compareGeckoVersions && isGeckoVersion(context.firefoxVersion) &&
+      inVersionRange(
+        context.firefoxVersion,
+        firefoxVersion,
+        context.compareGeckoVersions,
+      ));
 }
 
 function localeMatches(target: string, locales: string[]): boolean {
@@ -320,12 +398,13 @@ export function evaluateTargeting(
   context: RemoteNotificationContext,
 ): boolean {
   if (!isNotificationActive(notification, context.now)) return false;
-  const targeting = notification.targeting;
-  if (!targeting) return true;
-  if (!inVersionRange(context.appVersion, targeting.appVersion)) return false;
-  if (!inVersionRange(context.firefoxVersion, targeting.firefoxVersion)) {
-    return false;
-  }
+  const targeting = notification.targeting ?? {};
+  if (context.channel) {
+    if (!matchesSnapshotVersions(context, targeting)) return false;
+  } else if (
+    !inVersionRange(context.appVersion, targeting.appVersion) ||
+    !inVersionRange(context.firefoxVersion, targeting.firefoxVersion)
+  ) return false;
   if (targeting.os && !targeting.os.includes(context.os)) return false;
   if (
     targeting.locales &&
