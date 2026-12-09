@@ -4,7 +4,8 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 /* Hide Firefox's native single splitter when Floorp's advanced split view is active */
-#tabbrowser-tabpanels[data-floorp-split] > .split-view-splitter {
+#tabbrowser-tabpanels[data-floorp-split]:not([data-floorp-native-splitter])
+  > .split-view-splitter {
   display: none !important;
 }
 
@@ -21,13 +22,19 @@
   -moz-subtree-hidden-only-visually: 0 !important;
   visibility: inherit !important;
   position: relative;
-  /*
-   * Upstream only applies `width: unset` on `.split-view-panel-active`,
-   * but in Floorp's N-pane split view, panels may not all receive that
-   * class immediately (especially the non-selected panel during initial
-   * split creation). Without `width: unset`, the panel retains its
-   * default/inherited width and ignores flex sizing, causing overlaps.
-   */
+}
+
+/*
+ * Upstream only applies `width: unset` on `.split-view-panel-active`,
+ * but in Floorp's N-pane split view, panels may not all receive that
+ * class immediately (especially the non-selected panel during initial
+ * split creation). Without `width: unset`, the panel retains its
+ * default/inherited width and ignores flex sizing, causing overlaps.
+ * Do not apply this to the native two-pane splitter path: upstream stores
+ * the controlled pane width in an attribute and inline style there.
+ */
+#tabbrowser-tabpanels[data-floorp-split]:not([data-floorp-native-splitter])
+  > .split-view-panel {
   width: unset !important;
 }
 
@@ -72,7 +79,9 @@
     .floorp-split-handle,
     .floorp-grid-handle
   ) {
-  display: none !important;
+  /* Keep browser frames alive while Gecko swaps split tabs between windows. */
+  position: absolute !important;
+  visibility: hidden !important;
 }
 
 /* ===== Custom drag handles ===== */
@@ -751,6 +760,33 @@
   #tabbrowser-tabs:not([orient="vertical"])
   .tabbrowser-tab:not([pinned]) {
   min-width: unset !important;
+}
+
+/* Ordinary tabs still need the configured minimum. Keep the reset above for
+ * tabs inside split wrappers so large configured widths cannot overlap them. */
+#TabsToolbar[splitview-multibar]
+  #tabbrowser-tabs:not([orient="vertical"])
+  .tabbrowser-tab:not([pinned]):not([data-floorp-split-tab]) {
+  min-width: var(--floorp-tab-min-width) !important;
+}
+
+/* Gecko collapses non-active group members by setting their width to zero.
+ * Preserve that state even while another part of the tab strip uses Split View. */
+#TabsToolbar[splitview-multibar]
+  #tabbrowser-tabs:not([orient="vertical"])
+  tab-group[collapsed]
+  > .tabbrowser-tab:not([pinned]):not([data-floorp-split-tab]):not([visuallyselected], [multiselected]) {
+  min-width: 0 !important;
+}
+
+/* Stack members stay collapsed to the chip even while a split view exists;
+ * the selector above would otherwise force each hidden member to the full
+ * configured minimum width. */
+#TabsToolbar[splitview-multibar]
+  #tabbrowser-tabs:not([orient="vertical"])
+  tab-group[data-floorp-stack]
+  > .tabbrowser-tab:not([pinned]):not([data-floorp-split-tab]) {
+  min-width: 0 !important;
 }
 
 

@@ -15,7 +15,8 @@
 //   Renamed to Floorp colocated format, added provenance and type reference,
 //   resolved the browser notification box from the browser window, used the
 //   mochitest compatibility layer for wait helpers and assertions, and moved
-//   cleanup to registerCleanupFunction.
+//   cleanup to registerCleanupFunction. Only test-owned notifications take
+//   part in the ordering assertion and cleanup.
 
 /**
  * @typedef {{
@@ -26,8 +27,8 @@
  *   appendNotification: (
  *     value: string,
  *     options: { label: string; priority: number },
- *   ) => Element;
- *   removeAllNotifications: (immediate?: boolean) => void;
+ *   ) => Promise<Element>;
+ *   removeNotification: (notification: Element, immediate?: boolean) => void;
  * }} NotificationBoxLike
  */
 
@@ -83,31 +84,45 @@ function browserForTab(browser, tab) {
  */
 async function addNotification(box, label, value, priorityName) {
   const priority = box[`PRIORITY_${priorityName}_MEDIUM`];
-  const notification = box.appendNotification(value, { label, priority });
+  const notification = await box.appendNotification(value, { label, priority });
+  registerCleanupFunction(() => box.removeNotification(notification, true));
   await BrowserTestUtils.waitForNotificationInNotificationBox(box, value);
   return notification;
+}
+
+/**
+ * @param {NotificationBoxLike} box
+ * @param {Element[]} expected
+ * @param {string} message
+ */
+function assertNotificationOrder(box, expected, message) {
+  const actual = [...box.stack.children].filter((item) =>
+    expected.includes(item)
+  );
+  Assert.equal(
+    actual.length,
+    expected.length,
+    `${message}: all test notifications are present`,
+  );
+  for (const [index, notification] of expected.entries()) {
+    Assert.equal(
+      actual[index],
+      notification,
+      `${message}: position ${index + 1}`,
+    );
+  }
 }
 
 add_task(async function testStackingOrder() {
   const browserWindow = /** @type {BrowserWindowLike} */ (
     /** @type {unknown} */ (window)
   );
-  /** @type {NotificationBoxLike | null} */
-  let browserBox = null;
-  /** @type {NotificationBoxLike | null} */
-  let tabNotificationBox = null;
-
-  registerCleanupFunction(() => {
-    browserBox?.removeAllNotifications(true);
-    tabNotificationBox?.removeAllNotifications(true);
-  });
-
   const gBrowserWithNotificationBox = browserWindow.gBrowser;
   if (!gBrowserWithNotificationBox) {
     throw new Error("browser window should expose gBrowser");
   }
 
-  browserBox = browserNotificationBox(browserWindow);
+  const browserBox = browserNotificationBox(browserWindow);
   await TestUtils.waitForCondition(
     () => Boolean(gBrowserWithNotificationBox.selectedTab),
     "browser window should select a tab",
@@ -121,7 +136,7 @@ add_task(async function testStackingOrder() {
   if (!testBrowser) {
     throw new Error("browser window tab should expose a browser");
   }
-  tabNotificationBox = gBrowserWithNotificationBox.getNotificationBox(
+  const tabNotificationBox = gBrowserWithNotificationBox.getNotificationBox(
     testBrowser,
   );
 
@@ -132,6 +147,14 @@ add_task(async function testStackingOrder() {
   ok(
     !tabNotificationBox.stack.hasAttribute("prepend-notifications"),
     "Tab stack will append",
+  );
+
+  // A browser feature can add another notification to this shared box.
+  await addNotification(
+    browserBox,
+    "Unrelated browser notification",
+    "browser-stacking-ambient",
+    "WARNING",
   );
 
   const browserOne = await addNotification(
@@ -174,13 +197,13 @@ add_task(async function testStackingOrder() {
     "WARNING",
   );
 
-  Assert.deepEqual(
-    [...browserBox.stack.children],
+  assertNotificationOrder(
+    browserBox,
     [browserThree, browserTwo, browserOne],
     "Browser notifications prepended",
   );
-  Assert.deepEqual(
-    [...tabNotificationBox.stack.children],
+  assertNotificationOrder(
+    tabNotificationBox,
     [tabOne, tabTwo, tabThree],
     "Tab notifications appended",
   );

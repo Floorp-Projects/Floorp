@@ -144,8 +144,16 @@ export class SiteSpecificBrowserManager {
   }
 
   private listener = {
-    onLocationChange: () => {
-      this.onCurrentTabChangedOrLoaded();
+    onLocationChange: (browser: Browser, webProgress: nsIWebProgress) => {
+      if (
+        !webProgress.isTopLevel ||
+        browser !== globalThis.gBrowser.selectedBrowser
+      ) {
+        return;
+      }
+      void this.onCurrentTabChangedOrLoaded(browser).catch((error) => {
+        console.error("[SiteSpecificBrowserManager] Page check failed:", error);
+      });
     },
   };
 
@@ -188,17 +196,27 @@ export class SiteSpecificBrowserManager {
     installUserContextId?: number,
   ) {
     const requestedUrl = browser.currentURI.spec;
-    return await withLinuxMutation(async () => {
-      if (!browserStillShowsUrl(browser, requestedUrl)) return;
-      await this.installOrRunCurrentPage(browser, asPwa, installUserContextId);
+    const runRequest = await withLinuxMutation(async () => {
+      if (!browserStillShowsUrl(browser, requestedUrl)) return null;
+      return await this.installOrRunCurrentPage(
+        browser,
+        asPwa,
+        installUserContextId,
+      );
     });
+    if (runRequest) {
+      await this.runSsbByUrl(runRequest.url, runRequest.userContextId);
+    }
   }
 
   private async installOrRunCurrentPage(
     browser: Browser,
     asPwa: boolean,
     installUserContextId?: number,
-  ) {
+  ): Promise<{ url: string; userContextId?: number } | null> {
+    if (!this.checkSiteCanBeInstall(browser.currentURI)) {
+      return null;
+    }
     const effectiveUserContextId = this.getEffectiveUserContextId(
       browser,
       installUserContextId,
@@ -211,14 +229,14 @@ export class SiteSpecificBrowserManager {
     );
 
     if (!browserStillShowsUrl(browser, currentPageUrl)) {
-      return;
+      return null;
     }
 
     if (isInstalled) {
       const currentTabSsb = await this.getCurrentTabSsb(browser);
 
       if (!currentTabSsb || !browserStillShowsUrl(browser, currentPageUrl)) {
-        return;
+        return null;
       }
 
       const ssbObj = await this.getIdByUrl(
@@ -227,18 +245,16 @@ export class SiteSpecificBrowserManager {
       );
 
       if (ssbObj && browserStillShowsUrl(browser, currentPageUrl)) {
-        await this.runSsbByUrl(
-          currentPageUrl,
-          effectiveUserContextId,
-        );
+        return { url: currentPageUrl, userContextId: effectiveUserContextId };
       }
+      return null;
     } else {
       const manifest = await this.createFromBrowser(browser, {
         useWebManifest: asPwa,
       });
 
       if (!manifest || !browserStillShowsUrl(browser, currentPageUrl)) {
-        return;
+        return null;
       }
 
       manifest.userContextId = effectiveUserContextId;
@@ -248,6 +264,7 @@ export class SiteSpecificBrowserManager {
       if (browserStillShowsUrl(browser, currentPageUrl)) {
         this.scheduleRunSsbByUrl(manifest.start_url, effectiveUserContextId);
       }
+      return null;
     }
   }
 
@@ -334,7 +351,7 @@ export class SiteSpecificBrowserManager {
    * loopback hosts (`localhost`, `127.0.0.1`). Every other scheme returns
    * `false`.
    */
-  private checkSiteCanBeInstall(uri: nsIURI): boolean {
+  public checkSiteCanBeInstall(uri: nsIURI): boolean {
     if (uri.scheme === "https") {
       return true;
     }
@@ -367,21 +384,21 @@ export class SiteSpecificBrowserManager {
       await new MacOSSupport().install(manifest, this.dataManager);
       return;
     }
+    if (AppConstants.platform === "win") {
+      const { WindowsSupport } = ChromeUtils.importESModule(
+        "resource://noraneko/modules/pwa/supports/Windows.sys.mjs",
+      );
+      // Keep the store commit and native work in the same per-app lifecycle.
+      await new WindowsSupport().install(
+        manifest,
+        this.dataManager,
+        TaskbarExperiment.isEnabledForCurrentPlatform(),
+      );
+      return;
+    }
     if (SupportClass) {
-      if (AppConstants.platform === "win") {
-        // Windows install (taskbar integration) is controlled by A/B test
-        if (TaskbarExperiment.isEnabledForCurrentPlatform()) {
-          const windowsSupport = new SupportClass();
-          await windowsSupport.install(manifest);
-        } else {
-          console.debug(
-            "[SiteSpecificBrowserManager] PWA taskbar integration disabled by A/B test, skipping Windows install",
-          );
-        }
-      } else {
-        // Launcher file generation is independent of taskbar experiments.
-        await new SupportClass().install(manifest);
-      }
+      // Launcher file generation is independent of taskbar experiments.
+      await new SupportClass().install(manifest);
     }
 
     await this.dataManager.saveSsbData(manifest);
@@ -395,20 +412,19 @@ export class SiteSpecificBrowserManager {
       await new MacOSSupport().uninstall(manifest, this.dataManager);
       return;
     }
+    if (AppConstants.platform === "win") {
+      const { WindowsSupport } = ChromeUtils.importESModule(
+        "resource://noraneko/modules/pwa/supports/Windows.sys.mjs",
+      );
+      await new WindowsSupport().uninstall(
+        manifest,
+        this.dataManager,
+        TaskbarExperiment.isEnabledForCurrentPlatform(),
+      );
+      return;
+    }
     if (SupportClass) {
-      if (AppConstants.platform === "win") {
-        // Windows uninstall (taskbar integration) is controlled by A/B test
-        if (TaskbarExperiment.isEnabledForCurrentPlatform()) {
-          const windowsSupport = new SupportClass();
-          await windowsSupport.uninstall(manifest);
-        } else {
-          console.debug(
-            "[SiteSpecificBrowserManager] PWA taskbar integration disabled by A/B test, skipping Windows uninstall",
-          );
-        }
-      } else {
-        await new SupportClass().uninstall(manifest);
-      }
+      await new SupportClass().uninstall(manifest);
     }
 
     await this.dataManager.removeSsbData(
@@ -449,11 +465,12 @@ export class SiteSpecificBrowserManager {
     await this.ssbRunner.runSsbByUrl(url, userContextId);
   }
 
-  private async onCurrentTabChangedOrLoaded() {
-    const browser = globalThis.gBrowser.selectedBrowser as Browser;
+  private async onCurrentTabChangedOrLoaded(browser: Browser) {
+    const requestedUrl = browser.currentURI.spec;
     const currentPageCanBeInstalled = this.checkSiteCanBeInstall(
       browser.currentURI,
     );
+    if (!currentPageCanBeInstalled) return;
     const currentPageHasSsbManifest = await this.manifestProcesser
       .getManifestFromBrowser(browser, true);
     const currentPageIsInstalled = await this.checkCurrentPageIsInstalled(
@@ -461,16 +478,18 @@ export class SiteSpecificBrowserManager {
     );
 
     if (
-      (!currentPageCanBeInstalled || !currentPageHasSsbManifest) &&
-      !currentPageIsInstalled
-    ) {
+      browser !== globalThis.gBrowser.selectedBrowser ||
+      !browserStillShowsUrl(browser, requestedUrl)
+    ) return;
+
+    if (!currentPageHasSsbManifest && !currentPageIsInstalled) {
       return;
     }
 
     // Update UI elements
     this.updateUIElements(currentPageIsInstalled);
     Services.obs.notifyObservers(
-      {} as nsISupports,
+      browser as unknown as nsISupports,
       "nora-pwa-check-page-has-manifest",
     );
   }
@@ -519,6 +538,17 @@ export class SiteSpecificBrowserManager {
         ssbObj,
         updatedManifest,
         this.dataManager,
+      );
+    }
+    if (AppConstants.platform === "win") {
+      const { WindowsSupport } = ChromeUtils.importESModule(
+        "resource://noraneko/modules/pwa/supports/Windows.sys.mjs",
+      );
+      return await new WindowsSupport().rename(
+        ssbObj,
+        newName,
+        this.dataManager,
+        TaskbarExperiment.isEnabledForCurrentPlatform(),
       );
     }
 
@@ -629,6 +659,15 @@ export class SiteSpecificBrowserManager {
         "resource://noraneko/modules/pwa/NativeAppRuntime.sys.mjs",
       );
       return await NativeAppRuntime.withMutation(id, update) ?? false;
+    }
+    if (AppConstants.platform === "win") {
+      const { WindowsSupport } = ChromeUtils.importESModule(
+        "resource://noraneko/modules/pwa/supports/Windows.sys.mjs",
+      );
+      return await WindowsSupport.withMutation(
+        id,
+        () => WindowsSupport.withStoreMutation(update),
+      );
     }
     return await withLinuxMutation(update);
   }

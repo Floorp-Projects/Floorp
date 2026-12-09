@@ -1,0 +1,33 @@
+diff --git a/browser/components/tabbrowser/content/tab-context-menu.js b/browser/components/tabbrowser/content/tab-context-menu.js
+--- a/browser/components/tabbrowser/content/tab-context-menu.js
++++ b/browser/components/tabbrowser/content/tab-context-menu.js
+@@ -91,9 +91,12 @@ var TabContextMenu = {
+           items: [
+             ["#context_bookmarkSelectedTabs", "#context_bookmarkTab"],
+             ["#context_addNote", "#context_editNote"],
++            { selector: "#context_openInExternalBrowser", optional: true },
++            { selector: "#context_MoveTabToOtherWorkspace", optional: true },
+             "#context_moveTabOptions",
+             { selector: ".share-tab-url-item", optional: true },
+             "#context_reopenInContainer",
++            { selector: "#context_toggleToPrivateContainer", optional: true },
+             "#context_selectAllTabs",
+             "#context_tabToolsSeparator",
+           ],
+@@ -222,6 +225,8 @@ var TabContextMenu = {
+              * moveTabOptionsMenu layout below). The top-level group items stay
+              * listed here for coverage but are hidden by per-show logic.
+              */
++            { selector: "#context_openInExternalBrowser", optional: true },
++            { selector: "#context_MoveTabToOtherWorkspace", optional: true },
+             "#context_moveTabOptions",
+             [
+               "#context_moveTabToNewGroup",
+@@ -236,6 +241,7 @@ var TabContextMenu = {
+               "#context_reverseSplitView",
+             ],
+             "#context_reopenInContainer",
++            { selector: "#context_toggleToPrivateContainer", optional: true },
+             /*
+              * The AI submenu separator is unused in this layout (the AI feature is
+              * the flat "Summarize Page" item in remembering-items), so reuse it

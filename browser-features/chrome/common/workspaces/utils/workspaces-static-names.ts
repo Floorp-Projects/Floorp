@@ -11,6 +11,8 @@ export const WORKSPACE_DATA_PREF_NAME = "floorp.workspaces.v4.store";
  * the attribute name of tabs that stores the workspace id.
  */
 export const WORKSPACE_TAB_ATTRIBUTION_ID = "floorpWorkspaceId";
+/** Emitted only when the user explicitly moves a tab between workspaces. */
+export const WORKSPACE_TAB_MOVED_EVENT = "floorp-workspace-tab-moved";
 /**
  * the attribute name of the workspace that stores the last shown workspace id.
  */
@@ -19,6 +21,14 @@ export const WORKSPACE_LAST_SHOW_ID = "floorpWorkspaceLastShowId";
 export const WORKSPACE_ENABLED_PREF_NAME = "floorp.workspaces.enabled";
 
 export const WORKSPACED_CONFIG_PREF_NAME = "floorp.workspaces.v4.config";
+
+/** JSON backup configuration, kept separate from the strict v4 config codec. */
+export const WORKSPACE_BACKUP_CONFIG_PREF_NAME =
+  "floorp.workspaces.backup.config";
+
+/** Epoch milliseconds of the last automatic/manual backup run. */
+export const WORKSPACE_BACKUP_LAST_RUN_PREF_NAME =
+  "floorp.workspaces.backup.lastRun";
 
 /**
  * Observer topic used to request workspace initialization.

@@ -1,0 +1,4 @@
+# Protect workflow definitions, local actions, and the ownership rules.
+/.github/CODEOWNERS @Ryosuke-Asano
+/.github/workflows/ @Ryosuke-Asano
+/.github/actions/ @Ryosuke-Asano

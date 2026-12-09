@@ -77,6 +77,7 @@ import hiddenTabbarCSS from "./chrome-extras-css/hidden-tabbar.css?inline";
 import hiddenUrlbarIconboxCSS from "./chrome-extras-css/hidden-urlbar-iconbox.css?inline";
 import iconDisabledCSS from "./chrome-extras-css/icon-disabled.css?inline";
 import iconMenuCSS from "./chrome-extras-css/icon-menu.css?inline";
+import iconMenuLinuxCSS from "./chrome-extras-css/icon-menu-linux.css?inline";
 import scaffoldCSS from "./chrome-extras-css/scaffold.css?inline";
 import sidebarOverlapCSS from "./chrome-extras-css/sidebar-overlap.css?inline";
 import sidebarOverlapOnlyCSS from "./chrome-extras-css/sidebar-overlap-only.css?inline";
@@ -86,6 +87,10 @@ import tabbarOneLinerCSS from "./chrome-extras-css/tabbar-one-liner.css?inline";
 import urlViewAlwaysShowPageActionsCSS from "./chrome-extras-css/url-view-always-show-page-actions.css?inline";
 import urlViewGoButtonWhenTypingCSS from "./chrome-extras-css/url-view-go-button-when-typing.css?inline";
 import urlViewMoveIconToLeftCSS from "./chrome-extras-css/url-view-move-icon-to-left.css?inline";
+import { launchDevPorts } from "#modules/common/dev-port-offset.ts";
+
+/** Launch-local dev port resolver. */
+const launchDevPort = launchDevPorts();
 
 /**
  * Every chrome-extras toggle, in the order the sheets are concatenated.
@@ -176,7 +181,7 @@ export const CHROME_EXTRAS_DEFAULTS: ChromeExtrasSettings = {
  */
 function leptonIconBasePath(): string {
   if (import.meta.env.DEV) {
-    return "http://localhost:5174/lepton/icons";
+    return launchDevPort.httpOrigin("designs", "/lepton/icons");
   }
   return "chrome://noraneko-skin/content/lepton/icons";
 }
@@ -226,7 +231,7 @@ export const CHROME_EXTRAS_CSS: Record<ChromeExtrasKey, string> = {
   // nothing at all is emitted while it is on. `iconMenu` only has meaning in
   // that state too.
   iconDisabled: resolveIcons(iconDisabledCSS),
-  iconMenu: resolveIcons(iconMenuCSS),
+  iconMenu: resolveIcons(`${iconMenuCSS}\n${iconMenuLinuxCSS}`),
   centeredTab: centeredTabCSS,
   centeredUrlbar: centeredUrlbarCSS,
   centeredBookmarkbar: centeredBookmarkbarCSS,

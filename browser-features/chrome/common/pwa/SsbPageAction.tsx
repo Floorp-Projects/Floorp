@@ -7,7 +7,11 @@ import { createSignal, onCleanup } from "solid-js";
 import type { JSX } from "solid-js";
 import { render } from "@nora/solid-xul";
 import type { PwaService } from "./pwaService.ts";
-import type { Browser } from "./type.ts";
+import type {
+  Browser,
+  TabsProgressBrowser,
+  TabsProgressListener,
+} from "./type.ts";
 import {
   getUserContextIdForBrowser,
   isContainerExperimentEnabled,
@@ -58,17 +62,37 @@ export class SsbPageAction {
         }
       });
     };
+    const onManifestNotification = (subject: nsISupports | null) => {
+      // The observer service is process-wide. A background tab or another
+      // window loading a page must not refetch this window's selected manifest.
+      if (subject === globalThis.gBrowser.selectedBrowser) onManifestCheck();
+    };
+    const tabBrowser = globalThis.gBrowser as unknown as TabsProgressBrowser;
+    const SAME_DOCUMENT = Ci.nsIWebProgressListener
+      .LOCATION_CHANGE_SAME_DOCUMENT as number;
+    const progressListener: TabsProgressListener = {
+      onLocationChange: (browser, webProgress, _request, _location, flags) => {
+        if (
+          browser !== tabBrowser.selectedBrowser || !webProgress.isTopLevel ||
+          flags & SAME_DOCUMENT
+        ) return;
+        // Non-web documents never send the manifest notification, so the
+        // previous document's state must not survive the navigation.
+        this.resetPageActionState();
+      },
+    };
     onCleanup(() => {
       this.disposed = true;
       this.manifestCheckGeneration++;
       if (manifestObserverRegistered) {
         manifestObserverRegistered = false;
         Services.obs.removeObserver(
-          onManifestCheck,
+          onManifestNotification,
           "nora-pwa-check-page-has-manifest",
         );
       }
       tabContainer.removeEventListener("TabSelect", onManifestCheck);
+      tabBrowser.removeTabsProgressListener(progressListener);
       if (this.popupHideFrame !== null) {
         globalThis.cancelAnimationFrame(this.popupHideFrame);
         this.popupHideFrame = null;
@@ -82,11 +106,12 @@ export class SsbPageAction {
     render(() => this.Style(), document?.head);
 
     Services.obs.addObserver(
-      onManifestCheck,
+      onManifestNotification,
       "nora-pwa-check-page-has-manifest",
     );
     manifestObserverRegistered = true;
     tabContainer.addEventListener("TabSelect", onManifestCheck);
+    tabBrowser.addTabsProgressListener(progressListener);
 
     addI18nObserver(() => {
       this.translations[1]({
@@ -124,6 +149,14 @@ export class SsbPageAction {
     this.isInstalled[1](isInstalled);
     this.shouldShowPageAction[1](canBeInstallAsPwa || isInstalled);
     this.pwaService.updateUIElements(isInstalled);
+  }
+
+  private resetPageActionState() {
+    if (this.disposed || window.closed) return;
+    this.manifestCheckGeneration++;
+    this.canBeInstallAsPwa[1](false);
+    this.isInstalled[1](false);
+    this.shouldShowPageAction[1](false);
   }
 
   private async updatePanelInstallState(

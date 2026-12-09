@@ -7,6 +7,7 @@ import {
   debugRuntimeArchiveName,
   filterRuntimeEntries,
   type InitializerRunDependencies,
+  installDebugRuntime,
   installLockedRuntime,
   type LockedReleaseMetadata,
   lockedReleasePublicDownloadUrl,
@@ -1842,6 +1843,42 @@ Deno.test("matching locked Runtime marker still validates the installed tree", a
   } finally {
     await Deno.remove(root, { recursive: true });
   }
+});
+
+Deno.test("Debug initializer retries FTP index failures", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    let fetchCalls = 0;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (() => {
+      fetchCalls += 1;
+      return Promise.reject(new Error("FTP index fetch failed"));
+    }) as unknown as typeof fetch;
+    try {
+      await assertRejects(
+        () => installDebugRuntime(root),
+        Error,
+        "FTP index fetch failed",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    assertEquals(fetchCalls, 5);
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("Debug initializer swap target uses the explicit binRootDir", async () => {
+  const source = await Deno.readTextFile(
+    new URL("./initializer.ts", import.meta.url),
+  );
+  const start = source.indexOf("export async function installDebugRuntime");
+  const end = source.indexOf("export async function run(", start);
+  const debugSource = source.slice(start, end);
+  const match = /swapLockedRuntime\(\s*stageRoot,\s*([A-Za-z_][A-Za-z0-9_]*),/
+    .exec(debugSource);
+  assertEquals(match?.[1], "binRootDir");
 });
 
 Deno.test("locked Runtime rollback failure retains the recovery backup path", async () => {

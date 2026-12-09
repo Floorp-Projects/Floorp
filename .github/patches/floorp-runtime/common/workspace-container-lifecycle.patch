@@ -1,0 +1,348 @@
+diff --git a/browser/components/preferences/config/containers.mjs b/browser/components/preferences/config/containers.mjs
+index 3d64aee48ba..0f9b95217ae 100644
+--- a/browser/components/preferences/config/containers.mjs
++++ b/browser/components/preferences/config/containers.mjs
+@@ -121,9 +121,32 @@ async function removeContainer(userContextId) {
+     if (rv != 0) {
+       return;
+     }
++  }
++  const operation = await lazy.ContextualIdentityService.prepareRemoval(
++    userContextId,
++    "delete"
++  );
++  let outcome = "cancelled";
++  try {
++    if (
++      !lazy.ContextualIdentityService.isFloorpRemovalCurrent(
++        operation,
++        userContextId
++      )
++    ) {
++      throw new Error("Container removal operation is stale");
++    }
+     await lazy.ContextualIdentityService.closeContainerTabs(userContextId);
++    if (lazy.ContextualIdentityService.countContainerTabs(userContextId)) {
++      return;
++    }
++    if (!lazy.ContextualIdentityService.remove(userContextId, operation)) {
++      throw new Error("Container removal was blocked");
++    }
++    outcome = "completed";
++  } finally {
++    await lazy.ContextualIdentityService.finishRemoval(operation, outcome);
+   }
+-  lazy.ContextualIdentityService.remove(userContextId);
+ }
+ 
+ Preferences.addSetting(
+diff --git a/browser/components/preferences/config/tabs-browsing.mjs b/browser/components/preferences/config/tabs-browsing.mjs
+index 5c420448ed0..6b0fff2195f 100644
+--- a/browser/components/preferences/config/tabs-browsing.mjs
++++ b/browser/components/preferences/config/tabs-browsing.mjs
+@@ -355,7 +355,8 @@ Preferences.addSetting({
+ 
+     // User confirmed - disable containers and close container tabs.
+     if (rv == 0) {
+-      await lazy.ContextualIdentityService.closeContainerTabs();
++      // ContextualIdentityService prepares durable close protection before
++      // closing tabs and resetting identities, including non-UI pref changes.
+       setting.pref.value = false;
+     }
+ 
+diff --git a/toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs b/toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs
+--- a/toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs
++++ b/toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs
+@@ -5,2 +5,47 @@
++// Floorp waits for its account-bound close-protection journal before an
++// operation can destroy container tabs. Ordinary closeContainerTabs calls do
++// not enter this lifecycle and retain normal tab-close synchronization.
++const floorpRemovalOperations = new WeakMap();
++let floorpDisableInProgress = null;
++let floorpDisableRequested = false;
++
++async function notifyFloorpContainerRemoval(topic, operation, outcome) {
++  const detail = {
++    operationId: operation.id,
++    userContextId: operation.userContextId,
++    userContextIds: operation.userContextIds,
++    reason: operation.reason,
++    ...(outcome ? { outcome } : {}),
++    blockers: [],
++  };
++  Services.obs.notifyObservers({ wrappedJSObject: detail }, topic);
++  // Wait for every participant before cancellation. A late successful save
++  // must not reinstate protection after another participant has cancelled it.
++  const results = await Promise.allSettled(detail.blockers);
++  const failures = results.filter(result => result.status === "rejected");
++  if (failures.length) {
++    throw new AggregateError(
++      failures.map(result => result.reason),
++      "Container removal preparation could not be persisted"
++    );
++  }
++}
++
++function floorpIsPreparedRemoval(service, operation, userContextId) {
++  if (!operation) return false;
++  let normalizedUserContextId = userContextId;
++  if (typeof service._containerId === "function") {
++    normalizedUserContextId = service._containerId(userContextId);
++  }
++  const state = floorpRemovalOperations.get(operation);
++  return !!(
++    state?.prepared &&
++    state?.store === service._store &&
++    !state.consumed &&
++    operation.reason === "delete" &&
++    operation.userContextId === normalizedUserContextId
++  );
++}
++
+ const SAVE_DELAY_MS = 1500;
+ const CONTEXTUAL_IDENTITY_ENABLED_PREF = "privacy.userContext.enabled";
+@@ -128,9 +157,9 @@ _ContextualIdentityService.prototype = {
+         CONTEXTUAL_IDENTITY_ENABLED_PREF
+       );
+       if (!contextualIdentitiesEnabled) {
+-        await this.closeContainerTabs();
+-        this.notifyAllContainersCleared();
+-        this.resetDefault();
++        // This also covers extension/about:config preference changes and the
++        // settings path with no open tabs. The UI must not close tabs first.
++        await this.requestDisableForFloorpRemoval();
+       }
+ 
+       Glean.containers.containersEnabled.record({
+@@ -340,5 +340,174 @@
+   },
+ 
+-  remove(userContextId) {
+-    this.ensureDataReady();
++  async prepareRemoval(userContextId, reason) {
++    this.ensureDataReady();
++    let normalizedUserContextId = Number.isInteger(userContextId) &&
++      userContextId >= 0 &&
++      userContextId < 0xffffffff
++      ? userContextId
++      : null;
++    if (typeof this._containerId === "function") {
++      normalizedUserContextId = this._containerId(userContextId);
++    }
++    if (
++      normalizedUserContextId == null ||
++      !["delete", "disable"].includes(reason) ||
++      (reason === "delete" &&
++        !this.getPublicIdentityFromId(normalizedUserContextId)) ||
++      (reason === "disable" && normalizedUserContextId !== 0)
++    ) {
++      throw new Error("Invalid container removal operation");
++    }
++    const operation = Object.freeze({
++      id: Services.uuid.generateUUID().toString().slice(1, -1),
++      userContextId: normalizedUserContextId,
++      userContextIds: Object.freeze(
++        reason === "disable"
++          ? this.getPublicUserContextIds()
++          : [normalizedUserContextId]
++      ),
++      reason,
++    });
++    const state = {
++      prepared: false,
++      consumed: false,
++      store: this._store,
++    };
++    floorpRemovalOperations.set(operation, state);
++    try {
++      await notifyFloorpContainerRemoval(
++        "floorp-container-removal-preparing",
++        operation
++      );
++      state.prepared = true;
++      return operation;
++    } catch (error) {
++      try {
++        await this.finishRemoval(operation, "cancelled");
++      } catch (cleanupError) {
++        console.error(
++          "[WorkspacesSync] Container removal cleanup failed",
++          cleanupError
++        );
++      }
++      throw error;
++    }
++  },
++
++  async finishRemoval(operation, outcome) {
++    const state = floorpRemovalOperations.get(operation);
++    if (
++      !state ||
++      !["completed", "cancelled"].includes(outcome)
++    ) {
++      throw new Error("Invalid container removal completion");
++    }
++    // A cancelled token must stop authorizing removal even when persisting the
++    // completion fails or another observer is still processing it.
++    state.prepared = false;
++    state.consumed = true;
++    await notifyFloorpContainerRemoval(
++      "floorp-container-removal-finished",
++      operation,
++      outcome
++    );
++    floorpRemovalOperations.delete(operation);
++  },
++
++  isFloorpRemovalCurrent(operation, userContextId) {
++    this.ensureDataReady();
++    return floorpIsPreparedRemoval(this, operation, userContextId);
++  },
++
++  requestDisableForFloorpRemoval() {
++    floorpDisableRequested = true;
++    if (!floorpDisableInProgress) {
++      // Assign the in-flight promise before preparing observers can reenter.
++      // A new disable request during cancellation/completion persistence must
++      // receive another preflight after the current operation finishes.
++      floorpDisableInProgress = Promise.resolve().then(async () => {
++        try {
++          while (floorpDisableRequested) {
++            floorpDisableRequested = false;
++            if (!Services.prefs.getBoolPref(CONTEXTUAL_IDENTITY_ENABLED_PREF)) {
++              await this.disableContainersForFloorpRemoval();
++            }
++          }
++        } finally {
++          // Clear the marker inside the drain, before resolving its promise.
++          // A later observer can then start its own drain without an older
++          // observer's finally block clearing that newer in-flight marker.
++          floorpDisableInProgress = null;
++        }
++      });
++    }
++    return floorpDisableInProgress;
++  },
++
++  async disableContainersForFloorpRemoval() {
++    let operation;
++    let outcome = "cancelled";
++    try {
++      operation = await this.prepareRemoval(0, "disable");
++      if (Services.prefs.getBoolPref(CONTEXTUAL_IDENTITY_ENABLED_PREF)) {
++        return;
++      }
++      await this.closeContainerTabs();
++      if (this.countContainerTabs() !== 0) {
++        throw new Error("Container tab closure was cancelled");
++      }
++      if (Services.prefs.getBoolPref(CONTEXTUAL_IDENTITY_ENABLED_PREF)) {
++        return;
++      }
++      this.notifyAllContainersCleared();
++      this.resetDefault();
++      outcome = "completed";
++    } catch (error) {
++      // Do not clear identities or data after failed durable preparation or a
++      // refused beforeunload. Restoring the pref does not reopen closed tabs.
++      Services.prefs.setBoolPref(CONTEXTUAL_IDENTITY_ENABLED_PREF, true);
++      console.error("[WorkspacesSync] Container disabling was cancelled", error);
++    } finally {
++      if (operation) {
++        try {
++          await this.finishRemoval(operation, outcome);
++        } catch (error) {
++          console.error(
++            "[WorkspacesSync] Container removal completion failed",
++            error
++          );
++        }
++      }
++    }
++  },
++  remove(userContextId, operation = null) {
++    this.ensureDataReady();
++
++    let normalizedUserContextId = userContextId;
++    if (typeof this._containerId === "function") {
++      normalizedUserContextId = this._containerId(userContextId);
++    }
++    const state = operation && floorpRemovalOperations.get(operation);
++    const prepared = floorpIsPreparedRemoval(this, operation, userContextId);
++    const guard = {
++      operationId: prepared ? operation.id : null,
++      userContextId: normalizedUserContextId,
++      userContextIds: [normalizedUserContextId],
++      reason: "delete",
++      prepared,
++      blocked: !!operation && !prepared,
++    };
++    // remove remains synchronous for existing callers. Floorp marks an
++    // unprepared deletion of a mapped identity blocked; unmapped identities
++    // and browsers without the workspace observer retain native behavior.
++    Services.obs.notifyObservers(
++      { wrappedJSObject: guard },
++      "floorp-container-removal-guard"
++    );
++    if (guard.blocked) {
++      return false;
++    }
++    if (prepared) {
++      state.consumed = true;
++    }
+
+@@ -752,13 +934,20 @@ _ContextualIdentityService.prototype = {
+       let remoteTabIds = new Set();
+       this._forEachContainerTab((tab, tabbrowser) => {
+         let frameLoader = tab.linkedBrowser.frameLoader;
++        const remoteTabId = frameLoader?.remoteTab?.tabId;
+ 
+         // We don't have remoteTab in non-e10s mode.
+-        if (frameLoader?.remoteTab) {
+-          remoteTabIds.add(frameLoader.remoteTab.tabId);
++        if (remoteTabId !== undefined) {
++          remoteTabIds.add(remoteTabId);
+         }
+ 
+         tabbrowser.removeTab(tab, removeTabOptions);
++        if (tab.isConnected && !tab.closing && remoteTabId !== undefined) {
++          // A refused beforeunload leaves this browser alive. Do not wait for
++          // a destruction notification that will never arrive; callers can
++          // inspect countContainerTabs and cancel their removal operation.
++          remoteTabIds.delete(remoteTabId);
++        }
+       }, userContextId);
+ 
+       if (remoteTabIds.size == 0) {
+
+diff --git a/toolkit/components/extensions/parent/ext-contextualIdentities.js b/toolkit/components/extensions/parent/ext-contextualIdentities.js
+index 0092cbeb93e..f5463a73255 100644
+--- a/toolkit/components/extensions/parent/ext-contextualIdentities.js
++++ b/toolkit/components/extensions/parent/ext-contextualIdentities.js
+@@ -344,10 +344,22 @@ this.contextualIdentities = class extends ExtensionAPIPersistent {
+           // We have to create the identity object before removing it.
+           let convertedIdentity = convertIdentity(identity);
+ 
+-          if (!ContextualIdentityService.remove(identity.userContextId)) {
+-            throw new ExtensionError(
+-              `Contextual identity failed to remove: ${cookieStoreId}`
+-            );
++          const operation = await ContextualIdentityService.prepareRemoval(
++            identity.userContextId,
++            "delete"
++          );
++          let outcome = "cancelled";
++          try {
++            if (
++              !ContextualIdentityService.remove(identity.userContextId, operation)
++            ) {
++              throw new ExtensionError(
++                `Contextual identity failed to remove: ${cookieStoreId}`
++              );
++            }
++            outcome = "completed";
++          } finally {
++            await ContextualIdentityService.finishRemoval(operation, outcome);
+           }
+ 
+           return convertedIdentity;

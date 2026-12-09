@@ -15,6 +15,7 @@ import { Button } from "../../../../../../libs/ui/button.tsx";
 import { Input } from "../../../../../../libs/ui/input.tsx";
 import { useAvailableActions } from "../../gesture/useAvailableActions.ts";
 import { getKeyboardShortcutActionOptions } from "../actionCatalog.ts";
+import { formatShortcutKey } from "../dataManager.ts";
 import {
   buildUnifiedShortcutRows,
   filterUnifiedShortcutRows,
@@ -37,10 +38,6 @@ import { ArrowDown, Keyboard, LockKeyhole, Search } from "lucide-react";
 import { InfoTip } from "@/components/common/infotip.tsx";
 import { keySync } from "../../../lib/rpc/keysync.ts";
 import { formatModifierSymbol } from "../platform.ts";
-
-function formatKeyCode(code: string): string {
-  return code.replace(/^(Key|Digit|Arrow)/, "").toUpperCase();
-}
 
 function normalizeKeyCode(code: string): string {
   if (/^[A-Z]$/.test(code)) {
@@ -144,7 +141,7 @@ export const ShortcutsSettings = ({
       {shortcut.modifiers.ctrl && <span>{formatModifierSymbol("ctrl")}</span>}
       {shortcut.modifiers.meta && <span>{formatModifierSymbol("meta")}</span>}
       {shortcut.modifiers.shift && <span>{formatModifierSymbol("shift")}</span>}
-      <span>{formatKeyCode(shortcut.key)}</span>
+      <span>{formatShortcutKey(shortcut.key)}</span>
     </div>
   );
 
@@ -233,7 +230,7 @@ export const ShortcutsSettings = ({
               <>
                 <Button
                   type="button"
-                  variant="primary"
+                  variant={row.shortcut ? "primary" : "secondary"}
                   onClick={() => {
                     setEditingShortcut(row.shortcut ?? null);
                     setEditingAction(row.actionId);
