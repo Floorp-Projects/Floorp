@@ -358,10 +358,6 @@ function parseGlobalArgsOrExit(): FelesBuildGlobalArgs {
   try {
     return parseFelesBuildGlobalArgs(Deno.args);
   } catch (error) {
-    if (Deno.args.includes("--help") || Deno.args.includes("-h")) {
-      printHelp();
-      Deno.exit(0);
-    }
     logger.error(error instanceof Error ? error.message : String(error));
     logger.error("Use 'feles-build --artifact <path> dev'.");
     Deno.exit(1);

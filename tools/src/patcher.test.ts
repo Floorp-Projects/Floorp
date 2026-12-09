@@ -98,6 +98,56 @@ Deno.test("applyPatchesToTree applies patches into an explicit runtime tree", as
   }
 });
 
+Deno.test("applyPatchesToTree applies the same patch snapshot with real Git", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const patchesDir = path.join(root, "patches");
+    const targetDir = path.join(root, "runtime");
+    const appliedPatchesDir = path.join(root, "applied_patches");
+    await Deno.mkdir(path.join(targetDir, "moz-src"), { recursive: true });
+    await Deno.writeTextFile(
+      path.join(targetDir, "moz-src", "example.txt"),
+      "before\n",
+    );
+    await Deno.mkdir(patchesDir, { recursive: true });
+    await Deno.writeTextFile(
+      path.join(patchesDir, "example.patch"),
+      EXAMPLE_PATCH,
+    );
+
+    applyPatchesToTree({
+      targetDir,
+      appliedPatchesDir,
+      patchesDir,
+      runCommand: (command, args, cwd) => {
+        const output = new Deno.Command(command, {
+          args,
+          cwd,
+          stdout: "piped",
+          stderr: "piped",
+        }).outputSync();
+        return {
+          stdout: new TextDecoder().decode(output.stdout),
+          stderr: new TextDecoder().decode(output.stderr),
+          success: output.code === 0,
+          code: output.code,
+        };
+      },
+    });
+
+    assertEquals(
+      await Deno.readTextFile(path.join(targetDir, "moz-src", "example.txt")),
+      "after\n",
+    );
+    assertEquals(
+      await Deno.readTextFile(path.join(appliedPatchesDir, "example.patch")),
+      EXAMPLE_PATCH,
+    );
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
 Deno.test("applyPatchesToTree rejects when a patch target is missing", async () => {
   const root = await Deno.makeTempDir();
   try {

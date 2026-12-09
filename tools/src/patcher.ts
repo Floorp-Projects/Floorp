@@ -68,27 +68,37 @@ export function initializeBinGit(): void {
   logger.success("Git repository initialization complete.");
 }
 
-export function patchNeeded(): boolean {
-  if (!exists(PATCHES_DIR)) return false;
-  if (!exists(PATCHES_TMP)) return true;
+export function patchRecordMatches(
+  appliedPatchesDir: string,
+  patchesDir = PATCHES_DIR,
+): boolean {
+  if (!exists(patchesDir)) return true;
+  if (!exists(appliedPatchesDir)) return false;
 
-  const patchesDirFiles = listPatchFiles();
-  const patchesTmpFiles = Array.from(Deno.readDirSync(PATCHES_TMP))
+  const patchesDirFiles = listPatchFiles(patchesDir);
+  const patchesTmpFiles = Array.from(Deno.readDirSync(appliedPatchesDir))
     .map((e) => e.name)
     .filter((name) => patchAppliesToCurrentPlatform(name))
     .sort();
 
   if (JSON.stringify(patchesDirFiles) !== JSON.stringify(patchesTmpFiles)) {
-    return true;
+    return false;
   }
 
   for (const patch of patchesDirFiles) {
-    const patchInDir = Deno.readTextFileSync(path.join(PATCHES_DIR, patch));
-    const patchInTmp = Deno.readTextFileSync(path.join(PATCHES_TMP, patch));
-    if (patchInDir !== patchInTmp) return true;
+    const patchInDir = Deno.readTextFileSync(path.join(patchesDir, patch));
+    const patchInTmp = Deno.readTextFileSync(
+      path.join(appliedPatchesDir, patch),
+    );
+    if (patchInDir !== patchInTmp) return false;
   }
 
-  return false;
+  return true;
+}
+
+export function patchNeeded(): boolean {
+  if (!exists(PATCHES_DIR)) return false;
+  return !patchRecordMatches(PATCHES_TMP, PATCHES_DIR);
 }
 
 export interface ApplyPatchesToTreeOptions {
@@ -107,35 +117,47 @@ export function applyPatchesToTree(options: ApplyPatchesToTreeOptions): void {
   for (const patch of listPatchFiles(patchesDir)) {
     const patchPath = path.join(patchesDir, patch);
     logger.info(`Applying patch: ${patchPath}`);
-    const result = runCommandImpl(
-      "git",
-      [
-        ...GIT_LONGPATH_ARGS,
-        "apply",
-        "--reject",
-        "--whitespace=fix",
-        "--unsafe-paths",
-        "--directory",
-        options.targetDir,
-        patchPath,
-      ],
-      undefined,
-    );
-    if (result.success) {
-      try {
-        Deno.copyFileSync(
-          patchPath,
-          path.join(options.appliedPatchesDir, patch),
-        );
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        logger.warn(`Failed to copy patch to tmp: ${message}`);
+    const patchSnapshot = Deno.readFileSync(patchPath);
+    const snapshotPath = Deno.makeTempFileSync({
+      prefix: "floorp-patch-",
+      suffix: ".patch",
+    });
+    try {
+      Deno.writeFileSync(snapshotPath, patchSnapshot);
+      const result = runCommandImpl(
+        "git",
+        [
+          ...GIT_LONGPATH_ARGS,
+          "apply",
+          "--reject",
+          "--whitespace=fix",
+          "--unsafe-paths",
+          "--directory",
+          options.targetDir,
+          snapshotPath,
+        ],
+        undefined,
+      );
+      if (result.success) {
+        try {
+          Deno.writeFileSync(
+            path.join(options.appliedPatchesDir, patch),
+            patchSnapshot,
+          );
+        } catch (error) {
+          const message = error instanceof Error
+            ? error.message
+            : String(error);
+          logger.warn(`Failed to copy patch to tmp: ${message}`);
+          aborted = true;
+        }
+      } else {
+        logger.warn(`Failed to apply patch: ${patchPath}`);
+        logger.warn(result.stderr);
         aborted = true;
       }
-    } else {
-      logger.warn(`Failed to apply patch: ${patchPath}`);
-      logger.warn(result.stderr);
-      aborted = true;
+    } finally {
+      safeRemove(snapshotPath);
     }
   }
   if (aborted) throw new Error("Patch failed: aborted");

@@ -30,7 +30,7 @@ import {
   findSingleTopLevelAppDirectory,
 } from "./runtime_archive.ts";
 import { exists, Logger, runCommand, safeRemove } from "./utils.ts";
-import { applyPatchesToTree } from "./patcher.ts";
+import { applyPatchesToTree, patchRecordMatches } from "./patcher.ts";
 
 const logger = new Logger("initializer");
 
@@ -1255,7 +1255,7 @@ async function assertExecutableArchitecture(
     if (target.platform === "linux") {
       const elfMagic = header[0] === 0x7f && header[1] === 0x45 &&
         header[2] === 0x4c && header[3] === 0x46;
-      if (filled < 20 || !elfMagic) {
+      if (filled < 64 || !elfMagic) {
         throw reject("not an ELF binary");
       }
       if (header[4] !== 2) {
@@ -1463,6 +1463,18 @@ async function findSingleLocalRuntimeArtifact(
   return matches[0];
 }
 
+function isSupportedLocalRuntimeArtifactInput(
+  artifactPath: string,
+  target: NativeRuntimeTarget,
+): boolean {
+  const lowerPath = artifactPath.toLowerCase();
+  if (target.platform === "windows") return lowerPath.endsWith(".zip");
+  if (target.platform === "linux") {
+    return lowerPath.endsWith(".tar.xz") || lowerPath.endsWith(".zip");
+  }
+  return lowerPath.endsWith(".dmg") || lowerPath.endsWith(".zip");
+}
+
 /**
  * Resolve a user-supplied local Runtime path to a directly extractable
  * artifact. Debug FTP container zips (`*-artifacts.zip`) are unpacked and the
@@ -1645,6 +1657,11 @@ export async function installLocalRuntime(
       `Local Runtime artifact must be outside the Runtime install directory: ${artifactPath} is inside ${binRootDir}.`,
     );
   }
+  if (!isSupportedLocalRuntimeArtifactInput(artifactPath, target)) {
+    throw new Error(
+      `Unsupported local Runtime artifact for ${target.platform}: ${artifactPath}`,
+    );
+  }
   const operations: LocalRuntimeOperations = {
     ...defaultLocalRuntimeOperations(path.dirname(binRootDir)),
     ...options.operations,
@@ -1672,18 +1689,25 @@ export async function installLocalRuntime(
     hostArchitecture,
   );
   if (reusableIdentity) {
+    const patchRecordCurrent = options.skipPatchApplication === true ||
+      patchRecordMatches(path.join(binRootDir, "applied_patches"));
+    if (patchRecordCurrent) {
+      logger.info(
+        `Local Runtime ${reusableIdentity.version}/${reusableIdentity.buildId} from ${artifactPath} is already installed.`,
+      );
+      return {
+        artifactPath,
+        marker: {
+          ...expectedMarker,
+          version: reusableIdentity.version,
+          buildId: reusableIdentity.buildId,
+        },
+        reused: true,
+      };
+    }
     logger.info(
-      `Local Runtime ${reusableIdentity.version}/${reusableIdentity.buildId} from ${artifactPath} is already installed.`,
+      "Existing local Runtime patch record is stale; reinstalling with the current patch set.",
     );
-    return {
-      artifactPath,
-      marker: {
-        ...expectedMarker,
-        version: reusableIdentity.version,
-        buildId: reusableIdentity.buildId,
-      },
-      reused: true,
-    };
   }
 
   logger.warn(

@@ -1986,6 +1986,7 @@ interface FakeLocalOperationOptions {
   wrongExecutableArchitecture?: boolean;
   hostArchitecture?: string;
   machOHeader?: FakeMachOHeader;
+  truncatedElf?: boolean;
   patchApplicationCalls?: { count: number };
   writePatchState?: boolean;
 }
@@ -2060,7 +2061,7 @@ function syntheticExecutableBytes(target: NativeRuntimeTarget): Uint8Array {
   }
   if (target.platform === "linux") {
     // ELF64 with the target machine (x86-64: 62, AArch64: 183).
-    const bytes = new Uint8Array(20);
+    const bytes = new Uint8Array(64);
     bytes[0] = 0x7f;
     bytes[1] = 0x45;
     bytes[2] = 0x4c;
@@ -2123,6 +2124,11 @@ function fakeLocalOperations(
         await Deno.writeFile(
           layout.executable,
           fakeMachOExecutableBytes(options.machOHeader),
+        );
+      } else if (options.truncatedElf) {
+        await Deno.writeFile(
+          layout.executable,
+          syntheticExecutableBytes(target).subarray(0, 20),
         );
       } else if (options.wrongExecutableArchitecture) {
         await Deno.writeFile(
@@ -2199,6 +2205,17 @@ function fakeLocalOperations(
   };
 }
 
+function applyRealPatchSetWithStubbedGit(
+  resourceRoot: string,
+  appliedPatchesDir: string,
+): void {
+  applyPatchesToTree({
+    targetDir: resourceRoot,
+    appliedPatchesDir,
+    runCommand: () => ({ stdout: "", stderr: "", success: true, code: 0 }),
+  });
+}
+
 async function writeLocalArtifact(
   root: string,
   fileName = "floorp-runtime.zip",
@@ -2207,6 +2224,40 @@ async function writeLocalArtifact(
   await Deno.writeFile(artifactPath, new Uint8Array([1, 2, 3]));
   return artifactPath;
 }
+
+Deno.test("local Runtime rejects unsupported artifact extensions before hashing", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const target: NativeRuntimeTarget = {
+      platform: "linux",
+      architecture: "x86_64",
+    };
+    const artifactPath = await writeLocalArtifact(root, "runtime.rar");
+    let sha256Calls = 0;
+    const operations = fakeLocalOperations(target, { nonce: "unused" });
+
+    await assertRejects(
+      () =>
+        installLocalRuntime({
+          artifactPath,
+          target,
+          binRootDir: path.join(root, "bin"),
+          operations: {
+            ...operations,
+            sha256: () => {
+              sha256Calls += 1;
+              return Promise.resolve(LOCAL_ARTIFACT_SHA256);
+            },
+          },
+        }),
+      Error,
+      "Unsupported local Runtime artifact",
+    );
+    assertEquals(sha256Calls, 0);
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
 
 Deno.test("local Runtime install writes its marker and version file", async () => {
   const root = await Deno.makeTempDir();
@@ -2271,10 +2322,13 @@ Deno.test("local Runtime install reuses a matching artifact without extracting a
       artifactPath,
       target,
       binRootDir: binRoot,
-      operations: fakeLocalOperations(target, {
-        nonce: "local-first",
-        extractCalls,
-      }),
+      operations: {
+        ...fakeLocalOperations(target, {
+          nonce: "local-first",
+          extractCalls,
+        }),
+        applyPatches: applyRealPatchSetWithStubbedGit,
+      },
     });
     assertEquals(first.reused, false);
 
@@ -2282,15 +2336,79 @@ Deno.test("local Runtime install reuses a matching artifact without extracting a
       artifactPath,
       target,
       binRootDir: binRoot,
-      operations: fakeLocalOperations(target, {
-        nonce: "local-second",
-        extractCalls,
-      }),
+      operations: {
+        ...fakeLocalOperations(target, {
+          nonce: "local-second",
+          extractCalls,
+        }),
+        applyPatches: applyRealPatchSetWithStubbedGit,
+      },
     });
     assertEquals(second.reused, true);
     assertEquals(second.marker.version, LOCAL_RUNTIME_VERSION);
     assertEquals(second.marker.buildId, LOCAL_RUNTIME_BUILD_ID);
     assertEquals(extractCalls.count, 1);
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("local Runtime reinstalls in staging when the installed patch record is stale", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const target: NativeRuntimeTarget = {
+      platform: "windows",
+      architecture: "x86_64",
+    };
+    const artifactPath = await writeLocalArtifact(root);
+    const binRoot = path.join(root, "bin");
+    const extractCalls = { count: 0 };
+    let patchApplications = 0;
+    const applyPatches = (resourceRoot: string, appliedPatchesDir: string) => {
+      patchApplications += 1;
+      applyRealPatchSetWithStubbedGit(resourceRoot, appliedPatchesDir);
+    };
+
+    const first = await installLocalRuntime({
+      artifactPath,
+      target,
+      binRootDir: binRoot,
+      operations: {
+        ...fakeLocalOperations(target, {
+          nonce: "local-stale-patch-first",
+          extractCalls,
+        }),
+        applyPatches,
+      },
+    });
+    assertEquals(first.reused, false);
+
+    const appliedPatchesDir = path.join(binRoot, "applied_patches");
+    const patchName = Array.from(Deno.readDirSync(appliedPatchesDir))[0]?.name;
+    assert(patchName, "expected an applied patch record");
+    const recordedPatchPath = path.join(appliedPatchesDir, patchName);
+    const expectedPatch = await Deno.readTextFile(
+      path.join("tools/patches", patchName),
+    );
+    await Deno.writeTextFile(recordedPatchPath, "stale patch record\n");
+
+    const second = await installLocalRuntime({
+      artifactPath,
+      target,
+      binRootDir: binRoot,
+      operations: {
+        ...fakeLocalOperations(target, {
+          nonce: "local-stale-patch-second",
+          extractCalls,
+        }),
+        applyPatches,
+      },
+    });
+
+    assertEquals(second.reused, false);
+    assertEquals(extractCalls.count, 2);
+    assertEquals(patchApplications, 2);
+    assertEquals(await Deno.readTextFile(recordedPatchPath), expectedPatch);
   } finally {
     await Deno.remove(root, { recursive: true });
   }
@@ -2451,6 +2569,48 @@ Deno.test("local Runtime rejects executables with a mismatched architecture", as
     );
     await assertRejects(() =>
       Deno.stat(path.join(root, ".runtime-local-staging-local-wrong-arch"))
+    );
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("local Runtime rejects a truncated ELF header without replacing the existing install", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const target: NativeRuntimeTarget = {
+      platform: "linux",
+      architecture: "x86_64",
+    };
+    const artifactPath = await writeLocalArtifact(root);
+    const binRoot = path.join(root, "bin");
+    await Deno.mkdir(path.join(binRoot, "floorp"), { recursive: true });
+    await Deno.writeTextFile(
+      path.join(binRoot, "floorp", "old.txt"),
+      "old-runtime",
+    );
+
+    await assertRejects(
+      () =>
+        installLocalRuntime({
+          artifactPath,
+          target,
+          binRootDir: binRoot,
+          operations: fakeLocalOperations(target, {
+            nonce: "local-truncated-elf",
+            truncatedElf: true,
+          }),
+        }),
+      Error,
+      "not an ELF binary",
+    );
+
+    assertEquals(
+      await Deno.readTextFile(path.join(binRoot, "floorp", "old.txt")),
+      "old-runtime",
+    );
+    await assertRejects(() =>
+      Deno.stat(path.join(root, ".runtime-local-staging-local-truncated-elf"))
     );
   } finally {
     await Deno.remove(root, { recursive: true });
@@ -3036,10 +3196,7 @@ Deno.test("local Runtime macOS install commits the final app plist paths", async
 
     const layout = runtimeLayoutFor(binRoot, localSyntheticArtifact(target));
     const version = await Deno.readTextFile(layout.legacyVersionFile);
-    assert(
-      version.includes("000"),
-      `expected macOS version marker "000", got ${version}`,
-    );
+    assertEquals(version, "000");
 
     const infoPlistPath = path.join(
       path.dirname(path.dirname(layout.applicationIni)),
