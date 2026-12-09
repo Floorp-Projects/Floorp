@@ -14,12 +14,15 @@ import type {
   FeaturePackageDownloadRequest,
   FeaturePackageDownloadVerifierCode,
   PreparedRequest,
+  TestFeatureDistributionRequest,
 } from "./FeaturePackageDownload.types.ts";
 import type { FeaturePackagePolicy, VerifiedFeaturePackage } from "./types.ts";
 
 const MAX_IN_FLIGHT = 4;
 const DEADLINE_MS = 20_000;
 const MAX_EMPTY_READS = 16;
+const MAX_MANIFEST_BYTES = 4_096;
+const DISTRIBUTION_DOMAIN = "floorp-feature-distribution:v1\n";
 const ALLOWED_RESPONSE_TYPES = new Set(["basic", "cors"]);
 const FIXED_ABORT_REASON = "feature package acquisition stopped";
 const HASH_PATTERN = /^[0-9a-f]{64}$/;
@@ -40,6 +43,7 @@ const ERROR_MESSAGES: Record<FeaturePackageDownloadErrorCode, string> = {
   "unacceptable-response": "Package download response is unacceptable.",
   "size-limit": "Package download exceeds the allowed size.",
   "package-rejected": "Downloaded package was rejected.",
+  "manifest-rejected": "Downloaded distribution manifest was rejected.",
   "expected-package-mismatch": "Downloaded package identity does not match.",
   "unsupported-platform": "Required package download support is unavailable.",
   "cleanup-unproven": "Package download cleanup could not be established.",
@@ -111,7 +115,6 @@ function makeContext(): DownloadContext {
     bodyCancelStarted: false,
     cancelPromises: [],
     fetchPromise: null,
-    verifyPromise: null,
     contentLength: null,
     cleanupFailure: false,
     cleanupPending: false,
@@ -186,7 +189,23 @@ function snapshotRequest(input: unknown): PreparedRequest {
     throw downloadError("invalid-policy");
   }
 
-  if (origin.length === 0 || origin.length > 2_048) {
+  snapshotOrigin(origin);
+  const signal = snapshotSignal(callerSignal);
+  return {
+    url:
+      `${origin}/floorp-feature-packages/v1/${policy.featureId}/${packageSha256}.json`,
+    maxBytes: FEATURE_PACKAGE_MAX_BYTES,
+    kind: "package",
+    policy,
+    packageSha256,
+    ...(signal ? { callerSignal: signal } : {}),
+  };
+}
+
+function snapshotOrigin(origin: string): URL {
+  if (
+    typeof origin !== "string" || origin.length === 0 || origin.length > 2_048
+  ) {
     throw downloadError("invalid-endpoint");
   }
   let parsedOrigin: URL;
@@ -199,8 +218,10 @@ function snapshotRequest(input: unknown): PreparedRequest {
     parsedOrigin.protocol !== "https:" || parsedOrigin.origin !== origin ||
     parsedOrigin.username !== "" || parsedOrigin.password !== ""
   ) throw downloadError("invalid-endpoint");
+  return parsedOrigin;
+}
 
-  let callerAbortSignal: AbortSignal | undefined;
+function snapshotSignal(callerSignal: unknown): AbortSignal | undefined {
   if (callerSignal !== undefined) {
     if (typeof nativeAbortedGetter !== "function") {
       throw downloadError("unsupported-platform");
@@ -212,19 +233,74 @@ function snapshotRequest(input: unknown): PreparedRequest {
         [],
       ) as unknown;
       if (typeof aborted !== "boolean") throw downloadError("invalid-request");
-      callerAbortSignal = callerSignal as AbortSignal;
+      return callerSignal as AbortSignal;
     } catch {
       throw downloadError("invalid-request");
     }
   }
+  return undefined;
+}
 
-  return {
-    url:
-      `${origin}/floorp-feature-packages/v1/${policy.featureId}/${packageSha256}.json`,
-    packageSha256,
-    policy,
-    ...(callerAbortSignal ? { callerSignal: callerAbortSignal } : {}),
-  };
+function decodeCanonicalBase64Url(value: unknown, bytes: number) {
+  if (
+    typeof value !== "string" || value.length !== Math.ceil(bytes * 4 / 3) ||
+    !/^[A-Za-z0-9_-]+$/.test(value)
+  ) return null;
+  const raw = atob(value.replaceAll("-", "+").replaceAll("_", "/"));
+  const canonical = btoa(raw).replaceAll("+", "-").replaceAll("/", "_").replace(
+    /=+$/,
+    "",
+  );
+  return raw.length === bytes && canonical === value
+    ? Uint8Array.from(raw, (character) => character.charCodeAt(0))
+    : null;
+}
+
+async function verifyDistributionSelection(
+  bytes: Uint8Array,
+  expectedFeatureId: string,
+  key: Uint8Array<ArrayBuffer>,
+): Promise<string> {
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+      .decode(bytes);
+    const parsed: unknown = JSON.parse(text);
+    if (isRecord(parsed)) {
+      const { featureId, packageSha256, signature } = parsed;
+      if (
+        featureId === expectedFeatureId && typeof packageSha256 === "string" &&
+        HASH_PATTERN.test(packageSha256) &&
+        text === JSON.stringify({ featureId, packageSha256, signature })
+      ) {
+        const signatureBytes = decodeCanonicalBase64Url(signature, 64);
+        if (signatureBytes) {
+          const publicKey = await crypto.subtle.importKey(
+            "raw",
+            key,
+            "Ed25519",
+            false,
+            ["verify"],
+          );
+          const message = new TextEncoder().encode(
+            DISTRIBUTION_DOMAIN + JSON.stringify({ featureId, packageSha256 }),
+          );
+          if (
+            await crypto.subtle.verify(
+              "Ed25519",
+              publicKey,
+              signatureBytes,
+              message,
+            )
+          ) {
+            return packageSha256;
+          }
+        }
+      }
+    }
+  } catch {
+    throw downloadError("manifest-rejected");
+  }
+  throw downloadError("manifest-rejected");
 }
 
 function readSignalAborted(signal: AbortSignal): boolean | null {
@@ -284,13 +360,55 @@ export class FeaturePackageDownloader {
   downloadFeaturePackageBytes(
     request: FeaturePackageDownloadRequest,
   ): Promise<Uint8Array> {
+    return this.#download(() => snapshotRequest(request));
+  }
+
+  downloadTestDistributedPackage(
+    request: TestFeatureDistributionRequest,
+  ): Promise<Uint8Array> {
+    return this.#download(() => {
+      const { origin, distributionPublicKey, policy: inputPolicy, signal } =
+        request;
+      if (snapshotOrigin(origin).hostname !== "127.0.0.1") {
+        throw downloadError("invalid-endpoint");
+      }
+      const callerSignal = snapshotSignal(signal);
+      const key = decodeCanonicalBase64Url(distributionPublicKey, 32);
+      let policy: FeaturePackagePolicy;
+      try {
+        policy = snapshotFeaturePackagePolicy(inputPolicy);
+      } catch {
+        throw downloadError("invalid-policy");
+      }
+      if (
+        !key ||
+        policy.trustedKeys.some(({ publicKey }) =>
+          publicKey === distributionPublicKey
+        )
+      ) {
+        throw downloadError("invalid-policy");
+      }
+      return {
+        kind: "manifest",
+        url:
+          `${origin}/floorp-feature-packages/v1/${policy.featureId}/manifest.json`,
+        maxBytes: MAX_MANIFEST_BYTES,
+        callerSignal,
+        origin,
+        key,
+        policy,
+      };
+    });
+  }
+
+  #download(prepare: () => PreparedRequest): Promise<Uint8Array> {
     if (this.#contexts.size >= MAX_IN_FLIGHT) {
       return Promise.reject(downloadError("busy"));
     }
     const context = makeContext();
     this.#contexts.add(context);
     try {
-      context.prepared = snapshotRequest(request);
+      context.prepared = prepare();
       if (
         typeof nativeAbortSignalAny !== "function" ||
         typeof nativeAddEventListener !== "function" ||
@@ -620,10 +738,13 @@ export class FeaturePackageDownloader {
     }
   }
 
-  async #readBody(context: DownloadContext): Promise<Uint8Array | null> {
+  async #readBody(
+    context: DownloadContext,
+    maxBytes: number,
+  ): Promise<Uint8Array | null> {
     const reader = context.reader;
     if (!reader) return null;
-    const storage = new Uint8Array(FEATURE_PACKAGE_MAX_BYTES);
+    const storage = new Uint8Array(maxBytes);
     let length = 0;
     let emptyReads = 0;
     for (;;) {
@@ -669,7 +790,7 @@ export class FeaturePackageDownloader {
         continue;
       }
       emptyReads = 0;
-      if (length + chunkLength > FEATURE_PACKAGE_MAX_BYTES) {
+      if (length + chunkLength > maxBytes) {
         this.#terminate(context, "size-limit");
         return null;
       }
@@ -695,94 +816,143 @@ export class FeaturePackageDownloader {
     return downloadError("package-rejected");
   }
 
+  async #fetchBytes(context: DownloadContext): Promise<Uint8Array | undefined> {
+    if (!this.#checkBoundary(context)) return;
+    const prepared = context.prepared;
+    const controller = context.controller;
+    if (!prepared || !controller) {
+      this.#terminate(context, "unsupported-platform");
+      return;
+    }
+    let fetchPromise: Promise<Response>;
+    try {
+      fetchPromise = this.#platform.fetch(prepared.url, {
+        method: "GET",
+        credentials: "omit",
+        redirect: "error",
+        referrerPolicy: "no-referrer",
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      context.fetchPromise = fetchPromise;
+    } catch {
+      this.#terminate(context, "network-failure");
+      return;
+    }
+    let response: Response;
+    try {
+      response = await fetchPromise;
+    } catch {
+      context.fetchPromise = null;
+      if (!context.terminalError) this.#terminate(context, "network-failure");
+      return;
+    }
+    context.fetchPromise = null;
+    this.#attachResponseBody(context, response);
+    if (context.terminalError) {
+      this.#requestCancellation(context);
+      return;
+    }
+    if (!this.#checkBoundary(context)) return;
+    const contentLength = this.#readResponseHeaders(context, response);
+    if (contentLength === false) {
+      this.#terminate(context, "unacceptable-response");
+      return;
+    }
+    if (contentLength !== null && contentLength > prepared.maxBytes) {
+      this.#terminate(context, "size-limit");
+      return;
+    }
+    context.contentLength = contentLength;
+    if (!context.reader) {
+      this.#terminate(context, "unacceptable-response");
+      return;
+    }
+    if (!this.#checkBoundary(context)) return;
+    context.reading = true;
+    this.#reading++;
+    let packageBytes: Uint8Array | null;
+    try {
+      packageBytes = await this.#readBody(context, prepared.maxBytes);
+    } finally {
+      context.reading = false;
+      this.#reading--;
+    }
+    if (
+      !packageBytes || context.terminalError || !this.#checkBoundary(context)
+    ) return;
+    return packageBytes;
+  }
+
   async #run(context: DownloadContext): Promise<void> {
     let successfulBytes: Uint8Array | null = null;
     try {
-      if (!this.#checkBoundary(context)) return;
       const prepared = context.prepared;
-      const controller = context.controller;
-      if (!prepared || !controller) {
-        this.#terminate(context, "unsupported-platform");
-        return;
+      if (!prepared) return;
+      let bytes = await this.#fetchBytes(context);
+      if (!bytes || !this.#checkBoundary(context)) return;
+      let packageSha256: string;
+      if (prepared.kind === "manifest") {
+        await this.#cleanupResponse(context);
+        if (context.cleanupFailure || !this.#checkBoundary(context)) return;
+        context.verifying = true;
+        this.#verifying++;
+        try {
+          packageSha256 = await verifyDistributionSelection(
+            bytes,
+            prepared.policy.featureId,
+            prepared.key,
+          );
+        } catch {
+          this.#terminate(context, "manifest-rejected");
+          return;
+        } finally {
+          context.verifying = false;
+          this.#verifying--;
+        }
+        if (!this.#checkBoundary(context)) return;
+        context.prepared = {
+          kind: "package",
+          url:
+            `${prepared.origin}/floorp-feature-packages/v1/${prepared.policy.featureId}/${packageSha256}.json`,
+          maxBytes: FEATURE_PACKAGE_MAX_BYTES,
+          policy: prepared.policy,
+          packageSha256,
+        };
+        bytes = await this.#fetchBytes(context);
+        if (!bytes || !this.#checkBoundary(context)) return;
+      } else {
+        packageSha256 = prepared.packageSha256;
       }
-      let fetchPromise: Promise<Response>;
-      try {
-        fetchPromise = this.#platform.fetch(prepared.url, {
-          method: "GET",
-          credentials: "omit",
-          redirect: "error",
-          referrerPolicy: "no-referrer",
-          cache: "no-store",
-          signal: controller.signal,
-        });
-        context.fetchPromise = fetchPromise;
-      } catch {
-        this.#terminate(context, "network-failure");
-        return;
-      }
-      let response: Response;
-      try {
-        response = await fetchPromise;
-      } catch {
-        context.fetchPromise = null;
-        if (!context.terminalError) this.#terminate(context, "network-failure");
-        return;
-      }
-      context.fetchPromise = null;
-      this.#attachResponseBody(context, response);
-      if (context.terminalError) {
-        this.#requestCancellation(context);
-        return;
-      }
-      if (!this.#checkBoundary(context)) return;
-      const contentLength = this.#readResponseHeaders(context, response);
-      if (contentLength === false) {
-        this.#terminate(context, "unacceptable-response");
-        return;
-      }
-      context.contentLength = contentLength;
-      if (!context.reader) {
-        this.#terminate(context, "unacceptable-response");
-        return;
-      }
-      if (!this.#checkBoundary(context)) return;
-      context.reading = true;
-      this.#reading++;
-      let packageBytes: Uint8Array | null;
-      try {
-        packageBytes = await this.#readBody(context);
-      } finally {
-        context.reading = false;
-        this.#reading--;
-      }
-      if (
-        !packageBytes || context.terminalError || !this.#checkBoundary(context)
-      ) return;
       context.verifying = true;
       this.#verifying++;
       let verified: VerifiedFeaturePackage;
       try {
-        const verification = verifySignedFeaturePackage(
-          packageBytes,
-          prepared.policy,
-        );
-        context.verifyPromise = verification;
-        verified = await verification;
+        if (prepared.kind === "manifest") {
+          const hash = new Uint8Array(
+            await crypto.subtle.digest("SHA-256", bytes.slice()),
+          );
+          if (!this.#checkBoundary(context)) return;
+          if (hash.toHex() !== packageSha256) {
+            this.#terminate(context, "expected-package-mismatch");
+            return;
+          }
+        }
+        verified = await verifySignedFeaturePackage(bytes, prepared.policy);
       } catch (error: unknown) {
         const failure = this.#verifierFailure(error);
         this.#terminate(context, failure.code, failure.verifierCode);
         return;
       } finally {
-        context.verifyPromise = null;
         context.verifying = false;
         this.#verifying--;
       }
       if (!this.#checkBoundary(context)) return;
-      if (verified.packageSha256 !== prepared.packageSha256) {
+      if (verified.packageSha256 !== packageSha256) {
         this.#terminate(context, "expected-package-mismatch");
         return;
       }
-      successfulBytes = packageBytes.slice();
+      successfulBytes = bytes;
     } catch {
       if (!context.terminalError) this.#terminate(context, "network-failure");
     } finally {
@@ -806,10 +976,7 @@ export class FeaturePackageDownloader {
     }
   }
 
-  async #finish(
-    context: DownloadContext,
-    successfulBytes: Uint8Array | null,
-  ): Promise<void> {
+  async #cleanupResponse(context: DownloadContext): Promise<void> {
     context.cleanupPending = true;
     this.#cleanupPending++;
     try {
@@ -839,8 +1006,18 @@ export class FeaturePackageDownloader {
     } finally {
       context.cleanupPending = false;
       this.#cleanupPending--;
+      context.body = null;
+      context.reader = null;
+      context.readerClosed = null;
+      context.readerDone = false;
     }
+  }
 
+  async #finish(
+    context: DownloadContext,
+    successfulBytes: Uint8Array | null,
+  ): Promise<void> {
+    await this.#cleanupResponse(context);
     if (context.cleanupFailure) {
       this.#disposeMonitoring(context);
       this.#block(context);

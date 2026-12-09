@@ -49,7 +49,34 @@ export type AppMenuAcknowledgement = "rendered" | "deferred" | null;
 export type AppMenuRemovalReason = "replacement" | "remove";
 export type AppMenuFallbackReason =
   | "verification-failed"
+  | "distribution-unavailable"
   | "recovery-unavailable";
+
+export function createHubPanelMenuSignedFallback(owner: symbol) {
+  const registry = getSharedAppMenuRegistry();
+  let candidateFallback: AppMenuFallbackReason | null = null;
+  return {
+    sync(state: {
+      healthy: boolean;
+      recoveryUnavailable: boolean;
+      candidateFailure: "rejected" | "unavailable" | null;
+    }): void {
+      if (state.healthy) candidateFallback = null;
+      else if (state.candidateFailure === "rejected") {
+        candidateFallback = "verification-failed";
+      } else if (state.candidateFailure === "unavailable") {
+        candidateFallback = "distribution-unavailable";
+      }
+      registry.setFallback(
+        owner,
+        state.recoveryUnavailable ? "recovery-unavailable" : candidateFallback,
+      );
+    },
+    close(): void {
+      registry.setFallback(owner, null);
+    },
+  };
+}
 
 export interface AppMenuAdapter {
   render(request: AppMenuRenderRequest): AppMenuAcknowledgement;

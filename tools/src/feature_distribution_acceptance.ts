@@ -1,0 +1,753 @@
+// SPDX-License-Identifier: MPL-2.0
+
+import { assert, assertEquals } from "@std/assert";
+import { encodeBase64Url, encodeHex } from "@std/encoding";
+import { join } from "@std/path";
+import { signFeaturePackage } from "../../browser-features/modules/modules/feature-host/package/FeaturePackageVerifier.ts";
+import type { FeaturePackagePolicy } from "../../browser-features/modules/modules/feature-host/package/types.ts";
+import { BACK_BUTTON_VISIBILITY_DEFINITION as back } from "../../browser-features/packages/back-button-visibility/catalog.ts";
+import { HUB_PANEL_MENU_DEFINITION as hub } from "../../browser-features/packages/hub-panel-menu/catalog.ts";
+import { sleep } from "./async_utils.ts";
+import { MarionetteClient } from "./browser_connector.ts";
+import { PROJECT_ROOT } from "./defines.ts";
+import {
+  run as startDevServers,
+  stop as stopDevServers,
+} from "./dev_server.ts";
+import { reservePort } from "./hotfix_process_recovery.ts";
+import { resolveAutoDevPortOffset } from "./port_offset.ts";
+import { installHubPanelMenuM3ePublicCa } from "./hub_panel_menu_m3e_fixture.ts";
+import { startM3dPackageHttpsFixture } from "./m3d_package_https_fixture.ts";
+
+const binary = join(PROJECT_ROOT, "_dist", "bin", "floorp", "floorp");
+const encoder = new TextEncoder();
+const keyId = "distribution-acceptance-package";
+type Binding = Pick<
+  FeaturePackagePolicy,
+  "hostSchema" | "hostBuildId" | "runtimeBuildId"
+>;
+type Candidate = {
+  featureId: string;
+  version: string;
+  sourceSha256: string;
+  packageSha256: string;
+};
+
+async function sha256(bytes: Uint8Array): Promise<string> {
+  return encodeHex(await crypto.subtle.digest("SHA-256", bytes.slice()));
+}
+
+function newKey(): Promise<CryptoKeyPair> {
+  return crypto.subtle.generateKey("Ed25519", false, [
+    "sign",
+    "verify",
+  ]) as Promise<CryptoKeyPair>;
+}
+
+async function publicKey(key: CryptoKeyPair): Promise<string> {
+  return encodeBase64Url(await crypto.subtle.exportKey("raw", key.publicKey));
+}
+
+async function manifest(
+  candidate: Candidate,
+  key: CryptoKeyPair,
+): Promise<Uint8Array> {
+  const selection = {
+    featureId: candidate.featureId,
+    packageSha256: candidate.packageSha256,
+  };
+  const signature = encodeBase64Url(
+    await crypto.subtle.sign(
+      "Ed25519",
+      key.privateKey,
+      encoder.encode(
+        `floorp-feature-distribution:v1\n${JSON.stringify(selection)}`,
+      ),
+    ),
+  );
+  return encoder.encode(JSON.stringify({ ...selection, signature }));
+}
+
+const chromeHelpers = `
+  const root = "resource://noraneko/modules/feature-host/";
+  const { M0FeatureHost, m0SignedPolicyBindingForTests, m0PayloadEvaluationsForTests } =
+    ChromeUtils.importESModule(root + "FeatureHost.sys.mjs");
+  const signed = ChromeUtils.importESModule(root + "M3cSignedExecution.sys.mjs");
+  const { setTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+  const win = Services.wm.getMostRecentWindow("navigator:browser");
+  const g = win.gBrowser;
+  const state = win.__floorpDistributionQA ??= { hosts: Object.create(null) };
+  const principal = Services.scriptSecurityManager.getSystemPrincipal();
+  function check(value, label) { if (!value) throw new Error(label); }
+  async function wait(label, probe, timeout = 12000) {
+    const end = Date.now() + timeout;
+    while (Date.now() < end) {
+      const result = probe();
+      if (result) return result;
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    throw new Error(label + " timed out");
+  }
+  async function openHost(id, policy, reopen) {
+    const open = reopen ? signed.reopenSignedFeatureHostForTests : signed.createSignedFeatureHostForTests;
+    state.hosts[policy.featureId] = await open(id, policy.featureId, true, { trustKind: "core-system-principal", policy });
+  }
+  async function operate(featureId, action, digest) {
+    const host = state.hosts[featureId];
+    const result = await host[action](Services.uuid.generateUUID().toString().slice(1,-1), host.diagnostics().revision, digest);
+    check(result.status === "succeeded", action + ": " + JSON.stringify(result));
+    if (digest) check(host.diagnostics().selectedPackageSha256 === digest, action + " selected the requested package");
+  }
+  async function checkHub(expectedFallback) {
+    const menu = win.document.getElementById("appMenu-popup");
+    win.document.getElementById("PanelUI-menu-button").click();
+    await wait("HUB application menu opened", () => menu.state === "open");
+    const button = await wait("one enabled HUB item (fallback=" + expectedFallback + ")", () => {
+      const nodes = win.document.querySelectorAll("#appMenu-floorp-hub-button");
+      return nodes.length === 1 && !nodes[0].disabled &&
+        nodes[0].getAttribute("data-floorp-feature-host-fallback") === expectedFallback && nodes[0];
+    });
+    const previous = g.selectedTab;
+    const existing = new Set(g.tabs);
+    const opened = [];
+    const onTabOpen = event => opened.push(event.target);
+    const home = uri => uri === "about:hub" || uri === "about:hub#/overview/home";
+    g.tabContainer.addEventListener("TabOpen", onTabOpen);
+    try {
+      button.click();
+      const tab = await wait("HUB click opened a new tab", () => opened[0]);
+      await wait("new HUB tab selected and its document loaded", () => {
+        const browser = tab.linkedBrowser;
+        return g.selectedTab === tab && home(browser.currentURI.spec) &&
+          home(browser.browsingContext.currentWindowGlobal?.documentURI?.spec) &&
+          !browser.webProgress.isLoadingDocument;
+      });
+      menu.hidePopup();
+      await wait("HUB application menu closed", () => menu.state === "closed");
+      check(opened.length === 1 && !existing.has(tab) &&
+        [...g.tabs].filter(candidate => !existing.has(candidate)).length === 1,
+        "HUB click must open exactly one new tab; TabOpen count=" + opened.length);
+    } finally {
+      g.tabContainer.removeEventListener("TabOpen", onTabOpen);
+      if (menu.state !== "closed") menu.hidePopup();
+      for (const tab of [...g.tabs]) if (!existing.has(tab)) g.removeTab(tab, { animate: false });
+      g.selectedTab = previous;
+    }
+  }
+  async function checkHubDisabled() {
+    const { getSharedAppMenuRegistry } = ChromeUtils.importESModule(root + "AppMenuRegistry.sys.mjs");
+    const registry = getSharedAppMenuRegistry().diagnosticsForTests;
+    check(!registry.published && !registry.staged && !registry.enabled, "disabled HUB left a signed registration");
+    const menu = win.document.getElementById("appMenu-popup");
+    win.document.getElementById("PanelUI-menu-button").click();
+    try {
+      await wait("application menu opened after disabling HUB", () => menu.state === "open");
+      check(!win.document.getElementById("appMenu-floorp-hub-button"), "disabled HUB left a menu button");
+    } finally {
+      menu.hidePopup();
+      await wait("application menu closed after disabling HUB", () => menu.state === "closed");
+    }
+  }
+  async function prepareBack() {
+    const pref = "floorp.design.configs";
+    await wait("Back configuration", () => Services.prefs.prefHasUserValue(pref));
+    const config = JSON.parse(Services.prefs.getStringPref(pref));
+    config.globalConfigs = {...config.globalConfigs, userInterface: "proton"};
+    config.uiCustomization ??= {};
+    config.uiCustomization.chromeExtras = {...config.uiCustomization.chromeExtras, autohideBackButton: true};
+    config.uiCustomization.special = {...config.uiCustomization.special, hideForwardBackwardButton: false};
+    Services.prefs.setStringPref(pref, JSON.stringify(config));
+    state.backFirst = "data:text/html,featurehost-distribution-first";
+    state.backSecond = "data:text/html,featurehost-distribution-second";
+    state.backTab = g.addTab(state.backFirst, { triggeringPrincipal: principal });
+    g.selectedTab = state.backTab;
+    const pinned = await M0FeatureHost.openBackButtonVisibility();
+    const closed = await pinned.shutdown();
+    check(!closed.timedOut && !closed.errors.length, "pinned Back host stopped for manual acceptance");
+  }
+  async function checkBack(hidden, second = false) {
+    g.selectedTab = state.backTab;
+    const button = win.document.getElementById("back-button");
+    await wait("Back button (hidden=" + hidden + ", second=" + second + ")", () => {
+      const css = win.getComputedStyle(button);
+      return state.backTab.linkedBrowser.currentURI.spec === (second ? state.backSecond : state.backFirst) &&
+        (button.getAttribute("disabled") === "true") === !second &&
+        (hidden ? Number(css.opacity) === 0 && css.pointerEvents === "none" :
+          Number(css.opacity) > 0 && css.display !== "none" && button.getBoundingClientRect().width > 0);
+    });
+  }
+`;
+
+async function browser<T>(
+  client: MarionetteClient,
+  script: string,
+  ...args: unknown[]
+): Promise<T> {
+  const response = await client.sendWithTimeout(
+    "WebDriver:ExecuteAsyncScript",
+    {
+      script:
+        `const done = arguments[arguments.length - 1]; const args = Array.from(arguments).slice(0, -1);
+      (async () => { ${chromeHelpers}\n${script} })().then(value => done({ value }), error => done({ error: String(error) }));`,
+      args,
+    },
+    40_000,
+  );
+  if (response?.value?.error || !response?.value) {
+    throw new Error(response?.value?.error ?? "missing browser result");
+  }
+  return response.value.value as T;
+}
+
+async function qa(args: string[]): Promise<Record<string, unknown>> {
+  const result = await new Deno.Command(Deno.execPath(), {
+    args: ["run", "-A", ".agents/qa/tools/qa-drive.ts", ...args],
+    cwd: PROJECT_ROOT,
+    stdout: "piped",
+    stderr: "inherit",
+  }).output();
+  if (!result.success) throw new Error(`qa-drive ${args[0]} failed`);
+  return JSON.parse(new TextDecoder().decode(result.stdout));
+}
+
+async function withBrowser(
+  pendingStops: Set<string>,
+  profile: string,
+  run: (client: MarionetteClient) => Promise<void>,
+): Promise<void> {
+  const port = reservePort();
+  pendingStops.add(profile);
+  let completed = false;
+  try {
+    const launch = await qa([
+      "launch",
+      "--binary",
+      binary,
+      "--profile",
+      profile,
+      "--marionette-port",
+      String(port),
+      "--system-access",
+      "--no-os-server",
+      "--pref",
+      "nora.dev.allow_http_loader=true",
+      "--pref",
+      "security.chrome_baseline_csp.enabled=false",
+      "--pref",
+      "nora.dev.hub_menu_feature=true",
+      "--pref",
+      "nora.dev.hub_menu_manual_host=true",
+      "--pref",
+      "nora.dev.back_button_visibility_feature=true",
+    ]);
+    assert(
+      launch.launched === true && launch.marionetteListening === true &&
+        launch.marionettePort === port && launch.profile === profile,
+      "owned browser did not report Marionette readiness",
+    );
+    const client = await MarionetteClient.connect(port);
+    try {
+      await client.setContext("chrome");
+      const ownsProfile = await client.executeScript(
+        'return Services.dirsvc.get("ProfD", Ci.nsIFile).path === arguments[0];',
+        [profile],
+      );
+      assert(
+        ownsProfile === true,
+        "Marionette profile did not match the launch",
+      );
+      await browser(
+        client,
+        `const pref = name => Services.prefs.getStringPref("nora.startup." + name, "");
+        try {
+          await wait("Floorp dev loader and configuration", () => {
+            check(!pref("error"), "Floorp startup: " + pref("error"));
+            return win.gBrowserInit?.delayedStartupFinished && pref("mode") === "dev" &&
+              pref("loader") === "loaded" && Services.prefs.prefHasUserValue("floorp.design.configs");
+          }, 20000);
+        } catch (error) {
+          const messages = Services.console.getMessageArray().map(message => message.errorMessage ?? message.message)
+            .filter(message => /loader|noraneko|localhost/i.test(message)).slice(-6);
+          throw new Error(error.message + "; mode=" + pref("mode") + "; loader=" + pref("loader") +
+            "; delayed startup=" + win.gBrowserInit?.delayedStartupFinished +
+            "; config=" + Services.prefs.prefHasUserValue("floorp.design.configs") + "; " + messages.join(" | "));
+        }`,
+      );
+      await run(client);
+      await browser(
+        client,
+        `for (const host of Object.values(state.hosts)) {
+        await host.close(); check(host.cleanupDiagnosticsForTests().proven, "signed host cleanup");
+      }`,
+      );
+    } finally {
+      await client.close();
+    }
+    completed = true;
+  } finally {
+    await stopBrowser(profile, pendingStops).catch((error: unknown) => {
+      if (completed) throw error;
+      console.error(error);
+    });
+  }
+}
+
+async function stopBrowser(
+  profile: string,
+  pendingStops: Set<string>,
+): Promise<void> {
+  const stopped = await qa(["stop", "--profile", profile]);
+  assert(
+    stopped.profile === profile &&
+      (stopped.alreadyExited === true || stopped.stopped === true),
+    "could not prove owned browser exit",
+  );
+  pendingStops.delete(profile);
+  assert(stopped.sigkill !== true, "owned browser did not stop cleanly");
+}
+
+async function main(): Promise<void> {
+  if (Deno.build.os !== "linux") throw new Error("Linux is required");
+  const productionModules = Deno.args[0] === "--production-modules";
+  const directory = await Deno.realPath(
+    await Deno.makeTempDir({
+      prefix: "floorp-distribution-qa-",
+    }),
+  );
+  const pendingStops = new Set<string>();
+  const runBrowser = withBrowser.bind(null, pendingStops);
+  const profile = join(directory, "profile");
+  const testId = crypto.randomUUID();
+  const packages = new Map<string, Uint8Array>();
+  const [packageKey, distributionKey, otherKey] = await Promise.all([
+    newKey(),
+    newKey(),
+    newKey(),
+  ]);
+  const distributionPublicKey = await publicKey(distributionKey);
+  const trustedKeys = [{ keyId, publicKey: await publicKey(packageKey) }];
+  let fixture:
+    | Awaited<ReturnType<typeof startM3dPackageHttpsFixture>>
+    | undefined;
+  try {
+    assertEquals(
+      await resolveAutoDevPortOffset(),
+      0,
+      "the dev build requires free default Vite ports",
+    );
+    await startDevServers(console.log);
+    await Deno.mkdir(profile, { mode: 0o700 });
+    // Bootstrap obtains the real browser binding before signing and installing the test CA.
+    let binding!: Binding;
+    await runBrowser(join(directory, "binding-profile"), async (client) => {
+      binding = await browser<Binding>(
+        client,
+        "return m0SignedPolicyBindingForTests();",
+      );
+    });
+    const createPolicy = (
+      featureId: string,
+      capability: string,
+    ): FeaturePackagePolicy => ({
+      hostSchema: binding.hostSchema,
+      hostBuildId: binding.hostBuildId,
+      runtimeBuildId: binding.runtimeBuildId,
+      featureId,
+      allowedCapabilities: [capability],
+      minimumReleaseSequence: 1,
+      trustedKeys,
+    });
+    const hubPolicy = createPolicy(hub.featureId, "app-menu");
+    const backPolicy = createPolicy(back.featureId, back.featureId);
+    const sign = async (
+      policy: FeaturePackagePolicy,
+      item: { version: string; source: string; digest: string },
+      sequence: number,
+      control?:
+        | "invalid-signature"
+        | "runtime-incompatible"
+        | "capability-denied",
+    ): Promise<Candidate> => {
+      const bytes = await signFeaturePackage(
+        {
+          featureId: policy.featureId,
+          version: item.version,
+          releaseSequence: sequence,
+          compatibility: {
+            hostSchema: policy.hostSchema,
+            hostBuildId: policy.hostBuildId,
+            runtimeBuildIds: [
+              control === "runtime-incompatible"
+                ? "19000101000000"
+                : policy.runtimeBuildId,
+            ],
+            capabilities: control === "capability-denied"
+              ? [back.featureId]
+              : policy.allowedCapabilities,
+          },
+        },
+        item.source,
+        keyId,
+        (control === "invalid-signature" ? otherKey : packageKey).privateKey,
+      );
+      const packageSha256 = await sha256(bytes);
+      packages.set(packageSha256, bytes);
+      return {
+        featureId: policy.featureId,
+        version: item.version,
+        sourceSha256: item.digest,
+        packageSha256,
+      };
+    };
+    const hubV1 = await sign(hubPolicy, hub.fixtures["hub-menu-v1"], 1);
+    const hubV2 = await sign(hubPolicy, hub.fixtures["hub-menu-v2"], 2);
+    const backV1 = await sign(backPolicy, back.fixtures.v1, 1);
+    const backV2 = await sign(backPolicy, back.fixtures.v2, 2);
+    const controls = [
+      "invalid-signature",
+      "runtime-incompatible",
+      "capability-denied",
+    ] as const;
+    const rejected = await Promise.all(
+      controls.map((control) =>
+        sign(hubPolicy, hub.fixtures["hub-menu-v1"], 3, control)
+      ),
+    );
+    const source = fixture = await startM3dPackageHttpsFixture(packages);
+    await installHubPanelMenuM3ePublicCa(
+      profile,
+      source.caCertificatePem,
+      directory,
+    );
+
+    const acquire = async (
+      client: MarionetteClient,
+      candidate: Candidate,
+      error?: string,
+      verifierCode?: string,
+    ): Promise<void> => {
+      source.setManifest(
+        candidate.featureId,
+        await manifest(
+          candidate,
+          error === "manifest-rejected" ? otherKey : distributionKey,
+        ),
+      );
+      if (error === "expected-package-mismatch") {
+        source.setMode("wrong-package");
+      }
+      if (error === "unacceptable-response") source.setMode("status-rejected");
+      const since = source.snapshot().observations.length;
+      await browser(
+        client,
+        `
+        const [target, origin, publicKey, expected, verifierCode] = args;
+        const host = state.hosts[target.featureId];
+        const before = JSON.stringify(host.diagnostics());
+        const catalog = JSON.stringify(host.metadata());
+        const evals = m0PayloadEvaluationsForTests();
+        let result, failure;
+        try { result = await host.acquireFromTestDistribution(origin, publicKey); } catch (error) { failure = error; }
+        check(JSON.stringify(host.diagnostics()) === before, "acquisition changed lifecycle selection");
+        check(m0PayloadEvaluationsForTests() === evals, "acquisition evaluated package source");
+        if (expected) {
+          check(failure?.code === expected && (verifierCode === null || failure.verifierCode === verifierCode),
+            "expected " + expected + "/" + verifierCode + ", got " + failure + "/" + failure?.verifierCode);
+          check(JSON.stringify(host.metadata()) === catalog, "failed acquisition changed catalog");
+        } else {
+          check(result && result.packageSha256 === target.packageSha256 && result.sourceSha256 === target.sourceSha256 &&
+            result.version === target.version, "verified authored package metadata: " + failure);
+        }
+      `,
+        candidate,
+        source.trustedOrigin,
+        distributionPublicKey,
+        error ?? null,
+        verifierCode ?? null,
+      );
+      const route = `/floorp-feature-packages/v1/${candidate.featureId}/`;
+      const requests = source.snapshot().observations.slice(since);
+      assertEquals(
+        requests.map((request) => request.routePath),
+        error === "manifest-rejected" ? [`${route}manifest.json`] : [
+          `${route}manifest.json`,
+          `${route}${candidate.packageSha256}.json`,
+        ],
+      );
+      assert(
+        requests.every((
+          { origin, cookiePresent, authorizationPresent, referrerPresent },
+        ) =>
+          origin === "trusted" && !cookiePresent && !authorizationPresent &&
+          !referrerPresent
+        ),
+      );
+    };
+
+    await runBrowser(profile, async (client) => {
+      await browser(
+        client,
+        "await openHost(...args, false);",
+        testId,
+        hubPolicy,
+      );
+      source.setManifest(hub.featureId, await manifest(hubV1, distributionKey));
+      const beforeGate = source.snapshot().requests;
+      await browser(
+        client,
+        `const [id, origin, key, deniedModes] = args;
+        const host = state.hosts[id];
+        const pref = "nora.startup.mode";
+        const mode = Services.prefs.getStringPref(pref);
+        const catalog = JSON.stringify(host.metadata());
+        try {
+          for (const deniedMode of deniedModes) {
+            Services.prefs.setStringPref(pref, deniedMode);
+            let code;
+            try { await host.acquireFromTestDistribution(origin, key); } catch (error) { code = error.code; }
+            check(code === "invalid-policy", "test distribution must reject runtime mode " + deniedMode + "; got " + (code ?? "success"));
+            check(JSON.stringify(host.metadata()) === catalog, "denied acquisition changed the catalog");
+          }
+        } finally { Services.prefs.setStringPref(pref, mode); }`,
+        hub.featureId,
+        source.trustedOrigin,
+        distributionPublicKey,
+        productionModules ? ["production", "dev", "test"] : ["production"],
+      );
+      assertEquals(
+        source.snapshot().requests,
+        beforeGate,
+        "guarded modes made no distribution requests",
+      );
+      if (productionModules) {
+        console.log(
+          "PASS production modules blocked acquisition with production, dev, and test runtime settings",
+        );
+        return;
+      }
+      await acquire(client, hubV1, "unacceptable-response");
+      await browser(client, 'await checkHub("distribution-unavailable");');
+      await acquire(client, hubV1, "manifest-rejected");
+      await browser(client, 'await checkHub("verification-failed");');
+      await acquire(client, hubV1);
+      await browser(
+        client,
+        `await operate(args[0], "install", args[1]); await operate(args[0], "enable"); await checkHub(null);`,
+        hub.featureId,
+        hubV1.packageSha256,
+      );
+      await acquire(client, hubV2);
+      await browser(
+        client,
+        `await operate(args[0], "update", args[1]); await checkHub(null);`,
+        hub.featureId,
+        hubV2.packageSha256,
+      );
+      for (const [index, control] of controls.entries()) {
+        await acquire(client, rejected[index], "package-rejected", control);
+      }
+      await acquire(client, hubV1, "expected-package-mismatch");
+      await acquire(client, hubV1, "unacceptable-response");
+      await browser(
+        client,
+        `await checkHub(null); await operate(args[0], "rollback"); await checkHub(null);
+        await operate(args[0], "disable"); await checkHubDisabled();
+        await operate(args[0], "enable"); await checkHub(null);`,
+        hub.featureId,
+      );
+      console.log(
+        "PASS HUB signed and built-in tab navigation, download, install, update, rollback, rejection and disable",
+      );
+
+      await browser(
+        client,
+        `await prepareBack(); await openHost(...args, false); await checkBack(false);`,
+        testId,
+        backPolicy,
+      );
+      await acquire(client, backV1);
+      await browser(
+        client,
+        `await operate(args[0], "install", args[1]); await checkBack(false);
+        await operate(args[0], "enable"); await checkBack(true);
+        state.backTab.linkedBrowser.loadURI(Services.io.newURI(state.backSecond), { triggeringPrincipal: principal });
+        await checkBack(false, true); win.document.getElementById("back-button").click(); await checkBack(true);`,
+        back.featureId,
+        backV1.packageSha256,
+      );
+      await acquire(client, backV2, "manifest-rejected");
+      await browser(client, "await checkBack(true);");
+      await acquire(client, backV2);
+      await browser(
+        client,
+        `await operate(args[0], "update", args[1]); await checkBack(false);
+        await operate(args[0], "rollback"); await checkBack(true);
+        await operate(args[0], "disable"); await checkBack(false);
+        await operate(args[0], "enable"); await checkBack(true);`,
+        back.featureId,
+        backV2.packageSha256,
+      );
+      console.log(
+        "PASS Back download, install, navigation, rejection while enabled, update, rollback and disable",
+      );
+
+      source.setManifest(hub.featureId, await manifest(hubV2, distributionKey));
+      source.setMode("stalled-body");
+      const beforeClose = source.snapshot().requests;
+      try {
+        await browser(
+          client,
+          `const host = state.hosts[args[0]];
+          state.closeCatalog = JSON.stringify(host.metadata());
+          state.pending = [0, 1].map(() => host.acquireFromTestDistribution(args[1], args[2]).then(
+            () => "success", error => error.code,
+          ));`,
+          hub.featureId,
+          source.trustedOrigin,
+          distributionPublicKey,
+        );
+        const until = performance.now() + 5000;
+        while (
+          source.snapshot().activeStreams === 0 && performance.now() < until
+        ) await sleep(25);
+        assertEquals(
+          source.snapshot().activeStreams,
+          1,
+          "first acquisition reached the stalled package body",
+        );
+        await browser(
+          client,
+          `const host = state.hosts[args[0]];
+          await host.close();
+          const outcomes = await Promise.all(state.pending);
+          check(outcomes.every(code => code === "aborted"), "active and queued acquisitions canceled: " + outcomes);
+          check(JSON.stringify(host.metadata()) === state.closeCatalog, "canceled acquisition changed catalog");`,
+          hub.featureId,
+        );
+        assertEquals(
+          source.snapshot().requests,
+          beforeClose + 2,
+          "queued acquisition made no network request",
+        );
+      } finally {
+        await source.releaseStalls();
+      }
+      console.log(
+        "PASS host close canceled active and queued downloads without staging",
+      );
+    });
+
+    if (productionModules) return;
+    assert(
+      (await source.close()).closed,
+      "HTTPS fixture stopped before restart",
+    );
+    fixture = undefined;
+    await runBrowser(profile, async (client) => {
+      await browser(
+        client,
+        `const [id, hub, back, hubDigest, backDigest] = args;
+        await openHost(id, hub, true); await checkHub(null);
+        await prepareBack(); await openHost(id, back, true); await checkBack(true);
+        const h = state.hosts[hub.featureId].diagnostics(); const b = state.hosts[back.featureId].diagnostics();
+        check(h.desiredEnabled && h.selectedHealth === "verified" && h.selectedPackageSha256 === hubDigest,
+          "enabled HUB recovered its verified rolled back package");
+        check(b.desiredEnabled && b.selectedHealth === "verified" && b.selectedPackageSha256 === backDigest,
+          "enabled Back recovered its verified rolled back package");
+        await operate(back.featureId, "disable"); await checkBack(false);`,
+        testId,
+        hubPolicy,
+        backPolicy,
+        hubV1.packageSha256,
+        backV1.packageSha256,
+      );
+    });
+    console.log(
+      "PASS enabled HUB and Back recovered verified packages with the HTTPS fixture stopped",
+    );
+
+    const corrupt = async (candidate: Candidate): Promise<void> => {
+      const path = join(
+        profile,
+        "floorp-signed-package-cache-v1",
+        "tests",
+        testId,
+        candidate.featureId,
+        candidate.packageSha256,
+      );
+      assert(
+        (await Deno.lstat(path)).isFile && await Deno.realPath(path) === path,
+        "selected cache entry must be an owned regular file",
+      );
+      const bytes = await Deno.readFile(path);
+      assertEquals(await sha256(bytes), candidate.packageSha256);
+      bytes[0] ^= 255;
+      await Deno.writeFile(path, bytes);
+    };
+    await corrupt(hubV1);
+    await runBrowser(profile, async (client) => {
+      await browser(
+        client,
+        `const [id, hub, back, hubDigest, backDigest] = args;
+        await openHost(id, hub, true);
+        const h = state.hosts[hub.featureId].diagnostics();
+        check(h.selectedHealth === "verified" && h.selectedPackageSha256 === hubDigest, "corrupt HUB selection recovered the verified rollback");
+        await checkHub(null);
+        await prepareBack(); await openHost(id, back, true); await checkBack(false);
+        const b = state.hosts[back.featureId].diagnostics();
+        check(!b.desiredEnabled && b.selectedPackageSha256 === backDigest, "Back stays disabled across restart");`,
+        testId,
+        hubPolicy,
+        backPolicy,
+        hubV2.packageSha256,
+        backV1.packageSha256,
+      );
+    });
+    console.log(
+      "PASS corrupt cached HUB recovered a verified generation; Back stayed disabled after restart",
+    );
+
+    await corrupt(hubV2);
+    await runBrowser(profile, async (client) => {
+      await browser(
+        client,
+        `await prepareBack();
+        const before = m0PayloadEvaluationsForTests();
+        await openHost(args[0], args[1], true);
+        const h = state.hosts[args[1].featureId].diagnostics();
+        check(h.blocked && h.blockCategory === "lifecycle-blocked" && h.rollback === null &&
+          h.selectedPackageSha256 === args[2], "corrupt selection was quarantined: " + JSON.stringify(h));
+        check(m0PayloadEvaluationsForTests() === before, "quarantined package did not execute");
+        await checkHub("recovery-unavailable");`,
+        testId,
+        hubPolicy,
+        hubV2.packageSha256,
+      );
+    });
+    console.log(
+      "PASS corrupt cached HUB package quarantined; built-in menu still opens about:hub",
+    );
+  } finally {
+    try {
+      if (fixture) {
+        assert((await fixture.close()).closed, "HTTPS fixture cleanup");
+      }
+    } finally {
+      try {
+        await stopDevServers();
+      } finally {
+        if (pendingStops.size === 0) {
+          await Deno.remove(directory, { recursive: true });
+        } else {
+          console.error(
+            `Browser exit not verified; preserved QA profiles: ${
+              [...pendingStops].join(", ")
+            }`,
+          );
+        }
+      }
+    }
+  }
+}
+
+if (import.meta.main) await main();

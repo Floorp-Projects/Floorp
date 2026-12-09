@@ -646,6 +646,7 @@ export async function startM3dPackageHttpsFixture(
   if (input.size === 0 || input.size > 8) throw fixedError();
   const packages = new Map<string, Uint8Array>();
   const packageFeatureIds = new Map<string, string>();
+  const manifests = new Map<string, Uint8Array>();
   for (const [hash, bytes] of input) {
     if (
       !/^[0-9a-f]{64}$/.test(hash) || !(bytes instanceof Uint8Array) ||
@@ -763,8 +764,11 @@ export async function startM3dPackageHttpsFixture(
   ): Promise<void> => {
     requests++;
     const mode = nextMode;
-    nextMode = "valid-streaming";
-    const record = (observedMode: M3dPackageHttpsMode | "redirect-target") => {
+    const record = (
+      observedMode: M3dPackageHttpsMode | "redirect-target",
+      manifestFeatureId?: string,
+    ) => {
+      if (!manifestFeatureId) nextMode = "valid-streaming";
       if (observations.length < MAX_OBSERVATIONS) {
         const packageMatch = PACKAGE_PATH_PATTERN.exec(request.target);
         let configuredRoute = false;
@@ -791,13 +795,16 @@ export async function startM3dPackageHttpsFixture(
                 packageMatch[2]
               }.json`
           ? request.target
+          : manifestFeatureId
+          ? request.target
           : null;
         observations.push({
           origin,
           mode: observedMode,
           ...headerFlags(request.headers),
           routePath,
-          featureId: routePath === null ? null : packageMatch?.[1] ?? null,
+          featureId: manifestFeatureId ??
+            (routePath === null ? null : packageMatch?.[1] ?? null),
           packageSha256: routePath === null ? null : packageMatch?.[2] ?? null,
         });
       } else observationOverflow = true;
@@ -834,6 +841,22 @@ export async function startM3dPackageHttpsFixture(
         connection,
         responseHead(204, ["Content-Length: 0", "Connection: close"]),
       );
+    }
+    const manifestFeatureId =
+      /^\/floorp-feature-packages\/v1\/([^/]+)\/manifest\.json$/
+        .exec(target.pathname)?.[1];
+    const manifest = manifestFeatureId && manifests.get(manifestFeatureId);
+    if (manifest) {
+      record("valid-streaming", manifestFeatureId);
+      await writeAll(
+        connection,
+        responseHead(200, [
+          "Content-Type: application/octet-stream",
+          `Content-Length: ${manifest.length}`,
+          "Connection: close",
+        ]),
+      );
+      return await writeAll(connection, manifest);
     }
     record(mode);
 
@@ -1094,6 +1117,13 @@ export async function startM3dPackageHttpsFixture(
         if (closing || !MODES.has(mode)) throw fixedError();
         if (mode === "wrong-package" && packages.size < 2) throw fixedError();
         nextMode = mode;
+      },
+      setManifest(featureId, bytes) {
+        if (
+          closing || ![...packageFeatureIds.values()].includes(featureId) ||
+          bytes.length === 0 || bytes.length > 4096
+        ) throw fixedError();
+        manifests.set(featureId, bytes.slice());
       },
       snapshot() {
         return {

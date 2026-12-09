@@ -64,6 +64,7 @@ export interface M3dPackageHttpsFixture {
   readonly rawOrigin: string;
   readonly caCertificatePem: string;
   setMode(mode: M3dPackageHttpsMode): void;
+  setManifest(featureId: string, bytes: Uint8Array): void;
   snapshot(): M3dPackageHttpsSnapshot;
   releaseStalls(): Promise<void>;
   close(): Promise<M3dPackageHttpsCleanupEvidence>;

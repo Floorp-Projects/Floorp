@@ -2,6 +2,7 @@
 
 import {
   createM0EmptyRecordForSignedTests,
+  createSignedTestPresentation,
   M0FeatureHost,
   type M0FeatureHostTestOptions,
   M0ProviderInfrastructureFailure,
@@ -15,9 +16,9 @@ import { M3cIdentityCatalog, M3cJournalError } from "./M3cSignedJournal.ts";
 import type { M3cPackageMetadata } from "./M3cSignedJournal.types.ts";
 import { classifyM3cProviderFailure } from "./M3cProviderTaxonomy.ts";
 import {
-  getSharedAppMenuRegistry,
-  HUB_PANEL_MENU_FEATURE_ID,
-} from "./AppMenuRegistry.sys.mts";
+  downloadTestDistributedPackage,
+  FeaturePackageDownloadError,
+} from "./package/FeaturePackageDownloader.sys.mts";
 import { M3cSerialQueue } from "./M3cSerialQueue.ts";
 import { M3cSignedJournalStore } from "./M3cSignedJournalStore.sys.mts";
 import { isHubIdentifier } from "./HubPageDescriptorValidation.ts";
@@ -151,6 +152,10 @@ export type M3cSignedOutcome = Awaited<
 export interface M3cSignedFeatureHost {
   readonly featureId: string;
   stage(bytes: Uint8Array): Promise<M3cPackageMetadata>;
+  acquireFromTestDistribution(
+    origin: string,
+    distributionPublicKey: string,
+  ): Promise<M3cPackageMetadata>;
   install(
     txId: string,
     expectedRevision: number,
@@ -522,37 +527,25 @@ function createFacade(
   catalog: M3cIdentityCatalog,
 ): M3cSignedFeatureHost {
   const queue = new M3cSerialQueue(16);
-  const appMenu = featureId === HUB_PANEL_MENU_FEATURE_ID
-    ? getSharedAppMenuRegistry()
-    : null;
-  let verificationFailed = false;
+  const presentation = createSignedTestPresentation(featureId, ownerToken);
+  const acquisitions = new AbortController();
+  let candidateFailure: "rejected" | "unavailable" | null = null;
 
-  function syncFallback(): void {
-    if (!appMenu) return;
+  function syncPresentation(): void {
+    if (!presentation) return;
     const state = engine.signedStateForTests();
-    if (
-      state.desiredEnabled && state.selectedHealth === "verified" &&
-      !state.blocked
-    ) {
-      verificationFailed = false;
-    }
-    const lastOutcome = state.desiredEnabled
-      ? null
-      : engine.diagnostics.lastOutcome;
-    // The first failed enable can restore an inactive journal without blocking
-    // the host. There is still no active generation to render the HUB command.
-    const activationUnavailable = lastOutcome?.request.op === "enable" &&
-      lastOutcome.status === "failed_restored";
-    appMenu.setFallback(
-      ownerToken,
-      state.blocked || activationUnavailable
-        ? "recovery-unavailable"
-        : verificationFailed
-        ? "verification-failed"
-        : null,
-    );
+    const lastOutcome = engine.diagnostics.lastOutcome;
+    presentation.sync({
+      healthy: state.desiredEnabled && state.selectedHealth === "verified" &&
+        !state.blocked,
+      recoveryUnavailable: state.blocked || (!state.desiredEnabled &&
+        lastOutcome?.request.op === "enable" &&
+        lastOutcome.status === "failed_restored"),
+      candidateFailure,
+    });
+    candidateFailure = null;
   }
-  syncFallback();
+  syncPresentation();
   const metadataFor = (token: string | null): M3cPackageMetadata | null =>
     token ? catalog.get(token) : null;
   function schedule<T>(
@@ -564,33 +557,80 @@ function createFacade(
         try {
           return await operation();
         } finally {
-          syncFallback();
+          syncPresentation();
         }
       };
     }).catch((error: unknown) => {
-      throw safeError(error);
+      throw error instanceof FeaturePackageDownloadError
+        ? error
+        : safeError(error);
     });
   }
+
+  async function stageVerifiedCandidate(
+    bytes: Uint8Array,
+    signal?: AbortSignal,
+  ): Promise<M3cPackageMetadata> {
+    let verified: VerifiedFeaturePackage;
+    try {
+      const retained = catalog.values().map(({ packageSha256 }) =>
+        packageSha256
+      );
+      verified = await cache.put(bytes, policy, retained, signal);
+    } catch (error) {
+      if (
+        error instanceof FeaturePackageCacheError &&
+        error.code === "cache-aborted"
+      ) {
+        throw new FeaturePackageDownloadError("aborted");
+      }
+      if (presentation && error instanceof FeaturePackageError) {
+        candidateFailure = "rejected";
+      }
+      throw safeError(error);
+    }
+    const metadata = metadataFromVerified(verified);
+    catalog.add(metadata);
+    return detached(metadata);
+  }
+
   const facade: M3cSignedFeatureHost = {
     featureId,
     stage(bytes) {
       return schedule(() => {
         const snapshot = snapshotFeaturePackageBytes(bytes);
-        return async () => {
-          let verified: VerifiedFeaturePackage;
-          try {
-            const retained = catalog.values().map(({ packageSha256 }) =>
-              packageSha256
-            );
-            verified = await cache.put(snapshot, policy, retained);
-          } catch (error) {
-            if (error instanceof FeaturePackageError) verificationFailed = true;
-            throw safeError(error);
+        return () => stageVerifiedCandidate(snapshot);
+      });
+    },
+    acquireFromTestDistribution(origin, distributionPublicKey) {
+      return schedule(() => async () => {
+        let bytes: Uint8Array;
+        try {
+          bytes = await downloadTestDistributedPackage({
+            origin,
+            distributionPublicKey,
+            policy,
+            signal: acquisitions.signal,
+          });
+        } catch (error) {
+          if (presentation && error instanceof FeaturePackageDownloadError) {
+            if (
+              error.code === "manifest-rejected" ||
+              error.code === "package-rejected" ||
+              error.code === "expected-package-mismatch" ||
+              error.code === "size-limit"
+            ) {
+              candidateFailure = "rejected";
+            } else if (
+              error.code === "network-failure" || error.code === "timeout" ||
+              error.code === "unacceptable-response"
+            ) {
+              candidateFailure = "unavailable";
+            }
           }
-          const metadata = metadataFromVerified(verified);
-          catalog.add(metadata);
-          return detached(metadata);
-        };
+          throw error;
+        }
+        return await stageVerifiedCandidate(bytes, acquisitions.signal);
       });
     },
     install(txId, expectedRevision, packageSha256) {
@@ -629,8 +669,8 @@ function createFacade(
           try {
             return detached(await engine.enable(id, revision));
           } catch (error) {
-            if (appMenu && error instanceof CandidateUnavailable) {
-              verificationFailed = true;
+            if (presentation && error instanceof CandidateUnavailable) {
+              candidateFailure = "rejected";
             }
             throw error;
           }
@@ -718,6 +758,7 @@ function createFacade(
       });
     },
     close() {
+      acquisitions.abort();
       return queue.close(async () => {
         try {
           const report = await engine.shutdown();
@@ -742,7 +783,7 @@ function createFacade(
         } catch (error) {
           throw safeError(error);
         } finally {
-          appMenu?.setFallback(ownerToken, null);
+          presentation?.close();
         }
       });
     },

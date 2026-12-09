@@ -213,6 +213,52 @@ function expectSyncCode(operation: () => unknown, code: string): void {
   assertEquals(caught.code, code);
 }
 
+Deno.test("aborting cache put during its read-only checks leaves storage unchanged", async () => {
+  await abortDuringLayoutInspection(0);
+});
+
+Deno.test("aborting cache put during layout inspection of a full cache reports cancellation", async () => {
+  await abortDuringLayoutInspection(32);
+});
+
+async function abortDuringLayoutInspection(entryCount: number): Promise<void> {
+  const data = state();
+  const existing = Array.from(
+    { length: entryCount },
+    (_, index) => index.toString(16).padStart(64, "0"),
+  );
+  for (const hash of existing) data.files.set(hash, new Uint8Array([1]));
+  const enumerating = deferred();
+  const resume = deferred();
+  const controller = new AbortController();
+  const storage = new class extends MemoryStorage {
+    override async enumerate(maxEntries: number) {
+      enumerating.release();
+      await resume.promise;
+      return await super.enumerate(maxEntries);
+    }
+  }(data);
+  const cache = await openFeaturePackageCache(
+    basePolicy.featureId,
+    "profile/features/canceled-put",
+    storage,
+  );
+  try {
+    const bytes = await packageBytes("globalThis.__m3bCanceled = true;");
+    const outcome = expectCode(
+      cache.put(bytes, basePolicy, undefined, controller.signal),
+      "cache-aborted",
+    );
+    await enumerating.promise;
+    controller.abort();
+    resume.release();
+    await outcome;
+    assertEquals([...data.files.keys()], existing);
+  } finally {
+    await cache.close();
+  }
+}
+
 Deno.test("verified cache preserves exact bytes through reopen and is idempotent", async () => {
   const bytes = await packageBytes(
     "globalThis.__m3bPackageSourceRan = true;\r\n",
