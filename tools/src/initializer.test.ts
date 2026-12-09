@@ -2216,6 +2216,18 @@ function applyRealPatchSetWithStubbedGit(
   });
 }
 
+function runGitTestCommand(cwd: string, args: string[]): string {
+  const output = new Deno.Command("git", {
+    args,
+    cwd,
+    stdout: "piped",
+    stderr: "piped",
+  }).outputSync();
+  const stderr = new TextDecoder().decode(output.stderr);
+  assertEquals(output.code, 0, stderr);
+  return new TextDecoder().decode(output.stdout).trim();
+}
+
 async function writeLocalArtifact(
   root: string,
   fileName = "floorp-runtime.zip",
@@ -2409,6 +2421,114 @@ Deno.test("local Runtime reinstalls in staging when the installed patch record i
     assertEquals(extractCalls.count, 2);
     assertEquals(patchApplications, 2);
     assertEquals(await Deno.readTextFile(recordedPatchPath), expectedPatch);
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("local Runtime protects and preserves the patch Git worktree across reinstall", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const target: NativeRuntimeTarget = {
+      platform: "windows",
+      architecture: "x86_64",
+    };
+    const artifactPath = await writeLocalArtifact(root);
+    const binRoot = path.join(root, "bin");
+    const resourceRoot = path.join(binRoot, "floorp");
+
+    await installLocalRuntime({
+      artifactPath,
+      target,
+      binRootDir: binRoot,
+      operations: fakeLocalOperations(target, {
+        nonce: "local-preserve-git-first",
+        writePatchState: true,
+      }),
+    });
+
+    await Deno.writeTextFile(
+      path.join(resourceRoot, ".gitignore"),
+      "noraneko-devdir/\n",
+    );
+    runGitTestCommand(resourceRoot, ["init"]);
+    runGitTestCommand(resourceRoot, ["add", "."]);
+    runGitTestCommand(resourceRoot, [
+      "-c",
+      "user.name=Floorp Test",
+      "-c",
+      "user.email=floorp-test@example.com",
+      "commit",
+      "-m",
+      "initialize",
+    ]);
+
+    const recordedPatchPath = path.join(
+      binRoot,
+      "applied_patches",
+      "fake.patch",
+    );
+    await Deno.writeTextFile(recordedPatchPath, "stale patch record\n");
+    await Deno.writeTextFile(
+      path.join(resourceRoot, "local-note.txt"),
+      "patch work\n",
+    );
+
+    await assertRejects(
+      () =>
+        installLocalRuntime({
+          artifactPath,
+          target,
+          binRootDir: binRoot,
+          operations: fakeLocalOperations(target, {
+            nonce: "local-preserve-git-dirty",
+            writePatchState: true,
+          }),
+        }),
+      Error,
+      "uncommitted or untracked files",
+    );
+    assertEquals(
+      await Deno.readTextFile(path.join(resourceRoot, "local-note.txt")),
+      "patch work\n",
+    );
+
+    runGitTestCommand(resourceRoot, ["add", "local-note.txt"]);
+    runGitTestCommand(resourceRoot, [
+      "-c",
+      "user.name=Floorp Test",
+      "-c",
+      "user.email=floorp-test@example.com",
+      "commit",
+      "-m",
+      "local patch work",
+    ]);
+    const head = runGitTestCommand(resourceRoot, ["rev-parse", "HEAD"]);
+
+    const result = await installLocalRuntime({
+      artifactPath,
+      target,
+      binRootDir: binRoot,
+      operations: fakeLocalOperations(target, {
+        nonce: "local-preserve-git-second",
+        writePatchState: true,
+      }),
+    });
+
+    assertEquals(result.reused, false);
+    assertEquals(
+      runGitTestCommand(resourceRoot, ["rev-parse", "HEAD"]),
+      head,
+    );
+    runGitTestCommand(resourceRoot, [
+      "cat-file",
+      "-e",
+      "HEAD:local-note.txt",
+    ]);
+    assertEquals(
+      await Deno.readTextFile(path.join(resourceRoot, ".gitignore")),
+      "noraneko-devdir/\n",
+    );
   } finally {
     await Deno.remove(root, { recursive: true });
   }

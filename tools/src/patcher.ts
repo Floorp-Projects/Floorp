@@ -51,8 +51,8 @@ export function initializeBinGit(): void {
   Deno.writeTextFileSync(
     path.join(dir, ".gitignore"),
     [
-      "./noraneko-devdir/*",
-      "./browser/chrome/browser/res/activity-stream/data/content/abouthomecache/*",
+      "/noraneko-devdir/",
+      "/browser/chrome/browser/res/activity-stream/data/content/abouthomecache/",
     ].join("\n"),
   );
 

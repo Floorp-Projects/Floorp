@@ -109,7 +109,6 @@ export function runCommandChecked(
     cwd: cwd ?? undefined,
     stdout: "piped",
     stderr: "piped",
-    env: Deno.env.toObject(),
   });
   const result = cmd.outputSync();
   return {

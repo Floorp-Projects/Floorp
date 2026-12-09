@@ -29,7 +29,13 @@ import {
   extractZipSafely,
   findSingleTopLevelAppDirectory,
 } from "./runtime_archive.ts";
-import { exists, Logger, runCommand, safeRemove } from "./utils.ts";
+import {
+  exists,
+  Logger,
+  runCommand,
+  runCommandChecked,
+  safeRemove,
+} from "./utils.ts";
 import { applyPatchesToTree, patchRecordMatches } from "./patcher.ts";
 
 const logger = new Logger("initializer");
@@ -1617,6 +1623,53 @@ function runtimePathsOverlap(
     );
 }
 
+const PATCH_WORKTREE_METADATA_FILES = [".gitignore", ".gitattributes"];
+
+function assertPatchWorktreeCanBeReplaced(resourceRoot: string): void {
+  const result = runCommandChecked(
+    "git",
+    ["status", "--porcelain=v1", "--untracked-files=all"],
+    resourceRoot,
+  );
+  if (!result.success) {
+    throw new Error(
+      `Could not inspect the existing Runtime patch Git worktree: ${result.stderr.trim()}`,
+    );
+  }
+  if (result.stdout.trim().length === 0) return;
+
+  const changedPaths = result.stdout
+    .split("\n")
+    .slice(0, 5)
+    .map((line) => line.slice(3))
+    .join(", ");
+  throw new Error(
+    `Existing local Runtime patch worktree has uncommitted or untracked files that would be lost by reinstalling: ${changedPaths}. Commit or remove those changes before running 'dev' again.`,
+  );
+}
+
+async function copyPatchWorktreeGitState(
+  liveResourceRoot: string,
+  stageResourceRoot: string,
+): Promise<void> {
+  assertPatchWorktreeCanBeReplaced(liveResourceRoot);
+  await copyDirectoryTreeSafely(
+    path.join(liveResourceRoot, ".git"),
+    path.join(stageResourceRoot, ".git"),
+  );
+  for (const metadataFile of PATCH_WORKTREE_METADATA_FILES) {
+    const livePath = path.join(liveResourceRoot, metadataFile);
+    if (!await pathExists(livePath)) continue;
+    await Deno.writeFile(
+      path.join(stageResourceRoot, metadataFile),
+      await Deno.readFile(livePath),
+    );
+  }
+  logger.warn(
+    "Preserved the existing Runtime patch Git repository. Committed Runtime changes remain in Git history but are not reapplied automatically.",
+  );
+}
+
 /**
  * Install a user-supplied native Runtime artifact without contacting the FTP
  * index or GitHub releases. The artifact is hashed, extracted into a staging
@@ -1710,6 +1763,16 @@ export async function installLocalRuntime(
     );
   }
 
+  const runtimeArtifact = localRuntimeArtifactForTarget(target);
+  const liveLayout = runtimeLayoutFor(binRootDir, runtimeArtifact);
+  const liveResourceRoot = path.dirname(liveLayout.applicationIni);
+  const preservePatchGitState = await pathExists(
+    path.join(liveResourceRoot, ".git"),
+  );
+  if (preservePatchGitState) {
+    assertPatchWorktreeCanBeReplaced(liveResourceRoot);
+  }
+
   logger.warn(
     `Installing local Runtime artifact without floorp-runtime.lock.json verification: ${artifactPath}`,
   );
@@ -1768,8 +1831,8 @@ export async function installLocalRuntime(
       await prepareDebugMacInfoPlist(stageRoot, binRootDir);
     }
 
-    const stageArtifact = localRuntimeArtifactForTarget(target);
-    const layout = runtimeLayoutFor(stageRoot, stageArtifact);
+    const layout = runtimeLayoutFor(stageRoot, runtimeArtifact);
+    const stageResourceRoot = path.dirname(layout.applicationIni);
     // `dev` injects into the unpacked browser tree; omnijar-packaged
     // artifacts (for example packaged Release builds) do not ship one and
     // must be rejected here instead of failing later inside the injector.
@@ -1789,9 +1852,12 @@ export async function installLocalRuntime(
     }
     if (!options.skipPatchApplication) {
       operations.applyPatches(
-        path.dirname(layout.applicationIni),
+        stageResourceRoot,
         path.join(stageRoot, "applied_patches"),
       );
+    }
+    if (preservePatchGitState) {
+      await copyPatchWorktreeGitState(liveResourceRoot, stageResourceRoot);
     }
     await Deno.mkdir(path.dirname(layout.legacyVersionFile), {
       recursive: true,
