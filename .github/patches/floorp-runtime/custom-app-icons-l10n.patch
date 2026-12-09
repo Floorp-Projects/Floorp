@@ -1,8 +1,20 @@
+diff --git a/browser/locales/en-US/browser/preferences/browserIcon.ftl b/browser/locales/en-US/browser/preferences/browserIcon.ftl
 --- a/browser/locales/en-US/browser/preferences/browserIcon.ftl
 +++ b/browser/locales/en-US/browser/preferences/browserIcon.ftl
-@@ -76,2 +76,63 @@ appearance-browser-icon-momo =
+@@ -77,3 +77,74 @@ appearance-browser-icon-pixelated =
+ appearance-browser-icon-momo =
      .label = Momo
      .description = Created by @heyheymomodraws
++
++# Toggle at the top of the browser-icon sub-page. Turning this off keeps the
++# selected icon saved but uses the default browser icon until it is turned on.
++appearance-browser-icon-enabled =
++    .label = Use a custom browser icon
++
++# Warning in the browser-icon sub-page when Windows shortcut ownership prevents
++# the taskbar icon from being overridden. The saved icon selection is not lost.
++appearance-browser-icon-shortcut-unavailable =
++    .message = Windows cannot currently apply the custom icon to the taskbar. The pinned taskbar or Start Menu shortcut may be missing or managed by another Floorp installation. Your icon choice is saved.
 +
 +appearance-browser-icon-01000110 =
 +    .label = Floorp 01000110

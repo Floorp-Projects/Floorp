@@ -3,11 +3,11 @@
   "source": {
     "repository": "Floorp-Projects/Floorp-Runtime",
     "trackingRef": "nora-0.2.0",
-    "ref": "daily-1212",
-    "commit": "f973a69fb0b48680d441d3e682580a905efee4ff",
-    "tree": "fed0d282a858ae9e42c6bbb27952ca7e6dab86d6",
+    "ref": "daily-1220",
+    "commit": "a9ac5988c8aeb362c86569d45f6ca2454c278070",
+    "tree": "a890018ba575cd2864b12b6c440732cce9fa512f",
     "release": {
-      "id": 470553069,
+      "id": 474507185,
       "immutable": false
     },
     "materials": {
@@ -680,19 +680,19 @@
       "format": "tar.xz",
       "extractionPolicy": "tar-xz-floorp",
       "asset": {
-        "id": 837720293,
+        "id": 852938792,
         "name": "floorp-linux-aarch64-moz-artifact.tar.xz",
-        "size": 82861916,
-        "sha256": "6cfb701c465526ec47ec2e5251cac35b2168999ae5e20a4354f80e4822918c19"
+        "size": 82854316,
+        "sha256": "91e8c5f1665a32391deb1c357a6ec798422959515fc1f05537e0f6fac02a610e"
       },
       "applicationIniAsset": {
-        "id": 837720308,
+        "id": 852938784,
         "name": "linux-aarch64-application-ini.zip",
-        "size": 550,
-        "sha256": "5aebeca24c7a56f85bb8804ab1269d1d17b99dde1a2f9aa333f739f59d0af48c"
+        "size": 551,
+        "sha256": "b0367d83f4d89fecdd122d4f84710cfdad558760d37ba30d59a9d206f0c75657"
       },
       "version": "162.0",
-      "buildId": "20261205121243"
+      "buildId": "20261208175451"
     },
     {
       "platform": "linux",
@@ -700,19 +700,19 @@
       "format": "tar.xz",
       "extractionPolicy": "tar-xz-floorp",
       "asset": {
-        "id": 837720303,
+        "id": 852938789,
         "name": "floorp-linux-x86_64-moz-artifact.tar.xz",
-        "size": 92137216,
-        "sha256": "41692fbd9e99165221629dc48dbf16ab4b1dc1bf0961684ecf65c1d571cabdee"
+        "size": 92117000,
+        "sha256": "f604eece44622080864558e4451755b65bc257c01f3e0363339ae1b02551d148"
       },
       "applicationIniAsset": {
-        "id": 837720316,
+        "id": 852938794,
         "name": "linux-x86_64-application-ini.zip",
-        "size": 550,
-        "sha256": "84fcfe7399971f000a67154a9f8f82414abf009f2583a3f7b1ca72684876fedd"
+        "size": 551,
+        "sha256": "e6e69067a3db97686f24575724f728f94ae64dece37b33289a5c207e542401e2"
       },
       "version": "162.0",
-      "buildId": "20261205121243"
+      "buildId": "20261208175451"
     },
     {
       "platform": "macos",
@@ -720,19 +720,19 @@
       "format": "dmg",
       "extractionPolicy": "dmg-floorp-app",
       "asset": {
-        "id": 837720296,
+        "id": 852938786,
         "name": "floorp-macOS-universal-moz-artifact.dmg",
-        "size": 205990348,
-        "sha256": "7fc06a807103b6f0c028ec16f32c97f7f72c067780e58006c365548a6ed044a8"
+        "size": 205788918,
+        "sha256": "2ea4d691b89a102d8120acadad44b7ea3c3a9bbfd574eed0053dc56debabbb05"
       },
       "applicationIniAsset": {
-        "id": 837720304,
+        "id": 852938798,
         "name": "macOS-universal-application-ini.zip",
-        "size": 550,
-        "sha256": "3de651cfcb7d5037e91421c8cb4e1fdc6433cbecb806666075195967b2ae45fb"
+        "size": 551,
+        "sha256": "7de7e15861bf7c20a7e0851695d43baf4f031c658184c3e7d03c9b34706788ac"
       },
       "version": "162.0",
-      "buildId": "20261205121243"
+      "buildId": "20261208175451"
     },
     {
       "platform": "windows",
@@ -740,19 +740,19 @@
       "format": "zip",
       "extractionPolicy": "zip-direct-floorp",
       "asset": {
-        "id": 837720301,
+        "id": 852938788,
         "name": "floorp-windows-x86_64-moz-artifact.zip",
-        "size": 145788461,
-        "sha256": "176cc3869a891acdfc32f54c4c977e905c9c4fc396bc7a71e8f2794353bea445"
+        "size": 145778887,
+        "sha256": "55aae3fad8f391c205ee098bfce4a01dd29df0f581e2d164e21eb5d91cadf029"
       },
       "applicationIniAsset": {
-        "id": 837720306,
+        "id": 852938782,
         "name": "windows-x86_64-application-ini.zip",
-        "size": 550,
-        "sha256": "0d6b32d4f1fce41a018b31926441ceee1306e32b537ad9d5fdc1394cd5d4a3be"
+        "size": 551,
+        "sha256": "ce045ac2828da1d5fd986d3098161daafd914c3f8ee9af38220cc37389cadee8"
       },
       "version": "162.0",
-      "buildId": "20261205121243"
+      "buildId": "20261208175451"
     }
   ]
 }
