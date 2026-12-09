@@ -40,10 +40,21 @@ CI の合格条件は、承認済みの必須項目が対象の全構成で証�
 
 ## Agent の実行方式
 
-リリースの監査と、PR・リリース両方の各 OS での QA には、Devin CLI の ACP 接続で SWE-2 Flash を使う。各 OS の実行 Agent は承認済みの項目に沿ってランナー上で対象ビルドを操作し、項目ごとの観測結果と証跡を残す。 [Devin CLI の ACP](https://docs.devin.ai/cli/reference/commands#devin-acp) · [SWE-2 Flash](https://cognition.com/blog/swe-2-flash)
+リリースの監査と、PR・リリースの QA には、Devin CLI の ACP 接続で SWE-2 Flash を使う。QA の実行は、Devin に接続する QA コントローラーと、Floorp を起動する GitHub-hosted runner で行う。 [Devin CLI の ACP](https://docs.devin.ai/cli/reference/commands#devin-acp) · [SWE-2 Flash](https://cognition.com/blog/swe-2-flash)
+
+- **QA コントローラー**は、事前にサインインした Devin CLI を起動し、承認済み項目とランナーから届く観測結果を Devin に渡す。Devin が選んだ許可済みの操作を、対象のランナーに送る。試験では手元の Windows PC がこの役割を担った。本番での設置先と起動方法は未定。
+- **GitHub-hosted runner** は、使い捨てのプロファイルで対象ビルドを起動し、指示された操作を実行する。観測結果と画面の証跡を GitHub Actions の成果物に保存する。Devin の認証情報は QA コントローラーに保持する。
+
+### GitHub-hosted runner での試験結果
+
+公開済みの Floorp `v12.21.4` を使った試験では、手元のコントローラーが、実行 ID・試行番号・コミットにひも付けた GitHub のコミットステータスでキー操作を送り、Actions の成果物から観測結果を受け取った。Devin には試験用ページの状態を渡し、スクリーンショットは証跡として照合した。
+
+- Windows x86_64、macOS x86_64・aarch64、Linux x86_64 で `swe-2-flash-medium` が連続する２回の操作を選んだ。入力記録２件とスクリーンショット３枚を、同じ Floorp セッションのものとして照合できた。 [Windows x64](https://github.com/Ryosuke-Asano/floorp-actions-qa-probe/actions/runs/48207076603) · [macOS Intel](https://github.com/Ryosuke-Asano/floorp-actions-qa-probe/actions/runs/48206111158) · [macOS Apple Silicon](https://github.com/Ryosuke-Asano/floorp-actions-qa-probe/actions/runs/48206111103) · [Linux x64](https://github.com/Ryosuke-Asano/floorp-actions-qa-probe/actions/runs/48206286169)
+- Stable の５構成すべてで、単体のデスクトップ試験と ACP の初期接続が通った。Linux aarch64 でのコントローラー経由の Devin 操作は未検証。 [デスクトップ試験](https://github.com/Ryosuke-Asano/floorp-actions-qa-probe/actions/runs/48093390295) · [ACP 初期接続](https://github.com/Ryosuke-Asano/floorp-actions-qa-probe/actions/runs/48093953956)
 
 ## 導入前の確認
 
 - 契約中のアカウントで Custom Reviewer と専用チェックを使えることを確認する。必要な `_qa/` が欠けた PR に指摘が付き、修正後のコミットで再監査が合格してから各 OS の QA が始まることを確かめる。
-- CI から Devin CLI の認証とモデル選択ができることを確認する。まず現行の成果物検証と同じ GitHub-hosted runner を使い、Stable の５構成でそれぞれ代表項目を１件通し、インストール、Floorp の起動と画面操作、証跡保存までを検証する。PR でも代表３構成で実行できることを確認する。 [ランナーの指定](https://github.com/Floorp-Projects/Floorp/blob/main/.github/workflows/verify-release-artifact.yml#L110-L126) · [GitHub-hosted runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories)
+- QA コントローラーの設置先、ワークフローからの起動方法、CLI の認証が切れたときの復旧手順を決める。PR のビルドを実行する環境からも Devin の認証情報にアクセスできないことを確認する。
+- Linux aarch64 でコントローラー経由の操作を検証する。その後、Stable の５構成で署名済み候補パッケージ、PR の３ OS で対象コミットのビルドを使い、それぞれ監査済みの代表項目を実行して、操作・証跡保存・ゲート判定まで確認する。 [ランナーの指定](https://github.com/Floorp-Projects/Floorp/blob/main/.github/workflows/verify-release-artifact.yml#L110-L126) · [GitHub-hosted runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories)
 - GitHub-hosted runner で必要な操作ができない構成は、同じ OS とアーキテクチャの別ランナーを検討する。環境障害時の手動確認も同じ構成と候補で行い、必須の結果がそろうまで公開を止める。
