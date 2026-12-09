@@ -4,6 +4,8 @@
 // object accepted at a trust boundary is closed: missing and additional fields
 // are rejected before any value is used.
 
+import { createHash } from "node:crypto";
+
 const SHA1_RE = /^[0-9a-f]{40}$/;
 const SHA256_RE = /^sha256:[0-9a-f]{64}$/;
 const SHA512_RE = /^[0-9a-f]{128}$/;
@@ -2256,6 +2258,581 @@ export async function validateReleaseBundle(
   return manifest;
 }
 
+interface SigningFile {
+  name: string;
+  size: number;
+  digest: string;
+}
+
+interface SigningFiles {
+  installer: SigningFile;
+  mar: SigningFile;
+}
+
+interface SigningWorkflow {
+  repository: string;
+  workflow_path: string;
+  head_sha: string;
+}
+
+interface SigningRun extends SigningWorkflow {
+  workflow_run_id: number;
+  run_attempt: number;
+}
+
+interface SigningArtifactPin extends SigningRun {
+  artifact: SigningFile & { id: number };
+}
+
+interface SigningApproval {
+  schema: "floorp-signing-approval-v1";
+  channel: "stable" | "daylight" | "starlight";
+  candidate: SigningArtifactPin;
+  candidate_metadata_sha256: string;
+  signing_executor: SigningWorkflow;
+  policy: {
+    mar_channel_id: string;
+    mar_certificate_sha256: string;
+    windows_authenticode_certificate_sha256: string;
+    macos_team_id: string;
+  };
+  targets: Partial<Record<TargetKey, SigningFiles>>;
+}
+
+interface SigningArtifactInput {
+  snapshot: unknown;
+  archivePath: string;
+  directory: string;
+}
+
+const SIGNING_WORKFLOW_KEYS = [
+  "repository",
+  "workflow_path",
+  "head_sha",
+] as const;
+const SIGNING_RUN_KEYS = [
+  ...SIGNING_WORKFLOW_KEYS,
+  "workflow_run_id",
+  "run_attempt",
+] as const;
+const SIGNING_FILE_KEYS = ["name", "size", "digest"] as const;
+const CANDIDATE_METADATA = "candidate-metadata.json";
+const SIGNING_RECEIPT = "signing-receipt.json";
+
+function parseSigningFile(
+  item: Record<string, unknown>,
+  path: string,
+): SigningFile {
+  // Use portable basenames with no path separators or Windows device aliases.
+  const name = expectPattern(
+    stringValue(item.name, `${path}.name`),
+    /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/,
+    `${path}.name`,
+  );
+  if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) {
+    fail(`${path}.name is a reserved device basename`);
+  }
+  return {
+    name,
+    size: positiveInteger(item.size, `${path}.size`),
+    digest: validateSha256(item.digest, `${path}.digest`),
+  };
+}
+
+function parseSigningFiles(
+  item: Record<string, unknown>,
+  path: string,
+): SigningFiles {
+  return {
+    installer: parseSigningFile(
+      exactObject(item.installer, SIGNING_FILE_KEYS, `${path}.installer`),
+      `${path}.installer`,
+    ),
+    mar: parseSigningFile(
+      exactObject(item.mar, SIGNING_FILE_KEYS, `${path}.mar`),
+      `${path}.mar`,
+    ),
+  };
+}
+
+function parseSigningWorkflow(
+  item: Record<string, unknown>,
+  path: string,
+): SigningWorkflow {
+  return {
+    repository: expectPattern(
+      stringValue(item.repository, `${path}.repository`),
+      /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/,
+      `${path}.repository`,
+    ),
+    workflow_path: expectPattern(
+      stringValue(item.workflow_path, `${path}.workflow_path`),
+      /^\.github\/workflows\/[A-Za-z0-9_-]+\.ya?ml$/,
+      `${path}.workflow_path`,
+    ),
+    head_sha: validateSha1(item.head_sha, `${path}.head_sha`),
+  };
+}
+
+function parseSigningArtifactPin(
+  value: unknown,
+  path: string,
+): SigningArtifactPin {
+  const item = exactObject(value, [...SIGNING_RUN_KEYS, "artifact"], path);
+  const artifactPath = `${path}.artifact`;
+  const artifact = exactObject(
+    item.artifact,
+    [...SIGNING_FILE_KEYS, "id"],
+    artifactPath,
+  );
+  return {
+    ...parseSigningWorkflow(item, path),
+    workflow_run_id: positiveInteger(
+      item.workflow_run_id,
+      `${path}.workflow_run_id`,
+    ),
+    run_attempt: positiveInteger(item.run_attempt, `${path}.run_attempt`),
+    artifact: {
+      ...parseSigningFile(artifact, artifactPath),
+      id: positiveInteger(artifact.id, `${artifactPath}.id`),
+    },
+  };
+}
+
+function signingPayloadFiles(
+  targets: SigningApproval["targets"],
+): SigningFile[] {
+  return Object.values(targets).flatMap((
+    { installer, mar },
+  ) => [installer, mar]);
+}
+
+function parseSigningApproval(value: unknown): SigningApproval {
+  const path = "signing approval";
+  const item = exactObject(value, [
+    "schema",
+    "channel",
+    "candidate",
+    "candidate_metadata_sha256",
+    "signing_executor",
+    "policy",
+    "targets",
+  ], path);
+  const schema = expectLiteral(
+    item.schema,
+    "floorp-signing-approval-v1",
+    `${path}.schema`,
+  );
+  const channel = item.channel;
+  if (
+    channel !== "stable" && channel !== "daylight" && channel !== "starlight"
+  ) {
+    fail(`${path}.channel must name one of the three products`);
+  }
+  const candidate = parseSigningArtifactPin(
+    item.candidate,
+    `${path}.candidate`,
+  );
+  expectLiteral(
+    candidate.repository,
+    FLOORP_REPOSITORY,
+    `${path}.candidate.repository`,
+  );
+  const executorPath = `${path}.signing_executor`;
+  const executor = parseSigningWorkflow(
+    exactObject(item.signing_executor, SIGNING_WORKFLOW_KEYS, executorPath),
+    executorPath,
+  );
+  if (
+    executor.repository.toLowerCase() === candidate.repository.toLowerCase()
+  ) {
+    fail("a separate signing repository must be approved for the executor");
+  }
+  const policy = exactObject(item.policy, [
+    "mar_channel_id",
+    "mar_certificate_sha256",
+    "windows_authenticode_certificate_sha256",
+    "macos_team_id",
+  ], `${path}.policy`);
+  const rawTargets = item.targets;
+  if (!isRecord(rawTargets)) fail(`${path}.targets must be an object`);
+  const targetKeys = Object.keys(rawTargets).map((key) =>
+    validateTargetKey(key, `${path}.targets`)
+  );
+  for (const key of ["linux", "windows", "mac"]) {
+    if (!Object.hasOwn(rawTargets, key)) {
+      fail(`${path}.targets is missing ${key}`);
+    }
+  }
+  if (channel === "stable" && !Object.hasOwn(rawTargets, "linuxAarch64")) {
+    fail(`${path}.targets is missing linuxAarch64 for Stable`);
+  }
+  const targets = Object.fromEntries(targetKeys.map((key) => {
+    const targetPath = `${path}.targets.${key}`;
+    return [
+      key,
+      parseSigningFiles(
+        exactObject(rawTargets[key], ["installer", "mar"], targetPath),
+        targetPath,
+      ),
+    ];
+  }));
+  const names = [
+    CANDIDATE_METADATA,
+    SIGNING_RECEIPT,
+    ...signingPayloadFiles(targets).map(({ name }) => name.toLowerCase()),
+  ];
+  if (new Set(names).size !== names.length) {
+    fail(`${path} contains duplicate payload filenames`);
+  }
+  return {
+    schema,
+    channel,
+    candidate,
+    candidate_metadata_sha256: validateSha256(
+      item.candidate_metadata_sha256,
+      `${path}.candidate_metadata_sha256`,
+    ),
+    signing_executor: executor,
+    policy: {
+      mar_channel_id: expectPattern(
+        stringValue(policy.mar_channel_id, `${path}.policy.mar_channel_id`),
+        /^[A-Za-z0-9_-]{1,63}$/,
+        `${path}.policy.mar_channel_id`,
+      ),
+      mar_certificate_sha256: validateSha256(
+        policy.mar_certificate_sha256,
+        `${path}.policy.mar_certificate_sha256`,
+      ),
+      windows_authenticode_certificate_sha256: validateSha256(
+        policy.windows_authenticode_certificate_sha256,
+        `${path}.policy.windows_authenticode_certificate_sha256`,
+      ),
+      macos_team_id: expectPattern(
+        stringValue(policy.macos_team_id, `${path}.policy.macos_team_id`),
+        /^[A-Z0-9]{10}$/,
+        `${path}.policy.macos_team_id`,
+      ),
+    },
+    targets,
+  };
+}
+
+async function signingApprovalDigest(
+  approval: SigningApproval,
+): Promise<string> {
+  const bytes = new TextEncoder().encode(canonicalJson(approval));
+  return `sha256:${await digestBytes("SHA-256", bytes)}`;
+}
+
+async function verifySigningFile(
+  path: string,
+  expected: { size?: number; digest: string },
+): Promise<void> {
+  const hash = createHash("sha256");
+  let size = 0;
+  try {
+    if (!(await Deno.lstat(path)).isFile) {
+      fail(`${path} must be a regular file`);
+    }
+    const file = await Deno.open(path);
+    for await (const chunk of file.readable) {
+      size += chunk.byteLength;
+      hash.update(chunk);
+    }
+  } catch (error) {
+    fail(`could not hash ${path}: ${(error as Error).message}`);
+  }
+  if (
+    !size || (expected.size !== undefined && expected.size !== size) ||
+    `sha256:${hash.digest("hex")}` !== expected.digest
+  ) {
+    fail(`${path} does not match the approved bytes (size/SHA-256)`);
+  }
+}
+
+async function verifySigningArtifact(
+  pin: SigningArtifactPin,
+  source: SigningArtifactInput,
+): Promise<void> {
+  const path = "signing artifact REST snapshot";
+  const snapshot = exactObject(source.snapshot, [
+    "repository",
+    "workflow_path",
+    "run",
+    "artifact",
+    "archive_size",
+  ], path);
+  expectLiteral(snapshot.repository, pin.repository, `${path}.repository`);
+  expectLiteral(
+    snapshot.workflow_path,
+    pin.workflow_path,
+    `${path}.workflow_path`,
+  );
+  expectLiteral(
+    snapshot.archive_size,
+    pin.artifact.size,
+    `${path}.archive_size`,
+  );
+  const run = exactObject(snapshot.run, [
+    "id",
+    "run_attempt",
+    "head_sha",
+    "status",
+    "conclusion",
+  ], `${path}.run`);
+  expectLiteral(run.id, pin.workflow_run_id, `${path}.run.id`);
+  expectLiteral(run.run_attempt, pin.run_attempt, `${path}.run.run_attempt`);
+  expectLiteral(run.head_sha, pin.head_sha, `${path}.run.head_sha`);
+  expectLiteral(run.status, "completed", `${path}.run.status`);
+  expectLiteral(run.conclusion, "success", `${path}.run.conclusion`);
+  parseRestArtifact(
+    snapshot.artifact,
+    `${path}.artifact`,
+    pin.artifact,
+    pin.workflow_run_id,
+    pin.head_sha,
+  );
+  await verifySigningFile(source.archivePath, pin.artifact);
+  if (!(await Deno.lstat(source.directory)).isDirectory) {
+    fail("signing payload root must be a directory");
+  }
+}
+
+async function verifySigningPayloads(
+  directory: string,
+  metadataName: string,
+  targets: SigningApproval["targets"],
+): Promise<void> {
+  const files = signingPayloadFiles(targets);
+  const names = new Set([metadataName, ...files.map(({ name }) => name)]);
+  for await (const entry of Deno.readDir(directory)) {
+    if (!entry.isFile || !names.delete(entry.name)) {
+      fail(`unexpected signing payload files or non-file entry: ${entry.name}`);
+    }
+  }
+  if (names.size) {
+    fail(`missing signing payload files: ${[...names].join(", ")}`);
+  }
+  for (const file of files) {
+    await verifySigningFile(`${directory}/${file.name}`, file);
+  }
+}
+
+/** Expected approval and REST snapshot come from the protected caller. The
+ * staged payload is extracted from the pinned archive by that caller. */
+export async function validateCandidateSigningInputs(
+  approvalValue: unknown,
+  source: SigningArtifactInput,
+): Promise<{ approval: SigningApproval; approval_sha256: string }> {
+  const approval = parseSigningApproval(approvalValue);
+  await verifySigningArtifact(approval.candidate, source);
+  await verifySigningPayloads(
+    source.directory,
+    CANDIDATE_METADATA,
+    approval.targets,
+  );
+  await verifySigningFile(`${source.directory}/${CANDIDATE_METADATA}`, {
+    digest: approval.candidate_metadata_sha256,
+  });
+  return { approval, approval_sha256: await signingApprovalDigest(approval) };
+}
+
+function verifySigningTargetReceipt(
+  value: unknown,
+  targetKey: TargetKey,
+  approved: SigningFiles,
+  policy: SigningApproval["policy"],
+): SigningFiles {
+  const path = `signing receipt.targets.${targetKey}`;
+  const item = exactObject(value, [
+    "installer",
+    "mar",
+    "mar_verification",
+    "installer_verification",
+  ], path);
+  const output = parseSigningFiles(item, path);
+  expectLiteral(output.mar.name, approved.mar.name, `${path}.mar.name`);
+  expectLiteral(
+    output.installer.name,
+    approved.installer.name,
+    `${path}.installer.name`,
+  );
+  if (output.mar.digest === approved.mar.digest) {
+    fail(`${path} has unchanged MAR bytes`);
+  }
+  const mar = exactObject(item.mar_verification, [
+    "channel_id",
+    "certificate_sha256",
+  ], `${path}.mar_verification`);
+  expectLiteral(
+    mar.channel_id,
+    policy.mar_channel_id,
+    `${path}.mar_verification.channel_id`,
+  );
+  expectLiteral(
+    mar.certificate_sha256,
+    policy.mar_certificate_sha256,
+    `${path}.mar_verification.certificate_sha256`,
+  );
+  const installerPath = `${path}.installer_verification`;
+  if (targetKey === "windows") {
+    const installer = exactObject(item.installer_verification, [
+      "kind",
+      "certificate_sha256",
+    ], installerPath);
+    expectLiteral(installer.kind, "authenticode", `${installerPath}.kind`);
+    expectLiteral(
+      installer.certificate_sha256,
+      policy.windows_authenticode_certificate_sha256,
+      `${installerPath}.certificate_sha256`,
+    );
+  } else if (targetKey === "mac") {
+    const installer = exactObject(item.installer_verification, [
+      "kind",
+      "team_id",
+      "stapled",
+    ], installerPath);
+    expectLiteral(installer.kind, "notarized-macos", `${installerPath}.kind`);
+    expectLiteral(
+      installer.team_id,
+      policy.macos_team_id,
+      `${installerPath}.team_id`,
+    );
+    expectLiteral(installer.stapled, true, `${installerPath}.stapled`);
+  } else {
+    const installer = exactObject(
+      item.installer_verification,
+      ["kind"],
+      installerPath,
+    );
+    expectLiteral(installer.kind, "unchanged", `${installerPath}.kind`);
+    if (canonicalJson(output.installer) !== canonicalJson(approved.installer)) {
+      fail(`${path} requires the unchanged installer`);
+    }
+  }
+  if (
+    (targetKey === "windows" || targetKey === "mac") &&
+    output.installer.digest === approved.installer.digest
+  ) {
+    fail(`${path} has unchanged installer bytes`);
+  }
+  return output;
+}
+
+/** Binds final files to an independently pinned executor receipt. The executor
+ * must perform cryptographic MAR and platform signature checks before issuing
+ * the receipt; this verification authenticates the pinned receipt's bytes. */
+export async function validateSignedCandidateHandoff(
+  approvalValue: unknown,
+  executionValue: unknown,
+  source: SigningArtifactInput,
+): Promise<{
+  approval_sha256: string;
+  receipt_sha256: string;
+  signer: SigningArtifactPin;
+  targets: SigningApproval["targets"];
+}> {
+  const approval = parseSigningApproval(approvalValue);
+  const path = "signing execution";
+  const execution = exactObject(executionValue, [
+    "schema",
+    "signer",
+    "receipt_sha256",
+  ], path);
+  expectLiteral(
+    execution.schema,
+    "floorp-signing-execution-v1",
+    `${path}.schema`,
+  );
+  const signer = parseSigningArtifactPin(execution.signer, `${path}.signer`);
+  const receiptDigest = validateSha256(
+    execution.receipt_sha256,
+    `${path}.receipt_sha256`,
+  );
+  if (
+    signer.repository.toLowerCase() ===
+      approval.candidate.repository.toLowerCase()
+  ) {
+    fail("a separate signing repository must issue the signing receipt");
+  }
+  for (const key of SIGNING_WORKFLOW_KEYS) {
+    expectLiteral(
+      signer[key],
+      approval.signing_executor[key],
+      `signing executor.${key}`,
+    );
+  }
+  await verifySigningArtifact(signer, source);
+  const receiptPath = `${source.directory}/${SIGNING_RECEIPT}`;
+  if (!(await Deno.lstat(receiptPath)).isFile) {
+    fail("signing receipt must be a regular file");
+  }
+  const receiptBytes = await Deno.readFile(receiptPath);
+  if (
+    `sha256:${await digestBytes("SHA-256", receiptBytes)}` !== receiptDigest
+  ) fail("signing receipt digest differs from pinned executor output");
+  let value: unknown;
+  try {
+    value = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(receiptBytes),
+    );
+  } catch (error) {
+    fail(`could not parse signing receipt: ${(error as Error).message}`);
+  }
+  const receipt = exactObject(value, [
+    "schema",
+    "approval_sha256",
+    "signer",
+    "targets",
+  ], "signing receipt");
+  expectLiteral(
+    receipt.schema,
+    "floorp-signing-receipt-v1",
+    "signing receipt.schema",
+  );
+  const approvalDigest = await signingApprovalDigest(approval);
+  expectLiteral(
+    receipt.approval_sha256,
+    approvalDigest,
+    "signing receipt.approval_sha256",
+  );
+  const reportedSigner = exactObject(
+    receipt.signer,
+    SIGNING_RUN_KEYS,
+    "signing receipt.signer",
+  );
+  for (const key of SIGNING_RUN_KEYS) {
+    expectLiteral(
+      reportedSigner[key],
+      signer[key],
+      `signing receipt.signer.${key}`,
+    );
+  }
+  const keys = Object.keys(approval.targets) as TargetKey[];
+  const reportedTargets = exactObject(
+    receipt.targets,
+    keys,
+    "signing receipt.targets",
+  );
+  const targets = Object.fromEntries(keys.map((key) => [
+    key,
+    verifySigningTargetReceipt(
+      reportedTargets[key],
+      key,
+      approval.targets[key]!,
+      approval.policy,
+    ),
+  ]));
+  await verifySigningPayloads(source.directory, SIGNING_RECEIPT, targets);
+  return {
+    approval_sha256: approvalDigest,
+    receipt_sha256: receiptDigest,
+    signer,
+    targets,
+  };
+}
+
 const HELP = `Floorp release provenance v2
 
 Usage:
@@ -2275,7 +2852,14 @@ Usage:
   deno run --allow-read --allow-write tools/src/release_provenance.ts validate-release-bundle \\
     --bundle-dir release-bundle [--production] [--github-output PATH]
 
-All JSON inputs use closed schema-v2 contracts. Unknown/missing fields, mixed
+  deno run --allow-read tools/src/release_provenance.ts validate-signing-inputs \\
+    --approval PATH --rest-snapshot PATH --artifact-zip PATH --payload-dir DIR
+
+  deno run --allow-read tools/src/release_provenance.ts validate-signed-candidate \\
+    --approval PATH --execution PATH --rest-snapshot PATH \\
+    --artifact-zip PATH --payload-dir DIR
+
+All JSON inputs use closed contracts. Unknown/missing fields, mixed
 workflow identities, stale/expired artifacts, non-native evidence, unsigned
 production packages, and changed file hashes are rejected. Normalized JSON is
 printed to stdout; --github-output appends non-secret scalar outputs to PATH.
@@ -2344,6 +2928,40 @@ async function runCli(args: string[]): Promise<void> {
   const command = args[0];
   if (args.slice(1).includes("--help")) {
     console.log(HELP);
+    return;
+  }
+  if (
+    command === "validate-signing-inputs" ||
+    command === "validate-signed-candidate"
+  ) {
+    const isSigned = command === "validate-signed-candidate";
+    const flags = parseFlags(args.slice(1), [
+      "approval",
+      "rest-snapshot",
+      "artifact-zip",
+      "payload-dir",
+      ...(isSigned ? ["execution"] : []),
+    ]);
+    const approval = await readJson(
+      requiredFlag(flags, "approval"),
+      "signing approval",
+    );
+    const source = {
+      snapshot: await readJson(
+        requiredFlag(flags, "rest-snapshot"),
+        "signing artifact REST snapshot",
+      ),
+      archivePath: requiredFlag(flags, "artifact-zip"),
+      directory: requiredFlag(flags, "payload-dir"),
+    };
+    const record = isSigned
+      ? await validateSignedCandidateHandoff(
+        approval,
+        await readJson(requiredFlag(flags, "execution"), "signing execution"),
+        source,
+      )
+      : await validateCandidateSigningInputs(approval, source);
+    console.log(JSON.stringify(record));
     return;
   }
   if (command === "validate-runtime") {
