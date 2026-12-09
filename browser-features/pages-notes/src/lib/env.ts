@@ -6,7 +6,7 @@
  * principal and privileged APIs (`Services`, `Cc`, `Ci`, `IOUtils`) are
  * unavailable.
  *
- * The check is offset-agnostic (FDH Gate 2 task 2-B): the dev server serves
+ * The check is offset-agnostic: the dev server serves
  * whatever port the launch bound, and in production module URLs are never
  * localhost http documents.
  *

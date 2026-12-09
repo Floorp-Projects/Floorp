@@ -11,7 +11,7 @@ import {
 } from "#libs/shared/dev-ports/defines.ts";
 
 /**
- * Loader dev server origin of this inject run (FDH Gate 2 task 2-B). The CSP
+ * Loader dev server origin of this inject run. The CSP
  * `script-src` entry must match the port the dev server actually binds, which
  * is the `port-offset`-adjusted `loader` table port.
  */
@@ -34,7 +34,7 @@ type ParsedElement = NonNullable<
 
 export interface BrowserXhtmlTransformOptions {
   allowBrowserHttpLoader?: boolean;
-  /** Dev test launch port offset (FDH Gate 2 task 2-B). */
+  /** Dev test launch port offset. */
   portOffset?: number;
 }
 
