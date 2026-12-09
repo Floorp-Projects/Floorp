@@ -70,7 +70,8 @@ browser[type="content"] > html {
   display: none !important;
 }
 
-:root[privatebrowsingmode] #fxa-avatar-image {
+:root[privatebrowsingmode]
+  :is(#fxa-avatar-image, #fxa-toolbar-menu-button .toolbarbutton-icon-image) {
   list-style-image: url("chrome://branding/content/about-logo-private.png") !important;
   scale: 1.2;
 }
