@@ -66,9 +66,13 @@ def read_raw(path: Path) -> dict:
             tests.setdefault(test, {"started": 0, "ended": []})["ended"].append(
                 {"status": row.get("status"), "expected": row.get("expected")}
             )
-        elif action == "test_status" and "expected" in row:
-            unexpected.append({"test": test, "subtest": row.get("subtest"),
-                               "status": row.get("status"), "expected": row.get("expected")})
+        elif action == "test_status":
+            # The browser harness emits assertion-count failures without expected.
+            message = row.get("message") or ""
+            assertion_failure = row.get("status") == "FAIL" and message.startswith("Assertion count ")
+            if "expected" in row or assertion_failure:
+                unexpected.append({"test": test, "subtest": row.get("subtest") or message,
+                                   "status": row.get("status"), "expected": row.get("expected", "PASS")})
         elif action == "mozleak_total":
             if row.get("process") == "default":
                 leak_total_count += 1
