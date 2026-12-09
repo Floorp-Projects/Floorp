@@ -13,6 +13,19 @@ Deno.test("The packaged workspace modal uses image sources allowed by Firefox De
   assertEquals(sources, ["chrome:", "moz-icon:"]);
 });
 
+Deno.test("The packaged profile manager uses sources allowed by Firefox Debug", async () => {
+  const html = await Deno.readTextFile(
+    "browser-features/pages-profile-manager/index.html",
+  );
+  const policy = html.match(
+    /http-equiv="Content-Security-Policy"\s+content="([^"]+)"/,
+  )?.[1];
+  assertEquals(
+    policy,
+    "default-src chrome:; img-src chrome: moz-icon:; style-src chrome:; object-src 'none'",
+  );
+});
+
 // Production patches source modules before packaging; local browser tests patch
 // extracted modules. Keep the actual changes identical across both build paths.
 Deno.test("Firefox 162 session and split patches match in production and local builds", async () => {
