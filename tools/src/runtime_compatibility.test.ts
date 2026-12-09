@@ -2,6 +2,17 @@
 
 import { assertEquals } from "@std/assert";
 
+Deno.test("The packaged workspace modal uses image sources allowed by Firefox Debug", async () => {
+  const html = await Deno.readTextFile(
+    "browser-features/pages-modal-child/index.html",
+  );
+  const policy = html.match(
+    /http-equiv="Content-Security-Policy"\s+content="([^"]+)"/,
+  )?.[1];
+  const sources = policy?.match(/\bimg-src\s+([^;]+)/)?.[1].trim().split(/\s+/);
+  assertEquals(sources, ["chrome:", "moz-icon:"]);
+});
+
 // Production patches source modules before packaging; local browser tests patch
 // extracted modules. Keep the actual changes identical across both build paths.
 Deno.test("Firefox 162 session and split patches match in production and local builds", async () => {
