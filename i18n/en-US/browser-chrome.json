@@ -367,6 +367,11 @@
       "add": "Add",
       "cancel": "Cancel"
     },
+    "bottomButtons": {
+      "addonsManager": "Add-ons Manager",
+      "passwords": "Passwords",
+      "firefoxSettings": "Firefox Settings"
+    },
     "contextMenu": {
       "unload": "Unload this webpanel",
       "mute": "Mute/Unmute this webpanel",
