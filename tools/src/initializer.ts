@@ -1665,6 +1665,50 @@ async function copyPatchWorktreeGitState(
       await Deno.readFile(livePath),
     );
   }
+
+  const longPathGitArgs = ["-c", "core.longpaths=true"];
+  const addResult = runCommandChecked(
+    "git",
+    [...longPathGitArgs, "add", "--all", "."],
+    stageResourceRoot,
+  );
+  if (!addResult.success) {
+    throw new Error(
+      `Could not index the replacement Runtime in the preserved patch repository: ${addResult.stderr.trim()}`,
+    );
+  }
+  const cachedDiff = runCommandChecked(
+    "git",
+    [...longPathGitArgs, "diff", "--cached", "--quiet", "--"],
+    stageResourceRoot,
+  );
+  if (cachedDiff.code !== 0 && cachedDiff.code !== 1) {
+    throw new Error(
+      `Could not compare the replacement Runtime with the preserved patch baseline: ${cachedDiff.stderr.trim()}`,
+    );
+  }
+  if (cachedDiff.code === 1) {
+    const commitResult = runCommandChecked(
+      "git",
+      [
+        ...longPathGitArgs,
+        "-c",
+        "user.name=Floorp Runtime Installer",
+        "-c",
+        "user.email=floorp-runtime-installer@localhost",
+        "commit",
+        "--no-verify",
+        "-m",
+        "Import replacement Runtime baseline",
+      ],
+      stageResourceRoot,
+    );
+    if (!commitResult.success) {
+      throw new Error(
+        `Could not commit the replacement Runtime baseline in the preserved patch repository: ${commitResult.stderr.trim()}`,
+      );
+    }
+  }
   logger.warn(
     "Preserved the existing Runtime patch Git repository. Committed Runtime changes remain in Git history but are not reapplied automatically.",
   );
@@ -1856,9 +1900,6 @@ export async function installLocalRuntime(
         path.join(stageRoot, "applied_patches"),
       );
     }
-    if (preservePatchGitState) {
-      await copyPatchWorktreeGitState(liveResourceRoot, stageResourceRoot);
-    }
     await Deno.mkdir(path.dirname(layout.legacyVersionFile), {
       recursive: true,
     });
@@ -1866,6 +1907,9 @@ export async function installLocalRuntime(
       layout.legacyVersionFile,
       runtimeVersionFor(target.platform),
     );
+    if (preservePatchGitState) {
+      await copyPatchWorktreeGitState(liveResourceRoot, stageResourceRoot);
+    }
 
     const marker: LocalRuntimeMarker = {
       ...expectedMarker,

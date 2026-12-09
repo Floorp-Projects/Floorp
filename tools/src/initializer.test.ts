@@ -1987,6 +1987,8 @@ interface FakeLocalOperationOptions {
   hostArchitecture?: string;
   machOHeader?: FakeMachOHeader;
   truncatedElf?: boolean;
+  runtimeVersion?: string;
+  runtimeBuildId?: string;
   patchApplicationCalls?: { count: number };
   writePatchState?: boolean;
 }
@@ -2112,8 +2114,8 @@ function fakeLocalOperations(
         [
           "[App]",
           "Name=Floorp",
-          `Version=${LOCAL_RUNTIME_VERSION}`,
-          `BuildID=${LOCAL_RUNTIME_BUILD_ID}`,
+          `Version=${options.runtimeVersion ?? LOCAL_RUNTIME_VERSION}`,
+          `BuildID=${options.runtimeBuildId ?? LOCAL_RUNTIME_BUILD_ID}`,
           "",
         ].join("\n"),
       );
@@ -2517,17 +2519,94 @@ Deno.test("local Runtime protects and preserves the patch Git worktree across re
 
     assertEquals(result.reused, false);
     assertEquals(
-      runGitTestCommand(resourceRoot, ["rev-parse", "HEAD"]),
+      runGitTestCommand(resourceRoot, ["rev-parse", "HEAD^"]),
       head,
     );
     runGitTestCommand(resourceRoot, [
       "cat-file",
       "-e",
-      "HEAD:local-note.txt",
+      `${head}:local-note.txt`,
     ]);
+    assertEquals(
+      runGitTestCommand(resourceRoot, ["status", "--porcelain=v1"]),
+      "",
+    );
     assertEquals(
       await Deno.readTextFile(path.join(resourceRoot, ".gitignore")),
       "noraneko-devdir/\n",
+    );
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+Deno.test("local Runtime rebases the preserved patch index onto a replacement artifact", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const target: NativeRuntimeTarget = {
+      platform: "windows",
+      architecture: "x86_64",
+    };
+    const artifactPath = await writeLocalArtifact(root);
+    const binRoot = path.join(root, "bin");
+    const resourceRoot = path.join(binRoot, "floorp");
+
+    await installLocalRuntime({
+      artifactPath,
+      target,
+      binRootDir: binRoot,
+      operations: fakeLocalOperations(target, {
+        nonce: "local-rebase-git-first",
+        sha256: "1".repeat(64),
+        runtimeBuildId: "20260101000000",
+      }),
+    });
+    runGitTestCommand(resourceRoot, ["init"]);
+    runGitTestCommand(resourceRoot, ["add", "."]);
+    runGitTestCommand(resourceRoot, [
+      "-c",
+      "user.name=Floorp Test",
+      "-c",
+      "user.email=floorp-test@example.com",
+      "commit",
+      "-m",
+      "initialize",
+    ]);
+
+    const result = await installLocalRuntime({
+      artifactPath,
+      target,
+      binRootDir: binRoot,
+      operations: fakeLocalOperations(target, {
+        nonce: "local-rebase-git-second",
+        sha256: "2".repeat(64),
+        runtimeBuildId: "20260202000000",
+      }),
+    });
+
+    assertEquals(result.reused, false);
+    assertEquals(
+      runGitTestCommand(resourceRoot, ["status", "--porcelain=v1"]),
+      "",
+    );
+    assertEquals(
+      runGitTestCommand(resourceRoot, ["log", "-1", "--pretty=%s"]),
+      "Import replacement Runtime baseline",
+    );
+
+    const xhtmlPath = path.join(
+      resourceRoot,
+      "browser",
+      "chrome",
+      "browser",
+      "content",
+      "browser",
+      "browser.xhtml",
+    );
+    await Deno.writeTextFile(xhtmlPath, '<window id="edited"/>');
+    assertEquals(
+      runGitTestCommand(resourceRoot, ["diff", "--name-only"]),
+      "browser/chrome/browser/content/browser/browser.xhtml",
     );
   } finally {
     await Deno.remove(root, { recursive: true });
