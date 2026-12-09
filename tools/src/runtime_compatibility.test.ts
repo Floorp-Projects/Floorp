@@ -26,6 +26,23 @@ Deno.test("The packaged profile manager uses sources allowed by Firefox Debug", 
   );
 });
 
+Deno.test("Floorp Start allows wallpaper images and uses packaged stylesheets", async () => {
+  const html = await Deno.readTextFile(
+    "browser-features/pages-newtab/index.html",
+  );
+  const policy = html.match(
+    /http-equiv="Content-Security-Policy"\s+content="([^"]+)"/,
+  )?.[1];
+  assertEquals(
+    policy?.match(/\bstyle-src\s+([^;]+)/)?.[1],
+    "chrome: 'unsafe-inline'",
+  );
+  assertEquals(
+    policy?.match(/\bimg-src\s+([^;]+)/)?.[1],
+    "chrome: moz-icon: https: blob: data:",
+  );
+});
+
 // Production patches source modules before packaging; local browser tests patch
 // extracted modules. Keep the actual changes identical across both build paths.
 Deno.test("Firefox 162 session and split patches match in production and local builds", async () => {
