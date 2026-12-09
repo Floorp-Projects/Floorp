@@ -1,87 +1,36 @@
-# Floorp Browser
-
-A browser built for keeping the Open, Private and Sustainable Web alive. Based on Mozilla Firefox.
-
-[![Contributors][contributors-shield]][contributors-url]
-[![Forks][forks-shield]][forks-url]
-[![Stargazers][stars-shield]][stars-url]
-[![Issues][issues-shield]][issues-url]
-[![License][license-shield]][license-url]
-[![Crowdin](https://badges.crowdin.net/floorp-browser/localized.svg)](https://crowdin.com/project/floorp-browser)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/Floorp-Projects/Floorp)
-
-<!-- MARKDOWN LINKS & IMAGES -->
-<!-- https://www.markdownguide.org/basic-syntax/#reference-style-links -->
-
-[contributors-shield]: https://img.shields.io/github/contributors/Floorp-Projects/Floorp.svg?style=for-the-badge
-[contributors-url]: https://github.com/Floorp-Projects/Floorp/graphs/contributors
-[forks-shield]: https://img.shields.io/github/forks/Floorp-Projects/Floorp?style=for-the-badge
-[forks-url]: https://github.com/Floorp-Projects/Floorp/network/members
-[stars-shield]: https://img.shields.io/github/stars/Floorp-Projects/Floorp.svg?style=for-the-badge
-[stars-url]: https://github.com/Floorp-Projects/Floorp/stargazers
-[issues-shield]: https://img.shields.io/github/issues/Floorp-Projects/Floorp.svg?style=for-the-badge
-[issues-url]: https://github.com/Floorp-Projects/Floorp/issues
-[license-shield]: https://img.shields.io/github/license/Floorp-Projects/Floorp.svg?style=for-the-badge
-[license-url]: https://github.com/Floorp-Projects/Floorp/blob/main/LICENSE
-
-<!-- PROJECT LOGO -->
-<br />
 <div align="center">
-  <a href="https://github.com/Floorp-Projects/Floorp">
-    <img src="https://avatars.githubusercontent.com/u/94953125?s=200&v=4" alt="Logo" width="150" height="150">
-  </a>
+  <img src="https://avatars.githubusercontent.com/u/94953125?s=200&v=4" alt="" width="96" height="96">
 
-  <h3 align="center">Floorp Browser </h3>
+  <h1>Floorp Browser</h1>
 
-  <p align="center">
-    A browser built for keeping the Open, Private and Sustainable Web alive. Based on Mozilla Firefox.
-    <br />
-    <br />
-    <a href="https://floorp.app">Official Site</a>
-    ・
-    <a href="#-download--install">Download</a>
-    ・
-    <a href="https://blog.floorp.app">Blog & Release Notes</a>
-    ・
-    <a href="https://discord.floorp.app">Official Discord</a>
-    ・
-    <a href="https://docs.floorp.app">Documentation</a>
+  <p>A customizable, open-source browser built on Firefox for an open, private, and sustainable web.</p>
+
+  <p>
+    <a href="https://floorp.app/download"><strong>Download</strong></a>
+    · <a href="https://floorp.app">Website</a>
+    · <a href="https://docs.floorp.app">Documentation</a>
+    · <a href="https://blog.floorp.app">Blog &amp; Release Notes</a>
+    · <a href="https://discord.floorp.app">Discord</a>
+  </p>
+
+  <p>
+    <a href="https://github.com/Floorp-Projects/Floorp/releases/latest"><img src="https://img.shields.io/github/v/release/Floorp-Projects/Floorp" alt="Latest release"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/Floorp-Projects/Floorp" alt="MPL 2.0 license"></a>
+    <a href="https://crowdin.com/project/floorp-browser"><img src="https://badges.crowdin.net/floorp-browser/localized.svg" alt="Crowdin translation status"></a>
   </p>
 </div>
 
-## 📄 Sponsorship
+## Features
 
-Floorp Browser is a free and open-source project. If you like Floorp Browser, please consider sponsoring us. Your sponsorship will help us to continue development and pay for the server costs. You may advertise if you continuously sponsor a minimum of $100 per month.
-
-- [GitHub Sponsors](https://github.com/sponsors/Ryosuke-Asano)
-
-<h2> 💕 Special Sponsors </h2>
-<div align="left" style="display: flex; flex-wrap: wrap;">
-  <a href="https://www.cube-soft.jp/" style="margin: 10px; overflow: hidden; padding: 0px 30px;">
-    <img src="https://avatars.githubusercontent.com/u/346808?s=200&v=4" alt="CubeSoft, Inc." width="100" height="100">
-    <h4 style="text-align: center;">CubeSoft, Inc.</h4>
-  </a>
-  <a href="https://1password.com/" style="margin: 10px; overflow: hidden; padding: 0px 30px;">
-    <img src="https://avatars.githubusercontent.com/1Password?s=200&v=4" alt="1Password" width="100" height="100">
-    <h4 style="text-align: center;">1Password</h4>
-  </a>
-  <a href="https://signpath.io/" style="margin: 10px; overflow: hidden; padding: 0px 30px;">
-    <img src="https://avatars.githubusercontent.com/u/34448643?s=200&v=4" alt="SignPath" width="100" height="100">
-    <h4 style="text-align: center;">SignPath</h4>
-  </a>
-</div>
-
-## Infrastructure Sponsors
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/sponsors/ishosting-light.svg">
-  <img src="docs/assets/sponsors/ishosting-dark.svg" alt="is*hosting" width="200" height="41">
-</picture>
-
-[is\*hosting](https://ishosting.com/en) supports Floorp’s development, builds,
-and testing through its Hosting for Good program.
+- **[Workspaces](https://docs.floorp.app/docs/features/workspaces/)** — Group tabs by project or task and optionally assign Firefox containers.
+- **[Split View](https://docs.floorp.app/docs/features/split-view/)** — View multiple pages side by side in the same window.
+- **[Web Panels](https://docs.floorp.app/docs/features/panel-sidebar/)** — Keep sites and tools accessible in the sidebar while you browse.
 
 ## ⚡ Get Started
+
+### 📥 Download & 📦 Install
+
+You can download the latest version of Floorp Browser from the official website: [Floorp.app](https://floorp.app/download) or from the [GitHub Releases](https://github.com/Floorp-Projects/Floorp/releases) page.
 
 ### 💻 Supported Operating Systems & Requirements
 
@@ -145,15 +94,13 @@ Supported package managers:
 - AUR (Arch-based distributions): https://aur.archlinux.org/packages/floorp/ **Unofficial**
 - SBo bin (Slackware-based distributions): https://slackbuilds.org/repository/15.0/network/floorp-bin/ **Unofficial**
 
-### 📥 Download & 📦 Install
-
-You can download the latest version of Floorp Browser from the official website: [Floorp.app](https://floorp.app/download) or from the [GitHub Releases](https://github.com/Floorp-Projects/Floorp/releases) page.
-
 ---
 
 ## 📖 Documentation
 
 For more detailed information and guidance, check out our [Floorp Documentation Wiki](https://docs.floorp.app).
+
+- [Explore the repository with DeepWiki](https://deepwiki.com/Floorp-Projects/Floorp)
 
 ### 📝 License
 
@@ -208,6 +155,21 @@ For architecture, tests, and feature-specific guides, see the [repository docume
 ### 🐛 Reporting Bugs
 
 - If you find a bug, please report it to the [Issues](https://github.com/Floorp-Projects/Floorp/issues) page.
+
+---
+
+<a name="infrastructure-sponsors"></a>
+
+## Sponsors & Technical Support
+
+| Supporter | Contribution |
+| --- | --- |
+| <a href="https://www.cube-soft.jp/"><img src="https://avatars.githubusercontent.com/u/346808?s=200&v=4" alt="" width="42" height="42"><br>CubeSoft</a> | Development funding through GitHub Sponsors. |
+| <a href="https://ishosting.com/en"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/sponsors/ishosting-light.svg"><img src="docs/assets/sponsors/ishosting-dark.svg" alt="" width="128" height="26"></picture><br>is*hosting</a> | VPS hosting for development, builds, and testing through Hosting for Good. |
+| <a href="https://signpath.org/projects/floorp-browser"><img src="https://avatars.githubusercontent.com/u/34448643?s=200&v=4" alt="" width="42" height="42"><br>SignPath Foundation</a> | Code signing for Windows releases. |
+| <a href="https://1password.com/"><img src="https://avatars.githubusercontent.com/1Password?s=200&v=4" alt="" width="42" height="42"><br>1Password</a> | A team password manager through 1Password for Open Source. |
+
+[Support Floorp on GitHub Sponsors](https://github.com/sponsors/Ryosuke-Asano) to help fund development and server costs. You may advertise if you continuously sponsor a minimum of $100 per month.
 
 ---
 
