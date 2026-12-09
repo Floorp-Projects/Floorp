@@ -1,4 +1,12 @@
 @import "tailwindcss";
 @plugin "daisyui" {
   themes: light --default, dark --prefersdark;
+  /* These rules embed data URLs, which the profile manager CSP blocks. */
+  exclude: svg, loading, tooltip;
+}
+
+@layer base {
+  :root {
+    --fx-noise: none;
+  }
 }
