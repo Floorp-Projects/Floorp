@@ -18,20 +18,14 @@ import { reservePort } from "./hotfix_process_recovery.ts";
 import { resolveAutoDevPortOffset } from "./port_offset.ts";
 import { installHubPanelMenuM3ePublicCa } from "./hub_panel_menu_m3e_fixture.ts";
 import { startM3dPackageHttpsFixture } from "./m3d_package_https_fixture.ts";
+import type {
+  Binding,
+  Candidate,
+} from "./feature_distribution_acceptance.types.ts";
 
 const binary = join(PROJECT_ROOT, "_dist", "bin", "floorp", "floorp");
 const encoder = new TextEncoder();
 const keyId = "distribution-acceptance-package";
-type Binding = Pick<
-  FeaturePackagePolicy,
-  "hostSchema" | "hostBuildId" | "runtimeBuildId"
->;
-type Candidate = {
-  featureId: string;
-  version: string;
-  sourceSha256: string;
-  packageSha256: string;
-};
 
 async function sha256(bytes: Uint8Array): Promise<string> {
   return encodeHex(await crypto.subtle.digest("SHA-256", bytes.slice()));
