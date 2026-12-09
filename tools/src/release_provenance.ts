@@ -97,7 +97,7 @@ function expectPattern(value: string, pattern: RegExp, path: string): string {
   return value;
 }
 
-function validateBuildId(value: unknown, path: string): string {
+export function validateBuildId(value: unknown, path: string): string {
   const result = expectPattern(stringValue(value, path), BUILD_ID_RE, path);
   const year = Number(result.slice(0, 4));
   const month = Number(result.slice(4, 6));
