@@ -42,8 +42,12 @@ CI の合格条件は、承認済みの必須項目が対象の全構成で証�
 
 リリースの監査と、PR・リリースの QA には、Devin CLI の ACP 接続で SWE-2 Flash を使う。QA の実行は、Devin に接続する QA コントローラーと、Floorp を起動する GitHub-hosted runner で行う。 [Devin CLI の ACP](https://docs.devin.ai/cli/reference/commands#devin-acp) · [SWE-2 Flash](https://cognition.com/blog/swe-2-flash)
 
-- **QA コントローラー**は、事前にサインインした Devin CLI に標準入出力で接続し、承認済み項目とランナーから届く観測結果を Devin に渡す。Devin が選んだ許可済みの操作を、対象のランナーに送る。画面操作はランナーが担うため、コントローラーの設置先にはデスクトップ環境のない Linux ホストも候補にできる。 [Devin CLI の対応 OS](https://docs.devin.ai/cli)
-- **GitHub-hosted runner** は、使い捨てのプロファイルで対象ビルドを起動し、指示された操作を実行する。観測結果と画面の証跡を GitHub Actions の成果物に保存する。Devin の認証情報は QA コントローラーに保持する。
+- **QA コントローラー**は、保護された `main` のワークフローで GitHub-hosted Ubuntu ジョブとして起動する。Devin サービスユーザーキーは `main` の実行だけに許可した GitHub Environment に置き、このジョブに渡す。コントローラーは Devin CLI に標準入出力で接続し、監査済み項目と検証済みの観測データを渡す。操作は許可済みのものだけを製品ジョブに送る。 [Devin CLI の ACP](https://docs.devin.ai/cli/reference/commands#devin-acp) · [GitHub Environments](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#deployment-branches-and-tags)
+- **製品ジョブ**は、対象 OS の別の GitHub-hosted runner で Floorp を使い捨てプロファイルから起動する。観測結果とスクリーンショットを返し、QA 終了時に証跡を Actions の成果物に保存する。PR のコード、依存関係、実行ファイルはこのジョブで扱い、コントローラーが受け取る観測は形式とサイズを検証する。
+
+PR QA は、候補が PR の現在の head に対応することを GitHub の実行メタデータで確認する。候補には PR の head SHA、生成元の実行 ID と試行番号、対象構成、成果物 ID と SHA-256 を記録する。製品ジョブで対象成果物を照合してから起動する。実行記録と操作指示には、QA の実行 ID、試行番号、対象構成、操作段階を含める。ゲートを判定する直前にも、PR の最新 head と結果の SHA を照合する。
+
+[`PR QA candidate preflight`](../../.github/workflows/pr_qa_candidate.yml) は、既存の Firefox 製品テストが生成した Linux x64 パッケージでこの引き渡しを確認する手動ワークフロー。GitHub が実行と対象 PR を関連付けていて、PR の現在の head と一致する場合に候補を選ぶ。読み取り専用の別ジョブで、ダウンロードした ZIP の SHA-256 と、格納されているパッケージのファイル名を照合する。３ OS のゲートを有効にするには Windows と macOS の候補を生成し、GitHub の実行メタデータに PR の関連付けがない場合も候補の出所を確認できる経路が必要。
 
 ### GitHub-hosted runner での試験結果
 
@@ -58,6 +62,6 @@ CI の合格条件は、承認済みの必須項目が対象の全構成で証�
 ## 導入前の確認
 
 - 契約中のアカウントで Custom Reviewer と専用チェックを使えることを確認する。必要な `_qa/` が欠けた PR に指摘が付き、修正後のコミットで再監査が合格してから各 OS の QA が始まることを確かめる。
-- QA コントローラーの本番の設置先と、ワークフローからの起動方法を決める。Linux ホストで保存済みの認証を使う方式と、信頼済みの GitHub-hosted Ubuntu ジョブでサービスユーザーキーを使う方式が候補になる。PR のビルドを実行する環境から Devin の認証情報にアクセスできないことと、認証の更新・復旧手順を確認する。
+- 保護された `main` から Ubuntu コントローラーと製品ジョブを起動し、サービスユーザーキーの更新・復旧を確認する。PR のコードを動かすジョブには読み取り権限だけを与え、コントローラーが受け取る観測データと証跡の形式を確定する。
 - Linux aarch64 でコントローラー経由の操作を検証する。その後、Stable の５構成で署名済み候補パッケージ、PR の３ OS で対象コミットのビルドを使い、それぞれ監査済みの代表項目を実行して、操作・証跡保存・ゲート判定まで確認する。 [ランナーの指定](https://github.com/Floorp-Projects/Floorp/blob/main/.github/workflows/verify-release-artifact.yml#L110-L126) · [GitHub-hosted runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories)
 - GitHub-hosted runner で必要な操作ができない構成は、同じ OS とアーキテクチャの別ランナーを検討する。環境障害時の手動確認も同じ構成と候補で行い、必須の結果がそろうまで公開を止める。
