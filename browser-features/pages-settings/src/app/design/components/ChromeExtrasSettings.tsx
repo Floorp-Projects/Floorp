@@ -1,5 +1,5 @@
 import { Button } from "../../../../../../libs/ui/button.tsx";
-import { useEffect, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useRef, useState } from "react";
 import {
   Card,
   CardContent,
@@ -83,6 +83,18 @@ export function ChromeExtrasSettings({ onClose }: ChromeExtrasSettingsProps) {
       pendingSavesRef.current--;
       if (mountedRef.current) setSaving(pendingSavesRef.current > 0);
     });
+  };
+
+  const positionSettingsPath =
+    "/features/design?setting=position-hide-horizontal-tabbar";
+
+  const openPositionSettings = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (
+      event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey ||
+      event.altKey
+    ) return;
+    event.preventDefault();
+    navigate(positionSettingsPath);
   };
 
   const handleSettingChange = (
@@ -333,12 +345,28 @@ export function ChromeExtrasSettings({ onClose }: ChromeExtrasSettingsProps) {
                   )}
               />
             </div>
-            <div className="flex items-center justify-between">
-              <label htmlFor="hidden-tabbar">
-                {t("design.chrome-extras.hidden.tabbar")}
-              </label>
+            <div className="flex items-center justify-between gap-4">
+              <div className="space-y-1">
+                <label htmlFor="hidden-tabbar">
+                  {t("design.chrome-extras.hidden.tabbar")}
+                </label>
+                <p
+                  id="hidden-tabbar-note"
+                  className="text-sm text-muted-foreground"
+                >
+                  {t("design.chrome-extras.hidden.tabbarNote")}{" "}
+                  <a
+                    href={`#${positionSettingsPath}`}
+                    onClick={openPositionSettings}
+                    className="text-[var(--link-text-color)] hover:underline"
+                  >
+                    {t("design.chrome-extras.hidden.openTabPositionSettings")}
+                  </a>
+                </p>
+              </div>
               <Switch
                 id="hidden-tabbar"
+                aria-describedby="hidden-tabbar-note"
                 checked={settings.hiddenTabbar}
                 onChange={(e) =>
                   handleSettingChange("hiddenTabbar", e.target.checked)}
