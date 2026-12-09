@@ -14,6 +14,7 @@ import { useTranslation } from "react-i18next";
 import { useFormContext, useWatch } from "react-hook-form";
 import type { DesignFormData } from "@/types/pref.ts";
 import styles from "../design.module.css";
+import { VisualChoiceCard } from "@/components/common/visual-choice-card.tsx";
 import { Check } from "lucide-react";
 
 export function Interface() {
@@ -22,11 +23,12 @@ export function Interface() {
   const design = useWatch({ control, name: "design" });
   const faviconColor = useWatch({ control, name: "faviconColor" });
   const options = useInterfaceDesigns();
-  const recommendedTitle = options.find((option) =>
-    option.value === RECOMMENDED_INTERFACE_DESIGN
+  const recommendedTitle = options.find(
+    (option) => option.value === RECOMMENDED_INTERFACE_DESIGN,
   )?.title;
-  const selectedTitle = options.find((option) => option.value === design)
-    ?.title;
+  const selectedTitle = options.find(
+    (option) => option.value === design,
+  )?.title;
   return (
     <Card className={styles.section}>
       <CardHeader>
@@ -37,49 +39,35 @@ export function Interface() {
         <fieldset className={styles.choices}>
           <legend className={styles.srOnly}>{t("design.interface")}</legend>
           {options.map((option) => (
-            <label
+            <VisualChoiceCard
               key={option.value}
-              className={styles.choice}
-              data-selected={design === option.value}
-            >
-              <span className={styles.choiceMedia}>
-                <img className={styles.choiceImage} src={option.image} alt="" />
-              </span>
-              <span className={styles.choiceLabel}>
+              selected={design === option.value}
+              control={
                 <input
                   type="radio"
-                  className={styles.srOnly}
                   name="design"
                   value={option.value}
                   checked={design === option.value}
                   onChange={() => setValue("design", option.value)}
                 />
-                <span className={styles.choiceTitle}>
-                  <span>{option.title}</span>
-                  {option.deprecated && (
-                    <span
-                      className={styles.choiceBadge}
-                      data-kind="deprecated"
-                    >
-                      {t("design.deprecated")}
-                    </span>
-                  )}
-                  {option.recommended && (
-                    <span
-                      className={styles.choiceBadge}
-                      data-kind="recommended"
-                    >
-                      {t("design.recommended")}
-                    </span>
-                  )}
-                </span>
-                <span className={styles.choiceIndicator} aria-hidden="true">
-                  {design === option.value && (
-                    <Check size={14} strokeWidth={2.5} />
-                  )}
-                </span>
+              }
+              illustration={<img src={option.image} alt="" />}
+              selectionIndicator={<Check size={14} strokeWidth={2.5} />}
+            >
+              <span className={styles.choiceTitle}>
+                <span>{option.title}</span>
+                {option.deprecated && (
+                  <span className={styles.choiceBadge} data-kind="deprecated">
+                    {t("design.deprecated")}
+                  </span>
+                )}
+                {option.recommended && (
+                  <span className={styles.choiceBadge} data-kind="recommended">
+                    {t("design.recommended")}
+                  </span>
+                )}
               </span>
-            </label>
+            </VisualChoiceCard>
           ))}
         </fieldset>
         {isDeprecatedInterfaceDesign(design) && (
