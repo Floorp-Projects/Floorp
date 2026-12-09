@@ -1,5 +1,6 @@
 import { assertEquals, assertRejects } from "@std/assert";
 import {
+  GitHubReleaseRateLimitError,
   latestDailyDebugRelease,
   selectDailyDebugRelease,
 } from "./daily_debug_release.ts";
@@ -89,6 +90,35 @@ Deno.test("Daily Debug lookup authenticates release metadata without following r
       (await latestDailyDebugRelease("test-token")).tag,
       "daily-debug-1222-1",
     );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+Deno.test("Daily Debug lookup distinguishes secondary throttling from a forbidden request", async () => {
+  const originalFetch = globalThis.fetch;
+  const forbidden = (message: string) =>
+    Response.json({ message }, {
+      status: 403,
+      headers: { "x-ratelimit-remaining": "42" },
+    });
+  try {
+    globalThis.fetch = () =>
+      Promise.resolve(forbidden("You have exceeded a secondary rate limit."));
+    await assertRejects(
+      () => latestDailyDebugRelease(),
+      GitHubReleaseRateLimitError,
+      "Retry in 60 seconds",
+    );
+
+    globalThis.fetch = () =>
+      Promise.resolve(forbidden("Resource not accessible by integration"));
+    const error = await assertRejects(
+      () => latestDailyDebugRelease(),
+      Error,
+      "GitHub releases returned HTTP 403",
+    );
+    assertEquals(error instanceof GitHubReleaseRateLimitError, false);
   } finally {
     globalThis.fetch = originalFetch;
   }

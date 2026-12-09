@@ -140,7 +140,19 @@ async function fetchReleasePage(
       return releases;
     }
     const delay = rateLimitDelay(response);
-    await response.body?.cancel();
+    if (delay === undefined && response.status === 403) {
+      const denial: unknown = await response.json().catch(() => null);
+      if (
+        denial && typeof denial === "object" && "message" in denial &&
+        typeof denial.message === "string" &&
+        /\bsecondary rate limit\b/i.test(denial.message)
+      ) {
+        // GitHub asks clients to wait at least a minute when no delay is provided.
+        throw new GitHubReleaseRateLimitError(60_000);
+      }
+    } else {
+      await response.body?.cancel();
+    }
     if (delay !== undefined) {
       if (attempt === 5 || delay > maxRetryDelayMs) {
         throw new GitHubReleaseRateLimitError(delay);
