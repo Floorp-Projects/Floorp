@@ -1,8 +1,22 @@
 diff --git a/moz-src/browser/components/shell/CustomIconManager.sys.mjs b/moz-src/browser/components/shell/CustomIconManager.sys.mjs
-index 9a89d2b669a..f38cdc13cf9 100644
 --- a/moz-src/browser/components/shell/CustomIconManager.sys.mjs
 +++ b/moz-src/browser/components/shell/CustomIconManager.sys.mjs
-@@ -14,87 +14,49 @@ import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
+@@ -10,95 +10,64 @@ const PREF_ENABLED = "browser.shell.customIcon.enabled";
+ // True once we have ever created the shortcut.
+ const PREF_PER_USER_START_MENU_SHORTCUT_CREATED =
+   "browser.shell.customIcon.perUserStartMenuShortcutCreated";
++const SHORTCUT_WRITE_STATE_FILE = "shortcut-write-state.json";
++const SHORTCUT_WRITE_EPOCH_FILE = "shortcut-write-epoch.json";
++const SHORTCUT_WRITE_MUTEX_WAIT_MS = 0;
++const SHORTCUT_WRITE_LOCK_RETRY_MS = 20;
++const SHORTCUT_STRING_DATA_MAX_CHARS = 260;
++const LEGACY_FLOORP_ICON_RESOURCE_MIN = 1100;
++const LEGACY_FLOORP_ICON_RESOURCE_MAX = 1107;
+
+ // governingStartMenuShortcut() return values.
+ const kUserShortcut = "user";
+ const kCommonShortcut = "common";
+
  /**
 - * Inlined catalog of selectable icons. Each entry has:
 + * Floorp's selectable browser icons.
@@ -127,7 +141,7 @@ index 9a89d2b669a..f38cdc13cf9 100644
  });
 
  /**
-@@ -100,22 +62,22 @@ export const ICON_CATALOG = Object.freeze({
+@@ -108,22 +77,22 @@ export const ICON_CATALOG = Object.freeze({
   *
   * @param {object} entry A catalog entry.
   * @param {"dark"|"light"} scheme
@@ -154,7 +168,18 @@ index 9a89d2b669a..f38cdc13cf9 100644
  }
 
  /**
-@@ -139,13 +101,24 @@ XPCOMUtils.defineLazyServiceGetters(lazy, {
+@@ -139,6 +108,10 @@ export function resolvePreview(entry, scheme) {
+   return resolveVariant(entry, scheme).preview;
+ }
+
++function iconCatalogEntry(id) {
++  return Object.hasOwn(ICON_CATALOG, id) ? ICON_CATALOG[id] : null;
++}
++
+ const lazy = {};
+
+ XPCOMUtils.defineLazyServiceGetters(lazy, {
+@@ -147,13 +120,26 @@ XPCOMUtils.defineLazyServiceGetters(lazy, {
      Ci.nsIWindowsShellService,
    ],
    WinTaskbar: ["@mozilla.org/windows-taskbar;1", Ci.nsIWinTaskbar],
@@ -168,6 +193,8 @@ index 9a89d2b669a..f38cdc13cf9 100644
 +    "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
 +  TaskbarTabsUtils:
 +    "moz-src:///browser/components/taskbartabs/TaskbarTabsUtils.sys.mjs",
++  ctypes: "resource://gre/modules/ctypes.sys.mjs",
++  setTimeout: "resource://gre/modules/Timer.sys.mjs",
  });
 
 +ChromeUtils.defineLazyGetter(lazy, "ShellServiceModule", () =>
@@ -179,7 +206,7 @@ index 9a89d2b669a..f38cdc13cf9 100644
  ChromeUtils.defineLazyGetter(lazy, "logConsole", function () {
    return console.createInstance({
      logModule: "CustomIconManager",
-@@ -159,10 +132,7 @@ ChromeUtils.defineLazyGetter(lazy, "logConsole", function () {
+@@ -167,10 +153,7 @@ ChromeUtils.defineLazyGetter(lazy, "logConsole", function () {
  });
 
  /**
@@ -191,65 +218,897 @@ index 9a89d2b669a..f38cdc13cf9 100644
   *
   * @returns {string}
   */
-@@ -171,17 +141,14 @@ function browserExePath() {
+@@ -247,24 +230,593 @@ export function testOnlyShouldDisableCustomIcon(state, everCreatedShortcut) {
+   return shouldDisableCustomIcon(state, everCreatedShortcut);
  }
 
++const gShortcutWriteProcessToken = `${Date.now()}:${Math.random()}`;
++
++function normalizeShortcutWritePaths(paths) {
++  if (!Array.isArray(paths)) {
++    return null;
++  }
++  return Array.from(
++    new Set(
++      paths
++        .filter(path => typeof path == "string")
++        .map(path => path.toLowerCase())
++    )
++  ).sort();
++}
++
++async function shortcutFileCoverage(path) {
++  let lowerPath = path.toLowerCase();
++  try {
++    let bytes = await IOUtils.read(path);
++    let hash = 0x811c9dc5;
++    for (let byte of bytes) {
++      hash ^= byte;
++      hash = Math.imul(hash, 16777619) >>> 0;
++    }
++    return `${lowerPath}\0${bytes.length}\0${hash.toString(16)}`;
++  } catch (ex) {
++    return `${lowerPath}\0unreadable`;
++  }
++}
++
++function decodeSystemAnsiString(bytes) {
++  if (!bytes.length) {
++    return "";
++  }
++  if (AppConstants.platform != "win") {
++    return null;
++  }
++  let kernel32 = null;
++  try {
++    let inputType = lazy.ctypes.ArrayType(lazy.ctypes.uint8_t);
++    let input = new inputType(bytes.length + 1);
++    for (let index = 0; index < bytes.length; index++) {
++      input[index] = bytes[index];
++    }
++    input[bytes.length] = 0;
++
++    let outputType = lazy.ctypes.ArrayType(lazy.ctypes.char16_t);
++    let output = new outputType(bytes.length + 1);
++    kernel32 = lazy.ctypes.open("kernel32");
++    let multiByteToWideChar = kernel32.declare(
++      "MultiByteToWideChar",
++      lazy.ctypes.winapi_abi,
++      lazy.ctypes.int,
++      lazy.ctypes.unsigned_int,
++      lazy.ctypes.uint32_t,
++      lazy.ctypes.voidptr_t,
++      lazy.ctypes.int,
++      lazy.ctypes.voidptr_t,
++      lazy.ctypes.int
++    );
++    let chars = multiByteToWideChar(
++      0,
++      0x8,
++      input.address(),
++      bytes.length,
++      output.address(),
++      output.length
++    );
++    if (chars <= 0) {
++      return null;
++    }
++    output[chars] = 0;
++    let path = output.readString();
++    return path.length === chars ? path : null;
++  } catch (ex) {
++    lazy.logConsole.warn("Decoding ANSI shortcut data failed", ex);
++    return null;
++  } finally {
++    if (kernel32) {
++      kernel32.close();
++    }
++  }
++}
++
++function parseShortcutIconLocation(bytes) {
++  if (bytes.length < 0x4c) {
++    return null;
++  }
++  let view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
++  if (view.getUint32(0, true) != 0x4c) {
++    return null;
++  }
++  let flags = view.getUint32(0x14, true);
++  let iconIndex = view.getInt32(0x38, true);
++  // HasExpIcon points to an icon stored in ExtraData. Preserve it even when
++  // the StringData section contains no explicit icon location.
++  if (flags & 0x4000) {
++    return null;
++  }
++  if (!(flags & 0x40)) {
++    return { path: "", iconIndex };
++  }
++  let unicode = !!(flags & 0x80);
++  let offset = 0x4c;
++  try {
++    if (flags & 0x01) {
++      if (offset + 2 > bytes.length) {
++        return null;
++      }
++      let idListSize = view.getUint16(offset, true);
++      offset += 2;
++      if (offset + idListSize > bytes.length) {
++        return null;
++      }
++      offset += idListSize;
++    }
++    if (flags & 0x02) {
++      if (offset + 4 > bytes.length) {
++        return null;
++      }
++      let linkInfoSize = view.getUint32(offset, true);
++      if (linkInfoSize < 0x1c || offset + linkInfoSize > bytes.length) {
++        return null;
++      }
++      offset += linkInfoSize;
++    }
++    for (let bit of [0x04, 0x08, 0x10, 0x20, 0x40]) {
++      if (!(flags & bit)) {
++        continue;
++      }
++      if (offset + 2 > bytes.length) {
++        return null;
++      }
++      let count = view.getUint16(offset, true);
++      offset += 2;
++      if (bit != 0x20 && count > SHORTCUT_STRING_DATA_MAX_CHARS) {
++        return null;
++      }
++      // Windows stores the ANSI field length in bytes, including on DBCS
++      // systems. Unicode fields use UTF-16 code units.
++      let length = unicode ? count * 2 : count;
++      if (offset + length > bytes.length) {
++        return null;
++      }
++      let field = bytes.subarray(offset, offset + length);
++      let path;
++      if (unicode) {
++        path = new TextDecoder("utf-16le", { fatal: true }).decode(field);
++      } else {
++        path = decodeSystemAnsiString(field);
++        if (path === null) {
++          return null;
++        }
++      }
++      offset += length;
++      if (bit != 0x40) {
++        continue;
++      }
++      return { path, iconIndex };
++    }
++  } catch (ex) {
++    return null;
++  }
++  return null;
++}
++
++export function testOnlyParseShortcutIconLocation(bytes) {
++  return parseShortcutIconLocation(bytes);
++}
++
++async function readShortcutIconLocation(path) {
++  let bytes;
++  try {
++    bytes = await IOUtils.read(path);
++  } catch (ex) {
++    return { unreadable: true, location: null };
++  }
++  return { unreadable: false, location: parseShortcutIconLocation(bytes) };
++}
++
++function normalizeShortcutFilePath(path) {
++  return path.toLowerCase().replaceAll("\\", "/");
++}
++
++async function isLegacyProfileIcon(path) {
++  let match = /^(.*)\/floorp-custom-icons\/([a-z0-9]+)\.ico$/.exec(path);
++  if (
++    !match ||
++    !Object.keys(ICON_CATALOG).some(
++      id => id !== "default" && id.toLowerCase() === match[2]
++    )
++  ) {
++    return false;
++  }
++  let root = match[1];
++  let matchesRoot = candidate => normalizeShortcutFilePath(candidate) === root;
++  if (matchesRoot(Services.dirsvc.get("ProfD", Ci.nsIFile).path)) {
++    return true;
++  }
++  try {
++    let profiles = Cc["@mozilla.org/toolkit/profile-service;1"].getService(
++      Ci.nsIToolkitProfileService
++    ).profiles;
++    for (let profile of profiles) {
++      if (matchesRoot(profile.rootDir.path)) {
++        return true;
++      }
++    }
++  } catch (ex) {
++    lazy.logConsole.warn("Could not enumerate registered profiles", ex);
++  }
++  try {
++    let profiles = await lazy.SelectableProfileService.getAllProfiles();
++    return profiles.some(profile => matchesRoot(profile.path));
++  } catch (ex) {
++    lazy.logConsole.warn("Could not enumerate selectable profiles", ex);
++    return false;
++  }
++}
++
++async function classifyShortcutIcon(shortcutPath, executablePath, installIconPath) {
++  let iconLocation = await readShortcutIconLocation(shortcutPath);
++  if (iconLocation.unreadable) {
++    return "unreadable";
++  }
++  if (!iconLocation.location) {
++    return "foreign";
++  }
++  let location = iconLocation.location;
++  if (!location.path) {
++    return "default";
++  }
++  let iconPath = normalizeShortcutFilePath(location.path);
++  let legacyResourceIndex = -location.iconIndex;
++  if (
++    (iconPath == executablePath &&
++      legacyResourceIndex >= LEGACY_FLOORP_ICON_RESOURCE_MIN &&
++      legacyResourceIndex <= LEGACY_FLOORP_ICON_RESOURCE_MAX) ||
++    iconPath.startsWith(installIconPath) ||
++    (location.iconIndex === 0 && (await isLegacyProfileIcon(iconPath)))
++  ) {
++    return "floorp-owned";
++  }
++  if (iconPath == executablePath && location.iconIndex == 0) {
++    return "default";
++  }
++  return "foreign";
++}
++
++async function shortcutCoverageFromPaths(paths) {
++  let coverage = [];
++  for (let path of paths) {
++    coverage.push(await shortcutFileCoverage(path));
++  }
++  return coverage.sort();
++}
++
++function shortcutWritePathsEqual(left, right) {
++  let normalizedLeft = normalizeShortcutWritePaths(left);
++  let normalizedRight = normalizeShortcutWritePaths(right);
++  return (
++    normalizedLeft !== null &&
++    normalizedRight !== null &&
++    normalizedLeft.join("\0") === normalizedRight.join("\0")
++  );
++}
++
++function shortcutWriteOutcomeMatches(data, state, id, paths, iconCoverage) {
++  return (
++    data?.state == state &&
++    (data.id ?? null) == (id ?? null) &&
++    shortcutWritePathsEqual(data.paths, paths) &&
++    (data.iconCoverage ?? null) == (iconCoverage ?? null)
++  );
++}
++
++async function readShortcutIconStateFile() {
++  let file = shortcutWriteStateFile();
++  let exists = false;
++  try {
++    exists = await IOUtils.exists(file.path);
++  } catch (ex) {
++    lazy.logConsole.warn("Reading shortcut write state failed", ex);
++    return { state: "mixed", id: null, owner: "", updatedAt: 0 };
++  }
++  if (!exists) {
++    let epoch = await readShortcutWriteEpoch();
++    if (epoch === null || epoch) {
++      return { state: "mixed", id: null, owner: "", updatedAt: 0 };
++    }
++    return null;
++  }
++  try {
++    let data = await IOUtils.readJSON(file.path);
++    if (
++      data?.version == 1 &&
++      ["unknown", "writing", "custom", "default", "mixed"].includes(data.state) &&
++      (typeof data.id == "string" || data.id === null) &&
++      typeof data.owner == "string" &&
++      typeof data.updatedAt == "number" &&
++      (data.paths === undefined ||
++        data.paths === null ||
++        (Array.isArray(data.paths) &&
++          data.paths.every(path => typeof path == "string"))) &&
++      (data.epoch === undefined || typeof data.epoch == "string") &&
++      (data.iconCoverage === undefined ||
++        data.iconCoverage === null ||
++        typeof data.iconCoverage == "string")
++    ) {
++      let normalized = {
++        ...data,
++        paths: normalizeShortcutWritePaths(data.paths),
++        epoch: data.epoch || "",
++        iconCoverage: data.iconCoverage ?? null,
++      };
++      let currentEpoch = await readShortcutWriteEpoch();
++      if (normalized.state != "mixed" && normalized.epoch != currentEpoch) {
++        return {
++          ...normalized,
++          state: "mixed",
++          id: null,
++          paths: null,
++        };
++      }
++      return normalized;
++    }
++  } catch (ex) {
++    lazy.logConsole.warn("Parsing shortcut write state failed", ex);
++  }
++  return { state: "mixed", id: null, owner: "", updatedAt: 0 };
++}
++
++async function writeShortcutIconStateFile(
++  state,
++  id,
++  owner = "",
++  updatedAt = Date.now(),
++  paths = null,
++  epoch = gShortcutWriteEpoch,
++  iconCoverage = null
++) {
++  let file = shortcutWriteStateFile();
++  let tmpToken = gShortcutWriteProcessToken.replace(/[^A-Za-z0-9._-]/g, "_");
++  try {
++    await IOUtils.writeJSON(
++      file.path,
++      { version: 1, state, id, owner, updatedAt, paths, epoch, iconCoverage },
++      { tmpPath: `${file.path}.${tmpToken}.${Date.now()}.tmp` }
++    );
++  } catch (ex) {
++    lazy.logConsole.warn("Writing shortcut write state failed", ex);
++  }
++}
++
++async function loadPersistedShortcutIconState() {
++  let data = await readShortcutIconStateFile();
++  gShortcutIconState = data?.state || "unknown";
++  gShortcutIconId = data?.id || null;
++  gShortcutWritePaths = normalizeShortcutWritePaths(data?.paths);
++  gShortcutWriteEpoch = data?.epoch || "";
++  gShortcutWriteIconCoverage = data?.iconCoverage ?? null;
++  if (gShortcutIconState == "custom" && !gShortcutIconId) {
++    gShortcutIconState = "mixed";
++    gShortcutIconId = null;
++  }
++}
++
++async function persistShortcutIconState() {
++  await writeShortcutIconStateFile(
++    gShortcutIconState,
++    gShortcutIconId,
++    "",
++    Date.now(),
++    gShortcutWritePaths,
++    gShortcutWriteEpoch,
++    gShortcutWriteIconCoverage
++  );
++}
++
++async function persistShortcutWriteLease(id) {
++  let previous = null;
++  await withShortcutWriteStateLock(async () => {
++    previous = await readShortcutIconStateFile();
++    let epoch = await readShortcutWriteEpoch();
++    if (epoch === null) {
++      epoch = await advanceShortcutWriteEpoch();
++    }
++    await writeShortcutIconStateFile(
++      "writing",
++      id || null,
++      gShortcutWriteProcessToken,
++      Date.now(),
++      null,
++      epoch
++    );
++  });
++  return previous;
++}
++
++async function releaseShortcutWriteLease(previous) {
++  await withShortcutWriteStateLock(async () => {
++    let data = await readShortcutIconStateFile();
++    if (
++      data?.state != "writing" ||
++      data.owner != gShortcutWriteProcessToken
++    ) {
++      return;
++    }
++    if (previous) {
++      await writeShortcutIconStateFile(
++        previous.state,
++        previous.id,
++        previous.owner,
++        previous.updatedAt,
++        previous.paths,
++        previous.epoch || "",
++        previous.iconCoverage ?? null
++      );
++      return;
++    }
++    let file = shortcutWriteStateFile();
++    try {
++      await IOUtils.remove(file.path);
++    } catch (ex) {
++      if (ex.result != Cr.NS_ERROR_FILE_NOT_FOUND) {
++        lazy.logConsole.warn("Removing an aborted shortcut write lease failed", ex);
++      }
++    }
++  });
++}
++
++async function writeMixedShortcutWriteStateLocked() {
++  let epoch = await advanceShortcutWriteEpoch();
++  gShortcutIconState = "mixed";
++  gShortcutIconId = null;
++  gShortcutWritePaths = null;
++  gShortcutWriteEpoch = epoch;
++  gShortcutWriteIconCoverage = null;
++  await persistShortcutIconState();
++}
++
++async function markShortcutWriteStateMixed() {
++  await withShortcutWriteStateLock(writeMixedShortcutWriteStateLocked);
++}
++
++async function finishAbortedShortcutWriteLease() {
++  await withShortcutWriteStateLock(async () => {
++    let data = await readShortcutIconStateFile();
++    if (
++      data?.state == "writing" &&
++      data.owner == gShortcutWriteProcessToken
++    ) {
++      await writeMixedShortcutWriteStateLocked();
++    }
++  });
++}
++
++export function testOnlyResetShortcutIconState() {
++  gShortcutIconState = "unknown";
++  gShortcutIconId = null;
++  gShortcutWritePaths = null;
++  gShortcutWriteEpoch = "";
++  gShortcutWriteIconCoverage = null;
++  gLastAppliedScheme = null;
++  gImageCache.clear();
++}
++
++async function publishShortcutWriteOutcome(
++  state,
++  id,
++  invalidateIfOwnershipLost = false,
++  paths = null,
++  iconCoverage = null
++) {
++  await withShortcutWriteStateLock(async () => {
++    let data = await readShortcutIconStateFile();
++    if (
++      data?.state == "writing" &&
++      data.owner == gShortcutWriteProcessToken
++    ) {
++      if (state == "mixed") {
++        await writeMixedShortcutWriteStateLocked();
++        return;
++      }
++      gShortcutIconState = state;
++      gShortcutIconId = id;
++      gShortcutWritePaths = normalizeShortcutWritePaths(paths);
++      gShortcutWriteEpoch = data.epoch || "";
++      gShortcutWriteIconCoverage = iconCoverage ?? null;
++      await persistShortcutIconState();
++      return;
++    }
++    if (invalidateIfOwnershipLost) {
++      if (
++        state != "mixed" &&
++        shortcutWriteOutcomeMatches(data, state, id, paths, iconCoverage)
++      ) {
++        gShortcutIconState = data.state;
++        gShortcutIconId = data.id ?? null;
++        gShortcutWritePaths = normalizeShortcutWritePaths(data.paths);
++        gShortcutWriteEpoch = data.epoch || "";
++        gShortcutWriteIconCoverage = data.iconCoverage ?? null;
++        return;
++      }
++      await writeMixedShortcutWriteStateLocked();
++    }
++  });
++}
++
++/**
++ * Record the outcome of a physical shortcut write. A partial write is marked
++ * as mixed so a later reconciliation does not mistake it for a complete write
++ * of either the old or new icon.
++ *
++ * @param {?string} iconId Null when writing the executable/default icon.
++ * @param {object} writeResult Result from applyIconToWindowsShortcuts().
++ * @param {boolean} [incomplete=false]
++ *   True when a required shortcut creation/discovery step did not complete.
++ */
++async function recordShortcutWrite(
++  iconId,
++  writeResult,
++  incomplete = false,
++  leasePreviousState = null
++) {
++  if (
++    leasePreviousState?.state == "writing" &&
++    leasePreviousState.owner &&
++    leasePreviousState.owner != gShortcutWriteProcessToken &&
++    (leasePreviousState.id ?? null) != (iconId ?? null)
++  ) {
++    await publishShortcutWriteOutcome("mixed", null, true);
++    return;
++  }
++  if (
++    writeResult.failed ||
++    ((writeResult.aborted || incomplete) && writeResult.updated)
++  ) {
++    await publishShortcutWriteOutcome("mixed", null, true);
++    return;
++  }
++  if (writeResult.aborted || incomplete) {
++    if (incomplete) {
++      await finishAbortedShortcutWriteLease();
++    } else {
++      await releaseShortcutWriteLease(leasePreviousState);
++    }
++    return;
++  }
++  if (iconId) {
++    await publishShortcutWriteOutcome(
++      "custom",
++      iconId,
++      true,
++      writeResult.paths,
++      writeResult.iconCoverage
++    );
++  } else {
++    await publishShortcutWriteOutcome(
++      "default",
++      null,
++      true,
++      writeResult.paths,
++      writeResult.iconCoverage
++    );
++  }
++}
++
  /**
 - * Apply the given executable icon to every Windows .lnk file that this install
 + * Apply the given icon source to every Windows .lnk file that this install
   * owns (taskbar pin, per-user Desktop, per-user Start Menu).
   *
   * Per-shortcut failures are logged but do not abort the rest of the
-  * iteration; partial success is permitted.
+- * iteration; partial success is permitted.
++ * iteration; partial success is represented in the returned counts.
   *
 - * @param {string} iconPath Absolute path to the icon source (the executable).
 - * @param {number} iconResourceId Resource ID of the icon within iconPath (e.g.
 - *        1100 for IDI_CUSTOM_RETRO2004), or 0 for the executable's default icon.
 - *        setShortcutsIcon owns the Win32 encoding of this reference.
+- * @returns {Promise<boolean>} True if at least one shortcut was updated.
 + * @param {string} iconPath Absolute path to an .ico file or executable.
-  * @returns {Promise<boolean>} True if at least one shortcut was updated.
++ * @returns {Promise<{updated: number, failed: number}>}
   */
 -async function applyIconToWindowsShortcuts(iconPath, iconResourceId) {
-+async function applyIconToWindowsShortcuts(iconPath) {
++async function applyIconToWindowsShortcuts(
++  iconPath,
++  isWriteCurrent = () => true,
++  { preserveForeign = true } = {}
++) {
    let aumid = lazy.WinTaskbar.defaultGroupId;
-@@ -210,7 +177,7 @@ async function applyIconToWindowsShortcuts(iconPath, iconResourceId) {
-     await lazy.ShellService.setShortcutsIcon(
-       shortcuts,
-       iconPath,
--      iconResourceId
-+      0
-     );
-   } catch (ex) {
-     if (ex.result == Cr.NS_ERROR_NOT_AVAILABLE) {
-@@ -225,28 +192,131 @@ async function applyIconToWindowsShortcuts(iconPath, iconResourceId) {
+   let entries = await installShortcutEntries();
+   if (!entries) {
+-    return false;
++    return { updated: 0, failed: 1 };
    }
 
    lazy.logConsole.debug(
--    `Set icon resource ${iconResourceId} from "${iconPath}" on ` +
-+    `Set icon from "${iconPath}" on ` +
-       `${shortcuts.length} shortcut(s).`
-   );
-   return true;
- }
+@@ -277,6 +829,8 @@ async function applyIconToWindowsShortcuts(iconPath, iconResourceId) {
+   let shortcuts = entries
+     .filter(entry => entry.location != "CommonPrograms")
+     .map(entry => entry.path);
++  let executablePath = normalizeShortcutFilePath(browserExePath());
++  let installIconPath = normalizeShortcutFilePath(installIconFolder().path) + "/";
 
- /**
-- * Push the runtime icon override to every top-level Windows window in this
-- * process (excepting private browsing windows and web application windows).
-- * A resource ID of 0 reverts windows to the default executable icon.
-+ * Return the profile-local .ico used by Windows shortcuts for an icon id.
+   if (!shortcuts.length) {
+     lazy.logConsole.warn(
+@@ -284,50 +838,414 @@ async function applyIconToWindowsShortcuts(iconPath, iconResourceId) {
+         `Only shortcuts created by Firefox carry this AUMID - hand-made ` +
+         `Explorer shortcuts are not modified.`
+     );
+-    return false;
++    let iconCoverage = null;
++    if (normalizeShortcutFilePath(iconPath).startsWith(installIconPath)) {
++      iconCoverage = await shortcutFileCoverage(iconPath);
++    }
++    return {
++      updated: 0,
++      failed: 0,
++      aborted: !isWriteCurrent(),
++      paths: [],
++      iconCoverage,
++    };
++  }
++
++  // The native batch API resolves when any target succeeds. Invoke it per
++  // shortcut so partial writes are visible to this process and cannot be
++  // mistaken for a complete update of the whole install.
++  let result = {
++    updated: 0,
++    failed: 0,
++    preserved: 0,
++    aborted: false,
++    paths: [],
++    iconCoverage: null,
++  };
++  for (let shortcut of shortcuts) {
++    if (!isWriteCurrent()) {
++      result.aborted = true;
++      break;
++    }
++    let kind = await classifyShortcutIcon(
++      shortcut,
++      executablePath,
++      installIconPath
++    );
++    if (!isWriteCurrent()) {
++      result.aborted = true;
++      break;
++    }
++    if (preserveForeign && kind == "unreadable") {
++      result.failed++;
++      continue;
++    }
++    if (preserveForeign && kind == "foreign") {
++      result.preserved++;
++      continue;
++    }
++    try {
++      await lazy.ShellService.setShortcutsIcon([shortcut], iconPath, 0);
++      result.updated++;
++    } catch (ex) {
++      result.failed++;
++      if (ex.result == Cr.NS_ERROR_NOT_AVAILABLE) {
++        lazy.logConsole.warn(`Could not update shortcut icon: ${shortcut}`);
++      } else {
++        lazy.logConsole.error(
++          `Fatal error while attempting to update shortcut icon ${shortcut}:`,
++          ex
++        );
++      }
++    }
+   }
+
++  if (!isWriteCurrent()) {
++    result.aborted = true;
++  }
++  result.paths = await shortcutCoverageFromPaths(shortcuts);
++  if (normalizeShortcutFilePath(iconPath).startsWith(installIconPath)) {
++    result.iconCoverage = await shortcutFileCoverage(iconPath);
++  }
++  lazy.logConsole.debug(
++    `Set icon from "${iconPath}" on ${result.updated} of ` +
++      `${shortcuts.length} shortcut(s).`
++  );
++  return result;
++}
++
++/**
++ * Return the install-local .ico used by Windows shortcuts for an icon id.
 + *
 + * @param {string} id Catalog id.
 + * @returns {nsIFile}
 + */
-+function profileIconFile(id) {
-+  let folder = Services.dirsvc.get("ProfD", Ci.nsIFile);
-+  folder.append("floorp-custom-icons");
-+  if (!folder.exists()) {
-+    folder.create(Ci.nsIFile.DIRECTORY_TYPE, 0o700);
++function installIconFolder() {
++  let localProfilesRoot = Services.dirsvc.get("DefProfLRt", Ci.nsIFile);
++  let folder = localProfilesRoot.parent;
++  if (!folder) {
++    throw new Error("Could not resolve the machine-local application data directory.");
 +  }
-+  let file = folder.clone();
++  let installId = String(lazy.WinTaskbar.defaultGroupId).replace(
++    /[^A-Za-z0-9._-]/g,
++    "_"
++  );
++  folder.append(`floorp-custom-icons-${installId}`);
++  if (!folder.exists()) {
++    try {
++      folder.create(Ci.nsIFile.DIRECTORY_TYPE, 0o700);
++    } catch (ex) {
++      if (!folder.exists() || !folder.isDirectory()) {
++        throw ex;
++      }
++    }
++  }
++  return folder;
++}
++
++function installIconFile(id) {
++  let file = installIconFolder().clone();
 +  file.append(`${id}.ico`);
 +  return file;
++}
++
++function shortcutWriteStateFile() {
++  let file = installIconFolder().clone();
++  file.append(SHORTCUT_WRITE_STATE_FILE);
++  return file;
++}
++
++function shortcutWriteEpochFile() {
++  let file = installIconFolder().clone();
++  file.append(SHORTCUT_WRITE_EPOCH_FILE);
++  return file;
++}
++
++function shortcutWriteMutexName() {
++  let installId = String(lazy.WinTaskbar.defaultGroupId).replace(
++    /[^A-Za-z0-9._-]/g,
++    "_"
++  );
++  return `Local\\FloorpCustomIconWrite-${installId}`;
++}
++
++let gShortcutWriteMutex = null;
++let gShortcutWriteStateLockQueue = Promise.resolve();
++
++function getShortcutWriteMutex() {
++  if (gShortcutWriteMutex) {
++    return gShortcutWriteMutex;
++  }
++  let kernel32 = null;
+   try {
+-    await lazy.ShellService.setShortcutsIcon(
+-      shortcuts,
+-      iconPath,
+-      iconResourceId
++    kernel32 = lazy.ctypes.open("kernel32");
++    let createMutex = kernel32.declare(
++      "CreateMutexW",
++      lazy.ctypes.winapi_abi,
++      lazy.ctypes.voidptr_t,
++      lazy.ctypes.voidptr_t,
++      lazy.ctypes.int,
++      lazy.ctypes.char16_t.ptr
++    );
++    let waitForSingleObject = kernel32.declare(
++      "WaitForSingleObject",
++      lazy.ctypes.winapi_abi,
++      lazy.ctypes.unsigned_int,
++      lazy.ctypes.voidptr_t,
++      lazy.ctypes.unsigned_int
++    );
++    let releaseMutex = kernel32.declare(
++      "ReleaseMutex",
++      lazy.ctypes.winapi_abi,
++      lazy.ctypes.int,
++      lazy.ctypes.voidptr_t
+     );
++    let handle = createMutex(null, false, shortcutWriteMutexName());
++    if (handle.isNull()) {
++      throw new Error(`CreateMutexW failed: ${lazy.ctypes.winLastError}`);
++    }
++    gShortcutWriteMutex = {
++      kernel32,
++      handle,
++      waitForSingleObject,
++      releaseMutex,
++    };
++    return gShortcutWriteMutex;
+   } catch (ex) {
+-    if (ex.result == Cr.NS_ERROR_NOT_AVAILABLE) {
+-      lazy.logConsole.error("Could not update any shortcut icons.");
+-      return false;
++    if (kernel32) {
++      kernel32.close();
+     }
+-    lazy.logConsole.error(
+-      "Fatal error while attempting to update short icons:",
+-      ex
++    throw ex;
++  }
++}
++
++async function acquireShortcutWriteStateLock() {
++  let mutex = getShortcutWriteMutex();
++  for (;;) {
++    let result = mutex.waitForSingleObject(
++      mutex.handle,
++      SHORTCUT_WRITE_MUTEX_WAIT_MS
++    );
++    // WAIT_OBJECT_0 and WAIT_ABANDONED both transfer ownership. An abandoned
++    // owner cannot resume, while a merely stalled owner retains the mutex, so
++    // no stale-lock stealing or fencing token is needed.
++    if (result == 0x0 || result == 0x80) {
++      return;
++    }
++    if (result != 0x102) {
++      throw new Error(`WaitForSingleObject failed: ${result}`);
++    }
++    await new Promise(resolve =>
++      lazy.setTimeout(resolve, SHORTCUT_WRITE_LOCK_RETRY_MS)
+     );
+-    return false;
+   }
++}
+
+-  lazy.logConsole.debug(
+-    `Set icon resource ${iconResourceId} from "${iconPath}" on ` +
+-      `${shortcuts.length} shortcut(s).`
++function releaseShortcutWriteStateLock() {
++  let mutex = getShortcutWriteMutex();
++  if (!mutex.releaseMutex(mutex.handle)) {
++    lazy.logConsole.warn(
++      `ReleaseMutex failed: ${lazy.ctypes.winLastError}`
++    );
++  }
++}
++
++function enqueueShortcutWriteStateCriticalSection(operation) {
++  let result = gShortcutWriteStateLockQueue.then(operation, operation);
++  gShortcutWriteStateLockQueue = result.catch(() => {});
++  return result;
++}
++
++async function withShortcutWriteStateLock(callback) {
++  return enqueueShortcutWriteStateCriticalSection(async () => {
++    await acquireShortcutWriteStateLock();
++    try {
++      return await callback();
++    } finally {
++      releaseShortcutWriteStateLock();
++    }
++  });
++}
++
++async function readShortcutWriteEpoch() {
++  let file = shortcutWriteEpochFile();
++  try {
++    if (!(await IOUtils.exists(file.path))) {
++      return "";
++    }
++    let data = await IOUtils.readJSON(file.path);
++    if (data?.version == 1 && typeof data.token == "string") {
++      return data.token;
++    }
++  } catch (ex) {
++    lazy.logConsole.warn("Reading the shortcut write epoch failed", ex);
++  }
++  return null;
++}
++
++async function advanceShortcutWriteEpoch() {
++  let file = shortcutWriteEpochFile();
++  let token = `${gShortcutWriteProcessToken}:${Date.now()}:${Math.random()}`;
++  let tmpToken = gShortcutWriteProcessToken.replace(/[^A-Za-z0-9._-]/g, "_");
++  try {
++    await IOUtils.writeJSON(
++      file.path,
++      { version: 1, token },
++      { tmpPath: `${file.path}.${tmpToken}.${Date.now()}.tmp` }
++    );
++  } catch (ex) {
++    lazy.logConsole.warn("Writing the shortcut write epoch failed", ex);
++    throw ex;
++  }
++  return token;
 +}
 +
 +const gImageCache = new Map();
@@ -265,7 +1124,7 @@ index 9a89d2b669a..f38cdc13cf9 100644
 +async function iconImage(id, scheme) {
 +  let cacheKey = `${id}:${scheme}`;
 +  if (!gImageCache.has(cacheKey)) {
-+    let entry = ICON_CATALOG[id] || ICON_CATALOG.default;
++    let entry = iconCatalogEntry(id) || ICON_CATALOG.default;
 +    let uri = Services.io.newURI(resolvePreview(entry, scheme));
 +    let promise = lazy.TaskbarTabsUtils._imageFromLocalURI(uri).catch(ex => {
 +      if (gImageCache.get(cacheKey) === promise) {
@@ -279,19 +1138,32 @@ index 9a89d2b669a..f38cdc13cf9 100644
 +}
 +
 +/**
-+ * Write an image to a profile-local .ico file. This avoids requiring the
++ * Write an image to an install-local .ico file. This avoids requiring the
 + * Runtime executable to be relinked with additional Win32 resources.
-  *
-- * @param {number} iconResourceId Win32 resource ID of an icon embedded in the
-- *        executable, or 0 to clear.
++ *
 + * @param {string} id Catalog id.
 + * @param {imgIContainer} image Decoded icon image.
 + * @returns {Promise<nsIFile>}
-  */
--function applyRuntimeWindowsIcon(iconResourceId) {
-+async function writeProfileIcon(id, image) {
-+  let file = profileIconFile(id);
-+  await lazy.ShellServiceModule.ShellService.writeShortcutIcon(file, image);
++ */
++async function writeInstallIcon(id, image) {
++  let file = installIconFile(id);
++  let processToken = gShortcutWriteProcessToken.replace(/[^A-Za-z0-9._-]/g, "_");
++  let temporary = installIconFile(
++    `${id}.${processToken}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`
++  );
++  try {
++    await lazy.ShellServiceModule.ShellService.writeShortcutIcon(
++      temporary,
++      image
++    );
++    await IOUtils.move(temporary.path, file.path);
++  } finally {
++    try {
++      await IOUtils.remove(temporary.path, { ignoreAbsent: true });
++    } catch (ex) {
++      lazy.logConsole.warn("Removing a temporary shortcut icon failed", ex);
++    }
++  }
 +  return file;
 +}
 +
@@ -306,9 +1178,9 @@ index 9a89d2b669a..f38cdc13cf9 100644
 +  if (!win || win.closed) {
 +    return;
 +  }
-   try {
--    lazy.WinTaskbar.setAllWindowIcons(iconResourceId);
++  try {
 +    if (
++      !Services.prefs.getBoolPref(PREF_ENABLED, false) ||
 +      lazy.PrivateBrowsingUtils.isWindowPrivate(win) ||
 +      lazy.TaskbarTabsUtils.isTaskbarTabWindow(win) ||
 +      win.document.documentElement.hasAttribute("ai-window")
@@ -316,38 +1188,68 @@ index 9a89d2b669a..f38cdc13cf9 100644
 +      return;
 +    }
 +    lazy.WindowsUIUtils.setWindowIcon(win, image, image);
-   } catch (ex) {
--    lazy.logConsole.error("setAllWindowIcons failed", ex);
++  } catch (ex) {
 +    lazy.logConsole.warn("setWindowIcon failed", ex);
-   }
- }
-
++  }
++}
++
 +/**
-+ * Push the decoded image to all currently open browser windows.
++ * Whether a decoded runtime image still represents the current user-visible
++ * state. Decoding is asynchronous, so the selection, enabled state, or OS
++ * scheme can change before the image is ready.
 + *
 + * @param {string} id Catalog id.
 + * @param {"dark"|"light"} scheme OS color scheme.
-+ * @returns {Promise<void>}
++ * @returns {boolean}
 + */
++function isRuntimeIconCurrent(id, scheme) {
++  let entry = iconCatalogEntry(id);
++  return (
++    Services.prefs.getBoolPref(PREF_ENABLED, false) &&
++    Services.prefs.getStringPref(PREF_ICON_ID, "") === id &&
++    (!entry?.variants || osColorScheme() === scheme)
+   );
+-  return true;
+ }
+
+ /**
+- * Push the runtime icon override to every top-level Windows window in this
+- * process (excepting private browsing windows and web application windows).
+- * A resource ID of 0 reverts windows to the default executable icon.
++ * Push the decoded image to all currently open browser windows.
+  *
+- * @param {number} iconResourceId Win32 resource ID of an icon embedded in the
+- *        executable, or 0 to clear.
++ * @param {string} id Catalog id.
++ * @param {"dark"|"light"} scheme OS color scheme.
++ * @returns {Promise<boolean>} True if the image was still current and applied.
+  */
+-function applyRuntimeWindowsIcon(iconResourceId) {
 +async function applyRuntimeWindowsIcon(id, scheme) {
 +  let image = await iconImage(id, scheme);
++  if (!isRuntimeIconCurrent(id, scheme)) {
++    return false;
++  }
 +  let windows = Services.wm.getEnumerator(null);
 +  while (windows.hasMoreElements()) {
 +    applyWindowIcon(windows.getNext(), image);
 +  }
++  return true;
 +}
 +
 +/**
 + * Clear the custom runtime icon and restore the executable's native icon.
 + */
 +function revertRuntimeWindowsIcon() {
-+  try {
+   try {
+-    lazy.WinTaskbar.setAllWindowIcons(iconResourceId);
 +    lazy.WinTaskbar.setAllWindowIcons(0);
-+  } catch (ex) {
+   } catch (ex) {
+-    lazy.logConsole.error("setAllWindowIcons failed", ex);
 +    lazy.logConsole.error("Restoring the default runtime icon failed", ex);
-+  }
-+}
-+
+   }
+ }
+
 +/**
 + * Apply the decoded image to a newly initialized browser window.
 + *
@@ -356,71 +1258,258 @@ index 9a89d2b669a..f38cdc13cf9 100644
 + * @param {"dark"|"light"} scheme OS color scheme.
 + */
 +async function applyRuntimeWindowIcon(win, id, scheme) {
-+  applyWindowIcon(win, await iconImage(id, scheme));
++  let image = await iconImage(id, scheme);
++  if (!isRuntimeIconCurrent(id, scheme)) {
++    return;
++  }
++  applyWindowIcon(win, image);
++  gLastAppliedScheme = scheme;
 +}
 +
  // Values of the Personalize\SystemUsesLightTheme registry value (the OS "Windows
  // mode" that governs the taskbar). Exported so tests can drive osColorScheme().
  export const OS_LIGHT = 1;
-@@ -312,8 +382,8 @@ export const CustomIconManager = {
-    * Make the icon identified by `id` the active custom icon for this
-    * install. On Windows this:
-    *
+@@ -374,8 +1292,22 @@ function osColorScheme() {
+ // look-and-feel change that doesn't flip the taskbar theme (font/color changes
+ // also fire the notification) is ignored.
+ let gLastAppliedScheme = null;
++let gShortcutIconState = "unknown";
++let gShortcutIconId = null;
++let gShortcutWritePaths = null;
++let gShortcutWriteEpoch = "";
++let gShortcutWriteIconCoverage = null;
+ let gObserversRegistered = false;
+
++
++let gIconOperationQueue = Promise.resolve();
++
++function enqueueIconOperation(operation) {
++  let result = gIconOperationQueue.then(operation, operation);
++  gIconOperationQueue = result.catch(() => {});
++  return result;
++}
++
+ export const CustomIconManager = {
+   /**
+    * Whether the custom icon is supported on this install.
+@@ -390,21 +1322,19 @@ export const CustomIconManager = {
+   },
+
+   /**
+-   * Make the icon identified by `id` the active custom icon for this
+-   * install. On Windows this:
+-   *
 -   *   1. Updates every per-user .lnk this install owns to reference the
 -   *      embedded icon resource (firefox.exe,-<resource-id>).
-+   *   1. Encodes the bundled image as a profile-local .ico and updates every
-+   *      per-user .lnk this install owns to reference it.
-    *   2. Records the choice in a pref.
-    *   3. Pushes the icon to live windows via WM_SETICON.
+-   *   2. Records the choice in a pref.
+-   *   3. Pushes the icon to live windows via WM_SETICON.
++   * Apply the given icon to all shortcuts, the running windows, and persist
++   * it in prefs.
     *
-@@ -340,17 +410,14 @@ export const CustomIconManager = {
+    * @param {string} id A key in ICON_CATALOG.
++   * @param {object} [options]
++   * @param {boolean} [options.persistSelection=true]
++   *   False when reconciling an already-shared selection. Reconciliation must
++   *   not write the selectable-profile shared pref again.
+    * @returns {Promise<void>}
+    * @throws {Error} If `id` is not in the catalog, the platform is not Windows,
+-   *         or this is an MSIX (packaged) build, where the feature is
+-   *         unsupported.
++   *   or this is an MSIX (packaged) build, where the feature is unsupported.
+    */
+-  async apply(id) {
++  async apply(id, { persistSelection = true } = {}) {
+     if (AppConstants.platform !== "win") {
+       throw new Error("Custom icon is only supported on Windows.");
+     }
+@@ -415,78 +1345,177 @@ export const CustomIconManager = {
+       );
      }
 
-     // Captured before the pref is written so re-applies of the already-active
+-    let entry = ICON_CATALOG[id];
++    let entry = iconCatalogEntry(id);
+     if (!entry) {
+       throw new Error(`Unknown icon id: ${id}`);
+     }
+
+-    // Captured before the pref is written so re-applies of the already-active
 -    // icon (the theme observer, the startup reconcile) can be distinguished
 -    // from a genuine change to a different icon.
-+    // icon can be distinguished from a genuine change to a different icon.
-     let previousId = this.currentId;
+-    let previousId = this.currentId;
++    if (
++      !persistSelection &&
++      (!Services.prefs.getBoolPref(PREF_ENABLED, false) ||
++        this.currentId !== id)
++    ) {
++      return;
++    }
 
++    // Captured before preparation so an explicit selection can be persisted
++    // only if a remote profile did not supersede the state that triggered it.
++    let previousId = this.currentId;
      let scheme = osColorScheme();
 -    let iconResourceId = resolveResourceId(entry, scheme);
 +    let image = await iconImage(id, scheme);
-+    let iconFile = await writeProfileIcon(id, image);
++    let isPreparationCurrent = () =>
++      Services.prefs.getBoolPref(PREF_ENABLED, false) &&
++      (persistSelection ? this.currentId === previousId : this.currentId === id);
++    if (!isPreparationCurrent()) {
++      return;
++    }
++    let iconFile = await writeInstallIcon(id, image);
 
 -    let updated = await applyIconToWindowsShortcuts(
 -      browserExePath(),
 -      iconResourceId
--    );
-+    let updated = await applyIconToWindowsShortcuts(iconFile.path);
-     if (!updated) {
++    if (!isPreparationCurrent()) {
++      return;
++    }
++    let leasePreviousState = await persistShortcutWriteLease(id);
++    if (!isPreparationCurrent()) {
++      await releaseShortcutWriteLease(leasePreviousState);
++      return;
++    }
++    if (persistSelection) {
++      Services.prefs.setStringPref(PREF_ICON_ID, id);
++    }
++
++    let isWriteCurrent = () =>
++      Services.prefs.getBoolPref(PREF_ENABLED, false) &&
++      this.currentId === id;
++    let creationState = { wrote: false };
++    let creationIncomplete = await maybeCreatePerUserStartMenuShortcutOperation({
++      force: true,
++      iconFile,
++      iconId: id,
++      isWriteCurrent,
++      creationState,
++    });
++    let writeResult = { updated: 0, failed: 0, aborted: false };
++    if (isWriteCurrent()) {
++      writeResult = await applyIconToWindowsShortcuts(
++        iconFile.path,
++        isWriteCurrent,
++        { preserveForeign: !persistSelection }
++      );
++    } else {
++      writeResult.aborted = true;
++    }
++    if (creationState.wrote) {
++      writeResult.updated += 1;
++      if (writeResult.aborted) {
++        creationIncomplete = true;
++      }
++    }
++    await recordShortcutWrite(
++      id,
++      writeResult,
++      creationIncomplete,
++      leasePreviousState
+     );
+-    if (!updated) {
++    if (!writeResult.aborted && !writeResult.updated) {
        lazy.logConsole.warn(
          `apply("${id}"): no Windows shortcuts were updated. The running ` +
-@@ -360,7 +427,8 @@ export const CustomIconManager = {
+           `window icon will change, but desktop/Start Menu/taskbar shortcuts ` +
+           `will not. See the log above for why.`
+       );
++    } else if (!writeResult.aborted && writeResult.failed) {
++      lazy.logConsole.warn(
++        `apply("${id}"): only ${writeResult.updated} of ` +
++          `${writeResult.updated + writeResult.failed} shortcut(s) were updated.`
++      );
      }
 
-     Services.prefs.setStringPref(PREF_ICON_ID, id);
+-    Services.prefs.setStringPref(PREF_ICON_ID, id);
 -    applyRuntimeWindowsIcon(iconResourceId);
-+    await applyRuntimeWindowsIcon(id, scheme);
-+    this.refreshTaskbarButtons();
-     gLastAppliedScheme = scheme;
+-    gLastAppliedScheme = scheme;
++    let applied = await applyRuntimeWindowsIcon(id, scheme);
++    if (isWriteCurrent()) {
++      this.refreshTaskbarButtons();
++    }
++    if (applied) {
++      gLastAppliedScheme = scheme;
++    }
 
-     if (id !== previousId) {
-@@ -383,10 +451,12 @@ export const CustomIconManager = {
+-    if (id !== previousId) {
++    if (persistSelection && id !== previousId) {
+       Glean.customIcon.changed.record({ icon_id: id });
+     }
+   },
+
+   /**
+    * Revert all per-user shortcuts and the runtime icon for this process back
+-   * to the default browser icon, and clear the pref.
++   * to the default browser icon.
+    *
+    * Safe to call when no custom icon is currently active.
+    *
++   * @param {object} [options]
++   * @param {boolean} [options.preserveSelection=false]
++   *   False when the user explicitly chooses the default icon, which clears the
++   *   saved selection. True for temporary disabled/unavailable/unknown states,
++   *   where the saved selection must survive a later re-enable or upgrade.
+    * @returns {Promise<void>}
+    */
+-  async revert() {
++  async revert({ preserveSelection = false } = {}) {
+     if (AppConstants.platform !== "win") {
+       return;
+     }
 
      let previousId = this.currentId;
++    let triggerEnabled = Services.prefs.getBoolPref(PREF_ENABLED, false);
++    let isRevertCurrent = () =>
++      !Services.prefs.getBoolPref(PREF_ENABLED, false) ||
++      !this.currentId;
++    let isLeaseValidationCurrent = () =>
++      preserveSelection
++        ? isRevertCurrent()
++        : Services.prefs.getBoolPref(PREF_ENABLED, false) === triggerEnabled &&
++          this.currentId === previousId;
++    let leasePreviousState = await persistShortcutWriteLease(null);
++    if (!isLeaseValidationCurrent()) {
++      await releaseShortcutWriteLease(leasePreviousState);
++      return;
++    }
++    if (!preserveSelection) {
++      Services.prefs.clearUserPref(PREF_ICON_ID);
++    }
++    let writeResult = await applyIconToWindowsShortcuts(
++      browserExePath(),
++      isRevertCurrent,
++      { preserveForeign: preserveSelection }
++    );
++    await recordShortcutWrite(
++      null,
++      writeResult,
++      false,
++      leasePreviousState
++    );
 
 -    await applyIconToWindowsShortcuts(browserExePath(), 0);
-+    await applyIconToWindowsShortcuts(browserExePath());
-
-     Services.prefs.clearUserPref(PREF_ICON_ID);
+-
+-    Services.prefs.clearUserPref(PREF_ICON_ID);
 -    applyRuntimeWindowsIcon(0);
-+    revertRuntimeWindowsIcon();
-+    this.refreshTaskbarButtons();
-+    gLastAppliedScheme = null;
++    if (isRevertCurrent()) {
++      revertRuntimeWindowsIcon();
++      gLastAppliedScheme = null;
++      this.refreshTaskbarButtons();
++    }
 
      // Reverting is a change to the "default" icon, recorded only when a real
      // (catalog-known, non-default) custom icon was active. This excludes both a
-@@ -399,13 +469,11 @@ export const CustomIconManager = {
+     // revert() over the already-default state and the startup reconcile that
+     // reverts an unknown id (e.g. a retired or newer-build icon) - neither is a
+     // user changing their icon.
+-    if (ICON_CATALOG[previousId] && previousId !== "default") {
++    if (
++      !preserveSelection &&
++      iconCatalogEntry(previousId) &&
++      previousId !== "default"
++    ) {
+       Glean.customIcon.changed.record({ icon_id: "default" });
+     }
    },
 
    /**
@@ -439,15 +1528,25 @@ index 9a89d2b669a..f38cdc13cf9 100644
     *
     * Intended to be called from a browser-before-ui-startup hook.
     */
-@@ -420,7 +488,14 @@ export const CustomIconManager = {
+@@ -497,11 +1526,23 @@ export const CustomIconManager = {
+     // Register before the no-icon early-return so icons chosen later in the
+     // session are still re-applied when the OS theme flips.
+     this.registerObservers();
+-    let entry = ICON_CATALOG[this.currentId];
++    if (!Services.prefs.getBoolPref(PREF_ENABLED, false)) {
++      return;
++    }
++    let entry = iconCatalogEntry(this.currentId);
      if (!entry) {
        return;
      }
 -    applyRuntimeWindowsIcon(resolveResourceId(entry, osColorScheme()));
 +    let scheme = osColorScheme();
 +    applyRuntimeWindowsIcon(this.currentId, scheme)
-+      .then(() => {
-+        gLastAppliedScheme = scheme;
++      .then(applied => {
++        if (applied) {
++          gLastAppliedScheme = scheme;
++        }
 +      })
 +      .catch(ex =>
 +        lazy.logConsole.error("Applying startup custom icon failed", ex)
@@ -455,7 +1554,7 @@ index 9a89d2b669a..f38cdc13cf9 100644
    },
 
    /**
-@@ -434,6 +509,7 @@ export const CustomIconManager = {
+@@ -515,6 +1556,7 @@ export const CustomIconManager = {
      }
      lazy.logConsole.debug("Adding observers");
      Services.obs.addObserver(this, "look-and-feel-changed");
@@ -463,7 +1562,7 @@ index 9a89d2b669a..f38cdc13cf9 100644
      Services.obs.addObserver(this, "xpcom-shutdown");
      Services.obs.addObserver(this, "sps-profiles-updated");
      gObserversRegistered = true;
-@@ -449,6 +525,7 @@ export const CustomIconManager = {
+@@ -530,6 +1572,7 @@ export const CustomIconManager = {
      }
      lazy.logConsole.debug("Removing observers");
      Services.obs.removeObserver(this, "look-and-feel-changed");
@@ -471,13 +1570,34 @@ index 9a89d2b669a..f38cdc13cf9 100644
      Services.obs.removeObserver(this, "xpcom-shutdown");
      Services.obs.removeObserver(this, "sps-profiles-updated");
      gObserversRegistered = false;
-@@ -473,6 +550,15 @@ export const CustomIconManager = {
+@@ -543,9 +1586,13 @@ export const CustomIconManager = {
+         break;
+       }
+       case "look-and-feel-changed": {
+-        let entry = ICON_CATALOG[this.currentId];
+-        if (entry?.variants && osColorScheme() !== gLastAppliedScheme) {
+-          this.apply(this.currentId).catch(ex =>
++        let entry = iconCatalogEntry(this.currentId);
++        if (
++          Services.prefs.getBoolPref(PREF_ENABLED, false) &&
++          entry?.variants &&
++          osColorScheme() !== gLastAppliedScheme
++        ) {
++          this.restoreSavedSelection().catch(ex =>
+             lazy.logConsole.error(
+               "Re-applying icon after theme change failed",
+               ex
+@@ -554,6 +1601,19 @@ export const CustomIconManager = {
          }
          break;
        }
 +      case "browser-delayed-startup-finished": {
 +        let id = this.currentId;
-+        if (id && ICON_CATALOG[id]) {
++        if (
++          Services.prefs.getBoolPref(PREF_ENABLED, false) &&
++          id &&
++          iconCatalogEntry(id)
++        ) {
 +          applyRuntimeWindowIcon(_subject, id, osColorScheme()).catch(ex =>
 +            lazy.logConsole.error("Applying icon to a new window failed", ex)
 +          );
@@ -487,18 +1607,124 @@ index 9a89d2b669a..f38cdc13cf9 100644
        case "sps-profiles-updated": {
          // The selectable profiles issued an update, which might mean that our icon
          // needs to change. If the writer is remote, then re-evaluate which icon
-@@ -529,7 +615,9 @@ export const CustomIconManager = {
-         // a remote profile cleared it. In that case, we can assume that the other
-         // profile did most of the reversion work, but we'll go ahead and update
-         // the icon we're setting for windows at runtime to the default.
--        applyRuntimeWindowsIcon(0);
+@@ -576,9 +1636,8 @@ export const CustomIconManager = {
+   /**
+    * Reconcile pref state with the shipped catalog at startup. If a custom icon
+    * is recorded in prefs and still exists in this build's catalog, push it to
+-   * runtime windows. If the id is unknown (e.g. an older build that never
+-   * shipped it, or an icon removed from the catalog), revert the .lnks to the
+-   * default and clear the pref.
++   * runtime windows. Unknown ids are left intact: they can belong to a newer
++   * build after rollback or to an icon temporarily absent from this catalog.
+    *
+    * Intended to be called from StartupOSIntegration once per process, or when
+    * we are notified that selectable profiles have been updated.
+@@ -603,31 +1662,51 @@ export const CustomIconManager = {
+       // through the microtask queue during the non-startup case.
+       await lazy.SelectableProfileService.init();
+     }
++    await loadPersistedShortcutIconState();
+
++    let state = await this.getInstallShortcutState();
++    await loadPersistedShortcutIconState();
++    let defaultCoverageChanged =
++      state &&
++      gShortcutIconState === "default" &&
++      !shortcutWritePathsEqual(gShortcutWritePaths, state.paths);
++    let missingRecordFloorpOwnedWrite =
++      state &&
++      gShortcutIconState === "unknown" &&
++      state.floorpOwnedIcons;
+     if (!Services.prefs.getBoolPref(PREF_ENABLED, false)) {
+-      if (this.currentId) {
+-        await this.revert();
++      let missingRecordLegacyFloorpWrite =
++        missingRecordFloorpOwnedWrite ||
++        (state &&
++          this.currentId &&
++          gShortcutIconState === "unknown" &&
++          state.unclassifiedIcons);
++      if (
++        (defaultCoverageChanged ||
++          missingRecordLegacyFloorpWrite ||
++          gShortcutIconState === "custom" ||
++          gShortcutIconState === "mixed" ||
++          gShortcutIconState === "writing")
++      ) {
++        await revertIconOperation({ preserveSelection: true });
++      } else if (gLastAppliedScheme !== null) {
 +        revertRuntimeWindowsIcon();
-+        this.refreshTaskbarButtons();
 +        gLastAppliedScheme = null;
        }
        return;
      }
-@@ -541,15 +629,11 @@ export const CustomIconManager = {
+
+-    let state = await this.getInstallShortcutState();
++    let everCreatedShortcut = Services.prefs.getBoolPref(
++      PREF_PER_USER_START_MENU_SHORTCUT_CREATED,
++      false
++    );
+     if (
+       state &&
+-      shouldDisableCustomIcon(
+-        state,
+-        Services.prefs.getBoolPref(
+-          PREF_PER_USER_START_MENU_SHORTCUT_CREATED,
+-          false
+-        )
+-      )
++      shouldDisableCustomIcon(state, everCreatedShortcut)
+     ) {
+       lazy.logConsole.warn(
+-        "The taskbar icon can no longer be overridden; disabling custom icons."
++        "The taskbar icon cannot currently be overridden; preserving custom icon state."
+       );
+-      Services.prefs.setBoolPref(PREF_ENABLED, false);
+-      await this.revert();
+-      return;
+     }
+
+     let id = this.currentId;
+@@ -637,32 +1716,79 @@ export const CustomIconManager = {
+     Glean.customIcon.current.set(id || "default");
+
+     if (!id) {
+-      if (remoteProfileUpdated) {
+-        // It's possible that we previously had an ID, but don't any longer, since
+-        // a remote profile cleared it. In that case, we can assume that the other
+-        // profile did most of the reversion work, but we'll go ahead and update
+-        // the icon we're setting for windows at runtime to the default.
+-        applyRuntimeWindowsIcon(0);
++      if (
++        (defaultCoverageChanged ||
++          missingRecordFloorpOwnedWrite ||
++          gShortcutIconState === "custom" ||
++          gShortcutIconState === "mixed" ||
++          gShortcutIconState === "writing")
++      ) {
++        await revertIconOperation({ preserveSelection: true });
++      } else if (gLastAppliedScheme !== null) {
++        // Startup can briefly apply this profile's cached selection before the
++        // shared Default loads. Clear that runtime override when it reached
++        // the windows; a still-pending decode revalidates the empty selection.
++        revertRuntimeWindowsIcon();
++        gLastAppliedScheme = null;
+       }
+       return;
+     }
+
+-    let entry = ICON_CATALOG[id];
++    let entry = iconCatalogEntry(id);
+     if (!entry) {
+-      lazy.logConsole.warn(`Custom icon id not in catalog, reverting: ${id}`);
+-      await this.revert();
++      lazy.logConsole.warn(
++        `Custom icon id not in catalog, preserving saved state: ${id}`
++      );
++      if (gLastAppliedScheme !== null) {
++        revertRuntimeWindowsIcon();
++        gLastAppliedScheme = null;
++      }
        return;
      }
 
@@ -507,15 +1733,362 @@ index 9a89d2b669a..f38cdc13cf9 100644
 -      // the matching variant to shortcuts + runtime, and start watching for
 -      // further changes.
 -      await this.apply(id);
--      return;
--    }
--
++    let missingRequiredStartMenu =
++      state &&
++      governingStartMenuShortcut(state.locations) == kCommonShortcut &&
++      !state.slotTakenByOtherInstall &&
++      !everCreatedShortcut;
++    let customCoverageChanged =
++      state &&
++      gShortcutIconState === "custom" &&
++      gShortcutIconId === id &&
++      (!shortcutWritePathsEqual(gShortcutWritePaths, state.paths) ||
++        state.iconCoverage !== gShortcutWriteIconCoverage);
++    let needsShortcutRepair =
++      missingRequiredStartMenu ||
++        customCoverageChanged ||
++        gShortcutIconState === "unknown" ||
++        gShortcutIconState === "writing" ||
++        gShortcutIconState === "default" ||
++        gShortcutIconState === "mixed" ||
++        (gShortcutIconState === "custom" && gShortcutIconId !== id);
++    if (needsShortcutRepair) {
++      try {
++        await applyIconOperation(id, { persistSelection: false });
++      } catch (ex) {
++        lazy.logConsole.warn(
++          "Custom icon repair did not complete; it will be retried.",
++          ex
++        );
++        if (
++          Services.prefs.getBoolPref(PREF_ENABLED, false) &&
++          this.currentId === id
++        ) {
++          await markShortcutWriteStateMixed();
++        }
++      }
+       return;
+     }
+
 -    applyRuntimeWindowsIcon(resolveResourceId(entry, osColorScheme()));
-+    // Shortcut state was persisted when the icon was selected. Startup and
-+    // remote-profile reconciliation only need to update this process's windows.
++    // Reconciliation with a consistent persisted write state only needs to
++    // update this process's windows.
 +    let scheme = osColorScheme();
-+    await applyRuntimeWindowsIcon(id, scheme);
-+    gLastAppliedScheme = scheme;
++    if (await applyRuntimeWindowsIcon(id, scheme)) {
++      gLastAppliedScheme = scheme;
++    }
    },
 
    /**
+@@ -689,20 +1815,87 @@ export const CustomIconManager = {
+
+     // The per-user Start Menu path maybeCreatePerUserStartMenuShortcut()
+     // would create, named the way the installer names shortcuts.
+-    let slotPath = PathUtils.join(
+-      Services.dirsvc.get("Progs", Ci.nsIFile).path,
+-      AppConstants.MOZ_APP_DISPLAYNAME_DO_NOT_USE + ".lnk"
+-    );
+     let slotTakenByOtherInstall = false;
+-    if (await IOUtils.exists(slotPath)) {
+-      let lowerPath = slotPath.toLowerCase();
+-      slotTakenByOtherInstall = !entries.some(
+-        entry =>
+-          entry.location == "Programs" && entry.path.toLowerCase() == lowerPath
++    try {
++      let slotPath = PathUtils.join(
++        Services.dirsvc.get("Progs", Ci.nsIFile).path,
++        AppConstants.MOZ_APP_DISPLAYNAME_DO_NOT_USE + ".lnk"
++      );
++      if (await IOUtils.exists(slotPath)) {
++        let lowerPath = slotPath.toLowerCase();
++        slotTakenByOtherInstall = !entries.some(
++          entry =>
++            entry.location == "Programs" && entry.path.toLowerCase() == lowerPath
++        );
++      }
++    } catch (ex) {
++      lazy.logConsole.error("Start Menu shortcut discovery failed", ex);
++      return null;
++    }
++
++    let shortcutPaths = entries
++      .filter(entry => entry.location != "CommonPrograms")
++      .map(entry => entry.path);
++    let paths = await shortcutCoverageFromPaths(shortcutPaths);
++    let iconCoverage = null;
++    let currentId = Services.prefs.getStringPref(PREF_ICON_ID, "");
++    if (currentId && iconCatalogEntry(currentId)) {
++      iconCoverage = await shortcutFileCoverage(installIconFile(currentId).path);
++    }
++    let executablePath = normalizeShortcutFilePath(
++      Services.dirsvc.get("XREExeF", Ci.nsIFile).path
++    );
++    let installIconPath = normalizeShortcutFilePath(installIconFolder().path) + "/";
++    let floorpOwnedIcons = 0;
++    let foreignCustomizedIcons = 0;
++    let unclassifiedIcons = 0;
++    for (let shortcutPath of shortcutPaths) {
++      let kind = await classifyShortcutIcon(
++        shortcutPath,
++        executablePath,
++        installIconPath
+       );
++      if (kind == "floorp-owned") {
++        floorpOwnedIcons++;
++      } else if (kind == "foreign") {
++        foreignCustomizedIcons++;
++      } else if (kind == "unreadable") {
++        unclassifiedIcons++;
++      }
+     }
++    return {
++      locations,
++      slotTakenByOtherInstall,
++      paths,
++      floorpOwnedIcons,
++      foreignCustomizedIcons,
++      unclassifiedIcons,
++      iconCoverage,
++    };
++  },
+
+-    return { locations, slotTakenByOtherInstall };
++  /**
++   * Whether the current Windows shortcut state prevents the taskbar icon from
++   * being overridden. This is a transient environment state, not a saved user
++   * choice; callers must not persist it to the enabled preference.
++   *
++   * @returns {Promise<boolean>}
++   */
++  async isTaskbarOverrideUnavailable() {
++    if (!this.supported) {
++      return false;
++    }
++    let state = await this.getInstallShortcutState();
++    return !!(
++      state &&
++      shouldDisableCustomIcon(
++        state,
++        Services.prefs.getBoolPref(
++          PREF_PER_USER_START_MENU_SHORTCUT_CREATED,
++          false
++        )
++      )
++    );
+   },
+
+   /**
+@@ -716,25 +1909,45 @@ export const CustomIconManager = {
+    *
+    * Intended to run after ensureAppliedOrRevert() has finished.
+    *
+-   * @returns {Promise<void>}
++   * @param {object} [options]
++   * @param {boolean} [options.force=false]
++   *   True when called as part of explicit icon application.
++   * @param {nsIFile} [options.iconFile]
++   *   Already-encoded custom icon file to use for the new shortcut.
++   * @param {string} [options.iconId]
++   *   Catalog id represented by iconFile.
++   * @param {Function} [options.isWriteCurrent]
++   *   Optional validation callback checked before native creation.
++   * @returns {Promise<boolean>}
++   *   True when creation was required but discovery, icon preparation, or the
++   *   native creation write did not complete. Callers that also write other
++   *   shortcuts use this to avoid recording a partial install as complete.
+    */
+-  async maybeCreatePerUserStartMenuShortcut() {
++  async maybeCreatePerUserStartMenuShortcut({
++    force = false,
++    iconFile = null,
++    iconId = null,
++    isWriteCurrent = null,
++    creationState = null,
++  } = {}) {
+     if (!this.supported) {
+-      return;
++      return false;
+     }
+     if (
+-      !Services.prefs.getBoolPref(PREF_ENABLED, false) ||
++      (!force && !Services.prefs.getBoolPref(PREF_ENABLED, false)) ||
+       Services.prefs.getBoolPref(
+         PREF_PER_USER_START_MENU_SHORTCUT_CREATED,
+         false
+       )
+     ) {
+-      return;
++      return false;
+     }
+
++    let triggerEnabled = Services.prefs.getBoolPref(PREF_ENABLED, false);
++    let triggerId = this.currentId;
+     let state = await this.getInstallShortcutState();
+     if (!state) {
+-      return;
++      return true;
+     }
+
+     let governing = governingStartMenuShortcut(state.locations);
+@@ -745,21 +1958,74 @@ export const CustomIconManager = {
+         PREF_PER_USER_START_MENU_SHORTCUT_CREATED,
+         true
+       );
+-      return;
++      return false;
+     }
+
+     // We create a shortcut only to shadow the common one; a taskbar
+     // already falling back to the window icon is ours to set at runtime.
+     if (governing != kCommonShortcut) {
+-      return;
++      return false;
+     }
+
+     // Don't overwrite another install's shortcut occupying the same name.
+     if (state.slotTakenByOtherInstall) {
+-      return;
++      return false;
++    }
++
++    if (isWriteCurrent) {
++      if (!isWriteCurrent()) {
++        return true;
++      }
++    } else if (
++      Services.prefs.getBoolPref(PREF_ENABLED, false) !== triggerEnabled ||
++      this.currentId !== triggerId
++    ) {
++      return true;
+     }
+
+     let exeFile = Services.dirsvc.get("XREExeF", Ci.nsIFile);
++    let shortcutIconFile = iconFile;
++    let shortcutIconId = iconFile ? iconId : null;
++    let customIconPreparationFailed = false;
++    if (!shortcutIconFile) {
++      let id = this.currentId;
++      if (
++        Services.prefs.getBoolPref(PREF_ENABLED, false) &&
++        iconCatalogEntry(id)
++      ) {
++        try {
++          let scheme = osColorScheme();
++          let image = await iconImage(id, scheme);
++          shortcutIconFile = await writeInstallIcon(id, image);
++          shortcutIconId = id;
++        } catch (ex) {
++          customIconPreparationFailed = true;
++          lazy.logConsole.warn(
++            "Could not prepare the custom shortcut icon; creation will be retried.",
++            ex
++          );
++        }
++      }
++    }
++    if (!shortcutIconFile) {
++      if (customIconPreparationFailed) {
++        return true;
++      }
++      shortcutIconFile = exeFile;
++      shortcutIconId = null;
++    }
++
++    let isIconWriteCurrent = () => {
++      if (isWriteCurrent) {
++        return isWriteCurrent();
++      }
++      let enabled = Services.prefs.getBoolPref(PREF_ENABLED, false);
++      let currentId = this.currentId;
++      if (shortcutIconId) {
++        return enabled && currentId === shortcutIconId;
++      }
++      return enabled && !iconCatalogEntry(currentId);
++    };
+
+     // The installer names shortcuts "${BrandShortName}.lnk"
+     // (from MOZ_APP_DISPLAYNAME in defines.nsi.in), so we use the
+@@ -773,23 +2039,37 @@ export const CustomIconManager = {
+       "browser-shortcut-description",
+     ]);
+
++    if (!isIconWriteCurrent()) {
++      return true;
++    }
+     try {
+-      await lazy.ShellService.createShortcut(
++      await lazy.ShellService.createShortcutNoReplace(
+         exeFile,
+         [],
+         description,
+-        exeFile,
++        shortcutIconFile,
+         0,
+         lazy.WinTaskbar.defaultGroupId,
+         "Programs",
+         name
+       );
++      if (creationState) {
++        creationState.wrote = true;
++      }
+       Services.prefs.setBoolPref(
+         PREF_PER_USER_START_MENU_SHORTCUT_CREATED,
+         true
+       );
++      if (!isIconWriteCurrent() || (shortcutIconId && !isWriteCurrent)) {
++        await markShortcutWriteStateMixed();
++      }
++      return false;
+     } catch (ex) {
++      if (ex.result === Cr.NS_ERROR_FILE_ALREADY_EXISTS) {
++        return false;
++      }
+       lazy.logConsole.error("Creating per-user install shortcut failed", ex);
++      return true;
+     }
+   },
+
+@@ -817,6 +2097,43 @@ export const CustomIconManager = {
+   },
+ };
+
++const applyIconOperation = CustomIconManager.apply.bind(CustomIconManager);
++const revertIconOperation = CustomIconManager.revert.bind(CustomIconManager);
++const ensureAppliedOrRevertOperation =
++  CustomIconManager.ensureAppliedOrRevert.bind(CustomIconManager);
++const maybeCreatePerUserStartMenuShortcutOperation =
++  CustomIconManager.maybeCreatePerUserStartMenuShortcut.bind(CustomIconManager);
++
++CustomIconManager.apply = function(...args) {
++  return enqueueIconOperation(() => applyIconOperation(...args));
++};
++CustomIconManager.revert = function(...args) {
++  return enqueueIconOperation(() => revertIconOperation(...args));
++};
++CustomIconManager.ensureAppliedOrRevert = function(...args) {
++  return enqueueIconOperation(() =>
++    ensureAppliedOrRevertOperation(...args)
++  );
++};
++CustomIconManager.maybeCreatePerUserStartMenuShortcut = function(...args) {
++  return enqueueIconOperation(() =>
++    maybeCreatePerUserStartMenuShortcutOperation(...args)
++  );
++};
++
++async function restoreSavedIconOperation() {
++  let id = CustomIconManager.currentId;
++  if (iconCatalogEntry(id)) {
++    await applyIconOperation(id, { persistSelection: false });
++    return;
++  }
++  await ensureAppliedOrRevertOperation();
++}
++
++CustomIconManager.restoreSavedSelection = function() {
++  return enqueueIconOperation(restoreSavedIconOperation);
++};
++
+ XPCOMUtils.defineLazyPreferenceGetter(
+   CustomIconManager,
+   "currentId",
