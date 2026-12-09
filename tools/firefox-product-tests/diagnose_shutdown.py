@@ -35,6 +35,12 @@ def capture_shutdown(raw_path, product_root, done, stack_path):
             try:
                 if proc.stat().st_uid != os.getuid() or product_root not in (proc / "exe").resolve(strict=True).parents:
                     return
+                libxul = []
+                for mapping in (proc / "maps").read_text().splitlines():
+                    fields = mapping.split(maxsplit=5)
+                    if len(fields) == 6 and fields[5] == str(product_root / "libxul.so"):
+                        first, last = (int(value, 16) for value in fields[0].split("-"))
+                        libxul.append((first, last, int(fields[2], 16)))
             except OSError:
                 return
             result = subprocess.run([
@@ -44,7 +50,17 @@ def capture_shutdown(raw_path, product_root, done, stack_path):
                 "-ex", "set filename-display basename", "-ex", "info threads", "-ex", "thread 1", "-ex", "bt 24",
                 "-ex", "detach", "-p", str(pid),
             ], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
-            frames = [line for line in result.stdout.splitlines() if re.match(r"^#\d+\s", line)]
+            frames = []
+            for line in result.stdout.splitlines():
+                match = re.match(r"^#\d+\s+(0x[\da-fA-F]+)", line)
+                if not match:
+                    continue
+                address = int(match[1], 16)
+                for first, last, offset in libxul:
+                    if first <= address < last:
+                        line += f" [libxul file offset {address - first + offset:#x}]"
+                        break
+                frames.append(line)
             glean = any('"glean.mps"' in line for line in result.stdout.splitlines())
             stack = f"Main-thread stack after xpcom-shutdown-threads, gdb exit {result.returncode}\n"
             stack += f"Glean scheduler thread present: {glean}\n"

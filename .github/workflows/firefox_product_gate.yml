@@ -6,8 +6,66 @@ permissions:
   actions: read
   contents: read
 
+env:
+  RUNTIME_RUN_ID: '48309400037'
+  RUNTIME_ARTIFACT_ID: '16287007671'
+  RUNTIME_REVISION: 4b6dd4123730ad138edef9d8a24615c86158962c
+
 jobs:
+  assemble:
+    name: Assemble the diagnostic product
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: floorp-source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Floorp-Projects/Floorp-Runtime
+          ref: ${{ env.RUNTIME_REVISION }}
+          path: runtime
+          persist-credentials: false
+          submodules: recursive
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h "$GITHUB_WORKSPACE"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.RUNTIME_RUN_ID }}
+          artifact-ids: ${{ env.RUNTIME_ARTIFACT_ID }}
+          path: runtime-support
+          merge-multiple: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Assemble Floorp against the same Debug Runtime
+        run: |
+          set -euo pipefail
+          [[ "$(git -C runtime rev-parse HEAD)" = "$(cat runtime-support/runtime-revision.txt)" ]]
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends patchelf
+          floorp-source/tools/firefox-product-tests/product-assemble.sh \
+            "$GITHUB_WORKSPACE/runtime-support/floorp-linux-x86_64-moz-artifact.tar.xz" \
+            "$GITHUB_WORKSPACE/runtime" "$GITHUB_WORKSPACE/floorp-source" "$GITHUB_WORKSPACE/assembly"
+      - uses: actions/upload-artifact@v4
+        id: upload
+        with:
+          name: firefox-shutdown-product-${{ github.run_id }}-${{ github.run_attempt }}
+          path: assembly/obj-artifact-build-output/dist/floorp-*.tar.xz
+          if-no-files-found: error
+          retention-days: 7
+
   shutdown-diagnosis:
+    needs: assemble
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
@@ -23,34 +81,34 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 6d5239fe0a91b04eee1ec3bffa365fa47fabcf90
-          path: floorp-built-source
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
           repository: Floorp-Projects/Floorp-Runtime
-          ref: 4b6dd4123730ad138edef9d8a24615c86158962c
+          ref: ${{ env.RUNTIME_REVISION }}
           path: runtime
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           github-token: ${{ github.token }}
-          run-id: 48309400037
-          artifact-ids: '16287007671,16290455635'
-          path: artifacts
-      - name: Verify and extract the previous gate inputs
+          run-id: ${{ env.RUNTIME_RUN_ID }}
+          artifact-ids: ${{ env.RUNTIME_ARTIFACT_ID }}
+          path: runtime-support
+          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.assemble.outputs.artifact-id }}
+          path: product-package
+          merge-multiple: true
+      - name: Verify and extract the assembled product and same-runtime tests
         run: |
           set -euo pipefail
-          runtime_support=artifacts/product-runtime-48309400037-1
-          product_archive=$(ls artifacts/product-floorp-48309400037-1/floorp-*.tar.xz)
+          product_archive=$(ls product-package/floorp-*.tar.xz)
           mkdir product support evidence
           tar -xJf "$product_archive" -C product
           for kind in common mochitest condprof; do
-            tar --zstd -xf "$runtime_support/$kind.tests.tar.zst" -C support
+            tar --zstd -xf "runtime-support/$kind.tests.tar.zst" -C support
           done
           python3 -B floorp-source/tools/firefox-product-tests/product_provenance.py bind \
-            --runtime runtime --runtime-support "$runtime_support" --support support \
-            --floorp-source floorp-built-source --product-archive "$product_archive" \
+            --runtime runtime --runtime-support runtime-support --support support \
+            --floorp-source floorp-source --product-archive "$product_archive" \
             --product-root product/floorp --output evidence/provenance.json
           python3 -m venv venv
           (cd support/config && ../../venv/bin/pip install --quiet -r marionette_requirements.txt)
