@@ -47,14 +47,15 @@ CI の合格条件は、承認済みの必須項目が対象の全構成で証�
 
 ### GitHub-hosted runner での試験結果
 
-公開済みの Floorp `v12.21.4` を使った試験では、手元の Windows PC でコントローラーを動かした。コントローラーは、実行 ID・試行番号・コミットにひも付けた GitHub のコミットステータスでキー操作を送り、Actions の成果物から観測結果を受け取った。Devin には試験用ページの状態を渡し、スクリーンショットは証跡として照合した。
+公開済みの Floorp `v12.21.4` を使った最初の試験では、手元の Windows PC でコントローラーを動かした。コントローラーは、実行 ID・試行番号・コミットにひも付けた GitHub のコミットステータスでキー操作を送り、Actions の成果物から観測結果を受け取った。Devin には試験用ページの状態を渡し、スクリーンショットは証跡として照合した。
 
 - Windows x86_64、macOS x86_64・aarch64、Linux x86_64 で `swe-2-flash-medium` が連続する２回の操作を選んだ。入力記録２件とスクリーンショット３枚を、同じ Floorp セッションのものとして照合できた。 [Windows x64](https://github.com/Ryosuke-Asano/floorp-actions-qa-probe/actions/runs/48207076603) · [macOS Intel](https://github.com/Ryosuke-Asano/floorp-actions-qa-probe/actions/runs/48206111158) · [macOS Apple Silicon](https://github.com/Ryosuke-Asano/floorp-actions-qa-probe/actions/runs/48206111103) · [Linux x64](https://github.com/Ryosuke-Asano/floorp-actions-qa-probe/actions/runs/48206286169)
+- コントローラーを画面のない Ubuntu 24.04 x86_64（WSL2）で起動し、Linux 版の Devin CLI が保存済みの認証で Windows x86_64 ランナー上の Floorp を操作できた。`swe-2-flash-medium` による２回の入力と３枚のスクリーンショットを照合した。 [Linux コントローラーでの試験](https://github.com/Ryosuke-Asano/floorp-actions-qa-probe/actions/runs/48227222088)
 - Stable の５構成すべてで、単体のデスクトップ試験と ACP の初期接続が通った。Linux aarch64 でのコントローラー経由の Devin 操作は未検証。 [デスクトップ試験](https://github.com/Ryosuke-Asano/floorp-actions-qa-probe/actions/runs/48093390295) · [ACP 初期接続](https://github.com/Ryosuke-Asano/floorp-actions-qa-probe/actions/runs/48093953956)
 
 ## 導入前の確認
 
 - 契約中のアカウントで Custom Reviewer と専用チェックを使えることを確認する。必要な `_qa/` が欠けた PR に指摘が付き、修正後のコミットで再監査が合格してから各 OS の QA が始まることを確かめる。
-- QA コントローラーを Linux ホストに置く場合は、保存済みの認証で Devin がランナー上の Floorp を操作し、証跡を受け取れることを確認する。本番の設置先、ワークフローからの起動方法、CLI の認証が切れたときの復旧手順は未定。PR のビルドを実行する環境からも Devin の認証情報にアクセスできないことを確認する。
+- QA コントローラーの本番の設置先と、ワークフローからの起動方法を決める。運用するホストで、再起動後に保存済みの認証を再利用できることと、認証が切れた場合の復旧手順を確認する。PR のビルドを実行する環境からも Devin の認証情報にアクセスできないことを確認する。
 - Linux aarch64 でコントローラー経由の操作を検証する。その後、Stable の５構成で署名済み候補パッケージ、PR の３ OS で対象コミットのビルドを使い、それぞれ監査済みの代表項目を実行して、操作・証跡保存・ゲート判定まで確認する。 [ランナーの指定](https://github.com/Floorp-Projects/Floorp/blob/main/.github/workflows/verify-release-artifact.yml#L110-L126) · [GitHub-hosted runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories)
 - GitHub-hosted runner で必要な操作ができない構成は、同じ OS とアーキテクチャの別ランナーを検討する。環境障害時の手動確認も同じ構成と候補で行い、必須の結果がそろうまで公開を止める。
