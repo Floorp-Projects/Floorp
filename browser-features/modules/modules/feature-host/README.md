@@ -336,10 +336,19 @@ xvfb-run -a deno run -A tools/src/feature_distribution_acceptance.ts
 ```
 
 The runner generates ephemeral keys, trusts its HTTPS CA only in a disposable
-profile, and uses the same acquisition API for the HUB menu and the Back button.
-It verifies one selected, loaded `about:hub` tab per signed or built-in menu
-click, removal of the signed HUB registration on disable, and recovery with the
-test server stopped.
+profile, and uses the same acquisition API for the HUB menu, Back button, and
+tab-strip wheel guard. It verifies one selected, loaded `about:hub` tab per
+signed or built-in menu click, signed registration removal on disable, and
+recovery with the test server stopped. Wheel checks dispatch pixel events
+through the actual native tab container with real overflow and RTL inputs,
+assert synchronous cancellation and state reset across policy changes, and
+retain private-window, user-off, and opt-out controls. The wheel events are synthetic.
+
+The Linux browser job in `colocated_runner_test.yml` runs the dev and production
+checks on pull requests and pushes to `future` and `main`. Its production phase
+rebuilds only the modules and restores development assets on exit. The dev and
+production text logs are uploaded as CI evidence. Profiles, keys, and
+certificates stay local to the runner.
 
 To verify the production build guard, keep the dev startup and rebuild only
 `loader-modules` with `MODE=production`. This changes the compiled code without
@@ -380,14 +389,22 @@ registry ownership, evaluation counts and the actual HUB navigation.
 | Multirow new-tab button | Selection of `user-setting` or `strip-end` | Existing buttons, layout, user setting and placement stylesheets | Opt-in in dev/test. Pinned and signed lifecycle tests cover window ownership and rollback. |
 | Forward button | Selection of `user-setting` or `browser-default` | Navigation history, toolbar command, user settings and theme styles | Opt-in in dev/test. FH-20–22 cover lifecycle, stylesheet composition and navigation in real windows. |
 | Back button | Selection of `user-setting` or `browser-default` | Navigation history, toolbar command, user settings and theme styles | Opt-in in dev/test. FH-23–24 cover local signed lifecycle, independent stylesheet composition and navigation. |
+| Tab-strip wheel guard | Selection of `user-setting` or `axis-only` | Native listener, classifier, stream state, preferences, RTL and overflow | Opt-in via `nora.dev.tab_strip_wheel_guard_feature`. The signed distribution runner covers update, disable, rollback and offline recovery. |
 
 The [FeatureHost QA matrix](../../../../.agents/qa/matrix/feature-host.yaml) lists acceptance criteria and evidence for these features.
+
+The wheel package publishes a finite policy only at lifecycle boundaries. No
+package call or sandbox crossing is added to the wheel handler. `axis-only`
+intersects the existing preference with bit 1; a user value of zero remains off.
+Changing or removing a hosted policy destroys the previous listener and stream
+state. Private, production, and opted-out windows keep the built-in behavior.
+The runner logs native dispatch timing for synthetic pixel events; hardware
+trackpad QA and cross-platform timing remain separate follow-up work.
 
 The following candidates are ordered using the [migration criteria](./daylight-experimental-rollout-plan.md#expansion-beyond-the-first-feature).
 
 | Priority | Feature and package boundary | Checks before migration |
 | --- | --- | --- |
-| 1 | [Tab strip wheel guard](../../../chrome/common/tab-strip-wheel-guard/classifier.ts). The classifier has a narrow input. The tab strip owns the listener, stream state, preference and synchronous event cancellation. | Verify RTL, momentum reversal, overflow changes and cleanup during rollback. Measure the cost of any proposed package boundary in the wheel handler. |
 | Deferred | [Split-view session restore](../../../chrome/common/split-view/patches/session-restore.ts) persists pane order and group identity per tab. Chrome currently owns both the stored data and its restoration. | Establish a compatible state format and verify restart, downgrade, private-window behavior and recovery of existing sessions before moving ownership. |
 
 The local findbar tests cover the package lifecycle and the existing setting.

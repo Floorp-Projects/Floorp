@@ -241,7 +241,7 @@ async function waitForMarionette(
   profile: string,
   port: number,
   startedAt: number,
-  timeoutMs = 5000,
+  timeoutMs = 15000,
 ): Promise<boolean> {
   const portFile = `${profile}/MarionetteActivePort`;
   const deadline = Date.now() + timeoutMs;

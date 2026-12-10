@@ -7,6 +7,8 @@ import { signFeaturePackage } from "../../browser-features/modules/modules/featu
 import type { FeaturePackagePolicy } from "../../browser-features/modules/modules/feature-host/package/types.ts";
 import { BACK_BUTTON_VISIBILITY_DEFINITION as back } from "../../browser-features/packages/back-button-visibility/catalog.ts";
 import { HUB_PANEL_MENU_DEFINITION as hub } from "../../browser-features/packages/hub-panel-menu/catalog.ts";
+import { TAB_STRIP_WHEEL_GUARD_DEFINITION as wheel } from "../../browser-features/packages/tab-strip-wheel-guard/catalog.ts";
+import { wheelChromeHelpers } from "./feature_distribution_wheel.ts";
 import { sleep } from "./async_utils.ts";
 import { MarionetteClient } from "./browser_connector.ts";
 import { PROJECT_ROOT } from "./defines.ts";
@@ -159,6 +161,7 @@ const chromeHelpers = `
     const closed = await pinned.shutdown();
     check(!closed.timedOut && !closed.errors.length, "pinned Back host stopped for manual acceptance");
   }
+  ${wheelChromeHelpers}
   async function checkBack(hidden, second = false) {
     g.selectedTab = state.backTab;
     const button = win.document.getElementById("back-button");
@@ -208,11 +211,13 @@ async function withBrowser(
   pendingStops: Set<string>,
   profile: string,
   run: (client: MarionetteClient) => Promise<void>,
+  extraPrefs: string[] = [],
 ): Promise<void> {
   const port = reservePort();
   pendingStops.add(profile);
   let completed = false;
   try {
+    const started = performance.now();
     const launch = await qa([
       "launch",
       "--binary",
@@ -233,13 +238,28 @@ async function withBrowser(
       "nora.dev.hub_menu_manual_host=true",
       "--pref",
       "nora.dev.back_button_visibility_feature=true",
+      "--pref",
+      "nora.dev.tab_strip_wheel_guard_feature=true",
+      "--pref",
+      "floorp.tabstrip.wheelguard=3",
+      ...extraPrefs,
     ]);
     assert(
-      launch.launched === true && launch.marionetteListening === true &&
-        launch.marionettePort === port && launch.profile === profile,
-      "owned browser did not report Marionette readiness",
+      launch.launched === true && launch.profile === profile &&
+        launch.marionettePort === port,
+      "qa-drive did not confirm the owned browser launch",
     );
-    const client = await MarionetteClient.connect(port);
+    const startupMs = Math.round(performance.now() - started);
+    assert(
+      launch.marionetteListening === true,
+      `Floorp PID ${launch.pid} did not publish its Marionette port ${port} after ${startupMs} ms (before TCP connection)`,
+    );
+    console.log(
+      `Floorp PID ${launch.pid} published its Marionette port after ${startupMs} ms`,
+    );
+    // NewSession waits for Gecko's initial window and idle startup tasks.
+    // A listening port alone does not mean this fresh dev browser is ready.
+    const client = await MarionetteClient.connect(port, 60_000);
     try {
       await client.setContext("chrome");
       const ownsProfile = await client.executeScript(
@@ -353,6 +373,7 @@ async function main(): Promise<void> {
     });
     const hubPolicy = createPolicy(hub.featureId, "app-menu");
     const backPolicy = createPolicy(back.featureId, back.featureId);
+    const wheelPolicy = createPolicy(wheel.featureId, wheel.featureId);
     const sign = async (
       policy: FeaturePackagePolicy,
       item: { version: string; source: string; digest: string },
@@ -397,6 +418,8 @@ async function main(): Promise<void> {
     const hubV2 = await sign(hubPolicy, hub.fixtures["hub-menu-v2"], 2);
     const backV1 = await sign(backPolicy, back.fixtures.v1, 1);
     const backV2 = await sign(backPolicy, back.fixtures.v2, 2);
+    const wheelV1 = await sign(wheelPolicy, wheel.fixtures.v1, 1);
+    const wheelV2 = await sign(wheelPolicy, wheel.fixtures.v2, 2);
     const controls = [
       "invalid-signature",
       "runtime-incompatible",
@@ -514,11 +537,23 @@ async function main(): Promise<void> {
         "guarded modes made no distribution requests",
       );
       if (productionModules) {
+        await browser(
+          client,
+          `await prepareWheel(false); await checkWheel(3);
+          const registry = ChromeUtils.importESModule(root + "TabStripWheelGuard.sys.mjs");
+          check(!registry.usesHostedTabStripWheelGuard(win), "production wheel remains built in");`,
+        );
         console.log(
           "PASS production modules blocked acquisition with production, dev, and test runtime settings",
         );
         return;
       }
+      await browser(
+        client,
+        "await openHost(...args, false);",
+        testId,
+        wheelPolicy,
+      );
       await acquire(client, hubV1, "unacceptable-response");
       await browser(client, 'await checkHub("distribution-unavailable");');
       await acquire(client, hubV1, "manifest-rejected");
@@ -583,6 +618,38 @@ async function main(): Promise<void> {
       );
       console.log(
         "PASS Back download, install, navigation, rejection while enabled, update, rollback and disable",
+      );
+
+      await browser(client, "await prepareWheel(); await checkWheel(null);");
+      await acquire(client, wheelV1);
+      await browser(
+        client,
+        `await operate(args[0], "install", args[1]); await checkWheel(null);
+        await operate(args[0], "enable"); await checkWheel(3); await checkWheelRtl();`,
+        wheelPolicy.featureId,
+        wheelV1.packageSha256,
+      );
+      await acquire(client, wheelV2, "manifest-rejected");
+      await browser(client, "await checkWheel(3);");
+      await acquire(client, wheelV2);
+      const wheelDispatch = await browser<number>(
+        client,
+        `primeWheelStream(); await operate(args[0], "update", args[1]); checkFreshWheelStream(); await checkWheel(1);
+        await checkWheelWindowOwnership(); await checkWheelPreferenceOff();
+        primeWheelStream(); await operate(args[0], "rollback"); checkFreshWheelStream(); await checkWheel(3);
+        primeWheelStream(); await operate(args[0], "disable"); await checkWheel(null);
+        await operate(args[0], "enable"); checkFreshWheelStream(); await checkWheel(3);
+        const cost = measureWheelDispatch(); await removeWheelTabs(); return cost;`,
+        wheelPolicy.featureId,
+        wheelV2.packageSha256,
+      );
+      console.log(
+        "PASS wheel signed distribution, synchronous axis/reversal cancellation, RTL, windows, update, rollback and disable",
+      );
+      console.log(
+        `MEASURE signed wheel native dispatch: ${
+          wheelDispatch.toFixed(2)
+        } us/event (1000 synthetic pixel events)`,
       );
 
       source.setManifest(hub.featureId, await manifest(hubV2, distributionKey));
@@ -659,6 +726,22 @@ async function main(): Promise<void> {
     console.log(
       "PASS enabled HUB and Back recovered verified packages with the HTTPS fixture stopped",
     );
+    await runBrowser(profile, async (client) => {
+      await browser(
+        client,
+        `await prepareWheel(); await openHost(args[0], args[1], true);
+        const h = state.hosts[args[1].featureId].diagnostics();
+        check(h.desiredEnabled && h.selectedHealth === "verified" && h.selectedPackageSha256 === args[2],
+          "wheel recovered its verified rolled back package offline");
+        await checkWheel(3); await operate(args[1].featureId, "disable"); await checkWheel(null);`,
+        testId,
+        wheelPolicy,
+        wheelV1.packageSha256,
+      );
+    });
+    console.log(
+      "PASS enabled wheel recovered verified policy with the HTTPS fixture stopped",
+    );
 
     const corrupt = async (candidate: Candidate): Promise<void> => {
       const path = join(
@@ -701,6 +784,24 @@ async function main(): Promise<void> {
       "PASS corrupt cached HUB recovered a verified generation; Back stayed disabled after restart",
     );
 
+    await runBrowser(profile, async (client) => {
+      await browser(
+        client,
+        `await prepareWheel(); await openHost(args[0], args[1], true);
+        const h = state.hosts[args[1].featureId].diagnostics();
+        check(!h.desiredEnabled && h.selectedPackageSha256 === args[2], "wheel stays disabled offline");
+        await checkWheel(null); await operate(args[1].featureId, "enable"); await checkWheel(3);
+        await operate(args[1].featureId, "update", args[3]); await checkWheel(1);`,
+        testId,
+        wheelPolicy,
+        wheelV1.packageSha256,
+        wheelV2.packageSha256,
+      );
+    });
+    console.log(
+      "PASS wheel stayed disabled across restart and updated from verified cache offline",
+    );
+
     await corrupt(hubV2);
     await runBrowser(profile, async (client) => {
       await browser(
@@ -721,6 +822,44 @@ async function main(): Promise<void> {
     console.log(
       "PASS corrupt cached HUB package quarantined; built-in menu still opens about:hub",
     );
+    await corrupt(wheelV2);
+    await runBrowser(profile, async (client) => {
+      await browser(
+        client,
+        `await prepareWheel(); await openHost(args[0], args[1], true);
+        const h = state.hosts[args[1].featureId].diagnostics();
+        check(h.desiredEnabled && h.selectedHealth === "verified" && h.selectedPackageSha256 === args[2],
+          "corrupt wheel recovered the verified rollback"); await checkWheel(3);`,
+        testId,
+        wheelPolicy,
+        wheelV1.packageSha256,
+      );
+    });
+    await corrupt(wheelV1);
+    await runBrowser(profile, async (client) => {
+      await browser(
+        client,
+        `await prepareWheel(); const before = m0PayloadEvaluationsForTests();
+        await openHost(args[0], args[1], true);
+        const h = state.hosts[args[1].featureId].diagnostics();
+        check(h.blocked && h.rollback === null, "corrupt wheel selection was quarantined");
+        check(m0PayloadEvaluationsForTests() === before, "corrupt wheel payload executed"); await checkWheel(null);`,
+        testId,
+        wheelPolicy,
+      );
+    });
+    console.log(
+      "PASS corrupt wheel cache recovered verified rollback, then quarantined without execution or listener",
+    );
+    await runBrowser(join(directory, "opt-out-profile"), async (client) => {
+      await browser(
+        client,
+        `await prepareWheel(false); await checkWheel(3);
+        const registry = ChromeUtils.importESModule(root + "TabStripWheelGuard.sys.mjs");
+        check(!registry.usesHostedTabStripWheelGuard(win), "opt-out wheel remains built in");`,
+      );
+    }, ["--pref", "nora.dev.tab_strip_wheel_guard_feature=false"]);
+    console.log("PASS opt-out wheel keeps built-in native policy");
   } finally {
     try {
       if (fixture) {

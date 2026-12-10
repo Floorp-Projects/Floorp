@@ -11,6 +11,8 @@ import { FORWARD_BUTTON_VISIBILITY_DEFINITION as forwardButtonDefinition } from 
 import { FORWARD_BUTTON_VISIBILITY_FEATURE_ID } from "../../../packages/forward-button-visibility/identity.ts";
 import { BACK_BUTTON_VISIBILITY_DEFINITION as backButtonDefinition } from "../../../packages/back-button-visibility/catalog.ts";
 import { BACK_BUTTON_VISIBILITY_FEATURE_ID } from "../../../packages/back-button-visibility/identity.ts";
+import { TAB_STRIP_WHEEL_GUARD_DEFINITION as tabStripWheelGuardDefinition } from "../../../packages/tab-strip-wheel-guard/catalog.ts";
+import { TAB_STRIP_WHEEL_GUARD_FEATURE_ID } from "../../../packages/tab-strip-wheel-guard/identity.ts";
 import {
   findbarPlacementExperimentEnabled,
   isFindbarPlacement,
@@ -31,6 +33,11 @@ import {
   isBackButtonVisibility,
   publishBackButtonVisibility,
 } from "./BackButtonVisibility.sys.mts";
+import {
+  isTabStripWheelGuardPolicy,
+  publishTabStripWheelGuard,
+  tabStripWheelGuardExperimentEnabled,
+} from "./TabStripWheelGuard.sys.mts";
 import {
   type AppMenuGenerationLease,
   type AppMenuHostClaim,
@@ -82,7 +89,7 @@ function windowPlacementCapability<P extends string>(
   name: string,
   isPlacement: (value: unknown) => value is P,
   publish: (window: Window, placement: P) => () => void,
-  field: "placement" | "visibility" = "placement",
+  field: "placement" | "visibility" | "mode" = "placement",
 ) {
   return {
     label: `${name} ${field}`,
@@ -133,6 +140,15 @@ const PLACEMENT_CAPABILITIES = new Map<
       isBackButtonVisibility,
       publishBackButtonVisibility,
       "visibility",
+    ),
+  ],
+  [
+    TAB_STRIP_WHEEL_GUARD_FEATURE_ID,
+    windowPlacementCapability(
+      "tab strip wheel guard",
+      isTabStripWheelGuardPolicy,
+      publishTabStripWheelGuard,
+      "mode",
     ),
   ],
 ]);
@@ -916,11 +932,16 @@ const BACK_POLICY = builtInWindowPolicy(
   backButtonDefinition,
   backButtonVisibilityExperimentEnabled,
 );
+const WHEEL_POLICY = builtInWindowPolicy(
+  tabStripWheelGuardDefinition,
+  tabStripWheelGuardExperimentEnabled,
+);
 const BUILT_IN_WINDOW_POLICIES = [
   FINDBAR_POLICY,
   MULTIROW_POLICY,
   FORWARD_POLICY,
   BACK_POLICY,
+  WHEEL_POLICY,
 ];
 
 function isFixtureCompatible(
@@ -1264,6 +1285,10 @@ export class M0FeatureHost {
 
   static async openBackButtonVisibility(): Promise<M0FeatureHost> {
     return await this.#openWindowPolicy(BACK_POLICY);
+  }
+
+  static async openTabStripWheelGuard(): Promise<M0FeatureHost> {
+    return await this.#openWindowPolicy(WHEEL_POLICY);
   }
 
   static async #openWindowPolicy(

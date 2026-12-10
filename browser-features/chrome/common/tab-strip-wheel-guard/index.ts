@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { noraComponent, NoraComponentBase } from "#features-chrome/utils/base";
+import {
+  noraComponent,
+  NoraComponentBase,
+} from "#features-chrome/utils/base.ts";
 import { onCleanup } from "solid-js";
 import { classifyWheelEvent, emptyWheelGuardState } from "./classifier.ts";
 import {
   type InstalledWheelGuard,
   TAB_STRIP_WHEEL_GUARD_PREF,
+  WHEEL_GUARD_AXIS_QUARANTINE,
+  WHEEL_GUARD_SUPPORTED_MASK,
   type WheelGuardEnvironment,
   type WheelGuardGlobalObject,
   type WheelGuardReadout,
-  WHEEL_GUARD_SUPPORTED_MASK,
 } from "./types.ts";
 
 interface NativeArrowScrollbox extends Element {
@@ -140,17 +144,38 @@ export default class TabStripWheelGuard extends NoraComponentBase {
       return;
     }
     const globalObject = globalThis as unknown as WheelGuardGlobalObject;
-    const installed = installWheelGuard(prefValue, {
+    const environment: WheelGuardEnvironment = {
       target: tabContainer,
       globalObject,
       isOverflowing: () => Boolean(tabContainer.arrowScrollbox?.overflowing),
       isVerticalTabStrip: () => Boolean(tabContainer.verticalMode),
       isRtl: () => Boolean(tabContainer.arrowScrollbox?.isRTLScrollbox),
       timestampFor: (event) => event.timeStamp,
-    });
-    if (!installed) {
-      return;
+    };
+    const host = ChromeUtils.importESModule(
+      "resource://noraneko/modules/feature-host/TabStripWheelGuard.sys.mjs",
+    ) as typeof import("../../../modules/modules/feature-host/TabStripWheelGuard.sys.mts");
+    const window = globalThis as unknown as Window;
+    let installed: InstalledWheelGuard | null = null;
+    let unsubscribe: (() => void) | undefined;
+    if (host.usesHostedTabStripWheelGuard(window)) {
+      unsubscribe = host.observeTabStripWheelGuard(window, (policy) => {
+        installed?.destroy();
+        installed = installWheelGuard(
+          policy === null
+            ? 0
+            : policy === "axis-only"
+            ? prefValue & WHEEL_GUARD_AXIS_QUARANTINE
+            : prefValue,
+          environment,
+        );
+      });
+    } else {
+      installed = installWheelGuard(prefValue, environment);
     }
-    onCleanup(() => installed.destroy());
+    onCleanup(() => {
+      unsubscribe?.();
+      installed?.destroy();
+    });
   }
 }

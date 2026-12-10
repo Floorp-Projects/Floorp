@@ -643,7 +643,7 @@ class OwnedTlsServer {
 export async function startM3dPackageHttpsFixture(
   input: ReadonlyMap<string, Uint8Array>,
 ): Promise<M3dPackageHttpsFixture> {
-  if (input.size === 0 || input.size > 8) throw fixedError();
+  if (input.size === 0 || input.size > 16) throw fixedError();
   const packages = new Map<string, Uint8Array>();
   const packageFeatureIds = new Map<string, string>();
   const manifests = new Map<string, Uint8Array>();

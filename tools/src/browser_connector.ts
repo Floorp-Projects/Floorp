@@ -89,7 +89,8 @@ export class MarionetteClient {
           });
         } else {
           throw new Error(
-            `Failed to connect to Marionette after ${CONNECT_MAX_RETRIES} attempts: ${msg}`,
+            `Failed to connect to Marionette (attempt ${attempt}/${CONNECT_MAX_RETRIES}): ${msg}`,
+            { cause: e },
           );
         }
       }
@@ -104,6 +105,7 @@ export class MarionetteClient {
     signal?: AbortSignal,
   ): Promise<MarionetteClient> {
     const client = new MarionetteClient(onStage, signal);
+    let phase = "TCP connection";
     try {
       return await client.#withDeadline(async () => {
         console.error(`[marionette] Connecting to port ${port}`);
@@ -120,28 +122,21 @@ export class MarionetteClient {
         });
 
         // Read handshake
+        phase = "handshake";
         client.#stage("handshake");
         const handshake = await client.#readPacket();
         if (handshake?.marionetteProtocol !== 3) {
-          client.#conn.close();
           throw new Error("Unexpected Marionette protocol");
         }
         console.error("[marionette] Connected (protocol v3)");
 
         // Create session with timeout
-        let session: unknown;
-        try {
-          session = await client.sendWithTimeout(
-            "WebDriver:NewSession",
-            {},
-            Math.max(1, deadline - Date.now()),
-          );
-        } catch {
-          client.#conn.close();
-          throw new Error(
-            "NewSession timed out — browser may be busy or BiDi conflict",
-          );
-        }
+        phase = "NewSession";
+        const session: unknown = await client.sendWithTimeout(
+          "WebDriver:NewSession",
+          {},
+          Math.max(1, deadline - Date.now()),
+        );
 
         if (
           typeof session !== "object" || session === null ||
@@ -163,8 +158,12 @@ export class MarionetteClient {
         return client;
       }, Math.max(1, deadline - Date.now()));
     } catch (error) {
-      client.abort();
-      throw error;
+      throw new Error(
+        `Marionette ${phase} failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        { cause: error },
+      );
     }
   }
 
@@ -310,15 +309,13 @@ export class MarionetteClient {
       await this.sendWithTimeout("WebDriver:DeleteSession", {}, 5_000);
     } catch {
       // ignore
-    }
-    try {
-      this.#conn.close();
-    } catch {
-      // ignore
+    } finally {
+      this.abort();
     }
   }
 
   abort(): void {
+    if (this.#aborted) return;
     this.#aborted = true;
     try {
       this.#conn.close();
