@@ -3,7 +3,12 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { comboToCanonicalCode } from "../../../../modules/common/NRKeySyncCombo.ts";
+import {
+  codeToXulKey,
+  comboToCanonicalCode,
+  type Modifiers,
+  xulStringToModifiers,
+} from "../../../../modules/common/NRKeySyncCombo.ts";
 import type { FirefoxKeyEntry } from "../../../../modules/common/NRKeySyncTypes.ts";
 import type { ShortcutConfig } from "../../types/pref.ts";
 
@@ -247,16 +252,80 @@ const FIREFOX_KEY_ACTION_BY_COMMAND: Readonly<Record<string, string>> = Object
     "Tools:AddonMgr": "gecko-open-addons-manager",
   });
 
+/** Normalize a persisted Floorp key into its `KeyboardEvent.code` form. */
+export function normalizeFloorpShortcutKeyCode(key: string): string {
+  if (/^[A-Z]$/.test(key)) {
+    return `Key${key}`;
+  }
+  if (/^[0-9]$/.test(key)) {
+    return `Digit${key}`;
+  }
+  return key;
+}
+
 /** Normalize a Floorp shortcut key into the canonical combo space. */
 export function getFloorpCanonicalCode(shortcut: ShortcutConfig): string {
-  let key = shortcut.key;
-  if (/^[A-Z]$/.test(key)) {
-    key = `Key${key}`;
-  } else if (/^[0-9]$/.test(key)) {
-    key = `Digit${key}`;
-  }
+  return comboToCanonicalCode(
+    shortcut.modifiers,
+    normalizeFloorpShortcutKeyCode(shortcut.key),
+  );
+}
 
-  return comboToCanonicalCode(shortcut.modifiers, key);
+type FirefoxKeyBody = Pick<FirefoxKeyEntry, "key" | "modifiers">;
+
+function floorpXulKeyDefinition(shortcut: ShortcutConfig) {
+  return codeToXulKey(normalizeFloorpShortcutKeyCode(shortcut.key));
+}
+
+/**
+ * Whether both sides of a Firefox/Floorp comparison are printable keys. Their
+ * relationship depends on the active keyboard layout, unlike keycode-backed
+ * keys such as arrows, function keys, Backspace or Enter.
+ */
+export function keyBodiesAreLayoutDependent(
+  firefoxKey: Pick<FirefoxKeyEntry, "key">,
+  shortcut: ShortcutConfig,
+): boolean {
+  const floorpDefinition = floorpXulKeyDefinition(shortcut);
+  return firefoxKey.key.length > 0 && floorpDefinition !== null &&
+    "key" in floorpDefinition;
+}
+
+function sameModifiers(a: Modifiers, b: Modifiers): boolean {
+  return a.alt === b.alt && a.ctrl === b.ctrl && a.meta === b.meta &&
+    a.shift === b.shift;
+}
+
+/**
+ * Whether a printable Firefox key and a printable Floorp binding have the
+ * same modifiers, making their exact relationship impossible to determine
+ * without a keyboard-layout map. Firefox does not currently expose
+ * `navigator.keyboard.getLayoutMap()`, so callers must present this as an
+ * unavailable comparison rather than as a proven conflict.
+ */
+export function isLayoutDependentConflictCandidate(
+  firefoxKey: FirefoxKeyBody,
+  shortcut: ShortcutConfig,
+  isMac: boolean,
+): boolean {
+  return keyBodiesAreLayoutDependent(firefoxKey, shortcut) &&
+    sameModifiers(
+      xulStringToModifiers(firefoxKey.modifiers, isMac),
+      shortcut.modifiers,
+    );
+}
+
+/**
+ * Resolve the current index of the object originally selected for editing.
+ * Binding arrays are immutable-updated, so a missing object means the row was
+ * deleted or replaced while its editor was open and must not be overwritten
+ * through a stale numeric index.
+ */
+export function resolveEditedShortcutIndex(
+  bindings: readonly ShortcutConfig[],
+  editingShortcut: ShortcutConfig | null,
+): number {
+  return editingShortcut === null ? -1 : bindings.indexOf(editingShortcut);
 }
 
 /** Resolve a Firefox live key to its Floorp canonical action, if known. */
@@ -343,6 +412,8 @@ export interface UnifiedShortcutRow {
   isAddRow?: boolean;
   /** Whether the Floorp binding shares a canonical code with Firefox. */
   hasFirefoxConflict?: boolean;
+  /** Whether that conflict comparison depends on the keyboard layout. */
+  firefoxConflictLayoutDependent?: boolean;
   /** Firefox live entry used for editing, reset and conflict display. */
   firefoxKey?: FirefoxKeyEntry;
 }
@@ -366,7 +437,7 @@ function shortcutToSearchText(shortcut: ShortcutConfig): string {
     shortcut.modifiers.meta && "Meta",
     shortcut.modifiers.shift && "Shift",
   ].filter((value): value is string => typeof value === "string");
-  const key = shortcut.key.replace(/^(Key|Digit)/, "") || shortcut.key;
+  const key = shortcut.key.replace(/^(Key|Digit|Arrow)/, "") || shortcut.key;
   return [...modifiers, key.toUpperCase()].join("+");
 }
 
@@ -442,11 +513,12 @@ export function buildUnifiedShortcutRows(
   const rows: UnifiedShortcutRow[] = [];
   const firefoxByAction = new Map<string, FirefoxKeyEntry[]>();
   const unmappedFirefoxKeys: FirefoxKeyEntry[] = [];
-  const firefoxConflictCodes = new Set(
-    firefoxKeys.flatMap((entry) =>
-      entry.canonicalCode === null ? [] : [entry.canonicalCode]
-    ),
-  );
+  const firefoxConflictByCode = new Map<string, FirefoxKeyEntry>();
+  for (const entry of firefoxKeys) {
+    if (entry.canonicalCode !== null) {
+      firefoxConflictByCode.set(entry.canonicalCode, entry);
+    }
+  }
 
   for (const entry of firefoxKeys) {
     const actionId = getFirefoxKeyActionId(entry);
@@ -464,6 +536,9 @@ export function buildUnifiedShortcutRows(
     if (visibleActionIds.has(action.id)) {
       const bindings = visibleBindingsByAction[action.id] ?? [];
       bindings.forEach((shortcut, index) => {
+        const firefoxConflict = firefoxConflictByCode.get(
+          getFloorpCanonicalCode(shortcut),
+        );
         rows.push({
           key: `floorp:${action.id}:${index}`,
           source: "floorp",
@@ -472,9 +547,9 @@ export function buildUnifiedShortcutRows(
           category: getCategoryForAction(action.id),
           shortcut,
           shortcutIndex: shortcuts[action.id]?.indexOf(shortcut) ?? index,
-          hasFirefoxConflict: firefoxConflictCodes.has(
-            getFloorpCanonicalCode(shortcut),
-          ),
+          hasFirefoxConflict: firefoxConflict !== undefined,
+          firefoxConflictLayoutDependent: firefoxConflict !== undefined &&
+            keyBodiesAreLayoutDependent(firefoxConflict, shortcut),
         });
       });
     }

@@ -24,6 +24,9 @@ import {
   getFloorpCanonicalCode,
   groupActionsByCategory,
   groupUnifiedShortcutRows,
+  isLayoutDependentConflictCandidate,
+  keyBodiesAreLayoutDependent,
+  resolveEditedShortcutIndex,
 } from "../../../src/app/keyboard-shortcut/shortcutDisplay.ts";
 
 function createShortcut(
@@ -389,6 +392,94 @@ function testShortcutRowsMatchNamesAndShortcutSeparators(): void {
   );
 }
 
+function testResolveEditedShortcutIndexUsesCurrentObjectIdentity(): void {
+  const first = createShortcut("KeyA");
+  const second = createShortcut("KeyB");
+  const third = createShortcut("KeyC");
+
+  assertEquals(
+    resolveEditedShortcutIndex([first, second, third], second),
+    1,
+    "the unchanged object resolves to its current index",
+  );
+  assertEquals(
+    resolveEditedShortcutIndex([first, third], second),
+    -1,
+    "a binding removed while editing is rejected instead of using a stale index",
+  );
+  assertEquals(
+    resolveEditedShortcutIndex([first, { ...second }, third], second),
+    -1,
+    "a replaced binding object is not treated as the original edit target",
+  );
+}
+
+function testLayoutDependentConflictCandidates(): void {
+  const printableFirefoxKey = createFirefoxKey("ctrl+KeyA", {
+    key: "A",
+    keycode: "",
+    modifiers: "accel",
+  });
+  const printableFloorpShortcut = createShortcut("KeyQ");
+
+  assert(
+    keyBodiesAreLayoutDependent(
+      printableFirefoxKey,
+      printableFloorpShortcut,
+    ),
+    "printable Firefox and Floorp keys should be layout-dependent",
+  );
+  assert(
+    isLayoutDependentConflictCandidate(
+      printableFirefoxKey,
+      printableFloorpShortcut,
+      false,
+    ),
+    "same-modifier printable keys should be comparison candidates even when their US-layout codes differ",
+  );
+  assert(
+    !isLayoutDependentConflictCandidate(
+      printableFirefoxKey,
+      createShortcut("KeyQ", { shift: true }),
+      false,
+    ),
+    "different modifiers should not be comparison candidates",
+  );
+  assert(
+    !keyBodiesAreLayoutDependent(
+      createFirefoxKey("ctrl+F5", {
+        key: "",
+        keycode: "VK_F5",
+      }),
+      createShortcut("F5"),
+    ),
+    "keycode-backed keys should remain layout-independent",
+  );
+}
+
+function testArrowShortcutSearchUsesDisplayKeyName(): void {
+  const categories = groupUnifiedShortcutRows([
+    {
+      key: "floorp:gecko-back:0",
+      source: "floorp",
+      actionId: "gecko-back",
+      name: "Go Back",
+      category: "page",
+      shortcut: createShortcut("ArrowLeft"),
+    },
+  ]);
+  const translate = (key: string): string =>
+    key === "keyboardShortcut.categories.page" ? "Page" : key;
+
+  assertStringArrayEqual(
+    filterUnifiedShortcutRows(categories, "ctrl left", translate).flatMap(
+      (category) => category.actions.map((row) => row.name),
+    ),
+    ["Go Back"],
+    "Arrow-prefixed keys should be searchable without the Arrow prefix",
+  );
+}
+
 function testShortcutDisplayLocales(): void {
   const categoryKeys = [
     "tabs",
@@ -473,6 +564,18 @@ export async function runAllTests(): Promise<void> {
     {
       name: "shortcut rows match names and shortcut separators",
       fn: testShortcutRowsMatchNamesAndShortcutSeparators,
+    },
+    {
+      name: "edited shortcut index resolves by current object identity",
+      fn: testResolveEditedShortcutIndexUsesCurrentObjectIdentity,
+    },
+    {
+      name: "layout-dependent conflict candidates are explicit",
+      fn: testLayoutDependentConflictCandidates,
+    },
+    {
+      name: "arrow shortcut search uses the display key name",
+      fn: testArrowShortcutSearchUsesDisplayKeyName,
     },
     {
       name: "actions are grouped without empty categories",

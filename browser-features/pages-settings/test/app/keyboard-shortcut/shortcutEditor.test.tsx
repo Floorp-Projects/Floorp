@@ -13,6 +13,7 @@ import {
 } from "../../../../chrome/test/utils/test_harness.ts";
 import { StandardUIProvider } from "../../../../../libs/ui/standard-provider.tsx";
 import { ShortcutEditor } from "../../../src/app/keyboard-shortcut/components/ShortcutEditor.tsx";
+import type { FirefoxKeyEntry } from "../../../../modules/common/NRKeySyncTypes.ts";
 import type { ShortcutEditorProps } from "../../../src/app/keyboard-shortcut/types.ts";
 import type { ShortcutConfig } from "../../../src/types/pref.ts";
 
@@ -43,6 +44,10 @@ async function getTestI18n(): Promise<i18n> {
             keyConflict: "This shortcut is already in use",
             firefoxKeyConflict:
               'Conflicts with Firefox\'s "{{label}}" ({{shortcut}}). Floorp takes priority.',
+            firefoxKeyConflictLayoutUnavailable:
+              'May conflict with Firefox\'s "{{label}}" ({{shortcut}}); keyboard layout comparison is unavailable.',
+            keyConflictLayoutUnavailableEditor:
+              "Exact conflict detection is unavailable for this keyboard layout.",
             openAboutKeyboard: "Open about:keyboard",
             modal: {
               description:
@@ -167,6 +172,26 @@ function dispatchRecordKey(code: string): void {
   });
   Object.defineProperty(event, "repeat", { value: false });
   globalThis.dispatchEvent(event);
+}
+
+function createFirefoxEntry(
+  overrides: Partial<FirefoxKeyEntry> = {},
+): FirefoxKeyEntry {
+  return {
+    id: "key_test",
+    keysetKind: "main",
+    modifiers: "",
+    key: "A",
+    keycode: "",
+    command: "",
+    internal: false,
+    reserved: false,
+    customized: false,
+    label: "Firefox test key",
+    shortcutText: "A",
+    canonicalCode: "KeyA",
+    ...overrides,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -369,6 +394,37 @@ async function testDuplicateShowsErrorAndDisablesSave(): Promise<void> {
   }
 }
 
+async function testLayoutDependentFirefoxConflictIsMarkedUnavailable(): Promise<
+  void
+> {
+  const rendered = await renderEditor({
+    firefoxKeys: [createFirefoxEntry()],
+  });
+  try {
+    const scope = queryModalScope();
+    const input = findKeyInput(scope);
+
+    await act(async () => {
+      input.focus();
+      input.dispatchEvent(new FocusEvent("focus"));
+      await nextPaint();
+    });
+    await act(async () => {
+      dispatchRecordKey("KeyQ");
+      await nextPaint();
+    });
+
+    assert(
+      scope.textContent?.includes(
+        "Exact conflict detection is unavailable for this keyboard layout.",
+      ) === true,
+      "same-modifier printable keys should surface an unavailable layout comparison even when the US-layout codes differ",
+    );
+  } finally {
+    rendered.cleanup();
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Test runner
 // ---------------------------------------------------------------------------
@@ -398,6 +454,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "duplicate shows error and disables save",
       fn: testDuplicateShowsErrorAndDisablesSave,
+    },
+    {
+      name: "layout-dependent Firefox conflict is marked unavailable",
+      fn: testLayoutDependentFirefoxConflictIsMarkedUnavailable,
     },
   ];
 

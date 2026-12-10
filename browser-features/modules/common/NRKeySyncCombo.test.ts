@@ -21,6 +21,7 @@ import {
   recordingEventToXulKey,
   type XulCombo,
   xulComboToCanonicalCode,
+  xulComboToCanonicalXulKey,
   type XulKeyDefinition,
   xulKeyToCode,
   xulStringToModifiers,
@@ -69,7 +70,7 @@ const CODE_ROUND_TRIP_CASES: Array<[string, string]> = [
   ["ArrowDown", "keycode:VK_DOWN"],
   ["ArrowLeft", "keycode:VK_LEFT"],
   ["ArrowRight", "keycode:VK_RIGHT"],
-  ["Backspace", "keycode:VK_BACK_SPACE"],
+  ["Backspace", "keycode:VK_BACK"],
   ["Enter", "keycode:VK_RETURN"],
   ["Escape", "keycode:VK_ESCAPE"],
   ["Tab", "keycode:VK_TAB"],
@@ -229,6 +230,7 @@ function testXulKeyToCodeReverseMapping(): void {
     [{ key: "\\" }, "Backslash"],
     [{ keycode: "VK_F5" }, "F5"],
     [{ keycode: "VK_UP" }, "ArrowUp"],
+    [{ keycode: "VK_BACK" }, "Backspace"],
     [{ keycode: "VK_BACK_SPACE" }, "Backspace"],
     [{ keycode: "VK_RETURN" }, "Enter"],
     [{ keycode: "VK_PAGE_UP" }, "PageUp"],
@@ -344,6 +346,45 @@ function testCanonicalCodesMatchAcrossFormats(): void {
   );
 }
 
+function testCanonicalXulKeysDoNotUsePhysicalProjection(): void {
+  assertEquals(
+    xulComboToCanonicalXulKey({ modifiers: "accel,shift", key: "t" }, false),
+    "ctrl+shift+key:T",
+    "character keys compare in normalized XUL space",
+  );
+  assertEquals(
+    xulComboToCanonicalXulKey({ modifiers: "shift,accel", key: "é" }, false),
+    "ctrl+shift+key:É",
+    "modifier token order does not affect comparison",
+  );
+  assertEquals(
+    xulComboToCanonicalXulKey({ modifiers: "accel", key: "ß" }, false),
+    "ctrl+key:ß",
+    "printable characters whose uppercase form does not round-trip keep the original character",
+  );
+  assertEquals(
+    xulComboToCanonicalXulKey(
+      { modifiers: "accel", keycode: "VK_BACK" },
+      false,
+    ),
+    "ctrl+keycode:VK_BACK",
+    "keycodes compare without a Floorp event.code projection",
+  );
+  assertEquals(
+    xulComboToCanonicalXulKey(
+      { modifiers: "accel", keycode: "VK_BACK_SPACE" },
+      false,
+    ),
+    "ctrl+keycode:VK_BACK",
+    "legacy VK_BACK_SPACE compares as Gecko's VK_BACK keycode",
+  );
+  assertEquals(
+    xulComboToCanonicalXulKey({ modifiers: "accel" }, false),
+    null,
+    "a missing key body has no comparison key",
+  );
+}
+
 function makeRecordingEvent(
   key: string,
   code: string,
@@ -393,6 +434,23 @@ function testRecordingEventToXulKeyUsesLayoutCharacters(): void {
     "the recording fallback never uses the US punctuation table",
   );
   assertEquals(
+    xulKeySignature(recordingEventToXulKey(makeRecordingEvent("ß", "Minus"))),
+    "key:ß",
+    "printable characters whose uppercase form does not round-trip keep the original character",
+  );
+  assertEquals(
+    xulKeySignature(
+      recordingEventToXulKey(makeRecordingEvent("ü", "BracketLeft")),
+    ),
+    "key:Ü",
+    "single-character uppercase conversion still uses the uppercase character",
+  );
+  assertEquals(
+    xulKeySignature(recordingEventToXulKey(makeRecordingEvent("ı", "KeyI"))),
+    "key:ı",
+    "uppercase conversion without a lowercase round-trip preserves the original character",
+  );
+  assertEquals(
     recordingEventToXulKey(makeRecordingEvent("a", "KeyQ", { repeat: true })),
     null,
     "repeat keydown is ignored",
@@ -434,7 +492,7 @@ function testFormatXulComboTextPerPlatform(): void {
     "arrow keycodes are prettified",
   );
   assertEquals(
-    formatXulComboText({ modifiers: "", keycode: "VK_BACK_SPACE" }, false),
+    formatXulComboText({ modifiers: "", keycode: "VK_BACK" }, false),
     "Backspace",
     "multiword keycodes are prettified",
   );
@@ -454,7 +512,7 @@ function testFormatXulComboTextPerPlatform(): void {
     "mac control and alt render as Ctrl/Opt",
   );
   assertEquals(
-    formatXulComboText({ modifiers: "accel", keycode: "VK_BACK_SPACE" }, true),
+    formatXulComboText({ modifiers: "accel", keycode: "VK_BACK" }, true),
     "Cmd+Backspace",
     "mac keycode formatting",
   );
@@ -462,6 +520,11 @@ function testFormatXulComboTextPerPlatform(): void {
     formatXulComboText({ modifiers: "accel,control,meta", key: "H" }, true),
     "Ctrl+Cmd+H",
     "mac accel and meta collapse onto Cmd",
+  );
+  assertEquals(
+    formatXulComboText({ modifiers: "accel", key: "ß" }, false),
+    "Ctrl+ß",
+    "characters whose uppercase form does not round-trip keep the original printable character",
   );
   assertEquals(
     formatXulComboText({ modifiers: "", key: " " }, false),
@@ -510,6 +573,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "canonical codes match across Floorp and XUL formats",
       fn: testCanonicalCodesMatchAcrossFormats,
+    },
+    {
+      name: "canonical XUL keys do not use the physical-code projection",
+      fn: testCanonicalXulKeysDoNotUsePhysicalProjection,
     },
     {
       name: "recordingEventToXulKey uses layout characters",

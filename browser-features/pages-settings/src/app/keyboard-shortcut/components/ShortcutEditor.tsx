@@ -16,7 +16,15 @@ import {
 import { Input } from "@/components/common/input.tsx";
 import { keySync } from "../../../lib/rpc/keysync.ts";
 import { useFirefoxKeys } from "../firefoxKeysManager.ts";
-import { formatModifierLabel, formatModifierSymbol } from "../platform.ts";
+import {
+  formatModifierLabel,
+  formatModifierSymbol,
+  isMac,
+} from "../platform.ts";
+import {
+  isLayoutDependentConflictCandidate,
+  keyBodiesAreLayoutDependent,
+} from "../shortcutDisplay.ts";
 import type { ShortcutEditorProps } from "../types.ts";
 
 export const ShortcutEditor = ({
@@ -46,6 +54,11 @@ export const ShortcutEditor = ({
   const [firefoxConflict, setFirefoxConflict] = useState<
     FirefoxKeyEntry | null
   >(null);
+  const [firefoxConflictUncertain, setFirefoxConflictUncertain] = useState(
+    false,
+  );
+  const [layoutComparisonUnavailable, setLayoutComparisonUnavailable] =
+    useState(false);
   const [saveError, setSaveError] = useState(false);
   const [saving, setSaving] = useState(false);
   const hookResult = useFirefoxKeys();
@@ -164,14 +177,39 @@ export const ShortcutEditor = ({
   ): void => {
     if (!normalizedKey) {
       setFirefoxConflict(null);
+      setFirefoxConflictUncertain(false);
+      setLayoutComparisonUnavailable(false);
       return;
     }
+    const shortcutForComparison: ShortcutConfig = {
+      modifiers,
+      key: normalizedKey,
+      action: actionId,
+    };
     const canonical = comboToCanonicalCode(modifiers, normalizedKey);
     const match = firefoxKeys.find(
       (entry) =>
         entry.canonicalCode !== null && entry.canonicalCode === canonical,
     );
-    setFirefoxConflict(match ?? null);
+    if (match) {
+      setFirefoxConflict(match);
+      setFirefoxConflictUncertain(
+        keyBodiesAreLayoutDependent(match, shortcutForComparison),
+      );
+      setLayoutComparisonUnavailable(false);
+      return;
+    }
+
+    const hasLayoutCandidate = firefoxKeys.some((entry) =>
+      isLayoutDependentConflictCandidate(
+        entry,
+        shortcutForComparison,
+        isMac(),
+      )
+    );
+    setFirefoxConflict(null);
+    setFirefoxConflictUncertain(false);
+    setLayoutComparisonUnavailable(hasLayoutCandidate);
   };
 
   if (!isOpen) return null;
@@ -214,13 +252,26 @@ export const ShortcutEditor = ({
           </div>
         )}
 
+        {layoutComparisonUnavailable && (
+          <div className="floorp-notice">
+            <span className="text-sm">
+              {t("keyboardShortcut.keyConflictLayoutUnavailableEditor")}
+            </span>
+          </div>
+        )}
+
         {firefoxConflict && (
           <div className="floorp-notice floorp-notice-warning">
             <span className="text-sm">
-              {t("keyboardShortcut.firefoxKeyConflict", {
-                label: firefoxConflict.label,
-                shortcut: firefoxConflict.shortcutText,
-              })}{" "}
+              {t(
+                firefoxConflictUncertain
+                  ? "keyboardShortcut.firefoxKeyConflictLayoutUnavailable"
+                  : "keyboardShortcut.firefoxKeyConflict",
+                {
+                  label: firefoxConflict.label,
+                  shortcut: firefoxConflict.shortcutText,
+                },
+              )}{" "}
               <button
                 type="button"
                 className="text-[var(--link-text-color)] hover:underline"

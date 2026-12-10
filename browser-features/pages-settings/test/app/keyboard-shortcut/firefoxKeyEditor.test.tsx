@@ -38,6 +38,8 @@ async function getTestI18n(): Promise<i18n> {
             firefoxKeySaveFailed: "Save failed: {{error}}",
             firefoxKeyConflict:
               'Conflicts with "{{label}}" ({{shortcut}}). Floorp takes priority.',
+            firefoxKeySiblingConflict:
+              'Conflicts with Firefox sibling "{{label}}" ({{shortcut}}).',
             cancel: "Cancel",
             save: "Save",
             preview: "Preview",
@@ -52,7 +54,9 @@ async function getTestI18n(): Promise<i18n> {
   return testI18n;
 }
 
-function createEntry(): FirefoxKeyEntry {
+function createEntry(
+  overrides: Partial<FirefoxKeyEntry> = {},
+): FirefoxKeyEntry {
   return {
     id: "key_test",
     keysetKind: "main",
@@ -66,6 +70,7 @@ function createEntry(): FirefoxKeyEntry {
     label: "Test key",
     shortcutText: "Ctrl+T",
     canonicalCode: "ctrl+KeyT",
+    ...overrides,
   };
 }
 
@@ -119,6 +124,14 @@ function findSaveButton(scope: ParentNode): HTMLButtonElement {
   return button;
 }
 
+function findCancelButton(scope: ParentNode): HTMLButtonElement {
+  const button = [...scope.querySelectorAll("button")].find((el) =>
+    el.textContent?.trim() === "Cancel"
+  );
+  assert(button instanceof HTMLButtonElement, "cancel button not found");
+  return button;
+}
+
 async function nextPaint(): Promise<void> {
   await new Promise<void>((resolve) =>
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
@@ -137,8 +150,21 @@ function dispatchLayoutKeydown(): void {
   globalThis.dispatchEvent(event);
 }
 
+function dispatchCharacterKeydown(key: string, code = "Minus"): void {
+  const event = new KeyboardEvent("keydown", {
+    key,
+    code,
+    bubbles: true,
+    cancelable: true,
+  });
+  Object.defineProperty(event, "repeat", { value: false });
+  globalThis.dispatchEvent(event);
+}
+
 function patchKeySync(
   calls: Array<{ id: string; combo: XulCombo }>,
+  keys: FirefoxKeyEntry[] = [],
+  changeKeyResult?: () => Promise<KeySyncChangeResult>,
 ): () => void {
   const original = {
     getKeys: keySync.getKeys,
@@ -146,14 +172,14 @@ function patchKeySync(
     changeKey: keySync.changeKey,
     subscribe: keySync.subscribe,
   };
-  keySync.getKeys = () => Promise.resolve([]);
+  keySync.getKeys = () => Promise.resolve(keys);
   keySync.isWriteEnabled = () => Promise.resolve(true);
   keySync.changeKey = (
     id: string,
     combo: XulCombo,
   ): Promise<KeySyncChangeResult> => {
     calls.push({ id, combo });
-    return Promise.resolve({ ok: true });
+    return changeKeyResult ? changeKeyResult() : Promise.resolve({ ok: true });
   };
   keySync.subscribe = () => () => undefined;
   return () => {
@@ -223,11 +249,111 @@ async function testLayoutCharacterIsSavedInsteadOfPhysicalCode(): Promise<
   }
 }
 
+async function recordCharacter(
+  input: HTMLInputElement,
+  key: string,
+): Promise<void> {
+  await act(async () => {
+    input.focus();
+    input.dispatchEvent(new FocusEvent("focus"));
+    await nextPaint();
+  });
+  await act(async () => {
+    dispatchCharacterKeydown(key);
+    await nextPaint();
+  });
+}
+
+async function testUnmappedFirefoxSiblingConflictIsDetected(): Promise<void> {
+  const calls: Array<{ id: string; combo: XulCombo }> = [];
+  const sibling = createEntry({
+    id: "key_sibling",
+    key: "ß",
+    canonicalCode: null,
+    label: "Sibling key",
+    shortcutText: "Ctrl+ß",
+  });
+  const restoreKeySync = patchKeySync(calls, [createEntry(), sibling]);
+  const rendered = await renderEditor(() => undefined);
+  try {
+    const scope = queryModalScope();
+    await nextPaint();
+    await recordCharacter(findKeyInput(scope), "ß");
+
+    assert(
+      scope.textContent?.includes(
+        'Conflicts with Firefox sibling "Sibling key"',
+      ),
+      "an unmapped printable sibling key should still conflict in normalized XUL space",
+    );
+  } finally {
+    rendered.cleanup();
+    restoreKeySync();
+  }
+}
+
+async function testDismissedEditorDoesNotCloseAgainAfterSave(): Promise<void> {
+  const calls: Array<{ id: string; combo: XulCombo }> = [];
+  const saveResolvers: Array<(result: KeySyncChangeResult) => void> = [];
+  const restoreKeySync = patchKeySync(
+    calls,
+    [],
+    () =>
+      new Promise<KeySyncChangeResult>((resolve) => {
+        saveResolvers.push(resolve);
+      }),
+  );
+  let closeCount = 0;
+  const rendered = await renderEditor(() => {
+    closeCount += 1;
+  });
+  try {
+    const scope = queryModalScope();
+    const save = findSaveButton(scope);
+    await act(async () => {
+      save.click();
+      await nextPaint();
+    });
+    assertEquals(calls.length, 1, "the save request should start");
+
+    const cancel = findCancelButton(scope);
+    await act(async () => {
+      cancel.click();
+      await nextPaint();
+    });
+    assertEquals(closeCount, 1, "cancel closes the editor once");
+    act(() => {
+      rendered.root.unmount();
+    });
+
+    saveResolvers[0]?.({ ok: true });
+    await act(async () => {
+      await nextPaint();
+    });
+    assertEquals(
+      closeCount,
+      1,
+      "the late save completion must not close a newer editor session",
+    );
+  } finally {
+    rendered.host.remove();
+    restoreKeySync();
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     {
       name: "layout character is saved instead of the physical code",
       fn: testLayoutCharacterIsSavedInsteadOfPhysicalCode,
+    },
+    {
+      name: "unmapped Firefox sibling conflict is detected",
+      fn: testUnmappedFirefoxSiblingConflictIsDetected,
+    },
+    {
+      name: "dismissed editor does not close again after save",
+      fn: testDismissedEditorDoesNotCloseAgainAfterSave,
     },
   ];
   await runTests("firefoxKeyEditor.test.tsx", tests);

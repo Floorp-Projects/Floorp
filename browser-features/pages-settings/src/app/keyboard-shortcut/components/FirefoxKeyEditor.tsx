@@ -5,7 +5,7 @@
 
 import { Button } from "../../../../../../libs/ui/button.tsx";
 import { Modal } from "../../../../../../libs/ui/modal.tsx";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   comboToCanonicalCode,
@@ -14,6 +14,7 @@ import {
   modifiersToXulString,
   recordingEventToXulKey,
   type XulCombo,
+  xulComboToCanonicalXulKey,
   type XulKeyDefinition,
   xulKeyToCode,
   xulStringToModifiers,
@@ -29,6 +30,11 @@ import {
   formatModifierSymbol,
   isMac,
 } from "../platform.ts";
+import {
+  isLayoutDependentConflictCandidate,
+  keyBodiesAreLayoutDependent,
+  normalizeFloorpShortcutKeyCode,
+} from "../shortcutDisplay.ts";
 import type { FirefoxKeyEditorProps } from "../types.ts";
 
 /** Floorp shortcut that the edited combo would shadow at runtime. */
@@ -41,6 +47,35 @@ function lookupForXulKey(definition: XulKeyDefinition) {
   return "key" in definition
     ? { key: definition.key }
     : { keycode: definition.keycode };
+}
+
+function lookupForEntry(entry: FirefoxKeyEntry): XulKeyDefinition | null {
+  if (entry.key) return { key: entry.key };
+  if (entry.keycode) return { keycode: entry.keycode };
+  return null;
+}
+
+function canonicalXulKeyForDefinition(
+  modifiers: Modifiers,
+  definition: XulKeyDefinition,
+  mac: boolean,
+): string | null {
+  return xulComboToCanonicalXulKey({
+    modifiers: modifiersToXulString(modifiers, mac),
+    ...lookupForXulKey(definition),
+  }, mac);
+}
+
+function canonicalXulKeyForEntry(
+  entry: FirefoxKeyEntry,
+  mac: boolean,
+): string | null {
+  const definition = lookupForEntry(entry);
+  if (definition === null) return null;
+  return xulComboToCanonicalXulKey({
+    modifiers: entry.modifiers,
+    ...lookupForXulKey(definition),
+  }, mac);
 }
 
 function formatXulKeyDefinition(
@@ -84,24 +119,26 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
   const [floorpConflict, setFloorpConflict] = useState<FloorpConflict | null>(
     null,
   );
+  const [floorpConflictUncertain, setFloorpConflictUncertain] = useState(false);
+  const [layoutComparisonUnavailable, setLayoutComparisonUnavailable] =
+    useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const { keys } = useFirefoxKeys();
   const { config } = useKeyboardShortcutConfig();
 
+  const editorSessionActiveRef = useRef(true);
+
+  useEffect(() => {
+    editorSessionActiveRef.current = true;
+    return () => {
+      editorSessionActiveRef.current = false;
+    };
+  }, []);
+
   const formatKeyCode = (value: string): string => {
     if (!value) return "";
     return value.replace(/^(Key|Digit|Arrow)/, "");
-  };
-
-  const normalizeKeyCode = (value: string): string => {
-    if (/^[A-Z]$/.test(value)) {
-      return `Key${value}`;
-    }
-    if (/^[0-9]$/.test(value)) {
-      return `Digit${value}`;
-    }
-    return value;
   };
 
   const formatFloorpShortcutText = (shortcut: ShortcutConfig): string => {
@@ -114,11 +151,6 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
     return parts.join(" + ");
   };
 
-  /**
-   * Non-blocking conflict checks: the edited combo is compared against the
-   * other mirrored Firefox keys and against Floorp's own shortcuts. Both
-   * are warnings only — saving stays possible.
-   */
   /**
    * Resolves a Floorp action id to a display label. Keyboard-only actions
    * live under `keyboardShortcut.actionLabels`, everything else under
@@ -138,40 +170,64 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
     nextModifiers: Modifiers,
     nextKey: XulKeyDefinition | null,
   ): void => {
-    const canonical = nextKey
-      ? canonicalCodeForXulKey(nextModifiers, nextKey)
+    const mac = isMac();
+    const canonicalXul = nextKey
+      ? canonicalXulKeyForDefinition(nextModifiers, nextKey, mac)
       : null;
-    if (!canonical) {
-      setKeyConflict(null);
-      setFloorpConflict(null);
-      return;
-    }
-
-    const otherKey = keys.find(
-      (candidate) =>
+    const otherKey = canonicalXul === null
+      ? undefined
+      : keys.find((candidate) =>
         candidate.id !== entry.id &&
-        candidate.canonicalCode !== null &&
-        candidate.canonicalCode === canonical,
-    );
+        canonicalXulKeyForEntry(candidate, mac) === canonicalXul
+      );
     setKeyConflict(otherKey ?? null);
 
-    const floorpMatch = Object.entries(config.shortcuts ?? {}).flatMap(
+    const floorpBindings = Object.entries(config.shortcuts ?? {}).flatMap(
       ([actionId, bindings]) =>
         bindings.map((shortcut) => [actionId, shortcut] as const),
-    ).find(
-      ([, shortcut]) =>
-        comboToCanonicalCode(
-          shortcut.modifiers,
-          normalizeKeyCode(shortcut.key),
-        ) === canonical,
     );
+    const canonicalCode = nextKey
+      ? canonicalCodeForXulKey(nextModifiers, nextKey)
+      : null;
+    const exactFloorpMatch = canonicalCode === null
+      ? undefined
+      : floorpBindings.find(
+        ([, shortcut]) =>
+          comboToCanonicalCode(
+            shortcut.modifiers,
+            normalizeFloorpShortcutKeyCode(shortcut.key),
+          ) === canonicalCode,
+      );
+    const firefoxKeyBody = nextKey
+      ? {
+        modifiers: modifiersToXulString(nextModifiers, mac),
+        key: "key" in nextKey ? nextKey.key : "",
+      }
+      : null;
+    const hasLayoutCandidate = firefoxKeyBody !== null &&
+      floorpBindings.some(([, shortcut]) =>
+        isLayoutDependentConflictCandidate(
+          firefoxKeyBody,
+          shortcut,
+          mac,
+        )
+      );
+    const uncertain = exactFloorpMatch !== undefined &&
+      keyBodiesAreLayoutDependent(
+        { key: firefoxKeyBody?.key ?? "" },
+        exactFloorpMatch[1],
+      );
     setFloorpConflict(
-      floorpMatch
+      exactFloorpMatch
         ? {
-          actionId: floorpMatch[0],
-          shortcutText: formatFloorpShortcutText(floorpMatch[1]),
+          actionId: exactFloorpMatch[0],
+          shortcutText: formatFloorpShortcutText(exactFloorpMatch[1]),
         }
         : null,
+    );
+    setFloorpConflictUncertain(uncertain);
+    setLayoutComparisonUnavailable(
+      exactFloorpMatch === undefined && hasLayoutCandidate,
     );
   };
 
@@ -227,7 +283,12 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
       };
       const result = await keySync.changeKey(entry.id, combo);
       if (result.ok) {
-        onClose();
+        if (editorSessionActiveRef.current) {
+          onClose();
+        }
+        return;
+      }
+      if (!editorSessionActiveRef.current) {
         return;
       }
       setSaveError(
@@ -241,13 +302,17 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
         entry.id,
         error,
       );
-      setSaveError(
-        t("keyboardShortcut.firefoxKeySaveFailed", {
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
+      if (editorSessionActiveRef.current) {
+        setSaveError(
+          t("keyboardShortcut.firefoxKeySaveFailed", {
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      }
     } finally {
-      setSaving(false);
+      if (editorSessionActiveRef.current) {
+        setSaving(false);
+      }
     }
   };
 
@@ -287,7 +352,7 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
         {keyConflict && (
           <div className="floorp-notice floorp-notice-warning">
             <span className="text-sm">
-              {t("keyboardShortcut.firefoxKeyConflict", {
+              {t("keyboardShortcut.firefoxKeySiblingConflict", {
                 label: keyConflict.label,
                 shortcut: keyConflict.shortcutText,
               })}
@@ -295,13 +360,30 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
           </div>
         )}
 
+        {layoutComparisonUnavailable && (
+          <div className="floorp-notice">
+            <span className="text-sm">
+              {t("keyboardShortcut.keyConflictLayoutUnavailableEditor")}
+            </span>
+          </div>
+        )}
+
         {floorpConflict && (
           <div className="floorp-notice floorp-notice-warning">
             <span className="text-sm">
-              {t("keyboardShortcut.firefoxKeyConflict", {
-                label: floorpActionLabel(floorpConflict.actionId),
-                shortcut: floorpConflict.shortcutText,
-              })}
+              {t(
+                floorpConflictUncertain
+                  ? (config.enabled
+                    ? "keyboardShortcut.firefoxKeyFloorpRuntimeConflictLayoutUnavailable"
+                    : "keyboardShortcut.firefoxKeyFloorpRuntimeConflictInactiveLayoutUnavailable")
+                  : (config.enabled
+                    ? "keyboardShortcut.firefoxKeyFloorpRuntimeConflict"
+                    : "keyboardShortcut.firefoxKeyFloorpRuntimeConflictInactive"),
+                {
+                  label: floorpActionLabel(floorpConflict.actionId),
+                  shortcut: floorpConflict.shortcutText,
+                },
+              )}
             </span>
           </div>
         )}

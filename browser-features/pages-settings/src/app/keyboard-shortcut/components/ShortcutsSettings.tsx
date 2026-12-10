@@ -5,9 +5,8 @@ import shortcutStyles from "./keyboard-shortcut.module.css";
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL-2.0/. */
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { comboToCanonicalCode } from "../../../../../modules/common/NRKeySyncCombo.ts";
 import type { FirefoxKeyEntry } from "../../../../../modules/common/NRKeySyncTypes.ts";
 import type { ShortcutConfig } from "../../../types/pref.ts";
 import type { ShortcutsSettingsProps } from "../types.ts";
@@ -19,8 +18,12 @@ import { formatShortcutKey } from "../dataManager.ts";
 import {
   buildUnifiedShortcutRows,
   filterUnifiedShortcutRows,
+  getFloorpCanonicalCode,
   groupUnifiedShortcutRows,
+  isLayoutDependentConflictCandidate,
+  keyBodiesAreLayoutDependent,
   normalizeShortcutSearchText,
+  resolveEditedShortcutIndex,
   type ShortcutCategoryId,
   type UnifiedShortcutRow,
 } from "../shortcutDisplay.ts";
@@ -37,34 +40,7 @@ import {
 import { ArrowDown, Keyboard, LockKeyhole, Search } from "lucide-react";
 import { InfoTip } from "@/components/common/infotip.tsx";
 import { keySync } from "../../../lib/rpc/keysync.ts";
-import { formatModifierSymbol } from "../platform.ts";
-
-function normalizeKeyCode(code: string): string {
-  if (/^[A-Z]$/.test(code)) {
-    return `Key${code}`;
-  }
-  if (/^[0-9]$/.test(code)) {
-    return `Digit${code}`;
-  }
-  return code;
-}
-
-function collectFloorpConflictCodes(
-  shortcuts: Record<string, ShortcutConfig[]>,
-): Set<string> {
-  const codes = new Set<string>();
-  for (const bindings of Object.values(shortcuts)) {
-    for (const shortcut of bindings) {
-      codes.add(
-        comboToCanonicalCode(
-          shortcut.modifiers,
-          normalizeKeyCode(shortcut.key),
-        ),
-      );
-    }
-  }
-  return codes;
-}
+import { formatModifierSymbol, isMac } from "../platform.ts";
 
 const resetFirefoxKey = async (id: string): Promise<void> => {
   try {
@@ -119,15 +95,65 @@ export const ShortcutsSettings = ({
   const [editingEntry, setEditingEntry] = useState<FirefoxKeyEntry | null>(
     null,
   );
-  const floorpConflictCodes = collectFloorpConflictCodes(
-    config.shortcuts ?? {},
+
+  const [pendingDeletionCount, setPendingDeletionCount] = useState(0);
+  const pendingDeletionCountRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handleDeleteShortcut = async (
+    action: string,
+    index: number,
+  ): Promise<void> => {
+    if (pendingDeletionCountRef.current > 0) return;
+    pendingDeletionCountRef.current += 1;
+    setPendingDeletionCount(pendingDeletionCountRef.current);
+    try {
+      await deleteShortcut(action, index);
+    } finally {
+      pendingDeletionCountRef.current = Math.max(
+        0,
+        pendingDeletionCountRef.current - 1,
+      );
+      if (mountedRef.current) {
+        setPendingDeletionCount(pendingDeletionCountRef.current);
+      }
+    }
+  };
+
+  const floorpShortcuts = Object.values(config.shortcuts ?? {}).flat();
+  const hasLayoutDependentComparison = floorpShortcuts.some((shortcut) =>
+    firefoxKeys.some((entry) =>
+      isLayoutDependentConflictCandidate(entry, shortcut, isMac())
+    )
   );
+  const findFloorpConflictForEntry = (entry: FirefoxKeyEntry) => {
+    if (entry.canonicalCode === null) return null;
+    return floorpShortcuts.find((shortcut) =>
+      getFloorpCanonicalCode(shortcut) === entry.canonicalCode
+    ) ?? null;
+  };
 
   const handleSaveShortcut = async (shortcut: ShortcutConfig) => {
     if (!editingAction || editingIndex === null) return false;
-    const saved = editingIndex < 0
-      ? await addShortcut(editingAction, shortcut)
-      : await updateShortcut(editingAction, editingIndex, shortcut);
+    let saved = false;
+    if (editingIndex < 0) {
+      saved = await addShortcut(editingAction, shortcut);
+    } else {
+      if (!editingShortcut) return false;
+      const currentIndex = resolveEditedShortcutIndex(
+        config.shortcuts?.[editingAction] ?? [],
+        editingShortcut,
+      );
+      if (currentIndex < 0) return false;
+      saved = await updateShortcut(editingAction, currentIndex, shortcut);
+    }
     if (!saved) return false;
     setEditingShortcut(null);
     setEditingAction(null);
@@ -161,9 +187,17 @@ export const ShortcutsSettings = ({
         {row.hasFirefoxConflict && (
           <span
             className="badge badge-warning badge-sm"
-            title={t("keyboardShortcut.firefoxKeyFloorpConflictHint")}
+            title={t(
+              row.firefoxConflictLayoutDependent
+                ? "keyboardShortcut.keyConflictLayoutUnavailableHint"
+                : "keyboardShortcut.firefoxKeyFloorpConflictHint",
+            )}
           >
-            {t("keyboardShortcut.firefoxKeyFloorpConflict")}
+            {t(
+              row.firefoxConflictLayoutDependent
+                ? "keyboardShortcut.keyConflictLayoutUnavailable"
+                : "keyboardShortcut.firefoxKeyFloorpConflict",
+            )}
           </span>
         )}
       </div>
@@ -173,6 +207,9 @@ export const ShortcutsSettings = ({
   const renderFirefoxCell = (row: UnifiedShortcutRow) => {
     const entry = row.firefoxKey;
     if (!entry) return null;
+    const floorpConflict = findFloorpConflictForEntry(entry);
+    const layoutDependent = floorpConflict !== null &&
+      keyBodiesAreLayoutDependent(entry, floorpConflict);
 
     return (
       <div className="flex flex-wrap items-center gap-2">
@@ -194,15 +231,20 @@ export const ShortcutsSettings = ({
             {t("keyboardShortcut.firefoxKeyInternal")}
           </span>
         )}
-        {entry.canonicalCode !== null &&
-          floorpConflictCodes.has(entry.canonicalCode) && (
+        {floorpConflict !== null && (
           <span
             className="badge badge-warning badge-sm"
             title={t(
-              "keyboardShortcut.firefoxKeyFloorpConflictHint",
+              layoutDependent
+                ? "keyboardShortcut.keyConflictLayoutUnavailableHint"
+                : "keyboardShortcut.firefoxKeyFloorpConflictHint",
             )}
           >
-            {t("keyboardShortcut.firefoxKeyFloorpConflict")}
+            {t(
+              layoutDependent
+                ? "keyboardShortcut.keyConflictLayoutUnavailable"
+                : "keyboardShortcut.firefoxKeyFloorpConflict",
+            )}
           </span>
         )}
       </div>
@@ -231,7 +273,9 @@ export const ShortcutsSettings = ({
                 <Button
                   type="button"
                   variant={row.shortcut ? "primary" : "secondary"}
+                  disabled={pendingDeletionCount > 0}
                   onClick={() => {
+                    if (pendingDeletionCountRef.current > 0) return;
                     setEditingShortcut(row.shortcut ?? null);
                     setEditingAction(row.actionId);
                     setEditingIndex(row.shortcutIndex ?? -1);
@@ -246,12 +290,16 @@ export const ShortcutsSettings = ({
                   <Button
                     type="button"
                     variant="danger"
+                    disabled={pendingDeletionCount > 0}
                     onClick={() => {
                       if (
                         row.actionId !== null &&
                         row.shortcutIndex !== undefined
                       ) {
-                        void deleteShortcut(row.actionId, row.shortcutIndex);
+                        void handleDeleteShortcut(
+                          row.actionId,
+                          row.shortcutIndex,
+                        );
                       }
                     }}
                   >
@@ -388,6 +436,13 @@ export const ShortcutsSettings = ({
           <div className="floorp-notice mb-4 text-base-content/70">
             <span className="text-sm">
               {t("keyboardShortcut.firefoxKeysReadOnly")}
+            </span>
+          </div>
+        )}
+        {!firefoxKeysLoading && hasLayoutDependentComparison && (
+          <div className="floorp-notice mb-4 text-base-content/70">
+            <span className="text-sm">
+              {t("keyboardShortcut.keyConflictLayoutUnavailableNotice")}
             </span>
           </div>
         )}

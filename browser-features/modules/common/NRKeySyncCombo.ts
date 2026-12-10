@@ -57,7 +57,7 @@ type ModifierName = (typeof MODIFIER_ORDER)[number];
 
 function createCodeToXulKeyTable(): Record<string, XulKeyDefinition> {
   const table: Record<string, XulKeyDefinition> = {
-    Backspace: { keycode: "VK_BACK_SPACE" },
+    Backspace: { keycode: "VK_BACK" },
     Enter: { keycode: "VK_RETURN" },
     Escape: { keycode: "VK_ESCAPE" },
     Tab: { keycode: "VK_TAB" },
@@ -148,6 +148,7 @@ const XUL_KEYCODE_LABELS: Readonly<Record<string, string>> = Object.freeze({
   VK_DOWN: "Down",
   VK_LEFT: "Left",
   VK_RIGHT: "Right",
+  VK_BACK: "Backspace",
   VK_BACK_SPACE: "Backspace",
   VK_RETURN: "Enter",
   VK_ESCAPE: "Escape",
@@ -291,7 +292,10 @@ export function recordingEventToXulKey(
     ? getAlphanumericKey(event.keyCode, event.shiftKey)
     : "";
   if (alphanumericKey || isSingleCharacter(event.key)) {
-    return { key: alphanumericKey || event.key.toUpperCase() };
+    if (alphanumericKey) {
+      return { key: alphanumericKey };
+    }
+    return { key: normalizeXulCharacterKey(event.key) };
   }
 
   const fallback = codeToXulKey(event.code);
@@ -311,7 +315,8 @@ export function xulKeyToCode(xul: XulKeyLookup): string | null {
   }
   const keycode = xul.keycode;
   if (typeof keycode === "string" && keycode.length > 0) {
-    return XUL_KEY_TO_CODE_LOOKUPS.byKeycode.get(keycode) ?? null;
+    return XUL_KEY_TO_CODE_LOOKUPS.byKeycode.get(keycode) ??
+      (keycode === "VK_BACK_SPACE" ? "Backspace" : null);
   }
   return null;
 }
@@ -333,6 +338,48 @@ export function comboToCanonicalCode(
     }
   }
   parts.push(code);
+  return parts.join("+");
+}
+
+function normalizeXulCharacterKey(key: string): string {
+  const uppercasedKey = key.toUpperCase();
+  return uppercasedKey.toLowerCase() === key ? uppercasedKey : key;
+}
+
+function normalizeXulKeycode(keycode: string): string {
+  const normalized = keycode.toUpperCase();
+  return normalized === "VK_BACK_SPACE" ? "VK_BACK" : normalized;
+}
+
+/**
+ * Canonical comparison key in Firefox/XUL space. Unlike
+ * `xulComboToCanonicalCode`, this does not project the key body through the
+ * physical `event.code` table, so Firefox-to-Firefox comparisons still work
+ * for layout-dependent or otherwise unmapped printable characters.
+ */
+export function xulComboToCanonicalXulKey(
+  xul: XulCombo,
+  isMac: boolean,
+): string | null {
+  const key = xul.key;
+  const keycode = xul.keycode;
+  let body: string;
+  if (typeof key === "string" && key.length > 0) {
+    body = `key:${normalizeXulCharacterKey(key)}`;
+  } else if (typeof keycode === "string" && keycode.length > 0) {
+    body = `keycode:${normalizeXulKeycode(keycode)}`;
+  } else {
+    return null;
+  }
+
+  const modifiers = xulStringToModifiers(xul.modifiers, isMac);
+  const parts: string[] = [];
+  for (const name of MODIFIER_ORDER) {
+    if (modifiers[name]) {
+      parts.push(name);
+    }
+  }
+  parts.push(body);
   return parts.join("+");
 }
 
@@ -363,7 +410,7 @@ function formatXulKeycodeText(keycode: string): string {
 function formatXulKeyText(xul: XulKeyLookup): string {
   const key = xul.key;
   if (typeof key === "string" && key.length > 0) {
-    return key.toUpperCase();
+    return normalizeXulCharacterKey(key);
   }
   const keycode = xul.keycode;
   if (typeof keycode === "string" && keycode.length > 0) {
@@ -376,10 +423,10 @@ function formatXulKeyText(xul: XulKeyLookup): string {
  * Human readable text for a XUL combo, e.g. "Ctrl+Shift+T". On macOS the
  * labels are Ctrl/Opt/Shift/Cmd (accel shown as Cmd); elsewhere
  * Ctrl/Alt/Shift/Meta. Modifier labels always appear in the order
- * Ctrl, Alt, Shift, Meta. The key body prefers `key` (uppercased) and
- * falls back to a prettified keycode ("VK_F5" -> "F5",
- * "VK_BACK_SPACE" -> "Backspace", unknown codes keep their "VK_"-stripped
- * name). Returns "" when neither modifiers nor a key are present.
+ * Ctrl, Alt, Shift, Meta. The key body prefers `key` (uppercased only when
+ * the conversion round-trips) and falls back to a prettified keycode
+ * ("VK_F5" -> "F5", "VK_BACK" -> "Backspace"; unknown codes keep their
+ * "VK_"-stripped name). Returns "" when neither modifiers nor a key are present.
  */
 export function formatXulComboText(xul: XulCombo, isMac: boolean): string {
   const modifiers = xulStringToModifiers(xul.modifiers, isMac);

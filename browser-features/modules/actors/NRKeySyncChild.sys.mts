@@ -30,6 +30,8 @@ export class NRKeySyncChild extends JSWindowActorChild {
   private sendToPage: ((data: string) => void) | null = null;
   /** Page-registered receiver for "NRKeySync:KeysChanged" payloads. */
   private pushCallback: ((data: string) => void) | null = null;
+  /** Latest mirror push received before the page registered its callback. */
+  private pendingPushData: string | null = null;
 
   constructor() {
     super();
@@ -150,13 +152,24 @@ export class NRKeySyncChild extends JSWindowActorChild {
 
   NRKeySyncRegisterPushCallback(callback: (data: string) => void) {
     this.pushCallback = callback;
+    if (this.pendingPushData !== null) {
+      const pending = this.pendingPushData;
+      this.pendingPushData = null;
+      callback(pending);
+    }
   }
 
   receiveMessage(message: { name: string; data?: unknown }) {
     switch (message.name) {
-      case "NRKeySync:KeysChanged":
-        this.pushCallback?.(JSON.stringify(message.data));
+      case "NRKeySync:KeysChanged": {
+        const serialized = JSON.stringify(message.data);
+        if (this.pushCallback) {
+          this.pushCallback(serialized);
+        } else {
+          this.pendingPushData = serialized;
+        }
         break;
+      }
     }
   }
 
