@@ -144,7 +144,7 @@ index e41d07a03d5..1a06b53b97e 100644
 +            }
            }
 diff --git a/browser/components/sessionstore/SessionStore.sys.mjs b/browser/components/sessionstore/SessionStore.sys.mjs
-index 9fa4c8e8ccd..03a41e7c401 100644
+index 8faa7a1b1a79f246f81fb9bff38982c0d8d3e8a1..ba82ad8e260ab55420c8072405b3e81e963e509d 100644
 --- a/browser/components/sessionstore/SessionStore.sys.mjs
 +++ b/browser/components/sessionstore/SessionStore.sys.mjs
 @@ -315,6 +315,13 @@
@@ -161,7 +161,27 @@ index 9fa4c8e8ccd..03a41e7c401 100644
  // Used by SessionHistoryListener.
  const kNoIndex = Number.MAX_SAFE_INTEGER;
  const kLastIndex = Number.MAX_SAFE_INTEGER - 1;
-@@ -804,6 +811,7 @@
+@@ -539,6 +546,19 @@ class _SessionStore {
+   // collection of session states yet to be restored
+   #statesToRestore = {};
+
++  /** Whether an unopened restore window still needs its closed-tab IDs. */
++  get hasPendingClosedTabsWithoutIds() {
++    return Object.values(this.#statesToRestore).some(({ windows }) =>
++      windows.some(
++        ({ _closedTabs }) =>
++          Array.isArray(_closedTabs) &&
++          _closedTabs.some(
++            tab => tab && (tab.closedId == null || tab.sourceWindowId == null)
++          )
++      )
++    );
++  }
++
+   // counts the number of crashes since the last clean start
+   #recentCrashes = 0;
+
+@@ -804,6 +824,7 @@
        if (state) {
          // Initialize the splitViewId counter and migrate any string-based splitViewIds
          this.#initSplitViewIds(state);
@@ -169,7 +189,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
 
          try {
            // If we're doing a DEFERRED session, then we want to pull pinned tabs
-@@ -3717,6 +3725,7 @@
+@@ -3717,6 +3738,7 @@
      // Initialize counter and migrate splitViewIds from persisted given state
      this.#maxSplitViewId = 0;
      this.#initSplitViewIds(state);
@@ -177,7 +197,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
 
      this.#browserSetState = true;
 
-@@ -5287,18 +5296,35 @@
+@@ -5287,18 +5309,35 @@
    // This method deletes all the closedTabs matching userContextId.
    #forgetTabsWithUserContextId(userContextId) {
      const clearClosedTabs = windowState => {
@@ -224,7 +244,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
        }
      };
 
-@@ -5309,18 +5335,22 @@
+@@ -5309,18 +5348,22 @@
        }
      }
 
@@ -253,7 +273,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
          this.#removeClosedWindow(i);
          this.#saveableClosedWindowData.delete(windowState);
        }
-@@ -6072,6 +6102,247 @@
+@@ -6072,6 +6115,247 @@
        entry.sourceWindowId = windowId;
      }
      return tabData;
@@ -501,7 +521,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
    }
 
    #initSplitViewIds(state) {
-@@ -6210,6 +6481,9 @@
+@@ -6210,6 +6494,9 @@
        winData.tabs = [];
      }
 
@@ -511,7 +531,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
      // See SessionStore.#restoreTabs for a description of what
      // selectTab represents.
      let selectTab = 0;
-@@ -6532,6 +6806,8 @@
+@@ -6532,6 +6819,8 @@
        this.#sendRestoreCompletedNotifications();
        return;
      }
@@ -520,7 +540,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
 
      // Restore closed windows if any.
      if (root._closedWindows) {
-@@ -7753,6 +8029,10 @@
+@@ -7753,6 +8042,10 @@
     *          Whether the tab state is worth saving
     */
    #shouldSaveTabState(aTabState) {
@@ -531,7 +551,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
      // If the tab has only a transient about: history entry, no other
      // session history, and no userTypedValue, then we don't actually want to
      // store this tab's data.
-@@ -7881,6 +8161,8 @@
+@@ -7881,6 +8174,8 @@
      // Make sure that we don't modify the global state as provided by
      // SessionStartup.state.
      let state = Cu.cloneInto(startupState, {});
@@ -540,7 +560,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
      let hasPinnedTabs = false;
      let defaultState = {
        windows: [],
-@@ -7938,6 +8220,16 @@
+@@ -7938,6 +8233,16 @@
            // We don't want to increment tIndex here.
            continue;
          } else if (window.tabs[tIndex].groupId) {
@@ -557,7 +577,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
            // Convert any open groups into saved groups.
            let groupStateToSave = window.groups.find(
              groupState => groupState.id == window.tabs[tIndex].groupId
-@@ -8052,6 +8344,24 @@
+@@ -8052,6 +8357,24 @@
            // We don't want to increment wIndex here.
            continue;
          }
@@ -735,3 +755,25 @@ index cb629200627..2f2bfe0bd3e 100644
      }
  
      /* Panels with a custom width shouldn't grow. */
+diff --git a/browser/components/sessionstore/SessionSaver.sys.mjs b/browser/components/sessionstore/SessionSaver.sys.mjs
+index 89a40ebb67f8ee7df6f5bcaee52c0284b5c8f7ff..142a27540d1d37d2a7e92b7cb1cdb42f596b50eb 100644
+--- a/browser/components/sessionstore/SessionSaver.sys.mjs
++++ b/browser/components/sessionstore/SessionSaver.sys.mjs
+@@ -355,6 +355,17 @@ class _SessionSaver {
+     // Allow scheduling delayed saves again.
+     this.#timeoutID = null;
+
++    // Pending restore data receives closed-tab IDs when the window loads.
++    // Retry the idle save once that data can be persisted with its IDs.
++    if (
++      lazy.RunState.isRunning &&
++      lazy.SessionStore.hasPendingClosedTabsWithoutIds
++    ) {
++      this.cancel();
++      this.runDelayed();
++      return;
++    }
++
+     // Write to disk.
+     this.#saveState();
+   }

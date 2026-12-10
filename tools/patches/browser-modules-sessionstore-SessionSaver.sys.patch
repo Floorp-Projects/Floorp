@@ -1,0 +1,22 @@
+diff --git a/moz-src/browser/components/sessionstore/SessionSaver.sys.mjs b/moz-src/browser/components/sessionstore/SessionSaver.sys.mjs
+index 89a40ebb67f8ee7df6f5bcaee52c0284b5c8f7ff..142a27540d1d37d2a7e92b7cb1cdb42f596b50eb 100644
+--- a/moz-src/browser/components/sessionstore/SessionSaver.sys.mjs
++++ b/moz-src/browser/components/sessionstore/SessionSaver.sys.mjs
+@@ -355,6 +355,17 @@ class _SessionSaver {
+     // Allow scheduling delayed saves again.
+     this.#timeoutID = null;
+
++    // Pending restore data receives closed-tab IDs when the window loads.
++    // Retry the idle save once that data can be persisted with its IDs.
++    if (
++      lazy.RunState.isRunning &&
++      lazy.SessionStore.hasPendingClosedTabsWithoutIds
++    ) {
++      this.cancel();
++      this.runDelayed();
++      return;
++    }
++
+     // Write to disk.
+     this.#saveState();
+   }

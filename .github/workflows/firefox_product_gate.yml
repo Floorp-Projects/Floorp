@@ -71,7 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        batch: [tabs-003, tabs-004, tabs-005, sessionstore-001, sessionstore-002]
+        batch: [tabs-007, sessionstore-002, sessionstore-005]
     env:
       LIBGL_ALWAYS_SOFTWARE: "1"
     steps:

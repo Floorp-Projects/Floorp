@@ -62,6 +62,11 @@ Deno.test("Firefox 162 session and split patches match in production and local b
       "browser-modules-sessionstore-SessionStore.sys.patch",
     ],
     [
+      "browser/components/sessionstore/SessionSaver.sys.mjs",
+      "moz-src/browser/components/sessionstore/SessionSaver.sys.mjs",
+      "browser-modules-sessionstore-SessionSaver.sys.patch",
+    ],
+    [
       "browser/components/sessionstore/TabState.sys.mjs",
       "moz-src/browser/components/sessionstore/TabState.sys.mjs",
       "browser-modules-sessionstore-TabState.sys.patch",

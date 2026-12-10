@@ -82,10 +82,6 @@ def main(batch):
     minidumps.mkdir(exist_ok=True)
     env = {**os.environ, "MINIDUMP_SAVE_PATH": str(minidumps),
            "MOZ_UPLOAD_DIR": str(output)}
-    if batch == "tabs-003":
-        env["XPCOM_MEM_LOG_CLASSES"] = "nsThread,Mutex"
-        env["XPCOM_MEM_REFCNT_LOG"] = str(output / "thread-mutex-refcounts.log")
-
     done = threading.Event()
     observer = threading.Thread(
         target=capture_shutdown, args=(raw_path, product.parent, done, output / "shutdown-stack.txt"),
