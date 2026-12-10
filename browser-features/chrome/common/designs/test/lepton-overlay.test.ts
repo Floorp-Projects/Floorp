@@ -93,6 +93,30 @@ function testOverlaySourcesAreDistinct(): void {
   );
 }
 
+function testFullyDarkContentAreaMigration(): void {
+  assert(
+    leptonChromeOverlayRaw.includes(
+      '@media -moz-pref("userChrome.theme.fully_dark")',
+    ),
+    "chrome overlay must keep the fully_dark content-area migration",
+  );
+  for (
+    const required of [
+      "#tabbrowser-tabbox",
+      "#tabbrowser-tabpanels",
+      "background-color: transparent !important;",
+      ".browserContainer",
+      "--in-content-page-background",
+      "pendingpaint.png",
+    ]
+  ) {
+    assert(
+      leptonChromeOverlayRaw.includes(required),
+      `chrome overlay fully_dark migration must include ${required}`,
+    );
+  }
+}
+
 function testProductionOrder(): void {
   for (const design of LEPTON_DESIGNS) {
     const css = getCSSFromConfig(makeConfig(design), false);
@@ -293,6 +317,10 @@ function testLiveWindowOrder(): void {
 export async function runAllTests(): Promise<void> {
   await runTests("lepton-overlay.test.ts", [
     { name: "overlay sources are distinct", fn: testOverlaySourcesAreDistinct },
+    {
+      name: "fully_dark uses the clipped content container",
+      fn: testFullyDarkContentAreaMigration,
+    },
     {
       name: "production: overlays load right after their Lepton sheet",
       fn: testProductionOrder,
