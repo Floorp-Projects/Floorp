@@ -135,18 +135,20 @@ type RegisteredTranslationProvider = {
 };
 let translationProvider: RegisteredTranslationProvider | null = null;
 
-I18nUtils.addLocaleChangeListener(localeChangeListener);
-globalThis.addEventListener(
-  "unload",
-  () => {
-    I18nUtils.removeLocaleChangeListener(localeChangeListener);
-    if (translationProvider) {
-      I18nUtils.unregisterTranslationProvider(translationProvider);
-      translationProvider = null;
-    }
-  },
-  { once: true },
-);
+if (!(globalThis as { closed?: boolean }).closed) {
+  I18nUtils.addLocaleChangeListener(localeChangeListener);
+  globalThis.addEventListener(
+    "unload",
+    () => {
+      I18nUtils.removeLocaleChangeListener(localeChangeListener);
+      if (translationProvider) {
+        I18nUtils.unregisterTranslationProvider(translationProvider);
+        translationProvider = null;
+      }
+    },
+    { once: true },
+  );
+}
 
 /**
  * @param observer
