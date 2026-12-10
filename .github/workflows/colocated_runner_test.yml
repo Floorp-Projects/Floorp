@@ -23,7 +23,7 @@ on:
         default: false
   pull_request:
   push:
-    branches: [main]
+    branches: [main, future]
 
 permissions:
   contents: read
@@ -434,7 +434,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb xdotool
+          sudo apt-get install -y -qq xvfb xdotool openssl libnss3-tools
           export DISPLAY=:99
           echo "DISPLAY=:99" >> "$GITHUB_ENV"
           Xvfb :99 -screen 0 1280x1024x24 &
@@ -601,6 +601,36 @@ jobs:
         if: matrix.browser_suite == true
         run: deno test -A tools/src/colocated_test_runner.test.ts
 
+      - name: Verify local-key FeatureHost distribution and production guard
+        if: matrix.platform == 'linux' && matrix.browser_suite == true
+        shell: bash
+        run: |
+          set -euo pipefail
+          restore_dev_modules() {
+            local exit_code=$?
+            trap - EXIT
+            if ! deno task dev-tool rebuild; then
+              echo "::error::Failed to restore development modules"
+              if [[ "$exit_code" -eq 0 ]]; then
+                exit_code=1
+              fi
+            fi
+            exit "$exit_code"
+          }
+
+          deno task dev-tool rebuild
+          trap restore_dev_modules EXIT
+          deno run -A tools/src/feature_distribution_acceptance.ts \
+            2>&1 | tee _dist/ci-feature-distribution-dev.log
+
+          test -s _dist/buildid2
+          buildid=$(< _dist/buildid2)
+          version=$(deno eval 'import { packageVersion } from "./tools/src/builder.ts"; console.log(packageVersion())')
+          (cd bridge/loader-modules && deno task build --env.MODE=production \
+            "--env.__BUILDID2__=$buildid" "--env.__VERSION2__=$version")
+          deno run -A tools/src/feature_distribution_acceptance.ts --production-modules \
+            2>&1 | tee _dist/ci-feature-distribution-production.log
+
       - name: Upload browser integration evidence
         if: always() && matrix.browser_suite == true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -610,6 +640,8 @@ jobs:
             logs/test/latest.log
             _dist/ci-combined-browser-test.log
             _dist/ci-feles-build-test.log
+            _dist/ci-feature-distribution-dev.log
+            _dist/ci-feature-distribution-production.log
             logs/vite-*.log
             _dist/firefox-tests/SUMMARY.md
             _dist/firefox-tests/TRIAGE.md

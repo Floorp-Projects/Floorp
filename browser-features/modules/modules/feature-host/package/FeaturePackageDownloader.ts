@@ -281,8 +281,11 @@ async function verifyDistributionSelection(
             false,
             ["verify"],
           );
-          const message = new TextEncoder().encode(
-            DISTRIBUTION_DOMAIN + JSON.stringify({ featureId, packageSha256 }),
+          const message = Uint8Array.from(
+            new TextEncoder().encode(
+              DISTRIBUTION_DOMAIN +
+                JSON.stringify({ featureId, packageSha256 }),
+            ),
           );
           if (
             await crypto.subtle.verify(

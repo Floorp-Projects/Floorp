@@ -117,6 +117,46 @@ async function waitFor(
 }
 
 Deno.test({
+  name: "M3d HTTPS fixture admits sixteen artifacts and rejects seventeen",
+  ignore: Deno.build.os !== "linux",
+  fn: async () => {
+    const packages = new Map<string, Uint8Array>();
+    for (let i = 0; i < 16; i++) {
+      const bytes = packageBytes("bounded-artifact-" + i);
+      packages.set(await hash(bytes), bytes);
+    }
+    const fixture = await startM3dPackageHttpsFixture(packages);
+    try {
+      const client = Deno.createHttpClient({
+        caCerts: [fixture.caCertificatePem],
+      });
+      try {
+        for (const [digest, bytes] of packages) {
+          const response = await requestPackage(
+            fixture,
+            client,
+            "valid-streaming",
+            digest,
+          );
+          assertEquals(new Uint8Array(await response.arrayBuffer()), bytes);
+        }
+      } finally {
+        client.close();
+      }
+    } finally {
+      assertEquals((await fixture.close()).closed, true);
+    }
+    const extra = packageBytes("bounded-artifact-16");
+    packages.set(await hash(extra), extra);
+    await assertRejects(
+      () => startM3dPackageHttpsFixture(packages),
+      Error,
+      "M3d HTTPS fixture operation failed",
+    );
+  },
+});
+
+Deno.test({
   name:
     "M3d HTTPS fixture proves trusted and untrusted TLS behavior (Linux/OpenSSL 3)",
   ignore: Deno.build.os !== "linux",

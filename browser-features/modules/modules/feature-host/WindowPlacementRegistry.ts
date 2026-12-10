@@ -34,7 +34,7 @@ export function createWindowPlacementRegistry<const P extends string>(
   pref: string,
   name: string,
   allowed: readonly P[],
-  field: "placement" | "visibility" = "placement",
+  field: "placement" | "visibility" | "mode" = "placement",
 ) {
   const label = `${name} ${field}`;
   // The canonical system module and bundled startup share each feature's
