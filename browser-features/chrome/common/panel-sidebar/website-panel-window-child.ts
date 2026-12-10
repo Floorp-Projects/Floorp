@@ -133,9 +133,13 @@ export class WebsitePanelWindowChild {
     try {
       await this.waitForDocumentReady();
       await this.waitForRequiredElements();
-      this.createWebpanelWindow();
+      if (!window.closed) {
+        this.createWebpanelWindow();
+      }
     } catch (error) {
-      console.error("[WebsitePanelWindowChild] Failed to initialize:", error);
+      if (!window.closed) {
+        console.error("[WebsitePanelWindowChild] Failed to initialize:", error);
+      }
     }
   }
 
@@ -296,8 +300,26 @@ export class WebsitePanelWindowChild {
       this.setZoomLevel(browser);
     });
 
-    Services.prefs.addObserver(PANEL_SIDEBAR_DATA_PREF_NAME, () => {
-      this.setZoomLevel(browser);
+    const panelDataObserver = () => {
+      if (!window.closed) {
+        this.setZoomLevel(browser);
+      }
+    };
+    Services.prefs.addObserver(PANEL_SIDEBAR_DATA_PREF_NAME, panelDataObserver);
+    let observerRegistered = true;
+    const removePanelDataObserver = () => {
+      if (!observerRegistered) return;
+      observerRegistered = false;
+      Services.prefs.removeObserver(
+        PANEL_SIDEBAR_DATA_PREF_NAME,
+        panelDataObserver,
+      );
+    };
+    globalThis.addEventListener("unload", removePanelDataObserver, {
+      once: true,
     });
+    if (window.closed) {
+      removePanelDataObserver();
+    }
   }
 }

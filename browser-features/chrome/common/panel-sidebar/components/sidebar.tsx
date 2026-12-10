@@ -110,8 +110,13 @@ export class PanelSidebarElem {
     else createRoot(execEnabledEffect);
 
     this.setVerticalTabBgColor();
-    Services.prefs.addObserver("sidebar.verticalTabs", () => {
-      this.setVerticalTabBgColor();
+    const verticalTabsObserver = () => this.setVerticalTabBgColor();
+    Services.prefs.addObserver("sidebar.verticalTabs", verticalTabsObserver);
+    onCleanup(() => {
+      Services.prefs.removeObserver(
+        "sidebar.verticalTabs",
+        verticalTabsObserver,
+      );
     });
   }
 
