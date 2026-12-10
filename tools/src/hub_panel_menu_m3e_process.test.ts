@@ -11,10 +11,12 @@ import {
   assertHubPanelMenuM3eUserJsDoesNotOverride,
   captureHubPanelMenuM3eLaunchProcesses,
   cleanupHubPanelMenuM3eLaunches,
+  confirmHubPanelMenuM3eTeardownOwnership,
   hubPanelMenuM3eFailure,
   hubPanelMenuM3eLaunchEnvironment,
   hubPanelMenuM3eLaunchPids,
   hubPanelMenuM3eProcessExited,
+  hubPanelMenuM3eStartEvidence,
   hubPanelMenuM3eStatusStages,
   preexistingHubPanelMenuM3eProcesses,
   readHubPanelMenuM3eBoundedOutput,
@@ -24,6 +26,7 @@ import {
   seedHubPanelMenuM3eProfile,
   serializeHubPanelMenuM3eEvidence,
   superviseHubPanelMenuM3eOwnedCommandOperations,
+  terminateHubPanelMenuM3eOwnedProcesses,
   withHubPanelMenuM3eCleanup,
   writeHubPanelMenuM3eCommandArtifacts,
 } from "./hub_panel_menu_m3e_process.ts";
@@ -35,6 +38,63 @@ import type {
 import type { HubPanelMenuM3eOwnedCommandOperations } from "./hub_panel_menu_m3e_process.types.ts";
 
 const encode = (value: string): Uint8Array => new TextEncoder().encode(value);
+
+Deno.test("M3e child uses the locked Release startup that applies the HUB about-module patch", () => {
+  const parent = {
+    FLOORP_SKIP_PATCHER: "1",
+    FLOORP_DEV_RUNTIME_DISTRIBUTION: "debug",
+  };
+  const expected = {
+    FLOORP_TEST_PROFILE_DIR: "/owned",
+    FLOORP_DEV_RUNTIME_DISTRIBUTION: "release",
+    FLOORP_M3E_LAUNCH_TOKEN: "run-token",
+  };
+  for (const action of ["start", "status", "stop"]) {
+    assertEquals(
+      hubPanelMenuM3eLaunchEnvironment(parent, "/owned", [
+        "task",
+        "dev-tool",
+        action,
+      ], "run-token"),
+      {
+        ...expected,
+        ...(action === "status" ? { FLOORP_M3E_STATUS_DIAGNOSTICS: "1" } : {}),
+      },
+    );
+  }
+});
+
+Deno.test("failed M3e start retains the launch stage before process capture without raw output", () => {
+  for (
+    const reason of [
+      "startup-failed",
+      "launcher-exited-before-marionette",
+      "marionette-ready",
+    ]
+  ) {
+    const success = reason === "marionette-ready";
+    const result = hubPanelMenuM3eStartEvidence({
+      stdout: "SECRET_SENTINEL",
+      stderr: [
+        "[m3e-start] launch-requested",
+        "[m3e-start] launcher-spawned\r",
+        "[m3e-start] launcher-spawned SECRET_SENTINEL",
+        "[m3e-start] SECRET_SENTINEL",
+        `[m3e-start] ${reason}`,
+      ].join("\n"),
+      completed: true,
+      cleanupProven: true,
+      success,
+      exitCode: success ? 0 : 1,
+    });
+    assertEquals(result, {
+      completed: true,
+      success,
+      exitCode: success ? 0 : 1,
+      stages: ["launch-requested", "launcher-spawned", reason],
+    });
+  }
+});
 
 Deno.test("M3e status diagnostics retain only bounded allowlisted stages, never error text or session identifiers", async () => {
   assertEquals(hubPanelMenuM3eStatusStages(""), []);
@@ -439,13 +499,22 @@ Deno.test("M3e process ownership refuses checkout runtimes, not unrelated identi
 Deno.test("M3e environment and all retained command artifacts exclude session and secret sentinels", async () => {
   const marker = "SESSION_SECRET_SENTINEL";
   assertEquals(
-    hubPanelMenuM3eLaunchEnvironment({
+    hubPanelMenuM3eLaunchEnvironment(
+      {
+        PATH: "/bin",
+        DISPLAY: ":0",
+        API_KEY: marker,
+        MARIONETTE_SESSION: marker,
+      },
+      "/owned",
+      [],
+    ),
+    {
       PATH: "/bin",
       DISPLAY: ":0",
-      API_KEY: marker,
-      MARIONETTE_SESSION: marker,
-    }),
-    { PATH: "/bin", DISPLAY: ":0" },
+      FLOORP_TEST_PROFILE_DIR: "/owned",
+      FLOORP_DEV_RUNTIME_DISTRIBUTION: "release",
+    },
   );
   const root = await Deno.makeTempDir();
   try {
@@ -491,6 +560,7 @@ Deno.test("M3e environment and all retained command artifacts exclude session an
       launches: [{
         rowId: "C",
         profilePath: "/owned",
+        devToolStart: null,
         identities: [{ pid: 81, startTime: "boot:100", commandLine: marker }],
         ports: [],
         failure: hubPanelMenuM3eFailure("launch", new Error(marker), "C"),
@@ -636,4 +706,122 @@ Deno.test("M3e teardown refreshes descendants only under verified owned roots", 
   assertEquals(reused.ownershipProven, false);
   assertEquals(reused.identities, [ownedRoot]);
   assertEquals(reused.liveIdentities, []);
+});
+
+const teardownTool: DevProcessInfo = {
+  pid: 701,
+  ppid: 1,
+  name: "deno",
+  startTime: "boot-id:121",
+  commandLine: "deno task",
+};
+const teardownHelper: DevProcessInfo = {
+  pid: 702,
+  ppid: 701,
+  name: "node",
+  startTime: "boot-id:123",
+  commandLine: "node vite",
+};
+const changedHelper = { ...teardownHelper, commandLine: "node (exiting)" };
+
+Deno.test("M3e waits without signaling until same-start helpers exit or regain their exact identity", async () => {
+  const owned = [teardownTool, teardownHelper];
+  const changing = [teardownTool, changedHelper];
+  for (const settled of [[teardownTool], owned]) {
+    let scans = 0;
+    const waits: number[] = [];
+    const state = await confirmHubPanelMenuM3eTeardownOwnership(
+      owned,
+      changing,
+      () => Promise.resolve(++scans === 4 ? settled : changing),
+      (ms) => {
+        waits.push(ms);
+        return Promise.resolve();
+      },
+    );
+    assertEquals(scans, 4);
+    assertEquals(waits, [100, 100, 100]);
+    assertEquals(
+      state.observations.map((step) => step.sameStartCommandMismatchPids),
+      [[702], [702], [702], [702], []],
+    );
+    assertEquals(state.refreshed.ownershipProven, true);
+    let signals = 0;
+    const stopped = await terminateHubPanelMenuM3eOwnedProcesses(
+      state.refreshed,
+      () => Promise.resolve(signals ? [] : settled),
+      (targets) => {
+        signals++;
+        assertEquals(
+          targets.map((target) => target.pid),
+          settled.map((target) => target.pid),
+        );
+        return Promise.resolve();
+      },
+    );
+    assertEquals(stopped, true);
+    assertEquals(signals, 1);
+  }
+});
+
+Deno.test("M3e bounds same-start retries and refuses every signal on persistent mismatch or PID reuse", async () => {
+  const owned = [teardownTool, teardownHelper];
+  const changing = [teardownTool, changedHelper];
+  const reused = [teardownTool, { ...changedHelper, startTime: "boot-id:124" }];
+  for (
+    const scenario of [
+      { initial: changing, next: changing, scans: 7, waits: 6 },
+      { initial: changing, next: reused, scans: 1, waits: 0 },
+      { initial: reused, next: [teardownTool], scans: 0, waits: 0 },
+    ]
+  ) {
+    let scans = 0;
+    const waits: number[] = [];
+    const state = await confirmHubPanelMenuM3eTeardownOwnership(
+      owned,
+      scenario.initial,
+      () => {
+        scans++;
+        return Promise.resolve(scenario.next);
+      },
+      (ms) => {
+        waits.push(ms);
+        return Promise.resolve();
+      },
+    );
+    assertEquals(scans, scenario.scans);
+    assertEquals(waits, Array(scenario.waits).fill(100));
+    assertEquals(state.observations.length, scans + 1);
+    assertEquals(state.refreshed.ownershipProven, false);
+    assertEquals(
+      await terminateHubPanelMenuM3eOwnedProcesses(
+        state.refreshed,
+        () => {
+          throw new Error("unproven batch must not attempt termination");
+        },
+        () => {
+          throw new Error("unproven batch must not signal any PID");
+        },
+      ),
+      false,
+    );
+  }
+});
+
+Deno.test("M3e rechecks ownership immediately before sending the first signal", async () => {
+  const owned = [teardownTool, teardownHelper];
+  const state = await confirmHubPanelMenuM3eTeardownOwnership(owned, owned);
+  assertEquals(state.observations.length, 1);
+  assertEquals(
+    await terminateHubPanelMenuM3eOwnedProcesses(
+      state.refreshed,
+      () => Promise.resolve([teardownTool, changedHelper]),
+      () => {
+        throw new Error(
+          "changed helper must prevent signaling its sibling too",
+        );
+      },
+    ),
+    false,
+  );
 });

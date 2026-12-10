@@ -399,6 +399,99 @@ async function testStageMustBeRestagedAfterReopen(): Promise<void> {
   }
 }
 
+async function testReopenReclaimsOnlyUnreferencedPackages(): Promise<void> {
+  const id = testId();
+  const featureId = "m3c-signed-test";
+  const authority = await createSigningAuthority();
+  const authorization = authorizationFor(authority, featureId);
+  const hooks = { excludeWindowsForTests: true };
+  const makePackage = (releaseSequence: number) =>
+    signedPackage({ authority, releaseSequence });
+  const revision = async () => {
+    const value = (await readJournal(id, featureId)).lifecycle.stateRevision;
+    assert(typeof value === "number", "journal has a numeric revision");
+    return value;
+  };
+  let host: Host | null = null;
+  try {
+    host = await signedModule.createSignedFeatureHostForTests(
+      id,
+      featureId,
+      true,
+      authorization,
+      hooks,
+    );
+    const v1 = await host.stage((await makePackage(1)).bytes);
+    assertEquals(
+      (await host.install("cache-install", 0, v1.packageSha256)).status,
+      "succeeded",
+      "install v1",
+    );
+    assertEquals(
+      (await host.enable("cache-enable", await revision())).status,
+      "succeeded",
+      "enable v1",
+    );
+    const v2 = await host.stage((await makePackage(2)).bytes);
+    assertEquals(
+      (await host.update(
+        "cache-update",
+        await revision(),
+        v2.packageSha256,
+      )).status,
+      "succeeded",
+      "update to v2",
+    );
+    for (let sequence = 3; sequence <= 32; sequence++) {
+      await host.stage((await makePackage(sequence)).bytes);
+    }
+    await host.close();
+    host = null;
+
+    host = await signedModule.reopenSignedFeatureHostForTests(
+      id,
+      featureId,
+      true,
+      authorization,
+      hooks,
+    );
+    assertEquals(host.metadata().length, 2, "only admitted metadata survives");
+    const beforeStage = hostModule.m0PayloadEvaluationsForTests();
+    const next = await host.stage((await makePackage(33)).bytes);
+    assertEquals(next.releaseSequence, 33, "stage through a full cache");
+    assertEquals(
+      hostModule.m0PayloadEvaluationsForTests(),
+      beforeStage,
+      "reclamation and staging evaluate no source",
+    );
+    const cacheRoot = featureRoot(
+      "floorp-signed-package-cache-v1",
+      id,
+      featureId,
+    );
+    const paths = await IOUtils.getChildren(cacheRoot.path);
+    assertEquals(paths.length, 32, "cache stays at its package limit");
+    for (const entry of [v1, v2, next]) {
+      const file = cacheRoot.clone();
+      file.append(entry.packageSha256);
+      assert(file.exists(), "selected, rollback and staged packages are kept");
+    }
+    assertEquals(
+      (await host.rollback("cache-rollback", await revision())).status,
+      "succeeded",
+      "verified rollback still works after reclamation",
+    );
+    assertEquals(
+      host.diagnostics().selectedPackageSha256,
+      v1.packageSha256,
+      "rollback activates v1",
+    );
+  } finally {
+    if (host) await host.close();
+    await removeTestRoots(id);
+  }
+}
+
 async function testSequenceFloorRollbackReplayAndFailedRestoration(): Promise<
   void
 > {
@@ -1298,6 +1391,10 @@ const tests: TestCase[] = [
   {
     name: "stage-only metadata must be restaged after close and reopen",
     fn: testStageMustBeRestagedAfterReopen,
+  },
+  {
+    name: "signed reopen reclaims a cache entry and keeps rollback usable",
+    fn: testReopenReclaimsOnlyUnreferencedPackages,
   },
   {
     name:

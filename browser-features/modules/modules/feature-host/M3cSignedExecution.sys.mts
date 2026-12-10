@@ -14,6 +14,10 @@ import type { M0PackageProvider } from "./M0FeatureHostAdapters.types.ts";
 import { M3cIdentityCatalog, M3cJournalError } from "./M3cSignedJournal.ts";
 import type { M3cPackageMetadata } from "./M3cSignedJournal.types.ts";
 import { classifyM3cProviderFailure } from "./M3cProviderTaxonomy.ts";
+import {
+  getSharedAppMenuRegistry,
+  HUB_PANEL_MENU_FEATURE_ID,
+} from "./AppMenuRegistry.sys.mts";
 import { M3cSerialQueue } from "./M3cSerialQueue.ts";
 import { M3cSignedJournalStore } from "./M3cSignedJournalStore.sys.mts";
 import { isHubIdentifier } from "./HubPageDescriptorValidation.ts";
@@ -518,12 +522,52 @@ function createFacade(
   catalog: M3cIdentityCatalog,
 ): M3cSignedFeatureHost {
   const queue = new M3cSerialQueue(16);
+  const appMenu = featureId === HUB_PANEL_MENU_FEATURE_ID
+    ? getSharedAppMenuRegistry()
+    : null;
+  let verificationFailed = false;
+
+  function syncFallback(): void {
+    if (!appMenu) return;
+    const state = engine.signedStateForTests();
+    if (
+      state.desiredEnabled && state.selectedHealth === "verified" &&
+      !state.blocked
+    ) {
+      verificationFailed = false;
+    }
+    const lastOutcome = state.desiredEnabled
+      ? null
+      : engine.diagnostics.lastOutcome;
+    // The first failed enable can restore an inactive journal without blocking
+    // the host. There is still no active generation to render the HUB command.
+    const activationUnavailable = lastOutcome?.request.op === "enable" &&
+      lastOutcome.status === "failed_restored";
+    appMenu.setFallback(
+      ownerToken,
+      state.blocked || activationUnavailable
+        ? "recovery-unavailable"
+        : verificationFailed
+        ? "verification-failed"
+        : null,
+    );
+  }
+  syncFallback();
   const metadataFor = (token: string | null): M3cPackageMetadata | null =>
     token ? catalog.get(token) : null;
   function schedule<T>(
     prepare: () => () => Promise<T>,
   ): Promise<T> {
-    return queue.schedule(prepare).catch((error: unknown) => {
+    return queue.schedule(() => {
+      const operation = prepare();
+      return async () => {
+        try {
+          return await operation();
+        } finally {
+          syncFallback();
+        }
+      };
+    }).catch((error: unknown) => {
       throw safeError(error);
     });
   }
@@ -535,8 +579,12 @@ function createFacade(
         return async () => {
           let verified: VerifiedFeaturePackage;
           try {
-            verified = await cache.put(snapshot, policy);
+            const retained = catalog.values().map(({ packageSha256 }) =>
+              packageSha256
+            );
+            verified = await cache.put(snapshot, policy, retained);
           } catch (error) {
+            if (error instanceof FeaturePackageError) verificationFailed = true;
             throw safeError(error);
           }
           const metadata = metadataFromVerified(verified);
@@ -577,7 +625,16 @@ function createFacade(
       return schedule(() => {
         const id = assertString(txId, "invalid-transaction-id");
         const revision = assertRevision(expectedRevision);
-        return async () => detached(await engine.enable(id, revision));
+        return async () => {
+          try {
+            return detached(await engine.enable(id, revision));
+          } catch (error) {
+            if (appMenu && error instanceof CandidateUnavailable) {
+              verificationFailed = true;
+            }
+            throw error;
+          }
+        };
       });
     },
     disable(txId, expectedRevision) {
@@ -684,6 +741,8 @@ function createFacade(
           owners.delete(ownerKey);
         } catch (error) {
           throw safeError(error);
+        } finally {
+          appMenu?.setFallback(ownerToken, null);
         }
       });
     },

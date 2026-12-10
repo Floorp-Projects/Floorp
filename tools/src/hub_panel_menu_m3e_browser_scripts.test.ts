@@ -258,14 +258,36 @@ Deno.test("restored window preparation retains the owner and one peer while isol
 
 Deno.test("generated restart trigger interaction verifies live and quarantined menus and retains a showing failure", async () => {
   for (
-    const [count, stuck, deferred] of [[1, false, false], [0, false, false], [
-      1,
-      true,
-      false,
-    ], [1, false, true]] as const
+    const [count, stuck, deferred, leaveOpenRole] of [
+      [1, false, false],
+      [0, false, false],
+      [
+        1,
+        true,
+        false,
+      ],
+      [1, false, true],
+      [1, false, false, "initial"],
+    ] as const
   ) {
     class Popup extends EventTarget {
       state = "closed";
+      getAttribute() {
+        return "open";
+      }
+      hasAttribute() {
+        return stuck;
+      }
+      getBoundingClientRect() {
+        return { width: 288, height: 430 };
+      }
+      getAnimations() {
+        return [{
+          transitionProperty: "opacity",
+          playState: "running",
+          pending: false,
+        }];
+      }
       hidePopup() {
         this.state = "closed";
         this.dispatchEvent(new Event("popuphidden"));
@@ -296,18 +318,32 @@ Deno.test("generated restart trigger interaction verifies live and quarantined m
       const trigger = {
         click() {
           if (deferred) setTimeout(() => initialized = true, 1);
-          popup.state = stuck ? "showing" : "open";
-          if (!stuck) popup.dispatchEvent(new Event("popupshown"));
+          popup.state = "showing";
+          popup.dispatchEvent(new Event("popupshowing"));
+          // A submenu's bubbling event can reach the panel before its own event.
+          const nestedShown = new Event("popupshown", { bubbles: true });
+          Object.defineProperty(nestedShown, "target", {
+            value: new EventTarget(),
+          });
+          popup.dispatchEvent(nestedShown);
+          if (!stuck) {
+            popup.state = "open";
+            popup.dispatchEvent(new Event("popupshown"));
+          }
         },
       };
       const win = {
         closed: false,
         browsingContext: { id },
+        performance,
+        windowState: 3,
         focus() {
           services.focus.activeWindow = win;
         },
         document: {
           activeElement: { id: "" },
+          hasFocus: () => true,
+          visibilityState: "visible",
           getElementById: (key: string) =>
             key === "appMenu-popup"
               ? popup
@@ -348,6 +384,7 @@ Deno.test("generated restart trigger interaction verifies live and quarantined m
         action: "interactive-menu",
         expectedCount: count,
         expectedLabel: "Floorp Hub",
+        leaveOpenRole,
       },
     });
     const result = await new Promise<Record<string, unknown>>((resolve) => {
@@ -360,11 +397,31 @@ Deno.test("generated restart trigger interaction verifies live and quarantined m
       );
     });
     assertEquals(result.passed, !stuck);
-    if (stuck) {
+    if (leaveOpenRole) {
       assertEquals(
-        (result.observations as Record<string, unknown>[])[0].state,
-        "showing",
+        wins.map((win) =>
+          (win.document.getElementById("appMenu-popup") as Popup).state
+        ),
+        ["open", "closed"],
       );
+    }
+    const observation = (result.observations as Record<string, unknown>[])[0];
+    assertEquals(
+      (observation.openingEvents as { type: string }[]).map((event) =>
+        event.type
+      ),
+      stuck ? ["popupshowing"] : ["popupshowing", "popupshown"],
+    );
+    if (stuck) {
+      assertEquals(observation.state, "showing");
+      assertEquals(observation.documentFocused, true);
+      assertEquals(observation.visibility, "visible");
+      assertEquals(observation.popupSize, [288, 430]);
+      assertEquals(observation.animations, [{
+        property: "opacity",
+        playState: "running",
+        pending: false,
+      }]);
     }
   }
 });

@@ -7,6 +7,11 @@ const { ActorManagerParent } = ChromeUtils.importESModule(
 );
 import { initializeHubPageDiscovery } from "./feature-host/HubPageDiscovery.sys.mts";
 import { initializeHubPanelMenuFeature } from "./feature-host/HubPanelMenuBootstrap.sys.mts";
+import { M0FeatureHost } from "./feature-host/FeatureHost.sys.mts";
+import { findbarPlacementExperimentEnabled } from "./feature-host/FindbarPlacement.sys.mts";
+import { multirowNewtabPlacementExperimentEnabled } from "./feature-host/MultirowNewtabPlacement.sys.mts";
+import { forwardButtonVisibilityExperimentEnabled } from "./feature-host/ForwardButtonVisibility.sys.mts";
+import { backButtonVisibilityExperimentEnabled } from "./feature-host/BackButtonVisibility.sys.mts";
 
 function localPathToResourceURI(path: string) {
   const re = new RegExp(/\.\.\/([a-zA-Z0-9-_/]+)\.sys\.mts/);
@@ -586,4 +591,30 @@ const JS_WINDOW_ACTORS: {
 
 initializeHubPageDiscovery();
 initializeHubPanelMenuFeature();
+if (findbarPlacementExperimentEnabled()) {
+  M0FeatureHost.openFindbarPlacement().catch((error: unknown) => {
+    console.error("[FindbarPlacement] FeatureHost startup failed", error);
+  });
+}
+if (multirowNewtabPlacementExperimentEnabled()) {
+  M0FeatureHost.openMultirowNewtabPlacement().catch((error: unknown) => {
+    console.error(
+      "[MultirowNewtabPlacement] FeatureHost startup failed",
+      error,
+    );
+  });
+}
+if (forwardButtonVisibilityExperimentEnabled()) {
+  M0FeatureHost.openForwardButtonVisibility().catch((error: unknown) => {
+    console.error(
+      "[ForwardButtonVisibility] FeatureHost startup failed",
+      error,
+    );
+  });
+}
+if (backButtonVisibilityExperimentEnabled()) {
+  M0FeatureHost.openBackButtonVisibility().catch((error: unknown) => {
+    console.error("[BackButtonVisibility] FeatureHost startup failed", error);
+  });
+}
 ActorManagerParent.addJSWindowActors(JS_WINDOW_ACTORS);

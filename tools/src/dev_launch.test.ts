@@ -1231,11 +1231,12 @@ Deno.test("native detached browser output goes to a null sink rather than the sh
   assertEquals(nativeDevLogTarget("windows"), "NUL");
   assertEquals(nativeDevLogTarget("linux"), "/dev/null");
   const sentinel = "NATIVE_LOG_SECRET_SENTINEL";
-  await Deno.writeTextFile(nativeDevLogTarget(Deno.build.os), sentinel);
+  const target = nativeDevLogTarget(Deno.build.os);
+  // The Windows shell accepts NUL; file APIs need the device namespace.
+  const device = Deno.build.os === "windows" ? "\\\\.\\" + target : target;
+  await Deno.writeTextFile(device, sentinel);
   assertEquals(
-    (await Deno.readTextFile(nativeDevLogTarget(Deno.build.os))).includes(
-      sentinel,
-    ),
+    (await Deno.readTextFile(device)).includes(sentinel),
     false,
   );
   const source = await Deno.readTextFile(

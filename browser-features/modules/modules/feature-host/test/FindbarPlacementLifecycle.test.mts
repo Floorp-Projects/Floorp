@@ -1,0 +1,645 @@
+// SPDX-License-Identifier: MPL-2.0
+// @colocated-env browser
+
+import {
+  assert,
+  assertEquals,
+  assertThrows,
+  runTests,
+} from "../../../../chrome/test/utils/test_harness.ts";
+import type { FindbarPlacement } from "../FindbarPlacement.sys.mts";
+import { signFeaturePackage } from "../package/FeaturePackageVerifier.ts";
+import {
+  authorizationFor,
+  createSigningAuthority,
+  removeTestRoots,
+  signedModule,
+  testId,
+} from "./M3cSignedExecutionAcceptance.test.mts";
+
+const { createFeatureHostForTests, m0PayloadEvaluationsForTests } = ChromeUtils
+  .importESModule(
+    "resource://noraneko/modules/feature-host/FeatureHost.sys.mjs",
+  ) as typeof import("../FeatureHost.sys.mts");
+const {
+  FINDBAR_PLACEMENT_DEFINITION,
+  observeFindbarPlacement,
+  publishFindbarPlacement,
+} = ChromeUtils
+  .importESModule(
+    "resource://noraneko/modules/feature-host/FindbarPlacement.sys.mjs",
+  ) as typeof import("../FindbarPlacement.sys.mts");
+const { BrowserWindowTracker } = ChromeUtils.importESModule(
+  "resource:///modules/BrowserWindowTracker.sys.mjs",
+);
+const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
+  "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+);
+const { setTimeout } = ChromeUtils.importESModule(
+  "resource://gre/modules/Timer.sys.mjs",
+);
+
+async function openWindow(privateBrowsing: boolean): Promise<Window> {
+  const args = Cc["@mozilla.org/supports-string;1"].createInstance(
+    Ci.nsISupportsString,
+  );
+  args.data = "about:blank";
+  const win = BrowserWindowTracker.openWindow({
+    args,
+    features: "width=640,height=480",
+    remote: true,
+    fission: true,
+    private: privateBrowsing,
+  }) as Window & { gBrowserInit?: { delayedStartupFinished: boolean } };
+  const deadline = Date.now() + 15_000;
+  try {
+    while (!win.gBrowserInit?.delayedStartupFinished) {
+      if (win.closed || Date.now() >= deadline) {
+        throw new Error("findbar test window startup failed");
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    }
+    assertEquals(
+      PrivateBrowsingUtils.isWindowPrivate(win),
+      privateBrowsing,
+      "browser privacy mode",
+    );
+    return win;
+  } catch (error) {
+    win.close();
+    throw error;
+  }
+}
+
+function checkObserverFailure(
+  win: Window,
+  values: (FindbarPlacement | null)[],
+): void {
+  const unsubscribe = observeFindbarPlacement(win, (placement) => {
+    if (placement === "top") throw new Error("injected observer failure");
+  });
+  try {
+    assertThrows(
+      () => publishFindbarPlacement(win, "top"),
+      "failed observer rejects publication",
+    );
+    assertEquals(
+      values.at(-1),
+      null,
+      "observer failure clears the published value",
+    );
+  } finally {
+    unsubscribe();
+  }
+  const release = publishFindbarPlacement(win, "browser-default");
+  try {
+    assertThrows(
+      () => publishFindbarPlacement(win, "top"),
+      "duplicate publication rejects",
+    );
+    assertEquals(
+      values.at(-1),
+      "browser-default",
+      "the first publisher retains ownership",
+    );
+  } finally {
+    release();
+  }
+  const releaseNext = publishFindbarPlacement(win, "top");
+  try {
+    release();
+    assertEquals(
+      values.at(-1),
+      "top",
+      "a stale release preserves the new owner",
+    );
+  } finally {
+    releaseNext();
+  }
+  assertEquals(
+    values.at(-1),
+    null,
+    "releasing the current owner clears placement",
+  );
+}
+
+async function testPlacementLifecycle(): Promise<void> {
+  const normal = await openWindow(false);
+  let privateWindow: Window | undefined;
+  let stopNormal: (() => void) | undefined;
+  let stopPrivate: (() => void) | undefined;
+  let session:
+    | Awaited<ReturnType<typeof createFeatureHostForTests>>
+    | undefined;
+  let reopened: typeof session;
+  try {
+    privateWindow = await openWindow(true);
+    const values: (FindbarPlacement | null)[] = [];
+    const privateValues: (FindbarPlacement | null)[] = [];
+    stopNormal = observeFindbarPlacement(
+      normal,
+      (placement) => values.push(placement),
+    );
+    stopPrivate = observeFindbarPlacement(
+      privateWindow,
+      (placement) => privateValues.push(placement),
+    );
+    assertEquals(
+      values.at(-1),
+      null,
+      "unowned window starts without a placement",
+    );
+    checkObserverFailure(normal, values);
+    session = await createFeatureHostForTests(
+      FINDBAR_PLACEMENT_DEFINITION,
+      true,
+      undefined,
+      false,
+      {
+        onlyWindowsForTests: [normal, privateWindow],
+      },
+    );
+    let host = session.host;
+    assertEquals(
+      host.diagnostics.selectedVersion,
+      "v1",
+      "fresh profile selects v1",
+    );
+    assertEquals(values.at(-1), "top", "v1 publishes top in the normal window");
+
+    const updated = await host.update(
+      "findbar-update",
+      host.diagnostics.stateRevision,
+      "v2",
+    );
+    assertEquals(updated.status, "succeeded", "update succeeds");
+    assertEquals(
+      values.at(-1),
+      "browser-default",
+      "v2 restores browser placement",
+    );
+    const rolledBack = await host.rollback(
+      "findbar-rollback",
+      host.diagnostics.stateRevision,
+    );
+    assertEquals(rolledBack.status, "succeeded", "rollback succeeds");
+    assertEquals(values.at(-1), "top", "rollback restores v1 placement");
+    const disabled = await host.disable(
+      "findbar-disable",
+      host.diagnostics.stateRevision,
+    );
+    assertEquals(disabled.status, "succeeded", "disable succeeds");
+    assertEquals(values.at(-1), null, "disable releases the placement");
+    const stopped = await session.shutdownForRestartForTests();
+    assert(
+      !stopped.timedOut && !stopped.errors.length,
+      "disabled host stops cleanly",
+    );
+    const beforeReopen = values.length;
+    reopened = await createFeatureHostForTests(
+      FINDBAR_PLACEMENT_DEFINITION,
+      true,
+      session.root,
+      true,
+      { onlyWindowsForTests: [normal, privateWindow] },
+    );
+    host = reopened.host;
+    assertEquals(
+      host.diagnostics.selectedVersion,
+      "v1",
+      "reopen retains the rollback selection",
+    );
+    assertEquals(
+      host.diagnostics.desiredEnabled,
+      false,
+      "reopen preserves disabled intent over the catalog default",
+    );
+    assertEquals(
+      values.length,
+      beforeReopen,
+      "reopening a disabled feature never publishes",
+    );
+    const enabled = await host.enable(
+      "findbar-enable",
+      host.diagnostics.stateRevision,
+    );
+    assertEquals(enabled.status, "succeeded", "re-enable succeeds");
+    assertEquals(values.at(-1), "top", "re-enable publishes v1");
+
+    const beforeFailure = values.length;
+    reopened.failWindowAttachForTests("*");
+    const failed = await host.update(
+      "findbar-failure",
+      host.diagnostics.stateRevision,
+      "v2",
+    );
+    assertEquals(
+      failed.status,
+      "failed_restored",
+      "failed candidate restores the healthy version",
+    );
+    assert(
+      !values.slice(beforeFailure).includes("browser-default"),
+      "a failed candidate never publishes",
+    );
+    assertEquals(values.at(-1), "top", "recovery restores top placement");
+    assertEquals(
+      privateValues.length,
+      1,
+      "private window receives no transitions",
+    );
+    assertEquals(
+      privateValues[0],
+      null,
+      "private window retains legacy placement",
+    );
+  } finally {
+    try {
+      for (const opened of [reopened, session]) {
+        if (!opened) continue;
+        const report = await opened.cleanup();
+        assert(
+          !report.timedOut && !report.errors.length,
+          "host cleanup succeeds",
+        );
+      }
+    } finally {
+      stopPrivate?.();
+      stopNormal?.();
+      privateWindow?.close();
+      normal.close();
+    }
+  }
+}
+
+async function testSignedPlacementLifecycle(): Promise<void> {
+  const window = BrowserWindowTracker.getTopWindow({ private: false }) as
+    | Window
+    | null;
+  assert(
+    window && !window.closed,
+    "signed regression has a normal runner window",
+  );
+  const { featureId, fixtures } = FINDBAR_PLACEMENT_DEFINITION;
+  const authority = await createSigningAuthority();
+  const auth = authorizationFor(authority, featureId);
+  const id = testId();
+  const host = await signedModule.createSignedFeatureHostForTests(
+    id,
+    featureId,
+    true,
+    {
+      ...auth,
+      policy: {
+        ...auth.policy,
+        allowedCapabilities: fixtures.v1.compatibility.capabilities,
+      },
+    },
+  );
+  const values: (FindbarPlacement | null)[] = [];
+  let unsubscribe: (() => void) | undefined;
+  const lateValues: (FindbarPlacement | null)[] = [];
+  let lateWindow: Window | undefined;
+  let unsubscribeLate: (() => void) | undefined;
+  try {
+    unsubscribe = observeFindbarPlacement(
+      window,
+      (value) => values.push(value),
+    );
+    const stage = async (version: "v1" | "v2", releaseSequence: number) => {
+      const fixture = fixtures[version];
+      const signed = await signFeaturePackage(
+        {
+          featureId,
+          version,
+          releaseSequence,
+          compatibility: fixture.compatibility,
+        },
+        fixture.source,
+        authority.keyId,
+        authority.keyPair.privateKey,
+      );
+      const staged = await host.stage(signed);
+      assertEquals(
+        staged.sourceSha256,
+        fixture.digest,
+        "the signed package uses the pinned source",
+      );
+      return staged.packageSha256;
+    };
+    const revision = () => {
+      const value = host.diagnostics().revision;
+      assert(typeof value === "number", "signed host reports its revision");
+      return value;
+    };
+    const first = await stage("v1", 1);
+    const installed = await host.install(
+      "findbar-signed-install",
+      revision(),
+      first,
+    );
+    assertEquals(installed.status, "succeeded", "signed v1 installs");
+    assertEquals(values.at(-1), null, "install is inert until enable");
+    const enabled = await host.enable("findbar-signed-enable", revision());
+    assertEquals(enabled.status, "succeeded", "signed v1 enables");
+    assertEquals(values.at(-1), "top", "signed v1 moves findbar to the top");
+    const second = await stage("v2", 2);
+    const updated = await host.update(
+      "findbar-signed-update",
+      revision(),
+      second,
+    );
+    assertEquals(updated.status, "succeeded", "signed v2 updates");
+    assertEquals(
+      values.at(-1),
+      "browser-default",
+      "signed v2 restores browser placement",
+    );
+    lateWindow = await openWindow(false);
+    unsubscribeLate = observeFindbarPlacement(
+      lateWindow,
+      (value) => lateValues.push(value),
+    );
+    const deadline = Date.now() + 10_000;
+    while (lateValues.at(-1) !== "browser-default" && Date.now() < deadline) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    }
+    assertEquals(
+      lateValues.at(-1),
+      "browser-default",
+      "late window receives the selected v2",
+    );
+    assert(
+      !lateValues.includes("top"),
+      "late window never receives obsolete v1",
+    );
+    const rolledBack = await host.rollback(
+      "findbar-signed-rollback",
+      revision(),
+    );
+    assertEquals(rolledBack.status, "succeeded", "signed update rolls back");
+    assertEquals(
+      host.diagnostics().selectedPackageSha256,
+      first,
+      "rollback selects the signed v1 envelope",
+    );
+    assertEquals(
+      values.at(-1),
+      "top",
+      "signed rollback restores top placement",
+    );
+    assertEquals(
+      lateValues.at(-1),
+      "top",
+      "rollback updates the late window too",
+    );
+  } finally {
+    try {
+      await host.close();
+      assert(
+        host.cleanupDiagnosticsForTests().proven,
+        "signed host releases its window scopes",
+      );
+      await removeTestRoots(id);
+      assertEquals(values.at(-1), null, "signed close releases the placement");
+      if (unsubscribeLate) {
+        assertEquals(
+          lateValues.at(-1),
+          null,
+          "signed close releases the late window",
+        );
+      }
+    } finally {
+      unsubscribeLate?.();
+      lateWindow?.close();
+      unsubscribe?.();
+    }
+  }
+}
+
+async function testPartialWindowPublication(): Promise<void> {
+  const windows: Window[] = [];
+  const histories = new Map<Window, (FindbarPlacement | null)[]>();
+  const unsubscribe: (() => void)[] = [];
+  let candidateWindows = 0;
+  let session:
+    | Awaited<ReturnType<typeof createFeatureHostForTests>>
+    | undefined;
+  try {
+    windows.push(await openWindow(false));
+    windows.push(await openWindow(false));
+    for (const win of windows) {
+      const values: (FindbarPlacement | null)[] = [];
+      histories.set(win, values);
+      unsubscribe.push(observeFindbarPlacement(win, (placement) => {
+        values.push(placement);
+        if (placement === "browser-default" && ++candidateWindows === 2) {
+          throw new Error("second window rejected the candidate placement");
+        }
+      }));
+    }
+    session = await createFeatureHostForTests(
+      FINDBAR_PLACEMENT_DEFINITION,
+      true,
+      undefined,
+      false,
+      { onlyWindowsForTests: windows },
+    );
+    for (const values of histories.values()) {
+      assertEquals(
+        values.at(-1),
+        "top",
+        "v1 owns each window before the update",
+      );
+    }
+
+    const host = session.host;
+    const result = await host.update(
+      "partial-findbar-update",
+      host.diagnostics.stateRevision,
+      "v2",
+    );
+    assertEquals(
+      candidateWindows,
+      2,
+      "the failure follows a successful publication in another window",
+    );
+    assertEquals(
+      result.status,
+      "failed_quarantined",
+      "failure after the commit quarantines the update",
+    );
+    assertEquals(
+      host.diagnostics.lastOutcome?.status,
+      result.status,
+      "the journal records the failed publication",
+    );
+    assert(
+      host.diagnostics.blockedReason,
+      "the failed publication blocks further operations",
+    );
+    for (const [win, values] of histories) {
+      assert(
+        values.includes("browser-default"),
+        "each window saw the candidate",
+      );
+      assertEquals(
+        values.at(-1),
+        null,
+        "cleanup removes the candidate from each window",
+      );
+      const release = publishFindbarPlacement(win, "top");
+      try {
+        assertEquals(values.at(-1), "top", "each window accepts a new owner");
+      } finally {
+        release();
+      }
+    }
+  } finally {
+    try {
+      await session?.cleanup();
+    } finally {
+      for (const stop of unsubscribe) stop();
+      for (const win of windows) win.close();
+    }
+  }
+}
+
+async function testCorruptJournalReopen(): Promise<void> {
+  const normal = await openWindow(false);
+  const options = { onlyWindowsForTests: [normal] };
+  const values: (FindbarPlacement | null)[] = [];
+  let unsubscribe: (() => void) | undefined;
+  let session:
+    | Awaited<ReturnType<typeof createFeatureHostForTests>>
+    | undefined;
+  let reopened: typeof session;
+  try {
+    unsubscribe = observeFindbarPlacement(
+      normal,
+      (value) => values.push(value),
+    );
+    session = await createFeatureHostForTests(
+      FINDBAR_PLACEMENT_DEFINITION,
+      true,
+      undefined,
+      false,
+      options,
+    );
+    assertEquals(values.at(-1), "top", "the healthy host owns the test window");
+    const stopped = await session.shutdownForRestartForTests();
+    assert(!stopped.timedOut && !stopped.errors.length, "healthy host stops");
+    assertEquals(values.at(-1), null, "shutdown releases placement");
+
+    const journal = PathUtils.join(session.root, "state.json");
+    const record = await IOUtils.readJSON(journal) as Record<string, unknown>;
+    const { featureId, fixtures } = FINDBAR_PLACEMENT_DEFINITION;
+    assertEquals(record.featureId, featureId, "persisted findbar journal");
+    assertEquals(record.selectedDigest, fixtures.v1.digest, "persisted v1");
+    // Keep the real journal intact except for the selected version/digest pair.
+    const corrupt = JSON.stringify({
+      ...record,
+      selectedDigest: fixtures.v2.digest,
+    });
+    await IOUtils.write(journal, new TextEncoder().encode(corrupt));
+    const evaluations = m0PayloadEvaluationsForTests();
+    const publications = values.length;
+    let error = "";
+    try {
+      reopened = await createFeatureHostForTests(
+        FINDBAR_PLACEMENT_DEFINITION,
+        true,
+        session.root,
+        true,
+        options,
+      );
+    } catch (cause) {
+      error = String(cause);
+    }
+    assert(
+      error.includes("invalid M0 state record"),
+      "reopen rejects the mismatched digest",
+    );
+    assertEquals(
+      m0PayloadEvaluationsForTests(),
+      evaluations,
+      "rejection evaluates no package",
+    );
+    assertEquals(
+      values.length,
+      publications,
+      "rejection never publishes a placement",
+    );
+    assertEquals(
+      new TextDecoder().decode(await IOUtils.read(journal)),
+      corrupt,
+      "reopen preserves the corrupt evidence",
+    );
+    const release = publishFindbarPlacement(normal, "browser-default");
+    try {
+      assertEquals(
+        values.at(-1),
+        "browser-default",
+        "the window is available to a new owner",
+      );
+    } finally {
+      release();
+    }
+  } finally {
+    try {
+      await reopened?.cleanup();
+      await session?.cleanup();
+    } finally {
+      unsubscribe?.();
+      normal.close();
+    }
+  }
+}
+
+async function testWrongOwner(): Promise<void> {
+  let message = "";
+  let session:
+    | Awaited<ReturnType<typeof createFeatureHostForTests>>
+    | undefined;
+  try {
+    session = await createFeatureHostForTests(
+      { ...FINDBAR_PLACEMENT_DEFINITION, featureId: "unrelated-feature" },
+      true,
+      undefined,
+      false,
+      { excludeWindowsForTests: true },
+    );
+  } catch (error) {
+    message = String(error);
+  } finally {
+    await session?.cleanup();
+  }
+  assert(
+    message.includes("invalid feature compatibility metadata"),
+    "another feature cannot claim findbar placement",
+  );
+}
+
+await runTests("FindbarPlacementLifecycle.test.mts", [
+  {
+    name: "signed packages update and roll back live findbar placement",
+    fn: testSignedPlacementLifecycle,
+  },
+  {
+    name: "pinned placement lifecycle owns only eligible windows",
+    fn: testPlacementLifecycle,
+  },
+  {
+    name: "corrupt findbar journal prevents evaluation and window ownership",
+    fn: testCorruptJournalReopen,
+  },
+  {
+    name:
+      "partial findbar publication releases both windows and quarantines the failing update",
+    fn: testPartialWindowPublication,
+  },
+  {
+    name: "findbar capability is reserved for its feature",
+    fn: testWrongOwner,
+  },
+]);

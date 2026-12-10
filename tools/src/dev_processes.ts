@@ -34,6 +34,7 @@ export async function listDevProcesses(
   pid?: number,
   signal?: AbortSignal,
   timeoutMs = 5000,
+  { unicodeArguments = false }: { unicodeArguments?: boolean } = {},
 ): Promise<DevProcessInfo[]> {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
     throw new TypeError("Invalid process inventory timeout");
@@ -47,7 +48,7 @@ export async function listDevProcesses(
     timeoutMs,
   );
   try {
-    return await captureDevProcesses(pid, controller.signal);
+    return await captureDevProcesses(pid, controller.signal, unicodeArguments);
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", abort);
@@ -70,6 +71,7 @@ export async function devProcessExitConfirmed(
 async function captureDevProcesses(
   pid: number | undefined,
   signal: AbortSignal,
+  unicodeArguments: boolean,
 ): Promise<DevProcessInfo[]> {
   signal.throwIfAborted();
   if (PLATFORM === "windows") {
@@ -114,6 +116,10 @@ async function captureDevProcesses(
   }
   // An all-process snapshot also handles a requested PID that exited before ps.
   const selector = ["-axww"];
+  // QA profiles may have non-ASCII paths. Keep ps dates stable for PID identity.
+  const psEnv = PLATFORM === "darwin" && unicodeArguments
+    ? { LC_ALL: "", LANG: "C", LC_CTYPE: "UTF-8", LC_TIME: "C" }
+    : undefined;
   const output = await commandOutput(
     "ps",
     [
@@ -123,12 +129,14 @@ async function captureDevProcesses(
     ],
     undefined,
     signal,
+    psEnv,
   );
   const names = await commandOutput(
     "ps",
     [...selector, "-o", "pid=,comm="],
     undefined,
     signal,
+    psEnv,
   );
   const byPid = new Map(
     names.split("\n").flatMap((line) => {

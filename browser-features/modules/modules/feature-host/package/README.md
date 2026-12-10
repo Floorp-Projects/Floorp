@@ -85,6 +85,13 @@ deno run -A tools/feature-package.ts verify \
   --package feature-package.json --policy local-policy.json
 ```
 
+For the HUB menu, pass `browser-features/packages/hub-panel-menu/v1.js.txt`
+or `v2.js.txt` as `--source`. Each file contains the exact classic JavaScript
+bytes used by the pinned catalog and the signed menu tests. Keep existing
+versions byte-for-byte intact so profiles can still verify and roll them back.
+The package registers the `open-hub` command. The browser owns the destination,
+window eligibility checks, and tab creation.
+
 The authoring metadata JSON contains exactly `featureId`, `version`,
 `releaseSequence`, and `compatibility`. The local policy JSON contains the exact
 trusted policy fields described above. `pack` writes only a newly created output
@@ -112,11 +119,13 @@ bounded-reads and re-verifies the final file. `read` re-verifies on every call
 against that call's detached current-policy snapshot; cached results and package
 files do not grant trust.
 
-Each feature cache is limited to 32 envelopes and 1 MiB per envelope. New
-packages are rejected when the bounded incremental directory scan finds an
-unknown entry, unsafe file type, or exhausted capacity. The cache never evicts,
-executes source, modifies FeatureHost catalogs or journals, or persists policy
-or trust.
+Each feature cache is limited to 32 envelopes and 1 MiB per envelope. The
+bounded directory scan rejects unknown entries and unsafe file types. At
+capacity, a caller supplying the complete retained digest set can reclaim one
+unreferenced envelope that re-verifies under the current policy. The signed test
+host retains its entire catalog, including persisted and currently staged
+entries. Unverifiable envelopes remain on disk. The cache never executes source,
+modifies FeatureHost catalogs or journals, or persists policy or trust.
 
 Each root has one in-process owner reserved before initialization. Opening,
 open, and closing roots reject duplicate owners. The cache admits at most 16

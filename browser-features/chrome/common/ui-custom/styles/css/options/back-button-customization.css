@@ -1,0 +1,7 @@
+/* CustomizeMode sets an empty boolean attribute while arranging the toolbar. */
+:root[customizing=""] #back-button[disabled="true"] {
+  opacity: revert !important;
+  margin-left: 0 !important;
+  pointer-events: revert;
+  transition: revert !important;
+}

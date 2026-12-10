@@ -6,7 +6,7 @@ import type {
   FeaturePackageAuthoringMetadata,
   FeaturePackagePolicy,
 } from "../../browser-features/modules/modules/feature-host/package/types.ts";
-import { HUB_PANEL_MENU_FIXTURES } from "../../browser-features/modules/modules/feature-host/HubPanelMenuFixtures.sys.mts";
+import { HUB_PANEL_MENU_DEFINITION } from "../../browser-features/packages/hub-panel-menu/catalog.ts";
 import { startM3dPackageHttpsFixture } from "./m3d_package_https_fixture.ts";
 import type { M3dPackageHttpsFixture } from "./m3d_package_https_fixture.types.ts";
 import type {
@@ -16,7 +16,7 @@ import type {
 import { runHubPanelMenuM3eOwnedCommand } from "./hub_panel_menu_m3e_process.ts";
 
 const KEY_ID = "hub-panel-menu-m3e-ephemeral";
-const FEATURE_ID = "hub-panel-menu";
+const { featureId, fixtures: menuFixtures } = HUB_PANEL_MENU_DEFINITION;
 
 function base64Url(bytes: Uint8Array): string {
   let binary = "";
@@ -52,7 +52,7 @@ export async function createHubPanelMenuM3eFixtureBundle(
     await crypto.subtle.exportKey("raw", keyPair.publicKey),
   );
   const policy: FeaturePackagePolicy = {
-    featureId: FEATURE_ID,
+    featureId,
     hostSchema: binding.hostSchema,
     hostBuildId: binding.hostBuildId,
     runtimeBuildId: binding.runtimeBuildId,
@@ -61,14 +61,14 @@ export async function createHubPanelMenuM3eFixtureBundle(
     trustedKeys: [{ keyId: KEY_ID, publicKey: base64Url(publicKey) }],
   };
   const fixtures = [
-    { fixture: HUB_PANEL_MENU_FIXTURES["hub-menu-v1"], sequence: 1 },
-    { fixture: HUB_PANEL_MENU_FIXTURES["hub-menu-v2"], sequence: 2 },
-    { fixture: HUB_PANEL_MENU_FIXTURES["hub-menu-broken"], sequence: 3 },
+    { fixture: menuFixtures["hub-menu-v1"], sequence: 1 },
+    { fixture: menuFixtures["hub-menu-v2"], sequence: 2 },
+    { fixture: menuFixtures["hub-menu-broken"], sequence: 3 },
   ] as const;
   const packages: Record<string, HubPanelMenuM3eSignedPackage> = {};
   for (const { fixture, sequence } of fixtures) {
     const metadata: FeaturePackageAuthoringMetadata = {
-      featureId: FEATURE_ID,
+      featureId,
       version: fixture.version,
       releaseSequence: sequence,
       compatibility: {

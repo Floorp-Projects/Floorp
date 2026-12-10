@@ -1,3 +1,4 @@
+import { resolve } from "@std/path";
 import {
   assertOwnedBrowserRoot,
   assertOwnedMarionetteListener,
@@ -33,6 +34,8 @@ async function assertRejects(
   throw new Error(message);
 }
 
+const ownedProfile = resolve("private", "profile");
+
 function identity(
   pid: number,
   sessionId: number,
@@ -45,7 +48,7 @@ function identity(
     sessionId,
     startTimeTicks,
     executable: "/usr/bin/floorp-bin",
-    commandLine: ["/usr/bin/floorp-bin", "--profile", "/private/profile"],
+    commandLine: ["/usr/bin/floorp-bin", "--profile", ownedProfile],
   };
 }
 
@@ -100,7 +103,7 @@ Deno.test("owned browser validation fails closed on reuse or profile mismatch", 
     expected,
     expected,
     "/usr/bin/floorp-bin",
-    "/private/profile",
+    ownedProfile,
   );
   for (
     const current of [
@@ -119,7 +122,7 @@ Deno.test("owned browser validation fails closed on reuse or profile mismatch", 
         expected,
         current,
         "/usr/bin/floorp-bin",
-        "/private/profile",
+        ownedProfile,
       );
     } catch {
       rejected = true;
@@ -170,7 +173,7 @@ Deno.test("owned kill emits no signal after PID reuse or identity mismatch", asy
       () =>
         signalVerifiedOwnedProcessTree({
           root,
-          profilePath: "/private/profile",
+          profilePath: ownedProfile,
           previouslyOwned: previouslyOwned as LinuxProcessIdentity[],
           dependencies: {
             listProcesses: () => Promise.resolve([...current]),
@@ -191,7 +194,7 @@ Deno.test("owned kill tolerates a verified child exiting before SIGKILL", async 
   const signals: number[] = [];
   const killed = await signalVerifiedOwnedProcessTree({
     root,
-    profilePath: "/private/profile",
+    profilePath: ownedProfile,
     previouslyOwned: [root, child],
     dependencies: {
       listProcesses: () => Promise.resolve([root, child]),

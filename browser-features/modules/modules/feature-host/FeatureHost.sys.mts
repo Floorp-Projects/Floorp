@@ -2,7 +2,35 @@
 
 import { M0_FIXTURES } from "./M0Fixtures.sys.mts";
 import { HUB_FIXTURES } from "./HubFixtures.sys.mts";
-import { HUB_PANEL_MENU_FIXTURES } from "./HubPanelMenuFixtures.sys.mts";
+import { HUB_PANEL_MENU_DEFINITION as hubPanelMenuDefinition } from "../../../packages/hub-panel-menu/catalog.ts";
+import { FINDBAR_PLACEMENT_DEFINITION as findbarPlacementDefinition } from "../../../packages/findbar-placement/catalog.ts";
+import { FINDBAR_PLACEMENT_FEATURE_ID } from "../../../packages/findbar-placement/identity.ts";
+import { MULTIROW_NEWTAB_DEFINITION as multirowNewtabDefinition } from "../../../packages/multirow-newtab-placement/catalog.ts";
+import { MULTIROW_NEWTAB_FEATURE_ID } from "../../../packages/multirow-newtab-placement/identity.ts";
+import { FORWARD_BUTTON_VISIBILITY_DEFINITION as forwardButtonDefinition } from "../../../packages/forward-button-visibility/catalog.ts";
+import { FORWARD_BUTTON_VISIBILITY_FEATURE_ID } from "../../../packages/forward-button-visibility/identity.ts";
+import { BACK_BUTTON_VISIBILITY_DEFINITION as backButtonDefinition } from "../../../packages/back-button-visibility/catalog.ts";
+import { BACK_BUTTON_VISIBILITY_FEATURE_ID } from "../../../packages/back-button-visibility/identity.ts";
+import {
+  findbarPlacementExperimentEnabled,
+  isFindbarPlacement,
+  publishFindbarPlacement,
+} from "./FindbarPlacement.sys.mts";
+import {
+  isMultirowNewtabPlacement,
+  multirowNewtabPlacementExperimentEnabled,
+  publishMultirowNewtabPlacement,
+} from "./MultirowNewtabPlacement.sys.mts";
+import {
+  forwardButtonVisibilityExperimentEnabled,
+  isForwardButtonVisibility,
+  publishForwardButtonVisibility,
+} from "./ForwardButtonVisibility.sys.mts";
+import {
+  backButtonVisibilityExperimentEnabled,
+  isBackButtonVisibility,
+  publishBackButtonVisibility,
+} from "./BackButtonVisibility.sys.mts";
 import {
   type AppMenuGenerationLease,
   type AppMenuHostClaim,
@@ -48,10 +76,70 @@ import {
 
 const M0_FEATURE_ID = "experimental-local-sample";
 const HOST_BUILD_ID = "m0-schema-2";
+
+function windowPlacementCapability<P extends string>(
+  name: string,
+  isPlacement: (value: unknown) => value is P,
+  publish: (window: Window, placement: P) => () => void,
+  field: "placement" | "visibility" = "placement",
+) {
+  return {
+    label: `${name} ${field}`,
+    field,
+    publisher(value: unknown) {
+      if (!isPlacement(value)) {
+        throw new Error(`invalid ${name} ${field} registration`);
+      }
+      return (window: Window) => publish(window, value);
+    },
+  };
+}
+
+// Each feature can register only its own enum on its own window registry.
+const PLACEMENT_CAPABILITIES = new Map<
+  string,
+  ReturnType<typeof windowPlacementCapability>
+>([
+  [
+    FINDBAR_PLACEMENT_FEATURE_ID,
+    windowPlacementCapability(
+      "findbar",
+      isFindbarPlacement,
+      publishFindbarPlacement,
+    ),
+  ],
+  [
+    MULTIROW_NEWTAB_FEATURE_ID,
+    windowPlacementCapability(
+      "multirow newtab",
+      isMultirowNewtabPlacement,
+      publishMultirowNewtabPlacement,
+    ),
+  ],
+  [
+    FORWARD_BUTTON_VISIBILITY_FEATURE_ID,
+    windowPlacementCapability(
+      "forward button",
+      isForwardButtonVisibility,
+      publishForwardButtonVisibility,
+      "visibility",
+    ),
+  ],
+  [
+    BACK_BUTTON_VISIBILITY_FEATURE_ID,
+    windowPlacementCapability(
+      "back button",
+      isBackButtonVisibility,
+      publishBackButtonVisibility,
+      "visibility",
+    ),
+  ],
+]);
 const HOST_CAPABILITIES = new Set([
   "window-marker",
   "hub-pages",
   "app-menu",
+  ...PLACEMENT_CAPABILITIES.keys(),
 ]);
 const ROOT = PathUtils.join(PathUtils.profileDir, "floorp-hotfix-m0");
 const HUB_PANEL_MENU_ROOT = PathUtils.join(
@@ -674,9 +762,10 @@ function snapshotFeatureDefinition(input: unknown): FeatureDefinition {
       !hasExactKeys(input, ["featureId", "fixtures", "initialState"]))
   ) throw new Error("invalid feature definition");
   const value = input as Partial<FeatureDefinition>;
+  const featureId = value.featureId;
   if (
-    typeof value.featureId !== "string" ||
-    !isHubIdentifier(value.featureId) ||
+    typeof featureId !== "string" ||
+    !isHubIdentifier(featureId) ||
     typeof value.fixtures !== "object" || value.fixtures === null ||
     Array.isArray(value.fixtures)
   ) throw new Error("invalid feature definition");
@@ -722,12 +811,8 @@ function snapshotFeatureDefinition(input: unknown): FeatureDefinition {
       capabilities.length > HOST_CAPABILITIES.size ||
       !capabilities.every((capability) =>
         typeof capability === "string" &&
-        HOST_CAPABILITIES.has(capability)
-      ) || new Set(capabilities).size !== capabilities.length ||
-      (capabilities.includes("app-menu") &&
-        value.featureId !== HUB_PANEL_MENU_FEATURE_ID) ||
-      (value.featureId !== M0_FEATURE_ID &&
-        capabilities.includes("window-marker"))
+        isFeatureCapabilityAllowed(featureId, capability)
+      ) || new Set(capabilities).size !== capabilities.length
     ) throw new Error("invalid feature compatibility metadata");
     const immutableCompatibility = Object.freeze({
       hostSchema: compatibility.hostSchema,
@@ -758,7 +843,7 @@ function snapshotFeatureDefinition(input: unknown): FeatureDefinition {
     });
   }
   return Object.freeze({
-    featureId: value.featureId,
+    featureId,
     fixtures: Object.freeze(fixtures),
     ...(initialState ? { initialState } : {}),
   });
@@ -793,14 +878,49 @@ const M0_FEATURE_DEFINITION = snapshotFeatureDefinition({
 const M0_DEFINITION_FINGERPRINT = featureDefinitionFingerprint(
   M0_FEATURE_DEFINITION,
 );
-const HUB_PANEL_MENU_DEFINITION = snapshotFeatureDefinition({
-  featureId: HUB_PANEL_MENU_FEATURE_ID,
-  fixtures: HUB_PANEL_MENU_FIXTURES,
-  initialState: { version: "hub-menu-v1", enabled: true },
-});
+const HUB_PANEL_MENU_DEFINITION = snapshotFeatureDefinition(
+  hubPanelMenuDefinition,
+);
 const HUB_PANEL_MENU_DEFINITION_FINGERPRINT = featureDefinitionFingerprint(
   HUB_PANEL_MENU_DEFINITION,
 );
+function builtInWindowPolicy(
+  authored: FeatureDefinition,
+  experimentEnabled: () => boolean,
+) {
+  const definition = snapshotFeatureDefinition(authored);
+  return {
+    definition,
+    root: PathUtils.join(
+      PathUtils.profileDir,
+      `floorp-feature-${definition.featureId}`,
+    ),
+    fingerprint: featureDefinitionFingerprint(definition),
+    experimentEnabled,
+  };
+}
+const FINDBAR_POLICY = builtInWindowPolicy(
+  findbarPlacementDefinition,
+  findbarPlacementExperimentEnabled,
+);
+const MULTIROW_POLICY = builtInWindowPolicy(
+  multirowNewtabDefinition,
+  multirowNewtabPlacementExperimentEnabled,
+);
+const FORWARD_POLICY = builtInWindowPolicy(
+  forwardButtonDefinition,
+  forwardButtonVisibilityExperimentEnabled,
+);
+const BACK_POLICY = builtInWindowPolicy(
+  backButtonDefinition,
+  backButtonVisibilityExperimentEnabled,
+);
+const BUILT_IN_WINDOW_POLICIES = [
+  FINDBAR_POLICY,
+  MULTIROW_POLICY,
+  FORWARD_POLICY,
+  BACK_POLICY,
+];
 
 function isFixtureCompatible(
   catalog: M0IdentityCatalog,
@@ -1034,6 +1154,10 @@ export class M0FeatureHost {
   #hubClaim: HubHostClaim | null = null;
   readonly #hubWaitControllers = new Set<AbortController>();
   readonly #markerKeys = new Set<string>();
+  readonly #windowPlacements = new WeakMap<M0ModuleHost, {
+    publish: (window: Window) => () => void;
+    published: WeakSet<Window>;
+  }>();
   readonly #testWritesEnabled: boolean;
   #windowObserverInstalled = false;
   #admissionsOpen = false;
@@ -1122,6 +1246,44 @@ export class M0FeatureHost {
       undefined,
       HUB_PANEL_MENU_DEFINITION,
       "m0",
+    );
+  }
+
+  static async openFindbarPlacement(): Promise<M0FeatureHost> {
+    return await this.#openWindowPolicy(FINDBAR_POLICY);
+  }
+
+  static async openMultirowNewtabPlacement(): Promise<M0FeatureHost> {
+    return await this.#openWindowPolicy(MULTIROW_POLICY);
+  }
+
+  static async openForwardButtonVisibility(): Promise<M0FeatureHost> {
+    return await this.#openWindowPolicy(FORWARD_POLICY);
+  }
+
+  static async openBackButtonVisibility(): Promise<M0FeatureHost> {
+    return await this.#openWindowPolicy(BACK_POLICY);
+  }
+
+  static async #openWindowPolicy(
+    policy: ReturnType<typeof builtInWindowPolicy>,
+  ): Promise<M0FeatureHost> {
+    if (!policy.experimentEnabled()) {
+      throw new Error(
+        `${
+          policy.definition.featureId.replaceAll("-", " ")
+        } requires dev/test opt-in`,
+      );
+    }
+    return await this.#openWithDefinition(
+      policy.root,
+      true,
+      false,
+      false,
+      undefined,
+      undefined,
+      policy.definition,
+      "feature",
     );
   }
 
@@ -1224,7 +1386,10 @@ export class M0FeatureHost {
     const approvedBuiltIn =
       (root === ROOT && definitionFingerprint === M0_DEFINITION_FINGERPRINT) ||
       (root === HUB_PANEL_MENU_ROOT &&
-        definitionFingerprint === HUB_PANEL_MENU_DEFINITION_FINGERPRINT);
+        definitionFingerprint === HUB_PANEL_MENU_DEFINITION_FINGERPRINT) ||
+      BUILT_IN_WINDOW_POLICIES.some((policy) =>
+        root === policy.root && definitionFingerprint === policy.fingerprint
+      );
     const validTestRoot = testRootPrefix === "signed"
       ? signedOptions !== undefined &&
         root === PathUtils.join(
@@ -2516,7 +2681,10 @@ export class M0FeatureHost {
           this.#publishedToken = previousPublishedToken;
           if (previousAdmission && previousPublishedToken) {
             for (const [id, window] of this.#windows) {
-              this.#publishWindowMarker({ id, window }, previousPublishedToken);
+              this.#publishWindowEffects(
+                { id, window },
+                previousPublishedToken,
+              );
             }
             this.#scheduleWindowAdmissions();
           }
@@ -2608,6 +2776,16 @@ export class M0FeatureHost {
     this.#running = runtime;
     try {
       this.#assertGenerationCurrent(operationEpoch, runtime, token);
+      const featureId = this.#definition.featureId;
+      const placementCapability = PLACEMENT_CAPABILITIES.get(featureId);
+      if (
+        placementCapability &&
+        !verifiedFixture.compatibility.capabilities.includes(featureId)
+      ) {
+        throw new Error(
+          `${placementCapability.label} package lacks its capability`,
+        );
+      }
       if (this.#definition.featureId === HUB_PANEL_MENU_FEATURE_ID) {
         if (!verifiedFixture.compatibility.capabilities.includes("app-menu")) {
           throw new Error("HUB menu fixture lacks app-menu capability");
@@ -2671,6 +2849,13 @@ export class M0FeatureHost {
       m0PayloadEvaluations += 1;
       await runtime.start();
       assertNoActivationFailure();
+      if (
+        placementCapability && !this.#windowPlacements.has(runtime)
+      ) {
+        throw new Error(
+          `${placementCapability.label} was not registered during activation`,
+        );
+      }
       const candidateHubLease = this.#hubGenerationLeases.get(runtime);
       if (candidateHubLease) {
         this.#hubRegistry.sealGeneration(candidateHubLease);
@@ -2797,7 +2982,7 @@ export class M0FeatureHost {
       }
       let outcome: Outcome;
       this.#publishedToken = token;
-      for (const entry of windows) this.#publishWindowMarker(entry, token);
+      for (const entry of windows) this.#publishWindowEffects(entry, token);
       if (appMenuLease) this.#appMenuRegistry.enable(appMenuLease);
       try {
         outcome = await this.#terminal(
@@ -3516,7 +3701,7 @@ export class M0FeatureHost {
         ) return false;
       }
       if (this.#publishedToken === token) {
-        this.#publishWindowMarker(entry, token);
+        this.#publishWindowEffects(entry, token);
       }
       return true;
     } catch (error) {
@@ -3544,8 +3729,7 @@ export class M0FeatureHost {
       });
   }
 
-  #publishWindowMarker(entry: WindowEntry, token: string): void {
-    if (this.#definition.featureId !== M0_FEATURE_ID) return;
+  #publishWindowEffects(entry: WindowEntry, token: string): void {
     const runtime = this.#running;
     if (
       !runtime || !this.#isCurrentGeneration(runtime, token) ||
@@ -3554,6 +3738,25 @@ export class M0FeatureHost {
     ) {
       return;
     }
+    const placement = this.#windowPlacements.get(runtime);
+    if (placement) {
+      if (placement.published.has(entry.window)) return;
+      const scope = runtime.scope.child(entry.id);
+      if (scope.revoked || !isEligibleFeatureWindow(entry.window)) return;
+      const release = placement.publish(entry.window);
+      try {
+        scope.register(() => {
+          placement.published.delete(entry.window);
+          release();
+        });
+        placement.published.add(entry.window);
+      } catch (error) {
+        release();
+        throw error;
+      }
+      return;
+    }
+    if (this.#definition.featureId !== M0_FEATURE_ID) return;
     const root = entry.window.document.documentElement;
     const attribute = "data-floorp-hotfix-m0";
     if (root.getAttribute(attribute) === `${token}:staged`) {
@@ -3729,6 +3932,26 @@ export class M0FeatureHost {
       throw new Error("invalid broker request");
     }
     const request = value as Record<string, unknown>;
+    const featureId = this.#definition.featureId;
+    const placementCapability = PLACEMENT_CAPABILITIES.get(featureId);
+    if (placementCapability && request.type === `${featureId}.register`) {
+      if (
+        !candidateCapabilities.includes(featureId) ||
+        !hasExactKeys(request, ["type", placementCapability.field]) ||
+        this.#windowPlacements.has(runtime)
+      ) {
+        throw new Error(
+          `invalid ${placementCapability.label} registration`,
+        );
+      }
+      this.#windowPlacements.set(runtime, {
+        publish: placementCapability.publisher(
+          request[placementCapability.field],
+        ),
+        published: new WeakSet(),
+      });
+      return JSON.stringify({ ok: true });
+    }
     if (request.type === "app-menu.register") {
       if (
         this.#definition.featureId !== HUB_PANEL_MENU_FEATURE_ID ||
@@ -3927,15 +4150,24 @@ export function m0SignedPolicyBindingForTests(): Readonly<{
   });
 }
 
+function isFeatureCapabilityAllowed(
+  featureId: string,
+  capability: string,
+): boolean {
+  if (PLACEMENT_CAPABILITIES.has(featureId)) {
+    return capability === featureId;
+  }
+  if (capability === "app-menu") return featureId === HUB_PANEL_MENU_FEATURE_ID;
+  if (capability === "window-marker") return featureId === M0_FEATURE_ID;
+  return capability === "hub-pages";
+}
+
 export function m0SignedCapabilitiesAllowedForTests(
   featureId: string,
   capabilities: readonly string[],
 ): boolean {
   return capabilities.every((capability) =>
-    HOST_CAPABILITIES.has(capability) &&
-    (capability !== "app-menu" ||
-      featureId === HUB_PANEL_MENU_FEATURE_ID) &&
-    (capability !== "window-marker" || featureId === M0_FEATURE_ID)
+    isFeatureCapabilityAllowed(featureId, capability)
   );
 }
 

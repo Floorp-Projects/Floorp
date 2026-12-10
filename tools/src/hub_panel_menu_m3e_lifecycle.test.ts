@@ -6,8 +6,293 @@ import {
   assertHubPanelMenuM3eLateDelivery,
   assertHubPanelMenuM3eReplacement,
   assertHubPanelMenuM3eSignedState,
+  HubPanelMenuM3eLifecycleFailure,
+  runHubPanelMenuM3eSignedLifecycle,
 } from "./hub_panel_menu_m3e_lifecycle.ts";
+import { bindHubPanelMenuM3eBrowserSandbox } from "./hub_panel_menu_m3e_observations.ts";
+import { createHubPanelMenuM3eFixtureBundle } from "./hub_panel_menu_m3e_fixture.ts";
+import type { MarionetteClient } from "./browser_connector.ts";
+import type { M3dPackageHttpsFixture } from "./m3d_package_https_fixture.types.ts";
 import { HUB_PANEL_MENU_FIXTURES } from "../../browser-features/modules/modules/feature-host/HubPanelMenuFixtures.sys.mts";
+
+Deno.test("real command probe counts the HUB document load once across the default same-document route", async () => {
+  const run = new Function(
+    "getTaskState",
+    "Services",
+    "ChromeUtils",
+    "Components",
+    "waitFor",
+    "delay",
+    `const input = { kind: "lifecycle", action: "command" };
+    const REGISTRY_URI = "registry"; const FEATURE_HOST_URI = "host";
+    return (async () => { ${HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT} })();`,
+  );
+  const home = "about:hub#/overview/home";
+  for (
+    const [mode, expected] of [
+      ["default-route", true],
+      ["no-fragment", true],
+      ["wrong-route", false],
+      ["error-document", false],
+      ["unregistered-document", false],
+      ["wrong-request", false],
+      ["wrong-browser", false],
+      ["same-document-only", false],
+      ["duplicate-load", false],
+      ["disabled-button", false],
+      ["no-command", false],
+      ["private-url", false],
+      ["cleanup-failed", false],
+    ] as const
+  ) {
+    const finalURI = mode === "no-fragment"
+      ? "about:hub"
+      : mode === "wrong-route"
+      ? "about:hub#/other"
+      : home;
+    const tab = {
+      linkedBrowser: {
+        currentURI: { spec: finalURI },
+        browsingContext: {
+          currentWindowGlobal: {
+            documentURI: {
+              spec:
+                mode === "error-document" || mode === "unregistered-document"
+                  ? "about:neterror?e=malformedURI&u=private-marker"
+                  : finalURI,
+            },
+          },
+        },
+        webProgress: { isLoadingDocument: false },
+      },
+    };
+    let opened: (event: { target: typeof tab }) => void;
+    let location: (
+      target: object,
+      progress: { isTopLevel: boolean },
+      request: null,
+      uri: { spec: string },
+      flags: number,
+    ) => void;
+    const browser = {
+      tabs: [tab],
+      selectedTab: tab,
+      tabContainer: {
+        addEventListener(_type: string, callback: typeof opened) {
+          opened = callback;
+        },
+        removeEventListener() {},
+      },
+      addTabsProgressListener(listener: { onLocationChange: typeof location }) {
+        location = listener.onLocationChange;
+      },
+      removeTabsProgressListener() {
+        if (mode === "cleanup-failed") throw new Error("private marker");
+      },
+      addTab(_url: string) {
+        opened({ target: tab });
+        const report = (url: string, flags: number, topLevel = true) =>
+          location(
+            mode === "wrong-browser" ? {} : tab.linkedBrowser,
+            { isTopLevel: topLevel },
+            null,
+            { spec: url },
+            flags,
+          );
+        report("about:hub", 0, false);
+        if (mode !== "same-document-only") report("about:hub", 0);
+        if (mode === "duplicate-load") report("about:hub", 0);
+        if (mode !== "no-fragment") report(finalURI, 1);
+        return tab;
+      },
+    };
+    const focus = { activeWindow: null as object | null };
+    const win = {
+      gBrowser: browser,
+      focus() {
+        focus.activeWindow = win;
+      },
+      document: {
+        getElementById(id: string) {
+          if (id === "appMenu-floorp-hub-button") {
+            return Object.assign(new EventTarget(), {
+              disabled: mode === "disabled-button",
+              click() {
+                if (mode === "no-command") return;
+                this.dispatchEvent(new Event("command"));
+                browser.addTab(
+                  mode === "private-url"
+                    ? "https://private.invalid/path"
+                    : mode === "wrong-request"
+                    ? home
+                    : "about:hub",
+                );
+              },
+            } as { disabled: boolean; click(this: EventTarget): void });
+          }
+          return { state: "open" };
+        },
+      },
+    };
+    const execute = () =>
+      run(
+        () => ({ windows: { initial: win }, hosts: {}, closedHosts: {} }),
+        {
+          focus,
+          io: { newURI: (spec: string) => ({ spec }) },
+          wm: {
+            getEnumerator() {
+              let pending = true;
+              return {
+                hasMoreElements: () => pending,
+                getNext() {
+                  pending = false;
+                  return win;
+                },
+              };
+            },
+          },
+        },
+        { importESModule: () => ({ getSharedAppMenuRegistry: () => ({}) }) },
+        {
+          classes: mode === "unregistered-document" ? {} : {
+            "@mozilla.org/network/protocol/about;1?what=hub": {
+              getService: () => ({
+                getChromeURI: () => ({
+                  scheme: "http",
+                  host: "localhost",
+                  port: 5183,
+                }),
+              }),
+            },
+          },
+          interfaces: {
+            nsIWebProgressListener: { LOCATION_CHANGE_SAME_DOCUMENT: 1 },
+          },
+        },
+        (condition: () => boolean) => {
+          if (!condition()) throw new Error("load missing");
+        },
+        () => {},
+      );
+    if (expected) {
+      assertEquals(await execute(), {
+        passed: true,
+        tabOpens: 1,
+        hubLoads: 1,
+        addTabCalls: 1,
+        selected: true,
+        requestedURI: "about:hub",
+        loadURI: "about:hub",
+        currentURI: finalURI,
+        documentURI: finalURI,
+      });
+    } else {
+      const observed = await execute();
+      assertEquals(observed.passed, false);
+      const checkpoints = {
+        "wrong-route": "wait-for-hub-load",
+        "error-document": "wait-for-hub-load",
+        "unregistered-document": "wait-for-hub-load",
+        "same-document-only": "wait-for-hub-load",
+        "wrong-request": "requested-tab",
+        "wrong-browser": "top-level-load",
+        "duplicate-load": "top-level-load",
+        "disabled-button": "button-ready",
+        "no-command": "wait-for-hub-load",
+        "private-url": "requested-tab",
+        "cleanup-failed": "probe-cleanup",
+      };
+      assertEquals(observed.checkpoint, checkpoints[mode]);
+      if (mode === "cleanup-failed") {
+        assertEquals(observed.cleanupFailed, true);
+      } else {
+        assertEquals(
+          observed.commandEvents,
+          mode === "disabled-button" || mode === "no-command" ? 0 : 1,
+        );
+        assertEquals(observed.commandRole, "initial");
+      }
+      if (mode === "private-url") {
+        assertEquals(observed.requestedURI, "other");
+        assertEquals(
+          JSON.stringify(observed).includes("private.invalid"),
+          false,
+        );
+      }
+      if (mode === "error-document" || mode === "unregistered-document") {
+        assertEquals(observed.documentURI, "about:neterror");
+        assertEquals(observed.netErrorCode, "malformedURI");
+        assertEquals(observed.aboutModule, {
+          registered: mode === "error-document",
+          destination: mode === "error-document"
+            ? { scheme: "http", host: "localhost", port: 5183 }
+            : null,
+        });
+        assertEquals(
+          JSON.stringify(observed).includes("private-marker"),
+          false,
+        );
+      }
+    }
+  }
+});
+
+Deno.test("signed enable retains its failing checkpoint and completed observations in the case error", async () => {
+  const bundle = await createHubPanelMenuM3eFixtureBundle({
+    hostSchema: 2,
+    hostBuildId: "m0-schema-2",
+    runtimeBuildId: "20261112140843",
+    capabilities: ["app-menu"],
+  });
+  const testId = crypto.randomUUID();
+  for (
+    const [checkpoint, responses] of [
+      ["before-enable-snapshot", [null]],
+      ["enable-operation", [{ diagnostics: { revision: 2 } }, null]],
+      ["enable-outcome", [{ diagnostics: { revision: 2 } }, {
+        request: {},
+        status: "failed",
+      }]],
+    ] as const
+  ) {
+    let index = 0;
+    const client = {
+      sendWithTimeout() {
+        return Promise.resolve({ value: responses[index++] });
+      },
+    } as unknown as MarionetteClient;
+    bindHubPanelMenuM3eBrowserSandbox(client, testId, "C");
+    const failure = await assertRejects(
+      () =>
+        runHubPanelMenuM3eSignedLifecycle({
+          client,
+          testId,
+          bundle,
+          fixture: {} as M3dPackageHttpsFixture,
+          inputDiagnosticsPath: "",
+          label: "Floorp Hub",
+          v1DownloadedBase64: "",
+          async runCase(id, run) {
+            if (id === "enabled-command-opens-hub") await run();
+          },
+        }),
+      HubPanelMenuM3eLifecycleFailure,
+    );
+    assertEquals(failure.evidence.checkpoint, checkpoint);
+    if (checkpoint !== "before-enable-snapshot") {
+      assertEquals(failure.evidence.expectedRevision, 2);
+      assertEquals(JSON.parse(String(failure.evidence.before)), responses[0]);
+    }
+    if (checkpoint === "enable-outcome") {
+      assertEquals(JSON.parse(String(failure.evidence.outcome)), responses[1]);
+      assertEquals(
+        failure.evidence.assertion,
+        "M3e lifecycle terminal outcome differs",
+      );
+    }
+  }
+});
 
 Deno.test("late-window evidence requires rendered active-v2 delivery and rejects any v1 delivery", () => {
   const owner = {

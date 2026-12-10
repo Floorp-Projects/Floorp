@@ -9,20 +9,19 @@ import {
   getChromeExtrasSettings,
 } from "#features-chrome/common/designs/configs.ts";
 import {
-  buildChromeExtrasCSS,
   CHROME_EXTRAS_SIDEBAR_HEADER_PREF,
   CHROME_EXTRAS_STYLE_ID,
 } from "#features-chrome/common/designs/chrome-extras.ts";
 
 import navbarBottomCSS from "./css/options/navbar-botttom.css?inline";
-import movePageInsideSearchbarCSS from "./css/options/move_page_inside_searchbar.css?inline";
+import { followFindbarPlacementSetting } from "./findbar-placement.ts";
+import { followChromeExtrasCSS } from "./navigation-button-visibility.ts";
 import treestyletabCSS from "./css/options/treestyletab.css?inline";
 import msbuttonCSS from "./css/options/msbutton.css?inline";
 import disableFullScreenNotificationCSS from "./css/options/disableFullScreenNotification.css?inline";
 import deleteBorderCSS from "./css/options/delete-border.css?inline";
 import stgLikeFloorpWorkspacesCSS from "./css/options/STG-like-floorp-workspaces.css?inline";
-import multirowTabShowNewtabInTabbarCSS from "./css/options/multirowtab-show-newtab-button-in-tabbar.css?inline";
-import multirowTabShowNewtabAtEndCSS from "./css/options/multirowtab-show-newtab-button-at-end.css?inline";
+import { followMultirowNewtabSetting } from "./multirow-newtab-placement.ts";
 import multirowTabLeptonFixCSS from "./css/options/multirowtab-lepton-fix.css?inline";
 import multirowTabMacOSWindowControlsCSS from "./css/options/multirowtab-macos-window-controls.css?inline";
 import bookmarkbarFocusExpandCSS from "./css/options/bookmarkbar_focus_expand.css?inline";
@@ -33,7 +32,12 @@ export class StyleManager {
 
   setupStyleEffects() {
     this.setupNavbarEffects();
-    this.setupSearchbarEffects();
+    if (document) {
+      followFindbarPlacementSetting(
+        document,
+        () => config().uiCustomization.navbar.searchBarTop,
+      );
+    }
     this.setupDisplayEffects();
     this.setupSpecialEffects();
     this.setupMultirowTabEffects();
@@ -49,16 +53,6 @@ export class StyleManager {
         "floorp-navvarcss",
         navbarBottomCSS,
         config().uiCustomization.navbar.position === "bottom",
-      );
-    });
-  }
-
-  private setupSearchbarEffects() {
-    createEffect(() => {
-      this.applyStyle(
-        "floorp-searchbartop",
-        movePageInsideSearchbarCSS,
-        config().uiCustomization.navbar.searchBarTop,
       );
     });
   }
@@ -102,22 +96,15 @@ export class StyleManager {
   }
 
   private setupMultirowTabEffects() {
+    if (document) {
+      followMultirowNewtabSetting(
+        document,
+        () => config().tabbar.tabbarStyle === "multirow",
+        () => config().uiCustomization.multirowTab.newtabInsideEnabled,
+      );
+    }
     createEffect(() => {
       const isMultirowStyle = config().tabbar.tabbarStyle === "multirow";
-      const newtabInsideEnabled =
-        config().uiCustomization.multirowTab.newtabInsideEnabled;
-
-      this.applyStyle(
-        "floorp-newtabbuttoninmultirowtabbbar",
-        multirowTabShowNewtabInTabbarCSS,
-        newtabInsideEnabled && isMultirowStyle,
-      );
-
-      this.applyStyle(
-        "floorp-newtabbuttonatendofmultirowtabbar",
-        multirowTabShowNewtabAtEndCSS,
-        !newtabInsideEnabled && isMultirowStyle,
-      );
 
       this.applyStyle(
         "floorp-multirowtabforlepton",
@@ -176,8 +163,8 @@ export class StyleManager {
   }
 
   /**
-   * The 25 chrome-extras toggles. All of them share one `<style>` whose content
-   * is rebuilt whenever a toggle changes — see `designs/chrome-extras.ts`.
+   * Chrome extras share one `<style>` whose content follows the current
+   * design, toggle settings and navigation button policies.
    *
    * The second effect exists because of how the design sheets are inserted:
    * `browser-design-element.tsx` renders them through `<For>` inside
@@ -188,27 +175,27 @@ export class StyleManager {
    * Re-appending on every design change puts chrome-extras back on top.
    */
   private setupChromeExtrasEffects() {
-    createEffect(() => {
-      const settings = getChromeExtrasSettings();
-      // Revamped headers live in sidebar documents, including webext-panels.
-      // Keep their Runtime CSS in sync on every design and after startup.
-      if (
-        Services.prefs.getBoolPref(
-          CHROME_EXTRAS_SIDEBAR_HEADER_PREF,
-          !settings.hiddenSidebarHeader,
-        ) !== settings.hiddenSidebarHeader
-      ) {
-        Services.prefs.setBoolPref(
-          CHROME_EXTRAS_SIDEBAR_HEADER_PREF,
-          settings.hiddenSidebarHeader,
-        );
-      }
-      const css = buildChromeExtrasCSS(
-        settings,
-        config().globalConfigs.userInterface,
-      );
-      this.applyStyle(CHROME_EXTRAS_STYLE_ID, css, true);
-    });
+    followChromeExtrasCSS(
+      document?.defaultView ?? null,
+      getChromeExtrasSettings,
+      () => config().globalConfigs.userInterface,
+      (css, settings) => {
+        // Revamped headers live in sidebar documents, including webext-panels.
+        // Keep their Runtime CSS in sync on every design and after startup.
+        if (
+          Services.prefs.getBoolPref(
+            CHROME_EXTRAS_SIDEBAR_HEADER_PREF,
+            !settings.hiddenSidebarHeader,
+          ) !== settings.hiddenSidebarHeader
+        ) {
+          Services.prefs.setBoolPref(
+            CHROME_EXTRAS_SIDEBAR_HEADER_PREF,
+            settings.hiddenSidebarHeader,
+          );
+        }
+        this.applyStyle(CHROME_EXTRAS_STYLE_ID, css, true);
+      },
+    );
 
     createEffect(() => {
       void config().globalConfigs.userInterface;

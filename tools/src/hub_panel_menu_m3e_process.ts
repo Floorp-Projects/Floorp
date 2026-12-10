@@ -37,6 +37,9 @@ const CLEANUP_TIMEOUT_MS = 10_000;
 
 export function hubPanelMenuM3eLaunchEnvironment(
   environment: Record<string, string>,
+  profilePath: string,
+  args: readonly string[],
+  launchToken?: string,
 ): Record<string, string> {
   const names = [
     "PATH",
@@ -52,11 +55,21 @@ export function hubPanelMenuM3eLaunchEnvironment(
     "DENO_INSTALL",
     DEV_STATE_TOKEN_ENV,
   ];
-  return Object.fromEntries(
+  const inherited = Object.fromEntries(
     names.filter((name) => environment[name] !== undefined).map((
       name,
     ) => [name, environment[name]]),
   );
+  return {
+    ...inherited,
+    ...(launchToken ? { FLOORP_M3E_LAUNCH_TOKEN: launchToken } : {}),
+    FLOORP_TEST_PROFILE_DIR: profilePath,
+    FLOORP_DEV_RUNTIME_DISTRIBUTION: "release",
+    ...(args.length === 3 && args[0] === "task" && args[1] === "dev-tool" &&
+        args[2] === "status"
+      ? { FLOORP_M3E_STATUS_DIAGNOSTICS: "1" }
+      : {}),
+  };
 }
 
 export function hubPanelMenuM3eFailure(
@@ -254,17 +267,12 @@ export async function runHubPanelMenuM3eOwnedCommand(
     args: [...args],
     cwd: PROJECT_ROOT,
     clearEnv: true,
-    env: {
-      ...hubPanelMenuM3eLaunchEnvironment(Deno.env.toObject()),
-      ...(launchToken ? { FLOORP_M3E_LAUNCH_TOKEN: launchToken } : {}),
-      FLOORP_TEST_PROFILE_DIR: profilePath,
-      FLOORP_DEV_RUNTIME_DISTRIBUTION: "release",
-      FLOORP_SKIP_PATCHER: "1",
-      ...(args.length === 3 && args[0] === "task" && args[1] === "dev-tool" &&
-          args[2] === "status"
-        ? { FLOORP_M3E_STATUS_DIAGNOSTICS: "1" }
-        : {}),
-    },
+    env: hubPanelMenuM3eLaunchEnvironment(
+      Deno.env.toObject(),
+      profilePath,
+      args,
+      launchToken,
+    ),
     stdin: "null",
     stdout: "piped",
     stderr: "piped",
@@ -307,6 +315,24 @@ export function hubPanelMenuM3eStatusStages(stderr: string): MarionetteStage[] {
     if (match) stages.push(match[1] as MarionetteStage);
   }
   return stages.slice(-32);
+}
+
+export function hubPanelMenuM3eStartEvidence(
+  result: HubPanelMenuM3eOwnedCommandResult,
+) {
+  const stages: string[] = [];
+  for (const line of result.stderr.slice(-OUTPUT_LIMIT).split("\n")) {
+    const match =
+      /^\[m3e-start\] (launch-requested|no-launcher-pid|launcher-spawned|launcher-exited-before-marionette|marionette-ready|port-conflict|registration-failed|startup-timeout|startup-failed)\r?$/
+        .exec(line);
+    if (match) stages.push(match[1]);
+  }
+  return {
+    completed: result.completed,
+    success: result.success,
+    exitCode: result.exitCode ?? null,
+    stages: stages.slice(-16),
+  };
 }
 
 export async function writeHubPanelMenuM3eCommandArtifacts(
@@ -540,13 +566,21 @@ export function refreshHubPanelMenuM3eOwnedProcesses(
     ownedIdentities.map((identity) => [identity.pid, identity]),
   );
   const refreshed = new Map<number, DevProcessInfo>();
-  let ownershipProven = true;
+  const sameStartCommandMismatchPids: number[] = [];
+  let otherIdentityMismatch = false;
 
   for (const identity of ownedIdentities) {
     const current = byPid.get(identity.pid);
     if (!current) continue;
     if (!matchesDevIdentity(current, identity)) {
-      ownershipProven = false;
+      if (
+        identity.startTime && current.startTime === identity.startTime &&
+        current.commandLine !== identity.commandLine
+      ) {
+        sameStartCommandMismatchPids.push(identity.pid);
+      } else {
+        otherIdentityMismatch = true;
+      }
       continue;
     }
     refreshed.set(current.pid, current);
@@ -557,19 +591,16 @@ export function refreshHubPanelMenuM3eOwnedProcesses(
     changed = false;
     for (const process of processes) {
       if (refreshed.has(process.pid)) continue;
-      const previousIdentity = knownByPid.get(process.pid);
-      if (previousIdentity) {
-        ownershipProven = false;
-        continue;
-      }
+      // Known PIDs (including mismatches) were checked above.
+      if (knownByPid.has(process.pid)) continue;
       const parent = refreshed.get(process.ppid);
       if (!parent) continue;
       if (!startedNoEarlier(process.startTime, parent.startTime)) {
-        ownershipProven = false;
+        otherIdentityMismatch = true;
         continue;
       }
       if (!process.startTime || !process.commandLine) {
-        ownershipProven = false;
+        otherIdentityMismatch = true;
         continue;
       }
       refreshed.set(process.pid, process);
@@ -593,8 +624,44 @@ export function refreshHubPanelMenuM3eOwnedProcesses(
       startTime: process.startTime,
       commandLine: process.commandLine,
     })),
-    ownershipProven,
+    ownershipProven: !otherIdentityMismatch &&
+      !sameStartCommandMismatchPids.length,
+    sameStartCommandMismatchPids,
+    otherIdentityMismatch,
   };
+}
+
+export async function confirmHubPanelMenuM3eTeardownOwnership(
+  identities: readonly DevProcessIdentity[],
+  initialProcesses: readonly DevProcessInfo[],
+  readProcesses = ownedM3eProcesses,
+  pause = (ms: number) =>
+    new Promise<void>((resolve) => setTimeout(resolve, ms)),
+) {
+  let processes = initialProcesses;
+  let refreshed = refreshHubPanelMenuM3eOwnedProcesses(identities, processes);
+  const observations = [];
+  // Linux helpers may change their displayed command immediately before exit.
+  // Keep their original identities and make no signals during confirmation.
+  // Check again immediately, then allow six 100 ms intervals for teardown.
+  for (let attempt = 0;; attempt++) {
+    observations.push({
+      ownershipProven: refreshed.ownershipProven,
+      sameStartCommandMismatchPids: refreshed.sameStartCommandMismatchPids,
+      otherIdentityMismatch: refreshed.otherIdentityMismatch,
+    });
+    if (
+      refreshed.ownershipProven || refreshed.otherIdentityMismatch ||
+      attempt === 7
+    ) break;
+    if (attempt > 0) await pause(100);
+    processes = await readProcesses();
+    refreshed = refreshHubPanelMenuM3eOwnedProcesses(
+      refreshed.identities,
+      processes,
+    );
+  }
+  return { processes, refreshed, observations };
 }
 
 export async function listHubPanelMenuM3eOwnedListeningPorts(
@@ -654,9 +721,13 @@ export function hubPanelMenuM3eProcessExited(
 }
 
 export async function terminateHubPanelMenuM3eOwnedProcesses(
-  identities: readonly DevProcessIdentity[],
+  refreshed: HubPanelMenuM3eOwnedProcessRefresh,
+  readProcesses = ownedM3eProcesses,
+  terminate = terminateDevProcesses,
 ): Promise<boolean> {
-  const before = await ownedM3eProcesses();
+  if (!refreshed.ownershipProven) return false;
+  const identities = refreshed.identities;
+  const before = await readProcesses();
   const byPid = new Map(before.map((process) => [process.pid, process]));
   const targets: DevProcessInfo[] = [];
   for (const identity of identities) {
@@ -665,8 +736,8 @@ export async function terminateHubPanelMenuM3eOwnedProcesses(
     if (!matchesDevIdentity(process, identity)) return false;
     targets.push(process);
   }
-  await terminateDevProcesses(targets);
-  const after = await ownedM3eProcesses();
+  await terminate(targets);
+  const after = await readProcesses();
   return identities.every((identity) => {
     const current = after.find((process) => process.pid === identity.pid);
     return !current || !matchesDevIdentity(current, identity);

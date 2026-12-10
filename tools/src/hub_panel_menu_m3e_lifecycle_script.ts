@@ -13,6 +13,30 @@ export const HUB_PANEL_MENU_M3E_INITIAL_WINDOW_SCRIPT = `
   }
 `;
 
+export const HUB_PANEL_MENU_M3E_WINDOW_MENU_SCRIPT = `
+  async function menu(win, open) {
+    const popup = win.document.getElementById("appMenu-popup");
+    const trigger = win.document.getElementById("PanelUI-menu-button");
+    requireState(popup && trigger);
+    if (open) {
+      win.focus();
+      await waitFor(() => Services.focus.activeWindow === win, 3000, "lifecycle menu foreground");
+    }
+    const target = open ? "open" : "closed";
+    if (popup.state === "showing" || popup.state === "hiding") {
+      const pending = waitForPopupEvent(popup, popup.state === "showing" ? "popupshown" : "popuphidden", 5000);
+      try { await pending.promise; } finally { pending.cancel(); }
+    }
+    if (popup.state === target) return;
+    requireState(popup.state === (open ? "closed" : "open"));
+    const event = waitForPopupEvent(popup, open ? "popupshown" : "popuphidden", 5000);
+    try {
+      await Promise.all([event.promise, open ? win.PanelUI.show() : win.PanelUI.hide()]);
+      requireState(popup.state === target);
+    } finally { event.cancel(); }
+  }
+`;
+
 export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
   if (input.kind === "lifecycle") {
     const task = getTaskState(input.testId, "C");
@@ -33,14 +57,7 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
       const handle = (win) => win && !win.closed ? NavigableManager.getIdForBrowsingContext(win.browsingContext) : null;
       return { scriptWindow: handle(window), preparation: task.preparationWindows ?? null, windows: windows().filter((win) => !win.closed).map((win) => ({ handle: handle(win), role: Object.entries(task.windows ?? {}).find(([, entry]) => entry === win)?.[0] ?? null, private: PrivateBrowsingUtils.isWindowPrivate(win), foreground: Services.focus.activeWindow === win })) };
     }
-    async function menu(win, open) {
-      const popup = win.document.getElementById("appMenu-popup");
-      const trigger = win.document.getElementById("PanelUI-menu-button");
-      requireState(popup && trigger);
-      if ((popup.state === "open") === open) return;
-      const event = waitForPopupEvent(popup, open ? "popupshown" : "popuphidden", 5000);
-      try { if (open) { win.focus(); await win.PanelUI.show(); } else popup.hidePopup(); await event.promise; } finally { event.cancel(); }
-    }
+    ${HUB_PANEL_MENU_M3E_WINDOW_MENU_SCRIPT}
     async function ready(win, isPrivate) {
       await waitFor(() => !win.closed && win.gBrowserInit?.delayedStartupFinished && win.document.getElementById("PanelUI-menu-button"), 15000, "lifecycle window readiness");
       requireState(PrivateBrowsingUtils.isWindowPrivate(win) === isPrivate);
@@ -53,7 +70,11 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
       return windowContext();
     } else if (input.action === "interactive-menu") {
       const observations = [];
-      for (const [role, win] of Object.entries(task.windows)) {
+      const entries = Object.entries(task.windows);
+      if (input.leaveOpenRole) {
+        entries.sort(([left], [right]) => Number(left === input.leaveOpenRole) - Number(right === input.leaveOpenRole));
+      }
+      for (const [role, win] of entries) {
         if (PrivateBrowsingUtils.isWindowPrivate(win)) continue;
         const popup = win.document.getElementById("appMenu-popup");
         const trigger = win.document.getElementById("PanelUI-menu-button");
@@ -62,8 +83,43 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
         if (!popup || !trigger || popup.state !== "closed") return { passed: false, observations };
         win.focus();
         await waitFor(() => Services.focus.activeWindow === win, 3000, "interactive menu foreground");
+        const events = [];
+        const clickStarted = win.performance.now();
+        observation.openingEvents = events;
+        const eventTypes = ["popupshowing", "popuppositioned", "popupshown", "popuphiding", "popuphidden",
+          "transitionrun", "transitionstart", "transitionend", "transitioncancel"];
+        const onOpeningEvent = (event) => {
+          if (event.target === popup && events.length < 24) {
+            events.push({ type: event.type, property: event.propertyName ?? null, state: popup.state,
+              elapsedMs: Math.round(win.performance.now() - clickStarted) });
+          }
+        };
+        for (const type of eventTypes) popup.addEventListener(type, onOpeningEvent);
         const shown = waitForPopupEvent(popup, "popupshown", 5000);
-        try { trigger.click(); await shown.promise; observation.shown = true; } catch { observation.state = popup.state; observation.triggerOpen = trigger.open; observation.active = win.document.activeElement?.id ?? null; return { passed: false, observations }; } finally { shown.cancel(); }
+        try {
+          trigger.click();
+          await shown.promise;
+          observation.shown = true;
+        } catch {
+          observation.state = popup.state;
+          observation.triggerOpen = trigger.open;
+          observation.active = win.document.activeElement?.id ?? null;
+          observation.documentFocused = win.document.hasFocus();
+          observation.visibility = win.document.visibilityState;
+          observation.windowState = win.windowState;
+          observation.foreground = Services.focus.activeWindow === win;
+          observation.animate = popup.getAttribute("animate");
+          observation.animating = popup.hasAttribute("animating");
+          const bounds = popup.getBoundingClientRect();
+          observation.popupSize = [bounds.width, bounds.height];
+          observation.animations = popup.getAnimations().slice(0, 4).map((animation) => ({
+            property: animation.transitionProperty ?? null, playState: animation.playState, pending: animation.pending,
+          }));
+          return { passed: false, observations };
+        } finally {
+          shown.cancel();
+          for (const type of eventTypes) popup.removeEventListener(type, onOpeningEvent);
+        }
         try { await waitFor(() => {
           const nodes = win.document.querySelectorAll("#appMenu-floorp-hub-button");
           return nodes.length === input.expectedCount && (nodes.length === 0 || nodes[0].getAttribute("label")?.trim() === input.expectedLabel);
@@ -74,11 +130,14 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
         observation.nodeId = nodeId(task, nodes[0]);
         const settings = win.document.getElementById("appMenu-settings-button");
         observation.verified = nodes.length === input.expectedCount && (nodes.length === 0 || (!nodes[0].disabled && nodes[0].isConnected && observation.label === input.expectedLabel && nodes[0].previousElementSibling === settings));
-        const hidden = waitForPopupEvent(popup, "popuphidden", 5000);
-        try { popup.hidePopup(); await hidden.promise; observation.hidden = true; } finally { hidden.cancel(); }
+        if (role !== input.leaveOpenRole) {
+          const hidden = waitForPopupEvent(popup, "popuphidden", 5000);
+          try { popup.hidePopup(); await hidden.promise; observation.hidden = true; } finally { hidden.cancel(); }
+        }
         observation.after = popup.state;
       }
-      return { passed: observations.length === 2 && observations.every((entry) => entry.shown && entry.hidden && entry.verified && entry.after === "closed"), observations };
+      return { passed: observations.length === 2 && observations.every((entry) => entry.shown && entry.verified &&
+        (entry.role === input.leaveOpenRole ? entry.after === "open" : entry.hidden && entry.after === "closed")), observations };
     } else if (input.action === "observe-generations") {
       requireState(!task.registryObserver);
       const original = registry.beginGeneration;
@@ -153,7 +212,22 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
       const calls = [];
       const opened = [];
       const locations = [];
-      const hubUrl = (url) => url === "about:hub" || url === "about:hub/" || url.startsWith("chrome://noraneko-hub/content/index.html");
+      const navigationEvents = [];
+      const hubHome = (url) => url === "about:hub" || url === "about:hub#/overview/home";
+      const safeURI = (url) => url == null ? null : hubHome(url) || url === "about:blank" ? url :
+        typeof url === "string" && url.startsWith("about:neterror") ? "about:neterror" : "other";
+      const roleOf = (win) => Object.entries(task.windows).find(([, candidate]) => candidate === win)?.[0] ?? "other";
+      const commandWindow = task.windows[input.role ?? "initial"];
+      let button = null;
+      let commandEvents = 0;
+      const onButtonCommand = () => { commandEvents++; };
+      let checkpoint = "install-probes";
+      const homeLoaded = (tab) => {
+        const browser = tab.linkedBrowser;
+        return hubHome(browser.currentURI.spec) &&
+          hubHome(browser.browsingContext.currentWindowGlobal?.documentURI?.spec) &&
+          !browser.webProgress.isLoadingDocument;
+      };
       let result;
       try {
         for (const win of windows()) {
@@ -162,7 +236,17 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
           const descriptor = Object.getOwnPropertyDescriptor(browser, "addTab");
           const before = new Set(browser.tabs);
           const selected = browser.selectedTab;
-          const listener = { onLocationChange(target, progress, request, location, flags) { if (progress.isTopLevel && hubUrl(location.spec) && !(flags & Components.interfaces.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) locations.push(target); } };
+          const listener = { onLocationChange(target, progress, request, location, flags) {
+            const sameDocument = !!(flags & Components.interfaces.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT);
+            if (input.action === "command" && progress.isTopLevel && navigationEvents.length < 12) {
+              navigationEvents.push({ role: roleOf(win), uri: safeURI(location.spec), sameDocument });
+            }
+            if (!progress.isTopLevel || sameDocument) return;
+            const baseURI = location.spec.split(/[?#]/)[0];
+            if (baseURI === "about:hub" || baseURI === "about:hub/" || baseURI === "chrome://noraneko-hub/content/index.html") {
+              locations.push({ target, uri: location.spec });
+            }
+          } };
           const onTab = (event) => opened.push(event.target);
           const probe = { win, browser, original, descriptor, before, selected, listener, onTab };
           probes.push(probe);
@@ -171,15 +255,38 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
           Object.defineProperty(browser, "addTab", { configurable: true, writable: true, value: function(url, options) { const tab = original.call(this, url, options); calls.push({ url, tab, win }); return tab; } });
         }
         if (input.action === "command") {
-          const win = task.windows[input.role ?? "initial"];
+          checkpoint = "command-window";
+          const win = commandWindow;
+          requireState(win && !win.closed);
+          checkpoint = "menu-open";
           await menu(win, true);
-          const button = win.document.getElementById("appMenu-floorp-hub-button");
+          checkpoint = "button-ready";
+          button = win.document.getElementById("appMenu-floorp-hub-button");
           requireState(button && !button.disabled);
+          button.addEventListener("command", onButtonCommand, true);
+          checkpoint = "button-click";
           button.click();
-          await waitFor(() => calls.length && hubUrl(calls[0].tab.linkedBrowser.currentURI.spec) && !calls[0].tab.linkedBrowser.webProgress.isLoadingDocument, 15000, "actual about hub load");
+          checkpoint = "wait-for-hub-load";
+          await waitFor(() => calls.length && locations.length && homeLoaded(calls[0].tab), 15000, "actual about hub load");
+          if (input.expectPopupClosed) {
+            checkpoint = "command-closes-popup";
+            await waitFor(() => win.document.getElementById("appMenu-popup")?.state === "closed", 5000, "built-in HUB closes the app menu");
+          }
           await delay(100);
-          requireState(calls.length === 1 && calls[0].url === "about:hub" && opened.length === 1 && locations.length === 1 && calls[0].win.gBrowser.selectedTab === calls[0].tab);
-          result = { tabOpens: opened.length, hubLoads: locations.length, addTabCalls: calls.length, selected: true };
+          const { tab } = calls[0];
+          checkpoint = "requested-tab";
+          requireState(calls.length === 1 && calls[0].url === "about:hub" && calls[0].win === win);
+          checkpoint = "opened-tab";
+          requireState(opened.length === 1 && opened[0] === tab);
+          checkpoint = "selected-tab";
+          requireState(win.gBrowser.selectedTab === tab);
+          checkpoint = "top-level-load";
+          requireState(locations.length === 1 && locations[0].target === tab.linkedBrowser && hubHome(locations[0].uri));
+          checkpoint = "loaded-document";
+          requireState(homeLoaded(tab));
+          result = { passed: true, tabOpens: opened.length, hubLoads: locations.length, addTabCalls: calls.length, selected: true,
+            requestedURI: calls[0].url, loadURI: locations[0].uri, currentURI: tab.linkedBrowser.currentURI.spec,
+            documentURI: tab.linkedBrowser.browsingContext.currentWindowGlobal.documentURI.spec };
         } else {
           const retained = task.retained?.[input.tag];
           requireState(retained?.length > 0);
@@ -198,13 +305,56 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
           requireState(opened.length === 0 && calls.length === 0 && locations.length === 0);
           result = { detachedNodes: retained.length, handlersInvoked, tabOpens: 0, hubLoads: 0 };
         }
+      } catch (error) {
+        if (input.action !== "command") throw error;
+        const tab = calls[0]?.tab;
+        const browser = tab?.linkedBrowser;
+        const actualDocument = browser?.browsingContext.currentWindowGlobal?.documentURI?.spec;
+        let netErrorCode = null;
+        if (safeURI(actualDocument) === "about:neterror") {
+          const code = new URL(actualDocument).searchParams.get("e");
+          netErrorCode = ["malformedURI", "unknownProtocolFound", "connectionFailure", "fileNotFound",
+            "dnsNotFound", "netReset", "netTimeout", "netOffline", "netInterrupt", "netError",
+            "deniedPortAccess", "cspBlocked", "contentEncodingError", "corruptedContentError"].includes(code) ? code : "other";
+        }
+        const aboutModule = { registered: null, destination: null };
+        try {
+          const contract = "@mozilla.org/network/protocol/about;1?what=hub";
+          aboutModule.registered = contract in Components.classes;
+          if (aboutModule.registered) {
+            const module = Components.classes[contract].getService(Components.interfaces.nsIAboutModule);
+            const uri = module.getChromeURI(Services.io.newURI("about:hub"));
+            aboutModule.destination = {
+              scheme: ["http", "https", "chrome"].includes(uri.scheme) ? uri.scheme : "other",
+              host: ["localhost", "127.0.0.1", "[::1]", "::1", "noraneko-settings"].includes(uri.host) ? uri.host : "other",
+              port: uri.port,
+            };
+          }
+        } catch { aboutModule.lookupFailed = true; }
+        result = { passed: false, checkpoint,
+          commandRole: commandWindow ? roleOf(commandWindow) : null,
+          popupState: commandWindow?.document.getElementById("appMenu-popup")?.state ?? null,
+          buttonPresent: !!button, buttonDisabled: button?.disabled ?? null, commandEvents,
+          addTabCalls: calls.length, tabOpens: opened.length, hubLoads: locations.length,
+          callRole: calls.length ? roleOf(calls[0].win) : null, requestedURI: safeURI(calls[0]?.url),
+          tabOpenMatches: !!tab && opened[0] === tab, selected: !!tab && commandWindow?.gBrowser.selectedTab === tab,
+          loadTargetMatches: !!browser && locations[0]?.target === browser, loadURI: safeURI(locations[0]?.uri),
+          currentURI: safeURI(browser?.currentURI?.spec),
+          documentURI: safeURI(actualDocument), netErrorCode, aboutModule,
+          loading: browser?.webProgress.isLoadingDocument ?? null, navigationEvents };
       } finally {
+        if (button) button.removeEventListener("command", onButtonCommand, true);
         for (const probe of probes.reverse()) {
-          if (probe.descriptor) Object.defineProperty(probe.browser, "addTab", probe.descriptor); else delete probe.browser.addTab;
-          probe.browser.tabContainer.removeEventListener("TabOpen", probe.onTab);
-          probe.browser.removeTabsProgressListener(probe.listener);
-          for (const tab of [...probe.browser.tabs]) if (!probe.before.has(tab)) probe.browser.removeTab(tab, { animate: false });
-          if (probe.before.has(probe.selected)) probe.browser.selectedTab = probe.selected;
+          try {
+            if (probe.descriptor) Object.defineProperty(probe.browser, "addTab", probe.descriptor); else delete probe.browser.addTab;
+            probe.browser.tabContainer.removeEventListener("TabOpen", probe.onTab);
+            probe.browser.removeTabsProgressListener(probe.listener);
+            for (const tab of [...probe.browser.tabs]) if (!probe.before.has(tab)) probe.browser.removeTab(tab, { animate: false });
+            if (probe.before.has(probe.selected)) probe.browser.selectedTab = probe.selected;
+          } catch (error) {
+            if (input.action !== "command") throw error;
+            result = { ...result, passed: false, checkpoint: result?.checkpoint ?? "probe-cleanup", cleanupFailed: true };
+          }
         }
       }
       return result;
@@ -273,7 +423,7 @@ export const HUB_PANEL_MENU_M3E_LIFECYCLE_SCRIPT = `
       if (nodes.length) await waitFor(() => nodes[0].getAttribute("label")?.trim(), 5000, "translated lifecycle label");
         const node = nodes[0] ?? null;
         const settings = win.document.getElementById("appMenu-settings-button");
-        ui.push({ role, private: PrivateBrowsingUtils.isWindowPrivate(win), count: nodes.length, nodeId: nodeId(task, node), enabled: node ? !node.disabled : null, label: node?.getAttribute("label") ?? null, afterSettings: !!node && node.parentElement === settings?.parentElement && node.previousElementSibling === settings, privateNodeUnchanged: !PrivateBrowsingUtils.isWindowPrivate(win) || node === task.privateNode });
+        ui.push({ role, private: PrivateBrowsingUtils.isWindowPrivate(win), count: nodes.length, nodeId: nodeId(task, node), enabled: node ? !node.disabled : null, label: node?.getAttribute("label") ?? null, afterSettings: !!node && node.parentElement === settings?.parentElement && node.previousElementSibling === settings, privateNodeUnchanged: !PrivateBrowsingUtils.isWindowPrivate(win) || node === task.privateNode, fallbackReason: node?.getAttribute("data-floorp-feature-host-fallback") ?? null });
     }
     input.__check = "snapshot-journal";
     const root = PathUtils.join(PathUtils.profileDir, "floorp-hotfix-signed-tests-v1", input.testId, "hub-panel-menu");

@@ -12,15 +12,16 @@ import {
   assertNoPreexistingHubPanelMenuM3eProcesses,
   captureHubPanelMenuM3eLaunchProcesses,
   cleanupHubPanelMenuM3eLaunches,
+  confirmHubPanelMenuM3eTeardownOwnership,
   connectHubPanelMenuM3eBrowser,
   hubPanelMenuM3eFailure,
   hubPanelMenuM3eLaunchPids,
   hubPanelMenuM3eProcessExited,
+  hubPanelMenuM3eStartEvidence,
   hubPanelMenuM3eStatusStages,
   listHubPanelMenuM3eOwnedListeningPorts,
   ownedM3eProcesses,
   readHubPanelMenuM3eProcessRegistry,
-  refreshHubPanelMenuM3eOwnedProcesses,
   runHubPanelMenuM3eOwnedCommand,
   seedHubPanelMenuM3eProfile,
   serializeHubPanelMenuM3eEvidence,
@@ -63,7 +64,10 @@ import {
   hubPanelMenuM3eVerdict,
 } from "./hub_panel_menu_m3e_verdict.ts";
 import { buildHubPanelMenuM3eBrowserScriptSuite } from "./hub_panel_menu_m3e_browser_scripts.ts";
-import { runHubPanelMenuM3eSignedLifecycle } from "./hub_panel_menu_m3e_lifecycle.ts";
+import {
+  HubPanelMenuM3eLifecycleFailure,
+  runHubPanelMenuM3eSignedLifecycle,
+} from "./hub_panel_menu_m3e_lifecycle.ts";
 import { HubPanelMenuM3eFocusFailure } from "./hub_panel_menu_m3e_focus.ts";
 import { runHubPanelMenuM3eOperationClose } from "./hub_panel_menu_m3e_operation_close.ts";
 import type { HubPanelMenuM3eLifecycleContext } from "./hub_panel_menu_m3e_lifecycle.types.ts";
@@ -321,6 +325,7 @@ async function startStartupRow(
     profilePath,
     identities: [],
     ports: [],
+    devToolStart: null,
     failure: null,
   };
   launches.push(launchRecord);
@@ -345,6 +350,7 @@ async function startStartupRow(
         cleanup,
         launchToken,
       );
+      launchRecord.devToolStart = hubPanelMenuM3eStartEvidence(startResult);
     } catch (error) {
       startError = error;
     }
@@ -534,10 +540,6 @@ async function refreshAndStopOwnedLaunch(
     cleanup.ownedCommandCleanupProven = false;
     return false;
   }
-  let refreshed = refreshHubPanelMenuM3eOwnedProcesses(
-    launch.identities,
-    processes,
-  );
   const token = launchTokens.get(launch);
   if (token) {
     const pids = await hubPanelMenuM3eLaunchPids(processes, token);
@@ -549,23 +551,18 @@ async function refreshAndStopOwnedLaunch(
       }));
     launch.identities = [
       ...new Map(
-        [...launch.identities, ...recovered].map((
+        [...recovered, ...launch.identities].map((
           identity,
         ) => [identity.pid, identity]),
       ).values(),
     ];
-    refreshed = refreshHubPanelMenuM3eOwnedProcesses(
-      launch.identities,
-      processes,
-    );
   }
-  if (!refreshed.ownershipProven) {
-    processes = await ownedM3eProcesses();
-    refreshed = refreshHubPanelMenuM3eOwnedProcesses(
-      launch.identities,
-      processes,
-    );
-  }
+  const confirmed = await confirmHubPanelMenuM3eTeardownOwnership(
+    launch.identities,
+    processes,
+  );
+  const { refreshed } = confirmed;
+  processes = [...confirmed.processes];
   let stopped = false;
   let portInventoryProven = false;
   try {
@@ -585,6 +582,7 @@ async function refreshAndStopOwnedLaunch(
         JSON.stringify(
           {
             ownershipProven: refreshed.ownershipProven,
+            ownershipObservations: confirmed.observations,
             identities: launch.identities.map((identity) => {
               const current = processes.find((process) =>
                 process.pid === identity.pid
@@ -607,7 +605,7 @@ async function refreshAndStopOwnedLaunch(
       );
     }, async () => {
       stopped = await terminateHubPanelMenuM3eOwnedProcesses(
-        refreshed.liveIdentities,
+        refreshed,
       ).catch(() => false);
     });
   } catch {
@@ -1084,6 +1082,7 @@ async function main(): Promise<void> {
         currentCaseId,
         "failed",
         error instanceof HubPanelMenuM3eFocusFailure ||
+          error instanceof HubPanelMenuM3eLifecycleFailure ||
           error instanceof HubPanelMenuM3eRestartFailure
           ? error.evidence
           : {},

@@ -379,6 +379,10 @@ async function cmdStart() {
   const spawnCommandArgs = ` --port-offset ${offset}`;
 
   const nativeLaunch = !!Deno.env.get("FLOORP_M3E_LAUNCH_TOKEN");
+  const recordStart = (stage: string) => {
+    if (nativeLaunch) console.error(`[m3e-start] ${stage}`);
+  };
+  recordStart("launch-requested");
   const logFile = nativeLaunch
     ? nativeDevLogTarget(PLATFORM)
     : path.join(PROJECT_ROOT, "_dist", "dev-server.log");
@@ -441,6 +445,7 @@ async function cmdStart() {
   const stderrText = new TextDecoder().decode(out.stderr).trim();
 
   if (!pid || isNaN(Number(pid))) {
+    recordStart("no-launcher-pid");
     if (stderrText) {
       console.error(stderrText);
     }
@@ -449,6 +454,7 @@ async function cmdStart() {
   }
   Deno.writeTextFileSync(PID_FILE, pid);
   await recordDevProcess(Number(pid));
+  recordStart("launcher-spawned");
   console.log(`Started (PID ${pid}). Waiting for Marionette...`);
 
   let readyPort = "";
@@ -469,6 +475,7 @@ async function cmdStart() {
             startup.port <= 65535
           ? startup.port
           : null;
+        recordStart(code);
         if (code === "port-conflict") {
           await reportDevStartupPortConflict(port, nativeLaunch);
         }
@@ -491,6 +498,7 @@ async function cmdStart() {
       signal.throwIfAborted();
       if (await reportDevPortConflict(log, signal)) {
         signal.throwIfAborted();
+        recordStart("port-conflict");
         Deno.exit(1);
       }
       if (
@@ -503,6 +511,7 @@ async function cmdStart() {
         )
       ) {
         signal.throwIfAborted();
+        recordStart("launcher-exited-before-marionette");
         console.error(
           `[dev-tool] Dev server exited before Marionette was ready. Check ${
             nativeLaunch ? DEV_STARTUP_STATUS_FILE : logFile
@@ -530,6 +539,7 @@ async function cmdStart() {
       ),
       { mode: 0o600 },
     );
+    recordStart("marionette-ready");
     console.log(`Browser ready! Marionette on port ${readyPort}.`);
     console.log(
       `Log: ${
@@ -544,6 +554,7 @@ async function cmdStart() {
     await settleWithin(reportDevStartupFailure(error), 5000);
     if (error.code !== "startup-timeout") Deno.exit(1);
   }
+  recordStart("startup-timeout");
   console.error(
     `Timed out within the ${
       DEV_STARTUP_TIMEOUT_MS / 1000
@@ -644,6 +655,7 @@ async function cmdRebuild() {
         denoPath,
         "task",
         "build",
+        "--env.MODE=dev",
         `--env.__BUILDID2__=${buildid2}`,
         `--env.__VERSION2__=${version}`,
       ],

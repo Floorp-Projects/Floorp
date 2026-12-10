@@ -1,5 +1,7 @@
 # Experimental local Hotfix host (M0)
 
+For the current local feature packages, see the [migration inventory](#migration-inventory).
+
 This is a local experiment, not the production loader and not a security
 sandbox. The parent ESM host evaluates one pinned, self-contained classic script
 fixture in a fresh system-principal `Cu.Sandbox` per activation. The fixture ABI
@@ -11,7 +13,7 @@ parent-Actor page discovery and the Settings React transport. This remains
 separate from the legacy loader and existing feature-data, preference, or
 arbitrary network integrations.
 
-Experimental FeatureHost activation does not start automatically.
+The M0 diagnostic host starts on explicit request.
 `getM0FeatureHostExperimental(true)` is the explicit profile-root singleton
 entrypoint and is restricted to `dev` or `test` mode. Browser tests use
 `createM0FeatureHostForTests(true)`, which creates a UUID-named root below
@@ -248,3 +250,100 @@ production-loader integration remain unverified. This development-mode packaged
 run does not establish production qualification or source/installed runtime
 equivalence. Core-only tests and development-mode Actor tests do not close those
 gaps or establish complete M0/M1 acceptance.
+
+## Local findbar placement experiment
+
+In a dev or test build, set `nora.dev.findbar_placement_feature` to `true`
+before startup to let FeatureHost manage findbar placement in normal browser
+windows. The package sources and pinned versions live in
+[`browser-features/packages/findbar-placement`](../../../packages/findbar-placement/).
+Version `v1` honors the existing `searchBarTop` setting. The `v2` test
+version selects the browser's default placement. Disabling the hosted feature
+also selects the browser default. Rolling back to `v1` reapplies the user's
+setting. Private windows continue to follow the built-in setting.
+To return all windows to the built-in behavior, turn off the experiment
+preference and restart. The package never writes the user's design setting.
+
+The package registers one of two placement values during activation. After
+the lifecycle transaction commits its selection, the host publishes the value
+to each eligible window. Chrome owns the stylesheet and reads the setting.
+
+## Local multirow new-tab button experiment
+
+Set `nora.dev.multirow_newtab_feature` before starting a dev or test build.
+The [multirow package](../../../packages/multirow-newtab-placement/) selects
+how the existing new-tab buttons are placed. With the multirow layout active,
+`v1` follows the user's placement setting and `v2` selects the end of the
+strip. Disabling the feature removes both placement sheets from hosted
+windows. Rolling back restores the current user setting. Other tab layouts
+use their original buttons and private windows follow the built-in setting.
+The findbar, multirow and Forward experiments can be enabled independently.
+
+## Local Forward button experiment
+
+Set `nora.dev.forward_button_visibility_feature` before starting a dev or test
+build. In normal windows, [v1 of the package](../../../packages/forward-button-visibility/)
+follows the existing `autohideForwardButton` setting. When enabled, it hides
+Forward at the end of history and shows it again after Back. With `v2` or the
+hosted feature disabled, the browser shows its ordinary disabled Forward
+button at the end of history. Rolling back to `v1` reapplies the current user
+setting. Private windows and startups with the experiment off keep the built-in
+behavior. The separate setting to hide both navigation buttons still applies.
+
+The package registers a visibility policy. Browser chrome renders it in the
+existing per-window stylesheet, including when a Lepton-family theme reads
+the shared legacy preference. The browser keeps ownership of the toolbar,
+navigation and settings. The experiment requires no profile data migration.
+
+## Local Back button experiment
+
+Set `nora.dev.back_button_visibility_feature` before starting a dev or test
+build. In normal windows, the [Back package](../../../packages/back-button-visibility/)
+registers `back-button-visibility.register` with `visibility: "user-setting"`
+in v1 or `visibility: "browser-default"` in v2. Version 1 hides the disabled
+Back button if `autohideBackButton` is on. Version 2 and disable show the
+ordinary disabled button. Rollback reapplies the user's current setting.
+Both versions display the enabled Back button when there is a prior page.
+
+Each package can register only its own policy in eligible normal windows. The
+browser reads the registry, applies the relevant Back rules in the existing
+chrome-extras sheet and keeps ownership of the command, history and settings.
+On disable, the registry releases the window policy and the sheet drops the
+hosted auto-hide rule. Closing a window removes its subscription. Forward,
+private windows, and the option to hide both navigation buttons keep their
+own behavior.
+
+## Migration inventory
+
+The local signed HUB acceptance flow covers verification, a working
+`about:hub` menu command, restartless update, disable and rollback, and
+fresh-process recovery using the same test profile. A corrupt selected
+envelope with a verified rollback restores that generation. Without one,
+the host quarantines the selection without evaluating it and the browser
+supplies the built-in HUB command. A rejected local envelope can also leave
+the built-in command available before a usable package starts. If a verified
+package fails its first activation, the built-in command remains available
+when the inactive journal is reopened. The
+[M3e runner](../../../../tools/src/hub_panel_menu_m3e_acceptance.ts) records
+registry ownership, evaluation counts and the actual HUB navigation.
+
+| Feature | Package owns | Browser owns | Local status |
+| --- | --- | --- | --- |
+| HUB menu | Registration of the `open-hub` command | Menu rendering, tab creation and private-window behavior | Pinned and signed paths use the same authored scripts. |
+| Findbar placement | Selection of `top` or `browser-default` | Per-window stylesheet and the existing design setting | Opt-in in dev/test. Pinned and signed lifecycle tests cover update and rollback. |
+| Multirow new-tab button | Selection of `user-setting` or `strip-end` | Existing buttons, layout, user setting and placement stylesheets | Opt-in in dev/test. Pinned and signed lifecycle tests cover window ownership and rollback. |
+| Forward button | Selection of `user-setting` or `browser-default` | Navigation history, toolbar command, user settings and theme styles | Opt-in in dev/test. FH-20–22 cover lifecycle, stylesheet composition and navigation in real windows. |
+| Back button | Selection of `user-setting` or `browser-default` | Navigation history, toolbar command, user settings and theme styles | Opt-in in dev/test. FH-23–24 cover local signed lifecycle, independent stylesheet composition and navigation. |
+
+The [FeatureHost QA matrix](../../../../.agents/qa/matrix/feature-host.yaml) lists acceptance criteria and evidence for these features.
+
+The following candidates are ordered using the [migration criteria](./daylight-experimental-rollout-plan.md#expansion-beyond-the-first-feature).
+
+| Priority | Feature and package boundary | Checks before migration |
+| --- | --- | --- |
+| 1 | [Tab strip wheel guard](../../../chrome/common/tab-strip-wheel-guard/classifier.ts). The classifier has a narrow input. The tab strip owns the listener, stream state, preference and synchronous event cancellation. | Verify RTL, momentum reversal, overflow changes and cleanup during rollback. Measure the cost of any proposed package boundary in the wheel handler. |
+| Deferred | [Split-view session restore](../../../chrome/common/split-view/patches/session-restore.ts) persists pane order and group identity per tab. Chrome currently owns both the stored data and its restoration. | Establish a compatible state format and verify restart, downgrade, private-window behavior and recovery of existing sessions before moving ownership. |
+
+The local findbar tests cover the package lifecycle and the existing setting.
+Process interruption during a findbar transaction, macOS window behavior and
+assistive-technology checks remain open for this feature.

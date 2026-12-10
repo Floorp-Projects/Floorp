@@ -110,12 +110,15 @@ export interface FeaturePackageCacheStorage {
   writeStaging(bytes: Uint8Array): Promise<void>;
   moveStaging(name: string): Promise<void>;
   removeStaging(): Promise<void>;
+  removePackage(packageSha256: string): Promise<void>;
 }
 
 export interface FeaturePackageCache {
   put(
     bytes: Uint8Array,
     policy: FeaturePackagePolicy,
+    // Supplying the complete retained set permits one reclamation at capacity.
+    retainedPackageHashes?: readonly string[],
   ): Promise<VerifiedFeaturePackage>;
   read(
     packageSha256: string,

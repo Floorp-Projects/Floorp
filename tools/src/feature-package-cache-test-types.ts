@@ -9,6 +9,7 @@ export type CacheFaultPoint =
   | "enumerate"
   | "writeStaging"
   | "moveStaging"
+  | "removePackage"
   | "removeStaging";
 
 export interface CacheGate {
