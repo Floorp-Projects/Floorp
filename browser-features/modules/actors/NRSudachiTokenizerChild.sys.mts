@@ -7,7 +7,7 @@ import type {
 } from "../common/NRSudachiTokenizerTypes.ts";
 
 interface SudachiSandboxApi {
-  init(input: { module_or_path: unknown }): Promise<unknown>;
+  (input: { module_or_path: unknown }): Promise<unknown>;
   loadDictionary(bytes: Uint8Array): number;
   tokenize(
     handle: number,
@@ -50,12 +50,12 @@ export class NRSudachiTokenizerChild extends JSProcessActorChild {
     });
     // Xrays hide callable properties on the sandbox object. This object graph
     // is created only by the pinned wasm-bindgen script evaluated just above.
+    Cu.evalInSandbox(script, this.sandbox);
     const api = Cu.waiveXrays(
-      Cu.evalInSandbox(script, this.sandbox),
+      Cu.evalInSandbox("wasm_bindgen", this.sandbox),
     ) as unknown;
     if (
-      typeof api !== "object" || api === null ||
-      typeof (api as Partial<SudachiSandboxApi>).init !== "function" ||
+      typeof api !== "function" ||
       typeof (api as Partial<SudachiSandboxApi>).loadDictionary !==
         "function" ||
       typeof (api as Partial<SudachiSandboxApi>).tokenize !== "function"
@@ -88,7 +88,7 @@ export class NRSudachiTokenizerChild extends JSProcessActorChild {
           ),
         ) as Uint8Array;
 
-        await this.api.init(sandboxInitInput);
+        await this.api(sandboxInitInput);
         this.dictionaryHandle = this.api.loadDictionary(sandboxDictionaryBytes);
         return true;
       } catch (error) {

@@ -6,7 +6,7 @@
   "imports": {
     "@deno/vite-plugin": "npm:@deno/vite-plugin@^1.0.6",
     "@std/fs": "jsr:@std/fs@^1.0.20",
-    "@f3liz/sudachi-wasm": "npm:@f3liz/sudachi-wasm@0.1.7",
+    "@f3liz/sudachi-wasm": "npm:@f3liz/sudachi-wasm@0.1.8",
     "birpc": "npm:birpc@^4.0.0",
     "oxlint": "npm:oxlint@^1.35.0",
     "tsdown": "npm:tsdown@^0.22.0",

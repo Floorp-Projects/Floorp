@@ -12,10 +12,10 @@ const { E10SUtils } = ChromeUtils.importESModule(
 };
 
 const SUDACHI_DICTIONARY_URL =
-  "https://github.com/f3liz-casa/sudachi.rs/releases/download/v0.1.7/system_small.xdic";
+  "https://github.com/f3liz-casa/sudachi.rs/releases/download/v0.1.8/system_small.xdic";
 const SUDACHI_DICTIONARY_SHA256 =
-  "0a06c9b7bdd8022e8b86f6945bfa20163d7a10383f5c72afd89d70d80fa0efc6";
-const SUDACHI_DICTIONARY_SIZE = 40_491_362;
+  "8eab5476e100ae687c54338a9fd1fdeb5ec0222e32e3e08a746a7b81e62891a1";
+const SUDACHI_DICTIONARY_SIZE = 40_494_387;
 const SUDACHI_INIT_RETRY_DELAY_MS = 60_000;
 const MAX_TEXT_LENGTH_FOR_TOKENIZE = 1_000;
 const SUDACHI_WASM_SCRIPT_URL = "resource://noraneko/assets/sudachi_wasm.js";
