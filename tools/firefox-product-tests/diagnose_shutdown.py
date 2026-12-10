@@ -78,13 +78,21 @@ def main(batch):
     jobs = cohort.commands(groups, Path("support").resolve(), Path(sys.executable), product, output, 16)
     job = next(job for job in jobs if job["id"] == batch)
     raw_path = Path(job["argv"][job["argv"].index("--log-raw") + 1])
+    minidumps = output / "minidumps"
+    minidumps.mkdir(exist_ok=True)
+    env = {**os.environ, "MINIDUMP_SAVE_PATH": str(minidumps),
+           "MOZ_UPLOAD_DIR": str(output)}
+    if batch == "tabs-003":
+        env["XPCOM_MEM_LOG_CLASSES"] = "nsThread,Mutex"
+        env["XPCOM_MEM_REFCNT_LOG"] = str(output / "thread-mutex-refcounts.log")
+
     done = threading.Event()
     observer = threading.Thread(
         target=capture_shutdown, args=(raw_path, product.parent, done, output / "shutdown-stack.txt"),
     )
     observer.start()
     try:
-        result = runner.run_job(job, product.parent, 600, dict(os.environ))
+        result = runner.run_job(job, product.parent, 1200, env)
     finally:
         done.set()
         observer.join()

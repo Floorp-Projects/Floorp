@@ -67,11 +67,11 @@ jobs:
   shutdown-diagnosis:
     needs: assemble
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 32
     strategy:
       fail-fast: false
       matrix:
-        batch: [tabs-001, tabs-firefox-home-001]
+        batch: [tabs-003, tabs-004, tabs-005, sessionstore-001, sessionstore-002]
     env:
       LIBGL_ALWAYS_SOFTWARE: "1"
     steps:

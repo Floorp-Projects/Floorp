@@ -89,6 +89,7 @@ type FloorpHubWarningTexts = {
 type I18NextLike = {
   isInitialized: boolean;
   on(event: string, callback: () => void): void;
+  off(event: string, callback: () => void): void;
   t(key: string, options?: Record<string, unknown>): string | string[];
 };
 
@@ -183,13 +184,16 @@ const defaultWarningTexts: FloorpHubWarningTexts = {
 let floorpHubWarningElements: FloorpHubWarningElements | null = null;
 let warningI18nHandlersBound = false;
 let localeObserverBound = false;
-let i18nUtilsInstance:
-  | {
-    getPrimaryBrowserLocaleMapped(): string;
-    addLocaleChangeListener(callback: (locale: string) => void): void;
-  }
-  | null
-  | undefined;
+type PreferencesI18nUtils = {
+  getPrimaryBrowserLocaleMapped(): string;
+  addLocaleChangeListener(callback: (locale: string) => void): void;
+  removeLocaleChangeListener(callback: (locale: string) => void): void;
+  getTranslationProvider?: () => {
+    t?: (key: string, opts?: Record<string, unknown>) => string | string[];
+    isInitializedPromise?: Promise<unknown>;
+  } | null;
+};
+let i18nUtilsInstance: PreferencesI18nUtils | null | undefined;
 
 function ensureI18NInitialized(): void {
   const instance = getI18nextInstance();
@@ -214,30 +218,27 @@ function ensureI18NInitialized(): void {
 
 let globalI18nInitializedObserverBound = false;
 function bindGlobalI18nInitializedObserver(): void {
-  if (globalI18nInitializedObserverBound) return;
+  const view = doc.defaultView;
+  if (globalI18nInitializedObserverBound || !view) return;
+  const topic = "noraneko-i18n-initialized";
+  const applyTranslations = () => {
+    try {
+      applyFloorpHubWarningTexts();
+      applyFloorpStartWarningTexts();
+    } catch (error) {
+      console.error(
+        "Floorp Hub: error in noraneko-i18n-initialized observer",
+        String(error),
+      );
+    }
+  };
   try {
-    Services.obs.addObserver((...args: Array<unknown>) => {
-      try {
-        const topic = args[1] as string | undefined;
-        if (topic !== "noraneko-i18n-initialized") return;
-        logFloorpHub(
-          "Received noraneko-i18n-initialized; applying translations.",
-        );
-        applyFloorpHubWarningTexts();
-        applyFloorpStartWarningTexts();
-      } catch (e) {
-        // Prevent observer exceptions from bubbling and stopping other observers
-        // Log with a clear prefix to make debugging easier in runtime logs.
-        try {
-          console.error(
-            "Floorp Hub: error in noraneko-i18n-initialized observer",
-            e,
-          );
-        } catch {
-          // swallow any errors thrown while attempting to log
-        }
-      }
-    }, "noraneko-i18n-initialized");
+    Services.obs.addObserver(applyTranslations, topic);
+    view.addEventListener(
+      "unload",
+      () => Services.obs.removeObserver(applyTranslations, topic),
+      { once: true },
+    );
     globalI18nInitializedObserverBound = true;
     logFloorpHub("Bound global i18n initialized observer.");
   } catch {
@@ -544,17 +545,24 @@ function bindI18nHandlersForWarning(): void {
   }
 
   logFloorpHub("Binding i18n handlers for warning banner.");
+  const view = doc.defaultView;
   const instance = getI18nextInstance();
-  if (!instance) {
+  if (!instance || !view) {
     logFloorpHub("i18next instance not available; deferring i18n binding.");
     return;
   }
 
   try {
     // Prefer event binding if available
-    if (typeof instance.on === "function") {
-      instance.on("initialized", () => applyFloorpHubWarningTexts());
-      instance.on("languageChanged", () => applyFloorpHubWarningTexts());
+    if (
+      typeof instance.on === "function" && typeof instance.off === "function"
+    ) {
+      instance.on("initialized", applyFloorpHubWarningTexts);
+      instance.on("languageChanged", applyFloorpHubWarningTexts);
+      view.addEventListener("unload", () => {
+        instance.off("initialized", applyFloorpHubWarningTexts);
+        instance.off("languageChanged", applyFloorpHubWarningTexts);
+      }, { once: true });
       warningI18nHandlersBound = true;
       logFloorpHub("Bound i18next event handlers for warning banner.");
       // If already initialized, apply immediately
@@ -588,6 +596,9 @@ function bindI18nHandlersForWarning(): void {
           logFloorpHub("Stopped polling for i18next initialization (timeout).");
         }
       }, 200);
+      view.addEventListener("unload", () => clearInterval(interval), {
+        once: true,
+      });
     }
   } catch (error) {
     console.error("Floorp Hub:", "Failed to bind i18n handlers", error);
@@ -600,19 +611,20 @@ function bindLocaleObserverForWarning(): void {
     return;
   }
 
+  const view = doc.defaultView;
   const utils = getI18nUtils();
-  if (!utils) {
+  if (!utils || !view) {
     logFloorpHub("I18nUtils unavailable; cannot bind locale observer.");
     return;
   }
 
   try {
-    utils.addLocaleChangeListener(() => {
-      logFloorpHub(
-        "Locale change detected via I18nUtils; updating warning texts.",
-      );
-      applyFloorpHubWarningTexts();
-    });
+    utils.addLocaleChangeListener(applyFloorpHubWarningTexts);
+    view.addEventListener(
+      "unload",
+      () => utils.removeLocaleChangeListener(applyFloorpHubWarningTexts),
+      { once: true },
+    );
     localeObserverBound = true;
     logFloorpHub("Bound locale change observer for warning banner.");
   } catch (error) {
@@ -877,21 +889,7 @@ function applyFloorpStartWarningTexts(): void {
 // Primary-locale helper removed as localized fallback behavior was removed
 // from preferences.
 
-function getI18nUtils(): {
-  getPrimaryBrowserLocaleMapped(): string;
-  addLocaleChangeListener(callback: (locale: string) => void): void;
-  // Optional translation provider APIs added to I18nUtils
-  getTranslationProvider?: () => {
-    t?: (key: string, opts?: Record<string, unknown>) => string | string[];
-    isInitializedPromise?: Promise<unknown>;
-  } | null;
-  registerTranslationProvider?: (provider: {
-    t?: (key: string, opts?: Record<string, unknown>) => string | string[];
-    isInitializedPromise?: Promise<unknown>;
-    changeLanguage?: (lng: string) => Promise<unknown> | void;
-    getI18next?: () => unknown;
-  }) => void;
-} | null {
+function getI18nUtils(): PreferencesI18nUtils | null {
   if (i18nUtilsInstance !== undefined) {
     return i18nUtilsInstance;
   }
@@ -900,10 +898,7 @@ function getI18nUtils(): {
     const module = ChromeUtils.importESModule(
       "resource://noraneko/modules/i18n/I18n-Utils.sys.mjs",
     ) as {
-      I18nUtils: {
-        getPrimaryBrowserLocaleMapped(): string;
-        addLocaleChangeListener(callback: (locale: string) => void): void;
-      };
+      I18nUtils: PreferencesI18nUtils;
     };
     i18nUtilsInstance = module.I18nUtils;
     logFloorpHub("Retrieved I18nUtils instance.");
@@ -1062,6 +1057,9 @@ function startFloorpStartObserver(): void {
 }
 
 function initHideNewTabPage(): void {
+  const view = doc.defaultView;
+  if (!view) return;
+
   const run = (): void => {
     hideNewTabPage();
     startFloorpStartObserver();
@@ -1076,6 +1074,11 @@ function initHideNewTabPage(): void {
   // Legacy UI relies on this notification; harmless under the redesign.
   try {
     Services.obs.addObserver(hideNewTabPage, "home-pane-loaded");
+    view.addEventListener(
+      "unload",
+      () => Services.obs.removeObserver(hideNewTabPage, "home-pane-loaded"),
+      { once: true },
+    );
   } catch (error) {
     console.error(
       "[Floorp Hub]",
@@ -1083,6 +1086,14 @@ function initHideNewTabPage(): void {
       error,
     );
   }
+  view.addEventListener(
+    "unload",
+    () => {
+      floorpStartObserver?.disconnect();
+      floorpStartObserver = null;
+    },
+    { once: true },
+  );
 }
 
 let floorpIPProtectionDisclosure:

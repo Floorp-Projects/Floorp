@@ -27,10 +27,14 @@ export function initSplitViewEvents(
     // Reconcile controls after the entire event cascade has settled.
     const detail = (e as CustomEvent).detail;
     const tabs = detail?.tabs;
-    console.debug("[event-listeners:onSplitViewActivate]", "event fired", {
-      hasTabs: Array.isArray(tabs),
-      tabCount: tabs?.length ?? 0,
-    });
+    console.debug(
+      "[event-listeners:onSplitViewActivate]",
+      "event fired",
+      JSON.stringify({
+        hasTabs: Array.isArray(tabs),
+        tabCount: tabs?.length ?? 0,
+      }),
+    );
     if (!Array.isArray(tabs) || tabs.length < 2) return;
 
     requestAnimationFrame(() => {
@@ -41,12 +45,16 @@ export function initSplitViewEvents(
       if (!tabpanels) return;
 
       const panels = gBrowser?.tabpanels?.splitViewPanels;
-      console.debug("[event-listeners:onSplitViewActivate:rAF]", "panel check", {
-        eventTabsLength: tabs.length,
-        splitViewPanelsLength: panels?.length ?? 0,
-        panelIds: panels?.join(", ") ?? "(none)",
-        match: tabs.length === panels?.length,
-      });
+      console.debug(
+        "[event-listeners:onSplitViewActivate:rAF]",
+        "panel check",
+        JSON.stringify({
+          eventTabsLength: tabs.length,
+          splitViewPanelsLength: panels?.length ?? 0,
+          panelIds: panels?.join(", ") ?? "(none)",
+          match: tabs.length === panels?.length,
+        }),
+      );
       const activeTabs = gBrowser?.activeSplitView?.tabs;
       if (!panels || panels.length < 2 || !activeTabs) return;
 
@@ -63,12 +71,16 @@ export function initSplitViewEvents(
       const expectedLayout =
         expectedLayoutResolved === "horizontal" ? "" : expectedLayoutResolved;
 
-      console.debug("[event-listeners:onSplitViewActivate:rAF]", "evaluating", {
-        resolvedLayout: layout,
-        currentLayoutAttr,
-        expectedLayout,
-        panelCount: panels?.length,
-      });
+      console.debug(
+        "[event-listeners:onSplitViewActivate:rAF]",
+        "evaluating",
+        JSON.stringify({
+          resolvedLayout: layout,
+          currentLayoutAttr,
+          expectedLayout,
+          panelCount: panels?.length,
+        }),
+      );
 
       if (currentLayoutAttr === expectedLayout) {
         // A pane selection within the same split should keep its native width.

@@ -612,13 +612,16 @@ index 68e8cb51e3b..1f9cf0cbdc8 100644
        tabData.pinned = true;
      }
 diff --git a/browser/components/sessionstore/session.schema.json b/browser/components/sessionstore/session.schema.json
-index 109e8adc83bc1b89955c3a5e6afbc8be41e40c5a..1820331ec0dab9caa0a301eb89b10b4ee594d573 100644
+index 109e8adc83bc1b89955c3a5e6afbc8be41e40c5a..564f4b9d9a2d7f22dd3ced9c2ea4556f8ed40515 100644
 --- a/browser/components/sessionstore/session.schema.json
 +++ b/browser/components/sessionstore/session.schema.json
-@@ -428,6 +428,42 @@
+@@ -428,6 +428,45 @@
          "canonicalUrl": {
            "type": "string"
          },
++        "disallow": {
++          "type": "string"
++        },
 +        "floorpWorkspaceId": {
 +          "$comment": "Floorp workspace attribution",
 +          "type": [

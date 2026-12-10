@@ -121,6 +121,42 @@ class TestRunner(TestCase):
         ])
         self.assertEqual(runner.classify(JOB, record, 0)[failing], "fail")
 
+    def test_only_the_single_stock_firefox_204_assertion_is_accepted(self):
+        case = "browser/components/tabbrowser/test/browser/tabs/browser_dont_process_switch_204.js"
+        assertion = {
+            "action": "assertion_failure", "test": case, "kind": "NS_ASSERTION",
+            "process_type": "Parent", "file": "netwerk/ipc/ParentProcessDocumentChannel.cpp",
+            "lineno": 67,
+            "message": "Attempt to load a non-authorised load in the parent process: "
+                       "https://example.com/browser/browser/components/tabbrowser/test/browser/tabs/204.sjs: 'false'",
+        }
+        count = {
+            "action": "test_status", "test": case, "subtest": None, "status": "FAIL",
+            "message": "Assertion count 1 is greater than expected range 0-0 assertions.",
+        }
+        job = {"cases": [case]}
+        start, end = ran(case)
+        record = raw([start, assertion, count, end])
+        self.assertEqual(runner.classify(job, record, 0), {case: "pass"})
+        self.assertEqual(record["known_assertions"], [assertion])
+        for extra in (
+            [count],
+            [{**assertion, "lineno": 68}, count],
+            [{**assertion, "message": "Different native assertion"}, count],
+            [{**assertion, "process_type": "Content"}, count],
+            [assertion, assertion, count],
+            [assertion, count, count],
+            [assertion, {**count, "expected": "PASS"}],
+            [assertion, {**count, "message": count["message"].replace("count 1", "count 2")}],
+            [assertion, count, {**count, "subtest": "Functional check", "expected": "PASS",
+                                "message": "The navigation changed process"}],
+        ):
+            with self.subTest(extra=extra):
+                record = raw([start, *extra, end])
+                self.assertEqual(runner.classify(job, record, 0), {case: "fail"})
+        record = raw([start, assertion, count, {**end, "status": "FAIL", "expected": "OK"}])
+        self.assertEqual(runner.classify(job, record, 0), {case: "fail"})
+
     def test_batch_level_evidence_gaps_fail_closed(self):
         record = raw([*ran(JOB["cases"][0]), *ran(JOB["cases"][1])])
         for overrides in ({"exit": 1}, {"exit": "timeout"}, {"suite_end": False},

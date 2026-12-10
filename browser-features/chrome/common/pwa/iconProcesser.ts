@@ -151,7 +151,7 @@ export class IconProcesser {
   }
 
   private async getIconDirectlyFromPage(browser: Browser): Promise<string> {
-    const actor = browser.browsingContext.currentWindowGlobal.getActor(
+    const actor = browser.browsingContext?.currentWindowGlobal?.getActor(
       "NRProgressiveWebApp",
     );
     if (!actor) {

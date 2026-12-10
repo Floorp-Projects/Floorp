@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertMatch } from "@std/assert";
 
 const SOURCE_PATCH =
   ".github/patches/floorp-runtime/common/tab-state-and-split-view.patch";
@@ -36,6 +36,10 @@ Deno.test("Firefox 162 session schema accepts Floorp tab state keys", async () =
       `schema patch must accept ${key}`,
     );
   }
+  assertMatch(
+    schemaPatch,
+    /^\+\s*"disallow": \{\n\+\s*"type": "string"\n\+\s*\},/m,
+  );
   const disableStart = schemaPatch.indexOf('"floorpDisableHistory"');
   const disableEnd = schemaPatch.indexOf('"floorpSplitViewGroupId"');
   assert(
