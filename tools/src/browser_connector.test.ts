@@ -5,6 +5,42 @@ import { MarionetteClient } from "./browser_connector.ts";
 import type { MarionetteStage } from "./browser_connector.types.ts";
 import { waitForDevMarionette } from "./dev_launch.ts";
 
+Deno.test("a NewSession transport failure survives socket cleanup", async () => {
+  const original = Deno.connect;
+  let readCount = 0;
+  let closeCount = 0;
+  const encoder = new TextEncoder();
+  const connection = {
+    read(buffer: Uint8Array) {
+      const response = readCount++ === 0 ? { marionetteProtocol: 3 } : [1, 0];
+      const text = JSON.stringify(response);
+      const bytes = encoder.encode(`${text.length}:${text}`);
+      buffer.set(bytes);
+      return Promise.resolve(bytes.length);
+    },
+    write(bytes: Uint8Array) {
+      return Promise.resolve(bytes.length);
+    },
+    close() {
+      if (closeCount++ > 0) {
+        throw new Deno.errors.BadResource("Bad resource ID");
+      }
+    },
+  } as unknown as Deno.TcpConn;
+  Deno.connect =
+    (() => Promise.resolve(connection)) as unknown as typeof Deno.connect;
+  try {
+    await assertRejects(
+      () => MarionetteClient.connect(2828, 1_000),
+      Error,
+      "Marionette NewSession failed: Invalid Marionette response",
+    );
+    assertEquals(closeCount, 1);
+  } finally {
+    Deno.connect = original;
+  }
+});
+
 Deno.test("malformed NewSession wire successes cannot report startup ready and always close the socket", async () => {
   const original = Deno.connect;
   const valid = { sessionId: "session-secret-sentinel", capabilities: {} };
