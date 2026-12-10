@@ -247,6 +247,170 @@ Deno.test("downloader returns detached verified bytes with fixed private request
   assertEquals(validBytes[0], 123);
 });
 
+const distributionPair = await crypto.subtle.generateKey(
+  "Ed25519",
+  true,
+  ["sign", "verify"],
+) as CryptoKeyPair;
+const distributionPublicKey = encodeBase64Url(
+  new Uint8Array(
+    await crypto.subtle.exportKey("raw", distributionPair.publicKey),
+  ),
+);
+const testOrigin = "https://127.0.0.1:8443";
+const manifestUrl =
+  `${testOrigin}/floorp-feature-packages/v1/hub-panel-menu/manifest.json`;
+
+async function distributionManifest(featureId: string, validSignature = true) {
+  const selection = { featureId, packageSha256: validHash };
+  const signature = await crypto.subtle.sign(
+    "Ed25519",
+    validSignature ? distributionPair.privateKey : pair.privateKey,
+    encoder.encode(
+      `floorp-feature-distribution:v1\n${JSON.stringify(selection)}`,
+    ),
+  );
+  return encoder.encode(JSON.stringify({
+    ...selection,
+    signature: encodeBase64Url(new Uint8Array(signature)),
+  }));
+}
+
+function distributionPlatform(manifest: Uint8Array) {
+  const { downloader, platform } = makeDownloader();
+  platform.handler = (url) => {
+    const bytes = url === manifestUrl ? manifest : validBytes;
+    return Promise.resolve(makeResponse(url, streamOf(bytes), {
+      headers: { "content-length": String(bytes.length) },
+    }));
+  };
+  return { downloader, platform };
+}
+
+Deno.test("distribution selects a package by the signed feature ID and verified envelope digest", async () => {
+  const { downloader, platform } = distributionPlatform(
+    await distributionManifest("hub-panel-menu"),
+  );
+  const bytes = await downloader.downloadTestDistributedPackage({
+    origin: testOrigin,
+    policy,
+    distributionPublicKey,
+  });
+  assertEquals(bytes, validBytes);
+  assertEquals(platform.calls.map(({ url }) => url), [
+    manifestUrl,
+    `${testOrigin}/floorp-feature-packages/v1/hub-panel-menu/${validHash}.json`,
+  ]);
+  for (const { options } of platform.calls) {
+    assertEquals(options.credentials, "omit");
+    assertEquals(options.redirect, "error");
+    assertEquals(options.cache, "no-store");
+    assertEquals(options.referrerPolicy, "no-referrer");
+  }
+});
+
+Deno.test("distribution rejects an invalid selection without requesting a package", async () => {
+  for (
+    const [manifest, code] of [
+      [
+        await distributionManifest("back-button-visibility"),
+        "manifest-rejected",
+      ],
+      [
+        await distributionManifest("hub-panel-menu", false),
+        "manifest-rejected",
+      ],
+      [new Uint8Array(4097), "size-limit"],
+    ] as const
+  ) {
+    const { downloader, platform } = distributionPlatform(manifest);
+    await rejectsWith(
+      downloader.downloadTestDistributedPackage({
+        origin: testOrigin,
+        policy,
+        distributionPublicKey,
+      }),
+      code,
+    );
+    assertEquals(platform.calls.map(({ url }) => url), [manifestUrl]);
+  }
+});
+
+Deno.test("test distribution does not send requests outside loopback or reuse a package key", async () => {
+  const { downloader, platform } = makeDownloader();
+  for (
+    const [origin, key, code] of [
+      ["https://packages.example", distributionPublicKey, "invalid-endpoint"],
+      [testOrigin, publicKey, "invalid-policy"],
+    ]
+  ) {
+    await rejectsWith(
+      downloader.downloadTestDistributedPackage({
+        origin,
+        policy,
+        distributionPublicKey: key,
+      }),
+      code,
+    );
+  }
+  assertEquals(platform.calls, []);
+});
+
+Deno.test("distribution shares the manifest deadline with the package request", async () => {
+  const { downloader, platform } = distributionPlatform(
+    await distributionManifest(policy.featureId),
+  );
+  const reply = platform.handler;
+  platform.handler = (url, options) => {
+    platform.clock = url === manifestUrl ? 19_000 : 20_001;
+    return reply(url, options);
+  };
+  await rejectsWith(
+    downloader.downloadTestDistributedPackage({
+      origin: testOrigin,
+      policy,
+      distributionPublicKey,
+    }),
+    "timeout",
+  );
+  assertEquals(platform.calls.length, 2);
+});
+
+Deno.test("aborting manifest signature verification never starts a package request", async () => {
+  const { downloader, platform } = distributionPlatform(
+    await distributionManifest(policy.featureId),
+  );
+  const original = crypto.subtle.verify;
+  const started = deferred<void>();
+  const verification = deferred<boolean>();
+  const controller = new AbortController();
+  try {
+    crypto.subtle.verify = () => {
+      started.resolve();
+      return verification.promise;
+    };
+    const result = downloader.downloadTestDistributedPackage({
+      origin: testOrigin,
+      policy,
+      distributionPublicKey,
+      signal: controller.signal,
+    });
+    const rejected = rejectsWith(result, "aborted");
+    await started.promise;
+    assertEquals(downloader.diagnosticsForTests.inFlight, 1);
+    controller.abort();
+    await rejected;
+    assertEquals(downloader.diagnosticsForTests.inFlight, 1);
+    verification.resolve(true);
+    await waitForCondition(() => downloader.diagnosticsForTests.inFlight === 0);
+    assertEquals(platform.calls.map(({ url }) => url), [manifestUrl]);
+  } finally {
+    controller.abort();
+    verification.resolve(true);
+    crypto.subtle.verify = original;
+  }
+});
+
 Deno.test("downloader rejects a different valid package and malformed signed envelopes", async () => {
   const { downloader, platform } = makeDownloader();
   platform.handler = (url) =>

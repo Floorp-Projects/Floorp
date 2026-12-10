@@ -868,7 +868,7 @@ async function main(): Promise<void> {
         JSON.stringify(MODULE_URI)
       });
         const expected =
-          "FeaturePackageDownloadError,downloadFeaturePackageBytes,featurePackageDownloadDiagnosticsForTests";
+          "FeaturePackageDownloadError,downloadFeaturePackageBytes,downloadTestDistributedPackage,featurePackageDownloadDiagnosticsForTests";
         const exports = Object.keys(module).sort().join(",");
         const pref = "nora.startup.mode";
         const hadMode = Services.prefs.prefHasUserValue(pref);

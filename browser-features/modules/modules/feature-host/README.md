@@ -313,6 +313,52 @@ hosted auto-hide rule. Closing a window removes its subscription. Forward,
 private windows, and the option to hide both navigation buttons keep their
 own behavior.
 
+## Local signed distribution
+
+The signed host exposes `acquireFromTestDistribution(origin, distributionPublicKey)`
+only when both the module build and the runtime startup setting are `dev` or
+`test`. It fetches
+`/floorp-feature-packages/v1/{featureId}/manifest.json` over HTTPS on
+`127.0.0.1`. The manifest signs the feature ID and envelope SHA-256 with an
+Ed25519 key distinct from the package keys. The host derives the package path
+from that digest, verifies the envelope against its own compatibility,
+capability, and key policy, then stages it without selecting or executing it.
+Install, enable, update, disable, and rollback remain explicit. Reopening a
+journal re-verifies the local cache without contacting the test server.
+
+On Linux, prepare the locked Floorp Runtime and development dependencies in an
+isolated checkout. With the browser closed, the default Vite ports free, and
+OpenSSL 3, NSS `certutil`, and Xvfb installed, run from the repository root:
+
+```sh
+deno task dev-tool rebuild
+xvfb-run -a deno run -A tools/src/feature_distribution_acceptance.ts
+```
+
+The runner generates ephemeral keys, trusts its HTTPS CA only in a disposable
+profile, and uses the same acquisition API for the HUB menu and the Back button.
+It verifies one selected, loaded `about:hub` tab per signed or built-in menu
+click, removal of the signed HUB registration on disable, and recovery with the
+test server stopped.
+
+To verify the production build guard, keep the dev startup and rebuild only
+`loader-modules` with `MODE=production`. This changes the compiled code without
+changing the startup preference used by the test harness. From the same checkout
+with Bash:
+
+```bash
+buildid=$(< _dist/buildid2)
+version=$(deno eval 'import { packageVersion } from "./tools/src/builder.ts"; console.log(packageVersion())')
+(cd bridge/loader-modules && deno task build --env.MODE=production \
+  "--env.__BUILDID2__=$buildid" "--env.__VERSION2__=$version")
+xvfb-run -a deno run -A tools/src/feature_distribution_acceptance.ts --production-modules
+deno task dev-tool rebuild
+```
+
+The guard run requires zero distribution requests even after switching the
+runtime setting to `dev` or `test`. There is no production discovery, background
+fetch, or Starlight configuration in this path.
+
 ## Migration inventory
 
 The local signed HUB acceptance flow covers verification, a working

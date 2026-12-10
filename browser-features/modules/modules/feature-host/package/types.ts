@@ -85,6 +85,7 @@ export type FeaturePackageCacheErrorCode =
   | "cache-policy-mismatch"
   | "cache-owner-active"
   | "cache-closed"
+  | "cache-aborted"
   | "cache-storage"
   | "cache-corrupt"
   | "cache-missing"
@@ -119,6 +120,7 @@ export interface FeaturePackageCache {
     policy: FeaturePackagePolicy,
     // Supplying the complete retained set permits one reclamation at capacity.
     retainedPackageHashes?: readonly string[],
+    signal?: AbortSignal,
   ): Promise<VerifiedFeaturePackage>;
   read(
     packageSha256: string,

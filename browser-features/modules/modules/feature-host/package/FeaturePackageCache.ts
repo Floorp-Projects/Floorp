@@ -33,6 +33,7 @@ const errorMessages: Record<FeaturePackageCacheErrorCode, string> = {
   "cache-policy-mismatch": "Package cache policy does not match feature.",
   "cache-owner-active": "Package cache is already open.",
   "cache-closed": "Package cache is closed.",
+  "cache-aborted": "Package cache write was canceled.",
   "cache-storage": "Package cache storage operation failed.",
   "cache-corrupt": "Cached package is invalid.",
   "cache-missing": "Cached package is missing.",
@@ -228,13 +229,14 @@ export function openFeaturePackageCache(
     }
 
     const cache: FeaturePackageCache = {
-      put(bytesInput, policyInput, retainedInput) {
+      put(bytesInput, policyInput, retainedInput, signal) {
         return schedule(() => {
           const bytes = snapshotFeaturePackageBytes(bytesInput);
           const policy = snapshotFeaturePackagePolicy(policyInput);
           if (policy.featureId !== featureId) fail("cache-policy-mismatch");
           const retained = snapshotRetainedPackages(retainedInput);
           return async () => {
+            if (signal?.aborted) fail("cache-aborted");
             const verified = await verifySignedFeaturePackage(bytes, policy);
             const hash = verified.packageSha256;
             let existing: FeaturePackageCacheEntry | null;
@@ -245,6 +247,7 @@ export function openFeaturePackageCache(
             }
             if (existing) {
               const stored = await readAndVerify(hash, policy);
+              if (signal?.aborted) fail("cache-aborted");
               if (!sameBytes(stored.bytes, bytes)) fail("cache-corrupt");
               return stored.result;
             }
@@ -255,6 +258,7 @@ export function openFeaturePackageCache(
             } catch {
               return fail("cache-storage");
             }
+            if (signal?.aborted) fail("cache-aborted");
             const layout = validateDirectoryEntries(entries);
             let reclaim: string | undefined;
             if (layout.packageHashes.length === MAX_PACKAGES) {
@@ -266,6 +270,7 @@ export function openFeaturePackageCache(
                   reclaim = candidate;
                   break;
                 } catch (error) {
+                  if (signal?.aborted) fail("cache-aborted");
                   // Leave unusable envelopes in place, including corrupt evidence.
                   if (
                     !(error instanceof FeaturePackageError) &&
@@ -276,6 +281,8 @@ export function openFeaturePackageCache(
               }
               if (!reclaim) fail("cache-capacity");
             }
+            // Finish the staging transaction once it starts mutating storage.
+            if (signal?.aborted) fail("cache-aborted");
             if (layout.hasStaging) {
               try {
                 await storage.removeStaging();

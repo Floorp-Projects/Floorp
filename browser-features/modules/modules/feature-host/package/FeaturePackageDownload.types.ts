@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import type {
-  FeaturePackageErrorCode,
-  FeaturePackagePolicy,
-  VerifiedFeaturePackage,
-} from "./types.ts";
+import type { FeaturePackageErrorCode, FeaturePackagePolicy } from "./types.ts";
 
 export interface FeaturePackageDownloadRequest {
   readonly origin: string;
   readonly packageSha256: string;
+  readonly policy: FeaturePackagePolicy;
+  readonly signal?: AbortSignal;
+}
+
+export interface TestFeatureDistributionRequest {
+  readonly origin: string;
+  readonly distributionPublicKey: string;
   readonly policy: FeaturePackagePolicy;
   readonly signal?: AbortSignal;
 }
@@ -24,6 +27,7 @@ export type FeaturePackageDownloadErrorCode =
   | "unacceptable-response"
   | "size-limit"
   | "package-rejected"
+  | "manifest-rejected"
   | "expected-package-mismatch"
   | "unsupported-platform"
   | "cleanup-unproven";
@@ -45,12 +49,21 @@ export interface FeaturePackageDownloaderPlatform {
 
 export type FeaturePackageDownloadVerifierCode = FeaturePackageErrorCode;
 
-export interface PreparedRequest {
-  readonly url: string;
-  readonly packageSha256: string;
-  readonly policy: FeaturePackagePolicy;
-  readonly callerSignal?: AbortSignal;
-}
+export type PreparedRequest =
+  & {
+    readonly url: string;
+    readonly maxBytes: number;
+    readonly policy: FeaturePackagePolicy;
+    readonly callerSignal?: AbortSignal;
+  }
+  & (
+    | { readonly kind: "package"; readonly packageSha256: string }
+    | {
+      readonly kind: "manifest";
+      readonly origin: string;
+      readonly key: Uint8Array<ArrayBuffer>;
+    }
+  );
 
 export interface Settled<T> {
   readonly fulfilled: boolean;
@@ -88,7 +101,6 @@ export interface DownloadContext {
   bodyCancelStarted: boolean;
   cancelPromises: Promise<CancelResult>[];
   fetchPromise: Promise<Response> | null;
-  verifyPromise: Promise<VerifiedFeaturePackage> | null;
   contentLength: number | null;
   cleanupFailure: boolean;
   cleanupPending: boolean;

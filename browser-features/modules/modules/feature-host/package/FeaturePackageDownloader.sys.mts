@@ -7,6 +7,7 @@ import {
 import type {
   FeaturePackageDownloadDiagnostics,
   FeaturePackageDownloadRequest,
+  TestFeatureDistributionRequest,
 } from "./FeaturePackageDownload.types.ts";
 
 const { setTimeout: timerSetTimeout, clearTimeout: timerClearTimeout } =
@@ -36,6 +37,20 @@ export function downloadFeaturePackageBytes(
   return downloader.downloadFeaturePackageBytes(request);
 }
 
+export function downloadTestDistributedPackage(
+  request: TestFeatureDistributionRequest,
+): Promise<Uint8Array> {
+  const buildMode = import.meta.env.MODE;
+  const mode = Services.prefs.getStringPref("nora.startup.mode", "");
+  if (
+    (buildMode !== "dev" && buildMode !== "test") ||
+    (mode !== "dev" && mode !== "test")
+  ) {
+    return Promise.reject(new FeaturePackageDownloadError("invalid-policy"));
+  }
+  return downloader.downloadTestDistributedPackage(request);
+}
+
 export function featurePackageDownloadDiagnosticsForTests():
   | FeaturePackageDownloadDiagnostics
   | null {
@@ -53,4 +68,5 @@ export type {
   FeaturePackageDownloadDiagnostics,
   FeaturePackageDownloadErrorCode,
   FeaturePackageDownloadRequest,
+  TestFeatureDistributionRequest,
 } from "./FeaturePackageDownload.types.ts";

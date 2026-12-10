@@ -36,6 +36,7 @@ import {
   type AppMenuHostClaim,
   type AppMenuRegistry,
   type AppMenuRemovalReason,
+  createHubPanelMenuSignedFallback,
   getSharedAppMenuRegistry,
   HUB_PANEL_MENU_FEATURE_ID,
 } from "./AppMenuRegistry.sys.mts";
@@ -4124,6 +4125,12 @@ export class M0FeatureHost {
       return { ...entry, status: "storage_failed" };
     }
   }
+}
+
+export function createSignedTestPresentation(featureId: string, owner: symbol) {
+  return featureId === HUB_PANEL_MENU_FEATURE_ID
+    ? createHubPanelMenuSignedFallback(owner)
+    : null;
 }
 
 export function createM0EmptyRecordForSignedTests(featureId: string): unknown {
