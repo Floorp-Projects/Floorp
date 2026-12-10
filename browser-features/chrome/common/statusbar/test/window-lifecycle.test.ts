@@ -20,6 +20,19 @@ async function waitFor(check: () => boolean, label: string): Promise<void> {
   throw new Error(`Timed out waiting for statusbar lifecycle: ${label}`);
 }
 
+async function waitForToolbarWidgets(
+  win: StatusbarTestWindow,
+  label: string,
+): Promise<void> {
+  await waitFor(() => {
+    const toolbar = win.document.getElementById(area);
+    return !!toolbar?.isConnected &&
+      expectedWidgets.every((id) =>
+        toolbar.querySelector(`[id="${id}"]`)?.isConnected
+      );
+  }, label);
+}
+
 function assertToolbarWidgets(win: StatusbarTestWindow, label: string): void {
   assertEquals(win.CustomizableUI.getAreaType(area), "toolbar", label);
   assert(win.CustomizableUI.areas.includes(area), `${label}: area is listed`);
@@ -78,6 +91,7 @@ async function testNativeOwnerClosePreservesArea(): Promise<void> {
         ),
       "surviving real window toolbar",
     );
+    await waitForToolbarWidgets(survivor, "before first owner close");
     assertToolbarWidgets(survivor, "before first owner close");
     await closeNativeWindow(first);
     assertToolbarWidgets(survivor, "after first owner close");
@@ -163,6 +177,7 @@ async function testEarlyUnloadEventPreservesSharedArea(): Promise<void> {
       false,
       "early unload runs the closing window's statusbar teardown",
     );
+    await waitForToolbarWidgets(browserWindow, "after early unload event");
     assertToolbarWidgets(browserWindow, "after early unload event");
     assertEquals(
       JSON.stringify(browserWindow.CustomizableUI.getWidgetIdsInArea(area)),
