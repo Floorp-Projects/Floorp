@@ -134,13 +134,21 @@ type RegisteredTranslationProvider = {
   getI18next?: () => unknown;
 };
 let translationProvider: RegisteredTranslationProvider | null = null;
+
+function isOwnWindowUnloadEvent(event: Event): boolean {
+  const target = event.target as unknown;
+  return target === globalThis || target === document;
+}
+
 let windowUnloadStarted = false;
 globalThis.addEventListener(
   "unload",
-  () => {
-    windowUnloadStarted = true;
+  (event) => {
+    if (isOwnWindowUnloadEvent(event)) {
+      windowUnloadStarted = true;
+    }
   },
-  { capture: true, once: true },
+  { capture: true },
 );
 
 function isWindowClosingOrClosed(): boolean {
@@ -150,17 +158,16 @@ function isWindowClosingOrClosed(): boolean {
 
 if (!isWindowClosingOrClosed()) {
   I18nUtils.addLocaleChangeListener(localeChangeListener);
-  globalThis.addEventListener(
-    "unload",
-    () => {
-      I18nUtils.removeLocaleChangeListener(localeChangeListener);
-      if (translationProvider) {
-        I18nUtils.unregisterTranslationProvider(translationProvider);
-        translationProvider = null;
-      }
-    },
-    { once: true },
-  );
+  const unloadListener = (event: Event) => {
+    if (!isOwnWindowUnloadEvent(event)) return;
+    globalThis.removeEventListener("unload", unloadListener, true);
+    I18nUtils.removeLocaleChangeListener(localeChangeListener);
+    if (translationProvider) {
+      I18nUtils.unregisterTranslationProvider(translationProvider);
+      translationProvider = null;
+    }
+  };
+  globalThis.addEventListener("unload", unloadListener, true);
 }
 
 /**

@@ -32,13 +32,20 @@ const { createRoutedWidgetDefinition, widgetCallbackEventName } = ChromeUtils
 
 type WidgetCallbackKind = "command" | "created" | "view-showing";
 
+function isOwnWindowUnloadEvent(event: Event): boolean {
+  const target = event.target as unknown;
+  return target === globalThis || target === document;
+}
+
 let windowUnloadStarted = false;
 globalThis.addEventListener(
   "unload",
-  () => {
-    windowUnloadStarted = true;
+  (event) => {
+    if (isOwnWindowUnloadEvent(event)) {
+      windowUnloadStarted = true;
+    }
   },
-  { capture: true, once: true },
+  { capture: true },
 );
 
 function isWindowClosingOrClosed(): boolean {
@@ -66,7 +73,12 @@ function registerWidgetEventListener<T>(
   if (getOwner()) {
     onCleanup(removeListener);
   } else {
-    targetWindow.addEventListener("unload", removeListener, { once: true });
+    const unloadListener = (event: Event) => {
+      if (!isOwnWindowUnloadEvent(event)) return;
+      targetWindow.removeEventListener("unload", unloadListener, true);
+      removeListener();
+    };
+    targetWindow.addEventListener("unload", unloadListener, true);
   }
 
   // A widget node can already exist when this window's feature module loads

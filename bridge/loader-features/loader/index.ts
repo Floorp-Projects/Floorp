@@ -79,13 +79,20 @@ function setPrefFeatures(all_features_keys: typeof MODULES_KEYS) {
   );
 }
 
+function isOwnWindowUnloadEvent(event: Event): boolean {
+  const target = event.target as unknown;
+  return target === globalThis || target === document;
+}
+
 let windowUnloadStarted = false;
 globalThis.addEventListener(
   "unload",
-  () => {
-    windowUnloadStarted = true;
+  (event) => {
+    if (isOwnWindowUnloadEvent(event)) {
+      windowUnloadStarted = true;
+    }
   },
-  { capture: true, once: true },
+  { capture: true },
 );
 
 function isWindowClosed(): boolean {

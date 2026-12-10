@@ -21,13 +21,20 @@ import {
 
 const PANEL_SIDEBAR_DATA_PREF_NAME = "floorp.panelSidebar.data";
 
+function isOwnWindowUnloadEvent(event: Event): boolean {
+  const target = event.target as unknown;
+  return target === globalThis || target === document;
+}
+
 let windowUnloadStarted = false;
 globalThis.addEventListener(
   "unload",
-  () => {
-    windowUnloadStarted = true;
+  (event) => {
+    if (isOwnWindowUnloadEvent(event)) {
+      windowUnloadStarted = true;
+    }
   },
-  { capture: true, once: true },
+  { capture: true },
 );
 
 function isWindowClosingOrClosed(): boolean {
@@ -263,11 +270,12 @@ export class WebsitePanelWindowChild {
       () => {
         const browserId = browser.browserId;
         registerWebPanelBrowserId(browserId);
-        globalThis.addEventListener(
-          "unload",
-          () => unregisterWebPanelBrowserId(browserId),
-          { once: true },
-        );
+        const unloadListener = (event: Event) => {
+          if (!isOwnWindowUnloadEvent(event)) return;
+          globalThis.removeEventListener("unload", unloadListener, true);
+          unregisterWebPanelBrowserId(browserId);
+        };
+        globalThis.addEventListener("unload", unloadListener, true);
       },
     ];
     for (const step of steps) {
@@ -329,9 +337,12 @@ export class WebsitePanelWindowChild {
         panelDataObserver,
       );
     };
-    globalThis.addEventListener("unload", removePanelDataObserver, {
-      once: true,
-    });
+    const unloadListener = (event: Event) => {
+      if (!isOwnWindowUnloadEvent(event)) return;
+      globalThis.removeEventListener("unload", unloadListener, true);
+      removePanelDataObserver();
+    };
+    globalThis.addEventListener("unload", unloadListener, true);
     if (isWindowClosingOrClosed()) {
       removePanelDataObserver();
     }
