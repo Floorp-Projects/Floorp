@@ -23,6 +23,7 @@ const { CustomizableUI } = ChromeUtils.importESModule(
 
 const {
   createRoutedWidgetCallbacks,
+  createRoutedWidgetDefinition,
   createSharedAreaDefinition,
   widgetCallbackEventName,
 } = ChromeUtils
@@ -32,6 +33,10 @@ const {
     createRoutedWidgetCallbacks(widgetId: string): {
       onCommand: (event: Event) => void;
     };
+    createRoutedWidgetDefinition(
+      widgetId: string,
+      options: { type: "button" },
+    ): Record<string, unknown>;
     createSharedAreaDefinition(options: {
       type: string;
       defaultPlacements?: readonly string[];
@@ -98,20 +103,27 @@ async function testWidgetCommandRoutesToCurrentWindowListener(): Promise<void> {
     try {
       otherWindow = openWindow();
       otherWindow.addEventListener(eventName, otherWindowListener);
-      const target = otherWindow.document.documentElement ??
-        otherWindow.document;
       const commandEvent = new otherWindow.Event("command");
-      target.dispatchEvent(commandEvent);
+      otherWindow.document.dispatchEvent(commandEvent);
       createRoutedWidgetCallbacks(widgetId).onCommand(commandEvent);
       assertEquals(
         otherWindowEvents,
         1,
-        "command in the second window is routed to the second window",
+        "command targeted at a document is routed to the second window",
+      );
+
+      const windowCommandEvent = new otherWindow.Event("command");
+      otherWindow.dispatchEvent(windowCommandEvent);
+      createRoutedWidgetCallbacks(widgetId).onCommand(windowCommandEvent);
+      assertEquals(
+        otherWindowEvents,
+        2,
+        "command targeted at a window is routed to the second window",
       );
       assertEquals(
         commandCount,
         1,
-        "command in the second window does not reach the first window",
+        "commands in the second window do not reach the first window",
       );
     } finally {
       otherWindow?.removeEventListener(eventName, otherWindowListener);
@@ -120,6 +132,21 @@ async function testWidgetCommandRoutesToCurrentWindowListener(): Promise<void> {
   } finally {
     CustomizableUI.destroyWidget(widgetId);
   }
+}
+
+function testRoutedWidgetDefinitionUsesSharedRealm(): void {
+  const definition = createRoutedWidgetDefinition("floorp-test-shared-realm", {
+    type: "button",
+  });
+  assert(
+    Object.getPrototypeOf(definition) !== Object.prototype,
+    "widget definition object must not use the browser window realm",
+  );
+  assert(
+    Object.getPrototypeOf(definition.onCommand as object) !==
+      Function.prototype,
+    "widget callback must not use the browser window realm",
+  );
 }
 
 function testSharedAreaDefinitionUsesSharedRealm(): void {
@@ -142,6 +169,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "shared widget command routes to the current window listener",
       fn: testWidgetCommandRoutesToCurrentWindowListener,
+    },
+    {
+      name: "routed widget definition uses the shared module realm",
+      fn: testRoutedWidgetDefinitionUsesSharedRealm,
     },
     {
       name: "shared area definition uses the shared module realm",

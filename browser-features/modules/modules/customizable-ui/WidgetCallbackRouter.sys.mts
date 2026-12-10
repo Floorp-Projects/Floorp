@@ -18,6 +18,13 @@ export function widgetCallbackEventName(
 
 function windowForEvent(event: Event): Window | null {
   const target = event.target as Node | null;
+  const possibleWindow = target as unknown as Window | null;
+  if (possibleWindow?.window === possibleWindow) {
+    return possibleWindow;
+  }
+  if (target?.nodeType === 9) {
+    return (target as Document).defaultView;
+  }
   return target?.ownerDocument?.defaultView ??
     (event as Event & { view?: Window | null }).view ??
     null;
@@ -120,8 +127,8 @@ type SharedAreaDefinitionOptions = {
 
 /**
  * Creates an area definition in this shared module realm. CustomizableUI
- * keeps area definitions for the lifetime of the application, including the
- * prototype chain of the object and defaultPlacements array.
+ * copies area properties into long-lived application state, so mutable values
+ * such as defaultPlacements must not carry a browser window's prototype chain.
  */
 export function createSharedAreaDefinition(
   options: SharedAreaDefinitionOptions,

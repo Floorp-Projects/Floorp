@@ -72,7 +72,7 @@ export function initI18N(namespace: string[], defaultNamespace: string) {
     // module imports. This is a best-effort registration; callers should
     // gracefully handle absence of a provider.
     try {
-      if ((globalThis as { closed?: boolean }).closed) return;
+      if (isWindowClosingOrClosed()) return;
       translationProvider = {
         t: i18next.t.bind(i18next),
         isInitializedPromise: i18nInitializedPromise!,
@@ -134,8 +134,21 @@ type RegisteredTranslationProvider = {
   getI18next?: () => unknown;
 };
 let translationProvider: RegisteredTranslationProvider | null = null;
+let windowUnloadStarted = false;
+globalThis.addEventListener(
+  "unload",
+  () => {
+    windowUnloadStarted = true;
+  },
+  { capture: true, once: true },
+);
 
-if (!(globalThis as { closed?: boolean }).closed) {
+function isWindowClosingOrClosed(): boolean {
+  return windowUnloadStarted ||
+    (globalThis as { closed?: boolean }).closed === true;
+}
+
+if (!isWindowClosingOrClosed()) {
   I18nUtils.addLocaleChangeListener(localeChangeListener);
   globalThis.addEventListener(
     "unload",

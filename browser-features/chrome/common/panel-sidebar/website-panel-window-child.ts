@@ -21,6 +21,20 @@ import {
 
 const PANEL_SIDEBAR_DATA_PREF_NAME = "floorp.panelSidebar.data";
 
+let windowUnloadStarted = false;
+globalThis.addEventListener(
+  "unload",
+  () => {
+    windowUnloadStarted = true;
+  },
+  { capture: true, once: true },
+);
+
+function isWindowClosingOrClosed(): boolean {
+  return windowUnloadStarted ||
+    (globalThis as { closed?: boolean }).closed === true;
+}
+
 interface WebPanelTabBrowser {
   selectedTab: XULElement;
   readonly selectedBrowser: WebPanelBrowserElement;
@@ -133,11 +147,11 @@ export class WebsitePanelWindowChild {
     try {
       await this.waitForDocumentReady();
       await this.waitForRequiredElements();
-      if (!window.closed) {
+      if (!isWindowClosingOrClosed()) {
         this.createWebpanelWindow();
       }
     } catch (error) {
-      if (!window.closed) {
+      if (!isWindowClosingOrClosed()) {
         console.error("[WebsitePanelWindowChild] Failed to initialize:", error);
       }
     }
@@ -301,7 +315,7 @@ export class WebsitePanelWindowChild {
     });
 
     const panelDataObserver = () => {
-      if (!window.closed) {
+      if (!isWindowClosingOrClosed()) {
         this.setZoomLevel(browser);
       }
     };
@@ -318,7 +332,7 @@ export class WebsitePanelWindowChild {
     globalThis.addEventListener("unload", removePanelDataObserver, {
       once: true,
     });
-    if (window.closed) {
+    if (isWindowClosingOrClosed()) {
       removePanelDataObserver();
     }
   }

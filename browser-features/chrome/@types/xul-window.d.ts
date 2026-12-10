@@ -102,7 +102,7 @@ interface CustomizableUI {
   AREA_MENUBAR: "toolbar-menubar";
   registerArea(
     name: string,
-    config: { type: string; defaultPlacements: string[] },
+    config: { type: string; defaultPlacements?: string[] },
   ): void;
   unregisterArea(name: string, arg2?: boolean): void;
   registerToolbarNode(node: Element): void;

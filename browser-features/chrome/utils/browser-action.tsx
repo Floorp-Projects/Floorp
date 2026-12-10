@@ -32,13 +32,27 @@ const { createRoutedWidgetDefinition, widgetCallbackEventName } = ChromeUtils
 
 type WidgetCallbackKind = "command" | "created" | "view-showing";
 
+let windowUnloadStarted = false;
+globalThis.addEventListener(
+  "unload",
+  () => {
+    windowUnloadStarted = true;
+  },
+  { capture: true, once: true },
+);
+
+function isWindowClosingOrClosed(): boolean {
+  return windowUnloadStarted ||
+    (globalThis as { closed?: boolean }).closed === true;
+}
+
 function registerWidgetEventListener<T>(
   widgetId: string,
   kind: WidgetCallbackKind,
   callback: (detail: T) => void,
 ): void {
   const targetWindow = globalThis as unknown as Window;
-  if (targetWindow.closed) return;
+  if (isWindowClosingOrClosed()) return;
 
   const eventName = widgetCallbackEventName(widgetId, kind);
   const listener = (event: Event) => {
@@ -60,7 +74,16 @@ function registerWidgetEventListener<T>(
   // per-node setup without storing that node in the shared widget definition.
   if (kind === "created") {
     const existingNode = document?.getElementById(widgetId) as T | null;
-    if (existingNode) callback(existingNode);
+    if (existingNode) {
+      try {
+        callback(existingNode);
+      } catch (error) {
+        console.error(
+          `Failed to replay widget creation for ${widgetId}:`,
+          error,
+        );
+      }
+    }
   }
 }
 
@@ -100,11 +123,16 @@ export namespace BrowserActionUtils {
       return;
     }
     (async () => {
+      if (isWindowClosingOrClosed()) return;
+      const localizedText = l10nId
+        ? await document.l10n?.formatValue(l10nId)
+        : null;
+      if (isWindowClosingOrClosed()) return;
       CustomizableUI.createWidget(
         createRoutedWidgetDefinition(widgetId, {
           type: "button",
-          tooltiptext: l10nId ? await document.l10n?.formatValue(l10nId) : null,
-          label: l10nId ? await document.l10n?.formatValue(l10nId) : null,
+          tooltiptext: localizedText,
+          label: localizedText,
           removable: true,
           defaultArea: area ?? undefined,
         }),
@@ -125,6 +153,7 @@ export namespace BrowserActionUtils {
         return;
       }
 
+      if (isWindowClosingOrClosed()) return;
       const hasUserCustomized = typeof Services !== "undefined" &&
         Services.prefs?.prefHasUserValue?.("browser.uiCustomization.state");
 
@@ -180,12 +209,15 @@ export namespace BrowserActionUtils {
       return;
     }
     (async () => {
+      if (isWindowClosingOrClosed()) return;
+      const localizedText = await document?.l10n?.formatValue(l10nId) ?? "";
+      if (isWindowClosingOrClosed()) return;
       CustomizableUI.createWidget(
         createRoutedWidgetDefinition(widgetId, {
           type: "view",
           viewId: targetViewId,
-          tooltiptext: await document?.l10n?.formatValue(l10nId) ?? "",
-          label: await document?.l10n?.formatValue(l10nId) ?? "",
+          tooltiptext: localizedText,
+          label: localizedText,
           removable: true,
           defaultArea: area,
         }),
@@ -202,6 +234,7 @@ export namespace BrowserActionUtils {
         return;
       }
 
+      if (isWindowClosingOrClosed()) return;
       const hasUserCustomized = typeof Services !== "undefined" &&
         Services.prefs?.prefHasUserValue?.("browser.uiCustomization.state");
 

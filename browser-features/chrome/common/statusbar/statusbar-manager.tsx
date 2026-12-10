@@ -13,7 +13,7 @@ const { createSharedAreaDefinition } = ChromeUtils.importESModule(
   createSharedAreaDefinition(options: {
     type: string;
     defaultPlacements?: readonly string[];
-  }): Record<string, unknown>;
+  }): { type: string; defaultPlacements?: string[] };
 };
 
 type StatusBarGlobals = typeof globalThis & {

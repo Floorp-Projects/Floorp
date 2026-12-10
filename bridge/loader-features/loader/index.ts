@@ -79,8 +79,18 @@ function setPrefFeatures(all_features_keys: typeof MODULES_KEYS) {
   );
 }
 
+let windowUnloadStarted = false;
+globalThis.addEventListener(
+  "unload",
+  () => {
+    windowUnloadStarted = true;
+  },
+  { capture: true, once: true },
+);
+
 function isWindowClosed(): boolean {
-  return (globalThis as { closed?: boolean }).closed === true;
+  return windowUnloadStarted ||
+    (globalThis as { closed?: boolean }).closed === true;
 }
 
 function normalizeModuleName(moduleName: string): string {
