@@ -4,6 +4,11 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import * as t from "io-ts";
+import {
+  KEYBOARD_SHORTCUT_SCHEMA_VERSION as SHARED_KEYBOARD_SHORTCUT_SCHEMA_VERSION,
+  migrateKeyboardShortcutConfigToV3,
+  ZEN_MODE_ACTION as SHARED_ZEN_MODE_ACTION,
+} from "../../../modules/common/keyboardShortcutMigration.ts";
 
 /* Home */
 export const zAccountInfo = t.type({
@@ -277,14 +282,9 @@ export interface KeyboardShortcutActionOption {
   name: string;
 }
 
-export const KEYBOARD_SHORTCUT_SCHEMA_VERSION = 3 as const;
-export const ZEN_MODE_ACTION = "floorp-toggle-zen-mode";
-
-function isKeyboardShortcutRecord(
-  value: unknown,
-): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+export const KEYBOARD_SHORTCUT_SCHEMA_VERSION =
+  SHARED_KEYBOARD_SHORTCUT_SCHEMA_VERSION;
+export const ZEN_MODE_ACTION = SHARED_ZEN_MODE_ACTION;
 
 export function createDefaultKeyboardShortcutConfig(
   enabled: boolean,
@@ -315,91 +315,16 @@ export function createDefaultKeyboardShortcutConfig(
   };
 }
 
-function isShortcutShape(value: unknown): value is ShortcutConfig {
-  if (!isKeyboardShortcutRecord(value)) return false;
-  return typeof value.key === "string" &&
-    isKeyboardShortcutRecord(value.modifiers) &&
-    typeof value.modifiers.alt === "boolean" &&
-    typeof value.modifiers.ctrl === "boolean" &&
-    typeof value.modifiers.meta === "boolean" &&
-    typeof value.modifiers.shift === "boolean" &&
-    typeof value.action === "string";
-}
-
-function shortcutSignature(shortcut: ShortcutConfig): string {
-  const key = shortcut.key.replace(/^(Key|Digit)/, "").toUpperCase();
-  return JSON.stringify([shortcut.modifiers, key]);
-}
-
-function normalizeShortcutBindings(
-  value: unknown,
-  actionId: string,
-): ShortcutConfig[] {
-  const candidates = Array.isArray(value) ? value : [value];
-  const normalized: ShortcutConfig[] = [];
-  const seen = new Set<string>();
-
-  for (const candidate of candidates) {
-    if (!isShortcutShape(candidate)) continue;
-    const shortcut: ShortcutConfig = {
-      key: candidate.key,
-      modifiers: {
-        alt: candidate.modifiers.alt,
-        ctrl: candidate.modifiers.ctrl,
-        meta: candidate.modifiers.meta,
-        shift: candidate.modifiers.shift,
-      },
-      action: candidate.action === ZEN_MODE_ACTION ? ZEN_MODE_ACTION : actionId,
-    };
-    const signature = shortcutSignature(shortcut);
-    if (seen.has(signature)) continue;
-    seen.add(signature);
-    normalized.push(shortcut);
-  }
-
-  return normalized;
-}
-
 export function migrateKeyboardShortcutConfig(
   value: unknown,
   enabled: boolean,
   platform: string,
 ): KeyboardShortcutConfig {
-  const defaults = createDefaultKeyboardShortcutConfig(enabled, platform);
-  const source = isKeyboardShortcutRecord(value) ? value : {};
-  const sourceShortcuts = isKeyboardShortcutRecord(source.shortcuts)
-    ? source.shortcuts as Record<string, unknown>
-    : null;
-  const shortcuts: Record<string, ShortcutConfig[]> = {};
-
-  if (sourceShortcuts) {
-    for (const [actionId, binding] of Object.entries(sourceShortcuts)) {
-      const bindings = normalizeShortcutBindings(binding, actionId);
-      if (bindings.length > 0) shortcuts[actionId] = bindings;
-    }
-  } else {
-    for (const [actionId, bindings] of Object.entries(defaults.shortcuts)) {
-      shortcuts[actionId] = [...bindings];
-    }
-  }
-
-  const isPreV2Config = typeof source.schemaVersion !== "number" ||
-    source.schemaVersion < 2;
-  if (
-    isPreV2Config &&
-    !Object.values(shortcuts).some((bindings) =>
-      bindings.some((shortcut) => shortcut.action === ZEN_MODE_ACTION)
-    )
-  ) {
-    shortcuts[ZEN_MODE_ACTION] = [...defaults.shortcuts[ZEN_MODE_ACTION]];
-  }
-
-  return {
-    ...source,
-    schemaVersion: KEYBOARD_SHORTCUT_SCHEMA_VERSION,
-    enabled,
-    shortcuts,
-  } as KeyboardShortcutConfig;
+  return migrateKeyboardShortcutConfigToV3(
+    value,
+    createDefaultKeyboardShortcutConfig(enabled, platform),
+    { preserveEnabled: false },
+  ) as KeyboardShortcutConfig;
 }
 
 export function parseKeyboardShortcutConfig(

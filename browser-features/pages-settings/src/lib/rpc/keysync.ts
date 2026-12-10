@@ -5,7 +5,8 @@ import type {
 } from "../../../../modules/common/NRKeySyncTypes.ts";
 import type { XulCombo } from "../../../../modules/common/NRKeySyncCombo.ts";
 import { createBirpc } from "birpc";
-import { usesSettingsActor } from "../../../../../libs/ui/settings-rpc-origin.ts";
+import { isDevLaunchPage } from "../../../../../libs/ui/settings-rpc-origin.ts";
+import { devPort } from "../../../../../libs/shared/dev-ports/defines.ts";
 
 /** Public client for the key sync feature (actor bridge or direct service). */
 export interface KeySyncClient {
@@ -261,8 +262,13 @@ function createDirectKeySyncClient(): KeySyncClient {
   };
 }
 
-// about:hub is privileged even when its scripts are served by Vite.
-const isDevBridge = usesSettingsActor(globalThis.location.href, "5183");
+// about:hub is privileged even when its scripts are served by Vite; the
+// direct-http dev entry is a content-principal document, so detect it by URL
+// shape (offset-agnostic) instead of reading a pref the page cannot access.
+const isDevBridge = isDevLaunchPage(
+  globalThis.location.href,
+  devPort("settings", 0),
+);
 
 export const keySync: KeySyncClient = isDevBridge
   ? createBridgeKeySyncClient()

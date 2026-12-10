@@ -303,6 +303,44 @@ export function recordingEventToXulKey(
 }
 
 /**
+ * Whether a proposed Firefox shortcut passes the same validity rules as
+ * about:keyboard's capture UI. Printable keys need a non-Shift modifier;
+ * Backspace is reserved, bare Enter is rejected, and off macOS bare or
+ * Ctrl-only F10 is rejected. Other keycode-backed keys may be bare.
+ */
+export function isValidXulShortcut(
+  modifiers: Modifiers,
+  definition: XulKeyDefinition,
+  isMac: boolean,
+): boolean {
+  const modifierCount = Number(modifiers.alt) + Number(modifiers.ctrl) +
+    Number(modifiers.meta) + Number(modifiers.shift);
+
+  if ("key" in definition) {
+    return definition.key.length > 0 && modifierCount > 0 &&
+      !(modifiers.shift && modifierCount === 1);
+  }
+
+  if (definition.keycode.length === 0) {
+    return false;
+  }
+  const keycode = normalizeXulKeycode(definition.keycode);
+  if (keycode === "VK_BACK") {
+    return false;
+  }
+  if (keycode === "VK_RETURN" && modifierCount === 0) {
+    return false;
+  }
+  if (
+    !isMac && keycode === "VK_F10" &&
+    (modifierCount === 0 || (modifierCount === 1 && modifiers.ctrl))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
  * Convert an XUL key body back into an `event.code`. When both `key` and
  * `keycode` are present the `key` wins (mirroring Gecko's precedence).
  * Empty strings are treated as absent. Returns null when nothing maps.

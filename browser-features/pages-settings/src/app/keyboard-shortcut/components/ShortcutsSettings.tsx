@@ -99,6 +99,8 @@ export const ShortcutsSettings = ({
   const [pendingDeletionCount, setPendingDeletionCount] = useState(0);
   const pendingDeletionCountRef = useRef(0);
   const mountedRef = useRef(true);
+  const editorSessionRef = useRef(0);
+  const [editorSessionId, setEditorSessionId] = useState(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -140,8 +142,32 @@ export const ShortcutsSettings = ({
     ) ?? null;
   };
 
+  const openShortcutEditor = (
+    shortcut: ShortcutConfig | null,
+    actionId: string,
+    index: number,
+  ): void => {
+    const nextSessionId = editorSessionRef.current + 1;
+    editorSessionRef.current = nextSessionId;
+    setEditorSessionId(nextSessionId);
+    setEditingShortcut(shortcut);
+    setEditingAction(actionId);
+    setEditingIndex(index);
+    setIsEditorOpen(true);
+  };
+
+  const closeShortcutEditor = (sessionId: number): void => {
+    if (editorSessionRef.current !== sessionId) return;
+    editorSessionRef.current += 1;
+    setIsEditorOpen(false);
+    setEditingShortcut(null);
+    setEditingAction(null);
+    setEditingIndex(null);
+  };
+
   const handleSaveShortcut = async (shortcut: ShortcutConfig) => {
     if (!editingAction || editingIndex === null) return false;
+    const saveSessionId = editorSessionRef.current;
     let saved = false;
     if (editingIndex < 0) {
       saved = await addShortcut(editingAction, shortcut);
@@ -155,9 +181,13 @@ export const ShortcutsSettings = ({
       saved = await updateShortcut(editingAction, currentIndex, shortcut);
     }
     if (!saved) return false;
-    setEditingShortcut(null);
-    setEditingAction(null);
-    setEditingIndex(null);
+    if (
+      mountedRef.current && editorSessionRef.current === saveSessionId
+    ) {
+      setEditingShortcut(null);
+      setEditingAction(null);
+      setEditingIndex(null);
+    }
     return true;
   };
 
@@ -276,10 +306,12 @@ export const ShortcutsSettings = ({
                   disabled={pendingDeletionCount > 0}
                   onClick={() => {
                     if (pendingDeletionCountRef.current > 0) return;
-                    setEditingShortcut(row.shortcut ?? null);
-                    setEditingAction(row.actionId);
-                    setEditingIndex(row.shortcutIndex ?? -1);
-                    setIsEditorOpen(true);
+                    if (row.actionId === null) return;
+                    openShortcutEditor(
+                      row.shortcut ?? null,
+                      row.actionId,
+                      row.shortcutIndex ?? -1,
+                    );
                   }}
                 >
                   {row.shortcut
@@ -480,7 +512,7 @@ export const ShortcutsSettings = ({
         {isEditorOpen && (
           <ShortcutEditor
             isOpen={isEditorOpen}
-            onClose={() => setIsEditorOpen(false)}
+            onClose={() => closeShortcutEditor(editorSessionId)}
             onSave={handleSaveShortcut}
             initialShortcut={editingShortcut}
             existingShortcuts={Object.values(config.shortcuts).flat()}

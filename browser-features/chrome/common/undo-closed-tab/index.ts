@@ -56,7 +56,10 @@ interface KeySyncServiceModule {
   };
 }
 
-let keySyncServiceCache: KeySyncServiceModule["keySyncService"] | null | undefined;
+let keySyncServiceCache:
+  | KeySyncServiceModule["keySyncService"]
+  | null
+  | undefined;
 
 function getKeySyncService(): KeySyncServiceModule["keySyncService"] | null {
   if (keySyncServiceCache !== undefined) {
@@ -75,7 +78,7 @@ function getKeySyncService(): KeySyncServiceModule["keySyncService"] | null {
 }
 
 function formatShortcutText(shortcutText: string): string {
-  return shortcutText.length > 0 ? `(${shortcutText})` : FALLBACK_SHORTCUT;
+  return shortcutText.length > 0 ? `(${shortcutText})` : "";
 }
 
 /** Resolve the "Undo Close Tab" shortcut from the given mirror snapshot. */
@@ -142,8 +145,9 @@ export default class UndoClosedTab extends NoraComponentBase {
 
         createRootHMR(
           () => {
-            const [texts, setTexts] =
-              createSignal<UndoClosedTabTexts>(defaultTexts);
+            const [texts, setTexts] = createSignal<UndoClosedTabTexts>(
+              defaultTexts,
+            );
 
             const applyTexts = (): void => {
               aNode.setAttribute("label", texts().buttonLabel);
@@ -162,9 +166,7 @@ export default class UndoClosedTab extends NoraComponentBase {
 
             applyTexts();
 
-            addI18nObserver(() =>
-              refreshTexts(resolveUndoCloseTabShortcut()),
-            );
+            addI18nObserver(() => refreshTexts(resolveUndoCloseTabShortcut()));
 
             // Live tooltip update when the mirrored key definitions change.
             const keySyncService = getKeySyncService();

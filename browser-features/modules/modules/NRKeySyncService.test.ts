@@ -12,6 +12,21 @@ import type { FirefoxKeyEntry } from "../common/NRKeySyncTypes.ts";
 
 /** A key id that cannot exist in the live DOM mirror. */
 const UNKNOWN_KEY_ID = "nonexistent-key-id-noratest";
+const TEMPORARY_KEY_ID = "nora-test-keysync-roundtrip";
+const TEMPORARY_MENUITEM_ID = "nora-test-keysync-roundtrip-menuitem";
+
+async function waitForCondition(
+  condition: () => boolean,
+  message: string,
+): Promise<void> {
+  const startedAt = Date.now();
+  while (!condition()) {
+    if (Date.now() - startedAt > 2000) {
+      assert(false, message);
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+  }
+}
 
 /**
  * Structural validation that never depends on how many keys the test
@@ -144,6 +159,118 @@ function testChangeKeyInternalKeyIsRejected(): void {
   );
 }
 
+async function testTemporaryKeyMirrorWriteResetRoundtrip(): Promise<void> {
+  keySyncService.init();
+  const keyset = document.getElementById("mainKeyset");
+  const popupset = document.getElementById("mainPopupSet");
+  assert(keyset, "the browser test window should expose mainKeyset");
+  assert(popupset, "the browser test window should expose mainPopupSet");
+  assertEquals(
+    keySyncService.isWriteEnabled(),
+    true,
+    "the locked runtime should expose CustomKeys writes",
+  );
+
+  const menuitem = document.createXULElement("menuitem");
+  menuitem.id = TEMPORARY_MENUITEM_ID;
+  menuitem.setAttribute("key", TEMPORARY_KEY_ID);
+  menuitem.setAttribute("label", "Nora Temporary Key");
+  popupset.appendChild(menuitem);
+
+  const keyEl = document.createXULElement("key");
+  keyEl.id = TEMPORARY_KEY_ID;
+  keyEl.setAttribute("modifiers", "accel");
+  keyEl.setAttribute("key", "Y");
+  keyset.appendChild(keyEl);
+
+  const getTemporaryEntry = (): FirefoxKeyEntry | undefined =>
+    keySyncService.getKeys().find((entry) => entry.id === TEMPORARY_KEY_ID);
+  let listenerSawCustomizedKey = false;
+  const listener = (keys: FirefoxKeyEntry[]): void => {
+    const entry = keys.find((candidate) => candidate.id === TEMPORARY_KEY_ID);
+    if (entry?.key === "Z" && entry.modifiers === "accel,shift") {
+      listenerSawCustomizedKey = true;
+    }
+  };
+  keySyncService.addListener(listener);
+
+  try {
+    await waitForCondition(
+      () => getTemporaryEntry() !== undefined,
+      "the mirror should observe a key added to the live main keyset",
+    );
+    const initial = getTemporaryEntry();
+    assertEquals(initial?.key, "Y", "the initial mirror reads the key body");
+    assertEquals(
+      initial?.modifiers,
+      "accel",
+      "the initial mirror reads the modifiers",
+    );
+    assertEquals(
+      initial?.label,
+      "Nora Temporary Key",
+      "menuitem labels resolve through the key element id",
+    );
+
+    const changeResult = keySyncService.changeKey(TEMPORARY_KEY_ID, {
+      modifiers: "accel,shift",
+      key: "Z",
+    });
+    assertEquals(
+      changeResult.ok,
+      true,
+      "changing the temporary key should succeed",
+    );
+    const changed = getTemporaryEntry();
+    assertEquals(changed?.key, "Z", "changeKey updates the live mirror");
+    assertEquals(
+      changed?.modifiers,
+      "accel,shift",
+      "changeKey updates mirrored modifiers",
+    );
+    assertEquals(
+      changed?.customized,
+      true,
+      "changeKey marks the mirror entry as customized",
+    );
+    assertEquals(
+      listenerSawCustomizedKey,
+      true,
+      "changeKey notifies listeners with the customized mirror",
+    );
+
+    const resetResult = keySyncService.resetKey(TEMPORARY_KEY_ID);
+    assertEquals(
+      resetResult.ok,
+      true,
+      "resetting the temporary key should succeed",
+    );
+    const reset = getTemporaryEntry();
+    assertEquals(reset?.key, "Y", "resetKey restores the original key");
+    assertEquals(
+      reset?.modifiers,
+      "accel",
+      "resetKey restores the original modifiers",
+    );
+    assertEquals(
+      reset?.customized,
+      false,
+      "resetKey clears the customized flag",
+    );
+  } finally {
+    keySyncService.removeListener(listener);
+    if (getTemporaryEntry()?.customized) {
+      keySyncService.resetKey(TEMPORARY_KEY_ID);
+    }
+    keyEl.remove();
+    menuitem.remove();
+    await waitForCondition(
+      () => getTemporaryEntry() === undefined,
+      "the mirror should observe removal of the temporary key",
+    );
+  }
+}
+
 function testResetKeyUnknownIdFailsWithoutWrite(): void {
   keySyncService.init();
   const result = keySyncService.resetKey(UNKNOWN_KEY_ID);
@@ -186,6 +313,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "changeKey rejects internal keys",
       fn: testChangeKeyInternalKeyIsRejected,
+    },
+    {
+      name: "temporary key mirror write and reset roundtrip",
+      fn: testTemporaryKeyMirrorWriteResetRoundtrip,
     },
     {
       name: "resetKey rejects unknown key ids without writing",

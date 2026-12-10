@@ -10,6 +10,7 @@ import { useTranslation } from "react-i18next";
 import {
   comboToCanonicalCode,
   formatXulComboText,
+  isValidXulShortcut,
   type Modifiers,
   modifiersToXulString,
   recordingEventToXulKey,
@@ -126,6 +127,9 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
   const [saving, setSaving] = useState(false);
   const { keys } = useFirefoxKeys();
   const { config } = useKeyboardShortcutConfig();
+
+  const invalidCombo = xulKey !== null &&
+    !isValidXulShortcut(modifiers, xulKey, isMac());
 
   const editorSessionActiveRef = useRef(true);
 
@@ -273,7 +277,7 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
   };
 
   const handleSave = async (): Promise<void> => {
-    if (saving || !xulKey) return;
+    if (saving || !xulKey || invalidCombo) return;
     setSaving(true);
     setSaveError(null);
     try {
@@ -346,6 +350,12 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
         {saveError && (
           <div role="alert" className="floorp-notice floorp-notice-error">
             <span>{saveError}</span>
+          </div>
+        )}
+
+        {invalidCombo && (
+          <div role="alert" className="floorp-notice floorp-notice-error">
+            <span>{t("keyboardShortcut.invalidKeyDescription")}</span>
           </div>
         )}
 
@@ -486,7 +496,7 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
           onClick={handleSave}
           aria-disabled={saving}
           aria-busy={saving}
-          disabled={!xulKey}
+          disabled={!xulKey || invalidCombo}
         >
           {t("keyboardShortcut.save")}
         </Button>

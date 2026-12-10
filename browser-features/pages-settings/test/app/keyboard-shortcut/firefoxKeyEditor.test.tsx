@@ -36,6 +36,7 @@ async function getTestI18n(): Promise<i18n> {
             firefoxKeyEditTitle: "Edit Firefox shortcut",
             firefoxKeyCustomized: "Customized",
             firefoxKeySaveFailed: "Save failed: {{error}}",
+            invalidKeyDescription: "Please select a valid key.",
             firefoxKeyConflict:
               'Conflicts with "{{label}}" ({{shortcut}}). Floorp takes priority.',
             firefoxKeySiblingConflict:
@@ -80,7 +81,10 @@ interface RenderedEditor {
   cleanup(): void;
 }
 
-async function renderEditor(onClose: () => void): Promise<RenderedEditor> {
+async function renderEditor(
+  onClose: () => void,
+  entryOverrides: Partial<FirefoxKeyEntry> = {},
+): Promise<RenderedEditor> {
   const i18nInstance = await getTestI18n();
   const host = document.createElement("div");
   document.body.append(host);
@@ -89,7 +93,10 @@ async function renderEditor(onClose: () => void): Promise<RenderedEditor> {
     root.render(
       <StandardUIProvider>
         <I18nextProvider i18n={i18nInstance}>
-          <FirefoxKeyEditor entry={createEntry()} onClose={onClose} />
+          <FirefoxKeyEditor
+            entry={createEntry(entryOverrides)}
+            onClose={onClose}
+          />
         </I18nextProvider>
       </StandardUIProvider>,
     );
@@ -292,6 +299,39 @@ async function testUnmappedFirefoxSiblingConflictIsDetected(): Promise<void> {
   }
 }
 
+async function testBarePrintableKeyCannotBeSaved(): Promise<void> {
+  const calls: Array<{ id: string; combo: XulCombo }> = [];
+  const restoreKeySync = patchKeySync(calls);
+  const rendered = await renderEditor(() => undefined, {
+    modifiers: "",
+    key: "",
+    keycode: "",
+  });
+  try {
+    const scope = queryModalScope();
+    await recordCharacter(findKeyInput(scope), "a");
+
+    assert(
+      scope.textContent?.includes("Please select a valid key."),
+      "a bare printable key should show the invalid-key guidance",
+    );
+    const save = findSaveButton(scope);
+    assertEquals(
+      save.disabled,
+      true,
+      "a bare printable key cannot be saved",
+    );
+    await act(async () => {
+      save.click();
+      await nextPaint();
+    });
+    assertEquals(calls.length, 0, "an invalid combo must not reach changeKey");
+  } finally {
+    rendered.cleanup();
+    restoreKeySync();
+  }
+}
+
 async function testDismissedEditorDoesNotCloseAgainAfterSave(): Promise<void> {
   const calls: Array<{ id: string; combo: XulCombo }> = [];
   const saveResolvers: Array<(result: KeySyncChangeResult) => void> = [];
@@ -350,6 +390,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "unmapped Firefox sibling conflict is detected",
       fn: testUnmappedFirefoxSiblingConflictIsDetected,
+    },
+    {
+      name: "bare printable key cannot be saved",
+      fn: testBarePrintableKeyCannotBeSaved,
     },
     {
       name: "dismissed editor does not close again after save",

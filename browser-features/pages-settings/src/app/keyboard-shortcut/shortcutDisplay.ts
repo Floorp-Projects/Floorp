@@ -161,13 +161,20 @@ const CATEGORY_ACTION_IDS: Readonly<
 const FIREFOX_KEY_ACTION_BY_ID: Readonly<Record<string, string>> = Object
   .freeze({
     "key_back": "gecko-back",
+    "goBackKb": "gecko-back",
+    "goBackKb2": "gecko-back",
     "key_forward": "gecko-forward",
+    "goForwardKb": "gecko-forward",
+    "goForwardKb2": "gecko-forward",
     "key_reload": "gecko-reload",
+    "key_reload2": "gecko-reload",
     "key_reload_skip_cache": "gecko-force-reload",
+    "key_reload_skip_cache2": "gecko-force-reload",
     "key_stop": "gecko-stop",
     "key_newNavigatorTab": "gecko-open-new-tab",
     "key_newNavigator": "gecko-open-new-window",
     "key_newPrivateWindow": "gecko-open-new-private-window",
+    "key_privatebrowsing": "gecko-open-new-private-window",
     "key_close": "gecko-close-tab",
     "key_closeWindow": "gecko-close-window",
     "key_undoCloseTab": "gecko-restore-last-tab",
@@ -178,6 +185,7 @@ const FIREFOX_KEY_ACTION_BY_ID: Readonly<Record<string, string>> = Object
     "key_duplicateTab": "gecko-duplicate-tab",
     "key_toggleMute": "gecko-mute-current-tab",
     "goHomeKb": "gecko-open-home-page",
+    "goHome": "gecko-open-home-page",
     "key_fullZoomEnlarge": "gecko-zoom-in",
     "key_fullZoomReduce": "gecko-zoom-out",
     "key_fullZoomReset": "gecko-reset-zoom",
@@ -202,6 +210,7 @@ const FIREFOX_KEY_ACTION_BY_ID: Readonly<Record<string, string>> = Object
     "key_aboutProcesses": "gecko-open-task-manager",
     "key_viewAboutProcesses": "gecko-open-task-manager",
     "key_togglePictureInPicture": "floorp-show-pip",
+    "key_openAddons": "gecko-open-addons-manager",
   });
 
 /** Stable Gecko command IDs used as a fallback for renamed Firefox keys. */
@@ -213,16 +222,20 @@ const FIREFOX_KEY_ACTION_BY_COMMAND: Readonly<Record<string, string>> = Object
     "Browser:ReloadSkipCache": "gecko-force-reload",
     "Browser:Stop": "gecko-stop",
     "cmd_newNavigatorTab": "gecko-open-new-tab",
+    "cmd_newNavigatorTabNoEvent": "gecko-open-new-tab",
     "cmd_newNavigator": "gecko-open-new-window",
     "Tools:PrivateBrowsing": "gecko-open-new-private-window",
     "cmd_close": "gecko-close-tab",
     "cmd_closeWindow": "gecko-close-window",
     "cmd_undoCloseTab": "gecko-restore-last-tab",
+    "History:UndoCloseTab": "gecko-restore-last-tab",
     "cmd_undoCloseWindow": "gecko-restore-last-window",
+    "History:UndoCloseWindow": "gecko-restore-last-window",
     "Browser:NextTab": "gecko-show-next-tab",
     "Browser:PrevTab": "gecko-show-previous-tab",
     "Browser:ShowAllTabs": "gecko-show-all-tabs-panel",
     "cmd_duplicateTab": "gecko-duplicate-tab",
+    "Browser:DuplicateTab": "gecko-duplicate-tab",
     "cmd_toggleMute": "gecko-mute-current-tab",
     "Browser:GoHome": "gecko-open-home-page",
     "cmd_fullZoomEnlarge": "gecko-zoom-in",
@@ -241,6 +254,7 @@ const FIREFOX_KEY_ACTION_BY_COMMAND: Readonly<Record<string, string>> = Object
     "History:SearchHistory": "gecko-search-history",
     "Browser:ShowAllHistory": "gecko-manage-history",
     "Browser:Downloads": "gecko-open-downloads",
+    "Tools:Downloads": "gecko-open-downloads",
     "Browser:SavePage": "gecko-save-page",
     "cmd_print": "gecko-print-page",
     "View:PageSource": "gecko-show-source-of-page",
@@ -250,6 +264,7 @@ const FIREFOX_KEY_ACTION_BY_COMMAND: Readonly<Record<string, string>> = Object
     "View:AboutProcesses": "gecko-open-task-manager",
     "View:PictureInPicture": "floorp-show-pip",
     "Tools:AddonMgr": "gecko-open-addons-manager",
+    "Tools:Addons": "gecko-open-addons-manager",
   });
 
 /** Normalize a persisted Floorp key into its `KeyboardEvent.code` form. */

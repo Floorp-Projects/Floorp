@@ -16,6 +16,7 @@ import {
   codeToXulKey,
   comboToCanonicalCode,
   formatXulComboText,
+  isValidXulShortcut,
   type Modifiers,
   modifiersToXulString,
   recordingEventToXulKey,
@@ -462,6 +463,79 @@ function testRecordingEventToXulKeyUsesLayoutCharacters(): void {
   );
 }
 
+function testIsValidXulShortcutMatchesFirefoxCaptureRules(): void {
+  const none = makeModifiers(false, false, false, false);
+  const shift = makeModifiers(false, false, false, true);
+  const ctrl = makeModifiers(false, true, false, false);
+  const ctrlShift = makeModifiers(false, true, false, true);
+
+  assertEquals(
+    isValidXulShortcut(none, { key: "A" }, false),
+    false,
+    "bare printable keys are invalid",
+  );
+  assertEquals(
+    isValidXulShortcut(shift, { key: "A" }, false),
+    false,
+    "shift-only printable keys are invalid",
+  );
+  assertEquals(
+    isValidXulShortcut(ctrl, { key: "A" }, false),
+    true,
+    "printable keys with a non-shift modifier are valid",
+  );
+  assertEquals(
+    isValidXulShortcut(ctrlShift, { key: "A" }, false),
+    true,
+    "shift is valid when another modifier is present",
+  );
+  assertEquals(
+    isValidXulShortcut(ctrl, { keycode: "VK_BACK" }, false),
+    false,
+    "Backspace is invalid even with modifiers",
+  );
+  assertEquals(
+    isValidXulShortcut(ctrl, { keycode: "VK_BACK_SPACE" }, false),
+    false,
+    "legacy Backspace keycodes follow the same rule",
+  );
+  assertEquals(
+    isValidXulShortcut(none, { keycode: "VK_RETURN" }, false),
+    false,
+    "bare Enter is invalid",
+  );
+  assertEquals(
+    isValidXulShortcut(ctrl, { keycode: "VK_RETURN" }, false),
+    true,
+    "Enter with modifiers is valid",
+  );
+  assertEquals(
+    isValidXulShortcut(none, { keycode: "VK_F5" }, false),
+    true,
+    "other keycode-backed keys may be bare",
+  );
+  assertEquals(
+    isValidXulShortcut(none, { keycode: "VK_F10" }, false),
+    false,
+    "bare F10 is invalid off macOS",
+  );
+  assertEquals(
+    isValidXulShortcut(ctrl, { keycode: "VK_F10" }, false),
+    false,
+    "Ctrl-only F10 is invalid off macOS",
+  );
+  assertEquals(
+    isValidXulShortcut(ctrlShift, { keycode: "VK_F10" }, false),
+    true,
+    "F10 with another modifier is valid off macOS",
+  );
+  assertEquals(
+    isValidXulShortcut(none, { keycode: "VK_F10" }, true),
+    true,
+    "the F10 exception does not apply on macOS",
+  );
+}
+
 function testFormatXulComboTextPerPlatform(): void {
   assertEquals(
     formatXulComboText({ modifiers: "accel,shift", key: "t" }, false),
@@ -581,6 +655,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "recordingEventToXulKey uses layout characters",
       fn: testRecordingEventToXulKeyUsesLayoutCharacters,
+    },
+    {
+      name: "isValidXulShortcut matches Firefox capture rules",
+      fn: testIsValidXulShortcutMatchesFirefoxCaptureRules,
     },
     {
       name: "formatXulComboText renders per platform",

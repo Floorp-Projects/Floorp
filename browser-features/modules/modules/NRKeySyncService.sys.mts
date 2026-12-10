@@ -457,13 +457,11 @@ export class KeySyncService {
       // Key elements without a DOM id cannot be addressed by CustomKeys, but
       // they are still real Firefox shortcuts and must remain visible as
       // read-only rows.
-      const syntheticId = keyEl.id
-        ? keyEl.id
-        : syntheticKeyId(
-          keyset.id,
-          Array.from(keyset.children).indexOf(keyEl),
-          keyEl,
-        );
+      const syntheticId = keyEl.id ? keyEl.id : syntheticKeyId(
+        keyset.id,
+        Array.from(keyset.children).indexOf(keyEl),
+        keyEl,
+      );
       const entry = this.#buildEntry(
         keyEl,
         doc,
@@ -483,21 +481,21 @@ export class KeySyncService {
         continue;
       }
       try {
-        for (const keyEl of otherWin.document.querySelectorAll(
-          "keyset[id] > key",
-        )) {
+        for (
+          const keyEl of otherWin.document.querySelectorAll(
+            "keyset[id] > key",
+          )
+        ) {
           const keyset = keyEl.parentElement;
           if (!keyset || !keyset.id) {
             continue;
           }
           otherWindowIds.add(
-            keyEl.id
-              ? keyEl.id
-              : syntheticKeyId(
-                keyset.id,
-                Array.from(keyset.children).indexOf(keyEl),
-                keyEl,
-              ),
+            keyEl.id ? keyEl.id : syntheticKeyId(
+              keyset.id,
+              Array.from(keyset.children).indexOf(keyEl),
+              keyEl,
+            ),
           );
         }
       } catch (_error) {
@@ -593,10 +591,10 @@ export class KeySyncService {
         return commandLabel;
       }
     }
-    const keyValue = keyEl.getAttribute("key");
-    if (keyValue) {
+    const keyId = keyEl.id;
+    if (keyId) {
       const menuitem = doc.querySelector(
-        `menuitem[key="${escapeAttributeValue(keyValue)}"]`,
+        `menuitem[key="${escapeAttributeValue(keyId)}"]`,
       );
       const menuLabel = menuitem?.getAttribute("label") ?? "";
       if (menuLabel) {

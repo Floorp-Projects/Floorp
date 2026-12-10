@@ -98,6 +98,43 @@ function testFirefoxKeyMappingUsesStableIdsAndCommands(): void {
     null,
     "unknown Firefox keys should remain Firefox-specific",
   );
+  assertEquals(
+    getFirefoxKeyActionId(
+      createFirefoxKey("alt+Home", { id: "goHome", command: "" }),
+    ),
+    "gecko-open-home-page",
+    "the current Firefox Home key id should map even without a command",
+  );
+  assertEquals(
+    getFirefoxKeyActionId(
+      createFirefoxKey("ctrl+shift+KeyA", {
+        id: "key_openAddons",
+        command: "Tools:Addons",
+      }),
+    ),
+    "gecko-open-addons-manager",
+    "the current Firefox Add-ons key should map to the add-ons action",
+  );
+  assertEquals(
+    getFirefoxKeyActionId(
+      createFirefoxKey("ctrl+shift+KeyT", {
+        id: "key_custom_undo",
+        command: "History:UndoCloseTab",
+      }),
+    ),
+    "gecko-restore-last-tab",
+    "the current Undo Close Tab command should provide a fallback mapping",
+  );
+  assertEquals(
+    getFirefoxKeyActionId(
+      createFirefoxKey("ctrl+KeyD", {
+        id: "key_custom_duplicate",
+        command: "Browser:DuplicateTab",
+      }),
+    ),
+    "gecko-duplicate-tab",
+    "the current Duplicate Tab command should provide a fallback mapping",
+  );
 }
 
 function testGotoHistoryDoesNotHideHistorySearchRow(): void {
