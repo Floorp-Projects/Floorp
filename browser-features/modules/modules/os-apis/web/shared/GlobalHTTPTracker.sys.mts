@@ -48,6 +48,13 @@ const GlobalHTTPTracker = {
       if (topic === "http-on-opening-request") {
         const url = channel.URI.spec;
         if (url.startsWith("http") || url.startsWith("https")) {
+          // A keepalive request or beacon can start after its tab has gone. Its
+          // context was already cleared, so nothing would remove it again.
+          // get() can still return a context that is already discarded.
+          const context = BrowsingContext.get(bcid);
+          if (!context || context.isDiscarded) return;
+
+          this.pruneFinished(bcid);
           let requests = this.activeRequests.get(bcid);
           if (!requests) {
             requests = new Set();
@@ -69,11 +76,27 @@ const GlobalHTTPTracker = {
     }
   },
 
+  // Drop channels that ended without "http-on-stop-request".
+  pruneFinished(bcid: number): void {
+    const requests = this.activeRequests.get(bcid);
+    if (!requests) return;
+    for (const request of requests) {
+      if (!Components.isSuccessCode(request.status)) {
+        requests.delete(request);
+      }
+    }
+    if (requests.size === 0) {
+      this.activeRequests.delete(bcid);
+    }
+  },
+
   getActiveCount(bcid: number): number {
+    this.pruneFinished(bcid);
     return this.activeRequests.get(bcid)?.size || 0;
   },
 
   getActiveURLs(bcid: number): string[] {
+    this.pruneFinished(bcid);
     const requests = this.activeRequests.get(bcid);
     if (!requests) return [];
     const urls: string[] = [];
