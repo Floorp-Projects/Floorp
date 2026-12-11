@@ -3589,6 +3589,117 @@ async function testControllerObservesNativeMutationsWithoutOverlayLoop(): Promis
   }
 }
 
+async function testControllerIgnoresLabelInternalChildListMutations(): Promise<
+  void
+> {
+  const popup = appendPopup();
+  const fixture = createControllerFixture(
+    createConfig({ order: ["test.b", "test.a"], hidden: ["test.a"] }),
+  );
+  const first = appendTestNode("menuitem", "runtime-a");
+  const accessKeyItem = appendTestNode("menuitem", "runtime-c");
+  try {
+    popup.append(
+      first,
+      appendTestNode("menuitem", "runtime-b"),
+      accessKeyItem,
+    );
+    fixture.controller.attach();
+    popup.dispatchEvent(new Event("popupshowing", { bubbles: true }));
+    runPopupShowingReconcile(fixture.callbacks);
+    await flushMutationObservers();
+    assertEquals(fixture.callbacks.length, 0, "initial overlay settles");
+    assert(
+      first.hasAttribute(FLOORP_CONTEXT_HIDDEN_ATTRIBUTE),
+      "initial hidden overlay is applied",
+    );
+
+    accessKeyItem.setAttribute("accesskey", "C");
+    const label = appendTestNode("label");
+    accessKeyItem.appendChild(label);
+    label.appendChild(document.createTextNode("Access-key label"));
+    await flushMutationObservers();
+    assertEquals(
+      fixture.callbacks.length,
+      0,
+      "label-internal childList mutations do not schedule reconciliation",
+    );
+    assert(
+      first.hasAttribute(FLOORP_CONTEXT_HIDDEN_ATTRIBUTE),
+      "the overlay remains applied after label-internal mutations",
+    );
+
+    const late = appendTestNode("menuitem");
+    late.setAttribute("data-marker", "structural-native-item");
+    popup.appendChild(late);
+    await flushMutationObservers();
+    assertEquals(
+      fixture.callbacks.length,
+      1,
+      "structural menu row insertion still schedules reconciliation",
+    );
+  } finally {
+    fixture.controller.destroy();
+    popup.remove();
+  }
+}
+
+async function testControllerCircuitBreakerStopsStructuralMutationLoop(): Promise<
+  void
+> {
+  const popup = appendPopup();
+  const fixture = createControllerFixture(
+    createConfig({ order: ["test.b", "test.a"] }),
+  );
+  try {
+    popup.append(
+      appendTestNode("menuitem", "runtime-a"),
+      appendTestNode("menuitem", "runtime-b"),
+    );
+    fixture.controller.attach();
+    popup.dispatchEvent(new Event("popupshowing", { bubbles: true }));
+    runPopupShowingReconcile(fixture.callbacks);
+    await flushMutationObservers();
+    assertEquals(fixture.callbacks.length, 0, "initial overlay settles");
+
+    let tripped = false;
+    for (let index = 0; index < 30; index++) {
+      const late = appendTestNode("menuitem");
+      late.setAttribute("data-marker", `loop-native-item-${index}`);
+      popup.appendChild(late);
+      await flushMutationObservers();
+      if (fixture.callbacks.length === 0) {
+        tripped = true;
+        break;
+      }
+      runNextMicrotask(fixture.callbacks);
+      await flushMutationObservers();
+    }
+    assert(
+      tripped,
+      "the circuit breaker stops repeated structural mutation reconciliation",
+    );
+    assertEquals(
+      childMarkers(popup).startsWith("runtime-a,runtime-b"),
+      true,
+      "the circuit breaker leaves the native order restored",
+    );
+
+    const ignored = appendTestNode("menuitem");
+    ignored.setAttribute("data-marker", "after-circuit-breaker");
+    popup.appendChild(ignored);
+    await flushMutationObservers();
+    assertEquals(
+      fixture.callbacks.length,
+      0,
+      "the tripped popup does not schedule further reconciliation during this opening",
+    );
+  } finally {
+    fixture.controller.destroy();
+    popup.remove();
+  }
+}
+
 async function testControllerIgnoresReactiveNoOpAttributeWrites(): Promise<
   void
 > {
@@ -3774,6 +3885,14 @@ const tests: TestCase[] = [
   {
     name: "controller ignores reactive no-op attribute writes without looping",
     fn: testControllerIgnoresReactiveNoOpAttributeWrites,
+  },
+  {
+    name: "controller ignores label-internal childList mutations",
+    fn: testControllerIgnoresLabelInternalChildListMutations,
+  },
+  {
+    name: "controller circuit breaker stops structural mutation loops",
+    fn: testControllerCircuitBreakerStopsStructuralMutationLoop,
   },
   {
     name: "controller seeds menus parsed after early actor attachment",
