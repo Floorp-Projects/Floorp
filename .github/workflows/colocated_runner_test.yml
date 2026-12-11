@@ -221,6 +221,9 @@ jobs:
     if: inputs.workspace_six_only != true && inputs.workspace_extended_only != true && inputs.workspace_restart_only != true
     needs: smoke
     name: Native Runtime / ${{ matrix.runner }}
+    concurrency:
+      group: floorp-integration-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.runner == 'macos-latest' && 'macos' || format('native-runtime-{0}', matrix.runner) }}
+      cancel-in-progress: false
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
@@ -667,6 +670,9 @@ jobs:
 
   python-os-api-auth:
     name: Python OS API Auth / ${{ matrix.runner }}
+    concurrency:
+      group: floorp-integration-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.runner == 'macos-latest' && 'macos' || format('python-os-api-auth-{0}', matrix.runner) }}
+      cancel-in-progress: false
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     strategy:
