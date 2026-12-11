@@ -85,6 +85,7 @@ export class ContextMenuController {
   readonly #mutationObservers = new Map<Element, MutationObserver>();
   readonly #generations = new WeakMap<Element, number>();
   readonly #mutationReconcileCounts = new WeakMap<Element, number>();
+  readonly #completedOpeningReconciles = new WeakSet<Element>();
   #unsubscribeConfig: (() => void) | null = null;
   #attached = false;
   #destroyed = false;
@@ -117,8 +118,10 @@ export class ContextMenuController {
     if (!popup) return;
     if (!this.#registry.resolvePopup(popup, this.#window)) return;
 
-    // Some Firefox builders await asynchronous data during popupshowing. A
-    // popupshown pass captures their final DOM and replaces the early overlay.
+    // popupshown is only a fallback for an opening pass that did not complete.
+    // Once reconciliation has installed the observer, subsequent asynchronous
+    // native mutations are captured without rolling back an unchanged overlay.
+    if (this.#completedOpeningReconciles.has(popup)) return;
     this.scheduleReconcile(popup);
   };
 
@@ -324,10 +327,11 @@ export class ContextMenuController {
       if (this.#generations.get(popup) !== generation) return;
       if (!isPopupActive(popup)) return;
 
-      // Always return to native DOM before observing or reapplying. This makes
-      // popupshown reconciliation independent from the early microtask pass.
+      // Always return to native DOM before observing or reapplying so every
+      // reconciliation starts from the current native builder output.
       this.stopObservingPopup(popup);
       let shouldObserve = false;
+      let completed = false;
       try {
         this.rollbackPopup(popup);
         const surface = this.#registry.resolvePopup(popup, this.#window);
@@ -338,7 +342,10 @@ export class ContextMenuController {
         this.#catalogReporter.report(this.#ownerId, catalog);
 
         const snapshot = this.#configStore.getSnapshot();
-        if (!hasEffectiveChanges(snapshot)) return;
+        if (!hasEffectiveChanges(snapshot)) {
+          completed = true;
+          return;
+        }
 
         const applied: ContextMenuTransaction[] = [];
         for (
@@ -369,9 +376,11 @@ export class ContextMenuController {
           else transaction.rollback();
         }
         if (applied.length > 0) this.#transactions.set(popup, applied);
+        completed = true;
       } finally {
         if (shouldObserve && !this.#destroyed && isPopupActive(popup)) {
           this.observePopup(popup);
+          if (completed) this.#completedOpeningReconciles.add(popup);
         }
       }
     };
@@ -513,6 +522,7 @@ export class ContextMenuController {
       if (popup !== rootPopup && !rootPopup.contains(popup)) continue;
       this.#generations.set(popup, (this.#generations.get(popup) ?? 0) + 1);
       this.#mutationReconcileCounts.delete(popup);
+      this.#completedOpeningReconciles.delete(popup);
       this.stopObservingPopup(popup);
       this.rollbackPopup(popup);
     }
@@ -527,6 +537,7 @@ export class ContextMenuController {
       if (popup.isConnected) continue;
       this.#generations.set(popup, (this.#generations.get(popup) ?? 0) + 1);
       this.#mutationReconcileCounts.delete(popup);
+      this.#completedOpeningReconciles.delete(popup);
       this.stopObservingPopup(popup);
       this.rollbackPopup(popup);
     }
