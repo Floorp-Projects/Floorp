@@ -178,7 +178,7 @@ async function openRealContextMenuOn(
   xOffset: number,
   yOffset: number,
   browser: ContentBrowser,
-  expectedLinkURL: string,
+  expectedLinkURL: string | undefined,
   contextName: string,
 ): Promise<void> {
   const popup = contextMenuPopup();
@@ -205,11 +205,13 @@ async function openRealContextMenuOn(
   // Floorp mirrors some native rows in popupshowing listeners and applies one
   // final separator/visibility pass in a microtask before paint.
   await sleep(0);
-  assertEquals(
-    geckoMenuContext()?.linkURL,
-    expectedLinkURL,
-    `${contextName}: Gecko hit test should use the expected link target`,
-  );
+  if (expectedLinkURL !== undefined) {
+    assertEquals(
+      geckoMenuContext()?.linkURL,
+      expectedLinkURL,
+      `${contextName}: Gecko hit test should use the expected link target`,
+    );
+  }
 }
 
 function isVisibleMenuElement(element: Element): boolean {
@@ -270,7 +272,8 @@ function fixtureHtml(): string {
   return `
 <a data-test-plain-link href="${PLAIN_URL}" style="position:absolute;left:10px;top:10px;width:180px;height:30px;display:block">plain link</a>
 <a data-test-image-link href="${IMAGE_URL}" style="position:absolute;left:10px;top:60px;width:130px;height:60px;display:block"><img alt="" width="100" height="50" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></a>
-<span data-test-selected-url style="position:absolute;left:10px;top:145px;user-select:text">${SELECTED_URL}</span>`;
+<span data-test-selected-url style="position:absolute;left:10px;top:145px;user-select:text">${SELECTED_URL}</span>
+<span data-test-plain-text style="position:absolute;left:10px;top:190px;user-select:text">plain text without a link</span>`;
 }
 
 function browserForTab(tab: unknown): ContentBrowser {
@@ -495,6 +498,59 @@ throw new RangeError("asynchronous content range failure");`,
   }
 }
 
+async function testHiddenPrivateContainerAccessKeyIsNotRewritten(): Promise<
+  void
+> {
+  const popup = contextMenuPopup();
+  const utils = browserTestUtils();
+  const tab = createFixtureTab();
+  try {
+    await switchToFixtureTab(tab);
+    const browser = await initializeFixtureTab(tab);
+    await openRealContextMenuOn(
+      "[data-test-plain-text]",
+      20,
+      8,
+      browser,
+      undefined,
+      "plain text",
+    );
+
+    const item = document.getElementById(PRIVATE_ITEM_ID) as
+      | XULElement
+      | null;
+    assert(item, "private-container menu item exists");
+    assert(
+      item.hidden,
+      "private-container menu item should be hidden outside link contexts",
+    );
+    const originalKey = item.getAttribute("accesskey");
+    item.setAttribute("accesskey", "1");
+
+    const probe = document.createXULElement("menuitem");
+    probe.setAttribute("label", "Access key reconciliation probe");
+    popup.appendChild(probe);
+    try {
+      await sleep(0);
+      assertEquals(
+        item.getAttribute("accesskey"),
+        "1",
+        "hidden private-container row should not rewrite its access key",
+      );
+    } finally {
+      probe.remove();
+      if (originalKey) {
+        item.setAttribute("accesskey", originalKey);
+      } else {
+        item.removeAttribute("accesskey");
+      }
+    }
+  } finally {
+    closeContextMenu(popup);
+    utils.removeTab(tab);
+  }
+}
+
 async function testRealContextMenuAccessKeys(): Promise<void> {
   const popup = contextMenuPopup();
   const utils = browserTestUtils();
@@ -621,6 +677,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "content evaluation preserves cross-realm error types",
       fn: testEvaluatePreservesContentErrorTypes,
+    },
+    {
+      name: "hidden private-container row does not rewrite its access key",
+      fn: testHiddenPrivateContainerAccessKeyIsNotRewritten,
     },
     {
       name:

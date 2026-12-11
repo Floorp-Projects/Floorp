@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 // @colocated-env browser
 
-import { getWorkspaceMenuAccessKey } from "../utils/menu-accesskey.ts";
+import {
+  getWorkspaceMenuAccessKey,
+  updateMenuAccessKey,
+} from "../utils/menu-accesskey.ts";
+import { FLOORP_CONTEXT_HIDDEN_ATTRIBUTE } from "../../context-menu/style.ts";
 import { WorkspacesTabContextMenu } from "../tabContextMenu.tsx";
 import type { WorkspacesService } from "../workspacesService.ts";
 import type { TabContextMenuPopup } from "./menu-accesskey-test-types.ts";
@@ -347,6 +351,54 @@ async function testCssVisibilityChangesAreRechecked(): Promise<void> {
   });
 }
 
+function testHiddenTargetAccessKeyIsNotUpdatedUntilVisible(): void {
+  withMenu((menu, popup) => {
+    addCommand(popup, "K");
+    menu.setAttribute("accesskey", "1");
+    menu.setAttribute("hidden", "true");
+    updateMenuAccessKey(menu, "K");
+    assertEquals(
+      menu.getAttribute("accesskey"),
+      "1",
+      "a hidden target row must not rewrite its access key",
+    );
+
+    menu.removeAttribute("hidden");
+    updateMenuAccessKey(menu, "K");
+    assertEquals(
+      menu.getAttribute("accesskey"),
+      "W",
+      "a revealed target row must reconcile against visible siblings again",
+    );
+  });
+}
+
+function testFloorpHiddenTargetAccessKeyIsNotUpdated(): void {
+  withMenu((menu, popup) => {
+    addCommand(popup, "K");
+    menu.setAttribute("accesskey", "1");
+    menu.setAttribute(FLOORP_CONTEXT_HIDDEN_ATTRIBUTE, "true");
+    updateMenuAccessKey(menu, "K");
+    assertEquals(
+      menu.getAttribute("accesskey"),
+      "1",
+      "a customizer-hidden target row must not rewrite its access key",
+    );
+  });
+}
+
+function testFloorpHiddenSiblingDoesNotConsumeAccessKey(): void {
+  withMenu((menu, popup) => {
+    const hidden = addCommand(popup, "K");
+    hidden.setAttribute(FLOORP_CONTEXT_HIDDEN_ATTRIBUTE, "true");
+    assertEquals(
+      getWorkspaceMenuAccessKey(menu, "K"),
+      "K",
+      "a customizer-hidden sibling must not consume the preferred key",
+    );
+  });
+}
+
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     { name: "localized key is preferred", fn: testLocalizedKeyIsPreferred },
@@ -355,6 +407,18 @@ export async function runAllTests(): Promise<void> {
       fn: testChineseMultiselectCollision,
     },
     { name: "hidden and nested keys", fn: testHiddenCommandsAndSubmenuKeys },
+    {
+      name: "hidden target key is not updated until visible",
+      fn: testHiddenTargetAccessKeyIsNotUpdatedUntilVisible,
+    },
+    {
+      name: "Floorp-hidden target key is not updated",
+      fn: testFloorpHiddenTargetAccessKeyIsNotUpdated,
+    },
+    {
+      name: "Floorp-hidden sibling does not consume a key",
+      fn: testFloorpHiddenSiblingDoesNotConsumeAccessKey,
+    },
     {
       name: "untranslated access key uses a valid fallback",
       fn: testInvalidTranslationDoesNotBecomeAnAccessKey,
