@@ -470,6 +470,7 @@ export class ContextMenuController {
       ...Array.from(record.addedNodes),
       ...Array.from(record.removedNodes),
     ].some((node) =>
+      node !== null &&
       node.nodeType === 1 &&
       STRUCTURAL_MUTATION_NODE_LOCAL_NAMES.has((node as Element).localName)
     );
