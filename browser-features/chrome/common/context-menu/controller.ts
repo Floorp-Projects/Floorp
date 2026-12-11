@@ -324,8 +324,12 @@ export class ContextMenuController {
         if (!surface) return;
         shouldObserve = true;
 
-        const catalog = this.#catalogBuilder.record(surface);
-        this.#catalogReporter.report(this.#ownerId, catalog);
+        if (this.#catalogBuilder.capture(surface)) {
+          this.#catalogReporter.report(
+            this.#ownerId,
+            this.#catalogBuilder.snapshot(),
+          );
+        }
 
         const snapshot = this.#configStore.getSnapshot();
         if (!hasEffectiveChanges(snapshot)) return;
