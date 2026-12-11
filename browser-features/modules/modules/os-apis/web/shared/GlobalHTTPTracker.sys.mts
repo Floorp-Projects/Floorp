@@ -137,9 +137,8 @@ const GlobalHTTPTracker = {
         const requests = this.activeRequests.get(bcid);
         if (requests) {
           this.forget(requests, channel);
-          if (requests.size === 0) {
-            this.activeRequests.delete(bcid);
-          }
+          // Channels it replaced do not notify their own end.
+          this.pruneFinished(bcid);
         }
       }
     } catch {
