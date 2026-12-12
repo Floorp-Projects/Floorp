@@ -62,6 +62,15 @@ const NATIVE_MUTATION_ATTRIBUTES = [
   FLOORP_CONTEXT_MENU_KEY_ATTRIBUTE,
 ];
 
+const STRUCTURAL_MUTATION_NODE_LOCAL_NAMES = new Set([
+  "menu",
+  "menuitem",
+  "menugroup",
+  "menuseparator",
+]);
+
+const MAX_MUTATION_RECONCILES_PER_OPENING = 20;
+
 export class ContextMenuController {
   readonly #window: Window;
   readonly #document: Document;
@@ -75,6 +84,7 @@ export class ContextMenuController {
   readonly #transactions = new Map<Element, ContextMenuTransaction[]>();
   readonly #mutationObservers = new Map<Element, MutationObserver>();
   readonly #generations = new WeakMap<Element, number>();
+  readonly #mutationReconcileCounts = new WeakMap<Element, number>();
   #unsubscribeConfig: (() => void) | null = null;
   #attached = false;
   #destroyed = false;
@@ -391,8 +401,17 @@ export class ContextMenuController {
           this.rollbackPopup(popup);
           return;
         }
+        const reconcileCount = (this.#mutationReconcileCounts.get(popup) ?? 0) +
+          1;
+        this.#mutationReconcileCounts.set(popup, reconcileCount);
         this.stopObservingPopup(popup);
         this.rollbackPopup(popup);
+        if (reconcileCount >= MAX_MUTATION_RECONCILES_PER_OPENING) {
+          console.error(
+            "[ContextMenuCustomizer] Mutation reconciliation circuit breaker tripped; keeping the native menu for this popup opening",
+          );
+          return;
+        }
         this.scheduleReconcile(popup);
       },
     );
@@ -413,6 +432,12 @@ export class ContextMenuController {
     const seenAttributes = new Map<Element, Set<string>>();
     for (const record of records) {
       if (!this.isMutationInPopupLevel(popup, record)) continue;
+      if (
+        record.type === "childList" &&
+        !this.isStructuralMenuMutation(popup, record)
+      ) {
+        continue;
+      }
       if (record.type !== "attributes") return true;
       const name = record.attributeName;
       if (!name) continue;
@@ -429,6 +454,26 @@ export class ContextMenuController {
       if (record.oldValue !== element.getAttribute(name)) return true;
     }
     return false;
+  }
+
+  private isStructuralMenuMutation(
+    popup: Element,
+    record: MutationRecord,
+  ): boolean {
+    const target = record.target;
+    if (target.nodeType !== 1) return false;
+    const targetElement = target as Element;
+    if (targetElement !== popup && targetElement.localName !== "menugroup") {
+      return false;
+    }
+    return [
+      ...Array.from(record.addedNodes),
+      ...Array.from(record.removedNodes),
+    ].some((node) =>
+      node !== null &&
+      node.nodeType === 1 &&
+      STRUCTURAL_MUTATION_NODE_LOCAL_NAMES.has((node as Element).localName)
+    );
   }
 
   private isMutationInPopupLevel(
@@ -468,6 +513,7 @@ export class ContextMenuController {
     for (const popup of popups) {
       if (popup !== rootPopup && !rootPopup.contains(popup)) continue;
       this.#generations.set(popup, (this.#generations.get(popup) ?? 0) + 1);
+      this.#mutationReconcileCounts.delete(popup);
       this.stopObservingPopup(popup);
       this.rollbackPopup(popup);
     }
@@ -481,6 +527,7 @@ export class ContextMenuController {
     for (const popup of popups) {
       if (popup.isConnected) continue;
       this.#generations.set(popup, (this.#generations.get(popup) ?? 0) + 1);
+      this.#mutationReconcileCounts.delete(popup);
       this.stopObservingPopup(popup);
       this.rollbackPopup(popup);
     }
