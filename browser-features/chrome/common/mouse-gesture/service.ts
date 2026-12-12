@@ -13,10 +13,7 @@ import {
 } from "./config.ts";
 import { MouseGestureController } from "./controller.ts";
 import { materializeExtensionControlledMouseUp } from "./context-menu-extension-control.ts";
-import {
-  handleContextMenuAfterMouseUp,
-  observeContextMenuTimingUserValue,
-} from "./context-menu-policy.ts";
+import { handleContextMenuAfterMouseUp } from "./context-menu-policy.ts";
 import { createRootHMR } from "@nora/solid-xul";
 import { createEffect, createRoot, onCleanup } from "solid-js";
 import type { MouseGestureWindow } from "./types.ts";
@@ -40,9 +37,6 @@ export class MouseGestureService {
         targetWindow.removeEventListener("unload", dispose);
         this.destroyController();
       });
-
-      const stopObservingUserValue = observeContextMenuTimingUserValue();
-      onCleanup(stopObservingUserValue);
 
       // config.ts already observes both preferences. Keep a single local
       // subscription instead of a second process-wide preference observer.
