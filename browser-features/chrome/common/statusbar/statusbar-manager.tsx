@@ -7,6 +7,15 @@ import { isUnloadDisposalInProgress } from "@nora/solid-xul";
 import { createEffect, createSignal, onCleanup } from "solid-js";
 import type {} from "solid-styled-jsx";
 
+const { createSharedAreaDefinition } = ChromeUtils.importESModule(
+  "resource://noraneko/modules/customizable-ui/WidgetCallbackRouter.sys.mjs",
+) as {
+  createSharedAreaDefinition(options: {
+    type: string;
+    defaultPlacements?: readonly string[];
+  }): { type: string; defaultPlacements?: string[] };
+};
+
 type StatusBarGlobals = typeof globalThis & {
   FirefoxViewHandler?: {
     openToolbarMouseEvent?: (event: MouseEvent) => void;
@@ -62,10 +71,13 @@ export class StatusBarManager {
   }
 
   init() {
-    globalThis.CustomizableUI.registerArea("nora-statusbar", {
-      type: globalThis.CustomizableUI.TYPE_TOOLBAR,
-      defaultPlacements: ["screenshot-button", "fullscreen-button"],
-    });
+    globalThis.CustomizableUI.registerArea(
+      "nora-statusbar",
+      createSharedAreaDefinition({
+        type: globalThis.CustomizableUI.TYPE_TOOLBAR,
+        defaultPlacements: ["screenshot-button", "fullscreen-button"],
+      }),
+    );
 
     const statusbarNode = document?.getElementById("nora-statusbar");
     if (!statusbarNode) {

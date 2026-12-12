@@ -55,6 +55,11 @@ export default async function initScripts() {
   // Load enabled modules
   const modules = await loadEnabledModules(enabled_features);
 
+  // The window can close while module imports and SessionStore startup are
+  // still pending. Initializing chrome features after that point keeps the
+  // closing window alive without producing any visible UI.
+  if (isWindowClosed()) return;
+
   // Initialize modules after session is ready
   await initializeModules(modules);
 }
@@ -72,6 +77,27 @@ function setPrefFeatures(all_features_keys: typeof MODULES_KEYS) {
     "noraneko.features.enabled",
     JSON.stringify(all_features_keys),
   );
+}
+
+function isOwnWindowUnloadEvent(event: Event): boolean {
+  const target = event.target as unknown;
+  return target === globalThis || target === document;
+}
+
+let windowUnloadStarted = false;
+globalThis.addEventListener(
+  "unload",
+  (event) => {
+    if (isOwnWindowUnloadEvent(event)) {
+      windowUnloadStarted = true;
+    }
+  },
+  { capture: true },
+);
+
+function isWindowClosed(): boolean {
+  return windowUnloadStarted ||
+    (globalThis as { closed?: boolean }).closed === true;
 }
 
 function normalizeModuleName(moduleName: string): string {
@@ -114,7 +140,12 @@ async function loadEnabledModules(
               ...(module as Omit<LoaderModule, "name">),
             };
           } catch (e) {
-            console.error(`[noraneko] Failed to load module ${moduleName}:`, e);
+            if (!isWindowClosed()) {
+              console.error(
+                `[noraneko] Failed to load module ${moduleName}:`,
+                e,
+              );
+            }
             return null;
           }
         }),
@@ -128,6 +159,7 @@ async function initializeModules(modules: LoaderModule[]) {
   const isWebPanelChild = isWebPanelChildWindow();
 
   for (const module of modules) {
+    if (isWindowClosed()) return;
     try {
       await module?.initBeforeSessionStoreInit?.();
     } catch (e) {
@@ -144,6 +176,7 @@ async function initializeModules(modules: LoaderModule[]) {
   }
 
   for (const module of modules) {
+    if (isWindowClosed()) return;
     try {
       if (module?.init) {
         await module.init();
@@ -157,6 +190,7 @@ async function initializeModules(modules: LoaderModule[]) {
       _registerModuleLoadState(module.name, false);
     }
   }
+  if (isWindowClosed()) return;
   _registerModuleLoadState("__init_all__", true);
   await _rejectOtherLoadStates();
 }

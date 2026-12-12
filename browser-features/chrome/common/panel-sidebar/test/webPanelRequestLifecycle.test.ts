@@ -168,6 +168,54 @@ async function testNativeWindowClose(): Promise<void> {
   }
 }
 
+async function testWindowCloseReleasesVerticalTabsPrefObserver(): Promise<
+  void
+> {
+  const prefName = "sidebar.verticalTabs";
+  const originalValue = Services.prefs.getBoolPref(prefName);
+  const openWindow = (globalThis as unknown as { OpenBrowserWindow(): Window })
+    .OpenBrowserWindow;
+  let otherWindow: Window | null = null;
+  const baselineObservers = observerCount();
+  try {
+    otherWindow = openWindow();
+    await waitFor(
+      () =>
+        (otherWindow?.document.documentElement.style.getPropertyValue(
+          "--panel-sidebar-background-color",
+        ) ?? "") !== "",
+      "panel sidebar vertical-tab style initialization",
+    );
+    const documentElement = otherWindow.document.documentElement;
+    const styleBeforeClose = documentElement.style.getPropertyValue(
+      "--panel-sidebar-background-color",
+    );
+    assert(styleBeforeClose !== "", "test window must initialize the style");
+
+    otherWindow.close();
+    const closedWindow = otherWindow;
+    otherWindow = null;
+    await waitFor(() => closedWindow.closed, "test window close");
+    await waitFor(
+      () => observerCount() === baselineObservers,
+      "test window unload cleanup",
+    );
+
+    Services.prefs.setBoolPref(prefName, !originalValue);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assertEquals(
+      documentElement.style.getPropertyValue(
+        "--panel-sidebar-background-color",
+      ),
+      styleBeforeClose,
+      "closed window must not react to vertical-tabs pref changes",
+    );
+  } finally {
+    Services.prefs.setBoolPref(prefName, originalValue);
+    otherWindow?.close();
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("webPanelRequestLifecycle.test.ts", [
     {
@@ -182,6 +230,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "three native browser-window closes release HTTP observers",
       fn: testNativeWindowClose,
+    },
+    {
+      name: "closing a browser window releases the vertical-tabs pref observer",
+      fn: testWindowCloseReleasesVerticalTabsPrefObserver,
     },
   ]);
 }
