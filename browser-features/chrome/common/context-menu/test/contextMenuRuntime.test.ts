@@ -844,6 +844,91 @@ function testExplicitAliasesOverrideBroadReadonlyFallbacks(): void {
   );
 }
 
+function testCatalogBuilderRevisionTracksSemanticChanges(): void {
+  const popup = appendPopup();
+  const registry = new ContextMenuRegistry([createTestAdapter()]);
+  const builder = new ContextMenuCatalogBuilder(registry);
+  try {
+    const item = appendTestNode("menuitem", "runtime-a");
+    item.setAttribute("label", "Initial label");
+    popup.appendChild(item);
+    const surface = registry.resolvePopup(popup, window);
+    assert(surface !== null, "test popup should resolve");
+
+    assertEquals(builder.revision, 0, "construction starts at revision zero");
+    const first = builder.record(surface);
+    assertEquals(
+      first.revision,
+      1,
+      "the first complete capture advances revision",
+    );
+    builder.record(surface);
+    assertEquals(
+      builder.revision,
+      1,
+      "re-recording unchanged rows does not advance revision",
+    );
+
+    item.setAttribute("label", "Changed label");
+    const changed = builder.record(surface);
+    assertEquals(
+      changed.revision,
+      2,
+      "a semantic label change advances revision",
+    );
+    assertEquals(
+      changed.surfaces[0]?.profiles[0]?.containers[0]?.items[0]?.label,
+      "Changed label",
+      "the changed capture contains the updated label",
+    );
+
+    item.setAttribute("hidden", "true");
+    const visibilityChanged = builder.record(surface);
+    assertEquals(
+      visibilityChanged.revision,
+      3,
+      "a native visibility change advances revision",
+    );
+    assertEquals(
+      visibilityChanged.surfaces[0]?.profiles[0]?.containers[0]?.items[0]
+        ?.nativeHidden,
+      true,
+      "the changed capture contains the updated visibility",
+    );
+  } finally {
+    popup.remove();
+  }
+}
+
+function testControllerSkipsUnchangedPopupCatalogReports(): void {
+  const popup = appendPopup();
+  popup.appendChild(appendTestNode("menuitem", "runtime-a"));
+  const fixture = createControllerFixture(DEFAULT_CONTEXT_MENU_CONFIG);
+  try {
+    fixture.controller.attach();
+    const initialReports = fixture.reporter.reports.length;
+
+    popup.dispatchEvent(new Event("popupshowing", { bubbles: true }));
+    runPopupShowingReconcile(fixture.callbacks);
+    assertEquals(
+      fixture.reporter.reports.length,
+      initialReports + 1,
+      "the first complete popup capture is reported",
+    );
+
+    popup.dispatchEvent(new Event("popupshowing", { bubbles: true }));
+    runPopupShowingReconcile(fixture.callbacks);
+    assertEquals(
+      fixture.reporter.reports.length,
+      initialReports + 1,
+      "an unchanged repeat opening does not publish another large catalog report",
+    );
+  } finally {
+    fixture.controller.destroy();
+    popup.remove();
+  }
+}
+
 function testCatalogUsesLocalizedAccessibleLabels(): void {
   const popup = appendPopup();
   const registry = new ContextMenuRegistry([createTestAdapter()]);
@@ -3802,6 +3887,14 @@ const tests: TestCase[] = [
   {
     name: "explicit aliases override broad readonly fallbacks",
     fn: testExplicitAliasesOverrideBroadReadonlyFallbacks,
+  },
+  {
+    name: "catalog revision tracks semantic changes only",
+    fn: testCatalogBuilderRevisionTracksSemanticChanges,
+  },
+  {
+    name: "controller skips unchanged popup catalog reports",
+    fn: testControllerSkipsUnchangedPopupCatalogReports,
   },
   {
     name: "catalog uses localized accessible labels",

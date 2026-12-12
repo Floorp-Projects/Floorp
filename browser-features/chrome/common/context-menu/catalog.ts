@@ -232,6 +232,10 @@ export class ContextMenuCatalogBuilder {
     }
   }
 
+  get revision(): number {
+    return this.#revision;
+  }
+
   private getLabelLocalizer(
     document: Document,
   ): (element: Element) => string | null {
@@ -302,9 +306,18 @@ export class ContextMenuCatalogBuilder {
     };
   }
 
-  record(surface: ResolvedContextMenuSurface): ContextMenuCatalogSnapshot {
-    this.recordSurface(surface, true);
+  /**
+   * Record one observed surface without cloning the aggregate catalog.
+   * Returns whether the semantic catalog content changed.
+   */
+  capture(surface: ResolvedContextMenuSurface): boolean {
+    if (!this.recordSurface(surface, true)) return false;
     this.#revision++;
+    return true;
+  }
+
+  record(surface: ResolvedContextMenuSurface): ContextMenuCatalogSnapshot {
+    this.capture(surface);
     return this.snapshot();
   }
 
@@ -314,24 +327,24 @@ export class ContextMenuCatalogBuilder {
    * because popupshowing may still add items or change native visibility.
    */
   seed(surface: ResolvedContextMenuSurface): void {
-    this.recordSurface(surface, false);
-    this.#revision++;
+    if (this.recordSurface(surface, false)) this.#revision++;
   }
 
   private recordSurface(
     surface: ResolvedContextMenuSurface,
     complete: boolean,
-  ): void {
-    this.recordContainer(surface, complete);
+  ): boolean {
+    let changed = this.recordContainer(surface, complete);
     for (const child of this.#registry.resolveVirtualContainers(surface)) {
-      this.recordContainer(child, complete);
+      changed = this.recordContainer(child, complete) || changed;
     }
+    return changed;
   }
 
   private recordContainer(
     surface: ResolvedContextMenuSurface,
     complete: boolean,
-  ): void {
+  ): boolean {
     const localize = this.getLabelLocalizer(surface.popup.ownerDocument);
     const items: ContextMenuItemDescriptor[] = [];
     const elements = Array.from(surface.popup.children);
@@ -387,14 +400,21 @@ export class ContextMenuCatalogBuilder {
       !complete &&
       (existingContainer?.complete ||
         (existingContainer?.items.length ?? 0) > 0 && items.length === 0)
-    ) return;
-    const containers = existingProfile?.containers.map(cloneContainer) ?? [];
+    ) return false;
     const nextContainer: ContextMenuContainerDescriptor = {
       key: surface.containerKey,
       label: getContainerLabel(surface, localize),
       complete,
       items,
     };
+    if (
+      existingContainer &&
+      JSON.stringify(existingContainer) === JSON.stringify(nextContainer)
+    ) {
+      return false;
+    }
+
+    const containers = existingProfile?.containers.map(cloneContainer) ?? [];
     const containerIndex = containers.findIndex((container) =>
       container.key === surface.containerKey
     );
@@ -418,6 +438,7 @@ export class ContextMenuCatalogBuilder {
       label: surface.adapter.label,
       profiles,
     });
+    return true;
   }
 
   snapshot(): ContextMenuCatalogSnapshot {
