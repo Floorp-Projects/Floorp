@@ -1,0 +1,266 @@
+{
+  "parseCases": [
+    {
+      "name": "Stable product version",
+      "version": "12.21.5",
+      "channel": "stable",
+      "base": "12.21.5",
+      "sequence": null
+    },
+    {
+      "name": "Daylight snapshot",
+      "version": "12.21.5-daylight.456",
+      "channel": "daylight",
+      "base": "12.21.5",
+      "sequence": "456"
+    },
+    {
+      "name": "Starlight snapshot",
+      "version": "0.1.0-starlight.123",
+      "channel": "starlight",
+      "base": "0.1.0",
+      "sequence": "123"
+    },
+    {
+      "name": "Sequence beyond Windows file version component",
+      "version": "12.21.5-daylight.65536",
+      "channel": "daylight",
+      "base": "12.21.5",
+      "sequence": "65536"
+    },
+    {
+      "name": "Sequence beyond JS safe integers",
+      "version": "0.1.0-starlight.9007199254740993",
+      "channel": "starlight",
+      "base": "0.1.0",
+      "sequence": "9007199254740993"
+    },
+    {
+      "name": "Unapproved Starlight epoch",
+      "version": "0.2.0-starlight.123",
+      "channel": null,
+      "base": null,
+      "sequence": null
+    },
+    {
+      "name": "Stable version used as Starlight epoch",
+      "version": "12.21.5-starlight.123",
+      "channel": null,
+      "base": null,
+      "sequence": null
+    },
+    {
+      "name": "Zero sequence",
+      "version": "0.1.0-starlight.0",
+      "channel": null,
+      "base": null,
+      "sequence": null
+    },
+    {
+      "name": "Negative sequence",
+      "version": "0.1.0-starlight.-1",
+      "channel": null,
+      "base": null,
+      "sequence": null
+    },
+    {
+      "name": "Sequence with leading zero",
+      "version": "12.21.5-daylight.0456",
+      "channel": null,
+      "base": null,
+      "sequence": null
+    },
+    {
+      "name": "Missing sequence",
+      "version": "12.21.5-daylight",
+      "channel": null,
+      "base": null,
+      "sequence": null
+    },
+    {
+      "name": "Extra sequence component",
+      "version": "0.1.0-starlight.123.1",
+      "channel": null,
+      "base": null,
+      "sequence": null
+    },
+    {
+      "name": "Noncanonical base",
+      "version": "12.021.5-daylight.456",
+      "channel": null,
+      "base": null,
+      "sequence": null
+    },
+    {
+      "name": "Missing base component",
+      "version": "12.21-daylight.456",
+      "channel": null,
+      "base": null,
+      "sequence": null
+    },
+    {
+      "name": "Uppercase channel",
+      "version": "12.21.5-Daylight.456",
+      "channel": null,
+      "base": null,
+      "sequence": null
+    },
+    {
+      "name": "Unknown channel",
+      "version": "12.21.5-beta.456",
+      "channel": null,
+      "base": null,
+      "sequence": null
+    },
+    {
+      "name": "Build metadata",
+      "version": "12.21.5-daylight.456+build",
+      "channel": null,
+      "base": null,
+      "sequence": null
+    },
+    {
+      "name": "Display composition",
+      "version": "12.21.5-daylight.456@162.0b1",
+      "channel": null,
+      "base": null,
+      "sequence": null
+    },
+    {
+      "name": "Firefox beta is a separate field",
+      "version": "162.0b1",
+      "channel": null,
+      "base": null,
+      "sequence": null
+    },
+    {
+      "name": "Whitespace",
+      "version": "12.21.5-daylight.456\n",
+      "channel": null,
+      "base": null,
+      "sequence": null
+    }
+  ],
+  "orderCases": [
+    {
+      "name": "Stable patch upgrade",
+      "local": "12.21.4",
+      "remote": "12.21.5",
+      "comparison": 1
+    },
+    {
+      "name": "Stable patch downgrade",
+      "local": "12.21.5",
+      "remote": "12.21.4",
+      "comparison": -1
+    },
+    {
+      "name": "Stable same version",
+      "local": "12.21.5",
+      "remote": "12.21.5",
+      "comparison": 0
+    },
+    {
+      "name": "Daylight same-day respin crosses a digit boundary",
+      "local": "12.21.5-daylight.9",
+      "remote": "12.21.5-daylight.10",
+      "comparison": 1
+    },
+    {
+      "name": "Daylight Runtime-only respin",
+      "local": "12.21.5-daylight.456",
+      "remote": "12.21.5-daylight.457",
+      "comparison": 1
+    },
+    {
+      "name": "Starlight retry",
+      "local": "0.1.0-starlight.123",
+      "remote": "0.1.0-starlight.123",
+      "comparison": 0
+    },
+    {
+      "name": "Starlight older sequence",
+      "local": "0.1.0-starlight.123",
+      "remote": "0.1.0-starlight.122",
+      "comparison": -1
+    },
+    {
+      "name": "Starlight sequence retains full precision",
+      "local": "0.1.0-starlight.9007199254740992",
+      "remote": "0.1.0-starlight.9007199254740993",
+      "comparison": 1
+    },
+    {
+      "name": "Daylight newer base and sequence",
+      "local": "12.21.5-daylight.456",
+      "remote": "12.22.0-daylight.457",
+      "comparison": 1
+    },
+    {
+      "name": "Daylight base downgrade with higher sequence",
+      "local": "12.21.5-daylight.456",
+      "remote": "12.21.4-daylight.457",
+      "comparison": -1
+    },
+    {
+      "name": "Daylight sequence reset with newer base",
+      "local": "12.21.5-daylight.456",
+      "remote": "12.22.0-daylight.1",
+      "comparison": -1
+    },
+    {
+      "name": "Daylight sequence reuse with newer base",
+      "local": "12.21.5-daylight.456",
+      "remote": "12.22.0-daylight.456",
+      "comparison": -1
+    },
+    {
+      "name": "Stable to Daylight",
+      "local": "12.21.5",
+      "remote": "12.22.0-daylight.456",
+      "comparison": null
+    },
+    {
+      "name": "Daylight to Stable",
+      "local": "12.21.5-daylight.456",
+      "remote": "12.22.0",
+      "comparison": null
+    },
+    {
+      "name": "Daylight to Starlight",
+      "local": "12.21.5-daylight.456",
+      "remote": "0.1.0-starlight.457",
+      "comparison": null
+    },
+    {
+      "name": "Starlight to Daylight",
+      "local": "0.1.0-starlight.123",
+      "remote": "12.21.5-daylight.456",
+      "comparison": null
+    },
+    {
+      "name": "Starlight to Stable",
+      "local": "0.1.0-starlight.123",
+      "remote": "12.21.5",
+      "comparison": null
+    },
+    {
+      "name": "Starlight to unapproved epoch",
+      "local": "0.1.0-starlight.123",
+      "remote": "0.2.0-starlight.124",
+      "comparison": null
+    },
+    {
+      "name": "Malformed remote",
+      "local": "12.21.5",
+      "remote": "12.22.0-extra",
+      "comparison": null
+    },
+    {
+      "name": "Malformed local",
+      "local": "12.21.5-daylight.01",
+      "remote": "12.21.5-daylight.456",
+      "comparison": null
+    }
+  ]
+}
