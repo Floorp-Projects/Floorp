@@ -12,7 +12,11 @@ import {
   setEnabled,
 } from "./config.ts";
 import { MouseGestureController } from "./controller.ts";
-import { handleContextMenuAfterMouseUp } from "./context-menu-policy.ts";
+import { materializeExtensionControlledMouseUp } from "./context-menu-extension-control.ts";
+import {
+  handleContextMenuAfterMouseUp,
+  observeContextMenuTimingUserValue,
+} from "./context-menu-policy.ts";
 import { createRootHMR } from "@nora/solid-xul";
 import { createEffect, createRoot, onCleanup } from "solid-js";
 import type { MouseGestureWindow } from "./types.ts";
@@ -37,6 +41,9 @@ export class MouseGestureService {
         this.destroyController();
       });
 
+      const stopObservingUserValue = observeContextMenuTimingUserValue();
+      onCleanup(stopObservingUserValue);
+
       // config.ts already observes both preferences. Keep a single local
       // subscription instead of a second process-wide preference observer.
       createEffect(() => {
@@ -44,6 +51,7 @@ export class MouseGestureService {
         const enabled = isEnabled();
         if (this.disposed || targetWindow.closed) return;
 
+        const wasInitialized = !!this.lastConfigString;
         if (this.lastConfigString && this.lastConfigString !== configString) {
           this.destroyController();
         }
@@ -51,6 +59,9 @@ export class MouseGestureService {
         if (enabled) this.attachToWindow(targetWindow);
         else this.destroyController();
         handleContextMenuAfterMouseUp(enabled);
+        if (!enabled && wasInitialized) {
+          void materializeExtensionControlledMouseUp();
+        }
       });
       return dispose;
     });
