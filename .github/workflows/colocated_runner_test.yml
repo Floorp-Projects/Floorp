@@ -267,7 +267,8 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: _dist/bin
-          key: floorp-test-bin-${{ matrix.runner }}-${{ hashFiles('floorp-runtime.lock.json', 'tools/src/initializer.ts', 'tools/src/runtime_lock.ts') }}
+          # The browser build rewrites the cached firefox.js in place.
+          key: floorp-test-bin-${{ matrix.runner }}-${{ hashFiles('floorp-runtime.lock.json', 'tools/src/initializer.ts', 'tools/src/runtime_lock.ts', 'static/gecko/pref/override.ini', 'static/gecko/pref/override.sh') }}
 
       - run: deno install
 
