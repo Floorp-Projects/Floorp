@@ -1,7 +1,7 @@
 ---
 title: "Architecture Overview"
 sidebar_label: "Architecture"
-floorp_commit: "1af755c84963a9d2e2b35e7d5ad4930e38e24967"
+floorp_commit: "39419c1a8cdf8db1bfcfdd5f8d0c2ef4d6ae1f14"
 generated: true
 ---
 # Architecture Overview
@@ -144,6 +144,7 @@ CI workflows recorded in the docs inventory:
 - `.github/workflows/package_and_publish_release.yml` - triggers: `workflow_call`, `workflow_dispatch`
 - `.github/workflows/package.yml` - triggers: `workflow_call`, `workflow_dispatch`
 - `.github/workflows/ppa_index_check.yml` - triggers: `pull_request`, `push`
+- `.github/workflows/pr_qa_candidate.yml` - triggers: `workflow_dispatch`
 - `.github/workflows/publish_alpha.yml` - triggers: `workflow_call`
 - `.github/workflows/publish_ppa.yml` - triggers: `workflow_call`, `workflow_dispatch`
 - `.github/workflows/publish_release.yml` - triggers: `workflow_call`
