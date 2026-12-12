@@ -12,6 +12,7 @@ import {
   setEnabled,
 } from "./config.ts";
 import { MouseGestureController } from "./controller.ts";
+import { materializeExtensionControlledMouseUp } from "./context-menu-extension-control.ts";
 import { handleContextMenuAfterMouseUp } from "./context-menu-policy.ts";
 import { createRootHMR } from "@nora/solid-xul";
 import { createEffect, createRoot, onCleanup } from "solid-js";
@@ -44,6 +45,7 @@ export class MouseGestureService {
         const enabled = isEnabled();
         if (this.disposed || targetWindow.closed) return;
 
+        const wasInitialized = !!this.lastConfigString;
         if (this.lastConfigString && this.lastConfigString !== configString) {
           this.destroyController();
         }
@@ -51,6 +53,9 @@ export class MouseGestureService {
         if (enabled) this.attachToWindow(targetWindow);
         else this.destroyController();
         handleContextMenuAfterMouseUp(enabled);
+        if (!enabled && wasInitialized) {
+          void materializeExtensionControlledMouseUp();
+        }
       });
       return dispose;
     });
