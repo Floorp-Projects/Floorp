@@ -574,6 +574,84 @@ export function validateRuntimeProvenance(
   };
 }
 
+export function validateRuntimeChannelManifest(
+  value: unknown,
+  provenance: RuntimeProvenance,
+  expectedValue: unknown,
+) {
+  const pin = exactObject(expectedValue, [
+    "train",
+    "flavor",
+    "head_sha",
+    "workflow_run_id",
+    "run_attempt",
+    "manifest_artifact_id",
+    "manifest_artifact_digest",
+  ], "approved Runtime channel pin");
+  const { train, flavor } = pin;
+  if (train !== "release" && train !== "beta") fail("invalid Runtime train");
+  if (
+    flavor !== "starlight" &&
+    !(flavor === "stable" && train === "release") &&
+    !(flavor === "daylight" && train === "beta")
+  ) {
+    fail("invalid Runtime train/flavor combination");
+  }
+
+  const {
+    schema_version: _version,
+    run_created_at: _createdAt,
+    targets,
+    ...runtime
+  } = provenance;
+  expectLiteral(pin.head_sha, runtime.head_sha, "approved Runtime head SHA");
+  expectLiteral(
+    pin.workflow_run_id,
+    runtime.workflow_run_id,
+    "approved Runtime run ID",
+  );
+  expectLiteral(
+    pin.run_attempt,
+    runtime.run_attempt,
+    "approved Runtime run attempt",
+  );
+  expectLiteral(
+    pin.manifest_artifact_id,
+    runtime.manifest_artifact.id,
+    "approved Runtime manifest ID",
+  );
+  expectLiteral(
+    pin.manifest_artifact_digest,
+    runtime.manifest_artifact.digest,
+    "approved Runtime manifest digest",
+  );
+
+  const channel = flavor === "stable" ? "release" : flavor;
+  const canonical = {
+    schema_version: 1,
+    train,
+    flavor,
+    tracking_ref: train === "release" ? "nora-0.2.0" : "nora-beta",
+    update_channel: channel,
+    runtime,
+    targets: targets.map((target) => ({
+      platform: target.platform,
+      arch: target.arch,
+      artifact_id: target.artifact_id,
+      artifact_digest: target.artifact_digest,
+      observed_build_id: target.expected_build_id,
+      observed_update_channel: channel,
+    })),
+  };
+
+  if (canonicalJson(value) !== canonicalJson(canonical)) {
+    fail(
+      "Runtime channel manifest does not match the approved pin and target identity",
+    );
+  }
+  return canonical;
+}
+
 function parseNormalizedRuntimeProvenance(value: unknown): RuntimeProvenance {
   const root = exactObject(value, [
     "schema_version",
@@ -2264,6 +2342,12 @@ Usage:
     --rest-snapshot runtime-rest-snapshot-v2.json \\
     --output normalized-runtime-provenance-v2.json [--github-output PATH]
 
+  deno run --allow-read --allow-write tools/src/release_provenance.ts validate-runtime-channel \\
+    --manifest runtime-build-manifest-v2.json --rest-snapshot runtime-rest-snapshot-v2.json \\
+    --channel-manifest runtime-channel-manifest-v1.json --channel-manifest-sha256 sha256:HEX \\
+    --approved-pin runtime-channel-pin.json \\
+    --output validated-runtime-channel-manifest-v1.json
+
   deno run --allow-read --allow-write tools/src/release_provenance.ts record-native-verification \\
     --descriptor native-verification-descriptor-v2.json \\
     --output native-verification-v2.json [--github-output PATH]
@@ -2275,7 +2359,7 @@ Usage:
   deno run --allow-read --allow-write tools/src/release_provenance.ts validate-release-bundle \\
     --bundle-dir release-bundle [--production] [--github-output PATH]
 
-All JSON inputs use closed schema-v2 contracts. Unknown/missing fields, mixed
+JSON inputs use closed contracts. Unknown/missing fields, mixed
 workflow identities, stale/expired artifacts, non-native evidence, unsigned
 production packages, and changed file hashes are rejected. Normalized JSON is
 printed to stdout; --github-output appends non-secret scalar outputs to PATH.
@@ -2383,6 +2467,45 @@ async function runCli(args: string[]): Promise<void> {
       ...targetOutputs,
     });
     console.log(JSON.stringify(provenance));
+    return;
+  }
+  if (command === "validate-runtime-channel") {
+    const flags = parseFlags(args.slice(1), [
+      "manifest",
+      "rest-snapshot",
+      "channel-manifest",
+      "channel-manifest-sha256",
+      "approved-pin",
+      "output",
+    ]);
+    const [manifest, snapshot, channelBytes, pin] = await Promise.all([
+      readJson(requiredFlag(flags, "manifest"), "Runtime manifest"),
+      readJson(requiredFlag(flags, "rest-snapshot"), "REST snapshot"),
+      Deno.readFile(requiredFlag(flags, "channel-manifest")),
+      readJson(
+        requiredFlag(flags, "approved-pin"),
+        "approved Runtime channel pin",
+      ),
+    ]);
+    const channelDigest = validateSha256(
+      requiredFlag(flags, "channel-manifest-sha256"),
+      "approved Runtime channel manifest digest",
+    );
+    if (
+      `sha256:${await digestBytes("SHA-256", channelBytes)}` !== channelDigest
+    ) {
+      fail("Runtime channel manifest digest does not match the approved input");
+    }
+    const provenance = validateRuntimeProvenance(manifest, snapshot);
+    const validated = validateRuntimeChannelManifest(
+      JSON.parse(
+        new TextDecoder("utf-8", { fatal: true }).decode(channelBytes),
+      ),
+      provenance,
+      pin,
+    );
+    await writeJson(requiredFlag(flags, "output"), validated);
+    console.log(JSON.stringify(validated));
     return;
   }
   if (command === "record-native-verification") {
