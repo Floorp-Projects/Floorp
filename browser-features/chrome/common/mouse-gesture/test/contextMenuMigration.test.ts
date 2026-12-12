@@ -7,7 +7,10 @@ import {
   type ContextMenuMigrationOptions,
   migrateLegacyContextMenuTimingUserPref,
 } from "../context-menu-migration.ts";
-import { CONTEXT_MENU_AFTER_MOUSEUP_PREF } from "../context-menu-policy.ts";
+import {
+  CONTEXT_MENU_AFTER_MOUSEUP_PREF,
+  CONTEXT_MENU_TIMING_USER_BACKUP_PREF,
+} from "../context-menu-policy.ts";
 import {
   clearContextMenuShowEventSettings,
   type TemporaryAddon,
@@ -129,6 +132,7 @@ async function testDisabledGestureKeepsUserTrue(): Promise<void> {
 
 async function testEnabledLegacyTrueIsCleared(): Promise<void> {
   const { prefs, state } = createMigrationPrefs(true);
+  state.userValues[CONTEXT_MENU_TIMING_USER_BACKUP_PREF] = true;
   const cleared = await migrateWithReleaseTiming({
     prefs,
     isGestureEnabled: () => true,
@@ -139,6 +143,11 @@ async function testEnabledLegacyTrueIsCleared(): Promise<void> {
     hasUserValue(state),
     false,
     "the legacy user value is removed",
+  );
+  assertEquals(
+    hasUserValue(state, CONTEXT_MENU_TIMING_USER_BACKUP_PREF),
+    false,
+    "the backup of the legacy user value is also removed",
   );
   assertEquals(migrationVersion(state), 1, "migration is marked complete");
 }
@@ -395,11 +404,15 @@ async function testRealPreferencesMigration(): Promise<void> {
   const savedMigration = Services.prefs.prefHasUserValue(migrationPref)
     ? Services.prefs.getIntPref(migrationPref)
     : null;
+  const savedBackup = Services.prefs.prefHasUserValue(
+    CONTEXT_MENU_TIMING_USER_BACKUP_PREF,
+  );
   const defaults = Services.prefs.getDefaultBranch("");
   const savedDefault = defaults.getBoolPref(pref, false);
   try {
     Services.prefs.unlockPref(pref);
     Services.prefs.setBoolPref(pref, true);
+    Services.prefs.setBoolPref(CONTEXT_MENU_TIMING_USER_BACKUP_PREF, true);
     Services.prefs.clearUserPref(migrationPref);
     defaults.setBoolPref(pref, true);
     const cleared = await migrateLegacyContextMenuTimingUserPref({
@@ -413,6 +426,11 @@ async function testRealPreferencesMigration(): Promise<void> {
       "the real user value is absent after migration",
     );
     assertEquals(
+      Services.prefs.prefHasUserValue(CONTEXT_MENU_TIMING_USER_BACKUP_PREF),
+      false,
+      "the real backup value is cleared with legacy state",
+    );
+    assertEquals(
       Services.prefs.getIntPref(migrationPref),
       1,
       "the real migration marker is written",
@@ -422,6 +440,9 @@ async function testRealPreferencesMigration(): Promise<void> {
     else Services.prefs.setBoolPref(pref, savedUser);
     if (savedMigration === null) Services.prefs.clearUserPref(migrationPref);
     else Services.prefs.setIntPref(migrationPref, savedMigration);
+    if (!savedBackup) {
+      Services.prefs.clearUserPref(CONTEXT_MENU_TIMING_USER_BACKUP_PREF);
+    }
     defaults.setBoolPref(pref, savedDefault);
   }
 }
