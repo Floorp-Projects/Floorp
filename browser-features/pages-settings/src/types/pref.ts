@@ -4,6 +4,11 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import * as t from "io-ts";
+import {
+  KEYBOARD_SHORTCUT_SCHEMA_VERSION as SHARED_KEYBOARD_SHORTCUT_SCHEMA_VERSION,
+  migrateKeyboardShortcutConfigToV3,
+  ZEN_MODE_ACTION as SHARED_ZEN_MODE_ACTION,
+} from "../../../modules/common/keyboardShortcutMigration.ts";
 
 /* Home */
 export const zAccountInfo = t.type({
@@ -255,10 +260,12 @@ export const zShortcutConfig = t.type({
   action: t.string,
 });
 
+export const zShortcutList = t.array(zShortcutConfig);
+
 export const zKeyboardShortcutConfig = t.type({
-  schemaVersion: t.literal(2),
+  schemaVersion: t.literal(3),
   enabled: t.boolean,
-  shortcuts: t.record(t.string, zShortcutConfig),
+  shortcuts: t.record(t.string, zShortcutList),
 });
 
 export type ShortcutModifiers = t.TypeOf<typeof zShortcutModifiers>;
@@ -275,14 +282,9 @@ export interface KeyboardShortcutActionOption {
   name: string;
 }
 
-export const KEYBOARD_SHORTCUT_SCHEMA_VERSION = 2 as const;
-export const ZEN_MODE_ACTION = "floorp-toggle-zen-mode";
-
-function isKeyboardShortcutRecord(
-  value: unknown,
-): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+export const KEYBOARD_SHORTCUT_SCHEMA_VERSION =
+  SHARED_KEYBOARD_SHORTCUT_SCHEMA_VERSION;
+export const ZEN_MODE_ACTION = SHARED_ZEN_MODE_ACTION;
 
 export function createDefaultKeyboardShortcutConfig(
   enabled: boolean,
@@ -294,12 +296,12 @@ export function createDefaultKeyboardShortcutConfig(
     schemaVersion: KEYBOARD_SHORTCUT_SCHEMA_VERSION,
     enabled,
     shortcuts: {
-      "floorp-toggle-command-palette": {
+      "floorp-toggle-command-palette": [{
         key: "F2",
         modifiers: { alt: false, ctrl: false, meta: false, shift: false },
         action: "floorp-toggle-command-palette",
-      },
-      [ZEN_MODE_ACTION]: {
+      }],
+      [ZEN_MODE_ACTION]: [{
         key: "KeyZ",
         modifiers: {
           alt: true,
@@ -308,7 +310,7 @@ export function createDefaultKeyboardShortcutConfig(
           shift: false,
         },
         action: ZEN_MODE_ACTION,
-      },
+      }],
     },
   };
 }
@@ -318,31 +320,11 @@ export function migrateKeyboardShortcutConfig(
   enabled: boolean,
   platform: string,
 ): KeyboardShortcutConfig {
-  const defaults = createDefaultKeyboardShortcutConfig(enabled, platform);
-  const source = isKeyboardShortcutRecord(value) ? value : {};
-  const sourceShortcuts = isKeyboardShortcutRecord(source.shortcuts)
-    ? source.shortcuts as Record<string, ShortcutConfig>
-    : null;
-  const shortcuts = sourceShortcuts
-    ? { ...sourceShortcuts }
-    : { ...defaults.shortcuts };
-
-  if (
-    source.schemaVersion !== KEYBOARD_SHORTCUT_SCHEMA_VERSION &&
-    !Object.values(shortcuts).some((shortcut) =>
-      isKeyboardShortcutRecord(shortcut) &&
-      shortcut.action === ZEN_MODE_ACTION
-    )
-  ) {
-    shortcuts[ZEN_MODE_ACTION] = defaults.shortcuts[ZEN_MODE_ACTION];
-  }
-
-  return {
-    ...source,
-    schemaVersion: KEYBOARD_SHORTCUT_SCHEMA_VERSION,
-    enabled,
-    shortcuts,
-  } as KeyboardShortcutConfig;
+  return migrateKeyboardShortcutConfigToV3(
+    value,
+    createDefaultKeyboardShortcutConfig(enabled, platform),
+    { preserveEnabled: false },
+  ) as KeyboardShortcutConfig;
 }
 
 export function parseKeyboardShortcutConfig(

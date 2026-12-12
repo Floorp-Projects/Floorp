@@ -4,14 +4,19 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import type { KeyboardShortcutConfig, ShortcutConfig } from "./type.ts";
+import {
+  KEYBOARD_SHORTCUT_SCHEMA_VERSION as SHARED_KEYBOARD_SHORTCUT_SCHEMA_VERSION,
+  ZEN_MODE_ACTION as SHARED_ZEN_MODE_ACTION,
+} from "#modules/common/keyboardShortcutMigration.ts";
 
 const { AppConstants } = ChromeUtils.importESModule(
   "resource://gre/modules/AppConstants.sys.mjs",
 );
 
-export const KEYBOARD_SHORTCUT_SCHEMA_VERSION = 2 as const;
+export const KEYBOARD_SHORTCUT_SCHEMA_VERSION =
+  SHARED_KEYBOARD_SHORTCUT_SCHEMA_VERSION;
 export const COMMAND_PALETTE_ACTION = "floorp-toggle-command-palette";
-export const ZEN_MODE_ACTION = "floorp-toggle-zen-mode";
+export const ZEN_MODE_ACTION = SHARED_ZEN_MODE_ACTION;
 
 export function createZenModeShortcut(platform: string): ShortcutConfig {
   const isMac = platform === "macosx";
@@ -30,14 +35,14 @@ export function createZenModeShortcut(platform: string): ShortcutConfig {
 
 export function createDefaultShortcuts(
   platform: string = AppConstants.platform,
-): Record<string, ShortcutConfig> {
+): Record<string, ShortcutConfig[]> {
   return {
-    [COMMAND_PALETTE_ACTION]: {
+    [COMMAND_PALETTE_ACTION]: [{
       key: "F2",
       modifiers: { alt: false, ctrl: false, meta: false, shift: false },
       action: COMMAND_PALETTE_ACTION,
-    },
-    [ZEN_MODE_ACTION]: createZenModeShortcut(platform),
+    }],
+    [ZEN_MODE_ACTION]: [createZenModeShortcut(platform)],
   };
 }
 

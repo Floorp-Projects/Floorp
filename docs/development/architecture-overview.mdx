@@ -1,7 +1,7 @@
 ---
 title: "Architecture Overview"
 sidebar_label: "Architecture"
-floorp_commit: "1af755c84963a9d2e2b35e7d5ad4930e38e24967"
+floorp_commit: "d12f3dc245115eafd6c4e22a7a633aef9d34e65d"
 generated: true
 ---
 # Architecture Overview
@@ -26,11 +26,11 @@ The startup bridge is owned by `bridge/startup/src/chrome_root.ts:58-59`. It sel
 - Test: `http://localhost:5181/loader/test/index.ts`
 - Production: `chrome://noraneko/content/core.js`
 
-The loader development server is configured by `bridge/loader-features/vite.config.ts:42` on port 5181.
+The loader development server is configured by `bridge/loader-features/vite.config.ts:38` on port 5181.
 
 ## Privileged Modules And Window Actors
 
-Window Actors are registered from `browser-features/modules/modules/BrowserGlue.sys.mts:583`. The current inventory lists 25 actors:
+Window Actors are registered from `browser-features/modules/modules/BrowserGlue.sys.mts:609`. The current inventory lists 26 actors:
 
 - `NRAboutPreferences`
 - `NRAppConstants`
@@ -40,6 +40,7 @@ Window Actors are registered from `browser-features/modules/modules/BrowserGlue.
 - `NRExperimemmt`
 - `NRI18n`
 - `NRKeyboardShortcutFocus`
+- `NRKeySync`
 - `NRMouseGestureScroll`
 - `NROSAutomotor`
 - `NRPanelSidebar`
