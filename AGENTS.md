@@ -9,6 +9,7 @@ Run these from the repository root with Deno 2.
 ```sh
 deno install
 deno task feles-build dev
+deno task feles-build --artifact /path/to/runtime-artifact dev
 deno task test --near browser-features/pages-settings
 deno task test --layer chrome
 deno task test:host
@@ -18,6 +19,8 @@ deno task test:smoke
 Use `--near` with the affected file or directory for a focused run. Colocated Chrome, ESM, and page tests run inside Floorp. Host tooling tests run in Deno. See the [command reference](docs/development/reference/command-reference.mdx) and [CI and testing reference](docs/development/reference/ci-test-reference.mdx).
 
 Use `deno task dev-tool --help` for local browser inspection. `deno task dev-tool stop` stops this checkout's development processes. Reserve `stop --all` for machine-wide recovery.
+
+For local Runtime iteration, `--artifact <path>` (dev only) installs a platform-appropriate unpacked `.zip` / `.tar.xz` / `.dmg` artifact instead of downloading and lock-verifying one. Debug FTP container zips ending in `-artifacts.zip` are also accepted. Local artifacts skip signature and provenance verification.
 
 ## Feature placement
 

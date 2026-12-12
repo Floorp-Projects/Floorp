@@ -1,7 +1,7 @@
 ---
 title: "Command Reference"
 sidebar_label: "Commands"
-floorp_commit: "1af755c84963a9d2e2b35e7d5ad4930e38e24967"
+floorp_commit: "c3be048aae8a3a91fa3dd57f4d267e081737bfaf"
 generated: true
 ---
 # Command Reference
@@ -266,7 +266,7 @@ Source: `deno.json:82`
 deno task test:host
 ```
 
-Implementation: `deno test --allow-read --allow-write tools/src/ tools/design-matrix/`
+Implementation: `deno test --allow-read --allow-write --allow-run=git tools/src/ tools/design-matrix/`
 
 Source: `deno.json:83`
 
@@ -358,7 +358,7 @@ Source: `deno.json:86`
 feles-build build --phase <before-mach|after-mach>
 ```
 
-Source: `tools/feles-build.ts:382`
+Source: `tools/feles-build.ts:439`
 
 ### `dev`
 
@@ -366,7 +366,7 @@ Source: `tools/feles-build.ts:382`
 feles-build dev [--port-offset <n|auto>]
 ```
 
-Source: `tools/feles-build.ts:342`
+Source: `tools/feles-build.ts:393`
 
 ### `misc`
 
@@ -374,7 +374,7 @@ Source: `tools/feles-build.ts:342`
 feles-build misc patch --action <apply|create|init>
 ```
 
-Source: `tools/feles-build.ts:394`
+Source: `tools/feles-build.ts:451`
 
 ### `stage`
 
@@ -382,7 +382,7 @@ Source: `tools/feles-build.ts:394`
 feles-build stage [--marionette] [--port-offset <n|auto>]
 ```
 
-Source: `tools/feles-build.ts:369`
+Source: `tools/feles-build.ts:426`
 
 ### `test`
 
@@ -390,4 +390,4 @@ Source: `tools/feles-build.ts:369`
 feles-build test [--own-native-session] [--port-offset <n|auto>]
 ```
 
-Source: `tools/feles-build.ts:353`
+Source: `tools/feles-build.ts:410`
