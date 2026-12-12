@@ -6,7 +6,7 @@ import {
   FIREFOX_IP_PROTECTION_BLOCK_CALLOUTS_PREF,
   FIREFOX_IP_PROTECTION_ENABLED_PREF,
   FLOORP_IP_PROTECTION_EXPERIMENT,
-  isFloorpIPProtectionVariantEnabled,
+  isFloorpIPProtectionEnrollmentEnabled,
   resolveFloorpIPProtectionEnabled,
   shouldEnableFloorpIPProtection,
 } from "../FloorpIPProtectionGate.sys.mts";
@@ -17,24 +17,42 @@ import {
   type TestCase,
 } from "../../../../chrome/test/utils/test_harness.ts";
 
-function testOnlyEnabledVariantEnablesFeature(): void {
+function enrollment(
+  variantId: string | null,
+  disabled = false,
+  optedOut = false,
+) {
+  return { variantId, disabled, optedOut };
+}
+
+function testOnlyActiveEnabledEnrollmentEnablesFeature(): void {
   assertEquals(
-    isFloorpIPProtectionVariantEnabled("enabled"),
+    isFloorpIPProtectionEnrollmentEnabled(enrollment("enabled")),
     true,
-    "enabled variant should enable IP Protection",
+    "active enabled enrollment should enable IP Protection",
   );
   assertEquals(
-    isFloorpIPProtectionVariantEnabled("control"),
+    isFloorpIPProtectionEnrollmentEnabled(enrollment("enabled", true)),
+    false,
+    "individually disabled Flasco should disable IP Protection",
+  );
+  assertEquals(
+    isFloorpIPProtectionEnrollmentEnabled(enrollment("enabled", false, true)),
+    false,
+    "participation opt-out should disable IP Protection",
+  );
+  assertEquals(
+    isFloorpIPProtectionEnrollmentEnabled(enrollment("control")),
     false,
     "control variant should disable IP Protection",
   );
   assertEquals(
-    isFloorpIPProtectionVariantEnabled("disabled"),
+    isFloorpIPProtectionEnrollmentEnabled(enrollment("disabled")),
     false,
     "unknown variants should disable IP Protection",
   );
   assertEquals(
-    isFloorpIPProtectionVariantEnabled(null),
+    isFloorpIPProtectionEnrollmentEnabled(enrollment(null)),
     false,
     "missing assignment should disable IP Protection",
   );
@@ -43,9 +61,9 @@ function testOnlyEnabledVariantEnablesFeature(): void {
 function testReadsExpectedFlascoId(): void {
   const requestedIds: string[] = [];
   const enabled = shouldEnableFloorpIPProtection({
-    getVariant(experimentId: string): string | null {
+    getCachedEnrollment(experimentId: string) {
       requestedIds.push(experimentId);
-      return "enabled";
+      return enrollment("enabled");
     },
   });
 
@@ -57,9 +75,37 @@ function testReadsExpectedFlascoId(): void {
   );
 }
 
+function testDisabledEnrollmentDisablesFeature(): void {
+  const enabled = shouldEnableFloorpIPProtection({
+    getCachedEnrollment() {
+      return enrollment("enabled", true);
+    },
+  });
+
+  assertEquals(
+    enabled,
+    false,
+    "individually disabled Flasco should not enable IP Protection",
+  );
+}
+
+function testOptedOutEnrollmentDisablesFeature(): void {
+  const enabled = shouldEnableFloorpIPProtection({
+    getCachedEnrollment() {
+      return enrollment("enabled", false, true);
+    },
+  });
+
+  assertEquals(
+    enabled,
+    false,
+    "participation opt-out should not enable IP Protection",
+  );
+}
+
 function testFailsClosedWhenExperimentReadFails(): void {
   const enabled = shouldEnableFloorpIPProtection({
-    getVariant(): string | null {
+    getCachedEnrollment() {
       throw new Error("manifest unavailable");
     },
   });
@@ -113,10 +159,18 @@ function testRuntimeFailureDisablesFeature(): void {
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     {
-      name: "only enabled variant enables feature",
-      fn: testOnlyEnabledVariantEnablesFeature,
+      name: "only active enabled enrollment enables feature",
+      fn: testOnlyActiveEnabledEnrollmentEnablesFeature,
     },
     { name: "reads expected Flasco id", fn: testReadsExpectedFlascoId },
+    {
+      name: "disabled enrollment disables feature",
+      fn: testDisabledEnrollmentDisablesFeature,
+    },
+    {
+      name: "opted-out enrollment disables feature",
+      fn: testOptedOutEnrollmentDisablesFeature,
+    },
     {
       name: "fails closed when experiment read fails",
       fn: testFailsClosedWhenExperimentReadFails,
