@@ -1,7 +1,6 @@
 """Host-only checks for the original Firefox product cohort planner."""
 
 import copy
-import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -30,7 +29,6 @@ class TestProductCohort(TestCase):
                 (self.root / path).touch()
             raw = "".join(f'["{Path(path).name}"]\n' for path in item["tests"]).encode()
             manifest.write_bytes(raw)
-            item["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
         self.support = self.root / "support"
         for name in ("mochitest", "bin", "certs", "modules"):
             (self.support / name).mkdir(parents=True)
@@ -68,32 +66,22 @@ class TestProductCohort(TestCase):
             self.assertEqual(job["argv"][1], str(self.support / "mochitest/runtests.py"))
             self.assertEqual(job["argv"][-len(job["cases"]):], job["cases"])
 
-    def test_plan_is_pinned_to_locked_runtime(self):
-        lock = json.loads((ROOT / "floorp-runtime.lock.json").read_text(encoding="utf-8"))
-        self.assertEqual(self.plan["source_runtime"], lock["source"]["commit"])
-
     def test_product_assembly_uses_release_version_file_contract(self):
         script = (TEST_DIR / "product-assemble.sh").read_text(encoding="utf-8")
         self.assertIn('echo "$(cat ./noraneko/static/gecko/config/version.txt)@$(cat ./browser/config/version.txt)" > "${AUTOGEN_DIR}/version.txt"', script)
         self.assertIn('echo "$(cat ./noraneko/static/gecko/config/version_display.txt)@$(cat ./browser/config/version_display.txt)" > "${AUTOGEN_DIR}/version_display.txt"', script)
         self.assertLess(script.index("${AUTOGEN_DIR}/version.txt"), script.index("--with-version-file-path"))
 
-    def test_shadow_runtime_builds_crashreporter_for_upstream_run_if(self):
-        script = (TEST_DIR / "product-build-runtime.sh").read_text(encoding="utf-8")
-        self.assertIn("ac_add_options --enable-crashreporter", script)
+    def test_crashreporter_uses_a_local_report_url(self):
         prefs = (ROOT / "static/gecko/pref/override.ini").read_text(encoding="utf-8")
         self.assertIn('breakpad.reportURL = ""', prefs)
-
-    def test_shadow_runtime_test_staging_avoids_removed_firefox162_target(self):
-        script = (TEST_DIR / "product-build-runtime.sh").read_text(encoding="utf-8")
-        self.assertIn("stage-config stage-mach stage-extensions", script)
-        self.assertNotIn("stage-mochitest", script)
 
     def test_product_assembly_keeps_shadow_crashreporter_configuration(self):
         script = (TEST_DIR / "product-assemble.sh").read_text(encoding="utf-8")
         copy_mozconfig = "cp .github/workflows/mozconfigs/linux-x86_64.mozconfig mozconfig"
         enable = "ac_add_options --enable-crashreporter"
         self.assertIn(enable, script)
+        self.assertIn("ac_add_options --enable-debug", script)
         self.assertLess(script.index(copy_mozconfig), script.index(enable))
         self.assertLess(script.index(enable), script.index("./mach configure"))
 
@@ -120,9 +108,15 @@ class TestProductCohort(TestCase):
             source.index("const timeoutMs = options.timeoutMs || 5000;"),
         )
 
-    def test_changed_manifest_fails(self):
+    def test_new_daily_manifest_with_same_selected_cases_is_accepted(self):
+        manifest = self.root / self.fixture["cohorts"][0]["manifest"]
+        original = manifest.read_bytes()
+        manifest.write_bytes(b"# Upstream comment\n" + original)
+        self.assertEqual(cohort.materialize(self.fixture, self.root), self.fixture["cohorts"])
+
+    def test_cases_removed_from_the_daily_manifest_fail(self):
         (self.root / self.fixture["cohorts"][0]["manifest"]).write_text("")
-        with self.assertRaisesRegex(ValueError, "manifest changed"):
+        with self.assertRaisesRegex(ValueError, "not uniquely registered"):
             cohort.materialize(self.fixture, self.root)
 
     def test_unregistered_and_duplicate_entries_fail(self):

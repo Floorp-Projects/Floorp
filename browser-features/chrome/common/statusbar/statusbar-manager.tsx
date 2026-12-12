@@ -62,9 +62,14 @@ export class StatusBarManager {
   }
 
   init() {
-    globalThis.CustomizableUI.registerArea("nora-statusbar", {
-      type: globalThis.CustomizableUI.TYPE_TOOLBAR,
-      defaultPlacements: ["screenshot-button", "fullscreen-button"],
+    const customizableUI = globalThis.CustomizableUI;
+    customizableUI.registerArea("nora-statusbar", {
+      type: customizableUI.TYPE_TOOLBAR,
+      // The shared area keeps these placements after this window closes.
+      defaultPlacements: Cu.cloneInto(
+        ["screenshot-button", "fullscreen-button"],
+        Cu.getGlobalForObject(customizableUI),
+      ),
     });
 
     const statusbarNode = document?.getElementById("nora-statusbar");
@@ -75,7 +80,7 @@ export class StatusBarManager {
       return;
     }
 
-    globalThis.CustomizableUI.registerToolbarNode(statusbarNode);
+    customizableUI.registerToolbarNode(statusbarNode);
 
     //move elem to bottom of window
     const appContent = document?.querySelector("#appcontent");

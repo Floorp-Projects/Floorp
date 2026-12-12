@@ -1,11 +1,9 @@
 {
   "schema": 1,
-  "source_runtime": "a9ac5988c8aeb362c86569d45f6ca2454c278070",
   "cohorts": [
     {
       "id": "tabs",
       "manifest": "browser/components/tabbrowser/test/browser/tabs/browser.toml",
-      "manifest_sha256": "28b35a14ea6ed2fecf34811b7c65df0b96b494833e6ea1e1aed9fd5ef4266ebe",
       "firefox_home_tests": [
         "browser/components/tabbrowser/test/browser/tabs/browser_bfcache_exemption_about_pages.js",
         "browser/components/tabbrowser/test/browser/tabs/browser_e10s_about_process.js"
@@ -143,7 +141,6 @@
     {
       "id": "sessionstore",
       "manifest": "browser/components/sessionstore/test/browser.toml",
-      "manifest_sha256": "4e9056b793860bf0d77bff662d14a1bb61794e64476b8d9993351b986cf57e4c",
       "tests": [
         "browser/components/sessionstore/test/browser_1933485_tab_groups_history.js",
         "browser/components/sessionstore/test/browser_1953801_tab_groups_history_close_other.js",
@@ -242,7 +239,6 @@
     {
       "id": "sessionstore-oldformat",
       "manifest": "browser/components/sessionstore/test/browser_oldformat.toml",
-      "manifest_sha256": "e246a0500d2a8d57de770857c5eea81fd752987fd3f2970353a3bbbe103f69f7",
       "tests": [
         "browser/components/sessionstore/test/browser_1234021.js",
         "browser/components/sessionstore/test/browser_1284886_suspend_tab.js",

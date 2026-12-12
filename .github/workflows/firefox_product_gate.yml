@@ -14,71 +14,53 @@ concurrency:
 
 jobs:
   runtime:
-    name: product runtime build (linux-x86_64)
+    name: Get the latest Daily Debug Runtime
     runs-on: ubuntu-24.04
-    timeout-minutes: 340
+    timeout-minutes: 25
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
-    env:
-      PYTHONDONTWRITEBYTECODE: "1"
-      SCCACHE_GHA_ENABLED: "on"
-      SCCACHE_MAX_FRAME_LENGTH: "1048576"
+      revision: ${{ steps.runtime.outputs.revision }}
     steps:
-      - name: Checkout Floorp
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           path: floorp
           persist-credentials: false
 
-      - name: Read Runtime lock
-        id: lock
-        run: |
-          set -euo pipefail
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          lock = json.load(open("floorp/floorp-runtime.lock.json"))
-          print("repository=" + lock["source"]["repository"])
-          print("commit=" + lock["source"]["commit"])
-          PY
-
-      - name: Checkout locked Runtime
-        uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
         with:
-          repository: ${{ steps.lock.outputs.repository }}
-          ref: ${{ steps.lock.outputs.commit }}
-          path: runtime
-          persist-credentials: false
-          submodules: recursive
-
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h "$GITHUB_WORKSPACE"
+          deno-version: v2.x
 
       - name: Host tests for the planner and aggregator
         working-directory: floorp
         run: python3 -B -m unittest discover -s tools/firefox-product-tests -p 'test_*product_cohort.py' -v
 
-      - uses: mozilla-actions/sccache-action@v0.0.9
-
-      - name: Setup Runtime toolchain
-        working-directory: runtime
+      - name: Select the latest complete Daily Debug prerelease
+        env:
+          FLOORP_RUNTIME_GITHUB_TOKEN: ${{ github.token }}
         run: |
-          ./.github/workflows/scripts/setup-rust.sh linux x86_64 ""
-          ./.github/workflows/scripts/allocate-swap.sh x86_64
+          set -euo pipefail
+          mkdir runtime-support
+          deno run --allow-net=api.github.com --allow-env=FLOORP_RUNTIME_GITHUB_TOKEN \
+            floorp/tools/src/daily_debug_release.ts > runtime-support/daily-release.json
+          jq -r '.url' runtime-support/daily-release.json | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Build Runtime with same-OBJDIR test packages
+      - name: Download the Linux Runtime and test packages from one Debug prerelease
+        id: runtime
         run: |
-          floorp/tools/firefox-product-tests/product-build-runtime.sh \
-            "$GITHUB_WORKSPACE/runtime" "$GITHUB_WORKSPACE/floorp/floorp-runtime.lock.json" \
-            "$(date -u +%Y%m%d%H%M%S)"
-
-      - name: Record compiled Runtime identity
-        run: |
-          git -C runtime worktree add --detach "$GITHUB_WORKSPACE/runtime-clean" HEAD
-          python3 -B floorp/tools/firefox-product-tests/product_provenance.py runtime \
-            --runtime runtime-clean --objdir runtime/obj-x86_64-pc-linux-gnu \
-            --lock floorp/floorp-runtime.lock.json --output runtime-support
+          set -euo pipefail
+          for name in linux-x86_64-artifacts.zip firefox-pr-tests-linux-x86_64.tar; do
+            url=$(jq -er --arg name "$name" '.assets[$name].downloadUrl' runtime-support/daily-release.json)
+            hash=$(jq -er --arg name "$name" '.assets[$name].hash' runtime-support/daily-release.json)
+            curl --fail --retry 3 --location "$url" --output "$name"
+            printf '%s  %s\n' "$hash" "$name" | sha256sum --check
+          done
+          unzip -j linux-x86_64-artifacts.zip floorp-linux-x86_64-moz-artifact.tar.xz -d runtime-support
+          tar -xf firefox-pr-tests-linux-x86_64.tar -C runtime-support \
+            runtime-revision.txt daily-run.txt common.tests.tar.zst mochitest.tests.tar.zst condprof.tests.tar.zst
+          revision=$(cat runtime-support/runtime-revision.txt)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          cat runtime-support/daily-run.txt >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         id: upload
@@ -86,6 +68,7 @@ jobs:
           name: product-runtime-${{ github.run_id }}-${{ github.run_attempt }}
           path: runtime-support
           if-no-files-found: error
+          compression-level: 0
           retention-days: 14
 
   assemble:
@@ -104,22 +87,11 @@ jobs:
           path: floorp
           persist-credentials: false
 
-      - name: Read Runtime lock
-        id: lock
-        run: |
-          set -euo pipefail
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          lock = json.load(open("floorp/floorp-runtime.lock.json"))
-          print("repository=" + lock["source"]["repository"])
-          print("commit=" + lock["source"]["commit"])
-          PY
-
-      - name: Checkout locked Runtime
+      - name: Checkout the Daily Debug Runtime source
         uses: actions/checkout@v4
         with:
-          repository: ${{ steps.lock.outputs.repository }}
-          ref: ${{ steps.lock.outputs.commit }}
+          repository: Floorp-Projects/Floorp-Runtime
+          ref: ${{ needs.runtime.outputs.revision }}
           path: runtime
           persist-credentials: false
           submodules: recursive
@@ -154,9 +126,8 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends patchelf
-          RUNTIME_PACKAGE=$(python3 -c 'import json;print(json.load(open("runtime-support/runtime-identity.json"))["packages"]["runtime"]["name"])')
           floorp/tools/firefox-product-tests/product-assemble.sh \
-            "$GITHUB_WORKSPACE/runtime-support/$RUNTIME_PACKAGE" "$GITHUB_WORKSPACE/runtime" \
+            "$GITHUB_WORKSPACE/runtime-support/floorp-linux-x86_64-moz-artifact.tar.xz" "$GITHUB_WORKSPACE/runtime" \
             "$GITHUB_WORKSPACE/floorp" "$GITHUB_WORKSPACE/assembly"
           mkdir product-package
           cp assembly/obj-artifact-build-output/dist/floorp-*.tar.xz product-package/
@@ -179,7 +150,7 @@ jobs:
       PYTHONDONTWRITEBYTECODE: "1"
       EVIDENCE: ${{ github.workspace }}/evidence
     steps:
-      - name: Require compiled Runtime and assembled product
+      - name: Require the Daily Debug Runtime and assembled product
         env:
           RUNTIME_RESULT: ${{ needs.runtime.result }}
           ASSEMBLE_RESULT: ${{ needs.assemble.result }}
@@ -200,25 +171,13 @@ jobs:
           path: floorp
           persist-credentials: false
 
-      - name: Read Runtime lock
-        id: lock
-        run: |
-          set -euo pipefail
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          lock = json.load(open("floorp/floorp-runtime.lock.json"))
-          print("repository=" + lock["source"]["repository"])
-          print("commit=" + lock["source"]["commit"])
-          PY
-
-      - name: Checkout locked Runtime
+      - name: Checkout the Daily Debug Runtime source
         uses: actions/checkout@v4
         with:
-          repository: ${{ steps.lock.outputs.repository }}
-          ref: ${{ steps.lock.outputs.commit }}
+          repository: Floorp-Projects/Floorp-Runtime
+          ref: ${{ needs.runtime.outputs.revision }}
           path: runtime
           persist-credentials: false
-          submodules: recursive
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -238,9 +197,9 @@ jobs:
           mkdir product support
           tar -xJf product-package/floorp-*.tar.xz -C product
           for kind in common mochitest condprof; do
-            name=$(python3 -c 'import json,sys;print(json.load(open("runtime-support/runtime-identity.json"))["packages"][sys.argv[1]]["name"])' "$kind")
-            tar --zstd -xf "runtime-support/$name" -C support
+            tar --zstd -xf "runtime-support/$kind.tests.tar.zst" -C support
           done
+          cp runtime-support/daily-release.json "$EVIDENCE/"
           python3 -m venv venv
           (cd support/config && ../../venv/bin/pip install --quiet -r marionette_requirements.txt)
           venv/bin/pip freeze > "$EVIDENCE/python-environment.txt"

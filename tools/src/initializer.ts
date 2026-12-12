@@ -28,13 +28,18 @@ import {
   findSingleTopLevelAppDirectory,
 } from "./runtime_archive.ts";
 import { exists, Logger, runCommand, safeRemove } from "./utils.ts";
+import {
+  GitHubReleaseRateLimitError,
+  latestDailyDebugRelease,
+  RUNTIME_GITHUB_TOKEN_ENV,
+} from "./daily_debug_release.ts";
 
 const logger = new Logger("initializer");
 
 const RUNTIME_BASE_URL = "https://dev-assets.floorp.app/floorp-runtime-builds/";
 const RUNTIME_INDEX_URL = `${RUNTIME_BASE_URL}.ftp-deploy-sync-state.json`;
 
-export const LOCKED_RUNTIME_GITHUB_TOKEN_ENV = "FLOORP_RUNTIME_GITHUB_TOKEN";
+export const LOCKED_RUNTIME_GITHUB_TOKEN_ENV = RUNTIME_GITHUB_TOKEN_ENV;
 export const LOCKED_RUNTIME_MARKER = ".floorp-runtime-lock.json";
 
 /**
@@ -1080,54 +1085,46 @@ async function assertDebugRuntimeTree(binRootDir: string): Promise<{
   return parsed;
 }
 
-function debugRuntimeMarkerFields(
-  marker: DebugRuntimeMarker,
-): Record<string, unknown> {
-  return {
-    schemaVersion: marker.schemaVersion,
-    distribution: marker.distribution,
-    platform: marker.platform,
-    architecture: marker.architecture,
-    artifactName: marker.artifactName,
-    artifactSize: marker.artifactSize,
-    artifactSha256: marker.artifactSha256,
-  };
-}
-
-async function isMatchingDebugRuntime(
+async function installedDebugRuntime(
   binRootDir: string,
-  entry: RuntimeDeployEntry,
+  artifactName: string,
   target: NativeRuntimeTarget,
-): Promise<boolean> {
+): Promise<DebugRuntimeMarker | undefined> {
   try {
     const marker = JSON.parse(
       await Deno.readTextFile(path.join(binRootDir, DEBUG_RUNTIME_MARKER)),
     ) as unknown;
-    const expected: DebugRuntimeMarker = {
+    if (
+      !isRecord(marker) || marker.schemaVersion !== 1 ||
+      marker.distribution !== "debug" || marker.platform !== target.platform ||
+      marker.architecture !== target.architecture ||
+      marker.artifactName !== artifactName ||
+      typeof marker.artifactSize !== "number" ||
+      !Number.isSafeInteger(marker.artifactSize) || marker.artifactSize <= 0 ||
+      typeof marker.artifactSha256 !== "string" ||
+      !/^[0-9a-f]{64}$/.test(marker.artifactSha256)
+    ) return;
+
+    const identity = await assertDebugRuntimeTree(binRootDir);
+    if (
+      marker.version !== identity.version || marker.buildId !== identity.buildId
+    ) {
+      return;
+    }
+    return {
       schemaVersion: 1,
       distribution: "debug",
-      platform: target.platform,
-      architecture: target.architecture,
-      artifactName: entry.name,
-      artifactSize: entry.size!,
-      artifactSha256: normalizeSha256(entry.hash!),
-      version: "",
-      buildId: "",
+      ...target,
+      artifactName,
+      artifactSize: marker.artifactSize,
+      artifactSha256: marker.artifactSha256,
+      ...identity,
     };
-    if (!isRecord(marker)) return false;
-    for (
-      const [key, value] of Object.entries(debugRuntimeMarkerFields(expected))
-    ) {
-      if (marker[key] !== value) return false;
-    }
-    await assertDebugRuntimeTree(binRootDir);
-    return true;
   } catch (error) {
     if (!(error instanceof Deno.errors.NotFound)) {
       const message = error instanceof Error ? error.message : String(error);
       logger.warn(`Existing Debug Runtime needs replacement: ${message}`);
     }
-    return false;
   }
 }
 
@@ -1144,25 +1141,25 @@ async function assertRuntimeDeployEntry(
     !/^[0-9a-f]{64}$/i.test(entry.hash)
   ) {
     throw new Error(
-      `Debug Runtime FTP asset ${entry.name} is missing a valid size or SHA-256 hash.`,
+      `Debug Runtime asset ${entry.name} is missing a valid size or SHA-256 hash.`,
     );
   }
   const info = await Deno.stat(filePath);
   if (!info.isFile) {
     throw new Error(
-      `Debug Runtime FTP asset is not a regular file: ${filePath}`,
+      `Debug Runtime asset is not a regular file: ${filePath}`,
     );
   }
   if (info.size !== size) {
     throw new Error(
-      `Debug Runtime FTP asset size mismatch for ${entry.name}: ${info.size} !== ${size}.`,
+      `Debug Runtime asset size mismatch for ${entry.name}: ${info.size} !== ${size}.`,
     );
   }
   const actualSha256 = normalizeSha256(await sha256File(filePath));
   const expectedSha256 = normalizeSha256(entry.hash);
   if (actualSha256 !== expectedSha256) {
     throw new Error(
-      `Debug Runtime FTP SHA-256 mismatch for ${entry.name}: ${actualSha256} !== ${expectedSha256}.`,
+      `Debug Runtime SHA-256 mismatch for ${entry.name}: ${actualSha256} !== ${expectedSha256}.`,
     );
   }
 }
@@ -1867,13 +1864,39 @@ export async function installDebugRuntime(
 ): Promise<void> {
   const target = resolveNativeRuntimeTarget(Deno.build.os, Deno.build.arch);
   const binArchive = getBinArchive();
-  const index = await fetchRuntimeIndex();
-  const entry = selectDebugRuntimeEntry(
-    filterRuntimeEntries(index),
-    binArchive,
-  );
+  const artifactName = debugRuntimeArchiveName(binArchive);
+  let release: Awaited<ReturnType<typeof latestDailyDebugRelease>>;
+  try {
+    release = await latestDailyDebugRelease();
+  } catch (error) {
+    if (error instanceof GitHubReleaseRateLimitError) {
+      const installed = await installedDebugRuntime(
+        binRootDir,
+        artifactName,
+        target,
+      );
+      if (installed) {
+        logger.warn(
+          `${error.message} Using installed Debug Runtime ${installed.version}/${installed.buildId}.`,
+        );
+        return;
+      }
+    }
+    throw error;
+  }
+  const asset = release.assets[artifactName];
+  const entry = { ...asset, type: "file" };
+  logger.info("Using Daily Debug Runtime from " + release.url);
 
-  if (await isMatchingDebugRuntime(binRootDir, entry, target)) {
+  const installed = await installedDebugRuntime(
+    binRootDir,
+    artifactName,
+    target,
+  );
+  if (
+    installed?.artifactSha256 === entry.hash &&
+    installed.artifactSize === entry.size
+  ) {
     logger.info(
       `Debug Runtime ${entry.name} (${entry.hash}) is already installed.`,
     );
@@ -1910,7 +1933,12 @@ export async function installDebugRuntime(
     transactionStarted = true;
     await Deno.mkdir(stageRoot, { recursive: true });
     await Deno.mkdir(downloadRoot, { recursive: true });
-    await downloadBin(binArchive.filename, entry, archivePath);
+    await downloadBin(
+      binArchive.filename,
+      entry,
+      archivePath,
+      asset.downloadUrl,
+    );
     await decompressBin(stageRoot, archivePath, binRootDir);
     await assertSafeFilesystemTree(stageRoot);
     const identity = await assertDebugRuntimeTree(stageRoot);
@@ -1963,7 +1991,7 @@ export async function installDebugRuntime(
 /**
  * Entry point: ensure the selected Runtime distribution is present and
  * preferences are saved. Release is the default and uses the canonical lock;
- * development explicitly selects the Debug FTP distribution.
+ * development explicitly selects the Daily Debug prerelease.
  */
 export async function run(
   overrides: InitializerRunOptions = {},
@@ -2226,6 +2254,7 @@ export async function downloadBin(
   filename: string,
   selectedEntry?: RuntimeDeployEntry,
   outputPath?: string,
+  artifactUrl?: string,
 ): Promise<RuntimeDeployEntry> {
   const binArchive = getBinArchive();
   let picked = selectedEntry;
@@ -2242,7 +2271,7 @@ export async function downloadBin(
   if (!isPlainLockedRuntimeAssetName(picked.name)) {
     throw new Error(`Debug Runtime FTP asset name is unsafe: ${picked.name}`);
   }
-  const downloadUrl = buildRuntimeUrl(picked.name);
+  const downloadUrl = artifactUrl ?? buildRuntimeUrl(picked.name);
   logger.info(
     `Downloading runtime artifact '${picked.name}' for ${binArchive.platform}/${binArchive.architecture}`,
   );

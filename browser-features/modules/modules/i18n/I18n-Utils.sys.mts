@@ -215,43 +215,42 @@ class i18nUtils {
   // A shared accessor for a translation provider (e.g. i18next) registered
   // by the UI bundle so chrome scripts can synchronously obtain translations
   // without racing on module initialization.
-  private _translationProvider: TranslationProvider | null = null;
+  private readonly translationProviders: Array<
+    { provider: TranslationProvider }
+  > = [];
 
-  public registerTranslationProvider(provider: TranslationProvider): void {
+  public registerTranslationProvider(
+    provider: TranslationProvider,
+  ): () => void {
+    const registration = { provider };
+    this.translationProviders.push(registration);
     try {
-      this._translationProvider = provider;
-      if (
-        provider?.isInitializedPromise &&
-        typeof provider.isInitializedPromise.then === "function"
-      ) {
-        provider.isInitializedPromise
+      const readiness = provider?.isInitializedPromise;
+      if (typeof readiness?.then === "function") {
+        readiness
           .then(() => {
-            try {
-              // Best-effort notify; some implementations pass null in many
-              // locations so keep this tolerant to environment typing.
-              try {
-                Services.obs.notifyObservers(
-                  null as unknown as object,
-                  "noraneko-i18n-initialized",
-                );
-              } catch {
-                // ignore notify errors
-              }
-            } catch {
-              // swallow
+            if (this.translationProviders.includes(registration)) {
+              Services.obs.notifyObservers(
+                null as unknown as object,
+                "noraneko-i18n-initialized",
+              );
             }
           })
           .catch(() => {
-            // ignore provider init errors here
+            // Readiness notifications are best effort.
           });
       }
     } catch {
-      // keep robust in chrome contexts
+      // A broken readiness promise should not prevent registration or cleanup.
     }
+    return () => {
+      const index = this.translationProviders.indexOf(registration);
+      if (index !== -1) this.translationProviders.splice(index, 1);
+    };
   }
 
   public getTranslationProvider(): TranslationProvider | null {
-    return this._translationProvider;
+    return this.translationProviders.at(-1)?.provider ?? null;
   }
 
   /**
@@ -259,13 +258,13 @@ class i18nUtils {
    * or no initialization promise is exposed.
    */
   public async waitForProviderInit(timeoutMs = 3000): Promise<void> {
-    const p = this._translationProvider?.isInitializedPromise;
+    const p = this.getTranslationProvider()?.isInitializedPromise;
     if (!p) return;
     try {
       await Promise.race([
         p,
         new Promise((_, rej) =>
-          setTimeout(() => rej(new Error("timeout")), timeoutMs),
+          setTimeout(() => rej(new Error("timeout")), timeoutMs)
         ),
       ]);
     } catch {

@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { render } from "@nora/solid-xul";
+import { createRootHMR, render } from "@nora/solid-xul";
 import { DonwloadBar } from "./downloadbar";
 import { DownloadBarManager } from "./downloadbar-manager";
-import { createRoot } from "solid-js";
 
 export let manager: DownloadBarManager;
 
-// THIS CANNOT BE HOT RELOADED
-// TODO: REMOVE ALL CREATE_ROOT_HMR
-
 export function init() {
-  createRoot(() => {
+  // Use the window lifetime without registering a hot context.
+  createRootHMR(() => {
     manager = new DownloadBarManager();
 
     manager.init();
