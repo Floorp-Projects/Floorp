@@ -16,9 +16,13 @@ import {
   TARGETS,
   validateNativeVerificationSet,
   validateReleaseBundle,
+  validateRuntimeChannelManifest,
   validateRuntimeProvenance,
   validateUuidV7,
 } from "./release_provenance.ts";
+import channelContract from "../fixtures/runtime-channel-contract.json" with {
+  type: "json",
+};
 
 const RUNTIME_SHA = "b".repeat(40);
 const FLOORP_SHA = "a".repeat(40);
@@ -105,6 +109,127 @@ function restSnapshot() {
 function normalizedRuntime() {
   return validateRuntimeProvenance(runtimeManifest(), restSnapshot());
 }
+
+function channelManifestFixture(row: typeof channelContract.valid[number]) {
+  const provenance = normalizedRuntime();
+  const pin = {
+    train: row.train,
+    flavor: row.flavor,
+    head_sha: provenance.head_sha,
+    workflow_run_id: provenance.workflow_run_id,
+    run_attempt: provenance.run_attempt,
+    manifest_artifact_id: provenance.manifest_artifact.id,
+    manifest_artifact_digest: provenance.manifest_artifact.digest,
+  };
+  const manifest = {
+    schema_version: 1,
+    ...row,
+    runtime: {
+      repository: provenance.repository,
+      workflow_path: provenance.workflow_path,
+      head_sha: provenance.head_sha,
+      workflow_run_id: provenance.workflow_run_id,
+      run_attempt: provenance.run_attempt,
+      expected_build_id: provenance.expected_build_id,
+      manifest_artifact: provenance.manifest_artifact,
+    },
+    targets: provenance.targets.map((target) => ({
+      platform: target.platform,
+      arch: target.arch,
+      artifact_id: target.artifact_id,
+      artifact_digest: target.artifact_digest,
+      observed_build_id: provenance.expected_build_id,
+      observed_update_channel: row.update_channel,
+    })),
+  };
+  return { pin, manifest, provenance };
+}
+
+Deno.test("Runtime channel manifest accepts approved train and flavor combinations", () => {
+  for (const row of channelContract.valid) {
+    const { manifest, provenance, pin } = channelManifestFixture(row);
+    assertEquals(
+      validateRuntimeChannelManifest(manifest, provenance, pin),
+      manifest,
+    );
+  }
+  const { manifest, provenance, pin } = channelManifestFixture(
+    channelContract.valid[0],
+  );
+  for (const row of channelContract.invalid) {
+    assertThrows(
+      () =>
+        validateRuntimeChannelManifest({ ...manifest, ...row }, provenance, {
+          ...pin,
+          ...row,
+        }),
+      ProvenanceError,
+    );
+  }
+});
+
+Deno.test("Runtime channel manifest cannot relabel a native target or replace a pinned artifact", () => {
+  const { manifest, provenance, pin } = channelManifestFixture(
+    channelContract.valid[1],
+  );
+  const alteredPin = [
+    { ...pin, head_sha: "c".repeat(40) },
+    { ...pin, run_attempt: 2 },
+    { ...pin, workflow_run_id: 3100 },
+    { ...pin, manifest_artifact_digest: `sha256:${"1".repeat(64)}` },
+    { ...pin, manifest_artifact_id: 99999 },
+  ];
+  for (const expected of alteredPin) {
+    assertThrows(
+      () => validateRuntimeChannelManifest(manifest, provenance, expected),
+      ProvenanceError,
+    );
+  }
+  for (
+    const change of [
+      { artifact_digest: `sha256:${"1".repeat(64)}` },
+      { artifact_id: 4500 },
+      { observed_build_id: "20260723143616" },
+      { observed_update_channel: "release" },
+      { arch: "aarch64" },
+    ]
+  ) {
+    assertThrows(() =>
+      validateRuntimeChannelManifest(
+        {
+          ...manifest,
+          targets: [
+            { ...manifest.targets[0], ...change },
+            ...manifest.targets.slice(1),
+          ],
+        },
+        provenance,
+        pin,
+      ), ProvenanceError);
+  }
+  assertThrows(
+    () => validateRuntimeChannelManifest(runtimeManifest(), provenance, pin),
+    ProvenanceError,
+  );
+  assertThrows(
+    () =>
+      validateRuntimeChannelManifest(
+        { ...manifest, targets: [] },
+        provenance,
+        pin,
+      ),
+    ProvenanceError,
+  );
+  assertThrows(
+    () =>
+      validateRuntimeChannelManifest(
+        { ...manifest, tracking_ref: "main" },
+        provenance,
+        pin,
+      ),
+    ProvenanceError,
+  );
+});
 
 function nativeRecord(
   targetKey: "windows" | "linux" | "linuxAarch64" | "mac",
