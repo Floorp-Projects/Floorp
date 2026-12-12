@@ -568,7 +568,11 @@ async function initializeExperiments() {
   const { FloorpIPProtectionGate } = await ChromeUtils.importESModule(
     "resource://noraneko/modules/ipprotection/FloorpIPProtectionGate.sys.mjs",
   );
-  FloorpIPProtectionGate.apply(isFloorpIPProtectionUIReady);
+  const applyIPProtectionGate = () => {
+    FloorpIPProtectionGate.apply(isFloorpIPProtectionUIReady);
+  };
+  applyIPProtectionGate();
+  Experiments.subscribe(applyIPProtectionGate);
 }
 
 (async () => {
