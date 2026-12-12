@@ -580,4 +580,23 @@ const JS_WINDOW_ACTORS: {
   },
 };
 
+const JS_PROCESS_ACTORS: {
+  [k: string]: ProcessActorOptions;
+} = {
+  NRSudachiTokenizer: {
+    parent: {
+      esModuleURI: localPathToResourceURI(
+        "../actors/NRSudachiTokenizerParent.sys.mts",
+      ),
+    },
+    child: {
+      esModuleURI: localPathToResourceURI(
+        "../actors/NRSudachiTokenizerChild.sys.mts",
+      ),
+    },
+    remoteTypes: ["privilegedabout"],
+  },
+};
+
 ActorManagerParent.addJSWindowActors(JS_WINDOW_ACTORS);
+ActorManagerParent.addJSProcessActors(JS_PROCESS_ACTORS);

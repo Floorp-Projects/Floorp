@@ -23,6 +23,7 @@
     "npm:@dnd-kit/sortable@10": "10.0.0_@dnd-kit+core@6.3.1__react@19.2.6__react-dom@19.2.6___react@19.2.6_react@19.2.6_react-dom@19.2.6__react@19.2.6",
     "npm:@dnd-kit/utilities@^3.2.2": "3.2.2_react@19.2.6",
     "npm:@emotion/react@11.14.0": "11.14.0_react@19.2.6",
+    "npm:@f3liz/sudachi-wasm@0.1.8": "0.1.8",
     "npm:@icons-pack/react-simple-icons@^13.8.0": "13.13.0_react@19.2.6",
     "npm:@jsr/std__assert@^1.0.16": "1.0.19",
     "npm:@jsr/std__collections@^1.1.3": "1.2.0",
@@ -823,6 +824,9 @@
         "@eslint/core",
         "levn"
       ]
+    },
+    "@f3liz/sudachi-wasm@0.1.8": {
+      "integrity": "sha512-J2Acb+h/UDngJZkybmKIQx4dcflRYTjpa/xfp5M1mHNpS29I54E7nFMqPtSP1TzaulC6hPqvIQhogJ4zuB6gug=="
     },
     "@floating-ui/core@1.8.0": {
       "integrity": "sha512-0CIZ5itps/8x7BG8dEIhs53BvCUH2PCoogtakwRTut+Arm58sJooJ0AuZhLw2HJYIR5cMLNPBSS728sPho2khQ==",
@@ -5953,6 +5957,7 @@
           "jsr:@std/fs@^1.0.20",
           "jsr:@types/gecko@*",
           "npm:@deno/vite-plugin@^1.0.6",
+          "npm:@f3liz/sudachi-wasm@0.1.8",
           "npm:birpc@4",
           "npm:oxlint@^1.35.0",
           "npm:tsdown@0.22",
