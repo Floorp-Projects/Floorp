@@ -2,7 +2,10 @@
 
 import { MOUSE_GESTURE_ENABLED_PREF } from "./config.ts";
 import { hasExtensionControlledMouseUp } from "./context-menu-extension-control.ts";
-import { CONTEXT_MENU_AFTER_MOUSEUP_PREF } from "./context-menu-policy.ts";
+import {
+  CONTEXT_MENU_AFTER_MOUSEUP_PREF,
+  CONTEXT_MENU_TIMING_USER_BACKUP_PREF,
+} from "./context-menu-policy.ts";
 
 export const CONTEXT_MENU_TIMING_MIGRATION_PREF =
   "floorp.mousegesture.context_menu_timing_migration";
@@ -90,6 +93,7 @@ export async function migrateLegacyContextMenuTimingUserPref({
       prefs.getBoolPref(pref, false)
     ) {
       prefs.clearUserPref(pref);
+      prefs.clearUserPref(CONTEXT_MENU_TIMING_USER_BACKUP_PREF);
       prefs.setIntPref(CONTEXT_MENU_TIMING_MIGRATION_PREF, MIGRATION_VERSION);
       return true;
     }
