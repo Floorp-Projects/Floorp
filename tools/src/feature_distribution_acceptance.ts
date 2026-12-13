@@ -105,7 +105,7 @@ const chromeHelpers = `
     const prefix = childPrefix(host.featureId);
     if (!prefix) return;
     const live = () => ChromeUtils.getAllDOMProcesses().filter(
-      child => child.canSend && child.remoteType.startsWith(prefix));
+      child => child.canSend && child.remoteType?.startsWith(prefix));
     const status = closed ? null : host.diagnostics();
     if (!status?.desiredEnabled || status.blocked) {
       await wait("no retired child for " + host.featureId, () => !live().length);
