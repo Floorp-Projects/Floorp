@@ -612,19 +612,22 @@ async function testInitialDefaultWriteFaultBoundaries(): Promise<void> {
 
 // A window created after publication may reach native delayed startup
 // before optional chrome has connected. No activation waits for that import.
-async function testLateMenuAdapterAdmission(): Promise<void> {
+async function testLateMenuAdapterAdmission(count: number): Promise<void> {
   const registry = new AppMenuRegistry();
   const root = rootPath();
   const connections: AppMenuAdapterConnection[] = [];
   const windows: Window[] = [];
   const rendered = new Map<Window, AppMenuOwner>();
-  const deliveries: AppMenuOwner[] = [];
+  const arriving = new Map<Window, {
+    id: string;
+    release(): void;
+    deliveries: AppMenuOwner[];
+  }>();
   let duringWrite: (() => Promise<void>) | undefined;
-  const arriving: { window?: Window; id?: string; release?: () => void } = {};
   function connect(win: Window) {
     connections.push(registry.registerAdapter(win, {
       render(request) {
-        if (win === arriving.window) deliveries.push(request.owner);
+        arriving.get(win)?.deliveries.push(request.owner);
         rendered.set(win, request.owner);
         return "rendered";
       },
@@ -731,19 +734,24 @@ async function testLateMenuAdapterAdmission(): Promise<void> {
       assertEquals(active.recoveryStatus, "active", "still active");
     }
 
-    // Introduce a window after W0 while the previous generation can still
-    // receive new windows. Hold just its completion across publication.
+    // Each window arrives after W0 while the previous generation can still
+    // accept it. Hold all old completions until their replacements publish.
     duringWrite = async () => {
-      const win = await openAppMenuTestWindow();
-      arriving.window = win;
-      windows.push(win);
-      const id = active.windowIdForTests(win);
-      harnessAssert(id, "window opened after W0");
-      arriving.id = id;
-      const held = active.deferWindowAttachCompletionForTests(id);
-      arriving.release = held.release;
-      connect(win);
-      await held.entered;
+      for (let i = 0; i < count; i++) {
+        const win = await openAppMenuTestWindow();
+        windows.push(win);
+        const id = active.windowIdForTests(win);
+        harnessAssert(id, "window opened after W0");
+        const held = active.deferWindowAttachCompletionForTests(id);
+        arriving.set(win, { id, release: held.release, deliveries: [] });
+        connect(win);
+        await held.entered;
+      }
+      assertEquals(
+        active.windowLifecycleDiagnosticsForTests.admissionTasks,
+        count,
+        "all old completions in flight",
+      );
     };
     const outcome = await active.update("across-w0", revision, "hub-menu-v2");
     assertEquals(
@@ -757,42 +765,38 @@ async function testLateMenuAdapterAdmission(): Promise<void> {
       replacement && replacement.generation !== owner.generation,
       "new owner published",
     );
-    harnessAssert(
-      arriving.release && arriving.id,
-      "old completion held across publication",
-    );
+    assertEquals(arriving.size, count, "all post-W0 windows tracked");
     await waitForCondition(
-      () => deliveries.length > 0,
+      () => [...arriving.values()].every((w) => w.deliveries.length > 0),
       "new owner admitted independently of the old completion",
     );
-    arriving.release();
+    for (const w of arriving.values()) w.release();
     await waitForCondition(
       () => active.windowLifecycleDiagnosticsForTests.admissionTasks === 0,
       "old attachment and any replacement drained",
     );
-    assertEquals(
-      deliveries.length,
-      1,
-      "post-W0 window receives one owner after update",
-    );
-    assertEquals(
-      deliveries[0]?.generation,
-      replacement.generation,
-      "only new generation",
-    );
-    assertEquals(
-      deliveries[0]?.hostEpoch,
-      replacement.hostEpoch,
-      "only current epoch",
-    );
-    assert(
-      active.windowIdsForTests.includes(arriving.id),
-      "same window admitted",
-    );
+    for (const { deliveries, id } of arriving.values()) {
+      assertEquals(
+        deliveries.length,
+        1,
+        "post-W0 window receives one owner after update",
+      );
+      assertEquals(
+        deliveries[0]?.generation,
+        replacement.generation,
+        "only new generation",
+      );
+      assertEquals(
+        deliveries[0]?.hostEpoch,
+        replacement.hostEpoch,
+        "only current epoch",
+      );
+      assert(active.windowIdsForTests.includes(id), "same window admitted");
+    }
     assertEquals(
       active.windowIdsForTests.length,
-      before + 2,
-      "both late windows admitted",
+      before + 1 + count,
+      "all late windows admitted",
     );
     assertEquals(
       active.diagnostics.stateRevision,
@@ -805,7 +809,7 @@ async function testLateMenuAdapterAdmission(): Promise<void> {
       "updated menu remains active",
     );
   } finally {
-    arriving.release?.();
+    for (const w of arriving.values()) w.release();
     await runCleanupSteps([
       () => host?.shutdown(),
       ...connections.map((c) => () => c.dispose()),
@@ -2037,7 +2041,11 @@ const tests: TestCase[] = [
   },
   {
     name: "late window admission requires its first chrome adapter",
-    fn: testLateMenuAdapterAdmission,
+    fn: () => testLateMenuAdapterAdmission(1),
+  },
+  {
+    name: "a retiring generation cannot occupy every late window slot",
+    fn: () => testLateMenuAdapterAdmission(4),
   },
   {
     name: "app-menu readiness and generation fencing",

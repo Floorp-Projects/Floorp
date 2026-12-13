@@ -225,9 +225,13 @@ function matchesRetry(stored: Descriptor, expected: RetryRequest): boolean {
 // Counts include the active operation. Reserve room for a stop and a retry,
 // and keep Core's own quarantine write independent of both request budgets.
 const QUEUE_LIMITS = { normal: 16, disable: 2, quarantine: 1 } as const;
-// Trial bound for simultaneous post-publication attachments per host.
+// Trial bounds for post-publication attachments. A retired generation can
+// still have replies in flight. Count those until they drain, but leave
+// one full set of slots available for the new owner. Never allocate another
+// set on every replacement if multiple old generations are still draining.
 // Initial windows remain subject to the transaction's own readiness rules.
 const LATE_WINDOW_LIMIT = 4;
+const LATE_WINDOW_HOST_LIMIT = 2 * LATE_WINDOW_LIMIT;
 
 // Trial budget for starting and publishing a recovered generation. The
 // monotonic clock covers preflight and any fallback in this process. The
@@ -4390,7 +4394,14 @@ export class M0FeatureHost {
     ) return;
     // Reuse the live window table as the backlog. Never retain a second
     // queue of windows, callbacks or promises while the slots are full.
-    if (this.#windowAdmissionTasks.size >= LATE_WINDOW_LIMIT) {
+    let current = 0;
+    for (const pending of this.#windowAdmissionTasks.keys()) {
+      if (pending.startsWith(`${token}:`)) current++;
+    }
+    if (
+      current >= LATE_WINDOW_LIMIT ||
+      this.#windowAdmissionTasks.size >= LATE_WINDOW_HOST_LIMIT
+    ) {
       this.#rescanAdmissions = true;
       return;
     }
