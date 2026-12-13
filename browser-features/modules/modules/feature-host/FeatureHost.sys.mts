@@ -3175,6 +3175,13 @@ export class M0FeatureHost {
             }
             this.#scheduleWindowAdmissions();
           }
+        } else if (
+          error instanceof StorageFailure && error.uncertain && this.#running
+        ) {
+          // The replacement intent may be on disk. Retire the old owner
+          // without overwriting PREPARED or starting a second generation.
+          await this.#retireAfterStorageFailure(this.#running, "replacement");
+          this.#restorePinnedMenu();
         }
         throw error;
       }
@@ -3322,8 +3329,8 @@ export class M0FeatureHost {
           }
         };
         const isMenuOwnerCurrent = (): boolean =>
-          !this.#closed && this.#running === runtime &&
-          this.#activeToken === token && this.#publishedToken === token;
+          this.#isCurrentGeneration(runtime, token) &&
+          !runtime.scope.revoked && this.#publishedToken === token;
         const menuLease = this.#appMenuRegistry.beginGeneration(
           {
             featureId: this.#definition.featureId,
@@ -3587,6 +3594,9 @@ export class M0FeatureHost {
         if (this.#publishedToken === token) this.#publishedToken = null;
       }
       if (terminalOutcome) {
+        // A child can lose authority while the successful receipt is being
+        // flushed. Restore Core access without changing that receipt.
+        this.#restorePinnedMenu();
         try {
           await this.#write({
             ...this.#record,

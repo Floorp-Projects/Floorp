@@ -81,21 +81,7 @@ async function exited(old: Awaited<ReturnType<typeof liveMenu>>) {
   }
 }
 
-export async function testSignedIsolatedMenu(): Promise<void> {
-  const win = currentNormalWindow();
-  await win.delayedStartupPromise;
-  assert(
-    win.document.getElementById(HUB_PANEL_MENU_TRIGGER_ID),
-    "Core menu trigger ready",
-  );
-  const registry = getSharedAppMenuRegistry();
-  assertEquals(
-    registry.diagnosticsForTests.connections,
-    0,
-    "no automatic HUB adapter",
-  );
-  assertEquals(menuChildren().length, 0, "no pre-existing HUB menu process");
-
+async function menuPackages() {
   const { featureId, fixtures } = HUB_PANEL_MENU_DEFINITION;
   const first = fixtures["hub-menu-v1"];
   const second = fixtures["hub-menu-v2"];
@@ -130,6 +116,28 @@ export async function testSignedIsolatedMenu(): Promise<void> {
       authority.keyId,
       authority.keyPair.privateKey,
     );
+
+  return { featureId, first, second, broken, authorization, sign };
+}
+
+export async function testSignedIsolatedMenu(): Promise<void> {
+  const win = currentNormalWindow();
+  await win.delayedStartupPromise;
+  assert(
+    win.document.getElementById(HUB_PANEL_MENU_TRIGGER_ID),
+    "Core menu trigger ready",
+  );
+  const registry = getSharedAppMenuRegistry();
+  assertEquals(
+    registry.diagnosticsForTests.connections,
+    0,
+    "no automatic HUB adapter",
+  );
+  assertEquals(menuChildren().length, 0, "no pre-existing HUB menu process");
+
+  const { featureId, first, second, broken, authorization, sign } =
+    await menuPackages();
+  const { policy } = authorization;
 
   const id = testId();
   const path = journalFile(id, featureId).path;
@@ -437,10 +445,328 @@ export async function testSignedIsolatedMenu(): Promise<void> {
   }
 }
 
+async function testRevokeDuringReplacement(
+  fault: "prepared" | "rollback" | "terminal",
+): Promise<void> {
+  const win = currentNormalWindow();
+  await win.delayedStartupPromise;
+  const { featureId, first, second, authorization, sign } =
+    await menuPackages();
+  const registry = getSharedAppMenuRegistry();
+  const enabled: AppMenuOwner[] = [], removed: AppMenuOwner[] = [];
+  const fallback: (string | null)[] = [];
+  const id = testId();
+  const tx = "revoke-at-" + fault;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const prefs = Services.prefs;
+  const pref = "nora.dev.hub_panel_menu_process";
+  const saved = prefs.prefHasUserValue(pref)
+    ? prefs.getBoolPref(pref)
+    : undefined;
+  const connection = registry.registerAdapter(win, {
+    render: () => "rendered",
+    setEnabled(owner, value) {
+      if (value) enabled.push(owner);
+    },
+    remove(request) {
+      removed.push(request.owner);
+    },
+    setFallback(reason) {
+      fallback.push(reason);
+    },
+  });
+  try {
+    prefs.setBoolPref(pref, true);
+    let host = await signedModule.createSignedFeatureHostForTests(
+      id,
+      featureId,
+      true,
+      authorization,
+      {
+        isolatedWindowPolicyForTests: true,
+        afterDurableWriteForTests(snapshot) {
+          const outcome = snapshot.lastOutcome;
+          if (
+            snapshot.pending === null && outcome &&
+            typeof outcome === "object" &&
+            "txId" in outcome && outcome.txId === tx &&
+            "status" in outcome && outcome.status === "succeeded"
+          ) {
+            entered.resolve();
+            return release.promise;
+          }
+          return Promise.resolve();
+        },
+      },
+    );
+    try {
+      const revision = () => Number(host.diagnostics().revision);
+      const v1 = await host.stage(await sign(first));
+      assertEquals(
+        (await host.install("install", revision(), v1.packageSha256)).status,
+        "succeeded",
+        "install signed menu",
+      );
+      assertEquals(
+        (await host.enable("enable", revision())).status,
+        "succeeded",
+        "enable signed menu",
+      );
+      const old = await liveMenu(first.version);
+      const v2 = await host.stage(await sign(second));
+      if (fault === "prepared" || fault === "rollback") {
+        const rollback = fault === "rollback";
+        const version = rollback ? second.version : first.version;
+        const previous = rollback ? v2.packageSha256 : v1.packageSha256;
+        const target = rollback ? v1.packageSha256 : v2.packageSha256;
+        const index = rollback ? 1 : 0;
+        let live = old;
+        if (rollback) {
+          assertEquals(
+            (await host.update("setup-v2", revision(), v2.packageSha256))
+              .status,
+            "succeeded",
+            "activate v2 before requesting rollback",
+          );
+          await exited(old);
+          live = await liveMenu(second.version);
+          const setup = await readJournal(id, featureId);
+          assert(
+            setup.lifecycle.rollbackDigest === v1.packageSha256 &&
+              setup.lifecycle.selectedDigest === v2.packageSha256 &&
+              removed.length === 1 && removed[0] === enabled[0],
+            "v2 replaced v1 and retained its verified rollback target",
+          );
+        }
+        const owner = enabled[index]!;
+        assert(owner && enabled.length === index + 1, "one current menu owner");
+        const before = revision();
+        const submit = (key: string) =>
+          rollback
+            ? host.rollback(key, before)
+            : host.update(key, before, v2.packageSha256);
+        const path = journalFile(id, featureId).path;
+        const priorBytes = await IOUtils.read(path);
+        const evaluations = hostModule.m0PayloadEvaluationsForTests();
+        await host.setNextWriteFaultForTests("before_replace");
+        assertEquals(
+          (await submit("before")).status,
+          "storage_failed",
+          "PREPARED was never written",
+        );
+        assert(
+          revision() === before &&
+            (await liveMenu(version)).proc === live.proc &&
+            removed.length === index && registry.diagnosticsForTests.enabled &&
+            !host.diagnostics().blocked &&
+            bytesEqual(priorBytes, await IOUtils.read(path)),
+          "known pre-replacement failure keeps the previous generation and journal",
+        );
+        await host.setNextWriteFaultForTests("after_replace");
+        assertEquals(
+          (await submit(tx)).status,
+          "storage_failed",
+          "PREPARED write is uncertain",
+        );
+        const journal = await readJournal(id, featureId);
+        const pending = journal.lifecycle.pending;
+        assert(
+          pending && typeof pending === "object" && "phase" in pending &&
+            pending.phase === "PREPARED" && "txId" in pending &&
+            pending.txId === tx &&
+            "op" in pending &&
+            pending.op === (rollback ? "rollback" : "update") &&
+            "targetDigest" in pending && pending.targetDigest === target &&
+            journal.lifecycle.selectedDigest === previous &&
+            journal.lifecycle.attempt === null &&
+            journal.lifecycle.stateRevision === before + 1 &&
+            journal.highWater?.packageSha256 === v2.packageSha256 &&
+            journal.highWater.releaseSequence === 2 &&
+            journal.lifecycle.desiredEnabled === true,
+          "leave the interrupted replacement intact",
+        );
+        assertEquals(host.diagnostics().blocked, true, "blocked until reopen");
+        const { gBrowser } = win;
+        const selected = gBrowser.selectedTab;
+        const tabs = Array.from(gBrowser.tabs);
+        try {
+          assert(
+            !connection.invoke(owner) && selected === gBrowser.selectedTab &&
+              tabs.length === gBrowser.tabs.length && tabs.every((tab, i) =>
+                tab === gBrowser.tabs[i]
+              ),
+            "an uncertain write must retire the " + version +
+              " command before administrative close",
+          );
+        } finally {
+          const opened = gBrowser.selectedTab;
+          if (!tabs.includes(opened)) {
+            gBrowser.selectedTab = selected;
+            gBrowser.removeTab(opened);
+          }
+        }
+        assertEquals(removed.length, index + 1, "one removal per owner");
+        assert(
+          removed[index] === owner &&
+            !registry.diagnosticsForTests.enabled &&
+            !host.windowIdsForTests().length,
+          "remove the uncertain owner once before administrative close",
+        );
+        await exited(live);
+        assertEquals(
+          fallback.at(-1),
+          "recovery-unavailable",
+          "Core fallback remains",
+        );
+        assertEquals(
+          hostModule.m0PayloadEvaluationsForTests(),
+          evaluations,
+          "no evaluation of the replacement",
+        );
+        const pendingBytes = await IOUtils.read(path);
+        await host.close();
+        assert(
+          bytesEqual(pendingBytes, await IOUtils.read(path)),
+          "preserve PREPARED through close",
+        );
+        host = await signedModule.reopenSignedFeatureHostForTests(
+          id,
+          featureId,
+          true,
+          authorization,
+          { isolatedWindowPolicyForTests: true },
+        );
+        const restored = await liveMenu(version);
+        const state = await readJournal(id, featureId);
+        assert(
+          restored.childID !== live.childID &&
+            state.lifecycle.pending === null &&
+            state.lifecycle.attempt === null &&
+            state.lifecycle.selectedDigest === previous &&
+            state.highWater?.packageSha256 === v2.packageSha256 &&
+            state.highWater.releaseSequence === 2 &&
+            registry.diagnosticsForTests.enabled && !host.diagnostics().blocked,
+          "the previous version recovers without lowering the v2 sequence floor",
+        );
+        const recovered = await IOUtils.read(path);
+        const receipt = host.queryOutcome(tx);
+        assert(
+          receipt !== "outcome_unknown_or_expired" &&
+            receipt.status === "failed_restored" &&
+            receipt.selectedVersion === previous &&
+            receipt.request.op === (rollback ? "rollback" : "update") &&
+            JSON.stringify(await submit(tx)) === JSON.stringify(receipt) &&
+            bytesEqual(recovered, await IOUtils.read(path)) &&
+            (await liveMenu(version)).proc === restored.proc,
+          "retry returns the restored outcome without another write or child",
+        );
+        assertEquals(
+          hostModule.m0PayloadEvaluationsForTests(),
+          evaluations + 1,
+          "only the previous version is reevaluated",
+        );
+        return;
+      }
+      const update = host.update(tx, revision(), v2.packageSha256);
+      let child: Awaited<ReturnType<typeof liveMenu>>;
+      let invoked: boolean;
+      let preserved: boolean;
+      try {
+        const early = await Promise.race([entered.promise, update]);
+        assert(!early, "v2 success is durable but its caller is still waiting");
+        await exited(old);
+        child = await liveMenu(second.version);
+        assertEquals(enabled.length, 2, "two published generations");
+        const owner = enabled[1]!;
+        assert(
+          owner.generation > enabled[0]!.generation &&
+            registry.diagnosticsForTests.enabled,
+          "v2 command is enabled before revocation",
+        );
+        const { gBrowser } = win;
+        const selected = gBrowser.selectedTab;
+        const tabs = Array.from(gBrowser.tabs);
+        // The child loses permission while Core is still awaiting the final
+        // write. Restoring the pref in the same turn cannot revive the owner.
+        prefs.setBoolPref(pref, false);
+        prefs.setBoolPref(pref, true);
+        try {
+          invoked = connection.invoke(owner);
+          preserved = gBrowser.selectedTab === selected &&
+            tabs.length === gBrowser.tabs.length &&
+            tabs.every((tab, i) => gBrowser.tabs[i] === tab);
+        } finally {
+          const opened = gBrowser.selectedTab;
+          if (!tabs.includes(opened)) {
+            gBrowser.selectedTab = selected;
+            gBrowser.removeTab(opened);
+          }
+        }
+      } finally {
+        release.resolve();
+      }
+      const result = await update;
+      assert(
+        !invoked && preserved,
+        "revoked v2 command cannot open a tab before the terminal write returns",
+      );
+      await exited(child);
+      assertEquals(
+        result.status,
+        "succeeded",
+        "preserve the durable update receipt",
+      );
+      const journal = await readJournal(id, featureId);
+      assertEquals(
+        journal.lifecycle.blockedReason,
+        "post-terminal-failure",
+        "post-terminal quarantine",
+      );
+      assertEquals(
+        JSON.stringify(host.queryOutcome(tx)),
+        JSON.stringify(result),
+        "replay is unchanged",
+      );
+      assertEquals(menuChildren().length, 0, "no replacement child");
+      assert(
+        removed.length === 2 &&
+          removed.every((owner, i) => owner === enabled[i]),
+        "each owner retired exactly once",
+      );
+      assertEquals(
+        fallback.at(-1),
+        "recovery-unavailable",
+        "Core recovers access",
+      );
+    } finally {
+      await host.close();
+    }
+    assertEquals(fallback.at(-1), null, "close releases Core fallback");
+  } finally {
+    if (saved === undefined) prefs.clearUserPref(pref);
+    else prefs.setBoolPref(pref, saved);
+    connection.dispose();
+    await removeTestRoots(id);
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("M3cSignedIsolatedMenu.test.mts", [{
     name:
       "isolated signed HUB menu admits exact opted-in pins and retains Core ownership",
     fn: testSignedIsolatedMenu,
+  }, {
+    name:
+      "a signed HUB child revoked during terminal persistence loses command authority immediately",
+    fn: () => testRevokeDuringReplacement("terminal"),
+  }, {
+    name:
+      "an uncertain update retires the old HUB child before administrative close",
+    fn: () => testRevokeDuringReplacement("prepared"),
+  }, {
+    name:
+      "an uncertain rollback retires v2 before close and restores v2 on reopen",
+    fn: () => testRevokeDuringReplacement("rollback"),
   }]);
 }
