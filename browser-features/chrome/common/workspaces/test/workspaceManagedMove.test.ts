@@ -28,6 +28,7 @@ async function exercise(
     | "retargeted"
     | "refresh"
     | "alternate"
+    | "delete-alternate"
     | "switch"
     | "split",
   managed = true,
@@ -75,6 +76,60 @@ async function exercise(
         "the selection has exactly one possible fallback in A",
       );
       const ss = globalThis.SessionStore;
+      if (scenario === "delete-alternate") {
+        api.changeWorkspace(b);
+        assert(
+          gb.selectedTab === destination && moving.hidden && fallback.hidden &&
+            gb.tabs[0] === fallback && gb.tabs[1] === moving,
+          "the first of two hidden A members precedes a safe destination",
+        );
+        ss.setCustomTabValue(fallback, "hiddenBy", otherOwner);
+        const shows: Event[] = [];
+        fallback.addEventListener("TabShow", (event) => shows.push(event));
+        const doc = win.document as Document & { popupNode?: Element | null };
+        const popup = doc.getElementById(
+          "workspaces-toolbar-item-context-menu",
+        );
+        assert(popup, "real workspace context popup is installed");
+        const previous = doc.popupNode;
+        const hadPopupNode = "popupNode" in doc;
+        const target = doc.createXULElement("toolbarbutton");
+        target.id = "workspace-" + b;
+        target.setAttribute("hidden", "true");
+        doc.documentElement.appendChild(target);
+        try {
+          doc.popupNode = target;
+          popup.dispatchEvent(
+            new Event("popupshowing", { bubbles: true, cancelable: true }),
+          );
+          await Promise.resolve();
+          const command = popup.querySelector(
+            '[data-floorp-context-menu-key="floorp.workspaces.delete"]',
+          );
+          assert(
+            command && !command.hasAttribute("disabled") &&
+              command.getAttribute("hidden") !== "true",
+            "deletion can reach the second A member",
+          );
+          command.dispatchEvent(new Event("command"));
+          await waitFor(() => !destination.isConnected, "only B closes");
+          assert(
+            gb.selectedTab === moving && !moving.hidden && fallback.hidden &&
+              api.getSelectedWorkspaceID() === a && shows.length === 0 &&
+              ss.getCustomTabValue(fallback, "hiddenBy") === otherOwner &&
+              gb.tabs.length === 2 && gb.tabs[0] === fallback &&
+              gb.tabs[1] === moving && moving.getAttribute(membership) === a &&
+              fallback.getAttribute(membership) === a,
+            "deleting B reaches A without revealing or replacing its protected first member",
+          );
+        } finally {
+          popup.dispatchEvent(new Event("popuphiding", { bubbles: true }));
+          if (hadPopupNode) doc.popupNode = previous;
+          else Reflect.deleteProperty(doc, "popupNode");
+          target.remove();
+        }
+        return;
+      }
       if (scenario === "alternate") {
         api.changeWorkspace(b);
         assert(
@@ -308,6 +363,18 @@ export async function runAllTests(): Promise<void> {
     {
       name: "refuse a move after the context tab changes",
       fn: () => exercise("retargeted"),
+    },
+    {
+      name: "managed switch waits for another owner's release",
+      fn: () => exercise("switch"),
+    },
+    {
+      name: "managed switch can still reach an unclaimed member",
+      fn: () => exercise("alternate"),
+    },
+    {
+      name: "managed deletion skips a protected first destination member",
+      fn: () => exercise("delete-alternate"),
     },
     {
       name: "legacy refresh and round trip preserve a background owner",

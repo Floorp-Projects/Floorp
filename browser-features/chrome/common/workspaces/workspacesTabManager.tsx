@@ -629,10 +629,8 @@ export class WorkspacesTabManager {
       this.getWorkspaceIdFromAttribute(tab) === target
     );
     if (!first) return { target, tab: null };
-    if (this.canSelectForSwitch(first, target)) return { target, tab: first };
-    const alternate = !this.session &&
-      this.firstSelectableLegacyMember(target, first);
-    return alternate ? { target, tab: alternate } : null;
+    const tab = this.resolveSwitchTab(first, target, true);
+    return tab ? { target, tab } : null;
   }
 
   // Gecko can unsplit and close the other pane (about:opentabs) after
@@ -693,13 +691,14 @@ export class WorkspacesTabManager {
         const { target, tab } = destination;
         const next = tab ?? this.createTabForWorkspace(target, false);
         if (
-          !this.ownsTabVisibility() || !this.canSelectForSwitch(next, target)
+          !this.ownsTabVisibility() ||
+          this.resolveSwitchTab(next, target) !== next
         ) return false;
         globalThis.gBrowser.selectedTab = next;
         if (
           !this.ownsTabVisibility() ||
           globalThis.gBrowser.selectedTab !== next ||
-          !this.canSelectForSwitch(next, target)
+          this.resolveSwitchTab(next, target) !== next
         ) return false;
         this.dataManagerCtx.setCurrentWorkspaceID(target);
         this.updateTabsVisibility();
@@ -791,36 +790,51 @@ export class WorkspacesTabManager {
 
   // Selecting a tab can itself show it, clear hiddenBy, and expose a split
   // sibling. Check the actual candidate after resolving last-show metadata.
-  private canSelectForSwitch(tab: XULElement, expected: TWorkspaceID | null) {
+  private resolveSwitchTab(
+    tab: XULElement,
+    expected: TWorkspaceID | null,
+    allowAlternate = false,
+  ): XULElement | undefined {
+    const browser = globalThis.gBrowser;
     if (!this.session) {
-      return tab.isConnected && !tab.hasAttribute("closing") &&
+      const eligible = (candidate: XULElement) =>
+        candidate.isConnected && !candidate.hasAttribute("closing") &&
         (expected === null
-          ? !tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)
-          : this.getWorkspaceIdFromAttribute(tab) === expected) &&
-        this.visibilityUnclaimed(tab);
+          ? !candidate.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)
+          : this.getWorkspaceIdFromAttribute(candidate) === expected) &&
+        this.visibilityUnclaimed(candidate);
+      if (eligible(tab)) return tab;
+      if (!allowAlternate || expected === null) return;
+      return browser.tabs.find((other) => other !== tab && eligible(other));
     }
     try {
-      const index = globalThis.gBrowser.tabs.indexOf(tab);
-      const row = this.session.observe().tabs[index];
-      if (!row?.mutable || globalThis.gBrowser.tabs[index] !== tab) {
-        return false;
+      const index = browser.tabs.indexOf(tab);
+      const view = this.session.observe();
+      const row = view.tabs[index];
+      if (!row || browser.tabs[index] !== tab) return;
+      if (expected === null) {
+        return row.mutable && !tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)
+          ? tab
+          : undefined;
       }
-      return expected === null
-        ? !tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)
-        : row.membership?.replace(/[{}]/g, "") === expected &&
-          this.dataManagerCtx.isWorkspaceID(expected);
+      const member = (candidate: typeof row) =>
+        candidate.membership?.replace(/[{}]/g, "") === expected;
+      if (!member(row) || !this.dataManagerCtx.isWorkspaceID(expected)) return;
+      // A remembered split pane or an externally claimed tab can coexist
+      // with ordinary members. Resolve against one snapshot and recheck the
+      // chosen member's live identity and ownership before native selection.
+      if (!row.mutable && !allowAlternate) return;
+      const next = row.mutable
+        ? index
+        : view.tabs.findIndex((other) => other.mutable && member(other));
+      if (
+        next < 0 ||
+        !this.session.canMoveMember(view.cursor, next, view.tabs[next].ref)
+      ) return;
+      return browser.tabs[next];
     } catch {
-      return false;
+      return;
     }
-  }
-
-  private firstSelectableLegacyMember(
-    workspaceId: TWorkspaceID,
-    excluded?: XULElement,
-  ) {
-    return globalThis.gBrowser.tabs.find((tab) =>
-      tab !== excluded && this.canSelectForSwitch(tab, workspaceId)
-    );
   }
 
   /**
@@ -905,25 +919,15 @@ export class WorkspacesTabManager {
         const candidate = willChangeWorkspaceLastShowTab ??
           this.workspaceHasTabs(workspaceId);
         if (candidate) {
-          let next = candidate;
-          if (!this.canSelectForSwitch(candidate, workspaceId)) {
-            if (this.session) return;
-            // Keep ordinary members accessible without revealing a
-            // protected last selection or manufacturing a replacement.
-            const alternate = this.firstSelectableLegacyMember(
-              workspaceId,
-              candidate,
-            );
-            if (!alternate) return;
-            next = alternate;
-          }
+          const next = this.resolveSwitchTab(candidate, workspaceId, true);
+          if (!next) return;
           globalThis.gBrowser.selectedTab = next;
         } else {
           // Priority 4: Claim an unattributed tab or create a new one.
           const nonWorkspaceTab = this.isThereNoWorkspaceTabs();
           if (nonWorkspaceTab !== true) {
             if (
-              !this.canSelectForSwitch(nonWorkspaceTab as XULElement, null)
+              !this.resolveSwitchTab(nonWorkspaceTab as XULElement, null)
             ) return;
             globalThis.gBrowser.selectedTab = nonWorkspaceTab as XULElement;
             this.setWorkspaceIdToAttribute(

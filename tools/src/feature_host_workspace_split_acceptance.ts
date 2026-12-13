@@ -143,6 +143,30 @@ const exercise = `
     right.verify(0);
     right.w.workspacesFuncs.changeWorkspace(b);
     for (const target of [left, right]) target.verify(3);
+    for (const target of [left, right]) {
+      const {w, verify} = target;
+      const gb = w.gBrowser, api = w.workspacesFuncs;
+      api.changeWorkspace(a);
+      verify(0);
+      const pane = gb.tabs[1], wrapper = pane.splitview;
+      gb.selectedTab = pane;
+      check(gb.selectedTab === pane && gb.activeSplitView === wrapper,
+        "the user can activate the restored split");
+      api.changeWorkspace(b);
+      verify(3);
+      check(!gb.activeSplitView && pane.getAttribute("floorpWorkspaceLastShowId") === a,
+        "leaving A suspends its selected split and remembers the pane");
+      api.changeWorkspace(a);
+      verify(0);
+      check(api.getSelectedWorkspaceID() === a && !gb.activeSplitView,
+        "A remains reachable through its ordinary tab without activating a pane");
+      gb.selectedTab = pane;
+      check(gb.selectedTab === pane && gb.activeSplitView === wrapper,
+        "the same native split can still be reactivated");
+      api.changeWorkspace(b);
+      verify(3);
+      (target === left ? right : left).verify(3);
+    }
     check(first.gBrowser.selectedTab === original && !original.hidden && first.workspacesFuncs.ownsTabVisibility(),
       "other window and its lease unaffected");
     prefs.setBoolPref("floorp.workspaces.enabled", false);
