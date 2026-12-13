@@ -3468,6 +3468,61 @@ async function testPostcommitWindowFailureQuarantines(): Promise<void> {
   }
 }
 
+async function testWindowBrokerLifetime(): Promise<void> {
+  const forwarded: string[] = [];
+  const runtime = new M0ModuleHost(
+    "window-broker-epoch",
+    1,
+    "e".repeat(64),
+    `globalThis.__floorpM0 = {
+      activate() {},
+      attachWindow(_context, request) { this.lastRequest = request; },
+      health() { return "ok"; },
+      deactivate() {}
+    };`,
+    (_epoch, _generation, json) => {
+      forwarded.push(json);
+      return "{}";
+    },
+  );
+  try {
+    await runtime.start();
+    const fixture = runtime.lifecycleForTests as M0Lifecycle & {
+      lastRequest: (json: string) => string;
+    };
+    const attach = async (id: string) => {
+      assert(await runtime.attachWindow(id), `attached ${id}`);
+      return fixture.lastRequest;
+    };
+    const first = await attach("first");
+    const sibling = await attach("sibling");
+    const message = JSON.stringify({ type: "marker", windowId: "first" });
+    assertEquals(first(message), "{}", "live attachment can reach the broker");
+
+    const detaching = runtime.detachWindow("first");
+    assertThrows(() => first(message), "detach revokes before cleanup settles");
+    const other = JSON.stringify({ type: "marker", windowId: "sibling" });
+    assertThrows(() => first(other), "a live target cannot revive a callback");
+    assertEquals(sibling(other), "{}", "sibling remains attached");
+    await detaching;
+
+    const replacement = await attach("first");
+    assertThrows(() => first(message), "reattachment cannot revive a callback");
+    assertEquals(replacement(message), "{}", "replacement owns a fresh scope");
+    const stopping = runtime.stop("replace");
+    assertThrows(() => replacement(message), "stop revokes the replacement");
+    assertThrows(() => sibling(other), "stop revokes the sibling");
+    await stopping;
+    assertEquals(
+      forwarded.join("\n"),
+      [message, other, message].join("\n"),
+      "only requests from live attachments reached the broker",
+    );
+  } finally {
+    await runtime.stop("cleanup");
+  }
+}
+
 async function testEmptyWindowSetAndSandboxCleanupFailures(): Promise<void> {
   let session: M0TestHostHandle | null = null;
   try {
@@ -3764,6 +3819,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "native main-window admission and close detach",
       fn: testNativeWindowAdmissionAndClose,
+    },
+    {
+      name: "window broker callbacks expire synchronously on detach",
+      fn: testWindowBrokerLifetime,
     },
     {
       name: "late old-window admission cannot delete replacement state",

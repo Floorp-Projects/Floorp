@@ -649,7 +649,8 @@ export class M0ModuleHost {
             windowId,
           }),
           (json) => {
-            if (this.scope.revoked || this.#stopPromise) {
+            // Reattaching the same window ID must not revive this callback.
+            if (child.revoked || this.scope.revoked || this.#stopPromise) {
               throw new Error("resource scope revoked");
             }
             return broker(this.epoch, this.generation, json);
