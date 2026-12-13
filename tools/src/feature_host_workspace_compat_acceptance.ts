@@ -37,8 +37,11 @@ export async function requireLegacyWorkspace(entries: Entry[]) {
   );
 }
 
-async function verifyFixture() {
-  const root = join(PROJECT_ROOT, "browser-features/chrome/common", prior);
+export async function verifyLegacyFixture(
+  directory: string,
+  verify: (entries: Entry[]) => Promise<void>,
+) {
+  const root = join(PROJECT_ROOT, "browser-features/chrome/common", directory);
   assertEquals(await Deno.realPath(root), root);
   const entries: Entry[] = [];
   async function scan(dir: string) {
@@ -55,23 +58,42 @@ async function verifyFixture() {
     }
   }
   await scan("");
-  await requireLegacyWorkspace(entries);
+  await verify(entries);
 }
 
-export function compatPlan(nonce: string) {
+export function compatStages(
+  current: string,
+  directory: string,
+  digest: string,
+) {
   return ["old-seed", "upgrade", "downgrade", "upgrade-again"].map(
     (boot, index) => {
-      const managed = index % 2 === 1;
-      const entry = "./" + (managed ? "workspaces" : prior) + "/index.ts";
+      const entry = "./" + (index % 2 === 1 ? current : directory) +
+        "/index.ts";
       return {
         boot,
         copySessionFromPrevious: index > 0,
-        params: { index, entry, managed, previous, treeSha256 },
+        params: { index, entry, previous, treeSha256: digest },
         prefs: {
           "noraneko.features.enabled": JSON.stringify({
             common: [entry],
             static: [],
           }),
+        },
+      };
+    },
+  );
+}
+
+export function compatPlan(nonce: string) {
+  return compatStages("workspaces", prior, treeSha256).map(
+    (stage, index) => {
+      const managed = index % 2 === 1;
+      return {
+        ...stage,
+        params: { ...stage.params, managed },
+        prefs: {
+          ...stage.prefs,
           "floorp.workspaces.enabled": true,
           "nora.dev.workspace_tab_session": managed,
           ...(index === 0
@@ -159,6 +181,6 @@ export const compatScript = `
 `;
 
 if (import.meta.main) {
-  await verifyFixture();
+  await verifyLegacyFixture(prior, requireLegacyWorkspace);
   await runNativeQA("feature-workspace-compat", compatScript, compatPlan);
 }
