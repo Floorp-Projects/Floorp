@@ -460,6 +460,47 @@ const until = async (predicate, label) => {
               JSON.stringify(snapshot())===before,order+" other lease, stream and tab identities unchanged");
           } finally { requests.abort(); }
         }
+        // A failed reveal on a restore pause must not look like an ordinary
+        // release. Keep the tab reachable from Core but fence all successors.
+        const selected = a.gBrowser.selectedTab;
+        const id = "qa-visibility-a";
+        configure(a,[id],id,revision);
+        const owner = await enter(a,id,control);
+        const view = owner.observe();
+        owner.apply(view.cursor,[view.tabs.find(row=>row.membership===nonce).ref]);
+        check(owner.current && target.hidden,"restore fault starts with an owned hidden tab");
+        const show = a.gBrowser.showTab;
+        let attempted = 0;
+        try {
+          a.gBrowser.showTab = function(tab,...args) {
+            if (tab!==target) return show.call(this,tab,...args);
+            attempted++;
+            throw new Error(nonce);
+          };
+          a.dispatchEvent(new a.Event("SSWindowStateBusy"));
+          a.dispatchEvent(new a.Event("SSWindowStateReady"));
+        } finally { a.gBrowser.showTab = show; }
+        check(attempted===1 && !owner.current && target.hidden,
+          "failed native reveal retires the owner without retrying during restore");
+        const recover = recovery();
+        const notice = "floorp-feature-recovery-visibility-cleanup";
+        const reason = a.document.getElementById(notice);
+        check(reason?.disabled && reason.getAttribute("label") &&
+          !reason.getAttribute("label").includes(nonce) &&
+          !a.document.getElementById("floorp-feature-recovery-visibility-conflict"),
+          "Core distinguishes failed cleanup from a conflict without exception text");
+        recovery(b);
+        check(!b.document.getElementById(notice) && other.current,
+          "failed cleanup is local to the affected document");
+        const denied = await enter(a,id,control).then(session=>{
+          session.close();
+          return null;
+        }, error=>error.message);
+        check(denied==="visibility unavailable" && !recover.disabled,
+          "no new owner may take over an unreconciled document");
+        recover.doCommand();
+        check(!target.hidden && a.gBrowser.selectedTab===selected &&
+          JSON.stringify(snapshot())===before,"Core can still reveal the tab without a new lease");
       } finally {
         for (const [key,value] of previous) {
           if (value===null) prefs.clearUserPref(key);

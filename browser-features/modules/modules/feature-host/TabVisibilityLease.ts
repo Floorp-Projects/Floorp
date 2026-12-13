@@ -37,6 +37,12 @@ export class TabVisibilityLease {
       (registry.#ambiguous || registry.#candidates.size > 1);
   }
 
+  static cleanupFailed(doc: object): boolean {
+    const registry = this.#documents.get(doc);
+    return !!registry && registry.#cleanupFailed;
+  }
+
+  #cleanupFailed = false;
   #ambiguous = false;
   readonly #candidates = new Map<string, TabVisibilityOwner>();
   #active: {
@@ -161,6 +167,7 @@ export class TabVisibilityLease {
       }
     } catch (error) {
       // The previous effect may still be present. Never overlay a replacement.
+      this.#cleanupFailed = true;
       this.close();
       throw error;
     } finally {

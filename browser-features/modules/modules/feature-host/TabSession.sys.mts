@@ -93,6 +93,7 @@ export async function openTabSession(
   let restoringTab = false;
   let claim: TabVisibilityClaim | undefined;
   const owned = new Map<Tab, string>();
+  let cleanupFailed = false;
   const changes: Change[] = [];
   let revision = 0;
   let lost = false;
@@ -164,7 +165,16 @@ export async function openTabSession(
     try {
       releaseEffects();
     } catch {
-      close();
+      // close() re-enters releaseEffects via the lease. Let the registry
+      // observe the failure before returning from this native event.
+      try {
+        close();
+      } catch (error) {
+        if (
+          !cleanupFailed || !(error instanceof Error) ||
+          error.message !== "VISIBILITY_CLEANUP_FAILED"
+        ) throw error;
+      }
     }
   }
   function resume() {
@@ -236,7 +246,7 @@ export async function openTabSession(
   }
 
   function releaseEffects() {
-    let failed = false;
+    // A second pass over an emptied map cannot prove a failed reveal.
     for (const [tab, membership] of owned) {
       try {
         if (
@@ -245,14 +255,14 @@ export async function openTabSession(
           tab.getAttribute("floorpWorkspaceId") === membership
         ) {
           browser.showTab(tab);
-          if (tab.hidden) failed = true;
+          if (tab.hidden) cleanupFailed = true;
         }
       } catch {
-        failed = true;
+        cleanupFailed = true;
       }
     }
     owned.clear();
-    if (failed) throw new Error("VISIBILITY_CLEANUP_FAILED");
+    if (cleanupFailed) throw new Error("VISIBILITY_CLEANUP_FAILED");
   }
 
   function ensureCurrent() {

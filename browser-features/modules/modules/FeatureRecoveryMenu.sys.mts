@@ -438,11 +438,16 @@ function attach(win: RecoveryWindow) {
       show.setAttribute("disabled", "true");
     }
     popup.appendChild(show);
-    if (TabVisibilityLease.conflicted(doc)) {
+    const cleanupFailed = TabVisibilityLease.cleanupFailed(doc);
+    if (cleanupFailed || TabVisibilityLease.conflicted(doc)) {
       const notice = doc.createXULElement("menuitem");
-      notice.id = MENU_ID + "-visibility-conflict";
+      notice.id = MENU_ID +
+        (cleanupFailed ? "-visibility-cleanup" : "-visibility-conflict");
       notice.setAttribute("disabled", "true");
-      notice.setAttribute("label", strings.visibilityConflict);
+      notice.setAttribute(
+        "label",
+        cleanupFailed ? strings.visibilityCleanup : strings.visibilityConflict,
+      );
       popup.appendChild(notice);
     }
     for (const id of featureRecovery.deferredWindowUpdates()) {

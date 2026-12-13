@@ -238,6 +238,24 @@ Deno.test("assignment validates the entire declaration and fences reentry and st
   );
 });
 
+Deno.test("a failed revoke leaves a document-local diagnostic without granting a replacement", () => {
+  const doc = {}, second = {};
+  const registry = TabVisibilityLease.forDocument(doc);
+  const claim = registry.claim(workspace, () => {
+    throw new Error("private exception");
+  });
+  assert(claim.acquire());
+  assert(!TabVisibilityLease.cleanupFailed(doc));
+  assertThrows(claim.release, Error, "private exception");
+  registry.close();
+  assert(!claim.current && !claim.acquire());
+  assertThrows(() => registry.claim(other, () => {}));
+  assert(TabVisibilityLease.cleanupFailed(doc));
+  assert(!TabVisibilityLease.conflicted(doc));
+  TabVisibilityLease.forDocument(second).close();
+  assert(!TabVisibilityLease.cleanupFailed(second));
+});
+
 Deno.test("replacement cannot reuse visibility after an unproven retirement", () => {
   const registry = new TabVisibilityLease();
   const current = registry.configure(["workspaces"], null, 0);
