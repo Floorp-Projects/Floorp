@@ -46,7 +46,15 @@ export class WorkspacesTabManager {
     XULElement
   >();
 
-  constructor(iconCtx: WorkspaceIcons, dataManagerCtx: WorkspacesDataManager) {
+  constructor(
+    iconCtx: WorkspaceIcons,
+    dataManagerCtx: WorkspacesDataManager,
+    private readonly session?: Awaited<
+      ReturnType<
+        typeof import("#modules/modules/feature-host/WorkspaceTabSession.sys.mts").admitWorkspaceTabs
+      >
+    >,
+  ) {
     this.iconCtx = iconCtx;
     this.dataManagerCtx = dataManagerCtx;
     this.boundHandleTabClose = this.handleTabClose.bind(this);
@@ -59,9 +67,10 @@ export class WorkspacesTabManager {
 
   /** Unreadable settings leave a stale in-memory map. It cannot own visibility. */
   public ownsTabVisibility(tab?: XULElement): boolean {
-    return this.active && !globalThis.closed && enabled() &&
+    const ready = this.active && !globalThis.closed && enabled() &&
       workspaceDataReady() && workspaceConfigReady() &&
-      workspacesDataStore.data.size !== 0 &&
+      workspacesDataStore.data.size !== 0;
+    return ready && (!this.session || this.session.current) &&
       (!tab?.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) ||
         this.getWorkspaceIdFromAttribute(tab) !== null);
   }
@@ -82,6 +91,16 @@ export class WorkspacesTabManager {
       this.boundHandleTabClose as EventListener,
     );
     globalThis.addEventListener("TabOpen", this.boundHandleTabOpen);
+    if (this.session) {
+      const refresh = () =>
+        queueMicrotask(() => {
+          if (this.ownsTabVisibility()) this.updateTabsVisibility();
+        });
+      globalThis.addEventListener("SSWindowStateReady", refresh);
+      onCleanup(() =>
+        globalThis.removeEventListener("SSWindowStateReady", refresh)
+      );
+    }
     createEffect(() => {
       if (selectedWorkspaceID()) this.updateTabsVisibility();
     });
@@ -98,6 +117,7 @@ export class WorkspacesTabManager {
 
   public cleanup() {
     this.active = false;
+    this.session?.close();
     globalThis.removeEventListener(
       "TabClose",
       this.boundHandleTabClose as EventListener,
@@ -330,11 +350,48 @@ export class WorkspacesTabManager {
         this.setWorkspaceIdToAttribute(tab, currentWorkspaceId);
       }
 
+      if (this.session) continue;
       if (!workspaceId || workspaceId === currentWorkspaceId) {
         globalThis.gBrowser.showTab(tab);
       } else {
         globalThis.gBrowser.hideTab(tab);
       }
+    }
+
+    if (this.session) {
+      // This trial handles ordinary tabs only. Leave pinned, grouped, split
+      // and externally hidden tabs to their respective native owners.
+      try {
+        const view = this.session.observe();
+        const hide: string[] = [];
+        const show: string[] = [];
+        for (const row of view.tabs) {
+          if (!row.mutable || !row.membership) continue;
+          const id = row.membership.replace(/[{}]/g, "");
+          if (!this.dataManagerCtx.isWorkspaceID(id)) continue;
+          if (id === currentWorkspaceId) {
+            if (row.hidden) show.push(row.ref);
+          } else if (!row.selected) hide.push(row.ref);
+        }
+        this.session.apply(view.cursor, hide, show);
+      } catch (error) {
+        const code = (error as Error)?.message;
+        const reason = [
+            "STALE",
+            "BUSY",
+            "DENIED",
+            "INVALID",
+            "APPLY_FAILED",
+            "RESOURCE_CONFLICT",
+            "RETIRED",
+            "RESYNC_REQUIRED",
+          ].includes(code)
+          ? code
+          : "UNKNOWN";
+        console.error("[Workspaces] Visibility session unavailable", reason);
+        this.session.close();
+      }
+      return;
     }
 
     // Do not hide a wrapper around a recovered orphan tab.
@@ -569,6 +626,25 @@ export class WorkspacesTabManager {
     return tab;
   }
 
+  // Selecting a tab can itself show it, clear hiddenBy, and expose a split
+  // sibling. Check the actual candidate after resolving last-show metadata.
+  private canSelectForSwitch(tab: XULElement, expected: TWorkspaceID | null) {
+    if (!this.session) return true;
+    try {
+      const index = globalThis.gBrowser.tabs.indexOf(tab);
+      const row = this.session.observe().tabs[index];
+      if (!row?.mutable || globalThis.gBrowser.tabs[index] !== tab) {
+        return false;
+      }
+      return expected === null
+        ? !tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)
+        : row.membership?.replace(/[{}]/g, "") === expected &&
+          this.dataManagerCtx.isWorkspaceID(expected);
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Change workspace. Selected workspace id will be stored in window object.
    * @param workspaceId The workspace id.
@@ -648,16 +724,26 @@ export class WorkspacesTabManager {
           : undefined;
 
         if (willChangeWorkspaceLastShowTab) {
+          if (
+            !this.canSelectForSwitch(
+              willChangeWorkspaceLastShowTab,
+              workspaceId,
+            )
+          ) return;
           globalThis.gBrowser.selectedTab = willChangeWorkspaceLastShowTab;
         } else {
           // Priority 3: Fall back to the first tab in this workspace.
           const tabToSelect = this.workspaceHasTabs(workspaceId);
           if (tabToSelect) {
+            if (!this.canSelectForSwitch(tabToSelect, workspaceId)) return;
             globalThis.gBrowser.selectedTab = tabToSelect;
           } else {
             // Priority 4: Claim an unattributed tab or create a new one.
             const nonWorkspaceTab = this.isThereNoWorkspaceTabs();
             if (nonWorkspaceTab !== true) {
+              if (
+                !this.canSelectForSwitch(nonWorkspaceTab as XULElement, null)
+              ) return;
               globalThis.gBrowser.selectedTab = nonWorkspaceTab as XULElement;
               this.setWorkspaceIdToAttribute(
                 nonWorkspaceTab as XULElement,
@@ -672,6 +758,11 @@ export class WorkspacesTabManager {
       this.dataManagerCtx.setCurrentWorkspaceID(workspaceId);
       this.updateTabsVisibility();
     } catch (e) {
+      if (this.session) {
+        this.session.close();
+        console.error("[Workspaces] Could not apply workspace switch");
+        return;
+      }
       console.error("Failed to change workspace:", e);
 
       try {

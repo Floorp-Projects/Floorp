@@ -21,7 +21,11 @@ import { migrateWorkspacesData } from "./data/migrate/migration.ts";
 import { onCleanup } from "solid-js";
 import { startWorkspacesAfterRestore } from "./utils/workspace-startup.ts";
 import type { WorkspaceStartupWindow } from "./utils/type.ts";
-import { WORKSPACES_INIT_OBSERVER_TOPIC } from "./utils/workspaces-static-names.ts";
+import {
+  WORKSPACE_DATA_PREF_NAME,
+  WORKSPACED_CONFIG_PREF_NAME,
+  WORKSPACES_INIT_OBSERVER_TOPIC,
+} from "./utils/workspaces-static-names.ts";
 import { WorkspacesLinkContextMenu } from "./link-context-menu.tsx";
 import { WorkspacesSyncController } from "./workspacesSync.ts";
 
@@ -40,15 +44,55 @@ export default class Workspaces extends NoraComponentBase {
   }
 
   init(): void {
+    const controller = new AbortController();
+    onCleanup(() => controller.abort());
+    type SessionModule =
+      typeof import("#modules/modules/feature-host/WorkspaceTabSession.sys.mts");
+    let session:
+      | Awaited<ReturnType<SessionModule["admitWorkspaceTabs"]>>
+      | undefined;
     void startWorkspacesAfterRestore(
       globalThis as unknown as WorkspaceStartupWindow,
       () => enabled() && workspaceDataReady() && workspaceConfigReady(),
-      migrateWorkspacesData,
+      async (canStart) => {
+        await migrateWorkspacesData(canStart);
+        if (
+          !canStart() ||
+          !Services.prefs.getBoolPref("nora.dev.workspace_tab_session", false)
+        ) return;
+        const mode = Services.prefs.getStringPref("nora.startup.mode", "");
+        if (mode !== "dev" && mode !== "test") return;
+        const broker = ChromeUtils.importESModule(
+          "resource://noraneko/modules/feature-host/WorkspaceTabSession.sys.mjs",
+        ) as SessionModule;
+        session = await broker.admitWorkspaceTabs(window, controller.signal);
+        if (!canStart()) controller.abort();
+      },
       () => {
         const iconCtx = new WorkspaceIcons();
         const dataManagerCtx = new WorkspacesDataManager();
-        const tabCtx = new WorkspacesTabManager(iconCtx, dataManagerCtx);
+        const tabCtx = new WorkspacesTabManager(
+          iconCtx,
+          dataManagerCtx,
+          session,
+        );
         const ctx = new WorkspacesService(tabCtx, iconCtx, dataManagerCtx);
+        if (session) {
+          // A pref observer may run before the store has applied new bytes.
+          // Check after this notification has reached both stores.
+          const changed = () =>
+            queueMicrotask(() => {
+              if (!workspaceDataReady() || !workspaceConfigReady()) {
+                controller.abort();
+              }
+            });
+          for (
+            const key of [WORKSPACE_DATA_PREF_NAME, WORKSPACED_CONFIG_PREF_NAME]
+          ) {
+            Services.prefs.addObserver(key, changed);
+            onCleanup(() => Services.prefs.removeObserver(key, changed));
+          }
+        }
         Workspaces.windowWorkspacesMap.set(window, ctx);
         onCleanup(() => {
           if (Workspaces.windowWorkspacesMap.get(window) === ctx) {
@@ -93,6 +137,7 @@ export default class Workspaces extends NoraComponentBase {
         new WorkspacesLinkContextMenu(ctx);
       },
     ).catch(() => {
+      controller.abort();
       console.error("[Workspaces] Startup failed, preserving the session");
     });
   }

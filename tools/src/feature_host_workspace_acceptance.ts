@@ -10,7 +10,8 @@ const exercise = `
   const membership = "floorpWorkspaceId";
   const seed = boot === "seed";
   const live = boot === "live";
-  const service = seed || live;
+  const managed = boot === "managed" || boot === "managed-corrupt";
+  const service = seed || live || managed;
   const selected = JSON.parse(prefs.getStringPref("noraneko.features.enabled"));
   check(selected.common.includes("./workspaces/index.ts") === (boot !== "absent") &&
     prefs.getBoolPref("floorp.workspaces.enabled") === (boot !== "disabled"), "loader and workspace eligibility");
@@ -31,6 +32,36 @@ const exercise = `
     w.document.getElementById("floorp-feature-recovery") && (!service || owns(w))), "two eligible windows");
   const normal = windows();
   check(normal.every(w => !PrivateBrowsingUtils.isWindowPrivate(w)), "normal windows");
+  if (managed) {
+    check(Components.utils.isESModuleLoaded(base + "feature-host/WorkspaceTabSession.sys.mjs"),
+      "Core window lifetime adapter loaded");
+    check(normal.every(w => command(w).disabled), "managed controller owns restored tabs");
+    const gb = first.gBrowser;
+    const [a,b] = gb.tabs;
+    check(first.workspacesFuncs.ownsTabVisibility(), "managed has ownership before change");
+    const second = normal.find(w => w !== first);
+    const otherSelected = second.gBrowser.selectedTab;
+    // Selecting a hidden Firefox tab implicitly shows it and clears hiddenBy.
+    // The controller must refuse before that happens.
+    let notifications = 0;
+    const count = () => notifications++;
+    first.addEventListener("floorp-workspace-container-ready", count);
+    ss.setCustomTabValue(b, "hiddenBy", "other-owner");
+    try {
+      first.workspacesFuncs.changeWorkspace(b.getAttribute(membership));
+      check(gb.selectedTab === a && b.hidden && !a.hidden && gb.tabs.length === 2 &&
+        ss.getCustomTabValue(b, "hiddenBy") === "other-owner" && notifications === 0,
+        "selection cannot bypass a different visibility owner");
+    } finally {
+      ss.deleteCustomTabValue(b, "hiddenBy");
+      first.removeEventListener("floorp-workspace-container-ready", count);
+    }
+    first.workspacesFuncs.changeWorkspace(b.getAttribute(membership));
+    check(gb.selectedTab === b && a.hidden && !b.hidden, "Core applied a window policy");
+    check(otherSelected === second.gBrowser.selectedTab && !otherSelected.hidden, "other window unchanged");
+    first.workspacesFuncs.changeWorkspace(nonce);
+    check(gb.selectedTab === a && !a.hidden && b.hidden, "restore original policy");
+  }
   if (live) {
     check(normal.every(w => command(w).disabled), "Core respects the live controller");
     prefs.setStringPref(store, params.corrupt);
@@ -70,7 +101,7 @@ const exercise = `
       "window " + i + " exact URLs and membership");
     check(gb.selectedTab === tabs[0] && !tabs[0].hidden && tabs[1].hidden, "selection and hidden state restored");
     const show = command(win);
-    if (seed) {
+    if (seed || managed) {
       check(show.disabled && win.workspacesFuncs, "no competing visibility command while healthy");
     } else {
       check(Boolean(win.workspacesFuncs) === live, "controller matches recovery scenario");
@@ -81,6 +112,18 @@ const exercise = `
         "only visibility changed");
       gb.selectedTab = tabs[1];
       check(gb.selectedTab === tabs[1] && !gb.selectedTab.hidden, "recovered tab selectable");
+    }
+  }
+  if (managed) {
+    if (boot === "managed-corrupt") {
+      prefs.setStringPref(store, params.corrupt);
+      await until(() => normal.every(w => !w.gBrowser.tabs[1].hidden), "release after loss of settings");
+    } else prefs.setBoolPref("floorp.workspaces.enabled", false);
+    for (const w of normal) {
+      check(w.gBrowser.tabs.length === 2 && Array.from(w.gBrowser.tabs).every(t =>
+        !t.hidden && t.getAttribute(membership) === ss.getCustomTabValue(t, nonce + "-membership")),
+        "Core released hidden tabs and preserved every membership");
+      check(w.gBrowser.selectedTab === w.gBrowser.tabs[0], "release preserved selection");
     }
   }
   if (params.orphan) check(prefs.getStringPref(store) === params.orphan, "empty store with existing tab membership preserved");
@@ -105,6 +148,8 @@ if (import.meta.main) {
       });
     return [
       "seed",
+      "managed",
+      "managed-corrupt",
       "live",
       "disabled",
       "corrupt",
@@ -116,13 +161,16 @@ if (import.meta.main) {
         boot,
         copySessionFromFirst: boot !== "seed",
         params: {
-          corrupt: ["corrupt", "live"].includes(boot) ? corrupt : null,
+          corrupt: ["corrupt", "live", "managed-corrupt"].includes(boot)
+            ? corrupt
+            : null,
           orphan: boot === "orphan" ? orphan : null,
           incompatible: boot === "incompatible" ? incompatible : null,
         },
         prefs: {
           "noraneko.features.enabled": enabled(boot !== "absent"),
           "floorp.workspaces.enabled": boot !== "disabled",
+          "nora.dev.workspace_tab_session": boot.startsWith("managed"),
           ...(boot === "seed"
             ? {
               "floorp.workspaces.v4.store": JSON.stringify({

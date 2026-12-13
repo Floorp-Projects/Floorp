@@ -6,6 +6,7 @@
 import { onCleanup } from "solid-js";
 import { workspaceConfigReady } from "./data/config";
 import {
+  selectedWorkspaceID,
   setWorkspacesDataStore,
   workspaceDataReady,
   workspacesDataStore,
@@ -402,6 +403,9 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
 
   public changeWorkspace(id: TWorkspaceID) {
     this.tabManagerCtx.changeWorkspace(id);
+    if (
+      !this.tabManagerCtx.ownsTabVisibility() || selectedWorkspaceID() !== id
+    ) return;
     globalThis.dispatchEvent(new Event("floorp-workspace-container-ready"));
     Services.obs.notifyObservers(
       null as unknown as nsISupports,
