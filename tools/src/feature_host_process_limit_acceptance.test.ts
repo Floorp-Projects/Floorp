@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: MPL-2.0
+
+import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
+import { smokeLimits } from "./feature_host_manual_input.ts";
+import * as qa from "./feature_host_process_limit_acceptance.ts";
+
+Deno.test("UV-18/25 Health load is opt-in and bounded before launch", () => {
+  assertEquals(qa.ipcRounds([]), 0);
+  assertEquals(qa.ipcRounds(["--ipc-rounds=1"]), 1);
+  assertEquals(qa.ipcRounds(["--ipc-rounds=128"]), 128);
+  for (const value of ["", "0", "-1", "1.5", "01", "1e2", "128 ", "129"]) {
+    assertThrows(
+      () => qa.ipcRounds(["--ipc-rounds=" + value]),
+      Error,
+      "--ipc-rounds",
+    );
+  }
+  assertThrows(
+    () => qa.ipcRounds(["--ipc-rounds=2", "--ipc-rounds=3"]),
+    Error,
+    "--ipc-rounds",
+  );
+  assertThrows(
+    () => qa.ipcRounds(["--ipc-rounds", "2"]),
+    Error,
+    "--ipc-rounds",
+  );
+});
+
+Deno.test("UV-18/25 QA load sends once per child at a time and samples Core with replies outstanding", async () => {
+  for (const width of [1, 12]) {
+    const active = new Set<number>();
+    const counts = Array(width).fill(0);
+    const release = Promise.withResolvers<void>();
+    let inspected = 0;
+    const senders = counts.map((_, lane) => async () => {
+      assert(!active.has(lane));
+      active.add(lane);
+      counts[lane]++;
+      await release.promise;
+      active.delete(lane);
+      return "v1";
+    });
+    const result = await qa.measureHealth(
+      senders,
+      128,
+      () => performance.now(),
+      smokeLimits.healthMs,
+      async () => {
+        try {
+          assertEquals(active.size, width);
+          inspected++;
+        } finally {
+          release.resolve();
+        }
+        await release.promise;
+      },
+    );
+    assertEquals(inspected, 1);
+    assertEquals(active.size, 0);
+    assertEquals(counts, Array(width).fill(128));
+    assertEquals(result.completed, width * 128);
+    assert(result.elapsedMs > 0 && result.repliesPerSecond > 0);
+  }
+});
+
+Deno.test("UV-25 Health uses nearest ranks and wall time up to last reply", async () => {
+  let tick = 0;
+  let remaining = 20;
+  const sample = await qa.measureHealth(
+    [() => {
+      tick += remaining--;
+      return Promise.resolve("v1");
+    }],
+    20,
+    () => tick,
+    smokeLimits.healthMs,
+    () => Promise.resolve(),
+  );
+  assertEquals(sample, {
+    completed: 20,
+    elapsedMs: 210,
+    p50Ms: 10,
+    p95Ms: 19,
+    maxMs: 20,
+    repliesPerSecond: 20000 / 210,
+  });
+});
+
+Deno.test("UV-18 Health fails closed on stale, rejected, late or missing replies without retry", async () => {
+  for (const reply of ["stale", "rejected", "late", "missing"]) {
+    let tick = 0, calls = 0;
+    const send = () => {
+      calls++;
+      if (reply === "rejected") {
+        return Promise.reject(new Error("disconnected"));
+      }
+      if (reply === "missing") return new Promise<never>(() => {});
+      if (reply === "late") tick += smokeLimits.healthMs + 1;
+      return Promise.resolve(reply === "late" ? "v1" : "v2");
+    };
+    await assertRejects(
+      () =>
+        qa.measureHealth(
+          [send],
+          128,
+          () => tick,
+          reply === "missing" ? 1 : smokeLimits.healthMs,
+          () => Promise.resolve(),
+        ),
+      Error,
+      reply === "rejected"
+        ? "disconnected"
+        : reply === "stale"
+        ? "version"
+        : "deadline",
+    );
+    assertEquals(calls, 1);
+  }
+});

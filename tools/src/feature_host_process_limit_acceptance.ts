@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// FH-R09 / UV-18. Linux test assembly, one fresh normal profile, no Vite.
-// deno run -A tools/src/feature_host_process_limit_acceptance.ts
+// FH-R09 / UV-18, UV-25. Linux test assembly, one fresh normal profile, no Vite.
+// deno run -A tools/src/feature_host_process_limit_acceptance.ts [--ipc-rounds=128]
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
 import { settleWithin } from "./async_utils.ts";
 import { PROJECT_ROOT } from "./defines.ts";
+import { smokeLimits } from "./feature_host_manual_input.ts";
 import {
   assertProcessRecoveryPlatform,
   buildTrace,
@@ -16,11 +17,89 @@ import {
   writePrivateProfile,
 } from "./hotfix_process_recovery.ts";
 
+export function ipcRounds(args: readonly string[]) {
+  if (!args.length) return 0;
+  const rounds = Number(args[0].slice("--ipc-rounds=".length));
+  assert(
+    args.length === 1 && args[0] === "--ipc-rounds=" + rounds &&
+      Number.isInteger(rounds) && rounds >= 1 && rounds <= 128,
+    "Expected one --ipc-rounds=N, with an integer from 1 through 128",
+  );
+  return rounds;
+}
+
+// Serialized into the parent script below. Each lane issues its next query
+// only after the previous reply. The adapter's own watchdog remains active.
+export async function measureHealth(
+  senders: readonly (() => Promise<unknown>)[],
+  rounds: number,
+  now: () => number,
+  deadlineMs: number,
+  probe: (completed: () => number) => Promise<void>,
+) {
+  const times: number[] = [];
+  const start = now();
+  let last = start;
+  let cancelled = false;
+  async function run(send: () => Promise<unknown>) {
+    for (let i = 0; i < rounds && !cancelled; i++) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const sent = now();
+      try {
+        const reply = await Promise.race([
+          send(),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error("Health deadline")),
+              deadlineMs,
+            );
+          }),
+        ]);
+        last = now();
+        if (reply !== "v1") throw new Error("Health version mismatch");
+        const ms = last - sent;
+        if (!(ms >= 0 && ms <= deadlineMs)) throw new Error("Health deadline");
+        times.push(ms);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    }
+  }
+  const pending = senders.map(run);
+  try {
+    pending.push(probe(() => times.length));
+    await Promise.all(pending);
+  } finally {
+    cancelled = true;
+    await Promise.allSettled(pending);
+  }
+  const elapsedMs = last - start;
+  if (!(elapsedMs > 0) || times.length !== rounds * senders.length) {
+    throw new Error("incomplete Health timing");
+  }
+  times.sort((a, b) => a - b);
+  const percentile = (p: number) => times[Math.ceil(times.length * p) - 1];
+  return {
+    completed: times.length,
+    elapsedMs,
+    p50Ms: percentile(0.5),
+    p95Ms: percentile(0.95),
+    maxMs: percentile(1),
+    repliesPerSecond: 1000 * times.length / elapsedMs,
+  };
+}
+
 const exercise = String.raw`
-const {pid, profile, nonce, buildID2} = arguments[0];
+const {pid, profile, nonce, buildID2, rounds} = arguments[0];
+const measureHealth = ${measureHealth.toString()};
+const limits = ${JSON.stringify(smokeLimits)};
 const finish = arguments[arguments.length - 1];
 const checks = [], children = [], samples = [], failures = [], pressure = [];
 const limit = 12; // Trial limit for this adapter, not a release budget.
+const ipc = rounds ? {
+  source:"Parent-initiated NRWindowPolicyProcess.Health liveness queries",
+  rounds,deadlineMs:limits.healthMs,samples:[]
+} : undefined;
 function check(ok, label) {
   if (!ok) throw new Error(label);
   checks.push(label);
@@ -139,6 +218,11 @@ async function until(test, label) {
     owned.delete(adapter);
     active.delete(proc);
   }
+  function recoveryAvailable() {
+    const menu = win.document.getElementById("floorp-feature-recovery");
+    menu.querySelector("menupopup").dispatchEvent(new win.Event("popupshowing",{bubbles:true}));
+    return !menu.hidden && !win.document.getElementById("floorp-feature-recovery-startup").disabled;
+  }
   function exerciseCore() {
     const browser = win.gBrowser;
     const before = browser.selectedTab;
@@ -146,10 +230,7 @@ async function until(test, label) {
       triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});
     try {
       browser.selectedTab = tab;
-      const menu = win.document.getElementById("floorp-feature-recovery");
-      menu.querySelector("menupopup").dispatchEvent(new win.Event("popupshowing",{bubbles:true}));
-      check(browser.selectedTab===tab && !menu.hidden &&
-        !win.document.getElementById("floorp-feature-recovery-startup").disabled,
+      check(recoveryAvailable() && browser.selectedTab===tab,
         "Core tab and startup bypass available at capacity");
     } finally {
       browser.selectedTab = before;
@@ -157,9 +238,73 @@ async function until(test, label) {
     }
     check(browser.selectedTab===before && !before.hidden,"original tab restored at capacity");
   }
+  const now = ()=>ChromeUtils.now();
+  // Keep the same twelve pinned children for both runs. Process deltas
+  // include background work and the adapter's normal heartbeat.
+  async function compareHealth() {
+    const peers = Array.from(active,([proc,{child}])=>({proc,child}));
+    async function usage() {
+      const parent = await ChromeUtils.requestProcInfo();
+      if (parent.pid!==pid) throw new Error("wrong Health parent");
+      return [parent,...peers.map(({proc,child})=>{
+        const row = parent.children.find(p=>p.pid===child.pid);
+        if (!proc.canSend || row?.childID!==child.childID || row.windows.length ||
+          row.type!=="webIsolated" || "webIsolated="+row.origin!==child.remoteType) {
+          throw new Error("Health child changed");
+        }
+        return row;
+      })];
+    }
+    const browser = win.gBrowser;
+    const before = browser.selectedTab;
+    const tab = browser.addTab("about:blank",{inBackground:true,
+      triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});
+    try {
+      for (const width of [1,limit]) {
+        const targets = peers.slice(0,width);
+        const sample = {width,pids:targets.map(t=>t.child.pid)};
+        ipc.samples.push(sample);
+        const senders = targets.map(({proc})=>{
+          const actor = proc.getExistingActor("NRWindowPolicyProcess");
+          return ()=>actor.sendQuery("Health");
+        });
+        const start = await usage();
+        Object.assign(sample,await measureHealth(senders,rounds,now,limits.healthMs,async completed=>{
+          // Programmatic selection and popup construction with queries in flight.
+          // This measures neither physical input nor time to paint.
+          const selected = now();
+          browser.selectedTab = tab;
+          sample.selectedMs = now()-selected;
+          const menu = now();
+          check(recoveryAvailable() && browser.selectedTab===tab && !completed(),
+            width+" Health lanes outstanding during tab and recovery menu operations");
+          sample.menuMs = now()-menu;
+          await new Promise(resolve=>Services.tm.dispatchToMainThread(resolve));
+          sample.nextTurnMs = now()-selected;
+          sample.completedAtNextTurn = completed();
+          check(browser.selectedTab===tab && sample.nextTurnMs<=limits.tabSwitchMs,
+            width+" Health lanes and next main-thread turn within tab switch limit");
+        }));
+        const end = await usage();
+        const delta = (a,b)=>Number.isFinite(a) && Number.isFinite(b) ? b-a : null;
+        sample.processes = start.map((row,i)=>({
+          pid:row.pid,targeted:sample.pids.includes(row.pid),
+          cpuTimeDeltaNs:delta(row.cpuTime,end[i].cpuTime),
+          memoryDeltaBytes:delta(row.memory,end[i].memory),
+        }));
+        check(sample.completed===width*rounds && sample.maxMs<=limits.healthMs &&
+          active.size===limit && !failures.length && idle(),
+          width+" Health lanes complete with same twelve children and no automatic hosts");
+        browser.selectedTab = before;
+        check(browser.selectedTab===before && !before.hidden,"Health original tab restored");
+      }
+    } finally {
+      browser.selectedTab = before;
+      browser.removeTab(tab,{animate:false});
+    }
+  }
   // This is independent Core load. The real policy children above do not
   // supply these lifecycles, registrations, epochs or broker callbacks.
-  const now = ()=>ChromeUtils.now();
   const hostCount = 12, batch = 128, capacity = hostCount*batch;
   let previousBurstEnd;
   async function underPressure(label,explicit,stopChildren) {
@@ -261,6 +406,7 @@ async function until(test, label) {
     await inspect("baseline",0);
     for (let i=0;i<limit;i++) await start(find);
     await inspect("full",limit);
+    if (ipc) await compareHealth();
     await refuse(back,"thirteenth across policies");
     await underPressure("initial",true,async()=>{
       await inspect("after refusal",limit);
@@ -284,6 +430,14 @@ async function until(test, label) {
       return now()-started;
     });
     await inspect("stopped",0);
+    if (ipc) {
+      // First remove the single-lane target, then the remaining eleven
+      // alongside the Back replacement in the existing capacity trial.
+      ipc.stops = pressure.map((s,i)=>({
+        pids:(i ? children.slice(1) : children.slice(0,1)).map(c=>c.pid),
+        elapsedMs:s.childStopMs,remainingChildren:s.remainingChildren,
+      }));
+    }
 
     // The mode is restored in the same turn. Neither an allocating child
     // nor a live child may use the earlier grant after this interruption.
@@ -321,11 +475,12 @@ async function until(test, label) {
     Services.obs.removeObserver(observe,"process-type-set");
     await Promise.allSettled(Array.from(owned,adapter=>adapter.deactivate()));
   }
-})().then(()=>finish({nonce,checks,children,samples,failures,pressure}),
-          error=>finish({nonce,checks,children,samples,failures,pressure,error:String(error)}));
+})().then(()=>finish({nonce,checks,children,samples,failures,pressure,...(ipc && {ipc})}),
+          error=>finish({nonce,checks,children,samples,failures,pressure,...(ipc && {ipc}),error:String(error)}));
 `;
 
 async function run() {
+  const rounds = ipcRounds(Deno.args);
   assertProcessRecoveryPlatform(Deno.build.os);
   const nonce = crypto.randomUUID();
   const dir = join(PROJECT_ROOT, "_dist", "feature-process-limit-" + nonce);
@@ -369,7 +524,7 @@ user_pref("browser.tabs.warnOnClose",false);
       await launch.client.send("WebDriver:SetTimeouts", { script: 70000 });
       const { value } = await launch.client.sendWithTimeout(
         "WebDriver:ExecuteAsyncScript",
-        { script: exercise, args: [{ pid, profile, nonce, buildID2 }] },
+        { script: exercise, args: [{ pid, profile, nonce, buildID2, rounds }] },
         75000,
       );
       trace.scenarios.push({
@@ -387,6 +542,39 @@ user_pref("browser.tabs.warnOnClose",false);
         value.samples.map((sample: { live: number }) => sample.live),
         [0, 12, 12, 11, 12, 0],
       );
+      if (rounds) {
+        const pids = value.children.map((child: { pid: number }) => child.pid);
+        assertEquals(value.ipc.rounds, rounds);
+        assertEquals(value.ipc.deadlineMs, smokeLimits.healthMs);
+        assertEquals(value.ipc.samples.length, 2);
+        for (const [index, sample] of value.ipc.samples.entries()) {
+          const width = index === 0 ? 1 : 12;
+          assertEquals(sample.width, width);
+          assertEquals(sample.pids, pids.slice(0, width));
+          assertEquals(sample.completed, width * rounds);
+          assert(
+            sample.elapsedMs > 0 && Number.isFinite(sample.repliesPerSecond),
+          );
+          assert(
+            sample.p50Ms >= 0 && sample.p50Ms <= sample.p95Ms &&
+              sample.p95Ms <= sample.maxMs &&
+              sample.maxMs <= smokeLimits.healthMs,
+          );
+          assert(
+            sample.selectedMs >= 0 && sample.menuMs >= 0 &&
+              sample.nextTurnMs >= sample.selectedMs &&
+              sample.nextTurnMs <= smokeLimits.tabSwitchMs,
+          );
+          assertEquals(sample.processes.map((p: { pid: number }) => p.pid), [
+            pid,
+            ...pids.slice(0, 12),
+          ]);
+        }
+        assertEquals(value.ipc.stops[0].pids, pids.slice(0, 1));
+        assertEquals(value.ipc.stops[1].pids, pids.slice(1));
+      } else {
+        assertEquals(value.ipc, undefined);
+      }
       assertEquals(value.pressure.length, 2);
       for (const [index, sample] of value.pressure.entries()) {
         assertEquals(sample.explicit, index === 0);
