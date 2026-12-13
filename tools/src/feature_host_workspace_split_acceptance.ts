@@ -21,6 +21,7 @@ const exercise = `
     Components.utils.isESModuleLoaded(base + "feature-host/WorkspaceTabSession.sys.mjs"),
     "ordinary-tab trial and both legacy features loaded");
   const initial = prefs.getStringPref(workspaceStore);
+  const mixed = boot === "mixed-membership";
   const children = [];
   async function prepare(order) {
     const workspaces = Promise.withResolvers(), split = Promise.withResolvers();
@@ -71,14 +72,19 @@ const exercise = `
     const principal = Services.scriptSecurityManager.getSystemPrincipal();
     const url = i => "about:robots#mixed-" + nonce + "-" + order + "-" + i;
     const group = nonce + "-" + order;
+    const conflict = group+"-conflict";
+    const member = i => i === 3 || i === 5 ? b : a;
     const tabs = [gb.selectedTab];
-    for (let i=1; i<4; ++i) tabs.push(gb.addTab("about:blank",{triggeringPrincipal:principal,inBackground:true}));
+    for (let i=1; i<(mixed ? 6 : 4); ++i) tabs.push(gb.addTab("about:blank",{triggeringPrincipal:principal,inBackground:true}));
     for (const [i,t] of tabs.entries()) {
       t.linkedBrowser.loadURI(Services.io.newURI(url(i)), {triggeringPrincipal:principal});
-      t.setAttribute(attr, i === 3 ? b : a);
+      t.setAttribute(attr, member(i));
       if (i === 1 || i === 2) {
         ss.setCustomTabValue(t, groupKey, group);
         ss.setCustomTabValue(t, indexKey, String(i-1));
+      } else if (i >= 4) {
+        ss.setCustomTabValue(t, groupKey, conflict);
+        ss.setCustomTabValue(t, indexKey, String(i-4));
       }
     }
     const recorded = (t,i) => {
@@ -122,9 +128,16 @@ const exercise = `
     for (const name of ["TabHide","TabShow"]) gb.tabContainer.addEventListener(name, watch);
     function verify(selected, released = false) {
       const label = order + (released ? " released" : " workspace " + selected);
-      check(gb.tabs.length === 4 && tabs.every((t,i) =>
-        gb.tabs[i] === t && t.isConnected && recorded(t,i) && t.getAttribute(attr) === (i === 3 ? b : a)),
+      check(gb.tabs.length === (mixed ? 6 : 4) && tabs.every((t,i) =>
+        gb.tabs[i] === t && t.isConnected && recorded(t,i) && t.getAttribute(attr) === member(i)),
         label + " tab identity, order, URLs and membership");
+      if (mixed) {
+        check(tabs.slice(4).every((t,i) => !t.splitview &&
+          t.hidden === (!released && member(i+4) !== member(selected)) &&
+          ss.getCustomTabValue(t,groupKey) === conflict &&
+          ss.getCustomTabValue(t,indexKey) === String(i)),
+          label + " mixed pair stays ungrouped with ordinary visibility and intact annotations");
+      }
       check(grouped() && pair[0].splitview === wrapper && paneVisibilityChanges === 0 &&
         pair.every((t,i) => !t.hidden && ss.getCustomTabValue(t,groupKey) === group &&
           ss.getCustomTabValue(t,indexKey) === String(i)), label + " native panes untouched");
@@ -185,8 +198,8 @@ const exercise = `
 if (import.meta.main) {
   await runNativeQA("feature-workspace-split", exercise, (nonce) => {
     const order = [nonce, crypto.randomUUID()];
-    return [{
-      boot: "both-orders",
+    return ["both-orders", "mixed-membership"].map((boot) => ({
+      boot,
       prefs: {
         "noraneko.features.enabled": JSON.stringify({
           common: ["./workspaces/index.ts", "./split-view/index.ts"],
@@ -204,6 +217,6 @@ if (import.meta.main) {
           ) => [id, { name: "Workspace " + i, userContextId: 0 }]),
         }),
       },
-    }];
+    }));
   });
 }

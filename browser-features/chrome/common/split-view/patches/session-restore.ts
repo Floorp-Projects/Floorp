@@ -4,6 +4,10 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { onCleanup } from "solid-js";
+import {
+  sameTabWorkspace,
+  WORKSPACE_TAB_ATTRIBUTION_ID,
+} from "#features-chrome/utils/tab-workspace.ts";
 import { splitViewConfig, splitViewPaneSizes } from "../data/config.js";
 import {
   getGBrowser,
@@ -503,10 +507,18 @@ function restoreSplitViewFromSession(
     // Grouping moves tabs. Defer partial, non-contiguous or reordered groups
     // rather than changing the user's tab strip to fit a saved layout.
     const start = allTabs.indexOf(tabs[0]!);
+    // A native split locks all panes together. A mixed group would make
+    // visibility depend on which layout feature happened to start first.
+    // Defer the group without dropping either pane's session metadata.
+    const first = tabEl(tabs[0]!).getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID);
     if (
       tabs.length > splitViewConfig().maxPanes ||
       !tabs.every((tab, i) =>
-        isEligibleRestoreTab(tab) && allTabs[start + i] === tab
+        isEligibleRestoreTab(tab) && allTabs[start + i] === tab &&
+        sameTabWorkspace(
+          first,
+          tabEl(tab).getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID),
+        )
       )
     ) continue;
     if (!current()) return;

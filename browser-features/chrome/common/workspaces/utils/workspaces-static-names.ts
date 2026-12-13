@@ -14,7 +14,7 @@ export const WORKSPACE_DATA_PREF_NAME = "floorp.workspaces.v4.store";
 /**
  * the attribute name of tabs that stores the workspace id.
  */
-export const WORKSPACE_TAB_ATTRIBUTION_ID = "floorpWorkspaceId";
+export { WORKSPACE_TAB_ATTRIBUTION_ID } from "#features-chrome/utils/tab-workspace.ts";
 /** Emitted only when the user explicitly moves a tab between workspaces. */
 export const WORKSPACE_TAB_MOVED_EVENT = "floorp-workspace-tab-moved";
 /**
