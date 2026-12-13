@@ -22,6 +22,8 @@ const exercise = String.raw`
   check(menu.hubPanelMenuStartupSelectionForTests() === "pinned" && status() === "active" &&
     (await read()).selectedVersion === v1 && processes().length === 1,
     "automatic pinned child before explicit host acquisition");
+  await until(() => registry.diagnosticsForTests.connections > 0 &&
+    first.document.getElementById("floorp-feature-recovery"), "chrome adapter and Core recovery menu");
   const host = await menu.initializeHubPanelMenuFeature();
   check(host.root === root && host === await load("FeatureHost").M0FeatureHost.openHubPanelMenu(true) &&
     host.evaluationCountForTests === 1, "canonical host reused without a second activation");
@@ -150,8 +152,10 @@ const exercise = String.raw`
       } catch (error) {
         if (this.version === broken) {
           const candidates = processes().filter(p => p !== live.proc && p.canSend);
-          check(candidates.length === 1, "broken candidate has its own process");
+          check(candidates.length === 1 && this.digest === params.digests[broken],
+            "broken candidate has its own process and exact fixture digest");
           rejected = await identify(candidates[0], broken, "broken");
+          try { await rejected.actor.sendQuery("Health"); } catch { attempt.healthRefused = true; }
         }
         throw error;
       }
@@ -161,7 +165,8 @@ const exercise = String.raw`
     prototype.activate = activate;
   }
   check(rejected && attempts.length === 2 && attempts[0].version === broken &&
-    attempts[0].registrations === 0 && attempts[1].version === v1 && attempts[1].registrations === 1,
+    attempts[0].healthRefused && attempts[0].registrations === 0 &&
+    attempts[1].version === v1 && attempts[1].registrations === 1,
     "broken child never forwards registration and restored v1 registers once");
   await retire(rejected, "broken");
   await transition("disable", "disable", v1);
