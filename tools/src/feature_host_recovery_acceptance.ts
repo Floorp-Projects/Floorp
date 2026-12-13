@@ -207,6 +207,7 @@ async function until(predicate, label) {
       !text.includes("://"), "no profile, private marker or URL");
     const copy = get("copy");
     const historyList = get("history-list");
+    const details = get("history-details");
     if (probe) {
       const {copies, canaries, historyMarker} = probe;
       const dialog = get("preview");
@@ -220,9 +221,18 @@ async function until(predicate, label) {
       const disclosure = history?.querySelector("summary");
       check(disclosure && !history.open && historyList && !historyList.textContent,
         "local history is empty before explicit expansion");
+      check(details && !details.textContent, "current details absent before explicit expansion");
       disclosure.click();
       await until(() => history.open && historyList.textContent, "local history opened");
       const rows = JSON.parse(historyList.textContent);
+      const current = Array.from(details.querySelectorAll("tbody tr"), row =>
+        Array.from(row.cells, cell => cell.textContent));
+      const count = (value, max) => value === "—" ||
+        (Number.isInteger(Number(value)) && String(Number(value)) === value && Number(value) >= 0 && Number(value) <= max);
+      check(current.length <= summary.features.length && current.every(row =>
+        row.length === 6 && summary.features.some(f => row[0] === f.id) &&
+        count(row[3], 2) && count(row[4], 2) && count(row[5], 128)),
+        "current details have only known features and bounded counts");
       check(Array.isArray(rows) && rows.every(row =>
         Object.keys(row).sort().join() === "id,results" && summary.features.some(f => row.id === f.id) &&
         Array.isArray(row.results) && row.results.length > 0 && row.results.length <= 8 &&
@@ -232,10 +242,15 @@ async function until(predicate, label) {
         "local history excludes arguments and identifiers of individual requests");
       if (allFailed) {
         check(rows.length === 0, "no invented history when all hosts failed startup");
+        check(!current.length && !details.textContent, "no invented details for failed hosts");
       } else {
         check(rows.some(row => row.id === "findbar-placement" &&
           row.results.some(result => result.version === "v1" && result.status === "succeeded")),
           "local history contains the managed Findbar outcome");
+        const findbar = current.find(row => row[0] === "findbar-placement");
+        check(findbar && findbar[1] === (Services.locale.appLocaleAsBCP47.startsWith("ja") ? "検証済み" : "Verified") &&
+          findbar.slice(2,5).every(v => v === "—") && findbar[5] !== "—",
+          "verified Findbar has managed resource data and no pending operation or recovery episode");
       }
       check(canaries.every(value => !dialog.textContent.includes(value) && !text.includes(value)) &&
         !dialog.textContent.includes("data:text/html") && !dialog.textContent.includes(profile) &&
@@ -244,6 +259,7 @@ async function until(predicate, label) {
       // Add a visible, local-only probe to distinguish a copy of the whole
       // dialog from a copy of the reviewed report. No journal is modified.
       historyList.textContent += historyMarker;
+      details.textContent += historyMarker;
       report.textContent = text + " ";
       copy.click();
       check(copies.length === 0, "changed preview cannot be copied");
@@ -254,9 +270,12 @@ async function until(predicate, label) {
         "explicit copy exports exactly the reviewed text once without canaries or history");
       disclosure.click();
       await until(() => !history.open && !historyList.textContent, "collapsed history cleared");
+      check(!details.textContent, "collapsed current details cleared");
       disclosure.click();
       await until(() => history.open && historyList.textContent, "reopened local history");
       check(!historyList.textContent.includes(historyMarker), "reopening creates a fresh local history");
+      check(!details.textContent.includes(historyMarker) &&
+        details.querySelectorAll("tbody tr").length === current.length, "reopening refreshes the current details");
     }
     get("close").click();
     await until(() => !get("preview"), "preview removed");
@@ -264,6 +283,7 @@ async function until(predicate, label) {
     if (probe) {
       copy.click();
       check(!historyList.textContent && !get("history-list"), "closing preview discards open local history");
+      check(!details.textContent && !get("history-details"), "closing preview discards open details");
       check(probe.copies.length === 1, "detached button cannot export a discarded snapshot");
     }
   }

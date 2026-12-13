@@ -61,6 +61,53 @@ function recoverableTab(win: RecoveryWindow) {
   }
 }
 
+function showLocalDetails(
+  table: Element,
+  labels: typeof en.featureRecovery.details,
+) {
+  const rows = featureRecovery.localDetails();
+  if (!rows.length) return;
+  const create = (tag: string) =>
+    table.ownerDocument.createElementNS(table.namespaceURI, tag);
+  function line(
+    section: Element,
+    tag: "th" | "td",
+    values: (string | number | null)[],
+  ) {
+    const tr = create("tr");
+    for (const value of values) {
+      const cell = create(tag);
+      if (tag === "th") cell.setAttribute("scope", "col");
+      cell.textContent = String(value ?? "—");
+      tr.append(cell);
+    }
+    section.append(tr);
+  }
+  const caption = create("caption");
+  caption.textContent = labels.caption;
+  const header = create("thead");
+  line(header, "th", [
+    labels.feature,
+    labels.health,
+    labels.operation,
+    labels.attempts,
+    labels.preflightRejections,
+    labels.resources,
+  ]);
+  const body = create("tbody");
+  for (const row of rows) {
+    line(body, "td", [
+      row.id,
+      row.selectedHealth && labels[row.selectedHealth],
+      row.operation && labels[row.operation],
+      row.attempts,
+      row.preflightRejections,
+      row.resources,
+    ]);
+  }
+  table.append(caption, header, body);
+}
+
 function previewDiagnostics(
   win: RecoveryWindow,
   strings: typeof en.featureRecovery,
@@ -92,19 +139,25 @@ function previewDiagnostics(
   history.id = MENU_ID + "-history";
   const summary = doc.createElementNS(html, "summary");
   summary.textContent = strings.localHistory;
+  const details = doc.createElementNS(html, "table");
+  details.id = MENU_ID + "-history-details";
+  details.style.cssText =
+    "width: 100%; border-spacing: .5em; text-align: center; overflow-wrap: anywhere";
   const list = doc.createElementNS(html, "pre");
   list.id = MENU_ID + "-history-list";
   list.tabIndex = 0;
   list.style.cssText =
     "max-height: 20vh; overflow: auto; white-space: pre-wrap";
-  history.append(summary, list);
+  history.append(summary, details, list);
   history.addEventListener("toggle", () => {
     list.textContent = "";
+    details.replaceChildren();
     if (
       !history.open || !dialog.open || !dialog.isConnected ||
       win.document !== doc || !normalWindow(win)
     ) return;
     list.textContent = JSON.stringify(featureRecovery.localHistory(), null, 2);
+    showLocalDetails(details, strings.details);
   });
   const copy = doc.createElementNS(html, "button");
   copy.id = MENU_ID + "-copy";
@@ -133,6 +186,7 @@ function previewDiagnostics(
     snapshot = "";
     report.textContent = "";
     list.textContent = "";
+    details.replaceChildren();
     dialog.remove();
     win.removeEventListener("unload", discard);
   }

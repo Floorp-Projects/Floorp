@@ -35,11 +35,17 @@ interface ManagedHost {
   readonly diagnostics: {
     readonly stateRevision: number;
     readonly selectedVersion?: string | null;
-    readonly pending?: { readonly phase: string } | null;
+    readonly selectedHealth?: string;
+    readonly pending?: { readonly phase: string; readonly op?: string } | null;
+    readonly attempt?: {
+      readonly attemptedDigests: readonly string[];
+      readonly rejectedDigests: readonly string[];
+    } | null;
     readonly recentOutcomes?: readonly RecordedOutcome[];
     readonly lastOutcome?: RecordedOutcome | null;
     readonly blockedReason?: string | null;
   };
+  readonly runningScopeDiagnosticsForTests?: { readonly resources: number };
   windowPolicyTrial?(window: Window): {
     readonly version: string;
     current(): boolean;
@@ -77,6 +83,14 @@ const REPORT_IDS = [
   "tab-strip-wheel-guard",
 ];
 const PHASES = ["PREPARED", "OLD_STOPPED", "CANDIDATE_READY"];
+const OPERATIONS = [
+  "install",
+  "enable",
+  "disable",
+  "update",
+  "rollback",
+  "startup_recovery",
+] as const;
 const OUTCOMES = [
   "pending",
   "committed_pending_publish",
@@ -139,15 +153,7 @@ function localResult(id: string, outcome?: RecordedOutcome | null) {
   if (!outcome) return;
   const op = outcome.request?.op;
   const code = outcome.status;
-  const operation = [
-    "install",
-    "enable",
-    "disable",
-    "update",
-    "rollback",
-    "startup_recovery",
-  ]
-    .find((value) => value === op);
+  const operation = OPERATIONS.find((value) => value === op);
   const status = [
     "succeeded",
     "failed_restored",
@@ -160,6 +166,72 @@ function localResult(id: string, outcome?: RecordedOutcome | null) {
     operation,
     version: reportVersion(id, outcome.selectedVersion),
     status,
+  };
+}
+
+function boundedCount(value: unknown, max: number) {
+  return typeof value === "number" && Number.isInteger(value) &&
+      value >= 0 && value <= max
+    ? value
+    : null;
+}
+
+// Read only on expanding local history. The journal and live scope can
+// fail independently. Never retain a digest, an epoch or a request argument.
+function hostDetails(id: string, host: ManagedHost) {
+  let resources: number | null = null;
+  let selectedHealth: "verified" | "unverified" | null = null;
+  let operation: typeof OPERATIONS[number] | null = null;
+  let attempts: number | null = null;
+  let preflightRejections: number | null = null;
+  try {
+    // M0ModuleHost's dev/test limit for a generation.
+    resources = boundedCount(
+      host.runningScopeDiagnosticsForTests?.resources,
+      128,
+    );
+  } catch {
+    // Keep the journal details available.
+  }
+  try {
+    const record = host.diagnostics;
+    const health = record.selectedHealth;
+    if (
+      reportVersion(id, record.selectedVersion) &&
+      (health === "verified" || health === "unverified")
+    ) selectedHealth = health;
+    const pending = record.pending;
+    const latest = pending ? null : record.lastOutcome;
+    const op = pending && PHASES.includes(pending.phase)
+      ? pending.op
+      : latest?.status === "committed_pending_publish"
+      ? latest.request?.op
+      : null;
+    operation = OPERATIONS.find((value) => value === op) ?? null;
+    const episode = record.attempt;
+    const tried = episode?.attemptedDigests;
+    const rejected = episode?.rejectedDigests;
+    if (Array.isArray(tried) && Array.isArray(rejected)) {
+      const triedCount = boundedCount(tried.length, 2);
+      const rejectedCount = boundedCount(rejected.length, 2);
+      if (
+        triedCount !== null && rejectedCount !== null &&
+        triedCount + rejectedCount <= 2
+      ) {
+        attempts = triedCount;
+        preflightRejections = rejectedCount;
+      }
+    }
+  } catch {
+    // Missing or unreadable fields stay null, distinct from a measured zero.
+  }
+  return {
+    id,
+    selectedHealth,
+    operation,
+    attempts,
+    preflightRejections,
+    resources,
   };
 }
 
@@ -285,6 +357,13 @@ export const featureRecovery = Object.freeze({
       return entry ? [diagnostic(id, entry)] : [];
     });
     return { runtimeVersion, runtimeBuildID, features };
+  },
+
+  localDetails() {
+    return REPORT_IDS.flatMap((id) => {
+      const host = entries.get(id)?.host;
+      return host ? [hostDetails(id, host)] : [];
+    });
   },
 
   localHistory() {

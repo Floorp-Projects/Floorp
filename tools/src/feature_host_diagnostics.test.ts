@@ -296,3 +296,150 @@ Deno.test("history rejects arbitrary fields, handles unavailable hosts, and skip
       ],
     }]);
   }));
+
+Deno.test("local details read active work on demand and leave history and export untouched", () =>
+  withRecovery(async (recovery) => {
+    let reads = 0;
+    const record = {
+      selectedVersion: "v1",
+      selectedHealth: "verified",
+      pending: { op: "update", phase: "OLD_STOPPED", txId: privateData },
+      attempt: {
+        recoveryEpoch: privateData,
+        attemptedDigests: [privateData],
+        rejectedDigests: [privateData],
+      },
+      lastOutcome: { status: "succeeded", request: { op: "enable" } },
+    };
+    recovery.start(findbar, () =>
+      Promise.resolve({
+        recoveryStatus: "active",
+        diagnostics: record,
+        get runningScopeDiagnosticsForTests() {
+          reads++;
+          return { resources: 128, privateData };
+        },
+      }));
+    recovery.start(back, () =>
+      Promise.resolve({
+        recoveryStatus: "disabled",
+        diagnostics: {
+          selectedVersion: "v2",
+          selectedHealth: "unverified",
+          lastOutcome: { status: "succeeded", request: { op: "disable" } },
+        },
+        runningScopeDiagnosticsForTests: { resources: 0 },
+      }));
+    await Promise.resolve();
+    const snapshot = recovery.diagnostics();
+    const history = recovery.localHistory();
+    assertEquals(reads, 0);
+    const details = recovery.localDetails();
+    assertEquals(reads, 1);
+    assertEquals(details, [{
+      id: findbar,
+      selectedHealth: "verified",
+      operation: "update",
+      attempts: 1,
+      preflightRejections: 1,
+      resources: 128,
+    }, {
+      id: back,
+      selectedHealth: "unverified",
+      operation: null,
+      attempts: null,
+      preflightRejections: null,
+      resources: 0,
+    }]);
+    assertEquals(recovery.localHistory(), history);
+    assertEquals(recovery.diagnostics(), snapshot);
+    assertEquals(reads, 1);
+    record.attempt.attemptedDigests.length = 0;
+    record.attempt.rejectedDigests.length = 0;
+    assertEquals(recovery.localDetails()[0], {
+      ...details[0],
+      attempts: 0,
+      preflightRejections: 0,
+    });
+    assertEquals(details[0].attempts, 1);
+  }));
+
+Deno.test("local details distinguish pending publication from completed work and tolerate failed getters", () =>
+  withRecovery(async (recovery) => {
+    const lastOutcome = {
+      status: "committed_pending_publish",
+      request: { op: "startup_recovery", target: privateData },
+    };
+    recovery.start(findbar, () =>
+      Promise.resolve({
+        diagnostics: {
+          selectedVersion: null,
+          selectedHealth: "unverified",
+          lastOutcome,
+        },
+        get runningScopeDiagnosticsForTests(): never {
+          throw new Error(privateData);
+        },
+      }));
+    recovery.start(back, () =>
+      Promise.resolve({
+        get diagnostics(): never {
+          throw new Error(privateData);
+        },
+        runningScopeDiagnosticsForTests: { resources: 3 },
+      }));
+    await Promise.resolve();
+    const blank = {
+      selectedHealth: null,
+      operation: null,
+      attempts: null,
+      preflightRejections: null,
+      resources: null,
+    };
+    assertEquals(recovery.localDetails(), [
+      { ...blank, id: findbar, operation: "startup_recovery" },
+      { ...blank, id: back, resources: 3 },
+    ]);
+    lastOutcome.status = "failed_quarantined";
+    assertEquals(recovery.localDetails()[0], { ...blank, id: findbar });
+  }));
+
+Deno.test("local details drop unknown hosts, arbitrary values and invalid counts", () =>
+  withRecovery(async (recovery) => {
+    recovery.start(privateData, () => Promise.resolve({ diagnostics: {} }));
+    recovery.start("hub-panel-menu", () => "manual");
+    const attempt = {
+      attemptedDigests: [privateData, privateData],
+      rejectedDigests: [privateData],
+    };
+    let resources: unknown;
+    recovery.start(findbar, () =>
+      Promise.resolve({
+        diagnostics: {
+          selectedVersion: "v1",
+          selectedHealth: privateData,
+          pending: { op: privateData, phase: "PREPARED" },
+          attempt,
+          toJSON: () => privateData,
+        },
+        get runningScopeDiagnosticsForTests() {
+          return { resources };
+        },
+      }));
+    await Promise.resolve();
+    const empty = [{
+      id: findbar,
+      selectedHealth: null,
+      operation: null,
+      attempts: null,
+      preflightRejections: null,
+      resources: null,
+    }];
+    for (
+      resources of [undefined, privateData, "1", -1, 1.5, NaN, Infinity, 129]
+    ) {
+      assertEquals(recovery.localDetails(), empty);
+    }
+    Object.assign(attempt, { attemptedDigests: { length: 1 } });
+    assertEquals(recovery.localDetails(), empty);
+  }));
