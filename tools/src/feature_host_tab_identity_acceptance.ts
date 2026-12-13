@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: MPL-2.0
+
+// Run after a test build on Linux. Always creates its own empty profile.
+import { assert, assertEquals } from "@std/assert";
+import { join } from "@std/path";
+import { settleWithin } from "./async_utils.ts";
+import { PROJECT_ROOT } from "./defines.ts";
+import {
+  assertProcessRecoveryPlatform,
+  buildTrace,
+  killBrowser,
+  launchBrowser,
+  recordTrace,
+  reservePort,
+  writePrivateProfile,
+} from "./hotfix_process_recovery.ts";
+
+const exercise = `
+const { boot, nonce, profile, pid, buildID2, expected } = arguments[0];
+const finish = arguments[arguments.length - 1];
+const checks = [];
+const check = (ok, label) => {
+  if (!ok) throw new Error(label);
+  checks.push(label);
+};
+const until = async (predicate, label) => {
+  const deadline = Date.now() + 15000;
+  while (!await predicate()) {
+    if (Date.now() >= deadline) throw new Error("timeout " + label);
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }
+};
+(async () => {
+  check(Services.appinfo.processID === pid &&
+    Services.dirsvc.get("ProfD", Components.interfaces.nsIFile).path === profile,
+    "owned profile and PID");
+  const base = "resource://noraneko/modules/";
+  const { NoranekoConstants } = ChromeUtils.importESModule(base + "NoranekoConstants.sys.mjs");
+  check(NoranekoConstants.buildID2 === buildID2, "current module build");
+  const { createTabSessionIdentityForTests, TAB_SESSION_IDENTITY_TEST_KEY: key } =
+    ChromeUtils.importESModule(base + "feature-host/TabSessionIdentity.sys.mjs");
+  const { TabStateFlusher } = ChromeUtils.importESModule(
+    "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
+  const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
+    "resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
+  const windows = () => Array.from(Services.wm.getEnumerator("navigator:browser"));
+  const ready = w => !w.closed && w.gBrowserInit?.delayedStartupFinished && w.gBrowser;
+  const first = windows()[0];
+  await until(() => ready(first) && first.SessionStore, "initial browser window");
+  const ss = first.SessionStore;
+  await ss.promiseInitialized;
+  await ss.promiseAllWindowsRestored;
+  const {reconcile, lookup} = createTabSessionIdentityForTests(nonce);
+  const seed = boot === "seed";
+  if (seed) {
+    const second = first.OpenBrowserWindow();
+    await until(() => ready(second), "second normal window");
+    ss.setCustomWindowValue(first, nonce, "a");
+    ss.setCustomWindowValue(second, nonce, "b");
+  }
+  await until(() => windows().length === 2 && windows().every(ready), "two ready windows");
+  // Record restore order separately from tab IDs. Native z-order can change.
+  const rank = w => ss.getCustomWindowValue(w, nonce);
+  const normal = windows().sort((l,r) => rank(l).localeCompare(rank(r)));
+  const [a, b] = normal;
+  check(rank(a) === "a" && rank(b) === "b" &&
+    normal.every(w => !PrivateBrowsingUtils.isWindowPrivate(w)), "two ordered normal windows");
+  const tabs = w => Array.from(w.gBrowser.tabs);
+  const all = () => normal.flatMap(tabs);
+  const label = t => ss.getCustomTabValue(t, nonce);
+  const raw = t => ss.getCustomTabValue(t, key);
+  const samePage = "about:robots#identity-" + nonce;
+  const unsupported = "v2:" + nonce;
+  const recorded = t => {
+    const s = JSON.parse(ss.getTabState(t));
+    return s.entries[(s.index || s.entries.length)-1]?.url;
+  };
+  const snapshot = () => normal.map(w => ({
+    selected: label(w.gBrowser.selectedTab),
+    tabs: tabs(w).map(t => [label(t), raw(t)]),
+  }));
+  if (seed) {
+    const principal = Services.scriptSecurityManager.getSystemPrincipal();
+    for (const w of normal) {
+      const browser = w.gBrowser;
+      const source = browser.selectedTab;
+      const extra = browser.addTab(samePage, {triggeringPrincipal: principal, inBackground: true});
+      source.linkedBrowser.loadURI(Services.io.newURI(samePage), {triggeringPrincipal: principal});
+      ss.setCustomTabValue(source, nonce, rank(w) + "0");
+      ss.setCustomTabValue(extra, nonce, rank(w) + "1");
+      await until(async () => {
+        await TabStateFlusher.flushWindow(w);
+        return tabs(w).every(t => recorded(t) === samePage);
+      }, "synthetic tab histories");
+    }
+    check(all().length === 4 && all().every(t => !raw(t) && lookup(t) === null),
+      "module import and lookups assign nothing");
+    ss.setCustomTabValue(tabs(b)[1], key, unsupported);
+    const pb = first.OpenBrowserWindow({private:true});
+    await until(() => ready(pb), "private window");
+    const privateTab = pb.gBrowser.selectedTab;
+    check(PrivateBrowsingUtils.isWindowPrivate(pb), "private fixture");
+    ss.setCustomTabValue(privateTab, nonce, "private-" + nonce);
+    reconcile([pb, a, b]);
+    check(lookup(privateTab) === null && !raw(privateTab), "no private identity");
+    pb.close();
+    await until(() => pb.closed && windows().length === 2, "private close");
+    const source = tabs(b)[0];
+    const prior = lookup(source);
+    check(prior && raw(source) === "v1:" + prior, "source assigned");
+    const copy = ss.duplicateTab(a, source, 0, true, {inBackground:true});
+    await until(() => label(copy) === label(source) && raw(copy) === raw(source), "copied metadata");
+    check(lookup(copy) === null, "a copy never inherits its original's live lookup");
+    reconcile(normal);
+    const copiedId = lookup(copy);
+    check(copiedId && copiedId !== prior && lookup(source) === prior && label(copy) === "b0",
+      "earlier window duplicate rekeyed with other metadata intact");
+    ss.setCustomTabValue(copy, nonce, "copy");
+    await TabStateFlusher.flushWindow(a);
+    const later = ss.duplicateTab(b, copy, 0, true, {inBackground:true});
+    await until(() => label(later) === "copy" && raw(later) === raw(copy), "second native copy");
+    const count = ss.getClosedTabCountForWindow(a);
+    a.gBrowser.removeTab(copy, {animate:false});
+    await until(() => ss.getClosedTabCountForWindow(a) > count, "closed record");
+    reconcile(normal, [later]);
+    check(lookup(copy) === null, "retire disconnected tab handle");
+    const laterId = lookup(later);
+    check(laterId && laterId !== copiedId, "known copy does not steal an already closed source ID");
+    const reopened = ss.undoCloseTab(a, 0, a);
+    await until(() => label(reopened) === "copy", "restored custom tab values");
+    reconcile(normal);
+    check(reopened !== copy && lookup(reopened) === copiedId && lookup(source) === prior &&
+      lookup(later) === laterId,
+      "undo close keeps the unclaimed ID on a new live tab");
+    b.gBrowser.removeTab(later, {animate:false});
+    await until(() => !tabs(b).includes(later), "second copy cleanup");
+  } else {
+    check(JSON.stringify(snapshot()) === JSON.stringify(expected),
+      "native restart retained exact tab order, selection, values and window membership before writes");
+    check(all().every(t => lookup(t) === null), "a new Core map starts empty");
+    const before = all().map(raw);
+    reconcile(normal);
+    if (boot === "conflicts") {
+      const changed = all().filter((t,i) => raw(t) !== before[i]);
+      check(before[0] === before[1] && before[0] === before[3] &&
+        changed.length === 2 && changed.includes(tabs(a)[1]) && changed.includes(tabs(b)[0]),
+        "only later same-window and cross-window duplicate records changed");
+    } else {
+      check(all().every((t,i) => raw(t) === before[i]), "no rewrites of valid restored identities");
+    }
+  }
+  const supported = all().filter(t => label(t) !== "b1");
+  check(supported.length === 4 && new Set(supported.map(lookup)).size === 4 &&
+    supported.every(t => lookup(t) && raw(t) === "v1:" + lookup(t)), "four distinct opaque IDs");
+  check(tabs(a).length === 3 && tabs(b).length === 2 && all().every(t => recorded(t) === samePage),
+    "five same-URL tabs preserved");
+  check(raw(tabs(b)[1]) === unsupported && lookup(tabs(b)[1]) === null,
+    "unsupported metadata retained verbatim and unassigned");
+  check(!ss.getBrowserState().includes("private-" + nonce), "no private marker in normal session");
+  const stable = JSON.stringify(snapshot());
+  reconcile([...normal].reverse());
+  check(JSON.stringify(snapshot()) === stable, "later window enumeration does not reshuffle IDs");
+  if (boot === "roundtrip") {
+    // Inject copied values into two independent records for the next cold start.
+    const retained = raw(tabs(a)[0]);
+    ss.setCustomTabValue(tabs(a)[1], key, retained);
+    ss.setCustomTabValue(tabs(b)[0], key, retained);
+  }
+  return { checks, runtime: Services.appinfo.version, next: snapshot() };
+})().then(finish, error => finish({ checks, error: String(error) }));
+`;
+
+if (import.meta.main) {
+  assertProcessRecoveryPlatform(Deno.build.os);
+  const nonce = crypto.randomUUID();
+  const dir = join(PROJECT_ROOT, "_dist", "feature-tabs-" + nonce);
+  const profile = join(dir, "profile");
+  const path = join(dir, "trace.json");
+  const port = reservePort();
+  let server = reservePort();
+  while (server === port) server = reservePort();
+  await Deno.mkdir(dir, { mode: 0o700 });
+  await writePrivateProfile(profile, port, server);
+  await Deno.writeTextFile(
+    join(profile, "user.js"),
+    `
+user_pref("browser.startup.homepage", "about:blank");
+user_pref("browser.startup.page", 3);
+user_pref("browser.sessionstore.newTabOnRestore", false);
+user_pref("browser.warnOnQuit", false);
+user_pref("browser.tabs.warnOnClose", false);
+`,
+    { append: true },
+  );
+  const trace = await buildTrace(nonce, port, server);
+  const buildID2 =
+    (await Deno.readTextFile(join(PROJECT_ROOT, "_dist", "buildid2"))).trim();
+  console.log(path);
+  let expected: unknown;
+  try {
+    for (
+      const [index, boot] of ["seed", "roundtrip", "conflicts", "repaired"]
+        .entries()
+    ) {
+      const launch = await launchBrowser(
+        profile,
+        port,
+        index + 1,
+        dir,
+        trace.runtimeExpectedBuildId,
+      );
+      const pid = launch.root.pid;
+      trace.runtimeBuildId = launch.buildId;
+      try {
+        await launch.client.send("WebDriver:SetTimeouts", { script: 60000 });
+        const { value } = await launch.client.sendWithTimeout(
+          "WebDriver:ExecuteAsyncScript",
+          {
+            script: exercise,
+            args: [{ boot, nonce, pid, profile, buildID2, expected }],
+          },
+          65000,
+        );
+        const { next, ...result } = value;
+        trace.scenarios.push({
+          boot,
+          pid,
+          buildID2,
+          environment: Deno.build.target,
+          ...result,
+        });
+        assert(!value.error, boot + " " + value.error);
+        assertEquals(next.length, 2);
+        expected = next;
+        for (const id of value.checks) {
+          trace.assertions.push({ id, detail: boot, passed: true });
+        }
+        await launch.client.executeScript(
+          "Services.tm.dispatchToMainThread(() => Services.startup.quit(Components.interfaces.nsIAppStartup.eAttemptQuit)); return true;",
+        );
+        launch.client.abort();
+        assert(
+          await settleWithin(launch.child.status, 30000),
+          "orderly quit deadline",
+        );
+        assert((await launch.child.status).success, "orderly quit failed");
+      } finally {
+        await killBrowser(launch);
+      }
+      await recordTrace(path, trace);
+    }
+    console.log("Passed", trace.assertions.length, "checks");
+  } catch (error) {
+    trace.failure = String(error);
+    throw error;
+  } finally {
+    await recordTrace(path, trace);
+  }
+}
