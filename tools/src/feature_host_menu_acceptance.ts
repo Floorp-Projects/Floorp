@@ -132,7 +132,74 @@ const exercise = String.raw`
     }
     live = await verify(label, version, operation !== "disable");
   }
-  await transition("update", "update", v2, v2);
+  // UV-05. Hold the real update between existing Core callbacks. Neither
+  // staging nor the durable decision to publish grants command authority.
+  const key = "fh-menu-"+nonce;
+  const journal = PathUtils.join(root, "state.json");
+  const phases = [];
+  let candidate;
+  const old = live.button;
+  const counters = () => JSON.stringify(registry.diagnosticsForTests);
+  function rejectInactive(label, node) {
+    const before = counters();
+    const state = JSON.stringify(host.diagnostics);
+    let opened = 0;
+    const countOpen = () => opened++;
+    g.tabContainer.addEventListener("TabOpen", countOpen);
+    try {
+      node.dispatchEvent(new first.Event("command", {bubbles:true}));
+      old.dispatchEvent(new first.Event("command", {bubbles:true}));
+    } finally {
+      g.tabContainer.removeEventListener("TabOpen", countOpen);
+    }
+    check(!opened && g.selectedTab === original && g.tabs.length === tabs.length &&
+      tabs.every((tab,i) => g.tabs[i] === tab && !tab.hidden && ss.getCustomTabValue(tab,key) === "work-"+i),
+      label + " candidate and retired requests leave all tabs and markers intact");
+    check(state === JSON.stringify(host.diagnostics) && before === counters(),
+      label + " registration and in-memory transaction unchanged");
+    phases.push(label);
+  }
+  try {
+    tabs.forEach((tab,i) => ss.setCustomTabValue(tab,key,"work-"+i));
+    for (const method of ["stageAndWait","publishAndWait"]) {
+      const run = registry[method];
+      Object.defineProperty(registry, method, {configurable:true, value:async function(...args) {
+        await run.apply(this,args);
+        const state = await read();
+        const d = this.diagnosticsForTests;
+        const staged = method === "stageAndWait";
+        check(d.staged && !d.enabled && d.published === !staged &&
+          (staged ? state.pending?.phase === "OLD_STOPPED" && state.selectedVersion === v1 :
+            state.lastOutcome?.status === "committed_pending_publish" && state.selectedVersion === v2),
+          method+" held at the expected durable boundary");
+        const node = doc.getElementById("appMenu-floorp-hub-button");
+        candidate ??= node;
+        check(node && node === candidate && node.disabled && !old.isConnected,
+          method+" real disabled candidate replaced v1");
+        const bytes = await IOUtils.read(journal);
+        rejectInactive(method,node);
+        const after = await IOUtils.read(journal);
+        check(bytes.length === after.length && bytes.every((value,i)=>value===after[i]),
+          method+" durable journal byte-identical after requests");
+      }});
+    }
+    // Native callbacks can re-enter even as chrome enables its control.
+    const prepare = registry.prepareEnable;
+    Object.defineProperty(registry,"prepareEnable",{configurable:true,value:function(lease) {
+      prepare.call(this,lease);
+      check(candidate.isConnected && !candidate.disabled && !this.diagnosticsForTests.enabled,
+        "button prepared before Core authorization");
+      rejectInactive("prepareEnable",candidate);
+    }});
+    await transition("update", "update", v2, v2);
+    check(live.button === candidate && phases.join() === "stageAndWait,publishAndWait,prepareEnable",
+      "the same command opens one HUB tab only after Core authorization");
+  } finally {
+    delete registry.prepareEnable;
+    delete registry.publishAndWait;
+    delete registry.stageAndWait;
+    for (const tab of tabs) ss.deleteCustomTabValue(tab,key);
+  }
   await transition("rollback", "rollback", v1);
 
   // Observe the short-lived rejected process before the host disposes it.
