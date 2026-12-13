@@ -2,6 +2,7 @@
 
 // UV-09. Linux test assembly only, without Vite or a distribution server.
 // deno run -A tools/src/feature_host_signed_republish_acceptance.ts
+// UV-08. Add --update-phases for the signed pre-commit interruption matrix.
 import { assert, assertEquals } from "@std/assert";
 import { encodeBase64Url } from "@std/encoding";
 import { join } from "@std/path";
@@ -71,9 +72,9 @@ async function packages() {
 // The durable-write hook returns evidence to the external driver and stays
 // suspended until SIGKILL. A reopen receives metadata but no package bytes.
 const exercise = String.raw`
-const { boot, nonce, launchId, profile, pid, buildID2, policy, v1, v2, bytes, original } = arguments[0];
+const { boot, boundary, nonce, launchId, profile, pid, buildID2, policy, v1, v2, bytes, original } = arguments[0];
 const finish = arguments[arguments.length - 1];
-const txId = "uv09-signed-update";
+const txId = boundary ? "uv08-signed-update" : "uv09-signed-update";
 const checks = [], children = [], values = [];
 function check(ok, label) {
   if (!ok) throw new Error(label);
@@ -104,6 +105,7 @@ function check(ok, label) {
     catalog.fixtures.v1.digest === v1.sourceSha256 && catalog.fixtures.v2.digest === v2.sourceSha256,
     "packaged catalog matches both signed sources");
   const commit = boot === "commit", interrupt = boot === "interrupt";
+  const update = boot === "update", fallback = boot === "fallback";
   const live = () => ChromeUtils.getAllDOMProcesses().filter(p =>
     p.canSend && /^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/.test(p.remoteType));
   async function exited(old) {
@@ -131,18 +133,47 @@ function check(ok, label) {
   const observed = (...items) => JSON.stringify(values) === JSON.stringify(items);
   const start = count();
   const evaluations = () => count() - start;
-  check(!live().length && observed(null) && !!bytes === commit, "fresh process and registration state");
+  check(!live().length && observed(null) && !!bytes === (commit || update), "fresh process and registration state");
   const file = PathUtils.join(profile, "floorp-hotfix-signed-tests-v1", nonce, policy.featureId, "state.json");
   let writes = 0, expectedRevision = original?.expectedRevision;
   const result = snapshot => ({
     nonce, launchId, checks, snapshot, writes, children, values,
     evaluations: evaluations(), runtime: Services.appinfo.version,
   });
-  const open = commit ? signed.createSignedFeatureHostForTests : signed.reopenSignedFeatureHostForTests;
+  const open = commit || update ? signed.createSignedFeatureHostForTests : signed.reopenSignedFeatureHostForTests;
   const host = await open(nonce, policy.featureId, true, {trustKind:"core-system-principal",policy}, {
     isolatedWindowPolicyForTests: true,
     async afterDurableWriteForTests(snapshot) {
       writes++;
+      if (boundary) {
+        const pending = snapshot.pending;
+        const phase = fallback ? "CANDIDATE_READY" : boundary;
+        if (!(update || fallback) || pending?.txId !== txId || pending.phase !== phase) return;
+        check(pending.op === "update" && pending.request.expectedRevision === expectedRevision &&
+          pending.request.target === v2.packageSha256 && snapshot.selectedDigest === v1.packageSha256 &&
+          pending.targetDigest === (fallback ? v1 : v2).packageSha256,
+          "original signed update fenced at " + phase);
+        if (fallback) {
+          await verifyProcess("v1");
+          check(observed(null), "fallback v1 ready without publication");
+        } else if (phase === "PREPARED") {
+          const same = await verifyProcess("v1");
+          check(same.pid === children[0].pid && same.childID === children[0].childID &&
+            observed(null,"top"), "PREPARED retains original v1 child and placement");
+        } else {
+          await exited(children[0]);
+          check(observed(null,"top",null), "v1 placement removed once, v2 not published");
+          if (phase === "OLD_STOPPED") {
+            check(!live().length, "no child between v1 exit and v2 activation");
+          } else {
+            const candidate = await verifyProcess("v2");
+            check(candidate.pid !== children[0].pid && candidate.childID !== children[0].childID,
+              "candidate v2 has its own process");
+          }
+        }
+        finish(result(snapshot));
+        await new Promise(() => {});
+      }
       const outcome = snapshot.lastOutcome;
       if (outcome?.txId !== txId || outcome.status !== "committed_pending_publish") return;
       if (!(commit && snapshot.pending === null ||
@@ -163,7 +194,7 @@ function check(ok, label) {
     const entry = await host.stage(Uint8Array.from(bytes[item.version]));
     check(Object.keys(item).every(key => item[key] === entry[key]), "exact signed "+item.version+" metadata");
   };
-  if (commit) {
+  if (commit || update) {
     await stage(v1);
     check((await host.install("install",revision(),v1.packageSha256)).status === "succeeded" &&
       !evaluations() && !live().length && observed(null), "installation without activation");
@@ -175,11 +206,42 @@ function check(ok, label) {
     check(evaluations() === 1 && observed(null,"top"), "staging did not activate v2");
     expectedRevision = revision();
     await host.update(txId,expectedRevision,v2.packageSha256);
-    throw new Error("missed committed_pending_publish");
+    throw new Error("missed " + (boundary || "committed_pending_publish"));
   }
+  if (fallback) throw new Error("missed fallback CANDIDATE_READY");
   if (interrupt) throw new Error("missed v2 republication fence");
   const state = host.diagnostics();
   const outcome = host.queryOutcome(txId);
+  if (boundary) {
+    const recovered = boot === "restored" || boot === "stable";
+    const status = recovered ? "failed_restored" : "failed_quarantined";
+    check(state.desiredEnabled && state.selectedPackageSha256 === v1.packageSha256 &&
+      state.selectedHealth === "verified" && state.rollback === null &&
+      outcome.txId === txId && outcome.status === status && outcome.selectedVersion === v1.packageSha256,
+      "interrupted signed v2 update finalized as " + status + " with verified v1 selected");
+    if (recovered) {
+      check(!state.blocked && host.windowIdsForTests().length === 1 && observed(null,"top"),
+        "one recovered v1 placement, no transient v2");
+      await verifyProcess("v1");
+    } else {
+      check(state.blocked && !host.windowIdsForTests().length && !live().length && observed(null) &&
+        writes === (boot === "exhausted" ? 1 : 0), "exhausted recovery quarantined once without a child");
+    }
+    const before = await IOUtils.readUTF8(file);
+    const beforeWrites = writes;
+    const replay = await host.update(txId,expectedRevision,v2.packageSha256);
+    check(replay.status === status && replay.selectedVersion === v1.packageSha256 &&
+      replay.txId === txId && beforeWrites === writes && before === await IOUtils.readUTF8(file) &&
+      evaluations() === (recovered ? 1 : 0), "exact replay neither writes nor re-evaluates either package");
+    if (recovered) {
+      const same = await verifyProcess("v1");
+      check(same.pid === children[0].pid && same.childID === children[0].childID && observed(null,"top"),
+        "one v1 child and unchanged placement after replay");
+    } else {
+      check(!live().length && observed(null), "replay cannot bypass quarantine");
+    }
+    return { ...result(JSON.parse(before).lifecycle), outcome, replay };
+  }
   check(state.selectedPackageSha256 === v2.packageSha256 && state.selectedHealth === "verified" &&
     state.rollback?.packageSha256 === v1.packageSha256 && outcome.txId === txId &&
     outcome.selectedVersion === v2.packageSha256, "committed signed v2 retained with v1 rollback");
@@ -218,8 +280,12 @@ function check(ok, label) {
 
 if (import.meta.main) {
   assertProcessRecoveryPlatform(Deno.build.os);
+  const updatePhases = Deno.args.includes("--update-phases");
   const nonce = crypto.randomUUID();
-  const dir = join(PROJECT_ROOT, "_dist", "feature-signed-republish-" + nonce);
+  const prefix = updatePhases
+    ? "feature-signed-update-phases-"
+    : "feature-signed-republish-";
+  const dir = join(PROJECT_ROOT, "_dist", prefix + nonce);
   await Deno.mkdir(dir, { mode: 0o700 });
   const port = reservePort();
   let server = reservePort();
@@ -234,13 +300,22 @@ if (import.meta.main) {
     const { policy, v1, v2 } = await packages();
     assertEquals(policy.runtimeBuildId, trace.runtimeExpectedBuildId);
     let launchId = 0;
-    for (
-      const steps of [
+    const sequences = updatePhases
+      ? [
+        ["PREPARED", "update", "restored", "stable"],
+        ["OLD_STOPPED", "update", "restored", "stable"],
+        ["CANDIDATE_READY", "update", "restored", "stable"],
+        ["CANDIDATE_READY", "update", "fallback", "exhausted", "blocked"],
+      ]
+      : [
         ["commit", "publish", "disabled"],
         ["commit", "interrupt", "quarantine", "blocked"],
-      ]
-    ) {
-      const profile = join(dir, "profile-" + steps[1]);
+      ];
+    for (const sequence of sequences) {
+      const boundary = updatePhases ? sequence[0] : null;
+      const steps = updatePhases ? sequence.slice(1) : sequence;
+      const name = boundary ? boundary + "-" + steps[1] : steps[1];
+      const profile = join(dir, "profile-" + name);
       await writePrivateProfile(profile, port, server);
       const file = join(
         profile,
@@ -251,9 +326,11 @@ if (import.meta.main) {
       );
       let previous: Uint8Array | undefined;
       let original: unknown;
+      let recoveryEpoch: string | undefined;
       for (const boot of steps) {
         const commit = boot === "commit";
         const interrupt = boot === "interrupt";
+        const update = boot === "update";
         const launch = await launchBrowser(
           profile,
           port,
@@ -265,6 +342,7 @@ if (import.meta.main) {
         trace.runtimeBuildId = launch.buildId;
         const scenario: Record<string, unknown> = {
           boot,
+          boundary,
           launchId,
           pid,
           profile,
@@ -283,6 +361,7 @@ if (import.meta.main) {
               script: exercise,
               args: [{
                 boot,
+                boundary,
                 nonce,
                 launchId,
                 pid,
@@ -292,7 +371,9 @@ if (import.meta.main) {
                 v1: v1.metadata,
                 v2: v2.metadata,
                 original: original ?? null,
-                bytes: commit ? { v1: [...v1.bytes], v2: [...v2.bytes] } : null,
+                bytes: commit || update
+                  ? { v1: [...v1.bytes], v2: [...v2.bytes] }
+                  : null,
               }],
             },
             50000,
@@ -316,6 +397,7 @@ if (import.meta.main) {
             packageSha256: v2.metadata.packageSha256,
             releaseSequence: 2,
           });
+          scenario.highWater = journal.highWater;
           assertEquals(journal.packages.length, 2);
           for (const { bytes, metadata } of [v1, v2]) {
             assertEquals(
@@ -337,53 +419,132 @@ if (import.meta.main) {
           }
           const state = value.snapshot;
           const digest = v2.metadata.packageSha256;
+          const lastGood = v1.metadata.packageSha256;
           const disabled = boot === "publish" || boot === "disabled";
-          assertEquals(state.selectedVersion, digest);
-          assertEquals(state.selectedDigest, digest);
+          assertEquals(state.selectedVersion, boundary ? lastGood : digest);
+          assertEquals(state.selectedDigest, boundary ? lastGood : digest);
           assertEquals(state.selectedHealth, "verified");
           assertEquals(
             state.selectedHealthBuild.runtimeBuildId,
             launch.buildId,
           );
-          assertEquals(state.rollbackVersion, v1.metadata.packageSha256);
-          assertEquals(state.rollbackDigest, v1.metadata.packageSha256);
+          assertEquals(state.rollbackVersion, boundary ? null : lastGood);
+          assertEquals(state.rollbackDigest, boundary ? null : lastGood);
           assertEquals(state.desiredEnabled, !disabled);
-          assertEquals(
-            value.evaluations,
-            commit ? 2 : interrupt || boot === "publish" ? 1 : 0,
-          );
-          if (commit) original = state.lastOutcome.request;
-          const outcome = disabled ? value.outcome : state.lastOutcome;
-          assertEquals(outcome.txId, "uv09-signed-update");
-          assertEquals(outcome.request, original);
-          assertEquals(outcome.request.op, "update");
-          assertEquals(outcome.request.target, digest);
-          assertEquals(outcome.selectedVersion, digest);
-          if (commit || interrupt) {
-            live = value.children.at(-1).pid;
-            assertEquals(outcome.status, "committed_pending_publish");
-            assertEquals(state.attempt.attemptedDigests, [digest]);
-            assertEquals(state.attempt.rejectedDigests, []);
-            assertEquals(state.attempt.request, original);
-            if (interrupt) {
-              assertEquals(state.pending.phase, "CANDIDATE_READY");
-              assertEquals(state.pending.targetDigest, digest);
-              assertEquals(state.pending.request, original);
+          if (boundary) {
+            const fallback = boot === "fallback";
+            const recovered = boot === "restored" || boot === "stable";
+            const blocked = boot === "exhausted" || boot === "blocked";
+            const pending = state.pending;
+            if (update) {
+              original = pending.request;
+              recoveryEpoch = state.attempt?.recoveryEpoch;
+              assertEquals(pending.request.op, "update");
+              assertEquals(pending.request.target, digest);
+              assertEquals(pending.request.featureId, featureId);
             }
-          } else if (disabled) {
-            assertEquals(outcome.status, "succeeded");
-            assertEquals(state.lastOutcome.txId, "disable");
-            assertEquals(state.lastOutcome.status, "succeeded");
-            assertEquals(state.attempt, null);
-            assertEquals(state.blockedReason, null);
-            if (boot === "publish") {
-              assertEquals(value.published.lastOutcome, outcome);
+            assertEquals(
+              state.blockedReason,
+              blocked ? "recovery-attempt-exhausted" : null,
+            );
+            if (update || fallback) {
+              assertEquals(pending.txId, "uv08-signed-update");
+              assertEquals(pending.request, original);
+              assertEquals(
+                pending.phase,
+                fallback ? "CANDIDATE_READY" : boundary,
+              );
+              assertEquals(pending.targetVersion, fallback ? lastGood : digest);
+              assertEquals(pending.targetDigest, fallback ? lastGood : digest);
+              assertEquals(pending.before.selectedVersion, lastGood);
+              assertEquals(pending.before.selectedDigest, lastGood);
+              assertEquals(pending.before.desiredEnabled, true);
+              assertEquals(state.lastOutcome.txId, "enable");
+              assertEquals(state.lastOutcome.status, "succeeded");
+            } else {
+              assertEquals(pending, null);
+              assertEquals(value.outcome.request, original);
+              assertEquals(value.replay, value.outcome);
+              if (boot === "stable") {
+                assertEquals(state.lastOutcome.request.op, "startup_recovery");
+                assertEquals(state.lastOutcome.status, "succeeded");
+                assertEquals(state.recentOutcomes.at(-1), value.outcome);
+              } else assertEquals(state.lastOutcome, value.outcome);
+            }
+            if (recovered || boundary === "PREPARED") {
+              assertEquals(state.attempt, null);
+            } else {
+              const attempt = state.attempt;
+              assert(recoveryEpoch && attempt.recoveryEpoch === recoveryEpoch);
+              assertEquals(attempt.originTxId, "uv08-signed-update");
+              assertEquals(attempt.request, original);
+              assertEquals(attempt.targetDigest, update ? digest : lastGood);
+              assertEquals(attempt.rejectedDigests, []);
+              assertEquals(
+                attempt.attemptedDigests,
+                boundary === "OLD_STOPPED"
+                  ? []
+                  : update
+                  ? [digest]
+                  : [digest, lastGood],
+              );
+            }
+            assertEquals(
+              value.evaluations,
+              blocked ? 0 : update && boundary === "CANDIDATE_READY" ? 2 : 1,
+            );
+            assertEquals(
+              value.values,
+              blocked || fallback
+                ? [null]
+                : recovered || boundary === "PREPARED"
+                ? [null, "top"]
+                : [null, "top", null],
+            );
+            if (!(blocked || (update && boundary === "OLD_STOPPED"))) {
+              live = value.children.at(-1).pid;
             }
           } else {
-            assertEquals(outcome.status, "failed_quarantined");
-            assertEquals(state.blockedReason, "publication-retry-interrupted");
+            assertEquals(
+              value.evaluations,
+              commit ? 2 : interrupt || boot === "publish" ? 1 : 0,
+            );
+            if (commit) original = state.lastOutcome.request;
+            const outcome = disabled ? value.outcome : state.lastOutcome;
+            assertEquals(outcome.txId, "uv09-signed-update");
+            assertEquals(outcome.request, original);
+            assertEquals(outcome.request.op, "update");
+            assertEquals(outcome.request.target, digest);
+            assertEquals(outcome.selectedVersion, digest);
+            if (commit || interrupt) {
+              live = value.children.at(-1).pid;
+              assertEquals(outcome.status, "committed_pending_publish");
+              assertEquals(state.attempt.attemptedDigests, [digest]);
+              assertEquals(state.attempt.rejectedDigests, []);
+              assertEquals(state.attempt.request, original);
+              if (interrupt) {
+                assertEquals(state.pending.phase, "CANDIDATE_READY");
+                assertEquals(state.pending.targetDigest, digest);
+                assertEquals(state.pending.request, original);
+              }
+            } else if (disabled) {
+              assertEquals(outcome.status, "succeeded");
+              assertEquals(state.lastOutcome.txId, "disable");
+              assertEquals(state.lastOutcome.status, "succeeded");
+              assertEquals(state.attempt, null);
+              assertEquals(state.blockedReason, null);
+              if (boot === "publish") {
+                assertEquals(value.published.lastOutcome, outcome);
+              }
+            } else {
+              assertEquals(outcome.status, "failed_quarantined");
+              assertEquals(
+                state.blockedReason,
+                "publication-retry-interrupted",
+              );
+            }
+            if (!interrupt) assertEquals(state.pending, null);
           }
-          if (!interrupt) assertEquals(state.pending, null);
           if (boot === "disabled" || boot === "blocked") {
             assertEquals(before, previous);
           }
