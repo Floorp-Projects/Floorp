@@ -57,7 +57,7 @@ export interface SplitViewGBrowser {
   /** Create a split view wrapper, move tabs into it, and activate. */
   addTabSplitView(
     tabs: SplitViewTab[],
-    options?: { id?: string | null; insertBefore?: SplitViewTab | null },
+    options?: { id?: number | null; insertBefore?: SplitViewTab | null },
   ): SplitViewWrapper | null;
   /** Move a tab to a new window. */
   replaceTabWithWindow(tab: SplitViewTab): void;

@@ -12,12 +12,12 @@ import {
 } from "solid-js";
 import { createRootHMR } from "@nora/solid-xul";
 import {
-  type SplitViewConfig,
-  type SplitViewPaneSizes,
   DEFAULT_CONFIG,
   DEFAULT_PANE_SIZES,
   PREF_SPLIT_VIEW_CONFIG,
   PREF_SPLIT_VIEW_PANE_SIZES,
+  type SplitViewConfig,
+  type SplitViewPaneSizes,
 } from "./types.js";
 
 function deepEquals(a: unknown, b: unknown): boolean {
@@ -40,115 +40,106 @@ function clampRatio(n: unknown): number {
     : 0.5;
 }
 
-function parseConfigPref(prefName: string): SplitViewConfig {
-  try {
-    const raw = JSON.parse(
-      Services.prefs.getStringPref(prefName, JSON.stringify(DEFAULT_CONFIG)),
-    );
-    if (
-      typeof raw !== "object" ||
-      raw === null ||
-      !VALID_LAYOUTS.has(raw.layout) ||
-      typeof raw.maxPanes !== "number" ||
-      !Number.isInteger(raw.maxPanes) ||
-      raw.maxPanes < 2 ||
-      raw.maxPanes > 4
-    ) {
-      return DEFAULT_CONFIG;
-    }
-    return { layout: raw.layout, maxPanes: raw.maxPanes };
-  } catch {
+function parseConfig(raw: Partial<SplitViewConfig>): SplitViewConfig {
+  if (
+    !raw.layout ||
+    !VALID_LAYOUTS.has(raw.layout) ||
+    typeof raw.maxPanes !== "number" ||
+    !Number.isInteger(raw.maxPanes) ||
+    raw.maxPanes < 2 ||
+    raw.maxPanes > 4
+  ) {
     return DEFAULT_CONFIG;
   }
+  return { layout: raw.layout, maxPanes: raw.maxPanes };
 }
 
-function parsePaneSizesPref(prefName: string): SplitViewPaneSizes {
-  try {
-    const raw = JSON.parse(
-      Services.prefs.getStringPref(
-        prefName,
-        JSON.stringify(DEFAULT_PANE_SIZES),
-      ),
-    );
-    if (typeof raw !== "object" || raw === null) {
-      return DEFAULT_PANE_SIZES;
-    }
-    return {
-      flexRatios:
-        Array.isArray(raw.flexRatios) &&
+function parsePaneSizes(raw: Partial<SplitViewPaneSizes>): SplitViewPaneSizes {
+  return {
+    flexRatios: Array.isArray(raw.flexRatios) &&
         raw.flexRatios.every((v: unknown) => typeof v === "number")
-          ? raw.flexRatios.map(clampRatio)
-          : DEFAULT_PANE_SIZES.flexRatios,
-      gridColRatio: clampRatio(raw.gridColRatio),
-      gridRowRatio: clampRatio(raw.gridRowRatio),
-    };
-  } catch {
-    return DEFAULT_PANE_SIZES;
+      ? raw.flexRatios.map(clampRatio)
+      : DEFAULT_PANE_SIZES.flexRatios,
+    gridColRatio: clampRatio(raw.gridColRatio),
+    gridRowRatio: clampRatio(raw.gridRowRatio),
+  };
+}
+
+// A fallback can drive the UI without becoming a new persisted value. Keep
+// lossy reads (unknown fields, defaulted or clamped values) read-only.
+function createPreference<T extends object>(
+  key: string,
+  initial: T,
+  decode: (value: Partial<T>) => T,
+): [Accessor<T>, Setter<T>] {
+  const prefs = Services.prefs;
+  const currentBytes = () =>
+    prefs.getPrefType(key) === prefs.PREF_INVALID
+      ? null
+      : prefs.getStringPref(key);
+  let observed: string | null | undefined;
+  function read(): T {
+    observed = undefined;
+    try {
+      const raw = currentBytes();
+      if (raw === null) {
+        observed = null;
+        return initial;
+      }
+      const input: unknown = JSON.parse(raw);
+      if (!input || typeof input !== "object" || Array.isArray(input)) {
+        return initial;
+      }
+      const value = decode(input);
+      if (
+        Object.keys(input).length === Object.keys(value).length &&
+        Object.entries(value).every(([k, v]) =>
+          Object.hasOwn(input, k) && deepEquals(Reflect.get(input, k), v)
+        )
+      ) {
+        observed = raw;
+      }
+      return value;
+    } catch {
+      return initial;
+    }
   }
-}
 
-function createSplitViewConfig(): [
-  Accessor<SplitViewConfig>,
-  Setter<SplitViewConfig>,
-] {
-  const [config, setConfig] = createSignal<SplitViewConfig>(
-    parseConfigPref(PREF_SPLIT_VIEW_CONFIG),
-    { equals: deepEquals },
-  );
-
+  let previous = read();
+  const [value, setValue] = createSignal<T>(previous, { equals: deepEquals });
   createEffect(() => {
-    Services.prefs.setStringPref(
-      PREF_SPLIT_VIEW_CONFIG,
-      JSON.stringify(config()),
-    );
+    const next = value();
+    if (observed === undefined || deepEquals(next, previous)) return;
+    try {
+      if (observed === currentBytes()) {
+        prefs.setStringPref(key, JSON.stringify(next));
+      }
+    } catch {
+      observed = undefined;
+      console.error("[SplitView] Cannot update preference", key);
+    }
   });
 
   const observer = () => {
-    setConfig(parseConfigPref(PREF_SPLIT_VIEW_CONFIG));
+    previous = read();
+    setValue(() => previous);
   };
-
-  Services.prefs.addObserver(PREF_SPLIT_VIEW_CONFIG, observer);
-  onCleanup(() => {
-    Services.prefs.removeObserver(PREF_SPLIT_VIEW_CONFIG, observer);
-  });
-
-  return [config, setConfig];
-}
-
-function createSplitViewPaneSizes(): [
-  Accessor<SplitViewPaneSizes>,
-  Setter<SplitViewPaneSizes>,
-] {
-  const [paneSizes, setPaneSizes] = createSignal<SplitViewPaneSizes>(
-    parsePaneSizesPref(PREF_SPLIT_VIEW_PANE_SIZES),
-    { equals: deepEquals },
-  );
-
-  createEffect(() => {
-    Services.prefs.setStringPref(
-      PREF_SPLIT_VIEW_PANE_SIZES,
-      JSON.stringify(paneSizes()),
-    );
-  });
-
-  const observer = () => {
-    setPaneSizes(parsePaneSizesPref(PREF_SPLIT_VIEW_PANE_SIZES));
-  };
-
-  Services.prefs.addObserver(PREF_SPLIT_VIEW_PANE_SIZES, observer);
-  onCleanup(() => {
-    Services.prefs.removeObserver(PREF_SPLIT_VIEW_PANE_SIZES, observer);
-  });
-
-  return [paneSizes, setPaneSizes];
+  prefs.addObserver(key, observer);
+  onCleanup(() => prefs.removeObserver(key, observer));
+  return [value, setValue];
 }
 
 export const [splitViewConfig, setSplitViewConfig] = createRootHMR(
-  createSplitViewConfig,
+  () => createPreference(PREF_SPLIT_VIEW_CONFIG, DEFAULT_CONFIG, parseConfig),
   import.meta.hot,
 );
 
 export const [splitViewPaneSizes, setSplitViewPaneSizes] = createRootHMR(
-  createSplitViewPaneSizes,
+  () =>
+    createPreference(
+      PREF_SPLIT_VIEW_PANE_SIZES,
+      DEFAULT_PANE_SIZES,
+      parsePaneSizes,
+    ),
   import.meta.hot,
 );

@@ -7,6 +7,7 @@ import {
   getGroupLayoutFromStore,
   getGroupPaneSizesFromStore,
   parseGroupLayoutStore,
+  parseGroupLayoutStoreForUpdate,
   upsertGroupLayoutInStore,
   upsertGroupPaneSizesInStore,
 } from "../utils/group-layout-store.ts";
@@ -157,6 +158,49 @@ function testGroupStore(): void {
   );
 }
 
+function testGroupStorePreservation(): void {
+  const original = { groups: [{ groupId: "a", layout: "vertical" }] };
+  assertDeepEquals(
+    parseGroupLayoutStoreForUpdate(JSON.stringify(original)),
+    original,
+    "older groups without pane sizes remain writable",
+  );
+  const group = original.groups[0]!;
+  const sizes = {
+    flexRatios: [0.4, 0.6],
+    gridColRatio: 0.5,
+    gridRowRatio: 0.5,
+  };
+  const current = { groups: [{ ...group, paneSizes: sizes }] };
+  assertDeepEquals(
+    parseGroupLayoutStoreForUpdate(JSON.stringify(current)),
+    current,
+    "current groups with pane sizes remain writable",
+  );
+  for (
+    const raw of [
+      "{",
+      "{}",
+      JSON.stringify({ ...original, version: 2 }),
+      JSON.stringify({
+        groups: [group, { ...group, groupId: "b", layout: "future" }],
+      }),
+      JSON.stringify({ groups: [{ ...group, extra: true }] }),
+      JSON.stringify({
+        groups: [{ ...group, paneSizes: { ...sizes, extra: true } }],
+      }),
+      JSON.stringify({ groups: [{ ...group, paneSizes: null }] }),
+      JSON.stringify({ groups: [group, group] }),
+    ]
+  ) {
+    assertEquals(
+      parseGroupLayoutStoreForUpdate(raw),
+      null,
+      "a partial or incompatible read cannot authorize replacement",
+    );
+  }
+}
+
 function testCollectRestorableSplitGroups(): void {
   const strip = [
     { id: "a1", groupId: "alpha", order: 1 },
@@ -223,8 +267,10 @@ function testOrderSplitGroupTabsForRestore(): void {
     ["d", 3],
   ]);
 
-  const withPaneIndex = orderSplitGroupTabsForRestore(group, strip, (tab) =>
-    idx.get(tab),
+  const withPaneIndex = orderSplitGroupTabsForRestore(
+    group,
+    strip,
+    (tab) => idx.get(tab),
   );
   assertDeepEquals(
     withPaneIndex,
@@ -546,6 +592,7 @@ export async function runAllTests(): Promise<void> {
     { name: "layout resolution", fn: testLayoutResolution },
     { name: "live split state", fn: testLiveSplitState },
     { name: "group store", fn: testGroupStore },
+    { name: "group store preservation", fn: testGroupStorePreservation },
     {
       name: "collect restorable split groups",
       fn: testCollectRestorableSplitGroups,

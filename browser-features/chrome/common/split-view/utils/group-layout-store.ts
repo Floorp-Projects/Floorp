@@ -92,6 +92,42 @@ export function parseGroupLayoutStore(raw: string): GroupLayoutStore {
   }
 }
 
+// Display can tolerate a partial read. A write would also replace every
+// unrelated group, so refuse any document the current format cannot retain.
+export function parseGroupLayoutStoreForUpdate(
+  raw: string,
+): GroupLayoutStore | null {
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (
+      !value || typeof value !== "object" || !("groups" in value) ||
+      !Array.isArray(value.groups) || Object.keys(value).length !== 1
+    ) return null;
+    const ids = new Set<string>();
+    for (const entry of value.groups) {
+      if (
+        !entry || typeof entry !== "object" ||
+        Object.keys(entry).some((k) =>
+          k !== "groupId" && k !== "layout" && k !== "paneSizes"
+        ) ||
+        typeof entry.groupId !== "string" || !entry.groupId ||
+        ids.has(entry.groupId) || !VALID_LAYOUTS.has(entry.layout)
+      ) return null;
+      ids.add(entry.groupId);
+      if ("paneSizes" in entry) {
+        const sizes = entry.paneSizes;
+        if (
+          !isValidPaneSizes(sizes) || Object.keys(sizes).length !== 3 ||
+          !sizes.flexRatios.every(Number.isFinite)
+        ) return null;
+      }
+    }
+    return { groups: value.groups };
+  } catch {
+    return null;
+  }
+}
+
 export function getGroupLayoutFromStore(
   store: GroupLayoutStore,
   groupId: string,
