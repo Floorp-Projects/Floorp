@@ -1198,6 +1198,7 @@ export class M0FeatureHost {
   #testOnlyWindowForTests: Window | null = null;
   #cleanupUnproven = false;
   readonly #signedExecution: boolean;
+  readonly #isolateFindbar: boolean;
   readonly #cleanupEvidence: string[] = [];
   readonly #observedTopics = new Set<string>();
 
@@ -1215,6 +1216,13 @@ export class M0FeatureHost {
     this.#definition = definition;
     this.#definitionFingerprint = definitionFingerprint;
     this.#signedExecution = adapters !== undefined;
+    // Pin the choice for the host lifetime, including update and rollback.
+    // Only the built-in, verified policy uses the dedicated process trial.
+    this.#isolateFindbar = !this.#signedExecution &&
+      (import.meta.env.MODE === "dev" || import.meta.env.MODE === "test") &&
+      root === FINDBAR_POLICY.root &&
+      definitionFingerprint === FINDBAR_POLICY.fingerprint &&
+      Services.prefs.getBoolPref("nora.dev.findbar_placement_process", false);
     this.#identityCatalog = adapters?.identityCatalog ??
       pinnedIdentityCatalog(definition);
     this.#record = defaultRecord(definition);
@@ -2948,9 +2956,34 @@ export class M0FeatureHost {
       ) {
         hubW0 = this.#hubRegistry.captureW0(windows.map((entry) => entry.id));
       }
+      let isolated: M0Lifecycle | undefined;
+      if (this.#isolateFindbar) {
+        const { FindbarProcess } = ChromeUtils.importESModule(
+          "resource://noraneko/modules/feature-host/FindbarProcess.sys.mjs",
+        ) as typeof import("./FindbarProcess.sys.mts");
+        isolated = new FindbarProcess(
+          verifiedFixture.version,
+          verifiedFixture.digest,
+          () => {
+            if (!this.#isCurrentGeneration(runtime, token)) return;
+            // No further requests are admitted, even if durable cleanup has
+            // to wait for an in-flight update or a blocked actor.
+            runtime.scope.revoke();
+            if (!activationCompleted) {
+              activationFailure ??= new Error("findbar-process-unavailable");
+              return;
+            }
+            void this.#quarantineActiveGeneration(
+              runtime,
+              token,
+              "findbar-process-unavailable",
+            );
+          },
+        );
+      }
       this.#evaluations += 1;
       m0PayloadEvaluations += 1;
-      await runtime.start();
+      await runtime.start([], isolated);
       assertNoActivationFailure();
       if (
         placementCapability && !this.#windowPlacements.has(runtime)

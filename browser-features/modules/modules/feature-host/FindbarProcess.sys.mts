@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: MPL-2.0
+
+import type { M0Lifecycle } from "./M0ModuleHost.sys.mts";
+
+const { setTimeout, clearTimeout } = ChromeUtils.importESModule(
+  "resource://gre/modules/Timer.sys.mjs",
+);
+const ACTOR = "NRFindbarProcess";
+const SHUTDOWN = "ipc:content-shutdown";
+const HEARTBEAT_MS = 1000;
+const RESPONSE_MS = 1500;
+let registered = false;
+
+function register() {
+  if (registered) return;
+  ChromeUtils.registerProcessActor(ACTOR, {
+    remoteTypes: ["webIsolated"],
+    safeForUntrustedWebProcess: true,
+    child: {
+      esModuleURI: "resource://noraneko/actors/NRFindbarProcessChild.sys.mjs",
+    },
+  });
+  registered = true;
+}
+
+async function within<T>(operation: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("Findbar process deadline")),
+          ms,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+// One headless process per generation. Only the verified, built-in Findbar
+// policy can use this adapter. No source, browser objects or tab data cross IPC.
+export class FindbarProcess implements M0Lifecycle {
+  readonly #origin = "https://fh-" +
+    Services.uuid.generateUUID().toString().slice(1, -1) + ".invalid";
+  readonly #remoteType = "webIsolated=" + this.#origin;
+  #keep?: nsIContentParentKeepAlive;
+  #actor?: JSProcessActorParent;
+  #identity?: { proc: nsIDOMProcessParent; pid: number; childID: number };
+  #retired = false;
+  #unavailable = false;
+  #watching = false;
+  #timer?: ReturnType<typeof setTimeout>;
+  readonly #exit = Promise.withResolvers<void>();
+
+  constructor(
+    readonly version: string,
+    readonly digest: string,
+    readonly onFailure: () => void,
+  ) {}
+
+  // Keep a captured process object and child ID. A PID by itself cannot
+  // establish ownership, especially after an asynchronous inspection.
+  async #dedicated() {
+    const id = this.#identity;
+    if (!id) return false;
+    const { pid, proc, childID } = id;
+    const info = await ChromeUtils.requestProcInfo();
+    const row = info.children?.find((p) => p.pid === pid);
+    const matches = ChromeUtils.getAllDOMProcesses().filter((p) =>
+      p.remoteType === this.#remoteType || p.osPid === pid ||
+      p.childID === childID
+    );
+    return row?.type === "webIsolated" && row.origin === this.#origin &&
+      row.childID === childID && row.windows?.length === 0 &&
+      this.#keep?.domProcess === proc && proc.canSend &&
+      proc.osPid === pid && proc.childID === childID &&
+      proc.remoteType === this.#remoteType && matches.length === 1 &&
+      matches[0] === proc;
+  }
+
+  #shutdown = (subject: nsISupports | null) => {
+    const bag = subject?.QueryInterface?.(
+      Components.interfaces.nsIPropertyBag2,
+    );
+    const id = this.#identity;
+    if (!id || !bag || bag.get("childID") !== id.childID) return;
+    this.#exit.resolve();
+    this.#fail();
+  };
+
+  #fail() {
+    if (this.#retired || this.#unavailable) return;
+    this.#unavailable = true;
+    this.onFailure();
+  }
+
+  #monitor() {
+    if (this.#retired || this.#unavailable) return;
+    this.#timer = setTimeout(async () => {
+      this.#timer = undefined;
+      try {
+        const actor = this.#actor;
+        if (
+          !actor ||
+          await within(actor.sendQuery("Health"), RESPONSE_MS) !== this.version
+        ) {
+          this.#fail();
+          return;
+        }
+        this.#monitor();
+      } catch {
+        this.#fail();
+      }
+    }, HEARTBEAT_MS);
+  }
+
+  async activate(context: string, request: (message: string) => string) {
+    if (import.meta.env.MODE !== "dev" && import.meta.env.MODE !== "test") {
+      throw new Error("Findbar process unavailable in this build");
+    }
+    const mode = Services.prefs.getStringPref("nora.startup.mode", "");
+    if ((mode !== "dev" && mode !== "test") || this.#retired || this.#keep) {
+      throw new Error("invalid Findbar generation");
+    }
+    register();
+    const before = new Set(
+      ChromeUtils.getAllDOMProcesses().map((p) => p.osPid),
+    );
+    const keep = await ChromeUtils.ensureHeadlessContentProcess(
+      this.#remoteType,
+    );
+    // start() can time out or be revoked while Gecko allocates the process.
+    if (this.#retired) {
+      keep.invalidateKeepAlive();
+      throw new Error("retired Findbar generation");
+    }
+    this.#keep = keep;
+    const proc = keep.domProcess;
+    const { osPid: pid, childID } = proc;
+    if (
+      pid <= 0 || childID <= 0 || pid === Services.appinfo.processID ||
+      before.has(pid) ||
+      !proc.canSend || proc.remoteType !== this.#remoteType
+    ) {
+      throw new Error("Findbar process not dedicated");
+    }
+    this.#identity = { proc, pid, childID };
+    Services.obs.addObserver(this.#shutdown, SHUTDOWN);
+    this.#watching = true;
+    if (!await this.#dedicated() || this.#retired || this.#unavailable) {
+      throw new Error("Findbar process unavailable");
+    }
+    const actor = this.#actor = proc.getActor(ACTOR);
+    const reply: unknown = await actor.sendQuery("Start", {
+      context,
+      version: this.version,
+      digest: this.digest,
+    });
+    if (
+      !reply || typeof reply !== "object" || Object.keys(reply).length !== 5 ||
+      !("pid" in reply) || reply.pid !== pid ||
+      !("remoteType" in reply) || reply.remoteType !== this.#remoteType ||
+      !("digest" in reply) || reply.digest !== this.digest ||
+      !("health" in reply) || reply.health !== this.version ||
+      !("request" in reply) || typeof reply.request !== "string" ||
+      reply.request.length > 256 || this.#retired || this.#unavailable ||
+      !proc.canSend || this.#actor !== actor
+    ) throw new Error("Findbar process reply rejected");
+    request(reply.request);
+    this.#monitor();
+  }
+
+  health() {
+    if (this.#retired || this.#unavailable || !this.#actor) {
+      throw new Error("Findbar process unavailable");
+    }
+    return this.version;
+  }
+
+  async attachWindow(context: string) {
+    const actor = this.#actor;
+    if (
+      !actor || this.#retired || this.#unavailable ||
+      await actor.sendQuery("Attach", context) !== true ||
+      this.#actor !== actor || this.#unavailable || this.#retired
+    ) throw new Error("Findbar window rejected");
+  }
+
+  async deactivate() {
+    if (this.#retired) return;
+    this.#retired = true;
+    if (this.#timer !== undefined) clearTimeout(this.#timer);
+    const actor = this.#actor;
+    this.#actor = undefined;
+    const id = this.#identity;
+    try {
+      if (!actor || !id?.proc.canSend) return;
+      try {
+        if (await within(actor.sendQuery("Stop"), 300) === true) return;
+      } catch {
+        if (!id.proc.canSend) return;
+      }
+      if (!await within(this.#dedicated(), 500) || !id.proc.canSend) {
+        throw new Error("Findbar process ownership unproven");
+      }
+      const classes = Components.classes as typeof Components.classes & {
+        "@mozilla.org/processtools-service;1": {
+          getService(
+            id: typeof Components.interfaces.nsIProcessToolsService,
+          ): nsIProcessToolsService;
+        };
+      };
+      const tools = classes["@mozilla.org/processtools-service;1"]
+        .getService(Components.interfaces.nsIProcessToolsService);
+      tools.kill(id.pid);
+      await within(this.#exit.promise, 900);
+    } finally {
+      if (this.#watching) Services.obs.removeObserver(this.#shutdown, SHUTDOWN);
+      this.#watching = false;
+      this.#keep?.invalidateKeepAlive();
+      this.#keep = undefined;
+      this.#identity = undefined;
+    }
+  }
+}

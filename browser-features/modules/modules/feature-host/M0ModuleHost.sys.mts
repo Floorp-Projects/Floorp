@@ -576,13 +576,7 @@ export class M0ModuleHost {
     };
   }
 
-  async start(windows: readonly string[] = []): Promise<void> {
-    const digest = this.#digest;
-    const source = this.#source;
-    const broker = this.#request;
-    if (digest === null || source === null || broker === null) {
-      throw new Error("module host already stopped");
-    }
+  #loadLocal(digest: string, source: string): unknown {
     const sandbox = Components.utils.Sandbox(
       Services.scriptSecurityManager.getSystemPrincipal(),
       {
@@ -592,16 +586,29 @@ export class M0ModuleHost {
       },
     );
     this.#sandbox = sandbox;
+    Components.utils.evalInSandbox(
+      source,
+      sandbox,
+      "latest",
+      `floorp-hotfix:${digest}`,
+      1,
+    );
+    return (sandbox as unknown as Record<string, unknown>).__floorpM0;
+  }
+
+  async start(
+    windows: readonly string[] = [],
+    isolated?: M0Lifecycle,
+  ): Promise<void> {
+    const digest = this.#digest;
+    const source = this.#source;
+    const broker = this.#request;
+    if (digest === null || source === null || broker === null) {
+      throw new Error("module host already stopped");
+    }
     try {
-      Components.utils.evalInSandbox(
-        source,
-        sandbox,
-        "latest",
-        `floorp-hotfix:${digest}`,
-        1,
-      );
-      const exports =
-        (sandbox as unknown as Record<string, unknown>).__floorpM0;
+      // An isolated generation must never fall back to local evaluation.
+      const exports = isolated ?? this.#loadLocal(digest, source);
       if (!isLifecycle(exports)) {
         throw new Error("invalid fixture lifecycle ABI");
       }
