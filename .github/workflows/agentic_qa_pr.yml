@@ -9,7 +9,7 @@ permissions: {}
 concurrency:
   group: >-
     qa-pr-${{ github.event.workflow_run.display_title == 'Metadata only' && github.run_id ||
-              github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+              github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_sha }}
   cancel-in-progress: true
 
 jobs:
@@ -96,11 +96,13 @@ jobs:
             }
             const {data: pr} = await github.rest.pulls.get({...context.repo, pull_number: number});
             if (pr.state !== "open" || pr.head.sha !== source.head_sha || pr.base.ref !== "main" ||
-                pr.base.sha !== context.sha || pr.head.repo.id !== source.head_repository.id) {
+                pr.head.repo.id !== source.head_repository.id) {
               core.setFailed("PR updated or closed");
               return;
             }
-            const ok = process.env.VERIFIED === "true" && source.conclusion === "success";
+            // A base update invalidates a prior success even on the same head.
+            const ok = pr.base.sha === context.sha &&
+              process.env.VERIFIED === "true" && source.conclusion === "success";
             await github.rest.repos.createCommitStatus({
               ...context.repo, sha: source.head_sha, context: process.env.ROLLOUT === "shadow" ?
                 "Floorp / Agentic QA (shadow)" : "Floorp / Agentic QA",

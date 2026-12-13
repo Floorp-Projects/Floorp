@@ -67,7 +67,10 @@ def main():
                 print(target, receipt["artifact"], receipt["digest"])
             return
 
-    require(command in ("run", "fetch"), "Unknown product phase")
+    require(command in ("run", "fetch", "no-display"), "Unknown product phase")
+    if command == "no-display":
+        require(sys.platform.startswith("linux") and not os.getenv("DISPLAY") and not os.getenv("MOZ_HEADLESS"),
+                "Unexpected display state")
     target = os.environ["QA_TARGET"]
     build = plan["candidates"][target]
     if command == "fetch":

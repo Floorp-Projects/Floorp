@@ -84,7 +84,16 @@ jobs:
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
-            xvfb-run -a python -B tools/agentic_qa/product.py run
+            # Distinguish Xvfb startup failure (1) from an actual product
+            # command failure (70). Never retry a started product command.
+            code=0
+            xvfb-run -a bash -c 'python -B tools/agentic_qa/product.py run || exit 70' || code=$?
+            if [[ "$code" == 1 ]]; then
+              unset DISPLAY MOZ_HEADLESS
+              python -B tools/agentic_qa/product.py no-display
+            else
+              exit "$code"
+            fi
           else
             python -B tools/agentic_qa/product.py run
           fi

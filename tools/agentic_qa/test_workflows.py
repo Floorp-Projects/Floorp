@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 """Changes to an Actions trust boundary must be visible in review."""
 from pathlib import Path
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 import yaml
@@ -29,6 +31,33 @@ class Workflows(unittest.TestCase):
         run = next(step for step in job["steps"] if "product.py run" in step.get("run", ""))
         self.assertNotIn("GH_TOKEN", str([job["env"], run]))
         self.assertEqual(job["steps"][-1]["if"], "always()")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux display wrapper")
+    def test_only_xvfb_startup_failure_uses_the_display_outage_path(self):
+        steps = workflow("agentic_qa_product")["jobs"]["product"]["steps"]
+        script = next(s["run"] for s in steps if "xvfb-run" in s.get("run", ""))
+        wrapper = """
+        python() {
+          echo "$3 ${DISPLAY-unset} ${MOZ_HEADLESS-unset}"
+          return "$product_status"
+        }
+        export -f python
+        xvfb-run() {
+          if [[ "$display_status" != "0" ]]; then return "$display_status"; fi
+          shift
+          "$@"
+        }
+        """
+        for display, product, code, event in [
+            (1, 0, 0, "no-display unset unset"), (0, 0, 0, "run :1 1"),
+            (0, 1, 70, "run :1 1"), (3, 0, 3, ""),
+        ]:
+            with self.subTest(display=display, product=product):
+                proc = subprocess.run(["bash", "-e", "-c", wrapper + script],
+                    env=dict(RUNNER_OS="Linux", DISPLAY=":1", MOZ_HEADLESS="1",
+                             product_status=str(product), display_status=str(display)),
+                    capture_output=True, text=True, timeout=5)
+                self.assertEqual((proc.returncode, proc.stdout.strip()), (code, event), proc.stderr)
 
     def test_uncredentialed_trials_recheck_the_shared_plan_on_linux(self):
         jobs = workflow("agentic_qa_product")["jobs"]
@@ -69,7 +98,9 @@ class Workflows(unittest.TestCase):
         self.assertEqual(len(writer["steps"]), 1)
         self.assertIn("needs.independent-review.result == 'success'", writer["steps"][0]["env"]["VERIFIED"])
         script = writer["steps"][0]["with"]["script"]
+        self.assertIn("workflow_run.head_sha", trigger["concurrency"]["group"])
         self.assertIn("pr.head.sha !== source.head_sha", script)
+        self.assertIn("const ok = pr.base.sha === context.sha", script)
         self.assertIn("Floorp / Agentic QA (shadow)", script)
         self.assertIn("Floorp / Agentic QA", script)
 

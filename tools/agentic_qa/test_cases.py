@@ -54,6 +54,13 @@ class MatrixTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             discover({**FILES, "copy/_qa/more.yaml": FILES[FEATURE]}, PATHS)
 
+    def test_local_cases_cannot_claim_controller_namespaces(self):
+        doc = yaml.safe_load(FILES[FEATURE])
+        doc["items"][0]["id"] = "interaction"
+        for area in ("delta", "explore"):
+            with self.subTest(area=area), self.assertRaisesRegex(ValueError, "reserved namespace"):
+                discover({**FILES, FEATURE: yaml.safe_dump(dict(doc, area=area))}, PATHS)
+
     def test_invalid_yaml(self):
         for raw in ("---\n" + FILES[FEATURE] + "\n---\n", FILES[FEATURE] + "\narea: override",
                     FILES[FEATURE].replace("ready: true", "ready: false, ready: true"),

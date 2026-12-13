@@ -51,14 +51,18 @@ const [step, marker, done] = arguments;
     case "sidebar": {
       const element = id => win.document.getElementById(id);
       const rail = () => element("panel-sidebar-select-box");
-      const preserved = () => element("sidebar-container") && gb.selectedTab === selected;
+      const browser = gb.selectedBrowser;
+      const uri = browser.currentURI.spec;
+      const preserved = () =>
+        gb.tabContainer.verticalMode && element("vertical-tabs")?.contains(gb.tabContainer) &&
+        gb.selectedTab === selected && gb.selectedBrowser === browser && browser.currentURI.spec === uri;
       prefs.setBoolPref("sidebar.verticalTabs", true);
-      const started = await wait(() => rail() && preserved());
+      if (!await wait(() => rail() && preserved())) return { sidebar_toggled: false };
       prefs.setBoolPref("floorp.panelSidebar.enabled", false);
-      const removed = await wait(() => !rail() && preserved());
+      if (!await wait(() => !rail() && preserved())) return { sidebar_toggled: false };
       prefs.setBoolPref("floorp.panelSidebar.enabled", true);
       const restored = await wait(() => rail() && element("panel-sidebar-box") && preserved());
-      return { sidebar_toggled: started && removed && restored };
+      return { sidebar_toggled: restored };
     }
     case "prefs": {
       const changed = prefs.getStringPref("browser.startup.homepage") !== homepage;

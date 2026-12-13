@@ -12,5 +12,5 @@ items:
     fixture: fresh
     steps: [startup, navigate, sidebar, tabs]
     expect: {ready: true, loaded: true, sidebar_toggled: true, tab_roundtrip: true}
-    observation: Check the sidebar state and selected page across both toggles, then open and close a tab.
+    observation: Verify the tab strip is vertical in the native sidebar and the same selected tab, browser and URI survive both panel sidebar toggles. Open and close a tab and check selection returns.
     cleanup: Quit Floorp and discard the profile with its test layout preferences.

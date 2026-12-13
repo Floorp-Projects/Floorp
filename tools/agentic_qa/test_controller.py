@@ -17,7 +17,7 @@ import zipfile
 import controller as ci
 from contract import batch, binding, check_plan, digest, read_json, record
 from pr_build import ROOT
-from test_cases import PATHS, TRACKED
+from test_cases import COMMON, PATHS, TRACKED, sample
 from test_contract import HEAD, RUN, ATTEMPT, TARGET, screenshot, simulated_case
 import test_pr_build
 from test_scope import PROSE
@@ -25,12 +25,18 @@ import test_stable
 
 
 MAIN = "c" * 40
-FILES = {i["source"]: (ROOT / i["source"]).read_text(encoding="utf-8") for i in TRACKED.values()}
+# Keep the simulated review independent of new cases added elsewhere in the repository.
+FILES = {
+    "_qa/cases.yaml": sample("common", COMMON),
+    TRACKED["panel-sidebar.vertical-tabs"]["source"]: sample("panel-sidebar", ["panel-sidebar.vertical-tabs"]),
+}
 
 
 class Controller(unittest.TestCase):
     def setUp(self):
         self.enterContext(chdir(ROOT))
+        baseline = ci.cases.discover(FILES, PATHS)
+        self.enterContext(patch("cases.local", return_value=baseline))
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(ci, "WORK", self.work))
         self.enterContext(patch.object(ci, "ARTIFACT", self.work / "report"))
@@ -89,7 +95,11 @@ class Controller(unittest.TestCase):
         self.ask.return_value = "operator", dict(order=order, explore=["startup", "tabs"])
         plan = ci.instructions(context)
         self.assertIn("floorp-qa-run", self.ask.call_args.args[0])
-        self.assertEqual([i["key"] for i in batch(plan, TARGET)], [*order, "explore.interaction"])
+        self.assertEqual(plan["order"], order)
+        items = {item["key"]: item for item in [*plan["cases"], plan["exploration"]]}
+        for target in plan["candidates"]:
+            expected = [key for key in [*order, "explore.interaction"] if target in items[key]["targets"]]
+            self.assertEqual([i["key"] for i in batch(plan, target)], expected)
         check_plan(plan, digest(plan), RUN, ATTEMPT)
         return plan
 
@@ -150,7 +160,7 @@ class Controller(unittest.TestCase):
         data = self.stable_input()
         context = data["context"]
         self.assertTrue(context["specs"] and context["diff"])
-        delta = dict(context["cases"][-1], key="delta.layout", modes=["stable"])
+        delta = dict(TRACKED["panel-sidebar.vertical-tabs"], key="delta.layout", modes=["stable"])
         delta.pop("source")
         order = [item["key"] for item in context["cases"]] + [delta["key"]]
         self.ask.side_effect = [
@@ -192,7 +202,7 @@ class Controller(unittest.TestCase):
                 ci.instructions(deepcopy(data))
             self.assertEqual(self.ask.call_count, 2)
 
-    def evidence(self, plan, status="pass"):
+    def evidence(self, plan, status="pass", key="common.smoke"):
         # Synthetic product output travels through the real ZIP and evidence validators.
         archives, artifacts = {}, []
         run = plan["run"]
@@ -200,9 +210,11 @@ class Controller(unittest.TestCase):
         for number, (target, build) in enumerate(plan["candidates"].items(), 200):
             root = self.work / target
             root.mkdir()
-            rows = [simulated_case(root, item, build, i) for i, item in enumerate(batch(plan, target))]
+            automated = [item for item in batch(plan, target) if item["automation"] == "auto"]
+            rows = [simulated_case(root, item, build, i) for i, item in enumerate(automated)]
             if target == TARGET and status != "pass":
-                rows[0].update(status=status, observed={}, evidence=[], reason="environment")
+                row = next(row for row in rows if row["key"] == key)
+                row.update(status=status, observed={}, evidence=[], reason="environment")
             record(plan, target, rows, root)
             archive = self.work / f"{target}.zip"
             with zipfile.ZipFile(archive, "w") as package:
@@ -229,7 +241,7 @@ class Controller(unittest.TestCase):
     def test_manual_confirmation_is_finite_and_current(self):
         plan = self.pr_plan()
         self.evidence(plan, status="blocked")
-        item = batch(plan, TARGET)[0]
+        item = next(i for i in batch(plan, TARGET) if i["key"] == "common.smoke")
         data = dict(binding=digest(binding(plan, TARGET, item)), observed="All tabs visible at 200% zoom",
                     status="pass", screenshot=base64.b64encode(screenshot()).decode())
         comment = dict(id=555, commit_id=HEAD, user={"id": 42, "type": "User"}, created_at="t", updated_at="t",
@@ -252,6 +264,45 @@ class Controller(unittest.TestCase):
         self.assertEqual(self.sleep.call_count, 20)
         self.assertFalse((ci.ARTIFACT / "verdict.json").exists())
 
+    def test_optional_manual_and_exploration_do_not_fetch_confirmations(self):
+        item = dict(TRACKED["common.smoke"], id="layout", required=False, automation="manual",
+                    modes=["pr"], targets=["windows-x64"],
+                    exclusions={"linux-x64": "Windows title bar", "macos-arm64": "Windows title bar"},
+                    steps=["Inspect the Windows title bar at 200% zoom"],
+                    expect={"criterion": "All window buttons remain readable"})
+        for field in ("source", "key"):
+            item.pop(field)
+        with patch.dict(FILES, {"fixture/_qa/layout.yaml": json.dumps({"area": "windows", "items": [item]})}):
+            plan = self.pr_plan()
+        scheduled = self.ask.call_args.args[1]
+        self.assertEqual(set(scheduled), {"cases", "impacted"})
+        self.assertEqual(scheduled["impacted"], ["panel-sidebar.vertical-tabs"])
+        self.assertIn(dict(key="windows.layout", targets=["windows-x64"], operations=[]), scheduled["cases"])
+        self.assertTrue(any(i["steps"] == item["steps"] for i in plan["cases"]))
+        self.evidence(plan, status="blocked", key="explore.interaction")
+        self.comments = [{}] * 100
+        self.github.reset_mock()
+        report = ci.check_results(plan)
+        self.github.assert_not_called()
+        self.assertIn(["windows-x64", "windows.layout", "manual-required"], report["investigate"])
+        self.assertIn([TARGET, "explore.interaction", "blocked"], report["investigate"])
+        self.ask.return_value = "observer", {"findings": []}
+        ci.observe(plan, report)
+        for payload in (scheduled, self.ask.call_args.args[1]):
+            for case in payload["cases"]:
+                self.assertEqual(set(case), {"key", "targets", "operations"})
+                self.assertTrue(set(case["targets"]) <= plan["candidates"].keys())
+            self.assertNotIn(item["steps"][0], json.dumps(payload))
+            self.assertNotIn(item["expect"]["criterion"], json.dumps(payload))
+
+    def test_required_confirmation_rejects_incomplete_listing(self):
+        plan = self.pr_plan()
+        self.evidence(plan, status="blocked")
+        self.comments = [{}] * 100
+        with self.assertRaisesRegex(ValueError, "Incomplete manual confirmation listing"):
+            ci.check_results(plan)
+        self.sleep.assert_not_called()
+
     def test_pr_through_verdict_rechecks_after_observation(self):
         plan = self.pr_plan()
         self.evidence(plan)
@@ -269,4 +320,6 @@ class Controller(unittest.TestCase):
         self.assertEqual(result["verdict"], "pass")
         self.assertEqual(result["plan"], digest(plan))
         self.assertEqual(set(result["receipts"]), set(plan["candidates"]))
-        self.assertEqual(len(result["results"]), len(plan["candidates"]) * (len(plan["cases"]) + 1))
+        expected = [(target, item["key"]) for target in plan["candidates"]
+                    for item in [*plan["cases"], plan["exploration"]] if target in item["targets"]]
+        self.assertCountEqual([(row["target"], row["key"]) for row in result["results"]], expected)

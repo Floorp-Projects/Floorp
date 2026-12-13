@@ -155,7 +155,7 @@ def discover(files: dict[str, str], paths: set[str]) -> list[dict]:
                 "Use a single _qa/<scenario>.yaml path")
         doc = _load(raw)
         area = doc["area"]
-        require((area == "common") == (len(file.parts) == 2) and area != "delta",
+        require((area == "common") == (len(file.parts) == 2) and area not in {"delta", "explore"},
                 "Invalid use of a reserved namespace")
         for entry in doc["items"]:
             require(isinstance(entry, dict) and isinstance(entry.get("id"), str)

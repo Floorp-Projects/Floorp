@@ -113,6 +113,15 @@ def prepare(run, attempt, sha, source_run, bundle):
                 context=context)
 
 
+def run_cases(items, candidates):
+    """Keep manual instructions, patches and specifications out of execution turns."""
+    return [
+        {"key": item["key"], "targets": [t for t in item["targets"] if t in candidates],
+         "operations": item["steps"] if item["automation"] == "auto" else []}
+        for item in items
+    ]
+
+
 def instructions(plan):
     context = plan.pop("context")
     items = context["cases"]
@@ -138,12 +147,19 @@ def instructions(plan):
 
     # Let ACP schedule the sealed batches and select one bounded exploration.
     # It cannot delete cases, relax an oracle or send executable text.
+    changed = {entry["path"] for entry in context["diff"]}
+    impacted = []
+    for item in items:
+        folder = Path(item["source"]).parent.parent if "source" in item else None
+        if (folder is None or item["spec"] in changed or item["source"] in changed or
+                folder != Path(".") and any(path.startswith(folder.as_posix() + "/") for path in changed)):
+            impacted.append(item["key"])
     executor, selection = role("run", """
 Return {"order":[all case keys in priority order],"explore":[]}. Include each case once.
-For an additional optional interaction in the changed area you may put 2-4 distinct
+Prioritize impacted case keys. For an optional interaction use 2-4 distinct
 action names in explore, starting with startup. Use only operations present in the
 audited cases from startup, navigate, sidebar, tabs, windows. Otherwise leave it empty.
-""", context)
+""", {"cases": run_cases(items, plan["candidates"]), "impacted": impacted})
     order = selection["order"]
     require(isinstance(order, list) and sorted(order) == sorted(c["key"] for c in items),
             "Agent omitted or repeated a case")
@@ -185,23 +201,18 @@ def check_results(plan):
     roots, receipts = fetch_results(plan, WORK / "results")
     ids = [int(v) for v in os.environ.get("QA_MAINTAINERS", "").split(",") if v.isdigit()]
     comments = []
-    needs_manual = any(
-        row["status"] in ("manual-required", "blocked") for path in roots.values()
-        for row in read_json(path / "results.json")
-    )
-    if needs_manual and ids:
-        # Allow an operator to supply proof during the same run, never across attempts.
-        for tick in range(21):
-            comments = github_api(f"commits/{plan['head']}/comments?per_page=100")
-            require(len(comments) < 100, "Incomplete manual confirmation listing")
-            try:
-                aggregate(plan, roots, comments, ids)
-                break
-            except ValueError as error:
-                if str(error) != "Missing or ambiguous maintainer confirmation" or tick == 20:
-                    raise
-                time.sleep(30)
-    return dict(receipts=receipts, **aggregate(plan, roots, comments, ids))
+    # Let the evidence validator decide whether a required row qualifies for
+    # manual substitution. Optional uncertainty needs no GitHub comments.
+    for tick in range(22):
+        try:
+            return dict(receipts=receipts, **aggregate(plan, roots, comments, ids))
+        except ValueError as error:
+            if not ids or str(error) != "Missing or ambiguous maintainer confirmation" or tick == 21:
+                raise
+        if tick:
+            time.sleep(30)
+        comments = github_api(f"commits/{plan['head']}/comments?per_page=100")
+        require(len(comments) < 100, "Incomplete manual confirmation listing")
 
 
 def observe(plan, summary):
@@ -212,12 +223,13 @@ def observe(plan, summary):
          "observed": row["observed"] if row["status"] == "pass" else {}}
         for row in summary["results"]
     ]
+    items = plan["cases"] + ([plan["exploration"]] if "exploration" in plan else [])
     session, result = role("run", """
 Review cross-platform observations for interactions or anomalies that warrant
 human investigation. Manual evidence is checked separately by CI. Respond
 with {"findings":[short blocking findings]} or an empty findings list.
 Never return a gate verdict or request tools.
-""", {"observations": rows, "cases": plan["cases"]})
+""", {"observations": rows, "cases": run_cases(items, plan["candidates"])})
     findings = result["findings"]
     require(isinstance(findings, list) and len(findings) <= 32 and all(
         isinstance(f, str) and 0 < len(f) <= 1024 for f in findings

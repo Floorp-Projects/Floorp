@@ -3,6 +3,7 @@
 
 import os
 from pathlib import Path
+import shlex
 import sys
 import tempfile
 import unittest
@@ -93,7 +94,9 @@ send(id=3, result=dict(stopReason="cancelled" if mode == "stop" else "end_turn")
 class AcpTest(unittest.TestCase):
     def setUp(self):
         binary = Path(self.enterContext(tempfile.TemporaryDirectory())) / "devin"
-        binary.write_text(f"#!{sys.executable} -I\n" + FAKE)
+        script = binary.with_suffix(".py")
+        script.write_text(FAKE)
+        binary.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -I {shlex.quote(str(script))} "$@"\n')
         binary.chmod(0o700)
         self.enterContext(patch.dict(os.environ, PATH=str(binary.parent), GH_TOKEN="untrusted",
                                      GITHUB_ENV="untrusted", WINDSURF_API_KEY="ok"))
