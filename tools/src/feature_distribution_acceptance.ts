@@ -97,6 +97,7 @@ const chromeHelpers = `
   }
   function childPrefix(id) {
     if (!${isolatedSigned}) return null;
+    if (id === "hub-panel-menu") return "webIsolated=https://fh-menu-";
     if (id === "tab-strip-wheel-guard") return "webIsolated=https://fh-wheel-";
     if (id === "back-button-visibility") return "webIsolated=https://fh-back-";
     return null;
@@ -518,6 +519,9 @@ async function withBrowser(
       "nora.dev.hub_menu_feature=true",
       "--pref",
       "nora.dev.hub_menu_manual_host=true",
+      ...(isolatedSigned
+        ? ["--pref", "nora.dev.hub_panel_menu_process=true"]
+        : []),
       "--pref",
       "nora.dev.back_button_visibility_feature=true",
       "--pref",
@@ -1063,6 +1067,7 @@ async function main(): Promise<void> {
           client,
           `const host = state.hosts[args[0]];
           await host.close();
+          await checkSignedChild(host, true);
           const outcomes = await Promise.all(state.pending);
           check(outcomes.every(code => code === "aborted"), "active and queued acquisitions canceled: " + outcomes);
           check(JSON.stringify(host.metadata()) === state.closeCatalog, "canceled acquisition changed catalog");`,
@@ -1245,7 +1250,7 @@ async function main(): Promise<void> {
     console.log("PASS opt-out wheel keeps built-in native policy");
     if (isolatedSigned) {
       console.log(
-        "PASS signed Back and Wheel used dedicated children across updates and offline recovery",
+        "PASS signed HUB menu, Back and Wheel used dedicated children across updates and offline recovery",
       );
     }
   } finally {

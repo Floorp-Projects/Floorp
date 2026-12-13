@@ -413,14 +413,15 @@ function providerFailure(error: unknown): Error {
 function requireIsolatedPin(verified: VerifiedFeaturePackage) {
   const { featureId, version, sourceSha256, compatibility } = verified.manifest;
   const catalog = m0IsolatedPolicyForTests(featureId);
-  const pinned = catalog && (version === "v1" || version === "v2")
-    ? catalog.fixtures[version]
-    : null;
+  const pinned = catalog && Object.values(catalog.fixtures).find(
+    (item) => item.version === version,
+  );
   if (
-    !pinned || pinned.version !== version || pinned.digest !== sourceSha256 ||
+    !pinned || pinned.digest !== sourceSha256 ||
     pinned.source !== verified.source ||
+    pinned.compatibility.capabilities.length !== 1 ||
     compatibility.capabilities.length !== 1 ||
-    compatibility.capabilities[0] !== featureId ||
+    compatibility.capabilities[0] !== pinned.compatibility.capabilities[0] ||
     compatibility.runtimeBuildIds.length !== 1 ||
     compatibility.runtimeBuildIds[0] !== pinned.compatibility.runtimeBuildIds[0]
   ) throw new CandidateUnavailable("package-unavailable");

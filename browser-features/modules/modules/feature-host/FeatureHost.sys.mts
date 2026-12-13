@@ -986,10 +986,23 @@ const BUILT_IN_WINDOW_POLICIES = [
   WHEEL_POLICY,
 ];
 
-// Signed QA may select only these preinstalled window policies. The built-in
-// AppMenu experiment has a separate root and never opts signed hosts in.
+// Signed QA can only select installed sources. AppMenu also requires its
+// explicit process switch and must never accept the fault-injection script.
+const SIGNED_MENU_POLICY = Object.freeze({
+  featureId: HUB_PANEL_MENU_FEATURE_ID,
+  fixtures: Object.freeze({
+    "hub-menu-v1": hubPanelMenuDefinition.fixtures["hub-menu-v1"],
+    "hub-menu-v2": hubPanelMenuDefinition.fixtures["hub-menu-v2"],
+  }),
+});
+
 export function m0IsolatedPolicyForTests(featureId: string) {
   if (!FEATURE_HOST_TEST_BUILD) return null;
+  if (featureId === HUB_PANEL_MENU_FEATURE_ID) {
+    return Services.prefs.getBoolPref("nora.dev.hub_panel_menu_process", false)
+      ? SIGNED_MENU_POLICY
+      : null;
+  }
   return BUILT_IN_WINDOW_POLICIES.find((policy) =>
     policy.definition.featureId === featureId
   )?.authored ?? null;
@@ -1904,8 +1917,12 @@ export class M0FeatureHost {
     // Signed recovery is restricted to the dedicated catalog-only path.
     // Its provider rechecks the exact envelope, current policy and child pin
     // on each load, including the load before fencing this single retry.
+    // A menu publishes to acknowledged adapters. It cannot inherit the
+    // retry contract of synchronous per-window placement leases.
     const replayable = this.#signedExecution
-      ? this.#isolatedPolicy !== undefined
+      ? BUILT_IN_WINDOW_POLICIES.some((policy) =>
+        policy.authored.featureId === this.#isolatedPolicy
+      )
       : BUILT_IN_WINDOW_POLICIES.some((policy) =>
         policy.fingerprint === this.#definitionFingerprint
       );
@@ -3181,9 +3198,8 @@ export class M0FeatureHost {
         // envelope or any code supplied by the distribution.
         const pin = this.#signedExecution
           ? Object.values(
-            m0IsolatedPolicyForTests(this.#isolatedPolicy)!.fixtures,
-          )
-            .find((item) => item.source === verifiedFixture.source)
+            m0IsolatedPolicyForTests(this.#isolatedPolicy)?.fixtures ?? {},
+          ).find((item) => item.source === verifiedFixture.source)
           : verifiedFixture;
         if (!pin) throw new Error("unrecognized isolated policy");
         isolated = new WindowPolicyProcess(
