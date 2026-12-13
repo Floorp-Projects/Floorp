@@ -2089,6 +2089,98 @@ async function finishTestHosts(
   }
 }
 
+// A retained ID must name one request across all three parts of the journal.
+// The separate committed-publication tests cover the legitimate overlap
+// between a commit and its own recovery attempt.
+async function testConflictingJournalIds(
+  collision:
+    | "recent/recent"
+    | "recent/last"
+    | "recent/pending"
+    | "last/pending",
+): Promise<void> {
+  const options = { excludeWindowsForTests: true };
+  const first = await createM0FeatureHostForTests(
+    true,
+    undefined,
+    false,
+    undefined,
+    options,
+  );
+  let reopened: M0TestHostHandle | null = null;
+  try {
+    const { host, root } = first;
+    const revision = () => host.diagnostics.stateRevision;
+    await host.install("install", 0, "v1");
+    await host.update("update", revision(), "v2");
+    await host.enable("enable", revision());
+    first.failNextWriteForTests("after_replace");
+    const interrupted = await host.update("interrupted", revision(), "v1");
+    assertEquals(
+      interrupted.status,
+      "storage_failed",
+      "captured PREPARED write",
+    );
+    await first.shutdownForRestartForTests();
+
+    const path = PathUtils.join(root, "state.json");
+    const record = await IOUtils.readJSON(path) as JsonRecord;
+    const recent = record.recentOutcomes as JsonRecord[];
+    const last = record.lastOutcome as JsonRecord;
+    const pending = record.pending as JsonRecord;
+    assertEquals(recent[0].txId, "install", "first retained result");
+    assertEquals(recent[1].txId, "update", "second retained result");
+    assertEquals(last.txId, "enable", "terminal result");
+    assertEquals(last.status, "succeeded", "no publication in progress");
+    assertEquals(pending.txId, "interrupted", "pending transaction");
+    assertEquals(pending.phase, "PREPARED", "before any attempt");
+
+    // Change just one ID. All individual descriptors remain well-formed.
+    switch (collision) {
+      case "recent/recent":
+        recent[0].txId = recent[1].txId;
+        break;
+      case "recent/last":
+        recent[0].txId = last.txId;
+        break;
+      case "recent/pending":
+        recent[0].txId = pending.txId;
+        break;
+      case "last/pending":
+        last.txId = pending.txId;
+        break;
+    }
+    await seedRecord(root, record);
+    const original = await IOUtils.readUTF8(path);
+    const evaluations = m0PayloadEvaluationsForTests();
+    let writes = 0;
+    let rejected = false;
+    try {
+      reopened = await createM0FeatureHostForTests(
+        true,
+        root,
+        true,
+        undefined,
+        {
+          ...options,
+          afterDurableWriteForTests() {
+            writes++;
+            return Promise.resolve();
+          },
+        },
+      );
+    } catch (error) {
+      rejected = errorMessage(error) === "invalid M0 state record";
+    }
+    assert(rejected, "conflicting transaction IDs must reject open");
+    assertEquals(m0PayloadEvaluationsForTests(), evaluations, "no evaluation");
+    assertEquals(writes, 0, "no recovery writes");
+    assertEquals(await IOUtils.readUTF8(path), original, "journal preserved");
+  } finally {
+    await finishTestHosts(first, reopened);
+  }
+}
+
 async function testDisabledUpdateCrashRecovery(): Promise<void> {
   let first: M0TestHostHandle | null = null;
   let reopened: M0TestHostHandle | null = null;
@@ -4580,6 +4672,16 @@ export async function runAllTests(): Promise<void> {
       name: "outcome retention survives reopen and evicts old entries",
       fn: testOutcomeRetentionSurvivesReopenAndEvictsOldEntries,
     },
+    ...([
+      "recent/recent",
+      "recent/last",
+      "recent/pending",
+      "last/pending",
+    ] as const)
+      .map((collision) => ({
+        name: "reject conflicting journal transaction IDs " + collision,
+        fn: () => testConflictingJournalIds(collision),
+      })),
     {
       name: "fresh sandbox lifecycle across enable/update/rollback",
       fn: testFreshGenerationLifecycle,

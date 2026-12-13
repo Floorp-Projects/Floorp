@@ -800,6 +800,19 @@ function validateRecord(
     (record.lastOutcome?.status === "failed_quarantined" &&
       record.blockedReason === null)
   ) throw new Error("invalid M0 state record");
+  // Replay must resolve to one transaction, independent of lookup order.
+  // Recovery can retain committed_pending_publish alongside the same
+  // pending request. The attempt and both requests were matched above.
+  const ids = record.recentOutcomes.map((outcome) => outcome.txId);
+  if (record.lastOutcome) ids.push(record.lastOutcome.txId);
+  if (
+    record.pending && record.lastOutcome?.status !== "committed_pending_publish"
+  ) {
+    ids.push(record.pending.txId);
+  }
+  if (new Set(ids).size !== ids.length) {
+    throw new Error("invalid M0 state record");
+  }
   return record as M0Record;
 }
 
