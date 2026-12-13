@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Bounded, digest-checked artifact transport, adapted from Floorp #3278."""
+import hashlib
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+from threading import Timer
+from zipfile import ZipFile
+
+from cases import require
+from pr_build import REPOSITORY, github_api
+
+LIMIT = 512 * 1024**2
+PACKAGES = {
+    "linux-x64": "floorp-linux-x86_64.tar.xz",
+    "linux-arm64": "floorp-linux-aarch64.tar.xz",
+    "macos-arm64": "floorp-macOS-universal.dmg",
+    "macos-x64": "floorp-macOS-universal.dmg",
+    "windows-x64": "floorp-windows-x86_64.installer.exe",
+}
+
+
+def download(endpoint: str, path: Path, sha256: str, limit: int):
+    # Never echo a signed redirect or pass a credential to the browser.
+    require(re.fullmatch(r"(actions/artifacts/[1-9][0-9]*/zip|releases/assets/[1-9][0-9]*)", endpoint),
+            "Invalid artifact endpoint")
+    cmd = ["gh", "api", "--hostname", "github.com", f"repos/{REPOSITORY}/{endpoint}",
+           "-H", "Accept: application/octet-stream"]
+    checksum = hashlib.sha256()
+    with path.open("xb") as out, subprocess.Popen(
+        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    ) as process:
+        deadline = Timer(300, process.kill)
+        deadline.start()
+        try:
+            while chunk := process.stdout.read1(1024**2):
+                require(out.tell() + len(chunk) <= limit, "Artifact exceeds limit")
+                checksum.update(chunk)
+                out.write(chunk)
+            require(process.wait() == 0 and out.tell() and checksum.hexdigest() == sha256,
+                    "Artifact download failed or SHA-256 changed")
+        finally:
+            deadline.cancel()
+            if process.poll() is None:
+                process.kill()
+
+
+def unpack(archive, root, limit, expected_name=None):
+    with ZipFile(archive) as zipped:
+        files = zipped.infolist()
+        require(0 < len(files) <= 256 and sum(f.file_size for f in files) <= limit, "Invalid ZIP size")
+        if expected_name:
+            require(len(files) == 1 and files[0].filename == expected_name, "Unexpected installer")
+        for f in files:
+            require(f.orig_filename == f.filename and re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}", f.filename)
+                    and stat.S_IFMT(f.external_attr >> 16) in (0, stat.S_IFREG)
+                    and f.file_size > 0 and not f.external_attr & 0x10, "Unexpected ZIP entry")
+            if not expected_name:
+                require(f.filename.endswith((".png", ".json")), "Unexpected evidence type")
+            with zipped.open(f) as src, (root / f.filename).open("xb") as out:
+                shutil.copyfileobj(src, out)
+
+
+def fetch_package(candidate, root):
+    root.mkdir(parents=True)
+    name = PACKAGES[candidate["target"]]
+    if "artifact" in candidate:
+        archive = root / "package.zip"
+        download(f"actions/artifacts/{candidate['artifact']}/zip", archive, candidate["digest"], LIMIT)
+        unpack(archive, root, LIMIT, name)
+    else:
+        require(candidate["name"] == name, "Wrong release asset")
+        download(f"releases/assets/{candidate['asset']}", root / name, candidate["sha256"], LIMIT)
+    return root / name
+
+
+def verify_package(path, expected):
+    with path.open("rb") as stream:
+        require(hashlib.file_digest(stream, "sha256").hexdigest() == expected, "Package bytes changed")
+
+
+def fetch_results(plan, output):
+    run = plan["run"]
+    listing = github_api(f"actions/runs/{run}/artifacts?per_page=100")
+    require(len(listing["artifacts"]) == listing["total_count"], "Incomplete evidence listing")
+    roots, receipts = {}, {}
+    for target in plan["candidates"]:
+        name = f"qa-results-{run}-{plan['attempt']}-{target}"
+        matches = [a for a in listing["artifacts"] if a["name"] == name]
+        require(len(matches) == 1, "Missing or duplicate evidence artifact")
+        artifact = matches[0]
+        require(artifact["expired"] is False and artifact["workflow_run"]["id"] == run
+                and re.fullmatch("sha256:[0-9a-f]{64}", artifact["digest"]),
+                "Unverifiable evidence artifact")
+        receipts[target] = {"artifact": artifact["id"], "digest": artifact["digest"]}
+        roots[target] = root = output / target
+        root.mkdir(parents=True)
+        archive = output / (target + ".zip")
+        limit = 96 * 1024**2
+        download(f"actions/artifacts/{artifact['id']}/zip", archive, artifact["digest"][7:], limit)
+        unpack(archive, root, limit)
+    return roots, receipts

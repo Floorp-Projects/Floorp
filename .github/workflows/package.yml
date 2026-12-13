@@ -82,6 +82,10 @@ on:
 
   workflow_call:
     inputs:
+      pr_qa:
+        description: Build an unsigned PR head with its locked public Runtime
+        type: boolean
+        default: false
       platform:
         type: string
         required: true
@@ -215,6 +219,7 @@ permissions:
 jobs:
   main:
     runs-on: ubuntu-22.04
+    timeout-minutes: ${{ inputs.pr_qa && 90 || 360 }}
     outputs:
       run_id: ${{ github.run_id }}
       platform_key: ${{ steps.provenance.outputs.platform_key }}
@@ -253,6 +258,7 @@ jobs:
         id: provenance
         uses: actions/github-script@v7
         env:
+          PR_QA: ${{ inputs.pr_qa }}
           PROVENANCE_MODE: ${{ inputs.provenance_mode }}
           TARGET_PLATFORM: ${{ inputs.platform }}
           IS_BETA: ${{ inputs.beta }}
@@ -375,6 +381,12 @@ jobs:
             if (!["legacy", "stable-v2", "stable-v2-validation"].includes(mode)) {
               fail(`Unsupported provenance_mode: ${mode}`);
             }
+            const prQA = process.env.PR_QA === "true";
+            if (prQA && (mode !== "legacy" || context.eventName !== "pull_request" ||
+                process.env.SKIP_SIGNING !== "true" || process.env.LEGACY_RUNTIME_RUN_ID ||
+                process.env.IS_BETA !== "false")) {
+              fail("PR QA requires an unsigned PR build with public Runtime assets");
+            }
             const productionV2 = mode === "stable-v2";
             const isV2 = mode !== "legacy";
             const floorpRepository = process.env.FLOORP_REPOSITORY;
@@ -420,7 +432,42 @@ jobs:
               const runtimeRepository = `${floorpRepository}-runtime`;
               let runtimeRef = "";
               const legacyRunId = process.env.LEGACY_RUNTIME_RUN_ID;
-              if (legacyRunId) {
+              // The default PR checkout would silently build the synthetic merge.
+              let floorpRef = process.env.CURRENT_FLOORP_SHA;
+              if (prQA) {
+                floorpRef = context.payload.pull_request.head.sha;
+                validateSha("PR head", floorpRef);
+                const {data} = await github.rest.repos.getContent({
+                  ...context.repo, path: "floorp-runtime.lock.json", ref: floorpRef,
+                });
+                const lock = JSON.parse(Buffer.from(data.content, "base64"));
+                runtimeRef = lock.source.commit;
+                validateSha("Runtime commit", runtimeRef);
+                if (lock.source.repository !== "Floorp-Projects/Floorp-Runtime" ||
+                    !/^daily-[0-9]+$/.test(lock.source.ref)) fail("Invalid PR Runtime source");
+                const name = {
+                  linux: "floorp-linux-x86_64-moz-artifact.tar.xz",
+                  windows: "floorp-windows-x86_64-moz-artifact.zip",
+                  mac: "floorp-macOS-universal-moz-artifact.dmg",
+                }[contract.key];
+                const assets = lock.artifacts.filter(item => item.asset.name === name);
+                if (assets.length !== 1) fail("Missing or ambiguous PR Runtime asset");
+                const digest = assets[0].asset.sha256;
+                validateDigest("Runtime asset", "sha256:" + digest);
+                core.setOutput("pr_tag", lock.source.ref);
+                core.setOutput("pr_sha256", digest);
+                // The packaging-only framework is a sibling of the locked DMG.
+                if (contract.key === "mac") {
+                  const {data: release} = await github.rest.repos.getReleaseByTag({
+                    owner: floorpOwner, repo: "Floorp-Runtime", tag: lock.source.ref,
+                  });
+                  const framework = release.assets.find(a =>
+                    a.name === "floorp-macOS.update_framework_artifacts.zip");
+                  if (release.id !== lock.source.release.id) fail("Runtime release changed");
+                  validateDigest("Mac framework", framework?.digest);
+                  core.setOutput("pr_framework_sha256", framework.digest.slice(7));
+                }
+              } else if (legacyRunId) {
                 const runId = parsePositiveId(
                   "runtime_artifact_workflow_run_id", legacyRunId,
                 );
@@ -441,7 +488,7 @@ jobs:
               core.setOutput("runtime_repository", runtimeRepository);
               core.setOutput("runtime_workflow_run_id", legacyRunId);
               core.setOutput("runtime_ref", runtimeRef);
-              core.setOutput("floorp_ref", process.env.CURRENT_FLOORP_SHA);
+              core.setOutput("floorp_ref", floorpRef);
               core.setOutput("runtime_artifact_name", contract.artifact);
               core.setOutput("runtime_artifact_id", "");
               core.setOutput("runtime_artifact_digest", "");
@@ -1151,6 +1198,7 @@ jobs:
           FORCE_COLOR: 3
           PROVENANCE_MODE: ${{ inputs.provenance_mode }}
           RAW_INPUT_PLATFORM: ${{ inputs.platform }}
+          PR_QA: ${{ inputs.pr_qa }}
           SKIP_SIGNING: ${{ inputs.skip_signing }}
         run: |
           #!/bin/bash
@@ -1211,11 +1259,14 @@ jobs:
           if [[ "$SKIP_SIGNING" == "true" ]]; then
             suffix="-unsigned"
           fi
+          if [[ "$PR_QA" == "true" ]]; then
+            suffix="-pr-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-unsigned"
+          fi
           deb_artifact_name=""
           if [[ "$CANON_PLATFORM" == "Linux-x86_64" ]]; then
             deb_artifact_name="floorp-Linux-x64-deb${suffix}"
           fi
-          if [[ "$PROVENANCE_MODE" == "legacy" ]]; then
+          if [[ "$PROVENANCE_MODE" == "legacy" && "$PR_QA" != "true" ]]; then
             installer_upload_path="$HOME/noraneko-installer/*"
           else
             installer_upload_path="$HOME/noraneko-installer/$output_installer_name"
@@ -1241,8 +1292,24 @@ jobs:
 
       - name: Download Mozilla Artifact from GitHub Releases
         if: ${{ inputs.provenance_mode == 'legacy' && env.RUNTIME_ARTIFACT_WORKFLOW_RUN_ID == 'false' }}
+        env:
+          PR_TAG: ${{ steps.provenance.outputs.pr_tag }}
+          PR_SHA256: ${{ steps.provenance.outputs.pr_sha256 }}
+          FRAMEWORK_SHA256: ${{ steps.provenance.outputs.pr_framework_sha256 }}
         run: |
           mkdir -p ~/downloads
+          if [[ "${{ inputs.pr_qa }}" == "true" ]]; then
+            set -euo pipefail
+            cd ~/downloads
+            base="https://github.com/Floorp-Projects/Floorp-Runtime/releases/download/$PR_TAG"
+            curl -fsSL "$base/$ARTIFACT_FROM_RELEASE_NAME" -o "$ARTIFACT_FROM_RELEASE_NAME"
+            echo "$PR_SHA256  $ARTIFACT_FROM_RELEASE_NAME" | sha256sum -c -
+            if [[ -n "$FRAMEWORK_SHA256" ]]; then
+              curl -fsSL "$base/$ARTIFACT_FROM_RELEASE_NAME_FRAMEWORK" -o "$ARTIFACT_FROM_RELEASE_NAME_FRAMEWORK"
+              echo "$FRAMEWORK_SHA256  $ARTIFACT_FROM_RELEASE_NAME_FRAMEWORK" | sha256sum -c -
+            fi
+            exit 0
+          fi
           CANON_PLATFORM="${CANON_PLATFORM:-${{ inputs.platform }}}"
           if [[ "$CANON_PLATFORM" == *-x64 ]]; then
             CANON_PLATFORM="${CANON_PLATFORM%-x64}-x86_64"
@@ -1647,6 +1714,7 @@ jobs:
           ./mach package
 
       - name: Prepare installer workspace
+        if: ${{ !inputs.pr_qa }}
         run: |
           mkdir -p ~/noraneko-installer
           if [[ "${{ inputs.platform }}" == "Linux-x86_64" || "${{ inputs.platform }}" == "Linux-x64" ]]; then
@@ -1655,7 +1723,7 @@ jobs:
           fi
 
       - name: Repackage Linux DEB
-        if: ${{ inputs.platform == 'Linux-x86_64' || inputs.platform == 'Linux-x64' }}
+        if: ${{ !inputs.pr_qa && (inputs.platform == 'Linux-x86_64' || inputs.platform == 'Linux-x64') }}
         run: |
           set -euo pipefail
           set -x
@@ -1737,7 +1805,7 @@ jobs:
           fi
 
       - name: Prepare Linux DEB artifact metadata
-        if: ${{ inputs.platform == 'Linux-x86_64' || inputs.platform == 'Linux-x64' }}
+        if: ${{ !inputs.pr_qa && (inputs.platform == 'Linux-x86_64' || inputs.platform == 'Linux-x64') }}
         run: |
           set -euo pipefail
 
@@ -1771,7 +1839,7 @@ jobs:
 
       - name: Upload Linux DEB artifact
         id: upload-deb
-        if: ${{ inputs.platform == 'Linux-x86_64' || inputs.platform == 'Linux-x64' }}
+        if: ${{ !inputs.pr_qa && (inputs.platform == 'Linux-x86_64' || inputs.platform == 'Linux-x64') }}
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.artifact-contract.outputs.deb_artifact_name }}
@@ -1782,6 +1850,7 @@ jobs:
           overwrite: true
 
       - name: Upload Noraneko Artifact
+        if: ${{ !inputs.pr_qa }}
         uses: actions/upload-artifact@v4
         with:
           name: noraneko-${{ inputs.platform }}-artifact-test-build-output
@@ -1805,7 +1874,7 @@ jobs:
 
       - name: Publish Unsigned Binary 🎁
         id: publish-unsigned-binary
-        if: inputs.platform == 'Windows-x86_64' || inputs.platform == 'Windows-x64'
+        if: ${{ !inputs.pr_qa && (inputs.platform == 'Windows-x86_64' || inputs.platform == 'Windows-x64') }}
         uses: actions/upload-artifact@v4
         with:
           name: noraneko-${{ env.OUTPUT_NAME }}-unsigned-binary
@@ -1844,7 +1913,7 @@ jobs:
 
       - name: Publish Unsigned Installer 🎁
         id: publish-unsigned-installer
-        if: inputs.platform == 'Windows-x86_64' || inputs.platform == 'Windows-x64'
+        if: ${{ !inputs.pr_qa && (inputs.platform == 'Windows-x86_64' || inputs.platform == 'Windows-x64') }}
         uses: actions/upload-artifact@v4
         with:
           name: noraneko-${{ env.OUTPUT_NAME }}-unsigned-installer
@@ -2164,7 +2233,7 @@ jobs:
           merge-multiple: true
 
       - name: Download artifact of MAR tools (GitHub Releases)
-        if: ${{ inputs.provenance_mode == 'legacy' && env.RUNTIME_ARTIFACT_WORKFLOW_RUN_ID == 'false' }}
+        if: ${{ !inputs.pr_qa && inputs.provenance_mode == 'legacy' && env.RUNTIME_ARTIFACT_WORKFLOW_RUN_ID == 'false' }}
         run: |
           set -euo pipefail
           mkdir -p ~/downloads
@@ -2206,7 +2275,7 @@ jobs:
           merge-multiple: true
 
       - name: Download artifact of binary for getting build information (GiHub Releases)
-        if: ${{ inputs.provenance_mode == 'legacy' && env.RUNTIME_ARTIFACT_WORKFLOW_RUN_ID == 'false' }}
+        if: ${{ !inputs.pr_qa && inputs.provenance_mode == 'legacy' && env.RUNTIME_ARTIFACT_WORKFLOW_RUN_ID == 'false' }}
         run: |
           set -euo pipefail
           mkdir -p ~/downloads ~/noraneko-dev
@@ -2237,6 +2306,7 @@ jobs:
           fi
 
       - name: Create MAR package
+        if: ${{ !inputs.pr_qa }}
         env:
           FORCE_COLOR: 3
           UPDATE_CHANNEL: ${{ env.UPDATE_CHANNEL }}
@@ -2350,13 +2420,13 @@ jobs:
           set -euo pipefail
           mkdir -p ~/noraneko-installer
 
-          if [[ "$PROVENANCE_MODE" != "legacy" ]]; then
+          if [[ "$PROVENANCE_MODE" != "legacy" || "${{ inputs.pr_qa }}" == "true" ]]; then
             expected_installer="$HOME/noraneko-installer/$OUTPUT_INSTALLER_NAME"
             if [[ ! -f "$expected_installer" || -L "$expected_installer" || ! -s "$expected_installer" ]]; then
-              echo "Stable v2 expected exactly $expected_installer; broad fallback is disabled" >&2
+              echo "Expected exactly $expected_installer; broad fallback is disabled" >&2
               exit 1
             fi
-            echo "Verified exact stable v2 installer/package: $expected_installer"
+            echo "Verified exact installer/package: $expected_installer"
             exit 0
           fi
 
@@ -2423,12 +2493,14 @@ jobs:
                 format('{0}-pre-native', steps.artifact-contract.outputs.installer_artifact_name) ||
                 steps.artifact-contract.outputs.installer_artifact_name }}
           path: ${{ env.INSTALLER_UPLOAD_PATH }}
+          retention-days: ${{ inputs.pr_qa && 7 || 0 }}
           compression-level: 9
           if-no-files-found: error
           overwrite: true
 
       - name: Publish MAR
         id: upload-mar
+        if: ${{ !inputs.pr_qa }}
         uses: actions/upload-artifact@v4
         with:
           name: >-

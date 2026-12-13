@@ -1,0 +1,124 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Run and artifact binding tests derived from the PR #3278 preflight."""
+
+import base64
+import copy
+import json
+import unittest
+from unittest.mock import patch
+
+import pr_build as build
+
+
+HEAD = "a" * 40
+MERGE = "b" * 40
+
+
+class Candidates(unittest.TestCase):
+    def setUp(self):
+        base = {"ref": "main", "repo": {"id": 1, "full_name": build.REPOSITORY}}
+        head = {"ref": "work", "sha": HEAD, "repo": {"id": 2}}
+        self.pr = {"number": 9, "state": "open", "base": base, "head": head}
+        self.run = {
+            "id": 42, "run_attempt": 2, "path": build.WORKFLOW, "event": "pull_request",
+            "status": "completed", "conclusion": "success", "repository": base["repo"],
+            "head_repository": head["repo"], "head_sha": HEAD, "head_branch": "work",
+            "pull_requests": [copy.deepcopy(self.pr)],
+            "referenced_workflows": [
+                {"path": f"{build.REPOSITORY}/{build.PACKAGE}@{MERGE}", "sha": MERGE},
+            ],
+        }
+        self.parents = [{"sha": "c" * 40}, {"sha": HEAD}]
+        self.artifacts = [
+            {
+                "id": 100 + i, "name": f"noraneko-{platform}-installer-pr-42-2-unsigned",
+                "expired": False, "size_in_bytes": 999,
+                "digest": "sha256:" + str(i) * 64,
+                "workflow_run": {"id": 42, "repository_id": 1, "head_repository_id": 2,
+                                 "head_branch": "work", "head_sha": HEAD},
+            }
+            for i, platform in enumerate(("linux-x86_64", "windows-x86_64", "mac-universal"))
+        ]
+        self.page = {"total_count": 3, "artifacts": self.artifacts}
+        self.sources = {
+            f"contents/{path}?ref={sha}": (build.ROOT / path).read_bytes()
+            for path in (build.WORKFLOW, build.PACKAGE) for sha in (HEAD, MERGE)
+        }
+        self.lock = {
+            "artifacts": [
+                {"platform": os, "architecture": arch, "version": "162.0", "buildId": "20261208175451"}
+                for os, arch in (("macos", "universal"), ("windows", "x86_64"), ("linux", "x86_64"))
+            ]
+        }
+        mock = patch.object(build, "github_api", self.get)
+        mock.start()
+        self.addCleanup(mock.stop)
+
+    def get(self, endpoint):
+        if endpoint.startswith("contents/"):
+            raw = (json.dumps(self.lock).encode() if endpoint == f"contents/floorp-runtime.lock.json?ref={HEAD}"
+                   else self.sources[endpoint])
+            return {"path": endpoint[9:].split("?")[0], "type": "file", "encoding": "base64",
+                    "size": len(raw), "content": base64.b64encode(raw).decode()}
+        return {"actions/runs/42": self.run, "pulls/9": self.pr,
+                "actions/runs/42/artifacts?per_page=100": self.page,
+                f"git/commits/{MERGE}": {"parents": self.parents}}[endpoint]
+
+    def test_uses_exact_pr_head_and_public_runtime_identity(self):
+        selected = build.resolve(9, 42)
+        self.assertEqual(set(selected), {"linux-x64", "macos-arm64", "windows-x64"})
+        self.assertEqual(selected["macos-arm64"], {
+            "run": 42, "attempt": 2, "head": HEAD, "target": "macos-arm64", "artifact": 102,
+            "digest": "2" * 64, "version": "162.0", "build_id": "20261208175451",
+        })
+
+    def reject(self, record, changes):
+        for key, value in changes.items():
+            with self.subTest(key=key), patch.dict(record, {key: value}), self.assertRaises(ValueError):
+                build.resolve(9, 42)
+
+    def test_requires_unique_matching_github_pr_association(self):
+        self.reject(self.run, {"pull_requests": []})
+        self.reject(self.run, {"pull_requests": self.run["pull_requests"] * 2})
+        associated = self.run["pull_requests"][0]
+        self.reject(associated, {"number": 10})
+        self.reject(associated["head"], {"sha": MERGE, "repo": {"id": 3}, "ref": "other"})
+        self.reject(associated["base"], {"ref": "release", "repo": {"id": 3}})
+
+    def test_rejects_changed_head_closed_or_retargeted_pr(self):
+        self.reject(self.pr, {"state": "closed", "number": 10})
+        self.reject(self.pr["head"], {"sha": MERGE, "repo": None, "ref": "other"})
+        self.reject(self.pr["base"], {"ref": "beta"})
+
+    def test_rejects_unrelated_failed_skipped_and_stale_runs(self):
+        self.reject(self.run, {"id": 43, "path": build.PACKAGE, "event": "workflow_dispatch",
+                               "status": "in_progress", "run_attempt": True, "head_sha": MERGE,
+                               "head_repository": {"id": 3}, "repository": {"id": 3}})
+        for state in ("skipped", "failure", "cancelled", "timed_out"):
+            self.reject(self.run, {"conclusion": state})
+
+    def test_requires_unchanged_trusted_workflows_at_head_and_merge(self):
+        self.reject(self.run, {"referenced_workflows": []})
+        self.reject(self.run["referenced_workflows"][0], {"path": "other", "sha": "bad"})
+        self.reject(self.parents[1], {"sha": MERGE})
+        self.reject(self.sources, dict.fromkeys(self.sources, b"changed"))
+
+    def test_rejects_missing_duplicate_and_previous_attempt_artifacts(self):
+        self.reject(self.page, {"total_count": 4})
+        self.reject(self.run, {"run_attempt": 3})
+        self.reject(self.artifacts[0], {"id": 101})
+        self.artifacts.append(dict(self.artifacts[0], id=104))
+        self.page["total_count"] = 4
+        with self.assertRaises(ValueError):
+            build.resolve(9, 42)
+
+    def test_rejects_expired_malformed_and_unrelated_artifacts(self):
+        self.reject(self.artifacts[0], {"id": True, "expired": True, "size_in_bytes": 0,
+                                       "digest": "sha256:bad", "workflow_run": None})
+        self.reject(self.artifacts[0]["workflow_run"], {"id": 3, "head_sha": MERGE,
+                                                       "repository_id": 4, "head_repository_id": 3})
+
+    def test_requires_locked_identity_for_each_target(self):
+        self.reject(self.lock["artifacts"][1], {"architecture": "aarch64", "buildId": "bad",
+                                                "version": ""})
+        self.reject(self.lock, {"artifacts": self.lock["artifacts"] * 2})
