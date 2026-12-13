@@ -257,6 +257,23 @@ async function testNewWindowAdmissionWaitsForItsReactAcknowledgement(): Promise<
     const blockAckProbe = await readHubDomProbe(primaryTab);
     assertEquals(blockAckProbe.protocol.ackBlocked, true);
 
+    const started = Date.now();
+    const timings: Record<string, number> = {};
+    const mark = (step: string) => timings[step] = Date.now() - started;
+    const waiting = (step: string) => {
+      mark(step);
+      assertEquals(
+        updateSettled,
+        false,
+        "primary acknowledgement still held at " + step + " " +
+          JSON.stringify({
+            timings,
+            status: updateStatus,
+            rejected: updateError !== null,
+            waiting: registry.diagnosticsForTests.pendingAcknowledgements,
+          }),
+      );
+    };
     updatePromise = session.host.update(
       "m1-window-admission-update-v2",
       session.host.diagnostics.stateRevision,
@@ -265,10 +282,12 @@ async function testNewWindowAdmissionWaitsForItsReactAcknowledgement(): Promise<
     void updatePromise.then(
       (result) => {
         updateStatus = result.status;
+        mark("settled");
         updateSettled = true;
       },
       (error: unknown) => {
         updateError = error;
+        mark("settled");
         updateSettled = true;
       },
     );
@@ -282,7 +301,7 @@ async function testNewWindowAdmissionWaitsForItsReactAcknowledgement(): Promise<
           registry.getSnapshotForTests().hubRevision,
       "primary React renders hub-v2 and saves its genuine acknowledgement",
     );
-    assertEquals(updateSettled, false);
+    waiting("primaryV2");
     assertEquals(
       session.host.diagnostics.lastOutcome?.status,
       "committed_pending_publish",
@@ -306,18 +325,24 @@ async function testNewWindowAdmissionWaitsForItsReactAcknowledgement(): Promise<
       .tracked;
     const secondURL =
       `${TEST_SETTINGS_BASE}${HUB_ACK_BLOCK_QUERY}#${HUB_FIXTURE_ROUTE}`;
+    mark("openWindow");
     secondWindow = openTestBrowserWindow(primaryWindow, secondURL);
     assert(
       secondWindow !== primaryWindow,
       "second normal window is separately owned",
     );
-    assertEquals(PrivateBrowsingUtils.isWindowPrivate(secondWindow), false);
+    assertEquals(
+      PrivateBrowsingUtils.isWindowPrivate(secondWindow),
+      false,
+      "second window must be normal",
+    );
     await waitForCondition(
       () =>
         secondWindow?.gBrowserInit?.delayedStartupFinished === true &&
         secondWindow.gBrowser !== undefined,
       "second browser window finishes startup",
     );
+    mark("browserReady");
     if (!secondWindow.gBrowser) throw new Error("second gBrowser unavailable");
     secondTab = secondWindow.gBrowser.selectedTab;
     await waitForCondition(
@@ -329,6 +354,7 @@ async function testNewWindowAdmissionWaitsForItsReactAcknowledgement(): Promise<
       },
       "second window's initial HUB Settings document loads",
     );
+    mark("settingsDocument");
     const secondWindowGlobal = secondTab.linkedBrowser.browsingContext
       .currentWindowGlobal;
     if (!secondWindowGlobal) throw new Error("second WindowGlobal unavailable");
@@ -339,6 +365,7 @@ async function testNewWindowAdmissionWaitsForItsReactAcknowledgement(): Promise<
         probe.protocol.ackBlocked,
       "second page probe blocks acknowledgements from Actor creation",
     );
+    mark("secondConnected");
     secondAcknowledgementBlocked = true;
     const secondV2Blocked = await waitForHubDomProbe(
       secondTab,
@@ -351,7 +378,7 @@ async function testNewWindowAdmissionWaitsForItsReactAcknowledgement(): Promise<
       "new window renders hub-v2 while the original acknowledgement is held",
     );
     assert(secondInitialProbe.protocol.ackBlocked);
-    assertEquals(updateSettled, false);
+    waiting("secondV2");
     assertEquals(registry.diagnosticsForTests.pendingAcknowledgements, 1);
     assertEquals(
       secondTab.linkedBrowser.browsingContext.currentWindowGlobal,
@@ -368,8 +395,13 @@ async function testNewWindowAdmissionWaitsForItsReactAcknowledgement(): Promise<
       "FeatureHost tracks the actual second window identity",
     );
     assertEquals(session.host.windowIdForTests(secondWindow), secondWindowId);
-    assertEquals(secondWindowId === primaryWindowId, false);
+    assertEquals(
+      secondWindowId === primaryWindowId,
+      false,
+      "distinct tracked windows",
+    );
 
+    mark("replayPrimary");
     const replayPrimary = await sendHubDomProbeCommand(
       primaryTab,
       "ReplaySavedReactAcknowledgement",
@@ -381,7 +413,11 @@ async function testNewWindowAdmissionWaitsForItsReactAcknowledgement(): Promise<
       "hub-v2 update completes after primary ack",
     );
     if (updateError !== null) throw updateError;
-    assertEquals(updateStatus, "succeeded");
+    assertEquals(
+      updateStatus,
+      "succeeded",
+      "replay completed " + JSON.stringify(timings),
+    );
     assertEquals(session.host.diagnostics.lastOutcome?.status, "succeeded");
     assertEquals(secondV2Blocked.protocol.ackBlocked, true);
     const secondStillBlocked = await readHubDomProbe(secondTab);
@@ -422,6 +458,8 @@ async function testNewWindowAdmissionWaitsForItsReactAcknowledgement(): Promise<
           0 && registry.diagnosticsForTests.pendingAcknowledgements === 0,
       "second window admission completes after its genuine React ack",
     );
+    mark("admitted");
+    console.info("[M1HubWindowAdmission] " + JSON.stringify(timings));
     const finalPrimaryProbe = await readHubDomProbe(primaryTab);
     const finalSecondProbe = await readHubDomProbe(secondTab);
     assert(isHubVersionRendered(finalPrimaryProbe, "hub-v2"));
@@ -451,7 +489,7 @@ async function testNewWindowAdmissionWaitsForItsReactAcknowledgement(): Promise<
       if (session) {
         try {
           const report = await session.shutdownForRestartForTests();
-          assertEquals(report.timedOut, false);
+          assertEquals(report.timedOut, false, "admission shutdown completed");
           assertEquals(report.errors.length, 0);
         } finally {
           await session.cleanup();
@@ -479,7 +517,13 @@ async function testNewWindowAdmissionWaitsForItsReactAcknowledgement(): Promise<
               ChromeUtils.unregisterWindowActor(HUB_DOM_PROBE_ACTOR);
             }
           } finally {
-            if (primaryWindow) assertEquals(primaryWindow.closed, false);
+            if (primaryWindow) {
+              assertEquals(
+                primaryWindow.closed,
+                false,
+                "primary window survived admission",
+              );
+            }
             if (updatePromise) await updatePromise.catch(() => {});
             await waitForCondition(
               () => {
