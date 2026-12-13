@@ -1243,7 +1243,9 @@ export class M0FeatureHost {
     // Only the built-in, verified policy uses the dedicated process trial.
     this.#isolateFindbar = !this.#signedExecution &&
       (import.meta.env.MODE === "dev" || import.meta.env.MODE === "test") &&
-      root === FINDBAR_POLICY.root &&
+      // Test roots exercise the same exact catalog and process gate while
+      // allowing a crash at a durable write without touching startup state.
+      (root === FINDBAR_POLICY.root || testWritesEnabled) &&
       definitionFingerprint === FINDBAR_POLICY.fingerprint &&
       Services.prefs.getBoolPref("nora.dev.findbar_placement_process", false);
     this.#identityCatalog = adapters?.identityCatalog ??

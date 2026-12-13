@@ -19,7 +19,7 @@ import {
 // Stop inside the post-write hook. The driver verifies the durable state
 // independently and kills the owned process tree without releasing the hook.
 const observe = `
-const { boot, launchId, nonce, pid, profile, root, buildID2, v1, v2 } = arguments[0];
+const { boot, launchId, nonce, pid, profile, root, buildID2, v1, v2, isolated } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 function check(ok, label) {
@@ -45,6 +45,25 @@ function check(ok, label) {
   const { createFeatureHostForTests, m0PayloadEvaluationsForTests } =
     ChromeUtils.importESModule(base + "feature-host/FeatureHost.sys.mjs");
   check(definition.fixtures.v1.digest === v1 && definition.fixtures.v2.digest === v2, "catalog matches source bytes");
+  const children = [];
+  async function verifyProcess(version) {
+    if (!isolated) return;
+    const owned = ChromeUtils.getAllDOMProcesses().filter(p =>
+      p.canSend && p.remoteType?.startsWith("webIsolated=https://fh-"));
+    if (version === null) {
+      check(!owned.length, "no live policy process");
+      return;
+    }
+    const live = [];
+    for (const p of owned) {
+      let health;
+      try { health = await p.getActor("NRFindbarProcess").sendQuery("Health"); } catch { continue; }
+      live.push({pid:p.osPid, childID:p.childID, health});
+    }
+    check(live.length === 1 && live[0].pid > 0 && live[0].pid !== pid &&
+      live[0].health === version, "single responsive " + version + " child");
+    children.push(live[0]);
+  }
   const txId = "uv09-update";
   const values = [];
   observeFindbarPlacement(win, value => values.push(value));
@@ -52,7 +71,7 @@ function check(ok, label) {
   const start = m0PayloadEvaluationsForTests();
   const evaluations = () => m0PayloadEvaluationsForTests() - start;
   const result = snapshot => ({
-    nonce, launchId, checks, snapshot, values, evaluations: evaluations(), runtime: Services.appinfo.version,
+    nonce, launchId, checks, snapshot, values, isolated, children, evaluations: evaluations(), runtime: Services.appinfo.version,
   });
   const commit = boot === "commit";
   const interrupt = boot === "interrupt";
@@ -65,6 +84,7 @@ function check(ok, label) {
       if (outcome?.txId !== txId || outcome.status !== "committed_pending_publish") return;
       if ((commit && snapshot.pending === null) ||
           (interrupt && snapshot.pending?.phase === "CANDIDATE_READY")) {
+        await verifyProcess("v2");
         finish(result(snapshot));
         await new Promise(() => {});
       }
@@ -74,6 +94,7 @@ function check(ok, label) {
   if (commit) {
     check(initial.selectedVersion === "v1" && initial.selectedDigest === v1 &&
       initial.selectedHealth === "verified" && observed(null, "top"), "v1 active before update");
+    await verifyProcess("v1");
     await host.update(txId, initial.stateRevision, "v2");
     throw new Error("missed committed_pending_publish");
   }
@@ -87,17 +108,21 @@ function check(ok, label) {
       outcome.txId === txId && outcome.status === "succeeded", "committed selection finalized");
     check(observed(null, "browser-default") && host.windowIdsForTests.length === 1 &&
       host.evaluationCountForTests === 1, "one new generation and one publication");
+    await verifyProcess("v2");
     const beforeReplay = writes;
     const replay = await host.update(txId, outcome.request.expectedRevision, "v2");
     check(replay.status === "succeeded" && replay.selectedVersion === "v2" &&
       writes === beforeReplay && observed(null, "browser-default") && evaluations() === 1,
       "duplicate request returns success without a write, evaluation or registration");
+    await verifyProcess("v2");
+    if (isolated) check(children[0].childID === children[1].childID, "replay retains the same process");
     const disabled = await host.disable("uv09-disable", initial.stateRevision);
     check(disabled.status === "succeeded" && host.recoveryStatus === "disabled" &&
       observed(null, "browser-default", null) && host.windowIdsForTests.length === 0 &&
       host.runningScopeDiagnosticsForTests.resources === 0, "one removal and no active owner");
     return { ...result(host.diagnostics), published: initial };
   }
+  await verifyProcess(null);
   check(host.evaluationCountForTests === 0 && observed(null) &&
     !host.runningLifecycleForTests && host.windowIdsForTests.length === 0, "no evaluation or transient registration");
   if (boot === "disabled") {
@@ -126,6 +151,7 @@ async function fixtureDigest(version: string) {
 async function run() {
   assertProcessRecoveryPlatform(Deno.build.os);
   const nonce = crypto.randomUUID();
+  const isolated = Deno.args.includes("--isolated");
   const dir = join(PROJECT_ROOT, "_dist", "feature-republish-" + nonce);
   await Deno.mkdir(dir, { mode: 0o700 });
   const port = reservePort();
@@ -151,6 +177,13 @@ async function run() {
     ) {
       const profile = join(dir, "profile-" + sequence[1]);
       await writePrivateProfile(profile, port, server);
+      if (isolated) {
+        await Deno.writeTextFile(
+          join(profile, "user.js"),
+          '\nuser_pref("nora.dev.findbar_placement_process",true);\n',
+          { append: true },
+        );
+      }
       const root = join(
         profile,
         "floorp-hotfix-m0-tests",
@@ -187,6 +220,7 @@ async function run() {
               script: observe,
               args: [{
                 boot,
+                isolated,
                 launchId,
                 nonce,
                 pid,
