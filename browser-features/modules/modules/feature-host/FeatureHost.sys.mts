@@ -4210,13 +4210,16 @@ export class M0FeatureHost {
       // Publication synchronously notifies chrome. Acquire cleanup capacity
       // first so a rejected owner is never observable, even transiently.
       let release: WindowPolicyLease | undefined;
-      scope.register(() => {
+      const cleanup = () => {
         if (!release) return;
-        if (placement.published.get(entry.window) === release) {
+        const lease = release;
+        release = undefined;
+        if (placement.published.get(entry.window) === lease) {
           placement.published.delete(entry.window);
         }
-        release();
-      });
+        lease();
+      };
+      scope.register(cleanup);
       release = placement.publish(entry.window);
       // An observer can close the window or retire this generation.
       if (
@@ -4224,7 +4227,7 @@ export class M0FeatureHost {
         this.#publishedToken !== token ||
         this.#windows.get(entry.id) !== entry.window || entry.window.closed
       ) {
-        release();
+        cleanup();
         return;
       }
       placement.published.set(entry.window, release);
