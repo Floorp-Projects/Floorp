@@ -1907,9 +1907,25 @@ export class M0FeatureHost {
     );
   }
 
-  // These exact built-in catalogs only register a window-local enum. Core
-  // owns publication and disposal. A feature ID alone is not proof that a
-  // signed, custom or stateful implementation can repeat activation safely.
+  // A menu needs the manual Core adapter and acknowledged publication,
+  // not just an isolated process. Reconcile only a committed update to a
+  // pinned descriptor. Never replay the user's command or a first install.
+  #canReconcileSignedMenu(record: M0Record) {
+    if (
+      !FEATURE_HOST_TEST_BUILD || !this.#signedExecution ||
+      this.#isolatedPolicy !== HUB_PANEL_MENU_FEATURE_ID ||
+      record.attempt?.request.op !== "update" ||
+      this.#appMenuRegistry !== getSharedAppMenuRegistry() ||
+      !m0IsolatedPolicyForTests(HUB_PANEL_MENU_FEATURE_ID)
+    ) return false;
+    const { hubPanelMenuStartupSelectionForTests } = ChromeUtils.importESModule(
+      "resource://noraneko/modules/feature-host/HubPanelMenuBootstrap.sys.mjs",
+    ) as typeof import("./HubPanelMenuBootstrap.sys.mts");
+    return hubPanelMenuStartupSelectionForTests() === "manual";
+  }
+
+  // A feature ID alone is not proof that a signed, custom or stateful
+  // implementation can repeat activation safely.
   async #committedWindowPolicy(
     record: M0Record,
   ): Promise<M0FixtureValue | null> {
@@ -1917,12 +1933,11 @@ export class M0FeatureHost {
     // Signed recovery is restricted to the dedicated catalog-only path.
     // Its provider rechecks the exact envelope, current policy and child pin
     // on each load, including the load before fencing this single retry.
-    // A menu publishes to acknowledged adapters. It cannot inherit the
-    // retry contract of synchronous per-window placement leases.
     const replayable = this.#signedExecution
-      ? BUILT_IN_WINDOW_POLICIES.some((policy) =>
-        policy.authored.featureId === this.#isolatedPolicy
-      )
+      ? this.#canReconcileSignedMenu(record) ||
+        BUILT_IN_WINDOW_POLICIES.some((policy) =>
+          policy.authored.featureId === this.#isolatedPolicy
+        )
       : BUILT_IN_WINDOW_POLICIES.some((policy) =>
         policy.fingerprint === this.#definitionFingerprint
       );
