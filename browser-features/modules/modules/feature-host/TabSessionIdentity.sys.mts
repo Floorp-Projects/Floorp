@@ -29,6 +29,9 @@ export function createTabSessionIdentityForTests(nonce: string) {
   );
   const key = TAB_SESSION_IDENTITY_TEST_KEY;
   let assigned = new WeakMap<XULElement, string>();
+  // A duplication notification is one-shot. If the metadata cannot be
+  // read or the new ID cannot be written, retry even after the source closes.
+  const needsRekey = new WeakMap<XULElement, string | null>();
 
   // getCustomTabValue alone conflates missing and empty. On this Runtime
   // getInternalObjectState(tab) returns its custom values without collecting
@@ -75,29 +78,46 @@ export function createTabSessionIdentityForTests(nonce: string) {
   ): void {
     assertSyntheticProfile(nonce);
     const duplicates = new Set(copies);
+    const next = new WeakMap<XULElement, string>();
     const entries = new Map<XULElement, string | null>();
     const owners = new Map<string, XULElement>();
     for (const win of orderedWindows) {
       if (win.closed || PrivateBrowsingUtils.isWindowPrivate(win)) continue;
       for (const tab of win.gBrowser.tabs) {
         if (!eligible(tab) || entries.has(tab)) continue;
+        const known = assigned.get(tab);
+        if (duplicates.has(tab) && !known && !needsRekey.has(tab)) {
+          needsRekey.set(tab, null);
+        }
         const id = read(tab);
-        if (id === undefined) continue;
+        if (id === undefined) {
+          // Never expose an unavailable value. Still reserve the identity
+          // of a live owner against duplicates in other windows.
+          if (known) {
+            owners.set(known, tab);
+            next.set(tab, known);
+          }
+          continue;
+        }
+        // The write may have succeeded despite a failed read-back, or the
+        // record may have been repaired independently. Never rewrite a new ID.
+        const pending = needsRekey.get(tab);
+        if (pending && pending !== id) needsRekey.delete(tab);
         entries.set(tab, id);
         if (
-          id && (assigned.get(tab) === id ||
-            (!duplicates.has(tab) && !owners.has(id)))
+          id && !needsRekey.has(tab) && (known === id || !owners.has(id))
         ) {
           owners.set(id, tab);
         }
       }
     }
-    const next = new WeakMap<XULElement, string>();
     for (const [tab, prior] of entries) {
       if (prior && owners.get(prior) === tab) {
         next.set(tab, prior);
         continue;
       }
+      // Remember implicit conflicts as well as reported copies.
+      if (prior) needsRekey.set(tab, prior);
       try {
         const id = Services.uuid.generateUUID().toString().slice(1, -1);
         if (
@@ -108,6 +128,7 @@ export function createTabSessionIdentityForTests(nonce: string) {
         if (read(tab) === id) {
           owners.set(id, tab);
           next.set(tab, id);
+          needsRekey.delete(tab);
         }
       } catch {
         // Setting a custom value schedules a save. Only an actual restart

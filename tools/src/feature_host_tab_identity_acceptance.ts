@@ -51,6 +51,8 @@ const until = async (predicate, label) => {
   await ss.promiseInitialized;
   await ss.promiseAllWindowsRestored;
   const {reconcile, lookup} = createTabSessionIdentityForTests(nonce);
+  const {openTabSession} = ChromeUtils.importESModule(
+    base+"feature-host/TabSession.sys.mjs");
   const seed = boot === "seed";
   if (seed) {
     const second = first.OpenBrowserWindow();
@@ -132,6 +134,27 @@ const until = async (predicate, label) => {
     check(reopened !== copy && lookup(reopened) === copiedId && lookup(source) === prior &&
       lookup(later) === laterId,
       "undo close keeps the unclaimed ID on a new live tab");
+    // Gecko returns the new tab before restoring its custom values. Arm a
+    // one-shot listener synchronously, then close the source without flushing.
+    const rapid = ss.duplicateTab(b,reopened,0,true,{inBackground:true});
+    let notification = false;
+    rapid.addEventListener("SSTabRestoring",()=>{
+      notification = label(rapid)==="copy" && raw(rapid)==="v1:"+copiedId;
+      if (notification) reconcile(normal,[rapid]);
+    },{once:true});
+    const priorCount = ss.getClosedTabCountForWindow(a);
+    a.gBrowser.removeTab(reopened,{animate:false});
+    await until(()=>notification && lookup(rapid) && ss.getClosedTabCountForWindow(a)>priorCount,
+      "real tab restore event and immediate source close");
+    const rapidId = lookup(rapid);
+    check(rapidId!==copiedId && !lookup(reopened), "duplicate rekeyed at native restoration after source closure");
+    const undone = ss.undoCloseTab(a,0,a);
+    await until(()=>label(undone)==="copy","second undo close");
+    reconcile(normal);
+    check(lookup(undone)===copiedId && lookup(rapid)===rapidId,
+      "undo recovers source identity without changing the live duplicate");
+    b.gBrowser.removeTab(rapid,{animate:false});
+    await until(()=>!tabs(b).includes(rapid), "rapid copy cleanup");
     b.gBrowser.removeTab(later, {animate:false});
     await until(() => !tabs(b).includes(later), "second copy cleanup");
   } else {
@@ -157,6 +180,37 @@ const until = async (predicate, label) => {
   check(raw(tabs(b)[1]) === unsupported && lookup(tabs(b)[1]) === null,
     "unsupported metadata retained verbatim and unassigned");
   check(!ss.getBrowserState().includes("private-" + nonce), "no private marker in normal session");
+  // Bind the real observation snapshot to Core's map. A later admission
+  // keeps the persistent IDs and issues fresh, generation-local handles.
+  for (const win of normal) {
+    const uuid = ()=>Services.uuid.generateUUID().toString();
+    let previous;
+    for (const generation of [1,2]) {
+      const owner = {featureId:"workspaces",epoch:uuid(),generation};
+      const control = new win.AbortController();
+      const session = await openTabSession(win,owner,{
+        eligible:()=>!PrivateBrowsingUtils.isWindowPrivate(win),uuid,
+        signal:control.signal,now:()=>win.performance.now(),lookup,
+      });
+      try {
+        const view = session.observe();
+        check(view.tabs.length===tabs(win).length && view.tabs.every((row,i)=>
+          row.persistentId===lookup(tabs(win)[i]) && row.ref!==row.persistentId &&
+          (!previous || (previous.tabs[i].ref!==row.ref && previous.tabs[i].persistentId===row.persistentId))),
+          rank(win)+" generation "+generation+" binds stable IDs to new opaque references");
+        if (previous) {
+          let error;
+          try { session.apply(previous.cursor,[],[]); } catch (e) { error=e.message; }
+          check(error==="RESYNC_REQUIRED" && session.current && previous.epoch!==view.epoch,
+            rank(win)+" prior generation cannot reuse its cursor");
+        }
+        previous = view;
+      } finally {
+        control.abort();
+        check(!session.current,rank(win)+" generation "+generation+" revoked");
+      }
+    }
+  }
   const stable = JSON.stringify(snapshot());
   reconcile([...normal].reverse());
   check(JSON.stringify(snapshot()) === stable, "later window enumeration does not reshuffle IDs");

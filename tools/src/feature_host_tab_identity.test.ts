@@ -201,3 +201,80 @@ Deno.test("an explicit duplicate cannot claim a closed source's ID before undo",
     f.close();
   }
 });
+
+Deno.test("an interrupted copy rekey keeps the original ID reserved for undo", async () => {
+  for (const failure of ["readFails", "writeFails"] as const) {
+    const f = await fixture();
+    try {
+      const { reconcile, lookup } = f.create();
+      const win = f.win();
+      const source = f.tab(win);
+      reconcile([win]);
+      const original = lookup(source);
+      const copy = f.tab(win, source.values[f.key]);
+      source.isConnected = false;
+      copy[failure] = true;
+      reconcile([win], [copy]);
+      assertEquals(lookup(copy), null);
+      assertEquals(copy.values[f.key], "v1:" + original);
+      copy[failure] = false;
+      // A later reconciliation has no duplicate notification to replay.
+      reconcile([win]);
+      const remapped = lookup(copy);
+      assert(
+        remapped && remapped !== original,
+        "retry must assign the copy a new ID",
+      );
+      const reopened = f.tab(win, source.values[f.key]);
+      reconcile([win]);
+      assertEquals(lookup(reopened), original);
+      assertEquals(lookup(copy), remapped);
+      assertEquals(f.writes.length, 2);
+    } finally {
+      f.close();
+    }
+  }
+});
+
+Deno.test("a temporarily unreadable owner does not lose its ID to an earlier window", async () => {
+  const f = await fixture();
+  try {
+    const { reconcile, lookup } = f.create();
+    const a = f.win(), b = f.win();
+    const source = f.tab(b);
+    reconcile([a, b]);
+    const id = lookup(source);
+    const copy = f.tab(a, source.values[f.key]);
+    source.readFails = true;
+    reconcile([a, b]);
+    assertEquals(lookup(source), null);
+    assert(lookup(copy) && lookup(copy) !== id);
+    source.readFails = false;
+    reconcile([a, b]);
+    assertEquals(lookup(source), id);
+    assertEquals(f.writes.filter((t) => t === source).length, 1);
+  } finally {
+    f.close();
+  }
+});
+
+Deno.test("a failed rekey retry never overwrites a later independent repair", async () => {
+  const f = await fixture();
+  try {
+    const { reconcile, lookup } = f.create();
+    const win = f.win();
+    const source = f.tab(win);
+    reconcile([win]);
+    const copy = f.tab(win, source.values[f.key]);
+    copy.writeFails = true;
+    reconcile([win], [copy]);
+    const repair = crypto.randomUUID();
+    copy.values[f.key] = "v1:" + repair;
+    copy.writeFails = false;
+    reconcile([win]);
+    assertEquals(lookup(copy), repair);
+    assertEquals(f.writes.length, 1);
+  } finally {
+    f.close();
+  }
+});
