@@ -83,13 +83,15 @@ import {
   M0ModuleHost,
 } from "./M0ModuleHost.sys.mts";
 
+import type { WindowPolicyLease } from "./WindowPlacementRegistry.types.ts";
+
 const M0_FEATURE_ID = "experimental-local-sample";
 const HOST_BUILD_ID = "m0-schema-2";
 
 function windowPlacementCapability<P extends string>(
   name: string,
   isPlacement: (value: unknown) => value is P,
-  publish: (window: Window, placement: P) => () => void,
+  publish: (window: Window, placement: P) => WindowPolicyLease,
   field: "placement" | "visibility" | "mode" = "placement",
 ) {
   return {
@@ -1190,8 +1192,8 @@ export class M0FeatureHost {
   readonly #hubWaitControllers = new Set<AbortController>();
   readonly #markerKeys = new Set<string>();
   readonly #windowPlacements = new WeakMap<M0ModuleHost, {
-    publish: (window: Window) => () => void;
-    published: WeakSet<Window>;
+    publish: (window: Window) => WindowPolicyLease;
+    published: WeakMap<Window, WindowPolicyLease>;
   }>();
   readonly #testWritesEnabled: boolean;
   #windowObserverInstalled = false;
@@ -1954,6 +1956,38 @@ export class M0FeatureHost {
     if (this.#closed) return "stopped";
     if (!this.#record.desiredEnabled) return "disabled";
     return this.#running && this.#publishedToken ? "active" : "starting";
+  }
+
+  // A Core-only, transient comparison of window effects. Never hand out a
+  // journal operation, access to a replacement generation, or an activation
+  // path for an inactive, signed or stateful feature.
+  windowPolicyTrial(window: Window) {
+    const runtime = this.#running;
+    const token = this.#publishedToken;
+    const version = this.#record.selectedVersion;
+    if (
+      !runtime || !token || !version || this.#signedExecution ||
+      !BUILT_IN_WINDOW_POLICIES.some((policy) =>
+        policy.fingerprint === this.#definitionFingerprint
+      )
+    ) return;
+    const placements = this.#windowPlacements.get(runtime)?.published;
+    const lease = placements?.get(window);
+    if (!lease) return;
+    const current = () =>
+      this.#publishedToken === token &&
+      this.#isCurrentGeneration(runtime, token) &&
+      placements?.get(window) === lease && this.recoveryStatus === "active" &&
+      isEligibleFeatureWindow(window);
+    if (!current()) return;
+    return {
+      version,
+      current,
+      include: (enabled: boolean) => {
+        if (!current()) throw new Error("window policy changed");
+        lease.include(enabled);
+      },
+    };
   }
 
   get diagnostics(): Readonly<M0Record> {
@@ -3925,7 +3959,7 @@ export class M0FeatureHost {
           placement.published.delete(entry.window);
           release();
         });
-        placement.published.add(entry.window);
+        placement.published.set(entry.window, release);
       } catch (error) {
         release();
         throw error;
@@ -4124,7 +4158,7 @@ export class M0FeatureHost {
         publish: placementCapability.publisher(
           request[placementCapability.field],
         ),
-        published: new WeakSet(),
+        published: new WeakMap(),
       });
       return JSON.stringify({ ok: true });
     }

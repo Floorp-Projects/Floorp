@@ -4,6 +4,7 @@ export type Listener<P extends string> = (value: P | null) => void;
 
 export interface WindowPlacement<P extends string> {
   value: P | null;
+  muted: boolean;
   notifying: boolean;
   listeners: Set<Listener<P>>;
 }
@@ -11,4 +12,10 @@ export interface WindowPlacement<P extends string> {
 export interface PlacementState<P extends string> {
   readonly enabled: boolean;
   readonly windows: WeakMap<Window, WindowPlacement<P>>;
+}
+
+// The original publication owns the slot even while its effect is hidden.
+export interface WindowPolicyLease {
+  (): void;
+  include(enabled: boolean): void;
 }

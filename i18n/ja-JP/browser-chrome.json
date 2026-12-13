@@ -1,6 +1,14 @@
 {
   "featureRecovery": {
     "title": "FeatureHost の復旧",
+    "compare": "このウィンドウで機能の組み合わせを試す",
+    "scope": "表示への効果を切り替えて結果を記録します",
+    "yes": "再現した",
+    "no": "再現しなかった",
+    "unknown": "判定できない",
+    "none": "すべてオフ",
+    "restore": "表示を元に戻して記録を消去",
+    "changed": "機能の変更か適用失敗のため、切り分けを終了しました。現在の状態を確認してください。",
     "diagnostics": "ローカルの診断情報を確認…",
     "previewTitle": "FeatureHost の診断情報",
     "previewHint": "コピーする前に内容を確認してください。Floorp がこの情報を外部に送信することはありません。",

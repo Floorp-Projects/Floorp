@@ -129,6 +129,108 @@ function previewDiagnostics(
   }
 }
 
+// Compare only effects already published in this normal window. Holding the
+// lease reserves the slot. No test toggles install packages or persist intent.
+function policyComparison(
+  win: RecoveryWindow,
+  popup: Element,
+  strings: typeof en.featureRecovery,
+) {
+  const doc = win.document;
+  let subjects: ReturnType<typeof featureRecovery.windowPolicies> = [];
+  const observations: string[] = [];
+  let interrupted = false;
+  const current = () =>
+    win.document === doc && normalWindow(win) &&
+    subjects.every(({ lease }) => lease.current());
+
+  function end() {
+    const previous = subjects;
+    subjects = [];
+    observations.length = 0;
+    for (const { lease } of previous) {
+      try {
+        if (lease.current()) lease.include(true);
+      } catch {
+        interrupted = true;
+      }
+    }
+  }
+  win.addEventListener("unload", end, { once: true });
+
+  function row(id: string, label: string, action?: () => void) {
+    const item = doc.createXULElement("menuitem");
+    item.id = MENU_ID + "-trial-" + id;
+    item.setAttribute("label", label);
+    if (action) {
+      item.addEventListener("command", () => {
+        if (!item.isConnected || win.document !== doc) return;
+        try {
+          if (!current()) throw new Error("policies changed");
+          action();
+        } catch {
+          interrupted = true;
+          end();
+        }
+      });
+    } else item.setAttribute("disabled", "true");
+    popup.appendChild(item);
+    return item;
+  }
+
+  function render() {
+    try {
+      if (subjects.length && !current()) {
+        interrupted = true;
+        end();
+      }
+      if (interrupted) row("interrupted", strings.changed);
+      if (!subjects.length) {
+        if (featureRecovery.windowPolicies(win).length < 2) return;
+        row("start", strings.compare, () => {
+          const available = featureRecovery.windowPolicies(win);
+          if (available.length < 2) throw new Error("policies changed");
+          interrupted = false;
+          subjects = available;
+        });
+        return;
+      }
+      popup.appendChild(doc.createXULElement("menuseparator"));
+      row("hint", strings.scope);
+      for (const subject of subjects) {
+        const item = row(
+          subject.id,
+          subject.id + " " + subject.lease.version,
+          () => {
+            subject.lease.include(!subject.included);
+            subject.included = !subject.included;
+          },
+        );
+        item.setAttribute("type", "checkbox");
+        item.setAttribute("autocheck", "false");
+        item.setAttribute("checked", String(subject.included));
+      }
+      for (const answer of ["yes", "no", "unknown"] as const) {
+        row(answer, strings[answer], () => {
+          const enabled = subjects.filter((item) => item.included)
+            .map(({ id, lease }) => id + " " + lease.version);
+          if (observations.length === 12) observations.shift();
+          observations.push(
+            strings[answer] + " — " + (enabled.join(", ") || strings.none),
+          );
+        });
+      }
+      row("end", strings.restore, end);
+      observations.forEach((label, index) => row("result-" + index, label));
+    } catch {
+      interrupted = true;
+      end();
+      // An unavailable host cannot prevent normal recovery commands.
+    }
+  }
+  return { render, end };
+}
+
 function attach(win: RecoveryWindow) {
   if (!normalWindow(win)) return;
   const doc = win.document;
@@ -143,6 +245,7 @@ function attach(win: RecoveryWindow) {
   const popup = doc.createXULElement("menupopup");
   menu.appendChild(popup);
   tools.appendChild(menu);
+  const comparison = policyComparison(win, popup, strings);
 
   // Read the Core snapshot on each open. No wait for UI extensions, settings
   // pages or host readiness. Windows never share DOM nodes or listeners.
@@ -200,6 +303,7 @@ function attach(win: RecoveryWindow) {
       if (status === "active") {
         item.addEventListener("command", () => {
           item.setAttribute("disabled", "true");
+          comparison.end();
           void featureRecovery.disable(id).catch(() => {
             if (!win.closed) {
               Services.prompt.alert(
@@ -215,6 +319,7 @@ function attach(win: RecoveryWindow) {
       }
       popup.appendChild(item);
     }
+    comparison.render();
   });
 }
 

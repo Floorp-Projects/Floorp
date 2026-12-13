@@ -6,6 +6,7 @@ import type {
   Listener,
   PlacementState,
   WindowPlacement,
+  WindowPolicyLease,
 } from "./WindowPlacementRegistry.types.ts";
 
 function readExperimentEnabled(pref: string): boolean {
@@ -23,7 +24,7 @@ function notify<P extends string>(entry: WindowPlacement<P>): unknown[] {
   for (const listener of Array.from(entry.listeners)) {
     if (!entry.listeners.has(listener)) continue;
     try {
-      listener(entry.value);
+      listener(entry.muted ? null : entry.value);
     } catch (error) {
       errors.push(error);
     }
@@ -54,7 +55,12 @@ export function createWindowPlacementRegistry<const P extends string>(
   function windowPlacement(window: Window): WindowPlacement<P> {
     let entry = state.windows.get(window);
     if (!entry) {
-      entry = { value: null, notifying: false, listeners: new Set() };
+      entry = {
+        value: null,
+        muted: false,
+        notifying: false,
+        listeners: new Set(),
+      };
       state.windows.set(window, entry);
     }
     return entry;
@@ -66,7 +72,7 @@ export function createWindowPlacementRegistry<const P extends string>(
 
   // Explicit test hosts also use this registry. Opt-in is applied at startup
   // and by the chrome subscriber, independently of publication.
-  function publish(window: Window, placement: P): () => void {
+  function publish(window: Window, placement: P): WindowPolicyLease {
     if (!isEligibleFeatureWindow(window)) {
       throw new Error(`ineligible ${name} window`);
     }
@@ -91,9 +97,10 @@ export function createWindowPlacementRegistry<const P extends string>(
       entry.notifying = false;
     }
     let released = false;
-    return () => {
+    const release = () => {
       if (released) return;
       released = true;
+      entry.muted = false;
       entry.notifying = true;
       entry.value = null;
       try {
@@ -105,6 +112,24 @@ export function createWindowPlacementRegistry<const P extends string>(
         entry.notifying = false;
       }
     };
+    return Object.assign(release, {
+      include(enabled: boolean) {
+        if (released || entry.notifying || !isEligibleFeatureWindow(window)) {
+          throw new Error("stale window policy");
+        }
+        if (entry.muted === !enabled) return;
+        entry.notifying = true;
+        entry.muted = !enabled;
+        try {
+          const errors = notify(entry);
+          if (errors.length) {
+            throw new AggregateError(errors, "policy preview failed");
+          }
+        } finally {
+          entry.notifying = false;
+        }
+      },
+    });
   }
 
   function observe(window: Window, callback: Listener<P>): () => void {
@@ -117,7 +142,7 @@ export function createWindowPlacementRegistry<const P extends string>(
     const listener: Listener<P> = (value) => callback(value);
     entry.listeners.add(listener);
     try {
-      listener(entry.value);
+      listener(entry.muted ? null : entry.value);
     } catch (error) {
       entry.listeners.delete(listener);
       throw error;

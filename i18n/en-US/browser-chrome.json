@@ -1,6 +1,14 @@
 {
   "featureRecovery": {
     "title": "FeatureHost recovery",
+    "compare": "Compare window policies…",
+    "scope": "Toggle effects in this window, then record the outcome",
+    "yes": "Reproduced",
+    "no": "Did not reproduce",
+    "unknown": "Inconclusive",
+    "none": "No effects",
+    "restore": "Restore effects and clear observations",
+    "changed": "Policies changed or could not be applied. Check the current state.",
     "diagnostics": "Preview local diagnostics…",
     "previewTitle": "FeatureHost diagnostics",
     "previewHint": "Review this snapshot before copying it. Floorp does not send it anywhere.",

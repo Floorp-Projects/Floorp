@@ -229,6 +229,38 @@ async function until(predicate, label) {
   if (prepare) {
     await until(() => backStatus() === "active" && normal.every(w => backPolicy(w) === "user-setting"),
       "Back policy visible in both windows");
+    const beforeTrial = JSON.stringify(recovery.diagnostics());
+    const other = normal.find(w => w !== first);
+    function trialCommand(id) {
+      toggle();
+      const button = first.document.getElementById(menuId + "-trial-" + id);
+      check(button && !button.disabled, "trial command available " + id);
+      button.doCommand();
+      check(placement(other) === "top" && backPolicy(other) === "user-setting", "other window unaffected by " + id);
+      return button;
+    }
+    trialCommand("start");
+    trialCommand("yes");
+    const stale = trialCommand(backId);
+    check(placement(first) === "top" && backPolicy(first) === null, "Findbar alone");
+    trialCommand("no");
+    stale.doCommand();
+    check(backPolicy(first) === null, "detached trial control cannot restore a policy");
+    trialCommand(backId);
+    trialCommand("findbar-placement");
+    check(placement(first) === null && backPolicy(first) === "user-setting", "Back alone");
+    trialCommand("no");
+    trialCommand("unknown");
+    toggle();
+    const results = first.document.querySelectorAll('[id^="floorp-feature-recovery-trial-result-"]');
+    const sets = Array.from(results, item => item.getAttribute("label"));
+    check(sets.length === 4 && sets[0].includes(backId) && sets[0].includes("findbar-placement") &&
+      sets[0].includes("v1") && sets[1].includes("findbar-placement") && !sets[1].includes(backId) &&
+      sets[2].includes(backId) && !sets[2].includes("findbar-placement") && sets[2] !== sets[3],
+      "reproduced, absent and unknown observations retain combinations and versions");
+    trialCommand("end");
+    check(placement(first) === "top" && backPolicy(first) === "user-setting" &&
+      JSON.stringify(recovery.diagnostics()) === beforeTrial, "initial effects restored without durable change");
     nativeProbe = await withStalledFeature(async () => {
       toggle();
       const disable = first.document.getElementById(menuId + "-" + backId);

@@ -33,6 +33,11 @@ interface ManagedHost {
     readonly lastOutcome?: { readonly status: string } | null;
     readonly blockedReason?: string | null;
   };
+  windowPolicyTrial?(window: Window): {
+    readonly version: string;
+    current(): boolean;
+    include(enabled: boolean): void;
+  } | undefined;
   disable(txId: string, revision: number): Promise<{ status: string }>;
   shutdown(): Promise<{ errors: readonly string[]; timedOut: boolean }>;
 }
@@ -196,6 +201,16 @@ export const featureRecovery = Object.freeze({
       id,
       status: statusOf(entry),
     }));
+  },
+
+  windowPolicies(window: Window) {
+    return REPORT_IDS.flatMap((id) => {
+      const host = entries.get(id)?.host;
+      if (!host || host.recoveryStatus !== "active") return [];
+      const lease = host.windowPolicyTrial?.(window);
+      if (!lease || !["v1", "v2"].includes(lease.version)) return [];
+      return [{ id, lease, included: true }];
+    });
   },
 
   diagnostics() {
