@@ -1611,6 +1611,9 @@ export class M0FeatureHost {
     signedOptions?.onEngineCreated?.(host);
     const openingPromise = (async () => {
       try {
+        // The journal and initial package are part of opening, too. A
+        // slow read or write must not grant another full recovery budget.
+        host.#recoveryDeadline = host.#now() + RECOVERY_BUDGET_MS;
         if (testRoot && !reopenTestRoot && await IOUtils.exists(root)) {
           throw new Error("test root must be newly created");
         }
@@ -1665,14 +1668,9 @@ export class M0FeatureHost {
         } else if (signedOptions) {
           throw new Error("signed journal is missing");
         }
-        host.#recoveryDeadline = host.#now() + RECOVERY_BUDGET_MS;
-        try {
-          await host.#recover();
-          if (host.recoveryStatus === "quarantined") {
-            host.#restorePinnedMenu();
-          }
-        } finally {
-          host.#recoveryDeadline = null;
+        await host.#recover();
+        if (host.recoveryStatus === "quarantined") {
+          host.#restorePinnedMenu();
         }
         if (failAfterRecoveryForTests) {
           throw new Error("signed-test-recovery-completed");
@@ -1687,6 +1685,8 @@ export class M0FeatureHost {
           if (owners.get(root) === host) owners.delete(root);
         }
         throw error;
+      } finally {
+        host.#recoveryDeadline = null;
       }
     })();
     openingDefinitions.set(root, definitionFingerprint);
@@ -1760,6 +1760,10 @@ export class M0FeatureHost {
     const request = committed ? record.attempt!.request : pending?.request;
     if (committed || pending) {
       if (!txId || !request) throw new Error("invalid recovery origin");
+      if (this.#recoveryExpired()) {
+        await this.#quarantine(txId, request, "recovery-deadline");
+        return;
+      }
       if (committed && !pending) {
         const policy = await this.#committedWindowPolicy(record);
         if (policy) {
@@ -1885,6 +1889,10 @@ export class M0FeatureHost {
       normalizedInput: `startup_recovery:${recoveryEpoch}`,
     };
     const startupTxId = recoveryEpoch;
+    if (this.#recoveryExpired()) {
+      await this.#quarantine(startupTxId, startupRequest, "recovery-deadline");
+      return;
+    }
     const pendingRecovery: PendingTransaction = {
       op: "startup_recovery",
       txId: startupTxId,

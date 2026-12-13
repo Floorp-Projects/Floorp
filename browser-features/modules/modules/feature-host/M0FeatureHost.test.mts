@@ -2559,6 +2559,7 @@ export async function testStartupRecoveryBudget(): Promise<void> {
   assert(win && !win.closed, "normal browser window available");
   for (
     const boundary of [
+      "initial-selection",
       "PREPARED",
       "OLD_STOPPED",
       "CANDIDATE_READY",
@@ -2572,6 +2573,7 @@ export async function testStartupRecoveryBudget(): Promise<void> {
     const release = observeFindbarPlacement(win, (value) => shown.push(value));
     let now = 150;
     let passed = false;
+    let lateReservations = 0;
     try {
       first = await createFeatureHostForTests(
         definition,
@@ -2583,7 +2585,9 @@ export async function testStartupRecoveryBudget(): Promise<void> {
           recoveryNowForTests: () => now,
           afterDurableWriteForTests(record) {
             const phase = (record.pending as JsonRecord | null)?.phase ??
-              (record.lastOutcome as JsonRecord | null)?.status;
+              (record.lastOutcome as JsonRecord | null)?.status ??
+              "initial-selection";
+            if (passed && phase === "PREPARED") lateReservations++;
             if (phase === boundary) {
               now += 30_000;
               passed = true;
@@ -2606,6 +2610,7 @@ export async function testStartupRecoveryBudget(): Promise<void> {
         continue;
       }
       assert(passed, "observed boundary " + boundary);
+      assertEquals(lateReservations, 0, "no new reservation after expiry");
       assertEquals(
         host.recoveryStatus,
         "quarantined",
@@ -2623,7 +2628,9 @@ export async function testStartupRecoveryBudget(): Promise<void> {
       );
       assertEquals(
         host.evaluationCountForTests,
-        ["PREPARED", "OLD_STOPPED"].includes(boundary) ? 0 : 1,
+        ["initial-selection", "PREPARED", "OLD_STOPPED"].includes(boundary)
+          ? 0
+          : 1,
         "no evaluation after deadline",
       );
       assertEquals(
@@ -3764,7 +3771,11 @@ async function testNativeWindowAdmissionAndClose(): Promise<void> {
       "succeeded",
       "first window enables through the parent system module",
     );
-    const originalWindow = window;
+    // Packaged test modules run in an ESM global with no ambient window.
+    const originalWindow = BrowserWindowTracker.getTopWindow({
+      private: false,
+    }) as Window | null;
+    assert(originalWindow && !originalWindow.closed, "normal runner window");
     const originalId = host.windowIdForTests(originalWindow);
     assert(originalId !== null, "the runner window has a stable host ID");
 
