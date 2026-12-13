@@ -649,10 +649,11 @@ export class WorkspacesTabManager {
         }
       }
       // A cancelled close or a new tab must not be orphaned by deletion.
-      return this.ownsTabVisibility() && !globalThis.gBrowser.tabs.some((tab) =>
-        !tab.hasAttribute("closing") &&
-        this.getWorkspaceIdFromAttribute(tab) === workspaceId
-      );
+      return this.ownsTabVisibility() &&
+        !globalThis.gBrowser.tabs.some((tab) =>
+          !tab.hasAttribute("closing") &&
+          this.getWorkspaceIdFromAttribute(tab) === workspaceId
+        );
     } finally {
       this.suppressTabCloseHandling = false;
     }
@@ -867,35 +868,6 @@ export class WorkspacesTabManager {
   }
 
   /**
-   * Switch to another workspace tab.
-   * @param workspaceId The workspace id.
-   * @returns void
-   */
-  switchToAnotherWorkspaceTab(workspaceId: TWorkspaceID) {
-    const workspaceTabs = Array.from(
-      document?.querySelectorAll(
-        `[${WORKSPACE_TAB_ATTRIBUTION_ID}="${workspaceId}"]`,
-      ) ?? [],
-    ) as unknown as XULElement[];
-
-    if (!workspaceTabs?.length) {
-      try {
-        const tab = this.createTabForWorkspace(workspaceId);
-        this.moveTabToWorkspace(workspaceId, tab);
-        globalThis.gBrowser.selectedTab = tab;
-      } catch (e) {
-        console.error("Failed to create tab for workspace:", e);
-        const defaultWorkspaceId = this.dataManagerCtx.getDefaultWorkspaceID();
-        if (defaultWorkspaceId !== workspaceId) {
-          this.changeWorkspace(defaultWorkspaceId);
-        }
-      }
-    } else {
-      globalThis.gBrowser.selectedTab = workspaceTabs[0];
-    }
-  }
-
-  /**
    * Check if workspace has tabs.
    * @param workspaceId The workspace id.
    * @returns true if workspace has tabs.
@@ -927,53 +899,117 @@ export class WorkspacesTabManager {
     return true;
   }
 
-  /**
-   * Move tabs to workspace.
-   * @param workspaceId The workspace id.
-   */
-  moveTabToWorkspace(workspaceId: TWorkspaceID, tab: XULElement) {
-    const oldWorkspaceId = this.getWorkspaceIdFromAttribute(tab);
-    this.setWorkspaceIdToAttribute(tab, workspaceId);
-    if (oldWorkspaceId && oldWorkspaceId !== workspaceId) {
+  private moveMembers(
+    workspaceId: TWorkspaceID,
+    from: TWorkspaceID,
+    tabs: XULElement[],
+  ) {
+    const browser = globalThis.gBrowser;
+    const valid = () =>
+      this.ownsTabVisibility() &&
+      this.dataManagerCtx.isWorkspaceID(workspaceId);
+    if (from === workspaceId || !valid() || !tabs.length) return false;
+    const session = this.session;
+    let view;
+    try {
+      view = session?.observe();
+    } catch {
+      return false;
+    }
+    const observed = view;
+    const indices = new Map(browser.tabs.map((tab, index) => [tab, index]));
+    const canMove = (tab: XULElement) => {
+      const index = indices.get(tab);
+      if (
+        index === undefined || browser.tabs[index] !== tab ||
+        !tab.isConnected || tab.hasAttribute("closing") ||
+        ("closing" in tab && tab.closing) || !this.ownsTabVisibility(tab) ||
+        this.getWorkspaceIdFromAttribute(tab) !== from
+      ) return false;
+      if (!session) return true;
+      const row = observed?.tabs[index];
+      try {
+        return !!observed && !!row &&
+          row.membership?.replace(/[{}]/g, "") === from &&
+          session.canMoveMember(observed.cursor, index, row.ref);
+      } catch {
+        return false;
+      }
+    };
+    if (!tabs.every(canMove)) return false;
+
+    // Native selection implicitly shows a tab. Find an eligible replacement
+    // outside the entire move before modifying even the first membership.
+    const selected = browser.selectedTab;
+    const moving = new Set(tabs);
+    const replace = moving.has(selected);
+    let replacement: XULElement | undefined;
+    if (replace) {
+      const remaining = browser.tabs.filter((tab) =>
+        !moving.has(tab) && this.getWorkspaceIdFromAttribute(tab) === from
+      );
+      replacement = remaining.find(canMove);
+      if (remaining.length && !replacement) return false;
+    }
+
+    for (const tab of tabs) {
+      // A move event can synchronously retire the owner or close another tab.
+      if (!valid() || !canMove(tab)) return false;
+      this.setWorkspaceIdToAttribute(tab, workspaceId);
       globalThis.dispatchEvent(
         new CustomEvent(WORKSPACE_TAB_MOVED_EVENT, {
-          detail: { tab, fromWorkspaceId: oldWorkspaceId },
+          detail: { tab, fromWorkspaceId: from },
         }),
       );
     }
-
-    if (tab === globalThis.gBrowser.selectedTab && oldWorkspaceId) {
-      const oldWorkspaceTabs = Array.from(
-        document?.querySelectorAll(
-          `[${WORKSPACE_TAB_ATTRIBUTION_ID}="${oldWorkspaceId}"]`,
-        ) ?? [],
-      ) as unknown as XULElement[];
-
-      if (oldWorkspaceTabs && oldWorkspaceTabs.length > 0) {
-        this.switchToAnotherWorkspaceTab(oldWorkspaceId);
-      } else {
-        const defaultWorkspaceId = this.dataManagerCtx.getDefaultWorkspaceID();
-        this.changeWorkspace(defaultWorkspaceId);
-      }
+    if (!valid() || browser.selectedTab !== selected) return false;
+    if (!replace) return true;
+    if (replacement) {
+      if (!canMove(replacement)) return false;
+      browser.selectedTab = replacement;
+    } else {
+      this.changeWorkspace(this.dataManagerCtx.getDefaultWorkspaceID());
     }
+    return true;
   }
 
-  /**
-   * Move tabs to workspace from tab context menu.
-   * @param workspaceId The workspace id.
-   */
-  public moveTabsToWorkspaceFromTabContextMenu(workspaceId: TWorkspaceID) {
-    const reopenedTabs = globalThis.TabContextMenu.contextTab.multiselected
-      ? globalThis.gBrowser.selectedTabs
-      : [globalThis.TabContextMenu.contextTab];
+  moveTabToWorkspace(workspaceId: TWorkspaceID, tab: XULElement) {
+    if (!this.ownsTabVisibility(tab)) return;
+    const from = this.getWorkspaceIdFromAttribute(tab);
+    if (from) this.moveMembers(workspaceId, from, [tab]);
+  }
 
-    for (const tab of reopenedTabs) {
-      this.moveTabToWorkspace(workspaceId, tab);
-      if (tab === globalThis.gBrowser.selectedTab) {
-        this.switchToAnotherWorkspaceTab(workspaceId);
+  // A submenu can outlive both the context tab and its controller. Do not
+  // retain closed tabs through dormant menu nodes or retarget a stale command.
+  public captureTabContextMove() {
+    const context = globalThis.TabContextMenu.contextTab;
+    if (!context || !this.ownsTabVisibility(context)) return null;
+    const from = this.getWorkspaceIdFromAttribute(context);
+    if (!from) return null;
+    const target = new WeakRef(context);
+    const multi = context.multiselected;
+    const original = (multi ? globalThis.gBrowser.selectedTabs : [context])
+      .map((tab) => new WeakRef(tab));
+    let used = false;
+    return (workspaceId: TWorkspaceID) => {
+      if (used || !this.ownsTabVisibility()) return;
+      used = true;
+      const current = globalThis.TabContextMenu.contextTab;
+      if (
+        !current || current !== target.deref() ||
+        current.multiselected !== multi
+      ) return;
+      const tabs = multi ? [...globalThis.gBrowser.selectedTabs] : [current];
+      if (
+        !tabs.includes(current) || tabs.length !== original.length ||
+        !tabs.every((tab, i) => tab === original[i].deref())
+      ) return;
+      if (
+        this.moveMembers(workspaceId, from, tabs) && this.ownsTabVisibility()
+      ) {
+        this.updateTabsVisibility();
       }
-    }
-    this.updateTabsVisibility();
+    };
   }
 
   /**

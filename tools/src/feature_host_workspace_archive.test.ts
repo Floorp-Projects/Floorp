@@ -26,6 +26,7 @@ export function create(input) {
   const window = globalThis;
   const Ci = { nsIWebProgressListener: { LOCATION_CHANGE_ERROR_PAGE: 1 } };
   const WORKSPACE_TAB_ATTRIBUTION_ID = "floorpWorkspaceId";
+  const WORKSPACE_TAB_MOVED_EVENT = "move";
   const WORKSPACE_LAST_SHOW_ID = "floorpWorkspaceLastShowId";
   const workspaceConfigReady = () => true, workspaceDataReady = () => true;
   const zWorkspaceID = {decode: right => ({right})}, isRight = () => true;
@@ -175,6 +176,11 @@ function fixture() {
   };
   const owner = {
     gBrowser: browser,
+    TabContextMenu: { contextTab: tabs[0] },
+    dispatchEvent(event: Event) {
+      record(event.type);
+      return true;
+    },
     closed: false,
     isPrivate: false,
     gBrowserInit: { delayedStartupFinished: true },
@@ -271,6 +277,7 @@ function fixture() {
     changeWorkspace: () => record("select"),
   });
   return {
+    owner,
     lifetime,
     pending,
     contexts,
@@ -908,4 +915,118 @@ Deno.test("a menu decision never authorizes a later deletion across windows", as
   assert(service.hasExclusiveMembership(id));
   api.enumerationFailed = true;
   assert(!service.hasExclusiveMembership(id));
+});
+
+function moveFixture() {
+  const f = fixture();
+  const fixed = new Set<Tab>();
+  f.tabManager.dataManagerCtx.getSelectedWorkspaceID = () => id;
+  f.tabManager.session = {
+    canMoveMember: (_cursor: string, index: number) =>
+      !fixed.has(f.tabs[index]),
+    observe: () => ({
+      tabs: f.tabs.map((t) => ({
+        mutable: !fixed.has(t),
+        membership: t.getAttribute(membership),
+      })),
+    }),
+  };
+  return { ...f, fixed };
+}
+
+Deno.test("move rejects stale source, destination or fallback before the first mutation", () => {
+  for (
+    const fault of [
+      "retired",
+      "closed",
+      "detached",
+      "missing",
+      "fixed",
+      "other-owner",
+      "closing",
+      "control",
+    ]
+  ) {
+    const { tabs, tabManager, browser, data, api, events, fixed } =
+      moveFixture();
+    const [a, b] = tabs;
+    if (fault === "retired") api.active = false;
+    if (fault === "closed") a.isConnected = false;
+    if (fault === "detached") tabs.shift();
+    if (fault === "missing") data.delete(other);
+    if (fault === "fixed") fixed.add(a);
+    if (fault === "other-owner") fixed.add(b);
+    if (fault === "closing") Object.assign(b, { closing: true });
+    tabManager.moveTabToWorkspace(other, a);
+    const success = fault === "control";
+    assertEquals(a.getAttribute(membership), success ? other : id, fault);
+    assertEquals(events, success ? ["move"] : [], fault);
+    assert(browser.selectedTab === (success ? b : a), fault);
+  }
+});
+
+Deno.test("move commands bind context and multiselection and never retarget another tab", () => {
+  for (
+    const fault of [
+      "context",
+      "source",
+      "selected",
+      "deleted",
+      "retired",
+      "control",
+    ]
+  ) {
+    const { tabs, tabManager, browser, owner, data, api, events } =
+      moveFixture();
+    const c = tab(3);
+    tabs.push(c);
+    Object.assign(tabs[0], { multiselected: true });
+    const selectedTabs = tabs.slice(0, 2);
+    Object.assign(browser, { selectedTabs });
+    const move = tabManager.captureTabContextMove();
+    assert(move);
+    if (fault === "context") owner.TabContextMenu.contextTab = c;
+    if (fault === "source") tabs[1].setAttribute(membership, other);
+    if (fault === "selected") selectedTabs[1] = c;
+    if (fault === "deleted") data.delete(other);
+    if (fault === "retired") api.active = false;
+    move(other);
+    const success = fault === "control";
+    assertEquals(tabs.map((t) => t.getAttribute(membership)), [
+      success ? other : id,
+      success || fault === "source" ? other : id,
+      id,
+    ], fault);
+    assertEquals(events, success ? ["move", "move"] : [], fault);
+    assert(browser.selectedTab === (success ? c : tabs[0]), fault);
+  }
+});
+
+Deno.test("retirement inside the first move notification prevents further work", () => {
+  const { tabs, tabManager, browser, events, api } = moveFixture();
+  const c = tab(3);
+  tabs.push(c);
+  Object.assign(tabs[0], { multiselected: true });
+  Object.assign(browser, { selectedTabs: tabs.slice(0, 2) });
+  const move = tabManager.captureTabContextMove();
+  assert(move);
+  api.hook = () => {
+    api.active = false;
+  };
+  move(other);
+  assertEquals(tabs.map((t) => t.getAttribute(membership)), [other, id, id]);
+  assertEquals(events, ["move"]);
+  assert(browser.selectedTab === tabs[0]);
+});
+
+Deno.test("a rejected tab command never refreshes unrelated visibility", () => {
+  const { tabManager, fixed, tabs } = moveFixture();
+  let updates = 0;
+  tabManager.updateTabsVisibility = () => {
+    updates++;
+  };
+  const move = tabManager.captureTabContextMove();
+  fixed.add(tabs[1]);
+  move(other);
+  assertEquals(updates, 0);
 });

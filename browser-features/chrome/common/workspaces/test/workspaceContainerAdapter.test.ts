@@ -393,7 +393,10 @@ async function testExplicitPendingTabMoveClosesOriginalIdentity(): Promise<
   };
   const manager = Object.assign(
     Object.create(WorkspacesTabManager.prototype),
-    { dataManagerCtx: { isWorkspaceID: () => true } },
+    {
+      ownsTabVisibility: () => true,
+      dataManagerCtx: { isWorkspaceID: () => true },
+    },
   ) as WorkspacesTabManager;
   const onMove = (event: Event) => controller.onWorkspaceTabMoved(event);
   globalThis.addEventListener(WORKSPACE_TAB_MOVED_EVENT, onMove);

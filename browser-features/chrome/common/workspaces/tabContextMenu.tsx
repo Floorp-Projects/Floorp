@@ -145,7 +145,8 @@ export class WorkspacesTabContextMenu {
       child.remove();
     }
 
-    //create context menu
+    const move = this.ctx.tabManagerCtx.captureTabContextMove();
+    if (!move) return;
     const tabWorkspaceId = this.ctx.tabManagerCtx.getWorkspaceIdFromAttribute(
       globalThis.TabContextMenu.contextTab,
     );
@@ -188,9 +189,9 @@ export class WorkspacesTabContextMenu {
         menuitem.removeAttribute("image");
       }
       menuitem.addEventListener("command", () => {
-        this.ctx.tabManagerCtx.moveTabsToWorkspaceFromTabContextMenu(
-          workspaceId,
-        );
+        if (menuitem.isConnected && menuitem.parentElement === menuElem) {
+          move(workspaceId);
+        }
       });
       menuElem.appendChild(menuitem);
     }
