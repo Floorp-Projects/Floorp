@@ -117,6 +117,7 @@ export class WorkspacesTabManager {
 
   public cleanup() {
     this.active = false;
+    this.cancelPendingExit();
     this.session?.close();
     globalThis.removeEventListener(
       "TabClose",
@@ -224,16 +225,12 @@ export class WorkspacesTabManager {
         this.dataManagerCtx.setCurrentWorkspaceID(closingWorkspaceId);
         this.updateTabsVisibility();
 
-        // Mark an empty-workspace exit for the next successful startup
-        Services.prefs.setBoolPref(WORKSPACE_PENDING_EXIT_PREF_NAME, true);
-
-        // If the user closes the last tab in the current workspace, close the window
-        // but keep the session (including tabs in other workspaces).
-        // Hidden tabs make Gecko treat this as the last visible tab. Close the
-        // window only after Workspace has preserved their state.
-        setTimeout(() => {
-          globalThis.close();
-        }, 0);
+        this.deferExit(
+          tab,
+          closingWorkspaceId,
+          replacement,
+          otherWorkspaceTabs,
+        );
       } else {
         // If no other workspace tabs exist, this is the last tab in the window.
         // Check if exitOnLastTabClose is enabled - if not, create a new tab
@@ -252,17 +249,14 @@ export class WorkspacesTabManager {
         // transaction is disposable; Floorp Start, user newtabs, and stale
         // blank tabs all keep the window alive (#2509).
         if (remainingUserTabs.length === 0) {
-          if (replacementTab) {
-            this.reuseOrReplaceTrackedReplacement(
+          const replacement = replacementTab
+            ? this.reuseOrReplaceTrackedReplacement(
               replacementTab,
               closingWorkspaceId,
               true,
-            );
-          }
-          Services.prefs.setBoolPref(WORKSPACE_PENDING_EXIT_PREF_NAME, true);
-          setTimeout(() => {
-            globalThis.close();
-          }, 0);
+            )
+            : null;
+          this.deferExit(tab, closingWorkspaceId, replacement, []);
         } else {
           // Remaining user tabs exist (e.g., user just opened a new tab).
           // Keep any tracked native replacement only after validating its
@@ -292,6 +286,56 @@ export class WorkspacesTabManager {
       this.updateTabsVisibility();
     }
   };
+
+  private pendingExit?: ReturnType<typeof setTimeout>;
+
+  private cancelPendingExit() {
+    if (this.pendingExit === undefined) return;
+    clearTimeout(this.pendingExit);
+    this.pendingExit = undefined;
+  }
+
+  // TabClose fires before Gecko finishes its selection and removal. A new
+  // background tab, a workspace switch or a stopped owner invalidates the
+  // original decision even when the replacement is still selected.
+  private deferExit(
+    closing: XULElement,
+    workspaceId: TWorkspaceID,
+    replacement: XULElement | null,
+    otherTabs: XULElement[],
+  ) {
+    this.cancelPendingExit();
+    if (!this.ownsTabVisibility()) return;
+    const expected = new Set(otherTabs);
+    if (replacement) expected.add(replacement);
+    this.pendingExit = setTimeout(() => {
+      this.pendingExit = undefined;
+      if (
+        !this.ownsTabVisibility() ||
+        !configStore.exitOnLastTabClose ||
+        !Services.prefs.getBoolPref(
+          "browser.tabs.closeWindowWithLastTab",
+          true,
+        ) ||
+        this.dataManagerCtx.getSelectedWorkspaceID() !== workspaceId
+      ) return;
+      const browser = globalThis.gBrowser;
+      const remaining = browser.tabs.filter((tab) => tab !== closing);
+      if (
+        remaining.length !== expected.size ||
+        !remaining.every((tab) => expected.has(tab)) ||
+        (replacement && (browser.selectedTab !== replacement ||
+          this.getWorkspaceIdFromAttribute(replacement) !== workspaceId)) ||
+        otherTabs.some((tab) =>
+          !tab.hasAttribute("hidden") ||
+          !this.getWorkspaceIdFromAttribute(tab) ||
+          this.getWorkspaceIdFromAttribute(tab) === workspaceId
+        )
+      ) return;
+      Services.prefs.setBoolPref(WORKSPACE_PENDING_EXIT_PREF_NAME, true);
+      globalThis.close();
+    }, 0);
+  }
 
   private handleTabOpen = (event: Event) => {
     try {
