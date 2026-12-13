@@ -231,3 +231,35 @@ Deno.test("Back uses a separate origin and is denied before allocation outside t
     }
   }
 });
+
+Deno.test("Wheel, Forward and Multirow use distinct assigned origins in test builds only", async () => {
+  for (
+    const [id, prefix] of [
+      ["tab-strip-wheel-guard", "fh-wheel-"],
+      ["forward-button-visibility", "fh-forward-"],
+      ["multirow-newtab-placement", "fh-multirow-"],
+    ]
+  ) {
+    for (
+      const mode of ["production", "stage", "test-packaged", "dev", "test"]
+    ) {
+      const t = await fixture(mode, id);
+      try {
+        if (mode === "test" || mode === "dev") {
+          await t.activate();
+          assertEquals(
+            t.remoteType().startsWith("webIsolated=https://" + prefix),
+            true,
+          );
+          assertEquals(t.events, ["allocate", "Start", "publish"]);
+        } else {
+          await assertRejects(t.activate);
+          assertEquals(t.events, []);
+        }
+      } finally {
+        await t.lifecycle.deactivate();
+        t.close();
+      }
+    }
+  }
+});

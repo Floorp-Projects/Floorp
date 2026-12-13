@@ -935,12 +935,15 @@ const HUB_PANEL_MENU_DEFINITION = snapshotFeatureDefinition(
 const HUB_PANEL_MENU_DEFINITION_FINGERPRINT = featureDefinitionFingerprint(
   HUB_PANEL_MENU_DEFINITION,
 );
-function builtInWindowPolicy(
-  authored: FeatureDefinition,
+function builtInWindowPolicy<D extends FeatureDefinition>(
+  authored: D,
   experimentEnabled: () => boolean,
+  processPref: string,
 ) {
   const definition = snapshotFeatureDefinition(authored);
   return {
+    authored,
+    processPref,
     definition,
     root: PathUtils.join(
       PathUtils.profileDir,
@@ -953,22 +956,27 @@ function builtInWindowPolicy(
 const FINDBAR_POLICY = builtInWindowPolicy(
   findbarPlacementDefinition,
   findbarPlacementExperimentEnabled,
+  "nora.dev.findbar_placement_process",
 );
 const MULTIROW_POLICY = builtInWindowPolicy(
   multirowNewtabDefinition,
   multirowNewtabPlacementExperimentEnabled,
+  "nora.dev.multirow_newtab_process",
 );
 const FORWARD_POLICY = builtInWindowPolicy(
   forwardButtonDefinition,
   forwardButtonVisibilityExperimentEnabled,
+  "nora.dev.forward_button_visibility_process",
 );
 const BACK_POLICY = builtInWindowPolicy(
   backButtonDefinition,
   backButtonVisibilityExperimentEnabled,
+  "nora.dev.back_button_visibility_process",
 );
 const WHEEL_POLICY = builtInWindowPolicy(
   tabStripWheelGuardDefinition,
   tabStripWheelGuardExperimentEnabled,
+  "nora.dev.tab_strip_wheel_guard_process",
 );
 const BUILT_IN_WINDOW_POLICIES = [
   FINDBAR_POLICY,
@@ -982,13 +990,9 @@ const BUILT_IN_WINDOW_POLICIES = [
 // identical to the actor and independent of the caller's manifest.
 export function m0IsolatedPolicyForTests(featureId: string) {
   if (!FEATURE_HOST_TEST_BUILD) return null;
-  if (featureId === FINDBAR_PLACEMENT_FEATURE_ID) {
-    return findbarPlacementDefinition;
-  }
-  if (featureId === BACK_BUTTON_VISIBILITY_FEATURE_ID) {
-    return backButtonDefinition;
-  }
-  return null;
+  return BUILT_IN_WINDOW_POLICIES.find((policy) =>
+    policy.definition.featureId === featureId
+  )?.authored ?? null;
 }
 
 function isFixtureCompatible(
@@ -1241,8 +1245,7 @@ export class M0FeatureHost {
   #cleanupUnproven = false;
   readonly #signedExecution: boolean;
   readonly #isolatedPolicy?:
-    | typeof FINDBAR_PLACEMENT_FEATURE_ID
-    | typeof BACK_BUTTON_VISIBILITY_FEATURE_ID;
+    typeof BUILT_IN_WINDOW_POLICIES[number]["authored"]["featureId"];
   readonly #cleanupEvidence: string[] = [];
   readonly #observedTopics = new Set<string>();
 
@@ -1270,19 +1273,13 @@ export class M0FeatureHost {
       if (!catalog) throw new Error("unsupported isolated policy");
       this.#isolatedPolicy = catalog.featureId;
     } else if (!this.#signedExecution && FEATURE_HOST_TEST_BUILD) {
-      if (
-        (root === FINDBAR_POLICY.root || testWritesEnabled) &&
-        definitionFingerprint === FINDBAR_POLICY.fingerprint &&
-        Services.prefs.getBoolPref("nora.dev.findbar_placement_process", false)
-      ) this.#isolatedPolicy = FINDBAR_PLACEMENT_FEATURE_ID;
-      if (
-        (root === BACK_POLICY.root || testWritesEnabled) &&
-        definitionFingerprint === BACK_POLICY.fingerprint &&
-        Services.prefs.getBoolPref(
-          "nora.dev.back_button_visibility_process",
-          false,
-        )
-      ) this.#isolatedPolicy = BACK_BUTTON_VISIBILITY_FEATURE_ID;
+      const policy = BUILT_IN_WINDOW_POLICIES.find((item) =>
+        (root === item.root || testWritesEnabled) &&
+        definitionFingerprint === item.fingerprint
+      );
+      if (policy && Services.prefs.getBoolPref(policy.processPref, false)) {
+        this.#isolatedPolicy = policy.authored.featureId;
+      }
     }
     this.#identityCatalog = adapters?.identityCatalog ??
       pinnedIdentityCatalog(definition);
@@ -3157,7 +3154,9 @@ export class M0FeatureHost {
       if (this.#isolatedPolicy) {
         const failure = this.#isolatedPolicy === FINDBAR_PLACEMENT_FEATURE_ID
           ? "findbar-process-unavailable"
-          : "back-process-unavailable";
+          : this.#isolatedPolicy === BACK_BUTTON_VISIBILITY_FEATURE_ID
+          ? "back-process-unavailable"
+          : "window-policy-process-unavailable";
         const { WindowPolicyProcess } = ChromeUtils.importESModule(
           "resource://noraneko/modules/feature-host/WindowPolicyProcess.sys.mjs",
         ) as typeof import("./WindowPolicyProcess.sys.mts");

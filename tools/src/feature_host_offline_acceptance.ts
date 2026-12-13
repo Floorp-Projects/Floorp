@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // UV-23. Linux test assembly, openssl and certutil. No Vite or remote origin.
-// deno run -A tools/src/feature_host_offline_acceptance.ts
+// deno run -A tools/src/feature_host_offline_acceptance.ts [--isolated]
+// --isolated also probes UV-25 process turnover and parent responsiveness.
+// Neither mode runs the chrome wheel listener or measures physical input.
 // The baseline is locally signed QA input to the existing test facade. This
 // exercises Core fallback without implying an official baseline is shipped.
 import { assert, assertEquals } from "@std/assert";
@@ -23,7 +25,7 @@ import { startM3dPackageHttpsFixture } from "./m3d_package_https_fixture.ts";
 
 const exercise = String.raw`
 const { boot, offline, nonce, profile, pid, buildID2, policy, origin, distributionPublicKey,
-  baseline, update, rejected } = arguments[0];
+  baseline, update, rejected, isolated } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 function check(ok, label) {
@@ -95,9 +97,89 @@ async function until(condition, label) {
   const signed = load("M3cSignedExecution");
   const policies = [];
   const off = load("TabStripWheelGuard").observeTabStripWheelGuard(win, p => policies.push(p));
-  const start = evaluations();
+  const children = [];
+  const processes = () => ChromeUtils.getAllDOMProcesses().filter(proc =>
+    /^webIsolated=https:\/\/fh-wheel-[a-f0-9-]{36}\.invalid$/.test(proc.remoteType));
+  async function allocated(version, label) {
+    const list = processes();
+    check(list.length === 1 && list[0].canSend, label + " one wheel child");
+    const proc = list[0];
+    const {osPid, childID} = proc;
+    const row = (await ChromeUtils.requestProcInfo()).children.find(p => p.pid === osPid);
+    check(osPid > 0 && osPid !== pid && childID > 0 && row?.childID === childID &&
+      row.type === "webIsolated" && "webIsolated=" + row.origin === proc.remoteType &&
+      row.windows.length === 0 && !children.some(c => c.pid === osPid || c.childID === childID),
+      label + " dedicated new process without tab windows");
+    const actor = proc.getExistingActor("NRWindowPolicyProcess");
+    const sent = ChromeUtils.now();
+    let answered = false;
+    const ping = actor.sendQuery("Health").then(value => {
+      answered = true;
+      return {value, healthMs: ChromeUtils.now() - sent};
+    });
+    // Parent UI decisions must be available in this turn before awaiting IPC.
+    menu().querySelector("menupopup").dispatchEvent(new win.Event("popupshowing", {bubbles:true}));
+    verifyCore(label);
+    check(!answered && !menu().hidden && !win.document.getElementById("floorp-feature-recovery-startup").disabled,
+      label + " Core menu and tabs usable before Health response");
+    const [reply, turnMs] = await Promise.all([ping, new Promise(resolve =>
+      Services.tm.dispatchToMainThread(() => resolve(ChromeUtils.now() - sent)))]);
+    check(reply.value === version && reply.healthMs <= 1500 && turnMs <= 1500 && row.memory > 0 &&
+      (!children.length || row.memory <= children[0].memoryBytes + 64 * 1024 * 1024),
+      label + " pinned version and smoke limits for IPC, parent turn and memory");
+    children.push({label, version, pid:osPid, childID, healthMs:reply.healthMs, turnMs, memoryBytes:row.memory});
+    return {proc, actor, osPid, childID, version};
+  }
+  async function retired(child, label) {
+    await until(async () => !child.proc.canSend &&
+      !processes().some(p => p.childID === child.childID) &&
+      !(await ChromeUtils.requestProcInfo()).children.some(p =>
+        p.pid === child.osPid || p.childID === child.childID), label + " child exit");
+    let refused = false;
+    try { await child.actor.sendQuery("Health"); } catch { refused = true; }
+    check(refused, label + " retired actor rejects requests");
+  }
   const open = seed ? signed.createSignedFeatureHostForTests : signed.reopenSignedFeatureHostForTests;
-  const host = await open(nonce, policy.featureId, true, {trustKind: "core-system-principal", policy});
+  const auth = {trustKind:"core-system-principal", policy};
+  const hooks = isolated ? {isolatedWindowPolicyForTests:true} : undefined;
+  if (isolated) check(!processes().length && evaluations() === 0, "no child before signed open");
+  if (isolated && boot === "stopped") {
+    // Interrupt host open after recovery, while distribution is unavailable.
+    // This exercises cleanup of a published generation, not a browser crash.
+    let interrupted, code;
+    try {
+      const unexpected = await open(nonce, policy.featureId, true, auth, {
+        ...hooks, failAfterRecoveryForTests:true,
+        async afterDurableWriteForTests(snapshot) {
+          if (snapshot.pending === null && snapshot.lastOutcome?.status === "succeeded" &&
+              policies.at(-1) === "axis-only") {
+            interrupted = await allocated("v2", "interrupted recovery");
+          }
+        },
+      });
+      await unexpected.close();
+    } catch (error) { code = error.code; }
+    check(code === "signed-test-recovery-completed" && interrupted && evaluations() === 1 &&
+      policies.at(-1) === null, "interrupted open releases published policy");
+    await retired(interrupted, "interrupted recovery");
+    check(!processes().length, "no wheel child before retry");
+    verifyCore("interrupted recovery");
+  }
+  const start = evaluations();
+  const host = await open(nonce, policy.featureId, true, auth, hooks);
+  let live;
+  async function unchanged(label) {
+    if (!isolated) return;
+    const list = processes();
+    const windows = host.windowIdsForTests();
+    if (!live) {
+      check(!list.length && !windows.length && policies.at(-1) === null, label + " no assignment");
+      return;
+    }
+    check(list.length === 1 && list[0] === live.proc && live.proc.canSend &&
+      windows.length === 1 && windows[0] === live.windowId &&
+      await live.actor.sendQuery("Health") === live.version, label + " same sole child and window");
+  }
   const file = PathUtils.join(profile, "floorp-hotfix-signed-tests-v1", nonce, policy.featureId, "state.json");
   const revision = () => host.diagnostics().revision;
   const acquire = () => host.acquireFromTestDistribution(origin, distributionPublicKey);
@@ -111,11 +193,21 @@ async function until(condition, label) {
     check(bytes.length === after.length && bytes.every((b,i) => after[i] === b) &&
       before === JSON.stringify([host.diagnostics(), host.metadata(), evaluations(), policies]),
       label + " made no journal, selection, metadata, evaluation or publication changes");
+    await unchanged(label);
   }
-  function active(hash, mode, label) {
+  async function active(hash, mode, label) {
     const state = host.diagnostics();
     check(!state.blocked && state.desiredEnabled && state.selectedHealth === "verified" &&
       state.selectedPackageSha256 === hash && policies.at(-1) === mode, label);
+    if (!isolated) return;
+    const version = mode === "user-setting" ? "v1" : "v2";
+    const pinned = load("TabStripWheelGuard").TAB_STRIP_WHEEL_GUARD_DEFINITION.fixtures[version];
+    check(state.selected.version === version && state.selected.sourceSha256 === pinned.digest &&
+      host.windowIdsForTests().length === 1, label + " one pinned policy assignment");
+    if (!live) {
+      live = await allocated(version, label);
+      live.windowId = host.windowIdsForTests()[0];
+    } else await unchanged(label);
   }
   try {
     if (seed) {
@@ -133,25 +225,31 @@ async function until(condition, label) {
         "local baseline validated against the authored bytes");
       check((await host.install("install", revision(), staged.packageSha256)).status === "succeeded" &&
         evaluations() === start && policies.length === 1, "disabled installation is inert");
+      await unchanged("disabled installation");
       check((await host.enable("enable", revision())).status === "succeeded" &&
         evaluations() === start + 1, "local activation evaluates exactly once");
-      active(baseline.hash, "user-setting", "eligible offline baseline published");
+      await active(baseline.hash, "user-setting", "eligible offline baseline published");
       await reject(acquire, "network-failure", "offline check with eligible baseline");
     } else if (boot === "online") {
-      active(baseline.hash, "user-setting", "baseline recovered before first online check");
+      await active(baseline.hash, "user-setting", "baseline recovered before first online check");
       const staged = await acquire();
       check(staged.packageSha256 === update.hash && staged.sourceSha256 === update.sourceHash &&
         evaluations() === start + 1, "online check staged exact update without evaluation");
+      await unchanged("staged update");
       check((await host.update("update", revision(), staged.packageSha256)).status === "succeeded" &&
         evaluations() === start + 2, "signed update activated exactly once");
-      active(update.hash, "axis-only", "online positive control published");
+      if (isolated) {
+        await retired(live, "online replacement");
+        live = null;
+      }
+      await active(update.hash, "axis-only", "online positive control published");
     } else if (boot === "stopped") {
-      active(update.hash, "axis-only", "active update recovered without distribution");
+      await active(update.hash, "axis-only", "active update recovered without distribution");
       check(evaluations() === start + 1, "only active code ran");
       await reject(acquire, "network-failure", "stopped distribution");
       await reject(() => host.update("older", revision(), baseline.hash),
         "sequence-too-low", "local baseline below release high-water");
-      active(update.hash, "axis-only", "outage does not disable trusted active code");
+      await active(update.hash, "axis-only", "outage does not disable trusted active code");
     } else {
       check(host.diagnostics().blocked && evaluations() === start &&
         policies.length === 1 && policies[0] === null, "revoked selection and LKG both inert");
@@ -167,6 +265,17 @@ async function until(condition, label) {
     try { await host.close(); } finally { off(); }
   }
   check(host.cleanupDiagnosticsForTests().proven && policies.at(-1) === null, "host released");
+  if (isolated) {
+    if (live) await retired(live, "close");
+    const expected = seed ? ["user-setting"] : boot === "online" ? ["user-setting","axis-only"] :
+      boot === "stopped" ? ["axis-only","axis-only"] : [];
+    check(!processes().length && !host.windowIdsForTests().length &&
+      children.length === expected.length && evaluations() === expected.length &&
+      JSON.stringify(policies) === JSON.stringify([null,...expected.flatMap(p => [p,null])]),
+      "one publish and release per generation, no duplicate evaluation or residual owner");
+    verifyCore("after child exit");
+    return {checks, runtime: Services.appinfo.version, isolated, children};
+  }
   return {checks, runtime: Services.appinfo.version};
 })().then(finish, error => finish({checks, error: String(error)}));
 `;
@@ -191,6 +300,7 @@ async function launch(
 
 if (import.meta.main) {
   assertProcessRecoveryPlatform(Deno.build.os);
+  const isolated = Deno.args.includes("--isolated");
   const nonce = crypto.randomUUID();
   const dir = join(PROJECT_ROOT, "_dist", "feature-offline-" + nonce);
   const profile = join(dir, "profile");
@@ -252,6 +362,7 @@ user_pref("browser.tabs.warnOnClose", false);
             args: [{
               boot,
               offline,
+              isolated,
               nonce,
               profile,
               pid,

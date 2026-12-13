@@ -3,6 +3,10 @@
 import { FINDBAR_PLACEMENT_DEFINITION as findbar } from "../../packages/findbar-placement/catalog.ts";
 import { BACK_BUTTON_VISIBILITY_DEFINITION as back } from "../../packages/back-button-visibility/catalog.ts";
 
+import { TAB_STRIP_WHEEL_GUARD_DEFINITION as wheel } from "../../packages/tab-strip-wheel-guard/catalog.ts";
+import { FORWARD_BUTTON_VISIBILITY_DEFINITION as forward } from "../../packages/forward-button-visibility/catalog.ts";
+import { MULTIROW_NEWTAB_DEFINITION as multirow } from "../../packages/multirow-newtab-placement/catalog.ts";
+
 // Bind the catalog to the assigned remote type, never to a Feature claim
 // or payload provided over IPC. A mismatched digest cannot select a peer.
 function assignedCatalog() {
@@ -16,6 +20,18 @@ function assignedCatalog() {
     /^webIsolated=https:\/\/fh-back-[a-f0-9-]{36}\.invalid$/.test(type) &&
     back.featureId === "back-button-visibility"
   ) return back;
+  if (
+    /^webIsolated=https:\/\/fh-wheel-[a-f0-9-]{36}\.invalid$/.test(type) &&
+    wheel.featureId === "tab-strip-wheel-guard"
+  ) return wheel;
+  if (
+    /^webIsolated=https:\/\/fh-forward-[a-f0-9-]{36}\.invalid$/.test(type) &&
+    forward.featureId === "forward-button-visibility"
+  ) return forward;
+  if (
+    /^webIsolated=https:\/\/fh-multirow-[a-f0-9-]{36}\.invalid$/.test(type) &&
+    multirow.featureId === "multirow-newtab-placement"
+  ) return multirow;
 }
 
 function opaque(value: unknown): value is string {

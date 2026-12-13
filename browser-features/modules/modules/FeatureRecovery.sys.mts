@@ -95,9 +95,11 @@ function reasonCategory(reason: unknown) {
     case "recovery-fallback-preflight-rejected":
     case "recovery-fallback-rejected":
       return "ineligible";
+    case "window-policy-process-unavailable":
     case "back-process-unavailable":
     case "findbar-process-unavailable":
       return "process";
+    case "window-policy-process-unavailable:cleanup-failure":
     case "back-process-unavailable:cleanup-failure":
     case "findbar-process-unavailable:cleanup-failure":
     case "disable-cleanup-failure":

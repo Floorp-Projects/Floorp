@@ -41,7 +41,15 @@ async function within<T>(operation: Promise<T>, ms: number): Promise<T> {
   }
 }
 
-// One headless process per generation. Only the two pinned, built-in
+const origins = Object.freeze({
+  "findbar-placement": "fh-",
+  "back-button-visibility": "fh-back-",
+  "forward-button-visibility": "fh-forward-",
+  "multirow-newtab-placement": "fh-multirow-",
+  "tab-strip-wheel-guard": "fh-wheel-",
+});
+
+// One headless process per generation. Only the pinned, built-in
 // policies can use it. No source, browser objects or tab data cross IPC.
 export class WindowPolicyProcess implements M0Lifecycle {
   readonly #origin: string;
@@ -56,18 +64,15 @@ export class WindowPolicyProcess implements M0Lifecycle {
   readonly #exit = Promise.withResolvers<void>();
 
   constructor(
-    featureId: "findbar-placement" | "back-button-visibility",
+    featureId: keyof typeof origins,
     readonly version: string,
     readonly digest: string,
     readonly onFailure: () => void,
   ) {
-    if (
-      featureId !== "findbar-placement" &&
-      featureId !== "back-button-visibility"
-    ) {
+    if (typeof featureId !== "string" || !Object.hasOwn(origins, featureId)) {
       throw new Error("unsupported process policy");
     }
-    const prefix = featureId === "findbar-placement" ? "fh-" : "fh-back-";
+    const prefix = origins[featureId];
     this.#origin = "https://" + prefix +
       Services.uuid.generateUUID().toString().slice(1, -1) + ".invalid";
     this.#remoteType = "webIsolated=" + this.#origin;
