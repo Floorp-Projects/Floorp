@@ -19,6 +19,9 @@ async function fixture(
   let invalid = false;
   let exposed = false;
   let stopFails = false;
+  let brokenObserver = false;
+  let brokenRelease = false;
+  let allocation: Promise<void> | undefined;
   const actor = {
     sendQuery(op: string) {
       events.push(op);
@@ -61,7 +64,10 @@ async function fixture(
     uuid: { generateUUID: () => "{" + crypto.randomUUID() + "}" },
     obs: {
       addObserver: (o: unknown) => observers.add(o),
-      removeObserver: (o: unknown) => observers.delete(o),
+      removeObserver: (o: unknown) => {
+        if (brokenObserver) throw new Error("observer removal failed");
+        return observers.delete(o);
+      },
     },
   });
   mock("Components", {
@@ -94,10 +100,13 @@ async function fixture(
       events.push("allocate");
       process.remoteType = remoteType;
       exposed = true;
-      return Promise.resolve({
+      return Promise.resolve(allocation).then(() => ({
         domProcess: process,
-        invalidateKeepAlive: () => events.push("release"),
-      });
+        invalidateKeepAlive: () => {
+          events.push("release");
+          if (brokenRelease) throw new Error("release failed");
+        },
+      }));
     },
   });
   // Emulate the module build substitution, keeping the startup prefs on.
@@ -128,6 +137,20 @@ async function fixture(
         events.push("publish");
         return "{}";
       }),
+    peer: () =>
+      new WindowPolicyProcess(
+        "back-button-visibility",
+        version,
+        digest,
+        () => events.push("peer unavailable"),
+      ),
+    gate: (promise?: Promise<void>) => {
+      allocation = promise;
+    },
+    failCleanup: (kind: "observer" | "keep") => {
+      brokenObserver = kind === "observer";
+      brokenRelease = kind === "keep";
+    },
     existing: (type: string, differentActor = false) => {
       process.remoteType = type;
       before = differentActor ? { ...process } : process;
@@ -353,4 +376,114 @@ Deno.test("the AppMenu child verifies its own version, digest and capability bef
     Error,
     "incompatible policy fixture",
   );
+});
+
+Deno.test("pending Gecko allocations count across policies until late keep-alives are released", async () => {
+  const t = await fixture();
+  const gate = Promise.withResolvers<void>();
+  try {
+    await t.activate();
+    t.gate(gate.promise);
+    const peers = Array.from({ length: 11 }, t.peer);
+    const starts = peers.map((p) => p.activate("{}", () => "{}"));
+    void Promise.allSettled(starts);
+    t.gate();
+    const excess = t.peer();
+    const attempt = () => excess.activate("{}", () => "{}");
+    await assertRejects(attempt, Error, "process limit");
+    await assertRejects(
+      () => peers[0].activate("{}", () => "{}"),
+      Error,
+      "invalid window policy generation",
+    );
+    assertEquals(t.events.filter((e) => e === "allocate").length, 12);
+    // Stopping cannot wait behind allocation, nor return outstanding slots early.
+    for (const p of peers) await p.deactivate();
+    await assertRejects(attempt, Error, "process limit");
+    await t.lifecycle.deactivate();
+    assertEquals(t.events.slice(-2), ["Stop", "release"]);
+    t.gate(gate.promise);
+    const last = attempt();
+    await excess.deactivate();
+    gate.resolve();
+    for (const promise of [...starts, last]) {
+      await assertRejects(
+        () => promise,
+        Error,
+        "retired window policy generation",
+      );
+    }
+    assertEquals(t.events.filter((e) => e === "release").length, 13);
+    assertEquals(t.events.filter((e) => e === "Start").length, 1);
+    assertEquals(t.observers.size, 0);
+    for (let i = 0; i < 14; i++) {
+      t.gate(Promise.reject(new Error("native allocation failed")));
+      const retry = t.peer();
+      await assertRejects(
+        () => retry.activate("{}", () => "{}"),
+        Error,
+        "native allocation failed",
+      );
+      await retry.deactivate();
+    }
+  } finally {
+    gate.resolve();
+    await t.lifecycle.deactivate();
+    t.close();
+  }
+});
+
+Deno.test("observer cleanup failure still releases the keep-alive and reports failure", async () => {
+  const t = await fixture();
+  try {
+    await t.activate();
+    t.failCleanup("observer");
+    await assertRejects(
+      () => t.lifecycle.deactivate(),
+      Error,
+      "observer removal failed",
+    );
+    await t.lifecycle.deactivate();
+    assertEquals(t.events.slice(-2), ["Stop", "release"]);
+  } finally {
+    t.close();
+  }
+});
+
+Deno.test("an unproven keep-alive release cannot refund its process slot", async () => {
+  const t = await fixture();
+  const gate = Promise.withResolvers<void>();
+  try {
+    await t.activate();
+    t.failCleanup("keep");
+    await assertRejects(
+      () => t.lifecycle.deactivate(),
+      Error,
+      "release failed",
+    );
+    t.failCleanup("observer");
+    t.gate(gate.promise);
+    const peers = Array.from({ length: 11 }, t.peer);
+    const starts = peers.map((p) => p.activate("{}", () => "{}"));
+    void Promise.allSettled(starts);
+    t.gate();
+    await assertRejects(
+      () => t.peer().activate("{}", () => "{}"),
+      Error,
+      "process limit",
+    );
+    for (const p of peers) await p.deactivate();
+    gate.resolve();
+    for (const promise of starts) {
+      await assertRejects(
+        () => promise,
+        Error,
+        "retired window policy generation",
+      );
+    }
+    assertEquals(t.events.filter((e) => e === "allocate").length, 12);
+  } finally {
+    gate.resolve();
+    t.close();
+  }
 });

@@ -50,12 +50,19 @@ const origins = Object.freeze({
   "hub-panel-menu": "fh-menu-",
 });
 
+// Trial budget for the six built-ins and concurrent QA hosts. Count
+// outstanding Gecko allocations as well as acquired keep-alives. Stopping
+// never requires another slot, even if an allocation cannot be cancelled.
+const PROCESS_LIMIT = 12;
+let reservedProcesses = 0;
+
 // One headless process per generation. Only the pinned, built-in
 // policies can use it. No source, browser objects or tab data cross IPC.
 export class WindowPolicyProcess implements M0Lifecycle {
   readonly #origin: string;
   readonly #remoteType: string;
   readonly #isMenu: boolean;
+  #reserved = false;
   #keep?: nsIContentParentKeepAlive;
   #actor?: JSProcessActorParent;
   #identity?: { proc: nsIDOMProcessParent; pid: number; childID: number };
@@ -142,13 +149,18 @@ export class WindowPolicyProcess implements M0Lifecycle {
       throw new Error("Window policy process unavailable in this build");
     }
     const mode = Services.prefs.getStringPref("nora.startup.mode", "");
-    if ((mode !== "dev" && mode !== "test") || this.#retired || this.#keep) {
+    if (
+      (mode !== "dev" && mode !== "test") || this.#retired || this.#reserved
+    ) {
       throw new Error("invalid window policy generation");
     }
     if (
       this.#isMenu &&
       !Services.prefs.getBoolPref("nora.dev.hub_panel_menu_process", false)
     ) throw new Error("AppMenu process requires opt-in");
+    if (reservedProcesses >= PROCESS_LIMIT) {
+      throw new Error("Window policy process limit");
+    }
     register();
     // Gecko may assign its unused preallocated child. Snapshot the old
     // type now, since the same DOMProcess changes type during allocation.
@@ -164,12 +176,19 @@ export class WindowPolicyProcess implements M0Lifecycle {
         ] as const
       ),
     );
-    const keep = await ChromeUtils.ensureHeadlessContentProcess(
-      this.#remoteType,
-    );
+    this.#reserved = true;
+    reservedProcesses++;
+    let keep: nsIContentParentKeepAlive;
+    try {
+      keep = await ChromeUtils.ensureHeadlessContentProcess(this.#remoteType);
+    } catch (error) {
+      this.#reserved = false;
+      reservedProcesses--;
+      throw error;
+    }
     // start() can time out or be revoked while Gecko allocates the process.
     if (this.#retired) {
-      keep.invalidateKeepAlive();
+      this.#release(keep);
       throw new Error("retired window policy generation");
     }
     this.#keep = keep;
@@ -226,6 +245,14 @@ export class WindowPolicyProcess implements M0Lifecycle {
     ) throw new Error("window policy attachment rejected");
   }
 
+  #release(keep: nsIContentParentKeepAlive) {
+    // If Gecko cannot confirm release, do not admit another process on
+    // the strength of an unproven cleanup.
+    keep.invalidateKeepAlive();
+    this.#reserved = false;
+    reservedProcesses--;
+  }
+
   async deactivate() {
     if (this.#retired) return;
     this.#retired = true;
@@ -255,11 +282,17 @@ export class WindowPolicyProcess implements M0Lifecycle {
       tools.kill(id.pid);
       await within(this.#exit.promise, 900);
     } finally {
-      if (this.#watching) Services.obs.removeObserver(this.#shutdown, SHUTDOWN);
-      this.#watching = false;
-      this.#keep?.invalidateKeepAlive();
-      this.#keep = undefined;
-      this.#identity = undefined;
+      try {
+        if (this.#watching) {
+          Services.obs.removeObserver(this.#shutdown, SHUTDOWN);
+        }
+      } finally {
+        this.#watching = false;
+        this.#identity = undefined;
+        const keep = this.#keep;
+        this.#keep = undefined;
+        if (keep) this.#release(keep);
+      }
     }
   }
 }
