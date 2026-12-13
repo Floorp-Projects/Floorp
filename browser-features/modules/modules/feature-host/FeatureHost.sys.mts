@@ -1877,15 +1877,19 @@ export class M0FeatureHost {
     record: M0Record,
   ): Promise<M0FixtureValue | null> {
     const { attempt, selectedVersion, selectedDigest } = record;
+    // Signed recovery is restricted to the dedicated catalog-only path.
+    // Its provider rechecks the exact envelope, current policy and child pin
+    // on each load, including the load before fencing this single retry.
+    const replayable = this.#signedExecution
+      ? this.#isolatedPolicy !== undefined
+      : BUILT_IN_WINDOW_POLICIES.some((policy) =>
+        policy.fingerprint === this.#definitionFingerprint
+      );
     if (
-      this.#signedExecution || !attempt || !selectedVersion ||
-      !selectedDigest ||
+      !replayable || !attempt || !selectedVersion || !selectedDigest ||
       !this.#selectedEligible(record) ||
       attempt.attemptedDigests.length !== 1 ||
-      attempt.rejectedDigests.length !== 0 ||
-      !BUILT_IN_WINDOW_POLICIES.some((policy) =>
-        policy.fingerprint === this.#definitionFingerprint
-      )
+      attempt.rejectedDigests.length !== 0
     ) return null;
     // A previous fallback may itself be committed under the original tx.
     // Only reconcile an unambiguous selection, never credit an abandoned update.
@@ -1897,6 +1901,10 @@ export class M0FeatureHost {
     try {
       return await this.#store.load(selectedDigest, selectedVersion);
     } catch (error) {
+      if (error instanceof M0ProviderInfrastructureFailure) {
+        this.#blockOnProviderFailure(error);
+        throw error;
+      }
       if (error instanceof StorageFailure) throw error;
       // Missing or invalid bytes remain ineligible. Use normal LKG recovery.
       return null;
