@@ -24,13 +24,20 @@ const STATUSES = [
 ] as const;
 type Status = typeof STATUSES[number];
 
+interface RecordedOutcome {
+  readonly status: string;
+  readonly request?: { readonly op: string };
+  readonly selectedVersion?: string | null;
+}
+
 interface ManagedHost {
   readonly recoveryStatus: Status;
   readonly diagnostics: {
     readonly stateRevision: number;
     readonly selectedVersion?: string | null;
     readonly pending?: { readonly phase: string } | null;
-    readonly lastOutcome?: { readonly status: string } | null;
+    readonly recentOutcomes?: readonly RecordedOutcome[];
+    readonly lastOutcome?: RecordedOutcome | null;
     readonly blockedReason?: string | null;
   };
   windowPolicyTrial?(window: Window): {
@@ -111,6 +118,43 @@ function reasonCategory(reason: unknown) {
   }
 }
 
+function reportVersion(id: string, selected: unknown) {
+  const versions = id === "hub-panel-menu"
+    ? ["hub-menu-v1", "hub-menu-v2", "hub-menu-broken"]
+    : ["v1", "v2"];
+  return versions.find((value) => value === selected) ?? null;
+}
+
+// Derived on request from the bounded journal. No timestamps, request
+// arguments, transaction IDs or extra storage. Keep this out of exports.
+function localResult(id: string, outcome?: RecordedOutcome | null) {
+  if (!outcome) return;
+  const op = outcome.request?.op;
+  const code = outcome.status;
+  const operation = [
+    "install",
+    "enable",
+    "disable",
+    "update",
+    "rollback",
+    "startup_recovery",
+  ]
+    .find((value) => value === op);
+  const status = [
+    "succeeded",
+    "failed_restored",
+    "failed_quarantined",
+    "storage_failed",
+  ]
+    .find((value) => value === code);
+  if (!operation || !status) return;
+  return {
+    operation,
+    version: reportVersion(id, outcome.selectedVersion),
+    status,
+  };
+}
+
 function diagnostic(id: string, entry: Entry) {
   const status = statusOf(entry);
   const row = { id, status, version: null, phase: null };
@@ -125,16 +169,12 @@ function diagnostic(id: string, entry: Entry) {
   }
   try {
     const record = entry.host.diagnostics;
-    const versions = id === "hub-panel-menu"
-      ? ["hub-menu-v1", "hub-menu-v2", "hub-menu-broken"]
-      : ["v1", "v2"];
-    const selected = record.selectedVersion;
     const pending = record.pending;
     const phase = pending ? pending.phase : record.lastOutcome?.status;
     return {
       id,
       status,
-      version: versions.find((value) => value === selected) ?? null,
+      version: reportVersion(id, record.selectedVersion),
       phase: (pending ? PHASES : OUTCOMES).find((value) => value === phase) ??
         null,
       reason: reasonCategory(record.blockedReason),
@@ -237,6 +277,29 @@ export const featureRecovery = Object.freeze({
       return entry ? [diagnostic(id, entry)] : [];
     });
     return { runtimeVersion, runtimeBuildID, features };
+  },
+
+  localHistory() {
+    return REPORT_IDS.flatMap((id) => {
+      try {
+        const record = entries.get(id)?.host?.diagnostics;
+        if (!record) return [];
+        const recent = record.recentOutcomes ?? [];
+        if (!Array.isArray(recent)) return [];
+        const length = recent.length;
+        if (!Number.isInteger(length) || length < 0 || length > 32) return [];
+        const latest = localResult(id, record.lastOutcome);
+        const results = latest ? [latest] : [];
+        const start = Math.max(0, length - (8 - results.length));
+        for (let i = length - 1; i >= start; i--) {
+          const result = localResult(id, recent[i]);
+          if (result) results.unshift(result);
+        }
+        return results.length ? [{ id, results }] : [];
+      } catch {
+        return [];
+      }
+    });
   },
 
   async disable(id: string) {

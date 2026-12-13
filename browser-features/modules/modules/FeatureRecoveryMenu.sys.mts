@@ -88,6 +88,24 @@ function previewDiagnostics(
   report.style.cssText =
     "max-height: 45vh; overflow: auto; user-select: text; white-space: pre-wrap; overflow-wrap: anywhere";
   report.textContent = snapshot;
+  const history = doc.createElementNS(html, "details") as HTMLDetailsElement;
+  history.id = MENU_ID + "-history";
+  const summary = doc.createElementNS(html, "summary");
+  summary.textContent = strings.localHistory;
+  const list = doc.createElementNS(html, "pre");
+  list.id = MENU_ID + "-history-list";
+  list.tabIndex = 0;
+  list.style.cssText =
+    "max-height: 20vh; overflow: auto; white-space: pre-wrap";
+  history.append(summary, list);
+  history.addEventListener("toggle", () => {
+    list.textContent = "";
+    if (
+      !history.open || !dialog.open || !dialog.isConnected ||
+      win.document !== doc || !normalWindow(win)
+    ) return;
+    list.textContent = JSON.stringify(featureRecovery.localHistory(), null, 2);
+  });
   const copy = doc.createElementNS(html, "button");
   copy.id = MENU_ID + "-copy";
   copy.textContent = strings.copy;
@@ -114,13 +132,14 @@ function previewDiagnostics(
   function discard() {
     snapshot = "";
     report.textContent = "";
+    list.textContent = "";
     dialog.remove();
     win.removeEventListener("unload", discard);
   }
   dialog.addEventListener("close", discard, { once: true });
   win.addEventListener("unload", discard, { once: true });
   try {
-    dialog.append(title, hint, report, copy, close, result);
+    dialog.append(title, hint, report, history, copy, close, result);
     doc.documentElement.appendChild(dialog);
     dialog.showModal();
   } catch {

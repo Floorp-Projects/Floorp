@@ -158,3 +158,102 @@ Deno.test("untrusted fields, exceptions and unknown IDs never reach diagnostic o
       ),
     );
   }, { platformVersion: privateData, appBuildID: privateData }));
+
+Deno.test("local history reads at most eight completed results per host on demand, without changing export", () =>
+  withRecovery(async (recovery) => {
+    const result = {
+      status: "succeeded",
+      request: {
+        op: "update",
+        target: privateData,
+        normalizedInput: privateData,
+      },
+      txId: privateData,
+      selectedVersion: "v1",
+    };
+    let reads = 0;
+    const recent = Array.from({ length: 32 }, () => result);
+    Object.defineProperty(recent, 24, {
+      get() {
+        throw new Error("older records must not be read");
+      },
+    });
+    const record = {
+      selectedVersion: "v2",
+      get recentOutcomes() {
+        reads++;
+        return recent;
+      },
+      lastOutcome: {
+        ...result,
+        status: "failed_restored",
+        selectedVersion: "v2",
+      },
+    };
+    recovery.start(
+      findbar,
+      () => Promise.resolve({ recoveryStatus: "active", diagnostics: record }),
+    );
+    await Promise.resolve();
+    const snapshot = recovery.diagnostics();
+    assertEquals(reads, 0);
+    const history = recovery.localHistory();
+    assertEquals(reads, 1);
+    assertEquals(history, [{
+      id: findbar,
+      results: [
+        ...Array(7).fill({
+          operation: "update",
+          version: "v1",
+          status: "succeeded",
+        }),
+        { operation: "update", version: "v2", status: "failed_restored" },
+      ],
+    }]);
+    record.lastOutcome.selectedVersion = privateData;
+    assertEquals(history[0].results[7].version, "v2");
+    assertEquals(recovery.diagnostics(), snapshot);
+    assertEquals(reads, 1);
+  }));
+
+Deno.test("history rejects arbitrary fields, handles unavailable hosts, and skips unfinished outcomes", () =>
+  withRecovery(async (recovery) => {
+    const result = {
+      request: { op: "enable" },
+      status: "succeeded",
+      selectedVersion: "v1",
+    };
+    const record = {
+      recentOutcomes: [
+        result,
+        { ...result, status: privateData },
+        { ...result, request: { op: privateData } },
+        { ...result, selectedVersion: privateData },
+        { ...result, status: "pending" },
+      ],
+      lastOutcome: { ...result, status: "committed_pending_publish" },
+    };
+    recovery.start(privateData, () => Promise.resolve({ diagnostics: record }));
+    recovery.start(back, () =>
+      Promise.resolve({
+        get diagnostics(): never {
+          throw new Error(privateData);
+        },
+      }));
+    recovery.start(
+      "forward-button-visibility",
+      () =>
+        Promise.resolve({
+          diagnostics: { recentOutcomes: Array(33).fill(result) },
+        }),
+    );
+    recovery.start(findbar, () => Promise.resolve({ diagnostics: record }));
+    await Promise.resolve();
+    assertEquals(recovery.localHistory(), [{
+      id: findbar,
+      results: [
+        { operation: "enable", version: "v1", status: "succeeded" },
+        { operation: "enable", version: null, status: "succeeded" },
+      ],
+    }]);
+  }));

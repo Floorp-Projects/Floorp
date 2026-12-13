@@ -10,6 +10,7 @@
     "restore": "Restore effects and clear observations",
     "changed": "Policies changed or could not be applied. Check the current state.",
     "diagnostics": "Preview local diagnostics…",
+    "localHistory": "Recent results by feature (up to 8 each, excluded from copy)",
     "previewTitle": "FeatureHost diagnostics",
     "previewHint": "Review this snapshot before copying it. Floorp does not send it anywhere.",
     "copy": "Copy diagnostics",
