@@ -23,6 +23,7 @@ const { create } = await import(
   "data:application/typescript," + encodeURIComponent(`
 export function create(input) {
   const {globalThis, Services, document, ChromeUtils, workspacesDataStore, setWorkspacesDataStore} = input;
+  const window = globalThis;
   const Ci = { nsIWebProgressListener: { LOCATION_CHANGE_ERROR_PAGE: 1 } };
   const WORKSPACE_TAB_ATTRIBUTION_ID = "floorpWorkspaceId";
   const WORKSPACE_LAST_SHOW_ID = "floorpWorkspaceLastShowId";
@@ -51,6 +52,7 @@ function tab(index: number) {
     },
     isConnected: true,
     pinned: false,
+    hidden: false,
     hasAttribute: (key: string) => attrs.has(key),
     getAttribute: (key: string) => attrs.get(key) ?? null,
     setAttribute: (key: string, value: string) => attrs.set(key, value),
@@ -58,6 +60,18 @@ function tab(index: number) {
   };
 }
 type Tab = ReturnType<typeof tab>;
+
+function siblingWindow() {
+  const selectedTab = tab(3);
+  selectedTab.setAttribute(membership, other);
+  return {
+    closed: false,
+    isPrivate: false,
+    gBrowserInit: { delayedStartupFinished: true },
+    gBrowser: { selectedTab, tabs: [selectedTab] },
+    workspacesFuncs: { ownsTabVisibility: () => true },
+  };
+}
 
 function fixture() {
   const explicit = new ExplicitTabUserContextOperations();
@@ -68,11 +82,13 @@ function fixture() {
   const skips: (boolean | undefined)[] = [];
   const tabs = [tab(1), tab(2)];
   const events: string[] = [];
+  const siblings: ReturnType<typeof siblingWindow>[] = [];
   const data = new Map(
     [id, other].map((key) => [key, { name: key, userContextId: 0 }]),
   );
   const api = {
     active: true,
+    enumerationFailed: false,
     navigation: "normal",
     hook: (_name: string) => {},
     archive: {
@@ -103,7 +119,10 @@ function fixture() {
       t.isConnected = false;
       record("close");
     },
-    addTab(url: string, options: { userContextId: number; skipLoad?: boolean }) {
+    addTab(
+      url: string,
+      options: { userContextId: number; skipLoad?: boolean },
+    ) {
       opened.push(url);
       skips.push(options.skipLoad);
       contexts.push(explicit.consumeNext());
@@ -151,31 +170,56 @@ function fixture() {
       t.state = value;
     },
   };
-  const { WorkspacesService, WorkspacesTabManager } = create({
-    globalThis: {
-      gBrowser: browser,
-      closed: false,
-      setTimeout: (fn: () => void) => {
-        const timer = setTimeout(fn, 0);
-        pending.add(timer);
-        return timer;
-      },
-      clearTimeout: (timer: ReturnType<typeof setTimeout>) => {
-        pending.delete(timer);
-        clearTimeout(timer);
-      },
+  const owner = {
+    gBrowser: browser,
+    closed: false,
+    isPrivate: false,
+    gBrowserInit: { delayedStartupFinished: true },
+    workspacesFuncs: { ownsTabVisibility: () => api.active },
+    SessionStore: session,
+    setTimeout: (fn: () => void) => {
+      const timer = setTimeout(fn, 0);
+      pending.add(timer);
+      return timer;
     },
+    clearTimeout: (timer: ReturnType<typeof setTimeout>) => {
+      pending.delete(timer);
+      clearTimeout(timer);
+    },
+  };
+  const store = { data, order: [...data.keys()] };
+  const { WorkspacesService, WorkspacesTabManager } = create({
+    globalThis: owner,
     document: {
       querySelectorAll: () =>
         tabs.filter((t) => t.getAttribute(membership) === id),
     },
-    ChromeUtils: { importESModule: () => ({ SessionStore: session }) },
+    ChromeUtils: {
+      importESModule: () => ({
+        SessionStore: session,
+        PrivateBrowsingUtils: {
+          isWindowPrivate: (win: { isPrivate: boolean }) => win.isPrivate,
+        },
+      }),
+    },
     Services: {
+      wm: {
+        getEnumerator(type: string) {
+          assertEquals(type, "navigator:browser");
+          if (api.enumerationFailed) throw new Error("window list unavailable");
+          return [owner, ...siblings];
+        },
+      },
       scriptSecurityManager: { getSystemPrincipal: () => ({}) },
       io: { newURI: (spec: string) => ({ spec }) },
     },
-    workspacesDataStore: { data, order: [...data.keys()] },
-    setWorkspacesDataStore: () => {},
+    workspacesDataStore: store,
+    setWorkspacesDataStore: (
+      key: string,
+      update: (list: string[]) => string[],
+    ) => {
+      if (key === "order") store.order = update(store.order);
+    },
   });
   const manager = {
     isWorkspaceID: (key: string) => data.has(key),
@@ -233,6 +277,8 @@ function fixture() {
     tabs,
     service,
     data,
+    store,
+    siblings,
     events,
     session,
     listeners,
@@ -360,6 +406,127 @@ Deno.test("archive includes brace-wrapped restored memberships before closing ex
   assertEquals(events.filter((e) => e === "close").length, 2);
   assertEquals(tabs.length, 0);
 });
+
+for (const action of ["archive", "delete"]) {
+  const attempt = async (
+    test: ReturnType<typeof fixture>,
+    blocked: boolean,
+  ) => {
+    if (action === "archive") {
+      assertEquals(
+        await test.service.archiveWorkspace(id),
+        blocked ? null : "archive",
+      );
+    } else {
+      test.service.deleteWorkspace(id);
+    }
+    assertEquals(test.data.has(id), blocked, "shared metadata");
+    assertEquals(
+      test.store.order,
+      blocked ? [id, other] : [other],
+      "shared order",
+    );
+    assertEquals(test.events.includes("delete"), !blocked);
+    assert(!test.events.includes("discard"));
+  };
+
+  Deno.test(`${action} preserves hidden members in another window even with no local members`, async () => {
+    for (const localCount of [0, 2]) {
+      for (const raw of [id, `{${id}}`]) {
+        const test = fixture();
+        if (!localCount) {
+          for (const t of test.tabs) t.setAttribute(membership, other);
+        }
+        const peer = siblingWindow();
+        const member = tab(4);
+        member.setAttribute(membership, raw);
+        member.hidden = true;
+        const state = member.state;
+        peer.gBrowser.tabs.push(member);
+        test.siblings.push(peer);
+        await attempt(test, true);
+        assertEquals(test.tabs.length, 2);
+        assertEquals(
+          test.events.filter((e) => ["save", "sync", "close"].includes(e)),
+          [],
+        );
+        assert(
+          peer.gBrowser.tabs[1] === member && member.isConnected &&
+            member.hidden,
+        );
+        assertEquals(member.getAttribute(membership), raw);
+        assertEquals(member.state, state);
+      }
+    }
+  });
+
+  Deno.test(`${action} rechecks other windows during synchronous callbacks and storage`, async () => {
+    const stages = action === "archive" ? ["read", "save"] : [];
+    for (const stage of [...stages, "sync", "close", "last-close"]) {
+      const test = fixture();
+      const peer = siblingWindow();
+      test.siblings.push(peer);
+      const member = tab(4);
+      test.api.hook = (step) => {
+        if (
+          stage === "last-close"
+            ? step !== "close" || test.tabs.length
+            : step !== stage
+        ) return;
+        if (!peer.gBrowser.tabs.includes(member)) {
+          peer.gBrowser.tabs.push(member);
+        }
+      };
+      await attempt(test, true);
+      assert(peer.gBrowser.tabs.includes(member) && member.isConnected, stage);
+      const closed = stage === "last-close" ? 2 : stage === "close" ? 1 : 0;
+      assertEquals(
+        test.events.filter((e) => e === "close").length,
+        closed,
+        stage,
+      );
+      assertEquals(test.tabs.length, 2 - closed, stage);
+      if (stage === "read" || stage === "save") {
+        assert(!test.events.includes("sync"), stage);
+      }
+      const saved = action === "archive" && stage !== "read";
+      assertEquals(test.events.includes("save"), saved, stage);
+      if (saved) assertEquals(test.api.archive.tabs.length, 2, stage);
+    }
+  });
+
+  Deno.test(`${action} ignores closed windows and unrelated workspaces`, async () => {
+    const test = fixture();
+    const peer = siblingWindow();
+    const closed = siblingWindow();
+    closed.closed = true;
+    closed.gBrowser.tabs.push(tab(4));
+    test.siblings.push(peer, closed);
+    await attempt(test, false);
+    assertEquals(test.tabs.length, 0);
+    assertEquals(test.events.filter((e) => e === "sync").length, 1);
+    assertEquals(peer.gBrowser.tabs.length, 1);
+    assertEquals(peer.gBrowser.selectedTab.getAttribute(membership), other);
+    if (action === "archive") assertEquals(test.api.archive.tabs.length, 2);
+  });
+
+  Deno.test(`${action} cannot infer empty membership from an incomplete window list`, async () => {
+    for (const fault of ["enumeration", "startup"]) {
+      const test = fixture();
+      const peer = siblingWindow();
+      test.siblings.push(peer);
+      test.api.enumerationFailed = fault === "enumeration";
+      peer.gBrowserInit.delayedStartupFinished = fault !== "startup";
+      await attempt(test, true);
+      assertEquals(test.tabs.length, 2, fault);
+      assertEquals(
+        test.events.filter((e) => ["save", "sync", "close"].includes(e)),
+        [],
+        fault,
+      );
+    }
+  });
+}
 
 Deno.test("selected tab's Gecko access clock changes on every read without changing its content", async () => {
   const { api, session, service, tabs } = fixture();
@@ -594,4 +761,45 @@ Deno.test("archive reads and captures cannot outlive their caller", async () => 
     (await fresh.service.captureWorkspaceSnapshot(id))?.tabs.length,
     2,
   );
+});
+
+Deno.test("only a completed local removal can commit the queued Sync deletion", async () => {
+  for (const stop of ["close", "cancel", "exception", "none"]) {
+    const { api, service, browser, data } = fixture();
+    let signal: AbortSignal | undefined;
+    service.syncController.deleteWorkspace = (
+      key: string,
+      pending: AbortSignal,
+    ) => {
+      assertEquals(key, id);
+      signal = pending;
+      return Promise.resolve();
+    };
+    if (stop === "cancel") browser.removeTab = () => {};
+    api.hook = (step) => {
+      if (step !== "close") return;
+      if (stop === "close") api.active = false;
+      if (stop === "exception") throw new Error("close failed");
+    };
+    await service.archiveWorkspace(id);
+    assert(signal instanceof AbortSignal);
+    assertEquals(signal.aborted, stop !== "none");
+    assertEquals(data.has(id), stop !== "none");
+  }
+});
+
+Deno.test("normal workspace operations never inspect the Private window's tabs", async () => {
+  const { siblings, service } = fixture();
+  const pb = siblingWindow();
+  pb.isPrivate = true;
+  let queried = false;
+  Object.defineProperty(pb, "gBrowser", {
+    get() {
+      queried = true;
+      throw new Error("Private tab access");
+    },
+  });
+  siblings.push(pb);
+  assertEquals(await service.archiveWorkspace(id), "archive");
+  assert(!queried);
 });
