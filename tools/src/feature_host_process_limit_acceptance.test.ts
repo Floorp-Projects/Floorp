@@ -118,3 +118,51 @@ Deno.test("UV-18 Health fails closed on stale, rejected, late or missing replies
     assertEquals(calls, 1);
   }
 });
+
+Deno.test("UV-18 Attach pressure proves both refusal before IPC and rejection after retirement", async () => {
+  for (
+    const mode of ["bounded", "unbounded", "early", "stale", "child-refusal"]
+  ) {
+    let sent = 0, probes = 0, retired = false, outstanding = 0;
+    const actor = {
+      sendQuery(op: string) {
+        if (op === "Attach") sent++;
+        return Promise.resolve(op !== "Attach" || mode !== "child-refusal");
+      },
+    };
+    const original = actor.sendQuery;
+    const run = () =>
+      qa.withAttachmentPressure(actor, async () => {
+        if (
+          outstanding >=
+            (mode === "early" ? 127 : mode === "unbounded" ? 129 : 128)
+        ) throw new Error("Window policy attachment limit");
+        outstanding++;
+        try {
+          if (
+            !await actor.sendQuery("Attach") || retired && mode !== "stale"
+          ) throw new Error("window policy attachment rejected");
+        } finally {
+          outstanding--;
+        }
+      }, async () => {
+        assertEquals(outstanding, 128);
+        assertEquals(sent, 129);
+        assert(await actor.sendQuery("Health"));
+        assert(await actor.sendQuery("Stop"));
+        probes++;
+        retired = true;
+      });
+    if (mode === "bounded") {
+      assertEquals(await run(), {
+        sent: 129,
+        held: 128,
+        refused: 2,
+        stale: 128,
+      });
+      assertEquals(probes, 1);
+    } else await assertRejects(run, Error, "Attach");
+    assertEquals(outstanding, 0);
+    assertEquals(actor.sendQuery, original);
+  }
+});

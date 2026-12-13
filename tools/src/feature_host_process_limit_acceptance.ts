@@ -89,9 +89,116 @@ export async function measureHealth(
   };
 }
 
+// Hold delivery only after Gecko has actually returned each Attach reply.
+// The child sees synthetic window IDs. Stop, Health and all other messages
+// continue over the unmodified transport while that generation is full.
+export async function withAttachmentPressure(
+  actor: { sendQuery(op: string, ...args: unknown[]): Promise<unknown> },
+  attach: (i: number) => Promise<void>,
+  atLimit: () => Promise<void>,
+) {
+  const descriptor = Object.getOwnPropertyDescriptor(actor, "sendQuery");
+  const original = actor.sendQuery;
+  const first = Promise.withResolvers<void>();
+  const rest = Promise.withResolvers<void>();
+  const replies: Promise<void>[] = [];
+  const attempts: Promise<string>[] = [];
+  let completed = 0;
+  let live = true;
+  const deadline = Promise.withResolvers<never>();
+  const timer = setTimeout(
+    () => deadline.reject(new Error("Attach deadline")),
+    10000,
+  );
+  function submit(index: number) {
+    expect(live, "probe retired");
+    const result = attach(index).then(() => "accepted", (error: unknown) => {
+      const text = (error as Error)?.message;
+      if (text === "Window policy attachment limit") return "limit";
+      return text === "window policy attachment rejected"
+        ? "stale"
+        : "unexpected";
+    });
+    attempts.push(result);
+    return result;
+  }
+  function expect(condition: boolean, phase: string) {
+    if (!condition) throw new Error("Attach " + phase);
+  }
+  async function run() {
+    Object.defineProperty(actor, "sendQuery", {
+      configurable: true,
+      value: async function (
+        this: typeof actor,
+        op: string,
+        ...args: unknown[]
+      ) {
+        if (op !== "Attach") return await original.call(this, op, ...args);
+        const gate = replies.length ? rest : first;
+        const captured = Promise.withResolvers<void>();
+        replies.push(captured.promise);
+        try {
+          const reply = await original.call(this, op, ...args);
+          expect(reply === true, "child refused valid attachment");
+          captured.resolve();
+          await gate.promise;
+          completed++;
+          return reply;
+        } catch (error) {
+          captured.reject(error);
+          throw error;
+        }
+      },
+    });
+    const admitted = Array.from({ length: 128 }, (_, i) => submit(i));
+    const excess = submit(128);
+    expect(
+      replies.length === 128 && await excess === "limit",
+      "bound before IPC",
+    );
+    await Promise.all(replies);
+    expect(!completed, "first batch held");
+    first.resolve();
+    expect(
+      await admitted[0] === "accepted" && completed === 1,
+      "one reply released",
+    );
+    admitted.push(submit(129));
+    const secondExcess = submit(130);
+    expect(
+      replies.length === 129 && await secondExcess === "limit",
+      "only one slot reused",
+    );
+    await replies[128];
+    expect(live, "probe retired");
+    await atLimit();
+    expect(completed === 1, "Stop while replies held");
+    rest.resolve();
+    const late = await Promise.all(admitted.slice(1));
+    expect(
+      completed === 129 && late.every((status) => status === "stale"),
+      "after retirement",
+    );
+    return { sent: replies.length, held: 128, refused: 2, stale: late.length };
+  }
+  try {
+    return await Promise.race([run(), deadline.promise]);
+  } finally {
+    live = false;
+    clearTimeout(timer);
+    first.resolve();
+    rest.resolve();
+    if (descriptor) Object.defineProperty(actor, "sendQuery", descriptor);
+    else Reflect.deleteProperty(actor, "sendQuery");
+    // Observe rejections even if an assertion failed during the burst.
+    void Promise.allSettled([...attempts, ...replies]);
+  }
+}
+
 const exercise = String.raw`
 const {pid, profile, nonce, buildID2, rounds} = arguments[0];
 const measureHealth = ${measureHealth.toString()};
+const withAttachmentPressure = ${withAttachmentPressure.toString()};
 const limits = ${JSON.stringify(smokeLimits)};
 const finish = arguments[arguments.length - 1];
 const checks = [], children = [], samples = [], failures = [], pressure = [];
@@ -408,7 +515,7 @@ async function until(test, label) {
     await inspect("full",limit);
     if (ipc) await compareHealth();
     await refuse(back,"thirteenth across policies");
-    await underPressure("initial",true,async()=>{
+    const drainFirst = ()=>underPressure("initial",true,async()=>{
       await inspect("after refusal",limit);
       const first = active.keys().next().value;
       const started = now();
@@ -417,6 +524,16 @@ async function until(test, label) {
         (await rows()).length===limit-1,"first child exit");
       return now()-started;
     });
+    if (ipc) {
+      const first=active.keys().next().value;
+      const {adapter,child}=active.get(first);
+      const actor=first.getExistingActor("NRWindowPolicyProcess");
+      const attach = i=>adapter.attachWindow(JSON.stringify({
+        epoch:nonce,generation:child.generation,windowId:"synthetic-"+i,
+      }));
+      ipc.attach = await withAttachmentPressure(actor,attach,drainFirst);
+      check(!first.canSend && ipc.attach.stale===128,"saturated Attach cannot block Core, Health or Stop, or succeed after retirement");
+    } else await drainFirst();
     await inspect("released",limit-1);
     // No await between these calls. The last slot is reserved but Gecko
     // has not returned its keep-alive to the adapter yet.
@@ -545,6 +662,12 @@ user_pref("browser.tabs.warnOnClose",false);
       if (rounds) {
         const pids = value.children.map((child: { pid: number }) => child.pid);
         assertEquals(value.ipc.rounds, rounds);
+        assertEquals(value.ipc.attach, {
+          sent: 129,
+          held: 128,
+          refused: 2,
+          stale: 128,
+        });
         assertEquals(value.ipc.deadlineMs, smokeLimits.healthMs);
         assertEquals(value.ipc.samples.length, 2);
         for (const [index, sample] of value.ipc.samples.entries()) {
