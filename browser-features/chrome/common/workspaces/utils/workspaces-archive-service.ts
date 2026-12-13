@@ -17,10 +17,7 @@ const ensureDirectory = async (path: string) => {
       await IOUtils.makeDirectory(path);
     }
   } catch (error) {
-    console.error("WorkspacesArchiveService: failed to ensure directory", {
-      path,
-      error,
-    });
+    console.error("WorkspacesArchiveService: failed to ensure directory");
     throw error;
   }
 };
@@ -90,11 +87,8 @@ const safeReadJSON = async <T>(path: string): Promise<T | null> => {
   try {
     const json = await IOUtils.readJSON(path);
     return json as T;
-  } catch (error) {
-    console.error("WorkspacesArchiveService: failed to read JSON", {
-      path,
-      error,
-    });
+  } catch {
+    console.error("WorkspacesArchiveService: failed to read JSON");
     return null;
   }
 };
@@ -103,10 +97,7 @@ const safeWriteJSON = async (path: string, data: unknown) => {
   try {
     await IOUtils.writeJSON(path, data);
   } catch (error) {
-    console.error("WorkspacesArchiveService: failed to write JSON", {
-      path,
-      error,
-    });
+    console.error("WorkspacesArchiveService: failed to write JSON");
     throw error;
   }
 };
@@ -119,10 +110,7 @@ const safeRemoveFile = async (path: string, canRemove?: () => boolean) => {
     }
     return true;
   } catch (error) {
-    console.error("WorkspacesArchiveService: failed to remove file", {
-      path,
-      error,
-    });
+    console.error("WorkspacesArchiveService: failed to remove file");
     throw error;
   }
 };
@@ -187,11 +175,8 @@ export class WorkspacesArchiveService {
     }
     try {
       return decodeSnapshot(data);
-    } catch (error) {
-      console.error("WorkspacesArchiveService: failed to decode snapshot", {
-        archiveId,
-        error,
-      });
+    } catch {
+      console.error("WorkspacesArchiveService: failed to decode snapshot");
       return null;
     }
   }
@@ -224,11 +209,8 @@ export class WorkspacesArchiveService {
         const snapshot = decodeSnapshot(data);
         const summary = buildSummary(archiveId, snapshot, child);
         summaries.push(summary);
-      } catch (error) {
-        console.error("WorkspacesArchiveService: skipping invalid archive", {
-          child,
-          error,
-        });
+      } catch {
+        console.error("WorkspacesArchiveService: skipping invalid archive");
       }
     }
 

@@ -490,11 +490,8 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
         archiveId,
         () => this.workspaceActive(),
       );
-    } catch (error) {
-      console.error(
-        "WorkspacesService: failed to delete archived workspace",
-        error,
-      );
+    } catch {
+      console.error("WorkspacesService: failed to delete archived workspace");
       return false;
     }
   }
@@ -504,10 +501,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     const snapshot = await this.archiveService.loadSnapshot(archiveId);
     if (!this.workspaceActive()) return null;
     if (!snapshot) {
-      console.warn(
-        "WorkspacesService: no snapshot found for archive",
-        archiveId,
-      );
+      console.warn("WorkspacesService: no snapshot found for archive");
       return null;
     }
 

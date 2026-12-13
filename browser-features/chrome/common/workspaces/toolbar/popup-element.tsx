@@ -120,8 +120,8 @@ export function PopupElement(props: { ctx: WorkspacesService }) {
     try {
       const list = await props.ctx.listArchivedWorkspaces();
       setArchivedWorkspaces(list);
-    } catch (error) {
-      console.error("WorkspacesPopup: failed to load archives", error);
+    } catch {
+      console.error("WorkspacesPopup: failed to load archives");
       setRestoreError(texts().restoreError);
     } finally {
       setIsLoadingRestore(false);
@@ -149,8 +149,8 @@ export function PopupElement(props: { ctx: WorkspacesService }) {
       } else {
         await loadArchivedWorkspaces();
       }
-    } catch (error) {
-      console.error("WorkspacesPopup: failed to restore workspace", error);
+    } catch {
+      console.error("WorkspacesPopup: failed to restore workspace");
       await loadArchivedWorkspaces();
       setRestoreError(texts().restoreError);
     }
@@ -170,8 +170,8 @@ export function PopupElement(props: { ctx: WorkspacesService }) {
       } else {
         setRestoreError(texts().restoreError);
       }
-    } catch (error) {
-      console.error("WorkspacesPopup: failed to delete archive", error);
+    } catch {
+      console.error("WorkspacesPopup: failed to delete archive");
       setRestoreError(texts().restoreError);
     } finally {
       setIsLoadingRestore(false);
