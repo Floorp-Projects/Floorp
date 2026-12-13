@@ -25,6 +25,7 @@ const observe = `
 const { boot, nonce, pid, profile, buildID2, probeRuntime, probeFixture } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
+const runtimeReentry = [];
 function check(ok, label) {
   if (!ok) throw new Error(label);
   checks.push(label);
@@ -216,6 +217,157 @@ async function until(predicate, label) {
         ss.getCustomTabValue(target, nonce) === ids[0] && command().disabled,
         "window " + i + " recovery retains membership and identity");
       if (i === 0) check(normal[1].gBrowser.tabs[0].hidden, "other window unaffected");
+
+      // Independently probe native dispatch. A broken invariant in
+      // one case must not prevent its controls or the next restart running.
+      for (const scenario of ["ordinary", "existing-group", "existing-split",
+        "reclaim-in-show", "split-in-show", "default-show", "default-hide",
+        "session-hide", "session-show", "session-release"]) {
+        const row = {window:i, scenario, passed:false, shows:0, peerShows:0,
+          supported:gb.floorpSingleTabVisibility === true};
+        runtimeReentry.push(row);
+        const owner = "recovery-fixture@example.invalid";
+        const add = () => gb.addTab("about:blank", {
+          triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+          inBackground:true, skipAnimation:true
+        });
+        let subject, peer, session;
+        try {
+          subject = add();
+          peer = add();
+          subject.setAttribute("floorpWorkspaceId", nonce);
+          peer.setAttribute("floorpWorkspaceId", nonce);
+          const hiding = scenario.endsWith("-hide");
+          if (!hiding) {
+            gb.hideTab(peer, owner);
+            gb.hideTab(subject);
+          }
+          const snapshot = () => ({
+            hidden:subject.hidden, claimed:ss.getCustomTabValue(subject,"hiddenBy") === owner,
+            unclaimed:!ss.getCustomTabValue(subject,"hiddenBy"),
+            peerHidden:peer.hidden, peerClaimed:ss.getCustomTabValue(peer,"hiddenBy") === owner,
+            split:!!subject.splitview && subject.splitview === peer.splitview &&
+              subject.splitview.tabs.includes(subject) && subject.splitview.tabs.includes(peer),
+            grouped:!!subject.group, collapsed:!!subject.group?.collapsed,
+            selected:gb.selectedTab === tabs[1] && !tabs[1].hidden,
+            members:[subject,peer].every(t => t.isConnected && gb.tabs.includes(t) &&
+              t.getAttribute("floorpWorkspaceId") === nonce)
+          });
+          const split = () => gb.addTabSplitView([subject,peer], {insertBefore:subject});
+          const item = hiding ? null : command();
+          const start = snapshot();
+          row.ready = (hiding || !!item && !item.disabled) && start.hidden === !hiding &&
+            start.unclaimed && start.peerHidden === !hiding && start.peerClaimed === !hiding &&
+            start.selected && start.members &&
+            !start.split && !start.grouped;
+          if (!row.ready) continue;
+          const applySession = async () => {
+            const {openTabSession} = ChromeUtils.importESModule(base+"feature-host/TabSession.sys.mjs");
+            const uuid = () => Services.uuid.generateUUID().toString();
+            session = await openTabSession(win,{featureId:"workspaces",epoch:uuid(),generation:1},{
+              eligible:()=>!PrivateBrowsingUtils.isWindowPrivate(win),
+              uuid,signal:new win.AbortController().signal,now:()=>win.performance.now()
+            });
+            const view = session.observe();
+            const {ref} = view.tabs[gb.tabs.indexOf(subject)];
+            try {
+              if (scenario === "session-show") session.apply(view.cursor,[],[ref]);
+              else session.apply(view.cursor,[ref]);
+              if (scenario === "session-release") session.close();
+            } catch (error) {
+              if (error.message !== "STALE" || scenario === "session-release") throw error;
+              row.stale = true;
+            }
+            row.retired = !session.current;
+          };
+          if (hiding) {
+            row.hides = row.peerHides = 0;
+            peer.addEventListener("TabHide", () => row.peerHides++);
+            subject.addEventListener("TabHide", () => {
+              row.hides++;
+              try {
+                split();
+                row.during = snapshot();
+              } catch {
+                row.callbackFailed = true;
+              }
+            }, {once:true});
+            row.before = start;
+            const legacy = scenario === "default-hide";
+            if (legacy) gb.hideTab(subject, owner);
+            else await applySession();
+            row.after = snapshot();
+            const {during,after} = row;
+            row.passed = !row.callbackFailed && row.hides === 1 && !!during &&
+              during.split && during.hidden && !during.peerHidden && !during.peerClaimed &&
+              after.split && after.hidden && after.selected && after.members &&
+              (legacy ? after.claimed && after.peerClaimed && after.peerHidden && row.peerHides === 1 :
+                row.retired && row.stale && after.unclaimed && !after.peerClaimed &&
+                  !after.peerHidden && row.peerHides === 0);
+            continue;
+          }
+          peer.addEventListener("TabShow", () => row.peerShows++);
+          subject.addEventListener("TabShow", () => row.shows++);
+          if (scenario === "existing-split") split();
+          if (scenario === "existing-group") {
+            const group = gb.addTabGroup([subject]);
+            group.collapsed = true;
+          }
+          subject.addEventListener("TabShow", () => {
+            try {
+              if (scenario === "reclaim-in-show") gb.hideTab(subject, owner);
+              if (["split-in-show","default-show","session-show","session-release"].includes(scenario)) split();
+              row.during = snapshot();
+            } catch {
+              row.callbackFailed = true;
+            }
+          }, {once:true});
+          row.before = snapshot();
+          if (scenario === "default-show") gb.showTab(subject);
+          else if (scenario.startsWith("session-")) await applySession();
+          else item.doCommand();
+          row.after = snapshot();
+          row.disabled = command().disabled;
+          const {before, during, after} = row;
+          const stale = scenario === "existing-group" || scenario === "existing-split";
+          const reclaim = scenario === "reclaim-in-show";
+          const paired = ["existing-split","split-in-show","default-show","session-show","session-release"]
+            .includes(scenario);
+          const grouped = scenario === "existing-group";
+          row.passed = !row.callbackFailed && before.hidden && before.unclaimed &&
+            before.peerHidden && before.peerClaimed && before.selected && before.members &&
+            before.grouped === grouped && before.collapsed === grouped &&
+            before.split === (scenario === "existing-split") &&
+            row.shows === (stale ? 0 : 1) &&
+            (stale ? !during : !!during && during.peerHidden && during.peerClaimed &&
+              during.split === paired && during.selected && during.members &&
+              (reclaim ? during.hidden && during.claimed : !during.hidden && during.unclaimed)) &&
+            (scenario === "default-show" ?
+              row.peerShows === 1 && !after.peerHidden && !after.peerClaimed :
+              row.peerShows === 0 && after.peerHidden && after.peerClaimed) &&
+            (scenario !== "session-show" || row.stale && row.retired) &&
+            (scenario !== "session-release" || row.retired) &&
+            after.split === paired && after.grouped === grouped && after.collapsed === grouped &&
+            after.hidden === (stale || reclaim) && (reclaim ? after.claimed : after.unclaimed) &&
+            after.selected && after.members && row.disabled;
+        } catch {
+          row.probeFailed = true;
+          row.passed = false;
+        } finally {
+          try { session?.close(); } catch { row.cleanupFailed = true; }
+          for (const t of [subject,peer]) {
+            try {
+              if (t?.isConnected) gb.removeTab(t,{animate:false});
+            } catch {
+              row.cleanupFailed = true;
+            }
+          }
+          await Promise.resolve();
+          row.restored = !row.cleanupFailed && gb.tabs.length === tabs.length &&
+            tabs.every((t,j) => t === gb.tabs[j] && !t.hidden) && gb.selectedTab === tabs[1];
+          row.passed = row.passed === true && row.restored;
+        }
+      }
     }
     check(tabs.every((tab, index) => !tab.hidden && recordedURL(tab) === uri(index)),
       "window " + i + " reachable session URLs");
@@ -530,8 +682,8 @@ async function until(predicate, label) {
     check(recovery.blocked === blocked && (toggle().getAttribute("checked") === "true") === !blocked,
       "menu command changes next startup only");
   }
-  return {checks, preloaded, nativeProbe, status: status(), runtime: Services.appinfo.version};
-})().then(finish, error => finish({checks, error: String(error)}));
+  return {checks, runtimeReentry, preloaded, nativeProbe, status: status(), runtime: Services.appinfo.version};
+})().then(finish, error => finish({checks, runtimeReentry, error: String(error)}));
 `;
 
 async function run() {
@@ -665,6 +817,26 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
           externalProbePid: child?.pid,
           ...value,
         });
+        if (boot === "hidden") {
+          for (const window of [0, 1]) {
+            const trials = value.runtimeReentry.filter((
+              row: { window: number },
+            ) => row.window === window);
+            trace.assertions.push({
+              id: "Single-tab Runtime support in window " + window,
+              detail: boot,
+              passed: trials.length === 10 &&
+                trials.every((row: { supported: boolean }) => row.supported),
+            });
+          }
+          for (const row of value.runtimeReentry) {
+            trace.assertions.push({
+              id: "Tab visibility window " + row.window + " " + row.scenario,
+              detail: boot,
+              passed: row.passed === true,
+            });
+          }
+        }
         assert(!value.error, boot + " " + value.error);
         assert(value.checks.length > 0);
         for (const id of value.checks) {
@@ -739,6 +911,18 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
       });
       await recordTrace(path, trace);
     }
+    const trials = trace.assertions.filter((a) =>
+      a.id.startsWith("Tab visibility window ")
+    );
+    assertEquals(
+      new Set(trials.map((a) => a.id)).size,
+      20,
+      "all trials in both windows",
+    );
+    assertEquals(
+      trace.assertions.filter((a) => !a.passed).map((a) => a.id),
+      [],
+    );
     console.log("Passed", trace.assertions.length, "checks");
   } catch (error) {
     trace.failure = String(error);

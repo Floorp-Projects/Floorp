@@ -43,8 +43,13 @@ interface GBrowser {
     },
   ): XULElement;
   removeTab(tab: XULElement, options?: { animate?: boolean }): void;
-  showTab(tab: XULElement): void;
-  hideTab(tab: XULElement): void;
+  readonly floorpSingleTabVisibility?: true;
+  showTab(tab: XULElement, options?: { floorpSingleTab: true }): void;
+  hideTab(
+    tab: XULElement,
+    source?: string,
+    options?: { floorpSingleTab: true },
+  ): void;
   getBrowserForTab(tab: XULElement): {
     currentURI?: { spec: string; scheme?: string; host?: string };
     contentPrincipal?: unknown;

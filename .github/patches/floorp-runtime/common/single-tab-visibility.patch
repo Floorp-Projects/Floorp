@@ -1,0 +1,65 @@
+diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/components/tabbrowser/Tabbrowser.sys.mjs
+--- a/browser/components/tabbrowser/Tabbrowser.sys.mjs
++++ b/browser/components/tabbrowser/Tabbrowser.sys.mjs
+@@ -7865,5 +7865,28 @@ export class Tabbrowser {
+-  showTab(aTab) {
++  // Older Runtimes ignore extra arguments to showTab and hideTab.
++  get floorpSingleTabVisibility() {
++    return true;
++  }
++
++  // A single-tab operation neither acquires nor releases a hiddenBy claim.
++  #floorpCanChangeSingleTab(aTab) {
++    return (
++      aTab.isConnected &&
++      aTab.ownerDocument === this.document &&
++      !aTab.closing &&
++      !aTab.group &&
++      !aTab.splitview &&
++      !aTab.hasAttribute("floorp-disablehistory") &&
++      aTab !== this.documentGlobal.FirefoxViewHandler.tab &&
++      lazy.SessionStore.getCustomTabValue(aTab, "hiddenBy") === ""
++    );
++  }
++
++  showTab(aTab, aOptions = undefined) {
++    const singleTab = aOptions?.floorpSingleTab === true;
++    if (singleTab && !this.#floorpCanChangeSingleTab(aTab)) {
++      return;
++    }
+     if (!aTab.hidden || aTab == this.documentGlobal.FirefoxViewHandler.tab) {
+       return;
+     }
+     aTab.removeAttribute("hidden");
+@@ -7877,4 +7900,8 @@ export class Tabbrowser {
+     let event = this.document.createEvent("Events");
+     event.initEvent("TabShow", true, false);
+     aTab.dispatchEvent(event);
++    // TabShow can synchronously hide this tab again or add a split pane.
++    if (singleTab) {
++      return;
++    }
+     lazy.SessionStore.deleteCustomTabValue(aTab, "hiddenBy");
+@@ -7895,6 +7922,10 @@ export class Tabbrowser {
+-  hideTab(aTab, aSource) {
++  hideTab(aTab, aSource, aOptions = undefined) {
++    const singleTab = aOptions?.floorpSingleTab === true;
++    if (singleTab && (aSource || !this.#floorpCanChangeSingleTab(aTab))) {
++      return;
++    }
+     if (
+       aTab.hidden ||
+       aTab.pinned ||
+       aTab.selected ||
+       aTab.closing ||
+@@ -7919,6 +7950,10 @@ export class Tabbrowser {
+     let event = this.document.createEvent("Events");
+     event.initEvent("TabHide", true, false);
+     aTab.dispatchEvent(event);
++    // A split created during TabHide is outside the original operation.
++    if (singleTab) {
++      return;
++    }
+     if (aSource) {
+       lazy.SessionStore.setCustomTabValue(aTab, "hiddenBy", aSource);
+     }

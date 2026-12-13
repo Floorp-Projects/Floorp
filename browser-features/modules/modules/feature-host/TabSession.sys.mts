@@ -254,7 +254,7 @@ export async function openTabSession(
           mutable(tab) &&
           tab.getAttribute("floorpWorkspaceId") === membership
         ) {
-          browser.showTab(tab);
+          browser.showTab(tab, { floorpSingleTab: true });
           if (tab.hidden) cleanupFailed = true;
         }
       } catch {
@@ -390,11 +390,11 @@ export async function openTabSession(
           if (!row.membership) throw new Error("DENIED");
           owned.set(tab, row.membership);
           if (!tab.hidden) {
-            browser.hideTab(tab);
+            browser.hideTab(tab, undefined, { floorpSingleTab: true });
             if (!tab.hidden) owned.delete(tab);
           }
         } else if (tab.hidden) {
-          browser.showTab(tab);
+          browser.showTab(tab, { floorpSingleTab: true });
           owned.delete(tab);
         }
         ensureCurrent();

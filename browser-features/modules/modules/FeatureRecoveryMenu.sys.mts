@@ -14,7 +14,7 @@ const MENU_ID = "floorp-feature-recovery";
 interface RecoveryWindow extends Window {
   gBrowser?: {
     readonly tabs: readonly XULElement[];
-    showTab(tab: XULElement): void;
+    showTab(tab: XULElement, options?: { floorpSingleTab: true }): void;
   };
   SessionStore?: { getCustomTabValue(tab: XULElement, key: string): string };
   floorpWebPanelWindow?: boolean;
@@ -432,7 +432,7 @@ function attach(win: RecoveryWindow) {
         if (
           tab && current(show) && recoverableTab(win) === tab &&
           tab.getAttribute("floorpWorkspaceId") === membership && current(show)
-        ) win.gBrowser?.showTab(tab);
+        ) win.gBrowser?.showTab(tab, { floorpSingleTab: true });
       });
     } else {
       show.setAttribute("disabled", "true");
