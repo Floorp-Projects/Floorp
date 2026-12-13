@@ -56,13 +56,58 @@ Deno.test("UV-25 post-return reclamation is opt-in for every workload", () => {
   }
 });
 
+Deno.test("UV-25 idle observation requires explicit reclamation on every profile", () => {
+  const observe = "--observe-idle";
+  for (const flags of [[], ["--window-control"]]) {
+    const args = ["--steps=20", ...flags];
+    const expected = findbarMemoryPlan([...args, "--reclaim"])
+      .map((plan) => ({ ...plan, observeIdle: true as const }));
+    assertEquals(findbarMemoryPlan([...args, "--reclaim", observe]), expected);
+    assertEquals(findbarMemoryPlan([...args, observe, "--reclaim"]), expected);
+    assertThrows(() => findbarMemoryPlan([...args, observe]));
+    assertThrows(() =>
+      findbarMemoryPlan([...args, "--reclaim", observe, observe])
+    );
+    assertThrows(() =>
+      findbarMemoryPlan([...args, "--reclaim", observe + "=5"])
+    );
+  }
+});
+
 // The measurements run in another Marionette command. Model the Gecko
 // callbacks separately so a queued request cannot count as completed work.
 function postReturn(
-  options: { pid?: number; child?: boolean; idleError?: boolean } = {},
+  options: {
+    pid?: number;
+    child?: boolean;
+    idleError?: boolean;
+    observe?: "windows" | "updates" | "unhosted";
+    fault?: "clock" | "window" | "task" | "parent" | "child";
+  } = {},
 ) {
   const order: string[] = [];
-  const readings = [300, 320, 230];
+  const readings = options.observe
+    ? [300, 320, 311, 290, 245, 230]
+    : [300, 320, 230];
+  let now = 0;
+  const win = { SessionStore: { getClosedWindowCount: () => 2 } };
+  const affected = (fault: typeof options.fault) =>
+    now >= 60_000 && options.fault === fault;
+  const policies = ["findbar-placement", "back-button-visibility"];
+  const hosted = options.observe !== "unhosted";
+  const featureRecovery = {
+    snapshot: () =>
+      policies.map((id) => ({ id, status: hosted ? "stopped" : "disabled" })),
+    localDetails: () =>
+      hosted
+        ? policies.map((id) => ({
+          id,
+          resources: 0,
+          childScopes: 0,
+          pendingTasks: affected("task") && id === policies[1] ? 1 : 0,
+        }))
+        : [],
+  };
   const manager = {
     heapAllocated: 100,
     get residentUnique() {
@@ -80,6 +125,7 @@ function postReturn(
     "Services",
     "Components",
     "ChromeUtils",
+    "setTimeout",
     memoryReclaim,
   );
   type Result = { samples: Record<string, unknown>[]; error?: string };
@@ -89,11 +135,13 @@ function postReturn(
       profile: "synthetic",
       buildID2: "test-build",
       finalParentMemoryBytes: 250,
+      observeIdle: !!options.observe,
+      mode: options.observe,
     }, {
       appinfo: { processID: options.pid ?? 17 },
       dirsvc: { get: () => ({ path: "synthetic" }) },
       prefs: { getStringPref: () => "test", getBoolPref: () => false },
-      wm: { getEnumerator: () => [{}] },
+      wm: { getEnumerator: () => [affected("window") ? { ...win } : win] },
       tm: {
         idleDispatchToMainThread(callback: { run(): void }) {
           if (options.idleError) throw new Error("idle failed");
@@ -105,21 +153,36 @@ function postReturn(
       },
     }, {
       interfaces: {},
-      utils: { isESModuleLoaded: () => true },
+      utils: { isESModuleLoaded: () => true, isDeadWrapper: () => false },
       classes: {
         "@mozilla.org/memory-reporter-manager;1": { getService: () => manager },
       },
     }, {
-      now: () => order.length,
-      importESModule: () => ({ NoranekoConstants: { buildID2: "test-build" } }),
+      now: () => now,
+      importESModule: () => ({
+        NoranekoConstants: { buildID2: "test-build" },
+        featureRecovery,
+      }),
       getAllDOMProcesses: () =>
-        options.child
+        options.child || affected("child")
           ? [{ remoteType: "webIsolated=https://fh-back-123.invalid" }]
           : [],
       requestProcInfo() {
         order.push("sample");
-        return { pid: 17, memory: readings.shift(), children: [] };
+        now = affected("clock") ? 1 : now + 1;
+        return {
+          pid: affected("parent") ? 27 : 17,
+          memory: readings.shift(),
+          children: [],
+        };
       },
+    }, (callback: () => void, delay: number) => {
+      // The first timer wakes early. Later ones overshoot, so recording
+      // scheduled times or chaining relative delays would give false data.
+      assert(options.observe && delay > 0 && order.length < 30);
+      order.push("timer");
+      now += delay + (now < 100 ? -1 : 2);
+      queueMicrotask(callback);
     }, finish)
   );
   return { result, order };
@@ -143,6 +206,79 @@ Deno.test("UV-25 cannot apply pressure in another parent, with a live policy chi
     assert(error);
     assertEquals(order.includes("minimized"), false);
     assertEquals(samples.length, options.idleError ? 1 : 0);
+  }
+});
+
+Deno.test("UV-25 samples the same stopped owners at measured idle times before pressure", async () => {
+  for (const observe of ["windows", "updates", "unhosted"] as const) {
+    const { result, order } = postReturn({ observe });
+    const { samples, error } = await result;
+    assertEquals(error, undefined);
+    assertEquals(order, [
+      "sample",
+      "idle",
+      "sample",
+      "timer",
+      "timer",
+      "idle",
+      "sample",
+      "timer",
+      "idle",
+      "sample",
+      "timer",
+      "idle",
+      "sample",
+      "minimized",
+      "sample",
+    ]);
+    assertEquals(samples.map((s) => s.phase), [
+      "returned",
+      "idle",
+      "idle-30s",
+      "idle-60s",
+      "idle-120s",
+      "minimized",
+    ]);
+    assertEquals(samples.map((s) => s.elapsedMs), [
+      1,
+      2,
+      30_003,
+      60_003,
+      120_003,
+      120_004,
+    ]);
+    assertEquals(samples.map((s) => s.parentDeltaBytes), [
+      50,
+      20,
+      -9,
+      -21,
+      -45,
+      -15,
+    ]);
+    for (const sample of samples) {
+      assertEquals(sample.weakWindowControl, true);
+      assertEquals(sample.closedSessionWindows, 2);
+      for (const key of ["findbar", "back"]) {
+        assertEquals(
+          sample[key],
+          observe === "unhosted" ? null : {
+            resources: 0,
+            childScopes: 0,
+            pendingTasks: 0,
+          },
+        );
+      }
+    }
+  }
+});
+
+Deno.test("UV-25 rejects late changes in time, ownership or browser identity before pressure", async () => {
+  for (const fault of ["clock", "window", "task", "parent", "child"] as const) {
+    const { result, order } = postReturn({ observe: "windows", fault });
+    const { samples, error } = await result;
+    assert(error, fault);
+    assertEquals(samples.at(-1)?.phase, "idle-30s", fault);
+    assert(!order.includes("minimized"), fault);
   }
 });
 

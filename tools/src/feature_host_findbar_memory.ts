@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // FH-R09 / UV-25 diagnostic only. Linux test assembly, no Vite or operator.
-// deno run -A tools/src/feature_host_findbar_memory.ts --steps=64 [--window-control] [--reclaim]
+// deno run -A tools/src/feature_host_findbar_memory.ts --steps=64 [--window-control] [--reclaim [--observe-idle]]
 // Each workload gets a separate browser and fresh synthetic profile.
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
@@ -21,24 +21,33 @@ type Plan = {
   mode: "updates" | "windows" | "unhosted";
   steps: number;
   reclaim?: true;
+  observeIdle?: true;
 };
+
+const idleTimesMs = [30_000, 60_000, 120_000] as const;
 
 export function findbarMemoryPlan(args: readonly string[]): Plan[] {
   const steps = Number(args[0]?.slice("--steps=".length));
   const flags = new Set(args.slice(1));
   assert(
     flags.size === args.length - 1 &&
-      [...flags].every((f) => f === "--window-control" || f === "--reclaim") &&
+      [...flags].every((f) =>
+        f === "--window-control" || f === "--reclaim" || f === "--observe-idle"
+      ) &&
+      (!flags.has("--observe-idle") || flags.has("--reclaim")) &&
       args[0] === "--steps=" + steps &&
       Number.isInteger(steps) && steps >= 20 && steps <= 64,
-    "Specify --steps=N (20 through 64) and optionally --window-control and --reclaim",
+    "Specify --steps=N (20 through 64) and optionally --window-control and --reclaim [--observe-idle]",
   );
   const plans: Plan[] = [{ mode: "updates", steps }, {
     mode: "windows",
     steps,
   }];
   if (flags.has("--window-control")) plans.push({ mode: "unhosted", steps });
-  if (flags.has("--reclaim")) { for (const plan of plans) plan.reclaim = true; }
+  for (const plan of plans) {
+    if (flags.has("--reclaim")) plan.reclaim = true;
+    if (flags.has("--observe-idle")) plan.observeIdle = true;
+  }
   return plans;
 }
 
@@ -302,10 +311,10 @@ async function until(test, label) {
 })().then(()=>finish({checks,samples}),error=>finish({checks,samples,error:String(error)}));
 `;
 
-// Run only after the workload command returns. An idle dispatch does not
-// force collection. Only the last reading follows explicit memory pressure.
+// The workload has already returned after its final GC/CC. Measure elapsed
+// time from this second command. Only the last reading follows pressure.
 export const memoryReclaim = String.raw`
-const {pid, profile, buildID2, finalParentMemoryBytes} = arguments[0];
+const {pid, profile, buildID2, finalParentMemoryBytes, observeIdle, mode} = arguments[0];
 const finish = arguments[arguments.length-1];
 const samples = [];
 function check(ok, label) {
@@ -315,16 +324,52 @@ function check(ok, label) {
   ${ownedParent}
   ${memoryReporter}
   const started = ChromeUtils.now();
+  let last = started;
+  function elapsed() {
+    const now = ChromeUtils.now();
+    check(Number.isFinite(now) && now>=last, "monotonic parent clock");
+    last = now;
+    return now-started;
+  }
+  const idle = () => new Promise(resolve=>Services.tm.idleDispatchToMainThread({run:()=>resolve()}));
+  const recovery = observeIdle
+    ? ChromeUtils.importESModule(root + "BrowserGlue.sys.mjs").featureRecovery : null;
+  let control;
+  function ownership(win) {
+    // Do not keep hosts or closed windows alive across commands. Observe
+    // only the existing local counters and the surviving browser window.
+    control ??= new WeakRef(win);
+    const weakWindowControl = control.deref()===win && !Cu.isDeadWrapper(win);
+    check(weakWindowControl, "same browser window");
+    const statuses = recovery.snapshot();
+    const details = recovery.localDetails();
+    function owner(id) {
+      const row = details.find(row=>row.id===id);
+      const status = statuses.find(row=>row.id===id)?.status;
+      if (mode==="unhosted") {
+        check(status==="disabled" && !row, id+" unhosted control");
+        return null;
+      }
+      check(status==="stopped" && row?.resources===0 && row.childScopes===0 &&
+        row.pendingTasks===0, id+" still stopped with no owned work");
+      const {resources,childScopes,pendingTasks} = row;
+      return {resources,childScopes,pendingTasks};
+    }
+    return {weakWindowControl, closedSessionWindows:win.SessionStore.getClosedWindowCount(),
+      findbar:owner("findbar-placement"), back:owner("back-button-visibility")};
+  }
   let previous = finalParentMemoryBytes;
   async function sample(phase) {
     const info = await ChromeUtils.requestProcInfo();
-    check(info.pid===pid && Array.from(Services.wm.getEnumerator("navigator:browser")).length===1 &&
+    const windows = Array.from(Services.wm.getEnumerator("navigator:browser"));
+    check(info.pid===pid && windows.length===1 &&
       !ChromeUtils.getAllDOMProcesses().some(p=>p.remoteType?.startsWith("webIsolated=https://fh-")) &&
       !info.children.some(c=>c.type==="webIsolated" && c.origin?.startsWith("https://fh-")),
       phase+" same parent, one browser window and no policy children");
     check(Number.isSafeInteger(info.memory) && info.memory>0 &&
       Number.isSafeInteger(previous) && previous>0,phase+" parent memory");
-    samples.push({phase, elapsedMs:ChromeUtils.now()-started, parentMemoryBytes:info.memory,
+    samples.push({phase, elapsedMs:elapsed(), parentMemoryBytes:info.memory,
+      ...(observeIdle && ownership(windows[0])),
       parentDeltaBytes:info.memory-previous, residentBytes:metric("resident"),
       residentUniqueBytes:metric("residentUnique"), heapAllocatedBytes:metric("heapAllocated"),
       heapOverheadFractionRaw:metric("heapOverheadFraction"), jsHeapBytes:metric("JSMainRuntimeGCHeap"),
@@ -332,8 +377,19 @@ function check(ok, label) {
     previous = info.memory;
   }
   await sample("returned");
-  await new Promise(resolve=>Services.tm.idleDispatchToMainThread({run:()=>resolve()}));
+  await idle();
   await sample("idle");
+  if (observeIdle) {
+    for (const target of ${JSON.stringify(idleTimesMs)}) {
+      // Use absolute offsets and recheck the parent clock on early wakes.
+      let remaining;
+      while ((remaining = target-elapsed())>0) {
+        await new Promise(resolve=>setTimeout(resolve, Math.ceil(remaining)));
+      }
+      await idle();
+      await sample("idle-"+target/1000+"s");
+    }
+  }
   await new Promise(resolve=>manager.minimizeMemoryUsage({run:()=>resolve()}));
   await sample("minimized");
 })().then(()=>finish({samples}),error=>finish({samples,error:String(error)}));
@@ -411,7 +467,8 @@ user_pref("browser.tabs.warnOnClose",false);
         assert(!value.error, plan.mode + " " + value.error);
         scenario.memory = memoryComparison(plan, value.samples);
         if (plan.reclaim) {
-          const script = 120_000;
+          const targets = plan.observeIdle ? idleTimesMs : [];
+          const script = 120_000 + (targets.at(-1) ?? 0);
           await launch.client.send("WebDriver:SetTimeouts", { script });
           const { value: result } = await launch.client.sendWithTimeout(
             "WebDriver:ExecuteAsyncScript",
@@ -421,6 +478,8 @@ user_pref("browser.tabs.warnOnClose",false);
                 pid,
                 profile,
                 buildID2,
+                mode: plan.mode,
+                observeIdle: plan.observeIdle === true,
                 finalParentMemoryBytes: value.samples.at(-1).parentMemoryBytes,
               }],
             },
@@ -430,8 +489,30 @@ user_pref("browser.tabs.warnOnClose",false);
           assert(!result.error, plan.mode + " " + result.error);
           assertEquals(
             result.samples.map((row: { phase: string }) => row.phase),
-            ["returned", "idle", "minimized"],
+            [
+              "returned",
+              "idle",
+              ...targets.map((ms) => "idle-" + ms / 1000 + "s"),
+              "minimized",
+            ],
           );
+          if (plan.observeIdle) {
+            scenario.idleObservation = {
+              clock: "ChromeUtils.now",
+              origin: "post-workload Marionette command after final GC/CC",
+              parentMemory: "ChromeUtils.requestProcInfo().memory",
+              targetsMs: targets,
+            };
+            let last = 0;
+            for (const [i, row] of result.samples.entries()) {
+              const time = row.elapsedMs;
+              assert(
+                Number.isFinite(time) && time >= last &&
+                  time >= (targets[i - 2] ?? 0),
+              );
+              last = time;
+            }
+          }
         }
         await launch.client.executeScript(
           "Services.tm.dispatchToMainThread(() => Services.startup.quit(Components.interfaces.nsIAppStartup.eAttemptQuit)); return true;",
