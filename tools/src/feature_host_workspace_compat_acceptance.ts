@@ -8,6 +8,7 @@
 // deno run -A tools/src/feature_host_workspace_compat_acceptance.ts
 // Append --hidden-split to compare old and current recovery of hidden native panes.
 // Use --hidden-split-core to recover that session without a live controller.
+// Use --interrupted-restart to quit while a different owner still holds a pane.
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
 import { PROJECT_ROOT } from "./defines.ts";
@@ -342,6 +343,15 @@ export function hiddenCorePlan(nonce: string) {
   ];
 }
 
+export function interruptedRestartPlan(nonce: string) {
+  const [seed, absent] = hiddenCorePlan(nonce);
+  return [
+    seed,
+    { ...absent, boot: "interrupted" },
+    { boot: "reopened", restartPrevious: true, prefs: absent.prefs },
+  ];
+}
+
 export const hiddenCoreScript = `
   if(boot==="old-hidden-seed"){
     ${hiddenSplitScript}
@@ -349,7 +359,7 @@ export const hiddenCoreScript = `
     const gb=first.gBrowser;
     const features=JSON.parse(prefs.getStringPref("noraneko.features.enabled"));
     check(features.common.join()===(boot==="disabled"?"./workspaces/index.ts":"") &&
-      features.static.length===0 && prefs.getBoolPref("floorp.workspaces.enabled")===(boot==="absent") &&
+      features.static.length===0 && prefs.getBoolPref("floorp.workspaces.enabled")===(boot!=="disabled") &&
       !first.workspacesFuncs && !Components.utils.isESModuleLoaded(base+"feature-host/WorkspaceTabSession.sys.mjs"),
       "no active controller or trial adapter");
     const key="floorp.workspaces.v4.store";
@@ -369,25 +379,41 @@ export const hiddenCoreScript = `
         label+" original tabs, order, memberships and stored data");
     }
     intact("before");
-    check(pair.every(t=>t.hidden) && wrapper.hidden && gb.selectedTab===original &&
-      !original.hidden && !gb.activeSplitView,"hidden split and unrelated selection restored");
     const menu=first.document.getElementById("floorp-feature-recovery");
     const command=()=>{
       menu.querySelector("menupopup").dispatchEvent(new first.Event("popupshowing",{bubbles:true}));
       return first.document.getElementById("floorp-feature-recovery-show-split");
     };
-    const stale=command();
-    check(stale && !stale.disabled,"separate Core recovery command for hidden native panes");
-    ss.setCustomTabValue(right,"hiddenBy",nonce);
-    stale.doCommand();
-    check(wrapper.hidden && pair.every(t=>t.hidden) && ss.getCustomTabValue(right,"hiddenBy")===nonce &&
-      !command(),"a new owner on the other pane prevents recovery");
-    ss.deleteCustomTabValue(right,"hiddenBy");
-    left.addEventListener("TabShow",()=>ss.setCustomTabValue(right,"hiddenBy",nonce),{once:true});
-    command().doCommand();
-    check(!left.hidden && wrapper.hidden && right.hidden && gb.selectedTab===original &&
-      ss.getCustomTabValue(right,"hiddenBy")===nonce && !command(),"synchronous claim stops the second reveal");
+    if(boot==="reopened"){
+      const claimed=ss.getCustomTabValue(right,"hiddenBy")===nonce;
+      const state=" hidden="+pair.map(t=>t.hidden)+" wrapper="+wrapper.hidden+
+        " selected="+gb.tabs.indexOf(gb.selectedTab)+" claimed="+claimed;
+      check(claimed && right.hidden && wrapper.hidden && gb.selectedTab===original &&
+        !original.hidden && !gb.activeSplitView && !command(),"restored split respects the existing owner"+state);
+    }else{
+      check(pair.every(t=>t.hidden) && wrapper.hidden && gb.selectedTab===original &&
+        !original.hidden && !gb.activeSplitView,"hidden split and unrelated selection restored");
+      const stale=command();
+      check(stale && !stale.disabled,"separate Core recovery command for hidden native panes");
+      ss.setCustomTabValue(right,"hiddenBy",nonce);
+      stale.doCommand();
+      check(wrapper.hidden && pair.every(t=>t.hidden) && ss.getCustomTabValue(right,"hiddenBy")===nonce &&
+        !command(),"a new owner on the other pane prevents recovery");
+      ss.deleteCustomTabValue(right,"hiddenBy");
+      left.addEventListener("TabShow",()=>ss.setCustomTabValue(right,"hiddenBy",nonce),{once:true});
+      command().doCommand();
+      check(!left.hidden && wrapper.hidden && right.hidden && gb.selectedTab===original &&
+        ss.getCustomTabValue(right,"hiddenBy")===nonce && !command(),"synchronous claim stops the second reveal");
+    }
     ${interruptedSelection}
+    if(boot==="interrupted"){
+      const {TabStateFlusher}=ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
+      await TabStateFlusher.flushWindow(first);
+      intact("before interrupted shutdown");
+      check(wrapper.hidden && right.hidden && gb.selectedTab===original &&
+        ss.getCustomTabValue(right,"hiddenBy")===nonce && !command(),"peer still claimed at shutdown");
+      return {checks,runtime:Services.appinfo.version};
+    }
     ss.deleteCustomTabValue(right,"hiddenBy");
     command().doCommand();
     check(!wrapper.hidden && pair.every(t=>!t.hidden && gb.visibleTabs.includes(t)) &&
@@ -407,13 +433,20 @@ export const hiddenCoreScript = `
 if (import.meta.main) {
   const hidden = Deno.args[0] === "--hidden-split";
   const core = Deno.args[0] === "--hidden-split-core";
-  if (Deno.args.length !== (hidden || core ? 1 : 0)) {
+  const restart = Deno.args[0] === "--interrupted-restart";
+  if (Deno.args.length !== (hidden || core || restart ? 1 : 0)) {
     throw new Error(
-      "Expected no options, --hidden-split or --hidden-split-core",
+      "Expected no options, --hidden-split, --hidden-split-core or --interrupted-restart",
     );
   }
   await verifyLegacyFixture(prior, requireLegacyWorkspace);
-  if (core) {
+  if (restart) {
+    await runNativeQA(
+      "feature-workspace-split-restart",
+      hiddenCoreScript,
+      interruptedRestartPlan,
+    );
+  } else if (core) {
     await runNativeQA(
       "feature-workspace-split-core",
       hiddenCoreScript,

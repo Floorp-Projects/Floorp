@@ -13,6 +13,7 @@ import {
   hiddenCoreScript,
   hiddenSplitPlan,
   hiddenSplitScript,
+  interruptedRestartPlan,
   requireLegacyWorkspace,
 } from "./feature_host_workspace_compat_acceptance.ts";
 
@@ -89,6 +90,22 @@ Deno.test("Core recovery gets the original shutdown without loading a replacemen
     );
   }
   assert(new Function("return async function(){" + hiddenCoreScript + "}")());
+});
+
+Deno.test("an interrupted split is reopened from that very profile without replaying its seed", () => {
+  const [seed, interrupted, restart] = interruptedRestartPlan("abc");
+  const [source, absent] = hiddenCorePlan("abc");
+  assertEquals(seed, source);
+  assertEquals(interrupted.boot, "interrupted");
+  assert(
+    "copySessionFromFirst" in interrupted && interrupted.copySessionFromFirst,
+  );
+  assertEquals(interrupted.prefs, absent.prefs);
+  assertEquals(restart.boot, "reopened");
+  assert("restartPrevious" in restart && restart.restartPrevious);
+  assert(!("copySessionFromFirst" in restart));
+  assert(!("copySessionFromPrevious" in restart));
+  assertEquals(restart.prefs, absent.prefs);
 });
 
 Deno.test("the previous Workspaces tree pin includes every file, path and byte", async () => {
