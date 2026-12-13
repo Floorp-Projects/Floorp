@@ -198,6 +198,38 @@ export function workspaceTabs(id: TWorkspaceID) {
   );
 }
 
+// Check the entire recovery source before creating a workspace or closing
+// any live tab. A URL-only legacy record is distinct from a failed history.
+function canRestoreTab(saved: TWorkspaceSnapshotTab): boolean {
+  if (!saved || typeof saved !== "object" || Array.isArray(saved)) return false;
+  const { state, url, userContextId = 0 } = saved;
+  if (!Number.isSafeInteger(userContextId) || userContextId < 0) return false;
+  if (state == null) return typeof url === "string" && url.length > 0;
+  const { entries, index, extData } = state;
+  if (
+    !Array.isArray(entries) ||
+    (state.userContextId !== undefined &&
+      state.userContextId !== userContextId) ||
+    (extData != null &&
+      (typeof extData !== "object" || Array.isArray(extData) ||
+        Object.values(extData).some((value) => typeof value !== "string")))
+  ) return false;
+  if (!entries.length) {
+    return url === "about:blank" && (index === undefined || index === 0);
+  }
+  return (index === undefined ||
+    (typeof index === "number" && Number.isInteger(index) &&
+      index >= 1 && index <= entries.length)) &&
+    entries.every((entry) =>
+      typeof entry?.url === "string" && entry.url.length > 0
+    );
+}
+
+export function canRestoreSnapshot(snapshot: TWorkspaceSnapshot): boolean {
+  return typeof snapshot.workspace?.name === "string" &&
+    Array.isArray(snapshot.tabs) && snapshot.tabs.every(canRestoreTab);
+}
+
 const readTab = (
   tab: XULElement,
   manager: WorkspacesDataManagerBase,
@@ -209,7 +241,8 @@ const readTab = (
       parsed && typeof parsed === "object" && "entries" in parsed &&
       Array.isArray(parsed.entries)
     ) {
-      return toWorkspaceSnapshotTab(tab, parsed, manager);
+      const saved = toWorkspaceSnapshotTab(tab, parsed, manager);
+      return canRestoreTab(saved) ? saved : null;
     }
   } catch {
     // A failed read is not evidence of an old URL-only tab.

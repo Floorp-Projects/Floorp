@@ -414,6 +414,66 @@ Deno.test("unreadable SessionStore state never becomes a destructive URL-only ar
   }
 });
 
+Deno.test("unusable history cannot authorize closing the live workspace", async () => {
+  for (
+    const state of [
+      { entries: [] },
+      { entries: [{ url: "about:robots#2" }], index: 2 },
+      { entries: [{}, { url: "about:robots#2" }] },
+    ]
+  ) {
+    const { tabs, service, events, data } = fixture();
+    tabs[1].state = JSON.stringify(state);
+    assertEquals(await service.archiveWorkspace(id), null);
+    assert(data.has(id));
+    assertEquals(tabs.length, 2);
+    assertEquals(events.filter((n) => n !== "read"), []);
+  }
+});
+
+Deno.test("a corrupt archive never creates even the first workspace or tab", async () => {
+  const url = "about:robots#2";
+  const legacy = { state: null, url: "about:robots#1", pinned: false };
+  for (
+    const rows of [
+      { length: 0 },
+      [legacy, null],
+      ...[
+        { entries: [] },
+        { entries: { length: 0 } },
+        { entries: [{ url }, {}] },
+        { entries: [{ url }], index: 0 },
+        { entries: [{ url }], index: 1.5 },
+        { entries: [{ url }], userContextId: 7 },
+        { entries: [{ url }], extData: { sample: 42 } },
+      ].map((state) => [legacy, { state, url, pinned: false }]),
+    ]
+  ) {
+    const { api, events, service, data, store } = fixture();
+    Object.assign(api.archive, { tabs: rows });
+    assertEquals(await service.restoreArchivedWorkspace("archive"), null);
+    assertEquals(events, []);
+    assertEquals(store.order, [...data.keys()]);
+    assertEquals(api.dataWrites, 0);
+  }
+});
+
+Deno.test("genuinely empty workspaces and blank tabs are still restorable", async () => {
+  for (const blank of [false, true]) {
+    const { api, events, service } = fixture();
+    if (blank) {
+      api.archive.tabs = [{
+        state: { entries: [], index: 0 },
+        url: "about:blank",
+        pinned: false,
+      }];
+    }
+    assertEquals(await service.restoreArchivedWorkspace("archive"), id);
+    assertEquals(events.includes("open"), blank);
+    assert(events.includes("discard"));
+  }
+});
+
 Deno.test("archive includes brace-wrapped restored memberships before closing exact tabs", async () => {
   const { api, tabs, service, events } = fixture();
   tabs[1].setAttribute(membership, "{" + id + "}");

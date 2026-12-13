@@ -142,6 +142,30 @@ async function roundTrip() {
         assertEquals(archive.tabCount, 2, "both tabs archived");
         const bytes = await IOUtils.readUTF8(archive.filePath);
 
+        // Damage only this test's own archive. Neither an array-like object
+        // nor an unusable second history should even open the first tab.
+        for (const damage of ["collection", "history"]) {
+          const file = JSON.parse(bytes);
+          if (damage === "collection") file.snapshot.tabs = { length: 0 };
+          else file.snapshot.tabs[1].state.entries = [];
+          const broken = JSON.stringify(file);
+          await IOUtils.writeUTF8(archive.filePath, broken);
+          try {
+            assertEquals(
+              await api.restoreArchivedWorkspace(id),
+              null,
+              damage + " damage prevents restore",
+            );
+            assert(
+              await IOUtils.readUTF8(archive.filePath) === broken &&
+                browser.tabs.length === 1 && browser.selectedTab === fallback,
+              "damaged archive and original tabs remain intact",
+            );
+          } finally {
+            await IOUtils.writeUTF8(archive.filePath, bytes);
+          }
+        }
+
         // Only interrupt creation of this fixture's second tab in this window.
         // The first tab, its restored SessionStore values and the file are real.
         const descriptor = Object.getOwnPropertyDescriptor(browser, "addTab");

@@ -29,6 +29,7 @@ import {
 import i18next from "i18next";
 import {
   archiveGuard,
+  canRestoreSnapshot,
   createWorkspaceSnapshot,
   ensureSessionStore,
   restoredTabMatches,
@@ -601,6 +602,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       console.warn("WorkspacesService: no snapshot found for archive");
       return null;
     }
+    if (!canRestoreSnapshot(snapshot)) return null;
 
     const restoredWorkspaceId = this.dataManagerCtx.createWorkspace(
       snapshot.workspace.name,
