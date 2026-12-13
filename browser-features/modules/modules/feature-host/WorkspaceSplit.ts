@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: MPL-2.0
+
+export const WORKSPACE_ID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type Pane = XULElement & {
+  splitview?: XULElement & { tabs: Pane[] };
+  pinned?: boolean;
+  closing?: boolean;
+  group?: unknown;
+  linkedBrowser?: { _sharingState?: { webRTC?: { sharing?: unknown } } };
+};
+
+interface SplitWindow {
+  document: Document;
+  gBrowser?: {
+    readonly tabs: readonly XULElement[];
+    readonly selectedTab?: XULElement;
+    floorpShowSplitPane?(tab: XULElement, wrapper: XULElement): void;
+  };
+  SessionStore?: { getCustomTabValue(tab: XULElement, key: string): string };
+  FirefoxViewHandler?: { tab?: XULElement };
+}
+
+// Bind both panes before consulting a controller or sending TabShow. Neither
+// a new owner nor a new wrapper may inherit an earlier decision to reveal.
+export function workspaceSplit(win: SplitWindow, tab: Pane) {
+  const { document: doc, gBrowser: browser, SessionStore: store } = win;
+  const wrapper = tab.splitview;
+  if (!browser?.floorpShowSplitPane || !store || !wrapper) return;
+  const selected = browser.selectedTab;
+  const panes = Array.from(wrapper.tabs);
+  if (
+    !selected || panes.length !== 2 || !panes.includes(tab) ||
+    panes.includes(selected) || panes[0] === panes[1]
+  ) return;
+  const start = browser.tabs.indexOf(panes[0]);
+  const members = panes.map((pane) => pane.getAttribute("floorpWorkspaceId"));
+  const membership = members[0]?.replace(/^\{(.+)\}$/, "$1");
+  if (
+    start < 0 || !membership || !WORKSPACE_ID.test(membership) ||
+    members[1]?.replace(/^\{(.+)\}$/, "$1") !== membership
+  ) return;
+
+  const hidden = panes.map((pane) => pane.hidden);
+  const current = () =>
+    win.document === doc && win.gBrowser === browser &&
+    win.SessionStore === store && browser.selectedTab === selected &&
+    wrapper.isConnected && wrapper.ownerDocument === doc &&
+    wrapper.tabs.length === 2 && panes.every((pane, i) =>
+      wrapper.tabs[i] === pane && pane.splitview === wrapper &&
+      browser.tabs[start + i] === pane && pane.hidden === hidden[i] &&
+      pane.getAttribute("floorpWorkspaceId") === members[i] &&
+      pane.isConnected && pane.ownerDocument === doc && !pane.closing &&
+      !pane.pinned && !pane.group &&
+      !pane.hasAttribute("floorp-disablehistory") &&
+      pane !== win.FirefoxViewHandler?.tab &&
+      !pane.linkedBrowser?._sharingState?.webRTC?.sharing &&
+      store.getCustomTabValue(pane, "hiddenBy") === ""
+    );
+  if (!current()) return;
+
+  return {
+    wrapper,
+    panes,
+    membership,
+    start,
+    current,
+    reveal(authorized: () => boolean, beforeShow?: (pane: Pane) => void) {
+      if (!authorized() || !current()) return false;
+      for (const [i, pane] of panes.entries()) {
+        if (!hidden[i]) continue;
+        // Normal Gecko showTab would clear a new hiddenBy and recursively
+        // reveal a sibling added during synchronous notification.
+        beforeShow?.(pane);
+        hidden[i] = false;
+        browser.floorpShowSplitPane?.(pane, wrapper);
+        if (!authorized() || !current()) return false;
+      }
+      wrapper.toggleAttribute("hidden", false);
+      return authorized() && current() && !wrapper.hidden;
+    },
+  };
+}

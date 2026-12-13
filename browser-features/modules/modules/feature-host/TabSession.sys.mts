@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { WORKSPACE_ID, workspaceSplit } from "./WorkspaceSplit.ts";
 import { TabVisibilityLease } from "./TabVisibilityLease.ts";
 import type {
   TabVisibilityClaim,
@@ -10,8 +11,6 @@ import type {
 const MAX_EVENTS = 64;
 const MAX_AGE = 30000;
 const MAX_TABS = 4096;
-const WORKSPACE_ID =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EVENTS = [
   "TabOpen",
   "TabClose",
@@ -362,58 +361,38 @@ export async function openTabSession(
       !row?.membership || row.ref !== ref || refs.get(tab) !== ref ||
       !split || !browser.floorpShowSplitPane
     ) return false;
-    const panes = Array.from(split.tabs);
+    const target = workspaceSplit(win, tab);
     if (
-      panes.length !== 2 || panes[0] === panes[1] || !panes.includes(tab)
-    ) return false;
-    const positions = panes.map((pane) => browser.tabs.indexOf(pane));
-    if (positions[0] < 0 || positions[1] !== positions[0] + 1) return false;
-    const selected = snapshot.findIndex((item) => item.selected);
-    const membership = row.membership.replace(/[{}]/g, "");
-    if (
+      !target || target.wrapper !== split ||
+      target.membership !== row.membership.replace(/[{}]/g, "") ||
       snapshot.some((other) =>
-        other.mutable && other.membership?.replace(/[{}]/g, "") === membership
+        other.mutable &&
+        other.membership?.replace(/[{}]/g, "") === target.membership
       )
+    ) return false;
+    const selected = snapshot.findIndex((item) => item.selected);
+    if (
+      browser.tabs[selected] !== browser.selectedTab ||
+      refs.get(browser.selectedTab) !== snapshot[selected].ref ||
+      !target.panes.every((pane, i) => {
+        const saved = snapshot[target.start + i];
+        return saved && observedSplits.get(pane) === split &&
+          refs.get(pane) === saved.ref && pane.hidden === saved.hidden &&
+          pane.getAttribute("floorpWorkspaceId") === saved.membership;
+      })
     ) return false;
 
     let expectedRevision = baseline;
-    const hidden = positions.map((i) => snapshot[i]?.hidden);
-    const current = () => {
-      verifyCursor(value);
-      return browser.tabs.length === snapshot.length &&
-        browser.selectedTab === browser.tabs[selected] &&
-        refs.get(browser.selectedTab) === snapshot[selected].ref &&
-        split.isConnected && split.ownerDocument === doc &&
-        split.tabs.length === 2 &&
-        panes.every((pane, i) => {
-          const position = positions[i];
-          const saved = snapshot[position];
-          return saved &&
-            saved.membership?.replace(/[{}]/g, "") === membership &&
-            split.tabs[i] === pane && pane.splitview === split &&
-            observedSplits.get(pane) === split &&
-            refs.get(pane) === saved.ref &&
-            browser.tabs[position] === pane && pane.hidden === hidden[i] &&
-            pane.getAttribute("floorpWorkspaceId") === saved.membership &&
-            unclaimed(pane) &&
-            !pane.linkedBrowser?._sharingState?.webRTC?.sharing;
-        }) && revision === expectedRevision;
-    };
     applying = true;
     try {
-      if (!current()) return false;
-      for (const [i, pane] of panes.entries()) {
-        if (!hidden[i]) continue;
-        // Normal Gecko showTab recursively shows siblings and clears
-        // hiddenBy after synchronous TabShow callbacks. Neither is safe.
+      return target.reveal(() => {
+        verifyCursor(value);
+        return browser.tabs.length === snapshot.length && !expected &&
+          revision === expectedRevision;
+      }, (pane) => {
         expected = { tab: pane, type: "TabShow" };
         expectedRevision++;
-        hidden[i] = false;
-        browser.floorpShowSplitPane(pane, split);
-        if (!current() || expected) return false;
-      }
-      split.toggleAttribute("hidden", false);
-      return current() && !split.hidden;
+      });
     } finally {
       expected = undefined;
       applying = false;

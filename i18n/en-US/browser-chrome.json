@@ -59,6 +59,7 @@
     "visibilityCleanup": "Some tabs could not be shown. Feature control of tab visibility is paused for this window.",
     "updateDeferred": "The update was deferred while closing a window. It won’t retry automatically.",
     "showTab": "Show one hidden workspace tab",
+    "showSplit": "Show one hidden workspace split view",
     "suspendVisibility": "Stop feature control of tab visibility in this window",
     "skip": "Skip all hosted features on startup",
     "active": "Active · Disable",

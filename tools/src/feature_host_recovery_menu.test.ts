@@ -11,6 +11,9 @@ class MenuItem extends EventTarget {
   setAttribute(key: string, value: string) {
     this.attrs.set(key, value);
   }
+  hasAttribute(key: string) {
+    return this.attrs.has(key);
+  }
   appendChild(child: MenuItem) {
     child.parentNode = this;
     this.children.push(child);
@@ -40,10 +43,174 @@ function windowMock(isPrivate: boolean) {
   });
 }
 
+type SplitScenario = "split-owners" | "split-claim" | "split-retarget";
+
+function exerciseSplit(
+  win: ReturnType<typeof windowMock>,
+  popup: MenuItem,
+  scenario: SplitScenario,
+) {
+  const membership = crypto.randomUUID();
+  const makeTab = (workspace: string, hidden: boolean) =>
+    Object.assign(new EventTarget(), {
+      localName: "tab",
+      ownerDocument: win.document,
+      isConnected: true,
+      pinned: false,
+      closing: false,
+      group: null,
+      splitview: null as object | null,
+      hidden,
+      workspace,
+      hiddenBy: "",
+      getAttribute(key: string) {
+        return key === "floorpWorkspaceId" ? this.workspace : null;
+      },
+      hasAttribute(key: string) {
+        return key === "floorpWorkspaceId";
+      },
+    });
+  const other = crypto.randomUUID();
+  const selected = makeTab(other, false);
+  const left = makeTab(membership, true), right = makeTab(membership, true);
+  const panes = [left, right];
+  const wrapper = {
+    localName: "tab-split-view-wrapper",
+    tabs: [...panes],
+    ownerDocument: win.document,
+    isConnected: true,
+    hidden: true,
+    toggleAttribute(name: string, on: boolean) {
+      if (name === "hidden") this.hidden = on;
+    },
+  };
+  const replacement = { ...wrapper, tabs: [...panes] };
+  left.splitview = right.splitview = wrapper;
+  const shown: number[] = [];
+  let selectedWrites = 0, dataWrites = 0, ordinaryShows = 0;
+  const browser = {
+    tabs: [selected, ...panes],
+    get selectedTab() {
+      return selected;
+    },
+    set selectedTab(_tab: typeof selected) {
+      selectedWrites++;
+    },
+    showTab() {
+      ordinaryShows++;
+    },
+    floorpShowSplitPane(tab: typeof left, split: typeof wrapper) {
+      shown.push(panes.indexOf(tab));
+      if (!tab.hidden || tab.splitview !== split || !split.tabs.includes(tab)) {
+        return;
+      }
+      tab.hidden = false;
+      tab.dispatchEvent(new Event("TabShow"));
+    },
+  };
+  const regular = Object.assign(win, {
+    gBrowser: browser,
+    SessionStore: {
+      getCustomTabValue(tab: typeof left, key: string) {
+        return key === "hiddenBy" ? tab.hiddenBy : "";
+      },
+      setCustomTabValue() {
+        dataWrites++;
+      },
+      deleteCustomTabValue() {
+        dataWrites++;
+      },
+    },
+    workspacesFuncs: undefined as { ownsTabVisibility(): boolean } | undefined,
+  });
+  const render = () => {
+    popup.dispatchEvent(new Event("popupshowing"));
+    const ordinary = popup.children.find((item) =>
+      item.id === "floorp-feature-recovery-show-tab"
+    );
+    assert(ordinary?.hasAttribute("disabled"), "no ordinary tab reveal");
+    const actions = popup.children.filter((item) =>
+      item.id === "floorp-feature-recovery-show-split"
+    );
+    assert(actions.length <= 1);
+    return actions[0];
+  };
+  const available = () => {
+    const item = render();
+    assert(item && !item.hasAttribute("disabled"), "missing split recovery");
+    return item;
+  };
+  const invoke = (item: MenuItem) => item.dispatchEvent(new Event("command"));
+  const unchanged = () => {
+    assertEquals([ordinaryShows, selectedWrites, dataWrites], [0, 0, 0]);
+    assert(browser.selectedTab === selected && !selected.hidden);
+    assert(
+      browser.tabs.length === 3 && browser.tabs[0] === selected &&
+        browser.tabs[1] === left && browser.tabs[2] === right,
+    );
+    assertEquals(browser.tabs.map((tab) => tab.workspace), [
+      other,
+      membership,
+      membership,
+    ]);
+  };
+  if (scenario === "split-owners") {
+    const stale = available();
+    const beforeClaim = available();
+    invoke(stale);
+    regular.workspacesFuncs = { ownsTabVisibility: () => true };
+    invoke(beforeClaim);
+    assert(!render(), "active Workspaces keeps ownership");
+    regular.workspacesFuncs = { ownsTabVisibility: () => false };
+    const beforePrivate = available();
+    regular.isPrivate = true;
+    invoke(beforePrivate);
+    regular.isPrivate = false;
+    right.workspace = other;
+    assert(!render(), "different memberships");
+    left.workspace = right.workspace = "not-a-workspace";
+    assert(!render(), "matching malformed memberships");
+    left.workspace = right.workspace = membership;
+    assertEquals(shown, []);
+    assert(left.hidden && right.hidden && wrapper.hidden);
+    invoke(available());
+  } else {
+    if (scenario === "split-retarget") {
+      const beforeSwap = available();
+      left.splitview = right.splitview = replacement;
+      invoke(beforeSwap);
+      assertEquals(shown, [], "a command cannot follow a replacement wrapper");
+      assert(wrapper.hidden && replacement.hidden);
+      left.splitview = right.splitview = wrapper;
+    }
+    left.addEventListener("TabShow", () => {
+      if (scenario === "split-claim") right.hiddenBy = "another-owner";
+      else left.splitview = right.splitview = replacement;
+    }, { once: true });
+    invoke(available());
+    assertEquals(shown, [0], "recheck both panes after synchronous TabShow");
+    assert(
+      !left.hidden && right.hidden && wrapper.hidden && replacement.hidden,
+    );
+    unchanged();
+    if (scenario === "split-retarget") return;
+    assertEquals(right.hiddenBy, "another-owner");
+    assert(!render(), "the new owner prevents a retry");
+    right.hiddenBy = "";
+    invoke(available());
+  }
+  assertEquals(shown, [0, 1], "only each hidden pane is shown once");
+  assert(!left.hidden && !right.hidden && !wrapper.hidden);
+  assert(left.splitview === wrapper && right.splitview === wrapper);
+  assert(!render(), "an already visible pair needs no action");
+  unchanged();
+}
+
 async function exercise(
   mode: string,
   locale: string,
   scenario:
+    | SplitScenario
     | "comparison"
     | "tabs"
     | "two-windows"
@@ -137,11 +304,7 @@ async function exercise(
       .replaceAll("import.meta.env.MODE", JSON.stringify(mode))
       .replace("./FeatureRecovery.sys.mts", core.href)
       .replace(
-        "./feature-host/TabVisibilityLease.ts",
-        new URL("./feature-host/TabVisibilityLease.ts", file).href,
-      )
-      .replace(
-        /from "(\.\.\/[^"]+)"/g,
+        /from "(\.\.?\/[^"]+)"/g,
         (_, path) => "from " + JSON.stringify(new URL(path, file).href),
       );
     const menu = await import(
@@ -155,6 +318,15 @@ async function exercise(
     }
     const popup = regular.tools.children[0].children[0];
     const render = () => popup.dispatchEvent(new Event("popupshowing"));
+    if (
+      scenario === "split-owners" || scenario === "split-claim" ||
+      scenario === "split-retarget"
+    ) {
+      exerciseSplit(regular, popup, scenario);
+      assertEquals(writes, 0);
+      assertEquals(pb.tools.children.length, 0);
+      return;
+    }
     if (scenario === "two-windows") {
       const other = second.tools.children[0].children[0];
       for (const target of [true, false]) {
@@ -430,3 +602,12 @@ Deno.test("ending the comparison inside a placement notification restores the ef
 
 Deno.test("rendering during a comparison participant's retirement restores the survivor once", () =>
   exercise("test", "en-US", "nested-retirement"));
+
+Deno.test("Core split recovery requires a current normal window and an unclaimed pair", () =>
+  exercise("dev", "ja-JP", "split-owners"));
+
+Deno.test("Core split recovery respects a sibling claim during TabShow and permits a fresh retry", () =>
+  exercise("test", "en-US", "split-claim"));
+
+Deno.test("Core split recovery never follows a wrapper replaced before or during TabShow", () =>
+  exercise("test", "en-US", "split-retarget"));

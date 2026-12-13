@@ -2,6 +2,7 @@
 
 import { featureRecovery } from "./FeatureRecovery.sys.mts";
 import { TabVisibilityLease } from "./feature-host/TabVisibilityLease.ts";
+import { workspaceSplit } from "./feature-host/WorkspaceSplit.ts";
 import en from "../../../i18n/en-US/browser-chrome.json" with { type: "json" };
 import ja from "../../../i18n/ja-JP/browser-chrome.json" with { type: "json" };
 
@@ -14,6 +15,8 @@ const MENU_ID = "floorp-feature-recovery";
 interface RecoveryWindow extends Window {
   gBrowser?: {
     readonly tabs: readonly XULElement[];
+    readonly selectedTab?: XULElement;
+    floorpShowSplitPane?(tab: XULElement, wrapper: XULElement): void;
     showTab(tab: XULElement, options?: { floorpSingleTab: true }): void;
   };
   SessionStore?: { getCustomTabValue(tab: XULElement, key: string): string };
@@ -75,6 +78,54 @@ function recoverableTab(win: RecoveryWindow) {
     }
   } catch {
     // A missing SessionStore must not block the other recovery controls.
+  }
+}
+
+// The ordinary command never reveals siblings. This separate command
+// restores one existing split without switching workspaces or selecting it.
+function splitRecovery(win: RecoveryWindow) {
+  const browser = win.gBrowser;
+  if (!browser?.floorpShowSplitPane || !browser.selectedTab) return;
+  const doc = win.document;
+  const allowed = (panes: XULElement[]) => {
+    const controller = win.workspacesFuncs;
+    return (!controller ||
+      panes.every((tab) => controller.ownsTabVisibility?.(tab) === false)) &&
+      win.workspacesFuncs === controller && normalWindow(win) &&
+      win.document === doc && win.gBrowser === browser &&
+      panes.every((tab) => !TabVisibilityLease.protects(doc, tab));
+  };
+  for (const tab of browser.tabs) {
+    try {
+      if (!tab.hidden && !("splitview" in tab && tab.splitview)) continue;
+      const target = workspaceSplit(win, tab);
+      if (
+        !target || !target.wrapper.hidden ||
+        !allowed(target.panes) || !target.current()
+      ) continue;
+      const panes = target.panes.map((pane) => new WeakRef(pane));
+      const wrapper = new WeakRef(target.wrapper);
+      const { membership } = target;
+      const selected = new WeakRef(browser.selectedTab);
+      return (current: () => boolean) => {
+        try {
+          const left = panes[0].deref();
+          if (!left || !current() || browser.selectedTab !== selected.deref()) {
+            return;
+          }
+          const pair = workspaceSplit(win, left);
+          if (
+            pair && pair.wrapper === wrapper.deref() && pair.wrapper.hidden &&
+            pair.membership === membership &&
+            pair.panes.every((pane, i) => pane === panes[i].deref())
+          ) pair.reveal(() => allowed(pair.panes) && current());
+        } catch {
+          // A failed ownership read leaves the remaining panes untouched.
+        }
+      };
+    } catch {
+      // One unreadable split does not invalidate another recovery target.
+    }
   }
 }
 
@@ -488,6 +539,18 @@ function attach(win: RecoveryWindow) {
       show.setAttribute("disabled", "true");
     }
     popup.appendChild(show);
+    const revealSplit = splitRecovery(win);
+    if (!current(toggle)) return;
+    if (revealSplit) {
+      const split = doc.createXULElement("menuitem");
+      split.id = MENU_ID + "-show-split";
+      split.setAttribute("label", strings.showSplit);
+      split.addEventListener(
+        "command",
+        () => revealSplit(() => current(split)),
+      );
+      popup.appendChild(split);
+    }
     const suspend = TabVisibilityLease.suspendAction(doc);
     if (suspend) {
       const stop = doc.createXULElement("menuitem");
