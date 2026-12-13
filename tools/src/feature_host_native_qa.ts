@@ -64,6 +64,7 @@ export async function runNativeQA(
     prefs: Record<string, string | boolean | number>;
     params?: Record<string, unknown>;
     copySessionFromFirst?: boolean;
+    copySessionFromPrevious?: boolean;
     verifyLog?: (output: string) => string;
   }[],
 ) {
@@ -90,10 +91,14 @@ export async function runNativeQA(
       const { boot, params } = test;
       const profile = join(dir, "profile-" + index);
       await writePrivateProfile(profile, port, server);
-      if (test.copySessionFromFirst) {
-        assert(index > 0);
+      if (test.copySessionFromFirst || test.copySessionFromPrevious) {
+        assert(
+          index > 0 &&
+            !(test.copySessionFromFirst && test.copySessionFromPrevious),
+        );
+        const source = test.copySessionFromPrevious ? index - 1 : 0;
         for (const file of ["sessionstore.jsonlz4", "prefs.js"]) {
-          const from = join(dir, "profile-0", file);
+          const from = join(dir, "profile-" + source, file);
           assertEquals(await Deno.realPath(from), from);
           assert((await Deno.stat(from)).size > 0);
           await Deno.copyFile(from, join(profile, file));
