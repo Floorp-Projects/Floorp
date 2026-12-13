@@ -404,11 +404,16 @@ function attach(win: RecoveryWindow) {
     toggle.setAttribute("label", strings.skip);
     toggle.setAttribute("type", "checkbox");
     toggle.setAttribute("autocheck", "false");
-    toggle.setAttribute("checked", String(featureRecovery.blockedOnStartup));
+    let displayed = featureRecovery.blockedOnStartup;
+    toggle.setAttribute("checked", String(displayed));
     toggle.addEventListener("command", () => {
       if (!current(toggle)) return;
       try {
-        featureRecovery.setBlockedOnStartup(!featureRecovery.blockedOnStartup);
+        // Two windows can display the same old choice. A matching action
+        // in the second window must not invert the first window's decision.
+        if (featureRecovery.blockedOnStartup === displayed) {
+          featureRecovery.setBlockedOnStartup(!displayed);
+        }
       } catch {
         Services.prompt.alert(
           win as unknown as mozIDOMWindowProxy,
@@ -416,7 +421,8 @@ function attach(win: RecoveryWindow) {
           strings.saveError,
         );
       }
-      toggle.setAttribute("checked", String(featureRecovery.blockedOnStartup));
+      displayed = featureRecovery.blockedOnStartup;
+      toggle.setAttribute("checked", String(displayed));
     });
     popup.appendChild(toggle);
     const show = doc.createXULElement("menuitem");

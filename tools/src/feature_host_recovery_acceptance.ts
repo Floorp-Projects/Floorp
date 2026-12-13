@@ -677,10 +677,19 @@ async function until(predicate, label) {
   check(button && !button.disabled && (button.getAttribute("checked") === "true") === blocked,
     "recovery menu reflects saved state");
   if (prepare || blocked || allFailed) {
+    const other = normal.find(w => w !== first);
+    menu(other).querySelector("menupopup").dispatchEvent(new other.Event("popupshowing", {bubbles:true}));
+    const concurrent = other.document.getElementById(menuId + "-startup");
+    check(concurrent && !concurrent.disabled && (concurrent.getAttribute("checked") === "true") === blocked,
+      "both windows show the same initial recovery choice");
     button.doCommand();
     await until(() => recovery.blockedOnStartup === !blocked, "menu command completed");
     check(recovery.blocked === blocked && (toggle().getAttribute("checked") === "true") === !blocked,
       "menu command changes next startup only");
+    concurrent.doCommand();
+    check(recovery.blocked === blocked && recovery.blockedOnStartup === !blocked &&
+      (concurrent.getAttribute("checked") === "true") === !blocked,
+      "the matching action from a second window does not undo the first");
   }
   return {checks, runtimeReentry, preloaded, nativeProbe, status: status(), runtime: Services.appinfo.version};
 })().then(finish, error => finish({checks, runtimeReentry, error: String(error)}));

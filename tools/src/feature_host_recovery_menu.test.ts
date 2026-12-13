@@ -40,18 +40,34 @@ function windowMock(isPrivate: boolean) {
   });
 }
 
-async function exercise(mode: string, locale: string, tabFaults = false) {
+async function exercise(
+  mode: string,
+  locale: string,
+  tabFaults = false,
+  twoWindows = false,
+) {
   const previous = ["Services", "ChromeUtils"].map((key) =>
     [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const
   );
   const regular = windowMock(false);
   const pb = windowMock(true);
-  const windows = [regular, pb];
+  const second = windowMock(false);
+  const windows = twoWindows ? [regular, pb, second] : [regular, pb];
+  let blocked = false;
+  let writes = 0;
   Object.defineProperty(globalThis, "Services", {
     configurable: true,
     value: {
       appinfo: {},
-      prefs: { getBoolPref: () => false },
+      prefs: {
+        getBoolPref: () => blocked,
+        prefHasUserValue: () => true,
+        setBoolPref: (_key: string, value: boolean) => {
+          blocked = value;
+          writes++;
+        },
+        savePrefFile() {},
+      },
       locale: { appLocaleAsBCP47: locale },
       obs: { addObserver() {} },
       wm: {
@@ -118,6 +134,27 @@ async function exercise(mode: string, locale: string, tabFaults = false) {
     }
     const popup = regular.tools.children[0].children[0];
     const render = () => popup.dispatchEvent(new Event("popupshowing"));
+    if (twoWindows) {
+      const other = second.tools.children[0].children[0];
+      for (const target of [true, false]) {
+        render();
+        other.dispatchEvent(new Event("popupshowing"));
+        const before = writes;
+        for (const menu of [popup, other]) {
+          const action = menu.children.find((item) =>
+            item.id.endsWith("-startup")
+          );
+          assert(action);
+          assertEquals(action.attrs.get("checked"), String(!target));
+          action.dispatchEvent(new Event("command"));
+          assertEquals(featureRecovery.blocked, false);
+          assertEquals(featureRecovery.blockedOnStartup, target);
+          assertEquals(action.attrs.get("checked"), String(target));
+          assertEquals(writes, before + 1);
+        }
+      }
+      return;
+    }
     if (tabFaults) {
       const tabs = Array.from({ length: 5 }, () => ({
         ownerDocument: regular.document,
@@ -267,6 +304,9 @@ Deno.test("comparison explains interaction and conflict only during the normal-w
 
 Deno.test("production never attaches a comparison menu", () =>
   exercise("production", "en-US"));
+
+Deno.test("two visible startup actions cannot undo the same recovery choice", () =>
+  exercise("test", "en-US", false, true));
 
 Deno.test("Core can reveal another tab when a SessionStore or Workspaces ownership lookup fails", () =>
   exercise("test", "en-US", true));
