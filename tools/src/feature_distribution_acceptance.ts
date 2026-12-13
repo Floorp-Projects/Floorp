@@ -71,6 +71,10 @@ async function manifest(
   return encoder.encode(JSON.stringify({ ...selection, signature }));
 }
 
+// Keep the regular signed path as a control. This option changes only
+// the dedicated test profiles opened by this CLI.
+const isolatedSigned = Deno.args.includes("--isolated-signed");
+
 const chromeHelpers = `
   const root = "resource://noraneko/modules/feature-host/";
   const { M0FeatureHost, m0SignedPolicyBindingForTests, m0PayloadEvaluationsForTests } =
@@ -91,15 +95,46 @@ const chromeHelpers = `
     }
     throw new Error(label + " timed out");
   }
+  function childPrefix(id) {
+    if (!${isolatedSigned}) return null;
+    if (id === "tab-strip-wheel-guard") return "webIsolated=https://fh-wheel-";
+    if (id === "back-button-visibility") return "webIsolated=https://fh-back-";
+    return null;
+  }
+  async function checkSignedChild(host, closed = false) {
+    const prefix = childPrefix(host.featureId);
+    if (!prefix) return;
+    const live = () => ChromeUtils.getAllDOMProcesses().filter(
+      child => child.canSend && child.remoteType.startsWith(prefix));
+    const status = closed ? null : host.diagnostics();
+    if (!status?.desiredEnabled || status.blocked) {
+      await wait("no retired child for " + host.featureId, () => !live().length);
+      return;
+    }
+    await wait("one child for " + host.featureId, () => live().length === 1);
+    const [child] = live();
+    const row = (await ChromeUtils.requestProcInfo()).children.find(p => p.pid === child.osPid);
+    check(child.osPid > 0 && child.osPid !== Services.appinfo.processID &&
+      row?.type === "webIsolated" && row.childID === child.childID &&
+      row.windows?.length === 0 && "webIsolated=" + row.origin === child.remoteType,
+      "dedicated signed " + host.featureId + " process");
+    const actor = child.getExistingActor("NRWindowPolicyProcess");
+    check(await actor.sendQuery("Health") === status.selected.version, "healthy signed " + host.featureId);
+    return actor;
+  }
   async function openHost(id, policy, reopen) {
     const open = reopen ? signed.reopenSignedFeatureHostForTests : signed.createSignedFeatureHostForTests;
-    state.hosts[policy.featureId] = await open(id, policy.featureId, true, { trustKind: "core-system-principal", policy });
+    const hooks = childPrefix(policy.featureId) ? {isolatedWindowPolicyForTests:true} : undefined;
+    const host = await open(id, policy.featureId, true, { trustKind: "core-system-principal", policy }, hooks);
+    state.hosts[policy.featureId] = host;
+    await checkSignedChild(host);
   }
   async function operate(featureId, action, digest) {
     const host = state.hosts[featureId];
     const result = await host[action](Services.uuid.generateUUID().toString().slice(1,-1), host.diagnostics().revision, digest);
     check(result.status === "succeeded", action + ": " + JSON.stringify(result));
     if (digest) check(host.diagnostics().selectedPackageSha256 === digest, action + " selected the requested package");
+    await checkSignedChild(host);
   }
   async function checkHub(expectedFallback) {
     const menu = win.document.getElementById("appMenu-popup");
@@ -544,6 +579,7 @@ async function withBrowser(
         client,
         `for (const host of Object.values(state.hosts)) {
         await host.close(); check(host.cleanupDiagnosticsForTests().proven, "signed host cleanup");
+        await checkSignedChild(host, true);
       }`,
       );
       // This profile is launched repeatedly. A SIGTERM before Gecko records
@@ -597,7 +633,10 @@ async function stopBrowser(
 
 async function main(): Promise<void> {
   if (Deno.build.os !== "linux") throw new Error("Linux is required");
-  const productionModules = Deno.args[0] === "--production-modules";
+  const productionModules = Deno.args.includes("--production-modules");
+  if (productionModules && isolatedSigned) {
+    throw new Error("--isolated-signed requires a development build");
+  }
   const directory = await Deno.realPath(
     await Deno.makeTempDir({
       prefix: "floorp-distribution-qa-",
@@ -975,7 +1014,15 @@ async function main(): Promise<void> {
         primeWheelStream(); await operate(args[0], "rollback"); checkFreshWheelStream(); await checkWheel(3);
         primeWheelStream(); await operate(args[0], "disable"); await checkWheel(null);
         await operate(args[0], "enable"); checkFreshWheelStream(); await checkWheel(3);
-        const cost = measureWheelDispatch(); await removeWheelTabs(); return cost;`,
+        const actor = await checkSignedChild(state.hosts[args[0]]);
+        let answered = false;
+        const health = actor?.sendQuery("Health").then(v => { answered = true; return v; });
+        const cost = measureWheelDispatch();
+        if (actor) {
+          check(!answered && await health === "v1", "parent dispatched every wheel event before the child replied");
+          await checkSignedChild(state.hosts["back-button-visibility"]);
+        }
+        await removeWheelTabs(); return cost;`,
         wheelPolicy.featureId,
         wheelV2.packageSha256,
       );
@@ -1196,6 +1243,11 @@ async function main(): Promise<void> {
       );
     }, ["--pref", "nora.dev.tab_strip_wheel_guard_feature=false"]);
     console.log("PASS opt-out wheel keeps built-in native policy");
+    if (isolatedSigned) {
+      console.log(
+        "PASS signed Back and Wheel used dedicated children across updates and offline recovery",
+      );
+    }
   } finally {
     try {
       if (fixture) {
