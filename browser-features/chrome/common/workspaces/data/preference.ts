@@ -19,7 +19,7 @@ function serialize(value: object): string {
 export function createWorkspacePreference<T extends object>(
   key: string,
   initial: T,
-  decode: (input: unknown) => T | null,
+  decode: (input: unknown, current?: T) => T | null,
 ) {
   const prefs = Services.prefs;
   function currentBytes(): string | null {
@@ -30,15 +30,15 @@ export function createWorkspacePreference<T extends object>(
 
   // undefined blocks writes. null permits creation only at first load.
   let observed: string | null | undefined;
-  function read(firstLoad = false): T | null {
+  function read(current?: T): T | null {
     try {
       const raw = currentBytes();
       if (raw === null) {
         // An external clear must not be undone by a stale window.
-        observed = firstLoad ? null : undefined;
+        observed = current === undefined ? null : undefined;
         return null;
       }
-      const value = decode(JSON.parse(raw));
+      const value = decode(JSON.parse(raw), current);
       if (value !== null) {
         observed = raw;
         return value;
@@ -59,7 +59,7 @@ export function createWorkspacePreference<T extends object>(
     }
   }
 
-  const [store, setStore] = createStore<T>(read(true) ?? initial);
+  const [store, setStore] = createStore<T>(read() ?? initial);
   let previous = observed === null ? null : serialize(unwrap(store));
   createEffect(() => {
     trackStore(store);
@@ -70,7 +70,7 @@ export function createWorkspacePreference<T extends object>(
   });
 
   const observer = () => {
-    const value = read();
+    const value = read(unwrap(store));
     if (value === null) return;
     // One preference change must never publish a mix of old and new fields.
     batch(() => {

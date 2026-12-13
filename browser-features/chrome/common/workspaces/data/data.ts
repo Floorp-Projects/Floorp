@@ -21,9 +21,17 @@ import { createRootHMR } from "@nora/solid-xul";
 import { isRight } from "fp-ts/Either";
 import { createWorkspacePreference } from "./preference.ts";
 
-function decodeStore(input: unknown): TWorkspacesStoreData | null {
+function decodeStore(
+  input: unknown,
+  current?: TWorkspacesStoreData,
+): TWorkspacesStoreData | null {
   if (!input || typeof input !== "object" || !("data" in input)) return null;
   if (!Array.isArray(input.data)) return null;
+  // Replacing a populated window's store with the initial stub would let
+  // reactive readers synthesize a default over the incoming bytes. First
+  // load has no current value. An explicit local reset has already emptied
+  // the map before its own preference notification arrives.
+  if (input.data.length === 0 && current?.data.size) return null;
   // The enclosing record codec cannot check Map entries. Every key can become
   // the default during recovery, including entries missing from the order.
   const data = new Map<TWorkspaceID, TWorkspace>();

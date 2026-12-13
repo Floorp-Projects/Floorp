@@ -168,6 +168,56 @@ async function preserveUnreadableStore() {
   }
 }
 
+function preserveActiveStoreOnEmptyReplacement() {
+  const key = WORKSPACE_DATA_PREF_NAME;
+  const original = Services.prefs.getStringPref(key);
+  const id = "10000000-0000-0000-0000-000000000001";
+  const populated = JSON.stringify({
+    defaultID: id,
+    data: [[id, { name: "Fixture", userContextId: 0 }]],
+    order: [id],
+  });
+  const empty = JSON.stringify({
+    defaultID: "00000000-0000-0000-0000-000000000000",
+    data: [],
+    order: [],
+  });
+  try {
+    Services.prefs.setStringPref(key, populated);
+    const live = mount(createWorkspacesData);
+    try {
+      const [store, , ready] = live.state;
+      Services.prefs.setStringPref(key, empty);
+      assert(
+        !ready(),
+        "the active store pauses on external loss of all records",
+      );
+      assertEquals(
+        store.defaultID,
+        id,
+        "reactive readers keep the last known default",
+      );
+      assertEquals(
+        Services.prefs.getStringPref(key),
+        empty,
+        "preserve external bytes",
+      );
+      const fresh = mount(createWorkspacesData);
+      try {
+        assert(fresh.state[2](), "first load can still read the initial stub");
+      } finally {
+        fresh.dispose();
+      }
+      Services.prefs.setStringPref(key, populated);
+      assert(ready(), "a populated replacement resumes the live store");
+    } finally {
+      live.dispose();
+    }
+  } finally {
+    Services.prefs.setStringPref(key, original);
+  }
+}
+
 function preserveCompatibleFields() {
   const key = WORKSPACED_CONFIG_PREF_NAME;
   const original = Services.prefs.getStringPref(key);
@@ -256,6 +306,10 @@ export async function runAllTests(): Promise<void> {
       fn: distinguishMissingFromReadFailure,
     },
     { name: "protect a replaced workspace store", fn: preserveUnreadableStore },
+    {
+      name: "empty replacement is not first run",
+      fn: preserveActiveStoreOnEmptyReplacement,
+    },
     {
       name: "preserve fields added by other versions",
       fn: preserveCompatibleFields,
