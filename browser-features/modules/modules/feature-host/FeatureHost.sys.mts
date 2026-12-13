@@ -986,8 +986,8 @@ const BUILT_IN_WINDOW_POLICIES = [
   WHEEL_POLICY,
 ];
 
-// Signed QA may select a preinstalled child payload only. Keep this allowlist
-// identical to the actor and independent of the caller's manifest.
+// Signed QA may select only these preinstalled window policies. The built-in
+// AppMenu experiment has a separate root and never opts signed hosts in.
 export function m0IsolatedPolicyForTests(featureId: string) {
   if (!FEATURE_HOST_TEST_BUILD) return null;
   return BUILT_IN_WINDOW_POLICIES.find((policy) =>
@@ -1251,7 +1251,8 @@ export class M0FeatureHost {
   #cleanupUnproven = false;
   readonly #signedExecution: boolean;
   readonly #isolatedPolicy?:
-    typeof BUILT_IN_WINDOW_POLICIES[number]["authored"]["featureId"];
+    | typeof BUILT_IN_WINDOW_POLICIES[number]["authored"]["featureId"]
+    | typeof HUB_PANEL_MENU_FEATURE_ID;
   readonly #cleanupEvidence: string[] = [];
   readonly #observedTopics = new Set<string>();
 
@@ -1285,6 +1286,14 @@ export class M0FeatureHost {
       );
       if (policy && Services.prefs.getBoolPref(policy.processPref, false)) {
         this.#isolatedPolicy = policy.authored.featureId;
+      } else if (
+        root === HUB_PANEL_MENU_ROOT &&
+        definitionFingerprint === HUB_PANEL_MENU_DEFINITION_FINGERPRINT &&
+        Services.prefs.getBoolPref("nora.dev.hub_panel_menu_process", false)
+      ) {
+        // Menu staging, acknowledgement and publication stay in Core.
+        // This does not grant the single-retry window policy contract.
+        this.#isolatedPolicy = HUB_PANEL_MENU_FEATURE_ID;
       }
     }
     this.#identityCatalog = adapters?.identityCatalog ??

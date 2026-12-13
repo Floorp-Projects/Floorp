@@ -47,6 +47,7 @@ const origins = Object.freeze({
   "forward-button-visibility": "fh-forward-",
   "multirow-newtab-placement": "fh-multirow-",
   "tab-strip-wheel-guard": "fh-wheel-",
+  "hub-panel-menu": "fh-menu-",
 });
 
 // One headless process per generation. Only the pinned, built-in
@@ -54,6 +55,7 @@ const origins = Object.freeze({
 export class WindowPolicyProcess implements M0Lifecycle {
   readonly #origin: string;
   readonly #remoteType: string;
+  readonly #isMenu: boolean;
   #keep?: nsIContentParentKeepAlive;
   #actor?: JSProcessActorParent;
   #identity?: { proc: nsIDOMProcessParent; pid: number; childID: number };
@@ -73,6 +75,7 @@ export class WindowPolicyProcess implements M0Lifecycle {
       throw new Error("unsupported process policy");
     }
     const prefix = origins[featureId];
+    this.#isMenu = featureId === "hub-panel-menu";
     this.#origin = "https://" + prefix +
       Services.uuid.generateUUID().toString().slice(1, -1) + ".invalid";
     this.#remoteType = "webIsolated=" + this.#origin;
@@ -142,6 +145,10 @@ export class WindowPolicyProcess implements M0Lifecycle {
     if ((mode !== "dev" && mode !== "test") || this.#retired || this.#keep) {
       throw new Error("invalid window policy generation");
     }
+    if (
+      this.#isMenu &&
+      !Services.prefs.getBoolPref("nora.dev.hub_panel_menu_process", false)
+    ) throw new Error("AppMenu process requires opt-in");
     register();
     // Gecko may assign its unused preallocated child. Snapshot the old
     // type now, since the same DOMProcess changes type during allocation.

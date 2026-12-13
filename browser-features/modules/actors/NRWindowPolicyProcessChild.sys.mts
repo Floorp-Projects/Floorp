@@ -6,6 +6,7 @@ import { BACK_BUTTON_VISIBILITY_DEFINITION as back } from "../../packages/back-b
 import { TAB_STRIP_WHEEL_GUARD_DEFINITION as wheel } from "../../packages/tab-strip-wheel-guard/catalog.ts";
 import { FORWARD_BUTTON_VISIBILITY_DEFINITION as forward } from "../../packages/forward-button-visibility/catalog.ts";
 import { MULTIROW_NEWTAB_DEFINITION as multirow } from "../../packages/multirow-newtab-placement/catalog.ts";
+import { HUB_PANEL_MENU_DEFINITION as menu } from "../../packages/hub-panel-menu/catalog.ts";
 
 // Bind the catalog to the assigned remote type, never to a Feature claim
 // or payload provided over IPC. A mismatched digest cannot select a peer.
@@ -32,6 +33,10 @@ function assignedCatalog() {
     /^webIsolated=https:\/\/fh-multirow-[a-f0-9-]{36}\.invalid$/.test(type) &&
     multirow.featureId === "multirow-newtab-placement"
   ) return multirow;
+  if (
+    /^webIsolated=https:\/\/fh-menu-[a-f0-9-]{36}\.invalid$/.test(type) &&
+    menu.featureId === "hub-panel-menu"
+  ) return menu;
 }
 
 function opaque(value: unknown): value is string {
@@ -129,15 +134,25 @@ export class NRWindowPolicyProcessChild extends JSProcessActorChild {
   async #start(data: unknown) {
     if (
       !data || typeof data !== "object" || Object.keys(data).length !== 3 ||
-      !("version" in data) ||
-      (data.version !== "v1" && data.version !== "v2") ||
+      !("version" in data) || typeof data.version !== "string" ||
       !("digest" in data) || !("context" in data)
     ) throw new Error("invalid policy start");
     const context = parseContext(data.context, false);
     const { version } = data;
     const catalog = assignedCatalog();
     if (!catalog) throw new Error("unassigned policy");
-    const fixture = catalog.fixtures[version];
+    const fixture = catalog.featureId === "hub-panel-menu"
+      ? (version === "hub-menu-v1" || version === "hub-menu-v2" ||
+          version === "hub-menu-broken")
+        ? catalog.fixtures[version]
+        : null
+      : (version === "v1" || version === "v2")
+      ? catalog.fixtures[version]
+      : null;
+    if (!fixture) throw new Error("invalid policy start");
+    const capability = catalog.featureId === "hub-panel-menu"
+      ? "app-menu"
+      : catalog.featureId;
     const { compatibility, digest, source } = fixture;
     if (
       fixture.version !== version ||
@@ -145,7 +160,7 @@ export class NRWindowPolicyProcessChild extends JSProcessActorChild {
       compatibility.hostBuildId !== "m0-schema-2" ||
       !compatibility.runtimeBuildIds.includes(Services.appinfo.appBuildID) ||
       compatibility.capabilities.length !== 1 ||
-      compatibility.capabilities[0] !== catalog.featureId
+      compatibility.capabilities[0] !== capability
     ) throw new Error("incompatible policy fixture");
     const bytes = new TextEncoder().encode(source).slice();
     const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
