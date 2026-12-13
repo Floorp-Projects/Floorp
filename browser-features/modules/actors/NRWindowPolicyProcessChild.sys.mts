@@ -1,12 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { FINDBAR_PLACEMENT_DEFINITION as catalog } from "../../packages/findbar-placement/catalog.ts";
+import { FINDBAR_PLACEMENT_DEFINITION as findbar } from "../../packages/findbar-placement/catalog.ts";
+import { BACK_BUTTON_VISIBILITY_DEFINITION as back } from "../../packages/back-button-visibility/catalog.ts";
 
-const dedicatedType = /^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/;
-
-function admitted() {
-  return (import.meta.env.MODE === "dev" || import.meta.env.MODE === "test") &&
-    dedicatedType.test(Services.appinfo.remoteType);
+// Bind the catalog to the assigned remote type, never to a Feature claim
+// or payload provided over IPC. A mismatched digest cannot select a peer.
+function assignedCatalog() {
+  if (import.meta.env.MODE !== "dev" && import.meta.env.MODE !== "test") return;
+  const type = Services.appinfo.remoteType;
+  if (
+    /^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/.test(type) &&
+    findbar.featureId === "findbar-placement"
+  ) return findbar;
+  if (
+    /^webIsolated=https:\/\/fh-back-[a-f0-9-]{36}\.invalid$/.test(type) &&
+    back.featureId === "back-button-visibility"
+  ) return back;
 }
 
 function opaque(value: unknown): value is string {
@@ -30,20 +39,20 @@ function parseContext(json: unknown, window: boolean) {
         : { epoch, generation };
     }
   }
-  throw new Error("invalid Findbar context");
+  throw new Error("invalid policy context");
 }
 
-// The pinned Findbar hooks are synchronous. Construct both broker callbacks in
+// The pinned policy hooks are synchronous. Construct both broker callbacks in
 // the null-principal compartment. Only primitive strings cross this boundary.
 const activate = `context => {
   const feature = globalThis.__floorpM0;
   for (const hook of ["activate", "attachWindow", "health", "deactivate"]) {
-    if (typeof feature?.[hook] !== "function") throw Error("invalid Findbar ABI");
+    if (typeof feature?.[hook] !== "function") throw Error("invalid policy ABI");
   }
   let request;
   feature.activate(context, json => {
     if (request !== undefined || typeof json !== "string" || json.length > 256)
-      throw Error("invalid Findbar registration");
+      throw Error("invalid policy registration");
     request = json;
     return JSON.stringify({ok: true});
   });
@@ -55,14 +64,14 @@ const attach = `context => {
 
 function checkHealth(sandbox: Sandbox, version: string) {
   if (Cu.evalInSandbox("__floorpM0.health()", sandbox) !== version) {
-    throw new Error("Findbar health failed");
+    throw new Error("policy health failed");
   }
   return version;
 }
 
 // One child per generation. The parent owns publication, revocation and the
 // deadline. There are no page listeners, parent calls or source-bearing messages.
-export class NRFindbarProcessChild extends JSProcessActorChild {
+export class NRWindowPolicyProcessChild extends JSProcessActorChild {
   #started = false;
   #retired = false;
   #active: {
@@ -73,12 +82,12 @@ export class NRFindbarProcessChild extends JSProcessActorChild {
   } | null = null;
 
   async receiveMessage({ name, data }: ReceiveMessageArgument) {
-    if (!admitted()) throw new Error("Findbar process unavailable");
+    if (!assignedCatalog()) throw new Error("policy process unavailable");
     if (name === "Stop" && data == null) {
       this.#retire(true);
       return true;
     }
-    if (this.#retired) throw new Error("retired Findbar process");
+    if (this.#retired) throw new Error("retired policy process");
     if (name === "Start" && !this.#started) {
       this.#started = true;
       return await this.#start(data);
@@ -93,12 +102,12 @@ export class NRFindbarProcessChild extends JSProcessActorChild {
         active.epoch !== context.epoch ||
         active.generation !== context.generation
       ) {
-        throw new Error("stale Findbar window");
+        throw new Error("stale policy window");
       }
       Cu.evalInSandbox(attach, active.sandbox)(JSON.stringify(context));
       return true;
     }
-    throw new Error("invalid Findbar operation");
+    throw new Error("invalid policy operation");
   }
 
   async #start(data: unknown) {
@@ -107,31 +116,34 @@ export class NRFindbarProcessChild extends JSProcessActorChild {
       !("version" in data) ||
       (data.version !== "v1" && data.version !== "v2") ||
       !("digest" in data) || !("context" in data)
-    ) throw new Error("invalid Findbar start");
+    ) throw new Error("invalid policy start");
     const context = parseContext(data.context, false);
     const { version } = data;
+    const catalog = assignedCatalog();
+    if (!catalog) throw new Error("unassigned policy");
     const fixture = catalog.fixtures[version];
     const { compatibility, digest, source } = fixture;
     if (
-      catalog.featureId !== "findbar-placement" ||
       fixture.version !== version ||
       data.digest !== digest || compatibility.hostSchema !== 2 ||
       compatibility.hostBuildId !== "m0-schema-2" ||
       !compatibility.runtimeBuildIds.includes(Services.appinfo.appBuildID) ||
       compatibility.capabilities.length !== 1 ||
       compatibility.capabilities[0] !== catalog.featureId
-    ) throw new Error("incompatible Findbar fixture");
+    ) throw new Error("incompatible policy fixture");
     const bytes = new TextEncoder().encode(source).slice();
     const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-    if (hash.toHex() !== digest || this.#retired || !admitted()) {
-      throw new Error("Findbar activation rejected");
+    if (
+      hash.toHex() !== digest || this.#retired || catalog !== assignedCatalog()
+    ) {
+      throw new Error("policy activation rejected");
     }
 
     const principal = Services.scriptSecurityManager.createNullPrincipal({});
     const sandbox = Cu.Sandbox(principal, {
       freshCompartment: true,
       wantComponents: false,
-      sandboxName: "floorp-findbar",
+      sandboxName: "floorp-" + catalog.featureId,
     });
     try {
       if (
@@ -142,19 +154,19 @@ export class NRFindbarProcessChild extends JSProcessActorChild {
           typeof XMLHttpRequest].every(type => type === "undefined")`,
           sandbox,
         )
-      ) throw new Error("unexpected Findbar globals");
+      ) throw new Error("unexpected policy globals");
       Cu.evalInSandbox(
         source,
         sandbox,
         "latest",
-        "floorp-findbar:" + digest,
+        "floorp-" + catalog.featureId + ":" + digest,
         1,
       );
       const request: unknown = Cu.evalInSandbox(activate, sandbox)(
         JSON.stringify(context),
       );
       if (typeof request !== "string") {
-        throw new Error("missing Findbar registration");
+        throw new Error("missing policy registration");
       }
       const health = checkHealth(sandbox, version);
       const { processID: pid, remoteType } = Services.appinfo;
@@ -162,7 +174,7 @@ export class NRFindbarProcessChild extends JSProcessActorChild {
       return { pid, remoteType, digest, request, health };
     } catch {
       Cu.nukeSandbox(sandbox);
-      throw new Error("Findbar activation failed");
+      throw new Error("policy activation failed");
     }
   }
 

@@ -57,7 +57,7 @@ function check(ok, label) {
     const live = [];
     for (const p of owned) {
       let health;
-      try { health = await p.getActor("NRFindbarProcess").sendQuery("Health"); } catch { continue; }
+      try { health = await p.getActor("NRWindowPolicyProcess").sendQuery("Health"); } catch { continue; }
       live.push({pid:p.osPid, childID:p.childID, health});
     }
     check(live.length === 1 && live[0].pid > 0 && live[0].pid !== pid &&

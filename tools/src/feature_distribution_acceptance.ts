@@ -196,9 +196,9 @@ async function browser<T>(
   return response.value.value as T;
 }
 
-// Exercise the real built-in root independently of the signed QA roots. The
+// Exercise the real built-in roots independently of the signed QA roots. The
 // latter are deliberately available to test distribution denial in production.
-async function checkFindbarBuildGate(
+async function checkWindowPolicyBuildGates(
   client: MarionetteClient,
   production: boolean,
 ) {
@@ -211,17 +211,47 @@ async function checkFindbarBuildGate(
     const saved = prefs.getStringPref(mode);
     check(prefs.getBoolPref("nora.dev.findbar_placement_feature") &&
       prefs.getBoolPref("nora.dev.findbar_placement_process"), "both Findbar opt-ins set at startup");
+    check(prefs.getBoolPref("nora.dev.back_button_visibility_feature") &&
+      prefs.getBoolPref("nora.dev.back_button_visibility_process"), "both Back opt-ins set at startup");
     const { featureRecovery } = ChromeUtils.importESModule("resource://noraneko/modules/BrowserGlue.sys.mjs");
-    const policy = ChromeUtils.importESModule(root+"FindbarPlacement.sys.mjs");
-    const fixture = policy.FINDBAR_PLACEMENT_DEFINITION.fixtures.v1;
-    const adapter = root+"FindbarProcess.sys.mjs";
-    const id = "findbar-placement";
-    const status = () => featureRecovery.snapshot().find(row=>row.id===id)?.status;
-    await wait("built-in startup settled",()=>status() && !featureRecovery.snapshot().some(row=>row.status==="starting"));
-    const isolated = proc => /^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/.test(proc.remoteType);
+    const findbar = ChromeUtils.importESModule(root+"FindbarPlacement.sys.mjs");
+    const back = ChromeUtils.importESModule(root+"BackButtonVisibility.sys.mjs");
+    const adapter = root+"WindowPolicyProcess.sys.mjs";
+    const policies = [{
+      id: "findbar-placement", expected: "top",
+      digest: findbar.FINDBAR_PLACEMENT_DEFINITION.fixtures.v1.digest,
+      isolated: /^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/,
+      observe: findbar.observeFindbarPlacement, hosted: findbar.usesHostedFindbarPlacement,
+      open: () => M0FeatureHost.openFindbarPlacement(),
+      denial: "findbar placement requires dev/test opt-in",
+    }, {
+      id: "back-button-visibility", expected: "user-setting",
+      digest: back.BACK_BUTTON_VISIBILITY_DEFINITION.fixtures.v1.digest,
+      isolated: /^webIsolated=https:\/\/fh-back-[a-f0-9-]{36}\.invalid$/,
+      observe: back.observeBackButtonVisibility, hosted: back.usesHostedBackButtonVisibility,
+      open: () => M0FeatureHost.openBackButtonVisibility(),
+      denial: "back button visibility requires dev/test opt-in",
+    }];
+    const status = policy => featureRecovery.snapshot().find(row=>row.id===policy.id)?.status;
+    await wait("built-in startup settled",()=>policies.every(status) &&
+      !featureRecovery.snapshot().some(row=>row.status==="starting"));
+    const isolated = proc => policies.some(policy=>policy.isolated.test(proc.remoteType));
     const children = () => ChromeUtils.getAllDOMProcesses().filter(isolated);
-    let placement, launches=0, callbacks=0;
-    const release = policy.observeFindbarPlacement(win, value=>placement=value);
+    let launches=0, callbacks=0, publications=0;
+    const releases = policies.map(policy=>policy.observe(win, value=>{
+      policy.value = value;
+      if (value!==null) publications++;
+    }));
+    async function active(policy) {
+      const host = await policy.open();
+      const live = children().filter(proc=>policy.isolated.test(proc.remoteType));
+      check(status(policy)==="active" && host.diagnostics.selectedDigest===policy.digest &&
+        policy.value===policy.expected && live.length===1 && live[0].canSend &&
+        live[0].osPid>0 && live[0].osPid!==Services.appinfo.processID &&
+        await live[0].getExistingActor("NRWindowPolicyProcess").sendQuery("Health")==="v1",
+        "dev positive control requires the actual isolated "+policy.id);
+      return live[0];
+    }
     const created = subject => {
       if (isolated(subject.QueryInterface(Components.interfaces.nsIDOMProcessParent))) launches++;
     };
@@ -229,56 +259,69 @@ async function checkFindbarBuildGate(
     Services.obs.addObserver(created,"process-type-set");
     try {
       if (production) {
-        check(status()==="disabled" && !policy.usesHostedFindbarPlacement(win) &&
-          !Components.utils.isESModuleLoaded(adapter) && m0PayloadEvaluationsForTests()===0,
-          "production did not import or evaluate the opted-in Findbar process");
+        for (const policy of policies) {
+          check(status(policy)==="disabled" && !policy.hosted(win) && policy.value===null &&
+            !Components.utils.isESModuleLoaded(adapter) && m0PayloadEvaluationsForTests()===0,
+            "production did not import or evaluate the opted-in "+policy.id+" process");
+        }
       } else {
-        const host = await M0FeatureHost.openFindbarPlacement();
-        const live = children();
-        check(status()==="active" && host.diagnostics.selectedDigest===fixture.digest &&
-          placement==="top" && live.length===1 &&
-          await live[0].getExistingActor("NRFindbarProcess").sendQuery("Health")==="v1",
-          "dev positive control requires the actual isolated Findbar");
-        await featureRecovery.disable(id);
-        await wait("dev Findbar child exited",()=>!children().length);
+        const [find, previous] = await Promise.all(policies.map(active));
+        check(children().length===2 && find.osPid!==previous.osPid && find.childID!==previous.childID,
+          "Findbar and Back run concurrently in distinct child processes");
+        await featureRecovery.disable(policies[0].id);
+        await wait("dev Findbar child exited",()=>!find.canSend && children().length===1);
+        const survivor = await active(policies[1]);
+        check(policies[0].value===null && previous.canSend &&
+          survivor.childID===previous.childID && survivor.osPid===previous.osPid,
+          "stopping Findbar left the original Back child and registration alive");
+        await featureRecovery.disable(policies[1].id);
+        await wait("dev Back child exited",()=>!previous.canSend && !children().length);
       }
-      check(placement===null && !children().length,"no active Findbar before denial checks");
+      check(policies.every(p=>p.value===null) && !children().length,"no active policy before denial checks");
       const before = m0PayloadEvaluationsForTests();
-      const { FindbarProcess } = ChromeUtils.importESModule(adapter);
+      const published = publications;
+      const { WindowPolicyProcess } = ChromeUtils.importESModule(adapter);
       for (const value of production ? ["production","dev","test"] : ["production"]) {
         prefs.setStringPref(mode,value);
-        let normalError, directError;
-        try { await M0FeatureHost.openFindbarPlacement(); }
-        catch (error) { normalError=error.message; }
-        check(normalError===(production ? "findbar placement requires dev/test opt-in" : "M0 host is dev/test opt-in only"),
-          "built-in Findbar gate for "+value+" got "+normalError);
-        const direct = new FindbarProcess("v1",fixture.digest,()=>callbacks++);
-        try {
-          await direct.activate(JSON.stringify({epoch:"qa",generation:1}),()=>{
-            callbacks++;
-            return JSON.stringify({ok:true});
-          });
-        } catch (error) { directError=error.message; }
-        finally { await direct.deactivate(); }
-        check(directError===(production ? "Findbar process unavailable in this build" : "invalid Findbar generation"),
-          "direct Findbar gate for "+value+" got "+directError);
-        check(!launches && !callbacks && !children().length && placement===null &&
-          m0PayloadEvaluationsForTests()===before,"denied Findbar produced no process, evaluation or publication for "+value);
+        for (const policy of policies) {
+          let normalError, directError;
+          try { await policy.open(); }
+          catch (error) { normalError=error.message; }
+          check(normalError===(production ? policy.denial : "M0 host is dev/test opt-in only"),
+            "built-in "+policy.id+" gate for "+value+" got "+normalError);
+          const direct = new WindowPolicyProcess(policy.id,"v1",policy.digest,()=>callbacks++);
+          try {
+            await direct.activate(JSON.stringify({epoch:"qa",generation:1}),()=>{
+              callbacks++;
+              return JSON.stringify({ok:true});
+            });
+          } catch (error) { directError=error.message; }
+          finally { await direct.deactivate(); }
+          check(directError===(production ? "Window policy process unavailable in this build" : "invalid window policy generation"),
+            "direct "+policy.id+" gate for "+value+" got "+directError);
+          check(!launches && !callbacks && !children().length && policies.every(p=>p.value===null) &&
+            publications===published && m0PayloadEvaluationsForTests()===before,
+            "denied "+policy.id+" produced no process, evaluation or publication for "+value);
+        }
       }
-      if (production) check(!await IOUtils.exists(PathUtils.join(PathUtils.profileDir,"floorp-feature-findbar-placement")),
-        "production created no built-in Findbar storage");
+      if (production) {
+        for (const { id } of policies) {
+          check(!await IOUtils.exists(PathUtils.join(PathUtils.profileDir,"floorp-feature-"+id)),
+            "production created no built-in "+id+" storage");
+        }
+      }
     } finally {
       prefs.setStringPref(mode,saved);
       Services.obs.removeObserver(created,"ipc:content-created");
       Services.obs.removeObserver(created,"process-type-set");
-      release();
+      for (const release of releases) release();
     }`,
     production,
   );
   console.log(
     production
-      ? "PASS production modules denied automatic, normal and direct isolated Findbar activation across runtime settings"
-      : "PASS isolated Findbar ran in dev and denied normal and direct activation with production runtime mode",
+      ? "PASS production modules denied automatic, normal and direct isolated Findbar and Back activation across runtime settings"
+      : "PASS Findbar and Back ran in separate dev processes and denied normal and direct activation in production runtime mode",
   );
 }
 
@@ -444,12 +487,14 @@ async function main(): Promise<void> {
         client,
         "return m0SignedPolicyBindingForTests();",
       );
-      await checkFindbarBuildGate(client, productionModules);
+      await checkWindowPolicyBuildGates(client, productionModules);
     }, [
       "--pref",
       "nora.dev.findbar_placement_feature=true",
       "--pref",
       "nora.dev.findbar_placement_process=true",
+      "--pref",
+      "nora.dev.back_button_visibility_process=true",
       "--pref",
       "dom.ipc.processPrelaunch.enabled=false",
     ]);

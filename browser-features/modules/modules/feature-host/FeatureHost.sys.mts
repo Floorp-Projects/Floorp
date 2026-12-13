@@ -1226,7 +1226,9 @@ export class M0FeatureHost {
   #testOnlyWindowForTests: Window | null = null;
   #cleanupUnproven = false;
   readonly #signedExecution: boolean;
-  readonly #isolateFindbar: boolean;
+  readonly #isolatedPolicy?:
+    | typeof FINDBAR_PLACEMENT_FEATURE_ID
+    | typeof BACK_BUTTON_VISIBILITY_FEATURE_ID;
   readonly #cleanupEvidence: string[] = [];
   readonly #observedTopics = new Set<string>();
 
@@ -1245,14 +1247,23 @@ export class M0FeatureHost {
     this.#definitionFingerprint = definitionFingerprint;
     this.#signedExecution = adapters !== undefined;
     // Pin the choice for the host lifetime, including update and rollback.
-    // Only the built-in, verified policy uses the dedicated process trial.
-    this.#isolateFindbar = !this.#signedExecution &&
-      FEATURE_HOST_TEST_BUILD &&
-      // Test roots exercise the same exact catalog and process gate while
-      // allowing a crash at a durable write without touching startup state.
-      (root === FINDBAR_POLICY.root || testWritesEnabled) &&
-      definitionFingerprint === FINDBAR_POLICY.fingerprint &&
-      Services.prefs.getBoolPref("nora.dev.findbar_placement_process", false);
+    // The test facade may exercise only the same exact built-in catalogs.
+    // Signed QA, other packages and non-opted-in hosts keep their own paths.
+    if (!this.#signedExecution && FEATURE_HOST_TEST_BUILD) {
+      if (
+        (root === FINDBAR_POLICY.root || testWritesEnabled) &&
+        definitionFingerprint === FINDBAR_POLICY.fingerprint &&
+        Services.prefs.getBoolPref("nora.dev.findbar_placement_process", false)
+      ) this.#isolatedPolicy = FINDBAR_PLACEMENT_FEATURE_ID;
+      if (
+        (root === BACK_POLICY.root || testWritesEnabled) &&
+        definitionFingerprint === BACK_POLICY.fingerprint &&
+        Services.prefs.getBoolPref(
+          "nora.dev.back_button_visibility_process",
+          false,
+        )
+      ) this.#isolatedPolicy = BACK_BUTTON_VISIBILITY_FEATURE_ID;
+    }
     this.#identityCatalog = adapters?.identityCatalog ??
       pinnedIdentityCatalog(definition);
     this.#record = defaultRecord(definition);
@@ -3061,11 +3072,15 @@ export class M0FeatureHost {
         hubW0 = this.#hubRegistry.captureW0(windows.map((entry) => entry.id));
       }
       let isolated: M0Lifecycle | undefined;
-      if (this.#isolateFindbar) {
-        const { FindbarProcess } = ChromeUtils.importESModule(
-          "resource://noraneko/modules/feature-host/FindbarProcess.sys.mjs",
-        ) as typeof import("./FindbarProcess.sys.mts");
-        isolated = new FindbarProcess(
+      if (this.#isolatedPolicy) {
+        const failure = this.#isolatedPolicy === FINDBAR_PLACEMENT_FEATURE_ID
+          ? "findbar-process-unavailable"
+          : "back-process-unavailable";
+        const { WindowPolicyProcess } = ChromeUtils.importESModule(
+          "resource://noraneko/modules/feature-host/WindowPolicyProcess.sys.mjs",
+        ) as typeof import("./WindowPolicyProcess.sys.mts");
+        isolated = new WindowPolicyProcess(
+          this.#isolatedPolicy,
           verifiedFixture.version,
           verifiedFixture.digest,
           () => {
@@ -3074,13 +3089,13 @@ export class M0FeatureHost {
             // to wait for an in-flight update or a blocked actor.
             runtime.scope.revoke();
             if (!activationCompleted) {
-              activationFailure ??= new Error("findbar-process-unavailable");
+              activationFailure ??= new Error(failure);
               return;
             }
             void this.#quarantineActiveGeneration(
               runtime,
               token,
-              "findbar-process-unavailable",
+              failure,
             );
           },
         );

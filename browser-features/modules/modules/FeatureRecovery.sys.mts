@@ -87,8 +87,10 @@ function reasonCategory(reason: unknown) {
     case "recovery-fallback-preflight-rejected":
     case "recovery-fallback-rejected":
       return "ineligible";
+    case "back-process-unavailable":
     case "findbar-process-unavailable":
       return "process";
+    case "back-process-unavailable:cleanup-failure":
     case "findbar-process-unavailable:cleanup-failure":
     case "disable-cleanup-failure":
     case "old-cleanup-failure":

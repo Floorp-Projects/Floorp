@@ -17,7 +17,7 @@ import {
 } from "./hotfix_process_recovery.ts";
 
 const observe = String.raw`
-const { pid, profile, nonce, buildID2, boot, prelaunch } = arguments[0];
+const { pid, profile, nonce, buildID2, boot, prelaunch, isolateBack } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 const children = [];
@@ -46,6 +46,7 @@ async function rejected(operation) {
   check(prefs.getStringPref("nora.startup.mode","") === "test" &&
     !prefs.getBoolPref("nora.dev.allow_http_loader") &&
     prefs.getBoolPref("dom.ipc.processPrelaunch.enabled") === prelaunch &&
+    prefs.getBoolPref("nora.dev.back_button_visibility_process")===isolateBack &&
     prefs.getBoolPref("nora.dev.findbar_placement_feature") &&
     prefs.getBoolPref("nora.dev.findbar_placement_process"), "test gates and dedicated process opt-in");
   const base = "resource://noraneko/modules/";
@@ -76,6 +77,8 @@ async function rejected(operation) {
   const releaseBack = observeBackButtonVisibility(win, value=>visibility=value);
   const dedicated = () => ChromeUtils.getAllDOMProcesses().filter(p=>
     /^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/.test(p.remoteType));
+  const backChildren = () => ChromeUtils.getAllDOMProcesses().filter(p=>
+    /^webIsolated=https:\/\/fh-back-[a-f0-9-]{36}\.invalid$/.test(p.remoteType));
   const summary = async child => (await ChromeUtils.requestProcInfo()).children.find(p=>p.pid===child.pid);
   const reason = /^findbar-process-unavailable(:cleanup-failure)?$/;
   const marker = "pb-"+nonce;
@@ -94,7 +97,7 @@ async function rejected(operation) {
   }
   if (restarted) {
     try {
-      check(reason.test(host.diagnostics.blockedReason) && !dedicated().length &&
+      check(reason.test(host.diagnostics.blockedReason) && !dedicated().length && !backChildren().length &&
         placement===null && visibility===null && m0PayloadEvaluationsForTests()===0,
         "no child, activation or registration after restart");
       resources("restart",0);
@@ -116,7 +119,7 @@ async function rejected(operation) {
       row.type==="webIsolated" && "webIsolated="+row.origin===proc.remoteType && row.windows.length===0 &&
       !children.some(c=>c.pid===child.pid || c.childID===child.childID),step+" isolated new process without tabs");
     children.push(child);
-    const actor = proc.getExistingActor("NRFindbarProcess");
+    const actor = proc.getExistingActor("NRWindowPolicyProcess");
     const state = host.diagnostics;
     const start = ChromeUtils.now();
     const health = await actor.sendQuery("Health");
@@ -240,6 +243,20 @@ async function rejected(operation) {
   try {
     const initial = await active("startup","v1");
     check(visibility==="user-setting","independent Back policy active");
+    const peers = backChildren();
+    check(peers.length===(isolateBack?1:0),"Back uses exactly the selected process mode");
+    let peer;
+    if (isolateBack) {
+      const proc = peers[0];
+      const row = await summary({pid:proc.osPid});
+      const actor = proc.getExistingActor("NRWindowPolicyProcess");
+      check(proc.osPid>0 && proc.osPid!==pid && proc.osPid!==initial.pid &&
+        proc.childID!==initial.childID && proc.canSend && row?.type==="webIsolated" &&
+        row.childID===proc.childID && "webIsolated="+row.origin===proc.remoteType &&
+        row.windows.length===0 && await actor.sendQuery("Health")==="v1",
+        "Back has its own live child without browser windows");
+      peer = {step:"Back",proc,actor,pid:proc.osPid,childID:proc.childID};
+    }
     resources("startup",1);
     const pb = win.OpenBrowserWindow({private:true});
     await until(()=>ready(pb),"private window startup");
@@ -306,9 +323,25 @@ async function rejected(operation) {
       check(status(find)==="quarantined" && !dedicated().length && placement===null,"quarantine leaves no process or registration");
       resources("quarantined",0);
       check(status(back)==="active" && visibility==="user-setting","independent Back policy survives");
+      if (peer) {
+        check(backChildren().length===1 && backChildren()[0]===peer.proc &&
+          peer.proc.canSend && await peer.actor.sendQuery("Health")==="v1",
+          "unaffected Back process survives every replacement and the Findbar stall");
+        const backHost = await M0FeatureHost.openBackButtonVisibility();
+        const revision = backHost.diagnostics.stateRevision;
+        const update = await backHost.update("peer-update",revision,"v2");
+        await gone(peer);
+        const next = backChildren();
+        check(update.status==="succeeded" && next.length===1 && next[0].osPid!==peer.pid &&
+          next[0].childID!==peer.childID && next[0].canSend &&
+          await next[0].getExistingActor("NRWindowPolicyProcess").sendQuery("Health")==="v2" &&
+          status(find)==="quarantined" && !dedicated().length && placement===null &&
+          visibility==="browser-default","Back independently updates while Findbar stays quarantined");
+      }
       await featureRecovery.disable(back);
+      if (peer) await until(()=>!backChildren().length,"Back child exits on disable");
       check(status(back)==="disabled" && visibility===null,"Core still controls Back after Findbar failure");
-      return {stalledPid:target.pid,blockedReason:host.diagnostics.blockedReason};
+      return {stalledPid:target.pid,blockedReason:host.diagnostics.blockedReason,backPid:peer?.pid};
     } finally {
       Services.obs.removeObserver(onExit,"ipc:content-shutdown");
     }
@@ -324,6 +357,7 @@ async function rejected(operation) {
 
 async function run() {
   assertProcessRecoveryPlatform(Deno.build.os);
+  const isolateBack = Deno.args.includes("--isolate-back");
   const prelaunch = Deno.args.includes("--prelaunch");
   const nonce = crypto.randomUUID();
   const dir = join(PROJECT_ROOT, "_dist", "feature-findbar-" + nonce);
@@ -348,6 +382,7 @@ async function run() {
 user_pref("nora.dev.findbar_placement_feature",true);
 user_pref("nora.dev.findbar_placement_process",true);
 user_pref("nora.dev.back_button_visibility_feature",true);
+user_pref("nora.dev.back_button_visibility_process",${isolateBack});
 user_pref("dom.ipc.processPrelaunch.enabled",${prelaunch});
 user_pref("browser.tabs.warnOnClose",false);
 `,
@@ -388,7 +423,15 @@ user_pref("browser.tabs.warnOnClose",false);
           "WebDriver:ExecuteAsyncScript",
           {
             script: observe,
-            args: [{ pid, profile, nonce, buildID2, boot, prelaunch }],
+            args: [{
+              pid,
+              profile,
+              nonce,
+              buildID2,
+              boot,
+              prelaunch,
+              isolateBack,
+            }],
           },
           50000,
         );
@@ -399,6 +442,7 @@ user_pref("browser.tabs.warnOnClose",false);
           environment: Deno.build.target,
           mode: "test",
           prelaunch,
+          isolateBack,
           ...value,
         });
         assert(!value.error, value.error);

@@ -5,7 +5,7 @@ import type { M0Lifecycle } from "./M0ModuleHost.sys.mts";
 const { setTimeout, clearTimeout } = ChromeUtils.importESModule(
   "resource://gre/modules/Timer.sys.mjs",
 );
-const ACTOR = "NRFindbarProcess";
+const ACTOR = "NRWindowPolicyProcess";
 const SHUTDOWN = "ipc:content-shutdown";
 const HEARTBEAT_MS = 1000;
 const RESPONSE_MS = 1500;
@@ -17,7 +17,8 @@ function register() {
     remoteTypes: ["webIsolated"],
     safeForUntrustedWebProcess: true,
     child: {
-      esModuleURI: "resource://noraneko/actors/NRFindbarProcessChild.sys.mjs",
+      esModuleURI:
+        "resource://noraneko/actors/NRWindowPolicyProcessChild.sys.mjs",
     },
   });
   registered = true;
@@ -30,7 +31,7 @@ async function within<T>(operation: Promise<T>, ms: number): Promise<T> {
       operation,
       new Promise<never>((_, reject) => {
         timer = setTimeout(
-          () => reject(new Error("Findbar process deadline")),
+          () => reject(new Error("Window policy process deadline")),
           ms,
         );
       }),
@@ -40,12 +41,11 @@ async function within<T>(operation: Promise<T>, ms: number): Promise<T> {
   }
 }
 
-// One headless process per generation. Only the verified, built-in Findbar
-// policy can use this adapter. No source, browser objects or tab data cross IPC.
-export class FindbarProcess implements M0Lifecycle {
-  readonly #origin = "https://fh-" +
-    Services.uuid.generateUUID().toString().slice(1, -1) + ".invalid";
-  readonly #remoteType = "webIsolated=" + this.#origin;
+// One headless process per generation. Only the two pinned, built-in
+// policies can use it. No source, browser objects or tab data cross IPC.
+export class WindowPolicyProcess implements M0Lifecycle {
+  readonly #origin: string;
+  readonly #remoteType: string;
   #keep?: nsIContentParentKeepAlive;
   #actor?: JSProcessActorParent;
   #identity?: { proc: nsIDOMProcessParent; pid: number; childID: number };
@@ -56,10 +56,22 @@ export class FindbarProcess implements M0Lifecycle {
   readonly #exit = Promise.withResolvers<void>();
 
   constructor(
+    featureId: "findbar-placement" | "back-button-visibility",
     readonly version: string,
     readonly digest: string,
     readonly onFailure: () => void,
-  ) {}
+  ) {
+    if (
+      featureId !== "findbar-placement" &&
+      featureId !== "back-button-visibility"
+    ) {
+      throw new Error("unsupported process policy");
+    }
+    const prefix = featureId === "findbar-placement" ? "fh-" : "fh-back-";
+    this.#origin = "https://" + prefix +
+      Services.uuid.generateUUID().toString().slice(1, -1) + ".invalid";
+    this.#remoteType = "webIsolated=" + this.#origin;
+  }
 
   // Keep a captured process object and child ID. A PID by itself cannot
   // establish ownership, especially after an asynchronous inspection.
@@ -119,11 +131,11 @@ export class FindbarProcess implements M0Lifecycle {
 
   async activate(context: string, request: (message: string) => string) {
     if (import.meta.env.MODE !== "dev" && import.meta.env.MODE !== "test") {
-      throw new Error("Findbar process unavailable in this build");
+      throw new Error("Window policy process unavailable in this build");
     }
     const mode = Services.prefs.getStringPref("nora.startup.mode", "");
     if ((mode !== "dev" && mode !== "test") || this.#retired || this.#keep) {
-      throw new Error("invalid Findbar generation");
+      throw new Error("invalid window policy generation");
     }
     register();
     // Gecko may assign its unused preallocated child. Snapshot the old
@@ -146,7 +158,7 @@ export class FindbarProcess implements M0Lifecycle {
     // start() can time out or be revoked while Gecko allocates the process.
     if (this.#retired) {
       keep.invalidateKeepAlive();
-      throw new Error("retired Findbar generation");
+      throw new Error("retired window policy generation");
     }
     this.#keep = keep;
     const proc = keep.domProcess;
@@ -158,13 +170,13 @@ export class FindbarProcess implements M0Lifecycle {
         prior.childID !== childID)) ||
       !proc.canSend || proc.remoteType !== this.#remoteType
     ) {
-      throw new Error("Findbar process not dedicated");
+      throw new Error("Window policy process not dedicated");
     }
     this.#identity = { proc, pid, childID };
     Services.obs.addObserver(this.#shutdown, SHUTDOWN);
     this.#watching = true;
     if (!await this.#dedicated() || this.#retired || this.#unavailable) {
-      throw new Error("Findbar process unavailable");
+      throw new Error("Window policy process unavailable");
     }
     const actor = this.#actor = proc.getActor(ACTOR);
     const reply: unknown = await actor.sendQuery("Start", {
@@ -181,14 +193,14 @@ export class FindbarProcess implements M0Lifecycle {
       !("request" in reply) || typeof reply.request !== "string" ||
       reply.request.length > 256 || this.#retired || this.#unavailable ||
       !proc.canSend || this.#actor !== actor
-    ) throw new Error("Findbar process reply rejected");
+    ) throw new Error("Window policy process reply rejected");
     request(reply.request);
     this.#monitor();
   }
 
   health() {
     if (this.#retired || this.#unavailable || !this.#actor) {
-      throw new Error("Findbar process unavailable");
+      throw new Error("Window policy process unavailable");
     }
     return this.version;
   }
@@ -199,7 +211,7 @@ export class FindbarProcess implements M0Lifecycle {
       !actor || this.#retired || this.#unavailable ||
       await actor.sendQuery("Attach", context) !== true ||
       this.#actor !== actor || this.#unavailable || this.#retired
-    ) throw new Error("Findbar window rejected");
+    ) throw new Error("window policy attachment rejected");
   }
 
   async deactivate() {
@@ -217,7 +229,7 @@ export class FindbarProcess implements M0Lifecycle {
         if (!id.proc.canSend) return;
       }
       if (!await within(this.#dedicated(), 500) || !id.proc.canSend) {
-        throw new Error("Findbar process ownership unproven");
+        throw new Error("Window policy process ownership unproven");
       }
       const classes = Components.classes as typeof Components.classes & {
         "@mozilla.org/processtools-service;1": {

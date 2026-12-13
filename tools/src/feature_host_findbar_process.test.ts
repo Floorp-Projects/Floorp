@@ -2,7 +2,7 @@
 
 import { assertEquals, assertRejects } from "@std/assert";
 
-async function fixture(mode = "test") {
+async function fixture(mode = "test", policy = "findbar-placement") {
   const globals = ["Services", "ChromeUtils", "Components"].map((name) =>
     [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
   );
@@ -90,22 +90,24 @@ async function fixture(mode = "test") {
   // Emulate the module build substitution, keeping the startup prefs on.
   const source = await Deno.readTextFile(
     new URL(
-      "../../browser-features/modules/modules/feature-host/FindbarProcess.sys.mts",
+      "../../browser-features/modules/modules/feature-host/WindowPolicyProcess.sys.mts",
       import.meta.url,
     ),
   );
-  const { FindbarProcess } = await import(
+  const { WindowPolicyProcess } = await import(
     "data:application/typescript," + encodeURIComponent(
       source.replaceAll("import.meta.env.MODE", JSON.stringify(mode)),
     ) + "#" + crypto.randomUUID()
   );
-  const lifecycle = new FindbarProcess(
+  const lifecycle = new WindowPolicyProcess(
+    policy,
     "v1",
     digest,
     () => events.push("unavailable"),
   );
   return {
     events,
+    remoteType: () => process.remoteType,
     observers,
     lifecycle,
     activate: () =>
@@ -204,5 +206,28 @@ Deno.test("only the very same unused Gecko preallocation can become the new chil
     }
     assertEquals(t.events.at(-1), "release");
     assertEquals(t.observers.size, 0);
+  }
+});
+
+Deno.test("Back uses a separate origin and is denied before allocation outside test builds", async () => {
+  for (const mode of ["production", "stage", "test-packaged", "dev", "test"]) {
+    const t = await fixture(mode, "back-button-visibility");
+    try {
+      if (mode === "test" || mode === "dev") {
+        await t.activate();
+        assertEquals(
+          /^webIsolated=https:\/\/fh-back-[a-f0-9-]{36}\.invalid$/.test(
+            t.remoteType(),
+          ),
+          true,
+        );
+      } else {
+        await assertRejects(t.activate);
+        assertEquals(t.events, []);
+      }
+    } finally {
+      await t.lifecycle.deactivate();
+      t.close();
+    }
   }
 });
