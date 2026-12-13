@@ -53,6 +53,7 @@ const safeEngineErrors = new Set([
   "invalid transaction descriptor",
   "transaction ID payload conflict",
   "stale_revision",
+  "update-deferred-window-cleanup",
   "busy",
   "not installed",
   "already disabled",

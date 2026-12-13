@@ -2553,6 +2553,17 @@ export class M0FeatureHost {
     } as M0Record;
     validateRecord(committed, this.#identityCatalog);
     const prepared = this.#recordStore.prepare(committed, this.#record);
+    // Validate the descriptor and signed high-water rules first. If the
+    // active owner is still releasing a closed window, leave PREPARED,
+    // revision and selection untouched. An explicit retry must revalidate.
+    // A failure after PREPARED still follows normal recovery/quarantine.
+    if (
+      this.#signedExecution && this.#publishedToken &&
+      this.#record.desiredEnabled && !this.#record.pending &&
+      committed.pending?.op === "update" &&
+      committed.pending.phase === "PREPARED" &&
+      this.#windowDetachments.get(this.#publishedToken)?.size
+    ) throw new Error("update-deferred-window-cleanup");
     const plan = this.#nextWriteFault;
     const fault = plan?.skip === 0 ? plan.mode : null;
     if (plan) {
