@@ -36,6 +36,7 @@ async function fixture(fault?: string) {
   const listeners = new Map<string, Set<(event: Event) => void>>();
   const observers = new Set<{ observe(): void }>();
   const writes: string[] = [];
+  const layout = { raw: undefined as string | undefined, reads: 0 };
   const persistence: string[] = [];
   const groups: unknown[] = [];
   const logger = { debug() {}, warn() {}, error() {} };
@@ -100,9 +101,17 @@ async function fixture(fault?: string) {
     prefs: {
       getBoolPref: () => true,
       PREF_INVALID: 0,
-      getPrefType: () => 0,
-      getStringPref: () => "{}",
-      setStringPref: () => writes.push("pref"),
+      getPrefType: () => layout.raw === undefined ? 0 : 32,
+      getStringPref(key: string, fallback?: string) {
+        assertEquals(key, "floorp.splitView.sessionState");
+        fail("layout read " + ++layout.reads);
+        return layout.raw ?? fallback;
+      },
+      setStringPref(key: string, value: string) {
+        assertEquals(key, "floorp.splitView.sessionState");
+        writes.push("pref");
+        layout.raw = value;
+      },
     },
   });
   const roots: Array<() => void> = [];
@@ -151,6 +160,7 @@ async function fixture(fault?: string) {
     inject: (step: string) => fault = step,
     mock,
     groups,
+    layout,
     persistence,
     writes,
     observers,
@@ -184,6 +194,77 @@ async function fixture(fault?: string) {
     },
   };
 }
+
+const customGroup = {
+  groupId: "original",
+  layout: "vertical",
+  paneSizes: {
+    flexRatios: [0.25, 0.75],
+    gridColRatio: 0.3,
+    gridRowRatio: 0.7,
+  },
+};
+const otherGroup = { groupId: "other", layout: "horizontal" };
+
+// The former activation path read layout and ratios separately (first and
+// third read). Exercise both faults across repeated native and panel calls.
+for (const read of [1, 3]) {
+  Deno.test(
+    "Split View preserves existing layout bytes after transient read failure " +
+      read,
+    async () => {
+      using t = await fixture();
+      const original = JSON.stringify(
+        { groups: [customGroup, otherGroup] },
+        null,
+        2,
+      );
+      t.layout.raw = original;
+      const s = t.prepare();
+      s.start();
+      await s.ready();
+      t.inject("layout read " + read);
+      for (let i = 0; i < 2; i++) {
+        t.callback(activate)(t.event);
+        t.marker();
+      }
+      assert(t.layout.reads >= read, "the one-shot fault was exercised");
+      assertEquals(t.layout.raw, original);
+      assert(!t.writes.includes("pref"));
+      assertEquals(t.writes.filter((k) => k === "set").length, 16);
+    },
+  );
+}
+
+Deno.test("Split View fills missing group settings without changing existing values", async () => {
+  for (const existing of [false, true]) {
+    using t = await fixture();
+    const partial = { groupId: "original", layout: "vertical" };
+    if (existing) {
+      t.layout.raw = JSON.stringify({ groups: [otherGroup, partial] });
+    }
+    const s = t.prepare();
+    s.start();
+    await s.ready();
+    t.callback(activate)(t.event);
+    assert(t.layout.raw);
+    const expected = {
+      groupId: "original",
+      layout: existing ? "vertical" : "horizontal",
+      paneSizes: {
+        flexRatios: [0.5, 0.5],
+        gridColRatio: 0.5,
+        gridRowRatio: 0.5,
+      },
+    };
+    assertEquals(JSON.parse(t.layout.raw), {
+      groups: existing ? [otherGroup, expected] : [expected],
+    });
+    const writes = t.writes.filter((k) => k === "pref");
+    t.marker();
+    assertEquals(t.writes.filter((k) => k === "pref"), writes);
+  }
+});
 
 for (const step of [activate, deactivate, "observer"]) {
   Deno.test("Split View reverses partial registration at " + step, async () => {

@@ -247,7 +247,9 @@ function updateGroupLayoutStore(
       ? { groups: [] }
       : parseGroupLayoutStoreForUpdate(prefs.getStringPref(key));
     if (!current) return;
-    const next = JSON.stringify(update(current));
+    const updated = update(current);
+    if (updated === current) return;
+    const next = JSON.stringify(updated);
     if (next !== JSON.stringify(current)) prefs.setStringPref(key, next);
   } catch {
     console.error("[session-restore] Cannot update group layouts");
@@ -385,22 +387,20 @@ export function applySplitViewSessionMarkersForTabs(
     return;
   }
 
-  let groupId: string | null = null;
+  let savedGroupId: string | null = null;
   const ss = getSessionStore();
   try {
     // A read failure on any member must not be treated as an empty group.
     for (const tab of tabs) {
       const existing = readGroupId(tab, ss);
-      if (!groupId) groupId = existing;
+      if (!savedGroupId) savedGroupId = existing;
     }
   } catch {
     owner.dispose();
     logger.error("[session-restore] Cannot read group markers");
     return;
   }
-  if (!groupId) {
-    groupId = newGroupId();
-  }
+  const groupId = savedGroupId || newGroupId();
 
   for (let i = 0; i < tabs.length; i++) {
     if (!owner.ready()) return;
@@ -410,15 +410,27 @@ export function applySplitViewSessionMarkersForTabs(
   }
 
   if (!owner.ready()) return;
-  const layout = getPersistedGroupLayout(groupId) ?? splitViewConfig().layout;
-  setPersistedGroupLayout(groupId, layout);
-  const paneSizes = getPersistedGroupPaneSizes(groupId) ?? splitViewPaneSizes();
-  setPersistedGroupPaneSizes(groupId, paneSizes);
+  // Derive missing values from one validated read. A display fallback
+  // after a failed read must never overwrite a saved layout or ratio.
+  let layout: SplitViewLayout | undefined;
+  updateGroupLayoutStore((store) => {
+    const saved = store.groups.find((group) => group.groupId === groupId);
+    layout = saved?.layout ?? splitViewConfig().layout;
+    if (saved?.paneSizes) return store;
+    const withLayout = saved
+      ? store
+      : upsertGroupLayoutInStore(store, groupId, layout);
+    return upsertGroupPaneSizesInStore(
+      withLayout,
+      groupId,
+      splitViewPaneSizes(),
+    );
+  });
 
   logger.debug(
-    `[session-restore:markers] source=${source}, tabs=${tabs.length}, layout=${layout}, linkedPanels=[${
-      tabs.map((t) => t.linkedPanel).join(", ")
-    }]`,
+    `[session-restore:markers] source=${source}, tabs=${tabs.length}, layout=${
+      layout ?? "unavailable"
+    }, linkedPanels=[${tabs.map((t) => t.linkedPanel).join(", ")}]`,
   );
 }
 
