@@ -3999,6 +3999,61 @@ async function testStagedWindowCloseCleanupFailureQuarantines(): Promise<void> {
   }
 }
 
+async function testCandidateLeavesBrowserUntouched(): Promise<void> {
+  const win = openTestBrowserWindow();
+  const attribute = "data-floorp-hotfix-m0";
+  let session: M0TestHostHandle | undefined;
+  let gate:
+    | ReturnType<M0TestHostHandle["deferWindowAttachCompletionForTests"]>
+    | undefined;
+  try {
+    await waitForDelayedStartup(win);
+    const root = win.document.documentElement;
+    root.setAttribute(attribute, "browser-owned");
+    session = await createM0FeatureHostForTests(true);
+    session.useOnlyWindowForTests(win);
+    const host = session.host;
+    await host.install("candidate-install", 0, "v1");
+    const id = host.windowIdForTests(win);
+    assert(id !== null, "window admitted");
+    gate = session.deferWindowAttachCompletionForTests(id);
+    const enabling = host.enable(
+      "candidate-enable",
+      host.diagnostics.stateRevision,
+    );
+    await within(gate.entered, 15000, "candidate attachment");
+    assertEquals(
+      root.getAttribute(attribute),
+      "browser-owned",
+      "candidate must not alter browser DOM",
+    );
+    root.setAttribute(attribute, "newer-browser-value");
+    gate.release();
+    assertEquals((await enabling).status, "succeeded", "enable succeeded");
+    const visible = root.getAttribute(attribute);
+    assert(
+      visible && visible !== "newer-browser-value" &&
+        !visible.endsWith(":staged"),
+      "active generation publishes",
+    );
+    assertEquals(
+      (await host.disable("candidate-disable", host.diagnostics.stateRevision))
+        .status,
+      "succeeded",
+      "disable succeeded",
+    );
+    assertEquals(
+      root.getAttribute(attribute),
+      "newer-browser-value",
+      "restore the value observed at publication",
+    );
+  } finally {
+    gate?.release();
+    if (session) await session.cleanup();
+    if (!win.closed) win.close();
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     {
@@ -4173,6 +4228,11 @@ export async function runAllTests(): Promise<void> {
     {
       name: "post-commit window attach failure quarantines generation",
       fn: testPostcommitWindowFailureQuarantines,
+    },
+    {
+      name:
+        "candidate registration waits for publication and preserves intervening browser changes",
+      fn: testCandidateLeavesBrowserUntouched,
     },
     {
       name: "staged window close cleanup failure quarantines candidate",

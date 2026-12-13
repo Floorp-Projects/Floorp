@@ -1209,7 +1209,7 @@ export class M0FeatureHost {
   #evaluations = 0;
   #hubClaim: HubHostClaim | null = null;
   readonly #hubWaitControllers = new Set<AbortController>();
-  readonly #markerKeys = new Set<string>();
+  readonly #markers = new Map<string, () => void>();
   readonly #windowPlacements = new WeakMap<M0ModuleHost, {
     publish: (window: Window) => WindowPolicyLease;
     published: WeakMap<Window, WindowPolicyLease>;
@@ -2276,7 +2276,7 @@ export class M0FeatureHost {
     this.#admissionsOpen = false;
     this.#removeWindowObservers();
     this.#windows.clear();
-    this.#markerKeys.clear();
+    this.#markers.clear();
     this.#publishedToken = null;
     this.#shutdownPromise = (async () => {
       await this.#queue;
@@ -2308,7 +2308,7 @@ export class M0FeatureHost {
       }
       this.#appMenuClaim = null;
       this.#windows.clear();
-      this.#markerKeys.clear();
+      this.#markers.clear();
       this.#windowEntries.clear();
       if (
         result.errors.length === 0 && !result.timedOut &&
@@ -2694,7 +2694,7 @@ export class M0FeatureHost {
       this.#activeToken = null;
       this.#publishedToken = null;
       this.#windows.clear();
-      this.#markerKeys.clear();
+      this.#markers.clear();
       if (stopped.errors.length || stopped.timedOut) {
         return await this.#quarantine(txId, request, "disable-cleanup-failure");
       }
@@ -2939,7 +2939,7 @@ export class M0FeatureHost {
     }
     this.#assertOperationCurrent(operationEpoch);
     this.#windows.clear();
-    this.#markerKeys.clear();
+    this.#markers.clear();
     this.#publishedToken = null;
     pending = {
       ...pending,
@@ -3273,7 +3273,7 @@ export class M0FeatureHost {
       if (this.#running === runtime && this.#generation === generation) {
         this.#running = null;
         this.#windows.clear();
-        this.#markerKeys.clear();
+        this.#markers.clear();
         if (this.#publishedToken === token) this.#publishedToken = null;
       }
       if (terminalOutcome) {
@@ -3426,7 +3426,7 @@ export class M0FeatureHost {
         );
       }
       this.#windows.clear();
-      this.#markerKeys.clear();
+      this.#markers.clear();
       const outcome = await this.#terminal(txId, request, "failed_restored", {
         ...before,
         desiredEnabled: false,
@@ -3470,7 +3470,7 @@ export class M0FeatureHost {
     if (this.#running === runtime && this.#generation === generation) {
       this.#running = null;
       this.#windows.clear();
-      this.#markerKeys.clear();
+      this.#markers.clear();
     }
     let selectedVersion = this.#record.selectedVersion;
     try {
@@ -3848,8 +3848,8 @@ export class M0FeatureHost {
     }
     this.#windowEntries.delete(window);
     this.#windows.delete(entry.id);
-    for (const key of this.#markerKeys) {
-      if (key.endsWith(`:${entry.id}`)) this.#markerKeys.delete(key);
+    for (const key of this.#markers.keys()) {
+      if (key.endsWith(`:${entry.id}`)) this.#markers.delete(key);
     }
   }
 
@@ -4012,11 +4012,7 @@ export class M0FeatureHost {
       return;
     }
     if (this.#definition.featureId !== M0_FEATURE_ID) return;
-    const root = entry.window.document.documentElement;
-    const attribute = "data-floorp-hotfix-m0";
-    if (root.getAttribute(attribute) === `${token}:staged`) {
-      root.setAttribute(attribute, token);
-    }
+    this.#markers.get(`${token}:${entry.id}`)?.();
   }
 
   #scheduleWindowAdmissions(): void {
@@ -4107,7 +4103,7 @@ export class M0FeatureHost {
     if (this.#running !== runtime || this.#generation !== generation) return;
     this.#running = null;
     this.#windows.clear();
-    this.#markerKeys.clear();
+    this.#markers.clear();
     const durableReason = stopped.errors.length || stopped.timedOut ||
         menuCleanupFailed
       ? `${reason}:cleanup-failure`
@@ -4275,49 +4271,33 @@ export class M0FeatureHost {
     const scope = runtime.scope.child(request.windowId);
     if (scope.revoked) throw new Error("window scope revoked");
     const markerKey = `${token}:${request.windowId}`;
-    if (this.#markerKeys.has(markerKey)) return JSON.stringify({ ok: true });
+    if (this.#markers.has(markerKey)) return JSON.stringify({ ok: true });
     const root = window.document.documentElement;
     const attribute = "data-floorp-hotfix-m0";
-    const previous = root.getAttribute(attribute);
-    const stagedValue = `${token}:staged`;
-    const markerValue = this.#publishedToken === token ? token : stagedValue;
-    this.#markerKeys.add(markerKey);
-    const cleanup = () => {
-      try {
-        if (window.closed) return;
-        if (
-          root.getAttribute(attribute) === token ||
-          root.getAttribute(attribute) === stagedValue
-        ) {
-          if (previous === null) root.removeAttribute(attribute);
-          else root.setAttribute(attribute, previous);
-        }
-      } catch (error) {
-        if (!window.closed) throw error;
-      } finally {
-        this.#markerKeys.delete(markerKey);
-      }
+    // A candidate owns a cleanup slot only. Even a temporary attribute is
+    // observable by chrome. Capture the value to restore at publication time.
+    let previous: string | null = null;
+    let published = false;
+    const publish = () => {
+      if (
+        published || scope.revoked || !isEligibleM0Window(window) ||
+        root !== window.document.documentElement
+      ) return;
+      previous = root.getAttribute(attribute);
+      published = true;
+      root.setAttribute(attribute, token);
     };
-    try {
-      root.setAttribute(attribute, markerValue);
-      scope.register(cleanup);
-    } catch (error) {
-      this.#markerKeys.delete(markerKey);
-      try {
-        if (
-          !window.closed && (
-            root.getAttribute(attribute) === token ||
-            root.getAttribute(attribute) === stagedValue
-          )
-        ) {
-          if (previous === null) root.removeAttribute(attribute);
-          else root.setAttribute(attribute, previous);
-        }
-      } catch (restoreError) {
-        if (!window.closed) throw restoreError;
+    scope.register(() => {
+      if (this.#markers.get(markerKey) === publish) {
+        this.#markers.delete(markerKey);
       }
-      throw error;
-    }
+      if (
+        !published || window.closed || root.getAttribute(attribute) !== token
+      ) return;
+      if (previous === null) root.removeAttribute(attribute);
+      else root.setAttribute(attribute, previous);
+    });
+    this.#markers.set(markerKey, publish);
     return JSON.stringify({ ok: true });
   }
 
@@ -4362,7 +4342,7 @@ export class M0FeatureHost {
     this.#publishedToken = null;
     this.#volatileBlocked = true;
     this.#windows.clear();
-    this.#markerKeys.clear();
+    this.#markers.clear();
     const entry: Outcome = {
       txId,
       request,
