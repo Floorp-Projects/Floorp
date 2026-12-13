@@ -9,6 +9,7 @@ import { verifySignedFeaturePackage } from "../../browser-features/modules/modul
 import { HUB_PANEL_MENU_DEFINITION } from "../../browser-features/packages/hub-panel-menu/catalog.ts";
 import { PROJECT_ROOT } from "./defines.ts";
 import { run, stop } from "./dev_server.ts";
+import { signedTrialInputs } from "./feature_host_trial_inputs.ts";
 import {
   assertProcessRecoveryPlatform,
   buildTrace,
@@ -330,6 +331,7 @@ async function runRecovery() {
     assert(buildID2);
     const { policy, v1, v2 } = await signedMenus();
     assertEquals(policy.runtimeBuildId, trace.runtimeExpectedBuildId);
+    const trialInputs = await signedTrialInputs(policy, v1.bytes, v2.bytes);
     assertEquals(
       await resolveAutoDevPortOffset(),
       0,
@@ -395,6 +397,7 @@ async function runRecovery() {
         trace.runtimeBuildId = launch.buildId;
         const scenario: Record<string, unknown> = {
           boot,
+          trialInputs,
           launchId,
           pid,
           profile,
@@ -432,7 +435,7 @@ async function runRecovery() {
             },
             95000,
           );
-          Object.assign(scenario, value);
+          Object.assign(scenario, value, { trialInputs });
           assertEquals(value.nonce, nonce);
           assertEquals(value.launchId, launchId);
           assert(!value.error, boot + " " + value.error);

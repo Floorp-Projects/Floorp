@@ -13,6 +13,7 @@ import {
 } from "../../browser-features/modules/modules/feature-host/package/FeaturePackageVerifier.ts";
 import { FINDBAR_PLACEMENT_DEFINITION } from "../../browser-features/packages/findbar-placement/catalog.ts";
 import { PROJECT_ROOT } from "./defines.ts";
+import { signedTrialInputs } from "./feature_host_trial_inputs.ts";
 import {
   assertProcessRecoveryPlatform,
   buildTrace,
@@ -299,6 +300,7 @@ if (import.meta.main) {
     assert(buildID2);
     const { policy, v1, v2 } = await signedFindbarPackages();
     assertEquals(policy.runtimeBuildId, trace.runtimeExpectedBuildId);
+    const trialInputs = await signedTrialInputs(policy, v1.bytes, v2.bytes);
     let launchId = 0;
     const sequences = updatePhases
       ? [
@@ -342,6 +344,7 @@ if (import.meta.main) {
         trace.runtimeBuildId = launch.buildId;
         const scenario: Record<string, unknown> = {
           boot,
+          trialInputs,
           boundary,
           launchId,
           pid,
@@ -378,7 +381,7 @@ if (import.meta.main) {
             },
             50000,
           );
-          Object.assign(scenario, value);
+          Object.assign(scenario, value, { trialInputs });
           assertEquals(value.nonce, nonce);
           assertEquals(value.launchId, launchId);
           assert(!value.error, boot + " " + value.error);

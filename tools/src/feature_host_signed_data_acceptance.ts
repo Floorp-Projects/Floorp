@@ -8,6 +8,7 @@ import { validateM3cSignedJournal } from "../../browser-features/modules/modules
 import { settleWithin } from "./async_utils.ts";
 import { PROJECT_ROOT } from "./defines.ts";
 import { signedFindbarPackages } from "./feature_host_signed_republish_acceptance.ts";
+import { signedTrialInputs } from "./feature_host_trial_inputs.ts";
 import {
   assertProcessRecoveryPlatform,
   buildTrace,
@@ -276,6 +277,7 @@ user_pref("browser.tabs.warnOnClose", false);
     assert(buildID2);
     const { policy, v1, v2 } = await signedFindbarPackages();
     assertEquals(policy.runtimeBuildId, trace.runtimeExpectedBuildId);
+    const trialInputs = await signedTrialInputs(policy, v1.bytes, v2.bytes);
     const namespace = join(profile, "floorp-findbar-data-tests-" + nonce);
     const data = join(namespace, "findbar-placement.json");
     const journal = join(
@@ -316,6 +318,7 @@ user_pref("browser.tabs.warnOnClose", false);
       trace.runtimeBuildId = launch.buildId;
       const scenario: Record<string, unknown> = {
         boot,
+        trialInputs,
         launchId,
         pid,
         buildID2,
@@ -347,7 +350,7 @@ user_pref("browser.tabs.warnOnClose", false);
           },
           75000,
         );
-        Object.assign(scenario, value);
+        Object.assign(scenario, value, { trialInputs });
         assertEquals(value.nonce, nonce);
         assertEquals(value.boot, boot);
         assert(!value.error, boot + " " + value.error);

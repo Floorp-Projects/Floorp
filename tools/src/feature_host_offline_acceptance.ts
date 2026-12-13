@@ -11,6 +11,7 @@ import { join } from "@std/path";
 import { settleWithin } from "./async_utils.ts";
 import { PROJECT_ROOT } from "./defines.ts";
 import { offlinePackages } from "./feature_host_offline_fixture.ts";
+import { signedTrialInputs } from "./feature_host_trial_inputs.ts";
 import {
   assertProcessRecoveryPlatform,
   buildTrace,
@@ -328,6 +329,13 @@ user_pref("browser.tabs.warnOnClose", false);
     (await Deno.readTextFile(join(PROJECT_ROOT, "_dist", "buildid2"))).trim();
   const data = await offlinePackages();
   const { baseline, update, distributionPublicKey } = data;
+  // Identify the authored fixtures once. The withdrawn boot still uses
+  // data.withdrawn for its own admission checks.
+  const trialInputs = await signedTrialInputs(
+    data.policy,
+    baseline.bytes,
+    update.bytes,
+  );
   const rejected = Object.fromEntries(
     Object.entries(data.rejected).map(([name, bytes]) => [name, [...bytes]]),
   );
@@ -384,6 +392,7 @@ user_pref("browser.tabs.warnOnClose", false);
           offline,
           environment: Deno.build.target,
           ...value,
+          trialInputs,
         });
         assert(!value.error, boot + " " + value.error);
         for (const id of value.checks) {
