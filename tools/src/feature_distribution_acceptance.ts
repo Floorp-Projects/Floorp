@@ -377,6 +377,11 @@ async function withBrowser(
       "floorp.tabstrip.wheelguard=3",
       ...extraPrefs,
     ]);
+    const pid = launch.pid;
+    assert(
+      typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0,
+      "missing owned PID",
+    );
     assert(
       launch.launched === true && launch.profile === profile &&
         launch.marionettePort === port,
@@ -396,12 +401,12 @@ async function withBrowser(
     try {
       await client.setContext("chrome");
       const ownsProfile = await client.executeScript(
-        'return Services.dirsvc.get("ProfD", Ci.nsIFile).path === arguments[0];',
-        [profile],
+        'return Services.dirsvc.get("ProfD", Ci.nsIFile).path === arguments[0] && Services.appinfo.processID === arguments[1];',
+        [profile, pid],
       );
       assert(
         ownsProfile === true,
-        "Marionette profile did not match the launch",
+        "Marionette profile or PID did not match the launch",
       );
       await browser(
         client,
@@ -427,6 +432,29 @@ async function withBrowser(
         await host.close(); check(host.cleanupDiagnosticsForTests().proven, "signed host cleanup");
       }`,
       );
+      // This profile is launched repeatedly. A SIGTERM before Gecko records
+      // successful startup can turn the next launch into crash recovery.
+      // Ask this exact session to quit and leave the ownership-checked
+      // qa-drive stop below as cleanup, including on timeout.
+      assertEquals(
+        await client.executeScript(
+          "Services.tm.dispatchToMainThread(() => Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit)); return true;",
+        ),
+        true,
+      );
+      const deadline = performance.now() + 20_000;
+      while (true) {
+        try {
+          const stat = await Deno.readTextFile(`/proc/${pid}/stat`);
+          // A subreaper may retain the exited child until this driver exits.
+          if (stat[stat.lastIndexOf(")") + 2] === "Z") break;
+        } catch (error) {
+          if (error instanceof Deno.errors.NotFound) break;
+          throw error;
+        }
+        assert(performance.now() < deadline, "owned browser did not quit");
+        await sleep(100);
+      }
     } finally {
       await client.close();
     }
