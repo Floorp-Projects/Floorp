@@ -126,8 +126,19 @@ export class FindbarProcess implements M0Lifecycle {
       throw new Error("invalid Findbar generation");
     }
     register();
-    const before = new Set(
-      ChromeUtils.getAllDOMProcesses().map((p) => p.osPid),
+    // Gecko may assign its unused preallocated child. Snapshot the old
+    // type now, since the same DOMProcess changes type during allocation.
+    const before = new Map(
+      ChromeUtils.getAllDOMProcesses().map((proc) =>
+        [
+          proc.osPid,
+          {
+            proc,
+            childID: proc.childID,
+            unused: proc.remoteType === "prealloc" && proc.canSend,
+          },
+        ] as const
+      ),
     );
     const keep = await ChromeUtils.ensureHeadlessContentProcess(
       this.#remoteType,
@@ -140,9 +151,11 @@ export class FindbarProcess implements M0Lifecycle {
     this.#keep = keep;
     const proc = keep.domProcess;
     const { osPid: pid, childID } = proc;
+    const prior = before.get(pid);
     if (
       pid <= 0 || childID <= 0 || pid === Services.appinfo.processID ||
-      before.has(pid) ||
+      (prior && (!prior.unused || prior.proc !== proc ||
+        prior.childID !== childID)) ||
       !proc.canSend || proc.remoteType !== this.#remoteType
     ) {
       throw new Error("Findbar process not dedicated");

@@ -38,6 +38,7 @@ async function fixture(mode = "test") {
     remoteType: "",
     getActor: () => actor,
   };
+  let before: typeof process | undefined;
   const mock = (name: string, value: unknown) =>
     Object.defineProperty(globalThis, name, { configurable: true, value });
   const observers = new Set<unknown>();
@@ -64,24 +65,26 @@ async function fixture(mode = "test") {
     importESModule: () => ({ setTimeout, clearTimeout }),
     registerProcessActor: () => {},
     unregisterProcessActor: () => {},
-    getAllDOMProcesses: () => exposed || shared ? [process] : [],
-    requestProcInfo: async () => ({
-      children: [{
-        pid: 22,
-        childID: 2,
-        type: "webIsolated",
-        origin: process.remoteType.split("=")[1],
-        windows: shared ? [{}] : [],
-      }],
-    }),
-    ensureHeadlessContentProcess: async (remoteType: string) => {
+    getAllDOMProcesses: () =>
+      exposed || shared ? [process] : before ? [before] : [],
+    requestProcInfo: () =>
+      Promise.resolve({
+        children: [{
+          pid: 22,
+          childID: 2,
+          type: "webIsolated",
+          origin: process.remoteType.split("=")[1],
+          windows: shared ? [{}] : [],
+        }],
+      }),
+    ensureHeadlessContentProcess: (remoteType: string) => {
       events.push("allocate");
       process.remoteType = remoteType;
       exposed = true;
-      return {
+      return Promise.resolve({
         domProcess: process,
         invalidateKeepAlive: () => events.push("release"),
-      };
+      });
     },
   });
   // Emulate the module build substitution, keeping the startup prefs on.
@@ -110,6 +113,10 @@ async function fixture(mode = "test") {
         events.push("publish");
         return "{}";
       }),
+    existing: (type: string, differentActor = false) => {
+      process.remoteType = type;
+      before = differentActor ? { ...process } : process;
+    },
     wrongPid: () => {
       invalid = true;
     },
@@ -171,5 +178,31 @@ Deno.test("production and stage deny isolated startup before process allocation"
       await t.lifecycle.deactivate();
       t.close();
     }
+  }
+});
+
+Deno.test("only the very same unused Gecko preallocation can become the new child", async () => {
+  for (
+    const [type, replaced] of [["web", false], ["webIsolated", false], [
+      "prealloc",
+      true,
+    ], ["prealloc", false]] as const
+  ) {
+    const t = await fixture();
+    try {
+      t.existing(type, replaced);
+      if (type === "prealloc" && !replaced) {
+        await t.activate();
+        assertEquals(t.events, ["allocate", "Start", "publish"]);
+      } else {
+        await assertRejects(t.activate);
+        assertEquals(t.events, ["allocate"]);
+      }
+    } finally {
+      await t.lifecycle.deactivate();
+      t.close();
+    }
+    assertEquals(t.events.at(-1), "release");
+    assertEquals(t.observers.size, 0);
   }
 });
