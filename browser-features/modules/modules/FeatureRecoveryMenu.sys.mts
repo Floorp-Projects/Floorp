@@ -17,7 +17,7 @@ interface RecoveryWindow extends Window {
   };
   SessionStore?: { getCustomTabValue(tab: XULElement, key: string): string };
   floorpWebPanelWindow?: boolean;
-  workspacesFuncs?: unknown;
+  workspacesFuncs?: { ownsTabVisibility?(tab: XULElement): boolean };
   FirefoxViewHandler?: { tab?: XULElement };
 }
 
@@ -35,7 +35,7 @@ function normalWindow(win: RecoveryWindow) {
 // reveal a split sibling or change the selected tab or workspace membership.
 function recoverableTab(win: RecoveryWindow) {
   try {
-    if (!normalWindow(win) || win.workspacesFuncs || !win.SessionStore) return;
+    if (!normalWindow(win) || !win.SessionStore) return;
     const store = win.SessionStore;
     for (const tab of win.gBrowser?.tabs ?? []) {
       const state = tab as XULElement & {
@@ -49,7 +49,11 @@ function recoverableTab(win: RecoveryWindow) {
         !state.group && !state.splitview &&
         !tab.hasAttribute("floorp-disablehistory") &&
         tab !== win.FirefoxViewHandler?.tab &&
-        !store.getCustomTabValue(tab, "hiddenBy")
+        !store.getCustomTabValue(tab, "hiddenBy") &&
+        // An older controller without this signal keeps its existing claim.
+        // A failed read releases the claim even if its object is still live.
+        (!win.workspacesFuncs ||
+          win.workspacesFuncs.ownsTabVisibility?.(tab) === false)
       ) return tab;
     }
   } catch {

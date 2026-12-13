@@ -3,14 +3,12 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
+import { createEffect, onCleanup } from "solid-js";
 import {
-  createEffect,
-  createRoot,
-  getOwner,
-  onCleanup,
-  runWithOwner,
-} from "solid-js";
-import { selectedWorkspaceID } from "./data/data.ts";
+  selectedWorkspaceID,
+  workspaceDataReady,
+  workspacesDataStore,
+} from "./data/data.ts";
 import type {
   PanelMultiViewParentElement,
   TWorkspaceID,
@@ -22,7 +20,7 @@ import {
   WORKSPACE_TAB_ATTRIBUTION_ID,
   WORKSPACE_TAB_MOVED_EVENT,
 } from "./utils/workspaces-static-names.ts";
-import { configStore, enabled } from "./data/config.ts";
+import { configStore, enabled, workspaceConfigReady } from "./data/config.ts";
 import type { WorkspaceIcons } from "./utils/workspace-icons.ts";
 import type { WorkspacesDataManager } from "./workspacesDataManagerBase.tsx";
 import { isRight } from "fp-ts/Either";
@@ -54,135 +52,44 @@ export class WorkspacesTabManager {
     this.boundHandleTabClose = this.handleTabClose.bind(this);
     this.boundHandleTabOpen = this.handleTabOpen.bind(this);
 
-    const initWorkspace = () => {
-      (
-        globalThis as unknown as {
-          SessionStore: { promiseAllWindowsRestored: Promise<void> };
-        }
-      ).SessionStore.promiseAllWindowsRestored
-        .then(() => {
-          this.initializeWorkspace();
-          globalThis.addEventListener(
-            "TabClose",
-            this.boundHandleTabClose as EventListener,
-          );
-          globalThis.addEventListener("TabOpen", this.boundHandleTabOpen);
-        })
-        .catch((error: Error) => {
-          console.error("Error waiting for windows restore:", error);
-          this.initializeWorkspace();
-          globalThis.addEventListener(
-            "TabClose",
-            this.boundHandleTabClose as EventListener,
-          );
-          globalThis.addEventListener("TabOpen", this.boundHandleTabOpen);
-        });
-    };
-
-    initWorkspace();
-
-    const owner = getOwner?.();
-    const exec = () =>
-      createEffect(() => {
-        if (!enabled()) {
-          return;
-        }
-
-        if (selectedWorkspaceID()) {
-          this.updateTabsVisibility();
-        }
-      });
-    if (owner) runWithOwner(owner, exec);
-    else createRoot(exec);
-
-    onCleanup(() => {
-      this.cleanup();
-    });
+    onCleanup(() => this.cleanup());
   }
 
-  private initializeWorkspace() {
-    // Collapse duplicated startup "new" tabs when last exit was triggered by
-    // workspace-empty quit. This prevents two blank/home tabs after restart.
-    try {
-      if (Services.prefs.getBoolPref(WORKSPACE_PENDING_EXIT_PREF_NAME, false)) {
-        const homepage = Services.prefs.getStringPref(
-          "browser.startup.homepage",
-          "",
-        );
-        const isStartupNewURL = (url: string): boolean => {
-          const u = url || "";
-          return (
-            u === "about:newtab" ||
-            u === "about:home" ||
-            u === "about:blank" ||
-            (homepage !== "" && u === homepage)
-          );
-        };
-        const tabs = (globalThis.gBrowser.tabs as XULElement[]) || [];
-        const startupNewTabs: XULElement[] = [];
-        for (const t of tabs) {
-          try {
-            const browser = globalThis.gBrowser.getBrowserForTab(t);
-            const currentUrl = browser?.currentURI?.spec || "";
-            if (isStartupNewURL(currentUrl)) {
-              startupNewTabs.push(t);
-            }
-          } catch {
-            // ignore
-          }
-        }
-        if (startupNewTabs.length >= 2) {
-          // Suppress handleTabClose to avoid interference during cleanup
-          this.suppressTabCloseHandling = true;
-          try {
-            // Keep first, remove the rest
-            for (let i = 1; i < startupNewTabs.length; i++) {
-              try {
-                globalThis.gBrowser.removeTab(startupNewTabs[i]);
-              } catch {
-                // ignore
-              }
-            }
-          } finally {
-            this.suppressTabCloseHandling = false;
-          }
-        }
-        Services.prefs.setBoolPref(WORKSPACE_PENDING_EXIT_PREF_NAME, false);
-      }
-    } catch (e) {
-      console.debug(
-        "WorkspacesTabManager: failed collapsing startup duplicates",
-        e,
-      );
-    }
+  private active = false;
 
-    let maybeSelectedWorkspace = this.getWorkspaceIdFromAttribute(
-      globalThis.gBrowser.selectedTab as XULElement,
+  /** Unreadable settings leave a stale in-memory map. It cannot own visibility. */
+  public ownsTabVisibility(tab?: XULElement): boolean {
+    return this.active && !globalThis.closed && enabled() &&
+      workspaceDataReady() && workspaceConfigReady() &&
+      workspacesDataStore.data.size !== 0 &&
+      (!tab?.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) ||
+        this.getWorkspaceIdFromAttribute(tab) !== null);
+  }
+
+  public initializeWorkspace() {
+    // Adopt SessionStore's selection. A user-initiated switch can create a
+    // replacement tab or select a different last-shown tab, neither is safe here.
+    const selected =
+      this.getWorkspaceIdFromAttribute(globalThis.gBrowser.selectedTab) ??
+        this.getMaybeSelectedWorkspacebyVisibleTabs() ??
+        this.dataManagerCtx.getDefaultWorkspaceID();
+    this.dataManagerCtx.setCurrentWorkspaceID(selected);
+    this.active = true;
+    this.updateTabsVisibility();
+
+    globalThis.addEventListener(
+      "TabClose",
+      this.boundHandleTabClose as EventListener,
     );
+    globalThis.addEventListener("TabOpen", this.boundHandleTabOpen);
+    createEffect(() => {
+      if (selectedWorkspaceID()) this.updateTabsVisibility();
+    });
 
-    if (!maybeSelectedWorkspace) {
-      maybeSelectedWorkspace = this.getMaybeSelectedWorkspacebyVisibleTabs();
-    }
-    if (maybeSelectedWorkspace) {
-      this.changeWorkspace(maybeSelectedWorkspace);
-    } else {
-      try {
-        const defaultWorkspaceId = this.dataManagerCtx.getDefaultWorkspaceID();
-        this.changeWorkspace(defaultWorkspaceId);
-      } catch (e) {
-        console.error("Failed to change workspace:", e);
-        // Fallback: create default workspace when store is empty or invalid
-        try {
-          const createdId = this.dataManagerCtx.createWorkspace("Workspace");
-          this.dataManagerCtx.setDefaultWorkspace(createdId);
-          this.changeWorkspace(createdId);
-        } catch (createErr) {
-          console.error(
-            "Failed to create and switch to default workspace:",
-            createErr,
-          );
-        }
-      }
+    // A pending exit identifies no particular tab. Even identical blank or
+    // home URLs can be distinct restored user tabs, including lazy tabs.
+    if (Services.prefs.getBoolPref(WORKSPACE_PENDING_EXIT_PREF_NAME, false)) {
+      Services.prefs.setBoolPref(WORKSPACE_PENDING_EXIT_PREF_NAME, false);
     }
   }
 
@@ -190,6 +97,7 @@ export class WorkspacesTabManager {
   private boundHandleTabOpen: (event: Event) => void;
 
   public cleanup() {
+    this.active = false;
     globalThis.removeEventListener(
       "TabClose",
       this.boundHandleTabClose as EventListener,
@@ -207,7 +115,7 @@ export class WorkspacesTabManager {
     );
 
     // Skip workspace-empty logic when bulk-removing tabs (e.g. workspace deletion)
-    if (this.suppressTabCloseHandling) return;
+    if (this.suppressTabCloseHandling || !this.ownsTabVisibility(tab)) return;
 
     let workspaceId = this.getWorkspaceIdFromAttribute(tab);
 
@@ -296,7 +204,7 @@ export class WorkspacesTabManager {
         this.dataManagerCtx.setCurrentWorkspaceID(closingWorkspaceId);
         this.updateTabsVisibility();
 
-        // Set pending exit pref to collapse duplicates on restart
+        // Mark an empty-workspace exit for the next successful startup
         Services.prefs.setBoolPref(WORKSPACE_PENDING_EXIT_PREF_NAME, true);
 
         // If the user closes the last tab in the current workspace, close the window
@@ -368,15 +276,17 @@ export class WorkspacesTabManager {
   private handleTabOpen = (event: Event) => {
     try {
       const tab = (event as CustomEvent).target as XULElement;
+      if (!this.ownsTabVisibility(tab)) return;
       this.firefoxReplacementTracker.observeTabOpen(
         tab,
         globalThis.gBrowser.tabs as XULElement[],
         (event as CustomEvent<unknown>).detail,
       );
-      const wsId = this.getWorkspaceIdFromAttribute(tab) ??
-        this.dataManagerCtx.getSelectedWorkspaceID();
-      if (!this.getWorkspaceIdFromAttribute(tab)) {
-        this.setWorkspaceIdToAttribute(tab, wsId);
+      if (!tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)) {
+        this.setWorkspaceIdToAttribute(
+          tab,
+          this.dataManagerCtx.getSelectedWorkspaceID(),
+        );
       }
     } catch {
       // ignore tab-open handler error
@@ -384,6 +294,7 @@ export class WorkspacesTabManager {
   };
 
   public updateTabsVisibility() {
+    if (!this.ownsTabVisibility()) return;
     const currentWorkspaceId = this.dataManagerCtx.getSelectedWorkspaceID();
     const selectedTab = globalThis.gBrowser.selectedTab;
     if (
@@ -411,27 +322,30 @@ export class WorkspacesTabManager {
     >;
     for (const tab of tabs) {
       if (!tab) continue;
-      // Set workspaceId if workspaceId is null
+      // Missing membership can be assigned. Unknown membership is still
+      // user data and may become readable after repair or a later version.
       const workspaceId = this.getWorkspaceIdFromAttribute(tab);
       if (!workspaceId) {
+        if (tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)) continue;
         this.setWorkspaceIdToAttribute(tab, currentWorkspaceId);
       }
 
-      const chackedWorkspaceId = this.getWorkspaceIdFromAttribute(tab);
-      if (chackedWorkspaceId === currentWorkspaceId) {
+      if (!workspaceId || workspaceId === currentWorkspaceId) {
         globalThis.gBrowser.showTab(tab);
       } else {
         globalThis.gBrowser.hideTab(tab);
       }
     }
 
-    // Hide tab groups that have no visible tabs, show those that do
+    // Do not hide a wrapper around a recovered orphan tab.
+    const visible = (tab: XULElement) => {
+      const id = this.getWorkspaceIdFromAttribute(tab);
+      return id ? id === currentWorkspaceId : !tab.hidden;
+    };
     const tabGroups = globalThis.gBrowser.tabGroups;
     for (const group of tabGroups) {
       const hasVisibleTabInGroup = (group.tabs as Array<XULElement>)
-        .some((tab) =>
-          this.getWorkspaceIdFromAttribute(tab) === currentWorkspaceId
-        );
+        .some(visible);
       group.style.display = hasVisibleTabInGroup ? "" : "none";
     }
 
@@ -444,10 +358,7 @@ export class WorkspacesTabManager {
       const hasVisibleTabInWrapper = children.some(
         (child) => {
           if (child.tagName !== "tab") return false;
-          return (
-            this.getWorkspaceIdFromAttribute(child as XULElement) ===
-              currentWorkspaceId
-          );
+          return visible(child as XULElement);
         },
       );
       (wrapper as HTMLElement).style.display = hasVisibleTabInWrapper
@@ -663,6 +574,7 @@ export class WorkspacesTabManager {
    * @param workspaceId The workspace id.
    */
   public changeWorkspace(workspaceId: TWorkspaceID) {
+    if (!this.ownsTabVisibility()) return;
     if (
       configStore.closePopupAfterClick &&
       this.targetToolbarItem?.hasAttribute("open")

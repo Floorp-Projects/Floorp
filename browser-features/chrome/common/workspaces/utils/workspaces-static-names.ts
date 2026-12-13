@@ -3,6 +3,10 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+/** The initial v4 store has no workspace records yet. */
+export const WORKSPACE_EMPTY_DEFAULT_ID =
+  "00000000-0000-0000-0000-000000000000";
+
 /**
  * the name of the preference that stores the workspaces data.
  */
@@ -33,8 +37,8 @@ export const WORKSPACES_INIT_OBSERVER_TOPIC = "floorp.workspaces.initialize";
 export const WORKSPACES_CHANGED_OBSERVER_TOPIC = "floorp.workspaces.changed";
 
 /**
- * One-shot pref to mark that the browser exited due to an empty workspace,
- * used to collapse duplicated startup "new" tabs on next launch.
+ * One-shot marker of an empty-workspace exit, consumed after restoration.
+ * It carries no identity information for individual tabs.
  */
 export const WORKSPACE_PENDING_EXIT_PREF_NAME =
   "floorp.workspaces.pending-exit-from-workspace-empty";

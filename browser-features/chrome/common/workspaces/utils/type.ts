@@ -116,3 +116,13 @@ export type TWorkspaceContainerIdentity = {
   userContextId: number;
   name?: string;
 };
+
+export interface WorkspaceStartupWindow {
+  closed: boolean;
+  delayedStartupPromise: Promise<unknown>;
+  SessionStore: {
+    promiseInitialized: Promise<unknown>;
+    promiseAllWindowsRestored: Promise<unknown>;
+  };
+  gBrowser: Pick<GBrowser, "selectedTab" | "tabs">;
+}

@@ -37,11 +37,13 @@ import {
 import type { TWorkspaceSnapshotTab } from "./utils/type";
 import type { WorkspaceArchiveSummary } from "./utils/archive-types";
 import {
+  WORKSPACE_EMPTY_DEFAULT_ID,
   WORKSPACE_ENABLED_PREF_NAME,
   WORKSPACE_LAST_SHOW_ID,
   WORKSPACE_TAB_ATTRIBUTION_ID,
   WORKSPACES_CHANGED_OBSERVER_TOPIC,
 } from "./utils/workspaces-static-names";
+import { canCreateInitialWorkspace } from "./utils/workspace-startup.ts";
 import { ExplicitTabUserContextOperations } from "./utils/explicit-tab-user-context.ts";
 import type { WorkspacesSyncController } from "./workspacesSync.ts";
 
@@ -126,8 +128,35 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     this.dataManagerCtx = dataManagerCtx;
     this.modalCtx = new WorkspaceManageModal(this, this.iconCtx);
     this.archiveService = new WorkspacesArchiveService();
-    // deno-lint-ignore no-explicit-any
-    (globalThis as any).workspacesFuncs = {
+    if (workspacesDataStore.data.size === 0) {
+      const tabs = globalThis.gBrowser.tabs;
+      if (
+        !canCreateInitialWorkspace(
+          workspacesDataStore.defaultID,
+          workspacesDataStore.order,
+          tabs,
+        )
+      ) {
+        // Existing associations are evidence that this is not first run.
+        throw new Error("Missing workspace records for restored tabs");
+      }
+      const id = this.createWorkspaceRecord();
+      this.setDefaultWorkspace(id);
+      for (const tab of tabs) {
+        if (
+          tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) ===
+            WORKSPACE_EMPTY_DEFAULT_ID
+        ) {
+          this.tabManagerCtx.setWorkspaceIdToAttribute(tab, id);
+        }
+      }
+    }
+    this.tabManagerCtx.initializeWorkspace();
+
+    const funcs = {
+      ownsTabVisibility: this.tabManagerCtx.ownsTabVisibility.bind(
+        this.tabManagerCtx,
+      ),
       createNoNameWorkspace: this.createNoNameWorkspace.bind(this),
       changeWorkspaceToNext: this.changeWorkspaceToNext.bind(this),
       changeWorkspaceToPrevious: this.changeWorkspaceToPrevious.bind(this),
@@ -145,71 +174,32 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       isWorkspaceID: this.isWorkspaceID.bind(this),
     };
 
-    if (workspacesDataStore.data.size === 0) {
-      const id = this.createNoNameWorkspace();
-      this.setDefaultWorkspace(id);
-      this.setCurrentWorkspaceID(id);
-    }
-
-    // Register persistTabAttribute early (after promiseInitialized) where the
-    // runtime still offers it, so SessionStore saves and restores our tab
-    // attributes itself.
-    //
-    // Firefox 152 removed it: SessionStore.sys.mjs has no such method, and
-    // TabAttributes.sys.mjs now hard-codes PERSISTED_ATTRIBUTES to
-    // ["customizemode"] with no way to register another name. Calling it
-    // unguarded rejects at window init.
-    //
-    // Losing it costs us nothing, because the workspace attributes do not
-    // depend on it: the runtime patches persist them directly —
-    // tools/patches/browser-modules-sessionstore-TabState.sys.patch writes
-    // tabData.floorpWorkspaceId / floorpLastShowWorkspaceId when tab state is
-    // collected, and browser-chrome-...-tabbrowser.patch sets both attributes
-    // back on the restored tab. This call stays as belt-and-braces for
-    // runtimes that still have the API.
-    globalThis.SessionStore.promiseInitialized
-      .then(() => {
-        if (typeof globalThis.SessionStore.persistTabAttribute === "function") {
-          globalThis.SessionStore.persistTabAttribute(
-            WORKSPACE_TAB_ATTRIBUTION_ID,
-          );
-          globalThis.SessionStore.persistTabAttribute(WORKSPACE_LAST_SHOW_ID);
-        }
-      })
-      .catch((e: unknown) => {
-        console.error(
-          "[workspaces] failed to register persisted tab attributes",
-          e,
-        );
-      });
-
-    // Delay TabOpen handler and ProgressListener registration until AFTER
-    // session restore completes. During restore (between promiseInitialized
-    // and promiseAllWindowsRestored), SessionStore recreates tabs whose
-    // floorpWorkspaceId attribute may not yet be set when TabOpen fires.
-    // If we handle TabOpen during that window, we incorrectly assign restored
-    // tabs to the default/current workspace, corrupting the workspace→tab
-    // mapping. See https://github.com/Floorp-Projects/Floorp/issues/2343
-    this.boundHandleTabOpen = this.handleTabOpen.bind(this);
-    (
-      globalThis as unknown as {
-        SessionStore: {
-          promiseInitialized: Promise<void>;
-          promiseAllWindowsRestored: Promise<void>;
-          persistTabAttribute: (attr: string) => void;
-        };
-      }
-    ).SessionStore.promiseAllWindowsRestored.then(() => {
-      globalThis.gBrowser.addTabsProgressListener(this.listener);
-      globalThis.gBrowser.tabContainer.addEventListener(
-        "TabOpen",
-        this.boundHandleTabOpen,
-      );
+    const chrome = globalThis as unknown as { workspacesFuncs?: typeof funcs };
+    chrome.workspacesFuncs = funcs;
+    onCleanup(() => {
+      if (chrome.workspacesFuncs === funcs) delete chrome.workspacesFuncs;
     });
 
+    // Older runtimes may still support registration. Current Floorp patches
+    // tab collection and restoration directly (TabState.sys and tabbrowser).
+    try {
+      globalThis.SessionStore.persistTabAttribute?.(
+        WORKSPACE_TAB_ATTRIBUTION_ID,
+      );
+      globalThis.SessionStore.persistTabAttribute?.(WORKSPACE_LAST_SHOW_ID);
+    } catch {
+      console.error("[Workspaces] Could not register persisted tab attributes");
+    }
+
+    // Workspaces starts after session restore. Register and dispose against
+    // the same browser, without leaving asynchronous registrations behind.
+    this.boundHandleTabOpen = this.handleTabOpen.bind(this);
+    const browser = globalThis.gBrowser;
+    browser.addTabsProgressListener(this.listener);
+    onCleanup(() => browser.removeTabsProgressListener(this.listener));
+    browser.tabContainer.addEventListener("TabOpen", this.boundHandleTabOpen);
     onCleanup(() => {
-      globalThis.gBrowser.removeTabsProgressListener(this.listener);
-      globalThis.gBrowser.tabContainer.removeEventListener(
+      browser.tabContainer.removeEventListener(
         "TabOpen",
         this.boundHandleTabOpen,
       );
@@ -293,6 +283,12 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
    * @returns The new workspace id.
    */
   public createNoNameWorkspace(): TWorkspaceID {
+    const id = this.createWorkspaceRecord();
+    this.changeWorkspace(id);
+    return id;
+  }
+
+  private createWorkspaceRecord(): TWorkspaceID {
     const count = this.getWorkspaceCount();
     const workspaceName = i18next.t("workspaces.service.new-workspace", {
       count,
@@ -300,7 +296,6 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
 
     const id = this.dataManagerCtx.createWorkspace(workspaceName);
     setWorkspacesDataStore("order", (prev) => [...prev, id]);
-    this.changeWorkspace(id);
     return id;
   }
 
@@ -662,17 +657,12 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   private handleTabOpen = (event: Event) => {
     const tabEvent = event as CustomEvent;
     const tab = (tabEvent.target || tabEvent.detail) as XULElement;
-    if (!tab) {
-      return;
-    }
-
-    // Check if tab already has a workspace ID assigned
-    const workspaceId = this.tabManagerCtx.getWorkspaceIdFromAttribute(tab);
-    const currentWorkspaceId = this.getSelectedWorkspaceID();
-
-    // If tab doesn't have a workspace ID, assign it to current workspace
-    if (!workspaceId) {
-      this.tabManagerCtx.setWorkspaceIdToAttribute(tab, currentWorkspaceId);
+    if (!tab || !this.tabManagerCtx.ownsTabVisibility(tab)) return;
+    if (!tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)) {
+      this.tabManagerCtx.setWorkspaceIdToAttribute(
+        tab,
+        this.getSelectedWorkspaceID(),
+      );
     }
 
     const explicitUserContextId = this.explicitTabUserContextOperations

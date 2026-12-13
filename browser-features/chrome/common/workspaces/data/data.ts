@@ -13,7 +13,10 @@ import {
   zWorkspaceID,
   zWorkspacesServicesStoreData,
 } from "../utils/type.ts";
-import { WORKSPACE_DATA_PREF_NAME } from "../utils/workspaces-static-names.ts";
+import {
+  WORKSPACE_DATA_PREF_NAME,
+  WORKSPACE_EMPTY_DEFAULT_ID,
+} from "../utils/workspaces-static-names.ts";
 import { createRootHMR } from "@nora/solid-xul";
 import { isRight } from "fp-ts/Either";
 import { createWorkspacePreference } from "./preference.ts";
@@ -48,7 +51,7 @@ export function createWorkspacesData() {
   return createWorkspacePreference<TWorkspacesStoreData>(
     WORKSPACE_DATA_PREF_NAME,
     {
-      defaultID: "00000000-0000-0000-0000-000000000000" as TWorkspaceID,
+      defaultID: WORKSPACE_EMPTY_DEFAULT_ID as TWorkspaceID,
       data: new Map() as unknown as TWorkspacesStoreData["data"],
       order: [],
     },

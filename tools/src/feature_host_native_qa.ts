@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: MPL-2.0
+
+// Owned Linux profiles only. Run with a dev assembly and the repository's
+// Vite servers, so a positive result requires the real legacy chrome loader.
+import { assert, assertEquals } from "@std/assert";
+import { join } from "@std/path";
+import { settleWithin } from "./async_utils.ts";
+import { PROJECT_ROOT } from "./defines.ts";
+import { run, stop } from "./dev_server.ts";
+import { resolveAutoDevPortOffset } from "./port_offset.ts";
+import {
+  assertProcessRecoveryPlatform,
+  buildTrace,
+  killBrowser,
+  launchBrowser,
+  recordTrace,
+  reservePort,
+  writePrivateProfile,
+} from "./hotfix_process_recovery.ts";
+
+const preamble = `
+const { boot, nonce, profile, pid, buildID2, params } = arguments[0];
+const finish = arguments[arguments.length - 1];
+const checks = [];
+const check = (ok, label) => {
+  if (!ok) throw new Error(label);
+  checks.push(label);
+};
+const until = async (predicate, label) => {
+  const deadline = Date.now() + 20000;
+  while (!await predicate()) {
+    if (Date.now() >= deadline) throw new Error("timeout " + label);
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+};
+(async () => {
+  const base = "resource://noraneko/modules/";
+  const prefs = Services.prefs;
+  const { PrivateBrowsingUtils } = ChromeUtils.importESModule("resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
+  const windows = () => Array.from(Services.wm.getEnumerator("navigator:browser"));
+  const ready = w => !w.closed && w.gBrowserInit?.delayedStartupFinished && w.gBrowser;
+  check(Services.appinfo.processID === pid &&
+    Services.dirsvc.get("ProfD", Components.interfaces.nsIFile).path === profile, "owned profile and PID");
+  await until(() => {
+    check(!prefs.getStringPref("nora.startup.error", ""), "legacy loader has no startup error");
+    return prefs.getStringPref("nora.startup.mode", "") === "dev" &&
+      prefs.getStringPref("nora.startup.loader", "") === "loaded";
+  }, "legacy chrome startup");
+  check(Components.utils.isESModuleLoaded(base + "BrowserGlue.sys.mjs") &&
+    ChromeUtils.importESModule(base + "NoranekoConstants.sys.mjs").NoranekoConstants.buildID2 === buildID2,
+    "current packaged Core was preloaded");
+  const first = windows()[0];
+  await until(() => ready(first) && first.SessionStore, "first window");
+  const ss = first.SessionStore;
+  await ss.promiseInitialized;
+  await ss.promiseAllWindowsRestored;
+`;
+
+export async function runNativeQA(
+  name: string,
+  script: string,
+  cases: (nonce: string) => {
+    boot: string;
+    prefs: Record<string, string | boolean | number>;
+    params?: Record<string, unknown>;
+    copySessionFromFirst?: boolean;
+  }[],
+) {
+  assertProcessRecoveryPlatform(Deno.build.os);
+  const nonce = crypto.randomUUID();
+  const dir = join(PROJECT_ROOT, "_dist", name + "-" + nonce);
+  const path = join(dir, "trace.json");
+  const port = reservePort();
+  let server = reservePort();
+  while (server === port) server = reservePort();
+  await Deno.mkdir(dir, { mode: 0o700 });
+  const trace = await buildTrace(nonce, port, server);
+  const buildID2 =
+    (await Deno.readTextFile(join(PROJECT_ROOT, "_dist", "buildid2"))).trim();
+  console.log(path);
+  try {
+    assertEquals(
+      await resolveAutoDevPortOffset(),
+      0,
+      "default Vite ports must be free",
+    );
+    await run(console.log);
+    for (const [index, test] of cases(nonce).entries()) {
+      const { boot, params } = test;
+      const profile = join(dir, "profile-" + index);
+      await writePrivateProfile(profile, port, server);
+      if (test.copySessionFromFirst) {
+        assert(index > 0);
+        for (const file of ["sessionstore.jsonlz4", "prefs.js"]) {
+          const from = join(dir, "profile-0", file);
+          assertEquals(await Deno.realPath(from), from);
+          assert((await Deno.stat(from)).size > 0);
+          await Deno.copyFile(from, join(profile, file));
+        }
+      }
+      const prefs = {
+        "nora.dev.allow_http_loader": true,
+        "security.chrome_baseline_csp.enabled": false,
+        "browser.startup.homepage": "about:blank",
+        "browser.startup.page": 3,
+        "browser.sessionstore.newTabOnRestore": false,
+        "browser.warnOnQuit": false,
+        "browser.tabs.warnOnClose": false,
+        ...test.prefs,
+      };
+      await Deno.writeTextFile(
+        join(profile, "user.js"),
+        Object.entries(prefs).map(
+          ([key, value]) =>
+            "user_pref(" + JSON.stringify(key) + ", " + JSON.stringify(value) +
+            ");\n",
+        ).join(""),
+        { append: true },
+      );
+      console.log("Boot", boot);
+      const launch = await launchBrowser(
+        profile,
+        port,
+        index + 1,
+        dir,
+        trace.runtimeExpectedBuildId,
+      );
+      const pid = launch.root.pid;
+      trace.runtimeBuildId = launch.buildId;
+      try {
+        await launch.client.send("WebDriver:SetTimeouts", { script: 70000 });
+        const { value } = await launch.client.sendWithTimeout(
+          "WebDriver:ExecuteAsyncScript",
+          {
+            script: preamble + script + `
+            return {checks, runtime: Services.appinfo.version};
+          })().then(finish, error => finish({checks, error: String(error)}));`,
+            args: [{ boot, nonce, profile, pid, buildID2, params }],
+          },
+          75000,
+        );
+        trace.scenarios.push({
+          boot,
+          pid,
+          buildID2,
+          environment: Deno.build.target,
+          mode: "dev",
+          ...value,
+        });
+        assert(!value.error, boot + " " + value.error);
+        assert(value.checks.length > 2);
+        for (const id of value.checks) {
+          trace.assertions.push({ id, detail: boot, passed: true });
+        }
+        await launch.client.executeScript(
+          "Services.tm.dispatchToMainThread(() => Services.startup.quit(Components.interfaces.nsIAppStartup.eAttemptQuit)); return true;",
+        );
+        launch.client.abort();
+        assert(
+          await settleWithin(launch.child.status, 30000),
+          "orderly quit deadline",
+        );
+        assert((await launch.child.status).success, "orderly quit failed");
+      } finally {
+        await killBrowser(launch);
+      }
+      trace.assertions.push({
+        id: "orderly shutdown",
+        detail: boot,
+        passed: true,
+      });
+      await recordTrace(path, trace);
+    }
+    console.log("Passed", trace.assertions.length, "checks");
+  } catch (error) {
+    trace.failure = String(error);
+    throw error;
+  } finally {
+    await recordTrace(path, trace);
+    await stop();
+  }
+}

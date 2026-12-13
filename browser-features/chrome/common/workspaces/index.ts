@@ -18,7 +18,9 @@ import { enabled, workspaceConfigReady } from "./data/config.ts";
 import { workspaceDataReady } from "./data/data.ts";
 import { WorkspacesTabContextMenu } from "./tabContextMenu.tsx";
 import { migrateWorkspacesData } from "./data/migrate/migration.ts";
-import { createRoot, getOwner, onCleanup, runWithOwner } from "solid-js";
+import { onCleanup } from "solid-js";
+import { startWorkspacesAfterRestore } from "./utils/workspace-startup.ts";
+import type { WorkspaceStartupWindow } from "./utils/type.ts";
 import { WORKSPACES_INIT_OBSERVER_TOPIC } from "./utils/workspaces-static-names.ts";
 import { WorkspacesLinkContextMenu } from "./link-context-menu.tsx";
 import { WorkspacesSyncController } from "./workspacesSync.ts";
@@ -38,20 +40,21 @@ export default class Workspaces extends NoraComponentBase {
   }
 
   init(): void {
-    const canInitialize = () =>
-      !window.closed && enabled() && workspaceDataReady() &&
-      workspaceConfigReady();
-    if (!canInitialize()) return;
-
-    const owner = getOwner();
-    migrateWorkspacesData(canInitialize).then(() => {
-      if (!canInitialize()) return;
-      const exec = () => {
+    void startWorkspacesAfterRestore(
+      globalThis as unknown as WorkspaceStartupWindow,
+      () => enabled() && workspaceDataReady() && workspaceConfigReady(),
+      migrateWorkspacesData,
+      () => {
         const iconCtx = new WorkspaceIcons();
         const dataManagerCtx = new WorkspacesDataManager();
         const tabCtx = new WorkspacesTabManager(iconCtx, dataManagerCtx);
         const ctx = new WorkspacesService(tabCtx, iconCtx, dataManagerCtx);
         Workspaces.windowWorkspacesMap.set(window, ctx);
+        onCleanup(() => {
+          if (Workspaces.windowWorkspacesMap.get(window) === ctx) {
+            Workspaces.windowWorkspacesMap.delete(window);
+          }
+        });
         ctx.syncController = new WorkspacesSyncController(ctx);
 
         const observer = {
@@ -81,7 +84,6 @@ export default class Workspaces extends NoraComponentBase {
               error,
             );
           }
-          Workspaces.windowWorkspacesMap.delete(window);
         });
 
         new WorkspaceManageModal(ctx, iconCtx);
@@ -89,9 +91,9 @@ export default class Workspaces extends NoraComponentBase {
         new WorkspacesPopupContextMenu(ctx);
         new WorkspacesTabContextMenu(ctx);
         new WorkspacesLinkContextMenu(ctx);
-      };
-      if (owner) runWithOwner(owner, exec);
-      else createRoot(exec);
+      },
+    ).catch(() => {
+      console.error("[Workspaces] Startup failed, preserving the session");
     });
   }
 }
