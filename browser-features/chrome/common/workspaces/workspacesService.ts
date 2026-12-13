@@ -304,6 +304,13 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       this.tabManagerCtx.ownsTabVisibility();
   }
 
+  private canLeaveForDeletion(id: TWorkspaceID) {
+    return this.tabManagerCtx.canLeaveForDeletion(
+      id,
+      this.findFallbackWorkspaceID(id) ?? undefined,
+    );
+  }
+
   private deleteCurrentWorkspace(
     workspaceID: TWorkspaceID,
     archive?: ReturnType<typeof archiveGuard>,
@@ -312,7 +319,8 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       this.workspaceActive() && this.isWorkspaceID(workspaceID) &&
       this.getWorkspaceCount() > 1 && this.hasExclusiveMembership(workspaceID);
     const current = () =>
-      exclusive() && (!archive || archive.current() && exclusive());
+      exclusive() && (!archive || archive.current() && exclusive()) &&
+      this.canLeaveForDeletion(workspaceID);
     if (!current()) return false;
 
     // Sync captures the account epoch before any reentrant callbacks. Its
@@ -536,14 +544,20 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       return null;
     }
 
-    if (!this.hasExclusiveMembership(targetWorkspaceId)) return null;
+    if (
+      !this.hasExclusiveMembership(targetWorkspaceId) ||
+      !this.canLeaveForDeletion(targetWorkspaceId)
+    ) return null;
     const members = workspaceTabs(targetWorkspaceId);
     const snapshot = await this.captureWorkspaceSnapshot(targetWorkspaceId);
     if (!snapshot || !this.workspaceActive()) {
       return null;
     }
     const guard = archiveGuard(snapshot, members, this.dataManagerCtx);
-    if (!guard.current() || !this.hasExclusiveMembership(targetWorkspaceId)) {
+    if (
+      !guard.current() || !this.hasExclusiveMembership(targetWorkspaceId) ||
+      !this.canLeaveForDeletion(targetWorkspaceId)
+    ) {
       return null;
     }
     const archiveId = await this.archiveService.saveSnapshot(snapshot);

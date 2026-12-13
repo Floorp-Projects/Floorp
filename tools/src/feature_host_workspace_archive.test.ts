@@ -100,6 +100,7 @@ function fixture() {
         url: string;
         state: unknown;
         pinned: boolean;
+        isSelected?: boolean;
         userContextId?: number;
       }[],
       workspace: { name: "Saved" },
@@ -165,6 +166,7 @@ function fixture() {
   };
   const session = {
     promiseInitialized: Promise.resolve(),
+    getCustomTabValue: (_tab: Tab, _key: string) => "",
     getTabState(t: Tab) {
       record("read");
       return t.state;
@@ -200,8 +202,10 @@ function fixture() {
   const { WorkspacesService, WorkspacesTabManager } = create({
     globalThis: owner,
     document: {
-      querySelectorAll: () =>
-        tabs.filter((t) => t.getAttribute(membership) === id),
+      querySelectorAll: (selector: string) =>
+        tabs.filter((t) =>
+          t.getAttribute(membership) === (selector.includes(other) ? other : id)
+        ),
     },
     ChromeUtils: {
       importESModule: () => ({
@@ -1029,4 +1033,77 @@ Deno.test("a rejected tab command never refreshes unrelated visibility", () => {
   fixed.add(tabs[1]);
   move(other);
   assertEquals(updates, 0);
+});
+
+function deletionFixture(managed: boolean) {
+  const f = moveFixture();
+  if (!managed) f.tabManager.session = undefined;
+  let current = id;
+  let initial = id;
+  const fallback = tab(3);
+  fallback.setAttribute(membership, other);
+  f.tabs.push(fallback);
+  f.tabManager.dataManagerCtx.getSelectedWorkspaceID = () => current;
+  f.tabManager.dataManagerCtx.getDefaultWorkspaceID = () => initial;
+  f.tabManager.dataManagerCtx.setCurrentWorkspaceID = (next: string) =>
+    current = next;
+  f.tabManager.dataManagerCtx.setDefaultWorkspace = (next: string) =>
+    initial = next;
+  f.session.getCustomTabValue = (tab, key) =>
+    key === "hiddenBy" && f.fixed.has(tab) ? "extension" : "";
+  return { ...f, fallback, current: () => current, initial: () => initial };
+}
+
+Deno.test("cannot remove or archive the active workspace onto another owner's tab", async () => {
+  for (const managed of [true, false]) {
+    for (const operation of ["archive", "delete"]) {
+      const f = deletionFixture(managed);
+      const original = f.browser.selectedTab;
+      f.fixed.add(f.fallback);
+      if (operation === "archive") {
+        assertEquals(await f.service.archiveWorkspace(id), null);
+      } else f.service.deleteWorkspace(id);
+      assertEquals(f.events, []);
+      assertEquals(f.current(), id);
+      assertEquals(f.initial(), id);
+      assert(f.browser.selectedTab === original);
+      assertEquals(f.tabs.length, 3);
+      assert(f.data.has(id));
+    }
+  }
+});
+
+Deno.test("deletion rechecks the replacement after Sync and after a default change", () => {
+  for (const managed of [false, true]) {
+    for (const timing of ["sync", "default", "control"]) {
+      const f = deletionFixture(managed);
+      const original = f.browser.selectedTab;
+      const mark = () => f.fixed.add(f.fallback);
+      if (timing === "sync") {
+        f.api.hook = (step) => {
+          if (step === "sync") mark();
+        };
+      }
+      if (timing === "default") {
+        const set = f.tabManager.dataManagerCtx.setDefaultWorkspace;
+        f.tabManager.dataManagerCtx.setDefaultWorkspace = (key: string) => {
+          set(key);
+          mark();
+        };
+      }
+      f.service.deleteWorkspace(id);
+      if (timing === "control") {
+        assert(f.browser.selectedTab === f.fallback);
+        assertEquals(f.current(), other);
+        assertEquals(f.events, ["sync", "close", "close", "delete"]);
+        assert(!f.data.has(id));
+      } else {
+        assert(f.browser.selectedTab === original);
+        assertEquals(f.events, ["sync"]);
+        if (timing === "sync") assertEquals(f.initial(), id);
+        assertEquals(f.current(), id);
+        assert(f.data.has(id));
+      }
+    }
+  }
 });

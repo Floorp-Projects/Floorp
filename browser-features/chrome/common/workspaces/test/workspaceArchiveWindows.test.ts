@@ -272,6 +272,32 @@ async function sharedWorkspace() {
       await waitFor(() => b.closed, "B closes before retry");
       verifyA();
       await checkMenu(a, x, marker, false);
+      const ss = globalThis.SessionStore;
+      const owner = "workspace-fallback@example.invalid";
+      assert(aFallback.hidden, "the default member starts hidden");
+      ss.setCustomTabValue(aFallback, "hiddenBy", owner);
+      try {
+        assertEquals(
+          await left.archiveWorkspace(x),
+          null,
+          "a fallback claimed by another feature prevents archive",
+        );
+        assert(
+          left.isWorkspaceID(x) && a.gBrowser.selectedTab === aTab &&
+            left.getSelectedWorkspaceID() === x && aFallback.hidden &&
+            ss.getCustomTabValue(aFallback, "hiddenBy") === owner,
+          "no fallback selection or loss of the existing visibility owner",
+        );
+        verifyA();
+        assertEquals((await ownArchives()).length, 0, "no archive was written");
+      } finally {
+        assert(
+          "deleteCustomTabValue" in ss &&
+            typeof ss.deleteCustomTabValue === "function",
+          "can release the visibility owner",
+        );
+        ss.deleteCustomTabValue(aFallback, "hiddenBy");
+      }
       const id = await left.archiveWorkspace(x);
       assert(
         id && !left.isWorkspaceID(x),

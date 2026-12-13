@@ -58,6 +58,7 @@ async function protectWorkspace(key: string) {
       dataManagerCtx: manager,
       tabManagerCtx: {
         ownsTabVisibility: () => true,
+        canLeaveForDeletion: () => true,
         removeTabByWorkspaceId: () => {
           record("close");
           return true;

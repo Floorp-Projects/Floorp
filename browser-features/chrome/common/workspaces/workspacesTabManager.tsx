@@ -593,6 +593,36 @@ export class WorkspacesTabManager {
     }
   }
 
+  // Resolving a destination must not show a tab, create a replacement,
+  // or change the default. A populated but protected workspace is not empty.
+  private deletionDestination(
+    workspaceId: TWorkspaceID,
+    fallbackWorkspaceId?: TWorkspaceID,
+  ) {
+    const defaultId = this.dataManagerCtx.getDefaultWorkspaceID();
+    const target = defaultId === workspaceId ? fallbackWorkspaceId : defaultId;
+    if (
+      !target || target === workspaceId ||
+      !this.dataManagerCtx.isWorkspaceID(target)
+    ) return null;
+    const first = globalThis.gBrowser.tabs.find((tab) =>
+      this.getWorkspaceIdFromAttribute(tab) === target
+    );
+    if (!first) return { target, tab: null };
+    if (this.canSelectForSwitch(first, target)) return { target, tab: first };
+    const alternate = !this.session &&
+      this.firstSelectableLegacyMember(target, first);
+    return alternate ? { target, tab: alternate } : null;
+  }
+
+  public canLeaveForDeletion(
+    workspaceId: TWorkspaceID,
+    fallbackWorkspaceId?: TWorkspaceID,
+  ) {
+    return this.dataManagerCtx.getSelectedWorkspaceID() !== workspaceId ||
+      this.deletionDestination(workspaceId, fallbackWorkspaceId) !== null;
+  }
+
   /**
    * Remove tab by workspace id.
    * @param workspaceId The workspace id.
@@ -624,27 +654,24 @@ export class WorkspacesTabManager {
     try {
       const currentWorkspaceId = this.dataManagerCtx.getSelectedWorkspaceID();
       if (workspaceId === currentWorkspaceId) {
-        const defaultId = this.dataManagerCtx.getDefaultWorkspaceID();
-        const targetWorkspaceId = defaultId !== workspaceId
-          ? defaultId
-          : fallbackWorkspaceId && fallbackWorkspaceId !== workspaceId
-          ? fallbackWorkspaceId
-          : null;
-
-        if (targetWorkspaceId) {
-          const defaultTabs = document?.querySelectorAll(
-            `[${WORKSPACE_TAB_ATTRIBUTION_ID}="${targetWorkspaceId}"]`,
-          ) as NodeListOf<XULElement>;
-
-          if (defaultTabs?.length > 0) {
-            globalThis.gBrowser.selectedTab = defaultTabs[0];
-          } else {
-            this.createTabForWorkspace(targetWorkspaceId, true);
-          }
-
-          this.dataManagerCtx.setCurrentWorkspaceID(targetWorkspaceId);
-          this.updateTabsVisibility();
-        }
+        const destination = this.deletionDestination(
+          workspaceId,
+          fallbackWorkspaceId,
+        );
+        if (!destination || !this.ownsTabVisibility()) return false;
+        const { target, tab } = destination;
+        const next = tab ?? this.createTabForWorkspace(target, false);
+        if (
+          !this.ownsTabVisibility() || !this.canSelectForSwitch(next, target)
+        ) return false;
+        globalThis.gBrowser.selectedTab = next;
+        if (
+          !this.ownsTabVisibility() ||
+          globalThis.gBrowser.selectedTab !== next ||
+          !this.canSelectForSwitch(next, target)
+        ) return false;
+        this.dataManagerCtx.setCurrentWorkspaceID(target);
+        this.updateTabsVisibility();
       }
 
       for (let i = tabsToRemove.length - 1; i >= 0; i--) {
