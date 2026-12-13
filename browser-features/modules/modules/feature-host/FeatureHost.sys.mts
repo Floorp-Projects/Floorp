@@ -1853,15 +1853,20 @@ export class M0FeatureHost {
         ...(episode?.rejectedDigests ?? []),
       ]);
       if (
-        committedRecovery && pending.targetVersion && pending.targetDigest &&
+        pending && (committedRecovery || pending.op === "startup_recovery") &&
+        pending.targetVersion && pending.targetDigest &&
         !tried.has(pending.targetDigest)
       ) {
-        targetVersion = pending.targetVersion;
-      } else if (
-        !committed && pending?.op === "startup_recovery" &&
-        pending.targetVersion &&
-        pending.targetDigest && !tried.has(pending.targetDigest)
-      ) {
+        // A reservation can outlive the build that verified the rollback.
+        // Ordinary startup still rechecks the selected package itself.
+        if (
+          pending.targetDigest !== record.selectedDigest &&
+          (pending.targetDigest !== record.rollbackDigest ||
+            !this.#rollbackEligible(record))
+        ) {
+          await this.#quarantine(txId, request, "recovery-fallback-rejected");
+          return;
+        }
         targetVersion = pending.targetVersion;
       } else if (
         !committed && pending && pending.op !== "startup_recovery" &&

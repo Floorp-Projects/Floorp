@@ -3091,6 +3091,148 @@ export async function testCommittedWindowPolicyPublication(): Promise<void> {
   }
 }
 
+async function testReservedFallbackBuildProof(
+  origin: "committed" | "startup",
+): Promise<void> {
+  const first = await createM0FeatureHostForTests(true);
+  let reopened: M0TestHostHandle | null = null;
+  try {
+    first.excludeWindowsForTests();
+    const { host, root } = first;
+    await host.install("proof-install", 0, "v1");
+    await host.enable("proof-enable", host.diagnostics.stateRevision);
+    await host.update("proof-update", host.diagnostics.stateRevision, "v2");
+    const committed = first.committedPendingPublishRecordForTests();
+    await first.shutdownForRestartForTests();
+    if (origin === "committed") {
+      assert(committed, "captured the v2 commit before publication");
+      await seedRecord(root, committed);
+    } else {
+      // Normal startup rejects v2 before reserving the healthy v1 reader.
+      await IOUtils.writeUTF8(
+        PathUtils.join(root, "packages", M0_FIXTURES.v2.digest + ".js"),
+        "corrupt v2",
+      );
+    }
+
+    const fallback = M0_FIXTURES.v1.digest;
+    const reservations: JsonRecord[] = [];
+    const options = { excludeWindowsForTests: true };
+    reopened = await createM0FeatureHostForTests(true, root, true, undefined, {
+      ...options,
+      afterDurableWriteForTests(record) {
+        const pending = record.pending as JsonRecord | null;
+        if (!reservations.length && pending?.targetDigest === fallback) {
+          reservations.push(record);
+        }
+        return Promise.resolve();
+      },
+    });
+    assertEquals(
+      reopened.host.evaluationCountForTests,
+      1,
+      "one valid fallback",
+    );
+    assertEquals(
+      reopened.host.diagnostics.selectedDigest,
+      fallback,
+      "v1 restored",
+    );
+    assertEquals(
+      reopened.host.recoveryStatus,
+      "active",
+      "current proof accepted",
+    );
+    await reopened.shutdownForRestartForTests();
+
+    // Replay the first real durable reservation, before its attempt mark.
+    // Only the build proof changes, including its copy in pending.before.
+    const [record] = reservations;
+    assert(record, "captured a fallback reservation");
+    const pending = record.pending as JsonRecord;
+    const before = pending.before as JsonRecord;
+    const proof = record.rollbackHealthBuild as JsonRecord;
+    const attempt = record.attempt as JsonRecord;
+    assert(
+      pending.phase === "OLD_STOPPED" &&
+        pending.op ===
+          (origin === "committed" ? "update" : "startup_recovery") &&
+        record.rollbackDigest === fallback &&
+        before.rollbackDigest === fallback &&
+        proof &&
+        JSON.stringify(before.rollbackHealthBuild) === JSON.stringify(proof) &&
+        !(attempt.attemptedDigests as string[]).includes(fallback) &&
+        !(attempt.rejectedDigests as string[]).includes(fallback),
+      "reservation is untried and refers to the verified fallback",
+    );
+    const path = PathUtils.join(root, "state.json");
+    const evaluations = m0PayloadEvaluationsForTests();
+    for (const field of ["hostBuildId", "runtimeBuildId"]) {
+      const stale = { ...proof, [field]: "previous-build" };
+      await seedRecord(root, {
+        ...record,
+        rollbackHealthBuild: stale,
+        pending: {
+          ...pending,
+          before: { ...before, rollbackHealthBuild: stale },
+        },
+      });
+      const open = () =>
+        createM0FeatureHostForTests(true, root, true, undefined, options);
+      reopened = await open();
+      const state = reopened.host.diagnostics;
+      assertEquals(
+        m0PayloadEvaluationsForTests(),
+        evaluations,
+        field + " mismatch prevents evaluation",
+      );
+      assertEquals(
+        reopened.host.recoveryStatus,
+        "quarantined",
+        "no eligible fallback",
+      );
+      assertEquals(
+        state.selectedDigest,
+        M0_FIXTURES.v2.digest,
+        "v1 not selected",
+      );
+      assertEquals(state.desiredEnabled, true, "intent preserved");
+      assertEquals(
+        state.lastOutcome?.txId,
+        pending.txId,
+        "same recovery request",
+      );
+      assertEquals(
+        state.lastOutcome?.status,
+        "failed_quarantined",
+        "durable quarantine",
+      );
+      assertEquals(state.pending, null, "no pending fallback");
+      const quarantined = await IOUtils.readUTF8(path);
+      await reopened.shutdownForRestartForTests();
+      reopened = await open();
+      assertEquals(
+        reopened.host.recoveryStatus,
+        "quarantined",
+        "restart remains blocked",
+      );
+      assertEquals(
+        m0PayloadEvaluationsForTests(),
+        evaluations,
+        "no restart retry",
+      );
+      assertEquals(
+        await IOUtils.readUTF8(path),
+        quarantined,
+        "restart leaves the journal untouched",
+      );
+      await reopened.shutdownForRestartForTests();
+    }
+  } finally {
+    await finishTestHosts(first, reopened);
+  }
+}
+
 async function testCommittedFallbackResumesAcrossInterruptions(): Promise<
   void
 > {
@@ -4996,6 +5138,14 @@ export async function runAllTests(): Promise<void> {
     {
       name: "committed fallback resumes after repeated pre-mark interruption",
       fn: testCommittedFallbackResumesAcrossInterruptions,
+    },
+    {
+      name: "resuming a committed fallback requires current build proof",
+      fn: () => testReservedFallbackBuildProof("committed"),
+    },
+    {
+      name: "resuming a startup fallback requires current build proof",
+      fn: () => testReservedFallbackBuildProof("startup"),
     },
     {
       name:
