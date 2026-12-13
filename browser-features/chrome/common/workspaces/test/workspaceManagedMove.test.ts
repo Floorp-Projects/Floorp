@@ -21,7 +21,16 @@ const trial = "nora.dev.workspace_tab_session";
 const otherOwner = "workspace-move-test@example.invalid";
 
 async function exercise(
-  scenario: "move" | "other-owner" | "retired" | "retargeted",
+  scenario:
+    | "move"
+    | "other-owner"
+    | "retired"
+    | "retargeted"
+    | "refresh"
+    | "alternate"
+    | "switch"
+    | "split",
+  managed = true,
 ) {
   const prefs = Services.prefs;
   const hadTrial = prefs.prefHasUserValue(trial);
@@ -30,7 +39,7 @@ async function exercise(
     "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   );
   try {
-    prefs.setBoolPref(trial, true);
+    prefs.setBoolPref(trial, managed);
     await withWindows(false, false, async (open) => {
       const win = await open() as WorkspaceFlowWindow;
       const gb = win.gBrowser;
@@ -65,6 +74,101 @@ async function exercise(
           destination.getAttribute(membership) === b,
         "the selection has exactly one possible fallback in A",
       );
+      const ss = globalThis.SessionStore;
+      if (scenario === "alternate") {
+        api.changeWorkspace(b);
+        assert(
+          gb.selectedTab === destination && moving.hidden && fallback.hidden,
+          "A has two hidden members",
+        );
+        ss.setCustomTabValue(moving, "hiddenBy", otherOwner);
+        const shows: Event[] = [];
+        moving.addEventListener("TabShow", (event) => shows.push(event));
+        api.changeWorkspace(a);
+        assert(
+          gb.selectedTab === fallback && !fallback.hidden &&
+            destination.hidden &&
+            api.getSelectedWorkspaceID() === a && shows.length === 0 &&
+            moving.hidden &&
+            ss.getCustomTabValue(moving, "hiddenBy") === otherOwner &&
+            gb.tabs.length === tabs.length,
+          "a safe member remains accessible when the last selection is claimed",
+        );
+        return;
+      }
+      if (scenario === "refresh") {
+        gb.hideTab(fallback, otherOwner);
+        const shows: Event[] = [];
+        fallback.addEventListener("TabShow", (event) => shows.push(event));
+        for (const id of [a, b, a]) {
+          api.changeWorkspace(id);
+          assert(
+            api.getSelectedWorkspaceID() === id &&
+              gb.selectedTab === (id === a ? moving : destination) &&
+              !gb.selectedTab.hidden,
+            "refresh and round trip preserve the ordinary selection",
+          );
+          assert(
+            shows.length === 0 && fallback.hidden &&
+              ss.getCustomTabValue(fallback, "hiddenBy") === otherOwner &&
+              fallback.getAttribute(membership) === a,
+            "a background tab stays with its owner even during a refresh",
+          );
+        }
+        return;
+      }
+      if (scenario === "switch" || scenario === "split") {
+        const split = scenario === "split";
+        if (split) {
+          assert(
+            "addTabSplitView" in gb && typeof gb.addTabSplitView === "function",
+            "native split view is available",
+          );
+          gb.addTabSplitView([fallback, moving], { insertBefore: fallback });
+          gb.selectedTab = moving;
+          api.changeWorkspace(b);
+          assert(
+            fallback.hidden && moving.hidden && gb.selectedTab === destination,
+            "both panes are hidden in the other workspace",
+          );
+        }
+        const protectedTab = split ? fallback : destination;
+        const target = split ? a : b;
+        const current = split ? destination : moving;
+        const shows: Event[] = [];
+        const ready: Event[] = [];
+        protectedTab.addEventListener("TabShow", (event) => shows.push(event));
+        win.addEventListener(
+          "floorp-workspace-container-ready",
+          (event) => ready.push(event),
+        );
+        ss.setCustomTabValue(protectedTab, "hiddenBy", otherOwner);
+        api.changeWorkspace(target);
+        assert(
+          gb.selectedTab === current && !current.hidden &&
+            protectedTab.hidden &&
+            api.getSelectedWorkspaceID() === (split ? b : a) &&
+            shows.length === 0 && ready.length === 0 &&
+            ss.getCustomTabValue(protectedTab, "hiddenBy") === otherOwner,
+          "a refused switch neither reveals nor takes ownership of the tab",
+        );
+        assert(
+          "deleteCustomTabValue" in ss &&
+            typeof ss.deleteCustomTabValue === "function",
+          "native SessionStore can release the claim",
+        );
+        ss.deleteCustomTabValue(protectedTab, "hiddenBy");
+        api.changeWorkspace(target);
+        assert(
+          gb.selectedTab === (split ? moving : destination) &&
+            !protectedTab.hidden && api.getSelectedWorkspaceID() === target &&
+            gb.tabs.length === tabs.length,
+          "release permits a normal switch without creating another tab",
+        );
+        assertEquals(ready.length, 1, "one successful switch");
+        assertEquals(shows.length, 1, "one native reveal after release");
+        return;
+      }
       const root = win.document.getElementById("tabContextMenu") as
         | WorkspaceFlowPopup
         | null;
@@ -161,6 +265,7 @@ async function exercise(
             api.ownsTabVisibility(),
             "the active controller is still usable",
           );
+          if (!managed) return;
           prefs.setBoolPref(trial, false);
           assert(
             !api.ownsTabVisibility() && !destination.hidden && !moving.hidden,
@@ -203,6 +308,27 @@ export async function runAllTests(): Promise<void> {
     {
       name: "refuse a move after the context tab changes",
       fn: () => exercise("retargeted"),
+    },
+    {
+      name: "legacy refresh and round trip preserve a background owner",
+      fn: () => exercise("refresh", false),
+    },
+    {
+      name: "legacy switch waits for another owner's release",
+      fn: () => exercise("switch", false),
+    },
+    {
+      name: "legacy switch can still reach an unclaimed member",
+      fn: () => exercise("alternate", false),
+    },
+    {
+      name: "legacy switch respects the other native split pane's owner",
+      fn: () => exercise("split", false),
+    },
+    { name: "legacy native move to B", fn: () => exercise("move", false) },
+    {
+      name: "legacy move refuses an externally hidden fallback",
+      fn: () => exercise("other-owner", false),
     },
   ]);
 }

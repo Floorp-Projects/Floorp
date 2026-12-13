@@ -364,6 +364,24 @@ export class WorkspacesTabManager {
     }
   };
 
+  // Native showTab clears hiddenBy and both showTab and hideTab recurse
+  // through the entire split view. An unclaimed pane is not sufficient.
+  private legacyVisibilityAvailable(tab: XULElement): boolean {
+    try {
+      const unclaimed = (member: XULElement) =>
+        globalThis.SessionStore.getCustomTabValue(member, "hiddenBy") === "";
+      const split = "splitview" in tab ? tab.splitview : null;
+      if (!split) return unclaimed(tab);
+      if (typeof split !== "object" || !("tabs" in split)) return false;
+      const panes = split.tabs;
+      return Array.isArray(panes) && panes.includes(tab) &&
+        panes.every(unclaimed);
+    } catch {
+      // Unknown ownership protects just this tab or split, not the window.
+      return false;
+    }
+  }
+
   public updateTabsVisibility() {
     if (!this.ownsTabVisibility()) return;
     const currentWorkspaceId = this.dataManagerCtx.getSelectedWorkspaceID();
@@ -393,6 +411,7 @@ export class WorkspacesTabManager {
     >;
     for (const tab of tabs) {
       if (!tab) continue;
+      if (!this.session && !this.legacyVisibilityAvailable(tab)) continue;
       // Missing membership can be assigned. Unknown membership is still
       // user data and may become readable after repair or a later version.
       const workspaceId = this.getWorkspaceIdFromAttribute(tab);
@@ -701,7 +720,13 @@ export class WorkspacesTabManager {
   // Selecting a tab can itself show it, clear hiddenBy, and expose a split
   // sibling. Check the actual candidate after resolving last-show metadata.
   private canSelectForSwitch(tab: XULElement, expected: TWorkspaceID | null) {
-    if (!this.session) return true;
+    if (!this.session) {
+      return tab.isConnected && !tab.hasAttribute("closing") &&
+        (expected === null
+          ? !tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)
+          : this.getWorkspaceIdFromAttribute(tab) === expected) &&
+        this.legacyVisibilityAvailable(tab);
+    }
     try {
       const index = globalThis.gBrowser.tabs.indexOf(tab);
       const row = this.session.observe().tabs[index];
@@ -715,6 +740,15 @@ export class WorkspacesTabManager {
     } catch {
       return false;
     }
+  }
+
+  private firstSelectableLegacyMember(
+    workspaceId: TWorkspaceID,
+    excluded?: XULElement,
+  ) {
+    return globalThis.gBrowser.tabs.find((tab) =>
+      tab !== excluded && this.canSelectForSwitch(tab, workspaceId)
+    );
   }
 
   /**
@@ -795,35 +829,37 @@ export class WorkspacesTabManager {
           ] as XULElement | undefined)
           : undefined;
 
-        if (willChangeWorkspaceLastShowTab) {
-          if (
-            !this.canSelectForSwitch(
-              willChangeWorkspaceLastShowTab,
+        // Priority 3: Fall back to the first tab in this workspace.
+        const candidate = willChangeWorkspaceLastShowTab ??
+          this.workspaceHasTabs(workspaceId);
+        if (candidate) {
+          let next = candidate;
+          if (!this.canSelectForSwitch(candidate, workspaceId)) {
+            if (this.session) return;
+            // Keep ordinary members accessible without revealing a
+            // protected last selection or manufacturing a replacement.
+            const alternate = this.firstSelectableLegacyMember(
               workspaceId,
-            )
-          ) return;
-          globalThis.gBrowser.selectedTab = willChangeWorkspaceLastShowTab;
+              candidate,
+            );
+            if (!alternate) return;
+            next = alternate;
+          }
+          globalThis.gBrowser.selectedTab = next;
         } else {
-          // Priority 3: Fall back to the first tab in this workspace.
-          const tabToSelect = this.workspaceHasTabs(workspaceId);
-          if (tabToSelect) {
-            if (!this.canSelectForSwitch(tabToSelect, workspaceId)) return;
-            globalThis.gBrowser.selectedTab = tabToSelect;
+          // Priority 4: Claim an unattributed tab or create a new one.
+          const nonWorkspaceTab = this.isThereNoWorkspaceTabs();
+          if (nonWorkspaceTab !== true) {
+            if (
+              !this.canSelectForSwitch(nonWorkspaceTab as XULElement, null)
+            ) return;
+            globalThis.gBrowser.selectedTab = nonWorkspaceTab as XULElement;
+            this.setWorkspaceIdToAttribute(
+              nonWorkspaceTab as XULElement,
+              workspaceId,
+            );
           } else {
-            // Priority 4: Claim an unattributed tab or create a new one.
-            const nonWorkspaceTab = this.isThereNoWorkspaceTabs();
-            if (nonWorkspaceTab !== true) {
-              if (
-                !this.canSelectForSwitch(nonWorkspaceTab as XULElement, null)
-              ) return;
-              globalThis.gBrowser.selectedTab = nonWorkspaceTab as XULElement;
-              this.setWorkspaceIdToAttribute(
-                nonWorkspaceTab as XULElement,
-                workspaceId,
-              );
-            } else {
-              this.createTabForWorkspace(workspaceId, true);
-            }
+            this.createTabForWorkspace(workspaceId, true);
           }
         }
       }
@@ -926,7 +962,7 @@ export class WorkspacesTabManager {
         ("closing" in tab && tab.closing) || !this.ownsTabVisibility(tab) ||
         this.getWorkspaceIdFromAttribute(tab) !== from
       ) return false;
-      if (!session) return true;
+      if (!session) return this.legacyVisibilityAvailable(tab);
       const row = observed?.tabs[index];
       try {
         return !!observed && !!row &&
