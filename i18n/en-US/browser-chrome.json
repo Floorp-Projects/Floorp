@@ -1,8 +1,10 @@
 {
   "featureRecovery": {
     "title": "FeatureHost recovery",
-    "compare": "Compare window policies…",
-    "scope": "Toggle effects in this window, then record the outcome",
+    "compare": "Compare effects in this window…",
+    "scope": "Try effects alone and together. Record each result.",
+    "interaction": "Features that change different buttons can interact.",
+    "limits": "Results can’t prove the cause or a conflict over the same button.",
     "yes": "Reproduced",
     "no": "Did not reproduce",
     "unknown": "Inconclusive",

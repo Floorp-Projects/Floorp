@@ -216,6 +216,8 @@ function policyComparison(
       }
       popup.appendChild(doc.createXULElement("menuseparator"));
       row("hint", strings.scope);
+      row("interaction", strings.interaction);
+      row("limits", strings.limits);
       for (const subject of subjects) {
         const item = row(
           subject.id,

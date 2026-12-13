@@ -380,6 +380,10 @@ async function until(predicate, label) {
     trialCommand("no");
     trialCommand("unknown");
     toggle();
+    const guidance = ["interaction", "limits"].map(id => first.document.getElementById(menuId + "-trial-" + id));
+    check(guidance.every(item => item?.disabled && item.getAttribute("label")?.trim()) &&
+      guidance[0].getAttribute("label") !== guidance[1].getAttribute("label"),
+      "comparison explains interactions and limits separately from user observations");
     const results = first.document.querySelectorAll('[id^="floorp-feature-recovery-trial-result-"]');
     const sets = Array.from(results, item => item.getAttribute("label"));
     check(sets.length === 4 && sets[0].includes(backId) && sets[0].includes("findbar-placement") &&
@@ -387,6 +391,9 @@ async function until(predicate, label) {
       sets[2].includes(backId) && !sets[2].includes("findbar-placement") && sets[2] !== sets[3],
       "reproduced, absent and unknown observations retain combinations and versions");
     trialCommand("end");
+    toggle();
+    check(guidance.every(item => !first.document.getElementById(item.id)) &&
+      !first.document.getElementById(menuId + "-trial-result-0"), "comparison guidance and observations cleared on restore");
     check(placement(first) === "top" && backPolicy(first) === "user-setting" &&
       JSON.stringify(recovery.diagnostics()) === beforeTrial, "initial effects restored without durable change");
     nativeProbe = await withStalledFeature(async () => {
