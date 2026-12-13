@@ -187,7 +187,7 @@ async function until(predicate, label) {
         "window " + i + " hidden workspace fixture");
     }
   }
-  async function preview() {
+  async function preview(probe) {
     toggle();
     const get = suffix => first.document.getElementById(menuId + "-" + suffix);
     check(!get("preview") && !get("report"), "no persistent diagnostic text");
@@ -205,11 +205,139 @@ async function until(predicate, label) {
       item.reason === (blocked ? "startup_blocked" : "startup_failed")), "verified phase or startup reason");
     check(!text.includes(profile) && !text.includes(nonce) && !text.includes("about:") &&
       !text.includes("://"), "no profile, private marker or URL");
+    const copy = get("copy");
+    const historyList = get("history-list");
+    if (probe) {
+      const {copies, canaries, historyMarker} = probe;
+      const dialog = get("preview");
+      check(dialog.getBoundingClientRect().height > 0 &&
+        Object.keys(summary).sort().join() === "features,runtimeBuildID,runtimeVersion", "visible preview field allowlist");
+      if (allFailed) {
+        check(summary.features.every(row => row.status === "failed" && row.reason === "startup_failed" &&
+          row.version === null && row.phase === null), "preview reports all six induced startup failures");
+      }
+      const history = get("history");
+      const disclosure = history?.querySelector("summary");
+      check(disclosure && !history.open && historyList && !historyList.textContent,
+        "local history is empty before explicit expansion");
+      disclosure.click();
+      await until(() => history.open && historyList.textContent, "local history opened");
+      const rows = JSON.parse(historyList.textContent);
+      check(Array.isArray(rows) && rows.every(row =>
+        Object.keys(row).sort().join() === "id,results" && summary.features.some(f => row.id === f.id) &&
+        Array.isArray(row.results) && row.results.length > 0 && row.results.length <= 8 &&
+        row.results.every(result => Object.keys(result).sort().join() === "operation,status,version" &&
+          ["install","enable","disable","update","rollback","startup_recovery"].includes(result.operation) &&
+          ["succeeded","failed_restored","failed_quarantined","storage_failed"].includes(result.status))),
+        "local history excludes arguments and identifiers of individual requests");
+      if (allFailed) {
+        check(rows.length === 0, "no invented history when all hosts failed startup");
+      } else {
+        check(rows.some(row => row.id === "findbar-placement" &&
+          row.results.some(result => result.version === "v1" && result.status === "succeeded")),
+          "local history contains the managed Findbar outcome");
+      }
+      check(canaries.every(value => !dialog.textContent.includes(value) && !text.includes(value)) &&
+        !dialog.textContent.includes("data:text/html") && !dialog.textContent.includes(profile) &&
+        !dialog.textContent.includes(nonce), "no normal or private page, form, title or URI in preview or local history");
+      check(copies.length === 0, "opening diagnostics and history leaves the clipboard untouched");
+      // Add a visible, local-only probe to distinguish a copy of the whole
+      // dialog from a copy of the reviewed report. No journal is modified.
+      historyList.textContent += historyMarker;
+      report.textContent = text + " ";
+      copy.click();
+      check(copies.length === 0, "changed preview cannot be copied");
+      report.textContent = text;
+      copy.click();
+      check(copies.length === 1 && copies[0] === text && !copies[0].includes(historyMarker) &&
+        canaries.every(value => !copies[0].includes(value)),
+        "explicit copy exports exactly the reviewed text once without canaries or history");
+      disclosure.click();
+      await until(() => !history.open && !historyList.textContent, "collapsed history cleared");
+      disclosure.click();
+      await until(() => history.open && historyList.textContent, "reopened local history");
+      check(!historyList.textContent.includes(historyMarker), "reopening creates a fresh local history");
+    }
     get("close").click();
     await until(() => !get("preview"), "preview removed");
     check(!report.textContent, "closed preview discarded");
+    if (probe) {
+      copy.click();
+      check(!historyList.textContent && !get("history-list"), "closing preview discards open local history");
+      check(probe.copies.length === 1, "detached button cannot export a discarded snapshot");
+    }
   }
-  await preview();
+  async function exerciseDiagnosticExport() {
+    // Compare healthy startup and the restart with six broken journals. The mock is
+    // scoped to this owned headless process and never touches a real clipboard.
+    const Ci = Components.interfaces;
+    check(Components.classes["@mozilla.org/gfx/info;1"].getService(Ci.nsIGfxInfo).isHeadless,
+      "diagnostic copy probe requires a headless browser");
+    const contract = "@mozilla.org/widget/clipboardhelper;1";
+    const registrar = Components.manager.QueryInterface(Ci.nsIComponentRegistrar);
+    const original = registrar.contractIDToCID(contract);
+    const cid = Services.uuid.generateUUID();
+    const copies = [];
+    const helper = {
+      QueryInterface: ChromeUtils.generateQI(["nsIClipboardHelper"]),
+      copyString(value) { copies.push(value); },
+      copyStringToClipboard(value) { copies.push(value); },
+    };
+    let created = false;
+    const factory = {
+      QueryInterface: ChromeUtils.generateQI(["nsIFactory"]),
+      createInstance(iid) { created = true; return helper.QueryInterface(iid); },
+    };
+    const canaries = [];
+    const token = () => Services.uuid.generateUUID().toString().slice(1,-1);
+    const selected = first.gBrowser.selectedTab;
+    let pb, normalTab;
+    async function openPage(win, isPrivate) {
+      // Base64 keeps the literal body and input canaries out of the URL.
+      // Only the loaded document can acknowledge the actual DOM values.
+      const [uri, body, form, title] = [token(), token(), token(), token()];
+      canaries.push(uri, body, form, title);
+      const page = '<!doctype html><main>' + body + '</main><form><input name="draft"></form>' +
+        '<script>const field=document.querySelector("input");field.value="' + form + '";' +
+        'field.dispatchEvent(new Event("input",{bubbles:true}));' +
+        'if(document.querySelector("main").textContent==="' + body + '"&&' +
+        'new FormData(document.forms[0]).get("draft")==="' + form + '")document.title="' + title + '";</script>';
+      const url = "data:text/html;base64," + btoa(page) + "#" + uri;
+      const gb = win.gBrowser;
+      const tab = gb.addTab(url, {triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()});
+      if (!isPrivate) normalTab = tab;
+      gb.selectedTab = tab;
+      await until(() => tab.linkedBrowser.currentURI.spec === url && tab.linkedBrowser.contentTitle === title,
+        "synthetic document and form");
+      check(PrivateBrowsingUtils.isWindowPrivate(win) === isPrivate && gb.selectedTab === tab &&
+        (!isPrivate || !menu(win)), (isPrivate ? "private" : "normal") + " page and populated form verified");
+    }
+    registrar.registerFactory(cid, "Owned diagnostic copy probe", contract, factory);
+    try {
+      Components.classes[contract].getService(Ci.nsIClipboardHelper);
+      check(created && registrar.contractIDToCID(contract).equals(cid), "copy service is the scoped test double");
+      pb = first.OpenBrowserWindow({private:true});
+      await until(() => ready(pb), "private diagnostic window");
+      await openPage(pb,true);
+      await openPage(first,false);
+      await preview({copies, canaries, historyMarker:token()});
+    } finally {
+      try {
+        registrar.unregisterFactory(cid, factory);
+        registrar.registerFactory(original, "", contract, null);
+        check(registrar.contractIDToCID(contract).equals(original), "original clipboard contract restored");
+      } finally {
+        if (pb && !pb.closed) pb.close();
+        first.gBrowser.selectedTab = selected;
+        if (normalTab?.isConnected) first.gBrowser.removeTab(normalTab, {animate:false});
+      }
+    }
+    await until(() => pb.closed && windows().length === 2, "private diagnostic window closed");
+    check(first.gBrowser.selectedTab === selected && first.gBrowser.tabs.length === 2,
+      "diagnostic probe restored normal tab selection");
+  }
+  if (prepare || allFailed) await exerciseDiagnosticExport();
+  else await preview();
   function toggle() {
     const popup = menu(first).querySelector("menupopup");
     popup.dispatchEvent(new first.Event("popupshowing", {bubbles:true}));
