@@ -1269,6 +1269,7 @@ export class M0FeatureHost {
   readonly #queued: { command: QueueCommand; run(): Promise<void> }[] = [];
   #closed = false;
   #volatileBlocked = false;
+  #storageQuarantine = false;
   #providerBlockReason: M0ProviderBlockReason | null = null;
   #shutdownPromise: Promise<DisposeReport> | null = null;
   #shutdownCompleted = false;
@@ -1757,7 +1758,7 @@ export class M0FeatureHost {
     // Its enabled intent was validated before reading the package. Leave
     // the pending operation and attempt budget intact for a later reopen.
     if (!this.#pinnedMenuFallback || !this.#record.desiredEnabled) throw error;
-    this.#volatileBlocked = true;
+    this.#blockOnStorageFailure();
     return true;
   }
 
@@ -2186,6 +2187,12 @@ export class M0FeatureHost {
     return this.#running && this.#publishedToken ? "active" : "starting";
   }
 
+  // Never alter the durable record or insert a receipt for an uncertain
+  // operation just to explain this process's quarantine.
+  get recoveryStorageFailure(): boolean {
+    return this.#storageQuarantine;
+  }
+
   // A Core-only, transient comparison of window effects. Never hand out a
   // journal operation, access to a replacement generation, or an activation
   // path for an inactive, signed or stateful feature.
@@ -2567,6 +2574,12 @@ export class M0FeatureHost {
   #blockOnProviderFailure(error: M0ProviderInfrastructureFailure): void {
     this.#providerBlockReason = error.reason;
     this.#volatileBlocked = true;
+    if (error.reason === "cache-io") this.#storageQuarantine = true;
+  }
+
+  #blockOnStorageFailure(): void {
+    this.#volatileBlocked = true;
+    this.#storageQuarantine = true;
   }
 
   providerBlockReasonForSignedTests(): M0ProviderBlockReason | null {
@@ -2841,7 +2854,7 @@ export class M0FeatureHost {
         }
         if (!(error instanceof StorageFailure)) throw error;
         if (error.uncertain || this.#record.pending?.txId === txId) {
-          this.#volatileBlocked = true;
+          this.#blockOnStorageFailure();
         }
         return {
           txId,
@@ -3604,13 +3617,14 @@ export class M0FeatureHost {
             // phase, keeping the already durable transaction replayable.
             blockedReason: "post-terminal-failure",
           });
-        } catch {
+        } catch (error) {
+          if (error instanceof StorageFailure) this.#storageQuarantine = true;
           this.#volatileBlocked = true;
         }
         return terminalOutcome;
       }
       if (error instanceof StorageFailure) {
-        this.#volatileBlocked = true;
+        this.#blockOnStorageFailure();
         this.#revocationEpoch += 1;
         return {
           txId,
@@ -3699,7 +3713,7 @@ export class M0FeatureHost {
             };
           }
           if (fallbackError instanceof StorageFailure) {
-            this.#volatileBlocked = true;
+            this.#blockOnStorageFailure();
             return {
               txId,
               request,
@@ -3785,7 +3799,7 @@ export class M0FeatureHost {
   ): Promise<void> {
     const generation = this.#generation;
     this.#revocationEpoch += 1;
-    this.#volatileBlocked = true;
+    this.#blockOnStorageFailure();
     if (this.#running === runtime) {
       this.#activeToken = null;
       this.#admissionsOpen = false;
@@ -4476,7 +4490,8 @@ export class M0FeatureHost {
           await this.#write({ ...record, blockedReason: durableReason });
         }
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof StorageFailure) this.#storageQuarantine = true;
       this.#volatileBlocked = true;
     }
   }

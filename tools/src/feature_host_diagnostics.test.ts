@@ -115,6 +115,47 @@ Deno.test("diagnostics read only on request and expose an exact allowlist", () =
     assertEquals(recovery.diagnostics().features[0].version, "v2");
   }));
 
+Deno.test("an unconfirmed storage failure is local to quarantine and does not replace history", () =>
+  withRecovery(async (recovery) => {
+    const diagnostics = {
+      selectedVersion: "v1",
+      pending: null as { phase: string } | null,
+      lastOutcome: {
+        request: { op: "enable" },
+        status: "succeeded",
+        selectedVersion: "v1",
+      },
+    };
+    const host = {
+      recoveryStatus: "quarantined",
+      recoveryStorageFailure: privateData as unknown,
+      diagnostics,
+    };
+    recovery.start(findbar, () => Promise.resolve(host));
+    await Promise.resolve();
+    const row = () => recovery.diagnostics().features[0];
+    const history = recovery.localHistory();
+    assertEquals(history[0].results.length, 1);
+    assertEquals(row().reason, null);
+    assert(!JSON.stringify(row()).includes(privateData));
+    host.recoveryStorageFailure = true;
+    assertEquals(row(), {
+      id: findbar,
+      version: "v1",
+      phase: "storage_failed",
+      reason: "storage",
+      status: "quarantined",
+    });
+    diagnostics.pending = { phase: "PREPARED" };
+    assertEquals(row().phase, "PREPARED");
+    assertEquals(row().reason, "storage");
+    assertEquals(recovery.localHistory(), history);
+    host.recoveryStatus = "active";
+    diagnostics.pending = null;
+    assertEquals(row().phase, "succeeded");
+    assertEquals(row().reason, null);
+  }));
+
 Deno.test("quarantine reports only exact cleanup and HUB removal reason codes", () =>
   withRecovery(async (recovery) => {
     const id = "hub-panel-menu";

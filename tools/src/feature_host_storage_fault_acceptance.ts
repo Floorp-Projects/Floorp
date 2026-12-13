@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// UV-15. Linux test build, deno run -A tools/src/feature_host_storage_fault_acceptance.ts
+// UV-15/20. Linux test build, deno run -A tools/src/feature_host_storage_fault_acceptance.ts
 // Default: obstruct IOUtils' temporary file with a non-empty directory.
 // Optional --enospc: run unprivileged with /dev/fuse, mke2fs and fuse2fs
 // (e2fsprogs 1.47). Only two private 4 MiB journal images may be filled.
@@ -118,12 +118,34 @@ async function refusal(promise) {
         check(count() === 2 && state.selectedVersion === "v1", "both enabled from original selection");
         if (boot === "write" || boot === "repaired") {
           const tx = "uv15-" + boot;
+          const history = () => core.localHistory().find(item => item.id === find)?.results;
+          const report = () => core.diagnostics().features.find(item => item.id === find);
+          const prior = history();
+          const latest = prior?.at(-1);
+          const initial = report();
+          check(initial?.status === "active" && initial.version === "v1" &&
+            initial.phase === "succeeded" && initial.reason === null &&
+            latest?.operation === "startup_recovery" && latest.version === "v1" && latest.status === "succeeded",
+            "Findbar starts with a confirmed v1 recovery and no prior storage fault");
           const update = await host.update(tx, state.stateRevision, "v2");
           if (boot === "write") {
             check(update.status === "storage_failed" && host.queryOutcome(tx) === "outcome_unknown_or_expired" &&
               JSON.stringify(host.diagnostics) === JSON.stringify(state), "update not acknowledged or recorded");
+            // The report can explain volatile quarantine without inventing a
+            // completed transaction or presenting the last success as current.
+            function checkStorageFault(label) {
+              const fault = report();
+              check(JSON.stringify(history()) === JSON.stringify(prior),
+                label + " leaves the confirmed Findbar history unchanged");
+              check(fault?.status === "quarantined" && fault.version === "v1" &&
+                fault.phase === "storage_failed" && fault.reason === "storage" &&
+                Object.keys(fault).sort().join() === "id,phase,reason,status,version",
+                label + " reports the storage failure without journal or request details");
+            }
+            checkStorageFault("unconfirmed update");
             check(await refusal(host.update("uv15-retry", state.stateRevision, "v2")) === "quarantined" &&
               count() === 2 && !values.includes("browser-default"), "no candidate evaluation, publication or repeated update");
+            checkStorageFault("refused retry");
             check(await refusal(core.disable(back)) === "Feature disable not confirmed",
               "Core exposes failure to persist disable");
             const row = core.diagnostics().features.find(item => item.id === back);
@@ -132,6 +154,14 @@ async function refusal(promise) {
           } else {
             check(update.status === "succeeded" && values.at(-1) === "browser-default" && count() === 3,
               "writable control updates once");
+            const restored = report();
+            const committed = history();
+            const final = committed?.at(-1);
+            check(restored?.status === "active" && restored.version === "v2" &&
+              restored.phase === "succeeded" && restored.reason === null &&
+              final?.operation === "update" && final.version === "v2" && final.status === "succeeded" &&
+              JSON.stringify(committed.slice(0, -1)) === JSON.stringify(prior),
+              "repair permits exactly one confirmed v2 update with no stale storage fault");
             await core.disable(back);
             check(status(back) === "disabled" && visibility === null, "writable control disables");
           }
