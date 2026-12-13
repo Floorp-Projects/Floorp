@@ -6,6 +6,7 @@
 // prior=browser-features/chrome/common/workspaces-7e44eb3
 // mkdir "$prior" && git archive 7e44eb3d9effafce8b535952a8d3b497bd713da8:browser-features/chrome/common/workspaces | tar -x -C "$prior"
 // deno run -A tools/src/feature_host_workspace_compat_acceptance.ts
+// Append --hidden-split to compare old and current recovery of hidden native panes.
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
 import { PROJECT_ROOT } from "./defines.ts";
@@ -114,7 +115,7 @@ export function compatPlan(nonce: string) {
 // Keep the Core, Runtime and Vite loader fixed. Only the Workspaces entry
 // changes. Each iteration consumes the previous browser's orderly-shutdown
 // files, including mutations made *after* upgrade and again after downgrade.
-export const compatScript = `
+const workspaceSetup = `
   const {index,entry,managed,previous,treeSha256}=params;
   const {TabStateFlusher}=ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
   const gb=first.gBrowser;
@@ -126,7 +127,8 @@ export const compatScript = `
   check(selected.common.length===1 && selected.common[0]===entry && selected.static.length===0 &&
     prefs.getBoolPref("nora.dev.workspace_tab_session")===managed,"only requested Workspaces candidate selected");
   check(windows().length===1 && !PrivateBrowsingUtils.isWindowPrivate(first),"one normal browser window");
-  await until(()=>first.workspacesFuncs && gb.selectedTab.getAttribute(membership)===nonce,"restored original selection");
+  const expectedWorkspace=params.restoreB ? store().order[1] : nonce;
+  await until(()=>first.workspacesFuncs && gb.selectedTab.getAttribute(membership)===expectedWorkspace,"restored original selection");
   const api=first.workspacesFuncs;
   check(managed ? api.ownsTabVisibility?.()===true &&
     Components.utils.isESModuleLoaded(base+"feature-host/WorkspaceTabSession.sys.mjs")
@@ -147,6 +149,9 @@ export const compatScript = `
       return recorded(tab)===url(i);
     },"flush authored tab "+i);
   }
+`;
+
+export const compatScript = workspaceSetup + `
   const inspect=(n,label)=>{
     const {data,order,defaultID}=store();
     const tabs=Array.from(gb.tabs);
@@ -180,7 +185,96 @@ export const compatScript = `
   await TabStateFlusher.flushWindow(first);
 `;
 
+// Each reader gets an independent copy of the same orderly shutdown. Only
+// Workspaces is loaded. Gecko creates and restores the actual split wrapper.
+export function hiddenSplitPlan(nonce: string) {
+  const [seed, trial, control] = compatPlan(nonce);
+  return [seed, control, trial].map(({ params, prefs }, i) => ({
+    boot: ["old-hidden-seed", "old-control", "upgrade"][i],
+    copySessionFromFirst: i !== 0,
+    params: { ...params, restoreB: i !== 0 },
+    prefs: { ...prefs, "browser.tabs.splitView.enabled": true },
+  }));
+}
+
+export const hiddenSplitScript = workspaceSetup + `
+  check(prefs.getBoolPref("browser.tabs.splitView.enabled") &&
+    !first.document.getElementById("floorp-split-view-styles"),"native split without the Split View feature");
+  if(!params.restoreB){
+    check(!managed && gb.tabs.length===1 && api.getSelectedWorkspaceID()===nonce,"old Workspaces starts in A");
+    const left=gb.selectedTab;
+    await author(left,0);
+    const right=gb.addTab("about:blank",{inBackground:true,triggeringPrincipal:principal});
+    check(right.getAttribute(membership)===nonce,"old Workspaces adopts the second A tab");
+    await author(right,1);
+    const created=gb.addTabSplitView([left,right],{insertBefore:left});
+    gb.selectedTab=right;
+    check(created && gb.activeSplitView===created && gb.selectedTab===right &&
+      !left.hidden && !right.hidden,"old A contains only the active native pair");
+    const id=api.createNoNameWorkspace();
+    check(id!==nonce && gb.selectedTab.getAttribute(membership)===id,"old Workspaces creates and selects B");
+    await author(gb.selectedTab,2);
+    await TabStateFlusher.flushWindow(first);
+  }
+  const {order,data,defaultID}=store();
+  const [a,b]=order;
+  const tabs=Array.from(gb.tabs);
+  const pair=tabs.slice(0,2), current=tabs[2], wrapper=pair[0]?.splitview;
+  const contents=label=>{
+    check(gb.tabs.length===3 && tabs.length===3 && tabs.every((tab,i)=>
+      gb.tabs[i]===tab && tab.isConnected && recorded(tab)===url(i) &&
+      ss.getCustomTabValue(tab,nonce)===String(i) &&
+      tab.getAttribute(membership)===(i<2?a:b) &&
+      ss.getCustomTabValue(tab,nonce+"-membership")===(i<2?a:b) &&
+      !ss.getCustomTabValue(tab,"hiddenBy")),label+" original tabs, history, order, memberships and no other owner");
+    check(wrapper && Number.isSafeInteger(wrapper.splitViewId) && wrapper.tabs.length===2 &&
+      pair.every((tab,i)=>tab.splitview===wrapper && wrapper.tabs[i]===tab) && !current.splitview,
+      label+" intact native pair and ordinary B");
+  };
+  check(order.length===2 && data.length===2 && defaultID===nonce && a===nonce &&
+    b!==a && api.isWorkspaceID(a) && api.isWorkspaceID(b),"exact A and B metadata");
+  contents("before");
+  check(api.getSelectedWorkspaceID()===b && gb.selectedTab===current && !current.hidden && !gb.activeSplitView,
+    "B selected with a suspended native split");
+  const state=()=> " hidden="+pair.map(t=>t.hidden).join(",")+" wrapperHidden="+wrapper.hidden+
+    " selectedB="+(gb.selectedTab===current)+" workspaceB="+(api.getSelectedWorkspaceID()===b);
+  check(pair.every(tab=>tab.hidden && JSON.parse(ss.getTabState(tab)).hidden),
+    "both A panes hidden before switching"+state());
+  if(params.restoreB){
+    // Selecting a pane directly can implicitly reveal its sibling. Inspect the
+    // result of the user switch before making any direct selections.
+    api.changeWorkspace(a);
+    contents("after switch");
+    check(api.getSelectedWorkspaceID()===a && pair.includes(gb.selectedTab) &&
+      gb.activeSplitView===wrapper && !wrapper.hidden && first.getComputedStyle(wrapper).display!=="none" &&
+      pair.every(t=>!t.hidden && gb.visibleTabs.includes(t)) && current.hidden,
+      "return to A reveals the native pair without a replacement"+state());
+    for(const [i,tab] of pair.entries()){
+      gb.selectedTab=tab;
+      await until(()=>gb.selectedTab===tab && !tab.hidden && !tab.hasAttribute("pending") &&
+        tab.linkedBrowser.currentURI.spec===url(i),"reach original pane "+i);
+    }
+    api.changeWorkspace(b);
+    await TabStateFlusher.flushWindow(first);
+    contents("after round trip");
+    check(api.getSelectedWorkspaceID()===b && gb.selectedTab===current && !current.hidden &&
+      !gb.activeSplitView,"B remains reachable after visiting both panes");
+  }
+`;
+
 if (import.meta.main) {
+  const hidden = Deno.args[0] === "--hidden-split";
+  if (Deno.args.length !== (hidden ? 1 : 0)) {
+    throw new Error("Expected no options or --hidden-split");
+  }
   await verifyLegacyFixture(prior, requireLegacyWorkspace);
-  await runNativeQA("feature-workspace-compat", compatScript, compatPlan);
+  if (hidden) {
+    await runNativeQA(
+      "feature-workspace-hidden-split",
+      hiddenSplitScript,
+      hiddenSplitPlan,
+    );
+  } else {
+    await runNativeQA("feature-workspace-compat", compatScript, compatPlan);
+  }
 }

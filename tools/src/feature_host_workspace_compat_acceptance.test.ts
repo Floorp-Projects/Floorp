@@ -9,6 +9,8 @@ import {
   compatPlan,
   compatScript,
   digestEntries,
+  hiddenSplitPlan,
+  hiddenSplitScript,
   requireLegacyWorkspace,
 } from "./feature_host_workspace_compat_acceptance.ts";
 
@@ -37,6 +39,28 @@ Deno.test("a fixed Workspaces downgrade trial always carries the last completed 
     assertEquals("floorp.workspaces.v4.store" in s.prefs, i === 0);
   }
   assert(new Function("return async function(){" + compatScript + "}")());
+});
+
+Deno.test("hidden native panes use independent old and current readers of one seed", () => {
+  const stages = hiddenSplitPlan("abc");
+  assertEquals(stages.map((s) => s.boot), [
+    "old-hidden-seed",
+    "old-control",
+    "upgrade",
+  ]);
+  for (const [i, s] of stages.entries()) {
+    assertEquals(s.copySessionFromFirst, i > 0);
+    assert(!("copySessionFromPrevious" in s));
+    assertEquals("floorp.workspaces.v4.store" in s.prefs, i === 0);
+    assertEquals(s.params.restoreB, i > 0);
+    assertEquals(s.params.managed, i === 2);
+    assertEquals(s.prefs["nora.dev.workspace_tab_session"], i === 2);
+    assert(s.prefs["browser.tabs.splitView.enabled"]);
+    assertEquals(JSON.parse(s.prefs["noraneko.features.enabled"]).common, [
+      i === 2 ? "./workspaces/index.ts" : "./workspaces-7e44eb3/index.ts",
+    ]);
+  }
+  assert(new Function("return async function(){" + hiddenSplitScript + "}")());
 });
 
 Deno.test("the previous Workspaces tree pin includes every file, path and byte", async () => {
