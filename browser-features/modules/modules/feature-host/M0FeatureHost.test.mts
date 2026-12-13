@@ -3279,6 +3279,123 @@ async function testPreflightRejectedDigestFallback(): Promise<void> {
   }
 }
 
+// Expiring a recovery must stop preflight itself. Counting evaluations alone
+// cannot distinguish an untouched package from a second failed verification.
+export async function testRecoveryPreflightBudget(): Promise<void> {
+  let first: M0TestHostHandle | null = null;
+  let reopened: M0TestHostHandle | null = null;
+  try {
+    first = await createM0FeatureHostForTests(true);
+    first.excludeWindowsForTests();
+    const { host, root } = first;
+    await host.install("budget-install", 0, "v1");
+    await host.enable("budget-enable", host.diagnostics.stateRevision);
+    await host.update("budget-update", host.diagnostics.stateRevision, "v2");
+    const initial = recordCopy(first);
+    assertEquals(initial.selectedVersion, "v2", "selected candidate");
+    assertEquals(initial.rollbackVersion, "v1", "verified fallback");
+    await first.shutdownForRestartForTests();
+    const selected = M0_FIXTURES.v2.digest;
+    const fallback = M0_FIXTURES.v1.digest;
+    for (const digest of [selected, fallback]) {
+      await IOUtils.writeUTF8(
+        PathUtils.join(root, "packages", `${digest}.js`),
+        "not the pinned fixture",
+      );
+    }
+
+    const reservations: JsonRecord[] = [];
+    for (
+      const phase of ["rejected", "prepared", "reserved", "control", "resume"]
+    ) {
+      // Replay only the real durable write immediately before fallback
+      // preflight. The restarted process must account for both rejections.
+      if (phase === "resume") {
+        assert(reservations.length === 1, "control reserved v1");
+      }
+      await seedRecord(root, phase === "resume" ? reservations[0] : initial);
+      let now = 0;
+      let lateWrites = 0;
+      let bothRejected = 0;
+      reopened = await createM0FeatureHostForTests(
+        true,
+        root,
+        true,
+        undefined,
+        {
+          recoveryNowForTests: () => now,
+          afterDurableWriteForTests(record) {
+            const pending = record.pending as JsonRecord | null;
+            if (pending) {
+              if (now) lateWrites++;
+              const attempt = record.attempt as JsonRecord;
+              const rejected = attempt.rejectedDigests as string[];
+              if (rejected.length === 2) bothRejected++;
+              const step = pending.targetDigest === fallback
+                ? "reserved"
+                : rejected.length === 1
+                ? "rejected"
+                : "prepared";
+              if (
+                phase === "control" && step === "reserved" &&
+                rejected.length === 1
+              ) {
+                reservations.push(record);
+              }
+              if (step === phase) now = 30_000;
+            }
+            return Promise.resolve();
+          },
+        },
+      );
+      const state = reopened.host.diagnostics;
+      const timedOut = phase !== "control" && phase !== "resume";
+      assertEquals(Boolean(now), timedOut, "observed " + phase);
+      assertEquals(
+        lateWrites,
+        0,
+        "no pending write after " + phase + " expired",
+      );
+      assertEquals(
+        bothRejected,
+        timedOut ? 0 : 1,
+        "no repeated fallback after " + phase,
+      );
+      assertEquals(
+        state.attempt?.rejectedDigests.join(),
+        (phase === "prepared"
+          ? []
+          : timedOut
+          ? [selected]
+          : [selected, fallback]).join(),
+        "only packages actually rejected at " + phase,
+      );
+      if (timedOut) {
+        assertEquals(state.blockedReason, "recovery-deadline", phase);
+      }
+      assertEquals(state.lastOutcome?.status, "failed_quarantined", phase);
+      assertEquals(state.pending, null, phase);
+      assertEquals(reopened.host.evaluationCountForTests, 0, phase);
+      await reopened.shutdownForRestartForTests();
+      reopened = await createM0FeatureHostForTests(true, root, true);
+      assertEquals(reopened.host.recoveryStatus, "quarantined", phase);
+      assertEquals(
+        reopened.host.diagnostics.stateRevision,
+        state.stateRevision,
+        "restart is read-only",
+      );
+      assertEquals(
+        reopened.host.evaluationCountForTests,
+        0,
+        "no restart retry",
+      );
+      await reopened.shutdownForRestartForTests();
+    }
+  } finally {
+    await finishTestHosts(first, reopened);
+  }
+}
+
 async function testWriteFailureBoundaries(): Promise<void> {
   let session: M0TestHostHandle | null = null;
   try {
@@ -4402,6 +4519,11 @@ export async function runAllTests(): Promise<void> {
     {
       name: "preflight-rejected digest is persisted before fallback",
       fn: testPreflightRejectedDigestFallback,
+    },
+    {
+      name:
+        "preflight observes the recovery deadline and the latest fallback rejection",
+      fn: testRecoveryPreflightBudget,
     },
     {
       name: "durable disable intent and current-build proof gate recovery",

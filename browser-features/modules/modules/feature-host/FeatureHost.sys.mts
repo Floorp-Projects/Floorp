@@ -1752,6 +1752,10 @@ export class M0FeatureHost {
           await this.#activate(txId, request, record, policy, "republish");
           return;
         }
+        if (this.#recoveryExpired()) {
+          await this.#quarantine(txId, request, "recovery-deadline");
+          return;
+        }
       }
       let base = pending ? withSnapshot(record, pending.before) : record;
       let targetVersion: string | null = null;
@@ -1818,6 +1822,10 @@ export class M0FeatureHost {
         },
         attempt: { ...attempt, targetDigest },
       });
+      if (this.#recoveryExpired()) {
+        await this.#quarantine(txId, request, "recovery-deadline");
+        return;
+      }
       let fixture: M0FixtureValue;
       try {
         fixture = await this.#store.load(targetDigest, targetVersion);
@@ -1882,6 +1890,10 @@ export class M0FeatureHost {
       pending: pendingRecovery,
       attempt,
     });
+    if (this.#recoveryExpired()) {
+      await this.#quarantine(startupTxId, startupRequest, "recovery-deadline");
+      return;
+    }
     let fixture: M0FixtureValue;
     try {
       fixture = await this.#store.load(
@@ -2018,17 +2030,30 @@ export class M0FeatureHost {
         rejectedDigests: [...episode.rejectedDigests, targetDigest],
       },
     });
+    // A resumed fallback may itself be the digest just rejected. Decide
+    // from the durable set and the time left after that write.
+    if (this.#recoveryExpired()) {
+      await this.#quarantine(txId, request, "recovery-deadline");
+      return;
+    }
+    const current = record.attempt!;
     const mayFallback = request.op === "startup_recovery" ||
       record.lastOutcome?.txId === txId &&
         record.lastOutcome.status === "committed_pending_publish";
     if (
       !mayFallback || !this.#rollbackEligible(record) ||
       !record.rollbackVersion || !record.rollbackDigest ||
-      episode.attemptedDigests.includes(record.rollbackDigest) ||
-      episode.rejectedDigests.includes(record.rollbackDigest) ||
-      episode.attemptedDigests.length + episode.rejectedDigests.length >= 2
+      current.attemptedDigests.includes(record.rollbackDigest) ||
+      current.rejectedDigests.includes(record.rollbackDigest) ||
+      current.attemptedDigests.length + current.rejectedDigests.length >= 2
     ) {
-      await this.#quarantine(txId, request, "recovery-preflight-rejected");
+      await this.#quarantine(
+        txId,
+        request,
+        targetDigest === record.rollbackDigest
+          ? "recovery-fallback-rejected"
+          : "recovery-preflight-rejected",
+      );
       return;
     }
     const fallbackVersion = record.rollbackVersion;
@@ -2039,12 +2064,16 @@ export class M0FeatureHost {
       targetDigest: fallbackDigest,
       phase: "OLD_STOPPED" as const,
     };
-    const nextAttempt = { ...record.attempt!, targetDigest: fallbackDigest };
+    const nextAttempt = { ...current, targetDigest: fallbackDigest };
     record = await this.#write({
       ...record,
       pending: fallbackPending,
       attempt: nextAttempt,
     });
+    if (this.#recoveryExpired()) {
+      await this.#quarantine(txId, request, "recovery-deadline");
+      return;
+    }
     let fixture: M0FixtureValue;
     try {
       fixture = await this.#store.load(fallbackDigest, fallbackVersion);
