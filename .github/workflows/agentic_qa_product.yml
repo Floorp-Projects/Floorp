@@ -19,7 +19,37 @@ permissions:
   actions: read
 
 jobs:
+  # Exercise the real plan and evidence transport without any audit credentials.
+  trial-plan:
+    if: github.event_name == 'pull_request' && inputs.kind != 'gate'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      plan_id: ${{ steps.upload.outputs.artifact-id }}
+      plan_sha: ${{ steps.trial.outputs.plan_sha }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - id: trial
+        env:
+          QA_KIND: ${{ inputs.kind }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/agentic_qa/product.py trial-plan
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: plan-${{ inputs.kind }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: _dist/agentic-qa/plan.json
+          retention-days: 7
+          if-no-files-found: error
+
   product:
+    needs: trial-plan
+    if: >-
+      !cancelled() && (inputs.kind == 'gate' || needs.trial-plan.result == 'success')
     name: ${{ inputs.kind }} / ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
@@ -31,7 +61,7 @@ jobs:
     env:
       QA_TARGET: ${{ matrix.target }}
       QA_KIND: ${{ inputs.kind }}
-      QA_PLAN_SHA: ${{ inputs.plan_sha }}
+      QA_PLAN_SHA: ${{ inputs.plan_sha || needs.trial-plan.outputs.plan_sha }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -41,10 +71,9 @@ jobs:
         with:
           python-version: '3.12'
       - run: 'python -m pip install --only-binary=:all: PyYAML==6.0.3'
-      - if: inputs.kind == 'gate'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          artifact-ids: ${{ inputs.plan_id }}
+          artifact-ids: ${{ inputs.plan_id || needs.trial-plan.outputs.plan_id }}
           merge-multiple: true
           path: _dist/agentic-qa
       - name: Fetch and verify pinned bytes
@@ -73,3 +102,26 @@ jobs:
           path: _dist/agentic-qa/evidence
           if-no-files-found: error
           retention-days: 7
+
+  verify-trial:
+    needs: [trial-plan, product]
+    if: github.event_name == 'pull_request' && inputs.kind != 'gate'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.trial-plan.outputs.plan_id }}
+          merge-multiple: true
+          path: _dist/agentic-qa
+      - name: Recheck every trial observation against the frozen batch
+        env:
+          QA_KIND: ${{ inputs.kind }}
+          QA_PLAN_SHA: ${{ needs.trial-plan.outputs.plan_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/agentic_qa/product.py verify-trial

@@ -42,7 +42,7 @@ def positive(value):
 
 
 def check_plan(plan, expected, run, attempt):
-    require(digest(plan) == expected and positive(plan["schema"]) and plan["schema"] == 1, "Plan changed")
+    require(digest(plan) == expected and positive(plan.get("schema")) and plan["schema"] == 1, "Plan changed")
     require(positive(plan["run"]) and positive(plan["attempt"]) and (plan["run"], plan["attempt"]) == (run, attempt), "Stale QA attempt")
     mode = plan["mode"]
     require(mode in {"pr", "stable"}, "A trial cannot qualify a candidate")
@@ -53,6 +53,7 @@ def check_plan(plan, expected, run, attempt):
         require(build["target"] == target and build["head"] == plan["head"]
                 and all(positive(build[k]) for k in ("artifact", "run", "attempt"))
                 and re.fullmatch("[a-f0-9]{64}", build["digest"])
+                and re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}", build.get("floorp_version", ""))
                 and re.fullmatch("[0-9]{14}", build["build_id"]) and build["version"],
                 "Invalid candidate identity")
         if mode == "stable":
@@ -133,7 +134,7 @@ def record(plan, target, rows, root):
     (root / "results.json").write_bytes(canonical(rows))
 
 
-def check_proof(row, item, root, used):
+def check_proof(row, item, root, used, builds):
     require(isinstance(row["evidence"], dict), "Invalid evidence list")
     logs = []
     pictures = 0
@@ -160,8 +161,13 @@ def check_proof(row, item, root, used):
         actual = next(events, {}).get("boot", {})
         require(actual.get("abi") == abi and actual.get("version") == expected["version"]
                 and actual.get("build_id") == actual.get("platform_id") == expected["build_id"]
-                and actual.get("build_id2") and ("build_id2" not in expected
+                and actual.get("floorp_version") == expected["floorp_version"]
+                and re.fullmatch(r"[0-9a-f-]{36}", actual.get("build_id2", "")) and ("build_id2" not in expected
                 or expected["build_id2"] == actual["build_id2"]), "Wrong running build")
+        # The unsigned package has no release manifest. Its generated BuildID2
+        # must still be identical across every launch of the same artifact.
+        require(builds.setdefault(expected["head"], actual["build_id2"]) == actual["build_id2"],
+                "Inconsistent Floorp BuildID2")
         return actual["build_id2"]
 
     first = boot(build["previous"] if "update" in item["steps"] else build)
@@ -184,7 +190,7 @@ def manual_confirmation(plan, target, item, comments, maintainers):
     matches = []
     for comment in comments:
         if (comment["user"]["id"] not in maintainers or comment["user"]["type"] != "User"
-                or comment["commit_id"] != plan["head"] or not comment["body"].startswith("floorp-qa-v1\n")):
+                or comment["commit_id"] != plan["head"] or not comment["body"].startswith(("floorp-qa-v1\n", "floorp-qa-v1\r\n"))):
             continue
         data = json.loads(comment["body"].split("\n", 1)[1])
         if data["binding"] != digest(binding(plan, target, item)):
@@ -207,7 +213,7 @@ def aggregate(plan, roots, comments=(), maintainers=()):
     for target, root in roots.items():
         todo = {case["key"]: case for case in batch(plan, target)}
         build = plan["candidates"][target]
-        used = set()
+        used, builds = set(), {}
         for row in read_json(root / "results.json"):
             item = todo.pop(row["key"], None)
             require(item is not None, "Duplicate or unplanned result")
@@ -223,7 +229,7 @@ def aggregate(plan, roots, comments=(), maintainers=()):
                         and (row["version"], row["build_id"]) == (build["version"], build["build_id"])
                         and canonical(row["observed"]) == canonical(item["expect"]),
                         "Measured values differ from the audited expectation")
-                check_proof(row, item, root, used)
+                check_proof(row, item, root, used, builds)
             elif item["required"]:
                 require(status == "manual-required" and item["automation"] == "manual"
                         or status == "blocked" and row.get("reason") == "environment"

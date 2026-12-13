@@ -139,7 +139,10 @@ def _check_run(pr_number, run_id, pr, run):
                 raise ValueError("Candidate workflow differs from protected main")
 
 
-def _candidates(pr, run, page, lock):
+def _candidates(pr, run, page, lock, floorp_version):
+    # Match the same package.json that tools/src/builder.ts uses for __VERSION2__.
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}", floorp_version):
+        raise ValueError("Invalid Floorp version")
     artifacts = page["artifacts"]
     if not isinstance(artifacts, list) or page["total_count"] != len(artifacts):
         raise ValueError("Incomplete GitHub artifact listing")
@@ -170,7 +173,7 @@ def _candidates(pr, run, page, lock):
         candidates[target] = {
             "head": run["head_sha"], "run": run_id, "attempt": attempt, "target": target,
             "artifact": item["id"], "digest": item["digest"][7:],
-            "version": runtime[0]["version"], "build_id": runtime[0]["buildId"],
+            "floorp_version": floorp_version, "version": runtime[0]["version"], "build_id": runtime[0]["buildId"],
         }
     if len({row["artifact"] for row in candidates.values()}) != len(TARGETS):
         raise ValueError("Same PR artifact used for different packages")
@@ -187,6 +190,7 @@ def resolve(pr_number: int, run_id: int) -> dict:
         _check_run(pr_number, run_id, pr, run)
         lock = json.loads(_source("floorp-runtime.lock.json", run["head_sha"]))
         page = github_api(f"actions/runs/{run_id}/artifacts?per_page=100")
-        return _candidates(pr, run, page, lock)
+        version = json.loads(_source("package.json", run["head_sha"]))["version"]
+        return _candidates(pr, run, page, lock, version)
     except (KeyError, IndexError, TypeError, AttributeError) as error:
         raise ValueError("Missing or malformed PR candidate metadata") from error

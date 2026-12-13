@@ -46,6 +46,7 @@ class Candidates(unittest.TestCase):
             f"contents/{path}?ref={sha}": (build.ROOT / path).read_bytes()
             for path in (build.WORKFLOW, build.PACKAGE) for sha in (HEAD, MERGE)
         }
+        self.sources[f"contents/package.json?ref={HEAD}"] = b'{"version": "12.22.0"}'
         self.lock = {
             "artifacts": [
                 {"platform": os, "architecture": arch, "version": "162.0", "buildId": "20261208175451"}
@@ -71,7 +72,7 @@ class Candidates(unittest.TestCase):
         self.assertEqual(set(selected), {"linux-x64", "macos-arm64", "windows-x64"})
         self.assertEqual(selected["macos-arm64"], {
             "run": 42, "attempt": 2, "head": HEAD, "target": "macos-arm64", "artifact": 102,
-            "digest": "2" * 64, "version": "162.0", "build_id": "20261208175451",
+            "digest": "2" * 64, "floorp_version": "12.22.0", "version": "162.0", "build_id": "20261208175451",
         })
 
     def reject(self, record, changes):
@@ -164,6 +165,9 @@ class Candidates(unittest.TestCase):
                                        "digest": "sha256:bad", "workflow_run": None})
         self.reject(self.artifacts[0]["workflow_run"], {"id": 3, "head_sha": MERGE,
                                                        "repository_id": 4, "head_repository_id": 3})
+
+    def test_package_version_is_required_at_head(self):
+        self.reject(self.sources, {f"contents/package.json?ref={HEAD}": b'{"version": "other"}'})
 
     def test_requires_locked_identity_for_each_target(self):
         self.reject(self.lock["artifacts"][1], {"architecture": "aarch64", "buildId": "bad",

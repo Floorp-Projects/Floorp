@@ -101,6 +101,10 @@ class Stable(unittest.TestCase):
         self.assertEqual(builds["linux-x64"]["sha256"], "2" * 64)
         self.assertEqual(builds["linux-x64"]["build_id2"], "01a258ff-b5f3-740c-9d96-6d409e42837b")
         self.assertEqual(builds["linux-x64"]["previous"], stable.previous("v1.0.0")["linux-x64"])
+        for build in builds.values():
+            self.assertEqual(build["floorp_version"], "1.1.0")
+            self.assertEqual(build["previous"]["floorp_version"], "1.0.0")
+            self.assertEqual(build["version"], build["previous"]["version"])
 
     def test_reject_stale_attempt_and_changed_github_metadata(self):
         builds = self.resolve()

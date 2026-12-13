@@ -11,7 +11,8 @@ import browser
 
 
 Marionette = browser.native.Marionette
-PACKAGE = {"version": "162.0", "build_id": "20261208175451", "target": "linux-x64"}
+PACKAGE = {"version": "162.0", "floorp_version": "12.21.5",
+           "build_id": "20261208175451", "target": "linux-x64"}
 CASE = {"key": "fixture.owned", "steps": ["startup", "tabs"], "fixture": "fresh",
         "expect": {"ready": True, "tab_roundtrip": True}}
 
@@ -56,6 +57,12 @@ class BrowserTest(unittest.TestCase):
 
     def test_wrong_build_does_not_operate(self):
         self.client.script.return_value["platform_id"] = "20261208175452"
+        self.assertEqual(self.run_case()["status"], "blocked")
+        self.client.command.assert_not_called()
+        self.host.close.assert_called_once()
+
+    def test_wrong_floorp_version_blocks_even_on_matching_runtime(self):
+        self.client.script.return_value["floorp_version"] = "12.21.4"
         self.assertEqual(self.run_case()["status"], "blocked")
         self.client.command.assert_not_called()
         self.host.close.assert_called_once()

@@ -5,53 +5,72 @@ from pathlib import Path
 import sys
 
 import cases
-from contract import aggregate, batch, canonical, check_plan, read_json, record, require
+from contract import aggregate, batch, canonical, check_plan, digest, read_json, record, require
 import pr_build
 import stable
-from transport import fetch_package, PACKAGES, verify_package, unpack, LIMIT
+from transport import fetch_package, fetch_results, PACKAGES, verify_package, unpack, LIMIT
 
 WORK = Path("_dist/agentic-qa")
 OUTPUT = WORK / "evidence"
 
 
-def trial(kind, target, run, attempt):
+def trial(kind, run, attempt):
     # Deliberately lacks approval. This data can never satisfy check_plan().
+    pr = read_json(Path(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]
     if kind == "release-trial":
-        build = stable.previous("v12.21.5")[target]
-        build.update(target=target, previous=stable.previous("v12.21.4")[target])
+        builds = stable.previous("v12.21.5")
+        previous = stable.previous("v12.21.4")
+        for target, build in builds.items():
+            build.update(previous=previous[target])
         mode = "stable"
     elif kind == "pr-trial":
-        event = read_json(Path(os.environ["GITHUB_EVENT_PATH"]))
-        pr = event["pull_request"]
         metadata = pr_build.github_api(f"actions/runs/{run}")
         listing = pr_build.github_api(f"actions/runs/{run}/artifacts?per_page=100")
         require(metadata["head_sha"] == pr["head"]["sha"] and metadata["run_attempt"] == attempt,
                 "PR trial target changed")
         lock = read_json(Path("floorp-runtime.lock.json"))
-        build = pr_build._candidates(pr, metadata, listing, lock)[target]
+        version = read_json(Path("package.json"))["version"]
+        builds = pr_build._candidates(pr, metadata, listing, lock, version)
         mode = "pr"
     else:
         raise ValueError("Unknown trial")
-    return dict(mode=kind, run=run, attempt=attempt, head=build["head"], candidates={target: build},
+    return dict(mode=kind, run=run, attempt=attempt, workflow_head=pr["head"]["sha"],
+                head=builds["linux-x64"]["head"], candidates=builds,
                 cases=[c for c in cases.local() if mode in c["modes"] and c["automation"] == "auto"])
 
 
 def main():
     run, attempt = int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"])
-    kind, target = os.environ["QA_KIND"], os.environ["QA_TARGET"]
-    fetch = sys.argv[1] == "fetch"
-    if kind == "gate":
-        plan = read_json(WORK / "plan.json")
-        check_plan(plan, os.environ["QA_PLAN_SHA"], run, attempt)
-    elif fetch:
-        plan = trial(kind, target, run, attempt)
+    kind, command = os.environ["QA_KIND"], sys.argv[1]
+    if command == "trial-plan":
+        plan = trial(kind, run, attempt)
         WORK.mkdir(parents=True, exist_ok=True)
         (WORK / "plan.json").write_bytes(canonical(plan))
-    else:
-        plan = read_json(WORK / "plan.json")
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+            print(f"plan_sha={digest(plan)}", file=out)
+        return
 
+    plan = read_json(WORK / "plan.json")
+    if kind == "gate":
+        check_plan(plan, os.environ["QA_PLAN_SHA"], run, attempt)
+    else:
+        require(kind in ("pr-trial", "release-trial") and plan["mode"] == kind
+                and plan["run"] == run and plan["attempt"] == attempt
+                and digest(plan) == os.environ["QA_PLAN_SHA"], "Trial plan changed")
+        if command == "verify-trial":
+            require(plan == trial(kind, run, attempt), "Trial packages or cases changed")
+            roots, receipts = fetch_results(plan, WORK / "results")
+            report = aggregate(plan, roots)
+            require(all(row["status"] == "pass" for row in report["results"]), "Incomplete trial")
+            print("Unaudited trial only.", digest(plan), len(report["results"]), "observations")
+            for target, receipt in receipts.items():
+                print(target, receipt["artifact"], receipt["digest"])
+            return
+
+    require(command in ("run", "fetch"), "Unknown product phase")
+    target = os.environ["QA_TARGET"]
     build = plan["candidates"][target]
-    if fetch:
+    if command == "fetch":
         fetch_package(build, WORK / "current")
         if "previous" in build:
             fetch_package(dict(build["previous"], target=target), WORK / "previous")
@@ -73,7 +92,7 @@ def main():
     record(plan, target, rows, OUTPUT)
     if kind != "gate":
         (OUTPUT / "trial.json").write_bytes(canonical(plan))
-        aggregate(plan, {target: OUTPUT})
+        require(all(row["status"] == "pass" for row in rows), "Incomplete trial")
         print(f"Trial only. {len(rows)} checks on {target} for {build['head']}, BuildID {build['build_id']}")
 
 

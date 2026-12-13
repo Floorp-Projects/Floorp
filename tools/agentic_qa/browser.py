@@ -128,7 +128,7 @@ def _browser(binary, profile, port, expected, events):
         abi = {"x64": "x86_64", "arm64": "aarch64"}[_target().split("-")[1]]
         if (identity["version"] != expected["version"] or identity["abi"] != abi
                 or identity["build_id"] != expected["build_id"] or identity["platform_id"] != expected["build_id"]
-                or not re.fullmatch(r"[0-9.]+", identity["floorp_version"])
+                or identity["floorp_version"] != expected["floorp_version"]
                 or not re.fullmatch(r"[0-9a-f-]{36}", identity["build_id2"])
                 or ("build_id2" in expected and identity["build_id2"] != expected["build_id2"])):
             raise ValueError("Unexpected running product")

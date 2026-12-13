@@ -25,12 +25,13 @@ def plan_for(mode="pr"):
     builds = {}
     for i, target in enumerate(sorted(PR if mode == "pr" else STABLE)):
         builds[target] = dict(head=HEAD, target=target, run=RUN, attempt=ATTEMPT, artifact=100 + i,
-                              digest=digest(target), version="160.0", build_id="20261201000000")
+                              digest=digest(target), version="160.0", floorp_version="12.22.0",
+                              build_id="20261201000000")
         if mode == "stable":
             builds[target].update(
                 sha256=digest([target, HEAD]),
                 previous=dict(head=BASE, asset=200 + i, sha256=digest([target, BASE]),
-                              version="159.0", build_id="20261101000000"),
+                              version="159.0", floorp_version="12.21.4", build_id="20261101000000"),
             )
     audit = dict(head=HEAD, approved=True, findings=[], digest=digest(items), candidates=digest(builds))
     if mode == "pr":
@@ -55,7 +56,7 @@ def simulated_case(root, item, build, index):
         prior = product["head"] == BASE
         return {"boot": dict(
             version=product["version"], build_id=product["build_id"], platform_id=product["build_id"],
-            floorp_version="12.21.4" if prior else "12.22.0",
+            floorp_version=product["floorp_version"],
             build_id2=f"5670e7fe-d9a4-488c-beb6-814ed899e9f{int(prior)}",
             abi="aarch64" if build["target"].endswith("arm64") else "x86_64",
         )}
@@ -235,6 +236,8 @@ class GateTest(unittest.TestCase):
             lambda log: log.update(steps=["startup"]),
             lambda log: log.update(events=[]),
             lambda log: log["events"][0]["boot"].update(build_id="20261101000000"),
+            lambda log: log["events"][0]["boot"].update(floorp_version="12.21.4"),
+            lambda log: log["events"][0]["boot"].update(build_id2="5670e7fe-d9a4-488c-beb6-814ed899e9f3"),
             lambda log: log["events"][1]["observed"].update(ready=False),
             lambda log: log["events"].pop(2),
             lambda log: log["events"][-1].update(exit=1),
@@ -284,6 +287,12 @@ class GateTest(unittest.TestCase):
         self.reject(self.rows, [self.confirmation(item, binding=digest(binding(other, TARGET, item)))])
         report = aggregate(self.plan, self.roots, [good], [42])
         self.assertEqual([(c["user"], c["comment"]) for c in report["manual"]], [(42, 99)])
+
+    def test_github_crlf_confirmation(self):
+        self.prepare(manual=True)
+        comment = self.confirmation(self.plan["cases"][-1])
+        comment["body"] = comment["body"].replace("\n", "\r\n")
+        self.assertEqual(len(aggregate(self.plan, self.roots, [comment], [42])["manual"]), 1)
 
     def test_manual_substitute_only_for_unobserved_environment_failure(self):
         self.prepare()

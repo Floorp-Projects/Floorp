@@ -146,6 +146,18 @@ class Evidence(unittest.TestCase):
         self.assertEqual(receipts["linux-arm64"], dict(artifact=900, digest=self.entry["digest"]))
         self.assertEqual((roots["linux-arm64"] / "results.json").read_bytes(), b"[]")
 
+    def test_trials_use_disjoint_names_and_the_workflow_head(self):
+        self.plan.update(mode="release-trial", workflow_head="b" * 40)
+        self.listing.return_value = dict(total_count=1, artifacts=[self.entry])
+        with self.assertRaises(ValueError):
+            transport.fetch_results(self.plan, self.root)
+        self.entry["name"] = "release-trial-30-2-linux-arm64"
+        roots, _ = transport.fetch_results(self.plan, self.root)
+        self.assertIn("linux-arm64", roots)
+        self.plan.update(mode="pr")
+        with self.assertRaises(ValueError):
+            transport.fetch_results(self.plan, self.root)
+
     def test_stable_results_run_on_the_release_revision(self):
         self.plan["mode"] = "stable"
         self.entry["workflow_run"]["head_sha"] = self.plan["head"]

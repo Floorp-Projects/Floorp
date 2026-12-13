@@ -89,14 +89,17 @@ def fetch_results(plan, output):
     run = plan["run"]
     # workflow_run executes on protected main, not the pull request commit.
     # The independent case binding inside each result covers the PR head.
+    prefix = "qa-results"
     head = plan["base"] if plan["mode"] == "pr" else plan["head"]
+    if plan["mode"] in ("release-trial", "pr-trial"):
+        prefix, head = plan["mode"], plan["workflow_head"]
     listing = github_api(f"actions/runs/{run}/artifacts?per_page=100")
     require(positive(listing["total_count"]) and len(listing["artifacts"]) == listing["total_count"],
             "Incomplete evidence listing")
     roots, receipts, selected = {}, {}, {}
     limit = 96 * 1024**2
     for target in plan["candidates"]:
-        name = f"qa-results-{run}-{plan['attempt']}-{target}"
+        name = f"{prefix}-{run}-{plan['attempt']}-{target}"
         matches = [a for a in listing["artifacts"] if a["name"] == name]
         require(len(matches) == 1, "Missing or duplicate evidence artifact")
         artifact = matches[0]

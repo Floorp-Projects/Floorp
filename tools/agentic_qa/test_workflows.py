@@ -30,6 +30,16 @@ class Workflows(unittest.TestCase):
         self.assertNotIn("GH_TOKEN", str([job["env"], run]))
         self.assertEqual(job["steps"][-1]["if"], "always()")
 
+    def test_uncredentialed_trials_recheck_the_shared_plan_on_linux(self):
+        jobs = workflow("agentic_qa_product")["jobs"]
+        self.assertEqual(jobs["verify-trial"]["needs"], ["trial-plan", "product"])
+        for name in ("trial-plan", "verify-trial"):
+            self.assertNotIn("environment", jobs[name])
+            self.assertIn("inputs.kind != 'gate'", jobs[name]["if"])
+            self.assertEqual(jobs[name]["runs-on"], "ubuntu-24.04")
+        self.assertIn("inputs.kind == 'gate'", jobs["product"]["if"])
+        self.assertIn("needs.trial-plan.outputs.plan_sha", jobs["product"]["env"]["QA_PLAN_SHA"])
+
     def test_controller_receives_credentials_only_in_isolated_turns(self):
         jobs = workflow("agentic_qa")["jobs"]
         self.assertIn("github.ref_protected", jobs["plan"]["if"])

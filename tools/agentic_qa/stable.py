@@ -82,6 +82,7 @@ def previous(tag: str | None = None) -> dict:
                 "Previous Stable package mismatch")
         result[target] = dict(head=head, asset=asset["id"], name=name, target=target,
                               sha256=_digest(asset["digest"]), version=manifest["version"],
+                              floorp_version=manifest["noraneko_version"],
                               build_id=build, build_id2=native["build_id2"])
     return result
 
@@ -168,6 +169,7 @@ def resolve(bundle: dict, head: str, run: int, attempt: int) -> dict:
             result[target] = dict(
                 head=head, run=run, attempt=attempt, target=target, artifact=package["artifact_id"],
                 digest=_digest(package["artifact_digest"]), version=manifest["version"],
+                floorp_version=manifest["noraneko_version"],
                 build_id=native["app_build_id"], build_id2=native["build_id2"],
                 sha256=hashes[PACKAGES[target]],
                 previous=fixtures[target],

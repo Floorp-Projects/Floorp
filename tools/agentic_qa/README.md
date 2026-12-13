@@ -69,7 +69,10 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
    Linux x64, Windows x64 and macOS arm64, and `release-trial` for those plus
    Linux arm64 and macOS Intel. Release trials deliberately use published
    v12.21.4 and v12.21.5. To move that baseline, review both pinned tags.
-   Trial code runs unprivileged on the PR and has no audit credentials.
+   An Ubuntu job freezes one matrix per trial. A separate Ubuntu job rebuilds
+   it and checks all returned observations and archive hashes. These jobs run
+   unprivileged on the PR with no audit credentials. They exercise the same
+   artifact handoff as the gate. They only cover automated cases.
 2. Before shadowing, protect main and restrict the GitHub Environment
    `agentic-qa-controller` to the selected branch `main`. Store
    `WINDSURF_API_KEY` only there. Use a dedicated service user with
