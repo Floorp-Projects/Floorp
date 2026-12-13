@@ -1719,6 +1719,20 @@ export class M0FeatureHost {
       !(this.#now() < this.#recoveryDeadline);
   }
 
+  #blockOnRecoveryReadFailure(error: unknown): boolean {
+    if (error instanceof M0ProviderInfrastructureFailure) {
+      this.#blockOnProviderFailure(error);
+      throw error;
+    }
+    if (!(error instanceof StorageFailure)) return false;
+    // Only the pinned menu has a Core command independent of its child.
+    // Its enabled intent was validated before reading the package. Leave
+    // the pending operation and attempt budget intact for a later reopen.
+    if (!this.#pinnedMenuFallback || !this.#record.desiredEnabled) throw error;
+    this.#volatileBlocked = true;
+    return true;
+  }
+
   async #recover(): Promise<void> {
     let record = this.#record;
     if (
@@ -1861,11 +1875,7 @@ export class M0FeatureHost {
       try {
         fixture = await this.#store.load(targetDigest, targetVersion);
       } catch (error) {
-        if (error instanceof M0ProviderInfrastructureFailure) {
-          this.#blockOnProviderFailure(error);
-          throw error;
-        }
-        if (error instanceof StorageFailure) throw error;
+        if (this.#blockOnRecoveryReadFailure(error)) return;
         await this.#rejectRecoveryCandidate(
           txId,
           request,
@@ -1936,11 +1946,7 @@ export class M0FeatureHost {
         startupVersion,
       );
     } catch (error) {
-      if (error instanceof M0ProviderInfrastructureFailure) {
-        this.#blockOnProviderFailure(error);
-        throw error;
-      }
-      if (error instanceof StorageFailure) throw error;
+      if (this.#blockOnRecoveryReadFailure(error)) return;
       await this.#rejectRecoveryCandidate(
         startupTxId,
         startupRequest,
@@ -2113,11 +2119,7 @@ export class M0FeatureHost {
     try {
       fixture = await this.#store.load(fallbackDigest, fallbackVersion);
     } catch (error) {
-      if (error instanceof M0ProviderInfrastructureFailure) {
-        this.#blockOnProviderFailure(error);
-        throw error;
-      }
-      if (error instanceof StorageFailure) throw error;
+      if (this.#blockOnRecoveryReadFailure(error)) return;
       const attempt = record.attempt!;
       if (
         attempt.attemptedDigests.length + attempt.rejectedDigests.length < 2

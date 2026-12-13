@@ -132,6 +132,118 @@ const exercise = String.raw`
     }
     live = await verify(label, version, operation !== "disable");
   }
+  if (boot === "pinned-menu-cache-io") {
+    // Reopen the canonical owner in this disposable profile. Keep the real
+    // enabled and disabled records separate from the unreadable package.
+    const {M0FeatureHost, m0PayloadEvaluationsForTests: evaluations} = load("FeatureHost");
+    const open = () => M0FeatureHost.openHubPanelMenu(true);
+    const path = PathUtils.join(root, "state.json");
+    const enabled = await IOUtils.read(path);
+    await transition("before cache fault", "disable", v1);
+    const report = await host.shutdown();
+    check(!report.errors.length && !report.timedOut, "first menu owner released");
+    const count = evaluations();
+    const cache = PathUtils.join(root, "packages", params.digests[v1]+".js");
+    await IOUtils.move(cache, cache+".held", {noOverwrite:true});
+    await IOUtils.makeDirectory(cache, {ignoreExisting:false, permissions:0o700});
+    let unreadable = false;
+    try { await IOUtils.readUTF8(cache); } catch { unreadable = true; }
+    check(unreadable && await IOUtils.exists(cache), "package exists but reading it fails");
+    const buttons = () => doc.querySelectorAll("#appMenu-floorp-hub-button");
+    async function inspect(label, visible) {
+      await first.PanelUI.show();
+      await until(() => first.PanelUI.panel.state === "open" && doc.getElementById("appMenu-settings-button") &&
+        (!visible || buttons().length), label+" application menu");
+      const state = registry.diagnosticsForTests;
+      check(!state.staged && !state.published && !state.enabled && !state.pendingAcknowledgements &&
+        !processes().length && evaluations() === count, label+" no evaluation, child or registration");
+      check(buttons().length === Number(visible), label+" exact Core command count");
+      if (!visible) {
+        first.PanelUI.hide();
+        await until(() => first.PanelUI.panel.state === "closed", label+" menu closed");
+      }
+    }
+    const stopped = await open();
+    check(stopped.recoveryStatus === "disabled" && !(await read()).desiredEnabled,
+      "recorded stop survives a cache fault");
+    await inspect("disabled", false);
+    await stopped.shutdown();
+
+    await IOUtils.move(path, path+".disabled", {noOverwrite:true});
+    await IOUtils.writeJSON(path, {desiredEnabled:true});
+    let rejected = false;
+    try { await open(); } catch { rejected = true; }
+    check(rejected, "a bare enabled bit cannot establish intent");
+    await inspect("invalid journal", false);
+
+    // Replay the exact enabled record from this run, never a caller-supplied profile.
+    await IOUtils.move(path, path+".invalid", {noOverwrite:true});
+    await IOUtils.write(path, enabled);
+    const recovered = await open();
+    try {
+      const disk = await read();
+      check(recovered.recoveryStatus === "quarantined" && disk.desiredEnabled &&
+        disk.selectedVersion === v1 && disk.selectedDigest === params.digests[v1] &&
+        (await IOUtils.stat(cache)).type === "directory", "enabled selection kept without repairing the cache");
+      await inspect("enabled with unreadable cache", true);
+      const button = buttons()[0];
+      check(!button.disabled && button.getClientRects().length &&
+        button.getAttribute("data-floorp-feature-host-fallback") === "recovery-unavailable",
+        "read failure leaves an enabled Core HUB command");
+      button.doCommand();
+      const opened = g.selectedTab;
+      check(!tabs.includes(opened) && g.tabs.length === tabs.length + 1, "one selected Core HUB tab");
+      await until(() => opened.linkedBrowser.currentURI.spec.split("#")[0] === "about:hub" &&
+        !opened.linkedBrowser.webProgress.isLoadingDocument && first.PanelUI.panel.state === "closed",
+        "Core command after cache read failure");
+      g.removeTab(opened, {animate:false});
+      g.selectedTab = original;
+      core("after cache read failure", false);
+      check(evaluations() === count && !processes().length, "Core command needs no new menu child");
+    } finally {
+      await recovered.shutdown();
+    }
+    check(!buttons().length, "closed menu owner releases the cache fallback");
+    const pending = await read();
+    check(pending.pending?.op === "startup_recovery" &&
+      !pending.attempt.attemptedDigests.length && !pending.attempt.rejectedDigests.length,
+      "I/O failure neither spends an attempt nor rejects a package");
+    const retry = await open();
+    try {
+      const next = await read();
+      check(retry.recoveryStatus === "quarantined" &&
+        next.pending.txId === pending.pending.txId && next.pending.phase === "OLD_STOPPED" &&
+        !next.attempt.attemptedDigests.length && !next.attempt.rejectedDigests.length,
+        "reopening a still unreadable selection keeps the same pending transaction");
+      await inspect("retry without cache", true);
+      first.PanelUI.hide();
+      await until(() => first.PanelUI.panel.state === "closed", "retry menu closed");
+    } finally {
+      await retry.shutdown();
+    }
+    await IOUtils.move(cache, cache+".fault", {noOverwrite:true});
+    await IOUtils.move(cache+".held", cache, {noOverwrite:true});
+    const repaired = await open();
+    try {
+      const state = await read();
+      check(repaired.recoveryStatus === "active" && state.desiredEnabled &&
+        !state.pending && !state.attempt && state.lastOutcome.txId === pending.pending.txId &&
+        state.lastOutcome.status === "succeeded" && processes().length === 1 &&
+        registry.diagnosticsForTests.enabled, "verified original bytes finish that transaction once");
+      const child = await identify(processes()[0],v1,"after package repair");
+      check(await child.actor.sendQuery("Health") === v1, "restored menu uses the original version");
+      await first.PanelUI.show();
+      await until(() => first.PanelUI.panel.state === "open" && buttons().length, "repaired application menu");
+      check(buttons().length === 1 && !buttons()[0].disabled &&
+        !buttons()[0].hasAttribute("data-floorp-feature-host-fallback"),
+        "only the hosted command remains after repair");
+      first.PanelUI.hide();
+      await until(() => first.PanelUI.panel.state === "closed", "repaired menu closed");
+    } finally {
+      await repaired.shutdown();
+    }
+    return {checks, children, runtime:Services.appinfo.version};
+  }
   // UV-05. Hold the real update between existing Core callbacks. Neither
   // staging nor the durable decision to publish grants command authority.
   const key = "fh-menu-"+nonce;
@@ -325,25 +437,30 @@ const exercise = String.raw`
 `;
 
 if (import.meta.main) {
-  await runNativeQA("feature-menu", exercise, () => [{
-    boot: "isolated-pinned-hub-menu",
-    prefs: {
-      "nora.dev.hub_menu_feature": true,
-      "nora.dev.hub_menu_manual_host": false,
-      "nora.dev.hub_panel_menu_process": true,
-      "dom.ipc.processPrelaunch.enabled": false,
-      "noraneko.features.enabled": JSON.stringify({
-        common: ["./hub-panel-menu/index.ts"],
-        static: [],
-      }),
-    },
-    params: {
-      digests: Object.fromEntries(
-        Object.entries(HUB_PANEL_MENU_FIXTURES).map(([v, item]) => [
-          v,
-          item.digest,
-        ]),
-      ),
-    },
-  }]);
+  await runNativeQA(
+    "feature-menu",
+    exercise,
+    () =>
+      ["isolated-pinned-hub-menu", "pinned-menu-cache-io"].map((boot) => ({
+        boot,
+        prefs: {
+          "nora.dev.hub_menu_feature": true,
+          "nora.dev.hub_menu_manual_host": false,
+          "nora.dev.hub_panel_menu_process": true,
+          "dom.ipc.processPrelaunch.enabled": false,
+          "noraneko.features.enabled": JSON.stringify({
+            common: ["./hub-panel-menu/index.ts"],
+            static: [],
+          }),
+        },
+        params: {
+          digests: Object.fromEntries(
+            Object.entries(HUB_PANEL_MENU_FIXTURES).map(([v, item]) => [
+              v,
+              item.digest,
+            ]),
+          ),
+        },
+      })),
+  );
 }
