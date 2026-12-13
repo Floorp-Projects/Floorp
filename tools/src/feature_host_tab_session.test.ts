@@ -350,3 +350,184 @@ Deno.test("WebRTC sharing tabs cannot be hidden before or after observation", as
   assert(!t.tabs[1].hidden && s.current);
   s.close();
 });
+
+// Keep the real Core session and adapter, substituting Gecko globals and
+// admission predicates in a fixture-local scope.
+async function workspaceFixture(fault?: string) {
+  const source = await Deno.readTextFile(
+    new URL(
+      "../../browser-features/modules/modules/feature-host/WorkspaceTabSession.sys.mts",
+      import.meta.url,
+    ),
+  );
+  const { bind } = await import(
+    "data:application/typescript," +
+      encodeURIComponent(
+        `export function bind(Services, openTabSession, isEligibleFeatureWindow) {
+        const featureRecovery = { blocked: false };
+        ${
+          source.replace(/^import .*;$/gm, "")
+            .replaceAll("import.meta.env.MODE", '"test"')
+            .replace("export async function", "async function")
+        }
+        return admitWorkspaceTabs;
+      }`,
+      )
+  );
+  const t = fixture();
+  const win = Object.assign(t.win, { performance, private: false });
+  function fail(name: string) {
+    if (name !== fault) return;
+    fault = undefined;
+    throw new Error("injected " + name);
+  }
+  const listeners = [win, t.events, t.controller.signal].map(
+    (target: EventTarget) => {
+      const entries = new Map<string, Set<unknown>>();
+      const add = target.addEventListener.bind(target);
+      const remove = target.removeEventListener.bind(target);
+      target.addEventListener = (name, fn, options) => {
+        add(name, fn, options);
+        if (!entries.has(name)) entries.set(name, new Set());
+        entries.get(name)!.add(fn);
+        fail(name);
+      };
+      target.removeEventListener = (name, fn, options) => {
+        remove(name, fn, options);
+        entries.get(name)?.delete(fn);
+        fail("remove " + name);
+      };
+      return () =>
+        [...entries.keys()].filter((name) => entries.get(name)!.size);
+    },
+  );
+  win.setTimeout = new Proxy(setTimeout, {
+    apply(target, receiver, args) {
+      fail("timer");
+      return Reflect.apply(target, receiver, args);
+    },
+  });
+  const observers = new Map<string, () => void>();
+  let enabled = true;
+  const admit = bind(
+    {
+      uuid: { generateUUID: () => crypto.randomUUID() },
+      prefs: {
+        getStringPref: () => "test",
+        getBoolPref: () => enabled,
+        addObserver(name: string, changed: () => void) {
+          fail("before " + name);
+          assert(!observers.has(name));
+          observers.set(name, changed);
+          fail(name);
+        },
+        removeObserver(name: string, changed: () => void) {
+          if (observers.get(name) !== changed) {
+            throw new Error("not registered");
+          }
+          observers.delete(name);
+          fail("remove " + name);
+        },
+      },
+    },
+    openTabSession,
+    () => !win.private,
+  );
+  return {
+    ...t,
+    win,
+    observers,
+    admit: () => admit(win, t.controller.signal),
+    disable() {
+      enabled = false;
+      observers.get("floorp.workspaces.enabled")!();
+    },
+    assertDetached() {
+      assertEquals([...observers.keys()], []);
+      assertEquals(listeners.map((registered) => registered()), [[], [], []]);
+    },
+  };
+}
+
+for (
+  const fault of [
+    "abort",
+    "nora.dev.workspace_tab_session",
+    "before floorp.workspaces.enabled",
+    "floorp.workspaces.enabled",
+    "SSWindowStateReady",
+    "timer",
+    "TabMove",
+  ]
+) {
+  Deno.test(
+    "failed Workspaces admission unwinds registrations after " + fault,
+    async () => {
+      const t = await workspaceFixture(fault);
+      t.complete();
+      await assertRejects(t.admit, Error, "injected " + fault);
+      t.assertDetached();
+      const retry = await t.admit();
+      assert(retry.current);
+      retry.close();
+      t.assertDetached();
+    },
+  );
+}
+
+Deno.test("Core retirement releases Workspaces observers without a feature close", async () => {
+  for (
+    const cause of [
+      "missing notification",
+      "excluded",
+      "restore",
+      "disabled",
+      "abort",
+    ]
+  ) {
+    const t = await workspaceFixture();
+    t.complete();
+    const session = await t.admit();
+    assertEquals(t.observers.size, 2);
+    const view = session.observe();
+    if (cause === "missing notification") {
+      t.win.gBrowser.hideTab = (tab) => {
+        tab.hidden = true;
+      };
+      assertThrows(
+        () => session.apply(view.cursor, [view.tabs[1].ref]),
+        Error,
+        "STALE",
+      );
+    } else if (cause === "excluded") {
+      t.win.private = true;
+      assertThrows(() => session.observe(), Error, "RETIRED");
+    } else {
+      session.apply(view.cursor, [view.tabs[1].ref]);
+      assert(t.tabs[1].hidden);
+      if (cause === "restore") {
+        t.win.dispatchEvent(new Event("SSWindowRestoring"));
+      }
+      if (cause === "disabled") t.disable();
+      if (cause === "abort") t.controller.abort();
+    }
+    assert(!session.current && !t.tabs[1].hidden);
+    t.assertDetached();
+  }
+});
+
+Deno.test("one detached Workspaces listener cannot interrupt remaining cleanup", async () => {
+  for (const type of ["abort", "TabHide", "nora.dev.workspace_tab_session"]) {
+    const t = await workspaceFixture("remove " + type);
+    t.complete();
+    const session = await t.admit();
+    const view = session.observe();
+    session.apply(view.cursor, [view.tabs[1].ref]);
+    assert(t.tabs[1].hidden);
+    t.win.gBrowser.tabContainer = new EventTarget();
+    session.close();
+    session.close();
+    assert(!session.current && !t.tabs[1].hidden);
+    t.assertDetached();
+  }
+});

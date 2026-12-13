@@ -38,6 +38,7 @@ interface Admission {
   uuid(): string;
   now(): number;
   signal: AbortSignal;
+  onClose?(): void;
   deadline?: number;
   lookup?(tab: XULElement): string | null;
 }
@@ -80,22 +81,39 @@ export async function openTabSession(
     throw new Error("UNAVAILABLE");
   }
 
+  // Keep the original target even if Gecko replaces its tab container.
+  const detach: Array<() => void> = [];
+  function listen(
+    target: EventTarget,
+    type: string,
+    listener: (event: Event) => void,
+    options?: AddEventListenerOptions,
+  ) {
+    if (retired) throw new Error("RETIRED");
+    detach.push(() => target.removeEventListener(type, listener));
+    target.addEventListener(type, listener, options);
+  }
+
   function close() {
     if (retired) return;
     retired = true;
-    win.removeEventListener("unload", close);
-    win.removeEventListener("SSWindowRestoring", close);
-    win.removeEventListener("SSWindowStateBusy", pause);
-    win.removeEventListener("SSWindowStateReady", resume);
-    signal.removeEventListener("abort", close);
-    cancelled.reject(new Error("RETIRED"));
-    if (!claim) return;
-    for (const name of EVENTS) {
-      browser.tabContainer.removeEventListener(name, onEvent);
+    for (const remove of detach.splice(0)) {
+      try {
+        remove();
+      } catch {
+        // A detached target cannot prevent releasing the remaining resources.
+      }
     }
-    changes.length = 0;
-    snapshot = [];
-    claim.release();
+    cancelled.reject(new Error("RETIRED"));
+    try {
+      if (claim) {
+        changes.length = 0;
+        snapshot = [];
+        claim.release();
+      }
+    } finally {
+      admission.onClose?.();
+    }
   }
 
   // Gecko also issues Busy/Ready when inserting a single lazy browser.
@@ -117,13 +135,14 @@ export async function openTabSession(
   }
 
   // Install cancellation before reading the sticky native milestones.
-  win.addEventListener("unload", close, { once: true });
-  win.addEventListener("SSWindowRestoring", close, { once: true });
-  win.addEventListener("SSWindowStateBusy", pause);
-  win.addEventListener("SSWindowStateReady", resume);
-  signal.addEventListener("abort", close, { once: true });
-  const timer = win.setTimeout(close, Math.min(deadline, 15000));
+  let timer: number | undefined;
   try {
+    listen(win, "unload", close, { once: true });
+    listen(win, "SSWindowRestoring", close, { once: true });
+    listen(win, "SSWindowStateBusy", pause);
+    listen(win, "SSWindowStateReady", resume);
+    listen(signal, "abort", close, { once: true });
+    timer = win.setTimeout(close, Math.min(deadline, 15000));
     const milestones = [
       win.delayedStartupPromise,
       win.SessionStore.promiseInitialized,
@@ -142,7 +161,7 @@ export async function openTabSession(
     close();
     throw error;
   } finally {
-    win.clearTimeout(timer);
+    if (timer !== undefined) win.clearTimeout(timer);
   }
   const browser = win.gBrowser;
 
@@ -364,7 +383,7 @@ export async function openTabSession(
     claim = registry.claim(owner, releaseEffects);
     if (!claim.acquire()) throw new Error("RESOURCE_CONFLICT");
     for (const name of EVENTS) {
-      browser.tabContainer.addEventListener(name, onEvent);
+      listen(browser.tabContainer, name, onEvent);
     }
     ensureCurrent();
   } catch (error) {

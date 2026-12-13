@@ -28,26 +28,32 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
   const generation = (generations.get(doc) ?? 0) + 1;
   generations.set(doc, generation);
   const controller = new AbortController();
-  const stop = () => controller.abort();
-  const changed = () => {
-    if (!allowed()) stop();
-  };
-  const cleanup = () => {
-    signal.removeEventListener("abort", stop);
-    win.removeEventListener("unload", stop);
-    win.removeEventListener("SSWindowRestoring", stop);
-    for (const pref of [TRIAL, ENABLED]) {
-      Services.prefs.removeObserver(pref, changed);
+  const detach: Array<() => void> = [];
+  function stop() {
+    if (controller.signal.aborted) return;
+    try {
+      controller.abort();
+    } finally {
+      for (const remove of detach.splice(0)) {
+        try {
+          remove();
+        } catch {
+          // A failed registration may have no corresponding observer.
+        }
+      }
     }
-  };
-  signal.addEventListener("abort", stop, { once: true });
-  win.addEventListener("unload", stop, { once: true });
-  win.addEventListener("SSWindowRestoring", stop, { once: true });
-  for (const pref of [TRIAL, ENABLED]) {
-    Services.prefs.addObserver(pref, changed);
   }
-  controller.signal.addEventListener("abort", cleanup, { once: true });
+  function changed() {
+    if (!allowed()) stop();
+  }
   try {
+    detach.push(() => signal.removeEventListener("abort", stop));
+    signal.addEventListener("abort", stop, { once: true });
+    for (const pref of [TRIAL, ENABLED]) {
+      if (controller.signal.aborted) throw new Error("RETIRED");
+      detach.push(() => Services.prefs.removeObserver(pref, changed));
+      Services.prefs.addObserver(pref, changed);
+    }
     const session = await openTabSession(win, {
       featureId: "workspaces",
       epoch: uuid(),
@@ -57,6 +63,8 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
       now: () => clock.now(),
       uuid,
       signal: controller.signal,
+      // Core also retires sessions independently on window and apply faults.
+      onClose: stop,
     });
     if (!session.current || generations.get(doc) !== generation) {
       throw new Error("stale Workspaces tab session");
