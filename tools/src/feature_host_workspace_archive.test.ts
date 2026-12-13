@@ -1,0 +1,542 @@
+// SPDX-License-Identifier: MPL-2.0
+
+import { assert, assertEquals } from "@std/assert";
+import { ExplicitTabUserContextOperations } from "../../browser-features/chrome/common/workspaces/utils/explicit-tab-user-context.ts";
+
+// Run the actual archive, snapshot and tab-removal methods in the same
+// synthetic browser. No profile files or live window services are involved.
+const root = new URL(
+  "../../browser-features/chrome/common/workspaces/",
+  import.meta.url,
+);
+const sources = await Promise.all([
+  "utils/tab-replacement-lifecycle.ts",
+  "utils/workspace-snapshot.ts",
+  "workspacesTabManager.tsx",
+  "workspacesService.ts",
+].map(async (path) =>
+  (await Deno.readTextFile(new URL(path, root)))
+    .replace(/^import [^;]+;$/gm, "")
+    .replace(/^export /gm, "")
+));
+const { create } = await import(
+  "data:application/typescript," + encodeURIComponent(`
+export function create(input) {
+  const {globalThis, Services, document, ChromeUtils, workspacesDataStore, setWorkspacesDataStore} = input;
+  const Ci = { nsIWebProgressListener: { LOCATION_CHANGE_ERROR_PAGE: 1 } };
+  const WORKSPACE_TAB_ATTRIBUTION_ID = "floorpWorkspaceId";
+  const WORKSPACE_LAST_SHOW_ID = "floorpWorkspaceLastShowId";
+  const workspaceConfigReady = () => true, workspaceDataReady = () => true;
+  const zWorkspaceID = {decode: right => ({right})}, isRight = () => true;
+  const applyWorkspaceSnapshotMetadata = (workspace) => workspace;
+  ${sources.join("\n")}
+  return {WorkspacesService, WorkspacesTabManager};
+}
+`)
+);
+
+const id = "11111111-1111-4111-8111-111111111111";
+const other = "22222222-2222-4222-8222-222222222222";
+const membership = "floorpWorkspaceId";
+
+function tab(index: number) {
+  const attrs = new Map([[membership, id]]);
+  const url = "about:robots#" + index;
+  return {
+    state: JSON.stringify({ entries: [{ url }], index: 1 }),
+    linkedBrowser: {
+      browsingContext: { originAttributes: { userContextId: 0 } },
+      currentURI: { spec: url },
+      loadURI: (_uri: { spec: string }) => {},
+    },
+    isConnected: true,
+    pinned: false,
+    hasAttribute: (key: string) => attrs.has(key),
+    getAttribute: (key: string) => attrs.get(key) ?? null,
+    setAttribute: (key: string, value: string) => attrs.set(key, value),
+    removeAttribute: (key: string) => attrs.delete(key),
+  };
+}
+type Tab = ReturnType<typeof tab>;
+
+function fixture() {
+  const explicit = new ExplicitTabUserContextOperations();
+  const lifetime = new AbortController();
+  const pending = new Set<ReturnType<typeof setTimeout>>();
+  const contexts: (number | null)[] = [];
+  const opened: string[] = [];
+  const tabs = [tab(1), tab(2)];
+  const events: string[] = [];
+  const data = new Map(
+    [id, other].map((key) => [key, { name: key, userContextId: 0 }]),
+  );
+  const api = {
+    active: true,
+    navigation: "normal",
+    hook: (_name: string) => {},
+    archive: {
+      tabs: [] as {
+        url: string;
+        state: unknown;
+        pinned: boolean;
+        userContextId?: number;
+      }[],
+      workspace: { name: "Saved" },
+    },
+    count: 0,
+  };
+  function record(name: string) {
+    events.push(name);
+    api.hook(name);
+  }
+  type Listener = { onLocationChange(...args: unknown[]): void };
+  const listeners = new Set<Listener>();
+  const browser = {
+    addTabsProgressListener: (listener: Listener) => listeners.add(listener),
+    removeTabsProgressListener: (listener: Listener) =>
+      listeners.delete(listener),
+    tabs,
+    selectedTab: tabs[0],
+    removeTab(t: Tab) {
+      tabs.splice(tabs.indexOf(t), 1);
+      t.isConnected = false;
+      record("close");
+    },
+    addTab(url: string, options: { userContextId: number }) {
+      opened.push(url);
+      contexts.push(explicit.consumeNext());
+      const t = tab(tabs.length + 1);
+      const owner = t.linkedBrowser;
+      owner.browsingContext.originAttributes.userContextId =
+        options.userContextId ?? 0;
+      owner.currentURI = { spec: "about:blank" };
+      owner.loadURI = (uri) => {
+        record("navigate");
+        if (api.navigation === "silent") return;
+        queueMicrotask(() => {
+          owner.currentURI = api.navigation === "wrong"
+            ? { spec: "about:robots#other" }
+            : uri;
+          for (const listener of listeners) {
+            listener.onLocationChange(
+              owner,
+              { isTopLevel: true },
+              null,
+              owner.currentURI,
+              api.navigation === "failed" ? 1 : 0,
+            );
+          }
+        });
+      };
+      tabs.push(t);
+      record("open");
+      return t;
+    },
+    getBrowserForTab: (t: Tab) => t.linkedBrowser,
+    pinTab(t: Tab) {
+      record("pin");
+      t.pinned = true;
+    },
+  };
+  const session = {
+    promiseInitialized: Promise.resolve(),
+    getTabState(t: Tab) {
+      record("read");
+      return t.state;
+    },
+    setTabState(t: Tab, value: string) {
+      record("restore");
+      t.state = value;
+    },
+  };
+  const { WorkspacesService, WorkspacesTabManager } = create({
+    globalThis: {
+      gBrowser: browser,
+      closed: false,
+      setTimeout: (fn: () => void) => {
+        const timer = setTimeout(fn, 0);
+        pending.add(timer);
+        return timer;
+      },
+      clearTimeout: (timer: ReturnType<typeof setTimeout>) => {
+        pending.delete(timer);
+        clearTimeout(timer);
+      },
+    },
+    document: {
+      querySelectorAll: () =>
+        tabs.filter((t) => t.getAttribute(membership) === id),
+    },
+    ChromeUtils: { importESModule: () => ({ SessionStore: session }) },
+    Services: {
+      scriptSecurityManager: { getSystemPrincipal: () => ({}) },
+      io: { newURI: (spec: string) => ({ spec }) },
+    },
+    workspacesDataStore: { data, order: [...data.keys()] },
+    setWorkspacesDataStore: () => {},
+  });
+  const manager = {
+    isWorkspaceID: (key: string) => data.has(key),
+    getSelectedWorkspaceID: () => other,
+    getDefaultWorkspaceID: () => other,
+    getRawWorkspace: (key: string) => data.get(key),
+    createWorkspace: () => {
+      record("create");
+      return id;
+    },
+    deleteWorkspace: (key: string) => {
+      record("delete");
+      data.delete(key);
+    },
+  };
+  const tabManager = Object.assign(
+    Object.create(WorkspacesTabManager.prototype),
+    {
+      ownsTabVisibility: () => api.active,
+      dataManagerCtx: manager,
+      updateTabsVisibility: () => {},
+    },
+  );
+  const service = Object.assign(Object.create(WorkspacesService.prototype), {
+    explicitTabUserContextOperations: explicit,
+    archiveLifetime: lifetime,
+    tabManagerCtx: tabManager,
+    dataManagerCtx: manager,
+    syncController: { deleteWorkspace: () => Promise.resolve(record("sync")) },
+    archiveService: {
+      saveSnapshot: (saved: typeof api.archive) => {
+        api.archive = saved;
+        record("save");
+        return Promise.resolve("archive");
+      },
+      loadSnapshot: () => Promise.resolve(api.archive),
+      removeSnapshot: (_id: string, canRemove: () => boolean) => {
+        record("lookup");
+        if (!canRemove()) return Promise.resolve(false);
+        record("discard");
+        return Promise.resolve(true);
+      },
+    },
+    changeWorkspace: () => record("select"),
+  });
+  return {
+    lifetime,
+    pending,
+    contexts,
+    opened,
+    api,
+    tabManager,
+    browser,
+    tabs,
+    service,
+    data,
+    events,
+    session,
+    listeners,
+  };
+}
+
+Deno.test("retirement synchronously releases the legacy URL wait and rejects late delivery", async () => {
+  const { api, service, events, lifetime, listeners, pending } = fixture();
+  api.archive.tabs = [{
+    state: null,
+    url: "about:robots#legacy",
+    pinned: true,
+  }];
+  let released = false;
+  api.hook = (step) => {
+    if (step !== "navigate") return;
+    lifetime.abort();
+    released = listeners.size === 0 && pending.size === 0;
+  };
+  assertEquals(await service.restoreArchivedWorkspace("archive"), null);
+  assert(released);
+  assertEquals(events, ["create", "open", "navigate"]);
+});
+
+Deno.test("saved container is explicit and authoritative on creation and before archive removal", async () => {
+  for (const legacy of [false, true]) {
+    for (const mismatch of ["open", "lookup", "none"]) {
+      const { api, service, tabs, events, contexts, opened } = fixture();
+      api.archive.tabs = [{
+        state: legacy ? null : { entries: [{ url: "about:robots#1" }] },
+        url: "about:robots#1",
+        pinned: false,
+        userContextId: 7,
+      }];
+      api.hook = (step) => {
+        if (step === mismatch) {
+          tabs.at(-1)!.linkedBrowser.browsingContext.originAttributes
+            .userContextId = 3;
+        }
+      };
+      assertEquals(
+        await service.restoreArchivedWorkspace("archive"),
+        mismatch === "none" ? id : null,
+        mismatch,
+      );
+      assertEquals(contexts, [7]);
+      assertEquals(opened, ["about:blank"]);
+      if (mismatch === "open") {
+        assert(!events.includes(legacy ? "navigate" : "restore"));
+      }
+      assertEquals(events.includes("discard"), mismatch === "none");
+    }
+  }
+});
+
+Deno.test("URL-only restoration requires the expected top-level location through archive removal", async () => {
+  for (const mode of ["silent", "wrong", "failed", "changed", "normal"]) {
+    const { api, service, tabs, listeners, events } = fixture();
+    api.navigation = mode;
+    api.archive.tabs = [{
+      state: null,
+      url: "about:robots#expected",
+      pinned: false,
+    }];
+    api.hook = (step) => {
+      if (mode === "changed" && step === "lookup") {
+        tabs.at(-1)!.linkedBrowser.currentURI.spec = "about:blank";
+      }
+    };
+    assertEquals(
+      await service.restoreArchivedWorkspace("archive"),
+      mode === "normal" ? id : null,
+      mode,
+    );
+    assertEquals(events.includes("discard"), mode === "normal", mode);
+    assertEquals(listeners.size, 0, mode);
+  }
+});
+
+Deno.test("restored state uses the recreated membership in both Runtime representations", async () => {
+  const { api, service, tabs } = fixture();
+  api.archive.tabs = [{
+    state: { floorpWorkspaceId: other, entries: [{ url: "about:robots#1" }] },
+    url: "about:robots#1",
+    pinned: false,
+  }];
+  assertEquals(await service.restoreArchivedWorkspace("archive"), id);
+  const state = JSON.parse(tabs.at(-1)!.state);
+  assertEquals(state.attributes.floorpWorkspaceId, id);
+  assertEquals(state.floorpWorkspaceId, id);
+});
+
+Deno.test("unreadable SessionStore state never becomes a destructive URL-only archive", async () => {
+  for (const failure of ["initialization", "read", "malformed"]) {
+    const { session, tabs, service, events, data, api } = fixture();
+    if (failure === "initialization") {
+      session.promiseInitialized = Promise.reject(new Error("unavailable"));
+    }
+    if (failure === "read") {
+      api.hook = (name) => {
+        if (name === "read" && ++api.count === 2) {
+          throw new Error("read unavailable");
+        }
+      };
+    }
+    if (failure === "malformed") tabs[1].state = "[]";
+    assertEquals(await service.archiveWorkspace(id), null, failure);
+    assert(data.has(id));
+    assertEquals(tabs.length, 2);
+    assertEquals(
+      events.filter((n) => ["save", "sync", "close", "delete"].includes(n)),
+      [],
+    );
+  }
+});
+
+Deno.test("archive includes brace-wrapped restored memberships before closing exact tabs", async () => {
+  const { api, tabs, service, events } = fixture();
+  tabs[1].setAttribute(membership, "{" + id + "}");
+  assertEquals(await service.archiveWorkspace(id), "archive");
+  assertEquals(api.archive.tabs.map((t) => t.url), [
+    "about:robots#1",
+    "about:robots#2",
+  ]);
+  assertEquals(events.filter((e) => e === "close").length, 2);
+  assertEquals(tabs.length, 0);
+});
+
+Deno.test("selected tab's Gecko access clock changes on every read without changing its content", async () => {
+  const { api, session, service, tabs } = fixture();
+  const selected = tabs[0];
+  const original = session.getTabState;
+  let reads = 0;
+  session.getTabState = (t) =>
+    t === selected
+      ? JSON.stringify({ ...JSON.parse(original(t)), lastAccessed: ++reads })
+      : original(t);
+  assertEquals(await service.archiveWorkspace(id), "archive");
+  assert(reads > 1);
+  assertEquals(
+    (api.archive.tabs[0].state as { lastAccessed: number }).lastAccessed,
+    1,
+  );
+});
+
+Deno.test("stop or movement during archive cannot close unrelated or newer work", async () => {
+  for (
+    const change of [
+      "retire",
+      "add",
+      "replace",
+      "move",
+      "membership",
+      "history",
+      "pin",
+      "selection",
+      "metadata",
+      "sync",
+      "close",
+    ]
+  ) {
+    const { api, browser, tabs, service, events, data } = fixture();
+    api.hook = (step) => {
+      if (
+        step !== (change === "sync" || change === "close" ? change : "save")
+      ) return;
+      switch (change) {
+        case "retire":
+        case "sync":
+        case "close":
+          api.active = false;
+          break;
+        case "add":
+          tabs.push(tab(3));
+          break;
+        case "replace":
+          tabs[1] = tab(2);
+          break;
+        case "move":
+          tabs.reverse();
+          break;
+        case "membership":
+          tabs[1].setAttribute(membership, other);
+          break;
+        case "history":
+          tabs[1].state = JSON.stringify({
+            entries: [{ url: "about:blank" }, { url: "about:robots#2" }],
+            index: 2,
+          });
+          break;
+        case "pin":
+          tabs[1].pinned = true;
+          break;
+        case "selection":
+          browser.selectedTab = tabs[1];
+          break;
+        case "metadata":
+          data.get(id)!.name = "renamed";
+          break;
+      }
+    };
+    assertEquals(await service.archiveWorkspace(id), null, change);
+    assert(data.has(id), change);
+    assertEquals(
+      events.filter((e) => e === "close").length,
+      change === "close" ? 1 : 0,
+      change,
+    );
+    if (!["sync", "close"].includes(change)) {
+      assert(!events.includes("sync"), change);
+    }
+  }
+});
+
+Deno.test("failed state, legacy URL or pin restoration retains the source archive", async () => {
+  for (
+    const fault of [
+      "restore",
+      "navigate",
+      "pin",
+      "retire",
+      "lookup",
+      "detached",
+      "missing",
+      "pin-refused",
+      "no-state",
+    ]
+  ) {
+    const { api, service, tabs, events, browser, session } = fixture();
+    api.archive.tabs = [1, 2].map((i) => ({
+      state: fault === "navigate"
+        ? null
+        : { entries: [{ url: "about:robots#" + i }] },
+      url: "about:robots#" + i,
+      pinned: true,
+    }));
+    api.hook = (name) => {
+      if (name === fault && fault !== "lookup" && ++api.count === 2) {
+        throw new Error("injected " + fault);
+      }
+      if (
+        (fault === "retire" && name === "restore") ||
+        (fault === "lookup" && name === "lookup")
+      ) api.active = false;
+      if (fault === "detached" && name === "lookup") {
+        tabs.pop()!.isConnected = false;
+      }
+    };
+    if (fault === "missing") {
+      api.archive.tabs = [{ state: null, url: "", pinned: false }];
+    }
+    if (fault === "pin-refused") browser.pinTab = () => {};
+    if (fault === "no-state") session.setTabState = () => {};
+    assertEquals(
+      await service.restoreArchivedWorkspace("archive"),
+      null,
+      fault,
+    );
+    assert(!events.includes("discard"), fault);
+    assert(!events.includes("select"), fault);
+  }
+});
+
+Deno.test("a cancelled close or reentrant navigation leaves remaining tabs and the workspace intact", async () => {
+  for (const cancel of [true, false]) {
+    const { api, service, browser, events, tabs, data } = fixture();
+    if (cancel) browser.removeTab = () => events.push("cancel");
+    else {api.hook = (step) => {
+        if (step === "close" && tabs.length) {
+          tabs[0].state = JSON.stringify({
+            entries: [{ url: "about:robots#edited" }],
+          });
+        }
+      };}
+    assertEquals(await service.archiveWorkspace(id), null);
+    assert(data.has(id));
+    assertEquals(tabs.length, cancel ? 2 : 1);
+    if (cancel) assertEquals(events.filter((e) => e === "cancel").length, 1);
+  }
+});
+
+Deno.test("existing URL-only archives and full-state archives still restore successfully", async () => {
+  for (const legacy of [true, false]) {
+    const { api, service, events } = fixture();
+    api.archive.tabs = [{
+      state: legacy ? null : { entries: [{ url: "about:robots#1" }] },
+      url: "about:robots#1",
+      pinned: true,
+    }];
+    assertEquals(await service.restoreArchivedWorkspace("archive"), id);
+    assert(events.includes(legacy ? "navigate" : "restore"));
+    assertEquals(
+      events,
+      legacy
+        ? ["create", "open", "navigate", "pin", "lookup", "discard", "select"]
+        : [
+          "create",
+          "open",
+          "restore",
+          "pin",
+          "read",
+          "lookup",
+          "read",
+          "discard",
+          "read",
+          "select",
+        ],
+    );
+  }
+});

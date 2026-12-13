@@ -39,16 +39,7 @@ const sessionStoreImporter = createSessionStoreImporter();
 
 export const ensureSessionStore = async (): Promise<SessionStoreModule> => {
   const sessionStore = sessionStoreImporter();
-  try {
-    if (sessionStore.promiseInitialized) {
-      await sessionStore.promiseInitialized;
-    }
-  } catch (error) {
-    console.error(
-      "WorkspacesSnapshot: SessionStore initialization failed",
-      error,
-    );
-  }
+  if (sessionStore.promiseInitialized) await sessionStore.promiseInitialized;
   return sessionStore;
 };
 
@@ -199,21 +190,112 @@ const toWorkspaceSnapshotTab = (
   };
 };
 
-const parseTabState = (
-  sessionStore: SessionStoreModule,
+// Match the live tab manager, including older brace-wrapped memberships.
+// Never use a broader set for closing than for collecting the archive.
+export function workspaceTabs(id: TWorkspaceID) {
+  return Array.from(globalThis.gBrowser.tabs).filter((tab) =>
+    tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)?.replace(/[{}]/g, "") === id
+  );
+}
+
+const readTab = (
   tab: XULElement,
-): Record<string, unknown> | null => {
+  manager: WorkspacesDataManagerBase,
+): TWorkspaceSnapshotTab | null => {
   try {
-    const stateString = sessionStore.getTabState(tab);
+    const stateString = sessionStoreImporter().getTabState(tab);
     const parsed = JSON.parse(stateString) as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
+    if (
+      parsed && typeof parsed === "object" && "entries" in parsed &&
+      Array.isArray(parsed.entries)
+    ) {
+      return toWorkspaceSnapshotTab(tab, parsed, manager);
     }
-  } catch (error) {
-    console.error("WorkspacesSnapshot: Failed to parse tab state", error);
+  } catch {
+    // A failed read is not evidence of an old URL-only tab.
   }
   return null;
 };
+
+export function archiveGuard(
+  snapshot: TWorkspaceSnapshot,
+  members: XULElement[],
+  manager: WorkspacesDataManagerBase,
+) {
+  const { workspace, tabs } = snapshot;
+  const id = workspace.workspaceId;
+  // Gecko's selected tab reports Date.now() for lastAccessed on every
+  // collection. Keep the captured value in the archive, not in the comparison.
+  const comparable = (row: TWorkspaceSnapshotTab | null) =>
+    row && JSON.stringify({
+      ...row,
+      state: { ...row.state, lastAccessed: undefined },
+    });
+  const sameMembers = () => {
+    const current = workspaceTabs(id);
+    return current.length === members.length &&
+      current.every((tab, i) => tab === members[i]);
+  };
+  return {
+    current() {
+      const latest = manager.getRawWorkspace(id);
+      return !!latest && tabs.length === members.length &&
+        JSON.stringify(createWorkspaceSnapshotMetadata(id, latest)) ===
+          JSON.stringify(workspace) &&
+        members.every((tab, i) =>
+          comparable(readTab(tab, manager)) === comparable(tabs[i])
+        ) && sameMembers();
+    },
+    // Selecting a fallback can itself change visibility, last-access time
+    // and selection. Recheck the exact tab and its content before each close.
+    canClose(tab: XULElement, index: number) {
+      if (members[index] !== tab) return false;
+      const latest = readTab(tab, manager);
+      const saved = tabs[index];
+      if (
+        !latest || !saved || latest.url !== saved.url ||
+        latest.userContextId !== saved.userContextId ||
+        latest.pinned !== saved.pinned
+      ) return false;
+      const content = (state: TWorkspaceSnapshotTab["state"]) =>
+        JSON.stringify({
+          ...state,
+          hidden: undefined,
+          lastAccessed: undefined,
+        });
+      return content(latest.state) === content(saved.state);
+    },
+  };
+}
+
+// A successful call alone does not show that Gecko kept the restored history.
+// Older archives with only a URL do not carry a history to compare.
+export function restoredTabMatches(
+  tab: XULElement,
+  saved: TWorkspaceSnapshotTab,
+  manager: WorkspacesDataManagerBase,
+) {
+  if (
+    saved.pinned && !tab.hasAttribute("pinned") &&
+    !(tab as XULElement & { pinned?: boolean }).pinned
+  ) return false;
+  if (!saved.state) {
+    return !!saved.url &&
+      globalThis.gBrowser.getBrowserForTab(tab).currentURI?.spec ===
+        Services.io.newURI(saved.url).spec;
+  }
+  const actual = readTab(tab, manager)?.state;
+  const entries = saved.state.entries;
+  const restored = actual?.entries;
+  if (
+    !Array.isArray(entries) || !Array.isArray(restored) ||
+    entries.length !== restored.length ||
+    (saved.state.index ?? entries.length) !== (actual?.index ?? restored.length)
+  ) return false;
+  return entries.every((entry, index) =>
+    typeof entry?.url === "string" && entry.url === restored[index]?.url
+  );
+}
 
 export const createWorkspaceSnapshot = async (
   workspaceId: TWorkspaceID,
@@ -228,18 +310,16 @@ export const createWorkspaceSnapshot = async (
     return null;
   }
 
-  const sessionStore = await ensureSessionStore();
-
-  const tabNodes = document?.querySelectorAll(
-    `[${WORKSPACE_TAB_ATTRIBUTION_ID}="${workspaceId}"]`,
-  ) as NodeListOf<XULElement> | undefined;
-
+  try {
+    await ensureSessionStore();
+  } catch {
+    return null;
+  }
   const tabs: TWorkspaceSnapshotTab[] = [];
-  if (tabNodes) {
-    for (const tab of tabNodes) {
-      const state = parseTabState(sessionStore, tab);
-      tabs.push(toWorkspaceSnapshotTab(tab, state, dataManager));
-    }
+  for (const tab of workspaceTabs(workspaceId)) {
+    const state = readTab(tab, dataManager);
+    if (!state) return null;
+    tabs.push(state);
   }
 
   return {

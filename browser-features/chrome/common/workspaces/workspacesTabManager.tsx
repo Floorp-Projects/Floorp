@@ -576,7 +576,9 @@ export class WorkspacesTabManager {
   public removeTabByWorkspaceId(
     workspaceId: TWorkspaceID,
     fallbackWorkspaceId?: TWorkspaceID,
-  ) {
+    canClose?: (tab: XULElement, index: number) => boolean,
+  ): boolean {
+    if (!this.ownsTabVisibility()) return false;
     const tabs = globalThis.gBrowser.tabs;
     const tabsToRemove = [];
 
@@ -587,7 +589,7 @@ export class WorkspacesTabManager {
       }
     }
 
-    if (tabsToRemove.length === 0) return;
+    if (tabsToRemove.length === 0) return true;
 
     // Suppress handleTabClose workspace-empty logic so that closing tabs
     // during workspace deletion does not create spurious replacement tabs
@@ -620,12 +622,30 @@ export class WorkspacesTabManager {
       }
 
       for (let i = tabsToRemove.length - 1; i >= 0; i--) {
+        const tab = tabsToRemove[i];
+        // Selection, TabClose and unload handlers can synchronously revoke
+        // this owner, move a tab, or change what was saved for the next tab.
+        if (
+          !this.ownsTabVisibility() || !tab.isConnected ||
+          this.getWorkspaceIdFromAttribute(tab) !== workspaceId ||
+          (canClose && !canClose(tab, i))
+        ) return false;
         try {
-          globalThis.gBrowser.removeTab(tabsToRemove[i]);
+          globalThis.gBrowser.removeTab(tab);
+          if (
+            tab.isConnected && !tab.hasAttribute("closing") &&
+            globalThis.gBrowser.tabs.includes(tab)
+          ) return false;
         } catch (e) {
           console.error("Error removing tab:", e);
+          return false;
         }
       }
+      // A cancelled close or a new tab must not be orphaned by deletion.
+      return this.ownsTabVisibility() && !globalThis.gBrowser.tabs.some((tab) =>
+        !tab.hasAttribute("closing") &&
+        this.getWorkspaceIdFromAttribute(tab) === workspaceId
+      );
     } finally {
       this.suppressTabCloseHandling = false;
     }

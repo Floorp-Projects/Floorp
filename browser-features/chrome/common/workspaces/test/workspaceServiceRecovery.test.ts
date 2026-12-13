@@ -37,7 +37,12 @@ async function protectWorkspace(key: string) {
     const data = prefs.getStringPref(WORKSPACE_DATA_PREF_NAME);
     const snapshot = {
       capturedAt: 1,
-      workspace: { workspaceId: id, name: "Archive fixture", userContextId: 0 },
+      workspace: {
+        workspaceId: id,
+        name: "Archive fixture",
+        userContextId: 0,
+        icon: null,
+      },
       tabs: [],
     };
     // Use real preference observers and the service methods without registering
@@ -48,8 +53,15 @@ async function protectWorkspace(key: string) {
       if (interrupt === step) prefs.setStringPref(key, "{");
     };
     const service = Object.assign(Object.create(WorkspacesService.prototype), {
+      archiveLifetime: new AbortController(),
       dataManagerCtx: manager,
-      tabManagerCtx: { removeTabByWorkspaceId: () => record("close") },
+      tabManagerCtx: {
+        ownsTabVisibility: () => true,
+        removeTabByWorkspaceId: () => {
+          record("close");
+          return true;
+        },
+      },
       syncController: {
         deleteWorkspace: () => Promise.resolve(record("sync")),
       },
@@ -71,7 +83,10 @@ async function protectWorkspace(key: string) {
           return Promise.resolve(canRemove());
         },
       },
-      restoreTabsFromSnapshot: () => Promise.resolve(record("restore")),
+      restoreTabsFromSnapshot: () => {
+        record("restore");
+        return Promise.resolve([]);
+      },
       changeWorkspace: () => record("select"),
     }) as WorkspacesService;
 

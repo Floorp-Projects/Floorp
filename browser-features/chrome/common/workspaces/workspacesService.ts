@@ -28,8 +28,11 @@ import {
 } from "./workspace-modal";
 import i18next from "i18next";
 import {
+  archiveGuard,
   createWorkspaceSnapshot,
   ensureSessionStore,
+  restoredTabMatches,
+  workspaceTabs,
 } from "./utils/workspace-snapshot";
 import {
   applyWorkspaceSnapshotMetadata,
@@ -46,6 +49,7 @@ import {
 } from "./utils/workspaces-static-names";
 import { canCreateInitialWorkspace } from "./utils/workspace-startup.ts";
 import { ExplicitTabUserContextOperations } from "./utils/explicit-tab-user-context.ts";
+import { hasOriginUserContextId } from "./utils/tab-replacement-lifecycle.ts";
 import type { WorkspacesSyncController } from "./workspacesSync.ts";
 
 // A failed external read leaves the last good workspace map in memory. Its
@@ -64,6 +68,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
 
   private explicitTabUserContextOperations =
     new ExplicitTabUserContextOperations();
+  private readonly archiveLifetime = new AbortController();
 
   /**
    * Opens one tab without replacing an explicitly selected container with the
@@ -124,6 +129,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     iconCtx: WorkspaceIcons,
     dataManagerCtx: WorkspacesDataManager,
   ) {
+    onCleanup(() => this.archiveLifetime.abort());
     this.tabManagerCtx = tabManagerCtx;
     this.iconCtx = iconCtx;
     this.dataManagerCtx = dataManagerCtx;
@@ -243,9 +249,23 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   }
 
   deleteWorkspace(workspaceID: TWorkspaceID): void {
-    if (!workspacePreferencesReady() || workspacesDataStore.data.size === 1) {
-      return;
-    }
+    this.deleteCurrentWorkspace(workspaceID);
+  }
+
+  private workspaceActive() {
+    return !this.archiveLifetime.signal.aborted &&
+      workspacePreferencesReady() &&
+      this.tabManagerCtx.ownsTabVisibility();
+  }
+
+  private deleteCurrentWorkspace(
+    workspaceID: TWorkspaceID,
+    archive?: ReturnType<typeof archiveGuard>,
+  ): boolean {
+    const current = () =>
+      this.workspaceActive() && this.isWorkspaceID(workspaceID) &&
+      this.getWorkspaceCount() > 1 && (!archive || archive.current());
+    if (!current()) return false;
 
     this.syncController?.deleteWorkspace(workspaceID).catch(
       (error: unknown) => {
@@ -256,6 +276,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       },
     );
 
+    if (!current()) return false;
     const fallbackWorkspaceID = this.findFallbackWorkspaceID(workspaceID);
     const defaultWorkspaceID = this.getDefaultWorkspaceID();
     if (
@@ -267,16 +288,20 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     }
 
     // Sync and default changes can invoke preference observers synchronously.
-    if (!workspacePreferencesReady()) return;
-    this.tabManagerCtx.removeTabByWorkspaceId(
+    if (!current()) return false;
+    const closed = this.tabManagerCtx.removeTabByWorkspaceId(
       workspaceID,
       fallbackWorkspaceID ?? undefined,
+      archive?.canClose,
     );
+    if (!closed || !this.workspaceActive()) return false;
     setWorkspacesDataStore(
       "order",
       (prev) => prev.filter((v) => v !== workspaceID),
     );
+    if (!this.workspaceActive()) return false;
     this.dataManagerCtx.deleteWorkspace(workspaceID);
+    return true;
   }
 
   /**
@@ -423,7 +448,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   }
 
   public async archiveWorkspace(id?: TWorkspaceID) {
-    if (!workspacePreferencesReady()) return null;
+    if (!this.workspaceActive()) return null;
     const targetWorkspaceId = id ?? this.getSelectedWorkspaceID();
     if (!this.isWorkspaceID(targetWorkspaceId)) {
       return null;
@@ -436,15 +461,18 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       return null;
     }
 
+    const members = workspaceTabs(targetWorkspaceId);
     const snapshot = await this.captureWorkspaceSnapshot(targetWorkspaceId);
-    if (!snapshot || !workspacePreferencesReady()) {
+    if (!snapshot || !this.workspaceActive()) {
       return null;
     }
-
+    const guard = archiveGuard(snapshot, members, this.dataManagerCtx);
+    if (!guard.current()) return null;
     const archiveId = await this.archiveService.saveSnapshot(snapshot);
-    if (!workspacePreferencesReady()) return null;
-    this.deleteWorkspace(targetWorkspaceId);
-    return archiveId;
+    // Preserve the saved copy and the live workspace if either changed.
+    return this.deleteCurrentWorkspace(targetWorkspaceId, guard)
+      ? archiveId
+      : null;
   }
 
   public async listArchivedWorkspaces(): Promise<WorkspaceArchiveSummary[]> {
@@ -465,9 +493,9 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   }
 
   public async restoreArchivedWorkspace(archiveId: string) {
-    if (!workspacePreferencesReady()) return null;
+    if (!this.workspaceActive()) return null;
     const snapshot = await this.archiveService.loadSnapshot(archiveId);
-    if (!workspacePreferencesReady()) return null;
+    if (!this.workspaceActive()) return null;
     if (!snapshot) {
       console.warn(
         "WorkspacesService: no snapshot found for archive",
@@ -492,14 +520,36 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       return temp as unknown as TWorkspacesStoreData["data"];
     });
 
-    await this.restoreTabsFromSnapshot(restoredWorkspaceId, snapshot.tabs);
-
-    if (!workspacePreferencesReady()) return null;
+    // Keep partial work available, and keep the original archive for recovery.
+    let restored: XULElement[];
+    try {
+      restored = await this.restoreTabsFromSnapshot(
+        restoredWorkspaceId,
+        snapshot.tabs,
+      );
+    } catch {
+      return null;
+    }
+    const complete = () =>
+      this.workspaceActive() && this.isWorkspaceID(restoredWorkspaceId) &&
+      restored.length === snapshot.tabs.length &&
+      restored.every((tab, i) =>
+        tab.isConnected && !tab.hasAttribute("closing") &&
+        tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) ===
+          restoredWorkspaceId &&
+        globalThis.gBrowser.tabs.includes(tab) &&
+        hasOriginUserContextId(
+          globalThis.gBrowser.getBrowserForTab(tab),
+          snapshot.tabs[i].userContextId ?? 0,
+        ) &&
+        restoredTabMatches(tab, snapshot.tabs[i], this.dataManagerCtx)
+      );
+    if (!complete()) return null;
     const removed = await this.archiveService.removeSnapshot(
       archiveId,
-      workspacePreferencesReady,
+      complete,
     );
-    if (!removed || !workspacePreferencesReady()) return null;
+    if (!removed || !complete()) return null;
 
     this.changeWorkspace(restoredWorkspaceId);
     return restoredWorkspaceId;
@@ -552,29 +602,98 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     return newWorkspaceId;
   }
 
+  // Legacy records have no SessionStore history. Load once, tracking only
+  // this tab's top-level commit. An unconfirmed load must keep the archive.
+  private async restoreLegacyURL(tab: XULElement, url: string) {
+    const browser = globalThis.gBrowser;
+    const target = browser.getBrowserForTab(tab);
+    const uri = Services.io.newURI(url);
+    if (uri.spec === "about:blank" && target.currentURI?.spec === uri.spec) {
+      return;
+    }
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    const listener = {
+      // addTabsProgressListener prepends the browser to the native arguments.
+      onLocationChange(...args: unknown[]) {
+        const [source, progress, , location, flags] = args;
+        if (source !== target || !(progress as nsIWebProgress).isTopLevel) {
+          return;
+        }
+        const errorPage = Ci.nsIWebProgressListener.LOCATION_CHANGE_ERROR_PAGE;
+        resolve(
+          (location as nsIURI).spec === uri.spec &&
+            !(Number(flags) & Number(errorPage)),
+        );
+      },
+    };
+    const signal = this.archiveLifetime.signal;
+    let disposed = false;
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
+      resolve(false);
+      signal.removeEventListener("abort", dispose);
+      globalThis.clearTimeout(timer);
+      browser.removeTabsProgressListener(listener);
+    };
+    const timer = globalThis.setTimeout(dispose, 15_000);
+    try {
+      browser.addTabsProgressListener(listener);
+      signal.addEventListener("abort", dispose, { once: true });
+      if (!this.workspaceActive()) throw new Error("Workspace retired");
+      target.loadURI(uri, {
+        triggeringPrincipal: Services.scriptSecurityManager
+          .getSystemPrincipal(),
+      });
+      if (!await promise || target.currentURI?.spec !== uri.spec) {
+        throw new Error("Workspace URL not restored");
+      }
+    } finally {
+      dispose();
+    }
+  }
+
   private async restoreTabsFromSnapshot(
     workspaceId: TWorkspaceID,
     tabs: TWorkspaceSnapshotTab[],
   ) {
-    if (!tabs.length) {
-      return;
-    }
+    const restored: XULElement[] = [];
+    if (!tabs.length) return restored;
 
     const sessionStore = await ensureSessionStore();
     let targetTab: XULElement | null = null;
 
     for (const tabSnapshot of tabs) {
-      const initialUrl = tabSnapshot.url ?? "about:blank";
-      const tab = globalThis.gBrowser.addTab(initialUrl, {
-        skipAnimation: true,
-        inBackground: true,
-        userContextId: tabSnapshot.userContextId,
-        triggeringPrincipal: Services.scriptSecurityManager
-          .getSystemPrincipal(),
-      });
-
+      if (!this.workspaceActive() || (!tabSnapshot.state && !tabSnapshot.url)) {
+        throw new Error("Incomplete workspace restoration");
+      }
+      const userContextId = tabSnapshot.userContextId ?? 0;
+      if (
+        tabSnapshot.state?.userContextId !== undefined &&
+        tabSnapshot.state.userContextId !== userContextId
+      ) throw new Error("Inconsistent workspace container");
+      // Do not load a URL or history until Gecko has actually created the
+      // saved origin context. A mirrored tab attribute is not authoritative.
+      const tab = this.withExplicitTabUserContext(
+        userContextId,
+        () =>
+          globalThis.gBrowser.addTab("about:blank", {
+            skipAnimation: true,
+            inBackground: true,
+            userContextId,
+            triggeringPrincipal: Services.scriptSecurityManager
+              .getSystemPrincipal(),
+          }),
+      );
+      if (
+        !this.workspaceActive() ||
+        !hasOriginUserContextId(
+          globalThis.gBrowser.getBrowserForTab(tab),
+          userContextId,
+        )
+      ) throw new Error("Workspace container unavailable");
       this.tabManagerCtx.setWorkspaceIdToAttribute(tab, workspaceId);
-      tab.setAttribute("usercontextid", String(tabSnapshot.userContextId));
+      tab.setAttribute("usercontextid", String(userContextId));
 
       if (tabSnapshot.lastShownWorkspaceId) {
         tab.setAttribute(
@@ -586,57 +705,45 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       }
 
       if (tabSnapshot.state) {
-        try {
-          const clonedState = structuredClone(tabSnapshot.state);
-          const attributes =
-            (clonedState.attributes as Record<string, unknown> | undefined) ??
-              {};
-          attributes[WORKSPACE_TAB_ATTRIBUTION_ID] = workspaceId;
-          if (tabSnapshot.lastShownWorkspaceId) {
-            attributes[WORKSPACE_LAST_SHOW_ID] =
-              tabSnapshot.lastShownWorkspaceId;
-          } else if (WORKSPACE_LAST_SHOW_ID in attributes) {
-            delete attributes[WORKSPACE_LAST_SHOW_ID];
-          }
-          clonedState.attributes = attributes;
-          sessionStore.setTabState(tab, JSON.stringify(clonedState));
-        } catch (error) {
-          console.error(
-            "WorkspacesService: failed to restore tab state",
-            error,
-          );
+        const clonedState = structuredClone(tabSnapshot.state);
+        // Current Floorp Runtime also reads membership at the top level.
+        // Rewrite only the clone supplied to Gecko, never the saved bytes.
+        if ("floorpWorkspaceId" in clonedState) {
+          clonedState.floorpWorkspaceId = workspaceId;
         }
+        const attributes =
+          (clonedState.attributes as Record<string, unknown> | undefined) ??
+            {};
+        attributes[WORKSPACE_TAB_ATTRIBUTION_ID] = workspaceId;
+        if (tabSnapshot.lastShownWorkspaceId) {
+          attributes[WORKSPACE_LAST_SHOW_ID] = tabSnapshot.lastShownWorkspaceId;
+        } else if (WORKSPACE_LAST_SHOW_ID in attributes) {
+          delete attributes[WORKSPACE_LAST_SHOW_ID];
+        }
+        clonedState.attributes = attributes;
+        sessionStore.setTabState(tab, JSON.stringify(clonedState));
       } else if (tabSnapshot.url) {
-        try {
-          globalThis.gBrowser
-            .getBrowserForTab(tab)
-            .loadURI(Services.io.newURI(tabSnapshot.url), {
-              triggeringPrincipal: Services.scriptSecurityManager
-                .getSystemPrincipal(),
-            });
-        } catch (error) {
-          console.error("WorkspacesService: failed to load tab URL", error);
-        }
+        await this.restoreLegacyURL(tab, tabSnapshot.url);
       }
 
+      if (!this.workspaceActive()) throw new Error("Workspace retired");
       if (tabSnapshot.pinned) {
-        try {
-          globalThis.gBrowser.pinTab(tab);
-        } catch (error) {
-          console.error("WorkspacesService: failed to pin restored tab", error);
-        }
+        globalThis.gBrowser.pinTab(tab);
       }
 
+      restored.push(tab);
       if (tabSnapshot.isSelected) {
         targetTab = tab;
       }
     }
 
+    if (!this.workspaceActive()) throw new Error("Workspace retired");
     if (targetTab) {
       globalThis.gBrowser.selectedTab = targetTab;
     }
 
     this.tabManagerCtx.updateTabsVisibility();
+    return restored;
   }
 
   /**
