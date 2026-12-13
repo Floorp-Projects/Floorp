@@ -713,6 +713,11 @@ async function restoredSplitFixture() {
       tab.hidden = false;
       t.emit("TabShow", tab);
     },
+    floorpRevealSplitWrapper(split: typeof wrapper) {
+      assert(split === wrapper && !left.hidden && !right.hidden);
+      assert(!left.extension && !right.extension);
+      split.toggleAttribute("hidden", false);
+    },
     showTab: () => {
       throw new Error("no recursive show");
     },
@@ -751,6 +756,7 @@ Deno.test("no split reveal with an ordinary candidate, another owner or a stale 
       "moved",
       "foreign",
       "old",
+      "incomplete-runtime",
       "replacement-selection",
       "reversed",
       "pinned",
@@ -763,6 +769,9 @@ Deno.test("no split reveal with an ordinary candidate, another owner or a stale 
       await restoredSplitFixture();
     if (fault === "ordinary") browser.tabs.push(makeTab(left.membership));
     if (fault === "old") Reflect.deleteProperty(browser, "floorpShowSplitPane");
+    if (fault === "incomplete-runtime") {
+      Reflect.deleteProperty(browser, "floorpRevealSplitWrapper");
+    }
     const { cursor, tabs } = session.observe();
     if (fault === "claimed") right.extension = "extension";
     if (fault === "replacement-selection") {

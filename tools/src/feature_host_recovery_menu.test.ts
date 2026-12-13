@@ -112,6 +112,12 @@ function exerciseSplit(
       tab.hidden = false;
       tab.dispatchEvent(new Event("TabShow"));
     },
+    floorpRevealSplitWrapper(split: typeof wrapper) {
+      assert(
+        !left.hidden && !right.hidden && !left.hiddenBy && !right.hiddenBy,
+      );
+      split.toggleAttribute("hidden", false);
+    },
   };
   const regular = Object.assign(win, {
     gBrowser: browser,

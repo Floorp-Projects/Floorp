@@ -17,6 +17,7 @@ interface RecoveryWindow extends Window {
     readonly tabs: readonly XULElement[];
     readonly selectedTab?: XULElement;
     floorpShowSplitPane?(tab: XULElement, wrapper: XULElement): void;
+    floorpRevealSplitWrapper?(wrapper: XULElement): void;
     showTab(tab: XULElement, options?: { floorpSingleTab: true }): void;
   };
   SessionStore?: { getCustomTabValue(tab: XULElement, key: string): string };

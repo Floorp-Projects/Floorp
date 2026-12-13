@@ -198,6 +198,30 @@ export function hiddenSplitPlan(nonce: string) {
   }));
 }
 
+// The numbered-tab shortcut uses visibleTabs, independently of the wrapper's
+// CSS. Exercise it even if the list is wrong so a failure records whether
+// Gecko also activated the claimed peer's content panel.
+const interruptedSelection = `
+  {
+    const originalTab=gb.tabs[2];
+    check(gb.tabs[0]===pair[0] && gb.tabs[1]===pair[1] && gb.selectedTab===originalTab,
+      "interrupted split precedes the selected ordinary tab");
+    const visible=Array.from(gb.visibleTabs);
+    gb.selectTabAtIndex(0);
+    const panels=gb.tabpanels.splitViewPanels;
+    const active=pair.map(tab=>!!first.document.getElementById(tab.linkedPanel)?.classList.contains("split-view-panel-active"));
+    const state=" visible="+visible.map(tab=>gb.tabs.indexOf(tab)).join(",")+
+      " selected="+gb.tabs.indexOf(gb.selectedTab)+" activeSplit="+!!gb.activeSplitView+
+      " panels="+panels.length+" peerListed="+panels.includes(pair[1].linkedPanel)+" active="+active;
+    check(gb.selectedTab===originalTab && !gb.activeSplitView && panels.length===0 && !active.some(Boolean),
+      "numbered shortcut cannot activate an interrupted split"+state);
+    check(visible.length===1 && visible[0]===originalTab,
+      "both panes stay outside numbered navigation until recovery completes"+state);
+    check(wrapper.hidden && pair[1].hidden && ss.getCustomTabValue(pair[1],"hiddenBy")===nonce,
+      "numbered navigation preserves the sibling claim"+state);
+  }
+`;
+
 export const hiddenSplitScript = workspaceSetup + `
   check(prefs.getBoolPref("browser.tabs.splitView.enabled") &&
     !first.document.getElementById("floorp-split-view-styles"),"native split without the Split View feature");
@@ -264,6 +288,9 @@ export const hiddenSplitScript = workspaceSetup + `
         check(shows.join()==="0" && pair[1].hidden && wrapper.hidden &&
           ss.getCustomTabValue(pair[1],"hiddenBy")===nonce && gb.selectedTab===current,
           "subsequent attempt preserves the new owner"+state());
+        ${interruptedSelection}
+        check(shows.join()==="0" && api.getSelectedWorkspaceID()===b && api.ownsTabVisibility(),
+          "navigation preserves the session and does not show the claimed pane"+state());
       } finally {
         pair[0].removeEventListener("TabShow",takeOwnership);
         pair[1].removeEventListener("TabShow",observePeer);
@@ -360,6 +387,7 @@ export const hiddenCoreScript = `
     command().doCommand();
     check(!left.hidden && wrapper.hidden && right.hidden && gb.selectedTab===original &&
       ss.getCustomTabValue(right,"hiddenBy")===nonce && !command(),"synchronous claim stops the second reveal");
+    ${interruptedSelection}
     ss.deleteCustomTabValue(right,"hiddenBy");
     command().doCommand();
     check(!wrapper.hidden && pair.every(t=>!t.hidden && gb.visibleTabs.includes(t)) &&

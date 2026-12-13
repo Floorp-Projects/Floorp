@@ -17,6 +17,7 @@ interface SplitWindow {
     readonly tabs: readonly XULElement[];
     readonly selectedTab?: XULElement;
     floorpShowSplitPane?(tab: XULElement, wrapper: XULElement): void;
+    floorpRevealSplitWrapper?(wrapper: XULElement): void;
   };
   SessionStore?: { getCustomTabValue(tab: XULElement, key: string): string };
   FirefoxViewHandler?: { tab?: XULElement };
@@ -31,7 +32,10 @@ export function workspaceSplit(
 ) {
   const { document: doc, gBrowser: browser, SessionStore: store } = win;
   const wrapper = tab.splitview;
-  if (!browser?.floorpShowSplitPane || !store || !wrapper) return;
+  if (
+    !browser?.floorpShowSplitPane || !browser.floorpRevealSplitWrapper ||
+    !store || !wrapper
+  ) return;
   const selected = browser.selectedTab;
   const panes = Array.from(wrapper.tabs);
   if (
@@ -84,7 +88,7 @@ export function workspaceSplit(
         browser.floorpShowSplitPane?.(pane, wrapper);
         if (!authorized() || !current()) return false;
       }
-      wrapper.toggleAttribute("hidden", false);
+      browser.floorpRevealSplitWrapper?.(wrapper);
       return authorized() && current() && !wrapper.hidden;
     },
   };

@@ -5,6 +5,7 @@ import { assertEquals, assertStringIncludes } from "@std/assert";
 Deno.test("single-tab visibility is identical in source and extracted Runtime patches", async () => {
   const file = "single-tab-visibility.patch";
   const target = "browser/components/tabbrowser/Tabbrowser.sys.mjs";
+  const tab = "browser/components/tabbrowser/content/tab.mjs";
   const read = async (dir: string) =>
     (await Deno.readTextFile(dir + "/" + file)).replaceAll("\r\n", "\n");
   const source = await read(".github/patches/floorp-runtime/common");
@@ -16,7 +17,14 @@ Deno.test("single-tab visibility is identical in source and extracted Runtime pa
     2,
     "both operations require explicit opt-in",
   );
-  assertEquals(extracted, source.replaceAll(target, `moz-src/${target}`));
+  assertStringIncludes(source, `diff --git a/${tab} b/${tab}\n`);
+  assertEquals(
+    extracted,
+    source.replaceAll(target, `moz-src/${target}`).replaceAll(
+      tab,
+      "browser/chrome/browser/content/browser/tabbrowser/tab.mjs",
+    ),
+  );
 });
 
 Deno.test("split recovery reveals only the original unclaimed pane and stops at TabShow", async () => {
@@ -47,6 +55,13 @@ Deno.test("split recovery reveals only the original unclaimed pane and stops at 
     },
   });
   const browser = new Browser();
+  let invalidations = 0;
+  browser.tabContainer = {
+    _invalidateCachedVisibleTabs() {
+      invalidations++;
+    },
+    _updateCloseButtons() {},
+  };
   const doc = browser.document = {
     createEvent: () => ({
       type: "",
@@ -63,6 +78,10 @@ Deno.test("split recovery reveals only the original unclaimed pane and stops at 
     isConnected: true,
     tabs: [] as object[],
     hidden: true,
+    toggleAttribute(name: string, on: boolean) {
+      assertEquals(name, "hidden");
+      this.hidden = on;
+    },
   };
   const pane = () => ({
     ownerDocument: doc,
@@ -101,4 +120,24 @@ Deno.test("split recovery reveals only the original unclaimed pane and stops at 
   assertEquals(wrapper.hidden, true);
   assertEquals(claims.get(left), "new-owner");
   assertEquals(deleted.length, 0);
+  assertEquals(Reflect.get(wrapper, "floorpPendingReveal"), true);
+  browser.floorpRevealSplitWrapper(wrapper);
+  assertEquals(wrapper.hidden, true);
+  claims.clear();
+  browser.floorpRevealSplitWrapper(wrapper);
+  assertEquals(wrapper.hidden, true, "the other pane is still hidden");
+  browser.floorpShowSplitPane(right, wrapper);
+  assertEquals(claims.get(right), "new-owner");
+  browser.floorpRevealSplitWrapper(wrapper);
+  assertEquals(wrapper.hidden, true, "a new owner in the last notification");
+  assertEquals(invalidations, 0);
+  claims.clear();
+  browser.floorpRevealSplitWrapper(wrapper);
+  assertEquals(wrapper.hidden, false);
+  assertEquals(!!Reflect.get(wrapper, "floorpPendingReveal"), false);
+  assertEquals(
+    invalidations,
+    1,
+    "refresh tab numbering after both notifications",
+  );
 });

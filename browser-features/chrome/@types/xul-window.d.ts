@@ -45,6 +45,7 @@ interface GBrowser {
   removeTab(tab: XULElement, options?: { animate?: boolean }): void;
   readonly floorpSingleTabVisibility?: true;
   floorpShowSplitPane?(tab: XULElement, wrapper: XULElement): void;
+  floorpRevealSplitWrapper?(wrapper: XULElement): void;
   showTab(tab: XULElement, options?: { floorpSingleTab: true }): void;
   hideTab(
     tab: XULElement,

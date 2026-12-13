@@ -1,7 +1,7 @@
 diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/components/tabbrowser/Tabbrowser.sys.mjs
 --- a/browser/components/tabbrowser/Tabbrowser.sys.mjs
 +++ b/browser/components/tabbrowser/Tabbrowser.sys.mjs
-@@ -7865,5 +7865,49 @@ export class Tabbrowser {
+@@ -7865,5 +7865,85 @@ export class Tabbrowser {
 -  showTab(aTab) {
 +  // Older Runtimes ignore extra arguments to showTab and hideTab.
 +  get floorpSingleTabVisibility() {
@@ -44,7 +44,43 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
 +    ) {
 +      return;
 +    }
++    // Even a visible pane can belong to an unfinished hidden wrapper.
++    // Keep the whole pair out of keyboard navigation during TabShow.
++    if (aWrapper.hidden) {
++      aWrapper.floorpPendingReveal = true;
++    }
 +    this.#showTab(aTab, true);
++  }
++
++  floorpRevealSplitWrapper(aWrapper) {
++    if (
++      aWrapper?.localName !== "tab-split-view-wrapper" ||
++      !aWrapper.isConnected ||
++      aWrapper.ownerDocument !== this.document
++    ) {
++      return;
++    }
++    let tabs = aWrapper.tabs;
++    if (
++      tabs.length === 2 &&
++      tabs.every(
++        tab =>
++          !tab.hidden &&
++          !tab.pinned &&
++          this.#floorpCanChangeSingleTab(tab, aWrapper)
++      )
++    ) {
++      this.#showSplitWrapper(aWrapper);
++    }
++  }
++
++  #showSplitWrapper(aWrapper) {
++    aWrapper.toggleAttribute("hidden", false);
++    if (aWrapper.floorpPendingReveal) {
++      delete aWrapper.floorpPendingReveal;
++      this.tabContainer._invalidateCachedVisibleTabs();
++      this.tabContainer._updateCloseButtons();
++    }
 +  }
 +
 +  #showTab(aTab, singleTab) {
@@ -52,7 +88,7 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
        return;
      }
      aTab.removeAttribute("hidden");
-@@ -7877,4 +7921,8 @@ export class Tabbrowser {
+@@ -7877,4 +7957,8 @@ export class Tabbrowser {
      let event = this.document.createEvent("Events");
      event.initEvent("TabShow", true, false);
      aTab.dispatchEvent(event);
@@ -61,7 +97,14 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
 +      return;
 +    }
      lazy.SessionStore.deleteCustomTabValue(aTab, "hiddenBy");
-@@ -7895,6 +7943,10 @@ export class Tabbrowser {
+@@ -7889,5 +7973,5 @@ export class Tabbrowser {
+         }
+       }
+-      aTab.splitview.toggleAttribute("hidden", false);
++      this.#showSplitWrapper(aTab.splitview);
+     }
+   }
+@@ -7895,6 +7979,10 @@ export class Tabbrowser {
 -  hideTab(aTab, aSource) {
 +  hideTab(aTab, aSource, aOptions = undefined) {
 +    const singleTab = aOptions?.floorpSingleTab === true;
@@ -73,7 +116,7 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
        aTab.pinned ||
        aTab.selected ||
        aTab.closing ||
-@@ -7919,6 +7971,10 @@ export class Tabbrowser {
+@@ -7919,6 +8007,10 @@ export class Tabbrowser {
      let event = this.document.createEvent("Events");
      event.initEvent("TabHide", true, false);
      aTab.dispatchEvent(event);
@@ -84,3 +127,15 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
      if (aSource) {
        lazy.SessionStore.setCustomTabValue(aTab, "hiddenBy", aSource);
      }
+diff --git a/browser/components/tabbrowser/content/tab.mjs b/browser/components/tabbrowser/content/tab.mjs
+--- a/browser/components/tabbrowser/content/tab.mjs
++++ b/browser/components/tabbrowser/content/tab.mjs
+@@ -267,5 +267,8 @@
+     return (
+       this.isOpen &&
+       !this.hidden &&
++      // Core can reveal individual panes while their wrapper stays hidden.
++      // A numbered shortcut must not also activate a still-owned sibling.
++      !(this.parentElement?.floorpPendingReveal && this.parentElement.hidden) &&
+       (!this.group || this.group.isTabVisibleInGroup(this))
+     );
