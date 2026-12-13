@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: MPL-2.0
+
+import { assert, assertEquals, assertThrows } from "@std/assert";
+
+async function fixture() {
+  const cleanup = new DisposableStack();
+  const mock = (name: string, value: unknown) => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    cleanup.defer(() => {
+      if (previous) Object.defineProperty(globalThis, name, previous);
+      else Reflect.deleteProperty(globalThis, name);
+    });
+  };
+  mock("ChromeUtils", {
+    importESModule: () => ({
+      setTimeout,
+      clearTimeout,
+      PrivateBrowsingUtils: { isWindowPrivate: () => false },
+    }),
+  });
+  mock("Services", {
+    uuid: { generateUUID: () => crypto.randomUUID() },
+    scriptSecurityManager: { getSystemPrincipal: () => ({}) },
+  });
+  const { AppMenuRegistry } = await import(
+    new URL(
+      "../../browser-features/modules/modules/feature-host/AppMenuRegistry.sys.mts",
+      import.meta.url,
+    ).href
+  );
+  const opened: string[] = [];
+  const win = Object.assign(new EventTarget(), {
+    closed: false,
+    toolbar: { visible: true },
+    location: { href: "chrome://browser/content/browser.xhtml" },
+    document: {
+      documentElement: { getAttribute: () => "navigator:browser" },
+      getElementById: () => ({ getAttribute: () => "false" }),
+    },
+    gBrowser: { addTab: (url: string) => opened.push(url) },
+    PanelUI: { hide() {} },
+  });
+  const registry = new AppMenuRegistry();
+  const claim = registry.claimHost("hub-panel-menu", "test");
+  cleanup.defer(() => claim.release());
+  const publish = async (generation = 1) => {
+    const lease = registry.beginGeneration(
+      { featureId: claim.featureId, hostEpoch: claim.hostEpoch, generation },
+      () => {
+        throw new Error("unexpected menu failure");
+      },
+      () => true,
+    );
+    registry.stageDescriptor(lease, { command: "open-hub" });
+    const { signal } = new AbortController();
+    await registry.stageAndWait(lease, [win], signal);
+    await registry.publishAndWait(lease, [win], signal);
+    registry.prepareEnable(lease);
+    registry.enable(lease);
+    return lease;
+  };
+  const adapter = { render: () => "rendered", setEnabled() {}, remove() {} };
+  return {
+    registry,
+    win,
+    publish,
+    adapter,
+    opened,
+    [Symbol.dispose]: () => cleanup.dispose(),
+  };
+}
+
+Deno.test("revoking a menu consumes its delivery before remove can dispose the same adapter", async () => {
+  using t = await fixture();
+  const removed: string[] = [];
+  const connection = t.registry.registerAdapter(t.win, {
+    ...t.adapter,
+    remove(_request: unknown, reason: string) {
+      removed.push(reason);
+      connection.dispose();
+    },
+  });
+  const lease = await t.publish();
+  assertEquals(t.registry.revoke(lease, "replacement"), []);
+  assertEquals(t.registry.revoke(lease), []);
+  assertEquals(removed, ["replacement"]);
+  assertEquals(t.registry.diagnosticsForTests.connections, 0);
+  assertEquals(connection.invoke(lease.owner), false);
+});
+
+Deno.test("a reentrant menu registration keeps the only acknowledged connection", async () => {
+  using t = await fixture();
+  const { registry, win, adapter } = t;
+  const nested = { ...adapter, remove: () => removed++ };
+  let removed = 0;
+  let current: { invoke(owner: unknown): boolean; dispose(): void } | undefined;
+  const previous = registry.registerAdapter(win, {
+    ...adapter,
+    remove() {
+      current = registry.registerAdapter(win, nested);
+    },
+  });
+  const lease = await t.publish();
+  assertThrows(
+    () => registry.registerAdapter(win, adapter),
+    Error,
+    "replaced during cleanup",
+  );
+  assert(current);
+  assertEquals(registry.diagnosticsForTests.connections, 1);
+  assertEquals(registry.diagnosticsForTests.pendingAcknowledgements, 0);
+  assertEquals(previous.invoke(lease.owner), false);
+  assert(current.invoke(lease.owner));
+  assertEquals(t.opened, ["about:hub"]);
+  registry.revoke(lease);
+  current.dispose();
+  assertEquals(removed, 1);
+  assertEquals(registry.diagnosticsForTests.connections, 0);
+});
+
+Deno.test("closing a retired menu lease cannot disconnect the current generation", async () => {
+  using t = await fixture();
+  const { registry, win, adapter } = t;
+  const removed: number[] = [];
+  const connection = registry.registerAdapter(win, {
+    ...adapter,
+    remove(request: { owner: { generation: number } }) {
+      removed.push(request.owner.generation);
+    },
+  });
+  const first = await t.publish();
+  registry.revoke(first);
+  const second = await t.publish(2);
+  registry.closeWindow(first, win);
+  assertEquals(registry.diagnosticsForTests.connections, 1);
+  assertEquals(connection.invoke(first.owner), false);
+  assert(connection.invoke(second.owner));
+  assertEquals(t.opened, ["about:hub"]);
+  registry.closeWindow(second, win);
+  registry.revoke(second);
+  assertEquals(removed, [1, 2]);
+  assertEquals(registry.diagnosticsForTests.connections, 0);
+});
+
+Deno.test("a menu replaced while rendering cannot receive a stale fallback callback", async () => {
+  using t = await fixture();
+  const { registry, win, adapter } = t;
+  const seen: string[] = [];
+  const publishing = t.publish();
+  registry.registerAdapter(win, {
+    ...adapter,
+    render() {
+      registry.registerAdapter(win, {
+        ...adapter,
+        setFallback: () => seen.push("current"),
+      });
+      return "rendered";
+    },
+    setFallback: () => seen.push("replaced"),
+  });
+  const lease = await publishing;
+  assertEquals(seen, ["current"]);
+  registry.closeWindow(lease, win);
+});

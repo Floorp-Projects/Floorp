@@ -196,12 +196,13 @@ export class AppMenuRegistry {
       else owners.delete(owner);
     }
     if (previous === this.#fallbackReason) return;
-    for (const entry of this.#entries) this.#notifyFallback(entry.adapter);
+    for (const entry of [...this.#entries]) this.#notifyFallback(entry);
   }
 
-  #notifyFallback(adapter: AppMenuAdapter): void {
+  #notifyFallback(entry: AdapterEntry): void {
+    if (entry.disposed || this.#connections.get(entry.window) !== entry) return;
     try {
-      adapter.setFallback?.(this.#fallbackReason);
+      entry.adapter.setFallback?.(this.#fallbackReason);
     } catch (error) {
       console.error("[AppMenuRegistry] HUB fallback rendering failed", error);
     }
@@ -387,7 +388,7 @@ export class AppMenuRegistry {
       const entry = this.#connections.get(window);
       if (entry) {
         try {
-          entry.adapter.remove(this.#request(state, false), reason);
+          this.#removeDelivery(entry, lease, state, reason);
         } catch (error) {
           failures.push({ entry, window, error: asError(error) });
         }
@@ -423,6 +424,11 @@ export class AppMenuRegistry {
     }
     const previous = this.#connections.get(window);
     if (previous) previous.connection.dispose();
+    // remove() can synchronously install a replacement. Never overwrite its
+    // connection or hand that connection to a different adapter.
+    if (this.#connections.has(window)) {
+      throw new Error("app-menu adapter replaced during cleanup");
+    }
     const entry = {} as AdapterEntry;
     const connection: AppMenuAdapterConnection = Object.freeze({
       id: Services.uuid.generateUUID().toString(),
@@ -455,7 +461,7 @@ export class AppMenuRegistry {
         this.#deliver(entry, lease);
       }
     }
-    this.#notifyFallback(adapter);
+    this.#notifyFallback(entry);
     return connection;
   }
 
@@ -494,14 +500,18 @@ export class AppMenuRegistry {
     const entry = this.#connections.get(window);
     const targetLease = lease ?? entry?.deliveredLease ?? null;
     const state = targetLease ? this.#leases.get(targetLease) : null;
+    if (
+      lease && (!state ||
+        (entry?.deliveredLease && entry.deliveredLease !== lease))
+    ) return;
     const errors: Error[] = [];
     if (entry) {
       entry.disposed = true;
       this.#connections.delete(window);
       this.#entries.delete(entry);
-      if (state?.descriptor) {
+      if (state && targetLease) {
         try {
-          entry.adapter.remove(this.#request(state, false), "remove");
+          this.#removeDelivery(entry, targetLease, state, "remove");
         } catch (error) {
           errors.push(asError(error));
         }
@@ -939,29 +949,43 @@ export class AppMenuRegistry {
     return true;
   }
 
+  #removeDelivery(
+    entry: AdapterEntry,
+    lease: AppMenuGenerationLease,
+    state: LeaseState,
+    reason: AppMenuRemovalReason,
+  ): void {
+    if (entry.deliveredLease !== lease) return;
+    // Consume the delivery before calling adapter code. A synchronous
+    // disconnect or window close must not remove the same view twice.
+    entry.deliveredLease = null;
+    entry.deliveredOwner = null;
+    entry.adapter.remove(this.#request(state, false), reason);
+  }
+
   #disconnect(entry: AdapterEntry): void {
     if (entry.disposed) return;
     entry.disposed = true;
     const current = this.#connections.get(entry.window) === entry;
-    const lease = entry.deliveredLease ?? this.#leaseForWindow(entry.window);
+    const lease = entry.deliveredLease;
     const state = lease ? this.#leases.get(lease) : null;
     const errors: Error[] = [];
     if (current) this.#connections.delete(entry.window);
     this.#entries.delete(entry);
-    if (state) {
-      state.acknowledgements.delete(entry.window);
-      if (state.descriptor) {
-        try {
-          entry.adapter.remove(this.#request(state, false), "remove");
-        } catch (error) {
-          errors.push(asError(error));
-        }
+    if (state && lease) {
+      if (state.acknowledgements.get(entry.window) === entry.connection) {
+        state.acknowledgements.delete(entry.window);
+      }
+      try {
+        this.#removeDelivery(entry, lease, state, "remove");
+      } catch (error) {
+        errors.push(asError(error));
       }
       if (errors.length && !state.failure) {
         try {
           this.#recordFailure(
             state,
-            lease!,
+            lease,
             entry.window,
             entry.connection.id,
             errors[0],
@@ -970,10 +994,10 @@ export class AppMenuRegistry {
           errors.push(asError(error));
         }
       } else if (
-        current && this.#active === lease && state.published &&
-        !state.revoked
+        current && !this.#connections.has(entry.window) &&
+        this.#active === lease && state.published && !state.revoked
       ) {
-        this.#startLateReadinessWait(lease!, entry.window, entry.connection.id);
+        this.#startLateReadinessWait(lease, entry.window, entry.connection.id);
       }
     }
     if (errors.length) {
