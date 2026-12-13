@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { featureRecovery } from "../FeatureRecovery.sys.mts";
+import { decodeBrokerRequest } from "./BrokerRequest.ts";
 import { M0_FIXTURES } from "./M0Fixtures.sys.mts";
 import { HUB_FIXTURES } from "./HubFixtures.sys.mts";
 import { HUB_PANEL_MENU_DEFINITION as hubPanelMenuDefinition } from "../../../packages/hub-panel-menu/catalog.ts";
@@ -4170,19 +4171,7 @@ export class M0FeatureHost {
     ) {
       throw new Error("stale generation");
     }
-    if (new TextEncoder().encode(json).byteLength > 8_192) {
-      throw new Error("broker request too large");
-    }
-    let value: unknown;
-    try {
-      value = JSON.parse(json);
-    } catch {
-      throw new Error("invalid broker JSON");
-    }
-    if (typeof value !== "object" || value === null) {
-      throw new Error("invalid broker request");
-    }
-    const request = value as Record<string, unknown>;
+    const request = decodeBrokerRequest(json);
     const featureId = this.#definition.featureId;
     const placementCapability = PLACEMENT_CAPABILITIES.get(featureId);
     if (placementCapability && request.type === `${featureId}.register`) {
