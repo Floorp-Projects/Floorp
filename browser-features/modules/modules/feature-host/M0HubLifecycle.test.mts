@@ -139,7 +139,9 @@ class LifecycleConnection implements HubClientConnection {
     return this.closed;
   }
   sendSnapshot(json: string): void {
+    const first = this.#lastSnapshot === null;
     this.#lastSnapshot = json;
+    if (first) this.discovery?.onFirstSnapshot?.(this.windowId);
     if (!this.discovery?.acknowledge) return;
     this.acknowledgeLatest();
   }
@@ -202,6 +204,7 @@ class LifecycleDocument implements HubLiveDocument {
 class LifecycleDiscovery implements HubClientDiscoveryAdapter {
   registry: InstanceType<RegistryModule["HubRegistry"]> | null = null;
   acknowledge = true;
+  onFirstSnapshot?: (windowId: string) => void;
   failNextDiscovery = false;
   readonly #connections = new Map<string, LifecycleConnection>();
 
@@ -236,11 +239,21 @@ async function waitForCondition(
   condition: () => boolean,
   label: string,
   timeoutMs = 5_000,
+  wake?: { notify?: () => void },
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!condition()) {
     if (Date.now() >= deadline) throw new Error(`${label} timed out`);
-    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 10);
+      if (wake) {
+        wake.notify = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      }
+    });
+    if (wake) delete wake.notify;
   }
 }
 
@@ -1497,6 +1510,62 @@ function openTestBrowserWindow(
   ) as Window;
 }
 
+// Observe only the owned windows. Keep the Gecko flag and the host checks
+// separate so that a timeout identifies which side has made progress.
+async function measureWindowStartup(
+  windows: Window[],
+  session: M0TestHostHandle,
+  condition: () => boolean,
+  label: string,
+): Promise<void> {
+  const start = Date.now();
+  const elapsed = () => Date.now() - start;
+  const topic = "browser-delayed-startup-finished";
+  const probes = windows.map((win) => {
+    const times: Record<string, number> = {};
+    const onLoad = () => times.loadMs = elapsed();
+    const onPaint = () => times.paintMs = elapsed();
+    const observer: nsIObserver = {
+      observe(subject) {
+        if (subject === win) times.notifiedMs ??= elapsed();
+      },
+    };
+    win.addEventListener("load", onLoad, { once: true });
+    win.addEventListener("MozAfterPaint", onPaint, { once: true });
+    Services.obs.addObserver(observer, topic);
+    return {
+      read: () => ({
+        ...times,
+        closed: win.closed,
+        readyState: win.closed ? null : win.document?.readyState,
+        delayedStartupFinished: (win as Window & {
+          gBrowserInit?: { delayedStartupFinished?: boolean };
+        }).gBrowserInit?.delayedStartupFinished === true,
+        tracked: session.host.windowIdForTests(win) !== null,
+      }),
+      dispose() {
+        Services.obs.removeObserver(observer, topic);
+        win.removeEventListener("load", onLoad);
+        win.removeEventListener("MozAfterPaint", onPaint);
+      },
+    };
+  });
+  const report = () =>
+    JSON.stringify({
+      elapsedMs: elapsed(),
+      windows: probes.map((probe) => probe.read()),
+      host: session.host.windowLifecycleDiagnosticsForTests,
+    });
+  try {
+    await waitForCondition(condition, label, 5_000 - elapsed());
+    console.info(`[M0HubLifecycle] ${label} ${report()}`);
+  } catch (error) {
+    throw new Error(`${String(error)}; startup=${report()}`, { cause: error });
+  } finally {
+    for (const probe of probes) probe.dispose();
+  }
+}
+
 async function testConcurrentAdmissionWaitsAbortOnShutdown(): Promise<void> {
   let session: M0TestHostHandle | null = null;
   const windows: Window[] = [];
@@ -1515,7 +1584,9 @@ async function testConcurrentAdmissionWaitsAbortOnShutdown(): Promise<void> {
     const initialWindowIds = new Set(session.host.windowIdsForTests);
     discovery.acknowledge = false;
     windows.push(openTestBrowserWindow(), openTestBrowserWindow());
-    await waitForCondition(
+    await measureWindowStartup(
+      windows,
+      session,
       () =>
         windows.every((item) =>
           (item as Window & {
@@ -1597,7 +1668,9 @@ async function testFailedUpdatePreparationPreservesPendingWindowReadiness(): Pro
     const admissionWindow = openTestBrowserWindow();
     addedWindow = admissionWindow;
     const activeSession = session;
-    await waitForCondition(
+    await measureWindowStartup(
+      [admissionWindow],
+      session,
       () =>
         (admissionWindow as Window & {
             gBrowserInit?: { delayedStartupFinished?: boolean };
@@ -1697,6 +1770,7 @@ async function testFailedDisablePreparationRetainsTimedOutReadiness(): Promise<
   let session: M0TestHostHandle | null = null;
   let addedWindow: Window | null = null;
   const discovery = new LifecycleDiscovery();
+  const timings: Record<string, number> = {};
   try {
     const opened = await openHost(discovery, {
       hubPublicationTimeoutMsForTests: 250,
@@ -1713,6 +1787,18 @@ async function testFailedDisablePreparationRetainsTimedOutReadiness(): Promise<
     const registryBaseline = opened.registry.diagnosticsForTests;
     const initialClients = registryBaseline.clients;
     discovery.acknowledge = false;
+    // The first delivery can occur during either wait. Recheck the very
+    // same predicates immediately after that stack has registered the ACK
+    // waiter. The normal polling deadlines and the 250 ms ACK timer remain.
+    const start = Date.now();
+    const wake: { notify?: () => void } = {};
+    let firstWindowId: string | null = null;
+    discovery.onFirstSnapshot = (id) => {
+      if (initialWindowIds.has(id) || firstWindowId !== null) return;
+      firstWindowId = id;
+      timings.firstSendMs = Date.now() - start;
+      wake.notify?.();
+    };
     const admissionWindow = openTestBrowserWindow();
     addedWindow = admissionWindow;
     const activeSession = session;
@@ -1723,6 +1809,8 @@ async function testFailedDisablePreparationRetainsTimedOutReadiness(): Promise<
           }).gBrowserInit?.delayedStartupFinished === true &&
         activeSession.host.windowIdForTests(admissionWindow) !== null,
       "new disable-admission window startup",
+      5_000,
+      wake,
     );
     const windowId = activeSession.host.windowIdForTests(admissionWindow);
     if (windowId === null || initialWindowIds.has(windowId)) {
@@ -1741,6 +1829,8 @@ async function testFailedDisablePreparationRetainsTimedOutReadiness(): Promise<
           opened.registry.diagnosticsForTests.pendingAcknowledgements === 1 &&
           opened.registry.diagnosticsForTests.clients === initialClients + 1,
         "new disable-admission readiness wait",
+        5_000,
+        wake,
       );
     } catch (error) {
       throw new Error(
@@ -1749,13 +1839,21 @@ async function testFailedDisablePreparationRetainsTimedOutReadiness(): Promise<
         }; registry=${JSON.stringify(opened.registry.diagnosticsForTests)}`,
       );
     }
+    timings.readyMs = Date.now() - start;
+    assertEquals<string | null>(
+      firstWindowId,
+      windowId,
+      "first snapshot was delivered to the new window",
+    );
     session.failNextWriteForTests("before_replace");
     const failed = await session.host.disable(
       "hub-disable-before-replace",
       session.host.diagnostics.stateRevision,
     );
     assertEquals(failed.status, "storage_failed");
+    timings.disableMs = Date.now() - start;
     const record = await journal(session);
+    timings.journalMs = Date.now() - start;
     assertEquals(record.desiredEnabled, true);
     assertEquals(record.selectedVersion, "hub-v1");
     assertEquals(record.blockedReason, null);
@@ -1812,7 +1910,15 @@ async function testFailedDisablePreparationRetainsTimedOutReadiness(): Promise<
       0,
     );
     assertEquals(opened.registry.diagnosticsForTests.pendingTimers, 0);
+    console.info(
+      `[M0HubLifecycle] disable admission ${JSON.stringify(timings)}`,
+    );
+  } catch (error) {
+    throw new Error(`${String(error)}; disable=${JSON.stringify(timings)}`, {
+      cause: error,
+    });
   } finally {
+    delete discovery.onFirstSnapshot;
     try {
       if (addedWindow && !addedWindow.closed) addedWindow.close();
     } finally {
