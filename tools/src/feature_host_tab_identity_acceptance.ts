@@ -221,11 +221,82 @@ const until = async (predicate, label) => {
         signal:control.signal,now:()=>w.performance.now(),lookup});
     const control = new b.AbortController();
     const other = await enter(b,"qa-visibility-a",control);
-    const otherView = other.observe();
-    const target = tabs(a).find(t=>!t.selected && !t.hidden && !t.pinned);
+    const moving = tabs(a).find(t=>!t.selected && !t.hidden && !t.pinned &&
+      t.linkedPanel && !t.hasAttribute("pending") && ["a0","a1"].includes(label(t)));
+    const target = tabs(a).find(t=>t!==moving && !t.selected && !t.hidden && !t.pinned);
     check(target && !target.hasAttribute("floorpWorkspaceId"), "unclaimed ordinary visibility fixture");
     target.setAttribute("floorpWorkspaceId",nonce);
     try {
+      // UV-03/05. Gecko adopts into a new tab element. The existing custom
+      // values must follow the move before Core reconciles either window.
+      // Only the stationary control tab above has a test membership.
+      const moves = new a.AbortController();
+      try {
+        const home = await enter(a,"qa-visibility-a",moves);
+        check(moving && lookup(moving) && normal.every(w=>typeof w.gBrowser.adoptTab==="function"),
+          "loaded background tab and native cross-window adoption");
+        const id = lookup(moving);
+        const annotation = label(moving);
+        const originalIndex = tabs(a).indexOf(moving);
+        const initial = JSON.stringify(snapshot());
+        const move = async (old,from,to,tabIndex)=>{
+          const direction = rank(from)+" to "+rank(to);
+          const adopted = to.gBrowser.adoptTab(old,{tabIndex,selectTab:false});
+          check(adopted && adopted!==old && tabs(to)[tabIndex]===adopted &&
+            !tabs(from).includes(old),direction+" native move replaces the tab element");
+          await until(async ()=>{
+            await TabStateFlusher.flushWindow(to);
+            return !old.isConnected && recorded(adopted)===samePage;
+          },direction+" moved tab and history");
+          check(raw(adopted)==="v1:"+id && label(adopted)===annotation &&
+            lookup(old)===null && lookup(adopted)===null,
+            direction+" Gecko moved ID and annotation without transferring the live handle");
+          const state = JSON.stringify(snapshot());
+          reconcile(normal);
+          check(lookup(adopted)===id && lookup(old)===null &&
+            all().filter(t=>lookup(t)===id).length===1 && JSON.stringify(snapshot())===state,
+            direction+" Core binds exactly one new live handle without rewriting metadata");
+          return adopted;
+        };
+        const rejectHide = (session,view,ref,expected,phase)=>{
+          let error;
+          try { session.apply(view.cursor,[ref]); } catch(e) { error=e.message; }
+          check(error===expected && all().every(t=>!t.hidden),phase+" refuses hide: "+expected);
+        };
+        const start = home.observe();
+        const destination = other.observe();
+        const oldRef = start.tabs[originalIndex].ref;
+        const witness = start.tabs[tabs(a).indexOf(target)];
+        check(start.tabs[originalIndex].persistentId===id && witness.mutable &&
+          !witness.selected && !witness.hidden && witness.membership===nonce,
+          "source observation includes a separate hideable control tab");
+        const away = await move(moving,a,b,tabs(b).length);
+        check(home.changes(start.cursor).some(e=>e.event==="TabClose") &&
+          other.changes(destination.cursor).some(e=>e.event==="TabOpen"),
+          "adoption invalidates topology in both windows");
+        rejectHide(home,start,oldRef,"STALE","moved tab in the source window");
+        rejectHide(home,start,witness.ref,"STALE","after moving a sibling");
+        const arrived = other.observe();
+        const awayRow = arrived.tabs[tabs(b).indexOf(away)];
+        check(awayRow.persistentId===id && awayRow.ref!==oldRef,
+          "destination observes the same identity through a fresh reference");
+        rejectHide(other,start,awayRow.ref,"RESYNC_REQUIRED","source cursor at destination");
+        rejectHide(other,arrived,oldRef,"DENIED","source handle at destination");
+
+        const back = await move(away,b,a,originalIndex);
+        check(back!==moving && JSON.stringify(snapshot())===initial,
+          "round trip restores original order, selection, identities and annotations");
+        rejectHide(other,arrived,awayRow.ref,"STALE","after leaving the destination");
+        rejectHide(home,start,witness.ref,"STALE","after restoring identical tab order");
+        const returned = home.observe();
+        const row = returned.tabs[originalIndex];
+        check(row.persistentId===id && row.ref!==oldRef && row.ref!==awayRow.ref,
+          "returned tab receives a third window-local reference");
+        rejectHide(home,returned,oldRef,"DENIED","pre-move handle in the original window");
+        rejectHide(home,returned,awayRow.ref,"DENIED","destination handle in the original window");
+      } finally { moves.abort(); }
+
+      const otherView = other.observe();
       for (const order of [["a","b"],["b","a"]]) {
         const owners = order.map(role=>"qa-visibility-"+role);
         const requests = new a.AbortController();
