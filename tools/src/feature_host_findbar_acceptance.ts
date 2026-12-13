@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Linux, test assembly only. No Vite server or external Feature runtime.
-// deno run -A tools/src/feature_host_findbar_acceptance.ts
+// deno run -A tools/src/feature_host_findbar_acceptance.ts [--cycles=2..32]
+// Cycles count synthetic update/rollback pairs. Default 2. Every second
+// cycle also releases an old window reply after replacement.
 // External desktop only: add --isolate-back --manual-input. Use a physical
 // mouse for the eight prompted selections. Do not enter any other input.
 import { assert, assertEquals, assertRejects } from "@std/assert";
@@ -25,12 +27,103 @@ import {
   writePrivateProfile,
 } from "./hotfix_process_recovery.ts";
 
+export function findbarPlan(args: readonly string[]) {
+  const options = args.filter((arg) => arg.startsWith("--cycles"));
+  const count = options.length
+    ? Number(options[0].slice("--cycles=".length))
+    : 2;
+  assert(
+    options.length <= 1 &&
+      (!options.length || options[0] === "--cycles=" + count) &&
+      Number.isInteger(count) && count >= 2 && count <= 32,
+    "Expected at most one --cycles=N, with an integer from 2 through 32",
+  );
+  return {
+    cycles: Array.from({ length: count }, (_, i) => ({
+      suffix: i === 0 ? "" : i === 1 ? " repeat" : " " + (i + 1),
+      lateReply: i % 2 === 1,
+    })),
+    // Only the exercise command grows. Keep all per-operation deadlines.
+    extraTimeMs: (count - 2) * 15_000,
+  };
+}
+
+function distribution(values: number[]) {
+  assert(values.length && values.every((n) => Number.isFinite(n) && n >= 0));
+  const sorted = values.toSorted((a, b) => a - b);
+  const percentile = (p: number) => sorted[Math.ceil(sorted.length * p) - 1];
+  return {
+    first: values[0],
+    last: values.at(-1),
+    p50: percentile(0.5),
+    p95: percentile(0.95),
+    max: sorted[sorted.length - 1],
+  };
+}
+
+export function findbarCycleEvidence(
+  plan: ReturnType<typeof findbarPlan>,
+  children: unknown,
+  durations: unknown,
+  manual: boolean,
+) {
+  const steps = [
+    "startup",
+    "enable",
+    ...plan.cycles.flatMap((
+      { suffix },
+    ) => ["update" + suffix, "rollback" + suffix]),
+  ];
+  // The eight operator prompts exercise four more generations separately.
+  assert(
+    Array.isArray(children) &&
+      children.length === steps.length + (manual ? 4 : 0),
+  );
+  if (manual) {
+    assertEquals(children.slice(steps.length).map((row) => row.step), [
+      "manual update 1",
+      "manual rollback 1",
+      "manual update 2",
+      "manual rollback 2",
+    ]);
+  }
+  assert(Array.isArray(durations) && durations.length === plan.cycles.length);
+  const rows = children.slice(0, steps.length);
+  for (const [i, row] of rows.entries()) {
+    assertEquals(row.step, steps[i]);
+    assert(Number.isSafeInteger(row.memoryBytes) && row.memoryBytes > 0);
+    assert(
+      Number.isSafeInteger(row.parentMemoryBytes) && row.parentMemoryBytes > 0,
+    );
+    assert(
+      row.memoryBytes <= rows[0].memoryBytes + smokeLimits.childGrowthBytes,
+    );
+    assert(
+      row.tabSwitchMs <= smokeLimits.tabSwitchMs &&
+        row.healthMs <= smokeLimits.healthMs,
+    );
+  }
+  return {
+    provenance: "programmatic tab selection to next main-thread turn",
+    hardwareVerified: false,
+    cycles: plan.cycles.length,
+    generations: rows.length,
+    cycleMs: distribution(durations),
+    healthMs: distribution(rows.map((r) => r.healthMs)),
+    tabSwitchMs: distribution(rows.map((r) => r.tabSwitchMs)),
+    // Snapshots from Gecko, including the same parent across replacements.
+    parentMemoryBytes: distribution(rows.map((r) => r.parentMemoryBytes)),
+    childMemoryBytes: distribution(rows.map((r) => r.memoryBytes)),
+  };
+}
+
 const observe = (interactive: boolean) =>
   String.raw`
-const { pid, profile, nonce, buildID2, boot, prelaunch, isolateBack, manualInput } = arguments[0];
+const { pid, profile, nonce, buildID2, boot, prelaunch, isolateBack, manualInput, cycles } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 const children = [];
+const cycleMs = [];
 const counts = [];
 const samples = [];
 // Smoke limits for this synthetic Linux test only, never release thresholds.
@@ -125,7 +218,10 @@ async function rejected(operation) {
     check(procs.length===1 && procs[0].canSend,step+" has exactly one live Findbar child");
     const proc = procs[0];
     const child = {step,pid:proc.osPid,childID:proc.childID,version};
-    const row = await summary(child);
+    const info = await ChromeUtils.requestProcInfo();
+    const row = info.children.find(p=>p.pid===child.pid);
+    check(info.pid===pid && info.memory>0,step+" same parent with process memory sample");
+    child.parentMemoryBytes = info.memory;
     check(child.pid>0 && child.pid!==pid && child.childID>0 && row?.childID===child.childID &&
       row.type==="webIsolated" && "webIsolated="+row.origin===proc.remoteType && row.windows.length===0 &&
       !children.some(c=>c.pid===child.pid || c.childID===child.childID),step+" isolated new process without tabs");
@@ -316,8 +412,9 @@ async function rejected(operation) {
     let target = await active("enable","v1");
     resources("enable",1);
     privateExcluded("enable");
-    for (const suffix of [""," repeat"]) {
-      if (suffix) await updateWithLateReply(target);
+    for (const {suffix,lateReply} of cycles) {
+      const started = ChromeUtils.now();
+      if (lateReply) await updateWithLateReply(target);
       else await change("update","v2");
       await gone(target);
       const updated = await active("update"+suffix,"v2");
@@ -328,6 +425,7 @@ async function rejected(operation) {
       target = await active("rollback"+suffix,"v1");
       privateExcluded("rollback"+suffix);
       await closeSecond("rollback"+suffix,target);
+      cycleMs.push(ChromeUtils.now()-started);
     }
     pb.close();
     await until(()=>pb.closed,"private window close");
@@ -396,12 +494,13 @@ async function rejected(operation) {
     release();
     releaseBack();
   }
-})().then(result=>finish({checks,children,counts,smokeLimits,samples,...result}),
-          error=>finish({checks,children,counts,error:String(error)}));
+})().then(result=>finish({checks,children,cycleMs,counts,smokeLimits,samples,...result}),
+          error=>finish({checks,children,cycleMs,counts,error:String(error)}));
 `;
 
 async function run() {
   assertProcessRecoveryPlatform(Deno.build.os);
+  const plan = findbarPlan(Deno.args);
   const isolateBack = Deno.args.includes("--isolate-back");
   const prelaunch = Deno.args.includes("--prelaunch");
   const manual = Deno.args.includes("--manual-input");
@@ -501,9 +600,10 @@ user_pref("browser.tabs.warnOnClose",false);
             { createNew: true, mode: 0o600 },
           );
         }
-        const operatorTime = manualInput ? operatorBudgetMs : 0;
+        const scriptMs = 45000 + (manualInput ? operatorBudgetMs : 0) +
+          (boot === "exercise" ? plan.extraTimeMs : 0);
         await launch.client.send("WebDriver:SetTimeouts", {
-          script: 45000 + operatorTime,
+          script: scriptMs,
         });
         let finished = false;
         const request = launch.client.sendWithTimeout(
@@ -519,9 +619,10 @@ user_pref("browser.tabs.warnOnClose",false);
               prelaunch,
               isolateBack,
               manualInput,
+              cycles: plan.cycles,
             }],
           },
-          50000 + operatorTime,
+          scriptMs + 5000,
         ).finally(() => {
           finished = true;
         });
@@ -553,7 +654,7 @@ user_pref("browser.tabs.warnOnClose",false);
         const { samples, ...result } = value;
         if (manualInput) manualSamples = samples;
         if (manual && result.error) result.error = "manual QA check failed";
-        trace.scenarios.push({
+        const scenario: Record<string, unknown> = {
           boot,
           pid,
           buildID2,
@@ -561,10 +662,18 @@ user_pref("browser.tabs.warnOnClose",false);
           mode: "test",
           prelaunch,
           isolateBack,
+          requestedCycles: plan.cycles.length,
           ...result,
-        });
+        };
+        trace.scenarios.push(scenario);
         assert(!value.error, value.error);
         if (boot === "exercise") {
+          scenario.synthetic = findbarCycleEvidence(
+            plan,
+            value.children,
+            value.cycleMs,
+            manualInput,
+          );
           const { stalledPid } = value;
           assert(
             launch.ownership.members.has(stalledPid),
