@@ -519,6 +519,111 @@ Deno.test(
   },
 );
 
+Deno.test("M3c saturated disable passes only package work after the last transaction", async () => {
+  const queue = new M3cSerialQueue(4);
+  const order: string[] = [];
+  const add = (id: string, kind: "package" | "transaction" | "disable") =>
+    queue.schedule(() => () => Promise.resolve(order.push(id)), kind);
+  const tasks = [
+    add("stage", "package"),
+    add("prior", "transaction"),
+    add("staging", "package"),
+    add("download", "package"),
+    add("stop", "disable"),
+  ];
+  const results = Promise.allSettled(tasks);
+  assert(queue.pendingCount === 5, "stop must have an independent slot");
+  await assertRejectsWithMessage(
+    queue.schedule(() => {
+      throw new Error("overflow inspected");
+    }, "disable"),
+    "busy",
+  );
+  assert(
+    (await results).every((item) => item.status === "fulfilled"),
+    "all accepted work completed",
+  );
+  assert(
+    order.join(",") === "stage,prior,stop,staging,download",
+    "transaction order or stop priority",
+  );
+});
+
+Deno.test("M3c reserved stop waits for the active package and drains before close", async () => {
+  const queue = new M3cSerialQueue(2);
+  const started = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  const order: string[] = [];
+  const active = queue.schedule(() => async () => {
+    started.resolve();
+    await gate.promise;
+    order.push("active");
+  }, "package");
+  await started.promise;
+  const stage = queue.schedule(
+    () => () => Promise.resolve(order.push("stage")),
+    "package",
+  );
+  const stop = queue.schedule(
+    () => () => Promise.resolve(order.push("stop")),
+    "disable",
+  );
+  const close = queue.close(() => {
+    order.push("close");
+    return Promise.resolve();
+  });
+  await assertRejectsWithMessage(
+    queue.schedule(() => {
+      throw new Error("late stop inspected");
+    }, "disable"),
+    "facade-closed",
+  );
+  assert(order.length === 0, "stop interrupted the active writer");
+  gate.resolve();
+  await Promise.all([active, stage, stop, close]);
+  assert(order.join(",") === "active,stop,stage,close", "drain order");
+  assert(queue.pendingCount === 0, "no pending stop after close");
+});
+
+Deno.test("M3c a reentrant stop cannot overtake the preparation that called it", async () => {
+  const queue = new M3cSerialQueue(1);
+  const order: string[] = [];
+  let nested: Promise<number> | undefined;
+  const active = queue.schedule(() => {
+    nested = queue.schedule(
+      () => () => Promise.resolve(order.push("stop")),
+      "disable",
+    );
+    return () => Promise.resolve(order.push("outer"));
+  }, "package");
+  assert(nested !== undefined, "nested stop scheduled");
+  await Promise.all([active, nested]);
+  assert(order.join(",") === "outer,stop", "outer reservation lost");
+});
+
+Deno.test("M3c a failed reserved stop holds its slot while the predecessor runs", async () => {
+  const queue = new M3cSerialQueue(1);
+  const gate = Promise.withResolvers<void>();
+  const active = queue.schedule(() => () => gate.promise);
+  const failed = queue.schedule(() => {
+    throw new Error("invalid stop");
+  }, "disable");
+  const rejected = assertRejectsWithMessage(failed, "invalid stop");
+  await assertRejectsWithMessage(
+    queue.schedule(() => {
+      throw new Error("extra stop inspected");
+    }, "disable"),
+    "busy",
+  );
+  assert(
+    queue.pendingCount === 2,
+    "failed preparation released capacity too early",
+  );
+  gate.resolve();
+  await Promise.all([active, rejected]);
+  assert(Number(queue.pendingCount) === 0, "failed stop did not drain");
+});
+
 Deno.test("M3c FIFO runs failed preparation and preserves its rejection", async () => {
   const queue = new M3cSerialQueue();
   const expected = new Error("preparation failure");

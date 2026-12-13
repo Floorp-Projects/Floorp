@@ -20,6 +20,7 @@ import {
   FeaturePackageDownloadError,
 } from "./package/FeaturePackageDownloader.sys.mts";
 import { M3cSerialQueue } from "./M3cSerialQueue.ts";
+import type { M3cQueueKind } from "./M3cSerialQueue.types.ts";
 import { M3cSignedJournalStore } from "./M3cSignedJournalStore.sys.mts";
 import { isHubIdentifier } from "./HubPageDescriptorValidation.ts";
 import {
@@ -550,6 +551,7 @@ function createFacade(
     token ? catalog.get(token) : null;
   function schedule<T>(
     prepare: () => () => Promise<T>,
+    kind: M3cQueueKind = "transaction",
   ): Promise<T> {
     return queue.schedule(() => {
       const operation = prepare();
@@ -560,7 +562,7 @@ function createFacade(
           syncPresentation();
         }
       };
-    }).catch((error: unknown) => {
+    }, kind).catch((error: unknown) => {
       throw error instanceof FeaturePackageDownloadError
         ? error
         : safeError(error);
@@ -600,7 +602,7 @@ function createFacade(
       return schedule(() => {
         const snapshot = snapshotFeaturePackageBytes(bytes);
         return () => stageVerifiedCandidate(snapshot);
-      });
+      }, "package");
     },
     acquireFromTestDistribution(origin, distributionPublicKey) {
       return schedule(() => async () => {
@@ -631,7 +633,7 @@ function createFacade(
           throw error;
         }
         return await stageVerifiedCandidate(bytes, acquisitions.signal);
-      });
+      }, "package");
     },
     install(txId, expectedRevision, packageSha256) {
       return schedule(() => {
@@ -682,7 +684,7 @@ function createFacade(
         const id = assertString(txId, "invalid-transaction-id");
         const revision = assertRevision(expectedRevision);
         return async () => detached(await engine.disable(id, revision));
-      });
+      }, "disable");
     },
     rollback(txId, expectedRevision) {
       return schedule(() => {
