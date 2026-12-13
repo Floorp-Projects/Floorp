@@ -670,15 +670,21 @@ function createFacade(
   function syncPresentation(): void {
     if (!presentation) return;
     const state = engine.signedStateForTests();
-    const lastOutcome = engine.diagnostics.lastOutcome;
+    const { lastOutcome, recentOutcomes, pending } = engine.diagnostics;
+    // A successful inactive update or rollback replaces lastOutcome without
+    // changing the user's stop. Allow the first-install fallback only while
+    // the bounded journal still proves that no stop superseded the install.
+    const intent = [...recentOutcomes, lastOutcome].findLast((outcome) =>
+      outcome?.request.op === "disable" ||
+      (outcome?.request.op === "install" && outcome.status === "succeeded")
+    );
+    const keepStopped = !state.desiredEnabled &&
+      state.selectedVersion !== null &&
+      (pending?.op === "disable" || intent?.request.op !== "install");
     presentation.sync({
       healthy: state.desiredEnabled && state.selectedHealth === "verified" &&
         !state.blocked,
-      // Preserve a successful user stop across rejected downloads and
-      // preflight failures. A first install has no such user decision.
-      explicitlyDisabled: !state.desiredEnabled &&
-        lastOutcome?.request.op === "disable" &&
-        lastOutcome.status === "succeeded",
+      keepStopped,
       recoveryUnavailable: state.blocked || (!state.desiredEnabled &&
         lastOutcome?.request.op === "enable" &&
         lastOutcome.status === "failed_restored"),

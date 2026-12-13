@@ -181,6 +181,99 @@ async function testRejectedAndCorruptPackageKeepTheBuiltInCommand() {
       "succeeded",
       "only an accepted enable restores the command",
     );
+
+    const current = () => {
+      const value = host.diagnostics().revision;
+      assert(typeof value === "number", "numeric revision");
+      return value;
+    };
+    assertEquals(
+      (await host.disable("stop-before-update", current())).status,
+      "succeeded",
+      "stop before update",
+    );
+    const beforeUpdate = hostModule.m0PayloadEvaluationsForTests();
+    const broken = await signFeaturePackage(
+      {
+        featureId,
+        version: "v2",
+        releaseSequence: 2,
+        compatibility: {
+          hostSchema: 2,
+          hostBuildId: "m0-schema-2",
+          runtimeBuildIds: [Services.appinfo.appBuildID],
+          capabilities: ["app-menu"],
+        },
+      },
+      `globalThis.__floorpM0 = {
+    activate(_context, request) {
+      request(JSON.stringify({type: "app-menu.register", descriptor: {command: "open-hub"}}));
+    },
+    attachWindow() {}, health() { throw new Error("failed health"); }, deactivate() {},
+  };`,
+      authority.keyId,
+      authority.keyPair.privateKey,
+    );
+    const staged = await host.stage(broken);
+    assertEquals(
+      (await host.update("inactive-update", current(), staged.packageSha256))
+        .status,
+      "succeeded",
+      "update inactive HUB",
+    );
+    await host.close();
+    host = await signedModule.reopenSignedFeatureHostForTests(
+      id,
+      featureId,
+      true,
+      policy,
+      hooks,
+    );
+    const stoppedAt = fallback.length;
+    await assertFacadeRejects(host.stage(corrupt), "package-unavailable");
+    assertEquals(
+      fallback.at(-1),
+      null,
+      "bad stage after inactive update preserves stop",
+    );
+    assertEquals(
+      hostModule.m0PayloadEvaluationsForTests(),
+      beforeUpdate,
+      "no evaluation on inactive update or reopen",
+    );
+    assertEquals(
+      (await host.enable("unhealthy-restart", current())).status,
+      "failed_restored",
+      "failed restart restores previous stop",
+    );
+    assertEquals(
+      fallback.at(-1),
+      null,
+      "failed restart cannot undo a successful stop",
+    );
+    assertEquals(
+      (await host.rollback("inactive-rollback", current())).status,
+      "succeeded",
+      "rollback while stopped",
+    );
+    await host.close();
+    host = await signedModule.reopenSignedFeatureHostForTests(
+      id,
+      featureId,
+      true,
+      policy,
+      hooks,
+    );
+    await assertFacadeRejects(host.stage(corrupt), "package-unavailable");
+    assert(
+      fallback.slice(stoppedAt).every((reason) => reason === null),
+      "no fallback through inactive rollback and restart",
+    );
+    assertEquals(
+      (await host.enable("resume-after-rollback", current())).status,
+      "succeeded",
+      "explicit enable restores v1",
+    );
     await host.close();
 
     await IOUtils.write(file.path, corrupt);

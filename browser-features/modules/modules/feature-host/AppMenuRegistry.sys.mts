@@ -63,11 +63,11 @@ export function createHubPanelMenuSignedFallback(owner: symbol) {
   return {
     sync(state: {
       healthy: boolean;
-      explicitlyDisabled: boolean;
+      keepStopped: boolean;
       recoveryUnavailable: boolean;
       candidateFailure: "rejected" | "unavailable" | null;
     }): void {
-      if (state.healthy || state.explicitlyDisabled) candidateFallback = null;
+      if (state.healthy || state.keepStopped) candidateFallback = null;
       else if (state.candidateFailure === "rejected") {
         candidateFallback = "verification-failed";
       } else if (state.candidateFailure === "unavailable") {
@@ -75,7 +75,9 @@ export function createHubPanelMenuSignedFallback(owner: symbol) {
       }
       registry.setFallback(
         owner,
-        state.recoveryUnavailable ? "recovery-unavailable" : candidateFallback,
+        !state.keepStopped && state.recoveryUnavailable
+          ? "recovery-unavailable"
+          : candidateFallback,
       );
     },
     close(): void {
