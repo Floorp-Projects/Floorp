@@ -161,6 +161,24 @@ export function validateM3cSignedJournal(
   value: unknown,
   featureId: string,
 ): M3cSignedJournal {
+  return readJournal(value, featureId, "all");
+}
+
+// A stage token is scoped to this open host. Older journals can also
+// contain unrelated staged metadata from a later lifecycle write. Check
+// the entire input before selecting the identities needed across restarts.
+export function recoverableM3cJournal(
+  value: unknown,
+  featureId: string,
+): M3cSignedJournal {
+  return readJournal(value, featureId, "recovery");
+}
+
+function readJournal(
+  value: unknown,
+  featureId: string,
+  retain: "all" | "recovery",
+): M3cSignedJournal {
   if (
     !isRecord(value) ||
     !hasExactKeys(value, [
@@ -218,7 +236,13 @@ export function validateM3cSignedJournal(
     schemaVersion: 1,
     featureId,
     highWater,
-    packages: Object.freeze(packages),
+    packages: Object.freeze(
+      retain === "all" ? packages : packages.filter(
+        (entry) =>
+          referencedBySequence.get(entry.releaseSequence) ===
+            entry.packageSha256,
+      ),
+    ),
     lifecycle: value.lifecycle,
   });
 }

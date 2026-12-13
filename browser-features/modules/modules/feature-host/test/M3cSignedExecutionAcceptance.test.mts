@@ -492,6 +492,179 @@ async function testReopenReclaimsOnlyUnreferencedPackages(): Promise<void> {
   }
 }
 
+async function testOnlyReferencedPackagesSurviveWrite(
+  operation: "disable" | "update",
+): Promise<void> {
+  const id = testId();
+  const featureId = "m3c-signed-test";
+  const authority = await createSigningAuthority();
+  const authorization = authorizationFor(authority, featureId);
+  const hooks = { excludeWindowsForTests: true };
+  const stage = async (owner: Host, releaseSequence: number) =>
+    owner.stage((await signedPackage({ authority, releaseSequence })).bytes);
+  const revision = (owner: Host) => {
+    const { revision } = owner.diagnostics();
+    assert(typeof revision === "number", "numeric owner revision");
+    return revision;
+  };
+  const hashes = (entries: SignedJournalForTests["packages"]) =>
+    entries.map((entry) => entry.packageSha256).sort().join();
+  let host: Host | null = null;
+  try {
+    host = await signedModule.createSignedFeatureHostForTests(
+      id,
+      featureId,
+      true,
+      authorization,
+      hooks,
+    );
+    const v1 = await stage(host, 1);
+    const install = await host.install("install", 0, v1.packageSha256);
+    assertEquals(install.status, "succeeded", "install the first envelope");
+    assertEquals(
+      (await host.enable("enable", revision(host))).status,
+      "succeeded",
+      "verify v1",
+    );
+    const admitted = [v1];
+    for (const sequence of [2, 3]) {
+      const entry = await stage(host, sequence);
+      const updated = await host.update(
+        "update-" + sequence,
+        revision(host),
+        entry.packageSha256,
+      );
+      assertEquals(updated.status, "succeeded", "replace the active package");
+      admitted.push(entry);
+    }
+    // v1 now survives only through past receipts. Fill the remaining slots
+    // before the next write, unlike the close-immediately control above.
+    const v4 = await stage(host, 4);
+    for (let sequence = 5; sequence <= 32; sequence++) {
+      await stage(host, sequence);
+    }
+    const enabled = operation === "update";
+    const write = enabled
+      ? await host.update("update-4", revision(host), v4.packageSha256)
+      : await host.disable("disable", revision(host));
+    assertEquals(write.status, "succeeded", "commit with a full catalog");
+    if (enabled) admitted.push(v4);
+    assertEquals(
+      host.metadata().length,
+      32,
+      "live staging tokens remain valid",
+    );
+    const saved = await readJournal(id, featureId);
+    await host.close();
+    host = null;
+
+    host = await signedModule.reopenSignedFeatureHostForTests(
+      id,
+      featureId,
+      true,
+      authorization,
+      hooks,
+    );
+    const selected = admitted[admitted.length - 1];
+    const rollback = admitted[admitted.length - 2];
+    const restored = host.metadata();
+    const before = revision(host);
+    const evaluations = hostModule.m0PayloadEvaluationsForTests();
+    const next = await stage(host, 33);
+    assertEquals(next.releaseSequence, 33, "reclaim an unreferenced slot");
+    assertEquals(
+      hashes(saved.packages),
+      hashes(admitted),
+      "only referenced metadata was written",
+    );
+    assertEquals(
+      hashes(restored),
+      hashes(admitted),
+      "no unrelated staged token restored",
+    );
+    assertEquals(
+      host.diagnostics().selectedPackageSha256,
+      selected.packageSha256,
+      "staging preserves the selection",
+    );
+    assertEquals(
+      host.diagnostics().desiredEnabled,
+      enabled,
+      "reopen preserves explicit intent",
+    );
+    const cache = featureRoot("floorp-signed-package-cache-v1", id, featureId);
+    const files = await IOUtils.getChildren(cache.path);
+    assertEquals(
+      files.length,
+      32,
+      "reclamation keeps the original cache bound",
+    );
+    for (const entry of [...admitted, next]) {
+      assert(
+        files.includes(PathUtils.join(cache.path, entry.packageSha256)),
+        "referenced envelope retained",
+      );
+    }
+    const replay = await host.install("install", 0, v1.packageSha256);
+    assertEquals(
+      JSON.stringify(replay),
+      JSON.stringify(install),
+      "exact historical receipt still replays",
+    );
+    assertEquals(
+      revision(host),
+      before,
+      "staging and replay never commit a transaction",
+    );
+    assertEquals(
+      hostModule.m0PayloadEvaluationsForTests(),
+      evaluations,
+      "no staging or replay evaluation",
+    );
+
+    const result = await host.rollback("rollback", before);
+    assertEquals(
+      result.status,
+      "succeeded",
+      "rollback after cache reclamation",
+    );
+    assertEquals(
+      host.diagnostics().selectedPackageSha256,
+      rollback.packageSha256,
+      "previous verified selection restored",
+    );
+    assertEquals(
+      host.diagnostics().desiredEnabled,
+      enabled,
+      "disabled rollback remains disabled",
+    );
+    assertEquals(
+      hostModule.m0PayloadEvaluationsForTests(),
+      evaluations + Number(enabled),
+      "only a live rollback evaluates its target",
+    );
+    const final = await readJournal(id, featureId);
+    assertEquals(
+      hashes(final.packages),
+      hashes(admitted),
+      "rollback does not adopt the next staged package",
+    );
+    assertEquals(
+      final.highWater?.releaseSequence,
+      selected.releaseSequence,
+      "rollback preserves sequence floor",
+    );
+    assertEquals(
+      final.highWater?.packageSha256,
+      selected.packageSha256,
+      "rollback preserves floor identity",
+    );
+  } finally {
+    if (host) await host.close();
+    await removeTestRoots(id);
+  }
+}
+
 async function testSequenceFloorRollbackReplayAndFailedRestoration(): Promise<
   void
 > {
@@ -1570,6 +1743,11 @@ const tests: TestCase[] = [
     name: "signed reopen reclaims a cache entry and keeps rollback usable",
     fn: testReopenReclaimsOnlyUnreferencedPackages,
   },
+  ...(["disable", "update"] as const).map((operation) => ({
+    name: "signed " + operation +
+      " persists only referenced packages from a full catalog",
+    fn: () => testOnlyReferencedPackagesSurviveWrite(operation),
+  })),
   {
     name:
       "signed sequence floors survive rollback, replay, rejected admission and restoration",

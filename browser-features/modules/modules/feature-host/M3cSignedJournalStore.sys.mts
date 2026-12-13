@@ -11,6 +11,7 @@ import {
   type M3cIdentityCatalog,
   M3cJournalError,
   mergeM3cHighWater,
+  recoverableM3cJournal,
   serializeM3cSignedJournal,
   validateM3cSignedJournal,
 } from "./M3cSignedJournal.ts";
@@ -205,7 +206,7 @@ export class M3cSignedJournalStore implements M0RecordStoreAdapter {
     } catch {
       throw new M3cJournalError("invalid-journal");
     }
-    const journal = validateM3cSignedJournal(parsed, this.#featureId);
+    const journal = recoverableM3cJournal(parsed, this.#featureId);
     for (const metadata of journal.packages) this.#catalog.add(metadata);
     this.#highWater = mergeM3cHighWater(this.#highWater, journal.highWater);
     this.#journal = journal;
@@ -226,7 +227,7 @@ export class M3cSignedJournalStore implements M0RecordStoreAdapter {
       if (!metadata) throw new M3cJournalError("invalid-journal");
       candidateHighWater = admitM3cPackage(this.#highWater, metadata);
     }
-    const journal = validateM3cSignedJournal({
+    const journal = recoverableM3cJournal({
       schemaVersion: 1,
       featureId: this.#featureId,
       highWater: candidateHighWater,

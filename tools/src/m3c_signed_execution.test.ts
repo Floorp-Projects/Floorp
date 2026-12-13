@@ -4,6 +4,7 @@ import {
   M3cIdentityCatalog,
   M3cJournalError,
   mergeM3cHighWater,
+  recoverableM3cJournal,
   serializeM3cSignedJournal,
   validateM3cSignedJournal,
 } from "../../browser-features/modules/modules/feature-host/M3cSignedJournal.ts";
@@ -230,6 +231,102 @@ Deno.test("M3c journal rejects unresolved, over-floor and malformed references",
         unexpected: true,
       }, featureId),
     "invalid-journal",
+  );
+});
+
+Deno.test("M3c durable catalog retains every recovery reference but not incidental staging", () => {
+  const packages = Array.from(
+    { length: 32 },
+    (_, i) => metadata((i + 1).toString(16).padStart(64, "0"), i + 1),
+  );
+  const hash = (i: number) => packages[i].packageSha256;
+  const highWater = { releaseSequence: 32, packageSha256: hash(31) };
+  const before = {
+    selectedVersion: hash(0),
+    selectedDigest: hash(0),
+    rollbackVersion: hash(1),
+    rollbackDigest: hash(1),
+  };
+  const lifecycle = {
+    ...emptyLifecycle(),
+    selectedVersion: hash(2),
+    selectedDigest: hash(2),
+    rollbackVersion: hash(3),
+    rollbackDigest: hash(3),
+    pending: {
+      before,
+      request: { target: hash(4) },
+      targetVersion: hash(5),
+      targetDigest: hash(5),
+    },
+    lastOutcome: { request: { target: hash(6) }, selectedVersion: hash(7) },
+    recentOutcomes: [{
+      request: { target: hash(8) },
+      selectedVersion: hash(9),
+    }],
+    attempt: {
+      request: { target: hash(10) },
+      targetDigest: hash(11),
+      attemptedDigests: [hash(12)],
+      rejectedDigests: [hash(13)],
+    },
+  };
+  const original = signedJournal(packages, highWater, lifecycle);
+  const retained = recoverableM3cJournal(original, featureId);
+  assert(original.packages.length === 32, "legacy record was modified");
+  assert(
+    JSON.stringify(retained.packages) ===
+      JSON.stringify([
+        ...original.packages.slice(0, 14),
+        original.packages[31],
+      ]),
+    "pending, fallback, receipts, attempts, high-water and only those references",
+  );
+  assert(Object.isFrozen(retained.packages), "detached immutable metadata");
+  assert(retained.lifecycle === original.lifecycle, "no lifecycle changes");
+  const roundTrip = JSON.parse(
+    new TextDecoder().decode(serializeM3cSignedJournal(retained)),
+  );
+  assert(
+    JSON.stringify(recoverableM3cJournal(roundTrip, featureId)) ===
+      JSON.stringify(retained),
+    "recovery selection is stable across restart",
+  );
+});
+
+Deno.test("M3c catalog selection validates even unreferenced entries before dropping them", () => {
+  const accepted = metadata(secondHash, 2);
+  const staged = metadata(thirdHash, 2);
+  const record = signedJournal([accepted, staged], {
+    releaseSequence: 2,
+    packageSha256: secondHash,
+  });
+  const kept = recoverableM3cJournal(record, featureId);
+  assert(
+    kept.packages.length === 1 && kept.packages[0].packageSha256 === secondHash,
+    "same sequence cannot promote another staged identity",
+  );
+  assertThrows(
+    () =>
+      recoverableM3cJournal(
+        { ...record, packages: [accepted, accepted] },
+        featureId,
+      ),
+    "invalid-journal",
+  );
+  assertThrows(
+    () =>
+      recoverableM3cJournal({ ...record, packages: [accepted, {}] }, featureId),
+    "invalid-journal",
+  );
+  assertThrows(
+    () => recoverableM3cJournal({ ...record, packages: [staged] }, featureId),
+    "invalid-journal",
+  );
+  assert(
+    recoverableM3cJournal(signedJournal([staged], null), featureId).packages
+      .length === 0,
+    "no admission means no restart token",
   );
 });
 
