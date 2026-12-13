@@ -892,3 +892,20 @@ Deno.test("a record-created observer can retire this window before order and met
     assertEquals(api.dataWrites, 0);
   }
 });
+
+Deno.test("a menu decision never authorizes a later deletion across windows", async () => {
+  const { service, siblings, data, events, api } = fixture();
+  const peer = siblingWindow();
+  siblings.push(peer);
+  assert(service.hasExclusiveMembership(id));
+  peer.gBrowser.tabs.push(tab(7));
+  assert(!service.hasExclusiveMembership(id));
+  assertEquals(await service.archiveWorkspace(id), null);
+  service.deleteWorkspace(id);
+  assertEquals(events, []);
+  assert(data.has(id));
+  peer.closed = true;
+  assert(service.hasExclusiveMembership(id));
+  api.enumerationFailed = true;
+  assert(!service.hasExclusiveMembership(id));
+});

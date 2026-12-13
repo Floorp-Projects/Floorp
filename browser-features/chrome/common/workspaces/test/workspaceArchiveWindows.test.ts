@@ -10,6 +10,7 @@ import type { WorkspacesService } from "../workspacesService.ts";
 import { WORKSPACE_TAB_ATTRIBUTION_ID as membership } from "../utils/workspaces-static-names.ts";
 import type { TestWindow } from "./workspace-last-tab-test-types.ts";
 import { waitFor, withWindows } from "./workspace-last-tab-test-utils.ts";
+import type { WorkspaceSyncMenuItem } from "./workspace-sync-menu-test-types.ts";
 
 function api(win: TestWindow) {
   return win.workspacesFuncs as unknown as Pick<
@@ -33,6 +34,95 @@ function history(tab: XULElement) {
     urls: state.entries.map((entry) => entry.url),
     index: state.index ?? state.entries.length,
   };
+}
+
+async function checkMenu(
+  win: TestWindow,
+  workspace: string,
+  missing: string,
+  shared: boolean,
+) {
+  const doc = win.document as Document & { popupNode?: Element | null };
+  const popup = doc.getElementById("workspaces-toolbar-item-context-menu");
+  assert(popup, "real workspace context popup is installed");
+  assert(!api(win).isWorkspaceID(missing), "second target has no workspace");
+  const previous = doc.popupNode;
+  const hadPopupNode = "popupNode" in doc;
+  const host = doc.createXULElement("vbox");
+  host.setAttribute("hidden", "true");
+  const target = doc.createXULElement("toolbarbutton");
+  const invalid = doc.createXULElement("toolbarbutton");
+  target.id = "workspace-" + workspace;
+  invalid.id = "workspace-" + missing;
+  host.append(target, invalid);
+  const dispatch = async (type: string) => {
+    popup.dispatchEvent(new Event(type, { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+  };
+  const item = (key: string) =>
+    popup.querySelector<WorkspaceSyncMenuItem>(
+      '[data-floorp-context-menu-key="floorp.workspaces.' + key + '"]',
+    );
+  doc.documentElement.appendChild(host);
+  try {
+    doc.popupNode = target;
+    await dispatch("popupshowing");
+    for (const key of ["delete", "archive", "manage"]) {
+      const command = item(key);
+      assert(
+        command && command.localName === "menuitem" &&
+          command.getAttribute("hidden") !== "true",
+        key + " command is present",
+      );
+      const disabled = shared && key !== "manage";
+      assertEquals(command.disabled, disabled, key + " native availability");
+      assertEquals(
+        command.getAttribute("disabled"),
+        disabled ? "true" : null,
+        key + " XUL disabled attribute",
+      );
+    }
+    const reason = item("shared");
+    if (shared) {
+      assert(
+        reason?.disabled && reason.getAttribute("hidden") !== "true",
+        "a visible non-actionable item explains the restriction",
+      );
+      const label = reason.getAttribute("label");
+      assert(
+        label ===
+            "Can't delete or archive while another window may still use this workspace." ||
+          label ===
+            "他のウィンドウで使用中の可能性があるため、削除とアーカイブはできません。",
+        "the sharing explanation includes no workspace, tab or window identifiers",
+      );
+    } else {
+      assert(
+        !reason || reason.getAttribute("hidden") === "true",
+        "the sharing explanation disappears when the other window closes",
+      );
+    }
+
+    // The previous workspace is still valid. A new, unrecognized target
+    // must not inherit its now-enabled or disabled commands.
+    await dispatch("popuphiding");
+    doc.popupNode = invalid;
+    await dispatch("popupshowing");
+    assert(
+      !popup.querySelector(
+        '[data-floorp-context-menu-key^="floorp.workspaces."]',
+      ),
+      "an unknown popup target exposes no previous workspace commands",
+    );
+  } finally {
+    try {
+      await dispatch("popuphiding");
+    } finally {
+      if (hadPopupNode) doc.popupNode = previous;
+      else Reflect.deleteProperty(doc, "popupNode");
+      host.remove();
+    }
+  }
 }
 
 async function sharedWorkspace() {
@@ -136,6 +226,7 @@ async function sharedWorkspace() {
         item.workspaceId === x && !initialFiles.includes(item.filePath)
       );
     try {
+      await checkMenu(a, x, marker, true);
       assertEquals(
         await left.archiveWorkspace(x),
         null,
@@ -180,6 +271,7 @@ async function sharedWorkspace() {
       b.close();
       await waitFor(() => b.closed, "B closes before retry");
       verifyA();
+      await checkMenu(a, x, marker, false);
       const id = await left.archiveWorkspace(x);
       assert(
         id && !left.isWorkspaceID(x),

@@ -6,7 +6,7 @@
 import type { TWorkspaceID } from "../utils/type";
 import type { WorkspacesService } from "../workspacesService";
 import i18next from "i18next";
-import { createSignal } from "solid-js";
+import { createSignal, Show } from "solid-js";
 import { addI18nObserver } from "#i18n/config-browser-chrome.ts";
 
 const translationKeys = {
@@ -15,6 +15,7 @@ const translationKeys = {
   delete: "workspaces.context-menu.delete",
   manage: "workspaces.context-menu.manage",
   archive: "workspaces.context-menu.archive",
+  shared: "workspaces.context-menu.shared",
   sync: "workspaces.context-menu.sync",
   syncPaused: "workspaces.context-menu.sync-paused",
   syncResume: "workspaces.context-menu.sync-resume",
@@ -35,6 +36,7 @@ const getTranslations = () => ({
   delete: translate(translationKeys.delete),
   manage: translate(translationKeys.manage),
   archive: translate(translationKeys.archive),
+  shared: translate(translationKeys.shared),
   sync: translate(translationKeys.sync),
   syncPaused: translate(translationKeys.syncPaused),
   syncResume: translate(translationKeys.syncResume),
@@ -47,6 +49,7 @@ const getTranslations = () => ({
 export function ContextMenu(props: {
   disableBefore: boolean;
   disableAfter: boolean;
+  shared: boolean;
   contextWorkspaceId: TWorkspaceID;
   ctx: WorkspacesService;
 }) {
@@ -75,8 +78,16 @@ export function ContextMenu(props: {
         data-floorp-context-menu-key="floorp.workspaces.separator-delete"
         class="workspaces-context-menu-separator"
       />
+      <Show when={props.shared}>
+        <xul:menuitem
+          data-floorp-context-menu-key="floorp.workspaces.shared"
+          label={texts().shared}
+          disabled
+        />
+      </Show>
       <xul:menuitem
         data-floorp-context-menu-key="floorp.workspaces.delete"
+        disabled={props.shared || undefined}
         label={texts().delete}
         onCommand={() => props.ctx.deleteWorkspace(props.contextWorkspaceId)}
       />
@@ -154,8 +165,14 @@ export function ContextMenu(props: {
       <xul:menuitem
         data-floorp-context-menu-key="floorp.workspaces.archive"
         label={texts().archive}
+        disabled={props.shared || undefined}
         onCommand={async () => {
-          await props.ctx.archiveWorkspace(props.contextWorkspaceId);
+          try {
+            await props.ctx.archiveWorkspace(props.contextWorkspaceId);
+          } catch {
+            // I/O exceptions can include the full profile path.
+            console.error("Workspaces: could not archive workspace");
+          }
         }}
       />
     </>

@@ -8,7 +8,6 @@ import { createRoot, getOwner, type Owner, runWithOwner } from "solid-js";
 import type { WorkspacesService } from "../workspacesService.ts";
 import { ContextMenu } from "./contextMenu.tsx";
 import { createSignal, Show } from "solid-js";
-import type { TWorkspaceID } from "../utils/type.ts";
 
 type ChromeDocument = Document & { popupNode?: Element | null };
 
@@ -22,75 +21,54 @@ export class WorkspacesPopupContextMenu {
     if (owner) runWithOwner(owner, exec);
     else createRoot(exec);
   }
-  contextWorkspaceID: TWorkspaceID | null = null;
-  needDisableBefore = false;
-  needDisableAfter = false;
-  /**
-   * Create context menu items for workspaces.
-   * @param event The event.
-   * @returns The context menu items.
-   */
-  private createWorkspacesContextMenuItems(event: Event) {
-    //delete already exsist items
-    const menuElem = document?.getElementById(
-      "workspaces-toolbar-item-context-menu",
-    );
-    while (menuElem?.firstChild) {
-      const firstChild = menuElem.firstChild as XULElement;
-      firstChild.remove();
-    }
-
-    // Use popupNode if available (set by panel sidebar), otherwise explicitOriginalTarget (toolbar)
+  private menuTarget(event: Event) {
+    // The sidebar sets popupNode. The toolbar can originate in a child of
+    // the button. A detached or obsolete target must never reuse another ID.
     const chromeDoc = document as ChromeDocument;
-    let eventTargetElement = (chromeDoc.popupNode ?? event.explicitOriginalTarget) as XULElement;
-
-    // Traverse up to find the workspace div if we got a child element
-    while (eventTargetElement && !eventTargetElement.id?.startsWith("workspace-")) {
-      eventTargetElement = eventTargetElement.parentElement as unknown as XULElement;
+    let node = (chromeDoc.popupNode ?? event.explicitOriginalTarget) as
+      | Element
+      | null;
+    while (node && !node.id?.startsWith("workspace-")) {
+      node = node.parentElement;
     }
-
-    // Extract workspace ID with validation
-    const contextWorkspaceId = eventTargetElement?.id?.replace("workspace-", "") ?? "";
-    if (this.ctx.isWorkspaceID(contextWorkspaceId)) {
-      this.contextWorkspaceID = contextWorkspaceId;
-    }
-
-    const beforeSiblingElem =
-      eventTargetElement.previousElementSibling?.getAttribute(
+    if (!node?.isConnected || node.ownerDocument !== document) return null;
+    const id = node.id.slice("workspace-".length);
+    if (!this.ctx.isWorkspaceID(id)) return null;
+    return {
+      id,
+      disableBefore: !node.previousElementSibling?.getAttribute(
         "data-workspaceId",
-      ) || null;
-    const afterSiblingElem =
-      eventTargetElement.nextElementSibling?.getAttribute("data-workspaceId") ||
-      null;
-
-    const isAfterSiblingExist = afterSiblingElem != null;
-    // Disable "move up" only if this is the first workspace (no previous sibling)
-    this.needDisableBefore = beforeSiblingElem === null;
-    // Disable "move down" only if this is the last workspace (no next sibling)
-    this.needDisableAfter = !isAfterSiblingExist;
+      ),
+      disableAfter: !node.nextElementSibling?.getAttribute("data-workspaceId"),
+      shared: !this.ctx.hasExclusiveMembership(id),
+    };
   }
 
   private PopupSet() {
-    const [show, setShow] = createSignal(false);
+    const [target, setTarget] = createSignal<
+      ReturnType<typeof this.menuTarget>
+    >(null);
     return (
       <xul:popupset>
         <xul:menupopup
           id="workspaces-toolbar-item-context-menu"
           onPopupShowing={(event) => {
-            this.createWorkspacesContextMenuItems(event);
-            setShow(true);
+            const next = this.menuTarget(event);
+            setTarget(next);
+            if (!next) event.preventDefault();
           }}
-          onPopupHiding={() => {
-            setShow(false);
-          }}
+          onPopupHiding={() => setTarget(null)}
         >
-          <Show when={show()}>
-            <ContextMenu
-              disableBefore={this.needDisableBefore}
-              disableAfter={this.needDisableAfter}
-              contextWorkspaceId={this.contextWorkspaceID!}
-              ctx={this.ctx}
-            />
+          <Show when={target()} keyed>
+            {(item) => (
+              <ContextMenu
+                disableBefore={item.disableBefore}
+                disableAfter={item.disableAfter}
+                shared={item.shared}
+                contextWorkspaceId={item.id}
+                ctx={this.ctx}
+              />
+            )}
           </Show>
         </xul:menupopup>
       </xul:popupset>

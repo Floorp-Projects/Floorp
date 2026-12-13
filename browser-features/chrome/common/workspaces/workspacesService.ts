@@ -58,44 +58,6 @@ function workspacePreferencesReady(): boolean {
   return workspaceDataReady() && workspaceConfigReady();
 }
 
-// A workspace record is profile-wide, while its archive and tab closure
-// cover just this window. Check membership only, including hidden/lazy tabs.
-// Never inspect another window's history, nor a private window's tabs.
-function noOtherMembers(id: TWorkspaceID): boolean {
-  try {
-    const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
-      "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
-    );
-    for (const candidate of Services.wm.getEnumerator("navigator:browser")) {
-      const win = candidate as unknown as Window & {
-        gBrowserInit?: { delayedStartupFinished: boolean };
-        gBrowser?: GBrowser;
-      };
-      if (
-        win === window || win.closed ||
-        PrivateBrowsingUtils.isWindowPrivate(win)
-      ) {
-        continue;
-      }
-      if (!win.gBrowserInit?.delayedStartupFinished) return false;
-      const browser = win.gBrowser;
-      if (!browser || !browser.tabs.includes(browser.selectedTab)) return false;
-      for (const tab of browser.tabs) {
-        if (
-          tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)?.replace(
-            /[{}]/g,
-            "",
-          ) === id
-        ) return false;
-      }
-    }
-    return true;
-  } catch {
-    // An unavailable window list cannot establish exclusive ownership.
-    return false;
-  }
-}
-
 export class WorkspacesService implements WorkspacesDataManagerBase {
   dataManagerCtx: WorkspacesDataManager;
   tabManagerCtx: WorkspacesTabManager;
@@ -292,6 +254,46 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     );
   }
 
+  // A workspace record is profile-wide, while its archive and tab closure
+  // cover just this window. Check membership only, including hidden/lazy tabs.
+  // Never inspect another window's history, nor a private window's tabs.
+  public hasExclusiveMembership(id: TWorkspaceID): boolean {
+    try {
+      const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
+        "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+      );
+      for (const candidate of Services.wm.getEnumerator("navigator:browser")) {
+        const win = candidate as unknown as Window & {
+          gBrowserInit?: { delayedStartupFinished: boolean };
+          gBrowser?: GBrowser;
+        };
+        if (
+          win === window || win.closed ||
+          PrivateBrowsingUtils.isWindowPrivate(win)
+        ) {
+          continue;
+        }
+        if (!win.gBrowserInit?.delayedStartupFinished) return false;
+        const browser = win.gBrowser;
+        if (!browser || !browser.tabs.includes(browser.selectedTab)) {
+          return false;
+        }
+        for (const tab of browser.tabs) {
+          if (
+            tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)?.replace(
+              /[{}]/g,
+              "",
+            ) === id
+          ) return false;
+        }
+      }
+      return true;
+    } catch {
+      // An unavailable window list cannot establish exclusive ownership.
+      return false;
+    }
+  }
+
   deleteWorkspace(workspaceID: TWorkspaceID): void {
     this.deleteCurrentWorkspace(workspaceID);
   }
@@ -308,7 +310,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   ): boolean {
     const exclusive = () =>
       this.workspaceActive() && this.isWorkspaceID(workspaceID) &&
-      this.getWorkspaceCount() > 1 && noOtherMembers(workspaceID);
+      this.getWorkspaceCount() > 1 && this.hasExclusiveMembership(workspaceID);
     const current = () =>
       exclusive() && (!archive || archive.current() && exclusive());
     if (!current()) return false;
@@ -534,14 +536,16 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       return null;
     }
 
-    if (!noOtherMembers(targetWorkspaceId)) return null;
+    if (!this.hasExclusiveMembership(targetWorkspaceId)) return null;
     const members = workspaceTabs(targetWorkspaceId);
     const snapshot = await this.captureWorkspaceSnapshot(targetWorkspaceId);
     if (!snapshot || !this.workspaceActive()) {
       return null;
     }
     const guard = archiveGuard(snapshot, members, this.dataManagerCtx);
-    if (!guard.current() || !noOtherMembers(targetWorkspaceId)) return null;
+    if (!guard.current() || !this.hasExclusiveMembership(targetWorkspaceId)) {
+      return null;
+    }
     const archiveId = await this.archiveService.saveSnapshot(snapshot);
     // Preserve the saved copy and the live workspace if either changed.
     return this.deleteCurrentWorkspace(targetWorkspaceId, guard)
