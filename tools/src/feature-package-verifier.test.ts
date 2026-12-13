@@ -587,6 +587,38 @@ Deno.test("signed package enforces signed feature, host, runtime, capability and
   );
 });
 
+Deno.test("required dependencies cannot be silently discarded by signing or verification", async () => {
+  // No current manifest version defines dependency semantics. Reject even
+  // correctly signed declarations instead of launching an unbound feature.
+  for (
+    const [featureId, required] of [
+      ["back-button-visibility", "back-button-visibility"],
+      ["back-button-visibility", "forward-button-visibility"],
+      ["forward-button-visibility", "back-button-visibility"],
+    ]
+  ) {
+    const base = metadata({
+      featureId,
+      compatibility: { ...metadata().compatibility, capabilities: [featureId] },
+    });
+    const target = policyWith({ featureId, allowedCapabilities: [featureId] });
+    const valid = await signedManifest("source", base);
+    assertEquals(
+      (await verifySignedFeaturePackage(valid, target)).manifest.featureId,
+      featureId,
+    );
+    const unsupported = { ...base, dependencies: [required] };
+    await rejectsWith(signed("source", unsupported), "invalid-metadata");
+    // Sign the extended header directly to exercise admission independently
+    // of the authoring API and its earlier rejection.
+    const bytes = await signedManifest("source", unsupported);
+    await rejectsWith(
+      verifySignedFeaturePackage(bytes, target),
+      "invalid-envelope",
+    );
+  }
+});
+
 Deno.test("signed package rejects noncanonical, malformed UTF-8 and unsupported envelopes", async () => {
   const bytes = await signed("x");
   const text = new TextDecoder().decode(bytes);
