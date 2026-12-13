@@ -1237,6 +1237,7 @@ export class M0FeatureHost {
   readonly #hubRegistry: HubRegistry;
   readonly #hubPublicationTimeoutMs: number;
   readonly #appMenuRegistry: AppMenuRegistry;
+  readonly #pinnedMenuFallback?: symbol;
   readonly #appMenuPublicationTimeoutMs: number;
   #appMenuClaim: AppMenuHostClaim | null = null;
   readonly #appMenuGenerationLeases = new WeakMap<
@@ -1321,6 +1322,7 @@ export class M0FeatureHost {
         // Menu staging, acknowledgement and publication stay in Core.
         // This does not grant the single-retry window policy contract.
         this.#isolatedPolicy = HUB_PANEL_MENU_FEATURE_ID;
+        this.#pinnedMenuFallback = Symbol("pinned-hub-menu");
       }
     }
     this.#identityCatalog = adapters?.identityCatalog ??
@@ -1666,6 +1668,9 @@ export class M0FeatureHost {
         host.#recoveryDeadline = host.#now() + RECOVERY_BUDGET_MS;
         try {
           await host.#recover();
+          if (host.recoveryStatus === "quarantined") {
+            host.#restorePinnedMenu();
+          }
         } finally {
           host.#recoveryDeadline = null;
         }
@@ -2477,6 +2482,9 @@ export class M0FeatureHost {
         if (!this.#signedExecution) throw error;
       }
       this.#appMenuClaim = null;
+      if (this.#pinnedMenuFallback) {
+        this.#appMenuRegistry.setFallback(this.#pinnedMenuFallback, null);
+      }
       this.#windows.clear();
       this.#markers.clear();
       this.#windowEntries.clear();
@@ -4296,6 +4304,19 @@ export class M0FeatureHost {
     this.#scheduleWindowAdmissions();
   }
 
+  #restorePinnedMenu(): void {
+    // A failed child may have disappeared with the menu already open.
+    // The replacement is Core-owned and must never undo a durable stop.
+    if (
+      this.#pinnedMenuFallback && !this.#closed && this.#record.desiredEnabled
+    ) {
+      this.#appMenuRegistry.setFallback(
+        this.#pinnedMenuFallback,
+        "recovery-unavailable",
+      );
+    }
+  }
+
   async #quarantineActiveGeneration(
     runtime: M0ModuleHost,
     token: string,
@@ -4329,6 +4350,7 @@ export class M0FeatureHost {
     // A lost child has no pending facade command to refresh Core's menu.
     // Revoke first and notify even if cleanup or persistence then stalls.
     try {
+      this.#restorePinnedMenu();
       this.#onActiveQuarantine?.();
     } catch {
       // Presentation must not interrupt retiring the failed generation.
@@ -4567,6 +4589,7 @@ export class M0FeatureHost {
     this.#volatileBlocked = true;
     this.#windows.clear();
     this.#markers.clear();
+    this.#restorePinnedMenu();
     const entry: Outcome = {
       txId,
       request,

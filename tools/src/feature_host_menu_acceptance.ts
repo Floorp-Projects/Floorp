@@ -200,6 +200,60 @@ const exercise = String.raw`
   await retire(live, "Core disable");
   await verify("Core disable", v1, false);
   check(host.evaluationCountForTests === 6 && children.length === 6, "one child per activation including failure");
+
+  // Contrast deliberate disable above with the loss of the same policy
+  // while it is still wanted. Leave the panel open during revocation.
+  live = undefined;
+  await transition("before child loss", "enable", v1);
+  await first.PanelUI.show();
+  const buttons = () => doc.querySelectorAll("#appMenu-floorp-hub-button");
+  await until(() => first.PanelUI.panel.state === "open" && buttons().length === 1,
+    "one hosted item before child loss");
+  const stale = buttons()[0];
+  check(!stale.hasAttribute("data-floorp-feature-host-fallback") &&
+    live.proc === processes()[0] && live.proc.osPid === live.pid &&
+    live.proc.childID === live.childID && await live.actor.sendQuery("Health") === v1,
+    "retire only the verified active menu child");
+  check(await live.actor.sendQuery("Stop") === true, "child retired outside a host transaction");
+  await retire(live, "unplanned loss");
+  await until(async () => (await read()).blockedReason && !stale.isConnected,
+    "retire the button and record quarantine");
+  const lost = await read();
+  check(lost.desiredEnabled && !lost.pending && lost.selectedVersion === v1 &&
+    lost.selectedDigest === params.digests[v1], "fault is distinct from disable");
+  const registryAfter = registry.diagnosticsForTests;
+  check(!registryAfter.staged && !registryAfter.published && !registryAfter.enabled &&
+    !registryAfter.pendingAcknowledgements, "lost menu owner has no live registration");
+  const fallback = buttons()[0];
+  check(buttons().length === 1 && fallback !== stale && !fallback.disabled &&
+    fallback.getClientRects().length && fallback.getAttribute("label")?.trim() &&
+    fallback.getAttribute("data-floorp-feature-host-fallback") === "recovery-unavailable" &&
+    fallback.previousElementSibling === doc.getElementById("appMenu-settings-button"),
+    "one visible Core replacement in the open menu after loss");
+  stale.doCommand();
+  check(g.selectedTab === original && g.tabs.length === tabs.length,
+    "detached hosted command cannot navigate");
+  fallback.doCommand();
+  const opened = g.selectedTab;
+  check(!tabs.includes(opened) && g.tabs.length === tabs.length + 1,
+    "replacement opens exactly one selected tab");
+  await until(() => opened.linkedBrowser.currentURI.spec.split("#")[0] === "about:hub" &&
+    !opened.linkedBrowser.webProgress.isLoadingDocument && first.PanelUI.panel.state === "closed",
+    "Core HUB destination after loss");
+  g.removeTab(opened, {animate:false});
+  g.selectedTab = original;
+  core("after child loss", false);
+  check(status() === "quarantined" && !processes().length &&
+    host.evaluationCountForTests === 7 && children.length === 7,
+    "no new child or evaluation to open the built-in command");
+  await first.PanelUI.show();
+  await until(() => first.PanelUI.panel.state === "open" &&
+    buttons().length === 1 && buttons()[0].getAttribute("data-floorp-feature-host-fallback") === "recovery-unavailable",
+    "built-in command on subsequent menu opening");
+  const finalButton = buttons()[0];
+  await host.shutdown();
+  check(!finalButton.isConnected && !buttons().length, "shutdown releases only the fallback it owns");
+  first.PanelUI.hide();
   return {checks, children, attempts, runtime:Services.appinfo.version};
 `;
 
