@@ -245,11 +245,15 @@ async function checkWindowPolicyBuildGates(
     async function active(policy) {
       const host = await policy.open();
       const live = children().filter(proc=>policy.isolated.test(proc.remoteType));
-      check(status(policy)==="active" && host.diagnostics.selectedDigest===policy.digest &&
-        policy.value===policy.expected && live.length===1 && live[0].canSend &&
-        live[0].osPid>0 && live[0].osPid!==Services.appinfo.processID &&
-        await live[0].getExistingActor("NRWindowPolicyProcess").sendQuery("Health")==="v1",
-        "dev positive control requires the actual isolated "+policy.id);
+      const tag = "dev positive control "+policy.id;
+      check(status(policy)==="active", tag+" status "+status(policy));
+      check(host.diagnostics.selectedDigest===policy.digest, tag+" selected v1");
+      check(policy.value===policy.expected, tag+" published the expected value");
+      check(live.length===1 && live[0].canSend &&
+        live[0].osPid>0 && live[0].osPid!==Services.appinfo.processID,
+        tag+" requires one live child, found "+live.length);
+      check(await live[0].getExistingActor("NRWindowPolicyProcess").sendQuery("Health")==="v1",
+        tag+" child is healthy");
       return live[0];
     }
     const created = subject => {
@@ -513,23 +517,29 @@ async function main(): Promise<void> {
     const hubPolicy = createPolicy(hub.featureId, "app-menu");
     const backPolicy = createPolicy(back.featureId, back.featureId);
     const wheelPolicy = createPolicy(wheel.featureId, wheel.featureId);
+    const controls = [
+      "invalid-signature",
+      "source-digest-mismatch",
+      "host-incompatible",
+      "runtime-incompatible",
+      "capability-denied",
+    ] as const;
     const sign = async (
       policy: FeaturePackagePolicy,
       item: { version: string; source: string; digest: string },
       sequence: number,
-      control?:
-        | "invalid-signature"
-        | "runtime-incompatible"
-        | "capability-denied",
+      control?: typeof controls[number],
     ): Promise<Candidate> => {
-      const bytes = await signFeaturePackage(
+      let bytes = await signFeaturePackage(
         {
           featureId: policy.featureId,
           version: item.version,
           releaseSequence: sequence,
           compatibility: {
             hostSchema: policy.hostSchema,
-            hostBuildId: policy.hostBuildId,
+            hostBuildId: control === "host-incompatible"
+              ? "qa-other-host"
+              : policy.hostBuildId,
             runtimeBuildIds: [
               control === "runtime-incompatible"
                 ? "19000101000000"
@@ -544,6 +554,19 @@ async function main(): Promise<void> {
         keyId,
         (control === "invalid-signature" ? otherKey : packageKey).privateKey,
       );
+      if (control === "source-digest-mismatch") {
+        // The distribution signature and outer digest cover these exact
+        // bytes. Only the source no longer matches the signed manifest.
+        const envelope = JSON.parse(new TextDecoder().decode(bytes));
+        assertEquals(envelope.source, item.source);
+        envelope.source = item.source.replace("hub-menu-v1", "hub-menu-v2");
+        assert(envelope.source !== item.source);
+        assertEquals(
+          encoder.encode(envelope.source).length,
+          encoder.encode(item.source).length,
+        );
+        bytes = encoder.encode(JSON.stringify(envelope));
+      }
       const packageSha256 = await sha256(bytes);
       packages.set(packageSha256, bytes);
       return {
@@ -559,11 +582,6 @@ async function main(): Promise<void> {
     const backV2 = await sign(backPolicy, back.fixtures.v2, 2);
     const wheelV1 = await sign(wheelPolicy, wheel.fixtures.v1, 1);
     const wheelV2 = await sign(wheelPolicy, wheel.fixtures.v2, 2);
-    const controls = [
-      "invalid-signature",
-      "runtime-incompatible",
-      "capability-denied",
-    ] as const;
     const rejected = await Promise.all(
       controls.map((control) =>
         sign(hubPolicy, hub.fixtures["hub-menu-v1"], 3, control)
@@ -730,6 +748,9 @@ async function main(): Promise<void> {
       for (const [index, control] of controls.entries()) {
         await acquire(client, rejected[index], "package-rejected", control);
       }
+      console.log(
+        "PASS acquisition rejected without evaluation: " + controls.join(", "),
+      );
       await acquire(client, hubV1, "expected-package-mismatch");
       await acquire(client, hubV1, "unacceptable-response");
       await browser(
