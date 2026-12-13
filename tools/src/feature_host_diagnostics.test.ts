@@ -91,6 +91,45 @@ Deno.test("diagnostics read only on request and expose an exact allowlist", () =
     assertEquals(recovery.diagnostics().features[0].version, "v2");
   }));
 
+Deno.test("quarantine reports only exact cleanup and HUB removal reason codes", () =>
+  withRecovery(async (recovery) => {
+    const id = "hub-panel-menu";
+    const diagnostics = { blockedReason: "", selectedVersion: "hub-menu-v1" };
+    recovery.start(
+      id,
+      () => Promise.resolve({ recoveryStatus: "quarantined", diagnostics }),
+    );
+    await Promise.resolve();
+    const report = (code: string) => {
+      diagnostics.blockedReason = code;
+      return recovery.diagnostics().features;
+    };
+    const row = {
+      id,
+      status: "quarantined",
+      version: "hub-menu-v1",
+      phase: null,
+    };
+    for (
+      const [code, reason] of [
+        ["window-cleanup-failure", "cleanup"],
+        ["window-cleanup-failure:cleanup-failure", "cleanup"],
+        ["postcommit-window-attach-failure:cleanup-failure", "cleanup"],
+        ["postcommit-window-attach-failure", "window"],
+        ["disable-hub-discovery-failure", "publication"],
+      ]
+    ) {
+      assertEquals(report(code), [{ ...row, reason }]);
+      assertEquals(report(code + ":" + privateData), [{
+        ...row,
+        reason: null,
+      }]);
+    }
+    for (const prefix of ["app-menu-render-failure:", "post-terminal:"]) {
+      assertEquals(report(prefix + privateData), [{ ...row, reason: null }]);
+    }
+  }));
+
 Deno.test("untrusted fields, exceptions and unknown IDs never reach diagnostic output", () =>
   withRecovery(async (recovery) => {
     const diagnostics = {
