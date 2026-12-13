@@ -64,6 +64,84 @@ function check(ok, label) {
       live[0].health === version, "single responsive " + version + " child");
     children.push(live[0]);
   }
+  // Exercise failed replacement separately, before either crash sequence.
+  // Wrap only the parent adapter in this synthetic browser. Both activations
+  // and the old generation's stop still cross their actual process boundary.
+  if (isolated && launchId === 1) {
+    const session = await createFeatureHostForTests(definition,true,undefined,false,{
+      onlyWindowsForTests:[win],
+    });
+    const host = session.host;
+    const published = [];
+    const stop = observeFindbarPlacement(win,value=>published.push(value));
+    const prototype = Object.getPrototypeOf(host.runningLifecycleForTests);
+    const activate = prototype.activate;
+    const tab = win.gBrowser.selectedTab;
+    const tabs = Array.from(win.gBrowser.tabs);
+    let retired, staged, candidatePID;
+    function attemptsDenied(request,expected) {
+      let error;
+      try { request(JSON.stringify({type:"findbar-placement.register",placement:"browser-default"})); }
+      catch (e) { error = e.message; }
+      check(error===expected, "retained registration refused by "+expected);
+    }
+    try {
+      const original = host.diagnostics;
+      check(original.selectedVersion==="v1" && original.selectedDigest===v1 &&
+        JSON.stringify(published)==='["top"]',"original isolated v1 published");
+      prototype.activate = async function(context,request) {
+        await activate.call(this,context,request);
+        if (this.version!=="v2") return;
+        retired = request;
+        const live = ChromeUtils.getAllDOMProcesses().filter(p=>p.canSend &&
+          p.remoteType?.startsWith("webIsolated=https://fh-"));
+        for (const p of live) {
+          try {
+            if (await p.getExistingActor("NRWindowPolicyProcess").sendQuery("Health")==="v2") {
+              candidatePID = p.osPid;
+            }
+          } catch {}
+        }
+        staged = JSON.stringify(published);
+        throw new Error("injected failure after real policy registration");
+      };
+      const result = await host.update("uv10-fail-after-registration",original.stateRevision,"v2");
+      check(candidatePID>0 && candidatePID!==pid && staged==='["top",null]',
+        "isolated v2 completed activation without publishing");
+      check(result.status==="failed_restored" && host.diagnostics.selectedVersion==="v1" &&
+        host.diagnostics.selectedDigest===v1 && host.diagnostics.selectedHealth==="verified" &&
+        host.evaluationCountForTests===3 && host.runningScopeDiagnosticsForTests.resources===1 &&
+        JSON.stringify(published)==='["top",null,"top"]',"only reverified v1 republished");
+      const snapshot = JSON.stringify(host.diagnostics);
+      const journal = PathUtils.join(session.root,"state.json");
+      const saved = await IOUtils.readUTF8(journal);
+      attemptsDenied(retired,"resource scope revoked");
+      check(JSON.stringify(host.diagnostics)===snapshot && await IOUtils.readUTF8(journal)===saved &&
+        JSON.stringify(published)==='["top",null,"top"]' && tab===win.gBrowser.selectedTab &&
+        win.gBrowser.tabs.length===tabs.length && tabs.every((t,i)=>t===win.gBrowser.tabs[i]),
+        "retired candidate leaves live registry, tabs, selection and journal unchanged");
+      const previous = host.runningLifecycleForTests;
+      const deactivate = previous.deactivate;
+      previous.deactivate = async function(...args) {
+        await deactivate.apply(this,args);
+        throw new Error("injected failure confirming cleanup");
+      };
+      const unproven = await host.update("uv11-stop-failed",host.diagnostics.stateRevision,"v2");
+      check(unproven.status==="failed_quarantined" && host.diagnostics.blockedReason==="old-cleanup-failure" &&
+        host.evaluationCountForTests===3 && !host.runningLifecycleForTests &&
+        !host.runningScopeDiagnosticsForTests.resources &&
+        JSON.stringify(published)==='["top",null,"top",null]',
+        "unconfirmed stop quarantines without evaluating candidate or fallback");
+      const menu = win.document.getElementById("floorp-feature-recovery");
+      menu.querySelector("menupopup").dispatchEvent(new win.Event("popupshowing",{bubbles:true}));
+      check(!menu.hidden && !win.document.getElementById("floorp-feature-recovery-startup").disabled,
+        "Core startup bypass remains available after cleanup failure");
+    } finally {
+      prototype.activate = activate;
+      stop();
+      await session.cleanup();
+    }
+  }
   const txId = "uv09-update";
   const values = [];
   observeFindbarPlacement(win, value => values.push(value));
