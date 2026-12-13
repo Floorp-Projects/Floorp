@@ -76,6 +76,14 @@ export const wheelChromeHelpers = `
     check(win.__floorpWheelGuard.lastDecision === "passed", "policy change reset classifier state");
   }
   async function checkWheelWindowOwnership() {
+    const hub = state.hosts["hub-panel-menu"];
+    const menus = ChromeUtils.importESModule(root + "AppMenuRegistry.sys.mjs").getSharedAppMenuRegistry();
+    const {getFeatureWindowIdentity} = ChromeUtils.importESModule(root + "WindowIdentity.sys.mjs");
+    const primaryId = getFeatureWindowIdentity(win);
+    const version = hub.diagnostics().revision;
+    const child = await checkSignedChild(hub);
+    check(!hub.diagnostics().blocked && menus.diagnosticsForTests.enabled &&
+      hub.windowIdsForTests().join() === primaryId, "HUB active before additional windows");
     const normal = win.OpenBrowserWindow();
     const privateWindow = win.OpenBrowserWindow({ private: true });
     try {
@@ -90,6 +98,13 @@ export const wheelChromeHelpers = `
         });
       await wait("private wheel remains built in", () => privateWindow.gBrowserInit?.delayedStartupFinished &&
         privateWindow.__floorpWheelGuard?.mode === 3);
+      await wait("HUB admitted only the additional normal window", () => {
+        check(!hub.diagnostics().blocked, "a delayed adapter quarantined the HUB");
+        const ids = hub.windowIdsForTests();
+        const d = menus.diagnosticsForTests;
+        return d.connections === 2 && d.enabled && !d.pendingAcknowledgements &&
+          ids.length === 2 && ids.includes(primaryId) && ids.includes(getFeatureWindowIdentity(normal));
+      });
       const registry = ChromeUtils.importESModule(root + "TabStripWheelGuard.sys.mjs");
       let normalPolicy, privatePolicy;
       const releaseNormal = registry.observeTabStripWheelGuard(normal, value => normalPolicy = value);
@@ -100,6 +115,11 @@ export const wheelChromeHelpers = `
           "signed wheel policy must never own private windows");
       } finally { releaseNormal(); releasePrivate(); }
     } finally { normal.close(); privateWindow.close(); }
+    await wait("only the original HUB window remains", () =>
+      hub.windowIdsForTests().join() === primaryId && menus.diagnosticsForTests.connections === 1);
+    check((await checkSignedChild(hub)) === child && !hub.diagnostics().blocked &&
+      version === hub.diagnostics().revision && menus.diagnosticsForTests.enabled,
+      "HUB remained active in the same generation through window churn");
   }
   async function checkWheelPreferenceOff() {
     const pref = "floorp.tabstrip.wheelguard";
