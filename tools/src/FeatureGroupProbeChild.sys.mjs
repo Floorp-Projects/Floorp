@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
+/// <reference types="jsr:@types/gecko" />
 
 // Only the test profile registers this actor. The process type selects the
 // fixed v1 fixtures. No code, URI or policy is accepted from a message.
+/** @typedef {import("../../browser-features/modules/modules/feature-host/FeatureHostTypes.ts").PinnedFixture<"v1">} Fixture */
+/** @typedef {{featureId: keyof typeof pinned, fixtures: {v1: Fixture}}} Catalog */
 const base = "resource://noraneko/modules/feature-host/";
+/** @type {{ FINDBAR_PLACEMENT_DEFINITION: Catalog }} */
 const { FINDBAR_PLACEMENT_DEFINITION: findbar } = ChromeUtils.importESModule(
   base + "FindbarPlacement.sys.mjs",
 );
+/** @type {{ BACK_BUTTON_VISIBILITY_DEFINITION: Catalog }} */
 const { BACK_BUTTON_VISIBILITY_DEFINITION: back } = ChromeUtils.importESModule(
   base + "BackButtonVisibility.sys.mjs",
 );
@@ -16,9 +21,10 @@ const pinned = {
     "7d3e7042898888a070808b7f17e609150e301afb7451dbc8830c8b47baa02846",
 };
 
+/** @param {Catalog} catalog */
 async function verify(catalog) {
   const fixture = catalog.fixtures.v1;
-  const bytes = new TextEncoder().encode(fixture.source);
+  const bytes = new TextEncoder().encode(fixture.source).slice();
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   const { compatibility, digest } = fixture;
   if (
@@ -35,10 +41,12 @@ async function verify(catalog) {
 }
 
 export class FeatureGroupProbeChild extends JSProcessActorChild {
+  /** @type {Sandbox[]} */
   #sandboxes = [];
   #started = false;
   #retired = false;
 
+  /** @param {ReceiveMessageArgument} message */
   async receiveMessage({ name, data }) {
     const kind =
       /^webIsolated=https:\/\/fh-group-(shared|find|back)-[a-f0-9-]{36}\.invalid$/
@@ -53,6 +61,7 @@ export class FeatureGroupProbeChild extends JSProcessActorChild {
       const policies = kind === "shared"
         ? [findbar, back]
         : [kind === "find" ? findbar : back];
+      /** @type {string[]} */
       const sources = await Promise.all(policies.map(verify));
       if (this.#retired) throw new Error("retired group");
       const requests = sources.map((source) => this.#activate(source));
@@ -79,6 +88,7 @@ export class FeatureGroupProbeChild extends JSProcessActorChild {
     throw new Error("invalid operation");
   }
 
+  /** @param {string} source */
   #activate(source) {
     const sandbox = Cu.Sandbox(
       Services.scriptSecurityManager.createNullPrincipal({}),
