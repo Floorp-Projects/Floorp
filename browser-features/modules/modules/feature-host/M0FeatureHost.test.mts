@@ -3777,6 +3777,14 @@ async function testLateWindowAttachCannotDeleteReplacement(): Promise<void> {
     const laterId = host.windowIdForTests(later);
     assert(laterId !== null, "late window has stable ID");
     await within(gate.entered, 15_000, "old generation attach completion");
+    assert(
+      !host.windowIdsForTests.includes(laterId),
+      "a pending window must not appear in the attached window list",
+    );
+    assert(
+      !later.document.documentElement.hasAttribute("data-floorp-hotfix-m0"),
+      "a pending window must not publish a marker",
+    );
 
     const updated = await within(
       host.update(

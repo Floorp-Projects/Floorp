@@ -1169,6 +1169,12 @@ export class M0FeatureHost {
   readonly #store: M0PackageProvider;
   readonly #recordStore: M0RecordStoreAdapter;
   readonly #recordPath: string;
+  // An attaching window can stage its own resources and must detach on
+  // close, but cannot be reported as attached before Core accepts it.
+  readonly #attaching = new Map<
+    string,
+    { runtime: M0ModuleHost; window: Window }
+  >();
   readonly #windows = new Map<string, Window>();
   readonly #windowEntries = new Map<Window, WindowEntry>();
   readonly #pendingStartupWindows = new Set<Window>();
@@ -2329,6 +2335,7 @@ export class M0FeatureHost {
     this.#revocationEpoch += 1;
     this.#admissionsOpen = false;
     this.#removeWindowObservers();
+    this.#attaching.clear();
     this.#windows.clear();
     this.#markers.clear();
     this.#publishedToken = null;
@@ -3058,7 +3065,7 @@ export class M0FeatureHost {
       this.#assertOperationCurrent(operationEpoch);
     }
     this.#windows.clear();
-    for (const entry of windows) this.#windows.set(entry.id, entry.window);
+    this.#attaching.clear();
     const generation = ++this.#generation;
     const token = `${this.#epoch}:${generation}`;
     const runtime = new M0ModuleHost(
@@ -3763,8 +3770,10 @@ export class M0FeatureHost {
   #onWindowClosed(window: Window): void {
     if (this.#testOnlyWindows && !this.#testOnlyWindows.has(window)) return;
     const entry = this.#windowEntries.get(window) ?? null;
+    const pending = entry && this.#attaching.get(entry.id);
     const wasAttached = entry !== null &&
-      this.#windows.get(entry.id) === window;
+      (this.#windows.get(entry.id) === window ||
+        (pending?.runtime === this.#running && pending.window === window));
     const runtimeForMenu = this.#running;
     const menuLease = runtimeForMenu
       ? this.#appMenuGenerationLeases.get(runtimeForMenu) ?? null
@@ -3895,6 +3904,7 @@ export class M0FeatureHost {
       }
     }
     this.#windowEntries.delete(window);
+    this.#attaching.delete(entry.id);
     this.#windows.delete(entry.id);
     for (const key of this.#markers.keys()) {
       if (key.endsWith(`:${entry.id}`)) this.#markers.delete(key);
@@ -3956,17 +3966,15 @@ export class M0FeatureHost {
       !await this.#readyForAttach(entry) ||
       !this.#isCurrentWindowAttachment(entry, runtime, token, initial)
     ) return false;
-    this.#windows.set(entry.id, entry.window);
     if (
       this.#testAttachFailureWindowId === entry.id ||
       this.#testAttachFailureWindowId === "*"
     ) {
       this.#testAttachFailureWindowId = null;
-      if (this.#isCurrentWindowAttachment(entry, runtime, token, initial)) {
-        this.#windows.delete(entry.id);
-      }
       throw new Error("injected browser window attach failure");
     }
+    const pending = { runtime, window: entry.window };
+    this.#attaching.set(entry.id, pending);
     try {
       const attached = await runtime.attachWindow(entry.id);
       const gate = this.#nextWindowAttachCompletionGate &&
@@ -3986,6 +3994,7 @@ export class M0FeatureHost {
       if (signal?.aborted) {
         throw signal.reason ?? new Error("window admission aborted");
       }
+      this.#windows.set(entry.id, entry.window);
       const lease = !initial ? this.#hubGenerationLeases.get(runtime) : null;
       if (lease && signal) {
         const documents = this.#hubRegistry.captureW0([entry.id]);
@@ -4025,6 +4034,10 @@ export class M0FeatureHost {
         this.#windows.delete(entry.id);
       }
       throw error;
+    } finally {
+      if (this.#attaching.get(entry.id) === pending) {
+        this.#attaching.delete(entry.id);
+      }
     }
   }
 
@@ -4310,7 +4323,9 @@ export class M0FeatureHost {
     ) {
       throw new Error("unsupported broker request");
     }
-    const window = this.#windows.get(request.windowId);
+    const pending = this.#attaching.get(request.windowId);
+    const window = this.#windows.get(request.windowId) ??
+      (pending?.runtime === runtime ? pending.window : undefined);
     if (
       !window || !isEligibleM0Window(window)
     ) {
