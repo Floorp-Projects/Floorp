@@ -3,6 +3,7 @@
 // Linux only. Run after a test build: deno run -A tools/src/feature_host_recovery_acceptance.ts
 // Require automatic Core startup in an owned browser without Vite
 // or the colocated suites. The stalled child is an external Deno fixture.
+// --unavailable-policy adds Forward and fails just its comparison query.
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { join } from "@std/path";
 import { settleWithin } from "./async_utils.ts";
@@ -22,7 +23,7 @@ import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 // Use synthetic SessionStore annotations to distinguish tabs even when
 // two windows contain the same URLs. Never report browsing data in the trace.
 const observe = `
-const { boot, nonce, pid, profile, buildID2, probeRuntime, probeFixture } = arguments[0];
+const { boot, nonce, pid, profile, buildID2, probeRuntime, probeFixture, failPolicy } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 const runtimeReentry = [];
@@ -612,6 +613,11 @@ async function until(predicate, label) {
   if (prepare) {
     await until(() => backStatus() === "active" && normal.every(w => backPolicy(w) === "user-setting"),
       "Back policy visible in both windows");
+    const forwardId = "forward-button-visibility";
+    if (failPolicy) {
+      await until(() => normal.every(w => recovery.windowPolicies(w).some(p => p.id === forwardId)),
+        "Forward eligible in both windows");
+    }
     const beforeTrial = JSON.stringify(recovery.diagnostics());
     const other = normal.find(w => w !== first);
     function trialCommand(id) {
@@ -621,6 +627,49 @@ async function until(predicate, label) {
       button.doCommand();
       check(placement(other) === "top" && backPolicy(other) === "user-setting", "other window unaffected by " + id);
       return button;
+    }
+    if (failPolicy) {
+      const { M0FeatureHost } = ChromeUtils.importESModule(hostURI);
+      const { observeForwardButtonVisibility } =
+        ChromeUtils.importESModule(base + "feature-host/ForwardButtonVisibility.sys.mjs");
+      const forwardPolicy = win => {
+        let current;
+        const release = observeForwardButtonVisibility(win, value => { current = value; });
+        release();
+        return current;
+      };
+      const prototype = M0FeatureHost.prototype;
+      const original = prototype.windowPolicyTrial;
+      let faults = 0;
+      // Only the comparison query fails. Both published effects stay live.
+      try {
+        prototype.windowPolicyTrial = function(win) {
+          if (win === first && this.diagnostics.featureId === forwardId) {
+            faults++;
+            throw new Error("synthetic unavailable comparison");
+          }
+          return original.call(this, win);
+        };
+        trialCommand("start");
+        toggle();
+        check(faults >= 2 && !first.document.getElementById(menuId + "-trial-" + forwardId) &&
+          recovery.windowPolicies(other).some(p => p.id === forwardId),
+          "one unavailable policy omitted only in this window");
+        trialCommand(backId);
+        check(backPolicy(first) === null && placement(first) === "top" &&
+          normal.every(w => forwardPolicy(w) === "user-setting"), "only Back suspended while Forward unavailable");
+        trialCommand("yes");
+        toggle();
+        const result = first.document.getElementById(menuId + "-trial-result-0")?.getAttribute("label");
+        check(result?.includes("findbar-placement v1") && !result.includes(forwardId) &&
+          !result.includes(backId), "observation lists only included participants");
+        trialCommand("end");
+      } finally {
+        prototype.windowPolicyTrial = original;
+      }
+      check(recovery.windowPolicies(first).some(p => p.id === forwardId) &&
+        normal.every(w => forwardPolicy(w) === "user-setting" && backPolicy(w) === "user-setting") &&
+        JSON.stringify(recovery.diagnostics()) === beforeTrial, "healthy comparison restored without durable change");
     }
     trialCommand("start");
     trialCommand("yes");
@@ -729,6 +778,10 @@ async function until(predicate, label) {
 `;
 
 async function run() {
+  const failPolicy = Deno.args[0] === "--unavailable-policy";
+  if (Deno.args.length !== (failPolicy ? 1 : 0)) {
+    throw new Error("Expected no options or --unavailable-policy");
+  }
   assertProcessRecoveryPlatform(Deno.build.os);
   const nonce = crypto.randomUUID();
   const dir = join(PROJECT_ROOT, "_dist", "feature-recovery-" + nonce);
@@ -748,6 +801,11 @@ async function run() {
     `
 user_pref("nora.dev.findbar_placement_feature", true);
 user_pref("nora.dev.back_button_visibility_feature", true);
+${
+      failPolicy
+        ? 'user_pref("nora.dev.forward_button_visibility_feature", true);'
+        : ""
+    }
 user_pref("browser.startup.homepage", "about:blank");
 user_pref("browser.startup.page", 3);
 user_pref("browser.sessionstore.newTabOnRestore", false);
@@ -842,6 +900,7 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
               pid,
               profile,
               buildID2,
+              failPolicy,
               probeRuntime: Deno.execPath(),
               probeFixture:
                 new URL("./feature_host_process_fixture.ts", import.meta.url)
@@ -854,6 +913,7 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
           boot,
           pid,
           buildID2,
+          failPolicy,
           environment: Deno.build.target,
           mode: "test",
           externalProbePid: child?.pid,

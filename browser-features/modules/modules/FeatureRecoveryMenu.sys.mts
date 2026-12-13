@@ -427,7 +427,7 @@ function policyComparison(
       for (const subject of subjects) {
         const item = row(
           subject.id,
-          subject.id + " " + subject.lease.version,
+          subject.id + " " + subject.version,
           () => {
             notifying = true;
             try {
@@ -449,7 +449,7 @@ function policyComparison(
       for (const answer of ["yes", "no", "unknown"] as const) {
         row(answer, strings[answer], () => {
           const enabled = subjects.filter((item) => item.included)
-            .map(({ id, lease }) => id + " " + lease.version);
+            .map(({ id, version }) => id + " " + version);
           if (observations.length === 12) observations.shift();
           observations.push(
             strings[answer] + " — " + (enabled.join(", ") || strings.none),

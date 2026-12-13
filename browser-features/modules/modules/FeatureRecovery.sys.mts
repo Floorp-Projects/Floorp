@@ -463,11 +463,20 @@ export const featureRecovery = Object.freeze({
 
   windowPolicies(window: Window) {
     return REPORT_IDS.flatMap((id) => {
-      const host = entries.get(id)?.host;
-      if (!host || host.recoveryStatus !== "active") return [];
-      const lease = host.windowPolicyTrial?.(window);
-      if (!lease || !["v1", "v2"].includes(lease.version)) return [];
-      return [{ id, lease, included: true }];
+      try {
+        const host = entries.get(id)?.host;
+        if (!host || host.recoveryStatus !== "active") return [];
+        const lease = host.windowPolicyTrial?.(window);
+        if (!lease) return [];
+        // The label belongs to this publication. Commands still recheck
+        // lease.current() before using the policy or recording an outcome.
+        const version = lease.version;
+        if (version !== "v1" && version !== "v2") return [];
+        return [{ id, lease, version, included: true }];
+      } catch {
+        // One unavailable policy must not hide comparisons of its peers.
+        return [];
+      }
     });
   },
 

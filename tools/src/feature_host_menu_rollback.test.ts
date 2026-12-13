@@ -86,6 +86,7 @@ async function setup(mode = "test", runtime = mode) {
   const calls: { id: string; txId: string; revision: number }[] = [];
   const stopped: string[] = [];
   const alerts: string[] = [];
+  const trial = { fault: "", included: new Map<string, boolean>() };
   const restore = () => {
     for (const [key, property] of previous) {
       if (property) Object.defineProperty(globalThis, key, property);
@@ -150,10 +151,30 @@ async function setup(mode = "test", runtime = mode) {
     ));
     // Even unrelated hosts offer the same mock lease. Core must restrict IDs.
     for (const id of [...policies, "hub-panel-menu", "other"]) {
+      const { signal } = new AbortController();
+      const read = (field: string) => {
+        if (id === findbar && trial.fault === field) {
+          throw new Error("private-fault-detail");
+        }
+      };
       recovery.start(id, () =>
         Promise.resolve({
           get recoveryStatus() {
+            read("recoveryStatus");
             return state.status;
+          },
+          windowPolicyTrial(win: typeof first) {
+            if (!trial.included.has(id) || win.isPrivate) return;
+            read("windowPolicyTrial");
+            return {
+              signal,
+              get version() {
+                read("version");
+                return state.version;
+              },
+              current: () => !win.closed && !signal.aborted,
+              include: (on: boolean) => trial.included.set(id, on),
+            };
           },
           get diagnostics() {
             return {
@@ -196,6 +217,7 @@ async function setup(mode = "test", runtime = mode) {
       calls,
       stopped,
       alerts,
+      trial,
       state,
       [Symbol.dispose]: restore,
     };
@@ -359,6 +381,85 @@ Deno.test("unreadable rollback eligibility leaves the separate disable command u
   await Promise.resolve();
   assertEquals(stopped, [findbar]);
   assertEquals(calls, []);
+});
+
+for (const field of ["recoveryStatus", "windowPolicyTrial", "version"]) {
+  Deno.test(`one unreadable ${field} leaves healthy controls and comparison available`, async () => {
+    using env = await setup();
+    const { first, trial, recovery, stopped, calls, alerts } = env;
+    const [, back, forward] = policies;
+    for (const id of [findbar, back, forward]) trial.included.set(id, true);
+    const pending = new AbortController();
+    recovery.noteWindowCleanupDeferral(forward, pending.signal);
+
+    // The host can become unreadable either before opening or between
+    // displaying Start and taking a fresh snapshot at command time.
+    if (field !== "version") trial.fault = field;
+    first.render();
+    first.enabled("startup");
+    first.enabled("diagnostics");
+    first.enabled("rollback-" + back);
+    assert(first.get("update-deferred-" + forward)?.hasAttribute("disabled"));
+    trial.fault = field;
+    const status = (id: string) =>
+      recovery.snapshot().find((item: { id: string }) => item.id === id).status;
+    assertEquals(
+      status(findbar),
+      field === "recoveryStatus" ? "unavailable" : "active",
+    );
+    assertEquals(status(back), "active");
+    const report = recovery.diagnostics();
+    assert(
+      report.features.some((item: { id: string; version: string }) =>
+        item.id === back && item.version === "v2"
+      ),
+    );
+    assert(
+      !JSON.stringify([report, recovery.localDetails()]).includes(
+        "private-fault-detail",
+      ),
+    );
+
+    first.enabled("trial-start").command();
+    first.render();
+    assert(!first.get("trial-" + findbar));
+    first.enabled("trial-" + forward);
+    first.enabled("trial-" + back).command();
+    assertEquals([...trial.included.values()], [true, false, true]);
+    first.enabled("trial-end").command();
+    assertEquals([...trial.included.values()], [true, true, true]);
+    pending.abort();
+    first.render();
+    assert(!first.get("update-deferred-" + forward));
+    first.enabled(back).command();
+    await Promise.resolve();
+    assertEquals(stopped, [back]);
+    assertEquals(calls, []);
+    assertEquals(alerts, []);
+  });
+}
+
+Deno.test("comparison retains the admitted version while the same publication is current", async () => {
+  using env = await setup();
+  const { first, trial } = env;
+  trial.included.set(findbar, true);
+  trial.included.set(policies[1], true);
+  first.render();
+  first.enabled("trial-start").command();
+  trial.fault = "version";
+  first.render();
+  assertEquals(
+    first.enabled("trial-" + findbar).attrs.get("label"),
+    findbar + " v2",
+  );
+  first.enabled("trial-yes").command();
+  first.render();
+  assert(
+    first.get("trial-result-0")?.attrs.get("label")?.includes(findbar + " v2"),
+  );
+  first.enabled("trial-end").command();
+  first.render();
+  assert(!first.get("trial-start"));
 });
 
 Deno.test("local rollback time measures only admitted commands, including failed attempts", async () => {
