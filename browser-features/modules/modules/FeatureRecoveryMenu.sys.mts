@@ -278,6 +278,8 @@ function policyComparison(
   let subjects: ReturnType<typeof featureRecovery.windowPolicies> = [];
   const observations: string[] = [];
   let interrupted = false;
+  let notifying = false;
+  let endRequested = false;
   const current = () =>
     win.document === doc && normalWindow(win) &&
     subjects.every(({ lease }) => lease.current());
@@ -294,9 +296,17 @@ function policyComparison(
   }
 
   function end() {
+    // A listener can synchronously end the comparison or reopen the menu
+    // after another participant retires. The notifying lease cannot yet
+    // restore its own effect. Keep this comparison until include returns.
+    if (notifying) {
+      if (subjects.length) endRequested = true;
+      return;
+    }
     const previous = subjects;
     subjects = [];
     observations.length = 0;
+    notifying = true;
     for (const { lease } of previous) {
       try {
         lease.signal.removeEventListener("abort", interruptedByRetirement);
@@ -305,6 +315,7 @@ function policyComparison(
         interrupted = true;
       }
     }
+    notifying = false;
   }
   win.addEventListener("unload", end, { once: true });
 
@@ -316,7 +327,8 @@ function policyComparison(
       const comparison = subjects;
       item.addEventListener("command", () => {
         if (
-          subjects !== comparison || !item.isConnected ||
+          (notifying && action !== end) || subjects !== comparison ||
+          !item.isConnected ||
           item.parentNode !== popup || win.document !== doc
         ) return;
         try {
@@ -339,6 +351,7 @@ function policyComparison(
         end();
       }
       if (interrupted) row("interrupted", strings.changed);
+      if (notifying) return;
       if (!subjects.length) {
         if (featureRecovery.windowPolicies(win).length < 2) return;
         row("start", strings.compare, () => {
@@ -364,8 +377,17 @@ function policyComparison(
           subject.id,
           subject.id + " " + subject.lease.version,
           () => {
-            subject.lease.include(!subject.included);
-            subject.included = !subject.included;
+            notifying = true;
+            try {
+              subject.lease.include(!subject.included);
+              subject.included = !subject.included;
+            } finally {
+              notifying = false;
+              if (endRequested) {
+                endRequested = false;
+                end();
+              }
+            }
           },
         );
         item.setAttribute("type", "checkbox");

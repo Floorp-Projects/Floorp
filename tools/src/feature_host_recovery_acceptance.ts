@@ -651,6 +651,23 @@ async function until(predicate, label) {
       !first.document.getElementById(menuId + "-trial-result-0"), "comparison guidance and observations cleared on restore");
     check(placement(first) === "top" && backPolicy(first) === "user-setting" &&
       JSON.stringify(recovery.diagnostics()) === beforeTrial, "initial effects restored without durable change");
+    trialCommand("start");
+    let endedInNotification = false;
+    const stopWatching = observeFindbarPlacement(first, value => {
+      if (value !== null || endedInNotification) return;
+      const end = first.document.getElementById(menuId + "-trial-end");
+      if (!end || end.disabled) return;
+      endedInNotification = true;
+      end.doCommand();
+    });
+    try {
+      trialCommand("findbar-placement");
+      check(endedInNotification && placement(first) === "top" &&
+        backPolicy(first) === "user-setting" && JSON.stringify(recovery.diagnostics()) === beforeTrial,
+        "ending from a synchronous policy notification restores the window before any menu refresh");
+    } finally {
+      stopWatching();
+    }
     nativeProbe = await withStalledFeature(async () => {
       // Leave a second comparison open in another window. Retiring Back
       // must restore Findbar there without another menu opening.

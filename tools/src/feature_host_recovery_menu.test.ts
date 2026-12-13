@@ -43,8 +43,12 @@ function windowMock(isPrivate: boolean) {
 async function exercise(
   mode: string,
   locale: string,
-  tabFaults = false,
-  twoWindows = false,
+  scenario:
+    | "comparison"
+    | "tabs"
+    | "two-windows"
+    | "nested-end"
+    | "nested-retirement" = "comparison",
 ) {
   const previous = ["Services", "ChromeUtils"].map((key) =>
     [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const
@@ -52,7 +56,9 @@ async function exercise(
   const regular = windowMock(false);
   const pb = windowMock(true);
   const second = windowMock(false);
-  const windows = twoWindows ? [regular, pb, second] : [regular, pb];
+  const windows = scenario === "two-windows"
+    ? [regular, pb, second]
+    : [regular, pb];
   let blocked = false;
   let writes = 0;
   Object.defineProperty(globalThis, "Services", {
@@ -61,6 +67,7 @@ async function exercise(
       appinfo: {},
       prefs: {
         getBoolPref: () => blocked,
+        getStringPref: () => mode,
         prefHasUserValue: () => true,
         setBoolPref: (_key: string, value: boolean) => {
           blocked = value;
@@ -100,6 +107,7 @@ async function exercise(
     const { featureRecovery } = await import(core.href);
     const effects = new Map<string, boolean>();
     let calls = 0;
+    let includeFindbar: ((enabled: boolean) => void) | undefined;
     const back = new AbortController();
     for (const id of ["findbar-placement", "back-button-visibility"]) {
       effects.set(id, true);
@@ -116,6 +124,9 @@ async function exercise(
               current: () => !signal.aborted,
               include: (on: boolean) => {
                 calls++;
+                if (id === "findbar-placement" && includeFindbar) {
+                  return includeFindbar(on);
+                }
                 effects.set(id, on);
               },
             }),
@@ -144,7 +155,7 @@ async function exercise(
     }
     const popup = regular.tools.children[0].children[0];
     const render = () => popup.dispatchEvent(new Event("popupshowing"));
-    if (twoWindows) {
+    if (scenario === "two-windows") {
       const other = second.tools.children[0].children[0];
       for (const target of [true, false]) {
         render();
@@ -165,7 +176,7 @@ async function exercise(
       }
       return;
     }
-    if (tabFaults) {
+    if (scenario === "tabs") {
       const tabs = Array.from({ length: 5 }, () => ({
         ownerDocument: regular.document,
         hidden: true,
@@ -269,6 +280,74 @@ async function exercise(
       item.dispatchEvent(new Event("command"));
       render();
     };
+    if (scenario === "nested-end" || scenario === "nested-retirement") {
+      // Exercise the real registry's synchronous notification and prohibition
+      // on reentering the same lease before that notification completes.
+      const path = new URL("./feature-host/WindowPlacementRegistry.ts", file);
+      const registry = (await Deno.readTextFile(path))
+        .replaceAll("import.meta.env.MODE", JSON.stringify(mode))
+        .replace("../FeatureRecovery.sys.mts", core.href)
+        .replace(
+          /from "(\.\/[^"]+)"/g,
+          (_, url) => "from " + JSON.stringify(new URL(url, path).href),
+        );
+      const { createWindowPlacementRegistry } = await import(
+        "data:application/typescript," + encodeURIComponent(registry)
+      );
+      const policy = createWindowPlacementRegistry(
+        Symbol("test-findbar"),
+        "test.findbar",
+        "Findbar",
+        ["top"],
+      );
+      const lease = policy.publish(regular, "top");
+      includeFindbar = lease.include;
+      const retiring = scenario === "nested-retirement";
+      let nested = 0;
+      const unsubscribe = policy.observe(regular, (value: string | null) => {
+        effects.set("findbar-placement", value !== null);
+        if (value !== null || nested++) return;
+        if (retiring) {
+          effects.set("back-button-visibility", false);
+          back.abort();
+          render();
+        } else {
+          row("end")!.dispatchEvent(new Event("command"));
+        }
+      });
+      try {
+        render();
+        command("start");
+        command("unknown");
+        const stale = row("findbar-placement")!;
+        stale.dispatchEvent(new Event("command"));
+        assertEquals(nested, 1);
+        assertEquals([...effects.values()], [true, !retiring], scenario);
+        const after = calls;
+        stale.dispatchEvent(new Event("command"));
+        assertEquals(calls, after, "no commands from the ended comparison");
+        render();
+        assert(!row("end") && !row("result-0"));
+        if (retiring) {
+          assert(row("interrupted"));
+          await Promise.resolve();
+          assertEquals(calls, after, "no double restoration on abort delivery");
+        } else {
+          assert(!row("interrupted"));
+          command("start");
+          command("findbar-placement");
+          await Promise.resolve();
+          assertEquals([...effects.values()], [false, true]);
+          command("end");
+          assertEquals([...effects.values()], [true, true]);
+        }
+        assertEquals(writes, 0);
+      } finally {
+        unsubscribe();
+        lease();
+      }
+      return;
+    }
     render();
     assert(!row("interaction") && !row("limits"));
     command("start");
@@ -341,7 +420,13 @@ Deno.test("production never attaches a comparison menu", () =>
   exercise("production", "en-US"));
 
 Deno.test("two visible startup actions cannot undo the same recovery choice", () =>
-  exercise("test", "en-US", false, true));
+  exercise("test", "en-US", "two-windows"));
 
 Deno.test("Core can reveal another tab when a SessionStore or Workspaces ownership lookup fails", () =>
-  exercise("test", "en-US", true));
+  exercise("test", "en-US", "tabs"));
+
+Deno.test("ending the comparison inside a placement notification restores the effect", () =>
+  exercise("test", "en-US", "nested-end"));
+
+Deno.test("rendering during a comparison participant's retirement restores the survivor once", () =>
+  exercise("test", "en-US", "nested-retirement"));
