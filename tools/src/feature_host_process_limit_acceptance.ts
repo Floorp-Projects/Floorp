@@ -179,6 +179,38 @@ async function until(test, label) {
     for (const proc of active.keys()) await stop(proc);
     await until(async()=>!processes().length && !(await rows()).length,"all children exited");
     await inspect("stopped",0);
+
+    // The mode is restored in the same turn. Neither an allocating child
+    // nor a live child may use the earlier grant after this interruption.
+    const pref = "nora.startup.mode";
+    const savedMode = prefs.getStringPref(pref);
+    const hadMode = prefs.prefHasUserValue(pref);
+    for (const live of [false,true]) {
+      let revoked = 0, published = 0;
+      const {version,digest} = find.fixtures.v1;
+      const policy = new WindowPolicyProcess(find.featureId,version,digest,()=>revoked++);
+      owned.add(policy);
+      const result = policy.activate(JSON.stringify({epoch:nonce,generation:++generation}),
+        ()=>{ published++; return "{}"; }).then(()=>true,()=>false);
+      if (live) check(await result && policy.health()==="v1" && published===1,
+        "active child before runtime change");
+      try {
+        prefs.setStringPref(pref,"production");
+      } finally {
+        if (hadMode) prefs.setStringPref(pref,savedMode);
+        else prefs.clearUserPref(pref);
+      }
+      check(prefs.getStringPref(pref)===savedMode && await result===live && revoked===1 &&
+        published===Number(live),"single revocation with no late publication, live="+live);
+      let unavailable = false;
+      try { policy.health(); } catch { unavailable = true; }
+      check(unavailable && await policy.attachWindow("{}").then(()=>false,()=>true),
+        "restored permission cannot revive old child, live="+live);
+      await policy.deactivate();
+      owned.delete(policy);
+      await until(async()=>!processes().length && !(await rows()).length,"retired process exited");
+      check(idle() && revoked===1,"Core remains available after losing the runtime, live="+live);
+    }
   } finally {
     Services.obs.removeObserver(observe,"ipc:content-created");
     Services.obs.removeObserver(observe,"process-type-set");
