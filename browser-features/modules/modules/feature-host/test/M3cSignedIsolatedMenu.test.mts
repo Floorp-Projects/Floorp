@@ -250,6 +250,33 @@ export async function testSignedIsolatedMenu(): Promise<void> {
       return child;
     };
     try {
+      // The signature and manifest are valid, but the source differs from
+      // the only menu implementation admitted by the isolated child.
+      const unpinned = await sign(second, second.source + " ");
+      const verified = await verifySignedFeaturePackage(unpinned, policy);
+      const rejectInactive = async () => {
+        const journal = await IOUtils.read(path);
+        const evaluations = count();
+        await assertFacadeRejects(host.stage(unpinned), "package-unavailable");
+        assert(
+          !host.metadata().some((entry) =>
+            entry.packageSha256 === verified.packageSha256
+          ),
+          "unpinned package not admitted",
+        );
+        assert(
+          bytesEqual(journal, await IOUtils.read(path)),
+          "unpinned package leaves persisted intent untouched",
+        );
+        assertEquals(count(), evaluations, "no evaluation on pin mismatch");
+        assertEquals(menuChildren().length, 0, "no child on pin mismatch");
+      };
+      await rejectInactive();
+      assertEquals(
+        fallbacks.at(-1),
+        "verification-failed",
+        "first pin mismatch leaves a Core HUB command",
+      );
       const v1 = await stage(first);
       assertEquals(
         (await host.install("install", revision(), v1)).status,
@@ -264,11 +291,12 @@ export async function testSignedIsolatedMenu(): Promise<void> {
         "enable v1",
       );
       const initial = await active(first.version, v1, 1);
+      assertEquals(fallbacks.at(-1), null, "enabled menu replaces fallback");
       const before = await IOUtils.read(path);
       for (
         const bytes of [
           await sign(second, first.source),
-          await sign(second, second.source + " "),
+          unpinned,
           await sign(broken),
           await sign(second, second.source, []),
           await sign(second, second.source, ["hub-pages"]),
@@ -288,6 +316,7 @@ export async function testSignedIsolatedMenu(): Promise<void> {
           "rejection leaves journal untouched",
         );
         assertEquals(count(), start + 1, "rejected menu never evaluated");
+        assertEquals(fallbacks.at(-1), null, "healthy menu keeps ownership");
         assert(
           (await liveMenu(first.version)).proc === initial.proc &&
             registry.diagnosticsForTests.enabled && !removed.length &&
@@ -356,6 +385,8 @@ export async function testSignedIsolatedMenu(): Promise<void> {
         "Core menu lease released",
       );
       assertEquals(fallbacks.at(-1), null, "an explicit stop leaves no button");
+      await rejectInactive();
+      assertEquals(fallbacks.at(-1), null, "pin mismatch preserves user stop");
 
       assertEquals(
         (await host.enable("before-child-loss", revision())).status,

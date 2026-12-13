@@ -750,7 +750,11 @@ function createFacade(
       ) {
         throw new FeaturePackageDownloadError("aborted");
       }
-      if (presentation && error instanceof FeaturePackageError) {
+      if (
+        presentation &&
+        (error instanceof FeaturePackageError ||
+          error instanceof CandidateUnavailable)
+      ) {
         candidateFailure = "rejected";
       }
       throw safeError(error);
