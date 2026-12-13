@@ -2181,6 +2181,174 @@ async function testConflictingJournalIds(
   }
 }
 
+async function testJournalReadBoundary(
+  kind: "oversized" | "null",
+): Promise<void> {
+  // A built-in with an enabled initial selection would overwrite a record
+  // mistaken for a first launch. Keep the test independent of live windows.
+  const { FINDBAR_PLACEMENT_DEFINITION: definition } = ChromeUtils
+    .importESModule(
+      "resource://noraneko/modules/feature-host/FindbarPlacement.sys.mjs",
+    ) as typeof import("./FindbarPlacement.sys.mts");
+  const options = { excludeWindowsForTests: true };
+  const first = await createFeatureHostForTests(
+    definition,
+    true,
+    undefined,
+    false,
+    options,
+  );
+  let reopened: M0TestHostHandle | null = null;
+  try {
+    assertEquals(first.host.recoveryStatus, "active", "fresh selection starts");
+    const { root } = first;
+    await first.shutdownForRestartForTests();
+    const path = PathUtils.join(root, "state.json");
+    const limit = 256 * 1024;
+    let invalid = "null";
+    if (kind === "oversized") {
+      const text = await IOUtils.readUTF8(path);
+      const padded = text +
+        " ".repeat(limit - new TextEncoder().encode(text).byteLength);
+      await IOUtils.writeUTF8(path, padded);
+      assertEquals(
+        (await IOUtils.read(path)).byteLength,
+        limit,
+        "exact byte limit",
+      );
+      reopened = await createFeatureHostForTests(
+        definition,
+        true,
+        root,
+        true,
+        options,
+      );
+      assertEquals(
+        reopened.host.recoveryStatus,
+        "active",
+        "boundary is readable",
+      );
+      assertEquals(
+        reopened.host.evaluationCountForTests,
+        1,
+        "one normal recovery",
+      );
+      await reopened.shutdownForRestartForTests();
+      reopened = null;
+      // Both the prefix and the entire file are valid JSON. A truncated
+      // read followed by JSON.parse alone would accept this larger record.
+      invalid = padded + " ";
+    }
+
+    await IOUtils.writeUTF8(path, invalid);
+    assertEquals(
+      (await IOUtils.read(path)).byteLength,
+      kind === "oversized" ? limit + 1 : 4,
+      "invalid journal size",
+    );
+    const evaluations = m0PayloadEvaluationsForTests();
+    let writes = 0;
+    let rejected = false;
+    try {
+      reopened = await createFeatureHostForTests(definition, true, root, true, {
+        ...options,
+        afterDurableWriteForTests() {
+          writes++;
+          return Promise.resolve();
+        },
+      });
+    } catch (error) {
+      rejected = errorMessage(error) === "invalid M0 state record";
+    }
+    const preserved = await IOUtils.readUTF8(path) === invalid;
+    const evaluated = m0PayloadEvaluationsForTests() - evaluations;
+    assert(
+      rejected,
+      kind + " journal must reject open: " +
+        JSON.stringify({ writes, evaluated, preserved }),
+    );
+    assertEquals(evaluated, 0, "no evaluation");
+    assertEquals(writes, 0, "no recovery writes");
+    assert(preserved, "original file preserved");
+  } finally {
+    await finishTestHosts(first, reopened);
+  }
+}
+
+async function testTrailingPinnedFixtureByte(): Promise<void> {
+  const first = await createM0FeatureHostForTests(true);
+  let reopened: M0TestHostHandle | null = null;
+  try {
+    first.excludeWindowsForTests();
+    const { root, host } = first;
+    await host.install("cache-install", 0, "v1");
+    await host.enable("cache-enable", host.diagnostics.stateRevision);
+    const runtime = host.runningLifecycleForTests;
+    assert(runtime && runtime.health() === "v1:1", "valid original generation");
+    const revision = host.diagnostics.stateRevision;
+    const fixture = M0_FIXTURES.v1;
+    const path = PathUtils.join(root, "packages", fixture.digest + ".js");
+    const original = await IOUtils.readUTF8(path);
+    assertEquals(
+      original,
+      fixture.source,
+      "cache starts with exact pinned bytes",
+    );
+    const extra = original + " ";
+    await IOUtils.writeUTF8(path, extra);
+    const evaluations = m0PayloadEvaluationsForTests();
+
+    // ensure() verifies the existing copy before preparing the update.
+    const failure = await host.update("cache-update", revision, "v1").then(
+      () => null,
+      errorMessage,
+    );
+    assertEquals(
+      failure,
+      "content-addressed fixture cache is corrupt",
+      "update refuses the valid prefix",
+    );
+    assertEquals(host.diagnostics.stateRevision, revision, "no update writes");
+    assert(
+      host.runningLifecycleForTests === runtime,
+      "existing generation retained",
+    );
+    assertEquals(
+      m0PayloadEvaluationsForTests(),
+      evaluations,
+      "no candidate evaluation",
+    );
+    assertEquals(
+      await IOUtils.readUTF8(path),
+      extra,
+      "update leaves cache intact",
+    );
+    await first.shutdownForRestartForTests();
+
+    // load() must apply the same check when no healthy fallback exists.
+    reopened = await createM0FeatureHostForTests(true, root, true, undefined, {
+      excludeWindowsForTests: true,
+    });
+    assertEquals(
+      reopened.host.recoveryStatus,
+      "quarantined",
+      "startup refuses the valid prefix",
+    );
+    assertEquals(
+      m0PayloadEvaluationsForTests(),
+      evaluations,
+      "no startup evaluation",
+    );
+    assertEquals(
+      await IOUtils.readUTF8(path),
+      extra,
+      "startup leaves cache intact",
+    );
+  } finally {
+    await finishTestHosts(first, reopened);
+  }
+}
+
 async function testDisabledUpdateCrashRecovery(): Promise<void> {
   let first: M0TestHostHandle | null = null;
   let reopened: M0TestHostHandle | null = null;
@@ -4652,6 +4820,21 @@ export async function runAllTests(): Promise<void> {
       name:
         "invalid selected startup falls back once and corrupt state is inert",
       fn: testInvalidSelectedFallbackAndCorruptRecord,
+    },
+    {
+      name:
+        "journal recovery accepts 256 KiB but rejects one more valid JSON byte",
+      fn: () => testJournalReadBoundary("oversized"),
+    },
+    {
+      name:
+        "an existing JSON null journal cannot trigger first-install defaults",
+      fn: () => testJournalReadBoundary("null"),
+    },
+    {
+      name:
+        "a trailing byte invalidates pinned source during update and startup",
+      fn: testTrailingPinnedFixtureByte,
     },
     {
       name: "preflight-rejected digest is persisted before fallback",

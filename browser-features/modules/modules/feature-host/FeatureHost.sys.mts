@@ -1073,6 +1073,27 @@ class PackageStore implements M0PackageProvider {
     this.#identityCatalog = pinnedIdentityCatalog(definition);
   }
 
+  async #matchesCache(path: string, fixture: M0FixtureValue): Promise<boolean> {
+    // One byte beyond the exact UTF-8 length distinguishes a valid file
+    // from a valid prefix of a much larger file.
+    const size = new TextEncoder().encode(fixture.source).byteLength;
+    let bytes: Uint8Array;
+    try {
+      bytes = await IOUtils.read(path, { maxBytes: size + 1 });
+    } catch {
+      throw new StorageFailure();
+    }
+    if (bytes.byteLength !== size) return false;
+    let source: string;
+    try {
+      source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+        .decode(bytes);
+    } catch {
+      return false;
+    }
+    return source === fixture.source && await digest(source) === fixture.digest;
+  }
+
   async ensure(version: string): Promise<M0FixtureValue> {
     const fixture = this.#definition.fixtures[version];
     if (!fixture) throw new Error("unknown package version");
@@ -1105,15 +1126,7 @@ class PackageStore implements M0PackageProvider {
       throw new StorageFailure();
     }
     if (exists) {
-      let cached: string;
-      try {
-        cached = await IOUtils.readUTF8(path);
-      } catch {
-        throw new StorageFailure();
-      }
-      if (
-        await digest(cached) !== fixture.digest || cached !== fixture.source
-      ) {
+      if (!await this.#matchesCache(path, fixture)) {
         throw new Error("content-addressed fixture cache is corrupt");
       }
     } else {
@@ -1155,20 +1168,18 @@ class PackageStore implements M0PackageProvider {
       throw new StorageFailure();
     }
     if (!exists) throw new Error("cached fixture is missing");
-    let source: string;
-    try {
-      source = await IOUtils.readUTF8(path);
-    } catch {
-      throw new StorageFailure();
-    }
-    if (await digest(source) !== digestValue || source !== fixture.source) {
+    if (!await this.#matchesCache(path, fixture)) {
       throw new Error("cached fixture verification failed");
     }
-    return { ...fixture, source };
+    return { ...fixture };
   }
 }
 
 type M0FixtureValue = PinnedFixture<string>;
+
+// Schema 2 retains at most 32 bounded receipts plus the current operation.
+// Keep even a damaged file within the same read budget as the signed journal.
+const M0_RECORD_MAX_BYTES = 256 * 1024;
 
 class FileM0RecordStore implements M0RecordStoreAdapter {
   readonly #recordPath: string;
@@ -1179,14 +1190,31 @@ class FileM0RecordStore implements M0RecordStoreAdapter {
 
   async read(): Promise<unknown | null> {
     if (!await IOUtils.exists(this.#recordPath)) return null;
-    return await IOUtils.readJSON(this.#recordPath);
+    const bytes = await IOUtils.read(this.#recordPath, {
+      maxBytes: M0_RECORD_MAX_BYTES + 1,
+    });
+    if (bytes.byteLength > M0_RECORD_MAX_BYTES) {
+      throw new Error("invalid M0 state record");
+    }
+    let record: unknown;
+    try {
+      record = JSON.parse(
+        new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+      );
+    } catch {
+      throw new Error("invalid M0 state record");
+    }
+    // Only an absent file may enter first-run initialization.
+    if (record === null) throw new Error("invalid M0 state record");
+    return record;
   }
 
   prepare(next: unknown): M0PreparedRecordWrite {
-    const record = next as M0Record;
+    const bytes = new TextEncoder().encode(JSON.stringify(next));
+    if (bytes.length > M0_RECORD_MAX_BYTES) throw new StorageFailure(false);
     return {
       commit: async () => {
-        await IOUtils.writeJSON(this.#recordPath, record, {
+        await IOUtils.write(this.#recordPath, bytes, {
           tmpPath: this.#recordPath + ".tmp",
           flush: true,
         });
