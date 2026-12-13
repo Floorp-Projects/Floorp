@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// UV-12/22. Linux test build only. No Vite or distribution server.
+// UV-12/15/22. Linux test build only. No Vite or distribution server.
 // deno run -A tools/src/feature_host_signed_data_acceptance.ts
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
@@ -57,6 +57,7 @@ async function until(condition, label) {
     Array.from(Services.wm.getEnumerator("navigator:browser")).length === 1, "one restored normal window");
   const browser = win.gBrowser;
   const seed = boot === "upgrade", rollback = boot === "rollback";
+  const fault = boot === "read-fault", restored = boot === "restored";
   const uri = i => "about:robots#signed-data-" + nonce + "-" + i;
   const options = { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() };
   const snapshot = () => Array.from(browser.tabs, tab => {
@@ -150,9 +151,22 @@ async function until(condition, label) {
   }
   check(observed(null) && !live().length, "no inherited child or placement");
   const open = seed ? signed.createSignedFeatureHostForTests : signed.reopenSignedFeatureHostForTests;
+  let inaccessible = false, failedReads = 0;
   const host = await open(nonce, policy.featureId, true, {trustKind:"core-system-principal",policy}, {
     isolatedWindowPolicyForTests:true,
+    async afterDurableWriteForTests({ pending, attempt }) {
+      if (!fault || inaccessible || pending?.txId !== "interrupted" ||
+          pending.phase !== "OLD_STOPPED") return;
+      check(!attempt.attemptedDigests.length && pending.targetDigest === v1.packageSha256 &&
+        values.at(-1) === null, "edit occurs after v2 retirement and before the v1 attempt");
+      await applyEdit();
+      inaccessible = true;
+    },
     async readFindbarDataForTests() {
+      if (inaccessible) {
+        failedReads++;
+        throw new Error("QA data unavailable");
+      }
       const bytes = await read();
       reads.push(JSON.parse(String.fromCharCode(...bytes)).revision);
       return bytes;
@@ -193,10 +207,10 @@ async function until(condition, label) {
     await applyEdit();
     await unchanged("post-update schema 2 edit");
   } else {
-    const item = rollback ? v2 : v1;
-    selected(item, rollback ? v1 : v2);
+    const item = rollback || restored ? v2 : v1;
+    selected(item, item === v2 ? v1 : v2);
     check(reads.length && reads.every(r => r === JSON.parse(current).revision) &&
-      evaluations() === 1 && observed(null,rollback ? "browser-default" : "top"),
+      evaluations() === 1 && observed(null,item === v2 ? "browser-default" : "top"),
       "startup revalidates exact current edit before a single activation");
     owner = await verifyChild(item.version);
     await unchanged("reopen");
@@ -221,6 +235,24 @@ async function until(condition, label) {
       selected(v1,v2);
       owner = await verifyChild("v1",owner);
       await unchanged("code rollback");
+    } else if (fault) {
+      check((await host.rollback("back-to-v2", revision())).status === "succeeded" &&
+        evaluations() === 2 && observed(null,"top",null,"browser-default"),
+        "healthy v2 before fault injection");
+      selected(v2,v1);
+      owner = await verifyChild("v2",owner);
+      const error = await host.rollback("interrupted",revision()).then(() => null, e => e.code);
+      check(error === "provider-unexpected" && inaccessible && failedReads === 1 &&
+        host.diagnostics().blocked && evaluations() === 2 && observed(null,"top",null,"browser-default",null),
+        "late read failure blocks both v1 and automatic fallback in this process");
+      await exited(owner);
+      await unchanged("blocked rollback");
+    } else if (restored) {
+      const outcome = host.queryOutcome("interrupted");
+      check(outcome.status === "failed_restored" && outcome.selectedVersion === v2.packageSha256 &&
+        !failedReads && evaluations() === 1 && await same(current),
+        "only the compatible v2 was evaluated after restart");
+      await unchanged("recovered rollback");
     } else {
       const outcome = host.queryOutcome("compatible");
       check(outcome.status === "succeeded" && outcome.selectedVersion === v1.packageSha256,
@@ -290,6 +322,7 @@ user_pref("browser.tabs.warnOnClose", false);
     const initial = fixture(1, false);
     const newer = fixture(2, "top");
     const compatible = fixture(1, true);
+    const finalEdit = fixture(2, "top");
     await Deno.mkdir(namespace, { mode: 0o700 });
     await Deno.writeTextFile(data, initial, { createNew: true, mode: 0o600 });
     let expectedSession: unknown;
@@ -298,13 +331,17 @@ user_pref("browser.tabs.warnOnClose", false);
         { boot: "upgrade", current: initial, edit: newer },
         { boot: "rollback", current: newer, edit: compatible },
         { boot: "retained", current: compatible, edit: null },
+        { boot: "read-fault", current: compatible, edit: finalEdit },
+        { boot: "restored", current: finalEdit, edit: null },
       ].entries()
     ) {
       const { boot, current, edit } = step;
       const launchId = index + 1;
       const seed = boot === "upgrade";
-      const selected = seed ? v2.metadata : v1.metadata;
-      const other = seed ? v1.metadata : v2.metadata;
+      const fault = boot === "read-fault", restored = boot === "restored";
+      const latestV2 = seed || fault || restored;
+      const selected = latestV2 ? v2.metadata : v1.metadata;
+      const other = latestV2 ? v1.metadata : v2.metadata;
       assertEquals(await Deno.realPath(data), data);
       assertEquals(await Deno.readTextFile(data), current);
       const launch = await launchFeatureBrowser(
@@ -360,8 +397,10 @@ user_pref("browser.tabs.warnOnClose", false);
         }
         assertEquals(
           value.values,
-          seed
+          seed || fault
             ? [null, "top", null, "browser-default", null]
+            : restored
+            ? [null, "browser-default", null]
             : edit
             ? [null, "browser-default", null, "top", null]
             : [null, "top", null],
@@ -380,13 +419,29 @@ user_pref("browser.tabs.warnOnClose", false);
           launch.buildId,
         );
         assertEquals(outcome.desiredEnabled, true);
-        assertEquals(outcome.pending, null);
-        assertEquals(outcome.attempt, null);
+        if (fault) {
+          assertEquals(outcome.pending.txId, "interrupted");
+          assertEquals(outcome.pending.phase, "OLD_STOPPED");
+          assertEquals(outcome.pending.targetDigest, v1.metadata.packageSha256);
+          assertEquals(outcome.attempt.attemptedDigests, [
+            v1.metadata.packageSha256,
+          ]);
+          assertEquals(outcome.attempt.rejectedDigests, []);
+          assertEquals(outcome.lastOutcome.txId, "back-to-v2");
+        } else {
+          assertEquals(outcome.pending, null);
+          assertEquals(outcome.attempt, null);
+        }
         assertEquals(outcome.blockedReason, null);
-        assertEquals(outcome.lastOutcome.status, "succeeded");
+        assertEquals(
+          outcome.lastOutcome.status,
+          restored ? "failed_restored" : "succeeded",
+        );
         assertEquals(
           outcome.lastOutcome.request.op,
-          edit
+          restored
+            ? "rollback"
+            : edit
             ? boot === "upgrade" ? "update" : "rollback"
             : "startup_recovery",
         );
@@ -435,11 +490,11 @@ user_pref("browser.tabs.warnOnClose", false);
         new TextDecoder("utf-8", { fatal: true }).decode(bytes),
       );
       assertEquals(saved, {
-        schemaVersion: seed ? 2 : 1,
+        schemaVersion: latestV2 ? 2 : 1,
         revision: JSON.parse(latest).revision,
-        value: seed ? "top" : true,
+        value: latestV2 ? "top" : true,
       });
-      assertEquals(selected.version, seed ? "v2" : "v1");
+      assertEquals(selected.version, latestV2 ? "v2" : "v1");
       scenario.data = saved;
       trace.assertions.push({
         id:
