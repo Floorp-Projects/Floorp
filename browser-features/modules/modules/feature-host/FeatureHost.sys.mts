@@ -198,6 +198,13 @@ interface Descriptor {
   normalizedInput: string;
 }
 
+// Counts include the active operation. Reserve room for a stop and a retry,
+// and keep Core's own quarantine write independent of both request budgets.
+const QUEUE_LIMITS = { normal: 16, disable: 2, quarantine: 1 } as const;
+type QueueCommand =
+  | { kind: "normal" | "disable"; txId: string; request: Descriptor }
+  | { kind: "quarantine" };
+
 interface Outcome {
   txId: string;
   request: Descriptor;
@@ -1152,7 +1159,7 @@ export class M0FeatureHost {
   #revocationEpoch = 0;
   #activeToken: string | null = null;
   #queue: Promise<void> = Promise.resolve();
-  #queued = 0;
+  readonly #queued: { command: QueueCommand; run(): Promise<void> }[] = [];
   #closed = false;
   #volatileBlocked = false;
   #providerBlockReason: M0ProviderBlockReason | null = null;
@@ -2309,7 +2316,7 @@ export class M0FeatureHost {
     if (!this.#closed) evidence.push("host-not-closed");
     if (!this.#shutdownCompleted) evidence.push("shutdown-incomplete");
     if (this.#running) evidence.push("runtime-still-owned");
-    if (this.#queued) evidence.push("engine-queue-pending");
+    if (this.#queued.length) evidence.push("engine-queue-pending");
     if (this.#windowObserverInstalled) {
       evidence.push("window-observer-installed");
     }
@@ -2333,15 +2340,47 @@ export class M0FeatureHost {
     };
   }
 
-  #enqueue<T>(operation: () => Promise<T>): Promise<T> {
+  #enqueue<T>(command: QueueCommand, operation: () => Promise<T>): Promise<T> {
     if (this.#closed) return Promise.reject(new Error("M0 host closed"));
-    if (this.#queued >= 16) return Promise.reject(new Error("busy"));
-    this.#queued += 1;
-    const result = this.#queue.then(operation, operation);
-    this.#queue = result.then(() => undefined, () => undefined).finally(() => {
-      this.#queued -= 1;
+    let count = 0;
+    for (const { command: prior } of this.#queued) {
+      // A priority stop must never take an admitted request's ID before
+      // the original descriptor has reached the journal.
+      if (
+        command.kind !== "quarantine" && prior.kind !== "quarantine" &&
+        command.txId === prior.txId &&
+        JSON.stringify(command.request) !== JSON.stringify(prior.request)
+      ) return Promise.reject(new Error("transaction ID payload conflict"));
+      if (command.kind === prior.kind) count++;
+    }
+    if (count >= QUEUE_LIMITS[command.kind]) {
+      return Promise.reject(new Error("busy"));
+    }
+    const { promise, resolve, reject } = Promise.withResolvers<T>();
+    const entry = {
+      command,
+      run: async () => {
+        try {
+          resolve(await operation());
+        } catch (error) {
+          reject(error);
+        } finally {
+          this.#queued.splice(this.#queued.indexOf(entry), 1);
+        }
+      },
+    };
+    this.#queued.push(entry);
+    // Pick at dispatch time, FIFO within each class. The active writer
+    // always finishes before a stop can recheck its revision and write.
+    this.#queue = this.#queue.then(() => {
+      const next = this.#queued.find((item) =>
+        item.command.kind === "quarantine"
+      ) ??
+        this.#queued.find((item) => item.command.kind === "disable") ??
+        this.#queued[0];
+      return next.run();
     });
-    return result;
+    return promise;
   }
 
   #assertOperationCurrent(operationEpoch: number): void {
@@ -2448,7 +2487,8 @@ export class M0FeatureHost {
     if (expectedRevision !== this.#record.stateRevision) {
       return Promise.reject(new Error("stale_revision"));
     }
-    return this.#enqueue(async () => {
+    const kind = op === "disable" ? "disable" : "normal";
+    return this.#enqueue({ kind, txId, request }, async () => {
       if (this.#closed) throw new Error("M0 host closed");
       const queuedKnown = this.#findOutcome(txId);
       if (queuedKnown !== "outcome_unknown_or_expired") {
@@ -3994,7 +4034,7 @@ export class M0FeatureHost {
       ? `${reason}:cleanup-failure`
       : reason;
     try {
-      await this.#enqueue(async () => {
+      await this.#enqueue({ kind: "quarantine" }, async () => {
         const record = this.#record;
         const pending = record.pending;
         const outcome = record.lastOutcome;

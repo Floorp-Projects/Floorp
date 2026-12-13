@@ -1252,6 +1252,111 @@ async function testBoundedQueueReturnsBusyWhileHeld(): Promise<void> {
   }
 }
 
+// UV-18. Hold the writer at a real durable boundary. A stop at PREPARED
+// becomes stale when enable completes. At its terminal write the revision
+// is stable, so the stop must win over all waiting updates.
+export async function testDisableWithSaturatedQueue(): Promise<void> {
+  for (const atTerminal of [true, false]) {
+    let session: M0TestHostHandle | null = null;
+    const gate = createTestGate();
+    const enableId = "uv18-enable";
+    const stopId = "uv18-disable";
+    let writes = 0;
+    const status = (operation: Promise<{ status: string }>) =>
+      operation.then((outcome) => outcome.status, errorMessage);
+    try {
+      session = await createM0FeatureHostForTests(
+        true,
+        undefined,
+        false,
+        undefined,
+        {
+          afterDurableWriteForTests(snapshot) {
+            writes++;
+            const outcome = snapshot.lastOutcome as JsonRecord | null;
+            const boundary = atTerminal
+              ? outcome?.txId === enableId && outcome.status === "succeeded" &&
+                snapshot.pending === null
+              : pendingTransactionId(snapshot) === enableId;
+            if (!boundary) return Promise.resolve();
+            gate.enter();
+            return gate.wait;
+          },
+        },
+      );
+      session.excludeWindowsForTests();
+      const { host } = session;
+      await host.install("uv18-install", 0, "v1");
+      const active = status(
+        host.enable(enableId, host.diagnostics.stateRevision),
+      );
+      await within(gate.entered, 10_000, "held enable write");
+      const revision = host.diagnostics.stateRevision;
+      const updates = Array.from(
+        { length: 15 },
+        (_, index) =>
+          status(host.update(`uv18-update-${index}`, revision, "v2")),
+      );
+      const extraUpdate = status(host.update("uv18-overflow", revision, "v2"));
+      const stop = status(host.disable(stopId, revision));
+      const duplicate = status(host.disable(stopId, revision));
+      const extraStop = status(host.disable("uv18-stop-overflow", revision));
+      const conflict = status(host.disable("uv18-update-0", revision));
+      const overflow = await within(
+        Promise.all([extraUpdate, extraStop, conflict]),
+        10_000,
+        "bounded admission under load",
+      );
+      assertEquals(overflow[0], "busy", "normal admission stays bounded");
+      assertEquals(overflow[1], "busy", "stop admission stays bounded");
+      assertEquals(writes, revision, "no concurrent journal writes");
+      gate.release();
+
+      assertEquals(await active, "succeeded", "active write finishes first");
+      const expected = atTerminal ? "succeeded" : "stale_revision";
+      assertEquals(
+        await within(stop, 10_000, "reserved stop"),
+        expected,
+        "stop admission and revision check",
+      );
+      assertEquals(
+        await duplicate,
+        expected,
+        "identical stop never executes twice",
+      );
+      assertEquals(
+        overflow[2],
+        "transaction ID payload conflict",
+        "stop cannot take a queued transaction ID",
+      );
+      for (const update of updates) {
+        assertEquals(
+          await update,
+          "stale_revision",
+          "queued updates recheck the revision",
+        );
+      }
+      assertEquals(host.evaluationCountForTests, 1, "only enable evaluated");
+      assertEquals(host.diagnostics.selectedVersion, "v1", "no replacement");
+      if (atTerminal) {
+        assertEquals(writes, revision + 2, "one disable transaction");
+        assertEquals(host.recoveryStatus, "disabled", "stop is durable");
+        assertEquals(host.runningLifecycleForTests, null, "runtime released");
+      } else {
+        assertEquals(host.recoveryStatus, "active", "stale stop is inert");
+        assertEquals(
+          await status(host.disable(stopId, host.diagnostics.stateRevision)),
+          "succeeded",
+          "stop can be retried with the current revision",
+        );
+      }
+    } finally {
+      gate.release();
+      if (session) await finishTestHosts(session);
+    }
+  }
+}
+
 async function testOutcomeRetentionSurvivesReopenAndEvictsOldEntries(): Promise<
   void
 > {
@@ -3924,6 +4029,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "bounded management queue returns busy while held",
       fn: testBoundedQueueReturnsBusyWhileHeld,
+    },
+    {
+      name: "disable retains bounded priority under a saturated update queue",
+      fn: testDisableWithSaturatedQueue,
     },
     {
       name: "outcome retention survives reopen and evicts old entries",
