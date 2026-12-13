@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// UV-15 external Linux runner only. There is deliberately no path argument,
+// UV-15 Linux runner only. There is deliberately no path argument,
 // privileged fallback, or attempt to consume free space on the profile volume.
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
@@ -12,11 +12,27 @@ const limit = 4 * 1024 * 1024;
 const mounts = () => Deno.readTextFile("/proc/self/mountinfo");
 
 export function storageMode(args: string[]) {
-  assert(
-    !args.length || (args.length === 1 && args[0] === "--enospc"),
-    "Only --enospc is supported",
-  );
-  return args.length === 1;
+  if (!args.length) return "directory";
+  assert(args.length === 1, "Only one storage fault may be selected");
+  if (args[0] === "--full-device") return "device";
+  assert(args[0] === "--enospc", "Expected --enospc or --full-device");
+  return "volume";
+}
+
+// Linux /dev/full always fails writes with errno 28. Do not accept an
+// arbitrary path, a regular file or another device for this fault.
+export function assertFullDevice(
+  file: Pick<Deno.FileInfo, "isCharDevice" | "rdev">,
+) {
+  assert(file.isCharDevice && file.rdev === (1 << 8) + 7);
+}
+
+export async function checkFullDevice() {
+  assertEquals(Deno.build.os, "linux");
+  assertFullDevice(await Deno.lstat("/dev/full"));
+  using device = await Deno.open("/dev/full", { write: true });
+  assertFullDevice(await device.stat());
+  await requireFullBlock((bytes) => device.write(bytes));
 }
 
 export function assertVolume(info: string, volume: {

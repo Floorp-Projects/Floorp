@@ -2,6 +2,7 @@
 
 import { assertEquals, assertRejects, assertThrows } from "@std/assert";
 import {
+  assertFullDevice,
   assertVolume,
   fillUntilFull,
   requireFullBlock,
@@ -20,8 +21,11 @@ const volume = {
 };
 
 Deno.test("UV-15 only accepts an explicit mode, never a destination", () => {
-  assertEquals(storageMode([]), false);
-  assertEquals(storageMode(["--enospc"]), true);
+  assertEquals(storageMode([]), "directory");
+  assertEquals(storageMode(["--enospc"]), "volume");
+  assertEquals(storageMode(["--full-device"]), "device");
+  assertThrows(() => storageMode(["--full-device", "--enospc"]));
+  assertThrows(() => storageMode(["--full-device=/dev/full"]));
   for (const args of [["/tmp"], ["--enospc=/"], ["--enospc", "/tmp"]]) {
     assertThrows(() => storageMode(args));
   }
@@ -126,4 +130,12 @@ Deno.test("UV-15 rechecks actual allocation failure on the original mounted file
   await assertRejects(() =>
     requireFullBlock(() => Promise.reject(new Error("not writable")))
   );
+});
+
+Deno.test("UV-15 only accepts Linux character device 1:7 for the fixed write fault", () => {
+  const linuxFull = { isCharDevice: true, rdev: 263 };
+  assertFullDevice(linuxFull);
+  assertThrows(() => assertFullDevice({ ...linuxFull, isCharDevice: false }));
+  assertThrows(() => assertFullDevice({ ...linuxFull, rdev: 259 }));
+  assertThrows(() => assertFullDevice({ ...linuxFull, rdev: null }));
 });

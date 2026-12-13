@@ -4,7 +4,9 @@
 // Default: obstruct IOUtils' temporary file with a non-empty directory.
 // Optional --enospc: run unprivileged with /dev/fuse, mke2fs and fuse2fs
 // (e2fsprogs 1.47). Only two private 4 MiB journal images may be filled.
-// Neither mode simulates a partially written sector.
+// Optional --full-device: only the two QA journal temp files point at
+// Linux /dev/full. This exercises ENOSPC on write without filling a disk.
+// It does not test directory exhaustion or partially written sectors.
 import { assert, assertEquals } from "@std/assert";
 import { encodeHex } from "@std/encoding/hex";
 import { join } from "@std/path";
@@ -12,7 +14,11 @@ import en from "../../i18n/en-US/browser-chrome.json" with { type: "json" };
 import ja from "../../i18n/ja-JP/browser-chrome.json" with { type: "json" };
 import { settleWithin } from "./async_utils.ts";
 import { PROJECT_ROOT } from "./defines.ts";
-import { mountJournal, storageMode } from "./feature_host_enospc.ts";
+import {
+  checkFullDevice,
+  mountJournal,
+  storageMode,
+} from "./feature_host_enospc.ts";
 import {
   assertProcessRecoveryPlatform,
   buildTrace,
@@ -157,7 +163,10 @@ async function refusal(promise) {
 
 async function run() {
   assertProcessRecoveryPlatform(Deno.build.os);
-  const enospc = storageMode(Deno.args);
+  const mode = storageMode(Deno.args);
+  const enospc = mode === "volume";
+  const fullDevice = mode === "device";
+  if (fullDevice) await checkFullDevice();
   const nonce = crypto.randomUUID();
   const dir = join(PROJECT_ROOT, "_dist", "feature-storage-fault-" + nonce);
   const profile = join(dir, "profile");
@@ -242,7 +251,9 @@ user_pref("browser.tabs.warnOnClose",false);
             await Deno.rename(file, file + "." + boot);
           } else {
             if (boot === "corrupt") {
-              assertEquals(await Deno.realPath(temp), temp);
+              if (fullDevice) {
+                assertEquals(await Deno.readLink(temp), "/dev/full");
+              } else assertEquals(await Deno.realPath(temp), temp);
               await Deno.rename(temp, join(dir, id + "-obstruction"));
             }
             await Deno.rename(file, backup);
@@ -353,6 +364,15 @@ user_pref("browser.tabs.warnOnClose",false);
               await volume.full();
               continue;
             }
+            if (fullDevice) {
+              // The only link is created exclusively beneath this run's
+              // private profile. Never replace an existing temporary file.
+              assertEquals(await Deno.realPath(root), root);
+              await Deno.symlink("/dev/full", temp);
+              assertEquals(await Deno.readLink(temp), "/dev/full");
+              trace.scenarios.push({ step: "full-device", id });
+              continue;
+            }
             await Deno.mkdir(temp, { mode: 0o700 });
             await Deno.writeTextFile(marker, nonce, {
               createNew: true,
@@ -381,7 +401,10 @@ user_pref("browser.tabs.warnOnClose",false);
           if (boot !== "corrupt") {
             const volume = volumes.get(id);
             if (volume) await volume.full();
-            else assertEquals(await Deno.readTextFile(marker), nonce);
+            else if (fullDevice) {
+              assertEquals(await Deno.readLink(file + ".tmp"), "/dev/full");
+              await checkFullDevice();
+            } else assertEquals(await Deno.readTextFile(marker), nonce);
           }
         } else {
           const state = JSON.parse(new TextDecoder().decode(bytes));
