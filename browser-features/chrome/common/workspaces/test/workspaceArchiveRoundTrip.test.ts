@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: MPL-2.0
+// @colocated-env browser
+
+import {
+  assert,
+  assertEquals,
+  runTests,
+} from "../../../test/utils/test_harness.ts";
+import { hasOriginUserContextId } from "../utils/tab-replacement-lifecycle.ts";
+import { WORKSPACE_TAB_ATTRIBUTION_ID } from "../utils/workspaces-static-names.ts";
+import type { WorkspacesService } from "../workspacesService.ts";
+import { waitFor, withWindows } from "./workspace-last-tab-test-utils.ts";
+
+function history(tab: XULElement) {
+  const state = JSON.parse(globalThis.SessionStore.getTabState(tab)) as {
+    entries: { url: string }[];
+    index?: number;
+  };
+  return {
+    urls: state.entries.map((entry) => entry.url),
+    index: state.index ?? state.entries.length,
+  };
+}
+
+async function roundTrip() {
+  const { ContextualIdentityService } = ChromeUtils.importESModule(
+    "moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs",
+  );
+  const { TabStateFlusher } = ChromeUtils.importESModule(
+    "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs",
+  );
+  const marker = Services.uuid.generateUUID().toString().replace(/[{}]/g, "");
+  const identity = ContextualIdentityService.create(
+    "Archive " + marker,
+    "fingerprint",
+    "blue",
+  );
+  try {
+    await withWindows(false, false, async (open) => {
+      const win = await open();
+      const api = win.workspacesFuncs as unknown as Pick<
+        WorkspacesService,
+        | "createNoNameWorkspace"
+        | "getSelectedWorkspaceID"
+        | "isWorkspaceID"
+        | "archiveWorkspace"
+        | "restoreArchivedWorkspace"
+        | "listArchivedWorkspaces"
+        | "deleteArchivedWorkspace"
+      >;
+      const browser = win.gBrowser;
+      const fallback = browser.selectedTab;
+      const workspace = api.createNoNameWorkspace();
+      const first = browser.selectedTab;
+      assert(
+        first !== fallback && api.isWorkspaceID(workspace),
+        "new workspace in the test window",
+      );
+      const principal = Services.scriptSecurityManager.getSystemPrincipal();
+      const start = "about:robots#start-" + marker;
+      const current = "about:mozilla#current-" + marker;
+      const containerPage = "about:robots#container-" + marker;
+      const loaded = async (tab: XULElement, url: string) => {
+        const linked = browser.getBrowserForTab(tab);
+        await waitFor(
+          () => linked.currentURI?.spec === url && !tab.hasAttribute("busy"),
+          "local page loaded",
+        );
+        await TabStateFlusher.flush(linked);
+        await waitFor(() => {
+          const { urls, index } = history(tab);
+          return urls[index - 1] === url;
+        }, "SessionStore collected the current history entry");
+      };
+      for (const url of [start, current]) {
+        browser.getBrowserForTab(first).loadURI(Services.io.newURI(url), {
+          triggeringPrincipal: principal,
+        });
+        await loaded(first, url);
+      }
+      const second = browser.addTab(containerPage, {
+        triggeringPrincipal: principal,
+        userContextId: identity.userContextId,
+        skipAnimation: true,
+        inBackground: true,
+      });
+      browser.selectedTab = second;
+      await loaded(second, containerPage);
+      const tabs = [first, second];
+      const contexts = [0, identity.userContextId];
+      for (const [i, tab] of tabs.entries()) {
+        assertEquals(
+          tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID),
+          workspace,
+          "source membership",
+        );
+        assert(
+          hasOriginUserContextId(browser.getBrowserForTab(tab), contexts[i]),
+          "source browser container",
+        );
+        globalThis.SessionStore.setCustomTabValue(tab, marker, String(i));
+      }
+      const histories = tabs.map(history);
+      assertEquals(
+        histories[0].urls.at(-2),
+        start,
+        "the first tab has navigable history",
+      );
+      const ownedArchives = async () =>
+        (await api.listArchivedWorkspaces()).filter((item) =>
+          item.workspaceId === workspace
+        );
+      try {
+        const id = await api.archiveWorkspace(workspace);
+        assert(
+          id && !api.isWorkspaceID(workspace),
+          "saved archive replaces the live workspace",
+        );
+        await waitFor(
+          () => tabs.every((tab) => !tab.isConnected),
+          "both archived tabs closed",
+        );
+        assertEquals(
+          browser.selectedTab,
+          fallback,
+          "the original fallback tab is selected",
+        );
+        const [archive] = await ownedArchives();
+        assertEquals(archive?.archiveId, id, "own archive on disk");
+        assertEquals(archive.tabCount, 2, "both tabs archived");
+        const bytes = await IOUtils.readUTF8(archive.filePath);
+
+        // Only interrupt creation of this fixture's second tab in this window.
+        // The first tab, its restored SessionStore values and the file are real.
+        const descriptor = Object.getOwnPropertyDescriptor(browser, "addTab");
+        const add = browser.addTab.bind(browser);
+        let interrupted = false;
+        Object.defineProperty(browser, "addTab", {
+          configurable: true,
+          value: (url: string, options: Parameters<GBrowser["addTab"]>[1]) => {
+            if (options?.userContextId === identity.userContextId) {
+              interrupted = true;
+              throw new Error("interrupted archive restore");
+            }
+            return add(url, options);
+          },
+        });
+        try {
+          assertEquals(
+            await api.restoreArchivedWorkspace(id),
+            null,
+            "partial restoration reports failure",
+          );
+        } finally {
+          if (descriptor) Object.defineProperty(browser, "addTab", descriptor);
+          else Reflect.deleteProperty(browser, "addTab");
+        }
+        assert(interrupted, "the second tab creation was reached");
+        assertEquals(
+          await IOUtils.readUTF8(archive.filePath),
+          bytes,
+          "failure keeps the entire archive",
+        );
+        const partial = browser.tabs.filter((tab) => tab !== fallback);
+        assertEquals(partial.length, 1, "partial work is retained");
+        assertEquals(
+          globalThis.SessionStore.getCustomTabValue(partial[0], marker),
+          "0",
+          "first restored tab is intact",
+        );
+
+        const restored = await api.restoreArchivedWorkspace(id);
+        assert(
+          restored && restored !== workspace,
+          "retry restores a new workspace",
+        );
+        assertEquals(
+          api.getSelectedWorkspaceID(),
+          restored,
+          "restored workspace selected",
+        );
+        const members = browser.tabs.filter((tab) =>
+          tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) === restored
+        );
+        assertEquals(
+          members.length,
+          2,
+          "exactly two tabs belong to the restored workspace",
+        );
+        assertEquals(
+          browser.selectedTab,
+          members[1],
+          "previously selected tab is selected",
+        );
+        await loaded(members[1], containerPage);
+        browser.selectedTab = members[0];
+        await loaded(members[0], current);
+        for (const [i, tab] of members.entries()) {
+          assertEquals(
+            JSON.stringify(history(tab)),
+            JSON.stringify(histories[i]),
+            "history and current entry in tab order",
+          );
+          assertEquals(
+            globalThis.SessionStore.getCustomTabValue(tab, marker),
+            String(i),
+            "custom tab value survives",
+          );
+          assert(
+            hasOriginUserContextId(browser.getBrowserForTab(tab), contexts[i]),
+            "restored browser container",
+          );
+          assert(!tab.hasAttribute("hidden"), "restored member is visible");
+        }
+        // Exercise Gecko's actual history, including a lazy background tab.
+        const restoredBrowser = browser.getBrowserForTab(members[0]) as
+          & ReturnType<GBrowser["getBrowserForTab"]>
+          & { canGoBack: boolean; goBack(): void };
+        await waitFor(
+          () => restoredBrowser.canGoBack,
+          "restored history is navigable",
+        );
+        restoredBrowser.goBack();
+        await loaded(members[0], start);
+        assert(
+          fallback.isConnected && partial[0].isConnected,
+          "retry leaves other tabs intact",
+        );
+        assert(
+          !await IOUtils.exists(archive.filePath),
+          "successful restore releases the source file",
+        );
+        assertEquals(
+          (await ownedArchives()).length,
+          0,
+          "no duplicate archive remains",
+        );
+      } finally {
+        // A failed post-save guard may leave a copy without returning its ID.
+        for (const item of await ownedArchives()) {
+          await api.deleteArchivedWorkspace(item.archiveId);
+        }
+      }
+    });
+  } finally {
+    assert(
+      ContextualIdentityService.remove(identity.userContextId),
+      "release the test container after closing the window",
+    );
+  }
+}
+
+export async function runAllTests(): Promise<void> {
+  await runTests("workspaceArchiveRoundTrip.test.ts", [{
+    name:
+      "real workspace archive survives interrupted restoration and restores history on retry",
+    fn: roundTrip,
+  }]);
+}
