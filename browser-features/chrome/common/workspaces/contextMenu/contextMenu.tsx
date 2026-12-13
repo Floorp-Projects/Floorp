@@ -17,6 +17,7 @@ const translationKeys = {
   archive: "workspaces.context-menu.archive",
   shared: "workspaces.context-menu.shared",
   noFallback: "workspaces.context-menu.no-fallback",
+  mixedSplit: "workspaces.context-menu.mixed-split",
   sync: "workspaces.context-menu.sync",
   syncPaused: "workspaces.context-menu.sync-paused",
   syncResume: "workspaces.context-menu.sync-resume",
@@ -39,6 +40,7 @@ const getTranslations = () => ({
   archive: translate(translationKeys.archive),
   shared: translate(translationKeys.shared),
   noFallback: translate(translationKeys.noFallback),
+  mixedSplit: translate(translationKeys.mixedSplit),
   sync: translate(translationKeys.sync),
   syncPaused: translate(translationKeys.syncPaused),
   syncResume: translate(translationKeys.syncResume),
@@ -51,7 +53,7 @@ const getTranslations = () => ({
 export function ContextMenu(props: {
   disableBefore: boolean;
   disableAfter: boolean;
-  blockedBy: "shared" | "no-fallback" | null;
+  blockedBy: "shared" | "no-fallback" | "mixed-split" | null;
   contextWorkspaceId: TWorkspaceID;
   ctx: WorkspacesService;
 }) {
@@ -85,6 +87,8 @@ export function ContextMenu(props: {
           data-floorp-context-menu-key={`floorp.workspaces.${props.blockedBy}`}
           label={props.blockedBy === "shared"
             ? texts().shared
+            : props.blockedBy === "mixed-split"
+            ? texts().mixedSplit
             : texts().noFallback}
           disabled
         />

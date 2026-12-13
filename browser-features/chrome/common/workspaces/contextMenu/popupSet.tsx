@@ -37,7 +37,9 @@ export class WorkspacesPopupContextMenu {
     const blockedBy = !this.ctx.hasExclusiveMembership(id)
       ? "shared" as const
       : !this.ctx.canLeaveForDeletion(id)
-      ? "no-fallback" as const
+      ? this.ctx.tabManagerCtx.hasMixedSplit(id)
+        ? "mixed-split" as const
+        : "no-fallback" as const
       : null;
     return {
       id,

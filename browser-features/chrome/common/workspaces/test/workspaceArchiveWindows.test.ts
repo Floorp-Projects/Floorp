@@ -40,8 +40,8 @@ async function checkMenu(
   win: TestWindow,
   workspace: string,
   missing: string,
-  shared: boolean,
-  blockedFallback = false,
+  blockedBy: "shared" | "no-fallback" | "mixed-split" | null,
+  beforeDelete?: () => void,
 ) {
   const doc = win.document as Document & { popupNode?: Element | null };
   const popup = doc.getElementById("workspaces-toolbar-item-context-menu");
@@ -75,7 +75,7 @@ async function checkMenu(
           command.getAttribute("hidden") !== "true",
         key + " command is present",
       );
-      const disabled = (shared || blockedFallback) && key !== "manage";
+      const disabled = blockedBy !== null && key !== "manage";
       assertEquals(command.disabled, disabled, key + " native availability");
       assertEquals(
         command.getAttribute("disabled"),
@@ -84,7 +84,7 @@ async function checkMenu(
       );
     }
     const noFallback = item("no-fallback");
-    if (blockedFallback) {
+    if (blockedBy === "no-fallback") {
       assert(
         noFallback?.disabled && noFallback.getAttribute("hidden") !== "true",
         "a protected destination is explained",
@@ -104,7 +104,7 @@ async function checkMenu(
       );
     }
     const reason = item("shared");
-    if (shared) {
+    if (blockedBy === "shared") {
       assert(
         reason?.disabled && reason.getAttribute("hidden") !== "true",
         "a visible non-actionable item explains the restriction",
@@ -124,8 +124,37 @@ async function checkMenu(
       );
     }
 
-    // The previous workspace is still valid. A new, unrecognized target
-    // must not inherit its now-enabled or disabled commands.
+    const mixed = item("mixed-split");
+    if (blockedBy === "mixed-split") {
+      assert(
+        mixed?.disabled && mixed.getAttribute("hidden") !== "true",
+        "a split spanning workspaces is explained",
+      );
+      const label = mixed.getAttribute("label");
+      assert(
+        label ===
+            "Separate tabs from different workspaces before deleting or archiving." ||
+          label ===
+            "削除やアーカイブの前に、複数のワークスペースにまたがる分割表示を解除してください。",
+        "the split warning names no tabs or workspaces",
+      );
+    } else {
+      assert(
+        !mixed || mixed.getAttribute("hidden") === "true",
+        "no split warning",
+      );
+    }
+    if (beforeDelete) {
+      const command = item("delete");
+      assert(
+        command && !command.disabled,
+        "a real delete command is available",
+      );
+      beforeDelete();
+      command.dispatchEvent(new Event("command"));
+    }
+
+    // A new, unrecognized target must not inherit these commands.
     await dispatch("popuphiding");
     doc.popupNode = invalid;
     await dispatch("popupshowing");
@@ -247,7 +276,7 @@ async function sharedWorkspace() {
         item.workspaceId === x && !initialFiles.includes(item.filePath)
       );
     try {
-      await checkMenu(a, x, marker, true);
+      await checkMenu(a, x, marker, "shared");
       assertEquals(
         await left.archiveWorkspace(x),
         null,
@@ -292,7 +321,7 @@ async function sharedWorkspace() {
       b.close();
       await waitFor(() => b.closed, "B closes before retry");
       verifyA();
-      await checkMenu(a, x, marker, false);
+      await checkMenu(a, x, marker, null);
       const ss = globalThis.SessionStore;
       const owner = "workspace-fallback@example.invalid";
       assert(aFallback.hidden, "the default member starts hidden");
@@ -311,7 +340,7 @@ async function sharedWorkspace() {
         );
         verifyA();
         assertEquals((await ownArchives()).length, 0, "no archive was written");
-        await checkMenu(a, x, marker, false, true);
+        await checkMenu(a, x, marker, "no-fallback");
       } finally {
         assert(
           "deleteCustomTabValue" in ss &&
@@ -320,7 +349,7 @@ async function sharedWorkspace() {
         );
         ss.deleteCustomTabValue(aFallback, "hiddenBy");
       }
-      await checkMenu(a, x, marker, false);
+      await checkMenu(a, x, marker, null);
       const id = await left.archiveWorkspace(x);
       assert(
         id && !left.isWorkspaceID(x),
@@ -345,10 +374,155 @@ async function sharedWorkspace() {
   });
 }
 
+async function mixedSplit(action: "archive" | "delete" | "select") {
+  const { TabStateFlusher } = ChromeUtils.importESModule(
+    "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs",
+  );
+  const marker = Services.uuid.generateUUID().toString().replace(/[{}]/g, "");
+  const owner = "workspace-split@example.invalid";
+  const ss = globalThis.SessionStore;
+  await withWindows(false, false, async (open) => {
+    const win = await open();
+    const ws = api(win);
+    const gb = win.gBrowser;
+    const fallback = gb.selectedTab;
+    const a = ws.getSelectedWorkspaceID();
+    const x = ws.createNoNameWorkspace();
+    const first = gb.selectedTab;
+    const principal = Services.scriptSecurityManager.getSystemPrincipal();
+    const add = () =>
+      gb.addTab("about:blank", {
+        triggeringPrincipal: principal,
+        inBackground: true,
+        skipAnimation: true,
+      });
+    const peer = add();
+    // Keep an ordinary visible tab for the native about:opentabs picker.
+    const ordinary = add();
+    assert(
+      "addTabSplitView" in gb && typeof gb.addTabSplitView === "function",
+      "native split view is available",
+    );
+    gb.addTabSplitView([first, peer], { insertBefore: first });
+    gb.selectedTab = first;
+    const wrapper = peer.parentElement;
+    assert(
+      wrapper?.localName === "tab-split-view-wrapper" &&
+        first.parentElement === wrapper && !ordinary.hidden &&
+        [first, peer, ordinary].every((t) => t.getAttribute(membership) === x),
+      "X initially owns both panes and an ordinary tab",
+    );
+    const browser = gb.getBrowserForTab(peer);
+    const previous = "about:robots#" + marker;
+    for (const url of [previous, "about:opentabs"]) {
+      browser.loadURI(Services.io.newURI(url), {
+        triggeringPrincipal: principal,
+      });
+      await waitFor(
+        () => browser.currentURI?.spec === url && !peer.hasAttribute("busy"),
+        "the split pane finished navigation",
+      );
+      await TabStateFlusher.flush(browser);
+      await waitFor(() => {
+        const { urls, index } = history(peer);
+        return urls[index - 1] === url;
+      }, "the split pane has its own history");
+    }
+    const saved = history(peer);
+    assert(
+      saved.urls[saved.index - 2] === previous,
+      "Back can reach the previous page",
+    );
+    ss.setCustomTabValue(peer, marker, "retained");
+    if (action !== "select") ws.changeWorkspace(a);
+    const order = Array.from(gb.tabs);
+    const closed: string[] = [];
+    for (
+      const [name, tab] of [
+        ["first", first],
+        ["peer", peer],
+        ["ordinary", ordinary],
+        ["fallback", fallback],
+      ] as const
+    ) {
+      tab.addEventListener("TabClose", () => closed.push(name));
+    }
+    // Model a late membership update without dismantling the native split.
+    // Closing its other pane can cause Gecko to close about:opentabs as well.
+    const transfer = () => {
+      peer.setAttribute(membership, a);
+      if (!peer.hidden) gb.hideTab(peer);
+      ss.setCustomTabValue(peer, "hiddenBy", owner);
+    };
+    const ownArchives = async () =>
+      (await ws.listArchivedWorkspaces()).filter((item) =>
+        item.workspaceId === x
+      );
+    try {
+      let result: string | null = null;
+      if (action === "archive") {
+        transfer();
+        result = await ws.archiveWorkspace(x);
+      } else {
+        await checkMenu(win, x, marker, null, () => {
+          if (action === "select") {
+            fallback.addEventListener("TabSelect", transfer, { once: true });
+          } else transfer();
+        });
+      }
+      const archives = await ownArchives();
+      assertEquals(closed.join(), "", "no direct or induced tab closure");
+      assertEquals(result, null, "no partial archive");
+      assertEquals(archives.length, 0, "no file for a mixed split");
+      assert(
+        ws.isWorkspaceID(x) && gb.selectedTab === fallback &&
+          gb.tabs.length === order.length && order.every((tab, i) =>
+            gb.tabs[i] === tab
+          ) &&
+          first.parentElement === wrapper && peer.parentElement === wrapper &&
+          first.getAttribute(membership) === x &&
+          peer.getAttribute(membership) === a &&
+          peer.hidden && ss.getCustomTabValue(peer, "hiddenBy") === owner &&
+          ss.getCustomTabValue(peer, marker) === "retained" &&
+          JSON.stringify(history(peer)) === JSON.stringify(saved),
+        "the foreign pane, its owner, membership, order and history survive",
+      );
+      await checkMenu(win, x, marker, "mixed-split");
+      // Once the split belongs to a single workspace, explicit deletion still works.
+      peer.setAttribute(membership, x);
+      assert(
+        "deleteCustomTabValue" in ss &&
+          typeof ss.deleteCustomTabValue === "function",
+        "can release the visibility owner",
+      );
+      ss.deleteCustomTabValue(peer, "hiddenBy");
+      await checkMenu(win, x, marker, null, () => {});
+      assert(
+        !ws.isWorkspaceID(x) && gb.tabs.length === 1 &&
+          gb.selectedTab === fallback && !fallback.hidden,
+        "same-workspace deletion preserves the other workspace",
+      );
+    } finally {
+      for (const archive of await ownArchives()) {
+        await ws.deleteArchivedWorkspace(archive.archiveId);
+      }
+    }
+  });
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceArchiveWindows.test.ts", [{
     name:
       "a second normal window with hidden members prevents a partial workspace archive",
     fn: sharedWorkspace,
+  }, {
+    name: "archive refuses a split with another workspace's hidden pane",
+    fn: () => mixedSplit("archive"),
+  }, {
+    name: "delete rechecks the split after the menu opens",
+    fn: () => mixedSplit("delete"),
+  }, {
+    name: "fallback selection cannot authorize a partial delete",
+    fn: () => mixedSplit("select"),
   }]);
 }

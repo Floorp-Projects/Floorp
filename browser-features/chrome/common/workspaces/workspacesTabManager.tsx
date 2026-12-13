@@ -14,6 +14,7 @@ import type {
   TWorkspaceID,
 } from "./utils/type.ts";
 import { zWorkspaceID } from "./utils/type.ts";
+import { workspaceTabs } from "./utils/workspace-snapshot.ts";
 import {
   WORKSPACE_LAST_SHOW_ID,
   WORKSPACE_PENDING_EXIT_PREF_NAME,
@@ -364,22 +365,31 @@ export class WorkspacesTabManager {
     }
   };
 
-  // Native showTab clears hiddenBy and both showTab and hideTab recurse
-  // through the entire split view. An unclaimed pane is not sufficient.
-  private visibilityUnclaimed(tab: XULElement): boolean {
+  private everyPane(
+    tab: XULElement,
+    accepts: (member: XULElement) => boolean,
+  ): boolean {
     try {
-      const unclaimed = (member: XULElement) =>
-        globalThis.SessionStore.getCustomTabValue(member, "hiddenBy") === "";
       const split = "splitview" in tab ? tab.splitview : null;
-      if (!split) return unclaimed(tab);
+      if (!split) return accepts(tab);
       if (typeof split !== "object" || !("tabs" in split)) return false;
       const panes = split.tabs;
       return Array.isArray(panes) && panes.includes(tab) &&
-        panes.every(unclaimed);
+        panes.every(accepts);
     } catch {
       // Unknown ownership protects just this tab or split, not the window.
       return false;
     }
+  }
+
+  // Native showTab clears hiddenBy and both showTab and hideTab recurse
+  // through the entire split view. An unclaimed pane is not sufficient.
+  private visibilityUnclaimed(tab: XULElement): boolean {
+    return this.everyPane(
+      tab,
+      (member) =>
+        globalThis.SessionStore.getCustomTabValue(member, "hiddenBy") === "",
+    );
   }
 
   // Restoring SessionStore data can replace an extension's hiddenBy
@@ -625,12 +635,23 @@ export class WorkspacesTabManager {
     return alternate ? { target, tab: alternate } : null;
   }
 
+  // Gecko can unsplit and close the other pane (about:opentabs) after
+  // removing one member. Never extend a delete to another workspace.
+  public hasMixedSplit(workspaceId: TWorkspaceID) {
+    const members = new Set(workspaceTabs(workspaceId));
+    for (const tab of members) {
+      if (!this.everyPane(tab, (pane) => members.has(pane))) return true;
+    }
+    return false;
+  }
+
   public canLeaveForDeletion(
     workspaceId: TWorkspaceID,
     fallbackWorkspaceId?: TWorkspaceID,
   ) {
-    return this.dataManagerCtx.getSelectedWorkspaceID() !== workspaceId ||
-      this.deletionDestination(workspaceId, fallbackWorkspaceId) !== null;
+    return !this.hasMixedSplit(workspaceId) &&
+      (this.dataManagerCtx.getSelectedWorkspaceID() !== workspaceId ||
+        this.deletionDestination(workspaceId, fallbackWorkspaceId) !== null);
   }
 
   /**
@@ -684,6 +705,19 @@ export class WorkspacesTabManager {
         this.updateTabsVisibility();
       }
 
+      // TabSelect can move a member synchronously. Validate the whole
+      // original set before the first irreversible close, then each split
+      // again after any callbacks from the preceding close.
+      const members = new Set(tabsToRemove);
+      const safeToClose = (tab: XULElement) =>
+        this.everyPane(
+          tab,
+          (pane) =>
+            members.has(pane) && pane.isConnected &&
+            pane.ownerDocument === document &&
+            this.getWorkspaceIdFromAttribute(pane) === workspaceId,
+        );
+      if (!tabsToRemove.every(safeToClose)) return false;
       for (let i = tabsToRemove.length - 1; i >= 0; i--) {
         const tab = tabsToRemove[i];
         // Selection, TabClose and unload handlers can synchronously revoke
@@ -691,7 +725,8 @@ export class WorkspacesTabManager {
         if (
           !this.ownsTabVisibility() || !tab.isConnected ||
           this.getWorkspaceIdFromAttribute(tab) !== workspaceId ||
-          (canClose && !canClose(tab, i))
+          (canClose && !canClose(tab, i)) ||
+          !safeToClose(tab)
         ) return false;
         try {
           globalThis.gBrowser.removeTab(tab);
