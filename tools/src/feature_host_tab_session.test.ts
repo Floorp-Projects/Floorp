@@ -66,7 +66,11 @@ function fixture() {
   const controller = new AbortController();
   let eligible = true;
   let now = 0;
-  const open = (generation = 1, deadline = 10000) =>
+  const open = (
+    generation = 1,
+    deadline = 10000,
+    initialVisibilityCandidates?: readonly string[],
+  ) =>
     openTabSession(win, {
       featureId: "workspaces",
       generation,
@@ -77,6 +81,7 @@ function fixture() {
       uuid: () => crypto.randomUUID(),
       signal: controller.signal,
       deadline,
+      initialVisibilityCandidates,
     });
   return {
     win,
@@ -530,4 +535,15 @@ Deno.test("one detached Workspaces listener cannot interrupt remaining cleanup",
     assert(!session.current && !t.tabs[1].hidden);
     t.assertDetached();
   }
+});
+
+Deno.test("a change in the Core visibility assignment fences admissions awaiting a window", async () => {
+  const t = fixture();
+  const delayed = t.open(1);
+  const assigned = t.open(2, 10000, ["workspaces"]);
+  t.complete();
+  await assertRejects(() => delayed, Error, "STALE");
+  const owner = await assigned;
+  assert(owner.current);
+  owner.close();
 });

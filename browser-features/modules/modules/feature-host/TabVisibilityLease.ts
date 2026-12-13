@@ -18,10 +18,52 @@ export class TabVisibilityLease {
   #active: { owner: TabVisibilityOwner; revoke: () => void } | null = null;
   #closed = false;
   #revoking = false;
+  #revision = 0;
+  #assigned: string | null = null;
+
+  get revision() {
+    return this.#revision;
+  }
+
+  // Core resolves the entire declaration before contenders can run. An
+  // empty or ambiguous assignment retains the browser's default display.
+  // A selected owner's failure never promotes another waiting feature.
+  configure(
+    candidates: readonly string[],
+    preferred: string | null,
+    expectedRevision: number,
+  ) {
+    if (this.#closed || this.#revoking) {
+      throw new Error("visibility unavailable");
+    }
+    if (expectedRevision !== this.#revision) throw new Error("STALE");
+    if (
+      !Array.isArray(candidates) || candidates.length > MAX_CANDIDATES ||
+      !Number.isSafeInteger(this.#revision + 1)
+    ) throw new Error("invalid visibility assignment");
+    const declared = new Set<string>();
+    for (const id of candidates) {
+      if (
+        typeof id !== "string" || !id || id.length > 128 || declared.has(id)
+      ) throw new Error("invalid visibility assignment");
+      declared.add(id);
+    }
+    if (preferred !== null && !declared.has(preferred)) {
+      throw new Error("invalid visibility assignment");
+    }
+    // Detach all old handles before entering any synchronous cleanup. A
+    // failed cleanup closes this document's registry instead of handing off.
+    this.#assigned = preferred ?? (declared.size === 1 ? candidates[0] : null);
+    this.#revision++;
+    this.#candidates.clear();
+    this.#revoke();
+    return this.#revision;
+  }
 
   claim(
     { featureId, epoch, generation }: TabVisibilityOwner,
     onRevoke: () => void,
+    expectedRevision = this.#revision,
   ): TabVisibilityClaim {
     if (this.#closed || this.#revoking) {
       throw new Error("visibility unavailable");
@@ -32,6 +74,10 @@ export class TabVisibilityLease {
       !Number.isSafeInteger(generation) || generation < 1 ||
       typeof onRevoke !== "function"
     ) throw new Error("invalid visibility owner");
+    if (expectedRevision !== this.#revision) throw new Error("STALE");
+    if (this.#revision && this.#assigned !== featureId) {
+      throw new Error("RESOURCE_CONFLICT");
+    }
     if (this.#candidates.has(featureId)) {
       throw new Error("visibility owner already admitted");
     }

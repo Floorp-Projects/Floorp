@@ -126,3 +126,134 @@ Deno.test("a pending cleanup cannot grant a replacement lease", () => {
     window.close();
   }
 });
+
+Deno.test("UV-16: predeclared contenders never acquire by arriving first or waiting out the preferred owner", () => {
+  for (const order of [[workspace, other], [other, workspace]]) {
+    const registry = new TabVisibilityLease();
+    const ids = order.map((candidate) => candidate.featureId);
+    assertEquals(registry.revision, 0);
+    const contested = registry.configure(ids, null, 0);
+    assertEquals(contested, 1);
+    for (const candidate of order) {
+      assertThrows(
+        () => registry.claim(candidate, () => {}),
+        Error,
+        "RESOURCE_CONFLICT",
+      );
+    }
+    const chosen = registry.configure(ids, workspace.featureId, contested);
+    ids.splice(0);
+    const released: string[] = [];
+    for (const candidate of order) {
+      if (candidate === workspace) {
+        const claim = registry.claim(candidate, () => released.push("old"));
+        assert(claim.acquire() && claim.current);
+      } else {
+        assertThrows(
+          () => registry.claim(candidate, () => {}),
+          Error,
+          "RESOURCE_CONFLICT",
+        );
+      }
+    }
+    assertEquals(released, []);
+    assertThrows(
+      () => registry.configure(["other"], null, contested),
+      Error,
+      "STALE",
+    );
+    assertEquals(released, []);
+    const next = registry.configure(["other"], null, chosen);
+    assertEquals(next, 3);
+    assertEquals(released, ["old"]);
+    assertThrows(
+      () => registry.claim(workspace, () => {}),
+      Error,
+      "RESOURCE_CONFLICT",
+    );
+    assertThrows(() => registry.claim(other, () => {}, chosen), Error, "STALE");
+    const single = registry.claim(other, () => released.push("other"));
+    assert(single.acquire());
+    single.release();
+    assertThrows(
+      () => registry.claim(workspace, () => {}),
+      Error,
+      "RESOURCE_CONFLICT",
+    );
+    assertEquals(released, ["old", "other"]);
+  }
+});
+
+Deno.test("assignment validates the entire declaration and fences reentry and stale releases", () => {
+  const registry = new TabVisibilityLease();
+  const first = registry.configure(["workspaces"], null, 0);
+  const old = registry.claim(workspace, () => {
+    assert(!old.current && !old.acquire());
+    assertThrows(
+      () => registry.configure(["other"], null, registry.revision),
+      Error,
+      "visibility unavailable",
+    );
+    assertThrows(
+      () => registry.claim(other, () => {}),
+      Error,
+      "visibility unavailable",
+    );
+  });
+  assert(old.acquire());
+  for (
+    const invalid of [
+      [""],
+      ["other", "other"],
+      ["a".repeat(129)],
+      Array.from({ length: 17 }, (_, i) => String(i)),
+    ]
+  ) {
+    assertThrows(() => registry.configure(invalid, null, first));
+  }
+  assertThrows(() => registry.configure(["other"], "workspaces", first));
+  assert(old.current);
+  assertEquals(registry.revision, first);
+  const next = registry.configure(["other", "workspaces"], "workspaces", first);
+  assert(!old.current && !old.acquire());
+  const renewed = registry.claim({ ...workspace, generation: 2 }, () => {});
+  assert(renewed.acquire());
+  old.release();
+  assert(renewed.current);
+  renewed.release();
+  assertThrows(
+    () => registry.claim(other, () => {}),
+    Error,
+    "RESOURCE_CONFLICT",
+  );
+  registry.configure([], null, next);
+  assertThrows(
+    () => registry.claim(workspace, () => {}),
+    Error,
+    "RESOURCE_CONFLICT",
+  );
+  registry.close();
+  assertThrows(() =>
+    registry.configure(["workspaces"], null, registry.revision)
+  );
+});
+
+Deno.test("replacement cannot reuse visibility after an unproven retirement", () => {
+  const registry = new TabVisibilityLease();
+  const current = registry.configure(["workspaces"], null, 0);
+  const claim = registry.claim(workspace, () => {
+    throw new Error("failed retirement");
+  });
+  assert(claim.acquire());
+  assertThrows(
+    () => registry.configure(["other"], null, current),
+    Error,
+    "failed retirement",
+  );
+  assert(!claim.current);
+  assertThrows(
+    () => registry.claim(other, () => {}),
+    Error,
+    "visibility unavailable",
+  );
+});

@@ -26,6 +26,41 @@ const EVENTS = [
 ];
 const leases = new WeakMap<Document, TabVisibilityLease>();
 
+function visibilityFor(doc: Document) {
+  let registry = leases.get(doc);
+  if (!registry) leases.set(doc, registry = new TabVisibilityLease());
+  return registry;
+}
+
+// Core-only QA entry point. Neither a tab session nor a feature can choose
+// the owner. Assignments never leave the current normal document.
+export function configureTabVisibilityForTests(
+  win: Window,
+  candidates: readonly string[],
+  preferred: string | null,
+  expectedRevision: number,
+) {
+  if (import.meta.env.MODE !== "dev" && import.meta.env.MODE !== "test") {
+    throw new Error("UNAVAILABLE");
+  }
+  const mode = Services.prefs.getStringPref("nora.startup.mode", "");
+  if (mode !== "dev" && mode !== "test") throw new Error("UNAVAILABLE");
+  const { isEligibleFeatureWindow } = ChromeUtils.importESModule(
+    "resource://noraneko/modules/feature-host/WindowIdentity.sys.mjs",
+  ) as typeof import("./WindowIdentity.sys.mts");
+  const { featureRecovery } = ChromeUtils.importESModule(
+    "resource://noraneko/modules/FeatureRecovery.sys.mjs",
+  ) as typeof import("../FeatureRecovery.sys.mts");
+  if (featureRecovery.blocked || !isEligibleFeatureWindow(win)) {
+    throw new Error("UNAVAILABLE");
+  }
+  return visibilityFor(win.document).configure(
+    candidates,
+    preferred,
+    expectedRevision,
+  );
+}
+
 type Tab = XULElement & {
   closing?: boolean;
   pinned?: boolean;
@@ -39,6 +74,7 @@ interface Admission {
   now(): number;
   signal: AbortSignal;
   onClose?(): void;
+  initialVisibilityCandidates?: readonly string[];
   deadline?: number;
   lookup?(tab: XULElement): string | null;
 }
@@ -80,6 +116,14 @@ export async function openTabSession(
   ) {
     throw new Error("UNAVAILABLE");
   }
+
+  // Fence a request made before a new allocation even if delayed startup
+  // finishes only after the change.
+  const registry = visibilityFor(doc);
+  if (!registry.revision && admission.initialVisibilityCandidates) {
+    registry.configure(admission.initialVisibilityCandidates, null, 0);
+  }
+  const assignment = registry.revision;
 
   // Keep the original target even if Gecko replaces its tab container.
   const detach: Array<() => void> = [];
@@ -378,9 +422,13 @@ export async function openTabSession(
   }
 
   try {
-    let registry = leases.get(doc);
-    if (!registry) leases.set(doc, registry = new TabVisibilityLease());
-    claim = registry.claim(owner, releaseEffects);
+    claim = registry.claim(owner, () => {
+      try {
+        releaseEffects();
+      } finally {
+        if (registry.revision !== assignment) close();
+      }
+    }, assignment);
     if (!claim.acquire()) throw new Error("RESOURCE_CONFLICT");
     for (const name of EVENTS) {
       listen(browser.tabContainer, name, onEvent);

@@ -258,6 +258,87 @@ const until = async (predicate, label) => {
             order.join("-")+" other window retains its own lease and event stream");
         } finally { pending.abort(); }
       }
+
+      // UV-16, predeclared candidates. Exercise the real Workspaces adapter
+      // against one synthetic claimant after the dynamic cases above.
+      const {configureTabVisibilityForTests: configure} = ChromeUtils.importESModule(
+        base+"feature-host/TabSession.sys.mjs");
+      const {admitWorkspaceTabs} = ChromeUtils.importESModule(
+        base+"feature-host/WorkspaceTabSession.sys.mjs");
+      const prefs = Services.prefs;
+      const previous = ["nora.dev.workspace_tab_session", "floorp.workspaces.enabled"]
+        .map(key=>[key, prefs.prefHasUserValue(key) ? prefs.getBoolPref(key) : null]);
+      const before = JSON.stringify(snapshot());
+      let revision = 0;
+      try {
+        for (const [key] of previous) prefs.setBoolPref(key,true);
+        for (const candidates of [["workspaces","qa-visibility-b"],["qa-visibility-b","workspaces"]]) {
+          const [next,chosen] = candidates;
+          const order = candidates.join(" then ");
+          const requests = new a.AbortController();
+          const request = id=>id==="workspaces"
+            ? admitWorkspaceTabs(a,requests.signal) : enter(a,id,requests);
+          const deny = async (id,phase)=>{
+            const reason = await request(id).then(session=>{
+              session.close();
+              return null;
+            },error=>error.message);
+            check(reason==="RESOURCE_CONFLICT",order+" "+phase+" rejects "+id);
+          };
+          const select = id=>{
+            const updated = configure(a,candidates,id,revision);
+            check(updated===revision+1,order+" revision "+updated+" selects "+(id ?? "neither"));
+            revision = updated;
+          };
+          const hide = session=>{
+            const view = session.observe();
+            const rows = view.tabs.filter(row=>row.membership===nonce);
+            check(session.current && rows.length===1 && rows[0].mutable && !rows[0].hidden,
+              order+" selected owner observes the ordinary tab");
+            const ref = rows[0].ref;
+            session.apply(view.cursor,[ref]);
+            check(target.hidden,order+" selected owner hides the tab");
+            return ()=>session.apply(view.cursor,[ref]);
+          };
+          try {
+            select(null);
+            for (const id of candidates) await deny(id,"without preference");
+            check(!target.hidden,order+" no implicit winner");
+
+            select(chosen);
+            await deny(next,"before selected owner starts");
+            const first = await request(chosen);
+            const replay = hide(first);
+            await deny(next,"while selected owner is active");
+            let stale;
+            try { configure(a,candidates,next,revision-1); } catch(e) { stale=e.message; }
+            check(stale==="STALE" && first.current && target.hidden,
+              order+" stale assignment cannot disturb the selected owner");
+
+            select(next);
+            check(!first.current && !target.hidden,order+" reassignment immediately reveals the tab");
+            let retired;
+            try { replay(); } catch(e) { retired=e.message; }
+            check(!first.current && retired==="RETIRED" && !target.hidden,
+              order+" reassignment fences the old request");
+            const second = await request(next);
+            hide(second);
+            first.close();
+            check(second.current && target.hidden,order+" delayed close leaves new owner intact");
+            second.close();
+            check(!second.current && !target.hidden,order+" closing the selected owner reveals the tab");
+            await deny(chosen,"after selected owner closes");
+            check(!second.current && !target.hidden,order+" no automatic transfer on close");
+            check(other.current && other.changes(otherView.cursor).length===0 &&
+              JSON.stringify(snapshot())===before,order+" other lease, stream and tab identities unchanged");
+          } finally { requests.abort(); }
+        }
+      } finally {
+        for (const [key,value] of previous) {
+          if (value===null) prefs.clearUserPref(key);
+          else prefs.setBoolPref(key,value);
+        }
+      }
     } finally {
       target.removeAttribute("floorpWorkspaceId");
       control.abort();
