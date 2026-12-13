@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: MPL-2.0
+area: common
+items:
+  - id: smoke
+    spec: docs/development/firefox-product-cohort.md
+    purpose: A first launch of the installed package can browse and manage tabs.
+    modes: [pr, stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: auto
+    fixture: fresh
+    steps: [startup, navigate, tabs]
+    expect: {ready: true, loaded: true, tab_roundtrip: true}
+    observation: Verify a responsive window, the loaded fixture and selection after opening and closing a tab.
+    cleanup: Quit Floorp and remove the disposable profile.
+
+  - id: session
+    spec: tools/workspace-restart-development/README.md
+    purpose: Window management, preference persistence and normal session recovery work together.
+    modes: [stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: auto
+    fixture: fresh
+    steps: [startup, windows, prefs, restart, restore]
+    expect:
+      ready: true
+      window_roundtrip: true
+      pref_changed: true
+      clean_restart: true
+      pref_saved: true
+      session_restored: true
+    observation: Check the window count and read back the saved preference and synthetic tab after an orderly quit and restart.
+    cleanup: Quit the second instance and remove the disposable profile.
+
+  - id: upgrade
+    spec: tools/workspace-restart-development/README.md
+    purpose: Opening a profile created by the previous Stable preserves a changed preference and browsing session.
+    modes: [stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: auto
+    fixture: previous-stable
+    steps: [startup, prefs, update, restore]
+    expect:
+      ready: true
+      pref_changed: true
+      updated: true
+      pref_saved: true
+      session_restored: true
+    observation: Confirm the build transition and read back the preference and restored tab on the candidate with the same synthetic profile.
+    cleanup: Stop both owned installations and discard their shared test profile.

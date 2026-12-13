@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MPL-2.0
+area: panel-sidebar
+items:
+  - id: vertical-tabs
+    spec: browser-features/chrome/common/panel-sidebar/test/panelSidebarLayout.test.ts
+    purpose: Toggling Floorp's panel sidebar with native vertical tabs preserves ordinary tab use.
+    modes: [pr, stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: auto
+    fixture: fresh
+    steps: [startup, navigate, sidebar, tabs]
+    expect: {ready: true, loaded: true, sidebar_toggled: true, tab_roundtrip: true}
+    observation: Check the sidebar state and selected page across both toggles, then open and close a tab.
+    cleanup: Quit Floorp and discard the profile with its test layout preferences.
