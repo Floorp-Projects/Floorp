@@ -7,6 +7,18 @@ import {
   WORKSPACE_TAB_ATTRIBUTION_ID,
 } from "./workspaces-static-names.ts";
 
+// Measurement bound for the existing dev-only tab-session experiment.
+// A normal profile can legitimately take longer to restore.
+const TRIAL_STARTUP_MS = 15000;
+function tabSessionTrial(): boolean {
+  if (import.meta.env.MODE !== "dev" && import.meta.env.MODE !== "test") {
+    return false;
+  }
+  const mode = Services.prefs.getStringPref("nora.startup.mode", "");
+  return (mode === "dev" || mode === "test") &&
+    Services.prefs.getBoolPref("nora.dev.workspace_tab_session", false);
+}
+
 /** Called only for a store with zero records. Tabbrowser can copy the initial
  * defaultID onto restored tabs without membership before Workspaces starts. */
 export function canCreateInitialWorkspace(
@@ -31,38 +43,70 @@ export async function startWorkspacesAfterRestore(
   available: () => boolean,
   migrate: (canStart: () => boolean) => Promise<void>,
   activate: () => void,
+  trial = tabSessionTrial(),
 ): Promise<void> {
   if (win.closed || !available()) return;
   const owner = getOwner();
   const canceled = Promise.withResolvers<void>();
   let disposed = false;
   let disposeActivation: (() => void) | undefined;
-  onCleanup(() => {
+  const cancel = () => {
     disposed = true;
     canceled.resolve();
+  };
+  onCleanup(() => {
+    cancel();
     disposeActivation?.();
   });
 
-  const milestones = [
-    win.delayedStartupPromise,
-    win.SessionStore.promiseInitialized,
-    win.SessionStore.promiseAllWindowsRestored,
-  ];
-  if (milestones.some((promise) => typeof promise?.then !== "function")) {
-    throw new Error("Missing Workspaces startup prerequisite");
-  }
-  await Promise.race([Promise.all(milestones), canceled.promise]);
-  const canStart = () =>
-    !disposed && !win.closed && available() &&
-    Boolean(win.gBrowser?.selectedTab) &&
-    win.gBrowser.tabs.includes(win.gBrowser.selectedTab);
-  if (!canStart()) return;
-  await Promise.race([migrate(canStart), canceled.promise]);
-  if (!canStart()) return;
-
-  // The promise callback has no Solid owner. Dispose this child on unload,
-  // hot replacement and partial initialization failure, without retrying.
+  let timer: number | undefined;
+  let timedOut = false;
+  const deadline = trial ? win.performance.now() + TRIAL_STARTUP_MS : undefined;
+  const inTime = () =>
+    deadline === undefined || win.performance.now() < deadline;
+  const interrupted = () => {
+    if (timedOut || (!disposed && !inTime())) {
+      throw new Error("Workspaces startup deadline exceeded");
+    }
+    return disposed || win.closed;
+  };
   try {
+    win.addEventListener("unload", cancel);
+    if (trial) {
+      timer = win.setTimeout(() => {
+        timedOut = true;
+        cancel();
+      }, TRIAL_STARTUP_MS);
+    }
+    const milestones = [
+      win.delayedStartupPromise,
+      win.SessionStore.promiseInitialized,
+      win.SessionStore.promiseAllWindowsRestored,
+    ];
+    if (milestones.some((promise) => typeof promise?.then !== "function")) {
+      throw new Error("Missing Workspaces startup prerequisite");
+    }
+    await Promise.race([Promise.all(milestones), canceled.promise]);
+    if (interrupted()) return;
+
+    // Only a subsequent full restore retires this migration. A lazy tab
+    // produces Busy/Ready without replacing the window's session.
+    win.addEventListener("SSWindowRestoring", cancel);
+    const browser = win.gBrowser;
+    const current = () =>
+      !disposed && !win.closed && available() && win.gBrowser === browser &&
+      Boolean(browser?.selectedTab) &&
+      browser.tabs.includes(browser.selectedTab);
+    if (!current()) return;
+    // Check the clock at commit too, even if the timer has not run yet.
+    await Promise.race([
+      migrate(() => current() && inTime()),
+      canceled.promise,
+    ]);
+    if (interrupted() || !current()) return;
+
+    // The promise callback has no Solid owner. Dispose this child on unload,
+    // hot replacement and partial initialization failure, without retrying.
     createRoot((dispose) => {
       disposeActivation = dispose;
       activate();
@@ -72,5 +116,10 @@ export async function startWorkspacesAfterRestore(
     disposeActivation = undefined;
     cleanup?.();
     throw error;
+  } finally {
+    disposed = true;
+    win.removeEventListener("unload", cancel);
+    win.removeEventListener("SSWindowRestoring", cancel);
+    if (timer !== undefined) win.clearTimeout(timer);
   }
 }

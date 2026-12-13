@@ -12,13 +12,17 @@ import {
   startWorkspacesAfterRestore,
 } from "../utils/workspace-startup.ts";
 
-function startup(failActivation = false) {
+function startup(failActivation = false, trial = true) {
   const chrome = Promise.withResolvers<void>();
   const session = Promise.withResolvers<void>();
   const restored = Promise.withResolvers<void>();
   const migration = Promise.withResolvers<void>();
   const migrating = Promise.withResolvers<void>();
   const selectedTab = {} as XULElement;
+  const listeners = new Map<string, Set<() => void>>();
+  let now = 0;
+  let timeout: (() => void) | undefined;
+  let delay: number | undefined;
   const win = {
     closed: false,
     delayedStartupPromise: chrome.promise,
@@ -27,6 +31,24 @@ function startup(failActivation = false) {
       promiseAllWindowsRestored: restored.promise,
     },
     gBrowser: { tabs: [selectedTab], selectedTab },
+    addEventListener(name: string, callback: () => void) {
+      if (!listeners.has(name)) listeners.set(name, new Set());
+      listeners.get(name)!.add(callback);
+    },
+    removeEventListener(name: string, callback: () => void) {
+      listeners.get(name)?.delete(callback);
+    },
+    performance: { now: () => now },
+    setTimeout(callback: () => void, ms: number) {
+      assert(!timeout, "one startup deadline per window");
+      timeout = callback;
+      delay = ms;
+      return 0;
+    },
+    clearTimeout(id: number) {
+      assertEquals(id, 0, "clear this window's deadline");
+      timeout = undefined;
+    },
   };
   const state = { readable: true, calls: [] as string[] };
   const { done, dispose } = createRoot((dispose) => ({
@@ -45,6 +67,7 @@ function startup(failActivation = false) {
         onCleanup(() => state.calls.push("cleanup"));
         if (failActivation) throw new Error("activation interrupted");
       },
+      trial,
     ),
   }));
   return {
@@ -57,6 +80,29 @@ function startup(failActivation = false) {
     restored,
     migration,
     migrating,
+    ready() {
+      chrome.resolve();
+      session.resolve();
+      restored.resolve();
+    },
+    fire(name: string) {
+      for (const callback of listeners.get(name) ?? []) callback();
+    },
+    expire(deliver: boolean) {
+      assertEquals(delay, 15000, "trial deadline");
+      now = 15000;
+      if (deliver) timeout?.();
+    },
+    advanceOutsideTrial() {
+      assertEquals(delay, undefined, "legacy startup has no trial budget");
+      now += 60000;
+    },
+    assertDetached() {
+      assert(!timeout, "deadline released");
+      for (const [name, callbacks] of listeners) {
+        assertEquals(callbacks.size, 0, "detached " + name);
+      }
+    },
   };
 }
 
@@ -80,6 +126,7 @@ async function delayedStartup() {
     );
     s.migration.resolve();
     await s.done;
+    s.assertDetached();
     assertEquals(s.state.calls.join(), "migrate,commit,start", "one startup");
     s.dispose();
     assertEquals(s.state.calls.at(-1), "cleanup", "owner controls activation");
@@ -93,6 +140,7 @@ async function failedRestoration() {
     s[key].reject(error);
     const reason = await s.done.catch((reason: unknown) => reason);
     assertEquals(reason, error, "failure reaches the component error handler");
+    s.assertDetached();
     s.dispose();
     assertEquals(s.state.calls.length, 0, "no empty-state recovery");
   }
@@ -102,6 +150,7 @@ async function failedRestoration() {
   s.restored.resolve();
   s.migration.resolve();
   const failure = await s.done.catch((reason: unknown) => reason);
+  s.assertDetached();
   assert(failure instanceof Error, "activation failure is reported");
   assertEquals(
     s.state.calls.join(),
@@ -116,6 +165,7 @@ async function lostWindow() {
   const canceled = startup();
   canceled.dispose();
   await canceled.done;
+  canceled.assertDetached();
   canceled.chrome.resolve();
   canceled.session.resolve();
   canceled.restored.resolve();
@@ -137,6 +187,7 @@ async function lostWindow() {
       if (cause === "disposed") s.dispose();
       s.migration.resolve();
       await s.done;
+      s.assertDetached();
       s.dispose();
       assertEquals(
         s.state.calls.join(),
@@ -145,6 +196,90 @@ async function lostWindow() {
       );
     }
   }
+}
+
+async function canceledStartup(cause: string) {
+  const s = startup();
+  const other = startup();
+  const waiting = cause === "unload" || cause === "restore timeout";
+  try {
+    if (!waiting) {
+      s.ready();
+      await s.migrating.promise;
+    }
+    if (cause === "unload") s.fire("unload");
+    if (cause === "replacement") {
+      s.fire("SSWindowRestoring");
+      const next = {} as XULElement;
+      s.win.gBrowser.tabs = [next];
+      s.win.gBrowser.selectedTab = next;
+    }
+    if (cause === "browser") {
+      s.win.gBrowser = { ...s.win.gBrowser };
+      s.migration.resolve();
+    }
+    if (cause.endsWith("timeout")) s.expire(true);
+    if (cause === "late timer") {
+      s.expire(false);
+      s.migration.resolve();
+    }
+
+    const result = await Promise.race([
+      s.done.then(() => "canceled", (error: Error) => error.message),
+      new Promise<string>((resolve) =>
+        Services.tm.dispatchToMainThread(() => resolve("pending"))
+      ),
+    ]);
+    s.assertDetached();
+    s.ready();
+    s.migration.resolve();
+    other.fire("SSWindowRestoring");
+    other.ready();
+    await other.migrating.promise;
+    other.fire("SSWindowStateBusy");
+    other.fire("SSWindowStateReady");
+    other.migration.resolve();
+    await other.done;
+    other.assertDetached();
+    assertEquals(
+      other.state.calls.join(),
+      "migrate,commit,start",
+      "independent window",
+    );
+    assertEquals(
+      s.state.calls.join(),
+      waiting ? "" : "migrate",
+      "no stale commit or activation",
+    );
+    assertEquals(
+      result,
+      cause.endsWith("timeout") || cause === "late timer"
+        ? "Workspaces startup deadline exceeded"
+        : "canceled",
+      "stop waiting without owner disposal",
+    );
+  } finally {
+    s.dispose();
+    other.dispose();
+  }
+}
+
+async function longRestoration() {
+  const s = startup(false, false);
+  s.advanceOutsideTrial();
+  s.fire("SSWindowRestoring");
+  s.ready();
+  await s.migrating.promise;
+  s.advanceOutsideTrial();
+  s.migration.resolve();
+  await s.done;
+  assertEquals(
+    s.state.calls.join(),
+    "migrate,commit,start",
+    "long initial restore",
+  );
+  s.assertDetached();
+  s.dispose();
 }
 
 function distinguishFirstRun() {
@@ -181,5 +316,18 @@ export async function runAllTests(): Promise<void> {
     { name: "wait for window, session and migration", fn: delayedStartup },
     { name: "no startup fallback on rejection", fn: failedRestoration },
     { name: "cancel pending or stale activation", fn: lostWindow },
+    { name: "no trial deadline on legacy restore", fn: longRestoration },
+    ...[
+      "unload",
+      "replacement",
+      "browser",
+      "restore timeout",
+      "migration timeout",
+      "late timer",
+    ]
+      .map((cause) => ({
+        name: "retire pending startup on " + cause,
+        fn: () => canceledStartup(cause),
+      })),
   ]);
 }

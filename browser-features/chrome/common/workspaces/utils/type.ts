@@ -119,6 +119,11 @@ export type TWorkspaceContainerIdentity = {
 
 export interface WorkspaceStartupWindow {
   closed: boolean;
+  addEventListener(name: string, listener: () => void): void;
+  removeEventListener(name: string, listener: () => void): void;
+  performance: Pick<Performance, "now">;
+  setTimeout(callback: () => void, delay: number): number;
+  clearTimeout(id: number): void;
   delayedStartupPromise: Promise<unknown>;
   SessionStore: {
     promiseInitialized: Promise<unknown>;
