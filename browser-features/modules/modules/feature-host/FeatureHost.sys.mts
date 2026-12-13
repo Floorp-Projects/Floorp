@@ -4207,17 +4207,27 @@ export class M0FeatureHost {
       if (placement.published.has(entry.window)) return;
       const scope = runtime.scope.child(entry.id);
       if (scope.revoked || !isEligibleFeatureWindow(entry.window)) return;
-      const release = placement.publish(entry.window);
-      try {
-        scope.register(() => {
+      // Publication synchronously notifies chrome. Acquire cleanup capacity
+      // first so a rejected owner is never observable, even transiently.
+      let release: WindowPolicyLease | undefined;
+      scope.register(() => {
+        if (!release) return;
+        if (placement.published.get(entry.window) === release) {
           placement.published.delete(entry.window);
-          release();
-        });
-        placement.published.set(entry.window, release);
-      } catch (error) {
+        }
         release();
-        throw error;
+      });
+      release = placement.publish(entry.window);
+      // An observer can close the window or retire this generation.
+      if (
+        scope.revoked || !this.#isCurrentGeneration(runtime, token) ||
+        this.#publishedToken !== token ||
+        this.#windows.get(entry.id) !== entry.window || entry.window.closed
+      ) {
+        release();
+        return;
       }
+      placement.published.set(entry.window, release);
       return;
     }
     if (this.#definition.featureId !== M0_FEATURE_ID) return;

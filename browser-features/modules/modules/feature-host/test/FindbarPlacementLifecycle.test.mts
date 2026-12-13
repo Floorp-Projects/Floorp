@@ -505,6 +505,78 @@ async function testPartialWindowPublication(): Promise<void> {
   }
 }
 
+async function testExhaustedPlacementBudget(): Promise<void> {
+  const win = await openWindow(false);
+  const values: (FindbarPlacement | null)[] = [];
+  let unsubscribe: (() => void) | undefined;
+  try {
+    const session = await createFeatureHostForTests(
+      FINDBAR_PLACEMENT_DEFINITION,
+      true,
+      undefined,
+      false,
+      { onlyWindowsForTests: [win] },
+    );
+    try {
+      const { host } = session;
+      const id = host.windowIdForTests(win);
+      assert(id !== null, "v1 owns the test window");
+      unsubscribe = observeFindbarPlacement(win, (value) => values.push(value));
+      assertEquals(values.at(-1), "top", "v1 is visible");
+
+      // Fill the candidate's budget after attach and before publication.
+      // A synchronous listener would observe even a promptly undone effect.
+      const disposed = Array<number>(128).fill(0);
+      const gate = session.deferWindowAttachCompletionForTests(id);
+      const updating = host.update(
+        "findbar-budget-update",
+        host.diagnostics.stateRevision,
+        "v2",
+      );
+      try {
+        const early = await Promise.race([gate.entered, updating]);
+        assert(!early, "the candidate reached the attachment gate");
+        for (let i = 0; i < disposed.length; i++) {
+          session.registerWindowCleanupForTests(id, () => {
+            disposed[i]++;
+          });
+        }
+        assertEquals(
+          host.runningScopeDiagnosticsForTests.resources,
+          disposed.length,
+          "all slots are held before publication",
+        );
+        assertThrows(
+          () => session.registerWindowCleanupForTests(id, () => {}),
+          "the generation cannot reserve another cleanup",
+        );
+      } finally {
+        gate.release();
+      }
+      const result = await updating;
+      assertEquals(result.status, "failed_quarantined", "publication blocked");
+      assertEquals(host.recoveryStatus, "quarantined", "candidate retired");
+      assert(disposed.every((count) => count === 1), "each cleanup ran once");
+      assertEquals(values.at(-1), null, "no owner after quarantine");
+      assert(
+        !values.includes("browser-default"),
+        "a candidate without a cleanup slot must never reach chrome",
+      );
+      const release = publishFindbarPlacement(win, "top");
+      try {
+        assertEquals(values.at(-1), "top", "a new owner can publish");
+      } finally {
+        release();
+      }
+    } finally {
+      await session.cleanup();
+    }
+  } finally {
+    unsubscribe?.();
+    win.close();
+  }
+}
+
 async function testCorruptJournalReopen(): Promise<void> {
   const normal = await openWindow(false);
   const options = { onlyWindowsForTests: [normal] };
@@ -637,6 +709,10 @@ await runTests("FindbarPlacementLifecycle.test.mts", [
     name:
       "partial findbar publication releases both windows and quarantines the failing update",
     fn: testPartialWindowPublication,
+  },
+  {
+    name: "findbar publication requires room for its cleanup before notifying",
+    fn: testExhaustedPlacementBudget,
   },
   {
     name: "findbar capability is reserved for its feature",
