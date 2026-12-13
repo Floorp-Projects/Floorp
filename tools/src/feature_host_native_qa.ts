@@ -63,6 +63,7 @@ export async function runNativeQA(
     boot: string;
     prefs: Record<string, string | boolean | number>;
     params?: Record<string, unknown>;
+    restartPrevious?: boolean;
     copySessionFromFirst?: boolean;
     copySessionFromPrevious?: boolean;
     verifyLog?: (output: string) => string;
@@ -87,10 +88,25 @@ export async function runNativeQA(
       "default Vite ports must be free",
     );
     await run(console.log);
+    let previous: {
+      profile: string;
+      prefs: Record<string, string | boolean | number>;
+    } | undefined;
     for (const [index, test] of cases(nonce).entries()) {
       const { boot, params } = test;
-      const profile = join(dir, "profile-" + index);
-      await writePrivateProfile(profile, port, server);
+      let profile: string;
+      if (test.restartPrevious) {
+        assert(
+          previous && !test.copySessionFromFirst &&
+            !test.copySessionFromPrevious,
+        );
+        assertEquals(test.prefs, previous.prefs);
+        profile = previous.profile;
+        assertEquals(await Deno.realPath(profile), profile);
+      } else {
+        profile = join(dir, "profile-" + index);
+        await writePrivateProfile(profile, port, server);
+      }
       if (test.copySessionFromFirst || test.copySessionFromPrevious) {
         assert(
           index > 0 &&
@@ -114,15 +130,18 @@ export async function runNativeQA(
         "browser.tabs.warnOnClose": false,
         ...test.prefs,
       };
-      await Deno.writeTextFile(
-        join(profile, "user.js"),
-        Object.entries(prefs).map(
-          ([key, value]) =>
-            "user_pref(" + JSON.stringify(key) + ", " + JSON.stringify(value) +
-            ");\n",
-        ).join(""),
-        { append: true },
-      );
+      if (!test.restartPrevious) {
+        await Deno.writeTextFile(
+          join(profile, "user.js"),
+          Object.entries(prefs).map(
+            ([key, value]) =>
+              "user_pref(" + JSON.stringify(key) + ", " +
+              JSON.stringify(value) +
+              ");\n",
+          ).join(""),
+          { append: true },
+        );
+      }
       console.log("Boot", boot);
       const launch = await launchFeatureBrowser(
         trace,
@@ -148,6 +167,7 @@ export async function runNativeQA(
         trace.scenarios.push({
           boot,
           pid,
+          restartedPrevious: !!test.restartPrevious,
           buildID2,
           environment: Deno.build.target,
           mode: "dev",
@@ -167,6 +187,7 @@ export async function runNativeQA(
           "orderly quit deadline",
         );
         assert((await launch.child.status).success, "orderly quit failed");
+        previous = { profile, prefs: test.prefs };
       } finally {
         await killBrowser(launch);
       }

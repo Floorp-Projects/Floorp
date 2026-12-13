@@ -18,7 +18,36 @@ const exercise = String.raw`
   const children = [];
   const registry = load("AppMenuRegistry").getSharedAppMenuRegistry();
   const menu = load("HubPanelMenuBootstrap");
+  const probe = PathUtils.join(profile, nonce + "-pending.json");
   await until(() => status() !== "starting", "automatic HUB startup");
+  if (boot === "pinned-cache-retry") {
+    const {txId,pid:originalPid} = await IOUtils.readJSON(probe);
+    const next = await read();
+    const retry = await menu.initializeHubPanelMenuFeature();
+    check(pid !== originalPid && status() === "quarantined" && retry.recoveryStatus === "quarantined" &&
+      next.pending.txId === txId && next.pending.phase === "OLD_STOPPED" &&
+      !next.attempt.attemptedDigests.length && !next.attempt.rejectedDigests.length,
+      "reopening a still unreadable selection keeps the same pending transaction");
+    await until(() => registry.diagnosticsForTests.connections === 1, "adapter on real restart");
+    await first.PanelUI.show();
+    const buttons = () => first.document.querySelectorAll("#appMenu-floorp-hub-button");
+    await until(() => first.PanelUI.panel.state === "open" && buttons().length, "retry application menu");
+    const d = registry.diagnosticsForTests;
+    check(retry.evaluationCountForTests === 0 && !processes().length &&
+      !d.staged && !d.published && !d.enabled && !d.pendingAcknowledgements &&
+      buttons().length === 1 && !buttons()[0].disabled &&
+      buttons()[0].getAttribute("data-floorp-feature-host-fallback") === "recovery-unavailable",
+      "retry without cache keeps only the Core command");
+    first.PanelUI.hide();
+    await until(() => first.PanelUI.panel.state === "closed", "retry menu closed");
+    await retry.shutdown();
+    check(!buttons().length, "retry released Core fallback before process exit");
+    const cache = PathUtils.join(root, "packages", params.digests[v1]+".js");
+    await IOUtils.move(cache, cache+".fault", {noOverwrite:true});
+    await IOUtils.move(cache+".held", cache, {noOverwrite:true});
+    await IOUtils.writeJSON(probe,{txId,pid});
+    return {checks, children, runtime:Services.appinfo.version};
+  }
   check(menu.hubPanelMenuStartupSelectionForTests() === "pinned" && status() === "active" &&
     (await read()).selectedVersion === v1 && processes().length === 1,
     "automatic pinned child before explicit host acquisition");
@@ -132,6 +161,19 @@ const exercise = String.raw`
     }
     live = await verify(label, version, operation !== "disable");
   }
+  if (boot === "pinned-cache-repaired") {
+    const {txId,pid:originalPid} = await IOUtils.readJSON(probe);
+    const state = await read();
+    check(pid !== originalPid && host.recoveryStatus === "active" && state.desiredEnabled &&
+      !state.pending && !state.attempt && state.lastOutcome.txId === txId &&
+      state.lastOutcome.status === "succeeded" && processes().length === 1 &&
+      registry.diagnosticsForTests.enabled, "verified original bytes finish that transaction once");
+    // The startup checks above verify a fresh dedicated child, exact version,
+    // a single enabled button with no fallback and a real about:hub tab.
+    await host.shutdown();
+    await retire(live, "after package repair");
+    return {checks, children, runtime:Services.appinfo.version};
+  }
   if (boot === "pinned-menu-cache-io") {
     // Reopen the canonical owner in this disposable profile. Keep the real
     // enabled and disabled records separate from the unreadable package.
@@ -208,40 +250,8 @@ const exercise = String.raw`
     check(pending.pending?.op === "startup_recovery" &&
       !pending.attempt.attemptedDigests.length && !pending.attempt.rejectedDigests.length,
       "I/O failure neither spends an attempt nor rejects a package");
-    const retry = await open();
-    try {
-      const next = await read();
-      check(retry.recoveryStatus === "quarantined" &&
-        next.pending.txId === pending.pending.txId && next.pending.phase === "OLD_STOPPED" &&
-        !next.attempt.attemptedDigests.length && !next.attempt.rejectedDigests.length,
-        "reopening a still unreadable selection keeps the same pending transaction");
-      await inspect("retry without cache", true);
-      first.PanelUI.hide();
-      await until(() => first.PanelUI.panel.state === "closed", "retry menu closed");
-    } finally {
-      await retry.shutdown();
-    }
-    await IOUtils.move(cache, cache+".fault", {noOverwrite:true});
-    await IOUtils.move(cache+".held", cache, {noOverwrite:true});
-    const repaired = await open();
-    try {
-      const state = await read();
-      check(repaired.recoveryStatus === "active" && state.desiredEnabled &&
-        !state.pending && !state.attempt && state.lastOutcome.txId === pending.pending.txId &&
-        state.lastOutcome.status === "succeeded" && processes().length === 1 &&
-        registry.diagnosticsForTests.enabled, "verified original bytes finish that transaction once");
-      const child = await identify(processes()[0],v1,"after package repair");
-      check(await child.actor.sendQuery("Health") === v1, "restored menu uses the original version");
-      await first.PanelUI.show();
-      await until(() => first.PanelUI.panel.state === "open" && buttons().length, "repaired application menu");
-      check(buttons().length === 1 && !buttons()[0].disabled &&
-        !buttons()[0].hasAttribute("data-floorp-feature-host-fallback"),
-        "only the hosted command remains after repair");
-      first.PanelUI.hide();
-      await until(() => first.PanelUI.panel.state === "closed", "repaired menu closed");
-    } finally {
-      await repaired.shutdown();
-    }
+    // A quarantined owner intentionally remains fenced until process exit.
+    await IOUtils.writeJSON(probe,{txId:pending.pending.txId, pid});
     return {checks, children, runtime:Services.appinfo.version};
   }
   // UV-05. Hold the real update between existing Core callbacks. Neither
@@ -441,8 +451,15 @@ if (import.meta.main) {
     "feature-menu",
     exercise,
     () =>
-      ["isolated-pinned-hub-menu", "pinned-menu-cache-io"].map((boot) => ({
+      [
+        "isolated-pinned-hub-menu",
+        "pinned-menu-cache-io",
+        "pinned-cache-retry",
+        "pinned-cache-repaired",
+      ].map((boot) => ({
         boot,
+        restartPrevious: boot === "pinned-cache-retry" ||
+          boot === "pinned-cache-repaired",
         prefs: {
           "nora.dev.hub_menu_feature": true,
           "nora.dev.hub_menu_manual_host": false,
