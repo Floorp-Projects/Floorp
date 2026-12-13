@@ -16,7 +16,11 @@ import {
   WORKSPACE_SYNC_V2_ENGINE_PREF as WORKSPACE_SYNC_ENGINE_PREF,
 } from "#modules/common/workspace-sync.ts";
 import type { WorkspacesService } from "./workspacesService.ts";
-import { setWorkspacesDataStore, workspacesDataStore } from "./data/data.ts";
+import {
+  setWorkspacesDataStore,
+  workspaceDataReady,
+  workspacesDataStore,
+} from "./data/data.ts";
 import type {
   TWorkspace,
   TWorkspaceID,
@@ -62,6 +66,12 @@ const PROGRESS_FLAGS = Ci
   .nsIWebProgressListener as unknown as WorkspaceSyncProgressFlags;
 const HISTORY_LOAD_COMMAND = Ci.nsIDocShell.LOAD_CMD_HISTORY as number;
 const PUSHSTATE_LOAD_COMMAND = Ci.nsIDocShell.LOAD_CMD_PUSHSTATE as number;
+
+// An unreadable store must use Sync's failed capture / pending apply path.
+// Returning null would silently exclude this window from a merged snapshot.
+function assertWorkspaceDataReady(): void {
+  if (!workspaceDataReady()) throw new Error("Workspace store unavailable");
+}
 
 /** Adapts window-local browser tabs to the profile's encrypted Sync collection. */
 export class WorkspacesSyncController implements WorkspaceSyncProvider {
@@ -1052,6 +1062,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
   }
 
   capture(id: string, seenIds: Set<string>): WorkspaceSyncSnapshot | null {
+    assertWorkspaceDataReady();
     const workspace = this.ctx.getRawWorkspace(id as TWorkspaceID);
     if (!workspace) return null;
     const containersEnabled = this.api.isContainerSyncEnabled?.() ?? false;
@@ -1172,6 +1183,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
       throw new Error("Workspace Sync account changed");
     }
     if (this.stopped) throw new Error("Workspace window is shutting down");
+    assertWorkspaceDataReady();
     const navigations: IncomingWorkspaceNavigation[] = [];
     const pendingContainerTabIds: string[] = [];
     let pendingDefaultContainer = false;
@@ -1192,6 +1204,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         if (signal?.aborted || this.stopped) {
           throw new Error("Workspace Sync account changed");
         }
+        assertWorkspaceDataReady();
         pendingDefaultContainer = resolution.status !== "resolved";
         if (resolution.status === "resolved") {
           localContainerId = resolution.userContextId;
@@ -1238,6 +1251,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
           if (signal?.aborted || this.stopped) {
             throw new Error("Workspace Sync account changed");
           }
+          assertWorkspaceDataReady();
           if (
             resolution.status !== "resolved" ||
             (tab && workspaceContainerNeedsReopen(
@@ -1338,6 +1352,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
       );
       this.applying = false;
       await this.waitForIncoming(navigations);
+      assertWorkspaceDataReady();
       completed = true;
       if (bindings) {
         this.revision[1]((value) => value + 1);

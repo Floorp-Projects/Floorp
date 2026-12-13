@@ -1,14 +1,63 @@
 import { zFloorp11WorkspacesSchema } from "./old_type.ts";
 import type { Floorp11Workspaces, WorkspaceDetail } from "./old_type.ts";
 import type { TWorkspace, TWorkspaceID } from "../../utils/type.ts";
-import { zWorkspaceID } from "../../utils/type.ts";
-import {
-  type setSelectedWorkspaceID as _setSelectedWorkspaceID,
-  setWorkspacesDataStore,
-} from "../data.ts";
+import { zWorkspace, zWorkspaceID } from "../../utils/type.ts";
+import { WORKSPACE_DATA_PREF_NAME } from "../../utils/workspaces-static-names.ts";
 import { isRight } from "fp-ts/Either";
 
-export function migrateWorkspacesData(): Promise<void> {
+// A valid store from another window is ready, too. Only the unchanged
+// first-run destination may be replaced by an asynchronous PF11 import.
+export function prepareWorkspaceMigration(
+  canInitialize: () => boolean,
+  prefs: Pick<
+    typeof Services.prefs,
+    | "PREF_INVALID"
+    | "getPrefType"
+    | "getStringPref"
+    | "setStringPref"
+    | "savePrefFile"
+  > = Services.prefs,
+) {
+  const key = WORKSPACE_DATA_PREF_NAME;
+  const read = () =>
+    prefs.getPrefType(key) === prefs.PREF_INVALID
+      ? null
+      : prefs.getStringPref(key);
+  if (!canInitialize()) return null;
+  const before = read();
+  const initial = JSON.stringify({
+    defaultID: "00000000-0000-0000-0000-000000000000",
+    data: [],
+    order: [],
+  });
+  if (before !== null && before !== initial) return null;
+
+  return (
+    defaultID: TWorkspaceID | null,
+    data: ReadonlyMap<TWorkspaceID, TWorkspace>,
+    order: readonly TWorkspaceID[],
+  ): boolean => {
+    if (!defaultID || !data.has(defaultID)) return false;
+    for (const value of data.values()) {
+      const { userContextId } = value;
+      if (
+        !zWorkspace.is(value) || !Number.isInteger(userContextId) ||
+        userContextId < 0 || userContextId > 0xffffffff
+      ) return false;
+    }
+    // Publish all fields together through the existing preference observer.
+    const expected = JSON.stringify({ defaultID, data: [...data], order });
+    if (!canInitialize() || read() !== before) return false;
+    prefs.setStringPref(key, expected);
+    if (!canInitialize() || read() !== expected) return false;
+    prefs.savePrefFile(null as unknown as nsIFile);
+    return canInitialize() && read() === expected;
+  };
+}
+
+export function migrateWorkspacesData(
+  canInitialize: () => boolean,
+): Promise<void> {
   const { SessionStore } = ChromeUtils.importESModule(
     "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
   );
@@ -32,6 +81,15 @@ export function migrateWorkspacesData(): Promise<void> {
             return;
           }
 
+          const commit = prepareWorkspaceMigration(canInitialize);
+          if (!commit) {
+            resolve();
+            return;
+          }
+          const { fileSize, lastModifiedTime } = profDir;
+          const sourceUnchanged = () =>
+            profDir.exists() && profDir.fileSize === fileSize &&
+            profDir.lastModifiedTime === lastModifiedTime;
           const fileURI = Services.io.newFileURI(profDir);
 
           NetUtil.asyncFetch(
@@ -161,9 +219,11 @@ export function migrateWorkspacesData(): Promise<void> {
                 }
 
                 const usedWorkspaceIDs = new Set<TWorkspaceID>();
-                for (const win of Services.wm.getEnumerator(
-                  "navigator:browser",
-                ) as unknown as Iterable<Window>) {
+                for (
+                  const win of Services.wm.getEnumerator(
+                    "navigator:browser",
+                  ) as unknown as Iterable<Window>
+                ) {
                   try {
                     const tabs = (
                       win as unknown as { gBrowser: { tabs: unknown[] } }
@@ -208,8 +268,8 @@ export function migrateWorkspacesData(): Promise<void> {
                         };
                         const candidateRaw = (
                           pref.selectedWorkspaceId ??
-                          pref.defaultWorkspace ??
-                          ""
+                            pref.defaultWorkspace ??
+                            ""
                         ).replace(/[{}]/g, "");
                         if (candidateRaw) {
                           const idParse = zWorkspaceID.decode(candidateRaw);
@@ -256,10 +316,9 @@ export function migrateWorkspacesData(): Promise<void> {
                       dataMap.set(idParsed, {
                         name: detail.name,
                         icon: detail.icon ?? undefined,
-                        userContextId:
-                          typeof detail.userContextId === "number"
-                            ? detail.userContextId
-                            : 0,
+                        userContextId: typeof detail.userContextId === "number"
+                          ? detail.userContextId
+                          : 0,
                         isSelected: null,
                         isDefault: detail.defaultWorkspace,
                       });
@@ -295,16 +354,12 @@ export function migrateWorkspacesData(): Promise<void> {
                     "Workspaces migration: default selected by fallback (first order)",
                   );
                 }
-                if (defaultID) {
-                  setWorkspacesDataStore("defaultID", defaultID);
+                if (
+                  !sourceUnchanged() || !commit(defaultID, dataMap, orderList)
+                ) {
+                  resolve();
+                  return;
                 }
-                setWorkspacesDataStore(
-                  "data",
-                  new Map(dataMap) as unknown as Parameters<
-                    typeof setWorkspacesDataStore
-                  >[1],
-                );
-                setWorkspacesDataStore("order", orderList);
                 console.debug(
                   "Workspaces migration: store updated (default from detail=",
                   defaultPickedFromDetail,
@@ -314,6 +369,10 @@ export function migrateWorkspacesData(): Promise<void> {
                 );
 
                 try {
+                  if (!sourceUnchanged()) {
+                    resolve();
+                    return;
+                  }
                   profDir.remove(false);
                   console.debug(
                     "Workspaces migration: removed old Workspaces.json",

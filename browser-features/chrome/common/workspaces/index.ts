@@ -14,7 +14,8 @@ import { WorkspaceManageModal } from "./workspace-modal.tsx";
 import { WorkspacesToolbarButton } from "./toolbar/toolbar-element.tsx";
 import { WorkspacesPopupContextMenu } from "./contextMenu/popupSet.tsx";
 import { WorkspacesDataManager } from "./workspacesDataManagerBase.tsx";
-import { enabled } from "./data/config.ts";
+import { enabled, workspaceConfigReady } from "./data/config.ts";
+import { workspaceDataReady } from "./data/data.ts";
 import { WorkspacesTabContextMenu } from "./tabContextMenu.tsx";
 import { migrateWorkspacesData } from "./data/migrate/migration.ts";
 import { createRoot, getOwner, onCleanup, runWithOwner } from "solid-js";
@@ -37,12 +38,14 @@ export default class Workspaces extends NoraComponentBase {
   }
 
   init(): void {
-    if (!enabled()) {
-      return;
-    }
+    const canInitialize = () =>
+      !window.closed && enabled() && workspaceDataReady() &&
+      workspaceConfigReady();
+    if (!canInitialize()) return;
 
     const owner = getOwner();
-    migrateWorkspacesData().then(() => {
+    migrateWorkspacesData(canInitialize).then(() => {
+      if (!canInitialize()) return;
       const exec = () => {
         const iconCtx = new WorkspaceIcons();
         const dataManagerCtx = new WorkspacesDataManager();

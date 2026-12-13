@@ -17,12 +17,14 @@ import type {
 } from "../workspacesSyncTypes.ts";
 import type { WorkspacesService } from "../workspacesService.ts";
 import {
+  WORKSPACE_DATA_PREF_NAME,
   WORKSPACE_TAB_ATTRIBUTION_ID,
   WORKSPACE_TAB_MOVED_EVENT,
 } from "../utils/workspaces-static-names.ts";
 import {
   assert,
   assertEquals,
+  assertThrows,
   runTests,
 } from "../../../test/utils/test_harness.ts";
 
@@ -131,6 +133,41 @@ async function testPendingContainersNeverOpenOrOverwrite(): Promise<void> {
       },
     ) as WorkspacesSyncController;
     const count = gBrowser.tabs.length;
+    const original = Services.prefs.getStringPref(WORKSPACE_DATA_PREF_NAME);
+    try {
+      // Replace the pref while apply awaits container resolution. Capture must
+      // report a failed observation to Sync, never a missing workspace.
+      const applying = controller.apply(desired, new Set([tabId]));
+      Services.prefs.setStringPref(WORKSPACE_DATA_PREF_NAME, "{incomplete");
+      const failure = await applying.then(
+        () => null,
+        (error: unknown) => error,
+      );
+      assert(
+        failure instanceof Error &&
+          failure.message === "Workspace store unavailable",
+        "an unreadable store interrupts an in-flight Sync apply",
+      );
+      assertEquals(
+        assertThrows(() => controller.capture(id, new Set()), "stale capture")
+          ?.message,
+        "Workspace store unavailable",
+        "Sync never receives a stale or empty snapshot",
+      );
+      assertEquals(
+        ctx.getRawWorkspace(id),
+        undefined,
+        "no metadata is applied",
+      );
+      assertEquals(gBrowser.tabs.length, count, "no tab is created");
+      assertEquals(
+        Services.prefs.getStringPref(WORKSPACE_DATA_PREF_NAME),
+        "{incomplete",
+        "unreadable workspace data is preserved",
+      );
+    } finally {
+      Services.prefs.setStringPref(WORKSPACE_DATA_PREF_NAME, original);
+    }
     const pending = await controller.apply(desired, new Set([tabId]));
     assert(pending, "unresolved apply returns durable UI pending state");
     assertEquals(

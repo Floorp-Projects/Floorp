@@ -3,95 +3,61 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { createEffect, createSignal, onCleanup } from "solid-js";
+import { createSignal } from "solid-js";
 import type { Accessor, Setter } from "solid-js";
 import {
+  type TWorkspace,
   type TWorkspaceID,
   type TWorkspacesStoreData,
+  zWorkspace,
   zWorkspaceID,
   zWorkspacesServicesStoreData,
 } from "../utils/type.ts";
 import { WORKSPACE_DATA_PREF_NAME } from "../utils/workspaces-static-names.ts";
 import { createRootHMR } from "@nora/solid-xul";
-import {
-  createStore,
-  type SetStoreFunction,
-  type Store,
-  unwrap,
-} from "solid-js/store";
-import { trackStore } from "@solid-primitives/deep";
 import { isRight } from "fp-ts/Either";
+import { createWorkspacePreference } from "./preference.ts";
 
-function getDefaultStore() {
-  const result = zWorkspacesServicesStoreData.decode(
-    JSON.parse(
-      Services.prefs.getStringPref(WORKSPACE_DATA_PREF_NAME, "{}"),
-      (k, v) => (k == "data" ? new Map(v) : v),
-    ),
-  );
-  if (isRight(result)) {
-    return result.right;
-  } else {
-    const stubIDResult = zWorkspaceID.decode(
-      "00000000-0000-0000-0000-000000000000",
-    );
-    const stubID = isRight(stubIDResult)
-      ? stubIDResult.right
-      : ("00000000-0000-0000-0000-000000000000" as TWorkspaceID);
-    return {
-      defaultID: stubID,
+function decodeStore(input: unknown): TWorkspacesStoreData | null {
+  if (!input || typeof input !== "object" || !("data" in input)) return null;
+  if (!Array.isArray(input.data)) return null;
+  // The enclosing record codec cannot check Map entries. Every key can become
+  // the default during recovery, including entries missing from the order.
+  const data = new Map<TWorkspaceID, TWorkspace>();
+  for (const entry of input.data) {
+    if (!Array.isArray(entry) || entry.length !== 2) return null;
+    const [id, value] = entry;
+    if (!zWorkspaceID.is(id) || data.has(id)) return null;
+    // decode accepts omitted legacy flags, whereas is requires own properties.
+    const workspace = zWorkspace.decode(value);
+    if (!isRight(workspace)) return null;
+    const { userContextId } = workspace.right;
+    // Gecko uses an unsigned 32-bit ID. An unavailable container's ID remains
+    // valid metadata and must not be reset to the default container.
+    if (
+      !Number.isInteger(userContextId) || userContextId < 0 ||
+      userContextId > 0xffffffff
+    ) return null;
+    data.set(id, workspace.right);
+  }
+  const result = zWorkspacesServicesStoreData.decode({ ...input, data });
+  return isRight(result) ? result.right : null;
+}
+
+export function createWorkspacesData() {
+  return createWorkspacePreference<TWorkspacesStoreData>(
+    WORKSPACE_DATA_PREF_NAME,
+    {
+      defaultID: "00000000-0000-0000-0000-000000000000" as TWorkspaceID,
       data: new Map() as unknown as TWorkspacesStoreData["data"],
       order: [],
-    } satisfies TWorkspacesStoreData;
-  }
+    },
+    decodeStore,
+  );
 }
 
-function createWorkspacesData(): [
-  Store<TWorkspacesStoreData>,
-  SetStoreFunction<TWorkspacesStoreData>,
-] {
-  const [workspacesDataStore, setWorkspacesDataStore] =
-    createStore(getDefaultStore());
-
-  createEffect(() => {
-    trackStore(workspacesDataStore);
-    Services.prefs.setStringPref(
-      WORKSPACE_DATA_PREF_NAME,
-      JSON.stringify(unwrap(workspacesDataStore), (k, v) =>
-        k == "data" ? [...v] : v,
-      ),
-    );
-  });
-
-  const observer = () => {
-    const result = zWorkspacesServicesStoreData.decode(
-      JSON.parse(
-        Services.prefs.getStringPref(WORKSPACE_DATA_PREF_NAME, "{}"),
-        (k, v) => (k == "data" ? new Map(v) : v),
-      ),
-    );
-    if (isRight(result)) {
-      const _storedData = result.right;
-      setWorkspacesDataStore(
-        "data",
-        _storedData.data as unknown as TWorkspacesStoreData["data"],
-      );
-      setWorkspacesDataStore("defaultID", _storedData.defaultID);
-      setWorkspacesDataStore("order", _storedData.order);
-    }
-  };
-  Services.prefs.addObserver(WORKSPACE_DATA_PREF_NAME, observer);
-  onCleanup(() => {
-    Services.prefs.removeObserver(WORKSPACE_DATA_PREF_NAME, observer);
-  });
-  return [workspacesDataStore, setWorkspacesDataStore];
-}
-
-/** WorkspacesServices data */
-export const [workspacesDataStore, setWorkspacesDataStore] = createRootHMR(
-  createWorkspacesData,
-  import.meta.hot,
-);
+export const [workspacesDataStore, setWorkspacesDataStore, workspaceDataReady] =
+  createRootHMR(createWorkspacesData, import.meta.hot);
 
 /**
  * A Signal that holds the selected workspace ID.
@@ -102,8 +68,9 @@ function createSelectedWorkspaceID(): [
   Accessor<TWorkspaceID | null>,
   Setter<TWorkspaceID | null>,
 ] {
-  const [selectedWorkspaceID, setSelectedWorkspaceID] =
-    createSignal<TWorkspaceID | null>(null);
+  const [selectedWorkspaceID, setSelectedWorkspaceID] = createSignal<
+    TWorkspaceID | null
+  >(null);
   return [selectedWorkspaceID, setSelectedWorkspaceID];
 }
 

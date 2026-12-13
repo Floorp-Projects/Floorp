@@ -14,13 +14,9 @@ import {
   type TWorkspacesServicesConfigs,
   zWorkspacesServicesConfigs,
 } from "../utils/type.js";
-import { getOldConfigs } from "./old-config";
+import { oldObjectConfigs } from "./old-config.ts";
 import { createRootHMR } from "@nora/solid-xul";
-import {
-  createStore,
-  type SetStoreFunction,
-  type Store,
-} from "solid-js/store";
+import { createWorkspacePreference } from "./preference.ts";
 import {
   WORKSPACE_ENABLED_PREF_NAME,
   WORKSPACED_CONFIG_PREF_NAME,
@@ -50,111 +46,25 @@ export const [enabled, setEnabled] = createRootHMR(
   import.meta.hot,
 );
 
-function createConfig(): [
-  Store<TWorkspacesServicesConfigs>,
-  SetStoreFunction<TWorkspacesServicesConfigs>,
-] {
-  const oldConfigs = JSON.parse(getOldConfigs);
-  const loadedConfigs = JSON.parse(
-    Services.prefs.getStringPref(WORKSPACED_CONFIG_PREF_NAME, getOldConfigs),
-  );
-
-  const mergedConfigs = { ...oldConfigs, ...loadedConfigs };
-
-  const configResult = zWorkspacesServicesConfigs.decode(mergedConfigs);
-  let finalConfig: TWorkspacesServicesConfigs;
-  if (isRight(configResult)) {
-    finalConfig = configResult.right;
-  } else {
-    // Preserve valid fields from mergedConfigs, fallback to oldConfigs for invalid ones
-    console.error(
-      "Failed to decode workspace configuration, attempting partial recovery:",
-      configResult.left,
-    );
-    finalConfig = {
-      manageOnBms:
-        typeof mergedConfigs.manageOnBms === "boolean"
-          ? mergedConfigs.manageOnBms
-          : oldConfigs.manageOnBms,
-      showWorkspaceNameOnToolbar:
-        typeof mergedConfigs.showWorkspaceNameOnToolbar === "boolean"
-          ? mergedConfigs.showWorkspaceNameOnToolbar
-          : oldConfigs.showWorkspaceNameOnToolbar,
-      closePopupAfterClick:
-        typeof mergedConfigs.closePopupAfterClick === "boolean"
-          ? mergedConfigs.closePopupAfterClick
-          : oldConfigs.closePopupAfterClick,
-      exitOnLastTabClose:
-        typeof mergedConfigs.exitOnLastTabClose === "boolean"
-          ? mergedConfigs.exitOnLastTabClose
-          : oldConfigs.exitOnLastTabClose,
-    };
-  }
-
-  const [configStore, setConfigStore] = createStore(finalConfig);
-
-  createEffect(() => {
-    // Spread, not unwrap(): unwrap() returns the raw target object, so the
-    // effect tracked no dependencies and fired exactly once at startup —
-    // setConfigStore() writes were never persisted. Masked historically
-    // because the settings UI writes this pref directly and the observer
-    // below feeds the store from the pref. The spread reads every top-level
-    // key through the proxy (the config object is flat), registering them
-    // all as dependencies. data.ts already does this correctly by calling
-    // trackStore() before its unwrap().
-    Services.prefs.setStringPref(
-      WORKSPACED_CONFIG_PREF_NAME,
-      JSON.stringify({ ...configStore }),
-    );
-  });
-
-  const observer = () => {
-    try {
-      const parsedConfig = JSON.parse(
-        Services.prefs.getStringPref(WORKSPACED_CONFIG_PREF_NAME),
-      );
-      const merged = { ...oldConfigs, ...parsedConfig };
-      const result = zWorkspacesServicesConfigs.decode(merged);
-      if (isRight(result)) {
-        setConfigStore(result.right);
-      } else {
-        console.error("Failed to decode workspace configuration:", result.left);
-        // Preserve valid fields from merged config
-        setConfigStore({
-          manageOnBms:
-            typeof merged.manageOnBms === "boolean"
-              ? merged.manageOnBms
-              : oldConfigs.manageOnBms,
-          showWorkspaceNameOnToolbar:
-            typeof merged.showWorkspaceNameOnToolbar === "boolean"
-              ? merged.showWorkspaceNameOnToolbar
-              : oldConfigs.showWorkspaceNameOnToolbar,
-          closePopupAfterClick:
-            typeof merged.closePopupAfterClick === "boolean"
-              ? merged.closePopupAfterClick
-              : oldConfigs.closePopupAfterClick,
-          exitOnLastTabClose:
-            typeof merged.exitOnLastTabClose === "boolean"
-              ? merged.exitOnLastTabClose
-              : oldConfigs.exitOnLastTabClose,
-        });
+export function createConfig() {
+  return createWorkspacePreference<TWorkspacesServicesConfigs>(
+    WORKSPACED_CONFIG_PREF_NAME,
+    { ...oldObjectConfigs },
+    (input) => {
+      if (!input || typeof input !== "object" || Array.isArray(input)) {
+        return null;
       }
-    } catch (e) {
-      console.error(
-        "Failed to parse workspace configuration from preferences:",
-        e,
-      );
-    }
-  };
-  Services.prefs.addObserver(WORKSPACED_CONFIG_PREF_NAME, observer);
-  onCleanup(() => {
-    Services.prefs.removeObserver(WORKSPACED_CONFIG_PREF_NAME, observer);
-  });
-  return [configStore, setConfigStore];
+      const result = zWorkspacesServicesConfigs.decode({
+        ...oldObjectConfigs,
+        ...input,
+      });
+      return isRight(result) ? result.right : null;
+    },
+  );
 }
 
-/** Configs */
-export const [configStore, setConfigStore] = createRootHMR(
-  createConfig,
-  import.meta.hot,
-);
+export const [configStore, setConfigStore, workspaceConfigReady] =
+  createRootHMR(
+    createConfig,
+    import.meta.hot,
+  );
