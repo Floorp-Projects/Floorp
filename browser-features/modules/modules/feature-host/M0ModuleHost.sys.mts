@@ -101,6 +101,42 @@ export function activeM0DeadlineTimersForTests(): number {
   return activeDeadlineTimers;
 }
 
+// Dev/test trial only. Count attempted broker calls in a rolling second,
+// and live registrations plus pending tasks (including detached cleanup).
+// No timer, waiting queue or lifetime allowance for normal window churn.
+const TRIAL_REQUESTS_PER_SECOND = 128;
+const TRIAL_LIVE_RESOURCES = 128;
+
+class TrialGenerationLimits {
+  readonly #times: number[] = [];
+  #next = 0;
+  #held = 0;
+
+  constructor(readonly now: () => number) {}
+
+  admitRequest(): void {
+    const now = this.now();
+    const oldest = this.#times[this.#next];
+    if (oldest !== undefined && now - oldest < 1000) {
+      throw new Error("broker request limit");
+    }
+    // Charge before the broker runs, even on rejection or reentry.
+    this.#times[this.#next] = now;
+    this.#next = (this.#next + 1) % TRIAL_REQUESTS_PER_SECOND;
+  }
+
+  reserve(): void {
+    if (this.#held >= TRIAL_LIVE_RESOURCES) {
+      throw new Error("generation resource limit");
+    }
+    this.#held++;
+  }
+
+  release(): void {
+    this.#held--;
+  }
+}
+
 export class ResourceScope {
   readonly #resources = new Map<number, Resource>();
   readonly #children = new Map<string, ResourceScope>();
@@ -111,6 +147,7 @@ export class ResourceScope {
   readonly #controller = new AbortController();
   readonly #abortReason = new Error("resource scope revoked");
   readonly #parent: ResourceScope | null;
+  readonly #limits?: TrialGenerationLimits;
   #nextId = 0;
   #revoked = false;
   #disposing: Promise<DisposeReport> | null = null;
@@ -120,8 +157,12 @@ export class ResourceScope {
   #observedTaskRejections = 0;
   #taskFailures = 0;
 
-  constructor(parent: ResourceScope | null = null) {
+  constructor(
+    parent: ResourceScope | null = null,
+    limits?: TrialGenerationLimits,
+  ) {
     this.#parent = parent;
+    this.#limits = parent ? parent.#limits : limits;
   }
 
   get revoked(): boolean {
@@ -250,12 +291,14 @@ export class ResourceScope {
 
   runTask<T>(factory: (signal: AbortSignal) => T | PromiseLike<T>): Promise<T> {
     if (this.#revoked) throw new Error("resource scope revoked");
+    this.#limits?.reserve();
     this.#taskStarted();
     let settle!: () => void;
     const settled = new Promise<void>((resolve) => settle = resolve);
     this.#tasks.add(settled);
     const finish = (): void => {
       if (!this.#tasks.delete(settled)) return;
+      this.#limits?.release();
       this.#taskSettled();
       settle();
     };
@@ -351,6 +394,7 @@ export class ResourceScope {
 
   register(cleanup: Cleanup): { dispose(): Promise<void> } {
     if (this.#revoked) throw new Error("resource scope revoked");
+    this.#limits?.reserve();
     const id = ++this.#nextId;
     const resource: Resource = {
       id,
@@ -372,6 +416,7 @@ export class ResourceScope {
           if (owner) {
             owner.#resources.delete(id);
             owner.#disposals.delete(disposal);
+            owner.#limits?.release();
           }
           resource.disposal = null;
         });
@@ -543,7 +588,7 @@ type Broker = (
 
 /** The system-principal compartment separates lifecycle for core-trusted pinned source, not untrusted code. */
 export class M0ModuleHost {
-  readonly scope = new ResourceScope();
+  readonly scope: ResourceScope;
   #sandbox: Sandbox | null = null;
   #lifecycle: M0Lifecycle | null = null;
   #stopPromise: Promise<DisposeReport> | null = null;
@@ -557,10 +602,18 @@ export class M0ModuleHost {
     digest: string,
     source: string,
     request: Broker,
+    trialClock?: () => number,
   ) {
     this.#digest = digest;
     this.#source = source;
-    this.#request = request;
+    const limits = trialClock && new TrialGenerationLimits(trialClock);
+    this.scope = new ResourceScope(null, limits);
+    this.#request = limits
+      ? (...args) => {
+        limits.admitRequest();
+        return request(...args);
+      }
+      : request;
   }
 
   get health(): string {

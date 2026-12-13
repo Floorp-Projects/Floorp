@@ -180,3 +180,143 @@ Deno.test("each attachment has its own window authority, even when both windows 
     await runtime.stop("test");
   }
 });
+
+Deno.test("trial broker counts rejected and attached requests in one rolling generation window", async () => {
+  let now = 0;
+  let forwarded = 0;
+  const runtime = new M0ModuleHost("epoch", 1, "digest", "", (
+    _epoch: string,
+    _generation: number,
+    json: string,
+  ) => {
+    forwarded++;
+    if (json === "bad") throw new Error("rejected by broker");
+    return "{}";
+  }, () => now);
+  let root!: (json: string) => string;
+  let attached!: (json: string) => string;
+  await runtime.start(["window"], {
+    activate(_context: string, request: typeof root) {
+      root = request;
+    },
+    attachWindow(_context: string, request: typeof root) {
+      attached = request;
+    },
+    health: () => "ok",
+    deactivate() {},
+  });
+  try {
+    assertThrows(() => root("bad"), Error, "rejected by broker");
+    for (let i = 0; i < 63; i++) root("{}");
+    now = 999;
+    for (let i = 0; i < 64; i++) attached("{}");
+    assertThrows(() => root("{}"), Error, "broker request limit");
+    assertThrows(() => attached("{}"), Error, "broker request limit");
+    assertEquals(forwarded, 128);
+    const stale = attached;
+    await runtime.detachWindow("window");
+    await runtime.attachWindow("window");
+    assertThrows(() => attached("{}"), Error, "broker request limit");
+    now = 1000;
+    assertThrows(() => stale("{}"), Error, "resource scope revoked");
+    for (let i = 0; i < 64; i++) attached("{}");
+    assertThrows(() => root("{}"), Error, "broker request limit");
+    assertEquals(forwarded, 192);
+  } finally {
+    const report = await runtime.stop("test");
+    assert(!report.timedOut && !report.errors.length);
+  }
+  assertThrows(() => root("{}"), Error, "resource scope revoked");
+});
+
+Deno.test("trial registrations and pending tasks share capacity until detached cleanup settles", async () => {
+  const runtime = new M0ModuleHost(
+    "epoch",
+    1,
+    "digest",
+    "",
+    () => "{}",
+    () => 0,
+  );
+  const root = runtime.scope;
+  const other = root.child("other");
+  const draining = root.child("draining");
+  const releaseTask = Promise.withResolvers<void>();
+  const releaseCleanup = Promise.withResolvers<void>();
+  const cleaning = Promise.withResolvers<void>();
+  let cleaned = 0;
+  let started = 0;
+  const cleanup = () => {
+    cleaned++;
+  };
+  const task = other.runTask(() => releaseTask.promise);
+  draining.register(async () => {
+    cleaning.resolve();
+    await releaseCleanup.promise;
+    cleanup();
+  });
+  try {
+    for (let i = 0; i < 126; i++) root.register(cleanup);
+    assertThrows(
+      () => other.register(cleanup),
+      Error,
+      "generation resource limit",
+    );
+    assertThrows(
+      () => root.runTask(() => started++),
+      Error,
+      "generation resource limit",
+    );
+    assertEquals(started, 0);
+    const detached = runtime.detachWindow("draining");
+    await cleaning.promise;
+    assertThrows(
+      () => root.register(cleanup),
+      Error,
+      "generation resource limit",
+    );
+    releaseCleanup.resolve();
+    await detached;
+    other.register(cleanup);
+    assertThrows(
+      () => root.register(cleanup),
+      Error,
+      "generation resource limit",
+    );
+    releaseTask.resolve();
+    await task;
+    root.register(cleanup);
+    assertEquals(root.resourceCount, 128);
+  } finally {
+    releaseTask.resolve();
+    releaseCleanup.resolve();
+    const report = await runtime.stop("test");
+    assert(!report.timedOut && !report.errors.length);
+    assertEquals(report.pendingResources, 0);
+    assertEquals(report.pendingTasks, 0);
+  }
+  assertEquals(cleaned, 129);
+  assertEquals(activeM0DeadlineTimersForTests(), 0);
+});
+
+Deno.test("hosts without the dev/test clock retain existing admission behavior", async () => {
+  let calls = 0;
+  const runtime = new M0ModuleHost("epoch", 1, "digest", "", () => {
+    calls++;
+    return "{}";
+  });
+  await runtime.start([], {
+    activate(_context: string, request: (json: string) => string) {
+      for (let i = 0; i < 129; i++) {
+        request("{}");
+        runtime.scope.register(() => {});
+      }
+    },
+    attachWindow() {},
+    health: () => "ok",
+    deactivate() {},
+  });
+  assertEquals(calls, 129);
+  assertEquals(runtime.scope.resourceCount, 129);
+  assertEquals((await runtime.stop("test")).pendingResources, 0);
+});

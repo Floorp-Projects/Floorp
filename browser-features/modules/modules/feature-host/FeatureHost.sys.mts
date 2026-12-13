@@ -3031,6 +3031,7 @@ export class M0FeatureHost {
           token,
           verifiedFixture.compatibility.capabilities,
         ),
+      FEATURE_HOST_TEST_BUILD ? this.#now : undefined,
     );
     this.#activeToken = token;
     this.#running = runtime;
