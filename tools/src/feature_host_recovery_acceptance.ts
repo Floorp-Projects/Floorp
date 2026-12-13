@@ -263,6 +263,10 @@ async function until(predicate, label) {
       JSON.stringify(recovery.diagnostics()) === beforeTrial, "initial effects restored without durable change");
     nativeProbe = await withStalledFeature(async () => {
       toggle();
+      const detached = first.document.getElementById(menuId + "-" + backId);
+      toggle();
+      detached.dispatchEvent(new first.Event("command", {bubbles:true}));
+      check(!detached.isConnected && backStatus()==="active", "discarded menu cannot disable the live host");
       const disable = first.document.getElementById(menuId + "-" + backId);
       check(disable && !disable.disabled, "active Back command available");
       disable.doCommand();
@@ -275,7 +279,11 @@ async function until(predicate, label) {
     check(backStatus() === (blocked ? "stopped" : allFailed ? "failed" : "disabled") && normal.every(w => backPolicy(w) === null),
       "Back stays off across restarts");
   }
+  const obsolete = toggle();
   const button = toggle();
+  check(!obsolete.isConnected && button !== obsolete, "menu entry replaced");
+  obsolete.dispatchEvent(new first.Event("command", {bubbles:true}));
+  check(recovery.blockedOnStartup === blocked, "discarded menu cannot change startup intent");
   check(button && !button.disabled && (button.getAttribute("checked") === "true") === blocked,
     "recovery menu reflects saved state");
   if (prepare || blocked || allFailed) {

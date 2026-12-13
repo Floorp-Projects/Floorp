@@ -249,7 +249,15 @@ function attach(win: RecoveryWindow) {
 
   // Read the Core snapshot on each open. No wait for UI extensions, settings
   // pages or host readiness. Windows never share DOM nodes or listeners.
+  let render = 0;
   popup.addEventListener("popupshowing", () => {
+    if (!normalWindow(win) || win.document !== doc || !popup.isConnected) {
+      return;
+    }
+    const token = ++render;
+    const current = (item: Element) =>
+      render === token && item.parentNode === popup && popup.isConnected &&
+      normalWindow(win) && win.document === doc;
     popup.replaceChildren();
     const toggle = doc.createXULElement("menuitem");
     toggle.id = MENU_ID + "-startup";
@@ -258,6 +266,7 @@ function attach(win: RecoveryWindow) {
     toggle.setAttribute("autocheck", "false");
     toggle.setAttribute("checked", String(featureRecovery.blockedOnStartup));
     toggle.addEventListener("command", () => {
+      if (!current(toggle)) return;
       try {
         featureRecovery.setBlockedOnStartup(!featureRecovery.blockedOnStartup);
       } catch {
@@ -278,7 +287,7 @@ function attach(win: RecoveryWindow) {
       const membership = target.getAttribute("floorpWorkspaceId");
       show.addEventListener("command", () => {
         if (
-          win.document === doc && recoverableTab(win) === target &&
+          current(show) && recoverableTab(win) === target &&
           target.getAttribute("floorpWorkspaceId") === membership
         ) win.gBrowser?.showTab(target);
       });
@@ -290,7 +299,7 @@ function attach(win: RecoveryWindow) {
     preview.id = MENU_ID + "-diagnostics";
     preview.setAttribute("label", strings.diagnostics);
     preview.addEventListener("command", () => {
-      if (win.document === doc && preview.isConnected) {
+      if (current(preview)) {
         previewDiagnostics(win, strings);
       }
     });
@@ -302,6 +311,7 @@ function attach(win: RecoveryWindow) {
       item.setAttribute("label", id + " — " + strings[status]);
       if (status === "active") {
         item.addEventListener("command", () => {
+          if (!current(item) || item.hasAttribute("disabled")) return;
           item.setAttribute("disabled", "true");
           comparison.end();
           void featureRecovery.disable(id).catch(() => {
