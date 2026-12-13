@@ -42,6 +42,7 @@ async function testNativeSyncMenuStateTracksSignals(): Promise<void> {
         ContextMenu({
           disableBefore: false,
           disableAfter: false,
+          blockedBy: null,
           contextWorkspaceId: workspaceId,
           ctx,
         }),
