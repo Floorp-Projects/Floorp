@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: MPL-2.0
+
+// UV-23. Linux test assembly, openssl and certutil. No Vite or remote origin.
+// deno run -A tools/src/feature_host_offline_acceptance.ts
+// The baseline is locally signed QA input to the existing test facade. This
+// exercises Core fallback without implying an official baseline is shipped.
+import { assert, assertEquals } from "@std/assert";
+import { join } from "@std/path";
+import { settleWithin } from "./async_utils.ts";
+import { PROJECT_ROOT } from "./defines.ts";
+import { offlinePackages } from "./feature_host_offline_fixture.ts";
+import {
+  assertProcessRecoveryPlatform,
+  buildTrace,
+  killBrowser,
+  launchBrowser,
+  recordTrace,
+  reservePort,
+  writePrivateProfile,
+} from "./hotfix_process_recovery.ts";
+import { installHubPanelMenuM3ePublicCa } from "./hub_panel_menu_m3e_fixture.ts";
+import { startM3dPackageHttpsFixture } from "./m3d_package_https_fixture.ts";
+
+const exercise = String.raw`
+const { boot, offline, nonce, profile, pid, buildID2, policy, origin, distributionPublicKey,
+  baseline, update, rejected } = arguments[0];
+const finish = arguments[arguments.length - 1];
+const checks = [];
+function check(ok, label) {
+  if (!ok) throw new Error(label);
+  checks.push(label);
+}
+async function until(condition, label) {
+  const deadline = Date.now() + 12000;
+  while (!await condition()) {
+    if (Date.now() >= deadline) throw new Error("timeout " + label);
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }
+}
+(async () => {
+  const Ci = Components.interfaces;
+  check(Services.appinfo.processID === pid && Services.dirsvc.get("ProfD", Ci.nsIFile).path === profile,
+    "owned browser and profile");
+  check(Services.io.offline === offline, "Gecko startup offline=" + offline);
+  // Marionette itself must establish its loopback connection first. Extend
+  // Gecko's existing offline state to new loopback requests for this check.
+  if (offline) Services.prefs.setBoolPref("network.disable-localhost-when-offline", true);
+  const base = "resource://noraneko/modules/";
+  const glue = base + "BrowserGlue.sys.mjs";
+  check(Services.prefs.getStringPref("nora.startup.mode", "") === "test" &&
+    !Services.prefs.getBoolPref("nora.dev.allow_http_loader") &&
+    Components.utils.isESModuleLoaded(glue) &&
+    ChromeUtils.importESModule(base + "NoranekoConstants.sys.mjs").NoranekoConstants.buildID2 === buildID2,
+    "current Core loaded before any package operation");
+  const win = Services.wm.getMostRecentWindow("navigator:browser");
+  const menu = () => win.document.getElementById("floorp-feature-recovery");
+  await until(() => win.gBrowserInit?.delayedStartupFinished && win.SessionStore && menu(), "Core window");
+  const ss = win.SessionStore;
+  await ss.promiseInitialized;
+  await ss.promiseAllWindowsRestored;
+  const browser = win.gBrowser;
+  const seed = boot === "first-offline";
+  const uri = i => "about:robots#offline-" + nonce + "-" + i;
+  const current = tab => {
+    const state = JSON.parse(ss.getTabState(tab));
+    return state.entries[(state.index || state.entries.length) - 1]?.url;
+  };
+  if (seed) {
+    const {TabStateFlusher} = ChromeUtils.importESModule(
+      "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
+    const principal = Services.scriptSecurityManager.getSystemPrincipal();
+    const first = browser.selectedTab;
+    first.linkedBrowser.loadURI(Services.io.newURI(uri(0)), {triggeringPrincipal: principal});
+    const next = browser.addTab(uri(1), {triggeringPrincipal: principal});
+    browser.selectedTab = next;
+    for (const [i, tab] of [first, next].entries()) ss.setCustomTabValue(tab, nonce, String(i));
+    await until(async () => {
+      await TabStateFlusher.flushWindow(win);
+      return [first, next].every((t,i) => current(t) === uri(i));
+    }, "two local documents");
+  }
+  const tabs = Array.from(browser.tabs);
+  const verifyCore = label => {
+    check(menu() && tabs.length === 2 && browser.tabs.length === 2 &&
+      browser.selectedTab === tabs[1] && tabs.every((t,i) => browser.tabs[i] === t &&
+        !t.hidden && ss.getCustomTabValue(t,nonce) === String(i) && current(t) === uri(i)),
+      label + " preserves Core recovery, tabs, history and selection");
+    browser.selectedTab = tabs[0];
+    check(browser.selectedTab === tabs[0], label + " allows tab switching");
+    browser.selectedTab = tabs[1];
+  };
+  verifyCore("startup");
+  const load = name => ChromeUtils.importESModule(base + "feature-host/" + name + ".sys.mjs");
+  const { m0PayloadEvaluationsForTests: evaluations } = load("FeatureHost");
+  const signed = load("M3cSignedExecution");
+  const policies = [];
+  const off = load("TabStripWheelGuard").observeTabStripWheelGuard(win, p => policies.push(p));
+  const start = evaluations();
+  const open = seed ? signed.createSignedFeatureHostForTests : signed.reopenSignedFeatureHostForTests;
+  const host = await open(nonce, policy.featureId, true, {trustKind: "core-system-principal", policy});
+  const file = PathUtils.join(profile, "floorp-hotfix-signed-tests-v1", nonce, policy.featureId, "state.json");
+  const revision = () => host.diagnostics().revision;
+  const acquire = () => host.acquireFromTestDistribution(origin, distributionPublicKey);
+  async function reject(action, expected, label) {
+    const before = JSON.stringify([host.diagnostics(), host.metadata(), evaluations(), policies]);
+    const bytes = await IOUtils.read(file);
+    let code;
+    try { await action(); } catch (error) { code = error.code; }
+    check(code === expected, label + " rejected with " + expected);
+    const after = await IOUtils.read(file);
+    check(bytes.length === after.length && bytes.every((b,i) => after[i] === b) &&
+      before === JSON.stringify([host.diagnostics(), host.metadata(), evaluations(), policies]),
+      label + " made no journal, selection, metadata, evaluation or publication changes");
+  }
+  function active(hash, mode, label) {
+    const state = host.diagnostics();
+    check(!state.blocked && state.desiredEnabled && state.selectedHealth === "verified" &&
+      state.selectedPackageSha256 === hash && policies.at(-1) === mode, label);
+  }
+  try {
+    if (seed) {
+      check(start === 0 && evaluations() === start && revision() === 0 &&
+        !host.metadata().length && policies.length === 1 && policies[0] === null,
+        "first boot has no selected or evaluated package");
+      for (const [name, input] of Object.entries(rejected)) {
+        await reject(() => host.stage(Uint8Array.from(input)), "package-unavailable", name);
+        verifyCore(name);
+      }
+      await reject(acquire, "network-failure", "offline check without eligible local code");
+      verifyCore("no eligible baseline");
+      const staged = await host.stage(Uint8Array.from(baseline.bytes));
+      check(staged.packageSha256 === baseline.hash && staged.sourceSha256 === baseline.sourceHash,
+        "local baseline validated against the authored bytes");
+      check((await host.install("install", revision(), staged.packageSha256)).status === "succeeded" &&
+        evaluations() === start && policies.length === 1, "disabled installation is inert");
+      check((await host.enable("enable", revision())).status === "succeeded" &&
+        evaluations() === start + 1, "local activation evaluates exactly once");
+      active(baseline.hash, "user-setting", "eligible offline baseline published");
+      await reject(acquire, "network-failure", "offline check with eligible baseline");
+    } else if (boot === "online") {
+      active(baseline.hash, "user-setting", "baseline recovered before first online check");
+      const staged = await acquire();
+      check(staged.packageSha256 === update.hash && staged.sourceSha256 === update.sourceHash &&
+        evaluations() === start + 1, "online check staged exact update without evaluation");
+      check((await host.update("update", revision(), staged.packageSha256)).status === "succeeded" &&
+        evaluations() === start + 2, "signed update activated exactly once");
+      active(update.hash, "axis-only", "online positive control published");
+    } else if (boot === "stopped") {
+      active(update.hash, "axis-only", "active update recovered without distribution");
+      check(evaluations() === start + 1, "only active code ran");
+      await reject(acquire, "network-failure", "stopped distribution");
+      await reject(() => host.update("older", revision(), baseline.hash),
+        "sequence-too-low", "local baseline below release high-water");
+      active(update.hash, "axis-only", "outage does not disable trusted active code");
+    } else {
+      check(host.diagnostics().blocked && evaluations() === start &&
+        policies.length === 1 && policies[0] === null, "revoked selection and LKG both inert");
+      await reject(acquire, "network-failure", "offline check after key withdrawal");
+    }
+    const journal = await IOUtils.readJSON(file);
+    check(journal.highWater.releaseSequence === (seed ? 2 : 3) &&
+      journal.highWater.packageSha256 === (seed ? baseline.hash : update.hash),
+      "release floor retains its exact identity");
+    check(Services.io.offline === offline, "network state unchanged");
+    verifyCore(boot);
+  } finally {
+    try { await host.close(); } finally { off(); }
+  }
+  check(host.cleanupDiagnosticsForTests().proven && policies.at(-1) === null, "host released");
+  return {checks, runtime: Services.appinfo.version};
+})().then(finish, error => finish({checks, error: String(error)}));
+`;
+
+// Set the child's Gecko startup flag before spawn. A post-startup mode
+// switch would provide no evidence about offline browser startup.
+async function launch(
+  offline: boolean,
+  ...args: Parameters<typeof launchBrowser>
+) {
+  const key = "XRE_START_OFFLINE";
+  const previous = Deno.env.get(key);
+  try {
+    if (offline) Deno.env.set(key, "1");
+    else Deno.env.delete(key);
+    return await launchBrowser(...args);
+  } finally {
+    if (previous === undefined) Deno.env.delete(key);
+    else Deno.env.set(key, previous);
+  }
+}
+
+if (import.meta.main) {
+  assertProcessRecoveryPlatform(Deno.build.os);
+  const nonce = crypto.randomUUID();
+  const dir = join(PROJECT_ROOT, "_dist", "feature-offline-" + nonce);
+  const profile = join(dir, "profile");
+  const path = join(dir, "trace.json");
+  const port = reservePort();
+  let server = reservePort();
+  while (server === port) server = reservePort();
+  await Deno.mkdir(dir, { mode: 0o700 });
+  await writePrivateProfile(profile, port, server);
+  await Deno.writeTextFile(
+    join(profile, "user.js"),
+    `
+user_pref("network.manage-offline-status", false);
+user_pref("network.disable-localhost-when-offline", false);
+user_pref("browser.startup.homepage", "about:blank");
+user_pref("browser.startup.page", 3);
+user_pref("browser.sessionstore.newTabOnRestore", false);
+user_pref("browser.warnOnQuit", false);
+user_pref("browser.tabs.warnOnClose", false);
+`,
+    { append: true },
+  );
+  const trace = await buildTrace(nonce, port, server);
+  const buildID2 =
+    (await Deno.readTextFile(join(PROJECT_ROOT, "_dist", "buildid2"))).trim();
+  const data = await offlinePackages();
+  const { baseline, update, distributionPublicKey } = data;
+  const rejected = Object.fromEntries(
+    Object.entries(data.rejected).map(([name, bytes]) => [name, [...bytes]]),
+  );
+  const source = await startM3dPackageHttpsFixture(
+    new Map([[update.hash, update.bytes]]),
+  );
+  console.log(path);
+  try {
+    source.setManifest(data.policy.featureId, data.manifest);
+    await installHubPanelMenuM3ePublicCa(profile, source.caCertificatePem, dir);
+    for (
+      const [index, boot] of ["first-offline", "online", "stopped", "withdrawn"]
+        .entries()
+    ) {
+      const offline = boot === "first-offline" || boot === "withdrawn";
+      const child = await launch(
+        offline,
+        profile,
+        port,
+        index + 1,
+        dir,
+        trace.runtimeExpectedBuildId,
+      );
+      const pid = child.root.pid;
+      trace.runtimeBuildId = child.buildId;
+      try {
+        await child.client.send("WebDriver:SetTimeouts", { script: 70000 });
+        const { value } = await child.client.sendWithTimeout(
+          "WebDriver:ExecuteAsyncScript",
+          {
+            script: exercise,
+            args: [{
+              boot,
+              offline,
+              nonce,
+              profile,
+              pid,
+              buildID2,
+              policy: boot === "withdrawn" ? data.withdrawn : data.policy,
+              origin: source.trustedOrigin,
+              distributionPublicKey,
+              baseline: { ...baseline, bytes: [...baseline.bytes] },
+              update: { hash: update.hash, sourceHash: update.sourceHash },
+              rejected,
+            }],
+          },
+          75000,
+        );
+        trace.scenarios.push({
+          boot,
+          pid,
+          buildID2,
+          offline,
+          environment: Deno.build.target,
+          ...value,
+        });
+        assert(!value.error, boot + " " + value.error);
+        for (const id of value.checks) {
+          trace.assertions.push({ id, detail: boot, passed: true });
+        }
+        await child.client.executeScript(
+          "Services.tm.dispatchToMainThread(() => Services.startup.quit(Components.interfaces.nsIAppStartup.eAttemptQuit)); return true;",
+        );
+        child.client.abort();
+        assert(
+          await settleWithin(child.child.status, 30000),
+          "orderly quit deadline",
+        );
+        assert((await child.child.status).success, "orderly quit failed");
+      } finally {
+        await killBrowser(child);
+      }
+      const observed = source.snapshot();
+      if (boot === "first-offline") {
+        assertEquals(observed.requests, 0);
+        trace.assertions.push({
+          id: "no requests at first offline boot",
+          detail: boot,
+          passed: true,
+        });
+      } else if (boot === "online") {
+        const route = "/floorp-feature-packages/v1/" + data.policy.featureId +
+          "/";
+        assertEquals(
+          observed.observations.map((request) => request.routePath),
+          [route + "manifest.json", route + update.hash + ".json"],
+        );
+        assert(
+          observed.observations.every((r) =>
+            r.origin === "trusted" && !r.cookiePresent &&
+            !r.authorizationPresent && !r.referrerPresent
+          ),
+        );
+        assert((await source.close()).closed);
+        trace.assertions.push({
+          id: "verified two-request distribution closed before restart",
+          detail: boot,
+          passed: true,
+        });
+      }
+      await recordTrace(path, trace);
+    }
+    console.log("Passed", trace.assertions.length, "checks");
+  } catch (error) {
+    trace.failure = String(error);
+    throw error;
+  } finally {
+    await recordTrace(path, trace);
+    assert((await source.close()).closed, "HTTPS fixture shutdown");
+  }
+}
