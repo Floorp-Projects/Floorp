@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // UV-09, Linux test build. deno run -A tools/src/feature_host_republish_acceptance.ts
+// UV-08, same driver. Add --isolated --precommit for the pre-commit crash matrix.
 // Use an explicit test host in a new profile, never the startup host's journal.
 import { assert, assertEquals } from "@std/assert";
 import { encodeHex } from "@std/encoding/hex";
@@ -19,7 +20,7 @@ import {
 // Stop inside the post-write hook. The driver verifies the durable state
 // independently and kills the owned process tree without releasing the hook.
 const observe = `
-const { boot, launchId, nonce, pid, profile, root, buildID2, v1, v2, isolated } = arguments[0];
+const { boot, launchId, nonce, pid, profile, root, buildID2, v1, v2, isolated, boundary } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 function check(ok, label) {
@@ -62,12 +63,19 @@ function check(ok, label) {
     }
     check(live.length === 1 && live[0].pid > 0 && live[0].pid !== pid &&
       live[0].health === version, "single responsive " + version + " child");
+    if (boundary) {
+      const {pid: childPid, childID} = live[0];
+      const row = (await ChromeUtils.requestProcInfo()).children.find(p=>p.pid===childPid);
+      check(owned.length===1 && row?.childID===childID && childID>0 &&
+        row.type==="webIsolated" && row.windows.length===0 &&
+        owned[0].remoteType==="webIsolated="+row.origin, "dedicated process has no browser windows");
+    }
     children.push(live[0]);
   }
   // Exercise failed replacement separately, before either crash sequence.
   // Wrap only the parent adapter in this synthetic browser. Both activations
   // and the old generation's stop still cross their actual process boundary.
-  if (isolated && launchId === 1) {
+  if (isolated && !boundary && launchId === 1) {
     const session = await createFeatureHostForTests(definition,true,undefined,false,{
       onlyWindowsForTests:[win],
     });
@@ -142,7 +150,7 @@ function check(ok, label) {
       await session.cleanup();
     }
   }
-  const txId = "uv09-update";
+  const txId = boundary ? "uv08-update" : "uv09-update";
   const values = [];
   observeFindbarPlacement(win, value => values.push(value));
   const observed = (...expected) => JSON.stringify(values) === JSON.stringify(expected);
@@ -153,11 +161,41 @@ function check(ok, label) {
   });
   const commit = boot === "commit";
   const interrupt = boot === "interrupt";
+  const update = boot === "update";
+  const fallback = boot === "fallback";
+  let originalRevision;
   let writes = 0;
-  const { host } = await createFeatureHostForTests(definition, true, root, !commit, {
+  const { host } = await createFeatureHostForTests(definition, true, root, !(commit || update), {
     onlyWindowsForTests: [win],
     async afterDurableWriteForTests(snapshot) {
       writes++;
+      if (boundary) {
+        const pending = snapshot.pending;
+        if (pending?.txId !== txId || !(update || fallback)) return;
+        const phase = fallback ? "CANDIDATE_READY" : boundary;
+        if (pending.phase !== phase) return;
+        check(pending.op==="update" && pending.targetDigest===(fallback ? v1 : v2) &&
+          (fallback || pending.request.expectedRevision===originalRevision),
+          "interrupted original update at " + phase);
+        if (update && phase !== "PREPARED") {
+          // Deactivation releases the keepalive. Wait for this exact child's
+          // exit while the journal is still fenced by the durable-write hook.
+          const deadline = Date.now()+8000;
+          const old = children[0];
+          while ((await ChromeUtils.requestProcInfo()).children.some(p=>p.childID===old.childID)) {
+            if (Date.now()>=deadline) throw new Error("old v1 process did not exit");
+            await new Promise(resolve=>setTimeout(resolve,25));
+          }
+          check(observed(null, "top", null), "v1 removed and v2 not published");
+        }
+        await verifyProcess(fallback || phase==="PREPARED" ? "v1" : phase==="OLD_STOPPED" ? null : "v2");
+        if (update && phase==="PREPARED") {
+          check(children[0].childID===children[1].childID && observed(null,"top"),
+            "PREPARED retains the original v1 owner");
+        }
+        finish(result(snapshot));
+        await new Promise(() => {});
+      }
       const outcome = snapshot.lastOutcome;
       if (outcome?.txId !== txId || outcome.status !== "committed_pending_publish") return;
       if ((commit && snapshot.pending === null) ||
@@ -169,12 +207,39 @@ function check(ok, label) {
     },
   });
   const initial = host.diagnostics;
-  if (commit) {
+  if (commit || update) {
     check(initial.selectedVersion === "v1" && initial.selectedDigest === v1 &&
       initial.selectedHealth === "verified" && observed(null, "top"), "v1 active before update");
     await verifyProcess("v1");
+    originalRevision = initial.stateRevision;
     await host.update(txId, initial.stateRevision, "v2");
-    throw new Error("missed committed_pending_publish");
+    throw new Error("missed " + (boundary || "committed_pending_publish"));
+  }
+  if (fallback) throw new Error("missed fallback CANDIDATE_READY");
+  if (boundary) {
+    const restored = boot==="restored" || boot==="stable";
+    const outcome = host.queryOutcome(txId);
+    const status = restored ? "failed_restored" : "failed_quarantined";
+    check(outcome.txId===txId && outcome.status===status && outcome.selectedVersion==="v1",
+      "interrupted update has terminal result " + status);
+    if (restored) {
+      check(host.recoveryStatus==="active" && host.windowIdsForTests.length===1 &&
+        host.runningScopeDiagnosticsForTests.resources===1 && observed(null,"top"),
+        "only reverified v1 owns one placement");
+    } else {
+      check(host.recoveryStatus==="quarantined" && !host.runningLifecycleForTests &&
+        !host.windowIdsForTests.length && !host.runningScopeDiagnosticsForTests.resources &&
+        observed(null) && writes===(boot==="exhausted" ? 1 : 0),
+        "attempt exhaustion quarantines once without activation");
+    }
+    await verifyProcess(restored ? "v1" : null);
+    const beforeReplay = writes;
+    const replay = await host.update(txId, outcome.request.expectedRevision, "v2");
+    check(replay.status===status && replay.selectedVersion==="v1" && writes===beforeReplay &&
+      evaluations()===(restored ? 1 : 0), "retry does not write or re-evaluate v2");
+    await verifyProcess(restored ? "v1" : null);
+    if (restored) check(children[0].childID===children[1].childID, "replay retains the same v1 process");
+    return { ...result(initial), outcome };
   }
   if (interrupt) throw new Error("missed fenced republication");
   if (boot === "publish") {
@@ -230,6 +295,8 @@ async function run() {
   assertProcessRecoveryPlatform(Deno.build.os);
   const nonce = crypto.randomUUID();
   const isolated = Deno.args.includes("--isolated");
+  const precommit = Deno.args.includes("--precommit");
+  assert(!precommit || isolated, "--precommit requires --isolated");
   const dir = join(PROJECT_ROOT, "_dist", "feature-republish-" + nonce);
   await Deno.mkdir(dir, { mode: 0o700 });
   const port = reservePort();
@@ -247,13 +314,22 @@ async function run() {
       fixtureDigest("v1"),
       fixtureDigest("v2"),
     ]);
-    for (
-      const sequence of [
+    const sequences = precommit
+      ? [
+        ["PREPARED", "update", "restored", "stable"],
+        ["OLD_STOPPED", "update", "restored", "stable"],
+        ["CANDIDATE_READY", "update", "restored", "stable"],
+        ["CANDIDATE_READY", "update", "fallback", "exhausted", "blocked"],
+      ]
+      : [
         ["commit", "publish", "disabled"],
         ["commit", "interrupt", "quarantine", "blocked"],
-      ]
-    ) {
-      const profile = join(dir, "profile-" + sequence[1]);
+      ];
+    for (const sequence of sequences) {
+      const boundary = precommit ? sequence[0] : null;
+      const steps = precommit ? sequence.slice(1) : sequence;
+      const name = boundary ? boundary + "-" + steps[1] : steps[1];
+      const profile = join(dir, "profile-" + name);
       await writePrivateProfile(profile, port, server);
       if (isolated) {
         await Deno.writeTextFile(
@@ -270,7 +346,8 @@ async function run() {
       const journal = join(root, "state.json");
       let previous: Uint8Array | undefined;
       let request: unknown;
-      for (const boot of sequence) {
+      let recoveryEpoch: string | undefined;
+      for (const boot of steps) {
         const launch = await launchBrowser(
           profile,
           port,
@@ -282,6 +359,7 @@ async function run() {
         trace.runtimeBuildId = launch.buildId;
         const scenario: Record<string, unknown> = {
           boot,
+          boundary,
           launchId,
           pid,
           buildID2,
@@ -298,6 +376,7 @@ async function run() {
               script: observe,
               args: [{
                 boot,
+                boundary,
                 isolated,
                 launchId,
                 nonce,
@@ -325,62 +404,131 @@ async function run() {
           assertEquals(state, value.snapshot);
           assertEquals(state.schemaVersion, 2);
           assertEquals(state.featureId, "findbar-placement");
-          assertEquals(state.selectedVersion, "v2");
-          assertEquals(state.selectedDigest, v2);
+          assertEquals(state.selectedVersion, precommit ? "v1" : "v2");
+          assertEquals(state.selectedDigest, precommit ? v1 : v2);
           assertEquals(state.selectedHealth, "verified");
           assertEquals(
             state.selectedHealthBuild.runtimeBuildId,
             launch.buildId,
           );
-          assertEquals(state.rollbackVersion, "v1");
-          assertEquals(state.rollbackDigest, v1);
+          assertEquals(state.rollbackVersion, precommit ? null : "v1");
+          assertEquals(state.rollbackDigest, precommit ? null : v1);
           const outcome = state.lastOutcome;
-          if (boot === "commit") {
-            request = outcome.request;
-            assertEquals(outcome.request.op, "update");
-            assertEquals(outcome.request.target, "v2");
-          }
-          if (boot === "publish" || boot === "disabled") {
-            assertEquals(state.desiredEnabled, false);
-            assertEquals(outcome.txId, "uv09-disable");
-            assertEquals(outcome.status, "succeeded");
-            assertEquals(state.attempt, null);
-            if (boot === "publish") {
-              assertEquals(value.published.lastOutcome.request, request);
-            }
-          } else {
+          if (precommit) {
+            assertEquals(value.isolated, true);
             assertEquals(state.desiredEnabled, true);
-            assertEquals(outcome.txId, "uv09-update");
-            assertEquals(outcome.request, request);
-            assertEquals(state.attempt.attemptedDigests, [v2]);
-            assertEquals(state.attempt.rejectedDigests, []);
-            if (boot === "commit" || boot === "interrupt") {
-              assertEquals(outcome.status, "committed_pending_publish");
+            const update = boot === "update";
+            const fallback = boot === "fallback";
+            const restored = boot === "restored" || boot === "stable";
+            const blocked = boot === "exhausted" || boot === "blocked";
+            if (update) {
+              request = state.pending.request;
+              assertEquals(state.pending.request.op, "update");
+              assertEquals(state.pending.request.target, "v2");
+              recoveryEpoch = state.attempt?.recoveryEpoch;
+            }
+            assertEquals(
+              state.blockedReason,
+              blocked ? "recovery-attempt-exhausted" : null,
+            );
+            if (update || fallback) {
+              const pending = state.pending;
+              assertEquals(pending.txId, "uv08-update");
+              assertEquals(pending.request, request);
               assertEquals(
-                value.values,
-                boot === "commit" ? [null, "top", null] : [null],
+                pending.phase,
+                fallback ? "CANDIDATE_READY" : boundary,
               );
+              assertEquals(pending.targetVersion, fallback ? "v1" : "v2");
+              assertEquals(pending.targetDigest, fallback ? v1 : v2);
+              assertEquals(pending.before.selectedVersion, "v1");
+              assertEquals(pending.before.selectedDigest, v1);
+              assertEquals(pending.before.desiredEnabled, true);
+              assertEquals(outcome.request.op, "startup_recovery");
+              assertEquals(outcome.status, "succeeded");
             } else {
-              assertEquals(outcome.status, "failed_quarantined");
+              assertEquals(state.pending, null);
+              assertEquals(value.outcome.request, request);
+              if (boot === "stable") {
+                assertEquals(outcome.request.op, "startup_recovery");
+                assertEquals(outcome.status, "succeeded");
+                assertEquals(state.recentOutcomes.at(-1), value.outcome);
+              } else assertEquals(outcome, value.outcome);
+            }
+            if (restored || boundary === "PREPARED") {
+              assertEquals(state.attempt, null);
+            } else {
+              const attempt = state.attempt;
+              assert(recoveryEpoch && attempt.recoveryEpoch === recoveryEpoch);
+              assertEquals(attempt.originTxId, "uv08-update");
+              assertEquals(attempt.request, request);
+              assertEquals(attempt.targetDigest, update ? v2 : v1);
+              assertEquals(attempt.rejectedDigests, []);
               assertEquals(
-                state.blockedReason,
-                "publication-retry-interrupted",
+                attempt.attemptedDigests,
+                boundary === "OLD_STOPPED" ? [] : update ? [v2] : [v2, v1],
               );
             }
+            assertEquals(
+              value.evaluations,
+              blocked ? 0 : update && boundary === "CANDIDATE_READY" ? 2 : 1,
+            );
+            assertEquals(
+              value.values,
+              blocked || fallback
+                ? [null]
+                : restored || boundary === "PREPARED"
+                ? [null, "top"]
+                : [null, "top", null],
+            );
+          } else {
+            if (boot === "commit") {
+              request = outcome.request;
+              assertEquals(outcome.request.op, "update");
+              assertEquals(outcome.request.target, "v2");
+            }
+            if (boot === "publish" || boot === "disabled") {
+              assertEquals(state.desiredEnabled, false);
+              assertEquals(outcome.txId, "uv09-disable");
+              assertEquals(outcome.status, "succeeded");
+              assertEquals(state.attempt, null);
+              if (boot === "publish") {
+                assertEquals(value.published.lastOutcome.request, request);
+              }
+            } else {
+              assertEquals(state.desiredEnabled, true);
+              assertEquals(outcome.txId, "uv09-update");
+              assertEquals(outcome.request, request);
+              assertEquals(state.attempt.attemptedDigests, [v2]);
+              assertEquals(state.attempt.rejectedDigests, []);
+              if (boot === "commit" || boot === "interrupt") {
+                assertEquals(outcome.status, "committed_pending_publish");
+                assertEquals(
+                  value.values,
+                  boot === "commit" ? [null, "top", null] : [null],
+                );
+              } else {
+                assertEquals(outcome.status, "failed_quarantined");
+                assertEquals(
+                  state.blockedReason,
+                  "publication-retry-interrupted",
+                );
+              }
+            }
+            assertEquals(
+              value.evaluations,
+              boot === "commit"
+                ? 2
+                : boot === "publish" || boot === "interrupt"
+                ? 1
+                : 0,
+            );
+            if (boot === "interrupt") {
+              assertEquals(state.pending.phase, "CANDIDATE_READY");
+              assertEquals(state.pending.targetDigest, v2);
+              assertEquals(state.pending.txId, "uv09-update");
+            } else assertEquals(state.pending, null);
           }
-          assertEquals(
-            value.evaluations,
-            boot === "commit"
-              ? 2
-              : boot === "publish" || boot === "interrupt"
-              ? 1
-              : 0,
-          );
-          if (boot === "interrupt") {
-            assertEquals(state.pending.phase, "CANDIDATE_READY");
-            assertEquals(state.pending.targetDigest, v2);
-            assertEquals(state.pending.txId, "uv09-update");
-          } else assertEquals(state.pending, null);
           if (boot === "disabled" || boot === "blocked") {
             assertEquals(before, previous);
           }
