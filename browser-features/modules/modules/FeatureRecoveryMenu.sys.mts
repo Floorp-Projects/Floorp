@@ -89,7 +89,7 @@ function showLocalDetails(
   for (const { id, durationMs } of details) {
     if (!durationMs) continue;
     const values = [];
-    for (const op of ["opening", "disable", "shutdown"] as const) {
+    for (const op of ["opening", "rollback", "disable", "shutdown"] as const) {
       const elapsed = durationMs[op];
       if (elapsed !== undefined) values.push(labels[op] + " " + elapsed);
     }

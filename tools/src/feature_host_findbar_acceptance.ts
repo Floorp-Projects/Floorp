@@ -446,6 +446,23 @@ async function rejected(operation) {
         committed("rollback",revision,outcome);
         await until(()=>status(find)==="active","Core completed the menu rollback");
         rollbackItem(false);
+        const timing = featureRecovery.localDetails().find(row=>row.id===find)?.durationMs?.rollback;
+        const get = key => win.document.getElementById("floorp-feature-recovery-"+key);
+        check(Number.isSafeInteger(timing) && timing>=0 &&
+          !JSON.stringify(featureRecovery.diagnostics()).includes("durationMs"),
+          "local Core rollback measured "+timing+" ms without adding a report field");
+        get("diagnostics").doCommand();
+        const durations = get("history-durations");
+        check(get("preview")?.open && durations && !durations.textContent &&
+          !get("report").textContent.includes("durationMs"), "rollback time hidden until disclosure");
+        get("history").querySelector("summary").click();
+        await until(()=>durations.textContent, "rollback timings displayed");
+        const line = durations.textContent.split("\n").find(row=>row.startsWith(find+" · "));
+        check(line?.split(" · ").some(part=>part==="Rollback "+timing || part==="以前の版に戻す "+timing),
+          "explicit local details include the measured Findbar rollback");
+        get("close").click();
+        await until(()=>!get("preview"),"local details closed");
+        check(!durations.textContent, "rollback timings discarded on close");
         check(await rejected(previousOffer),"unconsumed v2 offer rejected after replacement");
         action.dispatchEvent(new win.Event("command",{bubbles:true}));
         await new Promise(resolve=>Services.tm.dispatchToMainThread(resolve));

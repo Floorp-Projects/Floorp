@@ -74,6 +74,7 @@ async function setup(mode = "test", runtime = mode) {
   const windows = [first, second, pb];
   const state = {
     runtime,
+    clock: () => performance.now(),
     revision: 37,
     generation: 2,
     version: "v2",
@@ -118,7 +119,7 @@ async function setup(mode = "test", runtime = mode) {
     Object.defineProperty(globalThis, "ChromeUtils", {
       configurable: true,
       value: {
-        now: () => performance.now(),
+        now: () => state.clock(),
         importESModule: () => ({
           PrivateBrowsingUtils: {
             isWindowPrivate: (win: typeof pb) => win.isPrivate,
@@ -358,4 +359,45 @@ Deno.test("unreadable rollback eligibility leaves the separate disable command u
   await Promise.resolve();
   assertEquals(stopped, [findbar]);
   assertEquals(calls, []);
+});
+
+Deno.test("local rollback time measures only admitted commands, including failed attempts", async () => {
+  using env = await setup();
+  const { first, recovery, state, calls } = env;
+  let now = 10;
+  state.clock = () => now;
+  const offer = () => {
+    const action = recovery.rollbackAction(first, findbar);
+    assert(action);
+    return action;
+  };
+  const latest = () =>
+    recovery.localDetails().find((item: { id: string }) => item.id === findbar)
+      .durationMs.rollback;
+  state.result = () => {
+    now += 22;
+    return Promise.resolve({ status: "succeeded" });
+  };
+  const before = recovery.diagnostics();
+  await offer()();
+  assertEquals(latest(), 22);
+  assertEquals(recovery.diagnostics(), before);
+  const stale = offer();
+  state.revision++;
+  await assertRejects(stale);
+  assertEquals(latest(), 22);
+  state.result = () => {
+    now += 5;
+    return Promise.reject(new Error("host failed"));
+  };
+  await assertRejects(offer());
+  assertEquals(latest(), 5);
+  state.clock = () => {
+    throw new Error("clock unavailable");
+  };
+  state.result = () => Promise.resolve({ status: "succeeded" });
+  await offer()();
+  assertEquals(latest(), 5);
+  assertEquals(calls.length, 3);
+  assert(!JSON.stringify(recovery.diagnostics()).includes("durationMs"));
 });

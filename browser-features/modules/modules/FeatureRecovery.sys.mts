@@ -61,7 +61,7 @@ interface ManagedHost {
   shutdown(): Promise<{ errors: readonly string[]; timedOut: boolean }>;
 }
 
-type CoreOperation = "opening" | "disable" | "shutdown";
+type CoreOperation = "opening" | "rollback" | "disable" | "shutdown";
 
 interface Entry {
   status: Status;
@@ -528,6 +528,7 @@ export const featureRecovery = Object.freeze({
           throw new Error("Rollback no longer available");
         }
         entry.rollingBack = true;
+        const finishRollback = measure(id, entry, "rollback");
         try {
           const result = await host.rollback(
             Services.uuid.generateUUID().toString().slice(1, -1),
@@ -538,6 +539,7 @@ export const featureRecovery = Object.freeze({
           }
         } finally {
           entry.rollingBack = false;
+          finishRollback?.();
         }
       };
     } catch {
