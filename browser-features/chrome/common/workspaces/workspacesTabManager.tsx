@@ -458,7 +458,12 @@ export class WorkspacesTabManager {
         for (const row of view.tabs) {
           if (!row.mutable || !row.membership) continue;
           const id = row.membership.replace(/[{}]/g, "");
-          if (!this.dataManagerCtx.isWorkspaceID(id)) continue;
+          if (!this.dataManagerCtx.isWorkspaceID(id)) {
+            // A valid external replacement can remove just one workspace.
+            // Release our hide without assigning the tab to a new workspace.
+            if (row.hiddenByOwner) show.push(row.ref);
+            continue;
+          }
           if (id === currentWorkspaceId) {
             if (row.hidden) show.push(row.ref);
           } else if (!row.selected) hide.push(row.ref);

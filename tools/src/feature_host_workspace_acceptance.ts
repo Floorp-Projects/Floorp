@@ -10,7 +10,7 @@ const exercise = `
   const membership = "floorpWorkspaceId";
   const seed = boot === "seed";
   const live = boot === "live";
-  const managed = boot === "managed" || boot === "managed-corrupt" || boot === "managed-stop";
+  const managed = boot.startsWith("managed");
   const service = seed || live || managed;
   const selected = JSON.parse(prefs.getStringPref("noraneko.features.enabled"));
   check(selected.common.includes("./workspaces/index.ts") === (boot !== "absent") &&
@@ -114,7 +114,28 @@ const exercise = `
       check(gb.selectedTab === tabs[1] && !gb.selectedTab.hidden, "recovered tab selectable");
     }
   }
-  if (boot === "managed-stop") {
+  if (boot === "managed-lost") {
+    const other = normal.find(w => w !== first);
+    const [a,b] = first.gBrowser.tabs;
+    const [c,d] = other.gBrowser.tabs;
+    const lost = b.getAttribute(membership);
+    check(lost && lost !== nonce && lost !== d.getAttribute(membership) && b.hidden && d.hidden,
+      "two distinct hidden workspace memberships");
+    const raw = JSON.parse(prefs.getStringPref(store));
+    const replacement = JSON.stringify({...raw,
+      order:raw.order.filter(id=>id!==lost), data:raw.data.filter(([id])=>id!==lost)});
+    prefs.setStringPref(store, replacement);
+    await until(() => !b.hidden, "release a managed tab whose workspace disappeared");
+    check(first.gBrowser.selectedTab === a && !a.hidden && !b.hidden && b.getAttribute(membership) === lost &&
+      first.gBrowser.tabs.length === 2 && first.gBrowser.tabs[1] === b,
+      "lost workspace cannot strand or relabel its tab");
+    check(other.gBrowser.selectedTab === c && !c.hidden && d.hidden && other.workspacesFuncs.ownsTabVisibility(),
+      "valid workspace in the other window remains hidden");
+    check(prefs.getStringPref(store) === replacement, "no implicit repair of the external record");
+    first.gBrowser.selectedTab = b;
+    check(first.gBrowser.selectedTab === b && !b.hidden && b.getAttribute(membership) === lost,
+      "orphan remains reachable with its annotation");
+  } else if (boot === "managed-stop") {
     const other = normal.find(w => w !== first);
     const before = [store,config].map(key => prefs.getStringPref(key,""));
     const item = w => {
@@ -176,8 +197,8 @@ if (import.meta.main) {
         common: load ? ["./workspaces/index.ts"] : [],
         static: [],
       });
-    return [
-      "seed",
+    const cases = [
+      "managed-lost",
       "managed",
       "managed-corrupt",
       "managed-stop",
@@ -187,7 +208,12 @@ if (import.meta.main) {
       "incompatible",
       "orphan",
       "absent",
-    ]
+    ];
+    const requested = Deno.args.length ? Deno.args : cases;
+    if (requested.some((name) => !cases.includes(name))) {
+      throw new Error("Unknown workspace acceptance case");
+    }
+    return ["seed", ...requested]
       .map((boot) => ({
         boot,
         copySessionFromFirst: boot !== "seed",

@@ -319,7 +319,8 @@ export async function openTabSession(
     lost = false;
     changes.length = 0;
     baseline = revision;
-    snapshot = Array.from(browser.tabs, describe);
+    const ordered = Array.from(browser.tabs as Tab[]);
+    snapshot = ordered.map(describe);
     ensureCurrent();
     if (baseline !== revision || !snapshot.some((tab) => tab.selected)) {
       lost = true;
@@ -329,7 +330,13 @@ export async function openTabSession(
       epoch,
       cursor,
       revision,
-      tabs: snapshot.map((tab) => ({ ...tab })),
+      tabs: snapshot.map((tab, i) => ({
+        ...tab,
+        // Only this lease's original membership can justify undoing a
+        // hide when its workspace disappears from the current store.
+        hiddenByOwner: tab.hidden && tab.mutable && tab.membership !== null &&
+          owned.get(ordered[i]) === tab.membership,
+      })),
     };
   }
 

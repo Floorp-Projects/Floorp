@@ -248,6 +248,27 @@ Deno.test("a confirmed restored hide is released while changed ownership remains
   assert(w.tabs[1].hidden);
 });
 
+Deno.test("visibility observations distinguish owned effects from unrelated hidden tabs", async () => {
+  const t = fixture();
+  const tab = t.tabs[1];
+  tab.hidden = true;
+  t.complete();
+  const session = await t.open();
+  const initial = session.observe();
+  assertEquals(initial.tabs[1].hiddenByOwner, false);
+  session.apply(initial.cursor, [initial.tabs[1].ref]);
+  const claimed = session.observe();
+  assertEquals(claimed.tabs[1].hiddenByOwner, true);
+  assertEquals(initial.tabs[1].hiddenByOwner, false, "snapshot is immutable");
+  tab.extension = "extension";
+  assertEquals(session.observe().tabs[1].hiddenByOwner, false);
+  tab.extension = "";
+  tab.membership = crypto.randomUUID();
+  assertEquals(session.observe().tabs[1].hiddenByOwner, false);
+  session.close();
+  assert(tab.hidden, "no reveal after transfer");
+});
+
 Deno.test("never expose malformed workspace annotations to an observation", async () => {
   const t = fixture();
   t.tabs[1].membership = "https://example.invalid/";
