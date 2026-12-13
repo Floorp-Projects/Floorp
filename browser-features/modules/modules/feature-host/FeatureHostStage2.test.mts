@@ -618,9 +618,13 @@ async function testLateMenuAdapterAdmission(): Promise<void> {
   const connections: AppMenuAdapterConnection[] = [];
   const windows: Window[] = [];
   const rendered = new Map<Window, AppMenuOwner>();
+  const deliveries: AppMenuOwner[] = [];
+  let duringWrite: (() => Promise<void>) | undefined;
+  const arriving: { window?: Window; id?: string; release?: () => void } = {};
   function connect(win: Window) {
     connections.push(registry.registerAdapter(win, {
       render(request) {
+        if (win === arriving.window) deliveries.push(request.owner);
         rendered.set(win, request.owner);
         return "rendered";
       },
@@ -648,6 +652,17 @@ async function testLateMenuAdapterAdmission(): Promise<void> {
       undefined,
       {
         appMenuRegistryForTests: registry,
+        async afterDurableWriteForTests(record) {
+          const pending = record.pending;
+          if (
+            pending && typeof pending === "object" && "phase" in pending &&
+            pending.phase === "PREPARED"
+          ) {
+            const run = duringWrite;
+            duringWrite = undefined;
+            await run?.();
+          }
+        },
       },
     );
     const active = host;
@@ -715,7 +730,82 @@ async function testLateMenuAdapterAdmission(): Promise<void> {
       assertEquals(active.generationForTests, generation, "no restart");
       assertEquals(active.recoveryStatus, "active", "still active");
     }
+
+    // Introduce a window after W0 while the previous generation can still
+    // receive new windows. Hold just its completion across publication.
+    duringWrite = async () => {
+      const win = await openAppMenuTestWindow();
+      arriving.window = win;
+      windows.push(win);
+      const id = active.windowIdForTests(win);
+      harnessAssert(id, "window opened after W0");
+      arriving.id = id;
+      const held = active.deferWindowAttachCompletionForTests(id);
+      arriving.release = held.release;
+      connect(win);
+      await held.entered;
+    };
+    const outcome = await active.update("across-w0", revision, "hub-menu-v2");
+    assertEquals(
+      outcome.status,
+      "succeeded",
+      "update completes with late window",
+    );
+    const committed = active.diagnostics.stateRevision;
+    const replacement = rendered.get(primary);
+    harnessAssert(
+      replacement && replacement.generation !== owner.generation,
+      "new owner published",
+    );
+    harnessAssert(
+      arriving.release && arriving.id,
+      "old completion held across publication",
+    );
+    await waitForCondition(
+      () => deliveries.length > 0,
+      "new owner admitted independently of the old completion",
+    );
+    arriving.release();
+    await waitForCondition(
+      () => active.windowLifecycleDiagnosticsForTests.admissionTasks === 0,
+      "old attachment and any replacement drained",
+    );
+    assertEquals(
+      deliveries.length,
+      1,
+      "post-W0 window receives one owner after update",
+    );
+    assertEquals(
+      deliveries[0]?.generation,
+      replacement.generation,
+      "only new generation",
+    );
+    assertEquals(
+      deliveries[0]?.hostEpoch,
+      replacement.hostEpoch,
+      "only current epoch",
+    );
+    assert(
+      active.windowIdsForTests.includes(arriving.id),
+      "same window admitted",
+    );
+    assertEquals(
+      active.windowIdsForTests.length,
+      before + 2,
+      "both late windows admitted",
+    );
+    assertEquals(
+      active.diagnostics.stateRevision,
+      committed,
+      "no repair write",
+    );
+    assertEquals(
+      active.recoveryStatus,
+      "active",
+      "updated menu remains active",
+    );
   } finally {
+    arriving.release?.();
     await runCleanupSteps([
       () => host?.shutdown(),
       ...connections.map((c) => () => c.dispose()),

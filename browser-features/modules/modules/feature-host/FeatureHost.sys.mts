@@ -4273,9 +4273,12 @@ export class M0FeatureHost {
     if (
       !this.#admissionsOpen || this.#closed || !runtime || !token ||
       this.#publishedToken !== token || this.#windows.has(entry.id) ||
-      !this.#readyWindows.has(entry.window) ||
-      this.#windowAdmissionTasks.has(entry.id)
+      !this.#readyWindows.has(entry.window)
     ) return;
+    // A window opened after W0 can have a previous attachment still
+    // draining. Track it for shutdown without blocking the new owner.
+    const key = `${token}:${entry.id}`;
+    if (this.#windowAdmissionTasks.has(key)) return;
     // Later windows need both native startup and their chrome adapter.
     // Whichever arrives last schedules the attachment. No generation,
     // timer or child request is held while optional chrome imports run.
@@ -4308,11 +4311,11 @@ export class M0FeatureHost {
         },
       ).finally(() => {
         this.#hubWaitControllers.delete(controller);
-        if (this.#windowAdmissionTasks.get(entry.id) === task) {
-          this.#windowAdmissionTasks.delete(entry.id);
+        if (this.#windowAdmissionTasks.get(key) === task) {
+          this.#windowAdmissionTasks.delete(key);
         }
       });
-    this.#windowAdmissionTasks.set(entry.id, task);
+    this.#windowAdmissionTasks.set(key, task);
   }
 
   #openWindowAdmissions(runtime: M0ModuleHost, token: string): void {
