@@ -132,6 +132,7 @@ function fixture() {
       skips.push(options.skipLoad);
       contexts.push(explicit.consumeNext());
       const t = tab(tabs.length + 1);
+      Object.assign(t, { ownerDocument: document });
       const owner = t.linkedBrowser;
       owner.browsingContext.originAttributes.userContextId =
         options.userContextId ?? 0;
@@ -199,14 +200,16 @@ function fixture() {
     },
   };
   const store = { data, order: [...data.keys()] };
+  const document = {
+    querySelectorAll: (selector: string) =>
+      tabs.filter((t) =>
+        t.getAttribute(membership) === (selector.includes(other) ? other : id)
+      ),
+  };
+  for (const t of tabs) Object.assign(t, { ownerDocument: document });
   const { WorkspacesService, WorkspacesTabManager } = create({
     globalThis: owner,
-    document: {
-      querySelectorAll: (selector: string) =>
-        tabs.filter((t) =>
-          t.getAttribute(membership) === (selector.includes(other) ? other : id)
-        ),
-    },
+    document,
     ChromeUtils: {
       importESModule: () => ({
         SessionStore: session,
@@ -1070,6 +1073,24 @@ Deno.test("cannot remove or archive the active workspace onto another owner's ta
       assertEquals(f.tabs.length, 3);
       assert(f.data.has(id));
     }
+  }
+});
+
+Deno.test("deletion refuses a connected member adopted by another document during Sync", () => {
+  for (const managed of [false, true]) {
+    const f = deletionFixture(managed);
+    const target = f.tabs[0];
+    const foreignDocument = {};
+    f.api.hook = (step) => {
+      if (step === "sync") {
+        Object.assign(target, { ownerDocument: foreignDocument });
+      }
+    };
+    f.service.deleteWorkspace(id);
+    assert(Reflect.get(target, "ownerDocument") === foreignDocument);
+    assert(target.isConnected && f.tabs.includes(target));
+    assertEquals(f.events, ["sync"]);
+    assert(f.data.has(id));
   }
 });
 
