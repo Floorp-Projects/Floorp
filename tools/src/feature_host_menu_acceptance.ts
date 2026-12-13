@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: MPL-2.0
+
+// Linux dev assembly, default Vite ports free.
+// deno run -A tools/src/feature_host_menu_acceptance.ts
+import { HUB_PANEL_MENU_FIXTURES } from "../../browser-features/packages/hub-panel-menu/catalog.ts";
+import { runNativeQA } from "./feature_host_native_qa.ts";
+
+const exercise = String.raw`
+  const id = "hub-panel-menu";
+  const v1 = "hub-menu-v1", v2 = "hub-menu-v2", broken = "hub-menu-broken";
+  const load = name => ChromeUtils.importESModule(base + "feature-host/" + name + ".sys.mjs");
+  const { featureRecovery } = ChromeUtils.importESModule(base + "BrowserGlue.sys.mjs");
+  const status = () => featureRecovery.snapshot().find(row => row.id === id)?.status;
+  const root = PathUtils.join(profile, "floorp-feature-hub-panel-menu");
+  const read = () => IOUtils.readJSON(PathUtils.join(root, "state.json"));
+  const processes = () => ChromeUtils.getAllDOMProcesses().filter(p =>
+    /^webIsolated=https:\/\/fh-menu-[a-f0-9-]{36}\.invalid$/.test(p.remoteType));
+  const children = [];
+  const registry = load("AppMenuRegistry").getSharedAppMenuRegistry();
+  const menu = load("HubPanelMenuBootstrap");
+  await until(() => status() !== "starting", "automatic HUB startup");
+  check(menu.hubPanelMenuStartupSelectionForTests() === "pinned" && status() === "active" &&
+    (await read()).selectedVersion === v1 && processes().length === 1,
+    "automatic pinned child before explicit host acquisition");
+  const host = await menu.initializeHubPanelMenuFeature();
+  check(host.root === root && host === await load("FeatureHost").M0FeatureHost.openHubPanelMenu(true) &&
+    host.evaluationCountForTests === 1, "canonical host reused without a second activation");
+
+  const doc = first.document;
+  const g = first.gBrowser;
+  const original = g.selectedTab;
+  const extra = g.addTab("about:blank", {triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()});
+  const tabs = [...g.tabs];
+  const recoveryItem = () => {
+    const popup = doc.getElementById("floorp-feature-recovery").querySelector("menupopup");
+    popup.dispatchEvent(new first.Event("popupshowing", {bubbles:true}));
+    return doc.getElementById("floorp-feature-recovery-" + id);
+  };
+  function core(label, enabled) {
+    g.selectedTab = extra;
+    check(g.selectedTab === extra && recoveryItem()?.disabled === !enabled,
+      label + " tab switch and Core recovery action");
+    g.selectedTab = original;
+    check(g.selectedTab === original && g.tabs.length === tabs.length &&
+      tabs.every((tab, i) => g.tabs[i] === tab && !tab.hidden), label + " original tabs intact");
+  }
+  async function retire(child, label) {
+    await until(async () => !child.proc.canSend && !processes().some(p => p.childID === child.childID) &&
+      !(await ChromeUtils.requestProcInfo()).children.some(p =>
+        p.pid === child.pid || p.childID === child.childID), label + " process exit");
+    let refused = false;
+    try { await child.actor.sendQuery("Health"); } catch { refused = true; }
+    check(refused, label + " retired actor refuses requests");
+  }
+  async function identify(proc, version, label) {
+    const {osPid, childID} = proc;
+    const row = (await ChromeUtils.requestProcInfo()).children.find(p => p.pid === osPid);
+    const actor = proc.getExistingActor("NRWindowPolicyProcess");
+    check(proc.canSend && actor && osPid > 0 && osPid !== pid && childID > 0 &&
+      row?.childID === childID && row.type === "webIsolated" && "webIsolated=" + row.origin === proc.remoteType &&
+      !row.windows.length && !children.some(c => c.pid === osPid || c.childID === childID),
+      label + " fresh dedicated process without tab windows");
+    children.push({label, version, pid:osPid, childID, memoryBytes:row.memory});
+    return {proc, actor, pid:osPid, childID};
+  }
+  async function verify(label, version, enabled) {
+    const state = await read();
+    check(state.featureId === id && state.selectedVersion === version &&
+      state.selectedDigest === params.digests[version] && state.desiredEnabled === enabled &&
+      state.pending === null && state.blockedReason === null && state.stateRevision === host.diagnostics.stateRevision &&
+      status() === (enabled ? "active" : "disabled"), label + " durable selection and recovery status");
+    const d = registry.diagnosticsForTests;
+    check(d.connections === 1 && d.staged === enabled && d.published === enabled &&
+      d.enabled === enabled && d.pendingAcknowledgements === 0 &&
+      processes().length === Number(enabled), label + " exact registry and process counts");
+    let child;
+    if (enabled) {
+      child = await identify(processes()[0], version, label);
+      const sent = ChromeUtils.now();
+      const health = child.actor.sendQuery("Health");
+      core(label, true);
+      check(await health === version, label + " child Health matches the selected package");
+      children.at(-1).healthMs = ChromeUtils.now() - sent;
+    } else {
+      core(label, false);
+      const scope = host.runningScopeDiagnosticsForTests;
+      check(!scope.resources && !scope.childScopes && !scope.tasks, label + " no remaining host resources");
+    }
+
+    const popup = first.PanelUI.panel;
+    await first.PanelUI.show();
+    const buttons = () => doc.querySelectorAll("#appMenu-floorp-hub-button");
+    await until(() => popup.state === "open" && doc.getElementById("appMenu-settings-button") &&
+      (!enabled || buttons().length), label + " actual application menu");
+    if (!enabled) {
+      check(!buttons().length, label + " disabled button absent");
+      first.PanelUI.hide();
+    } else {
+      const button = child.button = buttons()[0];
+      check(buttons().length === 1 && !button.disabled && button.getClientRects().length &&
+        button.getAttribute("label")?.trim() && !button.hasAttribute("data-floorp-feature-host-fallback") &&
+        button.previousElementSibling === doc.getElementById("appMenu-settings-button"),
+        label + " exactly one enabled hosted item after Settings");
+      button.doCommand();
+      const tab = g.selectedTab;
+      check(!tabs.includes(tab) && g.tabs.length === tabs.length + 1, label + " command opens one selected tab");
+      await until(() => tab.linkedBrowser.currentURI.spec.split("#")[0] === "about:hub" &&
+        !tab.linkedBrowser.webProgress.isLoadingDocument, label + " Core HUB destination");
+      g.removeTab(tab, {animate:false});
+      g.selectedTab = original;
+    }
+    await until(() => popup.state === "closed", label + " menu closed");
+    return child;
+  }
+
+  let live = await verify("startup", v1, true);
+  async function transition(label, operation, version, target) {
+    const revision = host.diagnostics.stateRevision;
+    const tx = Services.uuid.generateUUID().toString().slice(1, -1);
+    const outcome = await host[operation](tx, revision, target);
+    check(outcome.status === (target === broken ? "failed_restored" : "succeeded") &&
+      outcome.selectedVersion === version && host.diagnostics.stateRevision > revision &&
+      JSON.stringify(host.queryOutcome(tx)) === JSON.stringify(outcome), label + " committed outcome");
+    if (live) {
+      await retire(live, label);
+      live.button.doCommand();
+      check(!live.button.isConnected && g.tabs.length === tabs.length && g.selectedTab === original,
+        label + " detached command revoked");
+    }
+    live = await verify(label, version, operation !== "disable");
+  }
+  await transition("update", "update", v2, v2);
+  await transition("rollback", "rollback", v1);
+
+  // Observe the short-lived rejected process before the host disposes it.
+  // Forward both the real activation and every request, without injecting code into the child.
+  const prototype = load("WindowPolicyProcess").WindowPolicyProcess.prototype;
+  const activate = prototype.activate;
+  const attempts = [];
+  let rejected;
+  try {
+    prototype.activate = async function(context, request) {
+      const attempt = {version:this.version, registrations:0};
+      attempts.push(attempt);
+      try {
+        return await activate.call(this, context, message => {
+          attempt.registrations++;
+          return request(message);
+        });
+      } catch (error) {
+        if (this.version === broken) {
+          const candidates = processes().filter(p => p !== live.proc && p.canSend);
+          check(candidates.length === 1, "broken candidate has its own process");
+          rejected = await identify(candidates[0], broken, "broken");
+        }
+        throw error;
+      }
+    };
+    await transition("broken candidate recovery", "update", v1, broken);
+  } finally {
+    prototype.activate = activate;
+  }
+  check(rejected && attempts.length === 2 && attempts[0].version === broken &&
+    attempts[0].registrations === 0 && attempts[1].version === v1 && attempts[1].registrations === 1,
+    "broken child never forwards registration and restored v1 registers once");
+  await retire(rejected, "broken");
+  await transition("disable", "disable", v1);
+  await transition("re-enable", "enable", v1);
+  recoveryItem().doCommand();
+  await until(() => status() === "disabled", "Core menu disabled HUB");
+  await retire(live, "Core disable");
+  await verify("Core disable", v1, false);
+  check(host.evaluationCountForTests === 6 && children.length === 6, "one child per activation including failure");
+  return {checks, children, attempts, runtime:Services.appinfo.version};
+`;
+
+if (import.meta.main) {
+  await runNativeQA("feature-menu", exercise, () => [{
+    boot: "isolated-pinned-hub-menu",
+    prefs: {
+      "nora.dev.hub_menu_feature": true,
+      "nora.dev.hub_menu_manual_host": false,
+      "nora.dev.hub_panel_menu_process": true,
+      "dom.ipc.processPrelaunch.enabled": false,
+      "noraneko.features.enabled": JSON.stringify({
+        common: ["./hub-panel-menu/index.ts"],
+        static: [],
+      }),
+    },
+    params: {
+      digests: Object.fromEntries(
+        Object.entries(HUB_PANEL_MENU_FIXTURES).map(([v, item]) => [
+          v,
+          item.digest,
+        ]),
+      ),
+    },
+  }]);
+}
