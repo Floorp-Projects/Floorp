@@ -450,6 +450,26 @@ function attach(win: RecoveryWindow) {
         item.setAttribute("disabled", "true");
       }
       popup.appendChild(item);
+      const rollback = featureRecovery.rollbackAction(win, id);
+      if (!rollback) continue;
+      const undo = doc.createXULElement("menuitem");
+      undo.id = MENU_ID + "-rollback-" + id;
+      undo.setAttribute("label", id + " — " + strings.rollback);
+      undo.addEventListener("command", () => {
+        if (!current(undo) || undo.hasAttribute("disabled")) return;
+        undo.setAttribute("disabled", "true");
+        comparison.end();
+        void rollback().catch(() => {
+          if (current(undo)) {
+            Services.prompt.alert(
+              win as unknown as mozIDOMWindowProxy,
+              strings.title,
+              strings.rollbackError,
+            );
+          }
+        });
+      });
+      popup.appendChild(undo);
     }
     comparison.render();
   });

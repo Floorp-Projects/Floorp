@@ -2124,6 +2124,25 @@ export class M0FeatureHost {
     };
   }
 
+  // A Core menu item is a proposal for this exact publication. The regular
+  // transaction still verifies the pinned bytes and the expected revision.
+  // Never offer it for signed, stateful or inactive packages.
+  windowPolicyRollback(window: Window) {
+    if (!FEATURE_HOST_TEST_BUILD || this.#record.selectedVersion !== "v2") {
+      return;
+    }
+    const policy = this.windowPolicyTrial(window);
+    if (!policy) return;
+    const revision = this.#record.stateRevision;
+    const current = () =>
+      this.#admissionsOpen && this.#record.stateRevision === revision &&
+      !this.#record.pending && !this.#record.attempt &&
+      this.#record.selectedVersion === "v2" &&
+      this.#record.rollbackVersion === "v1" &&
+      this.#rollbackEligible(this.#record) && policy.current();
+    if (current()) return { revision, current };
+  }
+
   get diagnostics(): Readonly<M0Record> {
     return JSON.parse(JSON.stringify(this.#record)) as M0Record;
   }

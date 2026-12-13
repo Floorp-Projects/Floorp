@@ -64,6 +64,8 @@
     "stopping": "Stopping",
     "stopped": "Stopped for this session",
     "saveError": "Floorp could not confirm the startup setting was saved. Use Troubleshoot Mode to start without hosted features.",
+    "rollback": "Roll back feature code from v2 to v1",
+    "rollbackError": "Floorp could not confirm a rollback to v1. Reopen the recovery menu to check the current status.",
     "disableError": "Floorp could not confirm the feature was disabled. To prevent it from starting again, select Skip all hosted features on startup."
   },
   "tab-refresh": {

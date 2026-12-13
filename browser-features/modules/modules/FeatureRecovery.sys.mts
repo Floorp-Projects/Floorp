@@ -52,6 +52,11 @@ interface ManagedHost {
     current(): boolean;
     include(enabled: boolean): void;
   } | undefined;
+  windowPolicyRollback?(window: Window): {
+    readonly revision: number;
+    current(): boolean;
+  } | undefined;
+  rollback?(txId: string, revision: number): Promise<{ status: string }>;
   disable(txId: string, revision: number): Promise<{ status: string }>;
   shutdown(): Promise<{ errors: readonly string[]; timedOut: boolean }>;
 }
@@ -61,6 +66,7 @@ type CoreOperation = "opening" | "disable" | "shutdown";
 interface Entry {
   status: Status;
   host?: ManagedHost;
+  rollingBack?: boolean;
   durationMs?: Partial<Record<CoreOperation, number>>;
 }
 
@@ -116,14 +122,17 @@ const OUTCOMES = [
   "storage_failed",
 ];
 
+function trialRuntime() {
+  if (import.meta.env.MODE !== "dev" && import.meta.env.MODE !== "test") {
+    return false;
+  }
+  const mode = Services.prefs.getStringPref("nora.startup.mode", "");
+  return mode === "dev" || mode === "test";
+}
+
 function trialTime(id: string) {
   try {
-    if (
-      (import.meta.env.MODE !== "dev" && import.meta.env.MODE !== "test") ||
-      !REPORT_IDS.includes(id)
-    ) return;
-    const mode = Services.prefs.getStringPref("nora.startup.mode", "");
-    if (mode !== "dev" && mode !== "test") return;
+    if (!REPORT_IDS.includes(id) || !trialRuntime()) return;
     const now = (ChromeUtils as typeof ChromeUtils & { now(): number }).now();
     if (Number.isFinite(now) && now >= 0) return now;
   } catch {
@@ -448,6 +457,56 @@ export const featureRecovery = Object.freeze({
         return [];
       }
     });
+  },
+
+  // Keep the stop command independent. Never replace the entry's host while
+  // a rollback is pending or resurrect it when a concurrent disable wins.
+  rollbackAction(window: Window, id: string) {
+    try {
+      if (
+        blocked || !trialRuntime() || !REPORT_IDS.includes(id) ||
+        id === "hub-panel-menu"
+      ) return;
+      const entry = entries.get(id);
+      const host = entry?.host;
+      if (
+        !entry || entry.rollingBack || !host?.rollback ||
+        statusOf(entry) !== "active"
+      ) return;
+      const offer = host.windowPolicyRollback?.(window);
+      if (
+        !offer || !Number.isSafeInteger(offer.revision) || offer.revision < 0 ||
+        !offer.current()
+      ) return;
+      const revision = offer.revision;
+      let used = false;
+      return async () => {
+        if (used) throw new Error("Rollback already requested");
+        used = true;
+        if (
+          entry.rollingBack || entry.host !== host || !trialRuntime() ||
+          statusOf(entry) !== "active" || !offer.current() ||
+          host.diagnostics.stateRevision !== revision || !host.rollback
+        ) {
+          throw new Error("Rollback no longer available");
+        }
+        entry.rollingBack = true;
+        try {
+          const result = await host.rollback(
+            Services.uuid.generateUUID().toString().slice(1, -1),
+            revision,
+          );
+          if (result.status !== "succeeded") {
+            throw new Error("Rollback not confirmed");
+          }
+        } finally {
+          entry.rollingBack = false;
+        }
+      };
+    } catch {
+      // A failed lookup must not remove the stop or startup controls.
+      return;
+    }
   },
 
   async disable(id: string) {
