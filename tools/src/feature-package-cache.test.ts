@@ -2,6 +2,15 @@
 /// <reference lib="deno.ns" />
 
 import { assert, assertEquals } from "@std/assert";
+import { encodeHex } from "@std/encoding/hex";
+import runtimeLock from "../../floorp-runtime.lock.json" with { type: "json" };
+import { HUB_PANEL_MENU_DEFINITION } from "../../browser-features/packages/hub-panel-menu/catalog.ts";
+import {
+  M3A_FIXTURE_ENVELOPE,
+  M3A_FIXTURE_PUBLIC_KEY,
+  M3A_INERT_PROBE_ENVELOPE,
+  M3A_INERT_PROBE_PUBLIC_KEY,
+} from "../../browser-features/modules/modules/feature-host/package/FeaturePackageFixture.ts";
 import {
   FeaturePackageCacheError,
   openFeaturePackageCache,
@@ -327,6 +336,93 @@ Deno.test("parallel puts of one signed envelope publish one exact file", async (
     await cache?.close();
   }
 });
+
+// FH-R11. Pin the signed bytes from 0e4f23c13e01044201605a70387b8d08fdc75013,
+// unchanged at 7e44eb3d9effafce8b535952a8d3b497bd713da8. Re-signing today's
+// sources would only test the current signer and verifier against each other.
+for (
+  const artifact of [
+    {
+      keyId: "fixture-key",
+      publicKey: M3A_FIXTURE_PUBLIC_KEY,
+      envelope: M3A_FIXTURE_ENVELOPE,
+      hash: "da1dbca96ff5ce8f1279ab037d91c0892fc071c1c9f0f991b0db4bac3248468c",
+    },
+    {
+      keyId: "inert-probe-key",
+      publicKey: M3A_INERT_PROBE_PUBLIC_KEY,
+      envelope: M3A_INERT_PROBE_ENVELOPE,
+      hash: "386bdbdd90be95d509b72e36613bf338416e8f7bfd590beb3b80287021f5b03e",
+    },
+  ]
+) {
+  Deno.test(`historical ${artifact.keyId} cache entry is rechecked against the current HUB catalog`, async () => {
+    const bytes = new TextEncoder().encode(artifact.envelope);
+    const { keyId, publicKey, hash } = artifact;
+    assertEquals(encodeHex(await crypto.subtle.digest("SHA-256", bytes)), hash);
+    const { featureId, fixtures } = HUB_PANEL_MENU_DEFINITION;
+    const historical: FeaturePackagePolicy = {
+      featureId,
+      hostSchema: 2,
+      hostBuildId: "fixture-host",
+      runtimeBuildId: "fixture-runtime",
+      allowedCapabilities: ["hub-panel"],
+      minimumReleaseSequence: 1,
+      trustedKeys: [{ keyId, publicKey }],
+    };
+    const data = state();
+    const open = () =>
+      openFeaturePackageCache(
+        featureId,
+        "fixture/" + keyId,
+        new MemoryStorage(data),
+      );
+    const original = await open();
+    try {
+      assertEquals((await original.put(bytes, historical)).packageSha256, hash);
+    } finally {
+      await original.close();
+    }
+
+    const cache = await open();
+    try {
+      const { hostSchema, hostBuildId, capabilities, runtimeBuildIds } =
+        fixtures["hub-menu-v1"].compatibility;
+      const locked = new Set(runtimeLock.artifacts.map((item) => item.buildId));
+      assert(locked.size > 0);
+      assertEquals(new Set(runtimeBuildIds), locked);
+      // Hold the fixture key constant to isolate compatibility from trust.
+      for (const runtimeBuildId of locked) {
+        const current = {
+          ...historical,
+          hostSchema,
+          hostBuildId,
+          runtimeBuildId,
+          allowedCapabilities: capabilities,
+        };
+        await expectCode(cache.read(hash, current), "host-incompatible");
+        await expectCode(cache.put(bytes, current), "host-incompatible");
+        await expectCode(
+          cache.read(hash, { ...historical, runtimeBuildId }),
+          "runtime-incompatible",
+        );
+      }
+      await expectCode(
+        cache.read(hash, { ...historical, allowedCapabilities: capabilities }),
+        "capability-denied",
+      );
+      await expectCode(
+        cache.read(hash, { ...historical, trustedKeys: [] }),
+        "untrusted-key",
+      );
+      assertEquals([...data.files.keys()], [hash]);
+      assertEquals(data.files.get(hash), bytes);
+      assertEquals((await cache.read(hash, historical)).packageSha256, hash);
+    } finally {
+      await cache.close();
+    }
+  });
+}
 
 Deno.test("cache reads reject tampering, truncation, replacement, missing files and changed policy", async () => {
   const firstBytes = await packageBytes("first source\r\n");
