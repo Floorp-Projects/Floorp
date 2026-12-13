@@ -6,6 +6,11 @@ import {
   historicalControl,
 } from "./feature_host_combined_compat_acceptance.ts";
 
+const oldLog =
+  "[session-restore:markers] source=TabSplitViewActivate groupId=test, tabs=2, layout=vertical";
+const currentLog =
+  "[session-restore:markers] source=TabSplitViewActivate, tabs=2, layout=vertical\n[refreshIndicator] splitTabs=2";
+
 Deno.test("the independent downgrade control uses only the pinned pair and the original seed", () => {
   const [seed, next] = historicalControl("abc");
   assertEquals(next.params.before, seed.params.after);
@@ -55,6 +60,7 @@ Deno.test("both pinned features use the last shutdown and only seed their settin
     ]);
     assertEquals(copySessionFromPrevious, i > 0);
     assertEquals(params.managed, managed);
+    assertEquals(params.fromManaged, i === 2);
     assertEquals(prefs["nora.dev.workspace_tab_session"], managed);
     assert(
       prefs["floorp.workspaces.enabled"] &&
@@ -70,10 +76,6 @@ Deno.test("both pinned features use the last shutdown and only seed their settin
       assertEquals(key in prefs, i === 0);
     }
     assert(!("floorp.splitView.sessionState" in prefs));
-    const oldLog =
-      "[session-restore:markers] source=TabSplitViewActivate groupId=test, tabs=2, layout=vertical";
-    const currentLog =
-      "[session-restore:markers] source=TabSplitViewActivate, tabs=2, layout=vertical\n[refreshIndicator] splitTabs=2";
     assert(verifyLog(managed ? currentLog : oldLog));
     assertThrows(() => verifyLog(managed ? oldLog : currentLog));
     assertThrows(() => verifyLog(oldLog + "\n" + currentLog));
@@ -98,5 +100,32 @@ Deno.test("each combined boot navigates one A pane and adds exactly one selected
     assertEquals(after.at(-1)?.length, 1);
     assertEquals(new Set(after.flat()).size, after.flat().length);
     assert(after.flat().every((url) => url.startsWith("about:robots#")));
+  }
+});
+
+Deno.test("forward upgrade keeps both managed readers while replaying every user operation", () => {
+  const original = combinedCompatPlan("abc");
+  const stages = combinedCompatPlan("abc", "forward");
+  assertEquals(stages.map((s) => s.boot), [
+    "old-seed",
+    "upgrade",
+    "managed-restart-1",
+    "managed-restart-2",
+  ]);
+  for (const [i, stage] of stages.entries()) {
+    const reader = original[i ? 1 : 0];
+    const { params, verifyLog } = stage;
+    assertEquals(stage.prefs, reader.prefs);
+    assertEquals(params.entries, reader.params.entries);
+    assertEquals(params.managed, i > 0);
+    assertEquals(params.fromManaged, i > 1);
+    assertEquals(stage.copySessionFromPrevious, i > 0);
+    assertEquals(params.index, i);
+    assertEquals(params.pane, i % 2);
+    assertEquals(params.before, original[i].params.before);
+    assertEquals(params.after, original[i].params.after);
+    if (i) assertEquals(params.before, stages[i - 1].params.after);
+    assert(verifyLog(i ? currentLog : oldLog));
+    assertThrows(() => verifyLog(i ? oldLog : currentLog));
   }
 });

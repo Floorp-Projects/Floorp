@@ -4,6 +4,7 @@
 // compatibility CLIs, in one disposable Linux dev assembly before Vite starts.
 // deno run -A tools/src/feature_host_combined_compat_acceptance.ts
 // Use --old-control to check whether the older pair can read its own seed.
+// Use --forward to keep both current readers through two further restarts.
 import { assertEquals } from "@std/assert";
 import { runNativeQA } from "./feature_host_native_qa.ts";
 import {
@@ -16,16 +17,27 @@ import {
   verifyLegacyFixture,
 } from "./feature_host_workspace_compat_acceptance.ts";
 
-export function combinedCompatPlan(nonce: string) {
+export function combinedCompatPlan(
+  nonce: string,
+  mode: "roundtrip" | "forward" = "roundtrip",
+) {
+  const workspace = compatPlan(nonce);
   const split = splitCompatPlan(nonce);
-  return compatPlan(nonce).map((ws, index) => {
-    const sv = split[index];
+  // Keep the reader and its activation evidence together. User operations
+  // advance at every boot, even if the reader stays on the current version.
+  const reader = (i: number) => mode === "forward" && i > 0 ? 1 : i;
+  return workspace.map((step, index) => {
+    const ws = workspace[reader(index)];
+    const sv = split[reader(index)];
+    const { before, after } = split[index].params;
     assertEquals(ws.boot, sv.boot);
     assertEquals(ws.params.previous, sv.params.previous);
     const entries = [ws.params.entry, sv.params.entry];
     return {
-      boot: ws.boot,
-      copySessionFromPrevious: ws.copySessionFromPrevious,
+      boot: mode === "forward" && index > 1
+        ? "managed-restart-" + (index - 1)
+        : step.boot,
+      copySessionFromPrevious: step.copySessionFromPrevious,
       verifyLog: sv.verifyLog,
       prefs: {
         ...ws.prefs,
@@ -41,12 +53,13 @@ export function combinedCompatPlan(nonce: string) {
         previous: ws.params.previous,
         digests: [ws.params.treeSha256, sv.params.treeSha256],
         managed: ws.params.managed,
+        fromManaged: index > 0 && workspace[reader(index - 1)].params.managed,
         settings: sv.params.settings,
         // Reuse the navigation sequence. Here the extra tabs belong to B,
         // and the newest one stays selected at each orderly shutdown.
-        pane: sv.params.before.selected,
-        before: sv.params.before.entries,
-        after: sv.params.after.entries,
+        pane: before.selected,
+        before: before.entries,
+        after: after.entries,
       },
     };
   });
@@ -149,7 +162,10 @@ export const combinedCompatScript = `
   inspect("before",before);
   if(index){
     check(inB(),"restored the newest B tab before any selection");
-    if(managed)check(pair.every(t=>t.hidden),"old Workspaces left both A panes hidden");
+    if(managed && params.fromManaged){
+      check(pair.every(t=>!t.hidden && gb.visibleTabs.includes(t)) && !wrapper.hidden &&
+        first.getComputedStyle(wrapper).display!=="none","managed Workspaces left both A panes visible");
+    }else if(managed)check(pair.every(t=>t.hidden),"old Workspaces left both A panes hidden");
     api.changeWorkspace(nonce);
   }
   check(api.getSelectedWorkspaceID()===nonce && pair.includes(gb.selectedTab) && gb.activeSplitView===wrapper &&
@@ -183,14 +199,21 @@ export const combinedCompatScript = `
 
 if (import.meta.main) {
   const control = Deno.args[0] === "--old-control";
-  if (Deno.args.length !== (control ? 1 : 0)) {
-    throw new Error("Expected no options or --old-control");
+  const forward = Deno.args[0] === "--forward";
+  if (Deno.args.length !== (control || forward ? 1 : 0)) {
+    throw new Error("Expected no options, --old-control or --forward");
   }
   await verifyLegacyFixture("workspaces-7e44eb3", requireLegacyWorkspace);
   await verifyLegacyFixture("split-view-7e44eb3", requireLegacySplit);
   await runNativeQA(
-    control ? "feature-combined-control" : "feature-combined-compat",
+    control
+      ? "feature-combined-control"
+      : forward
+      ? "feature-combined-forward"
+      : "feature-combined-compat",
     combinedCompatScript,
-    control ? historicalControl : combinedCompatPlan,
+    control
+      ? historicalControl
+      : (nonce) => combinedCompatPlan(nonce, forward ? "forward" : "roundtrip"),
   );
 }
