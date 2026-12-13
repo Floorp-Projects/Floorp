@@ -1072,6 +1072,68 @@ async function main(): Promise<void> {
         );
         return;
       }
+      // Interrupt a real HTTPS body, then restore dev mode before any
+      // promise callback can run. A later explicit request is independent.
+      source.setMode("stalled-body");
+      const beforeInterrupt = source.snapshot().requests;
+      try {
+        await browser(
+          client,
+          `const host = state.hosts[args[0]];
+          state.interrupted = {
+            selection: JSON.stringify(host.diagnostics()),
+            catalog: JSON.stringify(host.metadata()),
+            count: m0PayloadEvaluationsForTests(),
+            results: [0,1].map(()=>host.acquireFromTestDistribution(args[1],args[2])
+              .then(()=>"success",error=>error.code)),
+          };`,
+          hub.featureId,
+          source.trustedOrigin,
+          distributionPublicKey,
+        );
+        const until = performance.now() + 5000;
+        while (
+          source.snapshot().activeStreams === 0 && performance.now() < until
+        ) {
+          await sleep(25);
+        }
+        assertEquals(
+          source.snapshot().activeStreams,
+          1,
+          "the package body is in progress",
+        );
+        await browser(
+          client,
+          `const pref="nora.startup.mode";
+          const mode=Services.prefs.getStringPref(pref);
+          const host=state.hosts[args[0]];
+          const prior=state.interrupted;
+          try {
+            Services.prefs.setStringPref(pref,"production");
+          } finally {
+            Services.prefs.setStringPref(pref,mode);
+          }
+          const [active,waiting]=await Promise.all(prior.results);
+          check(active==="aborted" && waiting==="invalid-policy",
+            "interrupted runtime must reject the stream and its queued peer: "+active+","+waiting);
+          check(JSON.stringify(host.metadata())===prior.catalog &&
+            JSON.stringify(host.diagnostics())===prior.selection &&
+            m0PayloadEvaluationsForTests()===prior.count,
+            "revocation must leave catalog, selection and evaluations unchanged");
+          delete state.interrupted;`,
+          hub.featureId,
+        );
+        assertEquals(
+          source.snapshot().requests,
+          beforeInterrupt + 2,
+          "no request from the retired queue entry",
+        );
+      } finally {
+        await source.releaseStalls();
+      }
+      console.log(
+        "PASS runtime interruption canceled the active HTTPS package and rejected the queued operation",
+      );
       await browser(
         client,
         "await openHost(...args, false);",
