@@ -1,0 +1,300 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Synthetic contract fixtures. No result here counts as a browser or reviewer run."""
+
+import base64
+from copy import deepcopy
+import json
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+import zlib
+
+from cases import OPERATIONS, PR, STABLE, discover
+from contract import aggregate, binding, canonical, check_plan, digest, png, proof_file, read_json, record
+from test_cases import FILES, PATHS
+
+
+TARGET = "linux-x64"
+HEAD, BASE = "a" * 40, "b" * 40
+RUN, ATTEMPT = 888, 2
+
+
+def plan_for(mode="pr"):
+    items = [item for item in discover(FILES, PATHS) if mode in item["modes"]]
+    builds = {}
+    for i, target in enumerate(sorted(PR if mode == "pr" else STABLE)):
+        builds[target] = dict(head=HEAD, target=target, run=RUN, attempt=ATTEMPT, artifact=100 + i,
+                              digest=digest(target), version="160.0", build_id="20261201000000")
+        if mode == "stable":
+            builds[target].update(
+                sha256=digest([target, HEAD]),
+                previous=dict(head=BASE, asset=200 + i, sha256=digest([target, BASE]),
+                              version="159.0", build_id="20261101000000"),
+            )
+    audit = dict(head=HEAD, approved=True, findings=[], digest=digest(items), candidates=digest(builds))
+    if mode == "pr":
+        audit.update(review_id=456)
+    else:
+        audit.update(author="writer", reviewer="auditor")
+    return dict(schema=1, mode=mode, run=RUN, attempt=ATTEMPT, head=HEAD, base=BASE, pr=123,
+                candidates=builds, cases=items, audit=audit, executor="operator")
+
+
+def screenshot(color=0):
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    header = struct.pack(">2I5B", 64, 64, 8, 0, 0, 0, 0)
+    pixels = zlib.compress((b"\0" + bytes([color]) * 64) * 64)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", pixels) + chunk(b"IEND", b"")
+
+
+def simulated_case(root, item, build, index):
+    def boot(product):
+        prior = product["head"] == BASE
+        return {"boot": dict(
+            version=product["version"], build_id=product["build_id"], platform_id=product["build_id"],
+            floorp_version="12.21.4" if prior else "12.22.0",
+            build_id2=f"5670e7fe-d9a4-488c-beb6-814ed899e9f{int(prior)}",
+            abi="aarch64" if build["target"].endswith("arm64") else "x86_64",
+        )}
+
+    steps = item["steps"]
+    events = [boot(build["previous"] if "update" in steps else build)]
+    evidence = []
+    for offset, step in enumerate(steps, start=1):
+        if step in ("restart", "update"):
+            events.extend([{"exit": 0}, {"session_sha256": digest([index, offset])}, boot(build)])
+        events.append({"step": step, "observed": {name: True for name in OPERATIONS[step]}})
+        if offset == len(steps) or steps[offset] in ("restart", "update"):
+            evidence.append(f"{index}-{offset}.png")
+            (root / evidence[-1]).write_bytes(screenshot(index * 10 + offset))
+    events.append({"exit": 0})
+    evidence.append(f"{index}.json")
+    row = dict(key=item["key"], observed=item["expect"], duration_ms=1234, status="pass",
+               evidence=evidence, version=build["version"], build_id=build["build_id"])
+    (root / evidence[-1]).write_bytes(canonical(dict(row, steps=steps, events=events)))
+    return row
+
+
+class PlanTest(unittest.TestCase):
+    def test_frozen_plan_and_current_execution(self):
+        plan = plan_for()
+        expected = digest(plan)
+        check_plan(plan, expected, RUN, ATTEMPT)
+        for stamp, run, attempt in ((expected, 887, ATTEMPT), (expected, RUN, 1), ("0" * 64, RUN, ATTEMPT)):
+            with self.subTest(run=run, attempt=attempt), self.assertRaises(ValueError):
+                check_plan(plan, stamp, run, attempt)
+
+    def test_audit_is_required_for_this_exact_matrix(self):
+        for patch in ({"head": BASE}, {"approved": False}, {"approved": 1}, {"findings": ["missing case"]},
+                      {"review_id": 0}, {"digest": "0" * 64}, {"candidates": "1" * 64}):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                plan = plan_for()
+                plan["audit"].update(patch)
+                check_plan(plan, digest(plan), RUN, ATTEMPT)
+
+    def test_reject_incomplete_or_unrelated_inputs(self):
+        for mutate in (
+            lambda p: p.update(mode="trial"),
+            lambda p: p["candidates"].pop(TARGET),
+            lambda p: p["candidates"][TARGET].update(head=BASE),
+            lambda p: p["candidates"][TARGET].update(target="windows-x64"),
+            lambda p: p["candidates"][TARGET].update(artifact=True),
+            lambda p: p["candidates"][TARGET].update(attempt=0),
+            lambda p: p["candidates"][TARGET].update(digest="invalid"),
+            lambda p: p["candidates"][TARGET].update(build_id="2026"),
+            lambda p: p["cases"].pop(0),
+            lambda p: p["cases"].append(p["cases"][0]),
+        ):
+            plan = plan_for()
+            mutate(plan)
+            plan["audit"].update(digest=digest(plan["cases"]), candidates=digest(plan["candidates"]))
+            with self.subTest(mutate=mutate), self.assertRaises(ValueError):
+                check_plan(plan, digest(plan), RUN, ATTEMPT)
+
+    def test_signed_lineage_and_distinct_sessions(self):
+        for mutate in (
+            lambda p: p["audit"].update(reviewer="writer"),
+            lambda p: p.update(executor="auditor"),
+            lambda p: p["candidates"][TARGET].update(run=887),
+            lambda p: p["candidates"][TARGET].update(attempt=1),
+            lambda p: p["candidates"][TARGET].update(sha256=""),
+            lambda p: p["candidates"][TARGET]["previous"].update(head=HEAD),
+        ):
+            plan = plan_for("stable")
+            mutate(plan)
+            plan["audit"]["candidates"] = digest(plan["candidates"])
+            with self.subTest(mutate=mutate), self.assertRaises(ValueError):
+                check_plan(plan, digest(plan), RUN, ATTEMPT)
+
+
+class GateTest(unittest.TestCase):
+    def prepare(self, mode="pr", manual=False, optional=False):
+        self.plan = plan_for(mode)
+        if manual:
+            self.plan["cases"][-1].update(
+                automation="manual", targets=[TARGET], steps=["Inspect tab overlap at 200% zoom"],
+                exclusions={t: "Separate layout" for t in STABLE - {TARGET}},
+                expect={"criterion": "No overlapping tabs"},
+            )
+        if optional:
+            self.plan["cases"][-1]["required"] = False
+        self.plan["audit"]["digest"] = digest(self.plan["cases"])
+        check_plan(self.plan, digest(self.plan), RUN, ATTEMPT)
+        temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.roots = {}
+        for target, build in self.plan["candidates"].items():
+            folder = temp / target
+            folder.mkdir()
+            self.roots[target] = folder
+            rows = [simulated_case(folder, case, build, i) for i, case in enumerate(self.plan["cases"])
+                    if case["automation"] == "auto" and target in case["targets"]]
+            record(self.plan, target, rows, folder)
+        self.folder = self.roots[TARGET]
+        self.results = self.folder / "results.json"
+        self.rows = read_json(self.results)
+
+    def reject(self, rows, comments=()):
+        self.results.write_bytes(canonical(rows))
+        with self.assertRaises(ValueError):
+            aggregate(self.plan, self.roots, comments, [42])
+
+    def test_complete_pr_and_stable(self):
+        for mode, count in (("pr", 3), ("stable", 5)):
+            with self.subTest(mode=mode):
+                self.prepare(mode)
+                report = aggregate(self.plan, self.roots)
+                self.assertEqual(len(report["results"]), count * len(self.plan["cases"]))
+                self.assertFalse(report["manual"] or report["investigate"])
+
+    def test_missing_duplicate_unplanned_or_unexecuted(self):
+        self.prepare()
+        with self.assertRaises(ValueError):
+            aggregate(self.plan, {TARGET: self.folder})
+        self.reject(self.rows[1:])
+        self.reject(self.rows + self.rows[:1])
+        self.reject([dict(self.rows[0], key="other.new"), *self.rows[1:]])
+        for status in ("skipped", "cancelled", "manual-required", "blocked", "fail"):
+            with self.subTest(status=status):
+                self.reject([dict(self.rows[0], status=status), *self.rows[1:]])
+
+    def test_optional_uncertainty_is_reported_but_a_regression_still_blocks(self):
+        self.prepare(optional=True)
+        row = self.rows[-1]
+        row.update(status="blocked", observed={}, reason="environment")
+        self.results.write_bytes(canonical(self.rows))
+        report = aggregate(self.plan, self.roots)
+        self.assertEqual(report["investigate"], [[TARGET, row["key"], "blocked"]])
+        row.update(status="fail", observed={"ready": False})
+        self.reject(self.rows)
+
+    def test_reject_stale_or_swapped_results(self):
+        self.prepare()
+        for field, value in (
+            ("plan", "0" * 64), ("run", 887), ("attempt", 1), ("target", "windows-x64"),
+            ("case_digest", "a" * 64), ("expect", {}), ("version", "159.0"),
+            ("build_id", "20261101000000"), ("observed", {}), ("duration_ms", 0),
+            ("observed", dict(self.rows[0]["expect"], ready=1)),
+        ):
+            with self.subTest(field=field):
+                self.reject([dict(self.rows[0], **{field: value}), *self.rows[1:]])
+        for key, value in (("artifact", 1234), ("digest", "a" * 64), ("head", BASE),
+                           ("target", "windows-x64"), ("attempt", 1), ("run", 887)):
+            with self.subTest(candidate_field=key):
+                rows = deepcopy(self.rows)
+                rows[0]["candidate"][key] = value
+                self.reject(rows)
+
+    def test_missing_altered_or_reused_evidence(self):
+        self.prepare()
+        image = next(name for name in self.rows[0]["evidence"] if name.endswith(".png"))
+        log = next(name for name in self.rows[0]["evidence"] if name.endswith(".json"))
+        for missing in (log, image):
+            rows = deepcopy(self.rows)
+            del rows[0]["evidence"][missing]
+            self.reject(rows)
+        rows = deepcopy(self.rows)
+        rows[1]["evidence"][image] = rows[0]["evidence"][image]
+        self.reject(rows)
+        (self.folder / image).write_bytes(screenshot(9))
+        self.reject(self.rows)
+        (self.folder / image).write_bytes(screenshot()[:-1] + b"x")
+        self.rows[0]["evidence"][image] = proof_file(self.folder, image)
+        self.reject(self.rows)
+        (self.folder / image).unlink()
+        self.reject(self.rows)
+
+    def test_rehashed_log_must_prove_the_audited_sequence(self):
+        self.prepare()
+        path = self.folder / "0.json"
+        original = read_json(path)
+        for mutate in (
+            lambda log: log.update(status="fail"),
+            lambda log: log.update(steps=["startup"]),
+            lambda log: log.update(events=[]),
+            lambda log: log["events"][0]["boot"].update(build_id="20261101000000"),
+            lambda log: log["events"][1]["observed"].update(ready=False),
+            lambda log: log["events"].pop(2),
+            lambda log: log["events"][-1].update(exit=1),
+        ):
+            with self.subTest(mutate=mutate):
+                log = deepcopy(original)
+                mutate(log)
+                path.write_bytes(canonical(log))
+                self.rows[0]["evidence"][path.name] = proof_file(self.folder, path.name)
+                self.reject(self.rows)
+
+    def test_reject_unsafe_or_ambiguous_files(self):
+        self.prepare()
+        for name in ("../image.png", "results.json", "/tmp/a.json"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                proof_file(self.folder, name)
+        self.results.write_text('[{"status":"fail","status":"pass"}]')
+        with self.assertRaises(ValueError):
+            read_json(self.results)
+        for invalid in (b"", screenshot()[:-12], screenshot() + b"extra"):
+            with self.assertRaises(ValueError):
+                png(invalid)
+
+    def confirmation(self, item, target=TARGET, **edits):
+        data = dict(binding=digest(binding(self.plan, target, item)), status="pass",
+                    observed="The tab strip has no overlap.", screenshot=base64.b64encode(screenshot()).decode())
+        data.update(edits)
+        return dict(id=99, user={"id": 42, "type": "User"}, commit_id=HEAD, created_at="t", updated_at="t",
+                    body="floorp-qa-v1\n" + json.dumps(data))
+
+    def test_same_candidate_manual_evidence_only(self):
+        self.prepare(manual=True)
+        item = self.plan["cases"][-1]
+        good = self.confirmation(item)
+        self.reject(self.rows)
+        self.reject(self.rows, [good, good])
+        for bad in (
+            self.confirmation(item, target="windows-x64"), self.confirmation(self.plan["cases"][0]),
+            self.confirmation(item, status="fail"), self.confirmation(item, observed="ok"),
+            self.confirmation(item, screenshot=""), dict(good, commit_id=BASE), dict(good, updated_at="later"),
+            dict(good, user={"id": 43, "type": "User"}), dict(good, user={"id": 42, "type": "Bot"}),
+        ):
+            with self.subTest(body=bad["body"][:64]):
+                self.reject(self.rows, [bad])
+        other = deepcopy(self.plan)
+        other["candidates"][TARGET]["artifact"] += 1
+        self.reject(self.rows, [self.confirmation(item, binding=digest(binding(other, TARGET, item)))])
+        report = aggregate(self.plan, self.roots, [good], [42])
+        self.assertEqual([(c["user"], c["comment"]) for c in report["manual"]], [(42, 99)])
+
+    def test_manual_substitute_only_for_unobserved_environment_failure(self):
+        self.prepare()
+        item = self.plan["cases"][0]
+        confirmation = self.confirmation(item)
+        rows = self.rows
+        rows[0].update(status="blocked", reason="environment", observed={}, evidence={})
+        self.reject(rows)
+        report = aggregate(self.plan, self.roots, [confirmation], [42])
+        self.assertEqual(len(report["manual"]), 1)
+        for change in ({"status": "fail"}, {"status": "manual-required"}, {"reason": "unknown"},
+                       {"observed": {"ready": False}}):
+            with self.subTest(change=change):
+                self.reject([dict(rows[0], **change), *rows[1:]], [confirmation])

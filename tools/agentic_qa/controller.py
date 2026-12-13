@@ -1,0 +1,247 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Protected-main intake, independent ACP roles, and final GitHub revalidation."""
+import base64
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+import cases
+from cases import require
+from contract import RUNNERS, aggregate, binding, canonical, check_plan, digest, positive, read_json
+import devin
+import pr_build
+from pr_build import github_api
+import scope
+import stable
+from transport import fetch_results
+
+WORK = Path("_dist/agentic-qa")
+ARTIFACT = WORK / "report"
+SKILLS = Path(__file__).resolve().parents[2] / ".agents/skills"
+
+
+def emit(**values):
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        for key, value in values.items():
+            require("\n" not in str(value) and "\r" not in str(value), "Invalid CI output")
+            print(f"{key}={value}", file=output)
+
+
+def role(name, contract, data):
+    guidance = (SKILLS / f"floorp-qa-{name}/SKILL.md").read_text(encoding="utf-8")
+    return devin.ask(guidance + "\n" + contract, data)
+
+
+def inventory(sha):
+    tree = github_api(f"git/trees/{sha}?recursive=1")
+    require(tree["truncated"] is False, "Truncated case inventory")
+    paths, files = set(), {}
+    for node in tree["tree"]:
+        name = node["path"]
+        regular = node["mode"] in {"100644", "100755"} and node["type"] == "blob"
+        if regular:
+            paths.add(name)
+        if node["type"] == "tree" or "_qa" not in name.split("/"):
+            continue
+        require(regular and node["size"] <= 65536 and len(files) < 128, "Invalid matrix source")
+        blob = github_api("git/blobs/" + node["sha"])
+        data = base64.b64decode(blob["content"].replace("\n", ""), validate=True)
+        require(blob["sha"] == node["sha"] and len(data) == node["size"], "Changed matrix")
+        files[name] = data.decode()
+    return cases.discover(files, paths)
+
+
+def pr_changes(number, pr):
+    total = pr["changed_files"]
+    require(positive(total) and total <= 3000, "Incomplete PR change set")
+    changes = []
+    for page in range(1, (total + 99) // 100 + 1):
+        changes.extend(github_api(f"pulls/{number}/files?per_page=100&page={page}"))
+    require(len(changes) == len({f["filename"] for f in changes}) == total, "Changed PR listing")
+    return changes
+
+
+def brief(changes, items):
+    # Keep every path, and disclose shortened or absent patches to the reviewer.
+    budget = min(3000, 80000 // max(1, len(changes)))
+    diff = []
+    for change in changes:
+        patch = change.get("patch", "")
+        diff.append(dict(path=change["filename"], status=change["status"], patch=patch[:budget],
+                         incomplete=not patch or len(patch) > budget))
+    return {"diff": diff, "cases": items, "operations": cases.OPERATIONS}
+
+
+def prepare(run, attempt, sha, source_run, bundle):
+    require(bool(source_run) != bool(bundle), "Select exactly one source")
+    if source_run:
+        require(positive(source_run), "Invalid PR build run")
+        source = github_api(f"actions/runs/{source_run}")
+        links = source["pull_requests"]
+        require(len(links) == 1 and positive(links[0]["number"]), "No unique GitHub PR association")
+        number = links[0]["number"]
+        pr = github_api(f"pulls/{number}")
+        head = pr["head"]["sha"]
+        require(re.fullmatch("[0-9a-f]{40}", head) and head == source["head_sha"]
+                and pr["state"] == "open" and pr["base"]["sha"] == sha, "PR moved")
+        items = inventory(head)
+        changes = pr_changes(number, pr)
+        needed, reason = scope.assess(changes, items, cases.local())
+        candidates = pr_build.resolve(number, source_run)
+        require(all(c["head"] == head for c in candidates.values()), "Head changed while planning")
+        if not needed:
+            return dict(mode="exempt", reason=reason, head=head, pr=number, base=sha)
+        review = devin.verify_review(number, head)
+        base, mode = sha, "pr"
+    else:
+        candidates = stable.resolve(bundle, sha, run, attempt)
+        head, base = sha, candidates["linux-x64"]["previous"]["head"]
+        comparison = github_api(f"compare/{base}...{head}?per_page=1")
+        changes = comparison["files"]
+        require(comparison["status"] == "ahead" and comparison["base_commit"]["sha"] == base
+                and 0 < len(changes) < 300, "Incomplete Stable diff or wrong lineage")
+        number, review, items, mode = None, None, cases.local(), "stable"
+    context = brief(changes, [item for item in items if mode in item["modes"]])
+    if mode == "stable":
+        # Read only tracked files of the trusted release revision.
+        specs = {item["spec"] for item in items}
+        context["specs"] = {path: Path(path).read_text(encoding="utf-8")[:6000] for path in specs}
+    return dict(mode=mode, run=run, attempt=attempt, base=base, head=head, pr=number,
+                source_run=source_run, bundle=bundle, review_id=review, candidates=candidates,
+                context=context)
+
+
+def instructions(plan):
+    context = plan.pop("context")
+    items = context["cases"]
+    audit = {"head": plan["head"], "candidates": digest(plan["candidates"])}
+    if plan["mode"] == "stable":
+        author, proposal = role("create", cases.GENERATION_RULES +
+            ' Return {"impact":"analysis", "additions":[...]}. Include migration risks.', context)
+        require(isinstance(proposal["impact"], str) and 0 < len(proposal["impact"]) <= 4000,
+                "No change analysis")
+        import subprocess
+        paths = set(subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0"))
+        items.extend(cases.validate_generated(proposal["additions"], paths))
+        context["impact"] = proposal["impact"]
+        reviewer, result = role("audit",
+            'Return {"approved":boolean,"findings":[blocking finding strings]}. '
+            'Require differential coverage. Reject insufficient change or spec context.', context)
+        require(author != reviewer and result["approved"] is True and result["findings"] == [],
+                "Independent Stable audit did not approve the cases")
+        audit.update(author=author, reviewer=reviewer, impact=proposal["impact"])
+    else:
+        require(positive(plan["review_id"]), "Missing dedicated PR audit")
+        audit.update(review_id=plan["review_id"])
+    audit.update(approved=True, findings=[], digest=digest(items))
+
+    # Let ACP schedule the sealed batches and select one bounded exploration.
+    # It cannot delete cases, relax an oracle or send executable text.
+    executor, selection = role("run", """
+Return {"order":[all case keys in priority order],"explore":[]}. Include each case once.
+For an additional optional interaction in the changed area you may put 2-4 distinct
+action names in explore, starting with startup. Use only operations present in the
+audited cases from startup, navigate, sidebar, tabs, windows. Otherwise leave it empty.
+""", context)
+    order = selection["order"]
+    require(isinstance(order, list) and sorted(order) == sorted(c["key"] for c in items),
+            "Agent omitted or repeated a case")
+    explore = selection["explore"]
+    require(isinstance(explore, list), "Invalid exploration")
+    plan.update(schema=1, cases=items, audit=audit, executor=executor, order=order,
+                cli=devin.VERSION, model=devin.MODEL)
+    if explore:
+        allowed = {"startup", "navigate", "tabs", "windows", "sidebar"}
+        require(2 <= len(explore) <= 4 and len(set(explore)) == len(explore)
+                and explore[0] == "startup" and set(explore) <= allowed, "Invalid exploratory actions")
+        targets = [t for t in plan["candidates"] if set(explore) <= {
+            s for c in items if c["automation"] == "auto" and t in c["targets"] for s in c["steps"]
+        }]
+        require(targets, "Exploration exceeded audited scope")
+        plan["exploration"] = dict(key="explore.interaction", required=False, automation="auto",
+                                   fixture="fresh", steps=explore, targets=targets,
+                                   expect={k: True for s in explore for k in cases.OPERATIONS[s]})
+    check_plan(plan, digest(plan), plan["run"], plan["attempt"])
+    return plan
+
+
+def recheck(plan):
+    if plan["mode"] == "pr":
+        current = pr_build.resolve(plan["pr"], plan["source_run"])
+        require(current == plan["candidates"] and
+                devin.verify_review(plan["pr"], plan["head"]) == plan["audit"]["review_id"],
+                "The PR candidate or review changed")
+        pr = github_api(f"pulls/{plan['pr']}")
+        require(pr["state"] == "open" and pr["head"]["sha"] == plan["head"]
+                and pr["base"]["sha"] == plan["base"], "PR head or base changed")
+    else:
+        stable.verify_artifacts(plan["bundle"], plan["head"], plan["run"], plan["attempt"], plan["candidates"])
+        require(stable.previous() == {k: c["previous"] for k, c in plan["candidates"].items()},
+                "Previous Stable changed")
+
+
+def finalize(plan):
+    roots, receipts = fetch_results(plan, WORK / "results")
+    ids = [int(v) for v in os.environ.get("QA_MAINTAINERS", "").split(",") if v.isdigit()]
+    comments = []
+    needs_manual = any(
+        row["status"] in ("manual-required", "blocked") for path in roots.values()
+        for row in read_json(path / "results.json")
+    )
+    if needs_manual and ids:
+        # Allow an operator to supply proof during the same run, never across attempts.
+        for tick in range(21):
+            comments = github_api(f"commits/{plan['head']}/comments?per_page=100")
+            require(len(comments) < 100, "Incomplete manual confirmation listing")
+            try:
+                aggregate(plan, roots, comments, ids)
+                break
+            except ValueError as error:
+                if str(error) != "Missing or ambiguous maintainer confirmation" or tick == 20:
+                    raise
+                time.sleep(30)
+    summary = aggregate(plan, roots, comments, ids)
+    recheck(plan)
+    (ARTIFACT / "verdict.json").write_bytes(canonical(dict(
+        plan=digest(plan), receipts=receipts, verdict="pass", **summary,
+    )))
+    emit(verdict="pass")
+
+
+def main():
+    run, attempt = int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"])
+    ARTIFACT.mkdir(parents=True, exist_ok=True)
+    command = sys.argv[1]
+    if command == "prepare":
+        data = prepare(run, attempt, os.environ["GITHUB_SHA"], int(os.environ["SOURCE_RUN"] or 0),
+                       json.loads(os.environ["BUNDLE"] or "null"))
+        if data["mode"] == "exempt":
+            print(data["reason"])
+            (ARTIFACT / "exempt.json").write_bytes(canonical(data))
+        else:
+            (WORK / "input.json").write_bytes(canonical(data))
+        emit(mode=data["mode"])
+    elif command == "plan":
+        plan = instructions(read_json(WORK / "input.json", 2 * 1024**2))
+        (ARTIFACT / "plan.json").write_bytes(canonical(plan))
+        matrix = [{"target": t, "runner": RUNNERS[t]} for t in sorted(plan["candidates"])]
+        emit(plan_sha=digest(plan), matrix=canonical(matrix).decode())
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            print("## Frozen case bindings", file=summary)
+            for target in plan["candidates"]:
+                for item in plan["cases"]:
+                    if target in item["targets"] and item["required"]:
+                        print(f"- {target} {item['key']} `{digest(binding(plan, target, item))}`", file=summary)
+    elif command == "final":
+        plan = read_json(ARTIFACT / "plan.json")
+        check_plan(plan, os.environ["QA_PLAN_SHA"], run, attempt)
+        finalize(plan)
+    else:
+        raise ValueError("Unknown controller phase")
+
+
+if __name__ == "__main__":
+    main()

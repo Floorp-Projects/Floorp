@@ -7,6 +7,8 @@ import json
 import unittest
 from unittest.mock import patch
 
+import yaml
+
 import pr_build as build
 
 
@@ -23,7 +25,7 @@ class Candidates(unittest.TestCase):
             "id": 42, "run_attempt": 2, "path": build.WORKFLOW, "event": "pull_request",
             "status": "completed", "conclusion": "success", "repository": base["repo"],
             "head_repository": head["repo"], "head_sha": HEAD, "head_branch": "work",
-            "pull_requests": [copy.deepcopy(self.pr)],
+            "pull_requests": [copy.deepcopy(self.pr)], "run_started_at": "2026-12-08T17:00:00Z",
             "referenced_workflows": [
                 {"path": f"{build.REPOSITORY}/{build.PACKAGE}@{MERGE}", "sha": MERGE},
             ],
@@ -32,7 +34,7 @@ class Candidates(unittest.TestCase):
         self.artifacts = [
             {
                 "id": 100 + i, "name": f"noraneko-{platform}-installer-pr-42-2-unsigned",
-                "expired": False, "size_in_bytes": 999,
+                "expired": False, "size_in_bytes": 999, "created_at": "2026-12-08T17:10:00Z",
                 "digest": "sha256:" + str(i) * 64,
                 "workflow_run": {"id": 42, "repository_id": 1, "head_repository_id": 2,
                                  "head_branch": "work", "head_sha": HEAD},
@@ -106,7 +108,7 @@ class Candidates(unittest.TestCase):
     def test_rejects_missing_duplicate_and_previous_attempt_artifacts(self):
         self.reject(self.page, {"total_count": 4})
         self.reject(self.run, {"run_attempt": 3})
-        self.reject(self.artifacts[0], {"id": 101})
+        self.reject(self.artifacts[0], {"id": 101, "created_at": "2026-12-08T16:00:00Z"})
         self.artifacts.append(dict(self.artifacts[0], id=104))
         self.page["total_count"] = 4
         with self.assertRaises(ValueError):
@@ -122,3 +124,28 @@ class Candidates(unittest.TestCase):
         self.reject(self.lock["artifacts"][1], {"architecture": "aarch64", "buildId": "bad",
                                                 "version": ""})
         self.reject(self.lock, {"artifacts": self.lock["artifacts"] * 2})
+
+
+class Workflow(unittest.TestCase):
+    def test_unprivileged_pr_head_only(self):
+        workflow = yaml.load((build.ROOT / build.WORKFLOW).read_bytes(), Loader=yaml.BaseLoader)
+        self.assertEqual(workflow["on"], {"pull_request": {"branches": ["main"]}})
+        self.assertEqual(workflow["permissions"], {"contents": "read", "actions": "read"})
+        package = workflow["jobs"]["package"]
+        self.assertNotIn("secrets", package)
+        self.assertEqual(package["uses"], "./" + build.PACKAGE)
+        self.assertEqual(package["with"]["skip_signing"], "true")
+        self.assertEqual(package["with"]["pr_qa"], "true")
+        self.assertEqual(set(package["strategy"]["matrix"]["platform"]),
+                         {"Linux-x64", "Windows-x64", "macOS-x64"})
+        packaging = yaml.load((build.ROOT / build.PACKAGE).read_bytes(), Loader=yaml.BaseLoader)
+        self.assertEqual(packaging["on"]["workflow_call"]["inputs"]["pr_qa"]["default"], "false")
+        self.assertNotIn("pr_qa", packaging["on"]["workflow_dispatch"]["inputs"])
+        steps = {step.get("id"): step for step in packaging["jobs"]["main"]["steps"]}
+        provenance = steps["provenance"]["with"]["script"]
+        self.assertIn("floorpRef = context.payload.pull_request.head.sha", provenance)
+        self.assertIn('process.env.SKIP_SIGNING !== "true"', provenance)
+        self.assertIn("context.eventName !== \"pull_request\"", provenance)
+        self.assertIn("-pr-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-unsigned", steps["artifact-contract"]["run"])
+        for upload in ("upload-deb", "upload-mar", "publish-unsigned-binary", "publish-unsigned-installer"):
+            self.assertIn("!inputs.pr_qa", steps[upload]["if"])

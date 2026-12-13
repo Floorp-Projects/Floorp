@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: MPL-2.0
+// Static code from the controller checkout. No source or selector comes from a case.
+const [step, marker, done] = arguments;
+(async () => {
+  const win = window.wrappedJSObject;
+  const gb = win.gBrowser;
+  const prefs = Services.prefs;
+  const wait = async predicate => {
+    const deadline = Date.now() + 10000;
+    while (!predicate() && Date.now() < deadline) {
+      await new Promise(resolve => win.setTimeout(resolve, 50));
+    }
+    return !!predicate();
+  };
+  const selected = gb.selectedTab;
+  const homepage = marker.replace("about:robots", "about:blank");
+  switch (step) {
+    case "startup": {
+      await win.SessionStore.promiseInitialized;
+      await win.SessionStore.promiseAllWindowsRestored;
+      const ready = await wait(() =>
+        win.gBrowserInit.delayedStartupFinished && gb.selectedBrowser &&
+        win.document.getElementById("urlbar") &&
+        prefs.getStringPref("nora.startup.mode", "") === "production"
+      );
+      return { ready: ready && !prefs.getStringPref("nora.startup.error", "") &&
+        !prefs.getBoolPref("nora.dev.allow_http_loader", false) };
+    }
+    case "tabs": {
+      const count = gb.tabs.length;
+      win.BrowserCommands.openTab();
+      const opened = await wait(() => gb.tabs.length === count + 1 && gb.selectedTab !== selected);
+      if (opened) win.BrowserCommands.closeTabOrWindow();
+      return { tab_roundtrip: opened && await wait(() =>
+        gb.tabs.length === count && gb.selectedTab === selected
+      ) };
+    }
+    case "windows": {
+      const count = () => Array.from(Services.wm.getEnumerator("navigator:browser")).length;
+      const before = count();
+      const child = win.OpenBrowserWindow();
+      const opened = await wait(() =>
+        child.gBrowserInit?.delayedStartupFinished && child.gBrowser?.selectedBrowser &&
+        count() === before + 1
+      );
+      child.close();
+      return { window_roundtrip: opened && await wait(() =>
+        child.closed && count() === before && gb.selectedTab === selected
+      ) };
+    }
+    case "sidebar": {
+      const element = id => win.document.getElementById(id);
+      const rail = () => element("panel-sidebar-select-box");
+      const preserved = () => element("sidebar-container") && gb.selectedTab === selected;
+      prefs.setBoolPref("sidebar.verticalTabs", true);
+      const started = await wait(() => rail() && preserved());
+      prefs.setBoolPref("floorp.panelSidebar.enabled", false);
+      const removed = await wait(() => !rail() && preserved());
+      prefs.setBoolPref("floorp.panelSidebar.enabled", true);
+      const restored = await wait(() => rail() && element("panel-sidebar-box") && preserved());
+      return { sidebar_toggled: started && removed && restored };
+    }
+    case "prefs": {
+      const changed = prefs.getStringPref("browser.startup.homepage") !== homepage;
+      prefs.setStringPref("browser.startup.homepage", homepage);
+      prefs.setIntPref("browser.startup.page", 3);
+      gb.selectedTab = gb.addTrustedTab(marker);
+      return { pref_changed: changed && prefs.getStringPref("browser.startup.homepage") === homepage &&
+        await wait(() => gb.selectedBrowser.currentURI.spec === marker &&
+          !gb.selectedBrowser.webProgress.isLoadingDocument) };
+    }
+    case "restore": {
+      const matches = () => Array.from(gb.tabs).filter(tab => {
+        const state = JSON.parse(win.SessionStore.getTabState(tab));
+        return state.entries?.[(state.index || state.entries.length) - 1]?.url === marker;
+      });
+      return {
+        pref_saved: prefs.getIntPref("browser.startup.page") === 3 &&
+          prefs.getStringPref("browser.startup.homepage") === homepage,
+        session_restored: await wait(() => matches().length === 1 && !matches()[0].hidden),
+      };
+    }
+    default:
+      throw new Error("Unknown browser operation");
+  }
+})().then(done, () => done(null));

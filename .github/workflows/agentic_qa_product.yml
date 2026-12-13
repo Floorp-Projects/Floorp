@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Floorp QA product
+on:
+  workflow_call:
+    inputs:
+      kind:
+        required: true
+        type: string
+      plan_id:
+        type: string
+      plan_sha:
+        type: string
+      matrix:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  product:
+    name: ${{ inputs.kind }} / ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include: ${{ fromJSON(inputs.matrix) }}
+    env:
+      QA_TARGET: ${{ matrix.target }}
+      QA_KIND: ${{ inputs.kind }}
+      QA_PLAN_SHA: ${{ inputs.plan_sha }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.12'
+      - run: 'python -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - if: inputs.kind == 'gate'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ inputs.plan_id }}
+          merge-multiple: true
+          path: _dist/agentic-qa
+      - name: Fetch and verify pinned bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -B tools/agentic_qa/product.py fetch
+      - name: Exercise isolated Floorp profiles
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a python -B tools/agentic_qa/product.py run
+          else
+            python -B tools/agentic_qa/product.py run
+          fi
+      - name: Keep first-run evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ inputs.kind == 'gate' && 'qa-results' || inputs.kind }}-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}
+          path: _dist/agentic-qa/evidence
+          if-no-files-found: error
+          retention-days: 7

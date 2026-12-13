@@ -8,7 +8,7 @@ import re
 import struct
 import zlib
 
-from cases import COMMON, PR, STABLE, require
+from cases import COMMON, OPERATIONS, PR, STABLE, require
 
 RUNNERS = {
     "linux-x64": "ubuntu-24.04",
@@ -42,8 +42,8 @@ def positive(value):
 
 
 def check_plan(plan, expected, run, attempt):
-    require(digest(plan) == expected and plan["schema"] == 1, "Plan changed")
-    require((plan["run"], plan["attempt"]) == (run, attempt), "Stale QA attempt")
+    require(digest(plan) == expected and positive(plan["schema"]) and plan["schema"] == 1, "Plan changed")
+    require(positive(plan["run"]) and positive(plan["attempt"]) and (plan["run"], plan["attempt"]) == (run, attempt), "Stale QA attempt")
     mode = plan["mode"]
     require(mode in {"pr", "stable"}, "A trial cannot qualify a candidate")
     targets = PR if mode == "pr" else STABLE
@@ -112,8 +112,16 @@ def proof_file(root, name):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def batch(plan, target):
+    items = {c["key"]: c for c in plan["cases"]}
+    ordered = [items[k] for k in plan.get("order", items)]
+    if "exploration" in plan:
+        ordered.append(plan["exploration"])
+    return [item for item in ordered if target in item["targets"]]
+
+
 def record(plan, target, rows, root):
-    items = {case["key"]: case for case in plan["cases"] if target in case["targets"]}
+    items = {case["key"]: case for case in batch(plan, target)}
     for row in rows:
         item = items[row["key"]]
         row.update(binding(plan, target, item))
@@ -143,6 +151,32 @@ def check_proof(row, item, root, used):
         canonical(log[k]) == canonical(row[k])
         for k in ("key", "observed", "version", "build_id", "status", "duration_ms")
     ), "Action log is inconsistent")
+    require(set(log["evidence"]) == set(row["evidence"]), "Incorrect evidence index")
+    events = iter(log["events"])
+    build = row["candidate"]
+    abi = "aarch64" if row["target"].endswith("arm64") else "x86_64"
+
+    def boot(expected):
+        actual = next(events, {}).get("boot", {})
+        require(actual.get("abi") == abi and actual.get("version") == expected["version"]
+                and actual.get("build_id") == actual.get("platform_id") == expected["build_id"]
+                and actual.get("build_id2") and ("build_id2" not in expected
+                or expected["build_id2"] == actual["build_id2"]), "Wrong running build")
+        return actual["build_id2"]
+
+    first = boot(build["previous"] if "update" in item["steps"] else build)
+    boots = 1
+    for step in item["steps"]:
+        if step in ("restart", "update"):
+            require(canonical(next(events, None)) == b'{"exit":0}', "Missing clean shutdown")
+            if "prefs" in item["steps"][:item["steps"].index(step)]:
+                require(re.fullmatch("[0-9a-f]{64}", next(events, {}).get("session_sha256", "")),
+                        "Missing persisted session")
+            require((boot(build) != first) == (step == "update"), "Unexpected build transition")
+            boots += 1
+        expected = {"step": step, "observed": dict.fromkeys(OPERATIONS[step], True)}
+        require(canonical(next(events, None)) == canonical(expected), "Missing or failed operation")
+    require(pictures == boots and canonical(list(events)) == b'[{"exit":0}]', "Incomplete shutdown evidence")
 
 
 def manual_confirmation(plan, target, item, comments, maintainers):
@@ -171,7 +205,7 @@ def aggregate(plan, roots, comments=(), maintainers=()):
     require(set(roots) == set(plan["candidates"]), "Incomplete runner set")
     summary = {"results": [], "manual": [], "investigate": []}
     for target, root in roots.items():
-        todo = {case["key"]: case for case in plan["cases"] if target in case["targets"]}
+        todo = {case["key"]: case for case in batch(plan, target)}
         build = plan["candidates"][target]
         used = set()
         for row in read_json(root / "results.json"):
@@ -193,7 +227,9 @@ def aggregate(plan, roots, comments=(), maintainers=()):
             elif item["required"]:
                 require(status == "manual-required" and item["automation"] == "manual"
                         or status == "blocked" and row.get("reason") == "environment"
-                        and not row.get("observed"), "No manual override for ambiguous execution")
+                        and not row.get("observed") and all(
+                            not row.get(field) or row[field] == build[field] for field in ("version", "build_id")
+                        ), "No manual override for ambiguous execution")
                 summary["manual"].append(manual_confirmation(plan, target, item, comments, maintainers))
             else:
                 summary["investigate"].append([target, item["key"], status])

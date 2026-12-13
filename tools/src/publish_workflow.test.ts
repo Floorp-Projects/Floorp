@@ -177,14 +177,33 @@ Deno.test("shared packaging selects the channel and isolates validation-only run
     "validation_only:\n        type: boolean\n        default: false",
   );
   const publish = jobBlock(entry, "publish");
+  const qa = jobBlock(entry, "agentic-qa");
   const alpha = jobBlock(entry, "publish-alpha");
   assertStringIncludes(
     publish,
     "uses: ./.github/workflows/publish_release.yml",
   );
+  assertStringIncludes(qa, "uses: ./.github/workflows/agentic_qa.yml");
+  assertEquals(qa.includes("secrets:"), false);
+  assertEquals(qa.includes(": write"), false);
+  assertStringIncludes(qa, "needs: assemble-release-bundle");
   assertStringIncludes(
-    publish,
-    "if: ${{ inputs.validation_only != true && inputs.alpha != true }}",
+    qa,
+    "inputs.validation_only != true && inputs.alpha != true &&",
+  );
+  assertStringIncludes(
+    qa,
+    "vars.AGENTIC_QA_STABLE == 'shadow' || vars.AGENTIC_QA_STABLE == 'enforce'",
+  );
+  assertStringIncludes(publish, "needs: [assemble-release-bundle, agentic-qa]");
+  assertStringIncludes(
+    publish.replace(/\s+/g, " "),
+    "!cancelled() && inputs.validation_only != true && inputs.alpha != true && " +
+      "needs.assemble-release-bundle.result == 'success' && " +
+      "(vars.AGENTIC_QA_STABLE == '' || vars.AGENTIC_QA_STABLE == 'off' || " +
+      "vars.AGENTIC_QA_STABLE == 'shadow' || " +
+      "(vars.AGENTIC_QA_STABLE == 'enforce' && needs.agentic-qa.result == 'success' && " +
+      "needs.agentic-qa.outputs.verdict == 'pass')) }}",
   );
   assertStringIncludes(publish, "source_workflow_run_id: ${{ github.run_id }}");
   assertStringIncludes(publish, "publish_ppa: true");
@@ -193,8 +212,8 @@ Deno.test("shared packaging selects the channel and isolates validation-only run
     "if: ${{ inputs.validation_only != true && inputs.alpha == true }}",
   );
   assertStringIncludes(alpha, "uses: ./.github/workflows/publish_alpha.yml");
-  for (const job of [publish, alpha]) {
-    assertStringIncludes(job, "needs: assemble-release-bundle");
+  assertStringIncludes(alpha, "needs: assemble-release-bundle");
+  for (const job of [publish, alpha, qa]) {
     assertStringIncludes(
       job,
       "needs.assemble-release-bundle.outputs.artifact_id",

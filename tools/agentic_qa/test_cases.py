@@ -1,19 +1,31 @@
 # SPDX-License-Identifier: MPL-2.0
 
-from pathlib import Path
 import unittest
 
 import yaml
 
-from cases import COMMON, PR, STABLE, discover, validate_generated
+from cases import COMMON, PR, STABLE, discover, local, validate_generated
 
-ROOT = Path(__file__).resolve().parents[2]
 COMMON_FILE = "_qa/cases.yaml"
-FEATURE = "browser-features/chrome/common/panel-sidebar/_qa/cases.yaml"
-FILES = {path: (ROOT / path).read_text(encoding="utf-8") for path in (COMMON_FILE, FEATURE)}
-PATHS = {
-    item["spec"] for raw in FILES.values() for item in yaml.safe_load(raw)["items"]
-    if (ROOT / item["spec"]).is_file()
+FEATURE = "feature/_qa/cases.yaml"
+TRACKED = {item["key"]: item for item in local()}
+PATHS = {item["spec"] for item in TRACKED.values()}
+
+
+def sample(area, keys):
+    # Select examples by permanent ID even after file splits and moves.
+    entries = []
+    for key in keys:
+        entry = dict(TRACKED[key])
+        entry["id"] = entry.pop("key").split(".")[1]
+        entry.pop("source")
+        entries.append(entry)
+    return yaml.safe_dump({"area": area, "items": entries}, default_flow_style=True, width=65536)
+
+
+FILES = {
+    COMMON_FILE: sample("common", COMMON),
+    FEATURE: sample("panel-sidebar", ["panel-sidebar.vertical-tabs"]),
 }
 
 
@@ -47,7 +59,7 @@ class MatrixTest(unittest.TestCase):
                     FILES[FEATURE].replace("ready: true", "ready: false, ready: true"),
                     FILES[FEATURE].replace("true", "yes"),
                     FILES[FEATURE].replace("fresh", "!!str fresh"),
-                    FILES[FEATURE].replace("fresh", "&anchor fresh").replace("auto", "*anchor"),
+                    FILES[FEATURE].replace("fresh", "&anchor fresh").replace("automation: auto", "automation: *anchor"),
                     "a: " + "[" * 1000 + "]" * 1000, "x" * 65537):
             with self.subTest(raw=raw[:30]), self.assertRaises(ValueError):
                 discover({**FILES, FEATURE: raw}, PATHS)

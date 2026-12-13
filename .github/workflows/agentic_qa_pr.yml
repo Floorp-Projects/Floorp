@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: MPL-2.0
+name: PR Agentic QA
+on:
+  workflow_run:
+    workflows: [PR QA candidate]
+    types: [completed]
+
+permissions: {}
+concurrency:
+  group: qa-pr-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
+
+jobs:
+  qa:
+    if: >-
+      github.repository == 'Floorp-Projects/Floorp' &&
+      (vars.AGENTIC_QA_PR == 'shadow' || vars.AGENTIC_QA_PR == 'enforce')
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      statuses: read
+    uses: ./.github/workflows/agentic_qa.yml
+    with:
+      source_run: ${{ format('{0}', github.event.workflow_run.id) }}
+
+  status:
+    needs: qa
+    if: >-
+      always() && github.repository == 'Floorp-Projects/Floorp' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      (vars.AGENTIC_QA_PR == 'shadow' || vars.AGENTIC_QA_PR == 'enforce')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      statuses: write
+      pull-requests: read
+    steps:
+      # workflow_run itself is attached to main. Report only to the exact PR SHA.
+      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b
+        env:
+          VERIFIED: ${{ needs.qa.result == 'success' && (needs.qa.outputs.verdict == 'pass' || needs.qa.outputs.verdict == 'exempt') }}
+          VERDICT: ${{ needs.qa.outputs.verdict }}
+        with:
+          script: |
+            const source = context.payload.workflow_run;
+            if (source.event !== "pull_request" || source.pull_requests.length !== 1 ||
+                source.path !== ".github/workflows/pr_qa_candidate.yml") {
+              core.setFailed("Missing verified PR association");
+              return;
+            }
+            const number = source.pull_requests[0].number;
+            const {data: pr} = await github.rest.pulls.get({...context.repo, pull_number: number});
+            if (pr.state !== "open" || pr.head.sha !== source.head_sha || pr.base.ref !== "main" ||
+                pr.base.sha !== context.sha || pr.head.repo.id !== source.head_repository.id) {
+              core.setFailed("PR updated or closed");
+              return;
+            }
+            const ok = process.env.VERIFIED === "true" && source.conclusion === "success";
+            await github.rest.repos.createCommitStatus({
+              ...context.repo, sha: source.head_sha, context: "Floorp / Agentic QA",
+              state: ok ? "success" : "failure",
+              target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+              description: ok ? (process.env.VERDICT === "exempt" ? "Verified prose-only change" :
+                "All required observations verified") : "Blocked or failed. Inspect the QA run."
+            });
+            if (!ok) core.setFailed("No verified verdict");

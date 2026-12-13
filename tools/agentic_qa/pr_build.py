@@ -108,6 +108,7 @@ def _candidates(pr, run, page, lock):
         item = matches[0]
         if (item["expired"] is not False or not _positive(item["id"])
                 or not _positive(item["size_in_bytes"]) or item["size_in_bytes"] > 512 * 1024**2
+                or item["created_at"] < run["run_started_at"]
                 or not re.fullmatch("sha256:[a-f0-9]{64}", item["digest"])
                 or any(item["workflow_run"][key] != value for key, value in expected.items())):
             raise ValueError(f"Invalid artifact provenance for {target}")

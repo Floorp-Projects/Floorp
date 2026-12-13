@@ -1,0 +1,291 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Product runner. Install one immutable package and use one isolated profile per case."""
+
+import base64
+from contextlib import contextmanager
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import importlib.util
+import json
+import os
+from pathlib import Path
+import platform
+import plistlib
+import re
+import secrets
+import subprocess
+import tarfile
+import tempfile
+import threading
+import time
+
+
+HERE = Path(__file__).resolve().parent
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, HERE.parent / path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+native = _load("native", "app-shim/test-runtime.py")
+session = _load("session", "workspace-restart-development/session.py")
+ACTIONS = (HERE / "actions.js.txt").read_text(encoding="utf-8")
+
+
+class Regression(Exception):
+    """An operation on a verified product failed its observable contract."""
+
+
+def _env():
+    # Never inherit controller credentials, runner file commands or a loader override.
+    allowed = {
+        "HOME", "PATH", "LANG", "DISPLAY", "XAUTHORITY", "MOZ_HEADLESS",
+        "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "WINDIR",
+        "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "COMSPEC", "PATHEXT",
+        "TEMP", "TMP", "TMPDIR", "USER", "USERNAME", "XDG_RUNTIME_DIR",
+    }
+    return {k: v for k, v in os.environ.items() if k.upper() in allowed}
+
+
+def _target():
+    os_name = {"Darwin": "macos", "Windows": "windows", "Linux": "linux"}[platform.system()]
+    arch = {"x86_64": "x64", "amd64": "x64", "arm64": "arm64", "aarch64": "arm64"}
+    return os_name + "-" + arch[platform.machine().lower()]
+
+
+def _install(package, root, expected):
+    package = package.resolve(strict=True)
+    if "sha256" in expected:
+        with package.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest != expected["sha256"].removeprefix("sha256:"):
+            raise ValueError("Different package")
+    root.mkdir()
+
+    def run(args):
+        subprocess.run(args, check=True, timeout=120, env=_env(), cwd=root,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+
+    if platform.system() == "Linux":
+        with tarfile.open(package, "r:xz") as archive:
+            archive.extractall(root, filter="data")
+        binary, = [p for p in root.rglob("floorp") if p.is_file() and not p.is_symlink()]
+    elif platform.system() == "Darwin":
+        mount = root / "mount"
+        mount.mkdir()
+        app = root / "Floorp.app"
+        run(["hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, package])
+        try:
+            run(["ditto", mount / "Floorp.app", app])
+        finally:
+            run(["hdiutil", "detach", mount])
+        info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+        binary = app / "Contents/MacOS" / info["CFBundleExecutable"]
+    else:
+        # The SFX passes switches to NSIS, which expects quotes around the value only.
+        install = root / "app"
+        run(f'"{package}" -y /S /InstallDirectoryPath="{install}" /DesktopShortcut=false '
+            '/DesktopLauncher=false /StartMenuShortcut=false /PrivateBrowsingShortcut=false '
+            '/TaskbarShortcut=false /MaintenanceService=false /RegisterDefaultAgent=false')
+        binary = install / "floorp.exe"
+    binary = binary.resolve(strict=True)
+    if not binary.is_relative_to(root):
+        raise ValueError("Unexpected executable")
+    version = subprocess.check_output([binary, "--full-version"], cwd=binary.parent, timeout=30,
+                                      stderr=subprocess.DEVNULL, env=_env(), text=True)
+    if version.split()[-3:] != [expected["version"], expected["build_id"], expected["build_id"]]:
+        raise ValueError("Native version mismatch")
+    return binary
+
+
+@contextmanager
+def _browser(binary, profile, port, expected, events):
+    with open(os.devnull, "wb") as log:
+        host = native.HostProcess(binary, binary, profile, profile.parent, log, env=_env())
+    client = None
+    try:
+        def connect():
+            if host.poll() is not None:
+                raise Regression("early-exit")
+            try:
+                return native.Marionette(port, max_frame=8 * 1024 * 1024)
+            except ConnectionRefusedError:
+                return None
+
+        client = native.wait_for("product startup", connect, 60)
+        host.verify_session(client.session)
+        client.context("chrome")
+        identity = client.script("""
+            const {NoranekoConstants:N} = ChromeUtils.importESModule(
+              "resource://noraneko/modules/NoranekoConstants.sys.mjs");
+            const app = Services.appinfo;
+            return {version: app.version, build_id: app.appBuildID, platform_id: app.platformBuildID,
+              floorp_version: N.version2, build_id2: N.buildID2, abi: app.XPCOMABI.split("-")[0]};
+        """)
+        abi = {"x64": "x86_64", "arm64": "aarch64"}[_target().split("-")[1]]
+        if (identity["version"] != expected["version"] or identity["abi"] != abi
+                or identity["build_id"] != expected["build_id"] or identity["platform_id"] != expected["build_id"]
+                or not re.fullmatch(r"[0-9.]+", identity["floorp_version"])
+                or not re.fullmatch(r"[0-9a-f-]{36}", identity["build_id2"])
+                or ("build_id2" in expected and identity["build_id2"] != expected["build_id2"])):
+            raise ValueError("Unexpected running product")
+        events.append({"boot": identity})
+        yield client, identity
+        client.script("window.setTimeout(() => Services.startup.quit(Ci.nsIAppStartup.eAttemptQuit), 300);")
+        host.wait(timeout=30)
+        if host.returncode != 0:
+            raise Regression("unclean-exit")
+        events.append({"exit": host.returncode})
+    finally:
+        try:
+            if client:
+                client.socket.close()
+        finally:
+            host.close()
+
+
+def _navigate(client):
+    """Exercise a real link with WebDriver and confirm the independent HTTP receipt."""
+    visited = []
+    nonce = secrets.token_hex(12)
+
+    class Page(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path in ("/" + nonce, "/next-" + nonce):
+                visited.append(self.path)
+            body = (f'<!DOCTYPE html><title>Floorp navigation</title><a href="/next-{nonce}">'
+                    'Open next page</a>').encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Page) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}"
+            client.context("content")
+            client.navigate(base + "/" + nonce)
+            link = client.command("WebDriver:FindElement", {"using": "css selector", "value": "a"})["value"]
+            client.command("WebDriver:ElementClick", {"id": link["element-6066-11e4-a52e-4f735466cecf"]})
+            actual = client.command("WebDriver:GetCurrentURL")["value"]
+            return {"loaded": actual == base + "/next-" + nonce and visited == ["/" + nonce, "/next-" + nonce]}
+        finally:
+            server.shutdown()
+            worker.join()
+            client.context("chrome")
+
+
+def _act(client, step, marker):
+    if step == "navigate":
+        return _navigate(client)
+    outcome = client.command("WebDriver:ExecuteAsyncScript", {"script": ACTIONS, "args": [step, marker]})["value"]
+    if not isinstance(outcome, dict) or not outcome or any(type(v) is not bool for v in outcome.values()):
+        raise Regression("operation-error")
+    return outcome
+
+
+def _case(index, case, candidate, binary, previous, output):
+    start = time.monotonic()
+    events, observed, evidence = [], {}, []
+    row = {"key": case["key"], "status": "blocked", "observed": observed,
+           "version": "", "build_id": "", "evidence": evidence}
+    steps = case["steps"]
+    marker = "about:robots#agentic-" + secrets.token_hex(12)
+    with tempfile.TemporaryDirectory() as directory:
+        profile = Path(directory).resolve()
+        port = native.unused_port()
+        prefs = {"marionette.port": port, "browser.shell.checkDefaultBrowser": False,
+                 "browser.warnOnQuit": False, "browser.tabs.warnOnClose": False,
+                 "app.update.auto": False, "datareporting.policy.dataSubmissionEnabled": False}
+        (profile / "user.js").write_text("".join(
+            f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()
+        ), encoding="utf-8")
+        try:
+            upgrading = case["fixture"] == "previous-stable"
+            if not steps or steps[0] != "startup" or upgrading != ("update" in steps):
+                raise ValueError("Invalid fixture")
+            if platform.system() == "Linux" and not (os.environ.get("DISPLAY") or os.environ.get("MOZ_HEADLESS")):
+                # A known unavailable display, before any product observation,
+                # is eligible for independent, same-candidate manual verification.
+                row["reason"] = "environment"
+                raise OSError("No display")
+            offset = 0
+            while offset < len(steps):
+                old = offset == 0 and upgrading
+                expected = candidate["previous"] if old else candidate
+                with _browser(previous if old else binary, profile, port, expected, events) as (client, identity):
+                    if not old:
+                        row.update(version=identity["version"], build_id=identity["build_id"])
+                    ready = _act(client, "startup", marker)
+                    if not ready.get("ready"):
+                        raise Regression("startup")
+                    while offset < len(steps):
+                        step = steps[offset]
+                        events.append({"step": step})
+                        if step == "startup":
+                            values = ready
+                        elif step == "restart":
+                            values = {"clean_restart": True}
+                        elif step == "update":
+                            values = {"updated": events[0]["boot"]["build_id2"] != identity["build_id2"]}
+                        else:
+                            values = _act(client, step, marker)
+                        observed.update(values)
+                        events[-1]["observed"] = values
+                        offset += 1
+                        if not all(values.values()) or offset == len(steps) or steps[offset] in ("restart", "update"):
+                            break
+                    name = f"{index}-{offset}.png"
+                    screen = client.command("WebDriver:TakeScreenshot", {"full": False})["value"]
+                    png = base64.b64decode(screen, validate=True)
+                    if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+                        raise ValueError("Missing screen")
+                    with (output / name).open("xb") as target:
+                        target.write(png)
+                    evidence.append(name)
+                if not all(observed.values()):
+                    raise Regression("unexpected-observation")
+                if offset < len(steps) and "prefs" in steps[:offset]:
+                    saved = profile / "sessionstore.jsonlz4"
+                    if saved.stat().st_size > session.LIMIT:
+                        raise ValueError("Session exceeds limit")
+                    data = saved.read_bytes()
+                    entries = session.saved_tabs(session.decode(data))
+                    if sum(any(e.get("url") == marker for e in t["entries"]) for t in entries) != 1:
+                        raise Regression("missing-saved-tab")
+                    events.append({"session_sha256": hashlib.sha256(data).hexdigest()})
+            row["status"] = "pass" if observed == case["expect"] else "fail"
+        except Regression as exc:
+            events.append({"failure": str(exc)})
+            row["status"] = "fail"
+        except Exception as exc:
+            # A transport, test setup or identity error is not product acceptance.
+            # Never emit browser-supplied exception text, page content or profile data.
+            events.append({"blocked": type(exc).__name__})
+    row["duration_ms"] = max(1, round((time.monotonic() - start) * 1000))
+    name = f"{index}.json"
+    evidence.append(name)
+    with (output / name).open("x", encoding="utf-8") as log:
+        json.dump({**row, "steps": steps, "events": events}, log, sort_keys=True)
+    return row
+
+
+def execute(package: Path, previous: Path | None, candidate: dict, cases: list[dict], output: Path) -> list[dict]:
+    """Run audited actions once. The caller checks immutable artifact provenance."""
+    if _target() != candidate["target"]:
+        raise ValueError("Wrong runner")
+    output.mkdir(exist_ok=True, parents=True)
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        binary = _install(package, root / "candidate", candidate)
+        prior = _install(previous, root / "previous", candidate["previous"]) if previous else None
+        return [_case(i, case, candidate, binary, prior, output) for i, case in enumerate(cases)]

@@ -2,7 +2,8 @@
 """Closed schema for versioned Floorp QA matrices and Stable case additions."""
 
 import re
-from pathlib import PurePosixPath
+import subprocess
+from pathlib import Path, PurePosixPath
 
 import yaml
 
@@ -184,3 +185,29 @@ def validate_generated(items: list[dict], paths: set[str]) -> list[dict]:
                 "Invalid Stable addition")
         keys.add(key)
     return sorted(items, key=lambda item: item["key"])
+
+
+def local() -> list[dict]:
+    """Validate tracked matrices from a trusted checkout, without traversing other directories."""
+    root = Path(__file__).resolve().parents[2]
+    listing = subprocess.check_output(["git", "ls-files", "--stage", "-z"], cwd=root)
+    paths, files = set(), {}
+    for record in listing.decode().split("\0"):
+        if not record:
+            continue
+        meta, name = record.split("\t", 1)
+        mode, _, stage = meta.split()
+        regular = mode in ("100644", "100755") and stage == "0"
+        if regular:
+            paths.add(name)
+        if "_qa" in name.split("/"):
+            path = root / name
+            require(regular and path.resolve(strict=True) == path and path.stat().st_size <= 65536,
+                    "Expected a tracked regular matrix")
+            files[name] = path.read_text(encoding="utf-8")
+    return discover(files, paths)
+
+
+if __name__ == "__main__":
+    items = local()
+    print(f"Validated {len(items)} tracked cases.")

@@ -31,3 +31,43 @@ jobs:
       platform: ${{ matrix.platform }}
       pr_qa: true
       skip_signing: true
+
+  # Trial output is never accepted as audited QA, even if every check passed.
+  release-trial:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.title, '[QA trial]')
+    uses: ./.github/workflows/agentic_qa_product.yml
+    with:
+      kind: release-trial
+      matrix: >-
+        [{"target":"linux-x64","runner":"ubuntu-24.04"},
+         {"target":"linux-arm64","runner":"ubuntu-24.04-arm"},
+         {"target":"windows-x64","runner":"windows-2025"},
+         {"target":"macos-arm64","runner":"macos-15"},
+         {"target":"macos-x64","runner":"macos-15-intel"}]
+
+  pr-trial:
+    needs: package
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.title, '[QA trial]')
+    uses: ./.github/workflows/agentic_qa_product.yml
+    with:
+      kind: pr-trial
+      matrix: >-
+        [{"target":"linux-x64","runner":"ubuntu-24.04"},
+         {"target":"windows-x64","runner":"windows-2025"},
+         {"target":"macos-arm64","runner":"macos-15"}]
+
+  contracts:
+    name: QA contract tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
+      - run: python3 -B tools/agentic_qa/cases.py
+      - run: python3 -B -m unittest discover -s tools/agentic_qa -v
