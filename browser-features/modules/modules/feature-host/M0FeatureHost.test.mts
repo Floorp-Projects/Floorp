@@ -15,6 +15,7 @@ import type { M0Lifecycle } from "./M0ModuleHost.sys.mts";
 type FeatureHostModule = typeof import("./FeatureHost.sys.mts");
 const {
   M0FeatureHost,
+  createFeatureHostForTests,
   createM0FeatureHostForTests,
   hasUnfinishedM0FinalizationForTests,
   isEligibleM0MainWindowForTests,
@@ -2361,6 +2362,156 @@ async function testDurableWriteObserverIsolation(): Promise<void> {
   }
 }
 
+// UV-09. Exercise the actual pinned catalog, window registry and schema-2
+// journal. Capture durable writes, never manufacture a successful publication.
+export async function testCommittedWindowPolicyPublication(): Promise<void> {
+  const { FINDBAR_PLACEMENT_DEFINITION: definition, observeFindbarPlacement } =
+    ChromeUtils.importESModule(
+      "resource://noraneko/modules/feature-host/FindbarPlacement.sys.mjs",
+    ) as typeof import("./FindbarPlacement.sys.mts");
+  const win = BrowserWindowTracker.getTopWindow({ private: false }) as
+    | Window
+    | null;
+  assert(win && !win.closed, "normal browser window available");
+  const options = { onlyWindowsForTests: [win] };
+  const values: (string | null)[] = [];
+  const release = observeFindbarPlacement(win, (value) => values.push(value));
+  const txId = "uv09-update";
+  let first: M0TestHostHandle | null = null;
+  let reopened: M0TestHostHandle | null = null;
+  try {
+    first = await createFeatureHostForTests(
+      definition,
+      true,
+      undefined,
+      false,
+      options,
+    );
+    assertEquals(values.at(-1), "top", "v1 is live before the update");
+    const revision = first.host.diagnostics.stateRevision;
+    const result = await first.host.update(txId, revision, "v2");
+    assertEquals(result.status, "succeeded", "control update succeeds");
+    const committed = first.committedPendingPublishRecordForTests();
+    assert(committed !== null, "captured the actual commit");
+    const { root } = first;
+    const path = PathUtils.join(root, "state.json");
+    await first.shutdownForRestartForTests();
+    assertEquals(values.at(-1), null, "old registration released");
+
+    const writes: Readonly<JsonRecord>[] = [];
+    const reopen = async (snapshot: JsonRecord) => {
+      await reopened?.shutdownForRestartForTests();
+      reopened = null;
+      await seedRecord(root, snapshot);
+      values.length = 0;
+      writes.length = 0;
+      reopened = await createFeatureHostForTests(definition, true, root, true, {
+        ...options,
+        afterDurableWriteForTests(record) {
+          writes.push(record);
+          return Promise.resolve();
+        },
+      });
+      return reopened.host;
+    };
+    const host = await reopen(committed);
+    assertEquals(
+      host.diagnostics.selectedVersion,
+      "v2",
+      "keeps committed code",
+    );
+    assertEquals(host.diagnostics.rollbackVersion, "v1", "keeps eligible LKG");
+    assertEquals(host.diagnostics.pending, null, "publication finalized");
+    assertEquals(host.diagnostics.attempt, null, "attempt finalized");
+    assertEquals(host.diagnostics.lastOutcome?.txId, txId, "same transaction");
+    const replay = await host.update(txId, revision, "v2");
+    assertEquals(replay.status, "succeeded", "lost response is replayable");
+    assertEquals(host.evaluationCountForTests, 1, "one fresh generation");
+    assertEquals(
+      JSON.stringify(values),
+      '["browser-default"]',
+      "one publication",
+    );
+    const interrupted = writes.filter((record) => record.pending !== null);
+    assert(interrupted.length > 0, "retry is durably fenced");
+    assertEquals(
+      writes.length,
+      interrupted.length + 1,
+      "no second open commit",
+    );
+    const disabled = await host.disable(
+      "uv09-disable",
+      host.diagnostics.stateRevision,
+    );
+    assertEquals(disabled.status, "succeeded", "disable remains available");
+    assertEquals(
+      JSON.stringify(values),
+      '["browser-default",null]',
+      "one removal",
+    );
+
+    for (const snapshot of interrupted) {
+      const stopped = await reopen(snapshot);
+      assertEquals(stopped.evaluationCountForTests, 0, "no repeated retry");
+      assertEquals(
+        stopped.recoveryStatus,
+        "quarantined",
+        "interrupted retry stops",
+      );
+      assertEquals(values.length, 0, "no transient window effects");
+    }
+    const off = await reopen({ ...committed, desiredEnabled: false });
+    assertEquals(off.evaluationCountForTests, 0, "disabled intent wins");
+    assertEquals(values.length, 0, "no publication while disabled");
+
+    const inconsistent = {
+      ...committed,
+      lastOutcome: {
+        ...committed.lastOutcome as JsonRecord,
+        selectedVersion: "v1",
+      },
+    };
+    const evaluations = m0PayloadEvaluationsForTests();
+    let rejected = false;
+    try {
+      await reopen(inconsistent);
+    } catch (error) {
+      rejected = errorMessage(error) === "invalid M0 state record";
+    }
+    assert(rejected, "contradictory selection is rejected");
+    assertEquals(m0PayloadEvaluationsForTests(), evaluations, "no evaluation");
+    assertEquals(writes.length, 0, "invalid journal is not rewritten");
+    assertEquals(
+      JSON.stringify(await IOUtils.readJSON(path)),
+      JSON.stringify(inconsistent),
+      "original journal preserved",
+    );
+
+    const cache = PathUtils.join(
+      root,
+      "packages",
+      definition.fixtures.v2.digest + ".js",
+    );
+    await IOUtils.writeUTF8(cache, "corrupt");
+    const fallback = await reopen(committed);
+    assertEquals(
+      fallback.diagnostics.selectedVersion,
+      "v1",
+      "verified fallback",
+    );
+    assertEquals(
+      fallback.diagnostics.lastOutcome?.status,
+      "failed_restored",
+      "update not reported as successful",
+    );
+    assertEquals(fallback.evaluationCountForTests, 1, "only LKG evaluated");
+    assertEquals(JSON.stringify(values), '["top"]', "only LKG published");
+  } finally {
+    release();
+    await finishTestHosts(first, reopened);
+  }
+}
+
 async function testCommittedFallbackResumesAcrossInterruptions(): Promise<
   void
 > {
@@ -3719,6 +3870,11 @@ export async function runAllTests(): Promise<void> {
     {
       name: "committed fallback resumes after repeated pre-mark interruption",
       fn: testCommittedFallbackResumesAcrossInterruptions,
+    },
+    {
+      name:
+        "committed pinned policy publishes once or stops after interruption",
+      fn: testCommittedWindowPolicyPublication,
     },
     {
       name: "pinned host runtime and capability preflight",

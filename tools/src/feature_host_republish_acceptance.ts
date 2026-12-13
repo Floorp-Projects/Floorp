@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: MPL-2.0
+
+// UV-09, Linux test build. deno run -A tools/src/feature_host_republish_acceptance.ts
+// Use an explicit test host in a new profile, never the startup host's journal.
+import { assert, assertEquals } from "@std/assert";
+import { encodeHex } from "@std/encoding/hex";
+import { join } from "@std/path";
+import { PROJECT_ROOT } from "./defines.ts";
+import {
+  assertProcessRecoveryPlatform,
+  buildTrace,
+  killBrowser,
+  launchBrowser,
+  recordTrace,
+  reservePort,
+  writePrivateProfile,
+} from "./hotfix_process_recovery.ts";
+
+// Stop inside the post-write hook. The driver verifies the durable state
+// independently and kills the owned process tree without releasing the hook.
+const observe = `
+const { boot, launchId, nonce, pid, profile, root, buildID2, v1, v2 } = arguments[0];
+const finish = arguments[arguments.length - 1];
+const checks = [];
+function check(ok, label) {
+  if (!ok) throw new Error(label);
+  checks.push(label);
+}
+(async () => {
+  check(Services.appinfo.processID === pid &&
+    Services.dirsvc.get("ProfD", Components.interfaces.nsIFile).path === profile, "owned profile and PID");
+  const prefs = Services.prefs;
+  check(prefs.getStringPref("nora.startup.mode") === "test" &&
+    !prefs.getBoolPref("nora.dev.allow_http_loader") &&
+    !prefs.getBoolPref("nora.dev.findbar_placement_feature", false), "no automatic Findbar host or HTTP loader");
+  const base = "resource://noraneko/modules/";
+  const { NoranekoConstants } = ChromeUtils.importESModule(base + "NoranekoConstants.sys.mjs");
+  check(NoranekoConstants.buildID2 === buildID2, "current module build");
+  const win = Services.wm.getMostRecentWindow("navigator:browser");
+  await (win.delayedStartupPromise ?? win.gBrowserInit.delayedStartupPromise);
+  const { PrivateBrowsingUtils } = ChromeUtils.importESModule("resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
+  check(win.gBrowserInit.delayedStartupFinished && !PrivateBrowsingUtils.isWindowPrivate(win), "normal window ready");
+  const { FINDBAR_PLACEMENT_DEFINITION: definition, observeFindbarPlacement } =
+    ChromeUtils.importESModule(base + "feature-host/FindbarPlacement.sys.mjs");
+  const { createFeatureHostForTests, m0PayloadEvaluationsForTests } =
+    ChromeUtils.importESModule(base + "feature-host/FeatureHost.sys.mjs");
+  check(definition.fixtures.v1.digest === v1 && definition.fixtures.v2.digest === v2, "catalog matches source bytes");
+  const txId = "uv09-update";
+  const values = [];
+  observeFindbarPlacement(win, value => values.push(value));
+  const observed = (...expected) => JSON.stringify(values) === JSON.stringify(expected);
+  const start = m0PayloadEvaluationsForTests();
+  const evaluations = () => m0PayloadEvaluationsForTests() - start;
+  const result = snapshot => ({
+    nonce, launchId, checks, snapshot, values, evaluations: evaluations(), runtime: Services.appinfo.version,
+  });
+  const commit = boot === "commit";
+  const interrupt = boot === "interrupt";
+  let writes = 0;
+  const { host } = await createFeatureHostForTests(definition, true, root, !commit, {
+    onlyWindowsForTests: [win],
+    async afterDurableWriteForTests(snapshot) {
+      writes++;
+      const outcome = snapshot.lastOutcome;
+      if (outcome?.txId !== txId || outcome.status !== "committed_pending_publish") return;
+      if ((commit && snapshot.pending === null) ||
+          (interrupt && snapshot.pending?.phase === "CANDIDATE_READY")) {
+        finish(result(snapshot));
+        await new Promise(() => {});
+      }
+    },
+  });
+  const initial = host.diagnostics;
+  if (commit) {
+    check(initial.selectedVersion === "v1" && initial.selectedDigest === v1 &&
+      initial.selectedHealth === "verified" && observed(null, "top"), "v1 active before update");
+    await host.update(txId, initial.stateRevision, "v2");
+    throw new Error("missed committed_pending_publish");
+  }
+  if (interrupt) throw new Error("missed fenced republication");
+  if (boot === "publish") {
+    const outcome = initial.lastOutcome;
+    check(host.recoveryStatus === "active" && initial.desiredEnabled && !initial.blockedReason &&
+      initial.selectedVersion === "v2" && initial.selectedDigest === v2 &&
+      initial.rollbackVersion === "v1" && initial.rollbackDigest === v1 &&
+      initial.pending === null && initial.attempt === null &&
+      outcome.txId === txId && outcome.status === "succeeded", "committed selection finalized");
+    check(observed(null, "browser-default") && host.windowIdsForTests.length === 1 &&
+      host.evaluationCountForTests === 1, "one new generation and one publication");
+    const beforeReplay = writes;
+    const replay = await host.update(txId, outcome.request.expectedRevision, "v2");
+    check(replay.status === "succeeded" && replay.selectedVersion === "v2" &&
+      writes === beforeReplay && observed(null, "browser-default") && evaluations() === 1,
+      "duplicate request returns success without a write, evaluation or registration");
+    const disabled = await host.disable("uv09-disable", initial.stateRevision);
+    check(disabled.status === "succeeded" && host.recoveryStatus === "disabled" &&
+      observed(null, "browser-default", null) && host.windowIdsForTests.length === 0 &&
+      host.runningScopeDiagnosticsForTests.resources === 0, "one removal and no active owner");
+    return { ...result(host.diagnostics), published: initial };
+  }
+  check(host.evaluationCountForTests === 0 && observed(null) &&
+    !host.runningLifecycleForTests && host.windowIdsForTests.length === 0, "no evaluation or transient registration");
+  if (boot === "disabled") {
+    check(host.recoveryStatus === "disabled" && writes === 0, "disabled intent survives restart");
+  } else {
+    check(host.recoveryStatus === "quarantined" && writes === (boot === "quarantine" ? 1 : 0),
+      "interrupted retry quarantined once");
+  }
+  return result(initial);
+})().then(finish, error => finish({ nonce, launchId, checks, error: String(error) }));
+`;
+
+async function fixtureDigest(version: string) {
+  const path = join(
+    PROJECT_ROOT,
+    "browser-features",
+    "packages",
+    "findbar-placement",
+    version + ".js.txt",
+  );
+  return encodeHex(
+    await crypto.subtle.digest("SHA-256", await Deno.readFile(path)),
+  );
+}
+
+async function run() {
+  assertProcessRecoveryPlatform(Deno.build.os);
+  const nonce = crypto.randomUUID();
+  const dir = join(PROJECT_ROOT, "_dist", "feature-republish-" + nonce);
+  await Deno.mkdir(dir, { mode: 0o700 });
+  const port = reservePort();
+  let server = reservePort();
+  while (server === port) server = reservePort();
+  const trace = await buildTrace(nonce, port, server);
+  const path = join(dir, "trace.json");
+  console.log(path);
+  let launchId = 0;
+  try {
+    const buildID2 =
+      (await Deno.readTextFile(join(PROJECT_ROOT, "_dist", "buildid2"))).trim();
+    assert(buildID2);
+    const [v1, v2] = await Promise.all([
+      fixtureDigest("v1"),
+      fixtureDigest("v2"),
+    ]);
+    for (
+      const sequence of [
+        ["commit", "publish", "disabled"],
+        ["commit", "interrupt", "quarantine", "blocked"],
+      ]
+    ) {
+      const profile = join(dir, "profile-" + sequence[1]);
+      await writePrivateProfile(profile, port, server);
+      const root = join(
+        profile,
+        "floorp-hotfix-m0-tests",
+        "feature-" + crypto.randomUUID(),
+      );
+      const journal = join(root, "state.json");
+      let previous: Uint8Array | undefined;
+      let request: unknown;
+      for (const boot of sequence) {
+        const launch = await launchBrowser(
+          profile,
+          port,
+          ++launchId,
+          dir,
+          trace.runtimeExpectedBuildId,
+        );
+        const pid = launch.root.pid;
+        trace.runtimeBuildId = launch.buildId;
+        const scenario: Record<string, unknown> = {
+          boot,
+          launchId,
+          pid,
+          buildID2,
+          environment: Deno.build.target,
+          mode: "test",
+        };
+        trace.scenarios.push(scenario);
+        let before: Uint8Array;
+        try {
+          await launch.client.send("WebDriver:SetTimeouts", { script: 45000 });
+          const { value } = await launch.client.sendWithTimeout(
+            "WebDriver:ExecuteAsyncScript",
+            {
+              script: observe,
+              args: [{
+                boot,
+                launchId,
+                nonce,
+                pid,
+                profile,
+                root,
+                buildID2,
+                v1,
+                v2,
+              }],
+            },
+            50000,
+          );
+          Object.assign(scenario, value);
+          assertEquals(value.nonce, nonce);
+          assertEquals(value.launchId, launchId);
+          assert(!value.error, boot + " " + value.error);
+          assert(value.checks.length > 0);
+          for (const id of value.checks) {
+            trace.assertions.push({ id, detail: boot, passed: true });
+          }
+          assertEquals(await Deno.realPath(journal), journal);
+          before = await Deno.readFile(journal);
+          const state = JSON.parse(new TextDecoder().decode(before));
+          assertEquals(state, value.snapshot);
+          assertEquals(state.schemaVersion, 2);
+          assertEquals(state.featureId, "findbar-placement");
+          assertEquals(state.selectedVersion, "v2");
+          assertEquals(state.selectedDigest, v2);
+          assertEquals(state.selectedHealth, "verified");
+          assertEquals(
+            state.selectedHealthBuild.runtimeBuildId,
+            launch.buildId,
+          );
+          assertEquals(state.rollbackVersion, "v1");
+          assertEquals(state.rollbackDigest, v1);
+          const outcome = state.lastOutcome;
+          if (boot === "commit") {
+            request = outcome.request;
+            assertEquals(outcome.request.op, "update");
+            assertEquals(outcome.request.target, "v2");
+          }
+          if (boot === "publish" || boot === "disabled") {
+            assertEquals(state.desiredEnabled, false);
+            assertEquals(outcome.txId, "uv09-disable");
+            assertEquals(outcome.status, "succeeded");
+            assertEquals(state.attempt, null);
+            if (boot === "publish") {
+              assertEquals(value.published.lastOutcome.request, request);
+            }
+          } else {
+            assertEquals(state.desiredEnabled, true);
+            assertEquals(outcome.txId, "uv09-update");
+            assertEquals(outcome.request, request);
+            assertEquals(state.attempt.attemptedDigests, [v2]);
+            assertEquals(state.attempt.rejectedDigests, []);
+            if (boot === "commit" || boot === "interrupt") {
+              assertEquals(outcome.status, "committed_pending_publish");
+              assertEquals(
+                value.values,
+                boot === "commit" ? [null, "top", null] : [null],
+              );
+            } else {
+              assertEquals(outcome.status, "failed_quarantined");
+              assertEquals(
+                state.blockedReason,
+                "publication-retry-interrupted",
+              );
+            }
+          }
+          assertEquals(
+            value.evaluations,
+            boot === "commit"
+              ? 2
+              : boot === "publish" || boot === "interrupt"
+              ? 1
+              : 0,
+          );
+          if (boot === "interrupt") {
+            assertEquals(state.pending.phase, "CANDIDATE_READY");
+            assertEquals(state.pending.targetDigest, v2);
+            assertEquals(state.pending.txId, "uv09-update");
+          } else assertEquals(state.pending, null);
+          if (boot === "disabled" || boot === "blocked") {
+            assertEquals(before, previous);
+          }
+        } finally {
+          const killed = await killBrowser(launch);
+          scenario.exit = killed.exit;
+          scenario.portClosed = killed.portClosed;
+          assertEquals(killed.exit.signal, "SIGKILL");
+          assert(killed.portClosed);
+        }
+        previous = await Deno.readFile(journal);
+        assertEquals(previous, before);
+        await Deno.writeFile(
+          join(dir, "journal-after-kill-" + launchId + ".json"),
+          previous,
+          { createNew: true, mode: 0o600 },
+        );
+        trace.assertions.push({
+          id: "exact selection, transaction, journal and verified SIGKILL",
+          detail: boot,
+          passed: true,
+        });
+        await recordTrace(path, trace);
+      }
+    }
+    console.log("Passed", trace.assertions.length, "checks");
+  } catch (error) {
+    trace.failure = String(error);
+    throw error;
+  } finally {
+    await recordTrace(path, trace);
+  }
+}
+
+if (import.meta.main) await run();

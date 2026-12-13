@@ -753,7 +753,12 @@ function validateRecord(
     (record.lastOutcome?.status === "committed_pending_publish" &&
       (record.attempt === null ||
         record.attempt.originTxId !== record.lastOutcome.txId ||
+        JSON.stringify(record.attempt.request) !==
+          JSON.stringify(record.lastOutcome.request) ||
         record.lastOutcome.selectedVersion === null ||
+        record.lastOutcome.selectedVersion !== record.selectedVersion ||
+        (!record.pending &&
+          record.attempt.targetDigest !== record.selectedDigest) ||
         !record.attempt.attemptedDigests.includes(
           catalog.digestForVersion(record.lastOutcome.selectedVersion) ?? "",
         ))) ||
@@ -1590,6 +1595,16 @@ export class M0FeatureHost {
     const committed =
       record.lastOutcome?.status === "committed_pending_publish";
     const committedRecovery = committed && pending !== null;
+    if (committed && pending?.targetDigest === record.selectedDigest) {
+      // A retry was fenced before evaluation. It may already have published
+      // effects when the process stopped. Never grant a second retry.
+      await this.#quarantine(
+        pending.txId,
+        pending.request,
+        "publication-retry-interrupted",
+      );
+      return;
+    }
     if (
       pending && (pending.op === "install" || pending.op === "enable" ||
         !pending.before.desiredEnabled)
@@ -1607,6 +1622,13 @@ export class M0FeatureHost {
     const request = committed ? record.attempt!.request : pending?.request;
     if (committed || pending) {
       if (!txId || !request) throw new Error("invalid recovery origin");
+      if (committed && !pending) {
+        const policy = await this.#committedWindowPolicy(record);
+        if (policy) {
+          await this.#activate(txId, request, record, policy, "republish");
+          return;
+        }
+      }
       let base = pending ? withSnapshot(record, pending.before) : record;
       let targetVersion: string | null = null;
       const episode = record.attempt;
@@ -1764,6 +1786,39 @@ export class M0FeatureHost {
       fixture,
       "succeeded",
     );
+  }
+
+  // These exact built-in catalogs only register a window-local enum. Core
+  // owns publication and disposal. A feature ID alone is not proof that a
+  // signed, custom or stateful implementation can repeat activation safely.
+  async #committedWindowPolicy(
+    record: M0Record,
+  ): Promise<M0FixtureValue | null> {
+    const { attempt, selectedVersion, selectedDigest } = record;
+    if (
+      this.#signedExecution || !attempt || !selectedVersion ||
+      !selectedDigest ||
+      !this.#selectedEligible(record) ||
+      attempt.attemptedDigests.length !== 1 ||
+      attempt.rejectedDigests.length !== 0 ||
+      !BUILT_IN_WINDOW_POLICIES.some((policy) =>
+        policy.fingerprint === this.#definitionFingerprint
+      )
+    ) return null;
+    // A previous fallback may itself be committed under the original tx.
+    // Only reconcile an unambiguous selection, never credit an abandoned update.
+    const { op, target } = attempt.request;
+    if (
+      op !== "startup_recovery" && op !== "enable" &&
+      !(op === "update" && target === selectedVersion)
+    ) return null;
+    try {
+      return await this.#store.load(selectedDigest, selectedVersion);
+    } catch (error) {
+      if (error instanceof StorageFailure) throw error;
+      // Missing or invalid bytes remain ineligible. Use normal LKG recovery.
+      return null;
+    }
   }
 
   #newAttempt(
@@ -2677,12 +2732,13 @@ export class M0FeatureHost {
     request: Descriptor,
     before: M0Record,
     fixture: M0FixtureValue,
-    terminalStatus: "succeeded" | "failed_restored" = "succeeded",
+    mode: "succeeded" | "failed_restored" | "republish" = "succeeded",
     windowSnapshot?: readonly WindowEntry[],
     operationEpoch = this.#revocationEpoch,
   ): Promise<Outcome> {
     this.#assertOperationCurrent(operationEpoch);
-    let committedInThisActivation = false;
+    const republishing = mode === "republish";
+    let committedInThisActivation = republishing;
     let terminalOutcome: Outcome | null = null;
     let activationCompleted = false;
     let activationFailure: Error | null = null;
@@ -2711,7 +2767,7 @@ export class M0FeatureHost {
       targetDigest: fixture.digest,
       phase: "PREPARED" as const,
     };
-    if (this.#record.pending?.txId !== txId) {
+    if (!republishing && this.#record.pending?.txId !== txId) {
       try {
         await this.#write({ ...before, pending, attempt: null });
         this.#assertOperationCurrent(operationEpoch);
@@ -2770,33 +2826,37 @@ export class M0FeatureHost {
     };
     const episode = this.#record.attempt ??
       this.#newAttempt(txId, request, fixture.digest);
+    // For republication, pending targeting the committed digest consumes
+    // the sole retry. Keep that marker until the terminal write below.
     await this.#write({
       ...this.#record,
       pending,
       attempt: { ...episode, targetDigest: fixture.digest },
     });
     this.#assertOperationCurrent(operationEpoch);
-    if (
-      episode.attemptedDigests.includes(fixture.digest) ||
-      episode.rejectedDigests.includes(fixture.digest) ||
-      episode.attemptedDigests.length + episode.rejectedDigests.length >= 2
-    ) {
-      return await this.#quarantine(
-        txId,
-        request,
-        "recovery-attempt-exhausted",
-      );
+    if (!republishing) {
+      if (
+        episode.attemptedDigests.includes(fixture.digest) ||
+        episode.rejectedDigests.includes(fixture.digest) ||
+        episode.attemptedDigests.length + episode.rejectedDigests.length >= 2
+      ) {
+        return await this.#quarantine(
+          txId,
+          request,
+          "recovery-attempt-exhausted",
+        );
+      }
+      await this.#write({
+        ...this.#record,
+        pending,
+        attempt: {
+          ...episode,
+          targetDigest: fixture.digest,
+          attemptedDigests: [...episode.attemptedDigests, fixture.digest],
+        },
+      });
+      this.#assertOperationCurrent(operationEpoch);
     }
-    await this.#write({
-      ...this.#record,
-      pending,
-      attempt: {
-        ...episode,
-        targetDigest: fixture.digest,
-        attemptedDigests: [...episode.attemptedDigests, fixture.digest],
-      },
-    });
-    this.#assertOperationCurrent(operationEpoch);
     this.#windows.clear();
     for (const entry of windows) this.#windows.set(entry.id, entry.window);
     const generation = ++this.#generation;
@@ -2952,7 +3012,7 @@ export class M0FeatureHost {
       let committed: M0Record;
       try {
         this.#assertGenerationCurrent(operationEpoch, runtime, token);
-        committed = await this.#write({
+        committed = republishing ? this.#record : await this.#write({
           ...this.#archiveTerminalBeforeReplacement(before, txId),
           selectedVersion: fixture.version,
           selectedDigest: fixture.digest,
@@ -3031,7 +3091,7 @@ export class M0FeatureHost {
         outcome = await this.#terminal(
           txId,
           request,
-          terminalStatus,
+          mode === "failed_restored" ? mode : "succeeded",
           committed,
         );
         terminalOutcome = outcome;
