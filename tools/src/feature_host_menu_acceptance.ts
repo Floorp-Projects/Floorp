@@ -116,6 +116,7 @@ const exercise = String.raw`
   }
 
   let live = await verify("startup", v1, true);
+  check(host.lastActivationFailureForTests===null,"no failure on a clean menu startup");
   async function transition(label, operation, version, target) {
     const revision = host.diagnostics.stateRevision;
     const tx = Services.uuid.generateUUID().toString().slice(1, -1);
@@ -169,6 +170,29 @@ const exercise = String.raw`
     attempts[1].version === v1 && attempts[1].registrations === 1,
     "broken child never forwards registration and restored v1 registers once");
   await retire(rejected, "broken");
+  const local = featureRecovery.localDetails().find(row => row.id === id);
+  check(host.lastActivationFailureForTests==="process-reply" &&
+    local?.activationFailure==="process-reply" && status()==="active",
+    "restored v1 retains the failed child response category");
+  const get = suffix => doc.getElementById("floorp-feature-recovery-"+suffix);
+  recoveryItem();
+  get("diagnostics").doCommand();
+  const failures = get("history-failures");
+  const report = get("report").textContent;
+  check(get("preview").open && !failures.textContent && !report.includes("activationFailure") &&
+    !report.includes("process-reply"),"failed candidate is not part of the export preview");
+  get("history").querySelector("summary").click();
+  await until(() => !!failures.textContent,"manual expansion reveals local failure");
+  const reason = Services.locale.appLocaleAsBCP47.startsWith("ja")
+    ? "子プロセスからの応答" : "Child process response";
+  check(failures.textContent.split("\n").slice(1).join()===id+" · "+reason &&
+    get("report").textContent===report && !JSON.stringify(host.diagnostics).includes("process-reply"),
+    "only a translated local category with no journal or export addition");
+  get("history").querySelector("summary").click();
+  await until(() => !failures.textContent,"collapse discards failure text");
+  get("close").click();
+  await until(() => !get("preview"),"failure details closed");
+  check(!failures.isConnected && !failures.textContent,"failure details detached");
   await transition("disable", "disable", v1);
   await transition("re-enable", "enable", v1);
   recoveryItem().doCommand();
