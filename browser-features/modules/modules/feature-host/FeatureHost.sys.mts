@@ -155,6 +155,11 @@ const PLACEMENT_CAPABILITIES = new Map<
     ),
   ],
 ]);
+// Colocated tests can be served by Vite in development mode. Check the
+// compiled host's build mode even when the caller is served separately.
+export const FEATURE_HOST_TEST_BUILD = import.meta.env.MODE === "dev" ||
+  import.meta.env.MODE === "test";
+
 const HOST_CAPABILITIES = new Set([
   "window-marker",
   "hub-pages",
@@ -1242,7 +1247,7 @@ export class M0FeatureHost {
     // Pin the choice for the host lifetime, including update and rollback.
     // Only the built-in, verified policy uses the dedicated process trial.
     this.#isolateFindbar = !this.#signedExecution &&
-      (import.meta.env.MODE === "dev" || import.meta.env.MODE === "test") &&
+      FEATURE_HOST_TEST_BUILD &&
       // Test roots exercise the same exact catalog and process gate while
       // allowing a crash at a durable write without touching startup state.
       (root === FINDBAR_POLICY.root || testWritesEnabled) &&
@@ -1470,8 +1475,7 @@ export class M0FeatureHost {
     if (
       // The signed QA host verifies production acquisition denial in an
       // isolated test root. A runtime pref cannot opt a built-in host in.
-      (testRootPrefix !== "signed" && import.meta.env.MODE !== "dev" &&
-        import.meta.env.MODE !== "test") ||
+      (testRootPrefix !== "signed" && !FEATURE_HOST_TEST_BUILD) ||
       (mode !== "dev" && mode !== "test") ||
       !experimentalOptIn ||
       (testRoot ? !validTestRoot : !approvedBuiltIn)

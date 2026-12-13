@@ -9,9 +9,10 @@ import type {
   PlacementValue,
 } from "./FindbarDataExperiment.types.ts";
 
-const { createFeatureHostForTests } = ChromeUtils.importESModule(
-  "resource://noraneko/modules/feature-host/FeatureHost.sys.mjs",
-) as typeof import("../FeatureHost.sys.mts");
+const { createFeatureHostForTests, FEATURE_HOST_TEST_BUILD } = ChromeUtils
+  .importESModule(
+    "resource://noraneko/modules/feature-host/FeatureHost.sys.mjs",
+  ) as typeof import("../FeatureHost.sys.mts");
 const { FINDBAR_PLACEMENT_DEFINITION: definition } = ChromeUtils.importESModule(
   "resource://noraneko/modules/feature-host/FindbarPlacement.sys.mjs",
 ) as typeof import("../FindbarPlacement.sys.mts");
@@ -74,7 +75,7 @@ export async function openFindbarDataExperiment(win: Window, optIn: boolean) {
   const mode = Services.prefs.getStringPref("nora.startup.mode", "");
   if (
     optIn !== true || (mode !== "dev" && mode !== "test") ||
-    (import.meta.env.MODE !== "dev" && import.meta.env.MODE !== "test") ||
+    FEATURE_HOST_TEST_BUILD !== true ||
     !isEligibleFeatureWindow(win)
   ) throw new Error("SCOPE_DENIED");
   const profile = Services.dirsvc.get("ProfD", Components.interfaces.nsIFile);
