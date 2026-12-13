@@ -384,6 +384,16 @@ function normalizeXulCharacterKey(key: string): string {
   return uppercasedKey.toLowerCase() === key ? uppercasedKey : key;
 }
 
+/**
+ * XUL key matching compares the first lowercase UTF-16 code unit for printable
+ * characters. Use Unicode lowercase only for comparisons so case variants such
+ * as "ß" and "ẞ" fold together without changing the persisted or displayed
+ * character.
+ */
+function normalizeXulCharacterKeyForComparison(key: string): string {
+  return key.toLowerCase().charAt(0);
+}
+
 function normalizeXulKeycode(keycode: string): string {
   const normalized = keycode.toUpperCase();
   return normalized === "VK_BACK_SPACE" ? "VK_BACK" : normalized;
@@ -403,7 +413,7 @@ export function xulComboToCanonicalXulKey(
   const keycode = xul.keycode;
   let body: string;
   if (typeof key === "string" && key.length > 0) {
-    body = `key:${normalizeXulCharacterKey(key)}`;
+    body = `key:${normalizeXulCharacterKeyForComparison(key)}`;
   } else if (typeof keycode === "string" && keycode.length > 0) {
     body = `keycode:${normalizeXulKeycode(keycode)}`;
   } else {

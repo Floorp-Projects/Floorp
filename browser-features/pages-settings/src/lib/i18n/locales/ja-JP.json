@@ -960,7 +960,7 @@
             "firefox": "Firefox"
         },
         "addAnotherShortcut": "ショートカットを追加",
-        "firefoxKeyConflict": "Firefox の「{{label}}」（{{shortcut}}）と一致しています。Firefox 側を先に表示し、重複する Floorp 項目は非表示になります。",
+        "firefoxKeyConflict": "Firefox の「{{label}}」（{{shortcut}}）と一致しています。設定済みの Floorp 割り当ては表示されたままになり、実行時は Floorp が優先されます。",
         "firefoxKeySiblingConflict": "別の Firefox ショートカット「{{label}}」（{{shortcut}}）と一致しています。",
         "openAboutKeyboard": "about:keyboard を開く",
         "firefoxKeysTitle": "Firefox のショートカット",
@@ -981,6 +981,7 @@
         },
         "hiddenByFirefox": "同じ操作の Firefox ショートカットを先に表示するため、重複する Floorp のショートカット行が {{replacementCount}} 件非表示になっています。",
         "firefoxKeyInternal": "変更不可",
+        "firefoxKeySystemAssigned": "OS で管理",
         "firefoxKeyCustomized": "カスタマイズ済み",
         "keyConflictLayoutUnavailable": "比較不可",
         "keyConflictLayoutUnavailableHint": "この組み合わせはアクティブなキーボードレイアウトに依存します。Firefox はレイアウトマップを公開していないため、正確な競合を判定できません。",
@@ -991,8 +992,8 @@
         "firefoxKeyFloorpRuntimeConflictInactiveLayoutUnavailable": "Floorp の「{{label}}」（{{shortcut}}）と一致する可能性がありますが、正確な比較はアクティブなキーボードレイアウトに依存するため判定できません。Floorp のショートカットは現在無効です。競合は再有効化した場合にだけ発生します。",
         "firefoxKeyFloorpRuntimeConflict": "Floorp の「{{label}}」（{{shortcut}}）と一致しています。実行時には Floorp が先に処理するため、Firefox 側のショートカットは動作しない場合があります。",
         "firefoxKeyFloorpRuntimeConflictInactive": "Floorp の「{{label}}」（{{shortcut}}）と一致しています。Floorp のショートカットは現在無効です。この競合は再有効化した場合にだけ発生します。",
-        "firefoxKeyFloorpConflict": "Firefox 優先",
-        "firefoxKeyFloorpConflictHint": "この組み合わせは Firefox 側を先に表示します。一致する Floorp 項目は非表示になります。",
+        "firefoxKeyFloorpConflict": "Floorp 優先",
+        "firefoxKeyFloorpConflictHint": "設定済みの Floorp 割り当ては表示されたままになり、この組み合わせでは実行時に Floorp が優先されます。",
         "firefoxKeyReset": "リセット",
         "firefoxKeyEditTitle": "Firefox のショートカットを編集",
         "firefoxKeySaveFailed": "保存に失敗しました: {{error}}"

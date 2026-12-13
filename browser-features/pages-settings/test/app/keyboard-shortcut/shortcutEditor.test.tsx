@@ -187,6 +187,7 @@ function createFirefoxEntry(
     internal: false,
     reserved: false,
     customized: false,
+    systemAssigned: false,
     label: "Firefox test key",
     shortcutText: "A",
     canonicalCode: "KeyA",

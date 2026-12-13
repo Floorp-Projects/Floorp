@@ -277,7 +277,7 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
   };
 
   const handleSave = async (): Promise<void> => {
-    if (saving || !xulKey || invalidCombo) return;
+    if (saving || !xulKey || invalidCombo || entry.systemAssigned) return;
     setSaving(true);
     setSaveError(null);
     try {
@@ -332,6 +332,11 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
         {entry.customized && (
           <span className="badge badge-info badge-outline badge-sm">
             {t("keyboardShortcut.firefoxKeyCustomized")}
+          </span>
+        )}
+        {entry.systemAssigned && (
+          <span className="badge badge-ghost badge-outline badge-sm">
+            {t("keyboardShortcut.firefoxKeySystemAssigned")}
           </span>
         )}
       </div>
@@ -496,7 +501,7 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
           onClick={handleSave}
           aria-disabled={saving}
           aria-busy={saving}
-          disabled={!xulKey || invalidCombo}
+          disabled={!xulKey || invalidCombo || entry.systemAssigned}
         >
           {t("keyboardShortcut.save")}
         </Button>

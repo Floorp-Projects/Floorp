@@ -261,6 +261,12 @@ export const ShortcutsSettings = ({
             {t("keyboardShortcut.firefoxKeyInternal")}
           </span>
         )}
+        {entry.systemAssigned && (
+          <span className={shortcutStyles.readOnlyStatus}>
+            <LockKeyhole aria-hidden="true" />
+            {t("keyboardShortcut.firefoxKeySystemAssigned")}
+          </span>
+        )}
         {floorpConflict !== null && (
           <span
             className="badge badge-warning badge-sm"
@@ -285,7 +291,7 @@ export const ShortcutsSettings = ({
     const isFloorp = row.source === "floorp";
     const entry = row.firefoxKey;
     const canReset = entry?.customized && !entry.internal &&
-      entry.keysetKind === "main" && writeEnabled;
+      !entry.systemAssigned && entry.keysetKind === "main" && writeEnabled;
 
     return (
       <tr key={row.key}>
@@ -344,7 +350,8 @@ export const ShortcutsSettings = ({
               <Button
                 type="button"
                 variant="primary"
-                disabled={!writeEnabled || entry.internal}
+                disabled={!writeEnabled || entry.internal ||
+                  entry.systemAssigned}
                 onClick={() => setEditingEntry(entry)}
               >
                 {t("keyboardShortcut.edit")}

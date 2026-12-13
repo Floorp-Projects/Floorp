@@ -33,6 +33,8 @@ export interface FirefoxKeyEntry {
   reserved: boolean;
   /** True when CustomKeys holds a stored default, i.e. the user customized it. */
   customized: boolean;
+  /** True when the operating system currently owns this shortcut. */
+  systemAssigned: boolean;
   /** Best-effort display name resolved from command / menuitem / id. */
   label: string;
   /** Human readable combo, e.g. "Ctrl+Shift+T" (formatXulComboText). */
@@ -69,6 +71,8 @@ export interface CustomKeysModule {
   getDefaultKey(
     keyId: string,
   ): { modifiers?: string; key?: string; keycode?: string } | null;
+  /** Optional in older Firefox versions that lack system shortcut integration. */
+  isSystemAssigned?(keyEl: Element): boolean;
   initWindow(window: Window): void;
   uninitWindow(window: Window): void;
 }

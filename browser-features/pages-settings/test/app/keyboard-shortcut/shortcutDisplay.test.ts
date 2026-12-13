@@ -60,6 +60,7 @@ function createFirefoxKey(
     internal: false,
     reserved: false,
     customized: false,
+    systemAssigned: false,
     label: "Test",
     shortcutText: "Ctrl+T",
     canonicalCode,

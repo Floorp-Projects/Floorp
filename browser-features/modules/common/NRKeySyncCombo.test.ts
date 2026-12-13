@@ -350,18 +350,28 @@ function testCanonicalCodesMatchAcrossFormats(): void {
 function testCanonicalXulKeysDoNotUsePhysicalProjection(): void {
   assertEquals(
     xulComboToCanonicalXulKey({ modifiers: "accel,shift", key: "t" }, false),
-    "ctrl+shift+key:T",
+    "ctrl+shift+key:t",
     "character keys compare in normalized XUL space",
   );
   assertEquals(
     xulComboToCanonicalXulKey({ modifiers: "shift,accel", key: "é" }, false),
-    "ctrl+shift+key:É",
+    "ctrl+shift+key:é",
     "modifier token order does not affect comparison",
   );
   assertEquals(
+    xulComboToCanonicalXulKey({ modifiers: "accel", key: "T" }, false),
+    xulComboToCanonicalXulKey({ modifiers: "accel", key: "t" }, false),
+    "printable character comparison is case-insensitive",
+  );
+  assertEquals(
     xulComboToCanonicalXulKey({ modifiers: "accel", key: "ß" }, false),
-    "ctrl+key:ß",
-    "printable characters whose uppercase form does not round-trip keep the original character",
+    xulComboToCanonicalXulKey({ modifiers: "accel", key: "ẞ" }, false),
+    "ß and ẞ compare as the same Firefox input",
+  );
+  assertEquals(
+    xulComboToCanonicalXulKey({ modifiers: "accel", key: "İ" }, false),
+    xulComboToCanonicalXulKey({ modifiers: "accel", key: "i" }, false),
+    "comparison uses XUL's single-unit lowercase mapping",
   );
   assertEquals(
     xulComboToCanonicalXulKey(

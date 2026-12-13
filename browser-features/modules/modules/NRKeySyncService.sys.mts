@@ -333,6 +333,30 @@ export class KeySyncService {
         error: "Extension shortcuts cannot be edited here",
       };
     }
+    const keyEl = this.#findKeyElement(id);
+    if (
+      keyEl &&
+      this.#customKeys?.isSystemAssigned?.(keyEl) === true
+    ) {
+      return {
+        ok: false,
+        error: "This shortcut is managed by the operating system",
+      };
+    }
+    return null;
+  }
+
+  #findKeyElement(id: string): Element | null {
+    for (const win of this.#windowStates.keys()) {
+      try {
+        const keyEl = win.document.getElementById(id);
+        if (keyEl?.tagName === "key") {
+          return keyEl;
+        }
+      } catch (_error) {
+        // The window may be going away.
+      }
+    }
     return null;
   }
 
@@ -375,7 +399,14 @@ export class KeySyncService {
 
     this.#observeKeysets(win, observers, attributeCallback);
     const documentObserver = new win.MutationObserver(childListCallback);
-    documentObserver.observe(doc.documentElement, { childList: true });
+    const childListTargets = new Set<Node>([doc.documentElement]);
+    const mainKeysetParent = doc.getElementById("mainKeyset")?.parentNode;
+    if (mainKeysetParent) {
+      childListTargets.add(mainKeysetParent);
+    }
+    for (const target of childListTargets) {
+      documentObserver.observe(target, { childList: true });
+    }
     observers.push(documentObserver);
 
     const onUnload = (): void => {
@@ -408,7 +439,12 @@ export class KeySyncService {
       observer.observe(keyset, {
         attributes: true,
         childList: true,
-        attributeFilter: ["key", "keycode", "modifiers"],
+        attributeFilter: [
+          "key",
+          "keycode",
+          "modifiers",
+          "data-has-system-shortcut",
+        ],
         // Key attribute and child-list changes happen on the <key> children,
         // not the keyset itself.
         subtree: true,
@@ -562,6 +598,7 @@ export class KeySyncService {
       customized: this.#customKeys
         ? this.#customKeys.getDefaultKey(id) != null
         : false,
+      systemAssigned: this.#customKeys?.isSystemAssigned?.(keyEl) === true,
       label: this.#resolveLabel(
         doc,
         keyEl,

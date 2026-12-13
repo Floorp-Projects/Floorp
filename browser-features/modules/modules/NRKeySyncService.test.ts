@@ -14,6 +14,8 @@ import type { FirefoxKeyEntry } from "../common/NRKeySyncTypes.ts";
 const UNKNOWN_KEY_ID = "nonexistent-key-id-noratest";
 const TEMPORARY_KEY_ID = "nora-test-keysync-roundtrip";
 const TEMPORARY_MENUITEM_ID = "nora-test-keysync-roundtrip-menuitem";
+const TEMPORARY_KEYSET_ID = "nora-test-keysync-added-keyset";
+const TEMPORARY_KEYSET_KEY_ID = "nora-test-keysync-added-key";
 
 async function waitForCondition(
   condition: () => boolean,
@@ -68,6 +70,10 @@ function assertWellFormedEntry(entry: FirefoxKeyEntry, label: string): void {
   assert(
     typeof entry.customized === "boolean",
     `${label}: customized should be a boolean`,
+  );
+  assert(
+    typeof entry.systemAssigned === "boolean",
+    `${label}: systemAssigned should be a boolean`,
   );
   assert(
     typeof entry.label === "string" && entry.label.length > 0,
@@ -211,6 +217,42 @@ async function testTemporaryKeyMirrorWriteResetRoundtrip(): Promise<void> {
       "Nora Temporary Key",
       "menuitem labels resolve through the key element id",
     );
+    assertEquals(
+      initial?.systemAssigned,
+      false,
+      "the temporary key starts without a system assignment",
+    );
+
+    keyEl.setAttribute("data-has-system-shortcut", "true");
+    await waitForCondition(
+      () => getTemporaryEntry()?.systemAssigned === true,
+      "the mirror should observe a system-assignment attribute change",
+    );
+    const systemChangeResult = keySyncService.changeKey(TEMPORARY_KEY_ID, {
+      modifiers: "accel,shift",
+      key: "Z",
+    });
+    assertEquals(
+      systemChangeResult.ok,
+      false,
+      "system-assigned keys reject changeKey before writing",
+    );
+    const systemResetResult = keySyncService.resetKey(TEMPORARY_KEY_ID);
+    assertEquals(
+      systemResetResult.ok,
+      false,
+      "system-assigned keys reject resetKey before writing",
+    );
+    assertEquals(
+      keyEl.getAttribute("key"),
+      "Y",
+      "rejected system-assigned writes leave the live key unchanged",
+    );
+    keyEl.removeAttribute("data-has-system-shortcut");
+    await waitForCondition(
+      () => getTemporaryEntry()?.systemAssigned === false,
+      "the mirror should observe removal of the system assignment",
+    );
 
     const changeResult = keySyncService.changeKey(TEMPORARY_KEY_ID, {
       modifiers: "accel,shift",
@@ -271,6 +313,50 @@ async function testTemporaryKeyMirrorWriteResetRoundtrip(): Promise<void> {
   }
 }
 
+async function testAddedKeysetIsObservedAndRemoved(): Promise<void> {
+  keySyncService.init();
+  const mainKeyset = document.getElementById("mainKeyset");
+  assert(mainKeyset, "the browser test window should expose mainKeyset");
+  const parent = mainKeyset.parentNode;
+  assert(parent, "mainKeyset should have a parent in the browser document");
+
+  const keyset = document.createXULElement("keyset");
+  keyset.id = TEMPORARY_KEYSET_ID;
+  const keyEl = document.createXULElement("key");
+  keyEl.id = TEMPORARY_KEYSET_KEY_ID;
+  keyEl.setAttribute("modifiers", "accel");
+  keyEl.setAttribute("key", "X");
+  keyset.appendChild(keyEl);
+
+  const getTemporaryEntry = (): FirefoxKeyEntry | undefined =>
+    keySyncService.getKeys().find((entry) =>
+      entry.id === TEMPORARY_KEYSET_KEY_ID
+    );
+
+  try {
+    parent.appendChild(keyset);
+    await waitForCondition(
+      () => getTemporaryEntry() !== undefined,
+      "the mirror should observe a keyset added beside mainKeyset",
+    );
+    assertEquals(
+      getTemporaryEntry()?.key,
+      "X",
+      "the added keyset contributes its key to the mirror",
+    );
+
+    keyset.remove();
+    await waitForCondition(
+      () => getTemporaryEntry() === undefined,
+      "the mirror should observe removal of the added keyset",
+    );
+  } finally {
+    if (keyset.isConnected) {
+      keyset.remove();
+    }
+  }
+}
+
 function testResetKeyUnknownIdFailsWithoutWrite(): void {
   keySyncService.init();
   const result = keySyncService.resetKey(UNKNOWN_KEY_ID);
@@ -317,6 +403,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "temporary key mirror write and reset roundtrip",
       fn: testTemporaryKeyMirrorWriteResetRoundtrip,
+    },
+    {
+      name: "added keyset is observed and removed",
+      fn: testAddedKeysetIsObservedAndRemoved,
     },
     {
       name: "resetKey rejects unknown key ids without writing",

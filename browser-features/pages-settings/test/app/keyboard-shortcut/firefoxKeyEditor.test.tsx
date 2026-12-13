@@ -35,6 +35,7 @@ async function getTestI18n(): Promise<i18n> {
           keyboardShortcut: {
             firefoxKeyEditTitle: "Edit Firefox shortcut",
             firefoxKeyCustomized: "Customized",
+            firefoxKeySystemAssigned: "Managed by the OS",
             firefoxKeySaveFailed: "Save failed: {{error}}",
             invalidKeyDescription: "Please select a valid key.",
             firefoxKeyConflict:
@@ -68,6 +69,7 @@ function createEntry(
     internal: false,
     reserved: false,
     customized: false,
+    systemAssigned: false,
     label: "Test key",
     shortcutText: "Ctrl+T",
     canonicalCode: "ctrl+KeyT",
@@ -285,13 +287,13 @@ async function testUnmappedFirefoxSiblingConflictIsDetected(): Promise<void> {
   try {
     const scope = queryModalScope();
     await nextPaint();
-    await recordCharacter(findKeyInput(scope), "ß");
+    await recordCharacter(findKeyInput(scope), "ẞ");
 
     assert(
       scope.textContent?.includes(
         'Conflicts with Firefox sibling "Sibling key"',
       ),
-      "an unmapped printable sibling key should still conflict in normalized XUL space",
+      "printable case variants should conflict in normalized XUL space",
     );
   } finally {
     rendered.cleanup();
@@ -326,6 +328,39 @@ async function testBarePrintableKeyCannotBeSaved(): Promise<void> {
       await nextPaint();
     });
     assertEquals(calls.length, 0, "an invalid combo must not reach changeKey");
+  } finally {
+    rendered.cleanup();
+    restoreKeySync();
+  }
+}
+
+async function testSystemAssignedKeyCannotBeSaved(): Promise<void> {
+  const calls: Array<{ id: string; combo: XulCombo }> = [];
+  const restoreKeySync = patchKeySync(calls);
+  const rendered = await renderEditor(() => undefined, {
+    systemAssigned: true,
+  });
+  try {
+    const scope = queryModalScope();
+    assert(
+      scope.textContent?.includes("Managed by the OS"),
+      "a system-assigned key should show its read-only status",
+    );
+    const save = findSaveButton(scope);
+    assertEquals(
+      save.disabled,
+      true,
+      "a system-assigned key cannot be saved",
+    );
+    await act(async () => {
+      save.click();
+      await nextPaint();
+    });
+    assertEquals(
+      calls.length,
+      0,
+      "a system-assigned key must not reach changeKey",
+    );
   } finally {
     rendered.cleanup();
     restoreKeySync();
@@ -388,12 +423,16 @@ export async function runAllTests(): Promise<void> {
       fn: testLayoutCharacterIsSavedInsteadOfPhysicalCode,
     },
     {
-      name: "unmapped Firefox sibling conflict is detected",
+      name: "unmapped Firefox sibling case-variant conflict is detected",
       fn: testUnmappedFirefoxSiblingConflictIsDetected,
     },
     {
       name: "bare printable key cannot be saved",
       fn: testBarePrintableKeyCannotBeSaved,
+    },
+    {
+      name: "system-assigned key cannot be saved",
+      fn: testSystemAssignedKeyCannotBeSaved,
     },
     {
       name: "dismissed editor does not close again after save",
