@@ -299,6 +299,14 @@ async function rejected(operation) {
     check(await rejected(()=>target.actor.sendQuery("Attach",JSON.stringify({
       epoch:"stale",generation:1,windowId:"stale"
     }))) && placement==="top","unrelated epoch rejected");
+    // The OS sampler runs independently. Require it to identify this exact
+    // still-live descendant before fault injection, even on a loaded runner.
+    const targetFile = PathUtils.join(profile,"ownership-"+nonce);
+    await IOUtils.writeUTF8(targetFile,String(target.pid),{mode:"create"});
+    await until(()=>IOUtils.exists(targetFile+".ready"),"Linux child identity recorded");
+    check(target.proc.canSend && target.proc.osPid===target.pid &&
+      target.proc.childID===target.childID && await target.actor.sendQuery("Health")==="v1",
+      "same live generation after ownership confirmation");
     let abnormal=false;
     const onExit = subject=>{
       const bag=subject.QueryInterface(Ci.nsIPropertyBag2);
@@ -419,7 +427,8 @@ user_pref("browser.tabs.warnOnClose",false);
           );
         }
         await launch.client.send("WebDriver:SetTimeouts", { script: 45000 });
-        const { value } = await launch.client.sendWithTimeout(
+        let finished = false;
+        const request = launch.client.sendWithTimeout(
           "WebDriver:ExecuteAsyncScript",
           {
             script: observe,
@@ -434,7 +443,34 @@ user_pref("browser.tabs.warnOnClose",false);
             }],
           },
           50000,
-        );
+        ).finally(() => {
+          finished = true;
+        });
+        const targetFile = join(profile, "ownership-" + nonce);
+        const confirm = async () => {
+          if (boot !== "exercise") return;
+          let child = 0;
+          while (!child || !launch.ownership.members.has(child)) {
+            if (finished) return;
+            if (launch.ownership.failure) throw launch.ownership.failure;
+            if (!child) {
+              try {
+                child = Number(await Deno.readTextFile(targetFile));
+              } catch (error) {
+                if (!(error instanceof Deno.errors.NotFound)) throw error;
+              }
+            }
+            if (!child || !launch.ownership.members.has(child)) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+          }
+          assert(Number.isSafeInteger(child) && child > 0 && child !== pid);
+          await Deno.writeTextFile(targetFile + ".ready", "", {
+            mode: 0o600,
+            createNew: true,
+          });
+        };
+        const [{ value }] = await Promise.all([request, confirm()]);
         trace.scenarios.push({
           boot,
           pid,
