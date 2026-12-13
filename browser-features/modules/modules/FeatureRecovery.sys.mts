@@ -88,6 +88,7 @@ const OUTCOMES = [
 
 function reasonCategory(reason: unknown) {
   switch (reason) {
+    case "recovery-deadline":
     case "recovery-attempt-exhausted":
       return "exhausted";
     case "recovery-preflight-rejected":

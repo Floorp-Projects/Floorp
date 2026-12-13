@@ -2532,6 +2532,124 @@ async function testDurableWriteObserverIsolation(): Promise<void> {
   }
 }
 
+// No sleeps. Advance Core's monotonic clock after an actual durable write.
+// Reopening must not reset a previously exhausted recovery.
+export async function testStartupRecoveryBudget(): Promise<void> {
+  const { FINDBAR_PLACEMENT_DEFINITION: definition, observeFindbarPlacement } =
+    ChromeUtils.importESModule(
+      "resource://noraneko/modules/feature-host/FindbarPlacement.sys.mjs",
+    ) as typeof import("./FindbarPlacement.sys.mts");
+  const win = BrowserWindowTracker.getTopWindow({ private: false }) as
+    | Window
+    | null;
+  assert(win && !win.closed, "normal browser window available");
+  for (
+    const boundary of [
+      "PREPARED",
+      "OLD_STOPPED",
+      "CANDIDATE_READY",
+      "committed_pending_publish",
+      "control",
+    ]
+  ) {
+    let first: M0TestHostHandle | null = null;
+    let reopened: M0TestHostHandle | null = null;
+    const shown: (string | null)[] = [];
+    const release = observeFindbarPlacement(win, (value) => shown.push(value));
+    let now = 150;
+    let passed = false;
+    try {
+      first = await createFeatureHostForTests(
+        definition,
+        true,
+        undefined,
+        false,
+        {
+          onlyWindowsForTests: [win],
+          recoveryNowForTests: () => now,
+          afterDurableWriteForTests(record) {
+            const phase = (record.pending as JsonRecord | null)?.phase ??
+              (record.lastOutcome as JsonRecord | null)?.status;
+            if (phase === boundary) {
+              now += 30_000;
+              passed = true;
+            }
+            return Promise.resolve();
+          },
+        },
+      );
+      const { host, root } = first;
+      if (boundary === "control") {
+        assertEquals(host.recoveryStatus, "active", "normal startup");
+        now += 60_000;
+        assertEquals(
+          (await host.update("later", host.diagnostics.stateRevision, "v2"))
+            .status,
+          "succeeded",
+          "elapsed session time does not consume a later update",
+        );
+        assertEquals(shown.at(-1), "browser-default", "v2 visible");
+        continue;
+      }
+      assert(passed, "observed boundary " + boundary);
+      assertEquals(
+        host.recoveryStatus,
+        "quarantined",
+        "expired at " + boundary,
+      );
+      assertEquals(
+        host.diagnostics.blockedReason,
+        "recovery-deadline",
+        "stable reason",
+      );
+      assertEquals(
+        host.diagnostics.lastOutcome?.status,
+        "failed_quarantined",
+        "durable outcome",
+      );
+      assertEquals(
+        host.evaluationCountForTests,
+        ["PREPARED", "OLD_STOPPED"].includes(boundary) ? 0 : 1,
+        "no evaluation after deadline",
+      );
+      assertEquals(
+        host.runningScopeDiagnosticsForTests.resources,
+        0,
+        "no remaining ownership",
+      );
+      assertEquals(
+        JSON.stringify(shown),
+        "[null]",
+        "no intermediate publication",
+      );
+      const revision = host.diagnostics.stateRevision;
+      await first.shutdownForRestartForTests();
+      reopened = await createFeatureHostForTests(definition, true, root, true, {
+        onlyWindowsForTests: [win],
+      });
+      assertEquals(
+        reopened.host.recoveryStatus,
+        "quarantined",
+        "no automatic recovery after exhaustion",
+      );
+      assertEquals(reopened.host.evaluationCountForTests, 0, "no retry");
+      assertEquals(
+        reopened.host.diagnostics.stateRevision,
+        revision,
+        "restart was read-only",
+      );
+      assertEquals(
+        JSON.stringify(shown),
+        "[null]",
+        "no registration after restart",
+      );
+    } finally {
+      release();
+      await finishTestHosts(first, reopened);
+    }
+  }
+}
+
 // UV-09. Exercise the actual pinned catalog, window registry and schema-2
 // journal. Capture durable writes, never manufacture a successful publication.
 export async function testCommittedWindowPolicyPublication(): Promise<void> {
@@ -4087,6 +4205,11 @@ export async function runAllTests(): Promise<void> {
     {
       name: "actual journal phases and rollback pair recovery",
       fn: testActualPendingPhaseRecovery,
+    },
+    {
+      name:
+        "startup recovery expires across durable phases and stays quarantined",
+      fn: testStartupRecoveryBudget,
     },
     {
       name: "durable write observer is test-root-only and detached",

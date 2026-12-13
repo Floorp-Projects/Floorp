@@ -223,6 +223,12 @@ function matchesRetry(stored: Descriptor, expected: RetryRequest): boolean {
 // Counts include the active operation. Reserve room for a stop and a retry,
 // and keep Core's own quarantine write independent of both request budgets.
 const QUEUE_LIMITS = { normal: 16, disable: 2, quarantine: 1 } as const;
+
+// Trial budget for starting and publishing a recovered generation. The
+// monotonic clock covers preflight and any fallback in this process. The
+// durable attempt limit still applies across crashes.
+const RECOVERY_BUDGET_MS = 30_000;
+
 type QueueCommand =
   | { kind: "normal" | "disable"; txId: string; request: Descriptor }
   | { kind: "quarantine" };
@@ -311,6 +317,7 @@ export type M0DurableWriteObserverForTests = (
 
 export interface M0FeatureHostTestOptions {
   afterDurableWriteForTests?: M0DurableWriteObserverForTests;
+  recoveryNowForTests?: () => number;
   excludeWindowsForTests?: boolean;
   onlyWindowsForTests?: readonly Window[];
   hubRegistryForTests?: HubRegistry;
@@ -1178,6 +1185,8 @@ export class M0FeatureHost {
   #running: M0ModuleHost | null = null;
   #epoch = Services.uuid.generateUUID().toString();
   #generation = 0;
+  readonly #now: () => number;
+  #recoveryDeadline: number | null = null;
   #revocationEpoch = 0;
   #activeToken: string | null = null;
   #queue: Promise<void> = Promise.resolve();
@@ -1269,6 +1278,8 @@ export class M0FeatureHost {
       pinnedIdentityCatalog(definition);
     this.#record = defaultRecord(definition);
     this.#testWritesEnabled = testWritesEnabled;
+    this.#now = testOptions?.recoveryNowForTests ??
+      (() => (ChromeUtils as typeof ChromeUtils & { now(): number }).now());
     this.#afterDurableWriteForTests = testOptions?.afterDurableWriteForTests ??
       null;
     this.#testExcludeWindows = testOptions?.excludeWindowsForTests ?? false;
@@ -1502,6 +1513,7 @@ export class M0FeatureHost {
       }
       if (
         testOptions?.afterDurableWriteForTests ||
+        testOptions?.recoveryNowForTests ||
         testOptions?.hubRegistryForTests ||
         testOptions?.appMenuRegistryForTests ||
         testOptions?.onlyWindowsForTests !== undefined
@@ -1520,6 +1532,7 @@ export class M0FeatureHost {
       }
       if (
         testOptions?.afterDurableWriteForTests ||
+        testOptions?.recoveryNowForTests ||
         testOptions?.hubRegistryForTests ||
         testOptions?.appMenuRegistryForTests ||
         testOptions?.onlyWindowsForTests !== undefined
@@ -1589,7 +1602,12 @@ export class M0FeatureHost {
         } else if (signedOptions) {
           throw new Error("signed journal is missing");
         }
-        await host.#recover();
+        host.#recoveryDeadline = host.#now() + RECOVERY_BUDGET_MS;
+        try {
+          await host.#recover();
+        } finally {
+          host.#recoveryDeadline = null;
+        }
         if (failAfterRecoveryForTests) {
           throw new Error("signed-test-recovery-completed");
         }
@@ -1615,6 +1633,11 @@ export class M0FeatureHost {
         openingDefinitions.delete(root);
       }
     }
+  }
+
+  #recoveryExpired(): boolean {
+    return this.#recoveryDeadline !== null &&
+      !(this.#now() < this.#recoveryDeadline);
   }
 
   async #recover(): Promise<void> {
@@ -2861,6 +2884,9 @@ export class M0FeatureHost {
     operationEpoch = this.#revocationEpoch,
   ): Promise<Outcome> {
     this.#assertOperationCurrent(operationEpoch);
+    if (this.#recoveryExpired()) {
+      return await this.#quarantine(txId, request, "recovery-deadline");
+    }
     const republishing = mode === "republish";
     let committedInThisActivation = republishing;
     let terminalOutcome: Outcome | null = null;
@@ -2868,6 +2894,9 @@ export class M0FeatureHost {
     let activationFailure: Error | null = null;
     const assertNoActivationFailure = (): void => {
       if (activationFailure) throw activationFailure;
+      if (!terminalOutcome && this.#recoveryExpired()) {
+        throw new Error("recovery-deadline");
+      }
     };
     const committedOutcome = this.#record.lastOutcome;
     const recoveryPending = this.#record.pending;
@@ -2958,6 +2987,9 @@ export class M0FeatureHost {
       attempt: { ...episode, targetDigest: fixture.digest },
     });
     this.#assertOperationCurrent(operationEpoch);
+    if (this.#recoveryExpired()) {
+      return await this.#quarantine(txId, request, "recovery-deadline");
+    }
     if (!republishing) {
       if (
         episode.attemptedDigests.includes(fixture.digest) ||
@@ -3102,6 +3134,7 @@ export class M0FeatureHost {
           },
         );
       }
+      assertNoActivationFailure();
       this.#evaluations += 1;
       m0PayloadEvaluations += 1;
       await runtime.start([], isolated);
@@ -3120,6 +3153,7 @@ export class M0FeatureHost {
       this.#assertGenerationCurrent(operationEpoch, runtime, token);
       assertNoActivationFailure();
       for (const entry of windows) {
+        assertNoActivationFailure();
         const attached = await this.#attachWindowEntry(
           entry,
           runtime,
@@ -3300,6 +3334,13 @@ export class M0FeatureHost {
           status: "storage_failed",
           selectedVersion: this.#record.selectedVersion,
         };
+      }
+      if (
+        !this.#closed && !stopped.errors.length && !stopped.timedOut &&
+        !this.#windowCleanupFailures.get(token)?.length &&
+        this.#recoveryExpired()
+      ) {
+        return await this.#quarantine(txId, request, "recovery-deadline");
       }
       if (committedInThisActivation) {
         return await this.#quarantine(
