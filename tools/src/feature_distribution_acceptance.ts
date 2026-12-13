@@ -372,6 +372,84 @@ async function checkWindowPolicyBuildGates(
   );
 }
 
+// Exercise the exact same rejected envelopes at the two local boundaries.
+// Change only the disabled selection in this CLI's disposable profile.
+async function checkDisabledHubAdmission(
+  client: MarionetteClient,
+  profile: string,
+  id: string,
+  selected: Candidate,
+  rejected: Uint8Array[],
+) {
+  const { featureId, packageSha256 } = selected;
+  const file = join(
+    profile,
+    "floorp-hotfix-signed-tests-v1",
+    id,
+    featureId,
+    "state.json",
+  );
+  const entry = join(
+    profile,
+    "floorp-signed-package-cache-v1",
+    "tests",
+    id,
+    featureId,
+    packageSha256,
+  );
+  for (const path of [file, entry]) {
+    assert(
+      (await Deno.lstat(path)).isFile && await Deno.realPath(path) === path,
+    );
+  }
+  const disabled = await Deno.readFile(file);
+  const original = await Deno.readFile(entry);
+  assertEquals(await sha256(original), packageSha256);
+  await browser(
+    client,
+    `
+    const [featureId, hash] = args;
+    const host = state.hosts[featureId];
+    const current = host.diagnostics();
+    check(!current.desiredEnabled && !current.blocked && current.selectedPackageSha256 === hash,
+      "only the disabled selection may be replaced");
+    state.beforeAdmission = JSON.stringify([current, host.metadata(), m0PayloadEvaluationsForTests()]);
+  `,
+    featureId,
+    packageSha256,
+  );
+  try {
+    for (const bytes of rejected) {
+      await Deno.writeFile(entry, bytes, { create: false });
+      await browser(
+        client,
+        `
+        const [featureId, bytes] = args;
+        const host = state.hosts[featureId];
+        async function denied(label, action) {
+          let reason;
+          try { await action(); } catch (error) { reason = error.code; }
+          check(reason === "package-unavailable", label + " refused before evaluation: " + reason);
+          check(JSON.stringify([host.diagnostics(), host.metadata(), m0PayloadEvaluationsForTests()]) === state.beforeAdmission,
+            label + " left selection, registry and evaluations unchanged");
+          await checkSignedChild(host);
+        }
+        await denied("stage", () => host.stage(Uint8Array.from(bytes)));
+        await denied("enable", () => host.enable("invalid-hub", host.diagnostics().revision));
+        check(host.queryOutcome("invalid-hub") === "outcome_unknown_or_expired", "no rejected enable transaction");
+      `,
+        featureId,
+        Array.from(bytes),
+      );
+      assertEquals(await Deno.readFile(file), disabled);
+      assertEquals(await Deno.readFile(entry), bytes);
+    }
+  } finally {
+    await Deno.writeFile(entry, original, { create: false });
+  }
+  assertEquals(await Deno.readFile(entry), original);
+}
+
 async function checkProductionSignedGates(
   client: MarionetteClient,
   profile: string,
@@ -959,9 +1037,27 @@ async function main(): Promise<void> {
       await browser(
         client,
         `await checkHub(null); await operate(args[0], "rollback"); await checkHub(null);
-        await operate(args[0], "disable"); await checkHubDisabled();
-        await operate(args[0], "enable"); await checkHub(null);`,
+        await operate(args[0], "disable"); await checkHubDisabled();`,
         hub.featureId,
+      );
+      await checkDisabledHubAdmission(
+        client,
+        profile,
+        testId,
+        hubV1,
+        rejected.map((candidate) => {
+          const bytes = packages.get(candidate.packageSha256);
+          assert(bytes);
+          return bytes;
+        }),
+      );
+      await browser(
+        client,
+        `await checkHubDisabled(); await operate(args[0], "enable"); await checkHub(null);`,
+        hub.featureId,
+      );
+      console.log(
+        "PASS the same rejected envelopes were refused at stage and enable without changing the journal or evaluating source",
       );
       console.log(
         "PASS HUB signed and built-in tab navigation, download, install, update, rollback, rejection and disable",
