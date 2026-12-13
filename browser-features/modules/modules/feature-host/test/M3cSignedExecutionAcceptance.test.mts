@@ -880,6 +880,180 @@ async function testPolicyArrayBoundsPrecedeElementReads(): Promise<void> {
   assertEquals(keyReads, 0, "oversized trusted-key elements were read");
 }
 
+async function testSignedRuntimeInterruption(
+  operation: "stage" | "install" | "enable",
+) {
+  const id = testId();
+  const featureId = "m3c-signed-test";
+  const fixture = await signedPackage();
+  const pref = "nora.startup.mode";
+  const prefs = Services.prefs;
+  const had = prefs.prefHasUserValue(pref);
+  const mode = prefs.getStringPref(pref, "");
+  const restore = () => {
+    if (had) prefs.setStringPref(pref, mode);
+    else prefs.clearUserPref(pref);
+  };
+  const host = await signedModule.createSignedFeatureHostForTests(
+    id,
+    featureId,
+    true,
+    fixture.authorization,
+    { excludeWindowsForTests: true },
+  );
+  try {
+    const before = hostModule.m0PayloadEvaluationsForTests();
+    const selected = operation === "stage"
+      ? null
+      : await host.stage(fixture.bytes);
+    if (operation === "enable") {
+      const installed = await host.install(
+        "install-guard",
+        0,
+        selected!.packageSha256,
+      );
+      assertEquals(installed.status, "succeeded", "disabled control");
+    }
+    const request = () =>
+      operation === "stage"
+        ? host.stage(fixture.bytes)
+        : operation === "install"
+        ? host.install("install-stale", 0, selected!.packageSha256)
+        : host.enable("enable-stale", 2);
+    const path = journalFile(id, featureId).path;
+    const journal = await IOUtils.readUTF8(path);
+    const metadata = JSON.stringify(host.metadata());
+    const state = JSON.stringify(host.diagnostics());
+    const pending = request();
+    prefs.setStringPref(pref, "release");
+    const denied = request();
+    // Restore before either queue entry can run. Neither gets a new grant.
+    restore();
+    const replies = await Promise.allSettled([pending, denied]);
+    for (const [index, reply] of replies.entries()) {
+      assert(
+        reply.status === "rejected" &&
+          reply.reason instanceof signedModule.M3cSignedFacadeError &&
+          reply.reason.code === "invalid-policy",
+        operation + " rejected after runtime interruption " + index,
+      );
+    }
+    assertEquals(
+      hostModule.m0PayloadEvaluationsForTests(),
+      before,
+      "zero evaluations",
+    );
+    assertEquals(await IOUtils.readUTF8(path), journal, "journal unchanged");
+    assertEquals(
+      JSON.stringify(host.metadata()),
+      metadata,
+      "catalog unchanged",
+    );
+    assertEquals(
+      JSON.stringify(host.diagnostics()),
+      state,
+      "unchanged selection",
+    );
+    const fresh = await request();
+    if ("status" in fresh) {
+      assertEquals(fresh.status, "succeeded", "current command works");
+    } else {assertEquals(
+        fresh.version,
+        "same-display-label",
+        "current stage works",
+      );}
+    if (operation === "enable") {
+      assertEquals(
+        hostModule.m0PayloadEvaluationsForTests(),
+        before + 1,
+        "only fresh command evaluated",
+      );
+      prefs.setStringPref(pref, "release");
+      const revision = (host.diagnostics() as { revision: number }).revision;
+      assertEquals(
+        (await host.disable("disable-guard", revision)).status,
+        "succeeded",
+        "Core can always stop the host",
+      );
+    }
+  } finally {
+    restore();
+    await host.close();
+    await removeTestRoots(id);
+  }
+}
+
+async function testSignedActivationInterruptedAfterWrite() {
+  const id = testId();
+  const fixture = await signedPackage();
+  const pref = "nora.startup.mode";
+  const prefs = Services.prefs;
+  const mode = prefs.getStringPref(pref, "");
+  const had = prefs.prefHasUserValue(pref);
+  let armed = false, interrupted = false;
+  const host = await signedModule.createSignedFeatureHostForTests(
+    id,
+    "m3c-signed-test",
+    true,
+    fixture.authorization,
+    {
+      excludeWindowsForTests: true,
+      afterDurableWriteForTests() {
+        if (!armed || interrupted) return;
+        interrupted = true;
+        try {
+          prefs.setStringPref(pref, "release");
+        } finally {
+          if (had) prefs.setStringPref(pref, mode);
+          else prefs.clearUserPref(pref);
+        }
+      },
+    },
+  );
+  try {
+    const initial = hostModule.m0PayloadEvaluationsForTests();
+    const staged = await host.stage(fixture.bytes);
+    const installed = await host.install(
+      "install-first",
+      0,
+      staged.packageSha256,
+    );
+    assertEquals(installed.status, "succeeded", "installed while disabled");
+    armed = true;
+    const outcome = await host.enable("interrupted-enable", 2);
+    assert(interrupted, "runtime lost after durable transaction start");
+    assertEquals(
+      hostModule.m0PayloadEvaluationsForTests(),
+      initial,
+      "revoked transaction evaluates no source",
+    );
+    assertEquals(
+      outcome.status,
+      "failed_restored",
+      "old disabled selection restored",
+    );
+    assertEquals(host.diagnostics().desiredEnabled, false, "no enabled intent");
+    assertEquals(host.windowIdsForTests().length, 0, "no registered window");
+    const fresh = await host.enable(
+      "new-enable",
+      host.diagnostics().revision as number,
+    );
+    assertEquals(
+      fresh.status,
+      "succeeded",
+      "new admission after runtime restored",
+    );
+    assertEquals(
+      hostModule.m0PayloadEvaluationsForTests(),
+      initial + 1,
+      "fresh code only",
+    );
+  } finally {
+    await host.close();
+    await removeTestRoots(id);
+  }
+}
+
 async function testInvalidModeAndInternalRootHaveNoFilesystemEffects(): Promise<
   void
 > {
@@ -1409,6 +1583,16 @@ const tests: TestCase[] = [
   {
     name: "policy array bounds are checked before element reads",
     fn: testPolicyArrayBoundsPrecedeElementReads,
+  },
+  ...(["stage", "install", "enable"] as const).map((operation) => ({
+    name: "signed " + operation +
+      " cannot retain admission through runtime revocation",
+    fn: () => testSignedRuntimeInterruption(operation),
+  })),
+  {
+    name:
+      "durable enable cannot reach evaluation after losing its runtime permission",
+    fn: testSignedActivationInterruptedAfterWrite,
   },
   {
     name: "mode and internal signed-root checks precede filesystem effects",

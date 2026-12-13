@@ -603,6 +603,54 @@ function detached<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+const MODE_PREF = "nora.startup.mode";
+
+function trialMode(): boolean {
+  try {
+    const mode = Services.prefs.getStringPref(MODE_PREF, "");
+    return mode === "dev" || mode === "test";
+  } catch {
+    return false;
+  }
+}
+
+// The serialized Core owner may submit a *new* operation after the trial
+// resumes. Already admitted work, including an activation or cache write,
+// keeps its original signal, even if the pref is restored in the same turn.
+class SignedRuntime {
+  #grant = new AbortController();
+  #running = this.#grant.signal;
+  #changed = () => {
+    if (!trialMode()) this.#grant.abort();
+  };
+
+  constructor() {
+    Services.prefs.addObserver(MODE_PREF, this.#changed);
+  }
+
+  admit() {
+    if (!FEATURE_HOST_TEST_BUILD || !trialMode()) {
+      throw new M3cSignedFacadeError("invalid-policy");
+    }
+    if (this.#grant.signal.aborted) this.#grant = new AbortController();
+    return this.#grant.signal;
+  }
+
+  begin(signal: AbortSignal) {
+    if (signal.aborted || !trialMode()) {
+      throw new M3cSignedFacadeError("invalid-policy");
+    }
+    this.#running = signal;
+  }
+
+  // Initially bound to open/recovery, then to each serialized command.
+  allowed = () => !this.#running.aborted && trialMode();
+
+  dispose() {
+    Services.prefs.removeObserver(MODE_PREF, this.#changed);
+  }
+}
+
 function createFacade(
   featureId: string,
   ownerKey: string,
@@ -612,6 +660,7 @@ function createFacade(
   cache: FeaturePackageCache,
   catalog: M3cIdentityCatalog,
   isolated: boolean,
+  runtime: SignedRuntime,
 ): M3cSignedFeatureHost {
   const queue = new M3cSerialQueue(16);
   const presentation = createSignedTestPresentation(featureId, ownerToken);
@@ -641,12 +690,15 @@ function createFacade(
   const metadataFor = (token: string | null): M3cPackageMetadata | null =>
     token ? catalog.get(token) : null;
   function schedule<T>(
-    prepare: () => () => Promise<T>,
+    prepare: (permission: AbortSignal) => () => Promise<T>,
     kind: M3cQueueKind = "transaction",
   ): Promise<T> {
     return queue.schedule(() => {
-      const operation = prepare();
+      // Core disable and cleanup must remain available without a trial grant.
+      const grant = kind === "disable" ? undefined : runtime.admit();
+      const operation = prepare(grant ?? acquisitions.signal);
       return async () => {
+        if (grant) runtime.begin(grant);
         try {
           return await operation();
         } finally {
@@ -687,6 +739,7 @@ function createFacade(
       }
       throw safeError(error);
     }
+    if (signal?.aborted) throw new FeaturePackageDownloadError("aborted");
     const metadata = metadataFromVerified(verified);
     catalog.add(metadata);
     return detached(metadata);
@@ -695,23 +748,21 @@ function createFacade(
   const facade: M3cSignedFeatureHost = {
     featureId,
     stage(bytes) {
-      return schedule(() => {
-        if (!FEATURE_HOST_TEST_BUILD) {
-          throw new M3cSignedFacadeError("invalid-policy");
-        }
+      return schedule((permission) => {
         const snapshot = snapshotFeaturePackageBytes(bytes);
-        return () => stageVerifiedCandidate(snapshot);
+        return () => stageVerifiedCandidate(snapshot, permission);
       }, "package");
     },
     acquireFromTestDistribution(origin, distributionPublicKey) {
-      return schedule(() => async () => {
+      return schedule((permission) => async () => {
+        const signal = AbortSignal.any([permission, acquisitions.signal]);
         let bytes: Uint8Array;
         try {
           bytes = await downloadTestDistributedPackage({
             origin,
             distributionPublicKey,
             policy,
-            signal: acquisitions.signal,
+            signal,
           });
         } catch (error) {
           if (presentation && error instanceof FeaturePackageDownloadError) {
@@ -731,7 +782,7 @@ function createFacade(
           }
           throw error;
         }
-        return await stageVerifiedCandidate(bytes, acquisitions.signal);
+        return await stageVerifiedCandidate(bytes, signal);
       }, "package");
     },
     install(txId, expectedRevision, packageSha256) {
@@ -884,6 +935,7 @@ function createFacade(
         } catch (error) {
           throw safeError(error);
         } finally {
+          runtime.dispose();
           presentation?.close();
         }
       });
@@ -900,16 +952,7 @@ function openSigned(
   authorization: unknown,
   hooksInput?: M3cSignedTestHooks,
 ): Promise<M3cSignedFeatureHost> {
-  let startupMode: string;
-  try {
-    startupMode = Services.prefs.getStringPref("nora.startup.mode", "");
-  } catch {
-    throw new M3cSignedFacadeError("dev-test-only");
-  }
-  if (
-    (startupMode !== "dev" && startupMode !== "test") ||
-    (mode === "reopen" && !FEATURE_HOST_TEST_BUILD)
-  ) {
+  if (!trialMode() || (mode === "reopen" && !FEATURE_HOST_TEST_BUILD)) {
     throw new M3cSignedFacadeError("dev-test-only");
   }
   if (
@@ -941,7 +984,9 @@ function openSigned(
     let store: M3cSignedJournalStore | null = null;
     let clean = true;
     const createdCacheDirectories: nsIFile[] = [];
+    let runtime: SignedRuntime | undefined;
     try {
+      runtime = new SignedRuntime();
       const policy = snapshotPolicy(authorization, featureId);
       const hooks = snapshotTestHooks(hooksInput);
       if (
@@ -996,6 +1041,7 @@ function openSigned(
         testId,
         isolatedWindowPolicyForTests: hooks.isolated,
         definitionFingerprint: policyFingerprint(policy),
+        activationAllowed: runtime.allowed,
         identityCatalog: catalog,
         packageProvider,
         recordStore: store,
@@ -1003,11 +1049,13 @@ function openSigned(
         onEngineCreated: (created) => engine = created,
         failAfterRecoveryForTests: hooks.failAfterRecovery,
       };
+      if (!runtime.allowed()) throw new M3cSignedFacadeError("dev-test-only");
       engine = await M0FeatureHost.openSignedForTests(
         rootPath,
         true,
         options,
       );
+      if (!runtime.allowed()) throw new M3cSignedFacadeError("dev-test-only");
       return createFacade(
         featureId,
         ownerKey,
@@ -1017,8 +1065,10 @@ function openSigned(
         cache,
         catalog,
         hooks.isolated,
+        runtime,
       );
     } catch (error) {
+      runtime?.dispose();
       let engineClean = false;
       let cacheClosed = true;
       if (engine) {

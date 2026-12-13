@@ -323,6 +323,7 @@ export interface M0FeatureHostTestOptions {
 }
 
 export interface M0SignedHostOpenOptions {
+  readonly activationAllowed?: () => boolean;
   readonly isolatedWindowPolicyForTests?: boolean;
   readonly testId: string;
   readonly definitionFingerprint: string;
@@ -1269,6 +1270,7 @@ export class M0FeatureHost {
   #testOnlyWindowForTests: Window | null = null;
   #cleanupUnproven = false;
   readonly #signedExecution: boolean;
+  readonly #activationAllowed?: () => boolean;
   readonly #isolatedPolicy?:
     | typeof BUILT_IN_WINDOW_POLICIES[number]["authored"]["featureId"]
     | typeof HUB_PANEL_MENU_FEATURE_ID;
@@ -1284,6 +1286,7 @@ export class M0FeatureHost {
     adapters?: Pick<
       M0SignedHostOpenOptions,
       | "identityCatalog"
+      | "activationAllowed"
       | "packageProvider"
       | "recordStore"
       | "isolatedWindowPolicyForTests"
@@ -1292,6 +1295,7 @@ export class M0FeatureHost {
     this.#definition = definition;
     this.#definitionFingerprint = definitionFingerprint;
     this.#signedExecution = adapters !== undefined;
+    this.#activationAllowed = adapters?.activationAllowed;
     // Pin the choice for the host lifetime, including update and rollback.
     // The test facade may exercise only the same exact built-in catalogs.
     if (adapters?.isolatedWindowPolicyForTests) {
@@ -3054,6 +3058,9 @@ export class M0FeatureHost {
     let activationFailure: Error | null = null;
     const assertNoActivationFailure = (): void => {
       if (activationFailure) throw activationFailure;
+      if (this.#activationAllowed && !this.#activationAllowed()) {
+        throw new Error("invalid-policy");
+      }
       if (!terminalOutcome && this.#recoveryExpired()) {
         throw new Error("recovery-deadline");
       }
