@@ -5,9 +5,12 @@
 
 import {
   isPanelSidebarEnabled,
+  isPanelSidebarVisible,
   panelSidebarConfig,
   panelSidebarData,
   selectedPanelId,
+  setIsPanelSidebarHoverOpen,
+  setIsPanelSidebarHoverPreview,
 } from "./data/data.ts";
 import type { Panels } from "./utils/type.ts";
 import type { CPanelSidebar } from "./components/panel-sidebar.tsx";
@@ -19,6 +22,9 @@ type NativeSidebarControllerLike = {
   show: NativeShow;
   toggle: NativeToggle;
   inSingleTabWindow?: boolean;
+  isOpen?: boolean;
+  currentID?: string;
+  hide?: (options?: unknown) => void;
 };
 
 type NativeOriginals = {
@@ -105,6 +111,30 @@ export class NativeSidebarRedirect {
     });
   }
 
+  /**
+   * Closes the native sidebar when it is already open with the same tool,
+   * so a redirected invocation never leaves the tool displayed in both
+   * sidebars at once. The native sidebar stays open when it shows a
+   * different tool, since using both sidebars simultaneously is legitimate.
+   */
+  private closeNativeDuplicate(commandID: string): void {
+    const controller = this.controller;
+    if (
+      !controller || typeof controller.hide !== "function" ||
+      !controller.isOpen || controller.currentID !== commandID
+    ) {
+      return;
+    }
+    try {
+      controller.hide();
+    } catch (error) {
+      console.error(
+        "[PanelSidebar] Failed to close duplicate native sidebar",
+        error,
+      );
+    }
+  }
+
   install(): void {
     const controller = (globalThis as unknown as {
       SidebarController?: NativeSidebarControllerLike;
@@ -129,9 +159,19 @@ export class NativeSidebarRedirect {
       if (decision.action === "redirect") {
         try {
           // show() means "ensure open" natively: never close the panel.
-          if (selectedPanelId() !== decision.panelId) {
+          // A retracted hover preview keeps its panel selected while not
+          // being visible, so visibility decides, not selection alone.
+          const alreadyOpen = selectedPanelId() === decision.panelId &&
+            isPanelSidebarVisible();
+          if (!alreadyOpen) {
+            // An explicit invocation pins the panel: a retracted hover
+            // preview keeps its panel selected and its preview flags set,
+            // so opening alone would leave the presentation closed.
+            setIsPanelSidebarHoverPreview(false);
+            setIsPanelSidebarHoverOpen(false);
             this.ctx.openPanel(decision.panelId);
           }
+          this.closeNativeDuplicate(commandID);
         } catch (error) {
           console.error("[PanelSidebar] Native sidebar redirect failed", error);
           return original.show.call(controller, commandID, triggerNode);
@@ -153,6 +193,7 @@ export class NativeSidebarRedirect {
         if (decision.action === "redirect") {
           try {
             this.ctx.changePanel(decision.panelId);
+            this.closeNativeDuplicate(commandID);
           } catch (error) {
             console.error(
               "[PanelSidebar] Native sidebar redirect failed",
