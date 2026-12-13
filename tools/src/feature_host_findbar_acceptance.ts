@@ -706,6 +706,15 @@ async function rejected(operation) {
     check(target.proc.canSend && target.proc.osPid===target.pid &&
       target.proc.childID===target.childID && await target.actor.sendQuery("Health")==="v1",
       "same live generation after ownership confirmation");
+    const recoveryMenu = win.document.getElementById("floorp-feature-recovery");
+    function comparisonCommand(id) {
+      recoveryMenu.querySelector("menupopup").dispatchEvent(new win.Event("popupshowing",{bubbles:true}));
+      return win.document.getElementById("floorp-feature-recovery-trial-"+id);
+    }
+    comparisonCommand("start").doCommand();
+    comparisonCommand(back).doCommand();
+    check(placement==="top" && status(back)==="active" && visibility===null,
+      "temporarily exclude Back while both policies are healthy");
     let abnormal=false;
     const onExit = subject=>{
       const bag=subject.QueryInterface(Ci.nsIPropertyBag2);
@@ -720,9 +729,9 @@ async function rejected(operation) {
       g.selectedTab=other;
       check(g.selectedTab===other && other!==before,"tab switch during stall");
       g.selectedTab=before;
-      const menu=win.document.getElementById("floorp-feature-recovery");
-      menu.querySelector("menupopup").dispatchEvent(new win.Event("popupshowing",{bubbles:true}));
-      check(g.selectedTab===before && !menu.hidden && !win.document.getElementById("floorp-feature-recovery-startup").disabled &&
+      const stale = comparisonCommand(back);
+      check(stale && !stale.disabled && visibility===null && g.selectedTab===before &&
+        !recoveryMenu.hidden && !win.document.getElementById("floorp-feature-recovery-startup").disabled &&
         target.proc.canSend && placement==="top","Core recovery available before stalled child termination");
       await until(()=>reason.test(host.diagnostics.blockedReason),"durable process quarantine");
       await gone(target);
@@ -730,6 +739,10 @@ async function rejected(operation) {
       check(status(find)==="quarantined" && !dedicated().length && placement===null,"quarantine leaves no process or registration");
       resources("quarantined",0);
       check(status(back)==="active" && visibility==="user-setting","independent Back policy survives");
+      stale.doCommand();
+      check(visibility==="user-setting" && comparisonCommand("interrupted")?.disabled &&
+        !win.document.getElementById("floorp-feature-recovery-trial-end"),
+        "process loss restores the comparison before reopening the menu and retires stale controls");
       if (peer) {
         check(backChildren().length===1 && backChildren()[0]===peer.proc &&
           peer.proc.canSend && await peer.actor.sendQuery("Health")==="v1",
