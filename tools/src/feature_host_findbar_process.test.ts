@@ -25,13 +25,14 @@ async function fixture(
   let runtime = "test";
   const watchers = new Map<string, () => void>();
   let onStart: (() => void) | undefined;
+  let onAttach: (() => Promise<boolean>) | undefined;
   const actor = {
     sendQuery(op: string) {
       events.push(op);
       if (op === "Start") {
         onStart?.();
         return Promise.resolve({
-          pid: invalid ? 11 : 22,
+          pid: invalid ? 11 : process.osPid,
           remoteType: process.remoteType,
           health: version,
           digest,
@@ -41,13 +42,14 @@ async function fixture(
         });
       }
       if (op === "Health") return Promise.resolve(version);
+      if (op === "Attach" && onAttach) return onAttach();
       if (op === "Stop" && stopFails) {
         return Promise.reject(new Error("unavailable"));
       }
       return Promise.resolve(true);
     },
   };
-  const process = {
+  let process = {
     childID: 2,
     osPid: 22,
     canSend: true,
@@ -98,8 +100,8 @@ async function fixture(
     requestProcInfo: () =>
       Promise.resolve({
         children: [{
-          pid: 22,
-          childID: 2,
+          pid: process.osPid,
+          childID: process.childID,
           type: "webIsolated",
           origin: process.remoteType.split("=")[1],
           windows: shared ? [{}] : [],
@@ -150,6 +152,28 @@ async function fixture(
     onStart(callback: () => void) {
       onStart = callback;
     },
+    onAttach(callback: () => Promise<boolean>) {
+      onAttach = callback;
+    },
+    nextProcess() {
+      exposed = false;
+      process = {
+        ...process,
+        childID: process.childID + 1,
+        osPid: process.osPid + 1,
+      };
+    },
+    shutdown(childID: number) {
+      for (const observer of [...observers]) {
+        if (typeof observer === "function") {
+          observer({
+            QueryInterface: () => ({
+              get: (key: string) => key === "childID" ? childID : null,
+            }),
+          });
+        }
+      }
+    },
     remoteType: () => process.remoteType,
     observers,
     lifecycle,
@@ -194,6 +218,128 @@ async function fixture(
     },
   };
 }
+
+const windowContext = (id: number) =>
+  JSON.stringify({ epoch: "qa", generation: 1, windowId: "w" + id });
+
+Deno.test("isolated Attach bounds outstanding sends before reentry and never blocks Stop", async () => {
+  const t = await fixture();
+  const gates: PromiseWithResolvers<boolean>[] = [];
+  const sends: Promise<void>[] = [];
+  const send = () => t.lifecycle.attachWindow(windowContext(gates.length));
+  let excess: Promise<void> | undefined;
+  let throwOnce = false;
+  t.onAttach(() => {
+    if (throwOnce) {
+      throwOnce = false;
+      throw new Error("send failed");
+    }
+    const gate = Promise.withResolvers<boolean>();
+    gates.push(gate);
+    if (gates.length === 128) excess = send();
+    return gate.promise;
+  });
+  try {
+    await t.activate();
+    for (let i = 0; i < 128; i++) sends.push(send());
+    assertEquals(gates.length, 128);
+    await assertRejects(() => excess!, Error, "attachment limit");
+    assertEquals(t.lifecycle.health(), "v1");
+    gates[0].resolve(true);
+    await sends[0];
+    throwOnce = true;
+    await assertRejects(send, Error, "send failed");
+    sends.push(send());
+    assertEquals(gates.length, 129);
+    await assertRejects(send, Error, "attachment limit");
+    gates[1].reject(new Error("child rejected"));
+    await assertRejects(() => sends[1], Error, "child rejected");
+    sends.push(send());
+    assertEquals(gates.length, 130);
+    await assertRejects(send, Error, "attachment limit");
+    await t.lifecycle.deactivate();
+    assertEquals(t.events.slice(-2), ["Stop", "release"]);
+    for (const gate of gates) gate.resolve(true);
+    for (const pending of sends.slice(2)) {
+      await assertRejects(() => pending, Error, "attachment rejected");
+    }
+    assertEquals(t.observers.size, 0);
+  } finally {
+    for (const gate of gates) gate.resolve(true);
+    await Promise.allSettled([...sends, excess]);
+    await t.lifecycle.deactivate();
+    t.close();
+  }
+});
+
+Deno.test("outstanding Attach survives retirement until reply or matching child exit, never both", async () => {
+  const t = await fixture();
+  const gates: PromiseWithResolvers<boolean>[] = [];
+  const batches: Promise<PromiseSettledResult<void>[]>[] = [];
+  let count = 0;
+  const fill = async () => {
+    const peer = t.peer();
+    const gate = Promise.withResolvers<boolean>();
+    gates.push(gate);
+    t.onAttach(() => {
+      count++;
+      return gate.promise;
+    });
+    try {
+      await peer.activate("{}", () => "{}");
+      const pending = Array.from(
+        { length: 128 },
+        (_, i) => peer.attachWindow(windowContext(i)),
+      );
+      batches.push(Promise.allSettled<void>(pending));
+    } finally {
+      await peer.deactivate();
+      t.nextProcess();
+    }
+  };
+  const expectFull = async () => {
+    const peer = t.peer();
+    t.onAttach(() => {
+      count++;
+      return Promise.resolve(true);
+    });
+    try {
+      await peer.activate("{}", () => "{}");
+      await assertRejects(
+        () => peer.attachWindow(windowContext(1)),
+        Error,
+        "Core attachment limit",
+      );
+    } finally {
+      await peer.deactivate();
+      t.nextProcess();
+    }
+  };
+  try {
+    for (let i = 0; i < 12; i++) await fill();
+    assertEquals(count, 1536);
+    t.shutdown(999);
+    await expectFull();
+    assertEquals(count, 1536);
+    // A JS actor may never settle a query after its process has gone.
+    t.shutdown(2);
+    await fill();
+    assertEquals(count, 1664);
+    gates[0].resolve(true);
+    const late = await batches[0];
+    assertEquals(late.filter((r) => r.status === "rejected").length, 128);
+    await expectFull();
+    assertEquals(count, 1664);
+    t.shutdown(3);
+    for (const gate of gates.slice(2)) gate.resolve(true);
+    await Promise.all(batches.slice(2));
+    assertEquals(t.observers.size, 0);
+  } finally {
+    for (const gate of gates) gate.resolve(true);
+    await Promise.all(batches);
+    t.close();
+  }
+});
 
 Deno.test("losing the trial runtime while allocating a process permanently fences its generation", async () => {
   const t = await fixture();

@@ -57,6 +57,11 @@ const origins = Object.freeze({
 // never requires another slot, even if an allocation cannot be cancelled.
 const PROCESS_LIMIT = 12;
 let reservedProcesses = 0;
+// Attach is parent-initiated IPC, separate from the trial broker budget.
+// A retired generation can still have sends outstanding after releasing
+// its keep-alive. Stop and Health never need an attachment slot.
+const ATTACH_LIMIT = 128;
+let pendingAttachments = 0;
 
 // One headless process per generation. Only the pinned, built-in
 // policies can use it. No source, browser objects or tab data cross IPC.
@@ -77,7 +82,8 @@ export class WindowPolicyProcess implements M0Lifecycle {
     | "process-reply"
     | "registration"
     | null = null;
-  #watching = false;
+  #watchedChild?: number;
+  #pendingAttachments = 0;
   readonly #watchedPrefs: string[] = [];
   #timer?: ReturnType<typeof setTimeout>;
   readonly #exit = Promise.withResolvers<void>();
@@ -127,9 +133,12 @@ export class WindowPolicyProcess implements M0Lifecycle {
     const bag = subject?.QueryInterface?.(
       Components.interfaces.nsIPropertyBag2,
     );
-    const id = this.#identity;
-    if (!id || !bag || bag.get("childID") !== id.childID) return;
+    if (
+      !this.#watchedChild || !bag || bag.get("childID") !== this.#watchedChild
+    ) return;
     this.#exit.resolve();
+    // Gecko may never settle a query once the target process is gone.
+    this.#releaseAttachments(this.#pendingAttachments);
     this.#fail();
   };
 
@@ -164,12 +173,16 @@ export class WindowPolicyProcess implements M0Lifecycle {
         errors.push(error);
       }
     }
-    if (this.#watching) {
-      this.#watching = false;
-      Services.obs.removeObserver(this.#shutdown, SHUTDOWN);
-    }
+    this.#stopWatchingChildIfIdle();
     if (errors.length) {
       throw new AggregateError(errors, "Policy cleanup failed");
+    }
+  }
+
+  #stopWatchingChildIfIdle() {
+    if (this.#watchedChild && !this.#pendingAttachments) {
+      Services.obs.removeObserver(this.#shutdown, SHUTDOWN);
+      this.#watchedChild = undefined;
     }
   }
 
@@ -263,7 +276,7 @@ export class WindowPolicyProcess implements M0Lifecycle {
     }
     this.#identity = { proc, pid, childID };
     Services.obs.addObserver(this.#shutdown, SHUTDOWN);
-    this.#watching = true;
+    this.#watchedChild = childID;
     if (!await this.#dedicated() || this.#retired || this.#unavailable) {
       throw new Error("Window policy process unavailable");
     }
@@ -299,11 +312,33 @@ export class WindowPolicyProcess implements M0Lifecycle {
 
   async attachWindow(context: string) {
     const actor = this.#actor;
-    if (
-      !actor || this.#retired || this.#unavailable ||
-      await actor.sendQuery("Attach", context) !== true ||
-      this.#actor !== actor || this.#unavailable || this.#retired
-    ) throw new Error("window policy attachment rejected");
+    if (!actor || this.#retired || this.#unavailable) {
+      throw new Error("window policy attachment rejected");
+    }
+    if (this.#pendingAttachments >= ATTACH_LIMIT) {
+      throw new Error("Window policy attachment limit");
+    }
+    if (pendingAttachments >= PROCESS_LIMIT * ATTACH_LIMIT) {
+      throw new Error("Core attachment limit");
+    }
+    this.#pendingAttachments++;
+    pendingAttachments++;
+    try {
+      if (
+        await actor.sendQuery("Attach", context) !== true ||
+        this.#actor !== actor || this.#unavailable || this.#retired
+      ) throw new Error("window policy attachment rejected");
+    } finally {
+      this.#releaseAttachments(1);
+    }
+  }
+
+  #releaseAttachments(count: number) {
+    // No new sends after shutdown. A late reply cannot refund twice.
+    if (!this.#pendingAttachments) return;
+    this.#pendingAttachments -= count;
+    pendingAttachments -= count;
+    if (!this.#identity) this.#stopWatchingChildIfIdle();
   }
 
   #release(keep: nsIContentParentKeepAlive) {
