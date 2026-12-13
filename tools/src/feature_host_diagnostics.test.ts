@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertRejects } from "@std/assert";
 
 const privateData = "https://private.invalid/?form=secret /home/name/profile";
 const findbar = "findbar-placement";
@@ -13,14 +13,34 @@ const moduleURL = new URL(
 async function withRecovery(
   test: (host: Awaited<ReturnType<typeof load>>) => Promise<void>,
   appinfo = { platformVersion: "160.0.1", appBuildID: "20261112140843" },
+  timing?: { build: string; mode?: string; now: () => number },
 ) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "Services");
+  const chrome = Object.getOwnPropertyDescriptor(globalThis, "ChromeUtils");
   Object.defineProperty(globalThis, "Services", {
     configurable: true,
-    value: { appinfo, prefs: { getBoolPref: () => false } },
+    value: {
+      appinfo,
+      prefs: {
+        getBoolPref: () => false,
+        getStringPref: () => timing?.mode ?? "test",
+      },
+      uuid: { generateUUID: () => "{tx}" },
+    },
   });
   async function load() {
-    const loaded = await import(moduleURL.href + "?" + crypto.randomUUID());
+    let url = moduleURL.href;
+    if (timing) {
+      Object.defineProperty(globalThis, "ChromeUtils", {
+        configurable: true,
+        value: { now: timing.now },
+      });
+      const source = await Deno.readTextFile(moduleURL);
+      url = "data:application/typescript," + encodeURIComponent(
+        source.replaceAll("import.meta.env.MODE", JSON.stringify(timing.build)),
+      );
+    }
+    const loaded = await import(url + "#" + crypto.randomUUID());
     return loaded.featureRecovery;
   }
   try {
@@ -28,6 +48,10 @@ async function withRecovery(
   } finally {
     if (previous) Object.defineProperty(globalThis, "Services", previous);
     else Reflect.deleteProperty(globalThis, "Services");
+    if (timing) {
+      if (chrome) Object.defineProperty(globalThis, "ChromeUtils", chrome);
+      else Reflect.deleteProperty(globalThis, "ChromeUtils");
+    }
   }
 }
 
@@ -443,3 +467,105 @@ Deno.test("local details drop unknown hosts, arbitrary values and invalid counts
     Object.assign(attempt, { attemptedDigests: { length: 1 } });
     assertEquals(recovery.localDetails(), empty);
   }));
+
+Deno.test("Core measures managed opening and disable separately without adding history or export fields", async () => {
+  let time = 23145678;
+  await withRecovery(
+    async (recovery) => {
+      const host = {
+        recoveryStatus: "active",
+        diagnostics: { stateRevision: 0 },
+        disable: () => Promise.resolve({ status: "succeeded" }),
+      };
+      recovery.start(findbar, () => Promise.resolve(host));
+      assertEquals(recovery.localDetails(), []);
+      time += 12.6;
+      await Promise.resolve();
+      const first = recovery.localDetails();
+      assertEquals(first[0].durationMs, { opening: 13 });
+      const exportBefore = recovery.diagnostics();
+      const stop = recovery.disable(findbar);
+      time += 0.3;
+      await stop;
+      assertEquals(recovery.localDetails()[0].durationMs, {
+        opening: 13,
+        disable: 0,
+      });
+      assertEquals(first[0].durationMs, { opening: 13 });
+      assertEquals(recovery.diagnostics(), exportBefore);
+      assertEquals(recovery.localHistory(), []);
+      assert(!JSON.stringify(recovery.diagnostics()).includes("duration"));
+    },
+    undefined,
+    { build: "test", now: () => time },
+  );
+});
+
+Deno.test("failed disable retains just durations for Core work after giving up the host", async () => {
+  const times = [100, 102, 200, 205, 210, 218];
+  await withRecovery(
+    async (recovery) => {
+      recovery.start(back, () =>
+        Promise.resolve({
+          recoveryStatus: "active",
+          diagnostics: { stateRevision: 1 },
+          disable: () => Promise.reject(new Error(privateData)),
+          shutdown: () => Promise.resolve({ errors: [], timedOut: false }),
+        }));
+      await Promise.resolve();
+      await assertRejects(() => recovery.disable(back), Error, "not confirmed");
+      assertEquals(recovery.localDetails(), [
+        { id: back, durationMs: { opening: 2, disable: 5, shutdown: 8 } },
+      ]);
+      assertEquals(recovery.localHistory(), []);
+      assertEquals(times, []);
+    },
+    undefined,
+    { build: "dev", now: () => times.shift()! },
+  );
+});
+
+Deno.test("disabled timing gates and bad clocks cannot block opening or stopping", async () => {
+  for (
+    const [build, mode] of [["production", "dev"], ["dev", "production"], [
+      "test",
+      "test",
+    ]]
+  ) {
+    const ticks = [100, 99, NaN, Infinity];
+    let reads = 0;
+    await withRecovery(
+      async (recovery) => {
+        const host = {
+          recoveryStatus: "active",
+          diagnostics: { stateRevision: 0 },
+          disable: () => Promise.resolve({ status: "succeeded" }),
+        };
+        recovery.start(privateData, () => Promise.resolve(host));
+        assertEquals(reads, 0);
+        for (const id of [findbar, back]) {
+          recovery.start(id, () => Promise.resolve(host));
+          await Promise.resolve();
+          await recovery.disable(id);
+        }
+        const details = recovery.localDetails();
+        assertEquals(details.length, 2);
+        assert(!JSON.stringify(details).includes("duration"));
+        assert(!JSON.stringify(details).includes(privateData));
+        if (build === "production" || mode === "production") {
+          assertEquals(reads, 0);
+        } else assert(reads > 4);
+      },
+      undefined,
+      {
+        build,
+        mode,
+        now: () => {
+          reads++;
+          if (!ticks.length) throw new Error(privateData);
+          return ticks.shift()!;
+        },
+      },
+    );
+  }
+});

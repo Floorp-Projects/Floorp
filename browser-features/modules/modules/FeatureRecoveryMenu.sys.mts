@@ -69,9 +69,24 @@ function recoverableTab(win: RecoveryWindow) {
 
 function showLocalDetails(
   table: Element,
+  durations: Element,
   labels: typeof en.featureRecovery.details,
 ) {
-  const rows = featureRecovery.localDetails();
+  const details = featureRecovery.localDetails();
+  const timings: string[] = [];
+  for (const { id, durationMs } of details) {
+    if (!durationMs) continue;
+    const values = [];
+    for (const op of ["opening", "disable", "shutdown"] as const) {
+      const elapsed = durationMs[op];
+      if (elapsed !== undefined) values.push(labels[op] + " " + elapsed);
+    }
+    timings.push([id, ...values].join(" · "));
+  }
+  if (timings.length) {
+    durations.textContent = [labels.durations, ...timings].join("\n");
+  }
+  const rows = details.filter((row) => "resources" in row);
   if (!rows.length) return;
   const create = (tag: string) =>
     table.ownerDocument.createElementNS(table.namespaceURI, tag);
@@ -149,21 +164,25 @@ function previewDiagnostics(
   details.id = MENU_ID + "-history-details";
   details.style.cssText =
     "width: 100%; border-spacing: .5em; text-align: center; overflow-wrap: anywhere";
+  const durations = doc.createElementNS(html, "div");
+  durations.id = MENU_ID + "-history-durations";
+  durations.style.whiteSpace = "pre-line";
   const list = doc.createElementNS(html, "pre");
   list.id = MENU_ID + "-history-list";
   list.tabIndex = 0;
   list.style.cssText =
     "max-height: 20vh; overflow: auto; white-space: pre-wrap";
-  history.append(summary, details, list);
+  history.append(summary, details, durations, list);
   history.addEventListener("toggle", () => {
     list.textContent = "";
     details.replaceChildren();
+    durations.textContent = "";
     if (
       !history.open || !dialog.open || !dialog.isConnected ||
       win.document !== doc || !normalWindow(win)
     ) return;
     list.textContent = JSON.stringify(featureRecovery.localHistory(), null, 2);
-    showLocalDetails(details, strings.details);
+    showLocalDetails(details, durations, strings.details);
   });
   const copy = doc.createElementNS(html, "button");
   copy.id = MENU_ID + "-copy";
@@ -193,6 +212,7 @@ function previewDiagnostics(
     report.textContent = "";
     list.textContent = "";
     details.replaceChildren();
+    durations.textContent = "";
     dialog.remove();
     win.removeEventListener("unload", discard);
   }

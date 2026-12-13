@@ -55,9 +55,12 @@ interface ManagedHost {
   shutdown(): Promise<{ errors: readonly string[]; timedOut: boolean }>;
 }
 
+type CoreOperation = "opening" | "disable" | "shutdown";
+
 interface Entry {
   status: Status;
   host?: ManagedHost;
+  durationMs?: Partial<Record<CoreOperation, number>>;
 }
 
 const entries = new Map<string, Entry>();
@@ -99,6 +102,36 @@ const OUTCOMES = [
   "failed_quarantined",
   "storage_failed",
 ];
+
+function trialTime(id: string) {
+  try {
+    if (
+      (import.meta.env.MODE !== "dev" && import.meta.env.MODE !== "test") ||
+      !REPORT_IDS.includes(id)
+    ) return;
+    const mode = Services.prefs.getStringPref("nora.startup.mode", "");
+    if (mode !== "dev" && mode !== "test") return;
+    const now = (ChromeUtils as typeof ChromeUtils & { now(): number }).now();
+    if (Number.isFinite(now) && now >= 0) return now;
+  } catch {
+    // Core must remain usable without a diagnostic clock.
+  }
+}
+
+// Measure only work observed by Core, never infer journal phase durations
+// from snapshots. Keep one rounded duration per operation in this process.
+function measure(id: string, entry: Entry, operation: CoreOperation) {
+  const start = trialTime(id);
+  if (start === undefined) return;
+  return () => {
+    const end = trialTime(id);
+    if (end === undefined || end < start) return;
+    const elapsed = Math.round(end - start);
+    if (Number.isSafeInteger(elapsed)) {
+      (entry.durationMs ??= {})[operation] = elapsed;
+    }
+  };
+}
 
 function reasonCategory(reason: unknown) {
   switch (reason) {
@@ -300,7 +333,9 @@ export const featureRecovery = Object.freeze({
     }
     const entry: Entry = { status: "starting" };
     entries.set(id, entry);
+    const finishOpening = measure(id, entry, "opening");
     const failed = () => {
+      finishOpening?.();
       entry.status = "failed";
       console.error("[FeatureHost] startup failed", id);
     };
@@ -311,6 +346,7 @@ export const featureRecovery = Object.freeze({
         return;
       }
       void opening.then((host) => {
+        finishOpening?.();
         entry.host = host;
       }, failed);
     } catch {
@@ -361,8 +397,12 @@ export const featureRecovery = Object.freeze({
 
   localDetails() {
     return REPORT_IDS.flatMap((id) => {
-      const host = entries.get(id)?.host;
-      return host ? [hostDetails(id, host)] : [];
+      const entry = entries.get(id);
+      if (!entry?.host && !entry?.durationMs) return [];
+      return [{
+        ...(entry.host ? hostDetails(id, entry.host) : { id }),
+        ...(entry.durationMs && { durationMs: { ...entry.durationMs } }),
+      }];
     });
   },
 
@@ -399,6 +439,7 @@ export const featureRecovery = Object.freeze({
     entry.host = undefined;
     entry.status = "stopping";
     let quarantined = false;
+    const finishDisable = measure(id, entry, "disable");
     try {
       const result = await host.disable(
         Services.uuid.generateUUID().toString().slice(1, -1),
@@ -411,16 +452,23 @@ export const featureRecovery = Object.freeze({
       quarantined = result.status === "failed_quarantined";
     } catch {
       // A rejected transaction cannot establish durable disable intent.
+    } finally {
+      finishDisable?.();
     }
     // Even a full queue or an unwritable journal must not leave the live
     // generation authorized. Shutdown revokes before it drains the queue.
     entry.status = "quarantined";
-    const report = await host.shutdown();
-    // Shutdown may have nothing left to dispose after a failed cleanup.
-    if (
-      !quarantined && host.recoveryStatus !== "quarantined" &&
-      !report.timedOut && !report.errors.length
-    ) entry.status = "stopped";
+    const finishShutdown = measure(id, entry, "shutdown");
+    try {
+      const report = await host.shutdown();
+      // Shutdown may have nothing left to dispose after a failed cleanup.
+      if (
+        !quarantined && host.recoveryStatus !== "quarantined" &&
+        !report.timedOut && !report.errors.length
+      ) entry.status = "stopped";
+    } finally {
+      finishShutdown?.();
+    }
     throw new Error("Feature disable not confirmed");
   },
 });

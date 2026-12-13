@@ -15,6 +15,9 @@
     "localHistory": "Recent results by feature (up to 8 each, excluded from copy)",
     "details": {
       "caption": "Current activity (excluded from copy). A dash means none or unavailable.",
+      "durations": "Latest Core operation times this session (ms, excluded from copy)",
+      "opening": "Start",
+      "shutdown": "Stop after failed disable",
       "feature": "Feature",
       "health": "Selected version",
       "operation": "Pending operation",
