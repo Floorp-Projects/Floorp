@@ -26,7 +26,7 @@ import {
 const { featureId, fixtures } = FINDBAR_PLACEMENT_DEFINITION;
 
 // Only the public key and signed pinned fixtures leave this function.
-async function packages() {
+export async function signedFindbarPackages() {
   const keyId = "signed-findbar-republish";
   const key = await crypto.subtle.generateKey("Ed25519", false, [
     "sign",
@@ -297,7 +297,7 @@ if (import.meta.main) {
     const buildID2 =
       (await Deno.readTextFile(join(PROJECT_ROOT, "_dist", "buildid2"))).trim();
     assert(buildID2);
-    const { policy, v1, v2 } = await packages();
+    const { policy, v1, v2 } = await signedFindbarPackages();
     assertEquals(policy.runtimeBuildId, trace.runtimeExpectedBuildId);
     let launchId = 0;
     const sequences = updatePhases

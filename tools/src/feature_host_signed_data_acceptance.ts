@@ -1,0 +1,456 @@
+// SPDX-License-Identifier: MPL-2.0
+
+// UV-12/22. Linux test build only. No Vite or distribution server.
+// deno run -A tools/src/feature_host_signed_data_acceptance.ts
+import { assert, assertEquals } from "@std/assert";
+import { join } from "@std/path";
+import { validateM3cSignedJournal } from "../../browser-features/modules/modules/feature-host/M3cSignedJournal.ts";
+import { settleWithin } from "./async_utils.ts";
+import { PROJECT_ROOT } from "./defines.ts";
+import { signedFindbarPackages } from "./feature_host_signed_republish_acceptance.ts";
+import {
+  assertProcessRecoveryPlatform,
+  buildTrace,
+  killBrowser,
+  launchBrowser,
+  recordTrace,
+  reservePort,
+  writePrivateProfile,
+} from "./hotfix_process_recovery.ts";
+
+const exercise = String.raw`
+const { boot, nonce, profile, pid, buildID2, policy, v1, v2, packages, current, edit, maxBytes } = arguments[0];
+const finish = arguments[arguments.length - 1];
+const checks = [], children = [], values = [], reads = [];
+function check(ok, label) {
+  if (!ok) throw new Error(label);
+  checks.push(label);
+}
+async function until(condition, label) {
+  const deadline = Date.now() + 12000;
+  while (!await condition()) {
+    if (Date.now() >= deadline) throw new Error("timeout " + label);
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }
+}
+(async () => {
+  const prefs = Services.prefs;
+  const base = "resource://noraneko/modules/";
+  const root = Services.dirsvc.get("ProfD", Components.interfaces.nsIFile);
+  check(Services.appinfo.processID === pid && root.path === profile &&
+    /^[a-f0-9-]{36}$/.test(nonce) && policy.featureId === "findbar-placement", "owned profile and PID");
+  check(prefs.getStringPref("nora.startup.mode") === "test" &&
+    !prefs.getBoolPref("nora.dev.allow_http_loader") &&
+    !prefs.getBoolPref("nora.dev.findbar_placement_feature", false) &&
+    Components.utils.isESModuleLoaded(base+"BrowserGlue.sys.mjs") &&
+    ChromeUtils.importESModule(base+"NoranekoConstants.sys.mjs").NoranekoConstants.buildID2 === buildID2,
+    "current test assembly and no automatic Findbar");
+  const win = Services.wm.getMostRecentWindow("navigator:browser");
+  const { PrivateBrowsingUtils } = ChromeUtils.importESModule("resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
+  const { TabStateFlusher } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
+  await win.delayedStartupPromise;
+  const ss = win.SessionStore;
+  await ss.promiseInitialized;
+  await ss.promiseAllWindowsRestored;
+  check(win.gBrowserInit.delayedStartupFinished && !PrivateBrowsingUtils.isWindowPrivate(win) &&
+    Array.from(Services.wm.getEnumerator("navigator:browser")).length === 1, "one restored normal window");
+  const browser = win.gBrowser;
+  const seed = boot === "upgrade", rollback = boot === "rollback";
+  const uri = i => "about:robots#signed-data-" + nonce + "-" + i;
+  const options = { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() };
+  const snapshot = () => Array.from(browser.tabs, tab => {
+    const state = JSON.parse(ss.getTabState(tab));
+    return { label: ss.getCustomTabValue(tab, nonce), selected: tab === browser.selectedTab,
+      visible: !tab.hidden, entries: state.entries.map(entry => entry.url), index: state.index || state.entries.length };
+  });
+  async function saved() {
+    await until(async () => {
+      await TabStateFlusher.flushWindow(win);
+      const tabs = snapshot();
+      return tabs.length === 2 && tabs.every((tab,i) => tab.label === String(i) && tab.visible &&
+        tab.selected === (i === 1) && tab.entries[tab.index-1] === uri(i));
+    }, "two recorded histories, order and post-update selection");
+    return snapshot();
+  }
+  let session, refs;
+  if (seed) {
+    check(browser.tabs.length === 1, "one initial tab");
+    const original = browser.selectedTab;
+    original.linkedBrowser.loadURI(Services.io.newURI(uri(0)), options);
+    ss.setCustomTabValue(original, nonce, "0");
+    await until(async () => {
+      await TabStateFlusher.flushWindow(win);
+      return snapshot()[0].entries.at(-1) === uri(0);
+    }, "original document recorded before activation");
+    refs = [original];
+  } else {
+    session = await saved();
+    refs = Array.from(browser.tabs);
+    check(!packages, "restored tab selection before opening host, no packages supplied");
+  }
+  async function unchanged(label) {
+    await TabStateFlusher.flushWindow(win);
+    check(refs.every((tab, i) => browser.tabs[i] === tab) &&
+      JSON.stringify(session) === JSON.stringify(snapshot()), label + " preserves live tabs, history, order and selection");
+  }
+
+  // Only the QA driver explicitly writes the fixed synthetic key. A new
+  // revision is an independent input, never a migration by the signed host.
+  const dir = root.clone();
+  dir.append("floorp-findbar-data-tests-" + nonce);
+  const file = dir.clone();
+  file.append("findbar-placement.json");
+  function scope() {
+    if (root.isSymlink() || !root.isDirectory() || dir.isSymlink() || !dir.isDirectory() ||
+        file.isSymlink() || !file.isFile()) throw new Error("invalid QA namespace");
+    return file.path;
+  }
+  const read = () => IOUtils.read(scope(), {maxBytes:maxBytes + 1});
+  const same = async text => {
+    const bytes = await read();
+    return bytes.length === text.length && bytes.every((b,i) => b === text.charCodeAt(i));
+  };
+  check(await same(current), "exact input bytes present before opening host");
+  async function applyEdit() {
+    check(edit && edit !== current && edit.length <= maxBytes && await same(current),
+      "explicit QA edit starts from expected record");
+    await IOUtils.writeUTF8(scope(), edit, {flush:true});
+    check(await same(edit), "new synthetic revision durable");
+  }
+  const journal = PathUtils.join(profile, "floorp-hotfix-signed-tests-v1", nonce, policy.featureId, "state.json");
+  const load = name => ChromeUtils.importESModule(base+"feature-host/"+name+".sys.mjs");
+  const { m0PayloadEvaluationsForTests: count } = load("FeatureHost");
+  const { observeFindbarPlacement } = load("FindbarPlacement");
+  const signed = load("M3cSignedExecution");
+  const initial = count();
+  const evaluations = () => count() - initial;
+  const off = observeFindbarPlacement(win, value => values.push(value));
+  const observed = (...items) => JSON.stringify(values) === JSON.stringify(items);
+  const live = () => ChromeUtils.getAllDOMProcesses().filter(proc => proc.canSend &&
+    /^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/.test(proc.remoteType));
+  async function verifyChild(version, previous) {
+    if (previous) await exited(previous);
+    const list = live();
+    check(list.length === 1, "one live Findbar child for " + version);
+    const [proc] = list;
+    const row = (await ChromeUtils.requestProcInfo()).children.find(p => p.pid === proc.osPid);
+    const health = await proc.getExistingActor("NRWindowPolicyProcess").sendQuery("Health");
+    check(proc.osPid > 0 && proc.osPid !== pid && proc.childID > 0 && row?.childID === proc.childID &&
+      row.type === "webIsolated" && proc.remoteType === "webIsolated="+row.origin &&
+      row.windows.length === 0 && health === version, "dedicated healthy " + version + " without tabs");
+    const child = {pid:proc.osPid, childID:proc.childID, health};
+    children.push(child);
+    return child;
+  }
+  async function exited(old) {
+    await until(async () => !live().some(p => p.childID === old.childID) &&
+      !(await ChromeUtils.requestProcInfo()).children.some(p => p.pid === old.pid || p.childID === old.childID),
+      "old policy process exit");
+  }
+  check(observed(null) && !live().length, "no inherited child or placement");
+  const open = seed ? signed.createSignedFeatureHostForTests : signed.reopenSignedFeatureHostForTests;
+  const host = await open(nonce, policy.featureId, true, {trustKind:"core-system-principal",policy}, {
+    isolatedWindowPolicyForTests:true,
+    async readFindbarDataForTests() {
+      const bytes = await read();
+      reads.push(JSON.parse(String.fromCharCode(...bytes)).revision);
+      return bytes;
+    },
+  });
+  const revision = () => host.diagnostics().revision;
+  const selected = (item, other) => {
+    const state = host.diagnostics();
+    check(!state.blocked && state.desiredEnabled && state.selectedPackageSha256 === item.packageSha256 &&
+      state.selectedHealth === "verified" && state.rollback?.packageSha256 === other.packageSha256 &&
+      host.windowIdsForTests().length === 1, item.version + " selected with verified health and exact rollback");
+  };
+  let owner;
+  if (seed) {
+    const stage = async item => {
+      const meta = await host.stage(Uint8Array.from(packages[item.version]));
+      check(Object.keys(item).every(key => item[key] === meta[key]), "signed " + item.version + " pinned");
+    };
+    await stage(v1);
+    check((await host.install("install",revision(),v1.packageSha256)).status === "succeeded" &&
+      !evaluations() && !live().length, "install only");
+    check((await host.enable("enable",revision())).status === "succeeded" &&
+      evaluations() === 1 && observed(null,"top"), "v1 active");
+    owner = await verifyChild("v1");
+    await stage(v2);
+    const before = reads.length;
+    check((await host.update("upgrade",revision(),v2.packageSha256)).status === "succeeded" &&
+      reads.length > before && evaluations() === 2 && observed(null,"top",null,"browser-default"),
+      "v2 accepts schema 1 and publishes once");
+    selected(v2,v1);
+    owner = await verifyChild("v2",owner);
+    check(browser.tabs.length === 1 && browser.selectedTab === refs[0], "original tab retained through update");
+    const added = browser.addTab(uri(1), options);
+    browser.selectedTab = added;
+    ss.setCustomTabValue(added, nonce, "1");
+    refs.push(added);
+    session = await saved();
+    await applyEdit();
+    await unchanged("post-update schema 2 edit");
+  } else {
+    const item = rollback ? v2 : v1;
+    selected(item, rollback ? v1 : v2);
+    check(reads.length && reads.every(r => r === JSON.parse(current).revision) &&
+      evaluations() === 1 && observed(null,rollback ? "browser-default" : "top"),
+      "startup revalidates exact current edit before a single activation");
+    owner = await verifyChild(item.version);
+    await unchanged("reopen");
+    if (rollback) {
+      const before = await IOUtils.readUTF8(journal);
+      const oldRevision = revision();
+      const beforeReads = reads.length;
+      const error = await host.rollback("denied",oldRevision).then(() => null, e => e.code);
+      check(error === "incompatible-data" && reads.length > beforeReads && reads.at(-1) === JSON.parse(current).revision,
+        "schema 2 denies rollback before v1 evaluation");
+      check(revision() === oldRevision && before === await IOUtils.readUTF8(journal) && await same(current) &&
+        evaluations() === 1 && observed(null,"browser-default"), "rejection leaves journal, data and v2 publication unchanged");
+      selected(v2,v1);
+      const sameOwner = await verifyChild("v2");
+      check(sameOwner.pid === owner.pid && sameOwner.childID === owner.childID, "same v2 process after refusal");
+      await unchanged("refusal");
+      await applyEdit();
+      const beforeRetry = reads.length;
+      check((await host.rollback("compatible",oldRevision)).status === "succeeded" &&
+        reads.length > beforeRetry && reads.at(-1) === JSON.parse(edit).revision &&
+        evaluations() === 2 && observed(null,"browser-default",null,"top"), "only the explicit schema 1 edit permits rollback");
+      selected(v1,v2);
+      owner = await verifyChild("v1",owner);
+      await unchanged("code rollback");
+    } else {
+      const outcome = host.queryOutcome("compatible");
+      check(outcome.status === "succeeded" && outcome.selectedVersion === v1.packageSha256,
+        "same successful code rollback on restart");
+    }
+  }
+  await host.close();
+  await exited(owner);
+  off();
+  check(host.cleanupDiagnosticsForTests().proven && !live().length && values.at(-1) === null &&
+    await same(edit ?? current), "verified cleanup does not rewind the latest edit");
+  await unchanged("host cleanup");
+  return {session, evaluations:evaluations(), runtime:Services.appinfo.version,
+    journal:await IOUtils.readJSON(journal)};
+})().then(value => finish({nonce, boot, checks, reads, values, children, ...value}),
+  error => finish({nonce, boot, checks, reads, values, children, error:String(error)}));
+`;
+
+function fixture(schemaVersion: number, value: boolean | string) {
+  return JSON.stringify({
+    schemaVersion,
+    revision: crypto.randomUUID(),
+    value,
+  });
+}
+
+if (import.meta.main) {
+  assertProcessRecoveryPlatform(Deno.build.os);
+  const nonce = crypto.randomUUID();
+  const dir = join(PROJECT_ROOT, "_dist", "feature-signed-data-" + nonce);
+  const profile = join(dir, "profile");
+  const path = join(dir, "trace.json");
+  const port = reservePort();
+  let server = reservePort();
+  while (server === port) server = reservePort();
+  await Deno.mkdir(dir, { mode: 0o700 });
+  await writePrivateProfile(profile, port, server);
+  await Deno.writeTextFile(
+    join(profile, "user.js"),
+    `
+user_pref("browser.startup.homepage", "about:blank");
+user_pref("browser.startup.page", 3);
+user_pref("browser.sessionstore.newTabOnRestore", false);
+user_pref("browser.warnOnQuit", false);
+user_pref("browser.tabs.warnOnClose", false);
+`,
+    { append: true },
+  );
+  const trace = await buildTrace(nonce, port, server);
+  console.log(path);
+  try {
+    const buildID2 =
+      (await Deno.readTextFile(join(PROJECT_ROOT, "_dist", "buildid2"))).trim();
+    assert(buildID2);
+    const { policy, v1, v2 } = await signedFindbarPackages();
+    assertEquals(policy.runtimeBuildId, trace.runtimeExpectedBuildId);
+    const namespace = join(profile, "floorp-findbar-data-tests-" + nonce);
+    const data = join(namespace, "findbar-placement.json");
+    const journal = join(
+      profile,
+      "floorp-hotfix-signed-tests-v1",
+      nonce,
+      policy.featureId,
+      "state.json",
+    );
+    const initial = fixture(1, false);
+    const newer = fixture(2, "top");
+    const compatible = fixture(1, true);
+    await Deno.mkdir(namespace, { mode: 0o700 });
+    await Deno.writeTextFile(data, initial, { createNew: true, mode: 0o600 });
+    let expectedSession: unknown;
+    for (
+      const [index, step] of [
+        { boot: "upgrade", current: initial, edit: newer },
+        { boot: "rollback", current: newer, edit: compatible },
+        { boot: "retained", current: compatible, edit: null },
+      ].entries()
+    ) {
+      const { boot, current, edit } = step;
+      const launchId = index + 1;
+      const seed = boot === "upgrade";
+      const selected = seed ? v2.metadata : v1.metadata;
+      const other = seed ? v1.metadata : v2.metadata;
+      assertEquals(await Deno.realPath(data), data);
+      assertEquals(await Deno.readTextFile(data), current);
+      const launch = await launchBrowser(
+        profile,
+        port,
+        launchId,
+        dir,
+        trace.runtimeExpectedBuildId,
+      );
+      const pid = launch.root.pid;
+      trace.runtimeBuildId = launch.buildId;
+      const scenario: Record<string, unknown> = {
+        boot,
+        launchId,
+        pid,
+        buildID2,
+        environment: Deno.build.target,
+        mode: "test",
+        profile,
+      };
+      trace.scenarios.push(scenario);
+      try {
+        await launch.client.send("WebDriver:SetTimeouts", { script: 70000 });
+        const { value } = await launch.client.sendWithTimeout(
+          "WebDriver:ExecuteAsyncScript",
+          {
+            script: exercise,
+            args: [{
+              boot,
+              nonce,
+              profile,
+              pid,
+              buildID2,
+              policy,
+              v1: v1.metadata,
+              v2: v2.metadata,
+              packages: seed ? { v1: [...v1.bytes], v2: [...v2.bytes] } : null,
+              current,
+              edit,
+              maxBytes: 512,
+            }],
+          },
+          75000,
+        );
+        Object.assign(scenario, value);
+        assertEquals(value.nonce, nonce);
+        assertEquals(value.boot, boot);
+        assert(!value.error, boot + " " + value.error);
+        assert(value.checks.length > 0);
+        for (const id of value.checks) {
+          trace.assertions.push({ id, detail: boot, passed: true });
+        }
+        assertEquals(
+          value.values,
+          seed
+            ? [null, "top", null, "browser-default", null]
+            : edit
+            ? [null, "browser-default", null, "top", null]
+            : [null, "top", null],
+        );
+        assertEquals(value.evaluations, edit ? 2 : 1);
+        assertEquals(value.session.length, 2);
+        if (seed) expectedSession = value.session;
+        else assertEquals(value.session, expectedSession);
+        const outcome = value.journal.lifecycle;
+        assertEquals(outcome.selectedVersion, selected.packageSha256);
+        assertEquals(outcome.selectedDigest, selected.packageSha256);
+        assertEquals(outcome.rollbackDigest, other.packageSha256);
+        assertEquals(outcome.selectedHealth, "verified");
+        assertEquals(
+          outcome.selectedHealthBuild.runtimeBuildId,
+          launch.buildId,
+        );
+        assertEquals(outcome.desiredEnabled, true);
+        assertEquals(outcome.pending, null);
+        assertEquals(outcome.attempt, null);
+        assertEquals(outcome.blockedReason, null);
+        assertEquals(outcome.lastOutcome.status, "succeeded");
+        assertEquals(
+          outcome.lastOutcome.request.op,
+          edit
+            ? boot === "upgrade" ? "update" : "rollback"
+            : "startup_recovery",
+        );
+        await launch.client.executeScript(
+          "Services.tm.dispatchToMainThread(() => Services.startup.quit(Components.interfaces.nsIAppStartup.eAttemptQuit)); return true;",
+        );
+        launch.client.abort();
+        assert(
+          await settleWithin(launch.child.status, 30000),
+          "orderly quit deadline",
+        );
+        assert((await launch.child.status).success, "orderly quit failed");
+      } finally {
+        const stopped = await killBrowser(launch);
+        scenario.exit = stopped.exit;
+        assert(stopped.portClosed);
+      }
+      const session = join(profile, "sessionstore.jsonlz4");
+      assertEquals(await Deno.realPath(session), session);
+      assert((await Deno.stat(session)).size > 0);
+      assertEquals(await Deno.realPath(journal), journal);
+      const record = validateM3cSignedJournal(
+        JSON.parse(await Deno.readTextFile(journal)),
+        policy.featureId,
+      );
+      assertEquals(record, scenario.journal);
+      assertEquals(record.highWater, {
+        packageSha256: v2.metadata.packageSha256,
+        releaseSequence: 2,
+      });
+      assertEquals(record.packages.length, 2);
+      for (const item of [v1, v2]) {
+        assertEquals(
+          record.packages.find((p) =>
+            p.packageSha256 === item.metadata.packageSha256
+          ),
+          item.metadata,
+        );
+      }
+      assertEquals(await Deno.realPath(data), data);
+      const bytes = await Deno.readFile(data);
+      const latest = edit ?? current;
+      assertEquals(bytes, new TextEncoder().encode(latest));
+      // Verify the data independently of the in-browser compatibility reader.
+      const saved = JSON.parse(
+        new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+      );
+      assertEquals(saved, {
+        schemaVersion: seed ? 2 : 1,
+        revision: JSON.parse(latest).revision,
+        value: seed ? "top" : true,
+      });
+      assertEquals(selected.version, seed ? "v2" : "v1");
+      scenario.data = saved;
+      trace.assertions.push({
+        id:
+          "orderly quit persisted session, exact synthetic revision, verified selection and v2 release floor",
+        detail: boot,
+        passed: true,
+      });
+      await recordTrace(path, trace);
+    }
+    console.log("Passed", trace.assertions.length, "checks");
+  } catch (error) {
+    trace.failure = String(error);
+    throw error;
+  } finally {
+    await recordTrace(path, trace);
+  }
+}
