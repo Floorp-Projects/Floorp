@@ -438,6 +438,21 @@ function attach(win: RecoveryWindow) {
       show.setAttribute("disabled", "true");
     }
     popup.appendChild(show);
+    const suspend = TabVisibilityLease.suspendAction(doc);
+    if (suspend) {
+      const stop = doc.createXULElement("menuitem");
+      stop.id = MENU_ID + "-suspend-visibility";
+      stop.setAttribute("label", strings.suspendVisibility);
+      stop.addEventListener("command", () => {
+        if (!current(stop)) return;
+        try {
+          suspend();
+        } catch {
+          // The registry retains the cleanup failure for the next opening.
+        }
+      });
+      popup.appendChild(stop);
+    }
     const cleanupFailed = TabVisibilityLease.cleanupFailed(doc);
     if (cleanupFailed || TabVisibilityLease.conflicted(doc)) {
       const notice = doc.createXULElement("menuitem");

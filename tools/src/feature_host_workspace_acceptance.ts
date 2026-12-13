@@ -10,7 +10,7 @@ const exercise = `
   const membership = "floorpWorkspaceId";
   const seed = boot === "seed";
   const live = boot === "live";
-  const managed = boot === "managed" || boot === "managed-corrupt";
+  const managed = boot === "managed" || boot === "managed-corrupt" || boot === "managed-stop";
   const service = seed || live || managed;
   const selected = JSON.parse(prefs.getStringPref("noraneko.features.enabled"));
   check(selected.common.includes("./workspaces/index.ts") === (boot !== "absent") &&
@@ -114,7 +114,37 @@ const exercise = `
       check(gb.selectedTab === tabs[1] && !gb.selectedTab.hidden, "recovered tab selectable");
     }
   }
-  if (managed) {
+  if (boot === "managed-stop") {
+    const other = normal.find(w => w !== first);
+    const before = [store,config].map(key => prefs.getStringPref(key,""));
+    const item = w => {
+      command(w);
+      return w.document.getElementById("floorp-feature-recovery-suspend-visibility");
+    };
+    const gb = first.gBrowser;
+    const [a,b] = gb.tabs;
+    const stale = item(first);
+    const current = item(first);
+    check(stale && !stale.isConnected && current && !current.disabled,
+      "Core offers a local stop for the managed policy");
+    stale.doCommand();
+    check(b.hidden && first.workspacesFuncs.ownsTabVisibility(), "detached stop cannot release a policy");
+    current.doCommand();
+    check(!a.hidden && !b.hidden && gb.selectedTab === a && !first.workspacesFuncs.ownsTabVisibility(),
+      "Core releases this window's managed tabs without changing selection");
+    first.workspacesFuncs.changeWorkspace(b.getAttribute(membership));
+    check(gb.tabs.length === 2 && gb.tabs[0] === a && gb.tabs[1] === b &&
+      !a.hidden && !b.hidden && gb.selectedTab === a &&
+      [a,b].every(t => t.getAttribute(membership) === ss.getCustomTabValue(t,nonce+"-membership")),
+      "the stopped controller cannot select, hide or replace tabs");
+    check(!item(first) && item(other) && other.workspacesFuncs.ownsTabVisibility() &&
+      other.gBrowser.tabs[1].hidden && other.gBrowser.selectedTab === other.gBrowser.tabs[0],
+      "only the other window retains authority and its own stop command");
+    check(prefs.getBoolPref("floorp.workspaces.enabled") &&
+      prefs.getBoolPref("nora.dev.workspace_tab_session") &&
+      [store,config].every((key,i) => prefs.getStringPref(key,"") === before[i]),
+      "a window stop changes no feature choice or stored workspace data");
+  } else if (managed) {
     if (boot === "managed-corrupt") {
       prefs.setStringPref(store, params.corrupt);
       await until(() => normal.every(w => !w.gBrowser.tabs[1].hidden), "release after loss of settings");
@@ -150,6 +180,7 @@ if (import.meta.main) {
       "seed",
       "managed",
       "managed-corrupt",
+      "managed-stop",
       "live",
       "disabled",
       "corrupt",

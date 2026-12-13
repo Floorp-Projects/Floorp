@@ -72,6 +72,51 @@ Deno.test("old generations cannot alter another owner or window, including after
   assertEquals(released, ["old", "next", "peer"]);
 });
 
+Deno.test("Core can suspend only the exact visibility owner in the originating document", () => {
+  const doc = {}, second = {};
+  const registry = TabVisibilityLease.forDocument(doc);
+  const hidden = new Map<object, string>();
+  const released: string[] = [];
+  const acquire = (label: string) => {
+    const claim = registry.claim(
+      workspace,
+      () => {
+        released.push(label);
+        hidden.clear();
+      },
+      registry.revision,
+      hidden,
+    );
+    assert(claim.acquire());
+    return claim;
+  };
+  const first = acquire("first");
+  assert(!TabVisibilityLease.suspendAction(doc));
+  hidden.set({}, "workspace");
+  const stale = TabVisibilityLease.suspendAction(doc);
+  assert(stale);
+  first.release();
+  const replacement = acquire("replacement");
+  hidden.set({}, "workspace");
+  const suspend = TabVisibilityLease.suspendAction(doc);
+  assert(suspend && !TabVisibilityLease.suspendAction(second));
+  stale();
+  assert(replacement.current && hidden.size === 1);
+  suspend();
+  suspend();
+  assert(!replacement.current && !replacement.acquire());
+  assertEquals(released, ["first", "replacement"]);
+  assert(!TabVisibilityLease.suspendAction(doc));
+  assert(!TabVisibilityLease.conflicted(doc));
+  assertThrows(() => registry.claim(workspace, () => {}));
+  const other = TabVisibilityLease.forDocument(second).claim(
+    workspace,
+    () => {},
+  );
+  assert(other.acquire());
+  other.release();
+});
+
 Deno.test("unproven visibility cleanup blocks takeover, including reentrant requests", () => {
   const window = new TabVisibilityLease();
   const claim = window.claim(workspace, () => {

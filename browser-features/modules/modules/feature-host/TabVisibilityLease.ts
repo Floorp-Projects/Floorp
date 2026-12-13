@@ -42,6 +42,20 @@ export class TabVisibilityLease {
     return !!registry && registry.#cleanupFailed;
   }
 
+  // Only Core can withdraw a live policy. A stale menu command must
+  // never revoke a replacement, even when its public identity is reused.
+  static suspendAction(doc: object) {
+    const registry = this.#documents.get(doc);
+    if (!registry || !registry.#active?.hidden?.size) return;
+    const owner = registry.#active.owner;
+    return () => {
+      if (registry.#active?.owner !== owner) return;
+      // Withdraw the assignment before native TabShow listeners run.
+      // A fresh document starts with its own set of declarations.
+      registry.configure([], null, registry.#revision);
+    };
+  }
+
   #cleanupFailed = false;
   #ambiguous = false;
   readonly #candidates = new Map<string, TabVisibilityOwner>();
