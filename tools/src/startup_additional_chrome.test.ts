@@ -85,3 +85,42 @@ Deno.test("an unavailable sibling list cannot block ordinary startup", () => {
   assert(!deferAdditionalChrome(win, () => unavailable, () => {}));
   assertEquals(active.size, 0);
 });
+
+Deno.test("a late window with native startup still pending keeps optional imports off the Core path", async () => {
+  for (const stage of ["interactive", "complete"]) {
+    const { win, document, active, defer, count, fire } = fixture();
+    document.readyState = stage;
+    const startup = Promise.withResolvers<void>();
+    Object.assign(win, { delayedStartupPromise: startup.promise });
+    assert(defer(), stage);
+    document.readyState = "complete";
+    fire("load");
+    fire("load");
+    assertEquals(count(), 0, stage);
+    win.gBrowserInit.delayedStartupFinished = true;
+    startup.resolve();
+    await startup.promise;
+    assertEquals(count(), 1, stage);
+    assertEquals(active.size, 0, stage);
+  }
+});
+
+Deno.test("only the same live document may resume from native startup", async () => {
+  for (const reason of ["unload", "closed", "replaced", "rejected"]) {
+    const { win, document, active, defer, count, fire } = fixture();
+    const startup = Promise.withResolvers<void>();
+    Object.assign(win, { delayedStartupPromise: startup.promise });
+    assert(defer());
+    document.readyState = "complete";
+    fire("load");
+    if (reason === "unload") fire("unload");
+    if (reason === "closed") win.closed = true;
+    if (reason === "replaced") win.document = { ...document };
+    if (reason === "rejected") {
+      startup.reject(new Error("window startup failed"));
+    } else startup.resolve();
+    await startup.promise.catch(() => {});
+    assertEquals(count(), 0, reason);
+    assertEquals(active.size, 0, reason);
+  }
+});

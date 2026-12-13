@@ -2,6 +2,8 @@
 
 type ChromeWindow = {
   readonly closed: boolean;
+  readonly delayedStartupPromise?: Promise<unknown>;
+  gBrowserInit?: { delayedStartupFinished?: boolean };
   readonly document: { readyState: string; documentURI: string };
   addEventListener(name: string, fn: () => void): void;
   removeEventListener(name: string, fn: () => void): void;
@@ -22,7 +24,8 @@ export function deferAdditionalChrome(
 ): boolean {
   const doc = win.document;
   if (
-    win.closed || doc.readyState === "complete" ||
+    win.closed || win.gBrowserInit?.delayedStartupFinished ||
+    (doc.readyState === "complete" && !win.delayedStartupPromise) ||
     doc.documentURI !== "chrome://browser/content/browser.xhtml"
   ) return false;
   let additional = false;
@@ -41,16 +44,34 @@ export function deferAdditionalChrome(
   }
   if (!additional) return false;
 
+  let retired = false;
   function detach() {
+    retired = true;
     win.removeEventListener("load", loaded);
     win.removeEventListener("unload", detach);
   }
-  function loaded() {
-    if (doc.readyState !== "complete") return;
+  function ready() {
+    if (retired) return;
     detach();
     if (!win.closed && win.document === doc) start();
   }
+  function loaded() {
+    if (doc.readyState !== "complete") return;
+    win.removeEventListener("load", loaded);
+    if (win.closed || win.document !== doc) {
+      detach();
+      return;
+    }
+    // Firefox resolves this per-window promise when it has finished
+    // delayed startup. load alone can still precede SessionStore and
+    // native UI setup. Leave the startup module free to finish meanwhile.
+    const startup = win.delayedStartupPromise;
+    if (startup && !win.gBrowserInit?.delayedStartupFinished) {
+      void startup.then(ready, detach);
+    } else ready();
+  }
   win.addEventListener("unload", detach);
-  win.addEventListener("load", loaded);
+  if (doc.readyState === "complete") loaded();
+  else win.addEventListener("load", loaded);
   return true;
 }
