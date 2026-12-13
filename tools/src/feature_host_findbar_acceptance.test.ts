@@ -47,6 +47,20 @@ Deno.test("UV-25 keeps both original cycles and bounds opt-in repetition", () =>
   );
 });
 
+Deno.test("UV-25 manual wheel mode requires both manual input and the isolated peer", () => {
+  const flags = ["--manual-input", "--isolate-back", "--manual-wheel"];
+  assertEquals(findbarPlan(flags), findbarPlan([]));
+  for (
+    const args of [
+      ["--manual-wheel"],
+      ["--manual-wheel", "--manual-input"],
+      ["--manual-wheel", "--isolate-back"],
+      [...flags, "--manual-wheel"],
+      ["--manual-input", "--isolate-back", "--manual-wheel=true"],
+    ]
+  ) assertThrows(() => findbarPlan(args), Error, "--manual-wheel");
+});
+
 Deno.test("UV-25 records synthetic distributions independently of the physical-input trial", () => {
   const plan = findbarPlan(["--cycles=10"]);
   const children = [
@@ -82,6 +96,24 @@ Deno.test("UV-25 records synthetic distributions independently of the physical-i
     ].map((step) => ({ ...children[0], step })),
   ];
   assertEquals(findbarCycleEvidence(plan, manual, durations, true), evidence);
+  const wheels = [
+    ...manual,
+    ...[
+      "wheel update 1",
+      "wheel rollback 1",
+      "wheel update 2",
+      "wheel rollback 2",
+    ].map((step) => ({ ...children[0], step })),
+  ];
+  assertEquals(
+    findbarCycleEvidence(plan, wheels, durations, true, true),
+    evidence,
+  );
+  assertThrows(() => findbarCycleEvidence(plan, wheels, durations, true));
+  assertThrows(() => findbarCycleEvidence(plan, manual, durations, true, true));
+  assertThrows(() =>
+    findbarCycleEvidence(plan, wheels.reverse(), durations, true, true)
+  );
   assertThrows(() => findbarCycleEvidence(plan, manual, durations, false));
   assertThrows(() =>
     findbarCycleEvidence(plan, manual.with(-1, children[0]), durations, true)

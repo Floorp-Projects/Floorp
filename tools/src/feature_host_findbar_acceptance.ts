@@ -5,7 +5,8 @@
 // Cycles count synthetic update/rollback pairs. Default 2. Every second
 // cycle also releases an old window reply after replacement.
 // External desktop only: add --isolate-back --manual-input. Use a physical
-// mouse for the eight prompted selections. Do not enter any other input.
+// mouse for the eight prompted selections. Add --manual-wheel for eight
+// further physical wheel prompts on the same blank tab. No other input.
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { join } from "@std/path";
 import { settleWithin } from "./async_utils.ts";
@@ -28,6 +29,12 @@ import {
 } from "./hotfix_process_recovery.ts";
 
 export function findbarPlan(args: readonly string[]) {
+  const wheel = args.filter((arg) => arg.startsWith("--manual-wheel"));
+  assert(
+    !wheel.length || (wheel.length === 1 && wheel[0] === "--manual-wheel" &&
+      args.includes("--manual-input") && args.includes("--isolate-back")),
+    "--manual-wheel requires --manual-input and --isolate-back",
+  );
   const options = args.filter((arg) => arg.startsWith("--cycles"));
   const count = options.length
     ? Number(options[0].slice("--cycles=".length))
@@ -66,6 +73,7 @@ export function findbarCycleEvidence(
   children: unknown,
   durations: unknown,
   manual: boolean,
+  wheel = false,
 ) {
   const steps = [
     "startup",
@@ -74,10 +82,11 @@ export function findbarCycleEvidence(
       { suffix },
     ) => ["update" + suffix, "rollback" + suffix]),
   ];
-  // The eight operator prompts exercise four more generations separately.
+  // Each series of eight operator prompts has four separate generations.
+  assert(!wheel || manual);
   assert(
     Array.isArray(children) &&
-      children.length === steps.length + (manual ? 4 : 0),
+      children.length === steps.length + (manual ? 4 : 0) + (wheel ? 4 : 0),
   );
   if (manual) {
     assertEquals(children.slice(steps.length).map((row) => row.step), [
@@ -85,6 +94,14 @@ export function findbarCycleEvidence(
       "manual rollback 1",
       "manual update 2",
       "manual rollback 2",
+      ...(wheel
+        ? [
+          "wheel update 1",
+          "wheel rollback 1",
+          "wheel update 2",
+          "wheel rollback 2",
+        ]
+        : []),
     ]);
   }
   assert(Array.isArray(durations) && durations.length === plan.cycles.length);
@@ -119,7 +136,7 @@ export function findbarCycleEvidence(
 
 const observe = (interactive: boolean) =>
   String.raw`
-const { pid, profile, nonce, buildID2, boot, prelaunch, isolateBack, manualInput, cycles } = arguments[0];
+const { pid, profile, nonce, buildID2, boot, prelaunch, isolateBack, manualInput, manualWheel, cycles } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 const children = [];
@@ -579,15 +596,20 @@ async function run() {
   const isolateBack = Deno.args.includes("--isolate-back");
   const prelaunch = Deno.args.includes("--prelaunch");
   const manual = Deno.args.includes("--manual-input");
+  const wheel = Deno.args.includes("--manual-wheel");
   if (manual) {
-    requireManualOperator({
-      isolateBack,
-      terminal: Deno.stdin.isTerminal() && Deno.stdout.isTerminal(),
-      display: Boolean(
-        Deno.env.get("DISPLAY") || Deno.env.get("WAYLAND_DISPLAY"),
-      ),
-      headless: Boolean(Deno.env.get("MOZ_HEADLESS")),
-    }, confirm);
+    requireManualOperator(
+      {
+        isolateBack,
+        terminal: Deno.stdin.isTerminal() && Deno.stdout.isTerminal(),
+        display: Boolean(
+          Deno.env.get("DISPLAY") || Deno.env.get("WAYLAND_DISPLAY"),
+        ),
+        headless: Boolean(Deno.env.get("MOZ_HEADLESS")),
+      },
+      confirm,
+      wheel,
+    );
   }
   const nonce = crypto.randomUUID();
   const output = join(PROJECT_ROOT, "_dist", "feature-findbar-" + nonce);
@@ -646,6 +668,7 @@ user_pref("browser.tabs.warnOnClose",false);
   try {
     for (const boot of ["exercise", "restart"]) {
       const manualInput = manual && boot === "exercise";
+      const manualWheel = wheel && manualInput;
       const launch = await launchBrowser(
         profile,
         port,
@@ -676,6 +699,7 @@ user_pref("browser.tabs.warnOnClose",false);
           );
         }
         const scriptMs = 45000 + (manualInput ? operatorBudgetMs : 0) +
+          (manualWheel ? operatorBudgetMs : 0) +
           (boot === "exercise" ? plan.extraTimeMs : 0);
         await launch.client.send("WebDriver:SetTimeouts", {
           script: scriptMs,
@@ -694,6 +718,7 @@ user_pref("browser.tabs.warnOnClose",false);
               prelaunch,
               isolateBack,
               manualInput,
+              manualWheel,
               cycles: plan.cycles,
             }],
           },
@@ -748,6 +773,7 @@ user_pref("browser.tabs.warnOnClose",false);
             value.children,
             value.cycleMs,
             manualInput,
+            manualWheel,
           );
           const { stalledPid } = value;
           assert(
@@ -814,7 +840,7 @@ user_pref("browser.tabs.warnOnClose",false);
     }
     if (manual) {
       await temporary.disposeAsync();
-      trace.scenarios.push(manualInputEvidence(manualSamples, confirm));
+      trace.scenarios.push(manualInputEvidence(manualSamples, confirm, wheel));
       trace.assertions.push({
         id: "manual input budgets and operator declaration",
         detail: "exercise",
