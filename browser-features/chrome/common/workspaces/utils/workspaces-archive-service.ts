@@ -111,11 +111,13 @@ const safeWriteJSON = async (path: string, data: unknown) => {
   }
 };
 
-const safeRemoveFile = async (path: string) => {
+const safeRemoveFile = async (path: string, canRemove?: () => boolean) => {
   try {
     if (await IOUtils.exists(path)) {
+      if (canRemove && !canRemove()) return false;
       await IOUtils.remove(path);
     }
+    return true;
   } catch (error) {
     console.error("WorkspacesArchiveService: failed to remove file", {
       path,
@@ -194,9 +196,12 @@ export class WorkspacesArchiveService {
     }
   }
 
-  public async removeSnapshot(archiveId: string): Promise<void> {
+  public async removeSnapshot(
+    archiveId: string,
+    canRemove?: () => boolean,
+  ): Promise<boolean> {
     const path = getSnapshotPath(archiveId);
-    await safeRemoveFile(path);
+    return await safeRemoveFile(path, canRemove);
   }
 
   public async listSnapshots(): Promise<WorkspaceArchiveSummary[]> {

@@ -4,7 +4,12 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import { onCleanup } from "solid-js";
-import { setWorkspacesDataStore, workspacesDataStore } from "./data/data";
+import { workspaceConfigReady } from "./data/config";
+import {
+  setWorkspacesDataStore,
+  workspaceDataReady,
+  workspacesDataStore,
+} from "./data/data";
 import type {
   TWorkspace,
   TWorkspaceID,
@@ -39,6 +44,12 @@ import {
 } from "./utils/workspaces-static-names";
 import { ExplicitTabUserContextOperations } from "./utils/explicit-tab-user-context.ts";
 import type { WorkspacesSyncController } from "./workspacesSync.ts";
+
+// A failed external read leaves the last good workspace map in memory. Its
+// entries alone cannot authorize closing tabs or discarding an archive.
+function workspacePreferencesReady(): boolean {
+  return workspaceDataReady() && workspaceConfigReady();
+}
 
 export class WorkspacesService implements WorkspacesDataManagerBase {
   dataManagerCtx: WorkspacesDataManager;
@@ -241,7 +252,9 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   }
 
   deleteWorkspace(workspaceID: TWorkspaceID): void {
-    if (workspacesDataStore.data.size === 1) return;
+    if (!workspacePreferencesReady() || workspacesDataStore.data.size === 1) {
+      return;
+    }
 
     this.syncController?.deleteWorkspace(workspaceID).catch(
       (error: unknown) => {
@@ -262,6 +275,8 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       this.setDefaultWorkspace(fallbackWorkspaceID);
     }
 
+    // Sync and default changes can invoke preference observers synchronously.
+    if (!workspacePreferencesReady()) return;
     this.tabManagerCtx.removeTabByWorkspaceId(
       workspaceID,
       fallbackWorkspaceID ?? undefined,
@@ -409,6 +424,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   }
 
   public async archiveWorkspace(id?: TWorkspaceID) {
+    if (!workspacePreferencesReady()) return null;
     const targetWorkspaceId = id ?? this.getSelectedWorkspaceID();
     if (!this.isWorkspaceID(targetWorkspaceId)) {
       return null;
@@ -422,11 +438,12 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     }
 
     const snapshot = await this.captureWorkspaceSnapshot(targetWorkspaceId);
-    if (!snapshot) {
+    if (!snapshot || !workspacePreferencesReady()) {
       return null;
     }
 
     const archiveId = await this.archiveService.saveSnapshot(snapshot);
+    if (!workspacePreferencesReady()) return null;
     this.deleteWorkspace(targetWorkspaceId);
     return archiveId;
   }
@@ -449,7 +466,9 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   }
 
   public async restoreArchivedWorkspace(archiveId: string) {
+    if (!workspacePreferencesReady()) return null;
     const snapshot = await this.archiveService.loadSnapshot(archiveId);
+    if (!workspacePreferencesReady()) return null;
     if (!snapshot) {
       console.warn(
         "WorkspacesService: no snapshot found for archive",
@@ -476,7 +495,12 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
 
     await this.restoreTabsFromSnapshot(restoredWorkspaceId, snapshot.tabs);
 
-    await this.archiveService.removeSnapshot(archiveId);
+    if (!workspacePreferencesReady()) return null;
+    const removed = await this.archiveService.removeSnapshot(
+      archiveId,
+      workspacePreferencesReady,
+    );
+    if (!removed || !workspacePreferencesReady()) return null;
 
     this.changeWorkspace(restoredWorkspaceId);
     return restoredWorkspaceId;
