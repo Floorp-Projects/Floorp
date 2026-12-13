@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { assertEquals, assertRejects } from "@std/assert";
+import { assertEquals, assertRejects, assertThrows } from "@std/assert";
 import { HUB_PANEL_MENU_DEFINITION as menu } from "../../browser-features/packages/hub-panel-menu/catalog.ts";
 
 async function fixture(
@@ -22,10 +22,14 @@ async function fixture(
   let brokenObserver = false;
   let brokenRelease = false;
   let allocation: Promise<void> | undefined;
+  let runtime = "test";
+  const watchers = new Map<string, () => void>();
+  let onStart: (() => void) | undefined;
   const actor = {
     sendQuery(op: string) {
       events.push(op);
       if (op === "Start") {
+        onStart?.();
         return Promise.resolve({
           pid: invalid ? 11 : 22,
           remoteType: process.remoteType,
@@ -57,7 +61,12 @@ async function fixture(
   mock("Services", {
     appinfo: { processID: 11 },
     prefs: {
-      getStringPref: () => "test",
+      getStringPref: () => runtime,
+      addObserver: (name: string, callback: () => void) =>
+        watchers.set(name, callback),
+      removeObserver: (name: string, callback: () => void) => {
+        if (watchers.get(name) === callback) watchers.delete(name);
+      },
       getBoolPref: (key: string) =>
         key === "nora.dev.hub_panel_menu_process" ? menuOptIn : true,
     },
@@ -129,6 +138,18 @@ async function fixture(
   );
   return {
     events,
+    watchers,
+    setRuntime(value: string) {
+      runtime = value;
+      watchers.get("nora.startup.mode")?.();
+    },
+    menuEnabled(value: boolean) {
+      menuOptIn = value;
+      watchers.get("nora.dev.hub_panel_menu_process")?.();
+    },
+    onStart(callback: () => void) {
+      onStart = callback;
+    },
     remoteType: () => process.remoteType,
     observers,
     lifecycle,
@@ -173,6 +194,75 @@ async function fixture(
     },
   };
 }
+
+Deno.test("losing the trial runtime while allocating a process permanently fences its generation", async () => {
+  const t = await fixture();
+  const allocation = Promise.withResolvers<void>();
+  try {
+    t.gate(allocation.promise);
+    const activating = t.activate();
+    assertEquals(t.events, ["allocate"]);
+    t.setRuntime("production");
+    t.setRuntime("test");
+    allocation.resolve();
+    await assertRejects(() => activating);
+    await t.lifecycle.deactivate();
+    assertEquals(t.events, ["allocate", "unavailable", "release"]);
+    assertEquals(t.watchers.size, 0);
+    assertEquals(t.observers.size, 0);
+  } finally {
+    await t.lifecycle.deactivate();
+    t.close();
+  }
+});
+
+Deno.test("removing the AppMenu opt-in during Start drops the reply before publication", async () => {
+  const t = await fixture("dev", menu.featureId, true);
+  try {
+    t.onStart(() => t.menuEnabled(false));
+    await assertRejects(t.activate);
+    await t.lifecycle.deactivate();
+    assertEquals(t.events, [
+      "allocate",
+      "Start",
+      "unavailable",
+      "Stop",
+      "release",
+    ]);
+    assertEquals(t.watchers.size, 0);
+    assertEquals(t.observers.size, 0);
+  } finally {
+    await t.lifecycle.deactivate();
+    t.close();
+  }
+});
+
+Deno.test("revocation retires a live policy once without allowing a later attachment", async () => {
+  const t = await fixture();
+  try {
+    await t.activate();
+    t.setRuntime("dev");
+    assertEquals(t.lifecycle.health(), "v1");
+    t.setRuntime("production");
+    t.setRuntime("test");
+    assertThrows(() => t.lifecycle.health());
+    await assertRejects(() => t.lifecycle.attachWindow("{}"));
+    await t.lifecycle.deactivate();
+    assertEquals(t.events, [
+      "allocate",
+      "Start",
+      "publish",
+      "unavailable",
+      "Stop",
+      "release",
+    ]);
+    assertEquals(t.watchers.size, 0);
+    assertEquals(t.observers.size, 0);
+  } finally {
+    await t.lifecycle.deactivate();
+    t.close();
+  }
+});
 
 Deno.test("isolated Findbar requires an exact child identity and a dedicated process", async () => {
   for (const failure of ["wrongPid", "shared"] as const) {

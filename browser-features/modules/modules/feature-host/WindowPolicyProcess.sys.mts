@@ -7,6 +7,8 @@ const { setTimeout, clearTimeout } = ChromeUtils.importESModule(
 );
 const ACTOR = "NRWindowPolicyProcess";
 const SHUTDOWN = "ipc:content-shutdown";
+const RUNTIME = "nora.startup.mode";
+const MENU_OPT_IN = "nora.dev.hub_panel_menu_process";
 const HEARTBEAT_MS = 1000;
 const RESPONSE_MS = 1500;
 let registered = false;
@@ -69,6 +71,7 @@ export class WindowPolicyProcess implements M0Lifecycle {
   #retired = false;
   #unavailable = false;
   #watching = false;
+  readonly #watchedPrefs: string[] = [];
   #timer?: ReturnType<typeof setTimeout>;
   readonly #exit = Promise.withResolvers<void>();
 
@@ -124,6 +127,40 @@ export class WindowPolicyProcess implements M0Lifecycle {
     this.onFailure();
   }
 
+  // An intervening denial retires this generation even when the pref is
+  // restored before an outstanding allocation or actor reply settles.
+  #policyChanged = () => {
+    if (this.#retired || this.#unavailable) return;
+    try {
+      const mode = Services.prefs.getStringPref(RUNTIME, "");
+      if (
+        (mode === "dev" || mode === "test") &&
+        (!this.#isMenu || Services.prefs.getBoolPref(MENU_OPT_IN, false))
+      ) return;
+    } catch {
+      // A policy that can no longer be read cannot authorize this child.
+    }
+    this.#fail();
+  };
+
+  #stopWatching() {
+    const errors: unknown[] = [];
+    for (const name of this.#watchedPrefs.splice(0)) {
+      try {
+        Services.prefs.removeObserver(name, this.#policyChanged);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (this.#watching) {
+      this.#watching = false;
+      Services.obs.removeObserver(this.#shutdown, SHUTDOWN);
+    }
+    if (errors.length) {
+      throw new AggregateError(errors, "Policy cleanup failed");
+    }
+  }
+
   #monitor() {
     if (this.#retired || this.#unavailable) return;
     this.#timer = setTimeout(async () => {
@@ -148,15 +185,16 @@ export class WindowPolicyProcess implements M0Lifecycle {
     if (import.meta.env.MODE !== "dev" && import.meta.env.MODE !== "test") {
       throw new Error("Window policy process unavailable in this build");
     }
-    const mode = Services.prefs.getStringPref("nora.startup.mode", "");
+    const mode = Services.prefs.getStringPref(RUNTIME, "");
     if (
-      (mode !== "dev" && mode !== "test") || this.#retired || this.#reserved
+      (mode !== "dev" && mode !== "test") || this.#retired || this.#reserved ||
+      this.#unavailable
     ) {
       throw new Error("invalid window policy generation");
     }
     if (
       this.#isMenu &&
-      !Services.prefs.getBoolPref("nora.dev.hub_panel_menu_process", false)
+      !Services.prefs.getBoolPref(MENU_OPT_IN, false)
     ) throw new Error("AppMenu process requires opt-in");
     if (reservedProcesses >= PROCESS_LIMIT) {
       throw new Error("Window policy process limit");
@@ -180,14 +218,19 @@ export class WindowPolicyProcess implements M0Lifecycle {
     reservedProcesses++;
     let keep: nsIContentParentKeepAlive;
     try {
+      for (const pref of this.#isMenu ? [RUNTIME, MENU_OPT_IN] : [RUNTIME]) {
+        this.#watchedPrefs.push(pref);
+        Services.prefs.addObserver(pref, this.#policyChanged);
+      }
       keep = await ChromeUtils.ensureHeadlessContentProcess(this.#remoteType);
     } catch (error) {
       this.#reserved = false;
       reservedProcesses--;
+      this.#stopWatching();
       throw error;
     }
     // start() can time out or be revoked while Gecko allocates the process.
-    if (this.#retired) {
+    if (this.#retired || this.#unavailable) {
       this.#release(keep);
       throw new Error("retired window policy generation");
     }
@@ -283,11 +326,8 @@ export class WindowPolicyProcess implements M0Lifecycle {
       await within(this.#exit.promise, 900);
     } finally {
       try {
-        if (this.#watching) {
-          Services.obs.removeObserver(this.#shutdown, SHUTDOWN);
-        }
+        this.#stopWatching();
       } finally {
-        this.#watching = false;
         this.#identity = undefined;
         const keep = this.#keep;
         this.#keep = undefined;
