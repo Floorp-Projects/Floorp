@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { assert, assertEquals, assertRejects } from "@std/assert";
+import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 
 // Exercise Core's resource ledger with the Gecko timer service substituted.
 // No sandbox, native browser or child process is involved.
@@ -120,4 +120,63 @@ Deno.test("failed deactivation and resource cleanup cannot erase other cleanup e
   assert(!JSON.stringify(report).includes("getter executed"));
   assert(report.errors.length >= 2);
   assertEquals(activeM0DeadlineTimersForTests(), 0);
+});
+
+Deno.test("each attachment has its own window authority, even when both windows are live", async () => {
+  const { decodeBrokerRequest } = await import(
+    new URL(
+      "../../browser-features/modules/modules/feature-host/BrokerRequest.ts",
+      import.meta.url,
+    ).href
+  );
+  const accepted: string[] = [];
+  const callbacks = new Map<string, (request: string) => string>();
+  const runtime = new M0ModuleHost(
+    "epoch",
+    1,
+    "digest",
+    "",
+    (
+      _epoch: string,
+      _generation: number,
+      json: string,
+      source: string | null,
+    ) => {
+      const payload = decodeBrokerRequest(json, source);
+      accepted.push(payload.windowId ?? "root");
+      return "{}";
+    },
+  );
+  await runtime.start(["first", "other"], {
+    activate(_context: string, request: (request: string) => string) {
+      callbacks.set("root", request);
+    },
+    health() {
+      return "ok";
+    },
+    attachWindow(context: string, request: (request: string) => string) {
+      callbacks.set(JSON.parse(context).windowId, request);
+    },
+    deactivate() {},
+  });
+  const mark = (id: string) => JSON.stringify({ type: "marker", windowId: id });
+  const global = '{"type":"hub.register","descriptor":{}}';
+  try {
+    callbacks.get("root")!(global);
+    callbacks.get("first")!(mark("first"));
+    callbacks.get("other")!(mark("other"));
+    assertThrows(() => callbacks.get("first")!(mark("other")));
+    assertThrows(() => callbacks.get("other")!(mark("first")));
+    assertThrows(() => callbacks.get("root")!(mark("first")));
+    assertThrows(() => callbacks.get("other")!(global));
+    assertEquals(accepted, ["root", "first", "other"]);
+    await runtime.detachWindow("first");
+    const old = callbacks.get("first")!;
+    await runtime.attachWindow("first");
+    assertThrows(() => old(mark("first")));
+    callbacks.get("first")!(mark("first"));
+    assertEquals(accepted, ["root", "first", "other", "first"]);
+  } finally {
+    await runtime.stop("test");
+  }
 });

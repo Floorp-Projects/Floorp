@@ -2990,11 +2990,12 @@ export class M0FeatureHost {
       generation,
       verifiedFixture.digest,
       verifiedFixture.source,
-      (epoch, gen, json) =>
+      (epoch, gen, json, sourceWindowId) =>
         this.#broker(
           epoch,
           gen,
           json,
+          sourceWindowId,
           token,
           verifiedFixture.compatibility.capabilities,
         ),
@@ -4159,6 +4160,7 @@ export class M0FeatureHost {
     epoch: string,
     generation: number,
     json: string,
+    sourceWindowId: string | null,
     token: string,
     candidateCapabilities: readonly string[],
   ): string {
@@ -4171,7 +4173,7 @@ export class M0FeatureHost {
     ) {
       throw new Error("stale generation");
     }
-    const request = decodeBrokerRequest(json);
+    const request = decodeBrokerRequest(json, sourceWindowId);
     const featureId = this.#definition.featureId;
     const placementCapability = PLACEMENT_CAPABILITIES.get(featureId);
     if (placementCapability && request.type === `${featureId}.register`) {

@@ -532,6 +532,15 @@ function bounded<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   });
 }
 
+// Core supplies the source separately from the message body. A generation
+// registration and a window attachment have different authority.
+type Broker = (
+  epoch: string,
+  generation: number,
+  json: string,
+  sourceWindowId: string | null,
+) => string;
+
 /** The system-principal compartment separates lifecycle for core-trusted pinned source, not untrusted code. */
 export class M0ModuleHost {
   readonly scope = new ResourceScope();
@@ -540,24 +549,14 @@ export class M0ModuleHost {
   #stopPromise: Promise<DisposeReport> | null = null;
   #digest: string | null;
   #source: string | null;
-  #request:
-    | ((
-      epoch: string,
-      generation: number,
-      json: string,
-    ) => string)
-    | null;
+  #request: Broker | null;
 
   constructor(
     readonly epoch: string,
     readonly generation: number,
     digest: string,
     source: string,
-    request: (
-      epoch: string,
-      generation: number,
-      json: string,
-    ) => string,
+    request: Broker,
   ) {
     this.#digest = digest;
     this.#source = source;
@@ -632,7 +631,7 @@ export class M0ModuleHost {
         if (this.scope.revoked || this.#stopPromise) {
           throw new Error("resource scope revoked");
         }
-        return broker(this.epoch, this.generation, json);
+        return broker(this.epoch, this.generation, json, null);
       };
       await bounded(
         Promise.resolve(exports.activate(
@@ -675,7 +674,7 @@ export class M0ModuleHost {
             if (child.revoked || this.scope.revoked || this.#stopPromise) {
               throw new Error("resource scope revoked");
             }
-            return broker(this.epoch, this.generation, json);
+            return broker(this.epoch, this.generation, json, windowId);
           },
         )),
         2_000,
