@@ -507,6 +507,67 @@ async function until(test, label) {
       await Promise.allSettled(units.map(u=>u.host.stop("pressure-cleanup")));
     }
   }
+  // Successful sequential IPC consumes no pending-query slots. Keep the
+  // logical windows alive to exercise the separate retained scope limit.
+  async function checkLiveScopes() {
+    await until(()=>now()-previousBurstEnd>=1000,"pressure burst expired");
+    const {version,digest}=find.fixtures.v1;
+    const id=++generation;
+    let published=0,forwarded=0;
+    const policy=new WindowPolicyProcess(find.featureId,version,digest,()=>failures.push(id));
+    owned.add(policy);
+    const send=policy.attachWindow.bind(policy);
+    policy.attachWindow=async context=>{
+      forwarded++;
+      await send(context);
+    };
+    const host=new M0ModuleHost(nonce,id,digest,"",(epoch,generation,json,windowId)=>{
+      if(epoch!==nonce || generation!==id || windowId!==null ||
+        JSON.parse(json).type!=="findbar-placement.register") throw new Error("unexpected live scope registration");
+      published++;
+      return "{}";
+    },now);
+    const sample=ipc.scopes={generation:id,syntheticIds:true};
+    const count=()=>host.scopeDiagnosticsForTests.childScopes;
+    try {
+      await host.start([],policy);
+      const child=processes()[0];
+      check(processes().length===1 && child.canSend && child.osPid>0 && child.osPid!==pid &&
+        published===1 && !count(),"dedicated Findbar generation for retained scope test");
+      sample.pid=child.osPid;
+      const started=now();
+      for(let i=0;i<128;i++){
+        if(!await host.attachWindow("scope-"+i)) throw new Error("live scope attachment retired");
+      }
+      sample.fillMs=now()-started;
+      sample.full=count();
+      let reason;
+      try { await host.attachWindow("excess"); } catch (error) { reason=error.message; }
+      sample.forwardedAtLimit=forwarded;
+      check(reason==="generation window scope limit" && count()===128 && forwarded===128,
+        "129th live logical window rejected before IPC");
+      exerciseCore();
+      check(await host.attachWindow("scope-0") && count()===128 && forwarded===129,
+        "same window does not consume another slot at capacity");
+      const detached=await host.detachWindow("scope-0");
+      sample.detached=count();
+      check(!detached.timedOut && !detached.errors.length && count()===127 &&
+        await host.attachWindow("replacement") && forwarded===130 && count()===128,
+        "confirmed detach admits exactly one replacement");
+      sample.refilled=count();
+      const stopping=now();
+      const report=await host.stop("live-scope-limit");
+      sample.stopMs=now()-stopping;
+      sample.remaining=count();
+      check(!report.timedOut && !report.errors.length && !count() && !failures.length &&
+        !activeM0DeadlineTimersForTests(),"retained scopes return to baseline on stop");
+      await until(async()=>!child.canSend && !processes().length && !(await rows()).length,"scope child exit");
+      check(idle() && recoveryAvailable() && published===1,"Core recovery after scope pressure");
+    } finally {
+      await host.stop("scope-cleanup");
+      owned.delete(policy);
+    }
+  }
   Services.obs.addObserver(observe,"ipc:content-created");
   Services.obs.addObserver(observe,"process-type-set");
   try {
@@ -587,6 +648,7 @@ async function until(test, label) {
       await until(async()=>!processes().length && !(await rows()).length,"retired process exited");
       check(idle() && revoked===1,"Core remains available after losing the runtime, live="+live);
     }
+    if (ipc) await checkLiveScopes();
   } finally {
     Services.obs.removeObserver(observe,"ipc:content-created");
     Services.obs.removeObserver(observe,"process-type-set");
@@ -668,6 +730,19 @@ user_pref("browser.tabs.warnOnClose",false);
           refused: 2,
           stale: 128,
         });
+        const scopes = value.ipc.scopes;
+        assert(scopes.syntheticIds && scopes.pid > 0 && scopes.pid !== pid);
+        assertEquals(
+          [
+            scopes.full,
+            scopes.forwardedAtLimit,
+            scopes.detached,
+            scopes.refilled,
+            scopes.remaining,
+          ],
+          [128, 128, 127, 128, 0],
+        );
+        assert(scopes.fillMs > 0 && scopes.stopMs >= 0);
         assertEquals(value.ipc.deadlineMs, smokeLimits.healthMs);
         assertEquals(value.ipc.samples.length, 2);
         for (const [index, sample] of value.ipc.samples.entries()) {
