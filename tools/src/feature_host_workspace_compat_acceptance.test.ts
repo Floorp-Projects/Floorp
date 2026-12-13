@@ -9,6 +9,8 @@ import {
   compatPlan,
   compatScript,
   digestEntries,
+  hiddenCorePlan,
+  hiddenCoreScript,
   hiddenSplitPlan,
   hiddenSplitScript,
   requireLegacyWorkspace,
@@ -62,6 +64,31 @@ Deno.test("hidden native panes use independent old and current readers of one se
     ]);
   }
   assert(new Function("return async function(){" + hiddenSplitScript + "}")());
+});
+
+Deno.test("Core recovery gets the original shutdown without loading a replacement policy", () => {
+  const stages = hiddenCorePlan("abc");
+  assertEquals(stages[0], hiddenSplitPlan("abc")[0]);
+  assertEquals(stages.map((s) => s.boot), [
+    "old-hidden-seed",
+    "absent",
+    "disabled",
+  ]);
+  for (const item of stages.slice(1)) {
+    assert(item.copySessionFromFirst);
+    assert(!("copySessionFromPrevious" in item));
+    assert(!("floorp.workspaces.v4.store" in item.prefs));
+    assert(!item.prefs["nora.dev.workspace_tab_session"]);
+    assertEquals(
+      item.prefs["floorp.workspaces.enabled"],
+      item.boot === "absent",
+    );
+    assertEquals(
+      JSON.parse(item.prefs["noraneko.features.enabled"]).common,
+      item.boot === "absent" ? [] : ["./workspaces/index.ts"],
+    );
+  }
+  assert(new Function("return async function(){" + hiddenCoreScript + "}")());
 });
 
 Deno.test("the previous Workspaces tree pin includes every file, path and byte", async () => {

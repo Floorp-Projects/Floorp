@@ -7,6 +7,7 @@
 // mkdir "$prior" && git archive 7e44eb3d9effafce8b535952a8d3b497bd713da8:browser-features/chrome/common/workspaces | tar -x -C "$prior"
 // deno run -A tools/src/feature_host_workspace_compat_acceptance.ts
 // Append --hidden-split to compare old and current recovery of hidden native panes.
+// Use --hidden-split-core to recover that session without a live controller.
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
 import { PROJECT_ROOT } from "./defines.ts";
@@ -295,13 +296,102 @@ export const hiddenSplitScript = workspaceSetup + `
   }
 `;
 
+export function hiddenCorePlan(nonce: string) {
+  return [
+    hiddenSplitPlan(nonce)[0],
+    ...["absent", "disabled"].map((boot) => ({
+      boot,
+      copySessionFromFirst: true,
+      prefs: {
+        "browser.tabs.splitView.enabled": true,
+        "nora.dev.workspace_tab_session": false,
+        "noraneko.features.enabled": JSON.stringify({
+          common: boot === "disabled" ? ["./workspaces/index.ts"] : [],
+          static: [],
+        }),
+        "floorp.workspaces.enabled": boot === "absent",
+      },
+    })),
+  ];
+}
+
+export const hiddenCoreScript = `
+  if(boot==="old-hidden-seed"){
+    ${hiddenSplitScript}
+  } else {
+    const gb=first.gBrowser;
+    const features=JSON.parse(prefs.getStringPref("noraneko.features.enabled"));
+    check(features.common.join()===(boot==="disabled"?"./workspaces/index.ts":"") &&
+      features.static.length===0 && prefs.getBoolPref("floorp.workspaces.enabled")===(boot==="absent") &&
+      !first.workspacesFuncs && !Components.utils.isESModuleLoaded(base+"feature-host/WorkspaceTabSession.sys.mjs"),
+      "no active controller or trial adapter");
+    const key="floorp.workspaces.v4.store";
+    const store=prefs.getStringPref(key);
+    const [a,b]=JSON.parse(store).order;
+    const tabs=Array.from(gb.tabs), [left,right,original]=tabs, wrapper=left.splitview;
+    const pair=[left,right];
+    function intact(label){
+      check(a===nonce && b!==a && tabs.length===3 && gb.tabs.length===3 &&
+        tabs.every((tab,i)=>{
+          const state=JSON.parse(ss.getTabState(tab));
+          return tab.isConnected && gb.tabs[i]===tab && tab.getAttribute("floorpWorkspaceId")===(i===2?b:a) &&
+            state.entries[(state.index||state.entries.length)-1]?.url==="about:robots#workspace-"+nonce+"-"+i &&
+            ss.getCustomTabValue(tab,nonce)===String(i);
+        }) && prefs.getStringPref(key)===store && !first.workspacesFuncs &&
+        wrapper && wrapper.tabs.length===2 && pair.every((t,i)=>t.splitview===wrapper && wrapper.tabs[i]===t),
+        label+" original tabs, order, memberships and stored data");
+    }
+    intact("before");
+    check(pair.every(t=>t.hidden) && wrapper.hidden && gb.selectedTab===original &&
+      !original.hidden && !gb.activeSplitView,"hidden split and unrelated selection restored");
+    const menu=first.document.getElementById("floorp-feature-recovery");
+    const command=()=>{
+      menu.querySelector("menupopup").dispatchEvent(new first.Event("popupshowing",{bubbles:true}));
+      return first.document.getElementById("floorp-feature-recovery-show-split");
+    };
+    const stale=command();
+    check(stale && !stale.disabled,"separate Core recovery command for hidden native panes");
+    ss.setCustomTabValue(right,"hiddenBy",nonce);
+    stale.doCommand();
+    check(wrapper.hidden && pair.every(t=>t.hidden) && ss.getCustomTabValue(right,"hiddenBy")===nonce &&
+      !command(),"a new owner on the other pane prevents recovery");
+    ss.deleteCustomTabValue(right,"hiddenBy");
+    left.addEventListener("TabShow",()=>ss.setCustomTabValue(right,"hiddenBy",nonce),{once:true});
+    command().doCommand();
+    check(!left.hidden && wrapper.hidden && right.hidden && gb.selectedTab===original &&
+      ss.getCustomTabValue(right,"hiddenBy")===nonce && !command(),"synchronous claim stops the second reveal");
+    ss.deleteCustomTabValue(right,"hiddenBy");
+    command().doCommand();
+    check(!wrapper.hidden && pair.every(t=>!t.hidden && gb.visibleTabs.includes(t)) &&
+      first.getComputedStyle(wrapper).display!=="none" && gb.selectedTab===original &&
+      !gb.activeSplitView && !command(),"Core reveals just this split without selecting it");
+    intact("after recovery");
+    for(const [i,tab] of pair.entries()){
+      gb.selectedTab=tab;
+      await until(()=>gb.activeSplitView===wrapper && gb.selectedTab===tab &&
+        !tab.hasAttribute("pending") && tab.linkedBrowser.currentURI.spec==="about:robots#workspace-"+nonce+"-"+i,
+        "reach restored pane "+i);
+    }
+    intact("after visiting both");
+  }
+`;
+
 if (import.meta.main) {
   const hidden = Deno.args[0] === "--hidden-split";
-  if (Deno.args.length !== (hidden ? 1 : 0)) {
-    throw new Error("Expected no options or --hidden-split");
+  const core = Deno.args[0] === "--hidden-split-core";
+  if (Deno.args.length !== (hidden || core ? 1 : 0)) {
+    throw new Error(
+      "Expected no options, --hidden-split or --hidden-split-core",
+    );
   }
   await verifyLegacyFixture(prior, requireLegacyWorkspace);
-  if (hidden) {
+  if (core) {
+    await runNativeQA(
+      "feature-workspace-split-core",
+      hiddenCoreScript,
+      hiddenCorePlan,
+    );
+  } else if (hidden) {
     await runNativeQA(
       "feature-workspace-hidden-split",
       hiddenSplitScript,
