@@ -3,12 +3,14 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { For } from "solid-js";
+import { For, Show } from "solid-js";
 import { panelSidebarData } from "../data/data";
 import { PanelSidebarButton } from "./sidebar-panel-button";
+import { TemporaryPanelSidebarButton } from "./temporary-panel-button";
 import { showPanelSidebarAddModal } from "./panel-sidebar-modal";
 import type { CPanelSidebar } from "./panel-sidebar";
 import { WorkspacesPanels } from "../../workspaces/toolbar/workspaces-panels.tsx";
+import { temporaryWebPanelConfig } from "../temporary/config.ts";
 
 export function SidebarSelectbox(props: { ctx: CPanelSidebar }) {
   return (
@@ -20,11 +22,26 @@ export function SidebarSelectbox(props: { ctx: CPanelSidebar }) {
       <For each={panelSidebarData()}>
         {(panel) => <PanelSidebarButton panel={panel} ctx={props.ctx} />}
       </For>
+      <Show when={props.ctx.temporaryPanelInstance()}>
+        {(instance) => (
+          <TemporaryPanelSidebarButton instance={instance()} ctx={props.ctx} />
+        )}
+      </Show>
       <xul:toolbarbutton
         id="panel-sidebar-add"
         class="panel-sidebar-panel"
         onCommand={() => {
           showPanelSidebarAddModal();
+        }}
+        onContextMenu={(event: MouseEvent) => {
+          if (!temporaryWebPanelConfig().enabled) {
+            return;
+          }
+          event.preventDefault();
+          const contextMenu = document?.getElementById(
+            "temporary-webpanel-launcher-context",
+          ) as unknown as XULPopupElement | null;
+          contextMenu?.openPopupAtScreen(event.screenX, event.screenY, true);
         }}
       />
       <xul:spacer flex="1" />

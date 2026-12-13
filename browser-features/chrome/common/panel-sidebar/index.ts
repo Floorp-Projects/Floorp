@@ -16,6 +16,7 @@ import { selectedPanelId } from "./data/data";
 import { noraComponent, NoraComponentBase } from "#features-chrome/utils/base";
 import { createEffect, onCleanup } from "solid-js";
 import { observeWebPanelRequests } from "./utils/webRequest.ts";
+import { installTemporaryWebPanelContentContextMenu } from "./temporary/content-menu.ts";
 
 //TODO: refactor needed
 
@@ -39,6 +40,7 @@ export default class PanelSidebar extends NoraComponentBase {
     const ctx = new CPanelSidebar();
     new PanelSidebarElem(ctx);
     new SidebarContextMenuElem(ctx);
+    installTemporaryWebPanelContentContextMenu(ctx);
     PanelSidebarAddModal.getInstance();
     PanelSidebarFloating.getInstance();
     new PanelSidebarHover(ctx);

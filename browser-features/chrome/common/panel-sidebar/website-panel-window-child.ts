@@ -10,6 +10,7 @@ import {
 } from "./utils/web-panel-context.ts";
 import {
   applySavedZoomLevel,
+  getPanelDataById,
   loadUriInWebPanelBrowser,
   type WebPanelBrowserElement,
 } from "./utils/web-panel-browser.ts";
@@ -18,6 +19,11 @@ import {
   registerWebPanelBrowserId,
   unregisterWebPanelBrowserId,
 } from "./utils/web-panel-browser-registry.ts";
+import {
+  registerTemporaryWebPanelBrowserId,
+  unregisterTemporaryWebPanelBrowserId,
+} from "./utils/temporary-web-panel-browser-registry.ts";
+import { getTemporaryWebPanelRegistry } from "./temporary/runtime.ts";
 
 const PANEL_SIDEBAR_DATA_PREF_NAME = "floorp.panelSidebar.data";
 
@@ -111,7 +117,7 @@ export class WebsitePanelWindowChild {
     if (!id) {
       return null;
     }
-    return this.panelSidebarData.find((panel) => panel.id === id) ?? null;
+    return getPanelDataById(id);
   }
 
   get isBmsWindow() {
@@ -244,12 +250,34 @@ export class WebsitePanelWindowChild {
       // Lets content-side actors recognize pages loaded in this web panel.
       () => {
         const browserId = browser.browserId;
+        const panelId = this.webpanelId;
+        const registry = getTemporaryWebPanelRegistry();
+        const isTemporaryPanel = !!panelId && !!registry.get(panelId);
         registerWebPanelBrowserId(browserId);
+        if (panelId && isTemporaryPanel) {
+          registry.registerBrowserId(panelId, browserId);
+          registerTemporaryWebPanelBrowserId(browserId);
+        }
         globalThis.addEventListener(
           "unload",
-          () => unregisterWebPanelBrowserId(browserId),
+          () => {
+            unregisterWebPanelBrowserId(browserId);
+            unregisterTemporaryWebPanelBrowserId(browserId);
+            registry.unregisterBrowserId(browserId);
+          },
           { once: true },
         );
+      },
+      () => {
+        const panelId = this.webpanelId;
+        if (!panelId || !getTemporaryWebPanelRegistry().get(panelId)) {
+          return;
+        }
+        browser.addEventListener("DOMWindowClose", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          getTemporaryWebPanelRegistry().notifyCloseRequested(panelId);
+        });
       },
     ];
     for (const step of steps) {
@@ -292,7 +320,9 @@ export class WebsitePanelWindowChild {
     this.setUpContentBrowser(browser);
 
     globalThis.requestAnimationFrame(() => {
-      loadUriInWebPanelBrowser(browser, loadURL);
+      loadUriInWebPanelBrowser(browser, loadURL, {
+        postData: getTemporaryWebPanelRegistry().get(panelId)?.postData,
+      });
       this.setZoomLevel(browser);
     });
 

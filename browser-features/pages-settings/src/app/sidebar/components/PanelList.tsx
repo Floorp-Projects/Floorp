@@ -31,7 +31,9 @@ import {
   deletePanel,
   getPanelsList,
   getStaticPanelDisplayName,
+  getTemporaryWebPanelConfig,
   savePanelsList,
+  saveTemporaryWebPanelConfig,
   updatePanel,
 } from "../dataManager.ts";
 import type {
@@ -39,7 +41,10 @@ import type {
   Panels,
 } from "#features-chrome/common/panel-sidebar/utils/type.ts";
 import { PanelEditModal } from "./PanelEditModal.tsx";
-import { Edit, GripVertical, List, Plus, Trash2 } from "lucide-react";
+import { TemporaryPanelEditModal } from "./TemporaryPanelEditModal.tsx";
+import type { TemporaryWebPanelConfig } from "../../../../../modules/common/temporary-web-panel-types.ts";
+import { Switch } from "../../../../../../libs/ui/switch.tsx";
+import { Edit, GripVertical, List, Plus, Trash2, Zap } from "lucide-react";
 import {
   Card,
   CardContent,
@@ -174,6 +179,10 @@ export const PanelList: React.FC = () => {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [panelToDelete, setPanelToDelete] = useState<Panel | null>(null);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [temporaryConfig, setTemporaryConfig] = useState<
+    TemporaryWebPanelConfig | null
+  >(null);
+  const [isTemporaryModalOpen, setIsTemporaryModalOpen] = useState(false);
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -189,10 +198,14 @@ export const PanelList: React.FC = () => {
   useEffect(() => {
     const fetchPanels = async () => {
       setIsLoading(true);
-      const data = await getPanelsList();
+      const [data, temporaryData] = await Promise.all([
+        getPanelsList(),
+        getTemporaryWebPanelConfig(),
+      ]);
       if (data) {
         setPanels(data);
       }
+      setTemporaryConfig(temporaryData);
       setIsLoading(false);
     };
 
@@ -280,6 +293,21 @@ export const PanelList: React.FC = () => {
     }
   };
 
+  const handleTemporaryEnabledChange = async (enabled: boolean) => {
+    if (!temporaryConfig) return;
+    const nextConfig = { ...temporaryConfig, enabled };
+    setTemporaryConfig(nextConfig);
+    await saveTemporaryWebPanelConfig(nextConfig);
+  };
+
+  const handleSaveTemporaryConfig = async (
+    nextConfig: TemporaryWebPanelConfig,
+  ) => {
+    await saveTemporaryWebPanelConfig(nextConfig);
+    setTemporaryConfig(nextConfig);
+    setIsTemporaryModalOpen(false);
+  };
+
   const closeDeleteModal = () => {
     setIsDeleteModalOpen(false);
     setPanelToDelete(null);
@@ -360,6 +388,39 @@ export const PanelList: React.FC = () => {
               </DragOverlay>
             </DndContext>
           )}
+        {temporaryConfig && (
+          <div className="mt-3 rounded-lg border border-primary/30 bg-primary/5 p-4 flex items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <Zap size={20} className="shrink-0 text-primary" />
+              <div className="min-w-0">
+                <div className="font-medium">
+                  {t("panelSidebar.temporary.title")}
+                </div>
+                <div className="text-sm text-base-content/60 mt-1">
+                  {t("panelSidebar.temporary.description")}
+                </div>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <Button
+                id="temporary-webpanel-edit"
+                type="button"
+                onClick={() => setIsTemporaryModalOpen(true)}
+                variant="ghost"
+                aria-label={t("panelSidebar.editPanel")}
+              >
+                <Edit size={16} />
+              </Button>
+              <Switch
+                id="temporary-webpanel-enabled"
+                checked={temporaryConfig.enabled}
+                onChange={(event) =>
+                  void handleTemporaryEnabledChange(event.target.checked)}
+                aria-label={t("panelSidebar.temporary.enabled")}
+              />
+            </div>
+          </div>
+        )}
       </CardContent>
 
       {isModalOpen && currentPanel && (
@@ -367,6 +428,14 @@ export const PanelList: React.FC = () => {
           panel={currentPanel}
           onSave={handleSavePanel}
           onClose={handleCloseModal}
+        />
+      )}
+
+      {isTemporaryModalOpen && temporaryConfig && (
+        <TemporaryPanelEditModal
+          config={temporaryConfig}
+          onSave={handleSaveTemporaryConfig}
+          onClose={() => setIsTemporaryModalOpen(false)}
         />
       )}
 

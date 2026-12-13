@@ -24,6 +24,7 @@ import i18n from "../../src/lib/i18n/i18n.ts";
 const DESIGN = "floorp.design.configs";
 const WORKSPACES = "floorp.workspaces.v4.config";
 const PANEL = "floorp.panelSidebar.config";
+const TEMPORARY_PANEL = "floorp.panelSidebar.temporaryWebPanel";
 const PWA = "floorp.browser.ssb.config";
 const MEMORY = "floorp.memory.idleReclaim";
 async function dismissDialog() {
@@ -138,6 +139,71 @@ export async function runPageTests() {
       );
     },
   });
+  tests.push({
+    name: "Temporary web panel settings row edits and validation persist",
+    fn: async () => {
+      await route("features/sidebar", "#temporary-webpanel-enabled");
+      assert(
+        document.body.textContent?.includes("Temporary web panel"),
+        "Temporary web panel row is visible in the panel list",
+      );
+      assertEquals(
+        element<HTMLInputElement>("#temporary-webpanel-enabled").checked,
+        false,
+        "Temporary web panel defaults to disabled",
+      );
+      await click("#temporary-webpanel-enabled");
+      await until(
+        () => valueAt(TEMPORARY_PANEL, "enabled") === true,
+        "Temporary web panel toggle did not save",
+      );
+
+      await click("#temporary-webpanel-edit");
+      await until(
+        () => document.querySelector("#temporary-url-template"),
+        "Temporary panel edit modal did not open",
+      );
+      await input("#temporary-query-mode", "custom");
+      await input(
+        "#temporary-query-template",
+        "https://example.com/search?q={queryEncoded}",
+      );
+      await input(
+        "#temporary-url-template",
+        "https://web.archive.org/web/*/{url}",
+      );
+      await input("#temporary-width", "500");
+      await button("Save");
+      await until(
+        () =>
+          valueAt(TEMPORARY_PANEL, "urlTemplate") ===
+            "https://web.archive.org/web/*/{url}" &&
+          valueAt(TEMPORARY_PANEL, "width") === 500 &&
+          valueAt(TEMPORARY_PANEL, "query.mode") === "custom",
+        "Temporary panel edit did not save",
+      );
+
+      await click("#temporary-webpanel-edit");
+      await until(
+        () => document.querySelector("#temporary-url-template"),
+        "Temporary panel edit modal did not reopen",
+      );
+      await input("#temporary-url-template", "https://example.com/no-token");
+      await button("Save");
+      await pause();
+      assert(
+        document.querySelector("#temporary-url-template"),
+        "Invalid template keeps the edit modal open",
+      );
+      assertEquals(
+        valueAt(TEMPORARY_PANEL, "urlTemplate"),
+        "https://web.archive.org/web/*/{url}",
+        "Invalid template does not overwrite the saved configuration",
+      );
+      await button("Cancel");
+    },
+  });
+
   tests.push({
     name: "Firefox hover settings preserve other UI settings and reload",
     fn: async () => {

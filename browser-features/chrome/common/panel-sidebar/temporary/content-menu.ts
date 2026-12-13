@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: MPL-2.0
+
+import { ContextMenuUtils } from "#features-chrome/utils/context-menu.tsx";
+import type { CPanelSidebar } from "../components/panel-sidebar.tsx";
+import { temporaryWebPanelConfig } from "./config.ts";
+
+const LINK_ITEM_ID = "floorp-open-link-in-temporary-webpanel";
+const PLAIN_LINK_ITEM_ID = "floorp-open-selected-url-in-temporary-webpanel";
+const SEARCH_ITEM_ID = "floorp-search-selection-in-temporary-webpanel";
+
+interface ContentContextMenuLike {
+  linkURL?: string;
+  selectedText?: string;
+  onPlainTextLink?: boolean;
+  browser?: {
+    getAttribute?: (name: string) => string | null;
+  };
+}
+
+function contentContextMenu(): ContentContextMenuLike | undefined {
+  return globalThis.gContextMenu as unknown as
+    | ContentContextMenuLike
+    | undefined;
+}
+
+function menuItem(id: string): XULElement | null {
+  return document?.getElementById(id) as XULElement | null;
+}
+
+function nativeItem(id: string): XULElement | null {
+  return document?.getElementById(id) as XULElement | null;
+}
+
+function contextUserContextId(): number {
+  const browser = contentContextMenu()?.browser;
+  if (browser) {
+    return Number(browser.getAttribute?.("usercontextid") ?? 0);
+  }
+  return Number(
+    globalThis.gBrowser?.selectedTab?.getAttribute?.("usercontextid") ?? 0,
+  );
+}
+
+function openContextLink(ctx: CPanelSidebar): void {
+  const linkURL = contentContextMenu()?.linkURL;
+  if (linkURL) {
+    void ctx.openTemporaryPanelFromUrl(
+      linkURL,
+      "link",
+      contextUserContextId(),
+    );
+  }
+}
+
+function openPlainTextLink(ctx: CPanelSidebar): void {
+  const linkURL = contentContextMenu()?.linkURL;
+  if (linkURL) {
+    void ctx.openTemporaryPanelFromUrl(
+      linkURL,
+      "selection-url",
+      contextUserContextId(),
+    );
+  }
+}
+
+function searchSelection(ctx: CPanelSidebar): void {
+  const selectedText = contentContextMenu()?.selectedText;
+  if (selectedText) {
+    void ctx.openTemporaryPanelFromText(
+      selectedText,
+      contextUserContextId(),
+    );
+  }
+}
+
+function updateVisibility(): void {
+  const enabled = temporaryWebPanelConfig().enabled;
+  const onPlainTextLink = !!contentContextMenu()?.onPlainTextLink;
+  const openLink = nativeItem("context-openlink");
+  const openPlainLink = nativeItem("context-openlinkincurrent");
+  const searchSelect = nativeItem("context-searchselect");
+
+  const linkItem = menuItem(LINK_ITEM_ID);
+  if (linkItem) {
+    linkItem.hidden = !enabled || !openLink || openLink.hidden ||
+      onPlainTextLink;
+  }
+  const plainLinkItem = menuItem(PLAIN_LINK_ITEM_ID);
+  if (plainLinkItem) {
+    plainLinkItem.hidden = !enabled || !openPlainLink || openPlainLink.hidden;
+  }
+  const searchItem = menuItem(SEARCH_ITEM_ID);
+  if (searchItem) {
+    searchItem.hidden = !enabled || !searchSelect || searchSelect.hidden ||
+      onPlainTextLink;
+  }
+}
+
+function updateVisibilityAfterGecko(): void {
+  updateVisibility();
+  queueMicrotask(updateVisibility);
+}
+
+export function installTemporaryWebPanelContentContextMenu(
+  ctx: CPanelSidebar,
+): void {
+  ContextMenuUtils.addContextBox(
+    LINK_ITEM_ID,
+    "panelSidebar.temporary.openLink",
+    "context-openlink",
+    () => openContextLink(ctx),
+    "context-openlink",
+    updateVisibilityAfterGecko,
+    "floorp.temporary-webpanel.open-link",
+  );
+  ContextMenuUtils.addContextBox(
+    PLAIN_LINK_ITEM_ID,
+    "panelSidebar.temporary.openSelectedUrl",
+    "context-openlinkincurrent",
+    () => openPlainTextLink(ctx),
+    "context-openlinkincurrent",
+    updateVisibilityAfterGecko,
+    "floorp.temporary-webpanel.open-selected-url",
+  );
+  ContextMenuUtils.addContextBox(
+    SEARCH_ITEM_ID,
+    "panelSidebar.temporary.searchSelection",
+    "context-searchselect",
+    () => searchSelection(ctx),
+    "context-searchselect",
+    updateVisibilityAfterGecko,
+    "floorp.temporary-webpanel.search-selection",
+  );
+}

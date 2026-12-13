@@ -26,7 +26,8 @@ function testWebPanelLoadUsesSupportedOptions(): void {
   } as unknown as WebPanelBrowserElement;
 
   const targetURL = "https://example.com/panel-test";
-  loadUriInWebPanelBrowser(browser, targetURL);
+  const postData = { marker: "post-data" };
+  loadUriInWebPanelBrowser(browser, targetURL, { postData });
 
   assertEquals(
     captured.uri?.spec,
@@ -47,6 +48,11 @@ function testWebPanelLoadUsesSupportedOptions(): void {
   assert(
     !("remoteTypeOverride" in options),
     "should not force a remote type override for a web URL",
+  );
+  assertEquals(
+    options.postData,
+    postData,
+    "should forward POST submission data to Gecko",
   );
 }
 

@@ -557,6 +557,22 @@ const JS_WINDOW_ACTORS: {
     // 154 rejects actors without this opt-in from web/webIsolated processes.
     safeForUntrustedWebProcess: true,
   },
+  NRTemporaryWebPanel: {
+    child: {
+      esModuleURI: localPathToResourceURI(
+        "../actors/NRTemporaryWebPanelChild.sys.mts",
+      ),
+      events: {
+        DOMDocElementInserted: {},
+      },
+    },
+    matches: ["http://*/*", "https://*/*"],
+    remoteTypes: WEB_REMOTE_TYPES,
+    allFrames: true,
+    // The child only enables window.close() for browserIds published by the
+    // temporary web panel chrome. Content cannot write that sharedData list.
+    safeForUntrustedWebProcess: true,
+  },
   NRWebPanelClipboard: {
     parent: {
       esModuleURI: localPathToResourceURI(

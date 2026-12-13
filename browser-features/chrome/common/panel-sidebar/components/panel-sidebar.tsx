@@ -4,13 +4,24 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { render } from "@nora/solid-xul";
-import { createRoot, getOwner, type Owner, runWithOwner } from "solid-js";
+import {
+  type Accessor,
+  createEffect,
+  createRoot,
+  createSignal,
+  getOwner,
+  onCleanup,
+  type Owner,
+  runWithOwner,
+} from "solid-js";
 import { ChromeSiteBrowser } from "../browsers/chrome-site-browser.tsx";
 import { ExtensionSiteBrowser } from "../browsers/extension-site-browser.tsx";
 import { WebSiteBrowser } from "../browsers/web-site-browser.tsx";
 import {
   isFloating,
+  isPanelSidebarEnabled,
   isPanelSidebarHoverPreview,
+  isPanelSidebarVisible,
   panelSidebarConfig,
   panelSidebarData,
   selectedPanelId,
@@ -20,12 +31,33 @@ import {
   setSelectedPanelId,
 } from "../data/data.ts";
 import type { Panel } from "../utils/type.ts";
-import { createEffect } from "solid-js";
 import { getExtensionSidebarAction } from "../extension-panels.ts";
 import { WebsitePanel } from "../website-panel-window-parent.ts";
+import type { TemporaryWebPanelInstance } from "#modules/common/temporary-web-panel-types.ts";
+import { temporaryWebPanelConfig } from "../temporary/config.ts";
+import { isHttpOrHttpsURLSpec } from "../temporary/input.ts";
+import { getTemporaryWebPanelRegistry } from "../temporary/runtime.ts";
+import { resolveSearchTarget } from "../temporary/search.ts";
+import { applyUrlTemplate } from "../temporary/template.ts";
 
 export class CPanelSidebar {
   private panelDisposers: Map<string, () => void> = new Map();
+  private temporaryPanelSignal = createSignal<TemporaryWebPanelInstance | null>(
+    null,
+  );
+  private temporaryOpenSequence = 0;
+  private wasPanelSidebarVisible = false;
+
+  public get temporaryPanelInstance(): Accessor<
+    TemporaryWebPanelInstance | null
+  > {
+    return this.temporaryPanelSignal[0];
+  }
+
+  private get setTemporaryPanelInstance() {
+    return this.temporaryPanelSignal[1];
+  }
+
   private get parentElement() {
     return document?.getElementById("panel-sidebar-browser-box") as unknown as
       | XULElement
@@ -69,12 +101,159 @@ export class CPanelSidebar {
             ?.setAttribute("data-checked", "true");
         }
       });
+      this.setupTemporaryPanelLifecycle();
     };
     if (this.owner) runWithOwner(this.owner, exec);
     else createRoot(exec);
   }
 
   private owner: Owner | null = null;
+
+  private setupTemporaryPanelLifecycle(): void {
+    const registry = getTemporaryWebPanelRegistry();
+    const unsubscribeClose = registry.onCloseRequest((panelId) => {
+      if (this.temporaryPanelInstance()?.id === panelId) {
+        this.destroyTemporaryPanel();
+      }
+    });
+    onCleanup(unsubscribeClose);
+    onCleanup(() => {
+      this.destroyTemporaryPanel();
+      registry.removeForOwner(this);
+    });
+
+    createEffect(() => {
+      const enabled = isPanelSidebarEnabled();
+      const visible = enabled && isPanelSidebarVisible();
+      const instance = this.temporaryPanelInstance();
+      if (!instance) {
+        this.wasPanelSidebarVisible = visible;
+        return;
+      }
+      if (
+        !temporaryWebPanelConfig().enabled ||
+        (this.wasPanelSidebarVisible && !visible)
+      ) {
+        this.destroyTemporaryPanel();
+      }
+      this.wasPanelSidebarVisible = visible;
+    });
+  }
+
+  public isTemporaryPanel(panelId: string): boolean {
+    return this.temporaryPanelInstance()?.id === panelId;
+  }
+
+  private temporaryInstanceAsPanel(
+    instance: TemporaryWebPanelInstance,
+  ): Panel {
+    return {
+      id: instance.id,
+      type: "web",
+      width: instance.width,
+      url: instance.url,
+      icon: instance.icon,
+      userContextId: instance.userContextId,
+      zoomLevel: instance.zoomLevel,
+      userAgent: instance.userAgent,
+      extensionId: null,
+    };
+  }
+
+  public openTemporaryPanelFromUrl(
+    input: string,
+    source: TemporaryWebPanelInstance["source"],
+    sourceUserContextId?: number,
+  ): boolean {
+    const config = temporaryWebPanelConfig();
+    if (!config.enabled || !isPanelSidebarEnabled() || !input.trim()) {
+      return false;
+    }
+
+    const sequence = ++this.temporaryOpenSequence;
+    let url = input.trim();
+    try {
+      url = applyUrlTemplate(config.urlTemplate, url);
+    } catch (error) {
+      console.error("[TemporaryWebPanel] Invalid URL template", error);
+      return false;
+    }
+    if (!isHttpOrHttpsURLSpec(url) || sequence !== this.temporaryOpenSequence) {
+      return false;
+    }
+    return this.openTemporaryPanelTarget({ url }, source, sourceUserContextId);
+  }
+
+  public async openTemporaryPanelFromText(
+    input: string,
+    sourceUserContextId?: number,
+  ): Promise<boolean> {
+    const config = temporaryWebPanelConfig();
+    if (!config.enabled || !isPanelSidebarEnabled() || !input.trim()) {
+      return false;
+    }
+    const sequence = ++this.temporaryOpenSequence;
+    const target = await resolveSearchTarget(input, config);
+    if (!target || sequence !== this.temporaryOpenSequence) {
+      return false;
+    }
+    return this.openTemporaryPanelTarget(target, "text", sourceUserContextId);
+  }
+
+  private openTemporaryPanelTarget(
+    target: { url: string; postData?: unknown },
+    source: TemporaryWebPanelInstance["source"],
+    sourceUserContextId?: number,
+  ): boolean {
+    const config = temporaryWebPanelConfig();
+    if (!config.enabled || !isPanelSidebarEnabled()) {
+      return false;
+    }
+
+    this.destroyTemporaryPanel();
+
+    const container = config.container;
+    const userContextId = container.mode === "fixed"
+      ? container.userContextId
+      : container.mode === "inherit"
+      ? sourceUserContextId ?? 0
+      : 0;
+    const instance: TemporaryWebPanelInstance = {
+      id: `floorp-temporary-web-panel-${crypto.randomUUID()}`,
+      url: target.url,
+      width: config.width,
+      icon: config.icon,
+      userContextId,
+      zoomLevel: config.zoomLevel,
+      userAgent: config.userAgent,
+      postData: target.postData,
+      source,
+      createdAt: Date.now(),
+    };
+
+    getTemporaryWebPanelRegistry().register(instance, this);
+    this.setTemporaryPanelInstance(instance);
+    try {
+      setIsPanelSidebarHoverPreview(false);
+      setIsPanelSidebarHoverOpen(false);
+      this.openPanel(instance.id);
+      return true;
+    } catch (error) {
+      console.error("[TemporaryWebPanel] Failed to open panel", error);
+      this.destroyTemporaryPanel();
+      return false;
+    }
+  }
+
+  public destroyTemporaryPanel(): void {
+    const instance = this.temporaryPanelInstance();
+    if (!instance) {
+      return;
+    }
+    this.setTemporaryPanelInstance(null);
+    this.unloadPanel(instance.id, true);
+    getTemporaryWebPanelRegistry().remove(instance.id);
+  }
 
   public getBrowserElement(id: string) {
     return document?.getElementById(`sidebar-panel-${id}`) as unknown as
@@ -90,6 +269,10 @@ export class CPanelSidebar {
   }
 
   public getPanelData(id: string): Panel | undefined {
+    const temporaryPanel = this.temporaryPanelInstance();
+    if (temporaryPanel?.id === id) {
+      return this.temporaryInstanceAsPanel(temporaryPanel);
+    }
     return panelSidebarData().find((panel) => panel.id === id);
   }
 
@@ -235,6 +418,14 @@ export class CPanelSidebar {
       if (this.getPanelData(panelId)?.width === width) {
         return;
       }
+      if (this.isTemporaryPanel(panelId)) {
+        const instance = this.temporaryPanelInstance();
+        if (instance) {
+          instance.width = width;
+          getTemporaryWebPanelRegistry().update(panelId, { width });
+        }
+        return;
+      }
       setPanelSidebarData((prev) =>
         prev.map((panel) => panel.id === panelId ? { ...panel, width } : panel)
       );
@@ -265,11 +456,15 @@ export class CPanelSidebar {
   }
 
   public deletePanel(panelId: string) {
+    if (this.isTemporaryPanel(panelId)) {
+      this.destroyTemporaryPanel();
+      return;
+    }
     this.unloadPanel(panelId);
     setPanelSidebarData((prev) => prev.filter((p) => p.id !== panelId));
   }
 
-  public unloadPanel(panelId: string) {
+  public unloadPanel(panelId: string, preserveOtherSelection = false) {
     // Cleanup Solid root for this panel if present
     const dispose = this.panelDisposers.get(panelId);
     if (dispose) {
@@ -286,7 +481,9 @@ export class CPanelSidebar {
       browser.remove();
     }
 
-    setSelectedPanelId(null);
+    if (!preserveOtherSelection || selectedPanelId() === panelId) {
+      setSelectedPanelId(null);
+    }
   }
 
   public mutePanel(panelId: string) {
@@ -317,9 +514,21 @@ export class CPanelSidebar {
     }
 
     // Toggle the userAgent property for the specified panel
-    setPanelSidebarData((prev) =>
-      prev.map((p) => p.id === panelId ? { ...p, userAgent: !p.userAgent } : p)
-    );
+    if (this.isTemporaryPanel(panelId)) {
+      const instance = this.temporaryPanelInstance();
+      if (instance) {
+        instance.userAgent = !instance.userAgent;
+        getTemporaryWebPanelRegistry().update(panelId, {
+          userAgent: instance.userAgent,
+        });
+      }
+    } else {
+      setPanelSidebarData((prev) =>
+        prev.map((p) =>
+          p.id === panelId ? { ...p, userAgent: !p.userAgent } : p
+        )
+      );
+    }
 
     // Unload and reload the panel to apply the new user agent
     this.unloadPanel(panelId);
