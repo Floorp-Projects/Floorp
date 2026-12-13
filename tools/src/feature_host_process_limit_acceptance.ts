@@ -19,7 +19,7 @@ import {
 const exercise = String.raw`
 const {pid, profile, nonce, buildID2} = arguments[0];
 const finish = arguments[arguments.length - 1];
-const checks = [], children = [], samples = [], failures = [];
+const checks = [], children = [], samples = [], failures = [], pressure = [];
 const limit = 12; // Trial limit for this adapter, not a release budget.
 function check(ok, label) {
   if (!ok) throw new Error(label);
@@ -62,6 +62,7 @@ async function until(test, label) {
   };
   check(idle(),"no automatic Feature hosts");
   const {WindowPolicyProcess} = load("WindowPolicyProcess");
+  const {M0ModuleHost,activeM0DeadlineTimersForTests} = load("M0ModuleHost");
   const find = load("FindbarPlacement").FINDBAR_PLACEMENT_DEFINITION;
   const back = load("BackButtonVisibility").BACK_BUTTON_VISIBILITY_DEFINITION;
   const owned = new Set(), active = new Map(), created = new Set();
@@ -156,6 +157,104 @@ async function until(test, label) {
     }
     check(browser.selectedTab===before && !before.hidden,"original tab restored at capacity");
   }
+  // This is independent Core load. The real policy children above do not
+  // supply these lifecycles, registrations, epochs or broker callbacks.
+  const now = ()=>ChromeUtils.now();
+  const hostCount = 12, batch = 128, capacity = hostCount*batch;
+  let previousBurstEnd;
+  async function underPressure(label,explicit,stopChildren) {
+    const sample = {label,source:"M0ModuleHost with test-supplied lifecycles",
+      policyChildren:processes().length,explicit,admitted:0,released:0,stopped:0,refusals:[]};
+    pressure.push(sample);
+    const units = [], handles = [], held = new Set();
+    const resources = ()=>units.reduce((sum,u)=>sum+u.host.scope.resourceCount,0);
+    function refused(action,expected) {
+      let reason;
+      try { action(); } catch (error) { reason=error.message; }
+      if (reason!==expected) throw new Error(label+" expected "+expected+", received "+reason);
+      sample.refusals.push(reason);
+    }
+    try {
+      check(sample.policyChildren===limit && !activeM0DeadlineTimersForTests(),
+        label+" all real policy slots occupied before independent Core load");
+      // A peer that never used a slot distinguishes the Core ceiling from
+      // a generation's own ceiling. All thirteen use the same Gecko module.
+      for (let i=0;i<=hostCount;i++) {
+        const epoch = "pressure-"+nonce+"-"+label+"-"+i;
+        const unit = {calls:0};
+        const broker = (owner,generation,json,windowId)=>{
+          if (owner!==epoch || generation!==1 || json!=="{}" || windowId!==null) {
+            throw new Error("wrong pressure callback owner");
+          }
+          unit.calls++;
+          sample.admitted++;
+          return "{}";
+        };
+        unit.host = new M0ModuleHost(epoch,1,"pressure-fixture","",broker,now);
+        units.push(unit);
+        await unit.host.start([],{
+          activate(_context,send) { unit.send=send; },
+          attachWindow() { throw new Error("unexpected pressure attachment"); },
+          health() { return "pressure"; },
+          deactivate() { sample.stopped++; },
+        });
+      }
+      // Wait for the actual rolling window to expire before asserting a
+      // complete refill. No clock substitution or reset of shared counters.
+      if (previousBurstEnd!==undefined) {
+        await until(()=>now()-previousBurstEnd>=1000,"Core request window expiry");
+        sample.sinceLastBurstMs=now()-previousBurstEnd;
+      }
+      const full = units.slice(0,hostCount), peer = units[hostCount];
+      const started = now();
+      for (const unit of full) {
+        for (let i=0;i<batch;i++) {
+          unit.send("{}");
+          const slot=handles.length;
+          handles.push(unit.host.scope.register(()=>{
+            if (!held.delete(slot)) throw new Error("duplicate pressure cleanup");
+            sample.released++;
+          }));
+          held.add(slot);
+        }
+      }
+      refused(()=>full[0].send("{}"),"broker request limit");
+      refused(()=>peer.send("{}"),"Core broker request limit");
+      refused(()=>full[0].host.scope.register(()=>{}),"generation resource limit");
+      refused(()=>peer.host.scope.register(()=>{}),"Core resource limit");
+      previousBurstEnd=now();
+      sample.burstMs=previousBurstEnd-started;
+      sample.resources=resources();
+      check(sample.burstMs<1000 && sample.admitted===capacity && sample.resources===capacity &&
+        held.size===capacity && !peer.calls && !peer.host.scope.resourceCount &&
+        full.every(u=>u.calls===batch && u.host.scope.resourceCount===batch),
+        label+" one synchronous 12 x 128 burst and four distinct refusals");
+      const coreStart=now();
+      exerciseCore();
+      sample.coreMs=now()-coreStart;
+      sample.childStopMs=await stopChildren();
+      sample.remainingChildren=processes().length;
+      check(resources()===capacity && held.size===capacity && !sample.released,
+        label+" real children retired with all independent registrations still held");
+
+      const cleanupStart=now();
+      if (explicit) {
+        await Promise.all(handles.map(handle=>handle.dispose()));
+        check(!resources() && !held.size && sample.released===capacity,
+          label+" explicit disposal returns every slot before host stop");
+      }
+      const reports=await Promise.all(units.map(u=>u.host.stop("pressure-complete")));
+      sample.cleanupMs=now()-cleanupStart;
+      sample.remainingResources=resources();
+      check(reports.every(r=>!r.timedOut && !r.errors.length && !r.pendingTasks && !r.pendingResources) &&
+        !sample.remainingResources && !held.size && sample.released===capacity &&
+        sample.stopped===units.length && !activeM0DeadlineTimersForTests(),
+        label+" stop releases all scopes and deadlines exactly once");
+      refused(()=>full[0].send("{}"),"resource scope revoked");
+    } finally {
+      await Promise.allSettled(units.map(u=>u.host.stop("pressure-cleanup")));
+    }
+  }
   Services.obs.addObserver(observe,"ipc:content-created");
   Services.obs.addObserver(observe,"process-type-set");
   try {
@@ -163,21 +262,27 @@ async function until(test, label) {
     for (let i=0;i<limit;i++) await start(find);
     await inspect("full",limit);
     await refuse(back,"thirteenth across policies");
-    exerciseCore();
-    await inspect("after refusal",limit);
-
-    const first = active.keys().next().value;
-    await stop(first);
-    await until(async()=>!first.canSend && processes().length===limit-1 &&
-      (await rows()).length===limit-1,"first child exit");
+    await underPressure("initial",true,async()=>{
+      await inspect("after refusal",limit);
+      const first = active.keys().next().value;
+      const started = now();
+      await stop(first);
+      await until(async()=>!first.canSend && processes().length===limit-1 &&
+        (await rows()).length===limit-1,"first child exit");
+      return now()-started;
+    });
     await inspect("released",limit-1);
     // No await between these calls. The last slot is reserved but Gecko
     // has not returned its keep-alive to the adapter yet.
     const results = await Promise.allSettled([start(back),refuse(find,"eleven live plus one allocating")]);
     for (const result of results) if (result.status==="rejected") throw result.reason;
     await inspect("reused",limit);
-    for (const proc of active.keys()) await stop(proc);
-    await until(async()=>!processes().length && !(await rows()).length,"all children exited");
+    await underPressure("refill",false,async()=>{
+      const started = now();
+      for (const proc of active.keys()) await stop(proc);
+      await until(async()=>!processes().length && !(await rows()).length,"all children exited");
+      return now()-started;
+    });
     await inspect("stopped",0);
 
     // The mode is restored in the same turn. Neither an allocating child
@@ -216,8 +321,8 @@ async function until(test, label) {
     Services.obs.removeObserver(observe,"process-type-set");
     await Promise.allSettled(Array.from(owned,adapter=>adapter.deactivate()));
   }
-})().then(()=>finish({nonce,checks,children,samples,failures}),
-          error=>finish({nonce,checks,children,samples,failures,error:String(error)}));
+})().then(()=>finish({nonce,checks,children,samples,failures,pressure}),
+          error=>finish({nonce,checks,children,samples,failures,pressure,error:String(error)}));
 `;
 
 async function run() {
@@ -282,6 +387,34 @@ user_pref("browser.tabs.warnOnClose",false);
         value.samples.map((sample: { live: number }) => sample.live),
         [0, 12, 12, 11, 12, 0],
       );
+      assertEquals(value.pressure.length, 2);
+      for (const [index, sample] of value.pressure.entries()) {
+        assertEquals(sample.explicit, index === 0);
+        assertEquals(sample.policyChildren, 12);
+        assertEquals(sample.remainingChildren, index === 0 ? 11 : 0);
+        assertEquals(sample.admitted, 1536);
+        assertEquals(sample.resources, 1536);
+        assertEquals(sample.released, 1536);
+        assertEquals(sample.remainingResources, 0);
+        assertEquals(sample.stopped, 13);
+        assertEquals(sample.refusals, [
+          "broker request limit",
+          "Core broker request limit",
+          "generation resource limit",
+          "Core resource limit",
+          "resource scope revoked",
+        ]);
+        for (
+          const ms of [
+            sample.burstMs,
+            sample.coreMs,
+            sample.childStopMs,
+            sample.cleanupMs,
+          ]
+        ) assert(Number.isFinite(ms) && ms >= 0);
+        assert(sample.burstMs < 1000);
+      }
+      assert(value.pressure[1].sinceLastBurstMs >= 1000);
       await launch.client.executeScript(
         "Services.tm.dispatchToMainThread(() => Services.startup.quit(Components.interfaces.nsIAppStartup.eAttemptQuit)); return true;",
       );
