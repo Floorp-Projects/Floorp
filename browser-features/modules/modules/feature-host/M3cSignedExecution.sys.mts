@@ -13,6 +13,8 @@ import {
   m0SignedPolicyBindingForTests,
   retireM0FeatureHostOwnerAfterSignedTests,
 } from "./FeatureHost.sys.mts";
+import { FINDBAR_PLACEMENT_FEATURE_ID } from "../../../packages/findbar-placement/identity.ts";
+import { decode as decodeFindbarTrialData } from "./FindbarTrialData.ts";
 import type { M0PackageProvider } from "./M0FeatureHostAdapters.types.ts";
 import { M3cIdentityCatalog, M3cJournalError } from "./M3cSignedJournal.ts";
 import type { M3cPackageMetadata } from "./M3cSignedJournal.types.ts";
@@ -65,6 +67,8 @@ const safeEngineErrors = new Set([
   "recovery required before new transaction",
   "quarantined",
   "package-unavailable",
+  "corrupt-data",
+  "incompatible-data",
   "M0 host closed",
   "M0 host shutdown",
   "host shutdown",
@@ -144,6 +148,8 @@ export interface M3cSignedAuthorization {
 
 export interface M3cSignedTestHooks {
   readonly isolatedWindowPolicyForTests?: boolean;
+  // Core-owned synthetic bytes only. Never exposed to the child policy.
+  readonly readFindbarDataForTests?: () => Promise<Uint8Array | null>;
   readonly excludeWindowsForTests?: boolean;
   readonly failInitialJournalForTests?: boolean;
   readonly afterDurableWriteForTests?: (
@@ -259,6 +265,7 @@ function snapshotTestHooks(
   input: M3cSignedTestHooks | undefined,
 ): Readonly<{
   isolated: boolean;
+  readFindbarData: M3cSignedTestHooks["readFindbarDataForTests"];
   excludeWindows: boolean;
   failInitialJournal: boolean;
   afterWrite: M3cSignedTestHooks["afterDurableWriteForTests"] | undefined;
@@ -267,6 +274,7 @@ function snapshotTestHooks(
   if (input === undefined) {
     return Object.freeze({
       isolated: false,
+      readFindbarData: undefined,
       excludeWindows: false,
       failInitialJournal: false,
       afterWrite: undefined,
@@ -277,11 +285,14 @@ function snapshotTestHooks(
     throw new M3cSignedFacadeError("invalid-test-hook");
   }
   const isolated = input.isolatedWindowPolicyForTests;
+  const readFindbarData = input.readFindbarDataForTests;
   const excludeWindows = input.excludeWindowsForTests;
   const failInitialJournal = input.failInitialJournalForTests;
   const afterWrite = input.afterDurableWriteForTests;
   const failAfterRecovery = input.failAfterRecoveryForTests;
   if (
+    (readFindbarData !== undefined &&
+      (isolated !== true || typeof readFindbarData !== "function")) ||
     (isolated !== undefined && typeof isolated !== "boolean") ||
     (excludeWindows !== undefined && typeof excludeWindows !== "boolean") ||
     (failInitialJournal !== undefined &&
@@ -292,6 +303,7 @@ function snapshotTestHooks(
   ) throw new M3cSignedFacadeError("invalid-test-hook");
   return Object.freeze({
     isolated: isolated === true,
+    readFindbarData,
     excludeWindows: excludeWindows === true,
     failInitialJournal: failInitialJournal === true,
     afterWrite,
@@ -414,6 +426,40 @@ function requireIsolatedPin(verified: VerifiedFeaturePackage) {
   ) throw new CandidateUnavailable("package-unavailable");
 }
 
+// A read fault cannot establish that the data is absent, or that an
+// alternative package can read it. Stop recovery on infrastructure failure.
+async function checkFindbarData(
+  read: NonNullable<M3cSignedTestHooks["readFindbarDataForTests"]>,
+  digest: string,
+): Promise<void> {
+  const { setTimeout, clearTimeout } = ChromeUtils.importESModule(
+    "resource://gre/modules/Timer.sys.mjs",
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let bytes: Uint8Array | null;
+  try {
+    bytes = await Promise.race([
+      read(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("data read deadline")), 1500);
+      }),
+    ]);
+  } catch {
+    throw new M0ProviderInfrastructureFailure("unexpected");
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+  if (bytes === null) return;
+  const record = decodeFindbarTrialData(bytes, digest);
+  if (record.status === "error") {
+    throw new CandidateUnavailable(
+      record.code === "INCOMPATIBLE_SCHEMA"
+        ? "incompatible-data"
+        : "corrupt-data",
+    );
+  }
+}
+
 class M3cSignedPackageProvider implements M0PackageProvider {
   readonly #cache: FeaturePackageCache;
   readonly #policy: FeaturePackagePolicy;
@@ -426,6 +472,7 @@ class M3cSignedPackageProvider implements M0PackageProvider {
     catalog: M3cIdentityCatalog,
     featureId: string,
     readonly isolated: boolean,
+    readonly readFindbarData: M3cSignedTestHooks["readFindbarDataForTests"],
   ) {
     this.#cache = cache;
     this.#policy = policy;
@@ -465,6 +512,12 @@ class M3cSignedPackageProvider implements M0PackageProvider {
       )
     ) throw new CandidateUnavailable("package-unavailable");
     if (this.isolated) requireIsolatedPin(verified);
+    if (this.readFindbarData) {
+      await checkFindbarData(
+        this.readFindbarData,
+        verified.manifest.sourceSha256,
+      );
+    }
     return Object.freeze({
       version: metadata.packageSha256,
       digest: metadata.packageSha256,
@@ -885,7 +938,10 @@ function openSigned(
     try {
       const policy = snapshotPolicy(authorization, featureId);
       const hooks = snapshotTestHooks(hooksInput);
-      if (hooks.isolated && !m0IsolatedPolicyForTests(featureId)) {
+      if (
+        (hooks.isolated && !m0IsolatedPolicyForTests(featureId)) ||
+        (hooks.readFindbarData && featureId !== FINDBAR_PLACEMENT_FEATURE_ID)
+      ) {
         throw new M3cSignedFacadeError("invalid-test-hook");
       }
       const catalog = new M3cIdentityCatalog(featureId);
@@ -928,6 +984,7 @@ function openSigned(
         catalog,
         featureId,
         hooks.isolated,
+        hooks.readFindbarData,
       );
       const options: M0SignedHostOpenOptions = {
         testId,

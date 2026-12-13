@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: MPL-2.0
+// @colocated-env browser
+
+import { runTests } from "../../../../chrome/test/utils/test_harness.ts";
+import { signFeaturePackage } from "../package/FeaturePackageVerifier.ts";
+import {
+  assert,
+  assertEquals,
+  assertFacadeRejects,
+  authorizationFor,
+  bytesEqual,
+  createSigningAuthority,
+  encoder,
+  hostModule,
+  journalFile,
+  readJournal,
+  removeTestRoots,
+  signedModule,
+  testId,
+} from "./M3cSignedExecutionAcceptance.test.mts";
+import type { Hooks } from "./M3cSignedExecutionAcceptance.types.ts";
+import { openTestWindow } from "./WindowPolicyTestUtils.ts";
+
+const { FINDBAR_PLACEMENT_DEFINITION, observeFindbarPlacement } = ChromeUtils
+  .importESModule(
+    "resource://noraneko/modules/feature-host/FindbarPlacement.sys.mjs",
+  ) as typeof import("../FindbarPlacement.sys.mts");
+const { setTimeout } = ChromeUtils.importESModule(
+  "resource://gre/modules/Timer.sys.mjs",
+);
+
+function children() {
+  return ChromeUtils.getAllDOMProcesses().filter((proc) =>
+    proc.canSend &&
+    /^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/.test(proc.remoteType)
+  );
+}
+
+async function waitForChildren(n: number) {
+  const deadline = Date.now() + 8000;
+  while (children().length !== n) {
+    if (Date.now() >= deadline) throw new Error("Findbar child count " + n);
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+// UV-12 / UV-22. Only this test owns these bytes. The live setting and
+// production storage are outside the synthetic reader contract.
+export async function testSignedSchema(): Promise<void> {
+  const { featureId, fixtures } = FINDBAR_PLACEMENT_DEFINITION;
+  const firstKey = { ...await createSigningAuthority(), keyId: "schema-first" };
+  const currentKey = {
+    ...await createSigningAuthority(),
+    keyId: "schema-current",
+  };
+  const old = authorizationFor(firstKey, featureId);
+  const current = authorizationFor(currentKey, featureId);
+  const firstPolicy = { ...old.policy, allowedCapabilities: [featureId] };
+  const authorization = {
+    ...old,
+    policy: {
+      ...firstPolicy,
+      trustedKeys: [...firstPolicy.trustedKeys, ...current.policy.trustedKeys],
+    },
+  };
+  const id = testId();
+  const path = journalFile(id, featureId).path;
+  const setting = (schemaVersion: number, value: boolean | string) =>
+    encoder.encode(
+      JSON.stringify({ schemaVersion, revision: testId(), value }),
+    );
+  let data: Uint8Array | null = null;
+  let reads = 0;
+  let stall = false;
+  const hooks: Hooks = {
+    isolatedWindowPolicyForTests: true,
+    readFindbarDataForTests: () => {
+      reads++;
+      if (stall) return new Promise<never>(() => {});
+      return Promise.resolve(data);
+    },
+  };
+  for (const other of [featureId, "back-button-visibility"]) {
+    await assertFacadeRejects(
+      signedModule.createSignedFeatureHostForTests(
+        id,
+        other,
+        true,
+        {
+          ...authorization,
+          policy: {
+            ...authorization.policy,
+            featureId: other,
+            allowedCapabilities: [other],
+          },
+        },
+        { ...hooks, isolatedWindowPolicyForTests: other !== featureId },
+      ),
+      "invalid-test-hook",
+    );
+    assert(
+      !journalFile(id, other).exists(),
+      "wrong scope refused before writing",
+    );
+  }
+  assertEquals(reads, 0, "no access outside isolated Findbar");
+  let host = await signedModule.createSignedFeatureHostForTests(
+    id,
+    featureId,
+    true,
+    authorization,
+    hooks,
+  );
+  const stage = async (version: "v1" | "v2", key: typeof firstKey) => {
+    const { source, compatibility } = fixtures[version];
+    const bytes = await signFeaturePackage(
+      {
+        featureId,
+        version,
+        compatibility,
+        releaseSequence: version === "v1" ? 1 : 2,
+      },
+      source,
+      key.keyId,
+      key.keyPair.privateKey,
+    );
+    return (await host.stage(bytes)).packageSha256;
+  };
+  const revision = () => Number(host.diagnostics().revision);
+  const count = hostModule.m0PayloadEvaluationsForTests;
+  const values: (string | null)[] = [];
+  let win: Window | undefined;
+  let stop: (() => void) | undefined;
+  try {
+    win = await openTestWindow(false);
+    await win.delayedStartupPromise;
+    const browser = win.gBrowser;
+    const original = browser.selectedTab;
+    stop = observeFindbarPlacement(win, (value) => values.push(value));
+    const first = await stage("v1", firstKey);
+    assertEquals(
+      (await host.install("install", revision(), first)).status,
+      "succeeded",
+      "v1 installed",
+    );
+    assertEquals(
+      (await host.enable("enable", revision())).status,
+      "succeeded",
+      "v1 enabled",
+    );
+    assertEquals(values.at(-1), "top", "v1 active");
+    data = setting(1, false);
+    const second = await stage("v2", currentKey);
+    assertEquals(
+      (await host.update("upgrade", revision(), second)).status,
+      "succeeded",
+      "v2 reads schema 1",
+    );
+    assertEquals(values.at(-1), "browser-default", "v2 active");
+    const added = browser.addTab("about:blank", {
+      triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+    });
+    browser.selectedTab = added;
+    const session = () => {
+      assert(browser.tabs.includes(original), "original tab retained");
+      assert(browser.tabs.includes(added), "new tab retained");
+      assert(browser.selectedTab === added, "post-update selection retained");
+    };
+    data = setting(1, true);
+    const latest = data.slice();
+    const before = count();
+    const beforeRead = reads;
+    assertEquals(
+      (await host.rollback("compatible", revision())).status,
+      "succeeded",
+      "v1 reads the latest schema 1 edit",
+    );
+    assert(reads > beforeRead, "compatible rollback checked the latest edit");
+    assertEquals(count(), before + 1, "one v1 evaluation");
+    assertEquals(values.at(-1), "top", "compatible rollback published");
+    const rolled = await readJournal(id, featureId);
+    assertEquals(
+      rolled.lifecycle.selectedDigest,
+      first,
+      "exact previous package",
+    );
+    assertEquals(
+      rolled.highWater?.packageSha256,
+      second,
+      "release floor retained",
+    );
+    assert(bytesEqual(data, latest), "edit not rolled back with code");
+    session();
+    const lower = await stage("v1", currentKey);
+    assert(lower !== first, "distinct release below the floor");
+    const floor = await IOUtils.read(path);
+    await assertFacadeRejects(
+      host.update("lower", revision(), lower),
+      "sequence-too-low",
+    );
+    assertEquals(count(), before + 1, "no evaluation of new lower release");
+    assert(
+      bytesEqual(await IOUtils.read(path), floor),
+      "release floor unchanged",
+    );
+    assertEquals(
+      (await host.update("upgrade-again", revision(), second)).status,
+      "succeeded",
+      "exact v2 readmitted",
+    );
+    assertEquals(count(), before + 2, "one v2 evaluation");
+    assertEquals(values.at(-1), "browser-default", "v2 is active again");
+    await waitForChildren(1);
+    const [proc] = children();
+    const { osPid: pid, childID } = proc;
+    const actor = proc.getActor("NRWindowPolicyProcess");
+    assert(
+      pid > 0 && pid !== Services.appinfo.processID && childID > 0,
+      "dedicated v2 child",
+    );
+    assertEquals(await actor.sendQuery("Health"), "v2", "healthy v2");
+    const saved = await IOUtils.read(path);
+    const publications = JSON.stringify(values);
+    const evaluations = count();
+    const schema2 = setting(2, "top");
+    for (
+      const [input, code] of [
+        [schema2, "incompatible-data"],
+        [encoder.encode("{"), "corrupt-data"],
+        [setting(1, "top"), "corrupt-data"],
+        [new Uint8Array(513), "corrupt-data"],
+      ] as const
+    ) {
+      data = input.slice();
+      const previousReads = reads;
+      await assertFacadeRejects(
+        host.rollback("rollback-" + code, revision()),
+        code,
+      );
+      assert(reads > previousReads, "rollback consulted current bytes");
+      assert(bytesEqual(data, input), "original data preserved");
+      assert(bytesEqual(await IOUtils.read(path), saved), "journal unchanged");
+      assertEquals(count(), evaluations, "no candidate evaluation");
+      assertEquals(
+        JSON.stringify(values),
+        publications,
+        "no transient publication",
+      );
+      assertEquals(
+        host.diagnostics().selectedPackageSha256,
+        second,
+        "v2 still selected",
+      );
+      assert(
+        children().length === 1 && children()[0] === proc &&
+          proc.osPid === pid &&
+          proc.childID === childID && await actor.sendQuery("Health") === "v2",
+        "same healthy v2 child",
+      );
+      session();
+    }
+
+    // An inaccessible record is not an empty record. The host must
+    // refuse the command and the administrative close must still drain.
+    stall = true;
+    await assertFacadeRejects(
+      host.rollback("unreadable", revision()),
+      "provider-unexpected",
+    );
+    stall = false;
+    assertEquals(
+      host.diagnostics().blocked,
+      true,
+      "uncertain data blocks further activation",
+    );
+    assertEquals(count(), evaluations, "no evaluation on read deadline");
+    assert(
+      bytesEqual(await IOUtils.read(path), saved),
+      "read deadline leaves journal intact",
+    );
+    session();
+
+    // Positive control: the very same schema 2 bytes are valid for v2.
+    data = schema2.slice();
+    await host.close();
+    await waitForChildren(0);
+    const beforeReopen = reads;
+    host = await signedModule.reopenSignedFeatureHostForTests(
+      id,
+      featureId,
+      true,
+      authorization,
+      hooks,
+    );
+    assert(reads > beforeReopen, "reopen checked current bytes");
+    assertEquals(count(), evaluations + 1, "trusted v2 reads schema 2");
+    assertEquals(values.at(-1), "browser-default", "trusted v2 published");
+    const healthy = await readJournal(id, featureId);
+    assertEquals(healthy.lifecycle.selectedDigest, second, "exact v2 selected");
+    assertEquals(healthy.lifecycle.rollbackDigest, first, "exact v1 fallback");
+    assert(bytesEqual(data, schema2), "schema 2 survives trusted reopen");
+    session();
+
+    // Remove only the v2 signer. The v1 rollback bytes and key remain
+    // valid but the old reader cannot accept the latest edit.
+    await host.close();
+    await waitForChildren(0);
+    assertEquals(values.at(-1), null, "placement released on close");
+    const closed = JSON.stringify(values);
+    const previousReads = reads;
+    host = await signedModule.reopenSignedFeatureHostForTests(
+      id,
+      featureId,
+      true,
+      { ...old, policy: firstPolicy },
+      hooks,
+    );
+    const blocked = await readJournal(id, featureId);
+    assert(reads > previousReads, "recovery checked the old data reader");
+    assertEquals(host.diagnostics().blocked, true, "no eligible fallback");
+    assertEquals(
+      blocked.lifecycle.blockedReason,
+      "recovery-fallback-rejected",
+      "durable quarantine",
+    );
+    assertEquals(
+      blocked.highWater?.packageSha256,
+      second,
+      "recovery retained release floor",
+    );
+    assertEquals(blocked.highWater?.releaseSequence, 2, "no sequence rollback");
+    const attempt = blocked.lifecycle.attempt as {
+      rejectedDigests: string[];
+      attemptedDigests: string[];
+    };
+    assertEquals(
+      attempt.rejectedDigests.join(),
+      [second, first].join(),
+      "both rejected before evaluation",
+    );
+    assertEquals(
+      attempt.attemptedDigests.length,
+      0,
+      "no attempt consumed by evaluation",
+    );
+    assertEquals(count(), evaluations + 1, "no evaluation on revoked reopen");
+    assertEquals(children().length, 0, "no active policy process");
+    assertEquals(JSON.stringify(values), closed, "no publication on reopen");
+    assert(bytesEqual(data, schema2), "schema 2 data preserved");
+    session();
+  } finally {
+    stop?.();
+    try {
+      await host.close();
+      await removeTestRoots(id);
+    } finally {
+      win?.close();
+    }
+  }
+}
+
+export async function runAllTests(): Promise<void> {
+  await runTests("M3cSignedSchema.test.mts", [{
+    name:
+      "UV-12/22 signed rollback and recovery preserve newer Findbar data and tabs",
+    fn: testSignedSchema,
+  }]);
+}

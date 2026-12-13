@@ -2,12 +2,16 @@
 
 // Test-only Core adapter for one profile key. Neither the pinned scripts nor
 // the real searchBarTop setting are readers or writers of this namespace.
+import {
+  decode,
+  MAX_BYTES,
+  supports,
+  UUID,
+  valid,
+} from "../FindbarTrialData.ts";
 import { M3cSerialQueue } from "../M3cSerialQueue.ts";
 import { isEligibleFeatureWindow } from "../WindowIdentity.sys.mts";
-import type {
-  PlacementRead,
-  PlacementValue,
-} from "./FindbarDataExperiment.types.ts";
+import type { PlacementRead } from "./FindbarDataExperiment.types.ts";
 
 const { createFeatureHostForTests, FEATURE_HOST_TEST_BUILD } = ChromeUtils
   .importESModule(
@@ -17,59 +21,7 @@ const { FINDBAR_PLACEMENT_DEFINITION: definition } = ChromeUtils.importESModule(
   "resource://noraneko/modules/feature-host/FindbarPlacement.sys.mjs",
 ) as typeof import("../FindbarPlacement.sys.mts");
 
-const MAX_BYTES = 512;
 const MAX_WRITES = 8;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-// Synthetic compatibility declarations keyed by exact catalog bytes.
-function supports(digest: string | null, schema: number) {
-  return (digest === definition.fixtures.v1.digest && schema === 1) ||
-    (digest === definition.fixtures.v2.digest &&
-      (schema === 1 || schema === 2));
-}
-
-// Scalar schemas bound size and depth without walking caller-owned objects.
-function valid(schema: number, value: unknown): value is PlacementValue {
-  return value === null ||
-    (schema === 1
-      ? typeof value === "boolean"
-      : value === "top" || value === "browser-default");
-}
-
-function decode(bytes: Uint8Array, digest: string | null): PlacementRead {
-  const corrupt = { status: "error", code: "CORRUPT_DATA" } as const;
-  if (bytes.length > MAX_BYTES) return corrupt;
-  let record: unknown;
-  try {
-    record = JSON.parse(
-      new TextDecoder("utf-8", { fatal: true }).decode(bytes),
-    );
-  } catch {
-    return corrupt;
-  }
-  if (
-    !record || typeof record !== "object" || !("schemaVersion" in record) ||
-    typeof record.schemaVersion !== "number" ||
-    !Number.isSafeInteger(record.schemaVersion) ||
-    record.schemaVersion < 1
-  ) return corrupt;
-  const { schemaVersion } = record;
-  if (!supports(digest, schemaVersion)) {
-    return { status: "error", code: "INCOMPATIBLE_SCHEMA", schemaVersion };
-  }
-  if (
-    Object.keys(record).length !== 3 ||
-    !("revision" in record) || typeof record.revision !== "string" ||
-    !UUID.test(record.revision) ||
-    !("value" in record) || !valid(schemaVersion, record.value)
-  ) return { ...corrupt, schemaVersion };
-  return {
-    status: "present",
-    schemaVersion,
-    revision: record.revision,
-    value: record.value,
-  };
-}
 
 export async function openFindbarDataExperiment(win: Window, optIn: boolean) {
   const mode = Services.prefs.getStringPref("nora.startup.mode", "");
