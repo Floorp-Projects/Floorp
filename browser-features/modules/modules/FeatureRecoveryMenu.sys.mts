@@ -282,12 +282,24 @@ function policyComparison(
     win.document === doc && normalWindow(win) &&
     subjects.every(({ lease }) => lease.current());
 
+  function interruptedByRetirement() {
+    const previous = subjects;
+    // A policy can retire in a synchronous publication callback. Restore
+    // survivors after notification and only for this exact comparison.
+    void Promise.resolve().then(() => {
+      if (subjects !== previous) return;
+      interrupted = true;
+      end();
+    });
+  }
+
   function end() {
     const previous = subjects;
     subjects = [];
     observations.length = 0;
     for (const { lease } of previous) {
       try {
+        lease.signal.removeEventListener("abort", interruptedByRetirement);
         if (lease.current()) lease.include(true);
       } catch {
         interrupted = true;
@@ -301,8 +313,12 @@ function policyComparison(
     item.id = MENU_ID + "-trial-" + id;
     item.setAttribute("label", label);
     if (action) {
+      const comparison = subjects;
       item.addEventListener("command", () => {
-        if (!item.isConnected || win.document !== doc) return;
+        if (
+          subjects !== comparison || !item.isConnected ||
+          item.parentNode !== popup || win.document !== doc
+        ) return;
         try {
           if (!current()) throw new Error("policies changed");
           action();
@@ -330,6 +346,12 @@ function policyComparison(
           if (available.length < 2) throw new Error("policies changed");
           interrupted = false;
           subjects = available;
+          for (const { lease } of subjects) {
+            lease.signal.addEventListener("abort", interruptedByRetirement, {
+              once: true,
+            });
+          }
+          if (!current()) throw new Error("policies changed");
         });
         return;
       }

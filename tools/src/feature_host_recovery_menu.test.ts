@@ -99,16 +99,26 @@ async function exercise(
     );
     const { featureRecovery } = await import(core.href);
     const effects = new Map<string, boolean>();
+    let calls = 0;
+    const back = new AbortController();
     for (const id of ["findbar-placement", "back-button-visibility"]) {
       effects.set(id, true);
+      const { signal } = id === "back-button-visibility"
+        ? back
+        : new AbortController();
       featureRecovery.start(id, () =>
         Promise.resolve({
           recoveryStatus: "active",
-          windowPolicyTrial: () => ({
-            version: "v1",
-            current: () => true,
-            include: (on: boolean) => effects.set(id, on),
-          }),
+          windowPolicyTrial: () =>
+            signal.aborted ? undefined : ({
+              version: "v1",
+              signal,
+              current: () => !signal.aborted,
+              include: (on: boolean) => {
+                calls++;
+                effects.set(id, on);
+              },
+            }),
         }));
     }
     // Substitute only the build mode and resolve the module's own imports.
@@ -289,6 +299,31 @@ async function exercise(
     command("end");
     assertEquals([...effects.values()], [true, true]);
     assert(!row("interaction") && !row("limits") && !row("result-0"));
+
+    command("start");
+    command("findbar-placement");
+    command("yes");
+    const stale = row("findbar-placement");
+    assert(stale);
+    assertEquals([...effects.values()], [false, true]);
+    effects.set("back-button-visibility", false);
+    back.abort();
+    await Promise.resolve();
+    assertEquals(
+      [...effects.values()],
+      [true, false],
+      "restore before another menu opening",
+    );
+    const restoredCalls = calls;
+    stale.dispatchEvent(new Event("command"));
+    assertEquals(calls, restoredCalls, "no stale calls after interruption");
+    assertEquals(
+      [...effects.values()],
+      [true, false],
+      "old menu action fenced",
+    );
+    render();
+    assert(row("interrupted") && !row("result-0") && !row("end"));
   } finally {
     for (const [key, property] of previous) {
       if (property) Object.defineProperty(globalThis, key, property);

@@ -54,6 +54,7 @@ interface ManagedHost {
   readonly lastActivationFailureForTests?: string | null;
   windowPolicyTrial?(window: Window): {
     readonly version: string;
+    readonly signal: AbortSignal;
     current(): boolean;
     include(enabled: boolean): void;
   } | undefined;

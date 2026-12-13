@@ -2240,6 +2240,7 @@ export class M0FeatureHost {
     if (!current()) return;
     return {
       version,
+      signal: runtime.scope.signal,
       current,
       include: (enabled: boolean) => {
         if (!current()) throw new Error("window policy changed");

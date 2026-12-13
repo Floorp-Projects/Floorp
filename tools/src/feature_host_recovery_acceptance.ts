@@ -652,6 +652,18 @@ async function until(predicate, label) {
     check(placement(first) === "top" && backPolicy(first) === "user-setting" &&
       JSON.stringify(recovery.diagnostics()) === beforeTrial, "initial effects restored without durable change");
     nativeProbe = await withStalledFeature(async () => {
+      // Leave a second comparison open in another window. Retiring Back
+      // must restore Findbar there without another menu opening.
+      function otherCommand(id) {
+        menu(other).querySelector("menupopup").dispatchEvent(new other.Event("popupshowing", {bubbles:true}));
+        const item = other.document.getElementById(menuId+"-trial-"+id);
+        check(item && !item.disabled, "peer trial command "+id);
+        item.doCommand();
+      }
+      otherCommand("start");
+      otherCommand("findbar-placement");
+      check(placement(first) === "top" && placement(other) === null &&
+        backPolicy(other) === "user-setting", "only the second window excludes Findbar");
       toggle();
       const detached = first.document.getElementById(menuId + "-" + backId);
       toggle();
@@ -663,6 +675,10 @@ async function until(predicate, label) {
       await until(() => backStatus() === "disabled", "Back disabled via Core menu");
       check(normal.every(w => backPolicy(w) === null && placement(w) === "top"),
         "disabling Back removes both registrations and leaves Findbar active");
+      menu(other).querySelector("menupopup").dispatchEvent(new other.Event("popupshowing", {bubbles:true}));
+      check(other.document.getElementById(menuId+"-trial-interrupted")?.disabled &&
+        !other.document.getElementById(menuId+"-trial-end"),
+        "other window reports the interruption after restoring the surviving policy");
     });
   } else {
     await until(() => backStatus() !== "starting", "Back startup complete");
