@@ -366,7 +366,7 @@ export class WorkspacesTabManager {
 
   // Native showTab clears hiddenBy and both showTab and hideTab recurse
   // through the entire split view. An unclaimed pane is not sufficient.
-  private legacyVisibilityAvailable(tab: XULElement): boolean {
+  private visibilityUnclaimed(tab: XULElement): boolean {
     try {
       const unclaimed = (member: XULElement) =>
         globalThis.SessionStore.getCustomTabValue(member, "hiddenBy") === "";
@@ -380,6 +380,16 @@ export class WorkspacesTabManager {
       // Unknown ownership protects just this tab or split, not the window.
       return false;
     }
+  }
+
+  // Restoring SessionStore data can replace an extension's hiddenBy
+  // value even before a later select or pin would reveal the tab.
+  public canRestoreTab(tab: XULElement, workspaceId?: TWorkspaceID) {
+    return this.ownsTabVisibility(tab) && tab.isConnected &&
+      !tab.hasAttribute("closing") && globalThis.gBrowser.tabs.includes(tab) &&
+      (workspaceId === undefined ||
+        this.getWorkspaceIdFromAttribute(tab) === workspaceId) &&
+      this.visibilityUnclaimed(tab);
   }
 
   public updateTabsVisibility() {
@@ -411,7 +421,7 @@ export class WorkspacesTabManager {
     >;
     for (const tab of tabs) {
       if (!tab) continue;
-      if (!this.session && !this.legacyVisibilityAvailable(tab)) continue;
+      if (!this.session && !this.visibilityUnclaimed(tab)) continue;
       // Missing membership can be assigned. Unknown membership is still
       // user data and may become readable after repair or a later version.
       const workspaceId = this.getWorkspaceIdFromAttribute(tab);
@@ -752,7 +762,7 @@ export class WorkspacesTabManager {
         (expected === null
           ? !tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)
           : this.getWorkspaceIdFromAttribute(tab) === expected) &&
-        this.legacyVisibilityAvailable(tab);
+        this.visibilityUnclaimed(tab);
     }
     try {
       const index = globalThis.gBrowser.tabs.indexOf(tab);
@@ -989,7 +999,7 @@ export class WorkspacesTabManager {
         ("closing" in tab && tab.closing) || !this.ownsTabVisibility(tab) ||
         this.getWorkspaceIdFromAttribute(tab) !== from
       ) return false;
-      if (!session) return this.legacyVisibilityAvailable(tab);
+      if (!session) return this.visibilityUnclaimed(tab);
       const row = observed?.tabs[index];
       try {
         return !!observed && !!row &&

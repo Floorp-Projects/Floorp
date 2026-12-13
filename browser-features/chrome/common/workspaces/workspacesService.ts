@@ -775,6 +775,14 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
 
     const sessionStore = await ensureSessionStore();
     let targetTab: XULElement | null = null;
+    const requireTarget = (tab: XULElement) => {
+      if (
+        !this.workspaceActive() ||
+        !this.tabManagerCtx.canRestoreTab(tab, workspaceId)
+      ) {
+        throw new Error("Workspace restore target unavailable");
+      }
+    };
 
     for (const tabSnapshot of tabs) {
       if (!this.workspaceActive() || (!tabSnapshot.state && !tabSnapshot.url)) {
@@ -808,6 +816,9 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
           userContextId,
         )
       ) throw new Error("Workspace container unavailable");
+      if (!this.tabManagerCtx.canRestoreTab(tab)) {
+        throw new Error("New workspace tab unavailable");
+      }
       this.tabManagerCtx.setWorkspaceIdToAttribute(tab, workspaceId);
       tab.setAttribute("usercontextid", String(userContextId));
 
@@ -820,6 +831,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
         tab.removeAttribute(WORKSPACE_LAST_SHOW_ID);
       }
 
+      requireTarget(tab);
       if (tabSnapshot.state) {
         const clonedState = structuredClone(tabSnapshot.state);
         // Current Floorp Runtime also reads membership at the top level.
@@ -844,6 +856,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
 
       if (!this.workspaceActive()) throw new Error("Workspace retired");
       if (tabSnapshot.pinned) {
+        requireTarget(tab);
         globalThis.gBrowser.pinTab(tab);
       }
 
@@ -855,6 +868,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
 
     if (!this.workspaceActive()) throw new Error("Workspace retired");
     if (targetTab) {
+      requireTarget(targetTab);
       globalThis.gBrowser.selectedTab = targetTab;
     }
 

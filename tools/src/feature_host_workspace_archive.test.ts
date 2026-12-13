@@ -1107,3 +1107,80 @@ Deno.test("deletion rechecks the replacement after Sync and after a default chan
     }
   }
 });
+
+Deno.test("restore preserves a visibility claim acquired during tab creation, pin or selection", async () => {
+  for (const phase of ["open", "pin", "select", "control"]) {
+    const f = fixture();
+    const previous = f.browser.selectedTab;
+    const url = "about:robots#restore";
+    f.api.archive.tabs = [{
+      state: { entries: [{ url }] },
+      url,
+      pinned: phase === "pin",
+      isSelected: true,
+    }];
+    let claimed: Tab | undefined;
+    f.api.hook = (step) => {
+      if (
+        (phase === "open" && step === "open") ||
+        (["pin", "select"].includes(phase) && step === "restore")
+      ) {
+        claimed = f.tabs.at(-1);
+        if (phase === "open") claimed!.setAttribute(membership, other);
+      }
+    };
+    f.session.getCustomTabValue = (tab, key) =>
+      key === "hiddenBy" && tab === claimed ? "extension" : "";
+    const ok = phase === "control";
+    assertEquals(
+      await f.service.restoreArchivedWorkspace("archive"),
+      ok ? id : null,
+      phase,
+    );
+    assertEquals(f.events.includes("discard"), ok, phase);
+    assertEquals(f.events.includes("restore"), phase !== "open", phase);
+    if (phase === "open") {
+      assertEquals(f.tabs.at(-1)?.getAttribute(membership), other);
+      assert(!f.tabs.at(-1)?.hasAttribute("usercontextid"));
+    }
+    assert(!f.events.includes("pin"));
+    assert(f.browser.selectedTab === (ok ? f.tabs.at(-1) : previous), phase);
+  }
+});
+
+Deno.test("identical URLs do not prove recovery of saved SessionStore custom values", async () => {
+  for (const change of ["lost", "replaced", "later", "extra", "control"]) {
+    const f = fixture();
+    const url = "about:robots#same";
+    const state = {
+      entries: [{ url }],
+      extData: { sample: "stored", empty: "" },
+    };
+    f.api.archive.tabs = [{ state, url, pinned: false }];
+    const original = f.session.setTabState;
+    f.session.setTabState = (tab, value) => {
+      original(tab, value);
+      const current = JSON.parse(tab.state);
+      if (change === "lost") delete current.extData;
+      if (change === "replaced") current.extData.sample = "other";
+      if (change === "extra") current.extData.another = "new";
+      tab.state = JSON.stringify(current);
+    };
+    f.api.hook = (step) => {
+      if (change === "later" && step === "lookup") {
+        const tab = f.tabs.at(-1)!;
+        const current = JSON.parse(tab.state);
+        delete current.extData.empty;
+        tab.state = JSON.stringify(current);
+      }
+    };
+    const ok = change === "control" || change === "extra";
+    assertEquals(
+      await f.service.restoreArchivedWorkspace("archive"),
+      ok ? id : null,
+      change,
+    );
+    assertEquals(f.events.includes("discard"), ok, change);
+    assertEquals(state.extData, { sample: "stored", empty: "" });
+  }
+});

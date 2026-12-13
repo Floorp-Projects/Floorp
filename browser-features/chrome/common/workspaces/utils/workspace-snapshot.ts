@@ -285,6 +285,23 @@ export function restoredTabMatches(
         Services.io.newURI(saved.url).spec;
   }
   const actual = readTab(tab, manager)?.state;
+  // SessionStore replaces the destination's custom values during restore.
+  // Check every saved value before dropping the recovery copy. Other
+  // components may have added new keys since the tab was restored.
+  const savedValues = saved.state.extData;
+  if (savedValues != null) {
+    if (typeof savedValues !== "object" || Array.isArray(savedValues)) {
+      return false;
+    }
+    const values = actual?.extData;
+    for (const [key, value] of Object.entries(savedValues)) {
+      if (
+        typeof value !== "string" || !values || typeof values !== "object" ||
+        Array.isArray(values) || !Object.hasOwn(values, key) ||
+        (values as Record<string, unknown>)[key] !== value
+      ) return false;
+    }
+  }
   const entries = saved.state.entries;
   const restored = actual?.entries;
   if (

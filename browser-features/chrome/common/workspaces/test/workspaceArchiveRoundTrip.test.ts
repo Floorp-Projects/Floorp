@@ -180,6 +180,54 @@ async function roundTrip() {
           "first restored tab is intact",
         );
 
+        // TabOpen listeners can claim the newly created target before
+        // SessionStore replaces its custom values. The retry must keep
+        // both that claim and the archive, even with the right container.
+        const claimed: XULElement[] = [];
+        const owner = "archive-owner@example.invalid";
+        Object.defineProperty(browser, "addTab", {
+          configurable: true,
+          value: (url: string, options: Parameters<GBrowser["addTab"]>[1]) => {
+            const tab = add(url, options);
+            if (options?.userContextId === identity.userContextId) {
+              claimed.push(tab);
+              browser.hideTab(tab, owner);
+              assert(
+                tab.hidden &&
+                  globalThis.SessionStore.getCustomTabValue(tab, "hiddenBy") ===
+                    owner,
+                "the new destination acquired an external owner",
+              );
+            }
+            return tab;
+          },
+        });
+        try {
+          assertEquals(
+            await api.restoreArchivedWorkspace(id),
+            null,
+            "an independently claimed destination cannot receive the archived state",
+          );
+        } finally {
+          if (descriptor) Object.defineProperty(browser, "addTab", descriptor);
+          else Reflect.deleteProperty(browser, "addTab");
+        }
+        assert(
+          claimed.length === 1 && claimed[0].isConnected &&
+            claimed[0].hidden && browser.selectedTab === fallback &&
+            globalThis.SessionStore.getCustomTabValue(
+                claimed[0],
+                "hiddenBy",
+              ) === owner &&
+            globalThis.SessionStore.getCustomTabValue(claimed[0], marker) ===
+              "",
+          "claim survives and no saved custom value was written to that target",
+        );
+        assert(
+          await IOUtils.readUTF8(archive.filePath) === bytes,
+          "the original archive is retryable without losing its contents",
+        );
+
         const restored = await api.restoreArchivedWorkspace(id);
         assert(
           restored && restored !== workspace,
