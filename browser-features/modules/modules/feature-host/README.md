@@ -13,6 +13,33 @@ parent-Actor page discovery and the Settings React transport. This remains
 separate from the legacy loader and existing feature-data, preference, or
 arbitrary network integrations.
 
+## Core recovery in dev and test builds
+
+Open **Tools → FeatureHost recovery** in a normal browser window. Select an
+active built-in policy to disable that policy across windows. The startup
+checkbox sets `nora.featureHost.disableOnStartup` for subsequent launches.
+Troubleshoot Mode also blocks the host for that launch. This switch covers
+hosted policies. Legacy chrome features have their own startup path.
+
+When the legacy Workspaces controller is absent, the recovery command can show
+one hidden ordinary workspace tab in this window. It preserves membership and
+selection. Tabs hidden by another identified owner, groups and splits are
+excluded. The legacy workspace marker is a limited recovery aid until Core
+tracks visibility ownership directly.
+
+On Linux, after a test build, run
+`deno run -A tools/src/feature_host_recovery_acceptance.ts` from the repository
+root. It creates a private synthetic profile and writes a trace under
+`_dist/feature-recovery-<uuid>/`. Five launches check startup without the
+development server, individual disable, blocked startup, invalid journals,
+hidden tabs and failure of all six policies. A Marionette probe launches a
+fixed Deno child through Gecko Subprocess and checks tab and menu operations
+during a synchronous stall. This child only supplies a synthetic policy.
+Packaged M0 scripts still run in the browser process. Run
+`deno task test:host` for the simulated startup and child transport tests.
+
+## M0 entry points
+
 The M0 diagnostic host starts on explicit request.
 `getM0FeatureHostExperimental(true)` is the explicit profile-root singleton
 entrypoint and is restricted to `dev` or `test` mode. Browser tests use

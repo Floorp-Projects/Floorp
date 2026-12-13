@@ -1,0 +1,449 @@
+// SPDX-License-Identifier: MPL-2.0
+
+// Linux only. Run after a test build: deno run -A tools/src/feature_host_recovery_acceptance.ts
+// Require automatic Core startup in an owned browser without Vite
+// or the colocated suites. The stalled child is an external Deno fixture.
+import { assert, assertEquals, assertRejects } from "@std/assert";
+import { join } from "@std/path";
+import { settleWithin } from "./async_utils.ts";
+import { PROJECT_ROOT } from "./defines.ts";
+import { geckoProbe } from "./feature_host_gecko_probe.ts";
+import { FeatureProcessProbe } from "./feature_host_process_probe.ts";
+import {
+  assertProcessRecoveryPlatform,
+  buildTrace,
+  killBrowser,
+  launchBrowser,
+  recordTrace,
+  reservePort,
+  writePrivateProfile,
+} from "./hotfix_process_recovery.ts";
+
+// Use synthetic SessionStore annotations to distinguish tabs even when
+// two windows contain the same URLs. Never report browsing data in the trace.
+const observe = `
+const { boot, nonce, pid, profile, buildID2, probeRuntime, probeFixture } = arguments[0];
+const finish = arguments[arguments.length - 1];
+const checks = [];
+function check(ok, label) {
+  if (!ok) throw new Error(label);
+  checks.push(label);
+}
+async function until(predicate, label) {
+  const deadline = Date.now() + 10000;
+  while (!await predicate()) {
+    if (Date.now() >= deadline) throw new Error("timeout: " + label);
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }
+}
+(async () => {
+  check(Services.appinfo.processID === pid &&
+    Services.dirsvc.get("ProfD", Components.interfaces.nsIFile).path === profile, "owned profile and PID");
+  const prefs = Services.prefs;
+  check(prefs.getStringPref("nora.startup.mode") === "test" &&
+    !prefs.getBoolPref("nora.dev.allow_http_loader") &&
+    prefs.getBoolPref("nora.dev.findbar_placement_feature"), "test gates and Findbar opt-in");
+  const base = "resource://noraneko/modules/";
+  const { NoranekoConstants } = ChromeUtils.importESModule(base + "NoranekoConstants.sys.mjs");
+  check(NoranekoConstants.buildID2 === buildID2, "current module build");
+  const glue = base + "BrowserGlue.sys.mjs";
+  const preloaded = Components.utils.isESModuleLoaded(glue);
+  check(preloaded, "Core loaded before the unavailable HTTP feature loader");
+  const { featureRecovery: recovery } = ChromeUtils.importESModule(glue);
+  const blocked = boot === "blocked";
+  const allFailed = boot === "all-failed";
+  check(recovery.blocked === blocked && recovery.blockedOnStartup === blocked, "startup decision");
+  const hostURI = base + "feature-host/FeatureHost.sys.mjs";
+  if (blocked) {
+    const states = recovery.snapshot();
+    check(states.length === 6 && states.every(item => item.status === "stopped"),
+      "all six hosted entries stopped");
+    check(!Components.utils.isESModuleLoaded(hostURI), "host not imported on blocked startup");
+    const { HubPageDiscoveryService } = ChromeUtils.importESModule(base + "feature-host/HubPageDiscovery.sys.mjs");
+    let inspected = false;
+    const connection = HubPageDiscoveryService.connectActor({}, { get isClosed() { inspected = true; return true; } }, "probe");
+    check(!connection && !inspected, "blocked discovery rejects before examining a document");
+    const { M0FeatureHost } = ChromeUtils.importESModule(hostURI);
+    const opened = await M0FeatureHost.openFindbarPlacement().then(() => true, () => false);
+    check(!opened, "explicit Findbar reopen refused");
+  }
+  if (allFailed) {
+    await until(() => recovery.snapshot().every(item => item.status !== "starting"), "all startup outcomes");
+    const states = recovery.snapshot();
+    check(states.length === 6 && states.every(item => item.status === "failed"),
+      "six opted-in features fail independently");
+    const { m0PayloadEvaluationsForTests } = ChromeUtils.importESModule(hostURI);
+    check(m0PayloadEvaluationsForTests() === 0, "no evaluation from invalid journals");
+  }
+  const status = () => recovery.snapshot().find(item => item.id === "findbar-placement")?.status;
+  await until(() => status() && status() !== "starting", "terminal Findbar status");
+  const expected = blocked ? "stopped" : boot === "active" ? "active" : "failed";
+  check(status() === expected, "Findbar " + expected);
+  const { observeFindbarPlacement } = ChromeUtils.importESModule(base + "feature-host/FindbarPlacement.sys.mjs");
+  const placement = win => {
+    let current;
+    const release = observeFindbarPlacement(win, value => { current = value; });
+    release();
+    return current;
+  };
+  const { PrivateBrowsingUtils } = ChromeUtils.importESModule("resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
+  const { TabStateFlusher } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
+  const windows = () => Array.from(Services.wm.getEnumerator("navigator:browser"));
+  const ready = win => win.gBrowserInit?.delayedStartupFinished && win.gBrowser;
+  const first = windows()[0];
+  await until(() => ready(first) && first.SessionStore, "first browser window");
+  const ss = first.SessionStore;
+  check(ss.promiseInitialized && ss.promiseAllWindowsRestored, "native restore signals available");
+  await ss.promiseInitialized;
+  await ss.promiseAllWindowsRestored;
+  const prepare = boot === "active";
+  const menuId = "floorp-feature-recovery";
+  const menu = win => win.document.getElementById(menuId);
+  if (prepare) {
+    const second = first.OpenBrowserWindow();
+    await until(() => ready(second) && placement(second) === "top", "second window admission");
+    const pb = first.OpenBrowserWindow({private: true});
+    await until(() => ready(pb), "private window");
+    check(PrivateBrowsingUtils.isWindowPrivate(pb) && !menu(pb) && placement(pb) === null,
+      "no normal recovery menu or Findbar placement in Private Browsing");
+    ss.setCustomTabValue(pb.gBrowser.selectedTab, nonce, "private-" + nonce);
+    pb.close();
+    await until(() => pb.closed && windows().length === 2, "private window close");
+  }
+  const normal = windows();
+  check(normal.length === 2 && normal.every(win => !PrivateBrowsingUtils.isWindowPrivate(win)),
+    "two normal windows");
+  check(!ss.getBrowserState().includes("private-" + nonce), "private marker absent from normal session");
+  const seen = new Set();
+  const uri = i => "about:robots#fh-" + nonce + "-" + i;
+  function recordedURL(tab) {
+    const data = JSON.parse(ss.getTabState(tab));
+    return data.entries[(data.index || data.entries.length) - 1]?.url;
+  }
+  for (const [i, win] of normal.entries()) {
+    await until(() => ready(win) && menu(win), "Core recovery menu");
+    const gb = win.gBrowser;
+    if (prepare) {
+      const principal = Services.scriptSecurityManager.getSystemPrincipal();
+      const a = gb.selectedTab;
+      a.linkedBrowser.loadURI(Services.io.newURI(uri(0)), {triggeringPrincipal:principal});
+      const b = gb.addTab(uri(1), {triggeringPrincipal:principal, inBackground:true});
+      ss.setCustomTabValue(a, nonce, i + "-a");
+      ss.setCustomTabValue(b, nonce, i + "-b");
+      gb.selectedTab = b;
+      await until(() => a.linkedBrowser.currentURI.spec === uri(0) &&
+        b.linkedBrowser.currentURI.spec === uri(1), "synthetic tab navigation");
+      // Location changes can precede session history. Request a fresh
+      // native flush until SessionStore itself reports both expected entries.
+      await until(async () => {
+        await TabStateFlusher.flushWindow(win);
+        return recordedURL(a) === uri(0) && recordedURL(b) === uri(1);
+      }, "SessionStore observed both synthetic navigations");
+      await until(() => placement(win) === "top", "published Findbar");
+    }
+    check(placement(win) === (prepare ? "top" : null), "window " + i + " policy");
+    const tabs = Array.from(gb.tabs);
+    const ids = tabs.map(tab => ss.getCustomTabValue(tab, nonce));
+    const key = ids[0]?.split("-")[0];
+    check(tabs.length === 2 && ["0","1"].includes(key) && !seen.has(key) &&
+      ids.join() === key + "-a," + key + "-b", "window " + i + " tab identity and order");
+    seen.add(key);
+    if (boot === "hidden") {
+      const target = tabs[0];
+      check(target.hidden && target.getAttribute("floorpWorkspaceId") === nonce,
+        "window " + i + " restored hidden workspace tab");
+      const command = () => {
+        const popup = menu(win).querySelector("menupopup");
+        popup.dispatchEvent(new win.Event("popupshowing", {bubbles:true}));
+        return win.document.getElementById(menuId + "-show-tab");
+      };
+      const stale = command();
+      check(stale && !stale.disabled, "window " + i + " hidden tab recovery available");
+      ss.setCustomTabValue(target, "hiddenBy", "other");
+      stale.doCommand();
+      check(target.hidden && ss.getCustomTabValue(target, "hiddenBy") === "other" && command().disabled,
+        "window " + i + " another owner protected at command and menu open");
+      ss.deleteCustomTabValue(target, "hiddenBy");
+      command().doCommand();
+      check(!target.hidden && target.getAttribute("floorpWorkspaceId") === nonce &&
+        ss.getCustomTabValue(target, nonce) === ids[0] && command().disabled,
+        "window " + i + " recovery retains membership and identity");
+      if (i === 0) check(normal[1].gBrowser.tabs[0].hidden, "other window unaffected");
+    }
+    check(tabs.every((tab, index) => !tab.hidden && recordedURL(tab) === uri(index)),
+      "window " + i + " reachable session URLs");
+    const selected = boot === "corrupt" || allFailed ? 0 : 1;
+    check(gb.selectedTab === tabs[selected], "window " + i + " selection");
+    if (!prepare) {
+      gb.selectedTab = tabs[1-selected];
+      check(gb.selectedTab === tabs[1-selected] && !gb.selectedTab.hidden, "window " + i + " switch");
+    }
+    if (boot === "corrupt") {
+      tabs[0].setAttribute("floorpWorkspaceId", nonce);
+      gb.hideTab(tabs[0]);
+      await TabStateFlusher.flushWindow(win);
+      check(tabs[0].hidden && !ss.getCustomTabValue(tabs[0], "hiddenBy"),
+        "window " + i + " hidden workspace fixture");
+    }
+  }
+  function toggle() {
+    const popup = menu(first).querySelector("menupopup");
+    popup.dispatchEvent(new first.Event("popupshowing", {bubbles:true}));
+    return first.document.getElementById(menuId + "-startup");
+  }
+  ${geckoProbe}
+  let nativeProbe;
+  const backId = "back-button-visibility";
+  const backStatus = () => recovery.snapshot().find(item => item.id === backId)?.status;
+  const { observeBackButtonVisibility } = ChromeUtils.importESModule(base + "feature-host/BackButtonVisibility.sys.mjs");
+  function backPolicy(win) {
+    let policy;
+    const release = observeBackButtonVisibility(win, value => { policy = value; });
+    release();
+    return policy;
+  }
+  if (prepare) {
+    await until(() => backStatus() === "active" && normal.every(w => backPolicy(w) === "user-setting"),
+      "Back policy visible in both windows");
+    nativeProbe = await withStalledFeature(async () => {
+      toggle();
+      const disable = first.document.getElementById(menuId + "-" + backId);
+      check(disable && !disable.disabled, "active Back command available");
+      disable.doCommand();
+      await until(() => backStatus() === "disabled", "Back disabled via Core menu");
+      check(normal.every(w => backPolicy(w) === null && placement(w) === "top"),
+        "disabling Back removes both registrations and leaves Findbar active");
+    });
+  } else {
+    await until(() => backStatus() !== "starting", "Back startup complete");
+    check(backStatus() === (blocked ? "stopped" : allFailed ? "failed" : "disabled") && normal.every(w => backPolicy(w) === null),
+      "Back stays off across restarts");
+  }
+  const button = toggle();
+  check(button && !button.disabled && (button.getAttribute("checked") === "true") === blocked,
+    "recovery menu reflects saved state");
+  if (prepare || blocked || allFailed) {
+    button.doCommand();
+    await until(() => recovery.blockedOnStartup === !blocked, "menu command completed");
+    check(recovery.blocked === blocked && (toggle().getAttribute("checked") === "true") === !blocked,
+      "menu command changes next startup only");
+  }
+  return {checks, preloaded, nativeProbe, status: status(), runtime: Services.appinfo.version};
+})().then(finish, error => finish({checks, error: String(error)}));
+`;
+
+async function run() {
+  assertProcessRecoveryPlatform(Deno.build.os);
+  const nonce = crypto.randomUUID();
+  const dir = join(PROJECT_ROOT, "_dist", "feature-recovery-" + nonce);
+  const profile = join(dir, "profile");
+  const journal = join(
+    profile,
+    "floorp-feature-findbar-placement",
+    "state.json",
+  );
+  const port = reservePort();
+  let server = reservePort();
+  while (server === port) server = reservePort();
+  await Deno.mkdir(dir, { mode: 0o700 });
+  await writePrivateProfile(profile, port, server);
+  await Deno.writeTextFile(
+    join(profile, "user.js"),
+    `
+user_pref("nora.dev.findbar_placement_feature", true);
+user_pref("nora.dev.back_button_visibility_feature", true);
+user_pref("browser.startup.homepage", "about:blank");
+user_pref("browser.startup.page", 3);
+user_pref("browser.sessionstore.newTabOnRestore", false);
+user_pref("browser.warnOnQuit", false);
+user_pref("browser.tabs.warnOnClose", false);
+`,
+    { append: true },
+  );
+  const trace = await buildTrace(nonce, port, server);
+  const buildID2 =
+    (await Deno.readTextFile(join(PROJECT_ROOT, "_dist", "buildid2"))).trim();
+  assert(buildID2);
+  const path = join(dir, "trace.json");
+  console.log(path);
+  const journals = [
+    "findbar-placement",
+    "back-button-visibility",
+    "hub-panel-menu",
+    "forward-button-visibility",
+    "multirow-newtab-placement",
+    "tab-strip-wheel-guard",
+  ].map((id) => join(profile, "floorp-feature-" + id));
+  let expectedJournal: Uint8Array;
+  try {
+    for (
+      const [index, boot] of [
+        "active",
+        "blocked",
+        "corrupt",
+        "hidden",
+        "all-failed",
+      ]
+        .entries()
+    ) {
+      if (boot === "corrupt") {
+        expectedJournal = new TextEncoder().encode('{"schema":');
+        assertEquals(await Deno.realPath(journal), journal);
+        await Deno.writeFile(journal, expectedJournal, { create: false });
+      }
+      if (boot === "all-failed") {
+        // Last boot only. All files belong to this run's synthetic profile.
+        await Deno.writeTextFile(
+          join(profile, "user.js"),
+          `
+user_pref("nora.dev.hub_menu_feature", true);
+user_pref("nora.dev.hub_menu_manual_host", false);
+user_pref("nora.dev.multirow_newtab_feature", true);
+user_pref("nora.dev.forward_button_visibility_feature", true);
+user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
+`,
+          { append: true },
+        );
+        for (const root of journals) {
+          await Deno.mkdir(root, { recursive: true, mode: 0o700 });
+          assertEquals(await Deno.realPath(root), root);
+          const file = join(root, "state.json");
+          try {
+            await Deno.writeFile(file, expectedJournal!, { createNew: true });
+          } catch (error) {
+            if (!(error instanceof Deno.errors.AlreadyExists)) throw error;
+            assertEquals(await Deno.realPath(file), file);
+            await Deno.writeFile(file, expectedJournal!, { create: false });
+          }
+        }
+      }
+      const launch = await launchBrowser(
+        profile,
+        port,
+        index + 1,
+        dir,
+        trace.runtimeExpectedBuildId,
+      );
+      const pid = launch.root.pid;
+      trace.runtimeBuildId = launch.buildId;
+      const probe = new FeatureProcessProbe();
+      let child: Awaited<ReturnType<FeatureProcessProbe["start"]>> | undefined;
+      try {
+        await launch.client.send("WebDriver:SetTimeouts", { script: 45000 });
+        if (boot === "blocked") {
+          child = await probe.start();
+          assert(child.pid !== pid);
+          await child.ping();
+          await child.stall();
+        }
+        const { value } = await launch.client.sendWithTimeout(
+          "WebDriver:ExecuteAsyncScript",
+          {
+            script: observe,
+            args: [{
+              boot,
+              nonce,
+              pid,
+              profile,
+              buildID2,
+              probeRuntime: Deno.execPath(),
+              probeFixture:
+                new URL("./feature_host_process_fixture.ts", import.meta.url)
+                  .href,
+            }],
+          },
+          50000,
+        );
+        trace.scenarios.push({
+          boot,
+          pid,
+          buildID2,
+          environment: Deno.build.target,
+          mode: "test",
+          externalProbePid: child?.pid,
+          ...value,
+        });
+        assert(!value.error, boot + " " + value.error);
+        assert(value.checks.length > 0);
+        for (const id of value.checks) {
+          trace.assertions.push({ id, detail: boot, passed: true });
+        }
+        if (child) {
+          assertEquals(probe.placement, "top");
+          await assertRejects(child.ping, Error, "heartbeat deadline");
+          assertEquals(probe.placement, null);
+          assertEquals((await child.status).signal, "SIGKILL");
+          trace.assertions.push({
+            id:
+              "external probe stalled across tab switches and menu command, then revoked",
+            detail: boot,
+            passed: true,
+          });
+        }
+        await launch.client.executeScript(
+          "Services.tm.dispatchToMainThread(() => Services.startup.quit(Components.interfaces.nsIAppStartup.eAttemptQuit)); return true;",
+        );
+        launch.client.abort();
+        assert(
+          await settleWithin(launch.child.status, 30000),
+          "orderly quit deadline",
+        );
+        assert((await launch.child.status).success, "orderly quit failed");
+      } finally {
+        // Reuse the ownership monitor to reap stragglers, verify port closure,
+        // and terminate only this synthetic browser if a check failed.
+        await Promise.all([child?.stop(), killBrowser(launch)]);
+      }
+      if (boot === "all-failed") {
+        for (const root of journals) {
+          assertEquals(
+            await Deno.readFile(join(root, "state.json")),
+            expectedJournal!,
+          );
+        }
+        trace.assertions.push({
+          id: "all six corrupt journals unchanged after orderly exit",
+          detail: boot,
+          passed: true,
+        });
+        await recordTrace(path, trace);
+        continue;
+      }
+      const back = JSON.parse(
+        await Deno.readTextFile(
+          join(profile, "floorp-feature-back-button-visibility", "state.json"),
+        ),
+      );
+      assertEquals(back.desiredEnabled, false);
+      assertEquals(back.lastOutcome.status, "succeeded");
+      assertEquals(back.lastOutcome.request.op, "disable");
+      trace.scenarios[index].backDigest = back.selectedDigest;
+      const bytes = await Deno.readFile(journal);
+      if (boot === "active") {
+        const state = JSON.parse(new TextDecoder().decode(bytes));
+        assertEquals(state.desiredEnabled, true);
+        assertEquals(state.selectedVersion, "v1");
+        assertEquals(state.selectedHealth, "verified");
+        assert(/^[a-f0-9]{64}$/.test(state.selectedDigest));
+        trace.scenarios[0].findbarDigest = state.selectedDigest;
+        expectedJournal = bytes;
+      } else {
+        assertEquals(bytes, expectedJournal!);
+      }
+      trace.assertions.push({
+        id: "journal and orderly restart",
+        detail: boot,
+        passed: true,
+      });
+      await recordTrace(path, trace);
+    }
+    console.log("Passed", trace.assertions.length, "checks");
+  } catch (error) {
+    trace.failure = String(error);
+    throw error;
+  } finally {
+    await recordTrace(path, trace);
+  }
+}
+
+if (import.meta.main) await run();
