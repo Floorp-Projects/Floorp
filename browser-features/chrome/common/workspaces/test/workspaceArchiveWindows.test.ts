@@ -7,7 +7,12 @@ import {
   runTests,
 } from "../../../test/utils/test_harness.ts";
 import type { WorkspacesService } from "../workspacesService.ts";
-import { WORKSPACE_TAB_ATTRIBUTION_ID as membership } from "../utils/workspaces-static-names.ts";
+import {
+  WORKSPACE_DATA_PREF_NAME,
+  WORKSPACE_LAST_SHOW_ID,
+  WORKSPACE_TAB_ATTRIBUTION_ID as membership,
+  WORKSPACES_CHANGED_OBSERVER_TOPIC,
+} from "../utils/workspaces-static-names.ts";
 import type { TestWindow } from "./workspace-last-tab-test-types.ts";
 import { waitFor, withWindows } from "./workspace-last-tab-test-utils.ts";
 import type { WorkspaceSyncMenuItem } from "./workspace-sync-menu-test-types.ts";
@@ -17,6 +22,8 @@ function api(win: TestWindow) {
     WorkspacesService,
     | "createNoNameWorkspace"
     | "changeWorkspace"
+    | "changeWorkspaceToNext"
+    | "changeWorkspaceToPrevious"
     | "getSelectedWorkspaceID"
     | "isWorkspaceID"
     | "archiveWorkspace"
@@ -173,6 +180,159 @@ async function checkMenu(
       host.remove();
     }
   }
+}
+
+function assertSwitchIgnored(
+  win: TestWindow,
+  invoke: () => void,
+  label: string,
+) {
+  const gb = win.gBrowser;
+  const tabs = Array.from(gb.tabs);
+  const selected = gb.selectedTab;
+  const current = api(win).getSelectedWorkspaceID();
+  const raw = Services.prefs.getStringPref(WORKSPACE_DATA_PREF_NAME);
+  // Also catch transient writes (e.g. removing and replacing a last-show
+  // marker with the same value before discovering the destination is gone).
+  const observer = new MutationObserver(() => {});
+  for (const tab of tabs) {
+    observer.observe(tab, {
+      attributes: true,
+      attributeFilter: [membership, WORKSPACE_LAST_SHOW_ID, "hidden"],
+    });
+  }
+  let opens = 0, changes = 0;
+  const onOpen = () => opens++;
+  const onChange = () => changes++;
+  gb.tabContainer.addEventListener("TabOpen", onOpen);
+  Services.obs.addObserver(onChange, WORKSPACES_CHANGED_OBSERVER_TOPIC);
+  try {
+    invoke();
+    assertEquals(opens, 0, label + " does not open a tab");
+    assertEquals(
+      observer.takeRecords().length,
+      0,
+      label + " leaves tab attributes untouched",
+    );
+    assertEquals(changes, 0, label + " does not publish a workspace switch");
+    assert(
+      gb.selectedTab === selected && gb.tabs.length === tabs.length &&
+        tabs.every((tab, index) => gb.tabs[index] === tab) &&
+        api(win).getSelectedWorkspaceID() === current,
+      label + " preserves selection, tab identity and order",
+    );
+    assertEquals(
+      Services.prefs.getStringPref(WORKSPACE_DATA_PREF_NAME),
+      raw,
+      label + " preserves stored bytes",
+    );
+  } finally {
+    Services.obs.removeObserver(onChange, WORKSPACES_CHANGED_OBSERVER_TOPIC);
+    gb.tabContainer.removeEventListener("TabOpen", onOpen);
+    observer.disconnect();
+  }
+}
+
+async function staleWorkspaceOrder() {
+  await withWindows(false, false, async (open) => {
+    const win = await open();
+    const ws = api(win);
+    const a = ws.getSelectedWorkspaceID(), first = win.gBrowser.selectedTab;
+    const b = ws.createNoNameWorkspace(), second = win.gBrowser.selectedTab;
+    ws.changeWorkspace(a);
+    const missing = Services.uuid.generateUUID().toString().replace(
+      /[{}]/g,
+      "",
+    );
+    assert(
+      !ws.isWorkspaceID(missing) && first !== second &&
+        win.gBrowser.selectedTab === first,
+      "two live workspaces and one absent record",
+    );
+    const store = JSON.parse(
+      Services.prefs.getStringPref(WORKSPACE_DATA_PREF_NAME),
+    );
+    const order = (...ids: string[]) => {
+      const raw = JSON.stringify({ ...store, order: ids }, null, 2);
+      Services.prefs.setStringPref(WORKSPACE_DATA_PREF_NAME, raw);
+      assertEquals(
+        Services.prefs.getStringPref(WORKSPACE_DATA_PREF_NAME),
+        raw,
+        "retain the supplied order",
+      );
+    };
+    order(a, missing, b);
+    assertSwitchIgnored(win, ws.changeWorkspaceToNext, "missing next target");
+    order(a, b, missing);
+    assertSwitchIgnored(
+      win,
+      ws.changeWorkspaceToPrevious,
+      "missing previous target",
+    );
+    for (const ids of [[], [b]]) {
+      order(...ids);
+      assertSwitchIgnored(win, ws.changeWorkspaceToNext, "no next position");
+      assertSwitchIgnored(
+        win,
+        ws.changeWorkspaceToPrevious,
+        "no previous position",
+      );
+    }
+    order();
+    ws.changeWorkspace(b);
+    assertEquals(
+      win.gBrowser.selectedTab,
+      second,
+      "explicit selection still accepts a real unlisted record",
+    );
+    order(a, b);
+    ws.changeWorkspaceToNext();
+    assertEquals(
+      win.gBrowser.selectedTab,
+      first,
+      "valid next wraps to the first workspace",
+    );
+    ws.changeWorkspaceToPrevious();
+    assertEquals(
+      win.gBrowser.selectedTab,
+      second,
+      "valid previous restores the second workspace",
+    );
+    assertEquals(
+      win.gBrowser.tabs.length,
+      2,
+      "valid switches reuse the original tabs",
+    );
+  });
+}
+
+async function staleWorkspaceCommand() {
+  await withWindows(false, false, async (open) => {
+    const a = await open(), b = await open();
+    const left = api(a), right = api(b);
+    const x = left.createNoNameWorkspace();
+    await waitFor(() => right.isWorkspaceID(x), "B sees X before deletion");
+    // Keep the command and its original ID, as a popup opened in B would.
+    const selectX = () => right.changeWorkspace(x);
+    const missing = Services.uuid.generateUUID().toString().replace(
+      /[{}]/g,
+      "",
+    );
+    await checkMenu(a, x, missing, null, () => {});
+    await waitFor(
+      () => !left.isWorkspaceID(x) && !right.isWorkspaceID(x),
+      "A's delete reaches B",
+    );
+    assertSwitchIgnored(b, selectX, "command for deleted X");
+    const y = left.createNoNameWorkspace();
+    await waitFor(() => right.isWorkspaceID(y), "B sees the new workspace");
+    right.changeWorkspace(y);
+    assert(
+      right.getSelectedWorkspaceID() === y && b.gBrowser.tabs.length === 2 &&
+        b.gBrowser.selectedTab.getAttribute(membership) === y,
+      "a valid remote workspace still creates a local member",
+    );
+  });
 }
 
 async function sharedWorkspace() {
@@ -512,6 +672,13 @@ async function mixedSplit(action: "archive" | "delete" | "select") {
 
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceArchiveWindows.test.ts", [{
+    name: "empty and stale orders cannot redirect workspace switches",
+    fn: staleWorkspaceOrder,
+  }, {
+    name:
+      "a captured switch cannot recreate a workspace deleted by another window",
+    fn: staleWorkspaceCommand,
+  }, {
     name:
       "a second normal window with hidden members prevents a partial workspace archive",
     fn: sharedWorkspace,

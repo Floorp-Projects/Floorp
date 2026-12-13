@@ -411,21 +411,25 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   }
 
   changeWorkspaceToNext(): void {
-    const order = workspacesDataStore.order;
-    const currentID = this.getSelectedWorkspaceID();
-    const currentIndex = order.indexOf(currentID);
-    const nextIndex = (currentIndex + 1) % order.length;
-    const nextID = order[nextIndex];
-    this.changeWorkspace(nextID);
+    this.changeAdjacentWorkspace(1);
   }
 
   changeWorkspaceToPrevious(): void {
+    this.changeAdjacentWorkspace(-1);
+  }
+
+  private changeAdjacentWorkspace(direction: 1 | -1): void {
+    if (!this.workspaceActive()) return;
+    // The recovery getter can synthesize a selection. A relative command
+    // needs an actual starting position in this window's current order.
+    const current = selectedWorkspaceID();
+    if (!current || !this.getRawWorkspace(current)) return;
     const order = workspacesDataStore.order;
-    const currentID = this.getSelectedWorkspaceID();
-    const currentIndex = order.indexOf(currentID);
-    const previousIndex = (currentIndex - 1 + order.length) % order.length;
-    const previousID = order[previousIndex];
-    this.changeWorkspace(previousID);
+    const index = order.indexOf(current);
+    if (index < 0) return;
+    this.changeWorkspace(
+      order[(index + direction + order.length) % order.length],
+    );
   }
 
   reorderWorkspaceUp(id: TWorkspaceID): void {
@@ -507,10 +511,13 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   }
 
   public changeWorkspace(id: TWorkspaceID) {
-    if (!this.workspaceActive()) return;
+    // Both a popup command and a stored order entry can outlive the record
+    // in another window. A valid record need not appear in the order.
+    if (!this.workspaceActive() || !this.getRawWorkspace(id)) return;
     this.tabManagerCtx.changeWorkspace(id);
     if (
-      !this.tabManagerCtx.ownsTabVisibility() || selectedWorkspaceID() !== id
+      !this.workspaceActive() || !this.getRawWorkspace(id) ||
+      selectedWorkspaceID() !== id
     ) return;
     globalThis.dispatchEvent(new Event("floorp-workspace-container-ready"));
     Services.obs.notifyObservers(

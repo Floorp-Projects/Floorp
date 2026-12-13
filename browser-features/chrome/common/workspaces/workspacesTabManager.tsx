@@ -842,12 +842,18 @@ export class WorkspacesTabManager {
    * @param workspaceId The workspace id.
    */
   public changeWorkspace(workspaceId: TWorkspaceID) {
-    if (!this.ownsTabVisibility()) return;
+    const current = () =>
+      this.ownsTabVisibility() &&
+      !!this.dataManagerCtx.getRawWorkspace(workspaceId);
+    if (!current()) return;
     if (
       configStore.closePopupAfterClick &&
       this.targetToolbarItem?.hasAttribute("open")
     ) {
       this.panelUITargetElement?.hidePopup();
+      // Closing chrome can synchronously retire the destination. Check
+      // before touching even the previous workspace's last-show marker.
+      if (!current()) return;
     }
 
     // Persist the currently selected tab as the last-shown for the
@@ -930,6 +936,7 @@ export class WorkspacesTabManager {
               !this.resolveSwitchTab(nonWorkspaceTab as XULElement, null)
             ) return;
             globalThis.gBrowser.selectedTab = nonWorkspaceTab as XULElement;
+            if (!current()) return;
             this.setWorkspaceIdToAttribute(
               nonWorkspaceTab as XULElement,
               workspaceId,
@@ -939,6 +946,7 @@ export class WorkspacesTabManager {
           }
         }
       }
+      if (!current()) return;
       this.dataManagerCtx.setCurrentWorkspaceID(workspaceId);
       this.updateTabsVisibility();
     } catch (e) {
@@ -947,6 +955,7 @@ export class WorkspacesTabManager {
         console.error("[Workspaces] Could not apply workspace switch");
         return;
       }
+      if (!current()) return;
       console.error("Failed to change workspace:", e);
 
       try {
