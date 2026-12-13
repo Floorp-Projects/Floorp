@@ -2,13 +2,15 @@
 
 import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 
-// Exercise Core's resource ledger with the Gecko timer service substituted.
+// Exercise Core's resource ledger with the Gecko clock and timers substituted.
 // No sandbox, native browser or child process is involved.
+let coreNow = 0;
 async function loadModule() {
   const saved = Object.getOwnPropertyDescriptor(globalThis, "ChromeUtils");
   Object.defineProperty(globalThis, "ChromeUtils", {
     configurable: true,
     value: {
+      now: () => coreNow,
       importESModule(uri: string) {
         assertEquals(uri, "resource://gre/modules/Timer.sys.mjs");
         return { setTimeout, clearTimeout };
@@ -319,4 +321,141 @@ Deno.test("hosts without the dev/test clock retain existing admission behavior",
   assertEquals(calls, 129);
   assertEquals(runtime.scope.resourceCount, 129);
   assertEquals((await runtime.stop("test")).pendingResources, 0);
+});
+
+Deno.test("Core request budget survives generation replacement and ignores individual clocks", async () => {
+  let forwarded = 0;
+  async function open(generation: number) {
+    let send!: (json: string) => string;
+    const host = new M0ModuleHost(
+      "epoch-" + generation % 2,
+      generation,
+      "digest",
+      "",
+      (_epoch: string, _generation: number, json: string) => {
+        forwarded++;
+        if (json === "bad") throw new Error("broker rejected");
+        return "ok";
+      },
+      () => generation * 10_000,
+    );
+    await host.start([], {
+      activate(_context: string, request: typeof send) {
+        send = request;
+      },
+      health: () => "ok",
+      attachWindow() {},
+      deactivate() {},
+    });
+    return { send, host };
+  }
+
+  coreNow += 1_000;
+  const peer = await open(20);
+  const other = await open(21);
+  try {
+    for (let generation = 0; generation < 12; generation++) {
+      const { send, host } = await open(generation);
+      try {
+        assertThrows(() => send("bad"), Error, "broker rejected");
+        for (let i = 1; i < 128; i++) send("{}");
+        // A local rejection must not consume a shared slot.
+        assertThrows(() => send("{}"), Error, "broker request limit");
+      } finally {
+        await host.stop("replacement");
+      }
+      assertThrows(() => send("{}"), Error, "resource scope revoked");
+      if (generation === 0) coreNow += 999;
+    }
+    assertThrows(() => peer.send("{}"), Error, "Core broker request limit");
+    assertEquals(forwarded, 12 * 128);
+    // Only the first 128 have expired. Global refusal did not charge peer.
+    coreNow++;
+    for (let i = 0; i < 128; i++) peer.send("{}");
+    assertThrows(() => other.send("{}"), Error, "Core broker request limit");
+    coreNow += 999;
+    assertEquals(other.send("{}"), "ok");
+    assertEquals(forwarded, 13 * 128 + 1);
+  } finally {
+    await peer.host.stop("test");
+    await other.host.stop("test");
+    coreNow += 1_000;
+  }
+});
+
+Deno.test("Core retains timed-out work across stop and returns each slot exactly once", async () => {
+  const hosts = Array.from(
+    { length: 14 },
+    (_, generation) =>
+      new M0ModuleHost("epoch", generation, "digest", "", () => "{}", () => 0),
+  );
+  const [old, peer, ...active] = hosts;
+  const cleanup = Promise.withResolvers<void>();
+  const work = Promise.withResolvers<void>();
+  const handle = old.scope.child("closing").register(() => cleanup.promise);
+  const task = old.scope.runTask(() => work.promise);
+  const disposal = handle.dispose();
+  let started = 0;
+  const register = (scope: typeof peer.scope) => scope.register(() => {});
+  const full = () =>
+    assertThrows(() => register(peer.scope), Error, "Core resource limit");
+  try {
+    await handle.dispose();
+    await old.scope.disposeAll(0);
+    const report = await old.stop("replacement");
+    assert(report.timedOut);
+    assertEquals(report.pendingTasks, 1);
+    assertEquals(report.pendingResources, 1);
+    // Eleven full generations, one with two slots left, two old debts.
+    for (const { scope } of active) {
+      const limit = scope === active.at(-1).scope ? 126 : 128;
+      for (let i = 0; i < limit; i++) register(scope);
+      if (limit === 128) {
+        assertThrows(() => register(scope), Error, "generation resource limit");
+      }
+    }
+    full();
+    assertThrows(
+      () => peer.scope.runTask(() => started++),
+      Error,
+      "Core resource limit",
+    );
+    assertEquals(started, 0);
+
+    cleanup.resolve();
+    await disposal;
+    await handle.dispose();
+    register(active.at(-1).scope);
+    full();
+    work.resolve();
+    await task;
+    register(active.at(-1).scope);
+    full();
+    await active[0].stop("released");
+    await active[0].stop("repeat");
+    for (let i = 0; i < 128; i++) register(peer.scope);
+    const replacement = new M0ModuleHost(
+      "new",
+      1,
+      "digest",
+      "",
+      () => "{}",
+      () => 0,
+    );
+    hosts.push(replacement);
+    assertThrows(
+      () => register(replacement.scope),
+      Error,
+      "Core resource limit",
+    );
+  } finally {
+    cleanup.resolve();
+    work.resolve();
+    await Promise.all([
+      disposal,
+      task,
+      ...hosts.map((host) => host.stop("test")),
+    ]);
+  }
+  assertEquals(activeM0DeadlineTimersForTests(), 0);
 });

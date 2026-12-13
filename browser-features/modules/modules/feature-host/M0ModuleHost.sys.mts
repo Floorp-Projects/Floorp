@@ -106,34 +106,68 @@ export function activeM0DeadlineTimersForTests(): number {
 // No timer, waiting queue or lifetime allowance for normal window churn.
 const TRIAL_REQUESTS_PER_SECOND = 128;
 const TRIAL_LIVE_RESOURCES = 128;
+// Size the shared trial budget for twelve full generations. This does not
+// bound the number of hosts or give a new generation a fresh Core budget.
+const TRIAL_CORE_SCALE = 12;
 
-class TrialGenerationLimits {
+class TrialRequestWindow {
   readonly #times: number[] = [];
   #next = 0;
+
+  constructor(readonly capacity: number) {}
+
+  full(now: number): boolean {
+    const oldest = this.#times[this.#next];
+    return oldest !== undefined && now - oldest < 1000;
+  }
+
+  charge(now: number): void {
+    this.#times[this.#next] = now;
+    this.#next = (this.#next + 1) % this.capacity;
+  }
+}
+
+// Shared by all trial hosts in this Core module. Per-host test clocks can
+// have unrelated origins, so only Gecko's monotonic clock drives this ring.
+const coreClock = ChromeUtils as typeof ChromeUtils & { now(): number };
+const coreRequests = new TrialRequestWindow(
+  TRIAL_CORE_SCALE * TRIAL_REQUESTS_PER_SECOND,
+);
+let coreHeld = 0;
+
+class TrialGenerationLimits {
+  readonly #requests = new TrialRequestWindow(TRIAL_REQUESTS_PER_SECOND);
   #held = 0;
 
   constructor(readonly now: () => number) {}
 
   admitRequest(): void {
     const now = this.now();
-    const oldest = this.#times[this.#next];
-    if (oldest !== undefined && now - oldest < 1000) {
-      throw new Error("broker request limit");
+    if (this.#requests.full(now)) throw new Error("broker request limit");
+    const sharedNow = coreClock.now();
+    if (coreRequests.full(sharedNow)) {
+      throw new Error("Core broker request limit");
     }
-    // Charge before the broker runs, even on rejection or reentry.
-    this.#times[this.#next] = now;
-    this.#next = (this.#next + 1) % TRIAL_REQUESTS_PER_SECOND;
+    // Charge both only after admission, before any broker rejection or reentry.
+    this.#requests.charge(now);
+    coreRequests.charge(sharedNow);
   }
 
   reserve(): void {
     if (this.#held >= TRIAL_LIVE_RESOURCES) {
       throw new Error("generation resource limit");
     }
+    if (coreHeld >= TRIAL_CORE_SCALE * TRIAL_LIVE_RESOURCES) {
+      throw new Error("Core resource limit");
+    }
     this.#held++;
+    coreHeld++;
   }
 
   release(): void {
+    // The task or disposer owns this slot through revocation and timeout.
     this.#held--;
+    coreHeld--;
   }
 }
 
