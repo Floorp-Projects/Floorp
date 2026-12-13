@@ -271,7 +271,32 @@ async function rejected(operation) {
     }
     privateExcluded("startup");
     await closeSecond("initial",initial);
-    await change("disable");
+    if (isolateBack) {
+      // Submit all requests in this turn. No update may start before the
+      // reserved stop, even when the ordinary queue has reached its limit.
+      const revision = host.diagnostics.stateRevision;
+      const evaluations = m0PayloadEvaluationsForTests();
+      const normal = Array.from({length:17},(_,i) =>
+        host.update("saturation-"+i,revision,"v2").then(r=>r.status,e=>e.message));
+      const stopStarted = ChromeUtils.now();
+      const stopping = change("disable");
+      const menu = win.document.getElementById("floorp-feature-recovery");
+      menu.querySelector("menupopup").dispatchEvent(new win.Event("popupshowing",{bubbles:true}));
+      g.selectedTab = other;
+      check(g.selectedTab===other && !menu.hidden &&
+        !win.document.getElementById("floorp-feature-recovery-startup").disabled,
+        "Core tab input and startup bypass available while the command queue is full");
+      g.selectedTab = before;
+      const [statuses] = await Promise.all([Promise.all(normal),stopping]);
+      const stopMs = ChromeUtils.now()-stopStarted;
+      counts.push({label:"saturated disable",stopMs,limit:16,stopBudgetMs:5000});
+      check(statuses[16]==="busy" && statuses.slice(0,16).every(s=>s==="stale_revision") &&
+        host.diagnostics.selectedVersion==="v1" && m0PayloadEvaluationsForTests()===evaluations &&
+        host.diagnostics.stateRevision===revision+2 && stopMs<=5000,
+        "one bounded stop precedes all sixteen waiting updates without evaluation");
+    } else {
+      await change("disable");
+    }
     await gone(initial);
     check(!dedicated().length && placement===null && status(find)==="disabled","disable released process and registration");
     resources("disabled",0);
