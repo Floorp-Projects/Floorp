@@ -15,6 +15,7 @@ type NativeShow = (commandID: string, triggerNode?: unknown) => unknown;
 
 type NativeSidebarControllerLike = {
   show: NativeShow;
+  inSingleTabWindow?: boolean;
 };
 
 const COMMAND_TO_STATIC_PANEL_URL: Readonly<Record<string, string>> = {
@@ -57,14 +58,21 @@ export function resolveNativeSidebarRedirect(options: {
     : { action: "passthrough" };
 }
 
+// Keeps the unpatched show per controller so HMR re-installs never capture
+// an earlier patch as the "original" and chain wrappers.
+const originalShowByController = new WeakMap<
+  NativeSidebarControllerLike,
+  NativeShow
+>();
+
 /**
  * Wraps SidebarController.show so user-driven invocations of the bookmarks
  * or history sidebar open the matching panel sidebar tool instead when the
  * user opted in and the tool is registered.
  */
 export class NativeSidebarRedirect {
-  private originalShow: NativeShow | null = null;
   private controller: NativeSidebarControllerLike | null = null;
+  private patch: NativeShow | null = null;
 
   constructor(private readonly ctx: CPanelSidebar) {}
 
@@ -73,19 +81,27 @@ export class NativeSidebarRedirect {
       SidebarController?: NativeSidebarControllerLike;
     }).SidebarController;
     if (!controller || typeof controller.show !== "function") return;
-    if (this.originalShow) return;
+    if (this.controller) return;
 
+    if (!originalShowByController.has(controller)) {
+      originalShowByController.set(controller, controller.show);
+    }
+    const original = originalShowByController.get(controller)!;
     this.controller = controller;
-    this.originalShow = controller.show;
-    const original = this.originalShow;
 
-    controller.show = (commandID: string, triggerNode?: unknown): unknown => {
+    const patch: NativeShow = (
+      commandID: string,
+      triggerNode?: unknown,
+    ): unknown => {
       const decision = resolveNativeSidebarRedirect({
         commandID,
         preferOverFirefoxSidebar:
           panelSidebarConfig().preferOverFirefoxSidebar ?? false,
         panelSidebarEnabled: isPanelSidebarEnabled(),
-        controllerAvailable: true,
+        // Single-tab windows cannot show the native sidebar; keep the
+        // native refusal instead of redirecting to a panel the window
+        // may be unable to present.
+        controllerAvailable: !controller.inSingleTabWindow,
         panels: panelSidebarData(),
       });
       if (decision.action === "redirect") {
@@ -99,13 +115,22 @@ export class NativeSidebarRedirect {
       }
       return original.call(controller, commandID, triggerNode);
     };
+    this.patch = patch;
+    controller.show = patch;
   }
 
   destroy(): void {
-    if (this.controller && this.originalShow) {
-      this.controller.show = this.originalShow;
+    // Only restore when this instance's patch is still the installed one, so
+    // a stale instance cannot clobber a newer patch installed after it.
+    if (
+      this.controller && this.patch && this.controller.show === this.patch
+    ) {
+      const original = originalShowByController.get(this.controller);
+      if (original) {
+        this.controller.show = original;
+      }
     }
     this.controller = null;
-    this.originalShow = null;
+    this.patch = null;
   }
 }
