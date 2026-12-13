@@ -24,13 +24,6 @@ const EVENTS = [
   "SSTabRestoring",
   "SSTabRestored",
 ];
-const leases = new WeakMap<Document, TabVisibilityLease>();
-
-function visibilityFor(doc: Document) {
-  let registry = leases.get(doc);
-  if (!registry) leases.set(doc, registry = new TabVisibilityLease());
-  return registry;
-}
 
 // Core-only QA entry point. Neither a tab session nor a feature can choose
 // the owner. Assignments never leave the current normal document.
@@ -54,7 +47,7 @@ export function configureTabVisibilityForTests(
   if (featureRecovery.blocked || !isEligibleFeatureWindow(win)) {
     throw new Error("UNAVAILABLE");
   }
-  return visibilityFor(win.document).configure(
+  return TabVisibilityLease.forDocument(win.document).configure(
     candidates,
     preferred,
     expectedRevision,
@@ -119,7 +112,7 @@ export async function openTabSession(
 
   // Fence a request made before a new allocation even if delayed startup
   // finishes only after the change.
-  const registry = visibilityFor(doc);
+  const registry = TabVisibilityLease.forDocument(doc);
   if (!registry.revision && admission.initialVisibilityCandidates) {
     registry.configure(admission.initialVisibilityCandidates, null, 0);
   }
@@ -422,13 +415,18 @@ export async function openTabSession(
   }
 
   try {
-    claim = registry.claim(owner, () => {
-      try {
-        releaseEffects();
-      } finally {
-        if (registry.revision !== assignment) close();
-      }
-    }, assignment);
+    claim = registry.claim(
+      owner,
+      () => {
+        try {
+          releaseEffects();
+        } finally {
+          if (registry.revision !== assignment) close();
+        }
+      },
+      assignment,
+      owned,
+    );
     if (!claim.acquire()) throw new Error("RESOURCE_CONFLICT");
     for (const name of EVENTS) {
       listen(browser.tabContainer, name, onEvent);

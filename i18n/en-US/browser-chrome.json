@@ -52,6 +52,7 @@
     "copyError": "Floorp could not copy the diagnostics.",
     "close": "Close",
     "unavailable": "Status unavailable",
+    "visibilityConflict": "Multiple features requested control of tab visibility. This window uses the default display.",
     "showTab": "Show one hidden workspace tab",
     "skip": "Skip all hosted features on startup",
     "active": "Active · Disable",

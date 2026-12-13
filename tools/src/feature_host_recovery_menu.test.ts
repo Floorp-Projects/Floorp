@@ -100,6 +100,10 @@ async function exercise(mode: string, locale: string, tabFaults = false) {
       .replaceAll("import.meta.env.MODE", JSON.stringify(mode))
       .replace("./FeatureRecovery.sys.mts", core.href)
       .replace(
+        "./feature-host/TabVisibilityLease.ts",
+        new URL("./feature-host/TabVisibilityLease.ts", file).href,
+      )
+      .replace(
         /from "(\.\.\/[^"]+)"/g,
         (_, path) => "from " + JSON.stringify(new URL(path, file).href),
       );

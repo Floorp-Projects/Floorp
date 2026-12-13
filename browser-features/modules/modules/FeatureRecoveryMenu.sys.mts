@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { featureRecovery } from "./FeatureRecovery.sys.mts";
+import { TabVisibilityLease } from "./feature-host/TabVisibilityLease.ts";
 import en from "../../../i18n/en-US/browser-chrome.json" with { type: "json" };
 import ja from "../../../i18n/ja-JP/browser-chrome.json" with { type: "json" };
 
@@ -51,6 +52,7 @@ function recoverableTab(win: RecoveryWindow) {
           !tab.hasAttribute("floorp-disablehistory") &&
           tab !== win.FirefoxViewHandler?.tab &&
           !store.getCustomTabValue(tab, "hiddenBy") &&
+          !TabVisibilityLease.protects(win.document, tab) &&
           // An older controller without this signal keeps its existing claim.
           // A failed read releases the claim even if its object is still live.
           (!win.workspacesFuncs ||
@@ -408,6 +410,13 @@ function attach(win: RecoveryWindow) {
       show.setAttribute("disabled", "true");
     }
     popup.appendChild(show);
+    if (TabVisibilityLease.conflicted(doc)) {
+      const notice = doc.createXULElement("menuitem");
+      notice.id = MENU_ID + "-visibility-conflict";
+      notice.setAttribute("disabled", "true");
+      notice.setAttribute("label", strings.visibilityConflict);
+      popup.appendChild(notice);
+    }
     const preview = doc.createXULElement("menuitem");
     preview.id = MENU_ID + "-diagnostics";
     preview.setAttribute("label", strings.diagnostics);

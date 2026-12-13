@@ -296,6 +296,11 @@ const until = async (predicate, label) => {
         rejectHide(home,returned,awayRow.ref,"DENIED","destination handle in the original window");
       } finally { moves.abort(); }
 
+      const recovery = (win=a) => {
+        const menu = win.document.getElementById("floorp-feature-recovery");
+        menu.querySelector("menupopup").dispatchEvent(new win.Event("popupshowing",{bubbles:true}));
+        return win.document.getElementById("floorp-feature-recovery-show-tab");
+      };
       const otherView = other.observe();
       for (const order of [["a","b"],["b","a"]]) {
         const owners = order.map(role=>"qa-visibility-"+role);
@@ -316,6 +321,22 @@ const until = async (predicate, label) => {
 
         const pending = new a.AbortController();
         try {
+          // The menu observed an orphaned hidden tab, then a new generation
+          // adopted the *same* hidden tab without changing membership or URL.
+          a.gBrowser.hideTab(target);
+          const stale = recovery();
+          check(!stale.disabled,order[0]+" Core can recover an unowned hidden tab");
+          const adopter = await enter(a,owners[0],pending);
+          const adopted = adopter.observe();
+          const row = adopted.tabs.find(row=>row.persistentId===lookup(target));
+          check(row.hidden && row.mutable,order[0]+" newly admitted session observes the hidden tab");
+          adopter.apply(adopted.cursor,[row.ref]);
+          stale.doCommand();
+          check(target.hidden && adopter.current,order[0]+" stale Core command cannot reveal a newly owned tab");
+          check(recovery().disabled,order[0]+" current menu respects live visibility ownership");
+          adopter.close();
+          check(!target.hidden, order[0]+" sole owner releases its adopted tab");
+
           const first = await enter(a,owners[0],pending);
           const snapshot = first.observe();
           const ref = snapshot.tabs.find(row=>row.persistentId===lookup(target)).ref;
@@ -360,6 +381,13 @@ const until = async (predicate, label) => {
             const updated = configure(a,candidates,id,revision);
             check(updated===revision+1,order+" revision "+updated+" selects "+(id ?? "neither"));
             revision = updated;
+            recovery();
+            const notice = a.document.getElementById("floorp-feature-recovery-visibility-conflict");
+            check(id===null ? notice?.disabled && !notice.getAttribute("label").includes("qa-visibility")
+              : !notice,order+" local conflict notice matches the current assignment");
+            recovery(b);
+            check(!b.document.getElementById("floorp-feature-recovery-visibility-conflict"),
+              "other window has no conflict notice");
           };
           const hide = session=>{
             const view = session.observe();
@@ -369,6 +397,7 @@ const until = async (predicate, label) => {
             const ref = rows[0].ref;
             session.apply(view.cursor,[ref]);
             check(target.hidden,order+" selected owner hides the tab");
+            check(recovery().disabled,order+" selected owner is protected in the Core menu");
             return ()=>session.apply(view.cursor,[ref]);
           };
           try {

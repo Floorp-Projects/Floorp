@@ -14,8 +14,36 @@ const MAX_CANDIDATES = 16;
  * candidate never restores an old selection or grants an override by itself.
  */
 export class TabVisibilityLease {
+  static readonly #documents = new WeakMap<object, TabVisibilityLease>();
+
+  static forDocument(doc: object) {
+    let registry = this.#documents.get(doc);
+    if (!registry) {
+      this.#documents.set(doc, registry = new TabVisibilityLease());
+    }
+    return registry;
+  }
+
+  // Menu lookup must neither create a session nor call into a Feature.
+  static protects(doc: object, tab: object): boolean {
+    const registry = this.#documents.get(doc);
+    return !!registry &&
+      (registry.#revoking || !!registry.#active?.hidden?.has(tab));
+  }
+
+  static conflicted(doc: object): boolean {
+    const registry = this.#documents.get(doc);
+    return !!registry && !registry.#closed &&
+      (registry.#ambiguous || registry.#candidates.size > 1);
+  }
+
+  #ambiguous = false;
   readonly #candidates = new Map<string, TabVisibilityOwner>();
-  #active: { owner: TabVisibilityOwner; revoke: () => void } | null = null;
+  #active: {
+    owner: TabVisibilityOwner;
+    revoke: () => void;
+    hidden?: ReadonlyMap<object, string>;
+  } | null = null;
   #closed = false;
   #revoking = false;
   #revision = 0;
@@ -53,6 +81,7 @@ export class TabVisibilityLease {
     }
     // Detach all old handles before entering any synchronous cleanup. A
     // failed cleanup closes this document's registry instead of handing off.
+    this.#ambiguous = preferred === null && declared.size > 1;
     this.#assigned = preferred ?? (declared.size === 1 ? candidates[0] : null);
     this.#revision++;
     this.#candidates.clear();
@@ -64,6 +93,7 @@ export class TabVisibilityLease {
     { featureId, epoch, generation }: TabVisibilityOwner,
     onRevoke: () => void,
     expectedRevision = this.#revision,
+    hidden?: ReadonlyMap<object, string>,
   ): TabVisibilityClaim {
     if (this.#closed || this.#revoking) {
       throw new Error("visibility unavailable");
@@ -100,7 +130,7 @@ export class TabVisibilityLease {
           this.#revoking || this.#candidates.size !== 1 ||
           this.#candidates.get(featureId) !== owner
         ) return false;
-        if (!isCurrent()) this.#active = { owner, revoke: onRevoke };
+        if (!isCurrent()) this.#active = { owner, revoke: onRevoke, hidden };
         return true;
       },
       release: () => {

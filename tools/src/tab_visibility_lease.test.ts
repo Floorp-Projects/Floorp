@@ -257,3 +257,34 @@ Deno.test("replacement cannot reuse visibility after an unproven retirement", ()
     "visibility unavailable",
   );
 });
+
+Deno.test("only current tab overrides block recovery in this document, including during release", () => {
+  const doc = {}, tab = {}, second = {};
+  const registry = TabVisibilityLease.forDocument(doc);
+  const blocked = (target: object) => TabVisibilityLease.protects(doc, target);
+  assert(!blocked(tab));
+  registry.configure([], null, 0);
+  assert(!TabVisibilityLease.conflicted(doc));
+  registry.configure(["workspaces", "other"], null, 1);
+  assert(TabVisibilityLease.conflicted(doc));
+  assert(!TabVisibilityLease.conflicted(second));
+  registry.configure(["workspaces", "other"], "workspaces", 2);
+  assert(!TabVisibilityLease.conflicted(doc));
+  const hidden = new Map<object, string>();
+  const claim = registry.claim(
+    workspace,
+    () => {
+      assert(blocked(tab));
+    },
+    3,
+    hidden,
+  );
+  assert(claim.acquire());
+  assert(!blocked(tab));
+  hidden.set(tab, "membership");
+  assert(blocked(tab));
+  assert(!blocked({}));
+  assert(!TabVisibilityLease.protects(second, tab));
+  claim.release();
+  assert(!blocked(tab));
+});
