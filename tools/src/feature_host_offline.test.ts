@@ -74,3 +74,49 @@ Deno.test("distribution signature selects only the exact update and uses a separ
     ),
   );
 });
+
+Deno.test("offline test bundle contains exact envelopes only and is removed before the next run", async () => {
+  const { installOfflineTrialBundle } = await import(
+    "./feature_host_offline_fixture.ts"
+  );
+  const fixture = await offlinePackages();
+  const dir = await Deno.makeTempDir();
+  const nonce = crypto.randomUUID();
+  const root = dir + "/offline-" + nonce;
+  const test = dir + "/M3cSignedExecutionAcceptance.test.mjs";
+  try {
+    await assertRejects(() => installOfflineTrialBundle(dir, nonce, fixture));
+    await Deno.writeTextFile(test, "test assembly");
+    await assertRejects(() =>
+      installOfflineTrialBundle(dir, "../other", fixture)
+    );
+    {
+      await using bundle = await installOfflineTrialBundle(dir, nonce, fixture);
+      const files = { baseline: fixture.baseline.bytes, ...fixture.rejected };
+      assertEquals(bundle.name, "offline-" + nonce);
+      assertEquals(
+        (await Array.fromAsync(Deno.readDir(root))).map((f) => f.name).sort(),
+        Object.keys(files).map((key) => key + ".json").sort(),
+      );
+      for (const [key, bytes] of Object.entries(files)) {
+        assertEquals(await Deno.readFile(root + "/" + key + ".json"), bytes);
+      }
+      await assertRejects(
+        () => installOfflineTrialBundle(dir, nonce, fixture),
+        Deno.errors.AlreadyExists,
+      );
+      assertEquals(
+        await Deno.readFile(root + "/baseline.json"),
+        fixture.baseline.bytes,
+      );
+      assertEquals(
+        JSON.stringify(bundle),
+        JSON.stringify({ name: "offline-" + nonce }),
+      );
+    }
+    await assertRejects(() => Deno.stat(root), Deno.errors.NotFound);
+    assertEquals(await Deno.readTextFile(test), "test assembly");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});

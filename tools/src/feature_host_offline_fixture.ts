@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { encodeBase64Url, encodeHex } from "@std/encoding";
+import { join } from "@std/path";
 import { signFeaturePackage } from "../../browser-features/modules/modules/feature-host/package/FeaturePackageVerifier.ts";
 import { TAB_STRIP_WHEEL_GUARD_DEFINITION } from "../../browser-features/packages/tab-strip-wheel-guard/catalog.ts";
 
@@ -84,4 +85,43 @@ export async function offlinePackages() {
     manifest: encoder.encode(JSON.stringify({ ...selection, signature })),
     distributionPublicKey: await publicKey(distribution),
   };
+}
+
+// Test assemblies expose this directory as resource://noraneko/modules/feature-host/test/.
+// Only data files are added, with per-run names and no changes to manifests,
+// process permissions or the browser's trust policy.
+export async function installOfflineTrialBundle(
+  directory: string,
+  nonce: string,
+  fixture: Awaited<ReturnType<typeof offlinePackages>>,
+) {
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(nonce)) {
+    throw new Error("invalid trial id");
+  }
+  const marker = join(directory, "M3cSignedExecutionAcceptance.test.mjs");
+  if (!(await Deno.lstat(marker)).isFile) {
+    throw new Error("missing test module");
+  }
+  const name = "offline-" + nonce;
+  const root = join(directory, name);
+  await Deno.mkdir(root, { mode: 0o700 });
+  const dispose = () => Deno.remove(root, { recursive: true });
+  try {
+    const files = {
+      baseline: fixture.baseline.bytes,
+      "invalid-signature": fixture.rejected["invalid-signature"],
+      "untrusted-key": fixture.rejected["untrusted-key"],
+      "sequence-too-low": fixture.rejected["sequence-too-low"],
+    };
+    for (const [label, bytes] of Object.entries(files)) {
+      await Deno.writeFile(join(root, label + ".json"), bytes, {
+        createNew: true,
+        mode: 0o600,
+      });
+    }
+    return { name, [Symbol.asyncDispose]: dispose };
+  } catch (error) {
+    await dispose();
+    throw error;
+  }
 }

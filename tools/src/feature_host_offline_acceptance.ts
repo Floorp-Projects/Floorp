@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // UV-23. Linux test assembly, openssl and certutil. No Vite or remote origin.
-// deno run -A tools/src/feature_host_offline_acceptance.ts [--isolated]
+// deno run -A tools/src/feature_host_offline_acceptance.ts [--isolated] [--bundled-baseline]
+// --bundled-baseline requires a disposable unpacked test assembly.
 // --isolated also probes UV-25 process turnover and parent responsiveness.
 // Neither mode runs the chrome wheel listener or measures physical input.
 // The baseline is locally signed QA input to the existing test facade. This
 // exercises Core fallback without implying an official baseline is shipped.
 import { assert, assertEquals } from "@std/assert";
+import { encodeHex } from "@std/encoding";
 import { join } from "@std/path";
+import { FEATURE_PACKAGE_MAX_BYTES } from "../../browser-features/modules/modules/feature-host/package/FeaturePackageVerifier.ts";
 import { settleWithin } from "./async_utils.ts";
 import { PROJECT_ROOT } from "./defines.ts";
-import { offlinePackages } from "./feature_host_offline_fixture.ts";
+import {
+  installOfflineTrialBundle,
+  offlinePackages,
+} from "./feature_host_offline_fixture.ts";
 import { signedTrialInputs } from "./feature_host_trial_inputs.ts";
 import {
   assertProcessRecoveryPlatform,
@@ -26,7 +32,7 @@ import { startM3dPackageHttpsFixture } from "./m3d_package_https_fixture.ts";
 
 const exercise = String.raw`
 const { boot, offline, nonce, profile, pid, buildID2, policy, origin, distributionPublicKey,
-  baseline, update, rejected, isolated } = arguments[0];
+  baseline, update, rejected, isolated, bundle } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 function check(ok, label) {
@@ -184,6 +190,26 @@ async function until(condition, label) {
   const file = PathUtils.join(profile, "floorp-hotfix-signed-tests-v1", nonce, policy.featureId, "state.json");
   const revision = () => host.diagnostics().revision;
   const acquire = () => host.acquireFromTestDistribution(origin, distributionPublicKey);
+  async function local(label, input) {
+    if (!bundle) return Uint8Array.from(input);
+    check(bundle === "offline-"+nonce && !baseline.bytes &&
+      Object.values(rejected).every(hash => typeof hash === "string"),
+      label+" no envelope transported by Marionette");
+    const resource = Services.io.newURI(base+"feature-host/test/"+bundle+"/"+label+".json");
+    const handler = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+    const resolved = Services.io.newURI(handler.resolveURI(resource));
+    check(resolved.schemeIs("file"), label+" resolved in the unpacked test assembly");
+    const path = resolved.QueryInterface(Ci.nsIFileURL).file.path;
+    if (!(await IOUtils.exists(path))) throw Object.assign(new Error("missing baseline"),{code:"missing"});
+    const bytes = await IOUtils.read(path,{maxBytes:${
+  FEATURE_PACKAGE_MAX_BYTES + 1
+}});
+    check(bytes.length > 0 && bytes.length <= ${FEATURE_PACKAGE_MAX_BYTES},label+" bounded local read");
+    const hash = new Uint8Array(await win.crypto.subtle.digest("SHA-256",bytes));
+    check(Array.from(hash, b=>b.toString(16).padStart(2,"0")).join("") === input,
+      label+" test assembly digest matches the authored envelope");
+    return bytes;
+  }
   async function reject(action, expected, label) {
     const before = JSON.stringify([host.diagnostics(), host.metadata(), evaluations(), policies]);
     const bytes = await IOUtils.read(file);
@@ -215,13 +241,18 @@ async function until(condition, label) {
       check(start === 0 && evaluations() === start && revision() === 0 &&
         !host.metadata().length && policies.length === 1 && policies[0] === null,
         "first boot has no selected or evaluated package");
+      if (bundle) {
+        await reject(async () => host.stage(await local("absent", null)), "missing", "missing baseline");
+        verifyCore("missing baseline");
+      }
       for (const [name, input] of Object.entries(rejected)) {
-        await reject(() => host.stage(Uint8Array.from(input)), "package-unavailable", name);
+        const bytes = await local(name,input);
+        await reject(() => host.stage(bytes), "package-unavailable", name);
         verifyCore(name);
       }
       await reject(acquire, "network-failure", "offline check without eligible local code");
       verifyCore("no eligible baseline");
-      const staged = await host.stage(Uint8Array.from(baseline.bytes));
+      const staged = await host.stage(await local("baseline",bundle ? baseline.hash : baseline.bytes));
       check(staged.packageSha256 === baseline.hash && staged.sourceSha256 === baseline.sourceHash,
         "local baseline validated against the authored bytes");
       check((await host.install("install", revision(), staged.packageSha256)).status === "succeeded" &&
@@ -329,6 +360,21 @@ user_pref("browser.tabs.warnOnClose", false);
     (await Deno.readTextFile(join(PROJECT_ROOT, "_dist", "buildid2"))).trim();
   const data = await offlinePackages();
   const { baseline, update, distributionPublicKey } = data;
+  await using bundle = Deno.args.includes("--bundled-baseline")
+    ? await installOfflineTrialBundle(
+      join(
+        PROJECT_ROOT,
+        "bridge",
+        "loader-modules",
+        "_dist",
+        "modules",
+        "feature-host",
+        "test",
+      ),
+      nonce,
+      data,
+    )
+    : null;
   // Identify the authored fixtures once. The withdrawn boot still uses
   // data.withdrawn for its own admission checks.
   const trialInputs = await signedTrialInputs(
@@ -337,7 +383,14 @@ user_pref("browser.tabs.warnOnClose", false);
     update.bytes,
   );
   const rejected = Object.fromEntries(
-    Object.entries(data.rejected).map(([name, bytes]) => [name, [...bytes]]),
+    await Promise.all(
+      Object.entries(data.rejected).map(async ([name, bytes]) => [
+        name,
+        bundle
+          ? encodeHex(await crypto.subtle.digest("SHA-256", bytes.slice()))
+          : [...bytes],
+      ]),
+    ),
   );
   const source = await startM3dPackageHttpsFixture(
     new Map([[update.hash, update.bytes]]),
@@ -378,7 +431,12 @@ user_pref("browser.tabs.warnOnClose", false);
               policy: boot === "withdrawn" ? data.withdrawn : data.policy,
               origin: source.trustedOrigin,
               distributionPublicKey,
-              baseline: { ...baseline, bytes: [...baseline.bytes] },
+              bundle: bundle?.name,
+              baseline: {
+                hash: baseline.hash,
+                sourceHash: baseline.sourceHash,
+                ...(!bundle && { bytes: [...baseline.bytes] }),
+              },
               update: { hash: update.hash, sourceHash: update.sourceHash },
               rejected,
             }],
@@ -390,6 +448,9 @@ user_pref("browser.tabs.warnOnClose", false);
           pid,
           buildID2,
           offline,
+          baselineSource: bundle
+            ? "unpacked test resource"
+            : "Marionette fixture",
           environment: Deno.build.target,
           ...value,
           trialInputs,
