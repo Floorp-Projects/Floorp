@@ -189,8 +189,8 @@ export const compatScript = workspaceSetup + `
 // Workspaces is loaded. Gecko creates and restores the actual split wrapper.
 export function hiddenSplitPlan(nonce: string) {
   const [seed, trial, control] = compatPlan(nonce);
-  return [seed, control, trial].map(({ params, prefs }, i) => ({
-    boot: ["old-hidden-seed", "old-control", "upgrade"][i],
+  return [seed, control, trial, trial].map(({ params, prefs }, i) => ({
+    boot: ["old-hidden-seed", "old-control", "upgrade", "interrupt"][i],
     copySessionFromFirst: i !== 0,
     params: { ...params, restoreB: i !== 0 },
     prefs: { ...prefs, "browser.tabs.splitView.enabled": true },
@@ -243,6 +243,32 @@ export const hiddenSplitScript = workspaceSetup + `
   if(params.restoreB){
     // Selecting a pane directly can implicitly reveal its sibling. Inspect the
     // result of the user switch before making any direct selections.
+    if(boot==="interrupt"){
+      const shows=[];
+      const takeOwnership=()=>{
+        shows.push(0);
+        ss.setCustomTabValue(pair[1],"hiddenBy",nonce);
+      };
+      const observePeer=()=>shows.push(1);
+      pair[0].addEventListener("TabShow",takeOwnership,{once:true});
+      pair[1].addEventListener("TabShow",observePeer);
+      try {
+        api.changeWorkspace(a);
+        check(shows.join()==="0" && !pair[0].hidden && pair[1].hidden &&
+          wrapper.hidden && ss.getCustomTabValue(pair[1],"hiddenBy")===nonce &&
+          gb.selectedTab===current && api.getSelectedWorkspaceID()===b &&
+          !current.hidden && api.ownsTabVisibility(),
+          "synchronous sibling claim interrupts selection without dismissing the existing session"+state());
+        api.changeWorkspace(a);
+        check(shows.join()==="0" && pair[1].hidden && wrapper.hidden &&
+          ss.getCustomTabValue(pair[1],"hiddenBy")===nonce && gb.selectedTab===current,
+          "subsequent attempt preserves the new owner"+state());
+      } finally {
+        pair[0].removeEventListener("TabShow",takeOwnership);
+        pair[1].removeEventListener("TabShow",observePeer);
+        ss.deleteCustomTabValue(pair[1],"hiddenBy");
+      }
+    }
     api.changeWorkspace(a);
     contents("after switch");
     check(api.getSelectedWorkspaceID()===a && pair.includes(gb.selectedTab) &&
@@ -259,6 +285,13 @@ export const hiddenSplitScript = workspaceSetup + `
     contents("after round trip");
     check(api.getSelectedWorkspaceID()===b && gb.selectedTab===current && !current.hidden &&
       !gb.activeSplitView,"B remains reachable after visiting both panes");
+    if(managed){
+      api.changeWorkspace(a);
+      check(api.getSelectedWorkspaceID()===a && pair.includes(gb.selectedTab) &&
+        gb.activeSplitView===wrapper && !wrapper.hidden && pair.every(t=>!t.hidden),
+        "A remains reachable on the next explicit switch"+state());
+      contents("subsequent visit");
+    }
   }
 `;
 

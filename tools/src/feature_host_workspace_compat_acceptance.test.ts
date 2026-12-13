@@ -47,17 +47,18 @@ Deno.test("hidden native panes use independent old and current readers of one se
     "old-hidden-seed",
     "old-control",
     "upgrade",
+    "interrupt",
   ]);
   for (const [i, s] of stages.entries()) {
     assertEquals(s.copySessionFromFirst, i > 0);
     assert(!("copySessionFromPrevious" in s));
     assertEquals("floorp.workspaces.v4.store" in s.prefs, i === 0);
     assertEquals(s.params.restoreB, i > 0);
-    assertEquals(s.params.managed, i === 2);
-    assertEquals(s.prefs["nora.dev.workspace_tab_session"], i === 2);
+    assertEquals(s.params.managed, i >= 2);
+    assertEquals(s.prefs["nora.dev.workspace_tab_session"], i >= 2);
     assert(s.prefs["browser.tabs.splitView.enabled"]);
     assertEquals(JSON.parse(s.prefs["noraneko.features.enabled"]).common, [
-      i === 2 ? "./workspaces/index.ts" : "./workspaces-7e44eb3/index.ts",
+      i >= 2 ? "./workspaces/index.ts" : "./workspaces-7e44eb3/index.ts",
     ]);
   }
   assert(new Function("return async function(){" + hiddenSplitScript + "}")());
