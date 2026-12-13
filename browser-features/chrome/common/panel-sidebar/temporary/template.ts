@@ -4,7 +4,8 @@ export type TemporaryTemplateError =
   | "missing-token"
   | "unclosed-token"
   | "unknown-token"
-  | "stray-close-brace";
+  | "stray-close-brace"
+  | "invalid-url";
 
 export function validateInputTemplate(
   template: string,
@@ -58,6 +59,29 @@ export function applyInputTemplate(
   return template
     .replaceAll(rawToken, input)
     .replaceAll(encodedToken, encodeURIComponent(input));
+}
+
+export function validateHttpInputTemplate(
+  template: string,
+  inputSample: string,
+  rawToken: string,
+  encodedToken: string,
+): TemporaryTemplateError | null {
+  const tokenError = validateInputTemplate(template, rawToken, encodedToken);
+  if (tokenError || !template) {
+    return tokenError;
+  }
+
+  try {
+    const url = new URL(
+      applyInputTemplate(template, inputSample, rawToken, encodedToken),
+    );
+    return url.protocol === "http:" || url.protocol === "https:"
+      ? null
+      : "invalid-url";
+  } catch {
+    return "invalid-url";
+  }
 }
 
 export function applyUrlTemplate(template: string, input: string): string {

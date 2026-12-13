@@ -398,22 +398,27 @@ export function getTemporarySearchEngines(): Promise<TemporarySearchEngine[]> {
 
   return new Promise((resolve) => {
     const timeoutId = setTimeout(() => resolve([]), 5000);
-    getEngines((dataStr: string) => {
+    try {
+      getEngines((dataStr: string) => {
+        clearTimeout(timeoutId);
+        try {
+          const parsed = JSON.parse(dataStr) as unknown;
+          resolve(
+            Array.isArray(parsed)
+              ? parsed.filter((engine): engine is TemporarySearchEngine =>
+                !!engine && typeof engine === "object" &&
+                typeof (engine as { name?: unknown }).name === "string" &&
+                typeof (engine as { id?: unknown }).id === "string"
+              )
+              : [],
+          );
+        } catch {
+          resolve([]);
+        }
+      });
+    } catch {
       clearTimeout(timeoutId);
-      try {
-        const parsed = JSON.parse(dataStr) as unknown;
-        resolve(
-          Array.isArray(parsed)
-            ? parsed.filter((engine): engine is TemporarySearchEngine =>
-              !!engine && typeof engine === "object" &&
-              typeof (engine as { name?: unknown }).name === "string" &&
-              typeof (engine as { id?: unknown }).id === "string"
-            )
-            : [],
-        );
-      } catch {
-        resolve([]);
-      }
-    });
+      resolve([]);
+    }
   });
 }

@@ -107,6 +107,10 @@ export class TemporaryWebPanelRegistryStore {
   private panelIdsByBrowserId = new Map<number, string>();
   private closeListeners = new Set<(panelId: string) => void>();
 
+  constructor(
+    private readonly onBrowserIdsRemoved?: (browserIds: number[]) => void,
+  ) {}
+
   register(instance: TemporaryWebPanelInstance, owner?: object): void {
     this.records.set(instance.id, { instance, owner });
   }
@@ -129,10 +133,15 @@ export class TemporaryWebPanelRegistryStore {
 
   remove(panelId: string): void {
     this.records.delete(panelId);
+    const removedBrowserIds: number[] = [];
     for (const [browserId, mappedPanelId] of this.panelIdsByBrowserId) {
       if (mappedPanelId === panelId) {
         this.panelIdsByBrowserId.delete(browserId);
+        removedBrowserIds.push(browserId);
       }
+    }
+    if (removedBrowserIds.length) {
+      this.onBrowserIdsRemoved?.(removedBrowserIds);
     }
   }
 

@@ -26,7 +26,8 @@ export function TemporaryPanelSidebarButton(props: {
   });
   const [faviconURL] = createResource(
     panel,
-    async (current) => await getFaviconURLForPanel(current),
+    async (current) =>
+      current.icon || await getFaviconURLForPanel(current),
   );
 
   const handleContextMenu = (event: MouseEvent) => {
@@ -35,7 +36,17 @@ export function TemporaryPanelSidebarButton(props: {
     const contextMenu = document?.getElementById(
       "webpanel-context",
     ) as unknown as XULPopupElement | null;
-    contextMenu?.openPopupAtScreen(event.screenX, event.screenY, true);
+    if (event.screenX === 0 && event.screenY === 0) {
+      contextMenu?.openPopup(
+        event.currentTarget as Element,
+        "after_start",
+        0,
+        0,
+        true,
+      );
+    } else {
+      contextMenu?.openPopupAtScreen(event.screenX, event.screenY, true);
+    }
   };
 
   return (
@@ -69,7 +80,7 @@ export function TemporaryPanelSidebarButton(props: {
         }}
       >
         <Suspense fallback={<div>I</div>}>
-          <img src={faviconURL()} width="16" height="16" />
+          <img src={faviconURL()} width="16" height="16" alt="" />
         </Suspense>
       </div>
     </div>

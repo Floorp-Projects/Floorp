@@ -30,6 +30,7 @@ export function SidebarSelectbox(props: { ctx: CPanelSidebar }) {
       <xul:toolbarbutton
         id="panel-sidebar-add"
         class="panel-sidebar-panel"
+        tabindex={0}
         onCommand={() => {
           showPanelSidebarAddModal();
         }}
@@ -41,7 +42,17 @@ export function SidebarSelectbox(props: { ctx: CPanelSidebar }) {
           const contextMenu = document?.getElementById(
             "temporary-webpanel-launcher-context",
           ) as unknown as XULPopupElement | null;
-          contextMenu?.openPopupAtScreen(event.screenX, event.screenY, true);
+          if (event.screenX === 0 && event.screenY === 0) {
+            contextMenu?.openPopup(
+              event.currentTarget as Element,
+              "after_start",
+              0,
+              0,
+              true,
+            );
+          } else {
+            contextMenu?.openPopupAtScreen(event.screenX, event.screenY, true);
+          }
         }}
       />
       <xul:spacer flex="1" />

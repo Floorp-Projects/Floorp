@@ -183,6 +183,8 @@ export const PanelList: React.FC = () => {
     TemporaryWebPanelConfig | null
   >(null);
   const [isTemporaryModalOpen, setIsTemporaryModalOpen] = useState(false);
+  const [temporaryToggleError, setTemporaryToggleError] = useState(false);
+  const [temporaryToggleSaving, setTemporaryToggleSaving] = useState(false);
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -294,10 +296,21 @@ export const PanelList: React.FC = () => {
   };
 
   const handleTemporaryEnabledChange = async (enabled: boolean) => {
-    if (!temporaryConfig) return;
+    if (!temporaryConfig || temporaryToggleSaving) return;
+    const previousConfig = temporaryConfig;
     const nextConfig = { ...temporaryConfig, enabled };
+    setTemporaryToggleError(false);
+    setTemporaryToggleSaving(true);
     setTemporaryConfig(nextConfig);
-    await saveTemporaryWebPanelConfig(nextConfig);
+    try {
+      await saveTemporaryWebPanelConfig(nextConfig);
+    } catch (error) {
+      console.error("[TemporaryWebPanel] Failed to save enabled state", error);
+      setTemporaryConfig(previousConfig);
+      setTemporaryToggleError(true);
+    } finally {
+      setTemporaryToggleSaving(false);
+    }
   };
 
   const handleSaveTemporaryConfig = async (
@@ -391,7 +404,11 @@ export const PanelList: React.FC = () => {
         {temporaryConfig && (
           <div className="mt-3 rounded-lg border border-primary/30 bg-primary/5 p-4 flex items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-3">
-              <Zap size={20} className="shrink-0 text-primary" />
+              <Zap
+                size={20}
+                aria-hidden="true"
+                className="shrink-0 text-primary"
+              />
               <div className="min-w-0">
                 <div className="font-medium">
                   {t("panelSidebar.temporary.title")}
@@ -399,6 +416,11 @@ export const PanelList: React.FC = () => {
                 <div className="text-sm text-base-content/60 mt-1">
                   {t("panelSidebar.temporary.description")}
                 </div>
+                {temporaryToggleError && (
+                  <div role="alert" className="text-sm text-error mt-1">
+                    {t("ui.saveError")}
+                  </div>
+                )}
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-2">
@@ -407,13 +429,14 @@ export const PanelList: React.FC = () => {
                 type="button"
                 onClick={() => setIsTemporaryModalOpen(true)}
                 variant="ghost"
-                aria-label={t("panelSidebar.editPanel")}
+                aria-label={t("panelSidebar.temporary.edit")}
               >
                 <Edit size={16} />
               </Button>
               <Switch
                 id="temporary-webpanel-enabled"
                 checked={temporaryConfig.enabled}
+                disabled={temporaryToggleSaving}
                 onChange={(event) =>
                   void handleTemporaryEnabledChange(event.target.checked)}
                 aria-label={t("panelSidebar.temporary.enabled")}

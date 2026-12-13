@@ -108,7 +108,7 @@
 }
 
 .panel-sidebar-panel.temporary {
-  outline: 1px dashed var(--chrome-content-separator-color);
+  outline: 1px dashed currentColor;
   outline-offset: -2px;
 }
 

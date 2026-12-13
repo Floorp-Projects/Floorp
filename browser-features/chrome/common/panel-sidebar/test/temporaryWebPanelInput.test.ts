@@ -9,6 +9,7 @@ import {
 import {
   applyQueryTemplate,
   applyUrlTemplate,
+  validateHttpInputTemplate,
   validateInputTemplate,
 } from "../temporary/template.ts";
 import { classifyClipboardText, fixupUrlInput } from "../temporary/input.ts";
@@ -59,6 +60,36 @@ function testTemplateValidation(): void {
     "unknown token should be rejected",
   );
   assertEquals(
+    validateHttpInputTemplate(
+      "not-a-url-{url}",
+      "https://example.com/",
+      "{url}",
+      "{urlEncoded}",
+    ),
+    "invalid-url",
+    "template whose result is not a URL should be rejected",
+  );
+  assertEquals(
+    validateHttpInputTemplate(
+      "ftp://example.test/{urlEncoded}",
+      "https://example.com/",
+      "{url}",
+      "{urlEncoded}",
+    ),
+    "invalid-url",
+    "template whose result is not http or https should be rejected",
+  );
+  assertEquals(
+    validateHttpInputTemplate(
+      "https://web.archive.org/web/*/{url}",
+      "https://example.com/",
+      "{url}",
+      "{urlEncoded}",
+    ),
+    null,
+    "valid http template should be accepted",
+  );
+  assertEquals(
     applyQueryTemplate(
       "https://example.test/?q={queryEncoded}",
       " Floorp ブラウザー ",
@@ -102,7 +133,10 @@ function testClipboardClassification(): void {
 }
 
 function testRegistryStore(): void {
-  const registry = new TemporaryWebPanelRegistryStore();
+  const removedBrowserIds: number[][] = [];
+  const registry = new TemporaryWebPanelRegistryStore((browserIds) => {
+    removedBrowserIds.push(browserIds);
+  });
   const owner = {};
   const instance = {
     id: "temporary-test",
@@ -149,6 +183,21 @@ function testRegistryStore(): void {
     registry.getPanelIdForBrowserId(42),
     null,
     "owner cleanup should remove browserId mapping",
+  );
+  assertEquals(
+    removedBrowserIds.length,
+    1,
+    "browserId removal should be published exactly once",
+  );
+  assertEquals(
+    removedBrowserIds[0]?.length,
+    1,
+    "browserId removal publication should contain one id",
+  );
+  assertEquals(
+    removedBrowserIds[0]?.[0],
+    42,
+    "browserId removal publication should contain the removed id",
   );
 }
 

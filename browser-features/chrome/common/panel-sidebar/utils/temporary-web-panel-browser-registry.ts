@@ -53,4 +53,7 @@ export function unregisterTemporaryWebPanelBrowserId(
     return;
   }
   writeBrowserIds(sharedData, browserIds.filter((id) => id !== browserId));
+  // A stale id would keep window.close enabled, so removal cannot wait for
+  // the next idle flush.
+  sharedData.flush();
 }

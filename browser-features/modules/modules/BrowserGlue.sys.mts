@@ -568,9 +568,9 @@ const JS_WINDOW_ACTORS: {
     },
     matches: ["http://*/*", "https://*/*"],
     remoteTypes: WEB_REMOTE_TYPES,
-    allFrames: true,
-    // The child only enables window.close() for browserIds published by the
-    // temporary web panel chrome. Content cannot write that sharedData list.
+    // The child only enables window.close() for top-level browserIds published
+    // by the temporary web panel chrome. Content cannot write that sharedData
+    // list.
     safeForUntrustedWebProcess: true,
   },
   NRWebPanelClipboard: {

@@ -3,6 +3,7 @@
 import { ContextMenuUtils } from "#features-chrome/utils/context-menu.tsx";
 import type { CPanelSidebar } from "../components/panel-sidebar.tsx";
 import { temporaryWebPanelConfig } from "./config.ts";
+import { isHttpOrHttpsURLSpec } from "./input.ts";
 
 const LINK_ITEM_ID = "floorp-open-link-in-temporary-webpanel";
 const PLAIN_LINK_ITEM_ID = "floorp-open-selected-url-in-temporary-webpanel";
@@ -11,6 +12,7 @@ const SEARCH_ITEM_ID = "floorp-search-selection-in-temporary-webpanel";
 interface ContentContextMenuLike {
   linkURL?: string;
   selectedText?: string;
+  isTextSelected?: boolean;
   onPlainTextLink?: boolean;
   browser?: {
     getAttribute?: (name: string) => string | null;
@@ -76,23 +78,29 @@ function searchSelection(ctx: CPanelSidebar): void {
 function updateVisibility(): void {
   const enabled = temporaryWebPanelConfig().enabled;
   const onPlainTextLink = !!contentContextMenu()?.onPlainTextLink;
-  const openLink = nativeItem("context-openlink");
+  const openLinkInTab = nativeItem("context-openlinkintab");
+  const openLinkInContainerTab = nativeItem("context-openlinkincontainertab");
   const openPlainLink = nativeItem("context-openlinkincurrent");
   const searchSelect = nativeItem("context-searchselect");
+  const linkURL = contentContextMenu()?.linkURL;
+  const linkTargetsHttpURL = !!linkURL && isHttpOrHttpsURLSpec(linkURL);
+  const nativeLinkItemVisible = !!(openLinkInTab && !openLinkInTab.hidden) ||
+    !!(openLinkInContainerTab && !openLinkInContainerTab.hidden);
 
   const linkItem = menuItem(LINK_ITEM_ID);
   if (linkItem) {
-    linkItem.hidden = !enabled || !openLink || openLink.hidden ||
-      onPlainTextLink;
+    linkItem.hidden = !enabled || !linkTargetsHttpURL ||
+      !nativeLinkItemVisible || onPlainTextLink;
   }
   const plainLinkItem = menuItem(PLAIN_LINK_ITEM_ID);
   if (plainLinkItem) {
-    plainLinkItem.hidden = !enabled || !openPlainLink || openPlainLink.hidden;
+    plainLinkItem.hidden = !enabled || !openPlainLink || openPlainLink.hidden ||
+      !linkTargetsHttpURL;
   }
   const searchItem = menuItem(SEARCH_ITEM_ID);
   if (searchItem) {
     searchItem.hidden = !enabled || !searchSelect || searchSelect.hidden ||
-      onPlainTextLink;
+      onPlainTextLink || !contentContextMenu()?.isTextSelected;
   }
 }
 

@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TemporaryWebPanelConfig } from "../../../../../modules/common/temporary-web-panel-types.ts";
 import {
-  validateInputTemplate,
+  validateHttpInputTemplate,
 } from "../../../../../chrome/common/panel-sidebar/temporary/template.ts";
 import {
   getContainers,
@@ -83,7 +83,12 @@ export const TemporaryPanelEditModal: React.FC<TemporaryPanelEditModalProps> = (
     const nextErrors: Record<string, string> = {};
     if (
       editedConfig.urlTemplate &&
-      validateInputTemplate(editedConfig.urlTemplate, "{url}", "{urlEncoded}")
+      validateHttpInputTemplate(
+        editedConfig.urlTemplate,
+        "https://example.com/input",
+        "{url}",
+        "{urlEncoded}",
+      )
     ) {
       nextErrors.urlTemplate = t(
         "panelSidebar.temporary.errors.invalidUrlTemplate",
@@ -92,8 +97,9 @@ export const TemporaryPanelEditModal: React.FC<TemporaryPanelEditModalProps> = (
     if (
       editedConfig.query.mode === "custom" &&
       (!editedConfig.query.template ||
-        validateInputTemplate(
+        validateHttpInputTemplate(
           editedConfig.query.template,
+          "temporary query",
           "{query}",
           "{queryEncoded}",
         ))
@@ -222,10 +228,21 @@ export const TemporaryPanelEditModal: React.FC<TemporaryPanelEditModalProps> = (
                 onChange={(event) =>
                   updateQuery({ template: event.target.value })}
                 placeholder="https://example.com/search?q={queryEncoded}"
+                aria-invalid={Boolean(errors.queryTemplate)}
+                aria-describedby={errors.queryTemplate
+                  ? "temporary-query-template-error"
+                  : undefined}
                 className="w-full"
               />
+              <span className="floorp-field-hint">
+                {t("panelSidebar.temporary.queryTemplateHint")}
+              </span>
               {errors.queryTemplate && (
-                <span className="floorp-field-hint text-error">
+                <span
+                  id="temporary-query-template-error"
+                  role="alert"
+                  className="floorp-field-hint text-error"
+                >
                   {errors.queryTemplate}
                 </span>
               )}
@@ -246,13 +263,21 @@ export const TemporaryPanelEditModal: React.FC<TemporaryPanelEditModalProps> = (
               value={editedConfig.urlTemplate}
               onChange={(event) => update({ urlTemplate: event.target.value })}
               placeholder="https://web.archive.org/web/*/{url}"
+              aria-invalid={Boolean(errors.urlTemplate)}
+              aria-describedby={errors.urlTemplate
+                ? "temporary-url-template-error"
+                : undefined}
               className="w-full"
             />
             <span className="floorp-field-hint">
-              {t("panelSidebar.temporary.templateHint")}
+              {t("panelSidebar.temporary.urlTemplateHint")}
             </span>
             {errors.urlTemplate && (
-              <span className="floorp-field-hint text-error">
+              <span
+                id="temporary-url-template-error"
+                role="alert"
+                className="floorp-field-hint text-error"
+              >
                 {errors.urlTemplate}
               </span>
             )}
@@ -282,12 +307,20 @@ export const TemporaryPanelEditModal: React.FC<TemporaryPanelEditModalProps> = (
               id="temporary-width"
               type="number"
               value={editedConfig.width}
+              aria-invalid={Boolean(errors.width)}
+              aria-describedby={errors.width
+                ? "temporary-width-error"
+                : undefined}
               onChange={(event) =>
                 update({ width: Number(event.target.value) })}
               className="w-full"
             />
             {errors.width && (
-              <span className="floorp-field-hint text-error">
+              <span
+                id="temporary-width-error"
+                role="alert"
+                className="floorp-field-hint text-error"
+              >
                 {errors.width}
               </span>
             )}

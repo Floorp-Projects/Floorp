@@ -196,6 +196,18 @@ export async function runPageTests() {
         "Invalid template keeps the edit modal open",
       );
       assertEquals(
+        element<HTMLInputElement>("#temporary-url-template").getAttribute(
+          "aria-invalid",
+        ),
+        "true",
+        "Invalid template exposes aria-invalid",
+      );
+      assert(
+        document.querySelector("#temporary-url-template-error[role='alert']")
+          ?.textContent?.length,
+        "Invalid template exposes an alert error message",
+      );
+      assertEquals(
         valueAt(TEMPORARY_PANEL, "urlTemplate"),
         "https://web.archive.org/web/*/{url}",
         "Invalid template does not overwrite the saved configuration",

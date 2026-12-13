@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // @colocated-env browser
 
+import { batch } from "solid-js";
 import {
   assert,
   assertEquals,
@@ -11,6 +12,8 @@ import {
   panelSidebarData,
   selectedPanelId,
   setIsPanelSidebarEnabled,
+  setIsPanelSidebarHoverOpen,
+  setIsPanelSidebarHoverPreview,
   setPanelSidebarData,
 } from "../data/data.ts";
 import { PanelNavigator } from "../panel-navigator.ts";
@@ -92,6 +95,12 @@ async function testCreateReplaceAndClose(): Promise<void> {
     ) as number[] | undefined)?.includes(firstBrowserId!),
     "browserId should be published to content processes",
   );
+  assert(
+    !Services.prefs.getStringPref("floorp.panelSidebar.data", "").includes(
+      firstId,
+    ),
+    "temporary instance must not be written to persistent panel data",
+  );
 
   assertEquals(
     await controller.openTemporaryPanelFromUrl(
@@ -109,6 +118,12 @@ async function testCreateReplaceAndClose(): Promise<void> {
     getTemporaryWebPanelRegistry().get(firstId),
     null,
     "replaced instance should be removed from the runtime registry",
+  );
+  assert(
+    !(Services.ppmm.sharedData.get(
+      TEMPORARY_WEB_PANEL_BROWSER_IDS_SHARED_KEY,
+    ) as number[] | undefined)?.includes(firstBrowserId!),
+    "replaced browserId should be unpublished from content processes",
   );
 
   controller.closePanel();
@@ -183,7 +198,175 @@ async function testSwitchingAwayKeepsInstanceUntilSidebarCloses(): Promise<
   }
 }
 
-function startWindowCloseServer(): { port: number; close: () => void } {
+async function testHoverPreviewVisibilityDestroysOnlyWhenHidden(): Promise<
+  void
+> {
+  const controller = PanelNavigator.gPanelSidebar;
+  assert(controller, "panel sidebar must be initialized");
+  try {
+    assertEquals(
+      controller.openTemporaryPanelFromUrl("https://example.com/", "link", 0),
+      true,
+      "temporary panel should open before hover preview",
+    );
+    const temporaryId = controller.temporaryPanelInstance()?.id;
+    assert(temporaryId, "temporary instance should exist");
+
+    batch(() => {
+      setIsPanelSidebarHoverPreview(true);
+      setIsPanelSidebarHoverOpen(true);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assertEquals(
+      controller.temporaryPanelInstance()?.id,
+      temporaryId,
+      "an open hover preview is still visible and must be preserved",
+    );
+
+    setIsPanelSidebarHoverOpen(false);
+    await waitFor(
+      () => !controller.temporaryPanelInstance(),
+      "hover preview retraction destruction",
+    );
+    assertEquals(
+      getTemporaryWebPanelRegistry().get(temporaryId),
+      null,
+      "retracting the hover preview should destroy the instance",
+    );
+  } finally {
+    setIsPanelSidebarHoverPreview(false);
+    setIsPanelSidebarHoverOpen(false);
+    controller.destroyTemporaryPanel();
+  }
+}
+
+async function testOpeningDuringHoverPreviewDoesNotSelfDestroy(): Promise<
+  void
+> {
+  const controller = PanelNavigator.gPanelSidebar;
+  assert(controller, "panel sidebar must be initialized");
+  const panels = panelSidebarData();
+  const normalPanel: Panel = {
+    id: "temporary-webpanel-hover-source-panel",
+    type: "web",
+    width: 400,
+    url: "about:blank",
+    icon: undefined,
+    userContextId: 0,
+    zoomLevel: undefined,
+    userAgent: undefined,
+    extensionId: undefined,
+  };
+  setPanelSidebarData([...panels, normalPanel]);
+  try {
+    controller.openPanel(normalPanel.id);
+    batch(() => {
+      setIsPanelSidebarHoverPreview(true);
+      setIsPanelSidebarHoverOpen(true);
+    });
+
+    assertEquals(
+      controller.openTemporaryPanelFromUrl("https://example.com/", "link", 0),
+      true,
+      "temporary panel should open while a hover preview is visible",
+    );
+    await waitFor(
+      () => !!controller.temporaryPanelInstance(),
+      "temporary instance after opening during hover preview",
+    );
+    assert(
+      controller.temporaryPanelInstance(),
+      "opening during a hover preview must not transiently destroy the instance",
+    );
+    assertEquals(
+      selectedPanelId(),
+      controller.temporaryPanelInstance()?.id,
+      "opened temporary panel should replace the preview selection",
+    );
+  } finally {
+    batch(() => {
+      setIsPanelSidebarHoverPreview(false);
+      setIsPanelSidebarHoverOpen(false);
+    });
+    controller.destroyTemporaryPanel();
+    controller.unloadPanel(normalPanel.id);
+    setPanelSidebarData(panels);
+  }
+}
+
+async function testUserAgentToggleKeepsTemporaryInstance(): Promise<void> {
+  const controller = PanelNavigator.gPanelSidebar;
+  assert(controller, "panel sidebar must be initialized");
+  assertEquals(
+    controller.openTemporaryPanelFromUrl("https://example.com/", "link", 0),
+    true,
+    "temporary panel should open before user agent toggle",
+  );
+  const temporaryId = controller.temporaryPanelInstance()?.id;
+  assert(temporaryId, "temporary instance should exist");
+  await waitFor(
+    () => !!getWebPanelContentBrowser(temporaryId)?.browserId,
+    "content browser before user agent toggle",
+  );
+
+  controller.changeUserAgent(temporaryId);
+  assertEquals(
+    controller.temporaryPanelInstance()?.id,
+    temporaryId,
+    "user agent reload must not destroy the temporary instance",
+  );
+  assertEquals(
+    controller.temporaryPanelInstance()?.userAgent,
+    true,
+    "user agent toggle should update the runtime instance",
+  );
+  assertEquals(
+    selectedPanelId(),
+    temporaryId,
+    "user agent reload should keep the temporary panel selected",
+  );
+  await waitFor(
+    () => !!getWebPanelContentBrowser(temporaryId)?.browserId,
+    "content browser after user agent reload",
+  );
+  controller.destroyTemporaryPanel();
+}
+
+async function testConfiguredIconIsUsed(): Promise<void> {
+  const controller = PanelNavigator.gPanelSidebar;
+  assert(controller, "panel sidebar must be initialized");
+  const baseConfig = temporaryWebPanelConfig();
+  const icon = "chrome://browser/skin/preferences/icon.svg";
+  saveTemporaryWebPanelConfig({ ...baseConfig, icon });
+  await waitFor(
+    () => temporaryWebPanelConfig().icon === icon,
+    "temporary icon preference observer",
+  );
+  try {
+    assertEquals(
+      controller.openTemporaryPanelFromUrl("https://example.com/", "link", 0),
+      true,
+      "temporary panel should open with a configured icon",
+    );
+    await waitFor(
+      () =>
+        document.querySelector<HTMLImageElement>(
+          ".panel-sidebar-panel.temporary img",
+        )?.getAttribute("src") === icon,
+      "configured temporary icon image",
+    );
+  } finally {
+    controller.destroyTemporaryPanel();
+    saveTemporaryWebPanelConfig({ ...temporaryWebPanelConfig(), icon: "" });
+  }
+}
+
+function startWindowCloseServer(): {
+  port: number;
+  close: () => void;
+  iframeCloseRequests: () => number;
+} {
+  let iframeCloseRequestCount = 0;
   const server = Cc["@mozilla.org/network/server-socket;1"].createInstance(
     Ci.nsIServerSocket,
   );
@@ -209,9 +392,15 @@ function startWindowCloseServer(): { port: number; close: () => void } {
             input.asyncWait(callback, 0, 0, Services.tm.currentThread);
             return;
           }
-          const body = "<!doctype html><script>" +
-            "addEventListener('load',()=>setTimeout(()=>window.close(),50));" +
-            "</script><title>close</title>";
+          if (request.includes("GET /iframe-close")) {
+            iframeCloseRequestCount++;
+          }
+          const body = request.includes("GET /iframe-close")
+            ? "<!doctype html>" +
+              "<iframe srcdoc='<script>window.close()</script>'></iframe>"
+            : "<!doctype html><script>" +
+              "addEventListener('load',()=>setTimeout(()=>window.close(),50));" +
+              "</script><title>close</title>";
           const reply =
             `HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ${body.length}\r\n\r\n${body}`;
           const output = transport.openOutputStream(0, 0, 0);
@@ -223,7 +412,11 @@ function startWindowCloseServer(): { port: number; close: () => void } {
     },
     onStopListening(): void {},
   });
-  return { port: server.port, close: () => server.close() };
+  return {
+    port: server.port,
+    close: () => server.close(),
+    iframeCloseRequests: () => iframeCloseRequestCount,
+  };
 }
 
 async function testWindowCloseDestroysTemporaryPanel(): Promise<void> {
@@ -231,6 +424,30 @@ async function testWindowCloseDestroysTemporaryPanel(): Promise<void> {
   assert(controller, "panel sidebar must be initialized");
   const server = startWindowCloseServer();
   try {
+    const iframeUrl = `http://127.0.0.1:${server.port}/iframe-close`;
+    assertEquals(
+      await controller.openTemporaryPanelFromUrl(iframeUrl, "link", 0),
+      true,
+      "iframe window.close fixture should open in a temporary panel",
+    );
+    const iframePanelId = controller.temporaryPanelInstance()?.id;
+    assert(iframePanelId, "iframe fixture instance should exist");
+    await waitFor(
+      () => !!getWebPanelContentBrowser(iframePanelId)?.browserId,
+      "iframe window.close fixture browser",
+    );
+    await waitFor(
+      () => server.iframeCloseRequests() > 0,
+      "iframe close fixture load",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assertEquals(
+      controller.temporaryPanelInstance()?.id,
+      iframePanelId,
+      "window.close inside an iframe must not destroy the temporary panel",
+    );
+    controller.destroyTemporaryPanel();
+
     const url = `http://127.0.0.1:${server.port}/close`;
     assertEquals(
       await controller.openTemporaryPanelFromUrl(url, "link", 0),
@@ -285,9 +502,12 @@ async function testLauncherAndContentMenuEntries(): Promise<void> {
   const controller = PanelNavigator.gPanelSidebar;
   assert(controller, "panel sidebar must be initialized");
 
-  const openLink = document.getElementById("context-openlink") as
+  const openLinkInTab = document.getElementById("context-openlinkintab") as
     | XULElement
     | null;
+  const openLinkInContainerTab = document.getElementById(
+    "context-openlinkincontainertab",
+  ) as XULElement | null;
   const temporaryLink = document.getElementById(
     "floorp-open-link-in-temporary-webpanel",
   ) as XULElement | null;
@@ -297,7 +517,11 @@ async function testLauncherAndContentMenuEntries(): Promise<void> {
   const temporarySearch = document.getElementById(
     "floorp-search-selection-in-temporary-webpanel",
   ) as XULElement | null;
-  assert(openLink, "native open-link menu item should exist");
+  assert(openLinkInTab, "native open-link-in-tab menu item should exist");
+  assert(
+    openLinkInContainerTab,
+    "native container link menu item should exist",
+  );
   assert(temporaryLink, "temporary link menu item should be installed");
   assert(
     temporaryPlainLink,
@@ -305,24 +529,107 @@ async function testLauncherAndContentMenuEntries(): Promise<void> {
   );
   assert(temporarySearch, "temporary search item should be installed");
 
-  const originalHidden = openLink!.hidden;
+  const contextMenuGlobal = globalThis as unknown as {
+    gContextMenu?: {
+      linkURL?: string;
+      isTextSelected?: boolean;
+      onPlainTextLink?: boolean;
+    } | null;
+  };
+  const originalContextMenu = contextMenuGlobal.gContextMenu;
+  contextMenuGlobal.gContextMenu = {
+    linkURL: "https://example.com/link",
+    isTextSelected: false,
+    onPlainTextLink: false,
+  };
+  const originalTabHidden = openLinkInTab!.hidden;
+  const originalContainerHidden = openLinkInContainerTab!.hidden;
   try {
-    openLink!.hidden = false;
+    openLinkInTab!.hidden = false;
+    openLinkInContainerTab!.hidden = true;
     await flushContextMenuVisibility();
     assertEquals(
       temporaryLink!.hidden,
       false,
-      "temporary link item should mirror the native link item",
+      "temporary link item should use the visible open-in-tab item",
     );
-    openLink!.hidden = true;
+
+    openLinkInTab!.hidden = true;
+    openLinkInContainerTab!.hidden = true;
     await flushContextMenuVisibility();
     assertEquals(
       temporaryLink!.hidden,
       true,
-      "temporary link item should hide with the native link item",
+      "temporary link item should hide when no native link action is visible",
+    );
+
+    openLinkInContainerTab!.hidden = false;
+    await flushContextMenuVisibility();
+    assertEquals(
+      temporaryLink!.hidden,
+      false,
+      "temporary link item should use the visible container link item",
+    );
+
+    contextMenuGlobal.gContextMenu!.onPlainTextLink = true;
+    await flushContextMenuVisibility();
+    assertEquals(
+      temporaryLink!.hidden,
+      true,
+      "regular link item should stay hidden for plaintext URLs",
+    );
+    contextMenuGlobal.gContextMenu!.onPlainTextLink = false;
+  } finally {
+    openLinkInTab!.hidden = originalTabHidden;
+    openLinkInContainerTab!.hidden = originalContainerHidden;
+    contextMenuGlobal.gContextMenu = originalContextMenu;
+    await flushContextMenuVisibility();
+  }
+
+  const searchSelect = document.getElementById("context-searchselect") as
+    | XULElement
+    | null;
+  contextMenuGlobal.gContextMenu = {
+    isTextSelected: false,
+    onPlainTextLink: false,
+  };
+  const contentContextMenu = contextMenuGlobal.gContextMenu;
+  assert(searchSelect, "native search menu item should exist");
+  assert(contentContextMenu, "content context menu state should exist");
+  const originalSearchHidden = searchSelect!.hidden;
+  const originalIsTextSelected = contentContextMenu!.isTextSelected;
+  const originalOnPlainTextLink = contentContextMenu!.onPlainTextLink;
+  try {
+    contentContextMenu!.isTextSelected = false;
+    contentContextMenu!.onPlainTextLink = false;
+    searchSelect!.hidden = false;
+    await flushContextMenuVisibility();
+    assertEquals(
+      temporarySearch!.hidden,
+      true,
+      "temporary search item should be hidden without a text selection",
+    );
+
+    contentContextMenu!.isTextSelected = true;
+    await flushContextMenuVisibility();
+    assertEquals(
+      temporarySearch!.hidden,
+      false,
+      "temporary search item should mirror native selected-text search",
+    );
+
+    contentContextMenu!.onPlainTextLink = true;
+    await flushContextMenuVisibility();
+    assertEquals(
+      temporarySearch!.hidden,
+      true,
+      "temporary search item should stay hidden for plaintext URLs",
     );
   } finally {
-    openLink!.hidden = originalHidden;
+    contentContextMenu!.isTextSelected = originalIsTextSelected;
+    contentContextMenu!.onPlainTextLink = originalOnPlainTextLink;
+    contextMenuGlobal.gContextMenu = originalContextMenu;
+    searchSelect!.hidden = originalSearchHidden;
     await flushContextMenuVisibility();
   }
 
@@ -441,6 +748,164 @@ async function testSpecificSearchEngine(): Promise<void> {
   });
 }
 
+async function testPrivateWindowUsesPrivateDefaultSearchEngine(): Promise<
+  void
+> {
+  const { SearchService } = ChromeUtils.importESModule(
+    "moz-src:///toolkit/components/search/SearchService.sys.mjs",
+  ) as {
+    SearchService: {
+      CHANGE_REASON: { UNKNOWN: string };
+      init(): Promise<void>;
+      getVisibleEngines(): Promise<TestSearchEngine[]>;
+      getDefault(): Promise<TestSearchEngine>;
+      getDefaultPrivate(): Promise<TestSearchEngine>;
+      setDefault(engine: TestSearchEngine, reason: string): Promise<void>;
+      setDefaultPrivate(
+        engine: TestSearchEngine,
+        reason: string,
+      ): Promise<void>;
+    };
+  };
+  await SearchService.init();
+  const query = "floorp private search probe";
+  const engines = await SearchService.getVisibleEngines();
+  let normalEngine: TestSearchEngine | undefined;
+  let privateEngine: TestSearchEngine | undefined;
+  for (const normalCandidate of engines) {
+    for (const privateCandidate of engines) {
+      if (
+        normalCandidate.getSubmission(query, "text/html").uri.spec !==
+          privateCandidate.getSubmission(query, "text/html").uri.spec
+      ) {
+        normalEngine = normalCandidate;
+        privateEngine = privateCandidate;
+        break;
+      }
+    }
+    if (privateEngine) break;
+  }
+  if (!normalEngine || !privateEngine) {
+    console.warn(
+      "Skipping private default engine verification: fewer than two distinct engines",
+    );
+    return;
+  }
+
+  const originalDefault = await SearchService.getDefault();
+  const originalPrivateDefault = await SearchService.getDefaultPrivate();
+  const separatePrivateDefaultPref =
+    "browser.search.separatePrivateDefault.enabled";
+  const hadSeparatePrivateDefaultValue = Services.prefs.prefHasUserValue(
+    separatePrivateDefaultPref,
+  );
+  const originalSeparatePrivateDefault = Services.prefs.getBoolPref(
+    separatePrivateDefaultPref,
+    false,
+  );
+  const openWindow = (globalThis as unknown as {
+    OpenBrowserWindow(options: { private: boolean }): Window;
+  }).OpenBrowserWindow;
+  let privateWindow:
+    | (Window & {
+      gBrowserInit?: { delayedStartupFinished?: boolean };
+      gContextMenu?: {
+        selectedText?: string;
+        isTextSelected?: boolean;
+        onPlainTextLink?: boolean;
+      } | null;
+    })
+    | null = null;
+  let temporaryId = "";
+  try {
+    await SearchService.setDefault(
+      normalEngine,
+      SearchService.CHANGE_REASON.UNKNOWN,
+    );
+    await SearchService.setDefaultPrivate(
+      privateEngine,
+      SearchService.CHANGE_REASON.UNKNOWN,
+    );
+
+    privateWindow = openWindow({ private: true }) as typeof privateWindow;
+    assert(privateWindow, "private browser window should open");
+    const foreignWindow = privateWindow;
+    const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
+      "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+    ) as {
+      PrivateBrowsingUtils: { isWindowPrivate(window: Window): boolean };
+    };
+    await waitFor(
+      () =>
+        !!foreignWindow.gBrowserInit?.delayedStartupFinished &&
+        !!foreignWindow.document.getElementById(
+          "floorp-search-selection-in-temporary-webpanel",
+        ),
+      "private window temporary panel initialization",
+    );
+    assert(
+      PrivateBrowsingUtils.isWindowPrivate(foreignWindow),
+      "test window should be private",
+    );
+
+    foreignWindow.gContextMenu = {
+      selectedText: query,
+      isTextSelected: true,
+      onPlainTextLink: false,
+    };
+    const searchItem = foreignWindow.document.getElementById(
+      "floorp-search-selection-in-temporary-webpanel",
+    ) as XULElement | null;
+    assert(searchItem, "private window search menu item should exist");
+    const command = searchItem!.ownerDocument.createEvent("Events");
+    command.initEvent("command", true, true);
+    searchItem!.dispatchEvent(command);
+
+    await waitFor(
+      () =>
+        !!foreignWindow.document.querySelector(
+          ".panel-sidebar-panel.temporary[data-panel-id]",
+        ),
+      "private window temporary icon",
+    );
+    temporaryId = foreignWindow.document.querySelector(
+      ".panel-sidebar-panel.temporary[data-panel-id]",
+    )?.getAttribute("data-panel-id") ?? "";
+    const instance = temporaryId
+      ? getTemporaryWebPanelRegistry().get(temporaryId)
+      : null;
+    assert(instance, "private window instance should be registered");
+    assertEquals(
+      instance?.url,
+      privateEngine.getSubmission(query, "text/html").uri.spec,
+      "private window should use the private default search engine",
+    );
+  } finally {
+    privateWindow?.close();
+    if (temporaryId) {
+      getTemporaryWebPanelRegistry().remove(temporaryId);
+    }
+    await SearchService.setDefault(
+      originalDefault,
+      SearchService.CHANGE_REASON.UNKNOWN,
+    );
+    if (originalSeparatePrivateDefault) {
+      await SearchService.setDefaultPrivate(
+        originalPrivateDefault,
+        SearchService.CHANGE_REASON.UNKNOWN,
+      );
+    }
+    if (hadSeparatePrivateDefaultValue) {
+      Services.prefs.setBoolPref(
+        separatePrivateDefaultPref,
+        originalSeparatePrivateDefault,
+      );
+    } else {
+      Services.prefs.clearUserPref(separatePrivateDefaultPref);
+    }
+  }
+}
+
 async function testDisablementGuardsAndDestruction(): Promise<void> {
   const controller = PanelNavigator.gPanelSidebar;
   assert(controller, "panel sidebar must be initialized");
@@ -469,12 +934,26 @@ async function testDisablementGuardsAndDestruction(): Promise<void> {
     "temporary panel re-enablement",
   );
 
+  assertEquals(
+    controller.openTemporaryPanelFromUrl("https://example.com/", "link", 0),
+    true,
+    "temporary panel should open before panel sidebar disablement",
+  );
+  assert(
+    controller.temporaryPanelInstance(),
+    "instance should exist before panel sidebar disablement",
+  );
+
   setIsPanelSidebarEnabled(false);
   await waitFor(
     () => !isPanelSidebarEnabled(),
     "panel sidebar disablement",
   );
   try {
+    await waitFor(
+      () => !controller.temporaryPanelInstance(),
+      "panel sidebar disablement destroys the active instance",
+    );
     assertEquals(
       controller.openTemporaryPanelFromUrl("https://example.com/", "link", 0),
       false,
@@ -535,6 +1014,118 @@ async function testUrlTemplateAndContainerInheritance(): Promise<void> {
   });
 }
 
+async function testMultipleWindowsAreIsolatedAndCleanedUp(): Promise<void> {
+  const controller = PanelNavigator.gPanelSidebar;
+  assert(controller, "panel sidebar must be initialized");
+  assertEquals(
+    controller.openTemporaryPanelFromUrl("https://example.com/", "link", 0),
+    true,
+    "first window should open a temporary panel",
+  );
+  const firstId = controller.temporaryPanelInstance()?.id;
+  assert(firstId, "first window instance should exist");
+
+  const openWindow = (globalThis as unknown as { OpenBrowserWindow(): Window })
+    .OpenBrowserWindow;
+  let otherWindow:
+    | (Window & {
+      gBrowser?: {
+        addTab(
+          url: string,
+          options: {
+            triggeringPrincipal: nsIPrincipal;
+            skipAnimation: boolean;
+          },
+        ): XULElement;
+        selectedTab: XULElement;
+        currentURI?: { spec: string };
+      };
+      gBrowserInit?: { delayedStartupFinished?: boolean };
+    })
+    | null = null;
+  let otherId = "";
+  try {
+    otherWindow = openWindow() as typeof otherWindow;
+    assert(otherWindow, "second browser window should open");
+    const foreignWindow = otherWindow;
+    await waitFor(
+      () =>
+        !!foreignWindow.gBrowserInit?.delayedStartupFinished &&
+        !!foreignWindow.document.getElementById(
+          "temporaryWebpanelOpenCurrentPageMenu",
+        ),
+      "second window temporary panel initialization",
+    );
+
+    const otherUrl = "https://example.com/other-window";
+    const tab = foreignWindow.gBrowser?.addTab(otherUrl, {
+      triggeringPrincipal: Services.scriptSecurityManager
+        .getSystemPrincipal(),
+      skipAnimation: true,
+    });
+    assert(tab, "second window test tab should exist");
+    foreignWindow.gBrowser!.selectedTab = tab!;
+    await waitFor(
+      () => foreignWindow.gBrowser?.currentURI?.spec === otherUrl,
+      "second window current URL",
+    );
+
+    const launcher = foreignWindow.document.getElementById(
+      "temporaryWebpanelOpenCurrentPageMenu",
+    ) as XULElement | null;
+    assert(launcher, "second window launcher menu item should exist");
+    const command = launcher!.ownerDocument.createEvent("Events");
+    command.initEvent("command", true, true);
+    launcher!.dispatchEvent(command);
+
+    await waitFor(
+      () =>
+        !!foreignWindow.document.querySelector(
+          ".panel-sidebar-panel.temporary[data-panel-id]",
+        ),
+      "second window temporary icon",
+    );
+    otherId = foreignWindow.document.querySelector(
+      ".panel-sidebar-panel.temporary[data-panel-id]",
+    )?.getAttribute("data-panel-id") ?? "";
+    assert(otherId, "second window instance id should exist");
+    assert(otherId !== firstId, "each window should have its own instance");
+    assert(
+      getTemporaryWebPanelRegistry().get(otherId),
+      "second window instance should use the shared runtime registry",
+    );
+
+    controller.closePanel();
+    await waitFor(
+      () => !controller.temporaryPanelInstance(),
+      "first window destruction",
+    );
+    assert(
+      foreignWindow.document.querySelector(
+        ".panel-sidebar-panel.temporary[data-panel-id]",
+      ),
+      "closing the first window panel must not destroy the second window instance",
+    );
+    assert(
+      getTemporaryWebPanelRegistry().get(otherId),
+      "second window instance should survive first window destruction",
+    );
+
+    foreignWindow.close();
+    otherWindow = null;
+    await waitFor(
+      () => !getTemporaryWebPanelRegistry().get(otherId),
+      "second window owner cleanup",
+    );
+  } finally {
+    otherWindow?.close();
+    if (otherId) {
+      getTemporaryWebPanelRegistry().remove(otherId);
+    }
+    controller.destroyTemporaryPanel();
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   const hadPreference = Services.prefs.prefHasUserValue(
     TEMPORARY_WEB_PANEL_PREF_NAME,
@@ -562,6 +1153,22 @@ export async function runAllTests(): Promise<void> {
         fn: testSwitchingAwayKeepsInstanceUntilSidebarCloses,
       },
       {
+        name: "hover preview visibility destroys only when hidden",
+        fn: testHoverPreviewVisibilityDestroysOnlyWhenHidden,
+      },
+      {
+        name: "opening during hover preview does not self destroy",
+        fn: testOpeningDuringHoverPreviewDoesNotSelfDestroy,
+      },
+      {
+        name: "user agent toggle keeps temporary instance",
+        fn: testUserAgentToggleKeepsTemporaryInstance,
+      },
+      {
+        name: "configured icon is used",
+        fn: testConfiguredIconIsUsed,
+      },
+      {
         name: "window.close destroys temporary panel",
         fn: testWindowCloseDestroysTemporaryPanel,
       },
@@ -578,12 +1185,20 @@ export async function runAllTests(): Promise<void> {
         fn: testSpecificSearchEngine,
       },
       {
+        name: "private window uses private default search engine",
+        fn: testPrivateWindowUsesPrivateDefaultSearchEngine,
+      },
+      {
         name: "disablement guards and destruction",
         fn: testDisablementGuardsAndDestruction,
       },
       {
         name: "URL template and container inheritance",
         fn: testUrlTemplateAndContainerInheritance,
+      },
+      {
+        name: "multiple windows are isolated and cleaned up",
+        fn: testMultipleWindowsAreIsolatedAndCleanedUp,
       },
     ]);
   } finally {

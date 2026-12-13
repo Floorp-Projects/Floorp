@@ -6,6 +6,7 @@
 import { render } from "@nora/solid-xul";
 import {
   type Accessor,
+  batch,
   createEffect,
   createRoot,
   createSignal,
@@ -118,8 +119,13 @@ export class CPanelSidebar {
     });
     onCleanup(unsubscribeClose);
     onCleanup(() => {
-      this.destroyTemporaryPanel();
-      registry.removeForOwner(this);
+      try {
+        this.destroyTemporaryPanel();
+      } catch (error) {
+        console.warn("[TemporaryWebPanel] Owner cleanup failed", error);
+      } finally {
+        registry.removeForOwner(this);
+      }
     });
 
     createEffect(() => {
@@ -234,9 +240,11 @@ export class CPanelSidebar {
     getTemporaryWebPanelRegistry().register(instance, this);
     this.setTemporaryPanelInstance(instance);
     try {
-      setIsPanelSidebarHoverPreview(false);
-      setIsPanelSidebarHoverOpen(false);
-      this.openPanel(instance.id);
+      batch(() => {
+        setIsPanelSidebarHoverPreview(false);
+        setIsPanelSidebarHoverOpen(false);
+        this.openPanel(instance.id);
+      });
       return true;
     } catch (error) {
       console.error("[TemporaryWebPanel] Failed to open panel", error);
@@ -360,20 +368,22 @@ export class CPanelSidebar {
   }
 
   public changePanel(panelId: string): void {
-    const wasPreview = isPanelSidebarHoverPreview();
-    setIsPanelSidebarHoverPreview(false);
-    setIsPanelSidebarHoverOpen(false);
-    // Clicking a preview pins it, including a preview that has retracted.
-    if (wasPreview && panelId === selectedPanelId()) {
-      this.openPanel(panelId);
-      return;
-    }
-    if (panelId === selectedPanelId()) {
-      this.closePanel();
-      return;
-    }
+    batch(() => {
+      const wasPreview = isPanelSidebarHoverPreview();
+      setIsPanelSidebarHoverPreview(false);
+      setIsPanelSidebarHoverOpen(false);
+      // Clicking a preview pins it, including a preview that has retracted.
+      if (wasPreview && panelId === selectedPanelId()) {
+        this.openPanel(panelId);
+        return;
+      }
+      if (panelId === selectedPanelId()) {
+        this.closePanel();
+        return;
+      }
 
-    this.openPanel(panelId);
+      this.openPanel(panelId);
+    });
   }
 
   public closePanel(): void {
@@ -530,8 +540,12 @@ export class CPanelSidebar {
       );
     }
 
-    // Unload and reload the panel to apply the new user agent
-    this.unloadPanel(panelId);
-    this.changePanel(panelId);
+    // Unload and reload the panel to apply the new user agent. Keep this as
+    // one reactive transaction so a temporary panel is not treated as closed
+    // while its browser is being recreated.
+    batch(() => {
+      this.unloadPanel(panelId);
+      this.changePanel(panelId);
+    });
   }
 }

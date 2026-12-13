@@ -18,6 +18,20 @@ interface SearchServiceLike {
   init(): Promise<void>;
   getVisibleEngines(): Promise<SearchEngineLike[]>;
   getDefault(): Promise<SearchEngineLike>;
+  getDefaultPrivate(): Promise<SearchEngineLike>;
+}
+
+function isPrivateBrowsingWindow(): boolean {
+  const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
+    "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+  ) as {
+    PrivateBrowsingUtils: {
+      isWindowPrivate(window: Window): boolean;
+    };
+  };
+  return PrivateBrowsingUtils.isWindowPrivate(
+    globalThis as unknown as Window,
+  );
 }
 
 function getSearchService(): SearchServiceLike {
@@ -51,7 +65,9 @@ export async function resolveSearchTarget(
   try {
     const search = getSearchService();
     await search.init();
-    let engine = await search.getDefault();
+    let engine = isPrivateBrowsingWindow()
+      ? await search.getDefaultPrivate()
+      : await search.getDefault();
     if (config.query.mode === "engine" && config.query.engineId) {
       const engines = await search.getVisibleEngines();
       engine = engines.find((candidate) =>

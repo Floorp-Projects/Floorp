@@ -90,13 +90,25 @@ export class SidebarContextMenuElem {
 
     const panel = this.getPanelByOriginalTarget(
       e.explicitOriginalTarget as XULElement,
-    );
+    ) ?? contextPanel();
 
     if (!panel) {
       return;
     }
 
     setContextPanel(panel);
+    const unloadMenu = document.getElementById(
+      "unloadWebpanelMenu",
+    ) as XULElement | null;
+    if (unloadMenu) {
+      unloadMenu.hidden = this.ctx.isTemporaryPanel(panel.id);
+    }
+    const mediaSeparator = document.querySelector(
+      '[data-floorp-context-menu-key="floorp.webpanel.separator-media"]',
+    ) as XULElement | null;
+    if (mediaSeparator) {
+      mediaSeparator.hidden = this.ctx.isTemporaryPanel(panel.id);
+    }
   }
 
   private handlePopupHiding() {

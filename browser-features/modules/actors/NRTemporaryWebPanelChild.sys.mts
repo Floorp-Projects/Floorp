@@ -8,7 +8,8 @@ export class NRTemporaryWebPanelChild extends JSWindowActorChild {
   handleEvent(event: Event): void {
     if (
       event.type !== "DOMDocElementInserted" ||
-      event.target !== this.document
+      event.target !== this.document ||
+      this.browsingContext?.parent
     ) {
       return;
     }
