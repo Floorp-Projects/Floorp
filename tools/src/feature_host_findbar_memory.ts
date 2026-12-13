@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // FH-R09 / UV-25 diagnostic only. Linux test assembly, no Vite or operator.
-// deno run -A tools/src/feature_host_findbar_memory.ts --steps=64 [--window-control]
+// deno run -A tools/src/feature_host_findbar_memory.ts --steps=64 [--window-control] [--reclaim]
 // Each workload gets a separate browser and fresh synthetic profile.
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
@@ -17,22 +17,28 @@ import {
   writePrivateProfile,
 } from "./hotfix_process_recovery.ts";
 
-type Plan = { mode: "updates" | "windows" | "unhosted"; steps: number };
+type Plan = {
+  mode: "updates" | "windows" | "unhosted";
+  steps: number;
+  reclaim?: true;
+};
 
 export function findbarMemoryPlan(args: readonly string[]): Plan[] {
   const steps = Number(args[0]?.slice("--steps=".length));
+  const flags = new Set(args.slice(1));
   assert(
-    (args.length === 1 ||
-      (args.length === 2 && args[1] === "--window-control")) &&
+    flags.size === args.length - 1 &&
+      [...flags].every((f) => f === "--window-control" || f === "--reclaim") &&
       args[0] === "--steps=" + steps &&
       Number.isInteger(steps) && steps >= 20 && steps <= 64,
-    "Specify --steps=N (20 through 64) and optionally --window-control",
+    "Specify --steps=N (20 through 64) and optionally --window-control and --reclaim",
   );
   const plans: Plan[] = [{ mode: "updates", steps }, {
     mode: "windows",
     steps,
   }];
-  if (args[1]) plans.push({ mode: "unhosted", steps });
+  if (flags.has("--window-control")) plans.push({ mode: "unhosted", steps });
+  if (flags.has("--reclaim")) { for (const plan of plans) plan.reclaim = true; }
   return plans;
 }
 
@@ -72,6 +78,27 @@ export function memoryComparison({ mode, steps }: Plan, rows: unknown) {
   };
 }
 
+const ownedParent = String.raw`
+  const {utils:Cu, interfaces:Ci} = Components;
+  const root = "resource://noraneko/modules/";
+  const prefs = Services.prefs;
+  check(Services.appinfo.processID === pid && Services.dirsvc.get("ProfD",Ci.nsIFile).path === profile &&
+    prefs.getStringPref("nora.startup.mode","") === "test" && !prefs.getBoolPref("nora.dev.allow_http_loader") &&
+    !prefs.getBoolPref("dom.ipc.processPrelaunch.enabled") &&
+    Cu.isESModuleLoaded(root + "BrowserGlue.sys.mjs") &&
+    ChromeUtils.importESModule(root + "NoranekoConstants.sys.mjs").NoranekoConstants.buildID2 === buildID2,
+    "owned test PID, profile and packaged Core");
+`;
+
+const memoryReporter = String.raw`
+  const manager = Components.classes["@mozilla.org/memory-reporter-manager;1"]
+    .getService(Ci.nsIMemoryReporterManager);
+  const metric = name => {
+    try { const n = manager[name]; return Number.isSafeInteger(n) && n >= 0 ? n : null; }
+    catch { return null; }
+  };
+`;
+
 export const memoryExercise = String.raw`
 const {mode, steps, pid, profile, buildID2} = arguments[0];
 const finish = arguments[arguments.length-1];
@@ -90,16 +117,8 @@ async function until(test, label) {
   }
 }
 (async () => {
-  const {utils:Cu, interfaces:Ci} = Components;
-  const root = "resource://noraneko/modules/";
+  ${ownedParent}
   const load = name => ChromeUtils.importESModule(root + "feature-host/" + name + ".sys.mjs");
-  const prefs = Services.prefs;
-  check(Services.appinfo.processID === pid && Services.dirsvc.get("ProfD",Ci.nsIFile).path === profile &&
-    prefs.getStringPref("nora.startup.mode","") === "test" && !prefs.getBoolPref("nora.dev.allow_http_loader") &&
-    !prefs.getBoolPref("dom.ipc.processPrelaunch.enabled") &&
-    Cu.isESModuleLoaded(root + "BrowserGlue.sys.mjs") &&
-    ChromeUtils.importESModule(root + "NoranekoConstants.sys.mjs").NoranekoConstants.buildID2 === buildID2,
-    "owned test PID, profile and packaged Core");
   const {featureRecovery} = ChromeUtils.importESModule(root + "BrowserGlue.sys.mjs");
   const status = id => featureRecovery.snapshot().find(row => row.id===id)?.status;
   const find = "findbar-placement", back = "back-button-visibility";
@@ -135,12 +154,7 @@ async function until(test, label) {
     const obj = ref.deref();
     return obj && !Cu.isDeadWrapper(obj);
   }).length;
-  const manager = Components.classes["@mozilla.org/memory-reporter-manager;1"]
-    .getService(Ci.nsIMemoryReporterManager);
-  const metric = name => {
-    try { const n = manager[name]; return Number.isSafeInteger(n) && n >= 0 ? n : null; }
-    catch { return null; }
-  };
+  ${memoryReporter}
   const processes = regex => ChromeUtils.getAllDOMProcesses().filter(p => regex.test(p.remoteType));
   const findChildren = () => processes(/^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/);
   const backChildren = () => processes(/^webIsolated=https:\/\/fh-back-[a-f0-9-]{36}\.invalid$/);
@@ -288,6 +302,43 @@ async function until(test, label) {
 })().then(()=>finish({checks,samples}),error=>finish({checks,samples,error:String(error)}));
 `;
 
+// Run only after the workload command returns. An idle dispatch does not
+// force collection. Only the last reading follows explicit memory pressure.
+export const memoryReclaim = String.raw`
+const {pid, profile, buildID2, finalParentMemoryBytes} = arguments[0];
+const finish = arguments[arguments.length-1];
+const samples = [];
+function check(ok, label) {
+  if (!ok) throw new Error(label);
+}
+(async () => {
+  ${ownedParent}
+  ${memoryReporter}
+  const started = ChromeUtils.now();
+  let previous = finalParentMemoryBytes;
+  async function sample(phase) {
+    const info = await ChromeUtils.requestProcInfo();
+    check(info.pid===pid && Array.from(Services.wm.getEnumerator("navigator:browser")).length===1 &&
+      !ChromeUtils.getAllDOMProcesses().some(p=>p.remoteType?.startsWith("webIsolated=https://fh-")) &&
+      !info.children.some(c=>c.type==="webIsolated" && c.origin?.startsWith("https://fh-")),
+      phase+" same parent, one browser window and no policy children");
+    check(Number.isSafeInteger(info.memory) && info.memory>0 &&
+      Number.isSafeInteger(previous) && previous>0,phase+" parent memory");
+    samples.push({phase, elapsedMs:ChromeUtils.now()-started, parentMemoryBytes:info.memory,
+      parentDeltaBytes:info.memory-previous, residentBytes:metric("resident"),
+      residentUniqueBytes:metric("residentUnique"), heapAllocatedBytes:metric("heapAllocated"),
+      heapOverheadFractionRaw:metric("heapOverheadFraction"), jsHeapBytes:metric("JSMainRuntimeGCHeap"),
+      systemRealms:metric("JSMainRuntimeRealmsSystem"), ghostWindows:metric("ghostWindows")});
+    previous = info.memory;
+  }
+  await sample("returned");
+  await new Promise(resolve=>Services.tm.idleDispatchToMainThread({run:()=>resolve()}));
+  await sample("idle");
+  await new Promise(resolve=>manager.minimizeMemoryUsage({run:()=>resolve()}));
+  await sample("minimized");
+})().then(()=>finish({samples}),error=>finish({samples,error:String(error)}));
+`;
+
 async function run() {
   assertProcessRecoveryPlatform(Deno.build.os);
   const plans = findbarMemoryPlan(Deno.args);
@@ -359,6 +410,29 @@ user_pref("browser.tabs.warnOnClose",false);
         trace.scenarios.push(scenario);
         assert(!value.error, plan.mode + " " + value.error);
         scenario.memory = memoryComparison(plan, value.samples);
+        if (plan.reclaim) {
+          const script = 120_000;
+          await launch.client.send("WebDriver:SetTimeouts", { script });
+          const { value: result } = await launch.client.sendWithTimeout(
+            "WebDriver:ExecuteAsyncScript",
+            {
+              script: memoryReclaim,
+              args: [{
+                pid,
+                profile,
+                buildID2,
+                finalParentMemoryBytes: value.samples.at(-1).parentMemoryBytes,
+              }],
+            },
+            script + 5000,
+          );
+          scenario.reclaimSamples = result.samples;
+          assert(!result.error, plan.mode + " " + result.error);
+          assertEquals(
+            result.samples.map((row: { phase: string }) => row.phase),
+            ["returned", "idle", "minimized"],
+          );
+        }
         await launch.client.executeScript(
           "Services.tm.dispatchToMainThread(() => Services.startup.quit(Components.interfaces.nsIAppStartup.eAttemptQuit)); return true;",
         );
