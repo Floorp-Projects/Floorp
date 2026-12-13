@@ -80,7 +80,14 @@ export const wheelChromeHelpers = `
     const privateWindow = win.OpenBrowserWindow({ private: true });
     try {
       await wait("new normal wheel window", () => normal.gBrowserInit?.delayedStartupFinished &&
-        normal.__floorpWheelGuard?.mode === 1);
+        normal.__floorpWheelGuard?.mode === 1).catch(error => {
+          const status = state.hosts["tab-strip-wheel-guard"]?.diagnostics();
+          throw new Error(error.message + " " + JSON.stringify({
+            ready: !!normal.gBrowserInit?.delayedStartupFinished,
+            guard: !!normal.__floorpWheelGuard, defaultMode: normal.__floorpWheelGuard?.mode === 3,
+            desired: status?.desiredEnabled, blocked: status?.blocked,
+          }));
+        });
       await wait("private wheel remains built in", () => privateWindow.gBrowserInit?.delayedStartupFinished &&
         privateWindow.__floorpWheelGuard?.mode === 3);
       const registry = ChromeUtils.importESModule(root + "TabStripWheelGuard.sys.mjs");

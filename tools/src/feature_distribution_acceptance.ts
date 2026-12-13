@@ -145,6 +145,20 @@ const chromeHelpers = `
       const nodes = win.document.querySelectorAll("#appMenu-floorp-hub-button");
       return nodes.length === 1 && !nodes[0].disabled &&
         nodes[0].getAttribute("data-floorp-feature-host-fallback") === expectedFallback && nodes[0];
+    }).catch(error => {
+      // Distinguish the adapter, owner, child and UI without exporting the
+      // journal, window identity or menu content from the test profile.
+      const { getSharedAppMenuRegistry } = ChromeUtils.importESModule(root + "AppMenuRegistry.sys.mjs");
+      const nodes = win.document.querySelectorAll("#appMenu-floorp-hub-button");
+      const status = state.hosts["hub-panel-menu"]?.diagnostics();
+      const childCount = ChromeUtils.getAllDOMProcesses().filter(proc =>
+        proc.canSend && proc.remoteType?.startsWith("webIsolated=https://fh-menu-")).length;
+      throw new Error(error.message + " " + JSON.stringify({
+        registry: getSharedAppMenuRegistry().diagnosticsForTests,
+        desired: status?.desiredEnabled, blocked: status?.blocked, childCount,
+        open: menu.state === "open", items: nodes.length, disabled: !!nodes[0]?.disabled,
+        fallback: !!nodes[0]?.hasAttribute("data-floorp-feature-host-fallback"),
+      }));
     });
     const previous = g.selectedTab;
     const existing = new Set(g.tabs);
