@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: MPL-2.0
+
+import { assert, assertEquals, assertThrows } from "@std/assert";
+import { setImmediate } from "node:timers/promises";
+import { createRoot } from "solid-js";
+
+// Run the real session adapter and ordering helpers, with an isolated
+// synthetic chrome window and no access to a profile.
+const file = new URL(
+  "../../browser-features/chrome/common/split-view/patches/session-restore.ts",
+  import.meta.url,
+);
+const types = new URL("../data/types.ts", file);
+const config = "data:application/typescript," + encodeURIComponent(`
+  import { DEFAULT_CONFIG, DEFAULT_PANE_SIZES } from "${types}";
+  export const splitViewConfig = () => DEFAULT_CONFIG;
+  export const splitViewPaneSizes = () => DEFAULT_PANE_SIZES;
+`);
+const source = (await Deno.readTextFile(file))
+  .replace('"solid-js"', JSON.stringify(import.meta.resolve("solid-js")))
+  .replace('"../data/config.js"', JSON.stringify(config))
+  .replace(
+    /"(\.\.\/[^"]+)\.js"/g,
+    (_, path) => JSON.stringify(new URL(path + ".ts", file)),
+  );
+
+const activate = "TabSplitViewActivate";
+const deactivate = "TabSplitViewDeactivate";
+const restoredTopic = "sessionstore-windows-restored";
+
+async function fixture(fault?: string) {
+  const session = await import(
+    "data:application/typescript," + encodeURIComponent(source) + "#" +
+      crypto.randomUUID()
+  );
+  const listeners = new Map<string, Set<(event: Event) => void>>();
+  const observers = new Set<{ observe(): void }>();
+  const writes: string[] = [];
+  const persistence: string[] = [];
+  const groups: unknown[] = [];
+  const logger = { debug() {}, warn() {}, error() {} };
+  const fail = (step: string) => {
+    if (fault === step) {
+      fault = undefined;
+      throw new Error("injected " + step);
+    }
+  };
+  const events = {
+    addEventListener(type: string, callback: (event: Event) => void) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)!.add(callback);
+      fail("add " + type);
+    },
+    removeEventListener(type: string, callback: (event: Event) => void) {
+      fail("retain " + type);
+      listeners.get(type)?.delete(callback);
+      fail("remove " + type);
+    },
+  };
+  const tabs = [0, 1].map((index) => ({
+    index,
+    linkedPanel: "panel-" + index,
+    linkedBrowser: {},
+    getAttribute: () => null,
+    hasAttribute: () => false,
+    setAttribute: (k: string) => writes.push("attr " + k),
+    removeAttribute: (k: string) => writes.push("remove " + k),
+  }));
+  const browser = {
+    tabs,
+    tabContainer: events,
+    addTabSplitView(group: typeof tabs) {
+      groups.push(group);
+    },
+  };
+  const before = new Map<string, PropertyDescriptor | undefined>();
+  const mock = (key: string, value: unknown) => {
+    if (!before.has(key)) {
+      before.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    }
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  };
+  mock("closed", false);
+  mock("gBrowser", browser);
+  mock("addEventListener", events.addEventListener);
+  mock("removeEventListener", events.removeEventListener);
+  mock("Services", {
+    obs: {
+      addObserver(observer: { observe(): void }, topic: string) {
+        assertEquals(topic, restoredTopic);
+        observers.add(observer);
+        fail("add observer");
+      },
+      removeObserver(observer: { observe(): void }, topic: string) {
+        assertEquals(topic, restoredTopic);
+        observers.delete(observer);
+        fail("remove observer");
+      },
+    },
+    prefs: {
+      getBoolPref: () => true,
+      PREF_INVALID: 0,
+      getPrefType: () => 0,
+      getStringPref: () => "{}",
+      setStringPref: () => writes.push("pref"),
+    },
+  });
+  const roots: Array<() => void> = [];
+  function prepare(fallback = false) {
+    const initialized = Promise.withResolvers<void>();
+    const restored = Promise.withResolvers<void>();
+    const delayed = Promise.withResolvers<void>();
+    const store = {
+      promiseInitialized: initialized.promise,
+      promiseAllWindowsRestored: fallback ? undefined : restored.promise,
+      persistTabAttribute: (name: string) => persistence.push(name),
+      getCustomTabValue(tab: typeof tabs[number], name: string) {
+        fail("read");
+        fail("read " + tab.index);
+        if (name === "floorp.splitViewPaneIndex") fail("pane");
+        return name === "floorp.splitViewGroupId"
+          ? "original"
+          : String(tab.index);
+      },
+      setCustomTabValue: () => writes.push("set"),
+      deleteCustomTabValue: () => writes.push("delete"),
+    };
+    mock("SessionStore", store);
+    mock("delayedStartupPromise", delayed.promise);
+    return {
+      initialized,
+      restored,
+      start() {
+        return createRoot((dispose) => {
+          roots.push(dispose);
+          session.initSessionRestore(logger);
+          return dispose;
+        });
+      },
+      async ready() {
+        initialized.resolve();
+        delayed.resolve();
+        restored.resolve();
+        await setImmediate();
+      },
+    };
+  }
+  const event = new CustomEvent(activate, { detail: { tabs } });
+  return {
+    prepare,
+    inject: (step: string) => fault = step,
+    mock,
+    groups,
+    persistence,
+    writes,
+    observers,
+    event,
+    marker: () =>
+      session.applySplitViewSessionMarkersForTabs(logger, tabs, "test"),
+    callback(name: string) {
+      const callbacks = [...(listeners.get(name) ?? [])];
+      assertEquals(callbacks.length, 1, name);
+      return callbacks[0];
+    },
+    retained() {
+      return [...listeners].filter(([, callbacks]) => callbacks.size)
+        .map(([name]) => name);
+    },
+    detached() {
+      for (const [type, registered] of listeners) {
+        assertEquals(registered.size, 0, type);
+      }
+      assertEquals(observers.size, 0);
+    },
+    [Symbol.dispose]() {
+      try {
+        for (const dispose of roots) dispose();
+      } finally {
+        for (const [key, descriptor] of before) {
+          if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+          else Reflect.deleteProperty(globalThis, key);
+        }
+      }
+    },
+  };
+}
+
+for (const step of [activate, deactivate, "observer"]) {
+  Deno.test("Split View reverses partial registration at " + step, async () => {
+    using t = await fixture("add " + step);
+    const s = t.prepare(true);
+    assertThrows(s.start, Error, "injected");
+    await s.ready();
+    assertEquals(t.persistence, []);
+    assertEquals(t.groups, []);
+    t.detached();
+  });
+  Deno.test(
+    "Split View keeps detaching after one failure at " + step,
+    async () => {
+      using t = await fixture("remove " + step);
+      const s = t.prepare(true);
+      const dispose = s.start();
+      dispose();
+      await s.ready();
+      assertEquals(t.persistence, []);
+      t.detached();
+    },
+  );
+}
+
+Deno.test("Split View retired callbacks cannot affect a new generation on the same browser", async () => {
+  using t = await fixture();
+  const old = t.prepare();
+  const dispose = old.start();
+  const enable = t.callback(activate);
+  const disable = t.callback(deactivate);
+  const next = t.prepare();
+  next.start();
+  await next.ready();
+  await old.ready();
+  assertEquals(t.groups.length, 1);
+  assertEquals(t.persistence.length, 2);
+  enable(t.event);
+  disable(t.event);
+  assertEquals(t.writes, []);
+  dispose();
+  t.callback(activate)(t.event);
+  assertEquals(t.writes.filter((k) => k === "set").length, 4);
+});
+
+Deno.test("Split View observer is single use and cannot run after disposal", async () => {
+  using t = await fixture();
+  const s = t.prepare(true);
+  const dispose = s.start();
+  const [observer] = t.observers;
+  observer.observe();
+  observer.observe();
+  await s.ready();
+  assertEquals(t.groups.length, 1);
+  assertEquals(t.observers.size, 0);
+  dispose();
+  observer.observe();
+  await setImmediate();
+  assertEquals(t.groups.length, 1);
+  t.detached();
+});
+
+Deno.test("Split View retires the owner if the observer cannot unregister during delivery", async () => {
+  using t = await fixture("remove observer");
+  const s = t.prepare(true);
+  s.start();
+  const [observer] = t.observers;
+  observer.observe();
+  await s.ready();
+  t.marker();
+  assertEquals(t.writes, []);
+  assertEquals(t.groups, []);
+  t.detached();
+});
+
+Deno.test("Split View leaves a retained native callback inert across owner replacement", async () => {
+  using t = await fixture("retain " + deactivate);
+  const s = t.prepare();
+  const dispose = s.start();
+  await s.ready();
+  dispose();
+  assertEquals(t.retained(), [deactivate]);
+  const stale = t.callback(deactivate);
+  s.start();
+  await s.ready();
+  stale(t.event);
+  assertEquals(t.writes, []);
+  t.marker();
+  assert(t.writes.includes("set"));
+});
+
+Deno.test("Split View old cleanup cannot clear markers for a reinitialized browser", async () => {
+  using t = await fixture();
+  const s = t.prepare();
+  const old = s.start();
+  await s.ready();
+  const stale = t.callback(deactivate);
+  const current = s.start();
+  await s.ready();
+  stale(t.event);
+  assertEquals(t.writes, []);
+  old();
+  t.marker();
+  assertEquals(t.writes.filter((k) => k === "set").length, 4);
+  current();
+  t.detached();
+});
+
+for (const fault of ["closed", "read 1"]) {
+  Deno.test("Split View marker path revalidates " + fault, async () => {
+    using t = await fixture();
+    const s = t.prepare();
+    s.start();
+    await s.ready();
+    const disable = t.callback(deactivate);
+    if (fault === "closed") t.mock("closed", true);
+    else t.inject(fault);
+    t.marker();
+    disable(t.event);
+    assertEquals(t.writes, []);
+    t.detached();
+  });
+}
+
+for (
+  const cause of [
+    "unload",
+    "closed",
+    "replaced",
+    "initialized",
+    "restored",
+    "read",
+    "pane",
+  ]
+) {
+  Deno.test(
+    "Split View abandons stale or unavailable startup on " + cause,
+    async () => {
+      using t = await fixture(cause);
+      const s = t.prepare();
+      s.start();
+      const enable = t.callback(activate);
+      if (cause === "unload") t.callback("unload")(t.event);
+      if (cause === "closed") t.mock("closed", true);
+      if (cause === "replaced") t.mock("gBrowser", {});
+      if (cause === "initialized") {
+        s.initialized.reject(new Error("unavailable"));
+      }
+      if (cause === "restored") s.restored.reject(new Error("unavailable"));
+      await s.ready();
+      enable(t.event);
+      t.marker();
+      assertEquals(t.writes, []);
+      assertEquals(t.groups, []);
+      if (
+        ["unload", "closed", "replaced", "initialized"].includes(cause)
+      ) assertEquals(t.persistence, []);
+      t.detached();
+    },
+  );
+}

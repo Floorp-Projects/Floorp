@@ -77,22 +77,18 @@ export function getSplitViewGroupIdForTab(
   tab: SplitViewTab,
   ss: SessionStoreWin | null = getSessionStore(),
 ): string | null {
+  try {
+    return readGroupId(tab, ss);
+  } catch {
+    // Display can fall back. A restore or marker write cannot.
+    return null;
+  }
+}
+
+function readGroupId(tab: SplitViewTab, ss: SessionStoreWin | null) {
   const el = tabEl(tab);
-  const fromAttr = el.getAttribute(SPLIT_VIEW_GROUP_ATTRIBUTE);
-  if (fromAttr) {
-    return fromAttr;
-  }
-  if (ss && typeof ss.getCustomTabValue === "function") {
-    try {
-      const v = ss.getCustomTabValue(el, SPLIT_VIEW_GROUP_SESSION_KEY);
-      if (v) {
-        return v;
-      }
-    } catch {
-      // ignore
-    }
-  }
-  return null;
+  return el.getAttribute(SPLIT_VIEW_GROUP_ATTRIBUTE) ||
+    ss?.getCustomTabValue?.(el, SPLIT_VIEW_GROUP_SESSION_KEY) || null;
 }
 
 function setSplitViewGroupOnTab(
@@ -124,16 +120,12 @@ function getPaneIndexForTab(
     }
   }
   if (ss && typeof ss.getCustomTabValue === "function") {
-    try {
-      const v = ss.getCustomTabValue(el, SPLIT_VIEW_PANE_INDEX_SESSION_KEY);
-      if (v !== undefined && v !== null && String(v) !== "") {
-        const n = Number.parseInt(String(v), 10);
-        if (!Number.isNaN(n)) {
-          return n;
-        }
+    const v = ss.getCustomTabValue(el, SPLIT_VIEW_PANE_INDEX_SESSION_KEY);
+    if (v !== undefined && v !== null && String(v) !== "") {
+      const n = Number.parseInt(String(v), 10);
+      if (!Number.isNaN(n)) {
+        return n;
       }
-    } catch {
-      // ignore
     }
   }
   return null;
@@ -369,7 +361,7 @@ export function persistPaneSizesForPanelIds(
 // Gecko can activate a native wrapper while SessionStore is still copying
 // extData onto its tabs. At that point missing markers are not evidence of a
 // new group. Gate both the patched panel setter and activation events.
-let restoredBrowser: ReturnType<typeof getGBrowser> = null;
+let activeRestore: { ready(): boolean; dispose(): void } | undefined;
 
 type TabSplitViewActivateDetail = { tabs?: SplitViewTab[] };
 
@@ -383,30 +375,37 @@ export function applySplitViewSessionMarkersForTabs(
   tabs: SplitViewTab[],
   source: string,
 ): void {
-  if (!restoredBrowser || restoredBrowser !== getGBrowser()) return;
+  const owner = activeRestore;
+  if (!owner?.ready()) return;
   if (!Array.isArray(tabs) || tabs.length < 2) {
     return;
   }
 
-  const ss = getSessionStore();
   let groupId: string | null = null;
-  for (const tab of tabs) {
-    const existing = getSplitViewGroupIdForTab(tab, ss);
-    if (existing) {
-      groupId = existing;
-      break;
+  const ss = getSessionStore();
+  try {
+    // A read failure on any member must not be treated as an empty group.
+    for (const tab of tabs) {
+      const existing = readGroupId(tab, ss);
+      if (!groupId) groupId = existing;
     }
+  } catch {
+    owner.dispose();
+    logger.error("[session-restore] Cannot read group markers");
+    return;
   }
   if (!groupId) {
     groupId = newGroupId();
   }
 
   for (let i = 0; i < tabs.length; i++) {
+    if (!owner.ready()) return;
     const tab = tabs[i]!;
     setSplitViewGroupOnTab(tab, groupId, ss);
     setPaneIndexOnTab(tab, i, ss);
   }
 
+  if (!owner.ready()) return;
   const layout = getPersistedGroupLayout(groupId) ?? splitViewConfig().layout;
   setPersistedGroupLayout(groupId, layout);
   const paneSizes = getPersistedGroupPaneSizes(groupId) ?? splitViewPaneSizes();
@@ -436,7 +435,7 @@ function onTabSplitViewDeactivate(e: Event): void {
   const tabs =
     ((e as CustomEvent).detail as TabSplitViewActivateDetail | undefined)?.tabs;
   const browser = getGBrowser();
-  if (!browser || browser !== restoredBrowser || !Array.isArray(tabs)) return;
+  if (!browser || !Array.isArray(tabs)) return;
   const ss = getSessionStore();
   for (const tab of tabs) {
     if (!tab.splitview && browser.tabs.includes(tab)) {
@@ -445,7 +444,10 @@ function onTabSplitViewDeactivate(e: Event): void {
   }
 }
 
-function restoreSplitViewFromSession(logger: ConsoleInstance): void {
+function restoreSplitViewFromSession(
+  logger: ConsoleInstance,
+  current: () => boolean,
+): void {
   const gBrowser = getGBrowser();
   if (!gBrowser?.tabs) {
     logger.debug("[session-restore:restore] skip: no gBrowser.tabs");
@@ -481,7 +483,7 @@ function restoreSplitViewFromSession(logger: ConsoleInstance): void {
   const groupsToRestore = collectRestorableSplitGroups(
     allTabs,
     allTabs.length,
-    (tab) => getSplitViewGroupIdForTab(tab, ss),
+    (tab) => readGroupId(tab, ss),
     (tabs, tabsInStripOrder) =>
       orderSplitGroupTabsForRestore(
         tabs,
@@ -507,6 +509,7 @@ function restoreSplitViewFromSession(logger: ConsoleInstance): void {
         isEligibleRestoreTab(tab) && allTabs[start + i] === tab
       )
     ) continue;
+    if (!current()) return;
     try {
       // Gecko allocates a numeric splitViewId. Floorp's string group id stays
       // in SessionStore and must survive a refused or failed creation.
@@ -520,6 +523,8 @@ function restoreSplitViewFromSession(logger: ConsoleInstance): void {
 }
 
 export function initSessionRestore(logger: ConsoleInstance): void {
+  activeRestore?.dispose();
+  if (globalThis.closed) return;
   const browser = getGBrowser();
   const tabContainer = browser?.tabContainer;
   if (!tabContainer) {
@@ -535,65 +540,102 @@ export function initSessionRestore(logger: ConsoleInstance): void {
     logger.warn("[session-restore] Missing startup prerequisites");
     return;
   }
-  let disposed = false;
-  const initialized = Promise.all([
-    ss.promiseInitialized,
-    delayedStartupPromise,
-  ]);
-  void initialized.then(() => {
-    if (!disposed) initSessionStoreSplitPersistence(ss, logger);
-  }).catch(() =>
-    logger.error("[session-restore] SessionStore initialization failed")
-  );
-
-  const onActivate = (e: Event): void => {
-    onTabSplitViewActivate(logger, e);
-  };
-  const onDeactivate = (e: Event): void => {
-    onTabSplitViewDeactivate(e);
-  };
-
-  tabContainer.addEventListener("TabSplitViewActivate", onActivate);
-  tabContainer.addEventListener("TabSplitViewDeactivate", onDeactivate);
-
-  // The promise is authoritative when available. An observer must not race
-  // a failed restore or reactivate a window after its owner has been disposed.
-  const restored = ss.promiseAllWindowsRestored;
-  const restore = () => {
-    if (disposed || globalThis.closed || browser !== getGBrowser()) return;
-    restoredBrowser = browser;
-    restoreSplitViewFromSession(logger);
-  };
-  const observer = {
-    observe() {
-      Services.obs.removeObserver(observer, SESSION_WINDOWS_RESTORED_TOPIC);
-      observing = false;
-      void initialized.then(restore).catch(() =>
-        logger.error("[session-restore] SessionStore unavailable")
-      );
-    },
-  };
-  let observing = false;
-  if (restored) {
-    void Promise.all([initialized, restored]).then(restore).catch(() =>
-      logger.error("[session-restore] Session restore failed")
-    );
-  } else {
-    Services.obs.addObserver(observer, SESSION_WINDOWS_RESTORED_TOPIC);
-    observing = true;
-  }
-
-  onCleanup(() => {
-    disposed = true;
-    if (restoredBrowser === browser) restoredBrowser = null;
-    tabContainer.removeEventListener("TabSplitViewActivate", onActivate);
-    tabContainer.removeEventListener("TabSplitViewDeactivate", onDeactivate);
-    if (observing) {
-      Services.obs.removeObserver(observer, SESSION_WINDOWS_RESTORED_TOPIC);
+  // The same browser can be initialized twice (including during HMR).
+  // Nothing from an earlier owner may clear the new owner's readiness.
+  let ready = false;
+  const detach: Array<() => void> = [];
+  const owner = { ready: () => current() && ready, dispose };
+  function current(): boolean {
+    if (activeRestore !== owner) return false;
+    try {
+      if (
+        !globalThis.closed && getGBrowser() === browser &&
+        browser?.tabContainer === tabContainer && getSessionStore() === ss
+      ) return true;
+    } catch {
+      // The window may already be unavailable.
     }
-  });
+    dispose();
+    return false;
+  }
+  function dispose() {
+    if (activeRestore !== owner) return;
+    activeRestore = undefined;
+    for (const remove of detach.splice(0)) {
+      try {
+        remove();
+      } catch {
+        // A retained native callback is inert after retirement.
+        logger.warn("[session-restore] Cannot detach listener");
+      }
+    }
+  }
+  function failed() {
+    if (activeRestore !== owner) return;
+    dispose();
+    logger.error("[session-restore] Session restore failed");
+  }
+  const onActivate = (e: Event) => {
+    if (owner.ready()) onTabSplitViewActivate(logger, e);
+  };
+  const onDeactivate = (e: Event) => {
+    if (owner.ready()) onTabSplitViewDeactivate(e);
+  };
 
-  logger.debug(
-    "[session-restore] listeners attached (TabSplitView + sessionstore-windows-restored)",
-  );
+  activeRestore = owner;
+  onCleanup(dispose);
+  try {
+    detach.push(() => globalThis.removeEventListener("unload", dispose));
+    globalThis.addEventListener("unload", dispose);
+    detach.push(() =>
+      tabContainer.removeEventListener("TabSplitViewActivate", onActivate)
+    );
+    tabContainer.addEventListener("TabSplitViewActivate", onActivate);
+    detach.push(() =>
+      tabContainer.removeEventListener("TabSplitViewDeactivate", onDeactivate)
+    );
+    tabContainer.addEventListener("TabSplitViewDeactivate", onDeactivate);
+
+    // Prefer the sticky promise. Older builds may only provide the observer.
+    let restored = ss.promiseAllWindowsRestored;
+    if (!restored) {
+      const fallback = Promise.withResolvers<void>();
+      restored = fallback.promise;
+      let observing = true;
+      const remove = () => {
+        if (!observing) return;
+        observing = false;
+        Services.obs.removeObserver(observer, SESSION_WINDOWS_RESTORED_TOPIC);
+      };
+      const observer = {
+        observe() {
+          if (!observing || !current()) return;
+          try {
+            remove();
+            fallback.resolve();
+          } catch {
+            failed();
+          }
+        },
+      };
+      detach.push(remove);
+      Services.obs.addObserver(observer, SESSION_WINDOWS_RESTORED_TOPIC);
+    }
+
+    // Schedule work only once all registrations have succeeded.
+    const initialized = Promise.all([
+      ss.promiseInitialized,
+      delayedStartupPromise,
+    ]).then(() => {
+      if (current()) initSessionStoreSplitPersistence(ss, logger);
+    });
+    void Promise.all([initialized, restored]).then(() => {
+      if (!current()) return;
+      ready = true;
+      restoreSplitViewFromSession(logger, current);
+    }).catch(failed);
+  } catch (error) {
+    dispose();
+    throw error;
+  }
 }
