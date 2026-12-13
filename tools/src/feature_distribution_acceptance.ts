@@ -275,13 +275,46 @@ async function checkWindowPolicyBuildGates(
       open: () => M0FeatureHost.openBackButtonVisibility(),
       denial: "back button visibility requires dev/test opt-in",
     }];
+    if (production) {
+      for (const [name,key,pref,prefix] of [
+        ["ForwardButtonVisibility","FORWARD_BUTTON_VISIBILITY","forward_button_visibility","forward"],
+        ["MultirowNewtabPlacement","MULTIROW_NEWTAB","multirow_newtab","multirow"],
+        ["TabStripWheelGuard","TAB_STRIP_WHEEL_GUARD","tab_strip_wheel_guard","wheel"],
+      ]) {
+        const api = ChromeUtils.importESModule(root+name+".sys.mjs");
+        const item = api[key+"_DEFINITION"];
+        check(prefs.getBoolPref("nora.dev."+pref+"_feature") &&
+          prefs.getBoolPref("nora.dev."+pref+"_process"),name+" opt-ins set");
+        policies.push({
+          id:item.featureId, digest:item.fixtures.v1.digest,
+          isolated:new RegExp("^webIsolated=https://fh-"+prefix+"-"),
+          observe:api["observe"+name], hosted:api["usesHosted"+name],
+          open:()=>M0FeatureHost["open"+name](),
+          denial:item.featureId.replaceAll("-"," ")+" requires dev/test opt-in",
+        });
+      }
+      const menu = ChromeUtils.importESModule(root+"HubPanelMenuFixtures.sys.mjs").HUB_PANEL_MENU_DEFINITION;
+      const bootstrap = ChromeUtils.importESModule(root+"HubPanelMenuBootstrap.sys.mjs");
+      check(prefs.getBoolPref("nora.dev.hub_menu_feature") &&
+        prefs.getBoolPref("nora.dev.hub_menu_manual_host") &&
+        prefs.getBoolPref("nora.dev.hub_panel_menu_process"),"all signed menu opt-ins set");
+      policies.push({
+        id:menu.featureId, digest:menu.fixtures["hub-menu-v1"].digest, version:"hub-menu-v1",
+        isolated:/^webIsolated=https:\/\/fh-menu-/,
+        hosted:bootstrap.usesExperimentalHubPanelMenu,
+        open:()=>M0FeatureHost.openHubPanelMenu(true),
+        denial:"M0 host is dev/test opt-in only",
+      });
+    }
     const status = policy => featureRecovery.snapshot().find(row=>row.id===policy.id)?.status;
     await wait("built-in startup settled",()=>policies.every(status) &&
       !featureRecovery.snapshot().some(row=>row.status==="starting"));
     const isolated = proc => policies.some(policy=>policy.isolated.test(proc.remoteType));
     const children = () => ChromeUtils.getAllDOMProcesses().filter(isolated);
     let launches=0, callbacks=0, publications=0;
-    const releases = policies.map(policy=>policy.observe(win, value=>{
+    const placements = policies.filter(p=>p.id!=="hub-panel-menu");
+    check(placements.length===(production ? 5 : 2),"every placement has an observer");
+    const releases = placements.map(policy=>policy.observe(win, value=>{
       policy.value = value;
       if (value!==null) publications++;
     }));
@@ -307,7 +340,8 @@ async function checkWindowPolicyBuildGates(
     try {
       if (production) {
         for (const policy of policies) {
-          check(status(policy)==="disabled" && !policy.hosted(win) && policy.value===null &&
+          check(status(policy)==="disabled" && !policy.hosted(win) &&
+            (policy.observe ? policy.value===null : !win.document.querySelector("[data-floorp-feature-host-fallback]")) &&
             !Components.utils.isESModuleLoaded(adapter) && m0PayloadEvaluationsForTests()===0,
             "production did not import or evaluate the opted-in "+policy.id+" process");
         }
@@ -324,7 +358,15 @@ async function checkWindowPolicyBuildGates(
         await featureRecovery.disable(policies[1].id);
         await wait("dev Back child exited",()=>!previous.canSend && !children().length);
       }
-      check(policies.every(p=>p.value===null) && !children().length,"no active policy before denial checks");
+      const unpublished = () => {
+        if (!placements.every(p=>p.value===null)) return false;
+        if (!production) return true;
+        const { getSharedAppMenuRegistry } = ChromeUtils.importESModule(root+"AppMenuRegistry.sys.mjs");
+        const r = getSharedAppMenuRegistry().diagnosticsForTests;
+        return !r.staged && !r.enabled && !r.published && !r.connections &&
+          !r.pendingAcknowledgements && !policies.find(p=>p.id==="hub-panel-menu").hosted(win);
+      };
+      check(unpublished() && !children().length,"no active policy before denial checks");
       const before = m0PayloadEvaluationsForTests();
       const published = publications;
       const { WindowPolicyProcess } = ChromeUtils.importESModule(adapter);
@@ -336,7 +378,7 @@ async function checkWindowPolicyBuildGates(
           catch (error) { normalError=error.message; }
           check(normalError===(production ? policy.denial : "M0 host is dev/test opt-in only"),
             "built-in "+policy.id+" gate for "+value+" got "+normalError);
-          const direct = new WindowPolicyProcess(policy.id,"v1",policy.digest,()=>callbacks++);
+          const direct = new WindowPolicyProcess(policy.id,policy.version ?? "v1",policy.digest,()=>callbacks++);
           try {
             await direct.activate(JSON.stringify({epoch:"qa",generation:1}),()=>{
               callbacks++;
@@ -346,9 +388,25 @@ async function checkWindowPolicyBuildGates(
           finally { await direct.deactivate(); }
           check(directError===(production ? "Window policy process unavailable in this build" : "invalid window policy generation"),
             "direct "+policy.id+" gate for "+value+" got "+directError);
-          check(!launches && !callbacks && !children().length && policies.every(p=>p.value===null) &&
+          check(!launches && !callbacks && !children().length && unpublished() &&
             publications===published && m0PayloadEvaluationsForTests()===before,
             "denied "+policy.id+" produced no process, evaluation or publication for "+value);
+        }
+        if (production) {
+          const { m0IsolatedPolicyForTests } = ChromeUtils.importESModule(root+"FeatureHost.sys.mjs");
+          check(policies.length===6 && policies.every(p=>m0IsolatedPolicyForTests(p.id)===null),
+            "production refuses all isolated catalog pins for "+value);
+          const { admitWorkspaceTabs } = ChromeUtils.importESModule(root+"WorkspaceTabSession.sys.mjs");
+          const { configureTabVisibilityForTests } = ChromeUtils.importESModule(root+"TabSession.sys.mjs");
+          check(prefs.getBoolPref("nora.dev.workspace_tab_session") &&
+            prefs.getBoolPref("floorp.workspaces.enabled"),"workspace trial switches set");
+          let session, assignment;
+          try { await admitWorkspaceTabs(win,new win.AbortController().signal); }
+          catch (error) { session=error.message; }
+          try { configureTabVisibilityForTests(win,["workspaces"],"workspaces",0); }
+          catch (error) { assignment=error.message; }
+          check(session==="Workspaces tab session unavailable" && assignment==="UNAVAILABLE",
+            "production refuses Workspaces admission and assignment for "+value);
         }
       }
       if (production) {
@@ -367,7 +425,7 @@ async function checkWindowPolicyBuildGates(
   );
   console.log(
     production
-      ? "PASS production modules denied automatic, normal and direct isolated Findbar and Back activation across runtime settings"
+      ? "PASS production denied all six automatic, normal and direct isolated policies and trial Workspaces visibility across runtime settings"
       : "PASS Findbar and Back ran in separate dev processes and denied normal and direct activation in production runtime mode",
   );
 }
@@ -762,6 +820,18 @@ async function main(): Promise<void> {
       "nora.dev.findbar_placement_process=true",
       "--pref",
       "nora.dev.back_button_visibility_process=true",
+      ...(productionModules
+        ? [
+          "nora.dev.forward_button_visibility_feature",
+          "nora.dev.forward_button_visibility_process",
+          "nora.dev.multirow_newtab_feature",
+          "nora.dev.multirow_newtab_process",
+          "nora.dev.tab_strip_wheel_guard_process",
+          "nora.dev.hub_panel_menu_process",
+          "nora.dev.workspace_tab_session",
+          "floorp.workspaces.enabled",
+        ].flatMap((name) => ["--pref", name + "=true"])
+        : []),
       "--pref",
       "dom.ipc.processPrelaunch.enabled=false",
     ]);
