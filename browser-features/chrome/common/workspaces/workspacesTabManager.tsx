@@ -65,12 +65,19 @@ export class WorkspacesTabManager {
 
   private active = false;
 
+  // Explicit reset can repair invalid preferences, but it must still come
+  // from the live controller for this window.
+  public hasCurrentWindow(): boolean {
+    return this.active && !globalThis.closed && enabled() &&
+      (!this.session || this.session.current);
+  }
+
   /** Unreadable settings leave a stale in-memory map. It cannot own visibility. */
   public ownsTabVisibility(tab?: XULElement): boolean {
-    const ready = this.active && !globalThis.closed && enabled() &&
+    const ready = this.hasCurrentWindow() &&
       workspaceDataReady() && workspaceConfigReady() &&
       workspacesDataStore.data.size !== 0;
-    return ready && (!this.session || this.session.current) &&
+    return ready &&
       (!tab?.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) ||
         this.getWorkspaceIdFromAttribute(tab) !== null);
   }

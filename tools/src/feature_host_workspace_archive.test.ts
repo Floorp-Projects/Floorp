@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertThrows } from "@std/assert";
 import { ExplicitTabUserContextOperations } from "../../browser-features/chrome/common/workspaces/utils/explicit-tab-user-context.ts";
 
 // Run the actual archive, snapshot and tab-removal methods in the same
@@ -29,6 +29,8 @@ export function create(input) {
   const WORKSPACE_LAST_SHOW_ID = "floorpWorkspaceLastShowId";
   const workspaceConfigReady = () => true, workspaceDataReady = () => true;
   const zWorkspaceID = {decode: right => ({right})}, isRight = () => true;
+  const applyWorkspaceModalResult = (latest, result) => ({ ...latest, ...result });
+  const i18next = { t: () => "New workspace" };
   const applyWorkspaceSnapshotMetadata = (workspace) => workspace;
   ${sources.join("\n")}
   return {WorkspacesService, WorkspacesTabManager};
@@ -89,6 +91,7 @@ function fixture() {
   const api = {
     active: true,
     enumerationFailed: false,
+    dataWrites: 0,
     navigation: "normal",
     hook: (_name: string) => {},
     archive: {
@@ -219,6 +222,7 @@ function fixture() {
       update: (list: string[]) => string[],
     ) => {
       if (key === "order") store.order = update(store.order);
+      else if (key === "data") api.dataWrites++;
     },
   });
   const manager = {
@@ -239,6 +243,7 @@ function fixture() {
     Object.create(WorkspacesTabManager.prototype),
     {
       ownsTabVisibility: () => api.active,
+      hasCurrentWindow: () => api.active,
       dataManagerCtx: manager,
       updateTabsVisibility: () => {},
     },
@@ -802,4 +807,88 @@ Deno.test("normal workspace operations never inspect the Private window's tabs",
   siblings.push(pb);
   assertEquals(await service.archiveWorkspace(id), "archive");
   assert(!queried);
+});
+
+Deno.test("a completed workspace dialog from a retired controller cannot start a write", async () => {
+  for (const stop of ["entry", "dispose", "lease", "none"]) {
+    const { api, service, lifetime, events } = fixture();
+    const answer = Promise.withResolvers<{ name: string }>();
+    service.modalCtx = {
+      showWorkspacesModal: () => {
+        events.push("open");
+        return answer.promise;
+      },
+    };
+    if (stop === "entry") lifetime.abort();
+    const edit = service.manageWorkspaceFromDialog(id);
+    if (stop === "dispose") lifetime.abort();
+    if (stop === "lease") api.active = false;
+    answer.resolve({ name: "Edited" });
+    await edit;
+    assertEquals(events, stop === "entry" ? [] : ["open"]);
+    assertEquals(api.dataWrites, stop === "none" ? 1 : 0);
+  }
+});
+
+Deno.test("stale workspace menu actions cannot corrupt the first entry or reorder after stop", () => {
+  for (
+    const method of [
+      "reorderWorkspaceUp",
+      "reorderWorkspaceDown",
+      "reorderWorkspaceTo",
+    ]
+  ) {
+    const { service, store, lifetime } = fixture();
+    const target = method === "reorderWorkspaceUp" ? other : id;
+    service[method]("deleted", 1);
+    assertEquals(store.order, [id, other]);
+    service[method](target, 1);
+    assertEquals(store.order, [other, id]);
+    lifetime.abort();
+    service[method](target === other ? id : other, 1);
+    assertEquals(store.order, [other, id]);
+  }
+});
+
+Deno.test("retired workspace commands cannot clear the store or create new records", () => {
+  for (const stop of ["dispose", "lease"]) {
+    for (
+      const action of [
+        "createNoNameWorkspace",
+        "createWorkspace",
+        "resetWorkspaces",
+      ]
+    ) {
+      const { service, api, lifetime, events, store } = fixture();
+      if (stop === "lease") api.active = false;
+      else lifetime.abort();
+      assertThrows(
+        () => service[action]("new"),
+        Error,
+        "Workspaces unavailable",
+      );
+      assertEquals(events, []);
+      assertEquals(api.dataWrites, 0);
+      assertEquals(store.order, [id, other]);
+    }
+  }
+});
+
+Deno.test("a record-created observer can retire this window before order and metadata writes", async () => {
+  for (const restore of [true, false]) {
+    const { service, lifetime, api, store, events } = fixture();
+    api.hook = (event) => {
+      if (event === "create") lifetime.abort();
+    };
+    if (restore) {
+      assertEquals(await service.restoreArchivedWorkspace("archive"), null);
+    } else {assertThrows(
+        () => service.createNoNameWorkspace(),
+        Error,
+        "Workspaces unavailable",
+      );}
+    assertEquals(events, ["create"]);
+    assertEquals(store.order, [id, other]);
+    assertEquals(api.dataWrites, 0);
+  }
 });

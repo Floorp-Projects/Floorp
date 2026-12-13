@@ -185,8 +185,12 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
         // Existing associations are evidence that this is not first run.
         throw new Error("Missing workspace records for restored tabs");
       }
-      const id = this.createWorkspaceRecord();
-      this.setDefaultWorkspace(id);
+      const id = this.createWorkspaceRecord(this.defaultWorkspaceName(), () => {
+        if (this.archiveLifetime.signal.aborted || globalThis.closed) {
+          throw new Error("Workspaces unavailable");
+        }
+      });
+      this.dataManagerCtx.setDefaultWorkspace(id);
       for (const tab of tabs) {
         if (
           tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) ===
@@ -251,10 +255,12 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     });
   }
   setCurrentWorkspaceID(id: TWorkspaceID): void {
+    if (!this.workspaceActive()) return;
     this.dataManagerCtx.setCurrentWorkspaceID(id);
     globalThis.dispatchEvent(new Event("floorp-workspace-container-ready"));
   }
   setDefaultWorkspace(id: TWorkspaceID): void {
+    if (!this.workspaceActive()) return;
     this.dataManagerCtx.setDefaultWorkspace(id);
   }
   isWorkspaceID(id: string): id is TWorkspaceID {
@@ -359,19 +365,27 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
    * @returns The new workspace id.
    */
   public createNoNameWorkspace(): TWorkspaceID {
-    const id = this.createWorkspaceRecord();
-    this.changeWorkspace(id);
-    return id;
+    return this.createWorkspace(this.defaultWorkspaceName());
   }
 
-  private createWorkspaceRecord(): TWorkspaceID {
+  private defaultWorkspaceName(): string {
     const count = this.getWorkspaceCount();
-    const workspaceName = i18next.t("workspaces.service.new-workspace", {
+    return i18next.t("workspaces.service.new-workspace", {
       count,
     } as Record<string, unknown>) as string;
+  }
 
-    const id = this.dataManagerCtx.createWorkspace(workspaceName);
+  // During first run the tab manager is not active yet. Explicit reset can
+  // also start with no valid records, but still has a live window owner.
+  private createWorkspaceRecord(
+    name: string,
+    requireCurrent: () => void,
+  ): TWorkspaceID {
+    requireCurrent();
+    const id = this.dataManagerCtx.createWorkspace(name);
+    requireCurrent();
     setWorkspacesDataStore("order", (prev) => [...prev, id]);
+    requireCurrent();
     return id;
   }
 
@@ -379,9 +393,9 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
    * @deprecated Use WorkspacesServices.createWorkspace instead.
    */
   createWorkspace(name: string): TWorkspaceID {
-    //This function is deprecated because WorkspacesService is wrapping this function
-    const id = this.dataManagerCtx.createWorkspace(name);
-    setWorkspacesDataStore("order", (prev) => [...prev, id]);
+    const id = this.createWorkspaceRecord(name, () => {
+      if (!this.workspaceActive()) throw new Error("Workspaces unavailable");
+    });
     this.changeWorkspace(id);
     return id;
   }
@@ -405,8 +419,10 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   }
 
   reorderWorkspaceUp(id: TWorkspaceID): void {
+    if (!this.workspaceActive()) return;
     setWorkspacesDataStore("order", (prev) => {
       const index = prev.indexOf(id);
+      if (index === -1) return prev;
       if (index > 0) {
         [prev[index - 1], prev[index]] = [prev[index], prev[index - 1]];
       }
@@ -415,8 +431,10 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   }
 
   reorderWorkspaceDown(id: TWorkspaceID): void {
+    if (!this.workspaceActive()) return;
     setWorkspacesDataStore("order", (prev) => {
       const index = prev.indexOf(id);
+      if (index === -1) return prev;
       if (index < prev.length - 1) {
         [prev[index], prev[index + 1]] = [prev[index + 1], prev[index]];
       }
@@ -432,6 +450,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
    * @param targetIndex The target index position (0-based).
    */
   reorderWorkspaceTo(id: TWorkspaceID, targetIndex: number): void {
+    if (!this.workspaceActive() || !Number.isSafeInteger(targetIndex)) return;
     setWorkspacesDataStore("order", (prev) => {
       const currentIndex = prev.indexOf(id);
       if (
@@ -456,10 +475,11 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
    * @param workspaceId If workspaceId is provided, the dialog will select the workspace for editing.
    */
   public async manageWorkspaceFromDialog(id?: TWorkspaceID) {
+    if (!this.workspaceActive()) return;
     const targetWorkspaceID = id ?? this.getSelectedWorkspaceID();
     if (!this.getRawWorkspace(targetWorkspaceID)) return;
     const result = await this.modalCtx.showWorkspacesModal(targetWorkspaceID);
-    if (result === null) return;
+    if (result === null || !this.workspaceActive()) return;
     let didApply = false;
     setWorkspacesDataStore("data", (prev) => {
       const temp = this.cloneWorkspaceMap(prev);
@@ -471,12 +491,13 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       didApply = true;
       return temp as unknown as TWorkspacesStoreData["data"];
     });
-    if (!didApply) return;
+    if (!didApply || !this.workspaceActive()) return;
     this.tabManagerCtx.updateTabsVisibility();
     return result;
   }
 
   public changeWorkspace(id: TWorkspaceID) {
+    if (!this.workspaceActive()) return;
     this.tabManagerCtx.changeWorkspace(id);
     if (
       !this.tabManagerCtx.ownsTabVisibility() || selectedWorkspaceID() !== id
@@ -559,7 +580,9 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     const restoredWorkspaceId = this.dataManagerCtx.createWorkspace(
       snapshot.workspace.name,
     );
+    if (!this.workspaceActive()) return null;
     setWorkspacesDataStore("order", (prev) => [...prev, restoredWorkspaceId]);
+    if (!this.workspaceActive()) return null;
     setWorkspacesDataStore("data", (prev) => {
       const temp = this.cloneWorkspaceMap(prev);
       const workspace = temp.get(restoredWorkspaceId);
@@ -612,6 +635,15 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
    * @returns The newly created workspace id.
    */
   public resetWorkspaces(): TWorkspaceID {
+    const requireWindow = () => {
+      if (
+        this.archiveLifetime.signal.aborted ||
+        !this.tabManagerCtx.hasCurrentWindow()
+      ) {
+        throw new Error("Workspaces unavailable");
+      }
+    };
+    requireWindow();
     console.info("WorkspacesService: resetting workspace data to defaults");
 
     setWorkspacesDataStore(
@@ -622,11 +654,21 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
           TWorkspace
         >() as unknown as TWorkspacesStoreData["data"],
     );
+    requireWindow();
     setWorkspacesDataStore("order", () => [] as TWorkspacesStoreData["order"]);
 
-    const newWorkspaceId = this.createNoNameWorkspace();
-    this.setDefaultWorkspace(newWorkspaceId);
-    this.setCurrentWorkspaceID(newWorkspaceId);
+    // This explicit reset owns an empty store until it creates the first record.
+    const newWorkspaceId = this.createWorkspaceRecord(
+      this.defaultWorkspaceName(),
+      requireWindow,
+    );
+    this.changeWorkspace(newWorkspaceId);
+    requireWindow();
+    this.dataManagerCtx.setDefaultWorkspace(newWorkspaceId);
+    requireWindow();
+    this.dataManagerCtx.setCurrentWorkspaceID(newWorkspaceId);
+    globalThis.dispatchEvent(new Event("floorp-workspace-container-ready"));
+    requireWindow();
 
     try {
       const gBrowser = globalThis.gBrowser as
@@ -639,6 +681,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       if (gBrowser?.tabs) {
         for (const tab of gBrowser.tabs) {
           if (!tab) continue;
+          requireWindow();
           this.tabManagerCtx.setWorkspaceIdToAttribute(tab, newWorkspaceId);
           tab.removeAttribute(WORKSPACE_LAST_SHOW_ID);
         }

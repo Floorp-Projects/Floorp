@@ -19,6 +19,7 @@ import {
   WORKSPACED_CONFIG_PREF_NAME,
 } from "../utils/workspaces-static-names.ts";
 import { WorkspacesDataManager } from "../workspacesDataManagerBase.tsx";
+import { waitFor, withWindows } from "./workspace-last-tab-test-utils.ts";
 import { WorkspacesService } from "../workspacesService.ts";
 
 async function protectWorkspace(key: string) {
@@ -194,6 +195,53 @@ async function preserveArchiveAcrossFileCheck() {
   }
 }
 
+async function retiredWindowCommands() {
+  await withWindows(false, false, async (open) => {
+    const win = await open();
+    const commands = win.workspacesFuncs as unknown as Pick<
+      WorkspacesService,
+      | "resetWorkspaces"
+      | "createNoNameWorkspace"
+      | "getSelectedWorkspaceID"
+      | "isWorkspaceID"
+    >;
+    const original = win.gBrowser.selectedTab;
+    const previous = commands.getSelectedWorkspaceID();
+    const reset = commands.resetWorkspaces();
+    assert(
+      reset !== previous && commands.isWorkspaceID(reset) &&
+        commands.getSelectedWorkspaceID() === reset &&
+        original.isConnected &&
+        original.getAttribute("floorpWorkspaceId") === reset,
+      "explicit live reset recreates a usable workspace and retains the original tab",
+    );
+    const created = commands.createNoNameWorkspace();
+    assert(
+      created !== reset && commands.isWorkspaceID(created),
+      "live creation works",
+    );
+    win.close();
+    await waitFor(() => win.closed, "old window closed");
+    const prefs = Services.prefs;
+    const saved = prefs.getStringPref(WORKSPACE_DATA_PREF_NAME);
+    for (
+      const op of [commands.resetWorkspaces, commands.createNoNameWorkspace]
+    ) {
+      let rejected = false;
+      try {
+        op();
+      } catch (error) {
+        rejected = (error as Error).message === "Workspaces unavailable";
+      }
+      assert(rejected, "closed window can no longer change workspace data");
+      assert(
+        prefs.getStringPref(WORKSPACE_DATA_PREF_NAME) === saved,
+        "stored bytes unchanged",
+      );
+    }
+  });
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceServiceRecovery.test.ts", [
     {
@@ -203,6 +251,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "preserve tabs and archives after config corruption",
       fn: () => protectWorkspace(WORKSPACED_CONFIG_PREF_NAME),
+    },
+    {
+      name: "explicit reset and stale window commands",
+      fn: retiredWindowCommands,
     },
     {
       name: "recheck readiness after file lookup",

@@ -343,6 +343,7 @@ async function testServiceUsesLatestWorkspaceWithoutResurrection(): Promise<
   const service = Object.create(
     WorkspacesService.prototype,
   ) as WorkspacesService;
+  Object.assign(service, {archiveLifetime: new AbortController()});
   service.dataManagerCtx = {
     getRawWorkspace: (id: TWorkspaceID) => cloneLiveWorkspaceMap().get(id),
   } as WorkspacesService["dataManagerCtx"];
@@ -350,6 +351,7 @@ async function testServiceUsesLatestWorkspaceWithoutResurrection(): Promise<
     showWorkspacesModal: async () => await onShow(),
   } as unknown as WorkspacesService["modalCtx"];
   service.tabManagerCtx = {
+    ownsTabVisibility: () => true,
     updateTabsVisibility: () => {
       visibilityUpdates++;
     },
