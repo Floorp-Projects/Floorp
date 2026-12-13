@@ -18,3 +18,87 @@ Deno.test("single-tab visibility is identical in source and extracted Runtime pa
   );
   assertEquals(extracted, source.replaceAll(target, `moz-src/${target}`));
 });
+
+Deno.test("split recovery reveals only the original unclaimed pane and stops at TabShow", async () => {
+  const patch = await Deno.readTextFile(
+    "tools/patches/single-tab-visibility.patch",
+  );
+  // Exercise the two showTab hunks together. The omitted native code
+  // refreshes the tab strip between removing hidden and dispatching TabShow.
+  const methods = patch.split(/^@@ .*$/m).slice(1, 3).join("\n")
+    .split("\n").filter((line) => line.startsWith("+") || line.startsWith(" "))
+    .map((line) => line.slice(1)).join("\n");
+  assertStringIncludes(methods, "floorpShowSplitPane(");
+  const claims = new Map<object, string>();
+  const deleted: object[] = [];
+  const Browser = new Function(
+    "lazy",
+    `return class {
+    ${methods}
+    }
+  }`,
+  )({
+    SessionStore: {
+      getCustomTabValue: (tab: object) => claims.get(tab) ?? "",
+      deleteCustomTabValue(tab: object) {
+        claims.delete(tab);
+        deleted.push(tab);
+      },
+    },
+  });
+  const browser = new Browser();
+  const doc = browser.document = {
+    createEvent: () => ({
+      type: "",
+      initEvent(type: string) {
+        this.type = type;
+      },
+    }),
+  };
+  browser.documentGlobal = { FirefoxViewHandler: { tab: null } };
+  const shows: object[] = [];
+  const wrapper = {
+    localName: "tab-split-view-wrapper",
+    ownerDocument: doc,
+    isConnected: true,
+    tabs: [] as object[],
+    hidden: true,
+  };
+  const pane = () => ({
+    ownerDocument: doc,
+    isConnected: true,
+    hidden: true,
+    splitview: wrapper,
+    hasAttribute: () => false,
+    removeAttribute(name: string) {
+      assertEquals(name, "hidden");
+      this.hidden = false;
+    },
+    dispatchEvent({ type }: { type: string }) {
+      assertEquals(type, "TabShow");
+      shows.push(this);
+      // A synchronous observer takes ownership before Gecko returns.
+      claims.set(this, "new-owner");
+    },
+  });
+  const left = pane(), right = pane();
+  wrapper.tabs.push(left, right);
+  browser.showTab(left, { floorpSingleTab: true });
+  browser.floorpShowSplitPane(left, null);
+  browser.floorpShowSplitPane(left, { ...wrapper });
+  browser.floorpShowSplitPane(pane(), wrapper);
+  claims.set(left, "other-owner");
+  browser.floorpShowSplitPane(left, wrapper);
+  assertEquals(claims.get(left), "other-owner");
+  assertEquals(shows.length, 0);
+  assertEquals(left.hidden, true);
+  claims.delete(left);
+  browser.floorpShowSplitPane(left, wrapper);
+  assertEquals(shows.length, 1);
+  assertEquals(shows[0] === left, true);
+  assertEquals(left.hidden, false);
+  assertEquals(right.hidden, true);
+  assertEquals(wrapper.hidden, true);
+  assertEquals(claims.get(left), "new-owner");
+  assertEquals(deleted.length, 0);
+});

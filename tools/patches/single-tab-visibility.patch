@@ -1,7 +1,7 @@
 diff --git a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs b/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs
 --- a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs
 +++ b/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs
-@@ -7865,5 +7865,28 @@ export class Tabbrowser {
+@@ -7865,5 +7865,49 @@ export class Tabbrowser {
 -  showTab(aTab) {
 +  // Older Runtimes ignore extra arguments to showTab and hideTab.
 +  get floorpSingleTabVisibility() {
@@ -9,13 +9,13 @@ diff --git a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs b/moz-src/
 +  }
 +
 +  // A single-tab operation neither acquires nor releases a hiddenBy claim.
-+  #floorpCanChangeSingleTab(aTab) {
++  #floorpCanChangeSingleTab(aTab, aWrapper = null) {
 +    return (
 +      aTab.isConnected &&
 +      aTab.ownerDocument === this.document &&
 +      !aTab.closing &&
 +      !aTab.group &&
-+      !aTab.splitview &&
++      (aWrapper ? aTab.splitview === aWrapper : !aTab.splitview) &&
 +      !aTab.hasAttribute("floorp-disablehistory") &&
 +      aTab !== this.documentGlobal.FirefoxViewHandler.tab &&
 +      lazy.SessionStore.getCustomTabValue(aTab, "hiddenBy") === ""
@@ -27,11 +27,32 @@ diff --git a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs b/moz-src/
 +    if (singleTab && !this.#floorpCanChangeSingleTab(aTab)) {
 +      return;
 +    }
++    this.#showTab(aTab, singleTab);
++  }
++
++  // Core rechecks the pair after each synchronous TabShow. Only Core
++  // may reveal the wrapper once both panes have been accounted for.
++  floorpShowSplitPane(aTab, aWrapper) {
++    if (
++      aWrapper?.localName !== "tab-split-view-wrapper" ||
++      !aWrapper.isConnected ||
++      aWrapper.ownerDocument !== this.document ||
++      !aTab ||
++      aTab.pinned ||
++      !this.#floorpCanChangeSingleTab(aTab, aWrapper) ||
++      !aWrapper.tabs.includes(aTab)
++    ) {
++      return;
++    }
++    this.#showTab(aTab, true);
++  }
++
++  #showTab(aTab, singleTab) {
      if (!aTab.hidden || aTab == this.documentGlobal.FirefoxViewHandler.tab) {
        return;
      }
      aTab.removeAttribute("hidden");
-@@ -7877,4 +7900,8 @@ export class Tabbrowser {
+@@ -7877,4 +7921,8 @@ export class Tabbrowser {
      let event = this.document.createEvent("Events");
      event.initEvent("TabShow", true, false);
      aTab.dispatchEvent(event);
@@ -40,7 +61,7 @@ diff --git a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs b/moz-src/
 +      return;
 +    }
      lazy.SessionStore.deleteCustomTabValue(aTab, "hiddenBy");
-@@ -7895,6 +7922,10 @@ export class Tabbrowser {
+@@ -7895,6 +7943,10 @@ export class Tabbrowser {
 -  hideTab(aTab, aSource) {
 +  hideTab(aTab, aSource, aOptions = undefined) {
 +    const singleTab = aOptions?.floorpSingleTab === true;
@@ -52,7 +73,7 @@ diff --git a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs b/moz-src/
        aTab.pinned ||
        aTab.selected ||
        aTab.closing ||
-@@ -7919,6 +7950,10 @@ export class Tabbrowser {
+@@ -7919,6 +7971,10 @@ export class Tabbrowser {
      let event = this.document.createEvent("Events");
      event.initEvent("TabHide", true, false);
      aTab.dispatchEvent(event);
