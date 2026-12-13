@@ -92,6 +92,11 @@ const REPORT_IDS = [
   "back-button-visibility",
   "tab-strip-wheel-guard",
 ];
+// Signed trials do not own the built-in control entries. Track only the
+// affected generation lifetimes, never a request, window or package.
+const deferredUpdates = new Map(
+  REPORT_IDS.map((id) => [id, new Set<AbortSignal>()] as const),
+);
 const PHASES = ["PREPARED", "OLD_STOPPED", "CANDIDATE_READY"];
 const ACTIVATION_FAILURES = [
   "lifecycle-deadline",
@@ -389,6 +394,33 @@ export const featureRecovery = Object.freeze({
       id,
       status: statusOf(entry),
     }));
+  },
+
+  noteWindowCleanupDeferral(id: string, signal: AbortSignal) {
+    try {
+      const owners = deferredUpdates.get(id);
+      if (
+        !owners || blocked || !trialRuntime() || signal.aborted ||
+        owners.has(signal)
+      ) return;
+      signal.addEventListener("abort", () => owners.delete(signal), {
+        once: true,
+      });
+      owners.add(signal);
+    } catch {
+      // An unavailable notice must not change the original update result.
+    }
+  },
+
+  deferredWindowUpdates(): string[] {
+    try {
+      if (!blocked && trialRuntime()) {
+        return REPORT_IDS.filter((id) => deferredUpdates.get(id)?.size);
+      }
+    } catch {
+      // Leave all other recovery controls available.
+    }
+    return [];
   },
 
   windowPolicies(window: Window) {

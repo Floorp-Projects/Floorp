@@ -417,6 +417,13 @@ function attach(win: RecoveryWindow) {
       notice.setAttribute("label", strings.visibilityConflict);
       popup.appendChild(notice);
     }
+    for (const id of featureRecovery.deferredWindowUpdates()) {
+      const notice = doc.createXULElement("menuitem");
+      notice.id = MENU_ID + "-update-deferred-" + id;
+      notice.setAttribute("disabled", "true");
+      notice.setAttribute("label", id + " — " + strings.updateDeferred);
+      popup.appendChild(notice);
+    }
     const preview = doc.createXULElement("menuitem");
     preview.id = MENU_ID + "-diagnostics";
     preview.setAttribute("label", strings.diagnostics);

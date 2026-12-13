@@ -53,6 +53,7 @@
     "close": "Close",
     "unavailable": "Status unavailable",
     "visibilityConflict": "Multiple features requested control of tab visibility. This window uses the default display.",
+    "updateDeferred": "The update was deferred while closing a window. It won’t retry automatically.",
     "showTab": "Show one hidden workspace tab",
     "skip": "Skip all hosted features on startup",
     "active": "Active · Disable",

@@ -11,7 +11,7 @@ const moduleURL = new URL(
 );
 
 async function withRecovery(
-  test: (host: Awaited<ReturnType<typeof load>>) => Promise<void>,
+  test: (host: Awaited<ReturnType<typeof load>>) => void | Promise<void>,
   appinfo = { platformVersion: "160.0.1", appBuildID: "20261112140843" },
   timing?: { build: string; mode?: string; now: () => number },
 ) {
@@ -617,3 +617,82 @@ Deno.test("a restored host exposes its last activation category only in local de
     assertEquals(recovery.diagnostics(), snapshot);
     assertEquals(recovery.localHistory(), history);
   }));
+
+Deno.test("signed update deferrals stay local to live generations and never change Core actions", () =>
+  withRecovery(
+    (recovery) => {
+      // A signed test host is separate from the built-in startup entries.
+      const menu = "hub-panel-menu";
+      recovery.start(menu, () => "manual");
+      recovery.start(findbar, () => null);
+      const state = () => [
+        recovery.snapshot(),
+        recovery.diagnostics(),
+        recovery.localHistory(),
+        recovery.localDetails(),
+      ];
+      const before = state();
+      const first = new AbortController();
+      const peer = new AbortController();
+      const other = new AbortController();
+      assertEquals(recovery.deferredWindowUpdates(), []);
+      for (const id of [privateData, findbar + privateData, "constructor"]) {
+        recovery.noteWindowCleanupDeferral(id, first.signal);
+      }
+      assertEquals(recovery.deferredWindowUpdates(), []);
+      recovery.noteWindowCleanupDeferral(findbar, first.signal);
+      recovery.noteWindowCleanupDeferral(findbar, first.signal);
+      recovery.noteWindowCleanupDeferral(findbar, peer.signal);
+      recovery.noteWindowCleanupDeferral(menu, other.signal);
+      const notices = recovery.deferredWindowUpdates();
+      assertEquals(notices, [menu, findbar]);
+      notices.length = 0;
+      assertEquals(state(), before);
+      first.abort(privateData);
+      assertEquals(recovery.deferredWindowUpdates(), [menu, findbar]);
+      other.abort(privateData);
+      recovery.noteWindowCleanupDeferral(menu, other.signal);
+      assertEquals(recovery.deferredWindowUpdates(), [findbar]);
+      peer.abort(privateData);
+      assertEquals(recovery.deferredWindowUpdates(), []);
+      assertEquals(state(), before);
+    },
+    undefined,
+    { build: "test", now: () => 0 },
+  ));
+
+Deno.test("update notices require a live dev/test runtime and unblocked Core", async () => {
+  for (
+    const [build, mode, safe] of [
+      ["production", "dev", false],
+      ["dev", "production", false],
+      ["test", "test", true],
+      ["dev", "dev", false],
+    ] as const
+  ) {
+    const timing = { build, mode: String(mode), now: () => 0 };
+    const appinfo = {
+      inSafeMode: safe,
+      platformVersion: "160.0.1",
+      appBuildID: "20261112140843",
+    };
+    await withRecovery(
+      (recovery) => {
+        const owner = new AbortController();
+        recovery.noteWindowCleanupDeferral(back, owner.signal);
+        const expected = build === "dev" && mode === "dev" && !safe
+          ? [back]
+          : [];
+        assertEquals(recovery.deferredWindowUpdates(), expected);
+        timing.mode = "production";
+        assertEquals(recovery.deferredWindowUpdates(), []);
+        timing.mode = "test";
+        assertEquals(recovery.deferredWindowUpdates(), expected);
+        owner.abort();
+        assertEquals(recovery.deferredWindowUpdates(), []);
+      },
+      appinfo,
+      timing,
+    );
+  }
+});

@@ -2638,7 +2638,15 @@ export class M0FeatureHost {
       committed.pending?.op === "update" &&
       committed.pending.phase === "PREPARED" &&
       this.#windowDetachments.get(this.#publishedToken)?.size
-    ) throw new Error("update-deferred-window-cleanup");
+    ) {
+      if (this.#isolatedPolicy && this.#running) {
+        featureRecovery.noteWindowCleanupDeferral(
+          this.#isolatedPolicy,
+          this.#running.scope.signal,
+        );
+      }
+      throw new Error("update-deferred-window-cleanup");
+    }
     const plan = this.#nextWriteFault;
     const fault = plan?.skip === 0 ? plan.mode : null;
     if (plan) {

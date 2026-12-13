@@ -64,6 +64,30 @@ async function child(version: string) {
 export async function testSignedDeferred(): Promise<void> {
   const { featureId, fixtures } = FINDBAR_PLACEMENT_DEFINITION;
   const main = currentNormalWindow();
+  const message = Services.locale.appLocaleAsBCP47.startsWith("ja")
+    ? "閉じたウィンドウの処理中だったため、更新を見送りました。自動では再試行しません。"
+    : "The update was deferred while closing a window. It won’t retry automatically.";
+  function checkNotice(expected: boolean, phase: string) {
+    const popup = main.document.querySelector(
+      "#floorp-feature-recovery > menupopup",
+    );
+    const view = main.document.defaultView;
+    assert(popup && view, phase + ": Core recovery menu");
+    popup.dispatchEvent(new view.Event("popupshowing", { bubbles: true }));
+    const prefix = "floorp-feature-recovery-update-deferred-";
+    const notices = popup.querySelectorAll(`[id^="${prefix}"]`);
+    assertEquals(notices.length, expected ? 1 : 0, phase);
+    if (!expected) return;
+    const item = notices[0];
+    assertEquals(item.id, prefix + featureId, phase + ": Findbar notice");
+    assertEquals(item.localName, "menuitem", phase + ": menu item");
+    assertEquals(item.getAttribute("disabled"), "true", phase + ": read only");
+    assertEquals(
+      item.getAttribute("label"),
+      featureId + " — " + message,
+      phase + ": fixed update notice",
+    );
+  }
   const authority = await createSigningAuthority();
   const auth = authorizationFor(authority, featureId);
   const id = testId();
@@ -141,16 +165,21 @@ export async function testSignedDeferred(): Promise<void> {
     closing.close();
     await until(() => disposing && detaching(), "real window disposer entered");
     try {
+      checkNotice(false, "cleanup alone does not defer an update");
       await assertFacadeRejects(update(), "update-deferred-window-cleanup");
+      checkNotice(true, "rejected update");
+      checkNotice(true, "reopening the menu does not duplicate the notice");
       await assertFacadeRejects(
         host.update("stale", enableRevision, second),
         "stale_revision",
       );
+      checkNotice(true, "stale revision preserves the notice");
       assertEquals(
         (await host.enable("enable", enableRevision)).status,
         "succeeded",
         "exact replay still wins",
       );
+      checkNotice(true, "enable replay preserves the notice");
       assertEquals(
         host.queryOutcome(txId),
         "outcome_unknown_or_expired",
@@ -178,6 +207,7 @@ export async function testSignedDeferred(): Promise<void> {
       release.resolve();
     }
     await until(() => !detaching(), "closed window cleanup completed");
+    checkNotice(true, "completed cleanup still requires explicit retry");
     assertEquals(count(), evaluations, "no speculative evaluation");
     assertEquals(writes, before, "no automatic update or PREPARED write");
     assert(
@@ -194,10 +224,12 @@ export async function testSignedDeferred(): Promise<void> {
       "succeeded",
       "explicit retry accepted",
     );
+    checkNotice(false, "successful retry clears the notice");
     await until(() => !original.proc.canSend, "v1 process released");
     const current = await child("v2");
     assert(current.childID !== original.childID, "fresh generation");
     assertEquals((await update()).status, "succeeded", "terminal replay");
+    checkNotice(false, "terminal replay leaves the notice cleared");
     assertEquals(count(), evaluations + 1, "one v2 evaluation");
     assertEquals(
       (await readJournal(id, featureId)).highWater?.packageSha256,
