@@ -3,7 +3,14 @@
 import { assert, assertEquals } from "@std/assert";
 import { encodeBase64Url, encodeHex } from "@std/encoding";
 import { join } from "@std/path";
-import { signFeaturePackage } from "../../browser-features/modules/modules/feature-host/package/FeaturePackageVerifier.ts";
+import {
+  serializeM3cSignedJournal,
+  validateM3cSignedJournal,
+} from "../../browser-features/modules/modules/feature-host/M3cSignedJournal.ts";
+import {
+  signFeaturePackage,
+  verifySignedFeaturePackage,
+} from "../../browser-features/modules/modules/feature-host/package/FeaturePackageVerifier.ts";
 import type { FeaturePackagePolicy } from "../../browser-features/modules/modules/feature-host/package/types.ts";
 import { BACK_BUTTON_VISIBILITY_DEFINITION as back } from "../../browser-features/packages/back-button-visibility/catalog.ts";
 import { HUB_PANEL_MENU_DEFINITION as hub } from "../../browser-features/packages/hub-panel-menu/catalog.ts";
@@ -326,6 +333,113 @@ async function checkWindowPolicyBuildGates(
     production
       ? "PASS production modules denied automatic, normal and direct isolated Findbar and Back activation across runtime settings"
       : "PASS Findbar and Back ran in separate dev processes and denied normal and direct activation in production runtime mode",
+  );
+}
+
+async function checkProductionSignedGates(
+  client: MarionetteClient,
+  profile: string,
+  testId: string,
+  policy: FeaturePackagePolicy,
+  isolatedPolicy: FeaturePackagePolicy,
+  bytes: Uint8Array,
+) {
+  // Start from the actual empty acquisition probe. Seed the disposable root
+  // only after closing its owner, so reopen faces a valid enabled selection.
+  const { featureId, hostBuildId, runtimeBuildId } = policy;
+  const { packageSha256, manifest } = await verifySignedFeaturePackage(
+    bytes,
+    policy,
+  );
+  const { releaseSequence, sourceSha256, version } = manifest;
+  const file = join(
+    profile,
+    "floorp-hotfix-signed-tests-v1",
+    testId,
+    featureId,
+    "state.json",
+  );
+  const empty = validateM3cSignedJournal(
+    JSON.parse(await Deno.readTextFile(file)),
+    featureId,
+  );
+  assert(
+    empty.highWater === null && !empty.packages.length &&
+      typeof empty.lifecycle === "object" && empty.lifecycle,
+  );
+  const enabled = serializeM3cSignedJournal(validateM3cSignedJournal({
+    ...empty,
+    highWater: { releaseSequence, packageSha256 },
+    packages: [{ packageSha256, releaseSequence, sourceSha256, version }],
+    lifecycle: {
+      ...empty.lifecycle,
+      stateRevision: 2,
+      desiredEnabled: true,
+      selectedVersion: packageSha256,
+      selectedDigest: packageSha256,
+      selectedHealth: "verified",
+      selectedHealthBuild: { hostBuildId, runtimeBuildId },
+    },
+  }, featureId));
+  await browser(
+    client,
+    `const [id, policy, isolatedPolicy, hash, bytes, enabled] = args;
+    const host = state.hosts[policy.featureId];
+    const pref = "nora.startup.mode";
+    const saved = Services.prefs.getStringPref(pref);
+    const journal = feature => PathUtils.join(PathUtils.profileDir, "floorp-hotfix-signed-tests-v1", id, feature);
+    const cache = feature => PathUtils.join(PathUtils.profileDir, "floorp-signed-package-cache-v1", "tests", id, feature);
+    const file = PathUtils.join(journal(policy.featureId), "state.json");
+    const entry = PathUtils.join(cache(policy.featureId), hash);
+    const empty = await IOUtils.read(file);
+    const initial = JSON.stringify(host.diagnostics());
+    check(host.diagnostics().revision === 0 && !host.metadata().length &&
+      m0PayloadEvaluationsForTests() === 0, "production signed probe starts empty and inert");
+    async function denied(label, code, action) {
+      let reason;
+      try { await action(); } catch (e) { reason = e.code; }
+      const mode = Services.prefs.getStringPref(pref);
+      check(reason === code, label + " in " + mode + " expected " + code + ", got " + (reason ?? "success"));
+      check(m0PayloadEvaluationsForTests() === 0, label + " evaluated a package in " + mode);
+    }
+    async function unchanged(path, expected, label) {
+      const after = await IOUtils.read(path);
+      check(after.length === expected.length && after.every((b,i) => b === expected[i]), label);
+    }
+    try {
+      for (const mode of ["dev", "test"]) {
+        Services.prefs.setStringPref(pref, mode);
+        await denied("stage", "invalid-policy", () => host.stage(Uint8Array.from(bytes)));
+        await denied("install", "invalid-policy", () => host.install("install-" + mode, 0, hash));
+        await denied("enable", "invalid-policy", () => host.enable("enable-" + mode, 0));
+        check(JSON.stringify(host.diagnostics()) === initial && !host.metadata().length &&
+          !(await IOUtils.getChildren(cache(policy.featureId))).length, "direct calls changed the host or cache");
+        await unchanged(file, empty, "direct calls changed the journal");
+        const feature = isolatedPolicy.featureId;
+        await denied("isolated signed opt-in", "invalid-test-hook", () => signed.createSignedFeatureHostForTests(
+          id, feature, true, { trustKind: "core-system-principal", policy: isolatedPolicy },
+          { isolatedWindowPolicyForTests: true }));
+        check(!await IOUtils.exists(journal(feature)) && !await IOUtils.exists(cache(feature)),
+          "denied isolated opt-in created storage");
+      }
+      await host.close();
+      check(host.cleanupDiagnosticsForTests().proven, "empty signed host closed");
+      delete state.hosts[policy.featureId];
+      await IOUtils.write(entry, Uint8Array.from(bytes), { mode: "create" });
+      await IOUtils.write(file, Uint8Array.from(enabled));
+      for (const mode of ["production", "dev", "test"]) {
+        Services.prefs.setStringPref(pref, mode);
+        await denied("enabled journal reopen", "dev-test-only", () => openHost(id, policy, true));
+        await unchanged(file, enabled, "denied reopen changed the enabled journal");
+        await unchanged(entry, bytes, "denied reopen changed the signed bytes");
+      }
+    } finally { Services.prefs.setStringPref(pref, saved); }`,
+    testId,
+    policy,
+    isolatedPolicy,
+    packageSha256,
+    [...bytes],
+    [...enabled],
   );
 }
 
@@ -722,6 +836,24 @@ async function main(): Promise<void> {
         "guarded modes made no distribution requests",
       );
       if (productionModules) {
+        const bytes = packages.get(hubV1.packageSha256);
+        assert(bytes);
+        await checkProductionSignedGates(
+          client,
+          profile,
+          testId,
+          hubPolicy,
+          backPolicy,
+          bytes,
+        );
+        assertEquals(
+          source.snapshot().requests,
+          beforeGate,
+          "direct calls and reopen made no distribution requests",
+        );
+        console.log(
+          "PASS production denied local stage, install, enable, isolated opt-in and enabled journal reopen with zero evaluations",
+        );
         await browser(
           client,
           `await prepareWheel(false); await checkWheel(3);

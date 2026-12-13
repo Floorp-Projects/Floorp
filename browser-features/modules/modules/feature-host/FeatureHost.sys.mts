@@ -1585,6 +1585,18 @@ export class M0FeatureHost {
             storedRecord,
             host.#identityCatalog,
           );
+          // A release build can open an inert, empty QA probe for testing
+          // acquisition denial. No persisted selection may enter recovery.
+          if (!FEATURE_HOST_TEST_BUILD && signedOptions) {
+            if (
+              host.#record.stateRevision !== 0 ||
+              host.#record.selectedVersion ||
+              host.#record.pending || host.#record.desiredEnabled
+            ) {
+              throw new Error("invalid-policy");
+            }
+            return host;
+          }
           if (
             !host.#record.blockedReason &&
             host.#record.lastOutcome?.status !== "failed_quarantined" &&
@@ -2580,6 +2592,9 @@ export class M0FeatureHost {
     op: Operation,
     target: string | null,
   ): Promise<Outcome> {
+    if (!FEATURE_HOST_TEST_BUILD) {
+      return Promise.reject(new Error("invalid-policy"));
+    }
     if (!isTxId(txId)) {
       return Promise.reject(new Error("invalid transaction ID"));
     }

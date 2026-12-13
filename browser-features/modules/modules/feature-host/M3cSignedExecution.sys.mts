@@ -3,6 +3,7 @@
 import {
   createM0EmptyRecordForSignedTests,
   createSignedTestPresentation,
+  FEATURE_HOST_TEST_BUILD,
   M0FeatureHost,
   type M0FeatureHostTestOptions,
   m0IsolatedPolicyForTests,
@@ -46,6 +47,7 @@ const testIdPattern =
 const hashPattern = /^[a-f0-9]{64}$/;
 const owners = new Map<string, symbol>();
 const safeEngineErrors = new Set([
+  "invalid-policy",
   "invalid transaction ID",
   "invalid expected revision",
   "invalid transaction descriptor",
@@ -634,6 +636,9 @@ function createFacade(
     featureId,
     stage(bytes) {
       return schedule(() => {
+        if (!FEATURE_HOST_TEST_BUILD) {
+          throw new M3cSignedFacadeError("invalid-policy");
+        }
         const snapshot = snapshotFeaturePackageBytes(bytes);
         return () => stageVerifiedCandidate(snapshot);
       }, "package");
@@ -841,7 +846,10 @@ function openSigned(
   } catch {
     throw new M3cSignedFacadeError("dev-test-only");
   }
-  if (startupMode !== "dev" && startupMode !== "test") {
+  if (
+    (startupMode !== "dev" && startupMode !== "test") ||
+    (mode === "reopen" && !FEATURE_HOST_TEST_BUILD)
+  ) {
     throw new M3cSignedFacadeError("dev-test-only");
   }
   if (
