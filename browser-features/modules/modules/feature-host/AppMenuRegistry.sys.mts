@@ -47,10 +47,14 @@ export interface AppMenuRenderRequest {
 
 export type AppMenuAcknowledgement = "rendered" | "deferred" | null;
 export type AppMenuRemovalReason = "replacement" | "remove";
-export type AppMenuFallbackReason =
-  | "verification-failed"
-  | "distribution-unavailable"
-  | "recovery-unavailable";
+// Recovery of the selected package takes precedence over candidate failures.
+// A verified rejection is more specific than a distribution outage.
+const fallbackPriority = [
+  "recovery-unavailable",
+  "verification-failed",
+  "distribution-unavailable",
+] as const;
+export type AppMenuFallbackReason = typeof fallbackPriority[number];
 
 export function createHubPanelMenuSignedFallback(owner: symbol) {
   const registry = getSharedAppMenuRegistry();
@@ -172,19 +176,32 @@ export class AppMenuRegistry {
   #active: AppMenuGenerationLease | null = null;
   readonly #claims = new Map<string, AppMenuHostClaim>();
   readonly #highestGeneration = new WeakMap<AppMenuHostClaim, number>();
-  #fallback: { owner: symbol; reason: AppMenuFallbackReason } | null = null;
+  // Multiple signed test roots can report failures before claiming the menu.
+  // Each root can update or withdraw only its own report.
+  readonly #fallbackOwners = new Map(
+    fallbackPriority.map((reason) => [reason, new Set<symbol>()] as const),
+  );
+
+  get #fallbackReason(): AppMenuFallbackReason | null {
+    for (const [reason, owners] of this.#fallbackOwners) {
+      if (owners.size) return reason;
+    }
+    return null;
+  }
 
   setFallback(owner: symbol, reason: AppMenuFallbackReason | null): void {
-    if (reason === null && this.#fallback?.owner !== owner) return;
-    const previous = this.#fallback?.reason ?? null;
-    this.#fallback = reason === null ? null : { owner, reason };
-    if (previous === reason) return;
+    const previous = this.#fallbackReason;
+    for (const [key, owners] of this.#fallbackOwners) {
+      if (key === reason) owners.add(owner);
+      else owners.delete(owner);
+    }
+    if (previous === this.#fallbackReason) return;
     for (const entry of this.#entries) this.#notifyFallback(entry.adapter);
   }
 
   #notifyFallback(adapter: AppMenuAdapter): void {
     try {
-      adapter.setFallback?.(this.#fallback?.reason ?? null);
+      adapter.setFallback?.(this.#fallbackReason);
     } catch (error) {
       console.error("[AppMenuRegistry] HUB fallback rendering failed", error);
     }

@@ -4,6 +4,7 @@
 import {
   assert,
   assertEquals,
+  assertThrows,
   runTests,
 } from "../../../../chrome/test/utils/test_harness.ts";
 import { signFeaturePackage } from "../package/FeaturePackageVerifier.ts";
@@ -19,9 +20,10 @@ import {
 } from "./M3cSignedExecutionAcceptance.test.mts";
 import { currentNormalWindow } from "./WindowPolicyTestUtils.ts";
 
-const { getSharedAppMenuRegistry } = ChromeUtils.importESModule(
-  "resource://noraneko/modules/feature-host/AppMenuRegistry.sys.mjs",
-) as typeof import("../AppMenuRegistry.sys.mts");
+const { AppMenuRegistry, getSharedAppMenuRegistry } = ChromeUtils
+  .importESModule(
+    "resource://noraneko/modules/feature-host/AppMenuRegistry.sys.mjs",
+  ) as typeof import("../AppMenuRegistry.sys.mts");
 
 async function testRejectedAndCorruptPackageKeepTheBuiltInCommand() {
   const featureId = "hub-panel-menu";
@@ -265,8 +267,130 @@ async function testFailedFirstActivationKeepsTheBuiltInCommand() {
   }
 }
 
+function testIndependentFallbackOwners() {
+  for (const reverse of [false, true]) {
+    const registry = new AppMenuRegistry();
+    const distribution = Symbol(), verification = Symbol(), recovery = Symbol();
+    const reports = [
+      [distribution, "distribution-unavailable"],
+      [verification, "verification-failed"],
+      [recovery, "recovery-unavailable"],
+    ] as const;
+    const seen: (string | null)[] = [];
+    const connection = registry.registerAdapter(currentNormalWindow(), {
+      render: () => "rendered",
+      setEnabled: () => {},
+      remove: () => {},
+      setFallback: (reason) => seen.push(reason),
+    });
+    try {
+      for (
+        const [owner, reason] of reverse ? [...reports].reverse() : reports
+      ) {
+        registry.setFallback(owner, reason);
+      }
+      assertEquals(
+        seen.at(-1),
+        "recovery-unavailable",
+        "recovery takes precedence in either order",
+      );
+      registry.setFallback(recovery, null);
+      assertEquals(
+        seen.at(-1),
+        "verification-failed",
+        "remaining rejection keeps the command",
+      );
+      registry.setFallback(verification, "distribution-unavailable");
+      assertEquals(
+        seen.at(-1),
+        "distribution-unavailable",
+        "only distribution failures remain",
+      );
+      const notifications = seen.length;
+      registry.setFallback(verification, null);
+      assertEquals(
+        seen.length,
+        notifications,
+        "one of two identical reports still owns fallback",
+      );
+      registry.setFallback(distribution, null);
+      assertEquals(seen.at(-1), null, "last report removed");
+    } finally {
+      connection.dispose();
+    }
+  }
+}
+
+async function testFixedAppMenuOwner() {
+  for (const unrelatedFirst of [false, true]) {
+    const registry = new AppMenuRegistry();
+    const deny = () =>
+      assertThrows(
+        () => registry.claimHost("findbar-placement", "other"),
+        "another Feature cannot acquire the HUB slot",
+      );
+    if (unrelatedFirst) deny();
+    const win = currentNormalWindow();
+    const claim = registry.claimHost("hub-panel-menu", "hub");
+    let enabled: string | null = null;
+    const connection = registry.registerAdapter(win, {
+      render: () => "rendered",
+      setEnabled: (owner, value) => {
+        enabled = value ? owner.featureId : null;
+      },
+      remove: () => {
+        enabled = null;
+      },
+    });
+    try {
+      if (!unrelatedFirst) deny();
+      const lease = registry.beginGeneration(
+        {
+          featureId: claim.featureId,
+          hostEpoch: claim.hostEpoch,
+          generation: 1,
+        },
+        () => {
+          throw new Error("unexpected delivery failure");
+        },
+        () => true,
+      );
+      registry.stageDescriptor(lease, { command: "open-hub" });
+      const { signal } = new AbortController();
+      await registry.stageAndWait(lease, [win], signal);
+      await registry.publishAndWait(lease, [win], signal);
+      registry.prepareEnable(lease);
+      registry.enable(lease);
+      assertEquals(
+        enabled,
+        "hub-panel-menu",
+        "only the HUB command is enabled",
+      );
+      assert(
+        registry.diagnosticsForTests.enabled,
+        "HUB owns the slot in either order",
+      );
+    } finally {
+      claim.release();
+      connection.dispose();
+    }
+    assertEquals(enabled, null, "released command is removed");
+    assert(
+      !registry.diagnosticsForTests.published,
+      "release removes the generation",
+    );
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("SignedHubFallback.test.mts", [{
+    name: "independent fallback reports compose and release in either order",
+    fn: testIndependentFallbackOwners,
+  }, {
+    name:
+      "only the fixed HUB owner can publish the app-menu slot in either order",
+    fn: testFixedAppMenuOwner,
+  }, {
     name:
       "a signed HUB owner exposes built-in fallback after rejection or quarantine",
     fn: testRejectedAndCorruptPackageKeepTheBuiltInCommand,
