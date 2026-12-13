@@ -440,11 +440,13 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   }
 
   public async captureWorkspaceSnapshot(id?: TWorkspaceID) {
-    const targetWorkspaceId = id ?? this.getSelectedWorkspaceID();
-    return await createWorkspaceSnapshot(
-      targetWorkspaceId,
+    if (!this.workspaceActive()) return null;
+    const snapshot = await createWorkspaceSnapshot(
+      id ?? this.getSelectedWorkspaceID(),
       this.dataManagerCtx,
+      () => this.workspaceActive(),
     );
+    return this.workspaceActive() ? snapshot : null;
   }
 
   public async archiveWorkspace(id?: TWorkspaceID) {
@@ -476,13 +478,18 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   }
 
   public async listArchivedWorkspaces(): Promise<WorkspaceArchiveSummary[]> {
-    return await this.archiveService.listSnapshots();
+    if (!this.workspaceActive()) return [];
+    const summaries = await this.archiveService.listSnapshots();
+    return this.workspaceActive() ? summaries : [];
   }
 
   public async deleteArchivedWorkspace(archiveId: string): Promise<boolean> {
+    if (!this.workspaceActive()) return false;
     try {
-      await this.archiveService.removeSnapshot(archiveId);
-      return true;
+      return await this.archiveService.removeSnapshot(
+        archiveId,
+        () => this.workspaceActive(),
+      );
     } catch (error) {
       console.error(
         "WorkspacesService: failed to delete archived workspace",

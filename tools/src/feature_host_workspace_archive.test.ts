@@ -540,3 +540,54 @@ Deno.test("existing URL-only archives and full-state archives still restore succ
     );
   }
 });
+
+Deno.test("a stale Workspaces callback cannot discard a saved archive, including during file lookup", async () => {
+  for (const phase of ["closed", "revoked", "lookup", "live"]) {
+    const { service, api, lifetime, events } = fixture();
+    if (phase === "closed") lifetime.abort();
+    if (phase === "revoked") api.active = false;
+    if (phase === "lookup") {
+      api.hook = (event) => {
+        if (event === "lookup") lifetime.abort();
+      };
+    }
+    assertEquals(
+      await service.deleteArchivedWorkspace("archive"),
+      phase === "live",
+    );
+    assertEquals(
+      events,
+      phase === "live"
+        ? ["lookup", "discard"]
+        : phase === "lookup"
+        ? ["lookup"]
+        : [],
+    );
+  }
+});
+
+Deno.test("archive reads and captures cannot outlive their caller", async () => {
+  const { service, lifetime, events } = fixture();
+  service.archiveService.listSnapshots = () => {
+    events.push("list");
+    return Promise.resolve([{ archiveId: "existing" }]);
+  };
+  const capture = service.captureWorkspaceSnapshot(id);
+  const list = service.listArchivedWorkspaces();
+  lifetime.abort();
+  assertEquals(await capture, null);
+  assertEquals(await list, []);
+  assertEquals(await service.captureWorkspaceSnapshot(id), null);
+  assertEquals(await service.listArchivedWorkspaces(), []);
+  assertEquals(events, ["list"]);
+  const fresh = fixture();
+  fresh.service.archiveService.listSnapshots =
+    service.archiveService.listSnapshots;
+  assertEquals(await fresh.service.listArchivedWorkspaces(), [{
+    archiveId: "existing",
+  }]);
+  assertEquals(
+    (await fresh.service.captureWorkspaceSnapshot(id))?.tabs.length,
+    2,
+  );
+});
