@@ -491,7 +491,13 @@ user_pref("browser.tabs.warnOnClose",false);
           const name = "FindbarStallChild.sys.mjs";
           await Deno.writeFile(
             join(fixture, name),
-            await Deno.readFile(new URL(name, import.meta.url)),
+            await Deno.readFile(
+              join(
+                PROJECT_ROOT,
+                "browser-features/chrome/test/utils/feature-host",
+                name,
+              ),
+            ),
             { createNew: true, mode: 0o600 },
           );
         }

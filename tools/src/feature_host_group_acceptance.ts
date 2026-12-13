@@ -245,7 +245,13 @@ user_pref("browser.tabs.warnOnClose",false);
       const name = "FeatureGroupProbeChild.sys.mjs";
       await Deno.writeFile(
         join(target, name),
-        await Deno.readFile(new URL(name, import.meta.url)),
+        await Deno.readFile(
+          join(
+            PROJECT_ROOT,
+            "browser-features/chrome/test/utils/feature-host",
+            name,
+          ),
+        ),
         { createNew: true, mode: 0o600 },
       );
       await launch.client.send("WebDriver:SetTimeouts", { script: 30000 });

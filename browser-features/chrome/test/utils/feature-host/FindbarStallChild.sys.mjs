@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-/// <reference types="jsr:@types/gecko" />
 
 // Loaded only by the Linux acceptance test in its synthetic browser profile.
 // No source, duration, target PID or other parameter can be supplied.

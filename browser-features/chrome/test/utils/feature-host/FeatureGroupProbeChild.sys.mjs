@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-/// <reference types="jsr:@types/gecko" />
 
 // Only the test profile registers this actor. The process type selects the
 // fixed v1 fixtures. No code, URI or policy is accepted from a message.
-/** @typedef {import("../../browser-features/modules/modules/feature-host/FeatureHostTypes.ts").PinnedFixture<"v1">} Fixture */
+/** @typedef {import("../../../../modules/modules/feature-host/FeatureHostTypes.ts").PinnedFixture<"v1">} Fixture */
 /** @typedef {{featureId: keyof typeof pinned, fixtures: {v1: Fixture}}} Catalog */
 const base = "resource://noraneko/modules/feature-host/";
 /** @type {{ FINDBAR_PLACEMENT_DEFINITION: Catalog }} */
