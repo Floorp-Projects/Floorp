@@ -196,6 +196,92 @@ async function browser<T>(
   return response.value.value as T;
 }
 
+// Exercise the real built-in root independently of the signed QA roots. The
+// latter are deliberately available to test distribution denial in production.
+async function checkFindbarBuildGate(
+  client: MarionetteClient,
+  production: boolean,
+) {
+  await browser(
+    client,
+    String.raw`
+    const [production] = args;
+    const prefs = Services.prefs;
+    const mode = "nora.startup.mode";
+    const saved = prefs.getStringPref(mode);
+    check(prefs.getBoolPref("nora.dev.findbar_placement_feature") &&
+      prefs.getBoolPref("nora.dev.findbar_placement_process"), "both Findbar opt-ins set at startup");
+    const { featureRecovery } = ChromeUtils.importESModule("resource://noraneko/modules/BrowserGlue.sys.mjs");
+    const policy = ChromeUtils.importESModule(root+"FindbarPlacement.sys.mjs");
+    const fixture = policy.FINDBAR_PLACEMENT_DEFINITION.fixtures.v1;
+    const adapter = root+"FindbarProcess.sys.mjs";
+    const id = "findbar-placement";
+    const status = () => featureRecovery.snapshot().find(row=>row.id===id)?.status;
+    await wait("built-in startup settled",()=>status() && !featureRecovery.snapshot().some(row=>row.status==="starting"));
+    const isolated = proc => /^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/.test(proc.remoteType);
+    const children = () => ChromeUtils.getAllDOMProcesses().filter(isolated);
+    let placement, launches=0, callbacks=0;
+    const release = policy.observeFindbarPlacement(win, value=>placement=value);
+    const created = subject => {
+      if (isolated(subject.QueryInterface(Components.interfaces.nsIDOMProcessParent))) launches++;
+    };
+    Services.obs.addObserver(created,"ipc:content-created");
+    Services.obs.addObserver(created,"process-type-set");
+    try {
+      if (production) {
+        check(status()==="disabled" && !policy.usesHostedFindbarPlacement(win) &&
+          !Components.utils.isESModuleLoaded(adapter) && m0PayloadEvaluationsForTests()===0,
+          "production did not import or evaluate the opted-in Findbar process");
+      } else {
+        const host = await M0FeatureHost.openFindbarPlacement();
+        const live = children();
+        check(status()==="active" && host.diagnostics.selectedDigest===fixture.digest &&
+          placement==="top" && live.length===1 &&
+          await live[0].getExistingActor("NRFindbarProcess").sendQuery("Health")==="v1",
+          "dev positive control requires the actual isolated Findbar");
+        await featureRecovery.disable(id);
+        await wait("dev Findbar child exited",()=>!children().length);
+      }
+      check(placement===null && !children().length,"no active Findbar before denial checks");
+      const before = m0PayloadEvaluationsForTests();
+      const { FindbarProcess } = ChromeUtils.importESModule(adapter);
+      for (const value of production ? ["production","dev","test"] : ["production"]) {
+        prefs.setStringPref(mode,value);
+        let normalError, directError;
+        try { await M0FeatureHost.openFindbarPlacement(); }
+        catch (error) { normalError=error.message; }
+        check(normalError===(production ? "findbar placement requires dev/test opt-in" : "M0 host is dev/test opt-in only"),
+          "built-in Findbar gate for "+value+" got "+normalError);
+        const direct = new FindbarProcess("v1",fixture.digest,()=>callbacks++);
+        try {
+          await direct.activate(JSON.stringify({epoch:"qa",generation:1}),()=>{
+            callbacks++;
+            return JSON.stringify({ok:true});
+          });
+        } catch (error) { directError=error.message; }
+        finally { await direct.deactivate(); }
+        check(directError===(production ? "Findbar process unavailable in this build" : "invalid Findbar generation"),
+          "direct Findbar gate for "+value+" got "+directError);
+        check(!launches && !callbacks && !children().length && placement===null &&
+          m0PayloadEvaluationsForTests()===before,"denied Findbar produced no process, evaluation or publication for "+value);
+      }
+      if (production) check(!await IOUtils.exists(PathUtils.join(PathUtils.profileDir,"floorp-feature-findbar-placement")),
+        "production created no built-in Findbar storage");
+    } finally {
+      prefs.setStringPref(mode,saved);
+      Services.obs.removeObserver(created,"ipc:content-created");
+      Services.obs.removeObserver(created,"process-type-set");
+      release();
+    }`,
+    production,
+  );
+  console.log(
+    production
+      ? "PASS production modules denied automatic, normal and direct isolated Findbar activation across runtime settings"
+      : "PASS isolated Findbar ran in dev and denied normal and direct activation with production runtime mode",
+  );
+}
+
 async function qa(args: string[]): Promise<Record<string, unknown>> {
   const result = await new Deno.Command(Deno.execPath(), {
     args: ["run", "-A", ".agents/qa/tools/qa-drive.ts", ...args],
@@ -358,7 +444,15 @@ async function main(): Promise<void> {
         client,
         "return m0SignedPolicyBindingForTests();",
       );
-    });
+      await checkFindbarBuildGate(client, productionModules);
+    }, [
+      "--pref",
+      "nora.dev.findbar_placement_feature=true",
+      "--pref",
+      "nora.dev.findbar_placement_process=true",
+      "--pref",
+      "dom.ipc.processPrelaunch.enabled=false",
+    ]);
     const createPolicy = (
       featureId: string,
       capability: string,
