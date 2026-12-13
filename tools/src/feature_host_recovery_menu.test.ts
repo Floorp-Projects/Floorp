@@ -6,15 +6,20 @@ class MenuItem extends EventTarget {
   id = "";
   isConnected = true;
   children: MenuItem[] = [];
+  parentNode: MenuItem | null = null;
   attrs = new Map<string, string>();
   setAttribute(key: string, value: string) {
     this.attrs.set(key, value);
   }
   appendChild(child: MenuItem) {
+    child.parentNode = this;
     this.children.push(child);
   }
   replaceChildren() {
-    for (const item of this.children) item.isConnected = false;
+    for (const item of this.children) {
+      item.isConnected = false;
+      item.parentNode = null;
+    }
     this.children = [];
   }
 }
@@ -35,7 +40,7 @@ function windowMock(isPrivate: boolean) {
   });
 }
 
-async function exercise(mode: string, locale: string) {
+async function exercise(mode: string, locale: string, tabFaults = false) {
   const previous = ["Services", "ChromeUtils"].map((key) =>
     [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const
   );
@@ -109,6 +114,66 @@ async function exercise(mode: string, locale: string) {
     }
     const popup = regular.tools.children[0].children[0];
     const render = () => popup.dispatchEvent(new Event("popupshowing"));
+    if (tabFaults) {
+      const tabs = Array.from({ length: 5 }, () => ({
+        ownerDocument: regular.document,
+        hidden: true,
+        isConnected: true,
+        hasAttribute: () => false,
+        getAttribute: () => "workspace",
+      }));
+      type Tab = typeof tabs[number];
+      let fault = false;
+      const shown: Tab[] = [];
+      Object.assign(regular, {
+        gBrowser: {
+          tabs,
+          showTab(tab: Tab) {
+            shown.push(tab);
+            tab.hidden = false;
+          },
+        },
+        SessionStore: {
+          getCustomTabValue(tab: Tab) {
+            if (tab === tabs[0]) throw new Error("unreadable owner");
+            return tab === tabs[1] ? "other" : "";
+          },
+        },
+        workspacesFuncs: {
+          ownsTabVisibility(tab: Tab) {
+            if (tab === tabs[2] || fault) throw new Error("unavailable");
+            return tab === tabs[3];
+          },
+        },
+      });
+      const recovery = () => {
+        render();
+        const item = popup.children.find((child) =>
+          child.id === "floorp-feature-recovery-show-tab"
+        );
+        assert(item);
+        return item;
+      };
+      const stale = recovery();
+      assert(
+        !stale.attrs.has("disabled"),
+        "an unrelated ownership failure must not hide a proven recovery target",
+      );
+      fault = true;
+      stale.dispatchEvent(new Event("command"));
+      assertEquals(shown.length, 0);
+      assert(
+        recovery().attrs.has("disabled"),
+        "no speculative reveal on failed lookup",
+      );
+      fault = false;
+      recovery().dispatchEvent(new Event("command"));
+      assertEquals(shown.length, 1);
+      assert(shown[0] === tabs[4]);
+      assert(tabs.slice(0, 4).every((t) => t.hidden));
+      assert(recovery().attrs.has("disabled"));
+      return;
+    }
     const row = (key: string) =>
       popup.children.find((item) =>
         item.id === "floorp-feature-recovery-trial-" + key
@@ -164,3 +229,6 @@ Deno.test("comparison explains interaction and conflict only during the normal-w
 
 Deno.test("production never attaches a comparison menu", () =>
   exercise("production", "en-US"));
+
+Deno.test("Core can reveal another tab when a SessionStore or Workspaces ownership lookup fails", () =>
+  exercise("test", "en-US", true));

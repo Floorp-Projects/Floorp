@@ -158,6 +158,38 @@ async function until(predicate, label) {
         popup.dispatchEvent(new win.Event("popupshowing", {bubbles:true}));
         return win.document.getElementById(menuId + "-show-tab");
       };
+      // A Workspaces exception for one tab cannot authorize that tab or
+      // prevent Core from recovering a different, proven target.
+      const old = Object.getOwnPropertyDescriptor(win,"workspacesFuncs");
+      const other = gb.addTab("about:blank", {
+        triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal(),inBackground:true
+      });
+      try {
+        other.setAttribute("floorpWorkspaceId",nonce);
+        gb.hideTab(other);
+        check(other.hidden && !ss.getCustomTabValue(other,"hiddenBy"), "second hidden tab has no extension owner");
+        let interrupted = false;
+        Object.defineProperty(win,"workspacesFuncs",{configurable:true,value:{
+          ownsTabVisibility(tab) {
+            if (tab===target || interrupted) throw new Error("unavailable owner");
+            return false;
+          }
+        }});
+        const recovery = command();
+        check(recovery && !recovery.disabled,"recovery can skip one failed controller lookup");
+        interrupted = true;
+        recovery.doCommand();
+        check(target.hidden && other.hidden && command().disabled, "owner is checked again before reveal");
+        interrupted = false;
+        command().doCommand();
+        check(target.hidden && !other.hidden && gb.selectedTab===tabs[1] &&
+          other.getAttribute("floorpWorkspaceId")===nonce && command().disabled,
+          "only the eligible tab is shown and the original selection is retained");
+      } finally {
+        if (old) Object.defineProperty(win,"workspacesFuncs",old);
+        else delete win.workspacesFuncs;
+        gb.removeTab(other,{animate:false});
+      }
       const stale = command();
       check(stale && !stale.disabled, "window " + i + " hidden tab recovery available");
       ss.setCustomTabValue(target, "hiddenBy", "other");

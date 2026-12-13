@@ -38,23 +38,29 @@ function recoverableTab(win: RecoveryWindow) {
     if (!normalWindow(win) || !win.SessionStore) return;
     const store = win.SessionStore;
     for (const tab of win.gBrowser?.tabs ?? []) {
-      const state = tab as XULElement & {
-        closing?: boolean;
-        group?: unknown;
-        splitview?: unknown;
-      };
-      if (
-        tab.hidden && tab.isConnected && tab.ownerDocument === win.document &&
-        tab.getAttribute("floorpWorkspaceId") && !state.closing &&
-        !state.group && !state.splitview &&
-        !tab.hasAttribute("floorp-disablehistory") &&
-        tab !== win.FirefoxViewHandler?.tab &&
-        !store.getCustomTabValue(tab, "hiddenBy") &&
-        // An older controller without this signal keeps its existing claim.
-        // A failed read releases the claim even if its object is still live.
-        (!win.workspacesFuncs ||
-          win.workspacesFuncs.ownsTabVisibility?.(tab) === false)
-      ) return tab;
+      try {
+        const state = tab as XULElement & {
+          closing?: boolean;
+          group?: unknown;
+          splitview?: unknown;
+        };
+        if (
+          tab.hidden && tab.isConnected && tab.ownerDocument === win.document &&
+          tab.getAttribute("floorpWorkspaceId") && !state.closing &&
+          !state.group && !state.splitview &&
+          !tab.hasAttribute("floorp-disablehistory") &&
+          tab !== win.FirefoxViewHandler?.tab &&
+          !store.getCustomTabValue(tab, "hiddenBy") &&
+          // An older controller without this signal keeps its existing claim.
+          // A failed read releases the claim even if its object is still live.
+          (!win.workspacesFuncs ||
+            win.workspacesFuncs.ownsTabVisibility?.(tab) === false)
+        ) return tab;
+      } catch {
+        // Unknown ownership protects this tab. Other tabs can still
+        // independently qualify for recovery in the same window.
+        continue;
+      }
     }
   } catch {
     // A missing SessionStore must not block the other recovery controls.
