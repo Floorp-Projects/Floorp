@@ -135,9 +135,14 @@ export class HubPanelMenu {
         const currentTrigger = this.#window.document.getElementById(
           HUB_PANEL_MENU_TRIGGER_ID,
         );
-        return currentTrigger?.getAttribute("open") === "true" &&
-          !!this.#parentElement && !!this.#settingsButton;
+        // A closed menu can acknowledge a deferred render. The trigger
+        // must still exist so the next opening can request a real view.
+        return !!currentTrigger &&
+          (currentTrigger.getAttribute("open") !== "true" ||
+            (!!this.#parentElement && !!this.#settingsButton));
       });
+    } else {
+      this.#stopReadiness(key);
     }
     return menuOpen ? null : "deferred";
   }
