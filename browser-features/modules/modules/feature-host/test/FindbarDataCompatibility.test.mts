@@ -13,6 +13,10 @@ const { m0PayloadEvaluationsForTests } = ChromeUtils.importESModule(
   "resource://noraneko/modules/feature-host/FeatureHost.sys.mjs",
 ) as typeof import("../FeatureHost.sys.mts");
 
+const { observeFindbarPlacement } = ChromeUtils.importESModule(
+  "resource://noraneko/modules/feature-host/FindbarPlacement.sys.mjs",
+) as typeof import("../FindbarPlacement.sys.mts");
+
 async function rejected(operation: Promise<unknown>, expected: string) {
   try {
     await operation;
@@ -217,6 +221,82 @@ export async function testFindbarDataLimits(): Promise<void> {
   }
 }
 
+async function testFindbarDataRevocation() {
+  const win = await openTestWindow(false);
+  const values: (string | null)[] = [];
+  const off = observeFindbarPlacement(win, (value) => values.push(value));
+  let trial: Awaited<ReturnType<typeof openFindbarDataExperiment>> | undefined;
+  try {
+    trial = await openFindbarDataExperiment(win, true);
+    const { connect, diagnostics, changeCode, dataPathForTests } = trial;
+    const connection = connect();
+    const revision = await connection.compareAndSet(null, 1, true);
+    const bytes = await IOUtils.readUTF8(dataPathForTests);
+    assertEquals((await connection.read()).status, "present", "live read");
+    assertEquals(values.join(), ",top", "only v1 published");
+    const count = m0PayloadEvaluationsForTests();
+    const snapshot = JSON.stringify(diagnostics());
+    const { gBrowser } = win;
+    const tabs = Array.from(gBrowser.tabs);
+    const selected = gBrowser.selectedTab;
+    const key = "nora.startup.mode";
+    const previous = Services.prefs.getStringPref(key);
+    const had = Services.prefs.prefHasUserValue(key);
+
+    // Both transitions occur before the queue runs even its first operation.
+    const queued = Promise.allSettled([
+      connection.compareAndSet(revision, 1, false),
+      connection.read(),
+      changeCode("update", "uv05-retired-data"),
+    ]);
+    try {
+      Services.prefs.setStringPref(key, "release");
+    } finally {
+      if (had) Services.prefs.setStringPref(key, previous);
+      else Services.prefs.clearUserPref(key);
+    }
+    for (const result of await queued) {
+      assert(
+        result.status === "rejected" &&
+          result.reason.message === "SCOPE_DENIED",
+        "an admitted operation cannot outlive a permission interruption",
+      );
+    }
+    await rejected(connection.read(), "SCOPE_DENIED");
+    await rejected(
+      connection.compareAndSet(revision, 1, false),
+      "SCOPE_DENIED",
+    );
+    await rejected(changeCode("update", "uv05-after-denial"), "SCOPE_DENIED");
+    await rejected(changeCode("rollback", "uv05-no-reader"), "SCOPE_DENIED");
+    await rejected(Promise.resolve().then(connect), "SCOPE_DENIED");
+    assertEquals(await IOUtils.readUTF8(dataPathForTests), bytes, "no edit");
+    assertEquals(
+      JSON.stringify(diagnostics()),
+      snapshot,
+      "selection preserved",
+    );
+    assertEquals(m0PayloadEvaluationsForTests(), count, "no new evaluation");
+    assertEquals(values.join(), ",top", "no registry change");
+    assert(
+      tabs.length === gBrowser.tabs.length &&
+        tabs.every((tab, i) => gBrowser.tabs[i] === tab) &&
+        gBrowser.selectedTab === selected,
+      "tabs, order and selection unchanged",
+    );
+    await trial.close();
+    assertEquals(values.join(), ",top,", "cleanup still releases v1 once");
+    assert(!await IOUtils.exists(dataPathForTests), "disposable data removed");
+  } finally {
+    try {
+      await trial?.close();
+    } finally {
+      off();
+      win.close();
+    }
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("FindbarDataCompatibility.test.mts", [
     {
@@ -227,6 +307,10 @@ export async function runAllTests(): Promise<void> {
       name:
         "Findbar test storage denies private access and preserves unsupported records",
       fn: testFindbarDataLimits,
+    },
+    {
+      name: "Findbar data operations cannot reuse a retired runtime grant",
+      fn: testFindbarDataRevocation,
     },
   ]);
 }
