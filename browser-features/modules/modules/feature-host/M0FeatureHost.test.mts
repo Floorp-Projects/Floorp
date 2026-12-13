@@ -3923,30 +3923,58 @@ async function testDurableDisableAndBuildMismatch(): Promise<void> {
   }
 }
 
+// Hold only the test windows at "created". Deliver readiness to the new
+// host without re-running Gecko startup in the runner or another host.
+function holdWindowReadiness(windows: readonly Window[]) {
+  const topic = "browser-delayed-startup-finished";
+  const observers = () => {
+    const result = new Set<nsISupports>();
+    const list = Services.obs.enumerateObservers(topic);
+    while (list.hasMoreElements()) result.add(list.getNext());
+    return result;
+  };
+  const before = observers();
+  const restores: (() => void)[] = [];
+  const restore = () => {
+    for (const reset of restores.splice(0)) reset();
+  };
+  try {
+    for (const win of windows) {
+      const init = (win as Window & { gBrowserInit: object }).gBrowserInit;
+      const key = "delayedStartupFinished";
+      const original = Object.getOwnPropertyDescriptor(init, key);
+      Object.defineProperty(init, key, { value: false, configurable: true });
+      restores.push(() => {
+        if (original) Object.defineProperty(init, key, original);
+        else Reflect.deleteProperty(init, key);
+      });
+    }
+  } catch (error) {
+    restore();
+    throw error;
+  }
+  return {
+    restore,
+    ownedObserver() {
+      const added = [...observers()].filter((item) => !before.has(item));
+      assertEquals(added.length, 1, "only the owned host subscribes");
+      const observer = added[0].QueryInterface?.(Ci.nsIObserver);
+      if (!observer || typeof observer === "function") {
+        throw new Error("expected the host's object observer");
+      }
+      return (win: Window) =>
+        observer.observe(win as unknown as nsISupports, topic, "");
+    },
+  };
+}
+
 async function testLateReadinessDuringEnable(): Promise<void> {
   const late = openTestBrowserWindow();
   let session: M0TestHostHandle | undefined;
-  let restore: (() => void) | undefined;
+  let startup: ReturnType<typeof holdWindowReadiness> | undefined;
   try {
     await waitForDelayedStartup(late);
-    // Hold just this test window at "created". Deliver readiness only to
-    // the new host, without re-running Gecko startup in the runner window.
-    const topic = "browser-delayed-startup-finished";
-    const observers = () => {
-      const result = new Set<nsISupports>();
-      const list = Services.obs.enumerateObservers(topic);
-      while (list.hasMoreElements()) result.add(list.getNext());
-      return result;
-    };
-    const before = observers();
-    const init = (late as Window & { gBrowserInit: object }).gBrowserInit;
-    const key = "delayedStartupFinished";
-    const original = Object.getOwnPropertyDescriptor(init, key);
-    Object.defineProperty(init, key, { value: false, configurable: true });
-    restore = () => {
-      if (original) Object.defineProperty(init, key, original);
-      else Reflect.deleteProperty(init, key);
-    };
+    startup = holdWindowReadiness([late]);
     session = await createM0FeatureHostForTests(
       true,
       undefined,
@@ -3956,8 +3984,7 @@ async function testLateReadinessDuringEnable(): Promise<void> {
         onlyWindowsForTests: [late],
       },
     );
-    const added = [...observers()].filter((item) => !before.has(item));
-    assertEquals(added.length, 1, "only the owned host subscribes");
+    const ready = startup.ownedObserver();
     const host = session.host;
     await host.install("late-ui-install", 0, "v1");
     const enabled = await within(
@@ -4010,15 +4037,8 @@ async function testLateReadinessDuringEnable(): Promise<void> {
       0,
       "replacement still excludes the unready window",
     );
-    restore();
-    restore = undefined;
-    const observer = added[0].QueryInterface?.(Ci.nsIObserver);
-    if (!observer || typeof observer === "function") {
-      throw new Error("expected the host's object observer");
-    }
-    for (let i = 0; i < 2; i++) {
-      observer.observe(late as unknown as nsISupports, topic, "");
-    }
+    startup.restore();
+    for (let i = 0; i < 2; i++) ready(late);
     await waitForCondition(
       () =>
         host.windowLifecycleDiagnosticsForTests.admissionTasks === 0 &&
@@ -4056,8 +4076,168 @@ async function testLateReadinessDuringEnable(): Promise<void> {
       "disable removes the single registration",
     );
   } finally {
-    restore?.();
+    startup?.restore();
     if (!late.closed) late.close();
+    await session?.cleanup();
+  }
+}
+
+async function testBoundedWindowAdmissions(): Promise<void> {
+  const windows: Window[] = [];
+  const gates: ReturnType<M0TestHostHandle["deferWindowAttachForTests"]>[] = [];
+  let startup: ReturnType<typeof holdWindowReadiness> | undefined;
+  let session: M0TestHostHandle | undefined;
+  try {
+    for (let i = 0; i < 6; i++) windows.push(openTestBrowserWindow());
+    await Promise.all(windows.map(waitForDelayedStartup));
+    startup = holdWindowReadiness(windows);
+    session = await createM0FeatureHostForTests(
+      true,
+      undefined,
+      false,
+      undefined,
+      { onlyWindowsForTests: windows },
+    );
+    const ready = startup.ownedObserver();
+    const host = session.host;
+    await host.install("burst-install", 0, "v1");
+    const enabled = await host.enable(
+      "burst-enable",
+      host.diagnostics.stateRevision,
+    );
+    assertEquals(enabled.status, "succeeded", "enable before the ready burst");
+    const ids = windows.map((win) => {
+      const id = host.windowIdForTests(win);
+      assert(id !== null, "each unready main window is tracked");
+      return id;
+    });
+    const runtime = host.runningLifecycleForTests;
+    assert(runtime !== null, "ready generation");
+    const calls: string[] = [];
+    const attach = runtime.attachWindow;
+    runtime.attachWindow = function (context, request) {
+      calls.push((JSON.parse(context) as { windowId: string }).windowId);
+      return attach.call(this, context, request);
+    };
+    // A readiness gate is consumed synchronously before attachWindow runs.
+    // Keep all four pending without holding a lifecycle deadline open.
+    startup.restore();
+    for (let i = 0; i < windows.length; i++) {
+      if (i < 4) gates.push(session.deferWindowAttachForTests(ids[i]));
+      ready(windows[i]);
+      ready(windows[i]);
+    }
+    assertEquals(
+      host.windowLifecycleDiagnosticsForTests.admissionTasks,
+      4,
+      "six windows ready in one turn allocate only four admission tasks",
+    );
+    await within(
+      Promise.all(gates.map((g) => g.entered)),
+      5_000,
+      "first four admissions",
+    );
+    assertEquals(
+      host.windowLifecycleDiagnosticsForTests.readyWaiters,
+      4,
+      "only admitted windows hold gates",
+    );
+    assertEquals(
+      host.runningScopeDiagnosticsForTests.childScopes,
+      0,
+      "no scopes allocated before gates open",
+    );
+    windows[4].close();
+    await waitForCondition(
+      () => host.windowIdForTests(windows[4]) === null,
+      "closed deferred window forgotten",
+    );
+    assertEquals(
+      host.windowLifecycleDiagnosticsForTests.tracked,
+      5,
+      "surviving deferred window retained",
+    );
+    assertEquals(
+      host.windowLifecycleDiagnosticsForTests.admissionTasks,
+      4,
+      "close cannot steal an admission",
+    );
+    assertEquals(
+      calls.length,
+      0,
+      "neither deferred window started an attachment",
+    );
+    gates[0].release();
+    await waitForCondition(
+      () =>
+        host.windowIdsForTests.includes(ids[5]) &&
+        host.windowLifecycleDiagnosticsForTests.admissionTasks === 3,
+      "one free slot automatically admits the remaining ready window",
+    );
+    assertEquals(
+      calls.join(),
+      [ids[0], ids[5]].join(),
+      "only the released and deferred windows attached",
+    );
+    for (const gate of gates.slice(1)) gate.release();
+    await waitForCondition(
+      () => host.windowLifecycleDiagnosticsForTests.admissionTasks === 0,
+      "all admission slots returned",
+    );
+    const survivors = ids.filter((_, i) => i !== 4).sort().join();
+    assertEquals(
+      calls.sort().join(),
+      survivors,
+      "each surviving window attached exactly once",
+    );
+    assertEquals(
+      host.windowIdsForTests.sort().join(),
+      survivors,
+      "closed window never published",
+    );
+    assertEquals(
+      host.runningScopeDiagnosticsForTests.childScopes,
+      5,
+      "one scope for each live window",
+    );
+    assertEquals(
+      host.runningScopeDiagnosticsForTests.resources,
+      5,
+      "one marker per live window",
+    );
+    assertEquals(
+      host.windowLifecycleDiagnosticsForTests.readyWaiters,
+      0,
+      "no waiters retained",
+    );
+    assertEquals(
+      host.diagnostics.blockedReason,
+      null,
+      "capacity never quarantines the owner",
+    );
+    const live = windows.filter((_, i) => i !== 4);
+    const marked = (win: Window) =>
+      win.document.documentElement.hasAttribute("data-floorp-hotfix-m0");
+    assert(live.every(marked), "all admitted windows published");
+    const disabled = await host.disable(
+      "burst-disable",
+      host.diagnostics.stateRevision,
+    );
+    assertEquals(
+      disabled.status,
+      "succeeded",
+      "stop after saturated admission",
+    );
+    assert(!live.some(marked), "all five markers removed");
+    assertEquals(
+      host.runningScopeDiagnosticsForTests.childScopes,
+      0,
+      "stop reclaimed every scope",
+    );
+  } finally {
+    startup?.restore();
+    for (const gate of gates) gate.release();
+    for (const win of windows) if (!win.closed) win.close();
     await session?.cleanup();
   }
 }
@@ -4956,6 +5136,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "a created window joins only the latest generation on UI readiness",
       fn: testLateReadinessDuringEnable,
+    },
+    {
+      name: "ready bursts bound admissions and resume only surviving windows",
+      fn: testBoundedWindowAdmissions,
     },
     {
       name: "native main-window admission and close detach",

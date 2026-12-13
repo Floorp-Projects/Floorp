@@ -225,6 +225,9 @@ function matchesRetry(stored: Descriptor, expected: RetryRequest): boolean {
 // Counts include the active operation. Reserve room for a stop and a retry,
 // and keep Core's own quarantine write independent of both request budgets.
 const QUEUE_LIMITS = { normal: 16, disable: 2, quarantine: 1 } as const;
+// Trial bound for simultaneous post-publication attachments per host.
+// Initial windows remain subject to the transaction's own readiness rules.
+const LATE_WINDOW_LIMIT = 4;
 
 // Trial budget for starting and publishing a recovered generation. The
 // monotonic clock covers preflight and any fallback in this process. The
@@ -1253,6 +1256,7 @@ export class M0FeatureHost {
   readonly #readyWindows = new WeakSet<Window>();
   readonly #closeWaiters = new Map<Window, Set<() => void>>();
   readonly #windowAdmissionTasks = new Map<string, Promise<void>>();
+  #rescanAdmissions = false;
   readonly #windowDetachments = new Map<string, Set<Promise<DisposeReport>>>();
   readonly #signedWindowCleanupTasks = new Set<Promise<DisposeReport>>();
   readonly #windowCleanupFailures = new Map<string, string[]>();
@@ -4352,8 +4356,10 @@ export class M0FeatureHost {
   }
 
   #scheduleWindowAdmissions(): void {
+    this.#rescanAdmissions = false;
     for (const entry of this.#windowEntries.values()) {
       this.#scheduleWindowAdmission(entry);
+      if (this.#rescanAdmissions) break;
     }
   }
 
@@ -4377,6 +4383,13 @@ export class M0FeatureHost {
       this.#appMenuGenerationLeases.has(runtime) &&
       !this.#appMenuRegistry.hasAdapter(entry.window)
     ) return;
+    // Reuse the live window table as the backlog. Never retain a second
+    // queue of windows, callbacks or promises while the slots are full.
+    if (this.#windowAdmissionTasks.size >= LATE_WINDOW_LIMIT) {
+      this.#rescanAdmissions = true;
+      return;
+    }
+    if (!this.#isCurrentWindowEntry(entry) || runtime.scope.revoked) return;
     const controller = new AbortController();
     this.#hubWaitControllers.add(controller);
     const task = this.#attachWindowEntry(
@@ -4403,6 +4416,10 @@ export class M0FeatureHost {
         this.#hubWaitControllers.delete(controller);
         if (this.#windowAdmissionTasks.get(key) === task) {
           this.#windowAdmissionTasks.delete(key);
+          if (this.#rescanAdmissions && this.#admissionsOpen && !this.#closed) {
+            // A window may have closed or a new generation may own it.
+            this.#scheduleWindowAdmissions();
+          }
         }
       });
     this.#windowAdmissionTasks.set(key, task);
