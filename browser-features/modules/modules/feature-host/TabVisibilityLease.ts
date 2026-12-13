@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MPL-2.0
+
+import type {
+  TabVisibilityClaim,
+  TabVisibilityOwner,
+} from "./TabVisibilityLease.types.ts";
+
+// Trial limit on simultaneous Core admissions in one window.
+const MAX_CANDIDATES = 16;
+
+/**
+ * Core declares every eligible candidate before asking for visibility.
+ * A late conflict revokes the current override synchronously. Removing a
+ * candidate never restores an old selection or grants an override by itself.
+ */
+export class TabVisibilityLease {
+  readonly #candidates = new Map<string, TabVisibilityOwner>();
+  #active: { owner: TabVisibilityOwner; revoke: () => void } | null = null;
+  #closed = false;
+  #revoking = false;
+
+  claim(
+    { featureId, epoch, generation }: TabVisibilityOwner,
+    onRevoke: () => void,
+  ): TabVisibilityClaim {
+    if (this.#closed || this.#revoking) {
+      throw new Error("visibility unavailable");
+    }
+    if (
+      typeof featureId !== "string" || !featureId || featureId.length > 128 ||
+      typeof epoch !== "string" || !epoch || epoch.length > 128 ||
+      !Number.isSafeInteger(generation) || generation < 1 ||
+      typeof onRevoke !== "function"
+    ) throw new Error("invalid visibility owner");
+    if (this.#candidates.has(featureId)) {
+      throw new Error("visibility owner already admitted");
+    }
+    if (this.#candidates.size >= MAX_CANDIDATES) {
+      throw new Error("visibility candidate limit");
+    }
+
+    // Compare this admission by identity, even when a host reuses its ID.
+    const owner = { featureId, epoch, generation };
+    this.#candidates.set(featureId, owner);
+    if (this.#candidates.size > 1) this.#revoke();
+
+    const isCurrent = () => this.#active?.owner === owner;
+    return Object.freeze({
+      get current() {
+        return isCurrent();
+      },
+      acquire: () => {
+        if (
+          this.#revoking || this.#candidates.size !== 1 ||
+          this.#candidates.get(featureId) !== owner
+        ) return false;
+        if (!isCurrent()) this.#active = { owner, revoke: onRevoke };
+        return true;
+      },
+      release: () => {
+        if (this.#candidates.get(featureId) !== owner) return;
+        this.#candidates.delete(featureId);
+        if (isCurrent()) this.#revoke();
+      },
+    });
+  }
+
+  close(): void {
+    this.#closed = true;
+    this.#candidates.clear();
+    this.#revoke();
+  }
+
+  #revoke(): void {
+    const active = this.#active;
+    if (!active) return;
+    this.#active = null;
+    this.#revoking = true;
+    try {
+      // TypeScript allows async callbacks even for a void return type.
+      const result: unknown = active.revoke();
+      if (result && typeof result === "object" && "then" in result) {
+        void Promise.resolve(result).catch(() => {});
+        throw new Error("visibility cleanup must be synchronous");
+      }
+    } catch (error) {
+      // The previous effect may still be present. Never overlay a replacement.
+      this.close();
+      throw error;
+    } finally {
+      this.#revoking = false;
+    }
+  }
+}
