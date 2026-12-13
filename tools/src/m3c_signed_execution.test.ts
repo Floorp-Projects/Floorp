@@ -702,3 +702,56 @@ Deno.test("M3c FIFO close stops admission synchronously and shares drain", async
   await Promise.all([active, closeOne]);
   assert(closed === 1, "close action did not run exactly once");
 });
+
+Deno.test("M3c stop skips queued packages even with free slots, preserving earlier transactions", async () => {
+  const queue = new M3cSerialQueue(6);
+  const order: string[] = [];
+  const add = (id: string, kind: "package" | "transaction" | "disable") =>
+    queue.schedule(() => () => Promise.resolve(order.push(id)), kind);
+  await Promise.all([
+    add("stage", "package"),
+    add("prior", "transaction"),
+    add("staging", "package"),
+    add("download", "package"),
+    add("stop", "disable"),
+  ]);
+  assert(
+    order.join(",") === "stage,prior,stop,staging,download",
+    "ordinary stop order: " + order,
+  );
+  assert(queue.pendingCount === 0, "all requests drain");
+});
+
+Deno.test("M3c stop with free slots cannot interrupt active work or reentrant preparation", async () => {
+  const queue = new M3cSerialQueue();
+  const order: string[] = [];
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  const active = queue.schedule(() => async () => {
+    entered.resolve();
+    await gate.promise;
+    order.push("active");
+  }, "package");
+  await entered.promise;
+  const add = (id: string, kind: "package" | "disable") =>
+    queue.schedule(() => () => Promise.resolve(order.push(id)), kind);
+  const nested: Promise<number>[] = [];
+  const earlier = queue.schedule(() => {
+    nested.push(add("first", "disable"));
+    return () => Promise.resolve(order.push("preparing"));
+  }, "package");
+  const later = add("fetch", "package");
+  const stop = add("second", "disable");
+  const close = queue.close(() => {
+    order.push("close");
+    return Promise.resolve();
+  });
+  assert(order.length === 0, "active package still running");
+  gate.resolve();
+  await Promise.all([active, earlier, ...nested, later, stop, close]);
+  assert(
+    order.join(",") === "active,preparing,first,second,fetch,close",
+    "stop order during drain: " + order,
+  );
+  assert(queue.pendingCount === 0, "closed with no pending packages");
+});

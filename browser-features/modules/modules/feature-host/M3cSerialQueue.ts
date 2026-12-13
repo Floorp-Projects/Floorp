@@ -53,10 +53,10 @@ export class M3cSerialQueue {
         }
       },
     };
-    // A saturated stop may pass only queued package work. No transaction,
+    // A stop may always pass queued package work, even below capacity. No transaction,
     // fault hook or reentrant preparation can lose its reserved position.
     let position = this.#waiting.length;
-    if (reserved) {
+    if (kind === "disable") {
       while (position && this.#waiting[position - 1].packageOnly) position--;
     }
     this.#waiting.splice(position, 0, entry);

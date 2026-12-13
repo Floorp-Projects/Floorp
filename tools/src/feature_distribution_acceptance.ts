@@ -1166,11 +1166,31 @@ async function main(): Promise<void> {
       );
       await acquire(client, hubV1, "expected-package-mismatch");
       await acquire(client, hubV1, "unacceptable-response");
+      // The queue still has free slots. Submit a real HTTPS request in
+      // the same turn as a stop. The cache may fill, but the user must
+      // already have their disabled state when that download resolves.
+      source.setManifest(hub.featureId, await manifest(hubV2, distributionKey));
+      const beforeStop = source.snapshot().requests;
       await browser(
         client,
         `await checkHub(null); await operate(args[0], "rollback"); await checkHub(null);
-        await operate(args[0], "disable"); await checkHubDisabled();`,
+        const host = state.hosts[args[0]];
+        const count = m0PayloadEvaluationsForTests();
+        const pending = host.acquireFromTestDistribution(args[1],args[2]).then(result => {
+          check(result.packageSha256 === args[3], "unexpected queued download");
+          check(!host.diagnostics().desiredEnabled, "queued download held up disable");
+        });
+        await Promise.all([pending, operate(args[0], "disable")]);
+        check(m0PayloadEvaluationsForTests() === count, "stop or acquisition evaluated a package");
+        await checkHubDisabled();`,
         hub.featureId,
+        source.trustedOrigin,
+        distributionPublicKey,
+        hubV2.packageSha256,
+      );
+      assertEquals(source.snapshot().requests, beforeStop + 2);
+      console.log(
+        "PASS signed HUB stop preceded the queued HTTPS download without evaluating it",
       );
       await checkDisabledHubAdmission(
         client,
