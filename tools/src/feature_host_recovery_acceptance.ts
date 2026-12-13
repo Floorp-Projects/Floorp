@@ -168,10 +168,13 @@ async function until(predicate, label) {
         other.setAttribute("floorpWorkspaceId",nonce);
         gb.hideTab(other);
         check(other.hidden && !ss.getCustomTabValue(other,"hiddenBy"), "second hidden tab has no extension owner");
-        let interrupted = false;
+        let interrupted = false, reenter;
         Object.defineProperty(win,"workspacesFuncs",{configurable:true,value:{
           ownsTabVisibility(tab) {
             if (tab===target || interrupted) throw new Error("unavailable owner");
+            const callback = reenter;
+            reenter = undefined;
+            callback?.();
             return false;
           }
         }});
@@ -181,6 +184,17 @@ async function until(predicate, label) {
         recovery.doCommand();
         check(target.hidden && other.hidden && command().disabled, "owner is checked again before reveal");
         interrupted = false;
+        const replaced = command();
+        reenter = command;
+        replaced.doCommand();
+        check(!reenter && !replaced.isConnected && target.hidden && other.hidden,
+          "a new menu render retires the outstanding command during lookup");
+        const transferred = command();
+        reenter = () => ss.setCustomTabValue(other,"hiddenBy","other");
+        transferred.doCommand();
+        check(!reenter && target.hidden && other.hidden && ss.getCustomTabValue(other,"hiddenBy")==="other",
+          "a different owner gained during lookup prevents reveal and survives");
+        ss.deleteCustomTabValue(other,"hiddenBy");
         command().doCommand();
         check(target.hidden && !other.hidden && gb.selectedTab===tabs[1] &&
           other.getAttribute("floorpWorkspaceId")===nonce && command().disabled,

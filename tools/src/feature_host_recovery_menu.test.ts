@@ -128,6 +128,8 @@ async function exercise(mode: string, locale: string, tabFaults = false) {
       }));
       type Tab = typeof tabs[number];
       let fault = false;
+      let owner = "";
+      let onCheck: (() => void) | undefined;
       const shown: Tab[] = [];
       Object.assign(regular, {
         gBrowser: {
@@ -140,12 +142,17 @@ async function exercise(mode: string, locale: string, tabFaults = false) {
         SessionStore: {
           getCustomTabValue(tab: Tab) {
             if (tab === tabs[0]) throw new Error("unreadable owner");
-            return tab === tabs[1] ? "other" : "";
+            return tab === tabs[1] ? "other" : tab === tabs[4] ? owner : "";
           },
         },
         workspacesFuncs: {
           ownsTabVisibility(tab: Tab) {
             if (tab === tabs[2] || fault) throw new Error("unavailable");
+            if (tab === tabs[4]) {
+              const callback = onCheck;
+              onCheck = undefined;
+              callback?.();
+            }
             return tab === tabs[3];
           },
         },
@@ -171,6 +178,33 @@ async function exercise(mode: string, locale: string, tabFaults = false) {
         "no speculative reveal on failed lookup",
       );
       fault = false;
+      for (const change of ["owner", "render", "private", "move", "close"]) {
+        const item = recovery();
+        const candidate = tabs[4];
+        onCheck = () => {
+          if (change === "owner") owner = "other";
+          if (change === "render") render();
+          if (change === "private") regular.isPrivate = true;
+          if (change === "move") tabs.pop();
+          if (change === "close") candidate.isConnected = false;
+        };
+        item.dispatchEvent(new Event("command"));
+        assertEquals(onCheck, undefined, change);
+        assertEquals(shown.length, 0, change);
+        assert(candidate.hidden, change);
+        owner = "";
+        regular.isPrivate = false;
+        candidate.isConnected = true;
+        if (change === "move") tabs.push(candidate);
+      }
+      onCheck = render;
+      recovery();
+      assertEquals(
+        popup.children.filter((item) =>
+          item.id === "floorp-feature-recovery-show-tab"
+        ).length,
+        1,
+      );
       recovery().dispatchEvent(new Event("command"));
       assertEquals(shown.length, 1);
       assert(shown[0] === tabs[4]);

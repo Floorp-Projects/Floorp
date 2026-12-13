@@ -36,27 +36,36 @@ function normalWindow(win: RecoveryWindow) {
 // reveal a split sibling or change the selected tab or workspace membership.
 function recoverableTab(win: RecoveryWindow) {
   try {
-    if (!normalWindow(win) || !win.SessionStore) return;
-    const store = win.SessionStore;
-    for (const tab of win.gBrowser?.tabs ?? []) {
+    const { document: doc, SessionStore: store, gBrowser: browser } = win;
+    if (!normalWindow(win) || !store || !browser) return;
+    const eligible = (tab: XULElement) => {
+      const state = tab as XULElement & {
+        closing?: boolean;
+        group?: unknown;
+        splitview?: unknown;
+      };
+      return tab.hidden && tab.isConnected && tab.ownerDocument === doc &&
+        tab.getAttribute("floorpWorkspaceId") && !state.closing &&
+        !state.group && !state.splitview &&
+        !tab.hasAttribute("floorp-disablehistory") &&
+        tab !== win.FirefoxViewHandler?.tab &&
+        !store.getCustomTabValue(tab, "hiddenBy") &&
+        !TabVisibilityLease.protects(doc, tab);
+    };
+    for (const tab of browser.tabs) {
       try {
-        const state = tab as XULElement & {
-          closing?: boolean;
-          group?: unknown;
-          splitview?: unknown;
-        };
+        if (!eligible(tab)) continue;
+        const controller = win.workspacesFuncs;
+        // Legacy calls can re-enter chrome. An older controller without
+        // an ownership signal retains its claim. Recheck native state
+        // after the call, including a new hiddenBy or window transfer.
+        if (controller && controller.ownsTabVisibility?.(tab) !== false) {
+          continue;
+        }
         if (
-          tab.hidden && tab.isConnected && tab.ownerDocument === win.document &&
-          tab.getAttribute("floorpWorkspaceId") && !state.closing &&
-          !state.group && !state.splitview &&
-          !tab.hasAttribute("floorp-disablehistory") &&
-          tab !== win.FirefoxViewHandler?.tab &&
-          !store.getCustomTabValue(tab, "hiddenBy") &&
-          !TabVisibilityLease.protects(win.document, tab) &&
-          // An older controller without this signal keeps its existing claim.
-          // A failed read releases the claim even if its object is still live.
-          (!win.workspacesFuncs ||
-            win.workspacesFuncs.ownsTabVisibility?.(tab) === false)
+          win.workspacesFuncs === controller && win.document === doc &&
+          win.SessionStore === store && win.gBrowser === browser &&
+          normalWindow(win) && browser.tabs.includes(tab) && eligible(tab)
         ) return tab;
       } catch {
         // Unknown ownership protects this tab. Other tabs can still
@@ -398,13 +407,16 @@ function attach(win: RecoveryWindow) {
     show.id = MENU_ID + "-show-tab";
     show.setAttribute("label", strings.showTab);
     const target = recoverableTab(win);
+    if (!current(toggle)) return;
     if (target) {
+      const reference = new WeakRef(target);
       const membership = target.getAttribute("floorpWorkspaceId");
       show.addEventListener("command", () => {
+        const tab = reference.deref();
         if (
-          current(show) && recoverableTab(win) === target &&
-          target.getAttribute("floorpWorkspaceId") === membership
-        ) win.gBrowser?.showTab(target);
+          tab && current(show) && recoverableTab(win) === tab &&
+          tab.getAttribute("floorpWorkspaceId") === membership && current(show)
+        ) win.gBrowser?.showTab(tab);
       });
     } else {
       show.setAttribute("disabled", "true");
