@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // UV-15. Linux test build, deno run -A tools/src/feature_host_storage_fault_acceptance.ts
-// A non-empty directory at the journal's temporary pathname makes Gecko's
-// actual IOUtils write fail before replacement. This never fills a disk and
-// does not exercise an OS-specific ENOSPC handler or a partial sector write.
+// Default: obstruct IOUtils' temporary file with a non-empty directory.
+// Optional --enospc: run unprivileged with /dev/fuse, mke2fs and fuse2fs
+// (e2fsprogs 1.47). Only two private 4 MiB journal images may be filled.
+// Neither mode simulates a partially written sector.
 import { assert, assertEquals } from "@std/assert";
 import { encodeHex } from "@std/encoding/hex";
 import { join } from "@std/path";
@@ -11,6 +12,7 @@ import en from "../../i18n/en-US/browser-chrome.json" with { type: "json" };
 import ja from "../../i18n/ja-JP/browser-chrome.json" with { type: "json" };
 import { settleWithin } from "./async_utils.ts";
 import { PROJECT_ROOT } from "./defines.ts";
+import { mountJournal, storageMode } from "./feature_host_enospc.ts";
 import {
   assertProcessRecoveryPlatform,
   buildTrace,
@@ -155,6 +157,7 @@ async function refusal(promise) {
 
 async function run() {
   assertProcessRecoveryPlatform(Deno.build.os);
+  const enospc = storageMode(Deno.args);
   const nonce = crypto.randomUUID();
   const dir = join(PROJECT_ROOT, "_dist", "feature-storage-fault-" + nonce);
   const profile = join(dir, "profile");
@@ -201,6 +204,13 @@ user_pref("browser.tabs.warnOnClose",false);
   console.log(path);
   try {
     assert(buildID2);
+    await using cleanup = new AsyncDisposableStack();
+    const volumes = new Map<string, Awaited<ReturnType<typeof mountJournal>>>();
+    if (enospc) {
+      for (const { id } of journals) {
+        volumes.set(id, await mountJournal(cleanup, nonce, id));
+      }
+    }
     for (
       const [index, boot] of [
         "write",
@@ -214,12 +224,30 @@ user_pref("browser.tabs.warnOnClose",false);
       // journal bytes as evidence. The application performs no repair here.
       if (boot === "corrupt" || boot === "repaired") {
         for (const { id, file, temp, saved } of journals) {
+          const volume = volumes.get(id);
+          if (volume && boot === "corrupt") await volume.release();
           assertEquals(await Deno.realPath(file), file);
           assertEquals(await Deno.readFile(file), expected.get(id));
+          const backup = boot === "corrupt"
+            ? saved
+            : join(dir, id + "-corrupt.json");
+          if (volume) {
+            // Preserve evidence outside the disposable mount. Rename locally
+            // because the journal and the trace are on different devices.
+            await Deno.writeFile(backup, await Deno.readFile(file), {
+              createNew: true,
+              mode: 0o600,
+            });
+            assertEquals(await Deno.readFile(backup), expected.get(id));
+            await Deno.rename(file, file + "." + boot);
+          } else {
+            if (boot === "corrupt") {
+              assertEquals(await Deno.realPath(temp), temp);
+              await Deno.rename(temp, join(dir, id + "-obstruction"));
+            }
+            await Deno.rename(file, backup);
+          }
           if (boot === "corrupt") {
-            assertEquals(await Deno.realPath(temp), temp);
-            await Deno.rename(temp, join(dir, id + "-obstruction"));
-            await Deno.rename(file, saved);
             const current = JSON.parse(await Deno.readTextFile(saved));
             const raw = id === "findbar-placement"
               ? '{"schemaVersion":'
@@ -230,12 +258,13 @@ user_pref("browser.tabs.warnOnClose",false);
             });
             expected.set(id, new TextEncoder().encode(raw));
           } else {
-            await Deno.rename(file, join(dir, id + "-corrupt.json"));
             assertEquals(await Deno.realPath(saved), saved);
-            await Deno.writeFile(file, await Deno.readFile(saved), {
+            const original = await Deno.readFile(saved);
+            await Deno.writeFile(file, original, {
               createNew: true,
               mode: 0o600,
             });
+            assertEquals(await Deno.readFile(file), original);
           }
         }
       }
@@ -296,6 +325,34 @@ user_pref("browser.tabs.warnOnClose",false);
               join(root, "packages", state.selectedDigest + ".js"),
               state.selectedDigest,
             );
+            const volume = volumes.get(id);
+            if (volume) {
+              // Reach the journal commit, not an earlier package cache miss.
+              if (id === "findbar-placement") {
+                const { FINDBAR_PLACEMENT_DEFINITION } = await import(
+                  "../../browser-features/packages/findbar-placement/catalog.ts"
+                );
+                const { source, digest } =
+                  FINDBAR_PLACEMENT_DEFINITION.fixtures.v2;
+                const cached = join(root, "packages", digest + ".js");
+                assertEquals(
+                  await Deno.realPath(join(root, "packages")),
+                  join(root, "packages"),
+                );
+                await Deno.writeTextFile(cached, source, {
+                  createNew: true,
+                  mode: 0o600,
+                });
+                packages.set(cached, digest);
+              }
+              trace.scenarios.push({
+                step: "enospc",
+                id,
+                ...await volume.fill(),
+              });
+              await volume.full();
+              continue;
+            }
             await Deno.mkdir(temp, { mode: 0o700 });
             await Deno.writeTextFile(marker, nonce, {
               createNew: true,
@@ -322,7 +379,9 @@ user_pref("browser.tabs.warnOnClose",false);
         if (boot !== "repaired") {
           assertEquals(bytes, expected.get(id), "journal preserved");
           if (boot !== "corrupt") {
-            assertEquals(await Deno.readTextFile(marker), nonce);
+            const volume = volumes.get(id);
+            if (volume) await volume.full();
+            else assertEquals(await Deno.readTextFile(marker), nonce);
           }
         } else {
           const state = JSON.parse(new TextDecoder().decode(bytes));
@@ -332,6 +391,12 @@ user_pref("browser.tabs.warnOnClose",false);
             state.selectedVersion,
             id === "findbar-placement" ? "v2" : "v1",
           );
+          if (enospc) {
+            await Deno.writeFile(join(dir, id + "-repaired.json"), bytes, {
+              createNew: true,
+              mode: 0o600,
+            });
+          }
         }
       }
       for (const [file, hash] of packages) {
@@ -350,13 +415,13 @@ user_pref("browser.tabs.warnOnClose",false);
       });
       await recordTrace(path, trace);
     }
-    console.log("Passed", trace.assertions.length, "checks");
   } catch (error) {
     trace.failure = String(error);
     throw error;
   } finally {
     await recordTrace(path, trace);
   }
+  console.log("Passed", trace.assertions.length, "checks");
 }
 
 if (import.meta.main) await run();
