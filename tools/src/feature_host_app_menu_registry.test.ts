@@ -142,6 +142,101 @@ Deno.test("a reentrant menu registration keeps the only acknowledged connection"
   assertEquals(registry.diagnosticsForTests.connections, 0);
 });
 
+Deno.test("a synchronous menu readiness notification during disable keeps its acknowledgement", async () => {
+  using t = await fixture();
+  let available = true;
+  let resumed = 0;
+  const connection = t.registry.registerAdapter(t.win, {
+    ...t.adapter,
+    render: () => available ? "rendered" : null,
+    setEnabled(_owner: unknown, enabled: boolean) {
+      if (enabled || available) return;
+      available = true;
+      resumed++;
+      connection.notifyReady();
+    },
+  });
+  const lease = await t.publish();
+  available = false;
+  connection.notifyReady();
+  assertEquals(resumed, 1);
+  assertEquals(t.registry.diagnosticsForTests.pendingAcknowledgements, 0);
+  assert(connection.invoke(lease.owner));
+  assertEquals(t.opened, ["about:hub"]);
+  t.registry.revoke(lease);
+  connection.dispose();
+});
+
+Deno.test("a menu replacement acknowledged during disable cannot be put back on hold by its predecessor", async () => {
+  using t = await fixture();
+  let available = true;
+  let current: { invoke(owner: unknown): boolean; dispose(): void } | undefined;
+  const previous = t.registry.registerAdapter(t.win, {
+    ...t.adapter,
+    render: () => available ? "rendered" : null,
+    setEnabled(_owner: unknown, enabled: boolean) {
+      if (!enabled) current = t.registry.registerAdapter(t.win, t.adapter);
+    },
+  });
+  const lease = await t.publish();
+  available = false;
+  previous.notifyReady();
+  assert(current);
+  assertEquals(t.registry.diagnosticsForTests.connections, 1);
+  assertEquals(t.registry.diagnosticsForTests.pendingAcknowledgements, 0);
+  assertEquals(previous.invoke(lease.owner), false);
+  assert(current.invoke(lease.owner));
+  assertEquals(t.opened, ["about:hub"]);
+  t.registry.revoke(lease);
+  current.dispose();
+});
+
+Deno.test("closing a menu window during disable does not rearm its readiness deadline", async () => {
+  using t = await fixture();
+  let available = true;
+  const connection = t.registry.registerAdapter(t.win, {
+    ...t.adapter,
+    render: () => available ? "rendered" : null,
+    setEnabled(_owner: unknown, enabled: boolean) {
+      if (!enabled) t.registry.closeWindow(null, t.win);
+    },
+  });
+  const lease = await t.publish();
+  available = false;
+  connection.notifyReady();
+  assertEquals(t.registry.diagnosticsForTests.connections, 0);
+  assertEquals(t.registry.diagnosticsForTests.pendingAcknowledgements, 0);
+  assertEquals(connection.invoke(lease.owner), false);
+  assertEquals(t.opened, []);
+  t.registry.revoke(lease);
+});
+
+Deno.test("a menu still unavailable during a synchronous readiness signal disables just once", async () => {
+  using t = await fixture();
+  let available = true;
+  let disables = 0;
+  const connection = t.registry.registerAdapter(t.win, {
+    ...t.adapter,
+    render: () => available ? "rendered" : null,
+    setEnabled(_owner: unknown, enabled: boolean) {
+      if (!enabled && ++disables < 3) connection.notifyReady();
+    },
+  });
+  const lease = await t.publish();
+  available = false;
+  connection.notifyReady();
+  assertEquals(disables, 1);
+  assertEquals(t.registry.diagnosticsForTests.pendingAcknowledgements, 1);
+  assertEquals(connection.invoke(lease.owner), false);
+  available = true;
+  connection.notifyReady();
+  assertEquals(t.registry.diagnosticsForTests.pendingAcknowledgements, 0);
+  assert(connection.invoke(lease.owner));
+  assertEquals(t.opened, ["about:hub"]);
+  t.registry.revoke(lease);
+  connection.dispose();
+});
+
 Deno.test("closing a retired menu lease cannot disconnect the current generation", async () => {
   using t = await fixture();
   const { registry, win, adapter } = t;

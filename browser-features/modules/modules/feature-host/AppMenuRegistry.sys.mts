@@ -119,6 +119,7 @@ interface AdapterEntry {
   disposed: boolean;
   deliveryOwner: AppMenuOwner | null;
   deliveryLease: AppMenuGenerationLease | null;
+  disablingLease?: AppMenuGenerationLease;
   deliveredOwner: AppMenuOwner | null;
   deliveredLease: AppMenuGenerationLease | null;
 }
@@ -787,7 +788,10 @@ export class AppMenuRegistry {
     lease: AppMenuGenerationLease,
   ): void {
     state.acknowledgements.delete(entry.window);
-    if (!state.published) return;
+    if (!state.published || entry.disablingLease === lease) return;
+    // A synchronous notification may render successfully. Allow that
+    // delivery, but never recurse into disable if the view is still missing.
+    entry.disablingLease = lease;
     try {
       entry.adapter.setEnabled(state.owner, false);
     } catch (error) {
@@ -798,7 +802,13 @@ export class AppMenuRegistry {
         error instanceof Error ? error : new Error(String(error)),
       );
       return;
+    } finally {
+      delete entry.disablingLease;
     }
+    if (
+      entry.disposed || this.#connections.get(entry.window) !== entry ||
+      state.acknowledgements.get(entry.window) === entry.connection
+    ) return;
     this.#startLateReadinessWait(lease, entry.window, entry.connection.id);
   }
 
@@ -809,7 +819,8 @@ export class AppMenuRegistry {
   ): void {
     const state = this.#leases.get(lease);
     if (
-      !state || state.revoked || this.#active !== lease || !state.published ||
+      !state || state.revoked || state.failure || this.#active !== lease ||
+      !state.published || !state.windows.has(window) ||
       window.closed || this.#windowWaiter(state, lease, window, "published")
     ) return;
     const promise = this.#waitForWindow(
