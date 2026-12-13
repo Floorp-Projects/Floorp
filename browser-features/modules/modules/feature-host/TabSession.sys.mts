@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: MPL-2.0
+
+import { TabVisibilityLease } from "./TabVisibilityLease.ts";
+import type {
+  TabVisibilityClaim,
+  TabVisibilityOwner,
+} from "./TabVisibilityLease.types.ts";
+
+// Per-document trial bounds. Missing events invalidate the observation.
+const MAX_EVENTS = 64;
+const MAX_AGE = 30000;
+const MAX_TABS = 4096;
+const WORKSPACE_ID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EVENTS = [
+  "TabOpen",
+  "TabClose",
+  "TabMove",
+  "TabSelect",
+  "TabHide",
+  "TabShow",
+  "TabPinned",
+  "TabUnpinned",
+  "SSTabRestoring",
+  "SSTabRestored",
+];
+const leases = new WeakMap<Document, TabVisibilityLease>();
+
+type Tab = XULElement & {
+  closing?: boolean;
+  pinned?: boolean;
+  splitview?: unknown;
+  group?: unknown;
+  linkedBrowser?: { _sharingState?: { webRTC?: { sharing?: unknown } } };
+};
+interface Admission {
+  eligible(): boolean;
+  uuid(): string;
+  now(): number;
+  signal: AbortSignal;
+  deadline?: number;
+  lookup?(tab: XULElement): string | null;
+}
+
+interface Change {
+  event: string;
+  revision: number;
+  origin: string;
+  time: number;
+}
+
+// Core constructs Admission. Neither the window nor this factory is a
+// capability exported to a feature process. The bridge carries opaque refs.
+export async function openTabSession(
+  win: Window,
+  owner: TabVisibilityOwner,
+  admission: Admission,
+) {
+  const doc = win.document;
+  const { signal, deadline = 10000 } = admission;
+  const epoch = admission.uuid();
+  let retired = false;
+  let restoringTab = false;
+  let claim: TabVisibilityClaim | undefined;
+  const owned = new Map<Tab, string>();
+  const changes: Change[] = [];
+  let revision = 0;
+  let lost = false;
+  let applying = false;
+  let expected: { tab: Tab; type: "TabShow" | "TabHide" } | undefined;
+  let cursor = "";
+  let refs = new WeakMap<Tab, string>();
+  const cancelled = Promise.withResolvers<never>();
+  const eligible = () =>
+    win.document === doc && !win.closed && admission.eligible();
+  if (
+    !eligible() || signal.aborted || !Number.isSafeInteger(deadline) ||
+    deadline <= 0
+  ) {
+    throw new Error("UNAVAILABLE");
+  }
+
+  function close() {
+    if (retired) return;
+    retired = true;
+    win.removeEventListener("unload", close);
+    win.removeEventListener("SSWindowRestoring", close);
+    win.removeEventListener("SSWindowStateBusy", pause);
+    win.removeEventListener("SSWindowStateReady", resume);
+    signal.removeEventListener("abort", close);
+    cancelled.reject(new Error("RETIRED"));
+    if (!claim) return;
+    for (const name of EVENTS) {
+      browser.tabContainer.removeEventListener(name, onEvent);
+    }
+    changes.length = 0;
+    snapshot = [];
+    claim.release();
+  }
+
+  // Gecko also issues Busy/Ready when inserting a single lazy browser.
+  // Drop the old observation, but keep the admission for the same document.
+  // SSWindowRestoring is the separate start of a full window replacement.
+  function pause() {
+    if (!claim || applying) return close();
+    restoringTab = true;
+    lost = true;
+    changes.length = 0;
+    try {
+      releaseEffects();
+    } catch {
+      close();
+    }
+  }
+  function resume() {
+    restoringTab = false;
+  }
+
+  // Install cancellation before reading the sticky native milestones.
+  win.addEventListener("unload", close, { once: true });
+  win.addEventListener("SSWindowRestoring", close, { once: true });
+  win.addEventListener("SSWindowStateBusy", pause);
+  win.addEventListener("SSWindowStateReady", resume);
+  signal.addEventListener("abort", close, { once: true });
+  const timer = win.setTimeout(close, Math.min(deadline, 15000));
+  try {
+    const milestones = [
+      win.delayedStartupPromise,
+      win.SessionStore.promiseInitialized,
+      win.SessionStore.promiseAllWindowsRestored,
+    ];
+    if (milestones.some((p) => typeof p?.then !== "function")) {
+      throw new Error("NOT_READY");
+    }
+    await Promise.race([Promise.all(milestones), cancelled.promise]);
+    if (
+      retired || !eligible() || !win.gBrowser?.selectedTab ||
+      !win.gBrowser.tabs.includes(win.gBrowser.selectedTab)
+    ) throw new Error("NOT_READY");
+  } catch (error) {
+    void cancelled.promise.catch(() => {});
+    close();
+    throw error;
+  } finally {
+    win.clearTimeout(timer);
+  }
+  const browser = win.gBrowser;
+
+  function onEvent(event: Event) {
+    if (retired) return;
+    // Native listeners can dispatch other events before hideTab/showTab
+    // returns. Attribute only the first matching notification to this owner.
+    const own = expected?.tab === event.target && expected?.type === event.type;
+    if (own) expected = undefined;
+    if (event.type === "TabClose" || event.type === "TabShow") {
+      owned.delete(event.target as Tab);
+    }
+    revision++;
+    if (!cursor || lost) return;
+    if (changes.length >= MAX_EVENTS) {
+      lost = true;
+      changes.length = 0;
+      return;
+    }
+    changes.push({
+      event: event.type,
+      revision,
+      time: admission.now(),
+      origin: own ? owner.featureId : "core",
+    });
+  }
+
+  function mutable(tab: Tab) {
+    return tab.isConnected && tab.ownerDocument === doc && !tab.closing &&
+      !tab.pinned &&
+      !tab.group && !tab.splitview &&
+      !tab.hasAttribute("floorp-disablehistory") &&
+      tab !== win.FirefoxViewHandler?.tab &&
+      !win.SessionStore.getCustomTabValue(tab, "hiddenBy");
+  }
+
+  function releaseEffects() {
+    let failed = false;
+    for (const [tab, membership] of owned) {
+      try {
+        if (
+          eligible() && win.gBrowser === browser && tab.hidden &&
+          mutable(tab) &&
+          tab.getAttribute("floorpWorkspaceId") === membership
+        ) {
+          browser.showTab(tab);
+          if (tab.hidden) failed = true;
+        }
+      } catch {
+        failed = true;
+      }
+    }
+    owned.clear();
+    if (failed) throw new Error("VISIBILITY_CLEANUP_FAILED");
+  }
+
+  function ensureCurrent() {
+    if (retired || signal.aborted || !eligible() || win.gBrowser !== browser) {
+      close();
+      throw new Error("RETIRED");
+    }
+    if (restoringTab) throw new Error("NOT_READY");
+    if (!claim?.current) throw new Error("RESOURCE_CONFLICT");
+  }
+
+  function describe(tab: Tab) {
+    let ref = refs.get(tab);
+    if (!ref) {
+      ref = admission.uuid();
+      refs.set(tab, ref);
+    }
+    const membership = tab.getAttribute("floorpWorkspaceId");
+    return {
+      ref,
+      selected: browser.selectedTab === tab,
+      hidden: !!tab.hidden,
+      // Gecko refuses to hide tabs sharing camera, microphone or screen.
+      // Core must still be able to reveal a previously owned hidden tab.
+      mutable: mutable(tab) &&
+        !tab.linkedBrowser?._sharingState?.webRTC?.sharing,
+      membership: membership && membership.length <= 38 &&
+          WORKSPACE_ID.test(membership.replace(/^\{(.+)\}$/, "$1"))
+        ? membership
+        : null,
+      persistentId: admission.lookup?.(tab) ?? null,
+    };
+  }
+  let snapshot: ReturnType<typeof describe>[] = [];
+  let baseline = 0;
+  function verifyCursor(value: string) {
+    ensureCurrent();
+    if (
+      !cursor || cursor !== value || lost ||
+      (changes.length && admission.now() - changes[0].time > MAX_AGE)
+    ) {
+      throw new Error("RESYNC_REQUIRED");
+    }
+  }
+
+  function observe() {
+    ensureCurrent();
+    if (applying || browser.tabs.length > MAX_TABS) throw new Error("BUSY");
+    refs = new WeakMap();
+    cursor = admission.uuid();
+    lost = false;
+    changes.length = 0;
+    baseline = revision;
+    snapshot = Array.from(browser.tabs, describe);
+    ensureCurrent();
+    if (baseline !== revision || !snapshot.some((tab) => tab.selected)) {
+      lost = true;
+      throw new Error("RESYNC_REQUIRED");
+    }
+    return {
+      epoch,
+      cursor,
+      revision,
+      tabs: snapshot.map((tab) => ({ ...tab })),
+    };
+  }
+
+  // Commit a bounded set of desired changes against the exact observed
+  // topology. Do not show omitted tabs, unknown memberships or another owner's
+  // hidden tabs. Native notifications can re-enter and invalidate admission.
+  function apply(
+    value: string,
+    hide: readonly string[],
+    show: readonly string[] = [],
+  ) {
+    verifyCursor(value);
+    if (applying) throw new Error("BUSY");
+    if (baseline !== revision || snapshot.length !== browser.tabs.length) {
+      throw new Error("STALE");
+    }
+    if (
+      !Array.isArray(hide) || !Array.isArray(show) ||
+      hide.length + show.length > snapshot.length
+    ) throw new Error("INVALID");
+    const hidden = new Set(hide);
+    const shown = new Set(show);
+    const keys = new Set([...hide, ...show]);
+    if (keys.size !== hide.length + show.length) throw new Error("INVALID");
+    const targets: { tab: Tab; row: typeof snapshot[number]; hide: boolean }[] =
+      [];
+    for (const [index, tab] of Array.from(browser.tabs as Tab[]).entries()) {
+      const row = snapshot[index];
+      if (JSON.stringify(describe(tab)) !== JSON.stringify(row)) {
+        throw new Error("STALE");
+      }
+      if (!keys.delete(row.ref)) continue;
+      const conceal = hidden.has(row.ref);
+      if (
+        (!conceal && !shown.has(row.ref)) || !row.mutable || !row.membership ||
+        (conceal && row.selected)
+      ) throw new Error("DENIED");
+      targets.push({ tab, row, hide: conceal });
+    }
+    if (keys.size) throw new Error("DENIED");
+    ensureCurrent();
+    if (baseline !== revision) throw new Error("STALE");
+    let expectedRevision = baseline;
+    applying = true;
+    try {
+      for (const { tab, row, hide: conceal } of targets) {
+        ensureCurrent();
+        if (JSON.stringify(describe(tab)) !== JSON.stringify(row)) {
+          throw new Error("STALE");
+        }
+        if (row.hidden !== conceal) {
+          expected = { tab, type: conceal ? "TabHide" : "TabShow" };
+          expectedRevision++;
+        }
+        if (conceal) {
+          // A restored hidden tab joins the lease only on a verified
+          // Workspaces hide request for its current, known membership.
+          if (!row.membership) throw new Error("DENIED");
+          owned.set(tab, row.membership);
+          if (!tab.hidden) {
+            browser.hideTab(tab);
+            if (!tab.hidden) owned.delete(tab);
+          }
+        } else if (tab.hidden) {
+          browser.showTab(tab);
+          owned.delete(tab);
+        }
+        ensureCurrent();
+        if (expected || revision !== expectedRevision) throw new Error("STALE");
+        if (!!tab.hidden !== conceal) throw new Error("APPLY_FAILED");
+      }
+      // A later callback can change an earlier tab's membership or ownership
+      // without dispatching a tab event. Revalidate once across the window.
+      if (snapshot.length !== browser.tabs.length) throw new Error("STALE");
+      for (const [index, tab] of Array.from(browser.tabs as Tab[]).entries()) {
+        const row = snapshot[index];
+        const after = hidden.has(row.ref) ||
+          (row.hidden && !shown.has(row.ref));
+        if (
+          JSON.stringify(describe(tab)) !==
+            JSON.stringify({ ...row, hidden: after })
+        ) {
+          throw new Error("STALE");
+        }
+      }
+      ensureCurrent();
+      if (revision !== expectedRevision) throw new Error("STALE");
+    } catch (error) {
+      close();
+      throw error;
+    } finally {
+      expected = undefined;
+      applying = false;
+    }
+    return { revision, durability: "memory" as const };
+  }
+
+  try {
+    let registry = leases.get(doc);
+    if (!registry) leases.set(doc, registry = new TabVisibilityLease());
+    claim = registry.claim(owner, releaseEffects);
+    if (!claim.acquire()) throw new Error("RESOURCE_CONFLICT");
+    for (const name of EVENTS) {
+      browser.tabContainer.addEventListener(name, onEvent);
+    }
+    ensureCurrent();
+  } catch (error) {
+    close();
+    throw error;
+  }
+  return Object.freeze({
+    observe,
+    apply,
+    close,
+    get current() {
+      return !retired && !restoringTab && claim?.current === true &&
+        eligible() &&
+        win.gBrowser === browser;
+    },
+    changes(value: string) {
+      verifyCursor(value);
+      return changes.map(({ event, revision, origin }) => ({
+        event,
+        revision,
+        origin,
+      }));
+    },
+  });
+}
