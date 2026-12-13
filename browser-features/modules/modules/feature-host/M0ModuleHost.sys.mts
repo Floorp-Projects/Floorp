@@ -106,6 +106,9 @@ export function activeM0DeadlineTimersForTests(): number {
 // No timer, waiting queue or lifetime allowance for normal window churn.
 const TRIAL_REQUESTS_PER_SECOND = 128;
 const TRIAL_LIVE_RESOURCES = 128;
+// Successful Attach replies release IPC capacity, but the window scope
+// remains live even if the policy never registers a per-window resource.
+const TRIAL_WINDOW_SCOPES = 128;
 // Size the shared trial budget for twelve full generations. This does not
 // bound the number of hosts or give a new generation a fresh Core budget.
 const TRIAL_CORE_SCALE = 12;
@@ -134,10 +137,12 @@ const coreRequests = new TrialRequestWindow(
   TRIAL_CORE_SCALE * TRIAL_REQUESTS_PER_SECOND,
 );
 let coreHeld = 0;
+let coreWindowScopes = 0;
 
 class TrialGenerationLimits {
   readonly #requests = new TrialRequestWindow(TRIAL_REQUESTS_PER_SECOND);
   #held = 0;
+  #windowScopes = 0;
 
   constructor(readonly now: () => number) {}
 
@@ -151,6 +156,22 @@ class TrialGenerationLimits {
     // Charge both only after admission, before any broker rejection or reentry.
     this.#requests.charge(now);
     coreRequests.charge(sharedNow);
+  }
+
+  reserveWindow(): void {
+    if (this.#windowScopes >= TRIAL_WINDOW_SCOPES) {
+      throw new Error("generation window scope limit");
+    }
+    if (coreWindowScopes >= TRIAL_CORE_SCALE * TRIAL_WINDOW_SCOPES) {
+      throw new Error("Core window scope limit");
+    }
+    this.#windowScopes++;
+    coreWindowScopes++;
+  }
+
+  releaseWindow(): void {
+    this.#windowScopes--;
+    coreWindowScopes--;
   }
 
   reserve(): void {
@@ -258,16 +279,23 @@ export class ResourceScope {
     if (this.#revoked) throw new Error("resource scope revoked");
     const existing = this.#children.get(windowId);
     if (existing) return existing;
-    const child = new ResourceScope(this);
-    this.#children.set(windowId, child);
-    return child;
+    this.#limits?.reserveWindow();
+    try {
+      const child = new ResourceScope(this);
+      this.#children.set(windowId, child);
+      return child;
+    } catch (error) {
+      this.#limits?.releaseWindow();
+      throw error;
+    }
   }
 
   disposeChild(windowId: string, timeoutMs = 2_000): Promise<DisposeReport> {
     const child = this.#children.get(windowId);
     if (!child) return Promise.resolve({ errors: [], timedOut: false });
     child.revoke();
-    this.#children.delete(windowId);
+    // An abort listener can detach this child and recreate the same ID.
+    if (this.#children.get(windowId) === child) this.#children.delete(windowId);
     const disposal = child.disposeAll(timeoutMs);
     return this.#trackChildDisposal(child, disposal);
   }
@@ -397,21 +425,17 @@ export class ResourceScope {
     child: ResourceScope,
     disposal: Promise<DisposeReport>,
   ): Promise<DisposeReport> {
+    if (this.#childDisposals.has(disposal)) return disposal;
     this.#childDisposals.set(disposal, child);
-    const finish = (): void => {
+    const release = (): void => {
       this.#recordChildEvidence(child);
-      if (child.#pendingWorkCount() === 0) {
-        if (this.#childDisposals.get(disposal) === child) {
-          this.#childDisposals.delete(disposal);
-        }
-        return;
-      }
-      void child.#pendingWorkSettled().then(() => {
-        this.#recordChildEvidence(child);
-        if (this.#childDisposals.get(disposal) === child) {
-          this.#childDisposals.delete(disposal);
-        }
-      });
+      if (this.#childDisposals.delete(disposal)) this.#limits?.releaseWindow();
+    };
+    const finish = (): void => {
+      if (child.#pendingWorkCount() === 0) return release();
+      // A timed-out disposal can still own tasks and descendant cleanups.
+      this.#recordChildEvidence(child);
+      void child.#pendingWorkSettled().then(release);
     };
     void disposal.then(
       (report) => {

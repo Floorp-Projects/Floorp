@@ -334,6 +334,7 @@ Deno.test("hosts without the dev/test clock retain existing admission behavior",
     activate(_context: string, request: (json: string) => string) {
       for (let i = 0; i < 129; i++) {
         request("{}");
+        runtime.scope.child(String(i));
         runtime.scope.register(() => {});
       }
     },
@@ -343,7 +344,9 @@ Deno.test("hosts without the dev/test clock retain existing admission behavior",
   });
   assertEquals(calls, 129);
   assertEquals(runtime.scope.resourceCount, 129);
+  assertEquals(runtime.scope.childCount, 129);
   assertEquals((await runtime.stop("test")).pendingResources, 0);
+  assertEquals(runtime.scope.childCount, 0);
 });
 
 Deno.test("Core request budget survives generation replacement and ignores individual clocks", async () => {
@@ -480,5 +483,159 @@ Deno.test("Core retains timed-out work across stop and returns each slot exactly
       ...hosts.map((host) => host.stop("test")),
     ]);
   }
+  assertEquals(activeM0DeadlineTimersForTests(), 0);
+});
+
+Deno.test("sequential trial Attach replies keep a live scope until actual window cleanup", async () => {
+  const host = new M0ModuleHost(
+    "epoch",
+    1,
+    "digest",
+    "",
+    () => "{}",
+    () => 0,
+  );
+  let calls = 0;
+  let stops = 0;
+  await host.start([], {
+    activate() {},
+    attachWindow() {
+      calls++;
+    },
+    health: () => "ok",
+    deactivate() {
+      stops++;
+    },
+  });
+  const draining = Promise.withResolvers<void>();
+  const cleanup = Promise.withResolvers<void>();
+  const full = () =>
+    assertRejects(
+      () => host.attachWindow("new"),
+      Error,
+      "generation window scope limit",
+    );
+  try {
+    for (let i = 0; i < 128; i++) assert(await host.attachWindow(String(i)));
+    const first = host.scope.child("0");
+    first.register(() => {
+      draining.resolve();
+      return cleanup.promise;
+    });
+    // Existing lookups and the independent registration budget still work.
+    for (let i = 1; i < 128; i++) {
+      host.scope.child(String(i)).register(() => {});
+    }
+    assertEquals(host.scope.resourceCount, 128);
+    await full();
+    assertEquals(calls, 128);
+    assertEquals(host.scope.childCount, 128);
+    const detach = host.detachWindow("0");
+    await draining.promise;
+    assert(first.revoked);
+    await full();
+    assertEquals(calls, 128);
+    cleanup.resolve();
+    assert(!(await detach).timedOut);
+    assertEquals(host.scope.childCount, 127);
+    assert(await host.attachWindow("new"));
+    assertEquals(calls, 129);
+    await assertRejects(
+      () => host.attachWindow("0"),
+      Error,
+      "generation window scope limit",
+    );
+    assertEquals(calls, 129);
+  } finally {
+    cleanup.resolve();
+    const report = await host.stop("full");
+    assert(!report.timedOut && !report.errors.length);
+  }
+  assertEquals(stops, 1);
+  assertEquals(host.scope.childCount, 0);
+  assertEquals(host.scope.resourceCount, 0);
+  assertEquals(activeM0DeadlineTimersForTests(), 0);
+});
+
+Deno.test("a timed-out window keeps its Core scope slot across stop until its last task settles", async () => {
+  const hosts = Array.from(
+    { length: 14 },
+    (_, generation) =>
+      new M0ModuleHost("epoch", generation, "digest", "", () => "{}", () => 0),
+  );
+  const [old, peer, ...active] = hosts;
+  const work = Promise.withResolvers<void>();
+  const task = old.scope.child("closing").runTask(() => work.promise);
+  const full = () =>
+    assertThrows(
+      () => peer.scope.child("new"),
+      Error,
+      "Core window scope limit",
+    );
+  try {
+    assert((await old.scope.disposeAll(0)).timedOut);
+    assert((await old.stop("replacement")).timedOut);
+    assertEquals(old.scope.childCount, 1);
+    for (const { scope } of active) {
+      const count = scope === active.at(-1).scope ? 127 : 128;
+      for (let i = 0; i < count; i++) scope.child(String(i));
+    }
+    full();
+    assertEquals(peer.scope.childCount, 0);
+    work.resolve();
+    await task;
+    // Wait for the already-queued cleanup promise chain, without wall time.
+    for (let i = 0; i < 32 && old.scope.childCount; i++) {
+      await Promise.resolve();
+    }
+    assertEquals(old.scope.childCount, 0);
+    active.at(-1).scope.child("last");
+    full();
+    await active[0].stop("released");
+    await active[0].stop("repeat");
+    for (let i = 0; i < 128; i++) peer.scope.child(String(i));
+    const replacement = new M0ModuleHost(
+      "new",
+      1,
+      "digest",
+      "",
+      () => "{}",
+      () => 0,
+    );
+    hosts.push(replacement);
+    assertThrows(
+      () => replacement.scope.child("new"),
+      Error,
+      "Core window scope limit",
+    );
+  } finally {
+    work.resolve();
+    await Promise.all([task, ...hosts.map((host) => host.stop("test"))]);
+  }
+  assertEquals(activeM0DeadlineTimersForTests(), 0);
+});
+
+Deno.test("a nested detach cannot forget a replacement window or refund a slot twice", async () => {
+  const host = new M0ModuleHost("epoch", 1, "digest", "", () => "{}", () => 0);
+  const { scope } = host;
+  try {
+    const first = scope.child("window");
+    let replacement: unknown;
+    first.signal.addEventListener("abort", () => {
+      void host.detachWindow("window");
+      replacement = scope.child("window");
+    });
+    await host.detachWindow("window");
+    assert(replacement && scope.child("window") === replacement);
+    for (let i = 1; i < 128; i++) scope.child(String(i));
+    assertThrows(
+      () => scope.child("extra"),
+      Error,
+      "generation window scope limit",
+    );
+  } finally {
+    await host.stop("test");
+  }
+  assertEquals(scope.childCount, 0);
   assertEquals(activeM0DeadlineTimersForTests(), 0);
 });
