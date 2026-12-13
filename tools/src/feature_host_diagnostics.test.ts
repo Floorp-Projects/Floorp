@@ -141,6 +141,9 @@ Deno.test("quarantine reports only exact cleanup and HUB removal reason codes", 
         ["postcommit-window-attach-failure:cleanup-failure", "cleanup"],
         ["postcommit-window-attach-failure", "window"],
         ["disable-hub-discovery-failure", "publication"],
+        ["app-menu-render-failure", "publication"],
+        ["app-menu-render-failure:cleanup-failure", "cleanup"],
+        ["post-terminal-failure", "publication"],
       ]
     ) {
       assertEquals(report(code), [{ ...row, reason }]);

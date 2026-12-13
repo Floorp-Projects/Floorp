@@ -163,3 +163,28 @@ Deno.test("a menu replaced while rendering cannot receive a stale fallback callb
   assertEquals(seen, ["current"]);
   registry.closeWindow(lease, win);
 });
+
+Deno.test("a failing fallback renderer emits a fixed operation without its exception", async () => {
+  using t = await fixture();
+  const records: unknown[][] = [];
+  const previous = console.error;
+  const owner = Symbol("qa");
+  const connection = t.registry.registerAdapter(t.win, {
+    ...t.adapter,
+    setFallback(reason: string | null) {
+      if (reason) throw new Error("https://private.invalid/form?q=qa-secret");
+    },
+  });
+  try {
+    console.error = (...args: unknown[]) => {
+      records.push(args);
+    };
+    t.registry.setFallback(owner, "verification-failed");
+  } finally {
+    console.error = previous;
+    t.registry.setFallback(owner, null);
+    connection.dispose();
+  }
+  assertEquals(records, [["[AppMenuRegistry] HUB fallback rendering failed"]]);
+  assertEquals(t.registry.diagnosticsForTests.connections, 0);
+});

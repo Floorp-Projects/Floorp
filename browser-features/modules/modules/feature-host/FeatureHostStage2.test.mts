@@ -1087,6 +1087,23 @@ async function testInFlightPublicationFailureSettlesOnce(): Promise<void> {
   }
 }
 
+const privateMarker = "https://private.invalid/form?q=qa-secret";
+
+async function assertMenuFailureJournal(root: string, reason: string) {
+  const disk = await IOUtils.readJSON(
+    PathUtils.join(root, "state.json"),
+  ) as Record<string, unknown>;
+  assert(
+    !JSON.stringify(disk).includes("private.invalid"),
+    "no adapter exception text in the journal",
+  );
+  assertEquals(
+    disk.blockedReason,
+    reason,
+    "fixed reason excludes connection identity",
+  );
+}
+
 async function testLateMenuFailurePreservesTerminalReplay(): Promise<void> {
   const root = rootPath();
   const registry = new AppMenuRegistry();
@@ -1134,7 +1151,10 @@ async function testLateMenuFailurePreservesTerminalReplay(): Promise<void> {
       "stale translation failure is ignored",
     );
     assertEquals(
-      connection.reportFailure(owner, new Error("late translation failure")),
+      connection.reportFailure(
+        owner,
+        new Error("late translation failure " + privateMarker),
+      ),
       true,
       "current translation failure reaches generation policy",
     );
@@ -1153,6 +1173,7 @@ async function testLateMenuFailurePreservesTerminalReplay(): Promise<void> {
       "late generation health block",
     );
     const blocked = host.diagnostics;
+    await assertMenuFailureJournal(root, "app-menu-render-failure");
     assertEquals(
       blocked.pending,
       null,
@@ -1235,7 +1256,9 @@ async function testTerminalWriteObserverFailurePreservesOutcome(): Promise<
             }
             injected = connection.reportFailure(
               owner,
-              new Error("failure during terminal durable observer"),
+              new Error(
+                "failure during terminal durable observer " + privateMarker,
+              ),
             );
           }
           return Promise.resolve();
@@ -1254,6 +1277,7 @@ async function testTerminalWriteObserverFailurePreservesOutcome(): Promise<
       () => host?.diagnostics.blockedReason !== null,
       "terminal-write health quarantine",
     );
+    await assertMenuFailureJournal(root, "post-terminal-failure");
     assertEquals(
       JSON.stringify(host.diagnostics.lastOutcome),
       JSON.stringify(terminal),

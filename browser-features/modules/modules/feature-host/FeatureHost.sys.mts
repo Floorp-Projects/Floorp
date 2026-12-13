@@ -3221,8 +3221,8 @@ export class M0FeatureHost {
           );
         }
         const onMenuFailure = (
-          owner: { featureId: string; hostEpoch: string; generation: number },
-          connectionId: string,
+          _owner: { featureId: string; hostEpoch: string; generation: number },
+          _connectionId: string,
           error: Error,
         ): void => {
           if (this.#running !== runtime || this.#activeToken !== token) return;
@@ -3234,7 +3234,7 @@ export class M0FeatureHost {
             void this.#quarantineActiveGeneration(
               runtime,
               token,
-              `app-menu-render-failure:${connectionId}:${owner.generation}:${error.message}`,
+              "app-menu-render-failure",
             );
           }
         };
@@ -3507,9 +3507,9 @@ export class M0FeatureHost {
         try {
           await this.#write({
             ...this.#record,
-            blockedReason: `post-terminal:${
-              error instanceof Error ? error.message : String(error)
-            }`.slice(0, 128),
+            // Adapter failures can contain private data. Persist only the
+            // phase, keeping the already durable transaction replayable.
+            blockedReason: "post-terminal-failure",
           });
         } catch {
           this.#volatileBlocked = true;
@@ -3666,7 +3666,7 @@ export class M0FeatureHost {
         desiredEnabled: false,
         pending: null,
         attempt: null,
-      }, String(error));
+      });
       this.#admissionsOpen = true;
       return outcome;
     }
@@ -3908,9 +3908,9 @@ export class M0FeatureHost {
     if (this.#definition.featureId === HUB_PANEL_MENU_FEATURE_ID) {
       try {
         this.#appMenuRegistry.closeWindow(menuLease, window);
-      } catch (error) {
+      } catch {
         this.#markCleanupUnproven("app-menu-window-close");
-        console.error("[FeatureHost]", error);
+        console.error("[FeatureHost] App menu window cleanup failed");
       }
     }
     if (this.#testOnlyWindowForTests === window) {
@@ -4496,7 +4496,6 @@ export class M0FeatureHost {
     request: Descriptor,
     status: OutcomeStatus,
     base: M0Record,
-    _detail?: string,
   ): Promise<Outcome> {
     const entry: Outcome = {
       txId,

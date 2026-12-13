@@ -204,8 +204,8 @@ export class AppMenuRegistry {
     if (entry.disposed || this.#connections.get(entry.window) !== entry) return;
     try {
       entry.adapter.setFallback?.(this.#fallbackReason);
-    } catch (error) {
-      console.error("[AppMenuRegistry] HUB fallback rendering failed", error);
+    } catch {
+      console.error("[AppMenuRegistry] HUB fallback rendering failed");
     }
   }
 

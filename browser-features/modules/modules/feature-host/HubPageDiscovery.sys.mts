@@ -85,8 +85,8 @@ function isDocumentForManager(
 function runTeardownAction(action: () => void): void {
   try {
     action();
-  } catch (error) {
-    console.error("[HubPageDiscovery]", error);
+  } catch {
+    console.error("[HubPageDiscovery] Client teardown failed");
   }
 }
 

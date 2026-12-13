@@ -704,13 +704,13 @@ export class HubRegistry {
       dispose: () => {
         try {
           unsubscribeAvailable?.();
-        } catch (error) {
-          console.error("[HubRegistry]", error);
+        } catch {
+          console.error("[HubRegistry] Availability listener cleanup failed");
         }
         try {
           unsubscribeClosed?.();
-        } catch (error) {
-          console.error("[HubRegistry]", error);
+        } catch {
+          console.error("[HubRegistry] Close listener cleanup failed");
         }
         this.#waiters.delete(waiter);
       },
@@ -761,8 +761,8 @@ export class HubRegistry {
       const connection = waiter.connection ??
         waiter.document.ensureParentClient();
       if (connection) this.removeClient(connection);
-    } catch (error) {
-      console.error("[HubRegistry]", error);
+    } catch {
+      console.error("[HubRegistry] Closed document cleanup failed");
     }
   }
 
@@ -931,9 +931,9 @@ export class HubRegistry {
       ) continue;
       try {
         this.#sendSnapshot(connection, snapshot, json);
-      } catch (error) {
+      } catch {
         if (connection.isClosed()) this.removeClient(connection);
-        else console.error("[HubRegistry]", error);
+        else console.error("[HubRegistry] Snapshot delivery failed");
       }
     }
   }

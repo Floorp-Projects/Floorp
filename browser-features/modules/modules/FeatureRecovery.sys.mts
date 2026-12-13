@@ -176,6 +176,7 @@ function reasonCategory(reason: unknown) {
     case "window-policy-process-unavailable:cleanup-failure":
     case "back-process-unavailable:cleanup-failure":
     case "findbar-process-unavailable:cleanup-failure":
+    case "app-menu-render-failure:cleanup-failure":
     case "window-cleanup-failure":
     case "window-cleanup-failure:cleanup-failure":
     case "postcommit-window-attach-failure:cleanup-failure":
@@ -186,6 +187,8 @@ function reasonCategory(reason: unknown) {
     case "post-commit-hub-publication-cleanup-failure":
       return "cleanup";
     // Failed discovery also prevents Core from publishing the HUB removal.
+    case "app-menu-render-failure":
+    case "post-terminal-failure":
     case "disable-hub-discovery-failure":
     case "disable-hub-publication-failure":
     case "post-commit-hub-publication-failure":
