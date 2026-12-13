@@ -47,6 +47,7 @@ export interface AppMenuRenderRequest {
 
 export type AppMenuAcknowledgement = "rendered" | "deferred" | null;
 export type AppMenuRemovalReason = "replacement" | "remove";
+export type AppMenuFailureKind = "render" | "readiness-timeout";
 // Recovery of the selected package takes precedence over candidate failures.
 // A verified rejection is more specific than a distribution outage.
 const fallbackPriority = [
@@ -142,6 +143,7 @@ interface LeaseState {
     owner: AppMenuOwner,
     connectionId: string,
     error: Error,
+    kind: AppMenuFailureKind,
   ) => void;
   descriptor: AppMenuDescriptor | null;
   staged: boolean;
@@ -815,6 +817,8 @@ export class AppMenuRegistry {
         window,
         connectionId,
         error instanceof Error ? error : new Error(String(error)),
+        // Only the registry's own expired waiter establishes a timeout.
+        "readiness-timeout",
       );
     });
   }
@@ -840,13 +844,14 @@ export class AppMenuRegistry {
     window: Window,
     connectionId: string,
     failure: Error,
+    kind: AppMenuFailureKind = "render",
   ): void {
     if (state.failure) return;
     state.failure = failure;
     state.enabled = false;
     state.acknowledgements.delete(window);
     this.#settleWaiters(state, window, lease, false, state.failure);
-    state.onFailure(state.owner, connectionId, state.failure);
+    state.onFailure(state.owner, connectionId, state.failure, kind);
   }
 
   #windowWaiter(

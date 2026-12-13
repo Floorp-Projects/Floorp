@@ -177,6 +177,7 @@ function reasonCategory(reason: unknown) {
     case "back-process-unavailable:cleanup-failure":
     case "findbar-process-unavailable:cleanup-failure":
     case "app-menu-render-failure:cleanup-failure":
+    case "app-menu adapter readiness timed out:cleanup-failure":
     case "window-cleanup-failure":
     case "window-cleanup-failure:cleanup-failure":
     case "postcommit-window-attach-failure:cleanup-failure":
@@ -188,6 +189,7 @@ function reasonCategory(reason: unknown) {
       return "cleanup";
     // Failed discovery also prevents Core from publishing the HUB removal.
     case "app-menu-render-failure":
+    case "app-menu adapter readiness timed out":
     case "post-terminal-failure":
     case "disable-hub-discovery-failure":
     case "disable-hub-publication-failure":

@@ -1153,7 +1153,10 @@ async function testLateMenuFailurePreservesTerminalReplay(): Promise<void> {
     assertEquals(
       connection.reportFailure(
         owner,
-        new Error("late translation failure " + privateMarker),
+        new Error(
+          "app-menu adapter readiness timed out: late translation failure " +
+            privateMarker,
+        ),
       ),
       true,
       "current translation failure reaches generation policy",
@@ -1362,6 +1365,10 @@ async function testLateReadinessTimeoutBlocksPublishedHost(): Promise<void> {
       ) ===
         true,
       "timeout error reaches host health policy",
+    );
+    await assertMenuFailureJournal(
+      root,
+      "app-menu adapter readiness timed out",
     );
     assertEquals(
       registry.diagnosticsForTests.enabled,

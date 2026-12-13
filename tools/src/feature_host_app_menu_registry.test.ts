@@ -44,12 +44,20 @@ async function fixture() {
   const registry = new AppMenuRegistry();
   const claim = registry.claimHost("hub-panel-menu", "test");
   cleanup.defer(() => claim.release());
-  const publish = async (generation = 1) => {
+  const publish = async (
+    generation = 1,
+    onFailure: (
+      owner: unknown,
+      id: string,
+      error: Error,
+      kind: string,
+    ) => void = () => {
+      throw new Error("unexpected menu failure");
+    },
+  ) => {
     const lease = registry.beginGeneration(
       { featureId: claim.featureId, hostEpoch: claim.hostEpoch, generation },
-      () => {
-        throw new Error("unexpected menu failure");
-      },
+      onFailure,
       () => true,
     );
     registry.stageDescriptor(lease, { command: "open-hub" });
@@ -70,6 +78,21 @@ async function fixture() {
     [Symbol.dispose]: () => cleanup.dispose(),
   };
 }
+
+Deno.test("an adapter cannot impersonate the registry readiness deadline", async () => {
+  using t = await fixture();
+  const connection = t.registry.registerAdapter(t.win, t.adapter);
+  const kinds: string[] = [];
+  const lease = await t.publish(1, (_owner, _id, _error, kind) => {
+    kinds.push(kind);
+  });
+  const spoof = new Error("app-menu adapter readiness timed out");
+  assert(connection.reportFailure(lease.owner, spoof));
+  assertEquals(kinds, ["render"]);
+  assertEquals(connection.invoke(lease.owner), false);
+  t.registry.revoke(lease);
+  connection.dispose();
+});
 
 Deno.test("revoking a menu consumes its delivery before remove can dispose the same adapter", async () => {
   using t = await fixture();

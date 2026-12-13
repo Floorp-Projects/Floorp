@@ -44,6 +44,7 @@ import {
   tabStripWheelGuardExperimentEnabled,
 } from "./TabStripWheelGuard.sys.mts";
 import {
+  type AppMenuFailureKind,
   type AppMenuGenerationLease,
   type AppMenuHostClaim,
   type AppMenuRegistry,
@@ -3224,6 +3225,7 @@ export class M0FeatureHost {
           _owner: { featureId: string; hostEpoch: string; generation: number },
           _connectionId: string,
           error: Error,
+          kind: AppMenuFailureKind,
         ): void => {
           if (this.#running !== runtime || this.#activeToken !== token) return;
           if (!activationCompleted) {
@@ -3234,7 +3236,9 @@ export class M0FeatureHost {
             void this.#quarantineActiveGeneration(
               runtime,
               token,
-              "app-menu-render-failure",
+              kind === "readiness-timeout"
+                ? "app-menu adapter readiness timed out"
+                : "app-menu-render-failure",
             );
           }
         };

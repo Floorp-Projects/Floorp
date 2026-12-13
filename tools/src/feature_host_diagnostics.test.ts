@@ -143,6 +143,8 @@ Deno.test("quarantine reports only exact cleanup and HUB removal reason codes", 
         ["disable-hub-discovery-failure", "publication"],
         ["app-menu-render-failure", "publication"],
         ["app-menu-render-failure:cleanup-failure", "cleanup"],
+        ["app-menu adapter readiness timed out", "publication"],
+        ["app-menu adapter readiness timed out:cleanup-failure", "cleanup"],
         ["post-terminal-failure", "publication"],
       ]
     ) {
