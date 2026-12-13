@@ -264,6 +264,12 @@ export async function openTabSession(
     if (!claim?.current) throw new Error("RESOURCE_CONFLICT");
   }
 
+  // Gecko refuses to hide tabs sharing camera, microphone or screen.
+  // Core must still be able to reveal a previously owned hidden tab.
+  function canChange(tab: Tab) {
+    return mutable(tab) && !tab.linkedBrowser?._sharingState?.webRTC?.sharing;
+  }
+
   function describe(tab: Tab) {
     let ref = refs.get(tab);
     if (!ref) {
@@ -275,10 +281,7 @@ export async function openTabSession(
       ref,
       selected: browser.selectedTab === tab,
       hidden: !!tab.hidden,
-      // Gecko refuses to hide tabs sharing camera, microphone or screen.
-      // Core must still be able to reveal a previously owned hidden tab.
-      mutable: mutable(tab) &&
-        !tab.linkedBrowser?._sharingState?.webRTC?.sharing,
+      mutable: canChange(tab),
       membership: membership && membership.length <= 38 &&
           WORKSPACE_ID.test(membership.replace(/^\{(.+)\}$/, "$1"))
         ? membership
@@ -444,6 +447,27 @@ export async function openTabSession(
       return !retired && !restoringTab && claim?.current === true &&
         eligible() &&
         win.gBrowser === browser;
+    },
+    // The legacy move command can synchronously deliver Sync notifications
+    // between members. Recheck live ownership without observing the whole
+    // window again or minting another cursor for each member. Neither index
+    // nor reference alone identifies a tab across observations.
+    canMoveMember(value: string, index: number, ref: string) {
+      verifyCursor(value);
+      if (
+        applying || revision !== baseline || !Number.isSafeInteger(index) ||
+        index < 0 || index >= snapshot.length ||
+        browser.tabs.length !== snapshot.length
+      ) return false;
+      const row = snapshot[index];
+      const tab = browser.tabs[index] as Tab;
+      if (
+        !tab || !row.mutable || !row.membership || row.ref !== ref ||
+        refs.get(tab) !== ref || !canChange(tab) ||
+        tab.getAttribute("floorpWorkspaceId") !== row.membership
+      ) return false;
+      verifyCursor(value);
+      return !applying && revision === baseline && browser.tabs[index] === tab;
     },
     changes(value: string) {
       verifyCursor(value);

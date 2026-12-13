@@ -635,3 +635,33 @@ Deno.test("Workspaces rechecks mode before returning a session and processing ea
     t.assertDetached();
   }
 });
+
+Deno.test("a workspace move rechecks one live member without replacing its observation", async () => {
+  const t = await workspaceFixture();
+  t.complete();
+  const session = await t.admit();
+  const { cursor, tabs } = session.observe();
+  const candidate = t.tabs[1];
+  const check = () => session.canMoveMember(cursor, 1, tabs[1].ref);
+  assert(check());
+  assert(!session.canMoveMember(cursor, 0, tabs[1].ref));
+  assert(!session.canMoveMember(cursor, 1, tabs[0].ref));
+  assert(!session.canMoveMember(cursor, 2, tabs[1].ref));
+  candidate.extension = "other-owner";
+  assert(!check());
+  candidate.extension = "";
+  candidate.membership = crypto.randomUUID();
+  assert(!check());
+  candidate.membership = tabs[1].membership;
+  assert(check());
+  assertEquals(session.changes(cursor), []);
+  t.tabs[1] = t.makeTab(candidate.membership);
+  assert(!check());
+  t.tabs[1] = candidate;
+  t.emit("TabMove", candidate);
+  assert(!check());
+  session.observe();
+  assertThrows(check, Error, "RESYNC_REQUIRED");
+  t.disable();
+  assertThrows(check, Error, "RETIRED");
+});
