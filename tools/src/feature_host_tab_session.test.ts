@@ -686,3 +686,143 @@ Deno.test("a workspace move rechecks one live member without replacing its obser
   t.disable();
   assertThrows(check, Error, "RETIRED");
 });
+
+async function restoredSplitFixture() {
+  const t = await workspaceFixture();
+  const left = t.tabs[1], right = t.makeTab(left.membership);
+  t.tabs.push(right);
+  const panes = [left, right];
+  const wrapper = {
+    tabs: [...panes],
+    isConnected: true,
+    ownerDocument: t.win.document,
+    hidden: true,
+    toggleAttribute(name: string, on: boolean) {
+      assertEquals(name, "hidden");
+      this.hidden = on;
+    },
+  };
+  for (const tab of panes) {
+    Object.assign(tab, { hidden: true, splitview: wrapper });
+  }
+  const shown: number[] = [];
+  const browser = Object.assign(t.win.gBrowser, {
+    floorpShowSplitPane(tab: typeof left, split: typeof wrapper) {
+      assert(split === wrapper);
+      shown.push(panes.indexOf(tab));
+      tab.hidden = false;
+      t.emit("TabShow", tab);
+    },
+    showTab: () => {
+      throw new Error("no recursive show");
+    },
+  });
+  t.complete();
+  const session = await t.admit();
+  const reveal = () => {
+    const view = session.observe();
+    return session.revealSplit(view.cursor, 1, view.tabs[1].ref);
+  };
+  return { ...t, session, browser, reveal, left, right, wrapper, shown };
+}
+
+Deno.test("a split-only switch can reveal the original pair without granting ordinary visibility or moves", async () => {
+  const { session, browser, reveal, left, right, wrapper, shown } =
+    await restoredSplitFixture();
+  const original = browser.selectedTab;
+  const { tabs, cursor } = session.observe();
+  assert(!tabs[1].mutable && !tabs[2].mutable);
+  assert(!session.canMoveMember(cursor, 1, tabs[1].ref));
+  assert(!session.revealSplit(cursor, 1, tabs[2].ref));
+  assertThrows(() => session.apply(cursor, [], [tabs[1].ref]), Error, "DENIED");
+  assert(reveal());
+  assert(!left.hidden && !right.hidden && !wrapper.hidden);
+  assert(browser.selectedTab === original);
+  assert(reveal(), "the visible pair remains a valid target");
+  assertEquals(shown, [0, 1]);
+  session.close();
+});
+
+Deno.test("no split reveal with an ordinary candidate, another owner or a stale observation", async () => {
+  for (
+    const fault of [
+      "ordinary",
+      "claimed",
+      "moved",
+      "foreign",
+      "old",
+      "replacement-selection",
+      "reversed",
+      "pinned",
+      "sharing",
+      "replaced",
+      "stale",
+    ]
+  ) {
+    const { session, browser, left, right, wrapper, shown, makeTab, emit } =
+      await restoredSplitFixture();
+    if (fault === "ordinary") browser.tabs.push(makeTab(left.membership));
+    if (fault === "old") Reflect.deleteProperty(browser, "floorpShowSplitPane");
+    const { cursor, tabs } = session.observe();
+    if (fault === "claimed") right.extension = "extension";
+    if (fault === "replacement-selection") {
+      browser.selectedTab = browser.tabs[0] = makeTab(crypto.randomUUID());
+    }
+    if (fault === "reversed") wrapper.tabs.reverse();
+    if (fault === "moved") right.membership = crypto.randomUUID();
+    if (fault === "foreign") right.ownerDocument = {};
+    if (fault === "pinned") Object.assign(left, { pinned: true });
+    if (fault === "sharing") {
+      right.linkedBrowser._sharingState.webRTC.sharing = true;
+    }
+    if (fault === "replaced") {
+      const replacement = { ...wrapper };
+      for (const tab of wrapper.tabs) {
+        Object.assign(tab, { splitview: replacement });
+      }
+    }
+    if (fault === "stale") emit("TabMove", left);
+    assert(!session.revealSplit(cursor, 1, tabs[1].ref), fault);
+    assertEquals(shown, [], fault);
+    assert(left.hidden && right.hidden && wrapper.hidden);
+    session.close();
+  }
+});
+
+Deno.test("TabShow cannot transfer a split reveal to a new owner, order, wrapper or generation", async () => {
+  for (
+    const fault of ["claim", "move", "reorder", "replace", "select", "stop"]
+  ) {
+    const {
+      session,
+      browser,
+      left,
+      right,
+      wrapper,
+      shown,
+      events,
+      reveal,
+      disable,
+    } = await restoredSplitFixture();
+    events.addEventListener("TabShow", () => {
+      if (fault === "claim") right.extension = "claimed";
+      if (fault === "move") right.membership = crypto.randomUUID();
+      if (fault === "reorder") wrapper.tabs.reverse();
+      if (fault === "replace") Object.assign(left, { splitview: {} });
+      if (fault === "select") browser.selectedTab = right;
+      if (fault === "stop") disable();
+    }, { once: true });
+    if (fault === "stop") assertThrows(reveal, Error, "RETIRED");
+    else assert(!reveal(), fault);
+    assertEquals(shown, [0], fault);
+    assert(!left.hidden && right.hidden && wrapper.hidden);
+    if (fault === "claim") {
+      assertEquals(right.extension, "claimed");
+      assert(!reveal());
+      right.extension = "";
+      assert(reveal());
+      assertEquals(shown, [0, 1]);
+    }
+    session.close();
+  }
+});

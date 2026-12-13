@@ -634,7 +634,7 @@ export class WorkspacesTabManager {
       this.getWorkspaceIdFromAttribute(tab) === target
     );
     if (!first) return { target, tab: null };
-    const tab = this.resolveSwitchTab(first, target, true);
+    const tab = this.resolveSwitchTab(first, target, "alternate");
     return tab ? { target, tab } : null;
   }
 
@@ -798,7 +798,7 @@ export class WorkspacesTabManager {
   private resolveSwitchTab(
     tab: XULElement,
     expected: TWorkspaceID | null,
-    allowAlternate = false,
+    mode: "exact" | "alternate" | "switch" = "exact",
   ): XULElement | undefined {
     const browser = globalThis.gBrowser;
     if (!this.session) {
@@ -809,7 +809,7 @@ export class WorkspacesTabManager {
           : this.getWorkspaceIdFromAttribute(candidate) === expected) &&
         this.visibilityUnclaimed(candidate);
       if (eligible(tab)) return tab;
-      if (!allowAlternate || expected === null) return;
+      if (mode === "exact" || expected === null) return;
       return browser.tabs.find((other) => other !== tab && eligible(other));
     }
     try {
@@ -828,14 +828,24 @@ export class WorkspacesTabManager {
       // A remembered split pane or an externally claimed tab can coexist
       // with ordinary members. Resolve against one snapshot and recheck the
       // chosen member's live identity and ownership before native selection.
-      if (!row.mutable && !allowAlternate) return;
+      if (!row.mutable && mode === "exact") return;
       const next = row.mutable
         ? index
         : view.tabs.findIndex((other) => other.mutable && member(other));
-      if (
-        next < 0 ||
-        !this.session.canMoveMember(view.cursor, next, view.tabs[next].ref)
-      ) return;
+      if (next < 0) {
+        // A deletion fallback must never expose native panes. Only an
+        // explicit switch with no ordinary candidate can request a reveal.
+        if (
+          mode === "switch" &&
+          this.session.revealSplit(view.cursor, index, row.ref) &&
+          this.ownsTabVisibility(tab) && browser.tabs[index] === tab &&
+          this.getWorkspaceIdFromAttribute(tab) === expected
+        ) return tab;
+        return;
+      }
+      if (!this.session.canMoveMember(view.cursor, next, view.tabs[next].ref)) {
+        return;
+      }
       return browser.tabs[next];
     } catch {
       return;
@@ -930,9 +940,16 @@ export class WorkspacesTabManager {
         const candidate = willChangeWorkspaceLastShowTab ??
           this.workspaceHasTabs(workspaceId);
         if (candidate) {
-          const next = this.resolveSwitchTab(candidate, workspaceId, true);
+          const next = this.resolveSwitchTab(candidate, workspaceId, "switch");
           if (!next) return;
           globalThis.gBrowser.selectedTab = next;
+          if (
+            this.session && (
+              !current() || globalThis.gBrowser.selectedTab !== next ||
+              this.getWorkspaceIdFromAttribute(next) !== workspaceId ||
+              !this.visibilityUnclaimed(next)
+            )
+          ) return;
         } else {
           // Priority 4: Claim an unattributed tab or create a new one.
           const nonWorkspaceTab = this.isThereNoWorkspaceTabs();

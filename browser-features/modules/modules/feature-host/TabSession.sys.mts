@@ -57,7 +57,7 @@ export function configureTabVisibilityForTests(
 type Tab = XULElement & {
   closing?: boolean;
   pinned?: boolean;
-  splitview?: unknown;
+  splitview?: XULElement & { tabs: Tab[] };
   group?: unknown;
   linkedBrowser?: { _sharingState?: { webRTC?: { sharing?: unknown } } };
 };
@@ -101,6 +101,7 @@ export async function openTabSession(
   let expected: { tab: Tab; type: "TabShow" | "TabHide" } | undefined;
   let cursor = "";
   let refs = new WeakMap<Tab, string>();
+  let observedSplits = new WeakMap<Tab, Tab["splitview"]>();
   const cancelled = Promise.withResolvers<never>();
   const eligible = () =>
     win.document === doc && !win.closed && admission.eligible();
@@ -236,13 +237,16 @@ export async function openTabSession(
     });
   }
 
-  function mutable(tab: Tab) {
+  function unclaimed(tab: Tab) {
     return tab.isConnected && tab.ownerDocument === doc && !tab.closing &&
-      !tab.pinned &&
-      !tab.group && !tab.splitview &&
+      !tab.pinned && !tab.group &&
       !tab.hasAttribute("floorp-disablehistory") &&
       tab !== win.FirefoxViewHandler?.tab &&
       !win.SessionStore.getCustomTabValue(tab, "hiddenBy");
+  }
+
+  function mutable(tab: Tab) {
+    return !tab.splitview && unclaimed(tab);
   }
 
   function releaseEffects() {
@@ -320,6 +324,10 @@ export async function openTabSession(
     changes.length = 0;
     baseline = revision;
     const ordered = Array.from(browser.tabs as Tab[]);
+    observedSplits = new WeakMap();
+    for (const tab of ordered) {
+      if (tab.splitview) observedSplits.set(tab, tab.splitview);
+    }
     snapshot = ordered.map(describe);
     ensureCurrent();
     if (baseline !== revision || !snapshot.some((tab) => tab.selected)) {
@@ -338,6 +346,78 @@ export async function openTabSession(
           owned.get(ordered[i]) === tab.membership,
       })),
     };
+  }
+
+  // Old Workspaces sessions can contain only a hidden native split in
+  // the requested workspace. Reveal that existing pair on a switch only.
+  // Never give either pane ordinary move, hide or close authority.
+  function revealSplit(value: string, index: number, ref: string) {
+    verifyCursor(value);
+    const row = snapshot[index];
+    const tab = browser.tabs[index] as Tab;
+    const split = observedSplits.get(tab);
+    if (
+      applying || owner.featureId !== "workspaces" ||
+      !Number.isSafeInteger(index) ||
+      !row?.membership || row.ref !== ref || refs.get(tab) !== ref ||
+      !split || !browser.floorpShowSplitPane
+    ) return false;
+    const panes = Array.from(split.tabs);
+    if (
+      panes.length !== 2 || panes[0] === panes[1] || !panes.includes(tab)
+    ) return false;
+    const positions = panes.map((pane) => browser.tabs.indexOf(pane));
+    if (positions[0] < 0 || positions[1] !== positions[0] + 1) return false;
+    const selected = snapshot.findIndex((item) => item.selected);
+    const membership = row.membership.replace(/[{}]/g, "");
+    if (
+      snapshot.some((other) =>
+        other.mutable && other.membership?.replace(/[{}]/g, "") === membership
+      )
+    ) return false;
+
+    let expectedRevision = baseline;
+    const hidden = positions.map((i) => snapshot[i]?.hidden);
+    const current = () => {
+      verifyCursor(value);
+      return browser.tabs.length === snapshot.length &&
+        browser.selectedTab === browser.tabs[selected] &&
+        refs.get(browser.selectedTab) === snapshot[selected].ref &&
+        split.isConnected && split.ownerDocument === doc &&
+        split.tabs.length === 2 &&
+        panes.every((pane, i) => {
+          const position = positions[i];
+          const saved = snapshot[position];
+          return saved &&
+            saved.membership?.replace(/[{}]/g, "") === membership &&
+            split.tabs[i] === pane && pane.splitview === split &&
+            observedSplits.get(pane) === split &&
+            refs.get(pane) === saved.ref &&
+            browser.tabs[position] === pane && pane.hidden === hidden[i] &&
+            pane.getAttribute("floorpWorkspaceId") === saved.membership &&
+            unclaimed(pane) &&
+            !pane.linkedBrowser?._sharingState?.webRTC?.sharing;
+        }) && revision === expectedRevision;
+    };
+    applying = true;
+    try {
+      if (!current()) return false;
+      for (const [i, pane] of panes.entries()) {
+        if (!hidden[i]) continue;
+        // Normal Gecko showTab recursively shows siblings and clears
+        // hiddenBy after synchronous TabShow callbacks. Neither is safe.
+        expected = { tab: pane, type: "TabShow" };
+        expectedRevision++;
+        hidden[i] = false;
+        browser.floorpShowSplitPane(pane, split);
+        if (!current() || expected) return false;
+      }
+      split.toggleAttribute("hidden", false);
+      return current() && !split.hidden;
+    } finally {
+      expected = undefined;
+      applying = false;
+    }
   }
 
   // Commit a bounded set of desired changes against the exact observed
@@ -458,6 +538,7 @@ export async function openTabSession(
   }
   return Object.freeze({
     observe,
+    revealSplit,
     apply,
     close,
     get current() {
