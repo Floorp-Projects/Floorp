@@ -254,10 +254,13 @@ async function rejected(operation) {
       !await summary(child), child.step+" process exit");
     check(await rejected(()=>child.actor.sendQuery("Health")),child.step+" retired actor rejects requests");
   }
+  function committed(op, revision, result) {
+    check(result.status==="succeeded" && host.diagnostics.stateRevision>revision,op+" committed");
+  }
   async function change(op, ...args) {
     const revision = host.diagnostics.stateRevision;
     const result = await host[op]("process-"+op+"-"+revision,revision,...args);
-    check(result.status==="succeeded" && host.diagnostics.stateRevision>revision,op+" committed");
+    committed(op,revision,result);
   }
   const { PrivateBrowsingUtils } = ChromeUtils.importESModule("resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
   const ready = w => w.gBrowserInit?.delayedStartupFinished && w.gBrowser;
@@ -376,7 +379,78 @@ async function rejected(operation) {
       check(value===null && !host.windowIdForTests(pb) && !pb.document.getElementById("floorp-feature-recovery") &&
         store.getCustomTabValue(privateTab,nonce)===marker && clean(), label+" private window and marker excluded");
     }
+    const rollbackId = "floorp-feature-recovery-rollback-" + find;
+    function rollbackItem(expected) {
+      const menu = win.document.getElementById("floorp-feature-recovery");
+      const popup = menu.querySelector("menupopup");
+      popup.dispatchEvent(new win.Event("popupshowing",{bubbles:true}));
+      const items = popup.querySelectorAll("#"+rollbackId);
+      check(!menu.hidden && !pb.document.getElementById(rollbackId) &&
+        items.length===Number(expected) && (!expected || !items[0].disabled &&
+          !items[0].hidden && items[0].getAttribute("label")?.trim()),
+        expected ? "one enabled rollback command in normal window only" : "no rollback command at v1");
+      return items[0];
+    }
+    async function menuRollback() {
+      const revision = host.diagnostics.stateRevision;
+      const evaluations = host.evaluationCountForTests;
+      const backHost = await M0FeatureHost.openBackButtonVisibility();
+      const backRevision = backHost.diagnostics.stateRevision;
+      const tabs = [...g.tabs];
+      const key = nonce+"-rollback";
+      const calls = [];
+      const rollback = host.rollback;
+      // Observe the actual transaction started by the XUL command. Forward
+      // every invocation so that duplicate submissions cannot be masked.
+      Object.defineProperty(host,"rollback",{configurable:true,value:function(...args) {
+        const result = rollback.apply(this,args);
+        calls.push({args,result});
+        return result;
+      }});
+      try {
+        tabs.forEach((tab,i)=>store.setCustomTabValue(tab,key,"work-"+i));
+        const previousOffer = featureRecovery.rollbackAction(win,find);
+        check(previousOffer && !featureRecovery.rollbackAction(pb,find),
+          "v2 rollback capability issued only to an attached normal window");
+        const old = rollbackItem(true);
+        const action = rollbackItem(true);
+        old.dispatchEvent(new win.Event("command",{bubbles:true}));
+        await new Promise(resolve=>Services.tm.dispatchToMainThread(resolve));
+        check(!old.isConnected && action.isConnected && !calls.length &&
+          host.diagnostics.stateRevision===revision && placement==="browser-default",
+          "discarded rollback item cannot submit a transaction");
+        action.doCommand();
+        action.doCommand();
+        check(action.hasAttribute("disabled") && !featureRecovery.rollbackAction(win,find),
+          "first command disables the item and prevents another offer while pending");
+        await until(()=>calls.length>0,"rollback command reached the host");
+        const {args:[tx,expected],result} = calls[0];
+        const outcome = await result;
+        committed("rollback",revision,outcome);
+        await until(()=>status(find)==="active","Core completed the menu rollback");
+        rollbackItem(false);
+        check(await rejected(previousOffer),"unconsumed v2 offer rejected after replacement");
+        action.dispatchEvent(new win.Event("command",{bubbles:true}));
+        await new Promise(resolve=>Services.tm.dispatchToMainThread(resolve));
+        check(!action.isConnected && calls.length===1 && expected===revision &&
+          outcome.txId===tx && outcome.request.op==="rollback" && outcome.selectedVersion==="v1" &&
+          JSON.stringify(host.queryOutcome(tx))===JSON.stringify(outcome) &&
+          host.evaluationCountForTests===evaluations+1,
+          "double command and replay commit exactly one v2 to v1 rollback");
+        check(g.selectedTab===before && tabs.includes(other) && g.tabs.length===tabs.length &&
+          tabs.every((tab,i)=>g.tabs[i]===tab && !tab.hidden && store.getCustomTabValue(tab,key)==="work-"+i),
+          "code rollback preserves live tab objects, order, selection and per-tab data");
+        check(backHost.diagnostics.stateRevision===backRevision && status(back)==="active" &&
+          visibility==="user-setting" && (!peer || backChildren().length===1 &&
+            backChildren()[0]===peer.proc && await peer.actor.sendQuery("Health")==="v1"),
+          "Back remains active without a revision or process change");
+      } finally {
+        delete host.rollback;
+        for (const tab of tabs) store.deleteCustomTabValue(tab,key);
+      }
+    }
     privateExcluded("startup");
+    rollbackItem(false);
     await closeSecond("initial",initial);
     if (isolateBack) {
       // Submit all requests in this turn. No update may start before the
@@ -420,7 +494,8 @@ async function rejected(operation) {
       const updated = await active("update"+suffix,"v2");
       resources("update"+suffix,1);
       privateExcluded("update"+suffix);
-      await change("rollback");
+      if (!suffix) await menuRollback();
+      else await change("rollback");
       await gone(updated);
       target = await active("rollback"+suffix,"v1");
       privateExcluded("rollback"+suffix);
