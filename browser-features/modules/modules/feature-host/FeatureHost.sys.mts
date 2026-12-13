@@ -3246,6 +3246,10 @@ export class M0FeatureHost {
           this.#appMenuClaim = this.#appMenuRegistry.claimHost(
             this.#definition.featureId,
             this.#epoch,
+            (window) => {
+              const entry = this.#windowEntries.get(window);
+              if (entry) this.#scheduleWindowAdmission(entry);
+            },
           );
         }
         const onMenuFailure = (
@@ -4271,6 +4275,14 @@ export class M0FeatureHost {
       this.#publishedToken !== token || this.#windows.has(entry.id) ||
       !this.#readyWindows.has(entry.window) ||
       this.#windowAdmissionTasks.has(entry.id)
+    ) return;
+    // Later windows need both native startup and their chrome adapter.
+    // Whichever arrives last schedules the attachment. No generation,
+    // timer or child request is held while optional chrome imports run.
+    // The transaction's initial windows still require bounded acknowledgements.
+    if (
+      this.#appMenuGenerationLeases.has(runtime) &&
+      !this.#appMenuRegistry.hasAdapter(entry.window)
     ) return;
     const controller = new AbortController();
     this.#hubWaitControllers.add(controller);

@@ -610,6 +610,123 @@ async function testInitialDefaultWriteFaultBoundaries(): Promise<void> {
   }
 }
 
+// A window created after publication may reach native delayed startup
+// before optional chrome has connected. No activation waits for that import.
+async function testLateMenuAdapterAdmission(): Promise<void> {
+  const registry = new AppMenuRegistry();
+  const root = rootPath();
+  const connections: AppMenuAdapterConnection[] = [];
+  const windows: Window[] = [];
+  const rendered = new Map<Window, AppMenuOwner>();
+  function connect(win: Window) {
+    connections.push(registry.registerAdapter(win, {
+      render(request) {
+        rendered.set(win, request.owner);
+        return "rendered";
+      },
+      setEnabled() {},
+      remove() {
+        rendered.delete(win);
+      },
+    }));
+  }
+  let host:
+    | Awaited<ReturnType<typeof M0FeatureHost.openHubPanelMenuForTests>>
+    | undefined;
+  try {
+    const current = Services.wm.getEnumerator("navigator:browser");
+    while (current.hasMoreElements()) {
+      const win = current.getNext() as unknown as Window;
+      if (isEligibleFeatureWindow(win)) connect(win);
+    }
+    const primary = await openAppMenuTestWindow();
+    windows.push(primary);
+    connect(primary);
+    host = await M0FeatureHost.openHubPanelMenuForTests(
+      root,
+      false,
+      undefined,
+      {
+        appMenuRegistryForTests: registry,
+      },
+    );
+    const active = host;
+    const owner = rendered.get(primary);
+    harnessAssert(owner, "initial published owner");
+    const revision = active.diagnostics.stateRevision;
+    const generation = active.generationForTests;
+    const before = active.windowIdsForTests.length;
+    for (const closeFirst of [true, false]) {
+      const late = await openAppMenuTestWindow();
+      windows.push(late);
+      const id = active.windowIdForTests(late);
+      harnessAssert(id, "Core knows the additional window");
+      assertEquals(
+        active.windowLifecycleDiagnosticsForTests.admissionTasks,
+        0,
+        "no attachment or publication timer before the additional adapter exists",
+      );
+      assertEquals(
+        active.windowIdsForTests.length,
+        before,
+        "no early attachment",
+      );
+      assertEquals(
+        registry.diagnosticsForTests.pendingAcknowledgements,
+        0,
+        "no acknowledgement before connection",
+      );
+      if (closeFirst) {
+        late.close();
+        await waitForCondition(
+          () => !active.windowIdForTests(late),
+          "disconnected window forgotten",
+        );
+        continue;
+      }
+      connect(late);
+      await waitForCondition(
+        () =>
+          rendered.has(late) &&
+          active.windowLifecycleDiagnosticsForTests.admissionTasks === 0,
+        "attach when both the window and adapter are ready",
+      );
+      assertEquals(
+        active.windowIdsForTests.length,
+        before + 1,
+        "one late attachment",
+      );
+      assert(active.windowIdsForTests.includes(id), "original window identity");
+      assertEquals(
+        rendered.get(late)?.generation,
+        owner.generation,
+        "same menu generation",
+      );
+      assertEquals(
+        rendered.get(late)?.hostEpoch,
+        owner.hostEpoch,
+        "same owner epoch",
+      );
+      assertEquals(
+        active.diagnostics.stateRevision,
+        revision,
+        "no journal change",
+      );
+      assertEquals(active.generationForTests, generation, "no restart");
+      assertEquals(active.recoveryStatus, "active", "still active");
+    }
+  } finally {
+    await runCleanupSteps([
+      () => host?.shutdown(),
+      ...connections.map((c) => () => c.dispose()),
+      () => {
+        for (const win of windows) if (!win.closed) win.close();
+      },
+      () => IOUtils.remove(root, { recursive: true, ignoreAbsent: true }),
+    ], "late adapter cleanup failed");
+  }
+}
+
 async function testAppMenuReadinessAndGenerationFencing(): Promise<void> {
   const browserWindow = await openAppMenuTestWindow();
   const registry = new AppMenuRegistry();
@@ -1827,6 +1944,10 @@ const tests: TestCase[] = [
   {
     name: "initial-default atomic write fault boundaries",
     fn: testInitialDefaultWriteFaultBoundaries,
+  },
+  {
+    name: "late window admission requires its first chrome adapter",
+    fn: testLateMenuAdapterAdmission,
   },
   {
     name: "app-menu readiness and generation fencing",

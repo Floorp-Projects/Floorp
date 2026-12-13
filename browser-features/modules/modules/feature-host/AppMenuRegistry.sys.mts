@@ -180,6 +180,7 @@ export class AppMenuRegistry {
   #staged: AppMenuGenerationLease | null = null;
   #active: AppMenuGenerationLease | null = null;
   readonly #claims = new Map<string, AppMenuHostClaim>();
+  #onAdapterReady?: (window: Window) => void;
   readonly #highestGeneration = new WeakMap<AppMenuHostClaim, number>();
   // Multiple signed test roots can report failures before claiming the menu.
   // Each root can update or withdraw only its own report.
@@ -213,7 +214,15 @@ export class AppMenuRegistry {
     }
   }
 
-  claimHost(featureId: string, hostEpoch: string): AppMenuHostClaim {
+  hasAdapter(window: Window): boolean {
+    return this.#connections.has(window);
+  }
+
+  claimHost(
+    featureId: string,
+    hostEpoch: string,
+    onAdapterReady?: (window: Window) => void,
+  ): AppMenuHostClaim {
     if (featureId !== HUB_PANEL_MENU_FEATURE_ID || !hostEpoch) {
       throw new Error("invalid app-menu host claim");
     }
@@ -231,6 +240,9 @@ export class AppMenuRegistry {
       },
     });
     this.#claims.set(featureId, claim);
+    // Only the fixed HUB owner may claim this slot. The callback belongs
+    // to that host, not to a generation captured while chrome is loading.
+    this.#onAdapterReady = onAdapterReady;
     return claim;
   }
 
@@ -467,6 +479,9 @@ export class AppMenuRegistry {
       }
     }
     this.#notifyFallback(entry);
+    if (this.#connections.get(window) === entry && !entry.disposed) {
+      this.#onAdapterReady?.(window);
+    }
     return connection;
   }
 
@@ -1015,6 +1030,7 @@ export class AppMenuRegistry {
 
   #releaseHost(claim: AppMenuHostClaim): void {
     if (this.#claims.get(claim.featureId) !== claim) return;
+    this.#onAdapterReady = undefined;
     const errors: Error[] = [];
     for (const [lease, state] of this.#leases) {
       if (state.owner.hostEpoch === claim.hostEpoch) {
