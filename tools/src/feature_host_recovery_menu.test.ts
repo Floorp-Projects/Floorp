@@ -43,7 +43,12 @@ function windowMock(isPrivate: boolean) {
   });
 }
 
-type SplitScenario = "split-owners" | "split-claim" | "split-retarget";
+type SplitScenario =
+  | "split-owners"
+  | "split-claim"
+  | "split-retarget"
+  | "split-load"
+  | "split-unavailable";
 
 function exerciseSplit(
   win: ReturnType<typeof windowMock>,
@@ -154,6 +159,47 @@ function exerciseSplit(
       membership,
     ]);
   };
+  if (scenario === "split-load") {
+    const many = [selected];
+    for (let i = 0; i < 256; i++) {
+      const tabs = [makeTab(other, true), makeTab(other, true)];
+      tabs[0].splitview = tabs[1].splitview = { ...wrapper, tabs };
+      tabs[1].hiddenBy = "elsewhere";
+      many.push(...tabs);
+    }
+    many.push(...panes);
+    let reads = 0;
+    browser.tabs = new Proxy(many, {
+      get(t, key) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+        return Reflect.get(t, key);
+      },
+    });
+    const item = available();
+    assert(
+      reads <= many.length * 8,
+      "opening scanned " + reads + " tab positions",
+    );
+    invoke(item);
+    assert(!left.hidden && !right.hidden && !wrapper.hidden);
+    assert(many.slice(1, -2).every((t) => t.hidden));
+    return;
+  }
+  if (scenario === "split-unavailable") {
+    Object.defineProperty(browser, "selectedTab", {
+      get() {
+        throw new Error("tab selection unavailable");
+      },
+    });
+    assert(!render());
+    assert(
+      popup.children.some((item) =>
+        item.id === "floorp-feature-recovery-diagnostics"
+      ),
+    );
+    assertEquals(shown, []);
+    return;
+  }
   if (scenario === "split-owners") {
     const stale = available();
     const beforeClaim = available();
@@ -320,7 +366,8 @@ async function exercise(
     const render = () => popup.dispatchEvent(new Event("popupshowing"));
     if (
       scenario === "split-owners" || scenario === "split-claim" ||
-      scenario === "split-retarget"
+      scenario === "split-retarget" || scenario === "split-load" ||
+      scenario === "split-unavailable"
     ) {
       exerciseSplit(regular, popup, scenario);
       assertEquals(writes, 0);
@@ -611,3 +658,9 @@ Deno.test("Core split recovery respects a sibling claim during TabShow and permi
 
 Deno.test("Core split recovery never follows a wrapper replaced before or during TabShow", () =>
   exercise("test", "en-US", "split-retarget"));
+
+Deno.test("opening recovery scans the tab list a bounded number of times across many claimed splits", () =>
+  exercise("test", "en-US", "split-load"));
+
+Deno.test("unreadable selection cannot remove the other recovery commands", () =>
+  exercise("test", "en-US", "split-unavailable"));

@@ -24,7 +24,11 @@ interface SplitWindow {
 
 // Bind both panes before consulting a controller or sending TabShow. Neither
 // a new owner nor a new wrapper may inherit an earlier decision to reveal.
-export function workspaceSplit(win: SplitWindow, tab: Pane) {
+export function workspaceSplit(
+  win: SplitWindow,
+  tab: Pane,
+  firstIndex?: number,
+) {
   const { document: doc, gBrowser: browser, SessionStore: store } = win;
   const wrapper = tab.splitview;
   if (!browser?.floorpShowSplitPane || !store || !wrapper) return;
@@ -34,7 +38,10 @@ export function workspaceSplit(win: SplitWindow, tab: Pane) {
     !selected || panes.length !== 2 || !panes.includes(tab) ||
     panes.includes(selected) || panes[0] === panes[1]
   ) return;
-  const start = browser.tabs.indexOf(panes[0]);
+  // The menu is already walking the tab strip. Consider only the first
+  // pane in that pass and never search the whole list again for each pair.
+  if (firstIndex !== undefined && tab !== panes[0]) return;
+  const start = firstIndex ?? browser.tabs.indexOf(panes[0]);
   const members = panes.map((pane) => pane.getAttribute("floorpWorkspaceId"));
   const membership = members[0]?.replace(/^\{(.+)\}$/, "$1");
   if (

@@ -95,10 +95,11 @@ function splitRecovery(win: RecoveryWindow) {
       win.document === doc && win.gBrowser === browser &&
       panes.every((tab) => !TabVisibilityLease.protects(doc, tab));
   };
-  for (const tab of browser.tabs) {
+  for (const [index, tab] of browser.tabs.entries()) {
     try {
-      if (!tab.hidden && !("splitview" in tab && tab.splitview)) continue;
-      const target = workspaceSplit(win, tab);
+      const split = (tab as XULElement & { splitview?: XULElement }).splitview;
+      if (!split?.hidden) continue;
+      const target = workspaceSplit(win, tab, index);
       if (
         !target || !target.wrapper.hidden ||
         !allowed(target.panes) || !target.current()
@@ -539,7 +540,12 @@ function attach(win: RecoveryWindow) {
       show.setAttribute("disabled", "true");
     }
     popup.appendChild(show);
-    const revealSplit = splitRecovery(win);
+    let revealSplit: ReturnType<typeof splitRecovery>;
+    try {
+      revealSplit = splitRecovery(win);
+    } catch {
+      // A closing tab strip cannot take away diagnostics or feature stop.
+    }
     if (!current(toggle)) return;
     if (revealSplit) {
       const split = doc.createXULElement("menuitem");
