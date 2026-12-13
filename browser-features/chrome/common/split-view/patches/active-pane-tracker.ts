@@ -247,8 +247,7 @@ export function refreshActiveSplitPaneIndicator(): void {
 
   log.debug(
     `[refreshIndicator] splitTabs=${splitTabs.length} source=${gBrowser.activeSplitView ? "wrapper" : "splitViewPanels"} ` +
-      `activeIndex=${activeIndex} ` +
-      `selectedLabel="${(selectedTab as SplitViewTab)?.label?.slice(0, 40) ?? ""}"`,
+      `activeIndex=${activeIndex}`,
   );
 
   if (activeIndex === -1) {

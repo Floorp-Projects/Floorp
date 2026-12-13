@@ -5,6 +5,27 @@
 // Optionally append case names to rerun a subset after a fresh seed.
 import { runNativeQA } from "./feature_host_native_qa.ts";
 
+export function verifySplitLog(output: string, nonce: string) {
+  const lines = output.split("\n").filter((line) =>
+    /nora@split-view|\[swapPanesByTab|\[session-restore:|\[refreshIndicator|splitTab#/
+      .test(line)
+  );
+  if (!lines.some((line) => line.includes("[refreshIndicator] splitTabs="))) {
+    throw new Error("missing active pane diagnostics");
+  }
+  if (
+    lines.some((line) =>
+      line.includes(nonce) ||
+      /label=|spec=|groupId=|about:robots|klaatu barada/i.test(line)
+    )
+  ) {
+    throw new Error(
+      "unexpected browsing or group data in Split View diagnostics",
+    );
+  }
+  return "Split View diagnostics omit titles, URLs and saved group identities";
+}
+
 const exercise = `
   const { TabStateFlusher } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
   const seed = boot === "seed";
@@ -143,6 +164,9 @@ if (import.meta.main) {
     };
     return ["seed", ...requested].map((boot) => ({
       boot,
+      verifyLog: boot === "legacy"
+        ? (output: string) => verifySplitLog(output, nonce)
+        : undefined,
       copySessionFromFirst: boot !== "seed",
       params: { expected: boot === "incompatible" ? incompatible : initial },
       prefs: {

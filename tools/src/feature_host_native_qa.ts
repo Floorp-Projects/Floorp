@@ -64,6 +64,7 @@ export async function runNativeQA(
     prefs: Record<string, string | boolean | number>;
     params?: Record<string, unknown>;
     copySessionFromFirst?: boolean;
+    verifyLog?: (output: string) => string;
   }[],
 ) {
   assertProcessRecoveryPlatform(Deno.build.os);
@@ -163,6 +164,15 @@ export async function runNativeQA(
         assert((await launch.child.status).success, "orderly quit failed");
       } finally {
         await killBrowser(launch);
+      }
+      if (test.verifyLog) {
+        const logs = await Promise.all(
+          ["stdout", "stderr"].map((channel) =>
+            Deno.readTextFile(join(dir, `browser-${index + 1}.${channel}.log`))
+          ),
+        );
+        const id = test.verifyLog(logs.join("\n"));
+        trace.assertions.push({ id, detail: boot, passed: true });
       }
       trace.assertions.push({
         id: "orderly shutdown",

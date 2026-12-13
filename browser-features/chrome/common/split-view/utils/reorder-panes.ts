@@ -29,11 +29,7 @@ export function reorderSplitTabsForDesiredOrder(
 }
 
 function describeTabLine(tab: SplitViewTab, idx: number): string {
-  const spec =
-    (tab.linkedBrowser as { currentURI?: { spec?: string } } | null)
-      ?.currentURI?.spec ?? "";
-  const lab = (tab.label || "").slice(0, 36);
-  return `[${idx}] linkedPanel=${tab.linkedPanel} label="${lab}" spec=${spec.slice(0, 56)}`;
+  return `[${idx}] linkedPanel=${tab.linkedPanel}`;
 }
 
 function logTabsSnapshot(

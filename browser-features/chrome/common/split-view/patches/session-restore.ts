@@ -413,7 +413,7 @@ export function applySplitViewSessionMarkersForTabs(
   setPersistedGroupPaneSizes(groupId, paneSizes);
 
   logger.debug(
-    `[session-restore:markers] source=${source} groupId=${groupId}, tabs=${tabs.length}, layout=${layout}, linkedPanels=[${
+    `[session-restore:markers] source=${source}, tabs=${tabs.length}, layout=${layout}, linkedPanels=[${
       tabs.map((t) => t.linkedPanel).join(", ")
     }]`,
   );
@@ -494,10 +494,7 @@ function restoreSplitViewFromSession(logger: ConsoleInstance): void {
   );
 
   logger.debug(
-    `[session-restore:restore] restorableGroups=${
-      groupsToRestore.map((group) => `${group.groupId}(${group.tabs.length})`)
-        .join(", ") || "none"
-    }`,
+    `[session-restore:restore] restorableGroups=${groupsToRestore.length}`,
   );
 
   for (const { tabs } of groupsToRestore) {

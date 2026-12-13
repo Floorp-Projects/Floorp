@@ -189,7 +189,7 @@ export function logTabpanelsSplitDiagnostics(phase: string): void {
   }
 
   const selectedTab = getGBrowser()?.selectedTab as
-    | { linkedPanel?: string; label?: string; splitview?: unknown }
+    | { linkedPanel?: string; splitview?: unknown }
     | undefined;
 
   emitDiag(
@@ -251,12 +251,11 @@ export function logTabpanelsSplitDiagnostics(phase: string): void {
 
     emitDiag(
       `[${phase}] splitTab#${idx} id=${tabEl.id || "(no-id)"} ` +
-        `label=${tabEl.getAttribute("label") ?? ""} ` +
         `selected=${tabEl.hasAttribute("selected")} ` +
         `visuallyselected=${tabEl.hasAttribute("visuallyselected")} ` +
         `multiselected=${tabEl.hasAttribute("multiselected")} ` +
         `pinned=${tabEl.hasAttribute("pinned")} ` +
-        `group=${tabEl.getAttribute("floorpSplitViewGroupId") ?? tabEl.getAttribute("floorpsplitviewgroupid") ?? "null"} ` +
+        `hasGroup=${tabEl.hasAttribute("floorpSplitViewGroupId") || tabEl.hasAttribute("floorpsplitviewgroupid")} ` +
         `marker=${tabEl.getAttribute("data-floorp-split-tab") ?? "null"} ` +
         `tab[maxH=${cssValue(tabStyle, "max-height")} h=${cssValue(tabStyle, "height")}] ` +
         `stack[maxH=${cssValue(stackStyle, "max-height")} h=${cssValue(stackStyle, "height")}] ` +
