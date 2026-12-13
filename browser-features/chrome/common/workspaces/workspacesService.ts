@@ -304,7 +304,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       this.tabManagerCtx.ownsTabVisibility();
   }
 
-  private canLeaveForDeletion(id: TWorkspaceID) {
+  public canLeaveForDeletion(id: TWorkspaceID) {
     return this.tabManagerCtx.canLeaveForDeletion(
       id,
       this.findFallbackWorkspaceID(id) ?? undefined,

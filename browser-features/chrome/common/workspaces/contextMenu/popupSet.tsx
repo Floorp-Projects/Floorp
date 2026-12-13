@@ -34,13 +34,18 @@ export class WorkspacesPopupContextMenu {
     if (!node?.isConnected || node.ownerDocument !== document) return null;
     const id = node.id.slice("workspace-".length);
     if (!this.ctx.isWorkspaceID(id)) return null;
+    const blockedBy = !this.ctx.hasExclusiveMembership(id)
+      ? "shared" as const
+      : !this.ctx.canLeaveForDeletion(id)
+      ? "no-fallback" as const
+      : null;
     return {
       id,
       disableBefore: !node.previousElementSibling?.getAttribute(
         "data-workspaceId",
       ),
       disableAfter: !node.nextElementSibling?.getAttribute("data-workspaceId"),
-      shared: !this.ctx.hasExclusiveMembership(id),
+      blockedBy,
     };
   }
 
@@ -64,7 +69,7 @@ export class WorkspacesPopupContextMenu {
               <ContextMenu
                 disableBefore={item.disableBefore}
                 disableAfter={item.disableAfter}
-                shared={item.shared}
+                blockedBy={item.blockedBy}
                 contextWorkspaceId={item.id}
                 ctx={this.ctx}
               />

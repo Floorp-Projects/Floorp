@@ -16,6 +16,7 @@ const translationKeys = {
   manage: "workspaces.context-menu.manage",
   archive: "workspaces.context-menu.archive",
   shared: "workspaces.context-menu.shared",
+  noFallback: "workspaces.context-menu.no-fallback",
   sync: "workspaces.context-menu.sync",
   syncPaused: "workspaces.context-menu.sync-paused",
   syncResume: "workspaces.context-menu.sync-resume",
@@ -37,6 +38,7 @@ const getTranslations = () => ({
   manage: translate(translationKeys.manage),
   archive: translate(translationKeys.archive),
   shared: translate(translationKeys.shared),
+  noFallback: translate(translationKeys.noFallback),
   sync: translate(translationKeys.sync),
   syncPaused: translate(translationKeys.syncPaused),
   syncResume: translate(translationKeys.syncResume),
@@ -49,7 +51,7 @@ const getTranslations = () => ({
 export function ContextMenu(props: {
   disableBefore: boolean;
   disableAfter: boolean;
-  shared: boolean;
+  blockedBy: "shared" | "no-fallback" | null;
   contextWorkspaceId: TWorkspaceID;
   ctx: WorkspacesService;
 }) {
@@ -78,16 +80,18 @@ export function ContextMenu(props: {
         data-floorp-context-menu-key="floorp.workspaces.separator-delete"
         class="workspaces-context-menu-separator"
       />
-      <Show when={props.shared}>
+      <Show when={props.blockedBy}>
         <xul:menuitem
-          data-floorp-context-menu-key="floorp.workspaces.shared"
-          label={texts().shared}
+          data-floorp-context-menu-key={`floorp.workspaces.${props.blockedBy}`}
+          label={props.blockedBy === "shared"
+            ? texts().shared
+            : texts().noFallback}
           disabled
         />
       </Show>
       <xul:menuitem
         data-floorp-context-menu-key="floorp.workspaces.delete"
-        disabled={props.shared || undefined}
+        disabled={props.blockedBy ? true : undefined}
         label={texts().delete}
         onCommand={() => props.ctx.deleteWorkspace(props.contextWorkspaceId)}
       />
@@ -165,7 +169,7 @@ export function ContextMenu(props: {
       <xul:menuitem
         data-floorp-context-menu-key="floorp.workspaces.archive"
         label={texts().archive}
-        disabled={props.shared || undefined}
+        disabled={props.blockedBy ? true : undefined}
         onCommand={async () => {
           try {
             await props.ctx.archiveWorkspace(props.contextWorkspaceId);

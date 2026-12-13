@@ -155,6 +155,7 @@
       "delete": "Delete Workspace",
       "manage": "Manage Workspace",
       "shared": "Can't delete or archive while another window may still use this workspace.",
+      "no-fallback": "Can't delete or archive because no tab is available in the destination workspace.",
       "archive": "Archive Workspace",
       "sync": "Sync This Workspace and Its Tabs",
       "sync-paused": "Workspace Sync Needs Attention",

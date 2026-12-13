@@ -41,6 +41,7 @@ async function checkMenu(
   workspace: string,
   missing: string,
   shared: boolean,
+  blockedFallback = false,
 ) {
   const doc = win.document as Document & { popupNode?: Element | null };
   const popup = doc.getElementById("workspaces-toolbar-item-context-menu");
@@ -74,12 +75,32 @@ async function checkMenu(
           command.getAttribute("hidden") !== "true",
         key + " command is present",
       );
-      const disabled = shared && key !== "manage";
+      const disabled = (shared || blockedFallback) && key !== "manage";
       assertEquals(command.disabled, disabled, key + " native availability");
       assertEquals(
         command.getAttribute("disabled"),
         disabled ? "true" : null,
         key + " XUL disabled attribute",
+      );
+    }
+    const noFallback = item("no-fallback");
+    if (blockedFallback) {
+      assert(
+        noFallback?.disabled && noFallback.getAttribute("hidden") !== "true",
+        "a protected destination is explained",
+      );
+      const message = noFallback.getAttribute("label");
+      assert(
+        message ===
+            "Can't delete or archive because no tab is available in the destination workspace." ||
+          message ===
+            "切り替え先に表示できるタブがないため、削除とアーカイブはできません。",
+        "a fixed reason without identifiers",
+      );
+    } else {
+      assert(
+        !noFallback || noFallback.getAttribute("hidden") === "true",
+        "a shared workspace and a protected destination have distinct reasons",
       );
     }
     const reason = item("shared");
@@ -290,6 +311,7 @@ async function sharedWorkspace() {
         );
         verifyA();
         assertEquals((await ownArchives()).length, 0, "no archive was written");
+        await checkMenu(a, x, marker, false, true);
       } finally {
         assert(
           "deleteCustomTabValue" in ss &&
@@ -298,6 +320,7 @@ async function sharedWorkspace() {
         );
         ss.deleteCustomTabValue(aFallback, "hiddenBy");
       }
+      await checkMenu(a, x, marker, false);
       const id = await left.archiveWorkspace(x);
       assert(
         id && !left.isWorkspaceID(x),
