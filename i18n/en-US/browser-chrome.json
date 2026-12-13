@@ -1,6 +1,14 @@
 {
   "featureRecovery": {
     "title": "FeatureHost recovery",
+    "diagnostics": "Preview local diagnostics…",
+    "previewTitle": "FeatureHost diagnostics",
+    "previewHint": "Review this snapshot before copying it. Floorp does not send it anywhere.",
+    "copy": "Copy diagnostics",
+    "copied": "Copied to clipboard",
+    "copyError": "Floorp could not copy the diagnostics.",
+    "close": "Close",
+    "unavailable": "Status unavailable",
     "showTab": "Show one hidden workspace tab",
     "skip": "Skip all hosted features on startup",
     "active": "Active · Disable",

@@ -12,19 +12,27 @@ function readBlocked(): boolean {
   }
 }
 
-type Status =
-  | "active"
-  | "disabled"
-  | "starting"
-  | "failed"
-  | "quarantined"
-  | "stopping"
-  | "stopped"
-  | "manual";
+const STATUSES = [
+  "active",
+  "disabled",
+  "starting",
+  "failed",
+  "quarantined",
+  "stopping",
+  "stopped",
+  "manual",
+] as const;
+type Status = typeof STATUSES[number];
 
 interface ManagedHost {
   readonly recoveryStatus: Status;
-  readonly diagnostics: { readonly stateRevision: number };
+  readonly diagnostics: {
+    readonly stateRevision: number;
+    readonly selectedVersion?: string | null;
+    readonly pending?: { readonly phase: string } | null;
+    readonly lastOutcome?: { readonly status: string } | null;
+    readonly blockedReason?: string | null;
+  };
   disable(txId: string, revision: number): Promise<{ status: string }>;
   shutdown(): Promise<{ errors: readonly string[]; timedOut: boolean }>;
 }
@@ -36,6 +44,98 @@ interface Entry {
 
 const entries = new Map<string, Entry>();
 const blocked = Services.appinfo.inSafeMode || readBlocked();
+
+function statusOf(entry: Entry): Status | "unavailable" {
+  try {
+    const value = entry.host ? entry.host.recoveryStatus : entry.status;
+    return STATUSES.find((status) => status === value) ?? "unavailable";
+  } catch {
+    return "unavailable";
+  }
+}
+
+// Only these Core-managed, pinned features are included in the local report.
+// Never serialize a host record, error, arbitrary ID or free-form reason.
+const REPORT_IDS = [
+  "hub-panel-menu",
+  "findbar-placement",
+  "multirow-newtab-placement",
+  "forward-button-visibility",
+  "back-button-visibility",
+  "tab-strip-wheel-guard",
+];
+const PHASES = ["PREPARED", "OLD_STOPPED", "CANDIDATE_READY"];
+const OUTCOMES = [
+  "pending",
+  "committed_pending_publish",
+  "succeeded",
+  "failed_restored",
+  "failed_quarantined",
+  "storage_failed",
+];
+
+function reasonCategory(reason: unknown) {
+  switch (reason) {
+    case "recovery-attempt-exhausted":
+      return "exhausted";
+    case "recovery-preflight-rejected":
+    case "recovery-fallback-preflight-rejected":
+    case "recovery-fallback-rejected":
+      return "ineligible";
+    case "findbar-process-unavailable":
+      return "process";
+    case "findbar-process-unavailable:cleanup-failure":
+    case "disable-cleanup-failure":
+    case "old-cleanup-failure":
+    case "candidate-window-cleanup-failure":
+    case "candidate-cleanup-failure":
+    case "post-commit-hub-publication-cleanup-failure":
+      return "cleanup";
+    case "disable-hub-publication-failure":
+    case "post-commit-hub-publication-failure":
+    case "publication-retry-interrupted":
+      return "publication";
+    case "postcommit-window-attach-failure":
+      return "window";
+    case "finalization_storage_failure":
+      return "storage";
+    default:
+      return null;
+  }
+}
+
+function diagnostic(id: string, entry: Entry) {
+  const status = statusOf(entry);
+  const row = { id, status, version: null, phase: null };
+  if (status === "unavailable") return { ...row, reason: "unavailable" };
+  if (!entry.host) {
+    if (blocked) return { ...row, reason: "startup_blocked" };
+    if (status === "failed") return { ...row, reason: "startup_failed" };
+    if (status === "quarantined" || status === "stopped") {
+      return { ...row, reason: "disable_unconfirmed" };
+    }
+    return { ...row, reason: null };
+  }
+  try {
+    const record = entry.host.diagnostics;
+    const versions = id === "hub-panel-menu"
+      ? ["hub-menu-v1", "hub-menu-v2", "hub-menu-broken"]
+      : ["v1", "v2"];
+    const selected = record.selectedVersion;
+    const pending = record.pending;
+    const phase = pending ? pending.phase : record.lastOutcome?.status;
+    return {
+      id,
+      status,
+      version: versions.find((value) => value === selected) ?? null,
+      phase: (pending ? PHASES : OUTCOMES).find((value) => value === phase) ??
+        null,
+      reason: reasonCategory(record.blockedReason),
+    };
+  } catch {
+    return { ...row, reason: "unavailable" };
+  }
+}
 
 export const featureRecovery = Object.freeze({
   // Immutable for this process, including modules loaded by a later window.
@@ -94,8 +194,32 @@ export const featureRecovery = Object.freeze({
   snapshot() {
     return Array.from(entries, ([id, entry]) => ({
       id,
-      status: entry.host?.recoveryStatus ?? entry.status,
+      status: statusOf(entry),
     }));
+  },
+
+  diagnostics() {
+    let runtimeVersion: string | null = null;
+    let runtimeBuildID: string | null = null;
+    try {
+      const { platformVersion, appBuildID } = Services.appinfo;
+      if (
+        typeof platformVersion === "string" &&
+        /^\d{1,3}(?:\.\d{1,3}){1,3}(?:[ab]\d{1,3})?$/.test(platformVersion)
+      ) {
+        runtimeVersion = platformVersion;
+      }
+      if (typeof appBuildID === "string" && /^\d{14}$/.test(appBuildID)) {
+        runtimeBuildID = appBuildID;
+      }
+    } catch {
+      // Keep the per-feature report available without Runtime metadata.
+    }
+    const features = REPORT_IDS.flatMap((id) => {
+      const entry = entries.get(id);
+      return entry ? [diagnostic(id, entry)] : [];
+    });
+    return { runtimeVersion, runtimeBuildID, features };
   },
 
   async disable(id: string) {

@@ -107,6 +107,7 @@ async function until(predicate, label) {
     check(PrivateBrowsingUtils.isWindowPrivate(pb) && !menu(pb) && placement(pb) === null,
       "no normal recovery menu or Findbar placement in Private Browsing");
     ss.setCustomTabValue(pb.gBrowser.selectedTab, nonce, "private-" + nonce);
+    await preview();
     pb.close();
     await until(() => pb.closed && windows().length === 2, "private window close");
   }
@@ -186,6 +187,29 @@ async function until(predicate, label) {
         "window " + i + " hidden workspace fixture");
     }
   }
+  async function preview() {
+    toggle();
+    const get = suffix => first.document.getElementById(menuId + "-" + suffix);
+    check(!get("preview") && !get("report"), "no persistent diagnostic text");
+    get("diagnostics").doCommand();
+    const report = get("report");
+    check(get("preview")?.open && report && get("copy"), "diagnostic preview requires an explicit copy");
+    const text = report.textContent;
+    const summary = JSON.parse(text);
+    check(summary.runtimeBuildID === Services.appinfo.appBuildID &&
+      summary.runtimeVersion === Services.appinfo.platformVersion &&
+      summary.features.length === 6 && summary.features.every(row =>
+        Object.keys(row).sort().join() === "id,phase,reason,status,version"), "only local diagnostic fields");
+    const item = summary.features.find(row => row.id === "findbar-placement");
+    check(item.status === expected && (prepare ? item.version === "v1" && item.phase === "succeeded" :
+      item.reason === (blocked ? "startup_blocked" : "startup_failed")), "verified phase or startup reason");
+    check(!text.includes(profile) && !text.includes(nonce) && !text.includes("about:") &&
+      !text.includes("://"), "no profile, private marker or URL");
+    get("close").click();
+    await until(() => !get("preview"), "preview removed");
+    check(!report.textContent, "closed preview discarded");
+  }
+  await preview();
   function toggle() {
     const popup = menu(first).querySelector("menupopup");
     popup.dispatchEvent(new first.Event("popupshowing", {bubbles:true}));

@@ -61,6 +61,74 @@ function recoverableTab(win: RecoveryWindow) {
   }
 }
 
+function previewDiagnostics(
+  win: RecoveryWindow,
+  strings: typeof en.featureRecovery,
+) {
+  const doc = win.document;
+  if (!normalWindow(win) || doc.getElementById(MENU_ID + "-preview")) return;
+
+  // Keep the snapshot in this chrome dialog only. Copy exactly the reviewed
+  // text, even if a host changes state while the preview is open.
+  let snapshot = JSON.stringify(featureRecovery.diagnostics(), null, 2);
+  const html = "http://www.w3.org/1999/xhtml";
+  const dialog = doc.createElementNS(html, "dialog") as HTMLDialogElement;
+  dialog.id = MENU_ID + "-preview";
+  dialog.style.cssText =
+    "max-width: min(42rem, 85vw); border: 1px solid GrayText; border-radius: 8px; padding: 1.5rem";
+  const title = doc.createElementNS(html, "h2");
+  title.id = MENU_ID + "-preview-title";
+  title.textContent = strings.previewTitle;
+  dialog.setAttribute("aria-labelledby", title.id);
+  const hint = doc.createElementNS(html, "p");
+  hint.textContent = strings.previewHint;
+  const report = doc.createElementNS(html, "pre");
+  report.id = MENU_ID + "-report";
+  report.tabIndex = 0;
+  report.style.cssText =
+    "max-height: 45vh; overflow: auto; user-select: text; white-space: pre-wrap; overflow-wrap: anywhere";
+  report.textContent = snapshot;
+  const copy = doc.createElementNS(html, "button");
+  copy.id = MENU_ID + "-copy";
+  copy.textContent = strings.copy;
+  const close = doc.createElementNS(html, "button");
+  close.id = MENU_ID + "-close";
+  close.textContent = strings.close;
+  close.style.marginInlineStart = "1em";
+  const result = doc.createElementNS(html, "p");
+  result.setAttribute("role", "status");
+  copy.addEventListener("click", () => {
+    if (
+      !dialog.open || !dialog.isConnected || win.document !== doc ||
+      !normalWindow(win) || !snapshot || report.textContent !== snapshot
+    ) return;
+    try {
+      Cc["@mozilla.org/widget/clipboardhelper;1"]
+        .getService(Ci.nsIClipboardHelper).copyString(snapshot);
+      result.textContent = strings.copied;
+    } catch {
+      result.textContent = strings.copyError;
+    }
+  });
+  close.addEventListener("click", () => dialog.close());
+  function discard() {
+    snapshot = "";
+    report.textContent = "";
+    dialog.remove();
+    win.removeEventListener("unload", discard);
+  }
+  dialog.addEventListener("close", discard, { once: true });
+  win.addEventListener("unload", discard, { once: true });
+  try {
+    dialog.append(title, hint, report, copy, close, result);
+    doc.documentElement.appendChild(dialog);
+    dialog.showModal();
+  } catch {
+    discard();
+    console.error("[FeatureHost] Diagnostic preview unavailable");
+  }
+}
+
 function attach(win: RecoveryWindow) {
   if (!normalWindow(win)) return;
   const doc = win.document;
@@ -115,6 +183,15 @@ function attach(win: RecoveryWindow) {
       show.setAttribute("disabled", "true");
     }
     popup.appendChild(show);
+    const preview = doc.createXULElement("menuitem");
+    preview.id = MENU_ID + "-diagnostics";
+    preview.setAttribute("label", strings.diagnostics);
+    preview.addEventListener("command", () => {
+      if (win.document === doc && preview.isConnected) {
+        previewDiagnostics(win, strings);
+      }
+    });
+    popup.appendChild(preview);
     popup.appendChild(doc.createXULElement("menuseparator"));
     for (const { id, status } of featureRecovery.snapshot()) {
       const item = doc.createXULElement("menuitem");
