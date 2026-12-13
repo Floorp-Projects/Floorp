@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: MPL-2.0
+import { assert, assertEquals, assertThrows } from "@std/assert";
+import {
+  combinedCompatPlan,
+  combinedCompatScript,
+} from "./feature_host_combined_compat_acceptance.ts";
+
+Deno.test("both pinned features use the last shutdown and only seed their settings once", () => {
+  const stages = combinedCompatPlan("abc");
+  assertEquals(stages.map((s) => s.boot), [
+    "old-seed",
+    "upgrade",
+    "downgrade",
+    "upgrade-again",
+  ]);
+  for (
+    const [i, { params, prefs, copySessionFromPrevious, verifyLog }] of stages
+      .entries()
+  ) {
+    const managed = i % 2 === 1;
+    const suffix = managed ? "" : "-7e44eb3";
+    const common = ["workspaces", "split-view"].map((name) =>
+      "./" + name + suffix + "/index.ts"
+    );
+    assertEquals(JSON.parse(prefs["noraneko.features.enabled"]), {
+      common,
+      static: [],
+    });
+    assertEquals(params.entries, common);
+    assertEquals(params.previous, "7e44eb3d9effafce8b535952a8d3b497bd713da8");
+    assertEquals(params.digests, [
+      "fdea2263407050ada0c1a5c440276b2ccc7da3e8262af793f9cf56ecfe8af7a3",
+      "cb3525002573d05bb78db4084ce6f1044816fe34f8b76d621e4f3227a514e9d0",
+    ]);
+    assertEquals(copySessionFromPrevious, i > 0);
+    assertEquals(params.managed, managed);
+    assertEquals(prefs["nora.dev.workspace_tab_session"], managed);
+    assert(
+      prefs["floorp.workspaces.enabled"] &&
+        prefs["browser.tabs.splitView.enabled"],
+    );
+    for (
+      const key of [
+        "floorp.workspaces.v4.store",
+        "floorp.splitView.config",
+        "floorp.splitView.paneSizes",
+      ]
+    ) {
+      assertEquals(key in prefs, i === 0);
+    }
+    assert(!("floorp.splitView.sessionState" in prefs));
+    const oldLog =
+      "[session-restore:markers] source=TabSplitViewActivate groupId=test, tabs=2, layout=vertical";
+    const currentLog =
+      "[session-restore:markers] source=TabSplitViewActivate, tabs=2, layout=vertical\n[refreshIndicator] splitTabs=2";
+    assert(verifyLog(managed ? currentLog : oldLog));
+    assertThrows(() => verifyLog(managed ? oldLog : currentLog));
+    assertThrows(() => verifyLog(oldLog + "\n" + currentLog));
+  }
+  assert(
+    new Function("return async function(){" + combinedCompatScript + "}")(),
+  );
+});
+
+Deno.test("each combined boot navigates one A pane and adds exactly one selected B tab", () => {
+  const stages = combinedCompatPlan("abc");
+  for (const [i, { params }] of stages.entries()) {
+    const { before, after, pane } = params;
+    assertEquals(pane, i % 2);
+    assertEquals(before.length, 2 + i);
+    if (i) assertEquals(before, stages[i - 1].params.after);
+    assertEquals(after.length, before.length + 1);
+    for (const [j, history] of before.entries()) {
+      assertEquals(after[j].slice(0, history.length), history);
+      assertEquals(after[j].length, history.length + Number(j === pane));
+    }
+    assertEquals(after.at(-1)?.length, 1);
+    assertEquals(new Set(after.flat()).size, after.flat().length);
+    assert(after.flat().every((url) => url.startsWith("about:robots#")));
+  }
+});

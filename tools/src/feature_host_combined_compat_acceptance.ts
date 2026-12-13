@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: MPL-2.0
+
+// FH-R02/R11, UV-03/12. Prepare both pinned directories as in the individual
+// compatibility CLIs, in one disposable Linux dev assembly before Vite starts.
+// deno run -A tools/src/feature_host_combined_compat_acceptance.ts
+import { assertEquals } from "@std/assert";
+import { runNativeQA } from "./feature_host_native_qa.ts";
+import {
+  requireLegacySplit,
+  splitCompatPlan,
+} from "./feature_host_split_compat_acceptance.ts";
+import {
+  compatPlan,
+  requireLegacyWorkspace,
+  verifyLegacyFixture,
+} from "./feature_host_workspace_compat_acceptance.ts";
+
+export function combinedCompatPlan(nonce: string) {
+  const split = splitCompatPlan(nonce);
+  return compatPlan(nonce).map((ws, index) => {
+    const sv = split[index];
+    assertEquals(ws.boot, sv.boot);
+    assertEquals(ws.params.previous, sv.params.previous);
+    const entries = [ws.params.entry, sv.params.entry];
+    return {
+      boot: ws.boot,
+      copySessionFromPrevious: ws.copySessionFromPrevious,
+      verifyLog: sv.verifyLog,
+      prefs: {
+        ...ws.prefs,
+        ...sv.prefs,
+        "noraneko.features.enabled": JSON.stringify({
+          common: entries,
+          static: [],
+        }),
+      },
+      params: {
+        index,
+        entries,
+        previous: ws.params.previous,
+        digests: [ws.params.treeSha256, sv.params.treeSha256],
+        managed: ws.params.managed,
+        settings: sv.params.settings,
+        // Reuse the navigation sequence. Here the extra tabs belong to B,
+        // and the newest one stays selected at each orderly shutdown.
+        pane: sv.params.before.selected,
+        before: sv.params.before.entries,
+        after: sv.params.after.entries,
+      },
+    };
+  });
+}
+
+export const combinedCompatScript = `
+  const {index,entries,previous,digests,managed,settings,pane,before,after} = params;
+  const gb=first.gBrowser, principal=Services.scriptSecurityManager.getSystemPrincipal();
+  const {TabStateFlusher}=ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
+  const flush=()=>TabStateFlusher.flushWindow(first);
+  const membership="floorpWorkspaceId", groupKey="floorp.splitViewGroupId", paneKey="floorp.splitViewPaneIndex";
+  const workspaceBytes=()=>prefs.getStringPref("floorp.workspaces.v4.store");
+  const splitBytes=()=>prefs.getStringPref("floorp.splitView.sessionState");
+  const enabled=JSON.parse(prefs.getStringPref("noraneko.features.enabled"));
+  const available=JSON.parse(prefs.getStringPref("noraneko.features.all")).common;
+  check(windows().length===1 && !PrivateBrowsingUtils.isWindowPrivate(first),"one normal window");
+  check(JSON.stringify(enabled.common)===JSON.stringify(entries) && enabled.static.length===0 &&
+    prefs.getBoolPref("floorp.workspaces.enabled") && prefs.getBoolPref("browser.tabs.splitView.enabled") &&
+    prefs.getBoolPref("nora.dev.workspace_tab_session")===managed,"only the requested pair enabled");
+  check(["workspaces","split-view"].every(name=>["","-7e44eb3"].every(suffix=>
+    available.includes("./"+name+suffix+"/index.ts"))),"both generations available "+previous+" SHA256 "+digests.join(" "));
+  await first.delayedStartupPromise;
+  await until(()=>first.workspacesFuncs && gb.selectedTab.hasAttribute(membership) &&
+    first.document.getElementById("floorp-split-view-styles"),"both features initialized");
+  const api=first.workspacesFuncs;
+  check(managed ? api.ownsTabVisibility?.()===true &&
+    Components.utils.isESModuleLoaded(base+"feature-host/WorkspaceTabSession.sys.mjs")
+    : typeof api.ownsTabVisibility==="undefined","active Workspaces implementation "+entries[0]);
+
+  function matches(tab,urls){
+    const state=JSON.parse(ss.getTabState(tab));
+    return state.entries.length===urls.length && (state.index||state.entries.length)===urls.length &&
+      state.entries.every((item,i)=>item.url===urls[i]);
+  }
+  async function navigate(tab,urls){
+    const url=urls.at(-1);
+    tab.linkedBrowser.loadURI(Services.io.newURI(url),{triggeringPrincipal:principal,
+      loadFlags:urls.length===1?Components.interfaces.nsIWebNavigation.LOAD_FLAGS_REPLACE_HISTORY:0});
+    await until(async()=>{
+      await flush();
+      return tab.linkedBrowser.currentURI.spec===url && matches(tab,urls);
+    },"record complete history of length "+urls.length);
+  }
+  const add=()=>gb.addTab("about:blank",{inBackground:true,triggeringPrincipal:principal});
+  async function author(tab,i,urls){
+    ss.setCustomTabValue(tab,nonce,String(i));
+    await navigate(tab,urls);
+  }
+  if(!index){
+    check(gb.tabs.length===1 && api.getSelectedWorkspaceID()===nonce,"old A starts with one tab");
+    const left=gb.selectedTab;
+    await author(left,0,before[0]);
+    const right=add();
+    await author(right,1,before[1]);
+    const created=gb.addTabSplitView([left,right],{insertBefore:left});
+    check(created && gb.activeSplitView===created && gb.selectedTab===left,"native pair created in A");
+    await until(()=>ss.getCustomTabValue(left,groupKey),"old Split View authored the group");
+  }
+  await flush();
+  const tabs=Array.from(gb.tabs), pair=tabs.slice(0,2), wrapper=pair[0]?.splitview;
+  // The QA witness is independent of both features. Never rewrite lost
+  // memberships or split markers, even if a later selection could repair them.
+  const saved=index ? JSON.parse(ss.getCustomWindowValue(first,nonce)) : {
+    group:ss.getCustomTabValue(pair[0],groupKey), id:wrapper.splitViewId, split:splitBytes()
+  };
+  function inspect(label,histories){
+    const {order,defaultID,data}=JSON.parse(workspaceBytes());
+    const [a,b]=order;
+    check(a===nonce && defaultID===nonce && order.length===(saved.workspace?2:1) &&
+      data.length===order.length && order.every(id=>api.isWorkspaceID(id)) &&
+      data.some(([id,item])=>id===a && item.name==="Old v4") &&
+      (!saved.workspace || (b!==a && saved.workspace===workspaceBytes())),label+" workspace records");
+    check(tabs.length===histories.length && gb.tabs.length===tabs.length &&
+      tabs.every((tab,i)=>gb.tabs[i]===tab && tab.isConnected && matches(tab,histories[i]) &&
+        ss.getCustomTabValue(tab,nonce)===String(i) && tab.getAttribute(membership)===(i<2?a:b) &&
+        !ss.getCustomTabValue(tab,"hiddenBy")),label+" exact identities, memberships, order and full histories");
+    check(wrapper && Number.isSafeInteger(saved.id) && wrapper.splitViewId===saved.id &&
+      wrapper.tabs.length===2 && pair.every((t,i)=>wrapper.tabs[i]===t && t.splitview===wrapper) &&
+      tabs.slice(2).every(t=>!t.splitview),label+" same native split and ordered panes");
+    check(saved.group && tabs.every((t,i)=>ss.getCustomTabValue(t,groupKey)===(i<2?saved.group:"") &&
+      ss.getCustomTabValue(t,paneKey)===(i<2?String(i):"")),label+" historical group and pane markers");
+    const {groups}=JSON.parse(splitBytes());
+    check(saved.split===splitBytes() && groups.length===1 && groups[0].groupId===saved.group &&
+      groups[0].layout==="vertical" && JSON.stringify(groups[0].paneSizes)===settings["floorp.splitView.paneSizes"] &&
+      Object.entries(settings).every(([key,value])=>prefs.getStringPref(key)===value),label+" layout, ratios and preference bytes");
+  }
+  const inB=()=>gb.selectedTab===tabs.at(-1) && !gb.activeSplitView &&
+    api.getSelectedWorkspaceID()===JSON.parse(workspaceBytes()).order[1] && tabs.slice(2).every(t=>!t.hidden);
+  inspect("before",before);
+  if(index){
+    check(inB(),"restored the newest B tab before any selection");
+    if(managed)check(pair.every(t=>t.hidden),"old Workspaces left both A panes hidden");
+    api.changeWorkspace(nonce);
+  }
+  check(api.getSelectedWorkspaceID()===nonce && pair.includes(gb.selectedTab) && gb.activeSplitView===wrapper &&
+    pair.every(t=>!t.hidden && gb.visibleTabs.includes(t)) && !wrapper.hidden &&
+    first.getComputedStyle(wrapper).display!=="none" && tabs.slice(2).every(t=>t.hidden),
+    "A reachable through Workspaces before touching individual panes");
+  for(const i of [1-pane,pane]){
+    gb.selectedTab=pair[i];
+    await until(()=>gb.selectedTab===pair[i] && !pair[i].hasAttribute("pending") &&
+      pair[i].linkedBrowser.currentURI.spec===before[i].at(-1),"visit pane "+i);
+  }
+  inspect("active A",before);
+  check(gb.tabpanels.getAttribute("split-view-layout")==="vertical","restored layout applied");
+  await navigate(pair[pane],after[pane]);
+  if(!index){
+    api.createNoNameWorkspace();
+    saved.workspace=workspaceBytes();
+    ss.setCustomWindowValue(first,nonce,JSON.stringify(saved));
+  }else{
+    api.changeWorkspace(JSON.parse(saved.workspace).order[1]);
+    check(inB(),"return to the same selected B tab");
+  }
+  const next=index ? add() : gb.selectedTab;
+  await author(next,tabs.length,after.at(-1));
+  tabs.push(next);
+  gb.selectedTab=next;
+  await flush();
+  inspect("after user operations",after);
+  check(inB() && pair.every(t=>t.hidden===!managed),"B selected with the expected suspended panes at shutdown");
+`;
+
+if (import.meta.main) {
+  await verifyLegacyFixture("workspaces-7e44eb3", requireLegacyWorkspace);
+  await verifyLegacyFixture("split-view-7e44eb3", requireLegacySplit);
+  await runNativeQA(
+    "feature-combined-compat",
+    combinedCompatScript,
+    combinedCompatPlan,
+  );
+}
