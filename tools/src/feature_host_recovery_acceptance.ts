@@ -240,6 +240,7 @@ async function until(predicate, label) {
     const copy = get("copy");
     const historyList = get("history-list");
     const details = get("history-details");
+    const durations = get("history-durations");
     if (probe) {
       const {copies, canaries, historyMarker} = probe;
       const dialog = get("preview");
@@ -254,9 +255,20 @@ async function until(predicate, label) {
       check(disclosure && !history.open && historyList && !historyList.textContent,
         "local history is empty before explicit expansion");
       check(details && !details.textContent, "current details absent before explicit expansion");
+      check(durations && !durations.textContent, "local times absent before explicit expansion");
       disclosure.click();
       await until(() => history.open && historyList.textContent, "local history opened");
       const rows = JSON.parse(historyList.textContent);
+      const times = durations.textContent;
+      const measured = recovery.localDetails().filter(row => row.durationMs);
+      const rendered = times.split("\\n").slice(1);
+      check(measured.length === rendered.length && measured.length <= 6 &&
+        measured.some(row => row.id === "findbar-placement") && (!allFailed || measured.length === 6) &&
+        measured.every(({id,durationMs}, index) => {
+          const ms = durationMs.opening;
+          return Number.isSafeInteger(ms) && ms >= 0 && summary.features.some(row => row.id === id) &&
+            rendered[index].startsWith(id+" · ") && rendered[index].endsWith(" "+ms);
+        }), "actual Core opening times displayed for successful and failed starts");
       const current = Array.from(details.querySelectorAll("tbody tr"), row =>
         Array.from(row.cells, cell => cell.textContent));
       const count = (value, max) => value === "—" ||
@@ -292,6 +304,7 @@ async function until(predicate, label) {
       // dialog from a copy of the reviewed report. No journal is modified.
       historyList.textContent += historyMarker;
       details.textContent += historyMarker;
+      durations.textContent += historyMarker;
       report.textContent = text + " ";
       copy.click();
       check(copies.length === 0, "changed preview cannot be copied");
@@ -303,9 +316,11 @@ async function until(predicate, label) {
       disclosure.click();
       await until(() => !history.open && !historyList.textContent, "collapsed history cleared");
       check(!details.textContent, "collapsed current details cleared");
+      check(!durations.textContent, "collapsed local times cleared");
       disclosure.click();
       await until(() => history.open && historyList.textContent, "reopened local history");
       check(!historyList.textContent.includes(historyMarker), "reopening creates a fresh local history");
+      check(durations.textContent === times, "reopening restores only measured times");
       check(!details.textContent.includes(historyMarker) &&
         details.querySelectorAll("tbody tr").length === current.length, "reopening refreshes the current details");
     }
@@ -316,6 +331,7 @@ async function until(predicate, label) {
       copy.click();
       check(!historyList.textContent && !get("history-list"), "closing preview discards open local history");
       check(!details.textContent && !get("history-details"), "closing preview discards open details");
+      check(!durations.textContent && !get("history-durations"), "closing preview discards local times");
       check(probe.copies.length === 1, "detached button cannot export a discarded snapshot");
     }
   }
