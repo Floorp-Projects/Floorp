@@ -4,6 +4,21 @@ const { setTimeout, clearTimeout } = ChromeUtils.importESModule(
   "resource://gre/modules/Timer.sys.mjs",
 );
 
+// A rejection can hold an arbitrary value, including a retired compartment.
+// Reporting it must never run feature code or prevent resource retirement.
+function failureDetail(reason: unknown): string {
+  if (typeof reason === "string") return reason.slice(0, 256);
+  try {
+    if (Error.isError(reason)) {
+      const message = Object.getOwnPropertyDescriptor(reason, "message")?.value;
+      if (typeof message === "string") return "Error: " + message.slice(0, 249);
+    }
+  } catch {
+    // The compartment may already have been destroyed.
+  }
+  return "unavailable error detail";
+}
+
 export type Cleanup = () => void | Promise<void>;
 
 export interface DisposeReport {
@@ -183,7 +198,7 @@ export class ResourceScope {
   }
 
   #recordError(error: unknown): void {
-    const message = String(error).slice(0, 256);
+    const message = failureDetail(error);
     if (!this.#errors.includes(message) && this.#errors.length < 32) {
       this.#errors.push(message);
     }
@@ -219,7 +234,7 @@ export class ResourceScope {
     }
     if (expected) return;
     this.#taskFailures += 1;
-    this.#recordError(`managed task rejected: ${String(error)}`);
+    this.#recordError(`managed task rejected: ${failureDetail(error)}`);
   }
 
   #recordDescendantTaskRejection(error: unknown, expected: boolean): void {
@@ -228,7 +243,7 @@ export class ResourceScope {
       this.#parent.#recordDescendantTaskRejection(error, expected);
     }
     if (!expected) {
-      this.#recordError(`managed task rejected: ${String(error)}`);
+      this.#recordError(`managed task rejected: ${failureDetail(error)}`);
       this.#taskFailures += 1;
     }
   }
@@ -634,7 +649,7 @@ export class M0ModuleHost {
       }
       for (const windowId of windows) await this.attachWindow(windowId);
     } catch (error) {
-      const failure = new Error(String(error));
+      const failure = new Error(failureDetail(error));
       await this.stop("activation-failed");
       throw failure;
     }
@@ -688,7 +703,7 @@ export class M0ModuleHost {
     try {
       this.scope.revoke();
     } catch (error) {
-      errors.push(String(error));
+      errors.push(failureDetail(error));
     }
     void this.#stopOnce(reason, deadline, errors).then(
       (report) => {
@@ -698,7 +713,7 @@ export class M0ModuleHost {
       (error) => {
         deadline.cancel();
         resolve({
-          errors: [...errors, String(error)],
+          errors: [...errors, failureDetail(error)],
           timedOut: deadline.expired,
           taskCount: this.scope.taskCount,
           pendingTasks: this.scope.pendingTaskCount,
@@ -733,10 +748,10 @@ export class M0ModuleHost {
         cleanup,
       ]);
       if (hookResult.status === "rejected") {
-        errors.push(String(hookResult.reason));
+        errors.push(failureDetail(hookResult.reason));
       }
       if (cleanupResult.status === "rejected") {
-        errors.push(String(cleanupResult.reason));
+        errors.push(failureDetail(cleanupResult.reason));
       } else {
         cleanupReport = cleanupResult.value;
         errors.push(...cleanupResult.value.errors);
@@ -752,7 +767,7 @@ export class M0ModuleHost {
         try {
           Components.utils.nukeSandbox(sandbox);
         } catch (error) {
-          errors.push(String(error));
+          errors.push(failureDetail(error));
         }
       }
     }
