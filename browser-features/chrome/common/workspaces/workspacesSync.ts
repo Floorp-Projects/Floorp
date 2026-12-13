@@ -633,8 +633,8 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
       : null;
   }
 
-  async deleteWorkspace(id: TWorkspaceID): Promise<void> {
-    await this.api.deleteWorkspace(id);
+  async deleteWorkspace(id: TWorkspaceID, signal?: AbortSignal): Promise<void> {
+    await this.api.deleteWorkspace(id, signal);
   }
 
   private scheduleCapture(): void {

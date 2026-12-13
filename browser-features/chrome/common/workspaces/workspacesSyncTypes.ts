@@ -119,5 +119,5 @@ export interface WorkspaceSyncAPI {
   ): Promise<() => void>;
   select(id: string, selected: boolean): Promise<void>;
   capture(): Promise<void>;
-  deleteWorkspace(id: string): Promise<void>;
+  deleteWorkspace(id: string, signal?: AbortSignal): Promise<void>;
 }

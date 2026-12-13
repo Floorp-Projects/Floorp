@@ -1380,12 +1380,14 @@ export const FloorpWorkspacesSync = {
       await WorkspaceContainerBindings.flush();
     });
   },
-  async deleteWorkspace(id: string): Promise<void> {
+  async deleteWorkspace(id: string, signal?: AbortSignal): Promise<void> {
     const expected = accountEpoch;
     await ready();
     await mutate(() => {
       assertAccountEpoch(expected);
-      if (!state().selected.includes(id)) return;
+      // A local close can be cancelled while waiting for startup or the
+      // mutation queue. Check before retiring even the first child tab.
+      if (signal?.aborted || !state().selected.includes(id)) return;
       for (const tab of state().records[id]?.tabs ?? []) {
         retire(tab.id);
         tombstone(tab.id);
