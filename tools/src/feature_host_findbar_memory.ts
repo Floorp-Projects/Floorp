@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // FH-R09 / UV-25 diagnostic only. Linux test assembly, no Vite or operator.
-// deno run -A tools/src/feature_host_findbar_memory.ts --steps=64
-// The two workloads get separate browsers and fresh synthetic profiles.
+// deno run -A tools/src/feature_host_findbar_memory.ts --steps=64 [--window-control]
+// Each workload gets a separate browser and fresh synthetic profile.
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
 import { settleWithin } from "./async_utils.ts";
@@ -17,16 +17,23 @@ import {
   writePrivateProfile,
 } from "./hotfix_process_recovery.ts";
 
-type Plan = { mode: "updates" | "windows"; steps: number };
+type Plan = { mode: "updates" | "windows" | "unhosted"; steps: number };
 
 export function findbarMemoryPlan(args: readonly string[]): Plan[] {
   const steps = Number(args[0]?.slice("--steps=".length));
   assert(
-    args.length === 1 && args[0] === "--steps=" + steps &&
+    (args.length === 1 ||
+      (args.length === 2 && args[1] === "--window-control")) &&
+      args[0] === "--steps=" + steps &&
       Number.isInteger(steps) && steps >= 20 && steps <= 64,
-    "Specify only --steps=N, with 20 through 64 operations per run",
+    "Specify --steps=N (20 through 64) and optionally --window-control",
   );
-  return [{ mode: "updates", steps }, { mode: "windows", steps }];
+  const plans: Plan[] = [{ mode: "updates", steps }, {
+    mode: "windows",
+    steps,
+  }];
+  if (args[1]) plans.push({ mode: "unhosted", steps });
+  return plans;
 }
 
 // Verify that the two runs are comparable before reporting raw deltas.
@@ -45,7 +52,12 @@ export function memoryComparison({ mode, steps }: Plan, rows: unknown) {
     assertEquals(row.phase, phases[index]);
     assertEquals(row.selections, completed);
     assertEquals(row.updates, mode === "updates" ? completed : 0);
-    assertEquals(row.windowsOpened, mode === "windows" ? completed : 0);
+    assertEquals(row.windowsOpened, mode === "updates" ? 0 : completed);
+    if (mode === "unhosted") {
+      for (const key of ["childPID", "backPID", "findbar", "back"]) {
+        assertEquals(row[key], null);
+      }
+    }
     assert(
       Number.isSafeInteger(row.parentMemoryBytes) && row.parentMemoryBytes > 0,
     );
@@ -93,12 +105,14 @@ async function until(test, label) {
   const find = "findbar-placement", back = "back-button-visibility";
   const win = Services.wm.getMostRecentWindow("navigator:browser");
   const ready = w => w.gBrowserInit?.delayedStartupFinished && w.gBrowser;
-  await until(() => ready(win) && status(find)==="active" && status(back)==="active", "pinned startup");
+  const hosted = mode!=="unhosted";
+  const expectedStatus = hosted ? "active" : "disabled";
+  await until(() => ready(win) && status(find)===expectedStatus && status(back)===expectedStatus, "configured startup");
   await win.SessionStore.promiseInitialized;
   await win.SessionStore.promiseAllWindowsRestored;
-  const {M0FeatureHost} = load("FeatureHost");
-  const host = await M0FeatureHost.openFindbarPlacement();
-  const peer = await M0FeatureHost.openBackButtonVisibility();
+  const {M0FeatureHost, m0PayloadEvaluationsForTests} = load("FeatureHost");
+  const host = hosted ? await M0FeatureHost.openFindbarPlacement() : null;
+  const peer = hosted ? await M0FeatureHost.openBackButtonVisibility() : null;
   const {observeFindbarPlacement} = load("FindbarPlacement");
   const {observeBackButtonVisibility} = load("BackButtonVisibility");
   const policy = (observe, w) => {
@@ -111,9 +125,9 @@ async function until(test, label) {
   const other = g.addTab("about:blank", {inBackground:true,
     triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});
   const tabs = [...g.tabs];
-  const firstID = host.windowIdForTests(win);
-  const initialRevision = host.diagnostics.stateRevision;
-  const generations = [new WeakRef(host.runningLifecycleForTests)];
+  const firstID = host?.windowIdForTests(win);
+  const initialRevision = host?.diagnostics.stateRevision;
+  const generations = hosted ? [new WeakRef(host.runningLifecycleForTests)] : [];
   const closed = [];
   const control = new WeakRef(win);
   const started = ChromeUtils.now();
@@ -146,13 +160,18 @@ async function until(test, label) {
   }
   async function sample(phase) {
     const stopped = phase==="stopped" || phase==="final";
-    const n = stopped ? 0 : 1;
+    const n = stopped || !hosted ? 0 : 1;
     const info = await ChromeUtils.requestProcInfo();
     const children = findChildren(), peers = backChildren();
     check(info.pid===pid && children.length===n && peers.length===n &&
       Array.from(Services.wm.getEnumerator("navigator:browser")).length===1,
       phase+" process and browser window counts");
-    if (!stopped) {
+    if (!hosted) {
+      check(m0PayloadEvaluationsForTests()===0 &&
+        featureRecovery.snapshot().every(row=>row.status==="disabled") &&
+        policy(observeFindbarPlacement,win)===null && policy(observeBackButtonVisibility,win)===null,
+        phase+" unhosted control has no evaluation or publication");
+    } else if (!stopped) {
       const child = children[0], peerChild = peers[0];
       const expected = updates % 2 ? "v2" : "v1";
       const row = info.children.find(r => r.pid===child.osPid);
@@ -175,10 +194,10 @@ async function until(test, label) {
       systemRealms:metric("JSMainRuntimeRealmsSystem"), ghostWindows:metric("ghostWindows"),
       closedSessionWindows:win.SessionStore.getClosedWindowCount(),
       weakWindowControl:control.deref()===win,
-      weakLifecycleControl:stopped ? null : generations.at(-1).deref()===host.runningLifecycleForTests,
+      weakLifecycleControl:stopped || !hosted ? null : generations.at(-1).deref()===host.runningLifecycleForTests,
       reachableLifecycles:liveRefs(generations), reachableClosedWindows:liveRefs(closed),
       childPID:children[0]?.osPid ?? null, backPID:peers[0]?.osPid ?? null,
-      findbar:ledger(host,n), back:ledger(peer,n)});
+      findbar:hosted ? ledger(host,n) : null, back:hosted ? ledger(peer,n) : null});
   }
   const identity = proc => ({proc,osPid:proc.osPid,childID:proc.childID,oldActor:actor(proc)});
   async function exited({proc,osPid,childID,oldActor}) {
@@ -193,9 +212,12 @@ async function until(test, label) {
     const previous = identity(findChildren()[0]);
     const revision = host.diagnostics.stateRevision;
     const version = updates % 2 ? "v1" : "v2";
+    const start = ChromeUtils.now();
     const result = await host.update("memory-"+revision, revision, version);
     check(result.status==="succeeded" && host.diagnostics.stateRevision>revision &&
-      host.runningLifecycleForTests!==generations.at(-1).deref(), "replacement committed");
+      host.runningLifecycleForTests!==generations.at(-1).deref(), "replacement "+(updates+1)+
+        " committed, outcome="+result.status+", durationMs="+Math.round(ChromeUtils.now()-start)+
+        ", lastFailure="+(host.lastActivationFailureForTests ?? "unknown"));
     await exited(previous);
     generations.push(new WeakRef(host.runningLifecycleForTests));
     updates++;
@@ -203,20 +225,26 @@ async function until(test, label) {
   async function openAndClose() {
     const second = win.OpenBrowserWindow();
     try {
-      await until(() => ready(second) && host.windowIdForTests(second) && peer.windowIdForTests(second) &&
-        !host.windowLifecycleDiagnosticsForTests.admissionTasks &&
-        !peer.windowLifecycleDiagnosticsForTests.admissionTasks, "second window admission");
-      ledger(host,2);
-      ledger(peer,2);
-      check(policy(observeFindbarPlacement,second)==="top" &&
-        policy(observeBackButtonVisibility,second)==="user-setting","both policies in second window");
+      if (hosted) {
+        await until(() => ready(second) && host.windowIdForTests(second) && peer.windowIdForTests(second) &&
+          !host.windowLifecycleDiagnosticsForTests.admissionTasks &&
+          !peer.windowLifecycleDiagnosticsForTests.admissionTasks, "second window admission");
+        ledger(host,2);
+        ledger(peer,2);
+        check(policy(observeFindbarPlacement,second)==="top" &&
+          policy(observeBackButtonVisibility,second)==="user-setting","both policies in second window");
+      } else {
+        await until(() => ready(second),"second window ready");
+        check(policy(observeFindbarPlacement,second)===null &&
+          policy(observeBackButtonVisibility,second)===null,"unhosted second window");
+      }
       closed.push(new WeakRef(second));
     } finally {
       second.close();
     }
-    await until(() => second.closed && !host.windowIdForTests(second) && !peer.windowIdForTests(second) &&
+    await until(() => second.closed && (!hosted || (!host.windowIdForTests(second) && !peer.windowIdForTests(second) &&
       !host.windowLifecycleDiagnosticsForTests.pendingDetaches &&
-      !peer.windowLifecycleDiagnosticsForTests.pendingDetaches,"both hosts detached");
+      !peer.windowLifecycleDiagnosticsForTests.pendingDetaches)),"window closed and hosts detached");
   }
   async function collect() {
     // Cross an event-loop boundary before collecting: deref keeps its target
@@ -253,7 +281,7 @@ async function until(test, label) {
   }
   await collect();
   await sample("collected");
-  await stop();
+  if (hosted) await stop();
   await sample("stopped");
   await collect();
   await sample("final");
@@ -275,6 +303,7 @@ async function run() {
   assert(buildID2);
   await Deno.mkdir(dir, { mode: 0o700 });
   console.log(path);
+  const failures: unknown[] = [];
   try {
     for (const [i, plan] of plans.entries()) {
       const profile = join(dir, "profile-" + plan.mode);
@@ -288,9 +317,11 @@ async function run() {
       await Deno.writeTextFile(
         file,
         prefs.join("\n") + `
-user_pref("nora.dev.findbar_placement_feature",true);
+user_pref("nora.dev.findbar_placement_feature",${plan.mode !== "unhosted"});
 user_pref("nora.dev.findbar_placement_process",true);
-user_pref("nora.dev.back_button_visibility_feature",true);
+user_pref("nora.dev.back_button_visibility_feature",${
+          plan.mode !== "unhosted"
+        });
 user_pref("nora.dev.back_button_visibility_process",true);
 user_pref("dom.ipc.processPrelaunch.enabled",false);
 user_pref("browser.tabs.warnOnClose",false);
@@ -343,10 +374,23 @@ user_pref("browser.tabs.warnOnClose",false);
           passed: true,
         });
         console.log(plan.mode, scenario.memory);
+      } catch (error) {
+        // Preserve a failed run and still collect the independent controls.
+        // A failed process teardown below remains fatal.
+        failures.push(error);
+        trace.assertions.push({
+          id: "workload completed and lifecycle cleaned",
+          detail: plan.mode + " " + String(error),
+          passed: false,
+        });
+        console.error(plan.mode, error);
       } finally {
         await killBrowser(launch);
       }
       await recordTrace(path, trace);
+    }
+    if (failures.length) {
+      throw new AggregateError(failures, "Memory comparison incomplete");
     }
   } catch (error) {
     trace.failure = String(error);

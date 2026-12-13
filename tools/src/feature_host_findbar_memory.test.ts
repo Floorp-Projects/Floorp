@@ -29,8 +29,21 @@ Deno.test("UV-25 memory comparison requires a bounded explicit pair of separate 
   ) assertThrows(() => findbarMemoryPlan(args));
 });
 
+Deno.test("UV-25 adds an explicit unhosted control without dropping either hosted run", () => {
+  const steps = "--steps=64";
+  const pair = findbarMemoryPlan([steps]);
+  assertEquals(findbarMemoryPlan([steps, "--window-control"]), [
+    ...pair,
+    { mode: "unhosted", steps: 64 },
+  ]);
+  assertThrows(() =>
+    findbarMemoryPlan([steps, "--window-control", "--window-control"])
+  );
+  assertThrows(() => findbarMemoryPlan([steps, "--window-control=20"]));
+});
+
 Deno.test("UV-25 separates workload, collection and stop without a memory pass threshold", () => {
-  for (const plan of findbarMemoryPlan(["--steps=20"])) {
+  for (const plan of findbarMemoryPlan(["--steps=20", "--window-control"])) {
     const records = [
       "baseline",
       ...Array(20).fill("step"),
@@ -42,7 +55,11 @@ Deno.test("UV-25 separates workload, collection and stop without a memory pass t
         phase,
         parentMemoryBytes: (i + 1) * 100_000_000,
         updates: plan.mode === "updates" ? Math.min(i, 20) : 0,
-        windowsOpened: plan.mode === "windows" ? Math.min(i, 20) : 0,
+        windowsOpened: plan.mode === "updates" ? 0 : Math.min(i, 20),
+        childPID: null,
+        backPID: null,
+        findbar: null,
+        back: null,
         selections: Math.min(i, 20),
       }));
     records[21].parentMemoryBytes = 2_000_000_000;
@@ -54,6 +71,14 @@ Deno.test("UV-25 separates workload, collection and stop without a memory pass t
       finalDeltaBytes: 2_300_000_000,
     });
     assertThrows(() => memoryComparison(plan, records.slice(1)));
+    if (plan.mode === "unhosted") {
+      assertThrows(() =>
+        memoryComparison(plan, [
+          { ...records[0], childPID: 1 },
+          ...records.slice(1),
+        ])
+      );
+    }
     for (
       const invalid of [
         { parentMemoryBytes: NaN },
