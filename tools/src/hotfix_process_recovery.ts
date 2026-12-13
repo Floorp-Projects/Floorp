@@ -1483,6 +1483,7 @@ export async function launchBrowser(
   launchId: number,
   runDirectory: string,
   expectedBuildId: string,
+  display?: "manual-input",
 ): Promise<BrowserLaunch> {
   const executable = await Deno.realPath(BIN_PATH_EXE);
   const args = browserCommand({
@@ -1491,7 +1492,7 @@ export async function launchBrowser(
     noRemote: true,
     profilePath,
   }).slice(1);
-  args.push("--headless");
+  if (display !== "manual-input") args.push("--headless");
   const child = new Deno.Command("setsid", {
     args: [BIN_PATH_EXE, ...args],
     cwd: PROJECT_ROOT,

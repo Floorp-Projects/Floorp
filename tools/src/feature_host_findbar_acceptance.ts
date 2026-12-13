@@ -2,10 +2,19 @@
 
 // Linux, test assembly only. No Vite server or external Feature runtime.
 // deno run -A tools/src/feature_host_findbar_acceptance.ts
+// External desktop only: add --isolate-back --manual-input. Use a physical
+// mouse for the eight prompted selections. Do not enter any other input.
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { join } from "@std/path";
 import { settleWithin } from "./async_utils.ts";
 import { PROJECT_ROOT } from "./defines.ts";
+import {
+  manualInputEvidence,
+  manualScenario,
+  operatorBudgetMs,
+  requireManualOperator,
+  smokeLimits,
+} from "./feature_host_manual_input.ts";
 import {
   assertProcessRecoveryPlatform,
   buildTrace,
@@ -16,14 +25,16 @@ import {
   writePrivateProfile,
 } from "./hotfix_process_recovery.ts";
 
-const observe = String.raw`
-const { pid, profile, nonce, buildID2, boot, prelaunch, isolateBack } = arguments[0];
+const observe = (interactive: boolean) =>
+  String.raw`
+const { pid, profile, nonce, buildID2, boot, prelaunch, isolateBack, manualInput } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 const children = [];
 const counts = [];
+const samples = [];
 // Smoke limits for this synthetic Linux test only, never release thresholds.
-const smokeLimits = {healthMs:1500, tabSwitchMs:1500, childGrowthBytes:64*1024*1024};
+const smokeLimits = ${JSON.stringify(smokeLimits)};
 function check(ok, label) {
   if (!ok) throw new Error(label);
   checks.push(label);
@@ -321,6 +332,7 @@ async function rejected(operation) {
     pb.close();
     await until(()=>pb.closed,"private window close");
     check(!store.getBrowserState().includes(marker) && clean(),"private marker absent after closing private window");
+    ${interactive ? manualScenario : ""}
     check(await rejected(()=>target.actor.sendQuery("Attach",JSON.stringify({
       epoch:"stale",generation:1,windowId:"stale"
     }))) && placement==="top","unrelated epoch rejected");
@@ -384,7 +396,7 @@ async function rejected(operation) {
     release();
     releaseBack();
   }
-})().then(result=>finish({checks,children,counts,smokeLimits,...result}),
+})().then(result=>finish({checks,children,counts,smokeLimits,samples,...result}),
           error=>finish({checks,children,counts,error:String(error)}));
 `;
 
@@ -392,14 +404,42 @@ async function run() {
   assertProcessRecoveryPlatform(Deno.build.os);
   const isolateBack = Deno.args.includes("--isolate-back");
   const prelaunch = Deno.args.includes("--prelaunch");
+  const manual = Deno.args.includes("--manual-input");
+  if (manual) {
+    requireManualOperator({
+      isolateBack,
+      terminal: Deno.stdin.isTerminal() && Deno.stdout.isTerminal(),
+      display: Boolean(
+        Deno.env.get("DISPLAY") || Deno.env.get("WAYLAND_DISPLAY"),
+      ),
+      headless: Boolean(Deno.env.get("MOZ_HEADLESS")),
+    }, confirm);
+  }
   const nonce = crypto.randomUUID();
-  const dir = join(PROJECT_ROOT, "_dist", "feature-findbar-" + nonce);
+  const output = join(PROJECT_ROOT, "_dist", "feature-findbar-" + nonce);
+  await Deno.mkdir(output, { mode: 0o700 });
+  await using temporary = new AsyncDisposableStack();
+  const dir = manual ? await Deno.makeTempDir({ dir: output }) : output;
+  if (manual) {
+    // Raw browser output and profile files remain in this run's scratch
+    // directory only. Keep just the sanitized trace after both boots.
+    assertEquals(await Deno.realPath(dir), dir);
+    const original = await Deno.lstat(dir);
+    temporary.defer(async () => {
+      const current = await Deno.lstat(dir);
+      assertEquals(await Deno.realPath(dir), dir);
+      assert(
+        current.isDirectory && current.dev === original.dev &&
+          current.ino === original.ino,
+      );
+      await Deno.remove(dir, { recursive: true });
+    });
+  }
   const profile = join(dir, "profile");
-  const path = join(dir, "trace.json");
+  const path = join(output, "trace.json");
   const port = reservePort();
   let server = reservePort();
   while (server === port) server = reservePort();
-  await Deno.mkdir(dir, { mode: 0o700 });
   await writePrivateProfile(profile, port, server);
   // Require the build itself to set the startup marker. Keep the default
   // security prefs because the HTTP loader remains disabled.
@@ -421,6 +461,8 @@ user_pref("browser.tabs.warnOnClose",false);
 `,
   );
   const trace = await buildTrace(nonce, port, server);
+  if (manual && trace.sourceStatus) trace.sourceStatus = "modified";
+  let manualSamples: unknown;
   const buildID2 =
     (await Deno.readTextFile(join(PROJECT_ROOT, "_dist", "buildid2"))).trim();
   assert(buildID2);
@@ -429,12 +471,14 @@ user_pref("browser.tabs.warnOnClose",false);
   const fixture = join(profile, "extensions", "fh-" + nonce);
   try {
     for (const boot of ["exercise", "restart"]) {
+      const manualInput = manual && boot === "exercise";
       const launch = await launchBrowser(
         profile,
         port,
         boot === "exercise" ? 1 : 2,
         dir,
         trace.runtimeExpectedBuildId,
+        manualInput ? "manual-input" : undefined,
       );
       try {
         const pid = launch.root.pid;
@@ -451,12 +495,15 @@ user_pref("browser.tabs.warnOnClose",false);
             { createNew: true, mode: 0o600 },
           );
         }
-        await launch.client.send("WebDriver:SetTimeouts", { script: 45000 });
+        const operatorTime = manualInput ? operatorBudgetMs : 0;
+        await launch.client.send("WebDriver:SetTimeouts", {
+          script: 45000 + operatorTime,
+        });
         let finished = false;
         const request = launch.client.sendWithTimeout(
           "WebDriver:ExecuteAsyncScript",
           {
-            script: observe,
+            script: observe(manualInput),
             args: [{
               pid,
               profile,
@@ -465,9 +512,10 @@ user_pref("browser.tabs.warnOnClose",false);
               boot,
               prelaunch,
               isolateBack,
+              manualInput,
             }],
           },
-          50000,
+          50000 + operatorTime,
         ).finally(() => {
           finished = true;
         });
@@ -496,6 +544,9 @@ user_pref("browser.tabs.warnOnClose",false);
           });
         };
         const [{ value }] = await Promise.all([request, confirm()]);
+        const { samples, ...result } = value;
+        if (manualInput) manualSamples = samples;
+        if (manual && result.error) result.error = "manual QA check failed";
         trace.scenarios.push({
           boot,
           pid,
@@ -504,7 +555,7 @@ user_pref("browser.tabs.warnOnClose",false);
           mode: "test",
           prelaunch,
           isolateBack,
-          ...value,
+          ...result,
         });
         assert(!value.error, value.error);
         if (boot === "exercise") {
@@ -571,9 +622,18 @@ user_pref("browser.tabs.warnOnClose",false);
         await killBrowser(launch);
       }
     }
+    if (manual) {
+      await temporary.disposeAsync();
+      trace.scenarios.push(manualInputEvidence(manualSamples, confirm));
+      trace.assertions.push({
+        id: "manual input budgets and operator declaration",
+        detail: "exercise",
+        passed: true,
+      });
+    }
     console.log("Passed", trace.assertions.length, "checks");
   } catch (error) {
-    trace.failure = String(error);
+    trace.failure = manual ? "manual QA incomplete" : String(error);
     throw error;
   } finally {
     await recordTrace(path, trace);
