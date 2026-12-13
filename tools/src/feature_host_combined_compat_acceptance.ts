@@ -3,6 +3,7 @@
 // FH-R02/R11, UV-03/12. Prepare both pinned directories as in the individual
 // compatibility CLIs, in one disposable Linux dev assembly before Vite starts.
 // deno run -A tools/src/feature_host_combined_compat_acceptance.ts
+// Use --old-control to check whether the older pair can read its own seed.
 import { assertEquals } from "@std/assert";
 import { runNativeQA } from "./feature_host_native_qa.ts";
 import {
@@ -49,6 +50,17 @@ export function combinedCompatPlan(nonce: string) {
       },
     };
   });
+}
+
+export function historicalControl(nonce: string) {
+  const [seed, next, old] = combinedCompatPlan(nonce);
+  return [seed, {
+    ...next,
+    boot: "old-control",
+    prefs: old.prefs,
+    verifyLog: old.verifyLog,
+    params: { ...next.params, entries: old.params.entries, managed: false },
+  }];
 }
 
 export const combinedCompatScript = `
@@ -170,11 +182,15 @@ export const combinedCompatScript = `
 `;
 
 if (import.meta.main) {
+  const control = Deno.args[0] === "--old-control";
+  if (Deno.args.length !== (control ? 1 : 0)) {
+    throw new Error("Expected no options or --old-control");
+  }
   await verifyLegacyFixture("workspaces-7e44eb3", requireLegacyWorkspace);
   await verifyLegacyFixture("split-view-7e44eb3", requireLegacySplit);
   await runNativeQA(
-    "feature-combined-compat",
+    control ? "feature-combined-control" : "feature-combined-compat",
     combinedCompatScript,
-    combinedCompatPlan,
+    control ? historicalControl : combinedCompatPlan,
   );
 }

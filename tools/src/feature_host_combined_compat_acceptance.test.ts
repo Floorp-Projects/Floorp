@@ -3,7 +3,28 @@ import { assert, assertEquals, assertThrows } from "@std/assert";
 import {
   combinedCompatPlan,
   combinedCompatScript,
+  historicalControl,
 } from "./feature_host_combined_compat_acceptance.ts";
+
+Deno.test("the independent downgrade control uses only the pinned pair and the original seed", () => {
+  const [seed, next] = historicalControl("abc");
+  assertEquals(next.params.before, seed.params.after);
+  assertEquals(next.params.entries, seed.params.entries);
+  assertEquals(
+    next.prefs["noraneko.features.enabled"],
+    seed.prefs["noraneko.features.enabled"],
+  );
+  assertEquals(next.params.managed, false);
+  assert(!next.prefs["nora.dev.workspace_tab_session"]);
+  assert(next.copySessionFromPrevious);
+  assert(!("floorp.workspaces.v4.store" in next.prefs));
+  assert(!("floorp.splitView.paneSizes" in next.prefs));
+  assertThrows(() =>
+    next.verifyLog(
+      "[session-restore:markers] source=TabSplitViewActivate, tabs=2, layout=vertical",
+    )
+  );
+});
 
 Deno.test("both pinned features use the last shutdown and only seed their settings once", () => {
   const stages = combinedCompatPlan("abc");
