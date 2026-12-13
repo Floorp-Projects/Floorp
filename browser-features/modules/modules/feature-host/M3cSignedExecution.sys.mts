@@ -462,6 +462,7 @@ async function checkFindbarData(
 }
 
 class M3cSignedPackageProvider implements M0PackageProvider {
+  readonly checkCurrentData?: (version: string) => Promise<void>;
   readonly #cache: FeaturePackageCache;
   readonly #policy: FeaturePackagePolicy;
   readonly #catalog: M3cIdentityCatalog;
@@ -473,12 +474,21 @@ class M3cSignedPackageProvider implements M0PackageProvider {
     catalog: M3cIdentityCatalog,
     featureId: string,
     readonly isolated: boolean,
-    readonly readFindbarData: M3cSignedTestHooks["readFindbarDataForTests"],
+    readFindbarData: M3cSignedTestHooks["readFindbarDataForTests"],
   ) {
     this.#cache = cache;
     this.#policy = policy;
     this.#catalog = catalog;
     this.#featureId = featureId;
+    if (readFindbarData) {
+      this.checkCurrentData = (version) => {
+        const metadata = this.#catalog.get(version);
+        if (!metadata || metadata.packageSha256 !== version) {
+          throw new CandidateUnavailable("package-unavailable");
+        }
+        return checkFindbarData(readFindbarData, metadata.sourceSha256);
+      };
+    }
   }
 
   async ensure(version: string) {
@@ -513,12 +523,7 @@ class M3cSignedPackageProvider implements M0PackageProvider {
       )
     ) throw new CandidateUnavailable("package-unavailable");
     if (this.isolated) requireIsolatedPin(verified);
-    if (this.readFindbarData) {
-      await checkFindbarData(
-        this.readFindbarData,
-        verified.manifest.sourceSha256,
-      );
-    }
+    if (this.checkCurrentData) await this.checkCurrentData(version);
     return Object.freeze({
       version: metadata.packageSha256,
       digest: metadata.packageSha256,

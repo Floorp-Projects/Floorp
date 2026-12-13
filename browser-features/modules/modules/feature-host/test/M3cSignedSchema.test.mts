@@ -46,7 +46,9 @@ async function waitForChildren(n: number) {
 
 // UV-12 / UV-22. Only this test owns these bytes. The live setting and
 // production storage are outside the synthetic reader contract.
-export async function testSignedSchema(): Promise<void> {
+export async function testSignedSchema(
+  lateEdit?: "upgrade" | "unreadable",
+): Promise<void> {
   const { featureId, fixtures } = FINDBAR_PLACEMENT_DEFINITION;
   const firstKey = { ...await createSigningAuthority(), keyId: "schema-first" };
   const currentKey = {
@@ -72,8 +74,12 @@ export async function testSignedSchema(): Promise<void> {
   let data: Uint8Array | null = null;
   let reads = 0;
   let stall = false;
+  let onWrite: Hooks["afterDurableWriteForTests"];
   const hooks: Hooks = {
     isolatedWindowPolicyForTests: true,
+    afterDurableWriteForTests: lateEdit
+      ? (snapshot) => onWrite?.(snapshot)
+      : undefined,
     readFindbarDataForTests: () => {
       reads++;
       if (stall) return new Promise<never>(() => {});
@@ -170,6 +176,97 @@ export async function testSignedSchema(): Promise<void> {
     const latest = data.slice();
     const before = count();
     const beforeRead = reads;
+    if (lateEdit) {
+      // Preflight sees compatible schema 1. Change only the synthetic bytes
+      // after the old owner has stopped, before the first evaluation attempt.
+      await waitForChildren(1);
+      const oldChild = children()[0]!.childID;
+      const edited = setting(2, "top");
+      const marker = values.length;
+      let readsAtStop = -1;
+      onWrite = (snapshot) => {
+        const pending = snapshot.pending as Record<string, unknown> | null;
+        if (
+          pending?.txId !== "late-edit" || pending.phase !== "OLD_STOPPED" ||
+          readsAtStop !== -1
+        ) return;
+        const attempt = snapshot.attempt as { attemptedDigests: string[] };
+        assertEquals(pending.op, "rollback", "rollback in progress");
+        assertEquals(pending.targetDigest, first, "v1 is the candidate");
+        assertEquals(attempt.attemptedDigests.length, 0, "no attempted reader");
+        assertEquals(count(), before, "no early candidate evaluation");
+        assertEquals(values.at(-1), null, "v2 placement released");
+        readsAtStop = reads;
+        data = edited.slice();
+        stall = lateEdit === "unreadable";
+      };
+      if (lateEdit === "unreadable") {
+        await assertFacadeRejects(
+          host.rollback("late-edit", revision()),
+          "provider-unexpected",
+        );
+        stall = false;
+        assert(
+          readsAtStop > beforeRead && reads > readsAtStop,
+          "current data read attempted after stopping v2",
+        );
+        assert(
+          host.diagnostics().blocked,
+          "unknown data prevents further activation",
+        );
+        assertEquals(count(), before, "no v1 or fallback evaluation");
+        assertEquals(values.at(-1), null, "placement remains released");
+        await waitForChildren(0);
+        const pending = (await readJournal(id, featureId)).lifecycle.pending;
+        assert(
+          pending !== null && typeof pending === "object" &&
+            "txId" in pending &&
+            pending.txId === "late-edit" && "phase" in pending &&
+            pending.phase === "OLD_STOPPED",
+          "interrupted transition retained for recovery",
+        );
+        assert(bytesEqual(data, edited), "unreadable data preserved");
+        session();
+        return;
+      }
+      const outcome = await host.rollback("late-edit", revision());
+      assert(readsAtStop > beforeRead, "schema 1 checked before stopping v2");
+      assertEquals(
+        outcome.status,
+        "failed_restored",
+        "v1 cannot read the late edit",
+      );
+      assert(reads > readsAtStop, "data checked again after stopping v2");
+      assertEquals(outcome.selectedVersion, second, "exact v2 restored");
+      assertEquals(count(), before + 1, "only the restored v2 evaluated");
+      assertEquals(
+        JSON.stringify(values.slice(marker)),
+        JSON.stringify([null, "browser-default"]),
+        "no transient v1 publication",
+      );
+      await waitForChildren(1);
+      const child = children()[0]!;
+      assert(
+        child.childID !== oldChild && child.osPid > 0 &&
+          child.osPid !== Services.appinfo.processID &&
+          await child.getActor("NRWindowPolicyProcess").sendQuery("Health") ===
+            "v2",
+        "healthy replacement v2 child",
+      );
+      const restored = await readJournal(id, featureId);
+      assert(
+        restored.lifecycle.selectedDigest === second &&
+          restored.lifecycle.pending === null &&
+          restored.lifecycle.attempt === null &&
+          restored.highWater?.packageSha256 === second &&
+          restored.highWater.releaseSequence === 2 &&
+          !host.diagnostics().blocked,
+        "terminal v2 selection and release floor retained",
+      );
+      assert(bytesEqual(data, edited), "late schema 2 edit preserved");
+      session();
+      return;
+    }
     assertEquals(
       (await host.rollback("compatible", revision())).status,
       "succeeded",
@@ -364,5 +461,11 @@ export async function runAllTests(): Promise<void> {
     name:
       "UV-12/22 signed rollback and recovery preserve newer Findbar data and tabs",
     fn: testSignedSchema,
+  }, {
+    name: "UV-12/22 signed rollback checks edits made after OLD_STOPPED",
+    fn: () => testSignedSchema("upgrade"),
+  }, {
+    name: "UV-12/15/22 no fallback on a read fault after OLD_STOPPED",
+    fn: () => testSignedSchema("unreadable"),
   }]);
 }

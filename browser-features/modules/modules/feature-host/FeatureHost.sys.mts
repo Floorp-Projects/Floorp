@@ -3395,6 +3395,13 @@ export class M0FeatureHost {
       ) {
         hubW0 = this.#hubRegistry.captureW0(windows.map((entry) => entry.id));
       }
+      // Preflight protects the running owner. Revalidate the reader after
+      // OLD_STOPPED and the durable attempt, before creating any child.
+      if (this.#store.checkCurrentData) {
+        await this.#store.checkCurrentData(verifiedFixture.version);
+        this.#assertGenerationCurrent(operationEpoch, runtime, token);
+        assertNoActivationFailure();
+      }
       if (this.#isolatedPolicy) {
         const failure = this.#isolatedPolicy === FINDBAR_PLACEMENT_FEATURE_ID
           ? "findbar-process-unavailable"
@@ -3662,6 +3669,12 @@ export class M0FeatureHost {
         this.#recoveryExpired()
       ) {
         return await this.#quarantine(txId, request, "recovery-deadline");
+      }
+      if (error instanceof M0ProviderInfrastructureFailure) {
+        // No reader (including a fallback) can be proven compatible.
+        // Preserve the last durable phase and the attempt bound.
+        this.#blockOnProviderFailure(error);
+        throw error;
       }
       if (committedInThisActivation) {
         return await this.#quarantine(
