@@ -318,6 +318,7 @@ export interface M0FeatureHostTestOptions {
 }
 
 export interface M0SignedHostOpenOptions {
+  readonly isolatedWindowPolicyForTests?: boolean;
   readonly testId: string;
   readonly definitionFingerprint: string;
   readonly identityCatalog: M0IdentityCatalog;
@@ -977,6 +978,19 @@ const BUILT_IN_WINDOW_POLICIES = [
   WHEEL_POLICY,
 ];
 
+// Signed QA may select a preinstalled child payload only. Keep this allowlist
+// identical to the actor and independent of the caller's manifest.
+export function m0IsolatedPolicyForTests(featureId: string) {
+  if (!FEATURE_HOST_TEST_BUILD) return null;
+  if (featureId === FINDBAR_PLACEMENT_FEATURE_ID) {
+    return findbarPlacementDefinition;
+  }
+  if (featureId === BACK_BUTTON_VISIBILITY_FEATURE_ID) {
+    return backButtonDefinition;
+  }
+  return null;
+}
+
 function isFixtureCompatible(
   catalog: M0IdentityCatalog,
   version: string,
@@ -1240,7 +1254,10 @@ export class M0FeatureHost {
     testOptions?: M0FeatureHostTestOptions,
     adapters?: Pick<
       M0SignedHostOpenOptions,
-      "identityCatalog" | "packageProvider" | "recordStore"
+      | "identityCatalog"
+      | "packageProvider"
+      | "recordStore"
+      | "isolatedWindowPolicyForTests"
     >,
   ) {
     this.#definition = definition;
@@ -1248,8 +1265,11 @@ export class M0FeatureHost {
     this.#signedExecution = adapters !== undefined;
     // Pin the choice for the host lifetime, including update and rollback.
     // The test facade may exercise only the same exact built-in catalogs.
-    // Signed QA, other packages and non-opted-in hosts keep their own paths.
-    if (!this.#signedExecution && FEATURE_HOST_TEST_BUILD) {
+    if (adapters?.isolatedWindowPolicyForTests) {
+      const catalog = m0IsolatedPolicyForTests(definition.featureId);
+      if (!catalog) throw new Error("unsupported isolated policy");
+      this.#isolatedPolicy = catalog.featureId;
+    } else if (!this.#signedExecution && FEATURE_HOST_TEST_BUILD) {
       if (
         (root === FINDBAR_POLICY.root || testWritesEnabled) &&
         definitionFingerprint === FINDBAR_POLICY.fingerprint &&
@@ -3107,10 +3127,20 @@ export class M0FeatureHost {
         const { WindowPolicyProcess } = ChromeUtils.importESModule(
           "resource://noraneko/modules/feature-host/WindowPolicyProcess.sys.mjs",
         ) as typeof import("./WindowPolicyProcess.sys.mts");
+        // The signed journal and the lifecycle retain the envelope hash.
+        // The actor only understands the existing source pin, never the
+        // envelope or any code supplied by the distribution.
+        const pin = this.#signedExecution
+          ? Object.values(
+            m0IsolatedPolicyForTests(this.#isolatedPolicy)!.fixtures,
+          )
+            .find((item) => item.source === verifiedFixture.source)
+          : verifiedFixture;
+        if (!pin) throw new Error("unrecognized isolated policy");
         isolated = new WindowPolicyProcess(
           this.#isolatedPolicy,
-          verifiedFixture.version,
-          verifiedFixture.digest,
+          pin.version,
+          pin.digest,
           () => {
             if (!this.#isCurrentGeneration(runtime, token)) return;
             // No further requests are admitted, even if durable cleanup has

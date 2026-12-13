@@ -5,6 +5,7 @@ import {
   createSignedTestPresentation,
   M0FeatureHost,
   type M0FeatureHostTestOptions,
+  m0IsolatedPolicyForTests,
   M0ProviderInfrastructureFailure,
   m0SignedCapabilitiesAllowedForTests,
   type M0SignedHostOpenOptions,
@@ -32,6 +33,7 @@ import {
   isValidFeaturePackageId,
   snapshotFeaturePackageBytes,
   snapshotFeaturePackagePolicy,
+  verifySignedFeaturePackage,
 } from "./package/FeaturePackageVerifier.ts";
 import type {
   FeaturePackageCache,
@@ -138,6 +140,7 @@ export interface M3cSignedAuthorization {
 }
 
 export interface M3cSignedTestHooks {
+  readonly isolatedWindowPolicyForTests?: boolean;
   readonly excludeWindowsForTests?: boolean;
   readonly failInitialJournalForTests?: boolean;
   readonly afterDurableWriteForTests?: (
@@ -252,6 +255,7 @@ async function removeCreatedDirectories(
 function snapshotTestHooks(
   input: M3cSignedTestHooks | undefined,
 ): Readonly<{
+  isolated: boolean;
   excludeWindows: boolean;
   failInitialJournal: boolean;
   afterWrite: M3cSignedTestHooks["afterDurableWriteForTests"] | undefined;
@@ -259,6 +263,7 @@ function snapshotTestHooks(
 }> {
   if (input === undefined) {
     return Object.freeze({
+      isolated: false,
       excludeWindows: false,
       failInitialJournal: false,
       afterWrite: undefined,
@@ -268,11 +273,13 @@ function snapshotTestHooks(
   if (typeof input !== "object" || input === null) {
     throw new M3cSignedFacadeError("invalid-test-hook");
   }
+  const isolated = input.isolatedWindowPolicyForTests;
   const excludeWindows = input.excludeWindowsForTests;
   const failInitialJournal = input.failInitialJournalForTests;
   const afterWrite = input.afterDurableWriteForTests;
   const failAfterRecovery = input.failAfterRecoveryForTests;
   if (
+    (isolated !== undefined && typeof isolated !== "boolean") ||
     (excludeWindows !== undefined && typeof excludeWindows !== "boolean") ||
     (failInitialJournal !== undefined &&
       typeof failInitialJournal !== "boolean") ||
@@ -281,6 +288,7 @@ function snapshotTestHooks(
       typeof failAfterRecovery !== "boolean")
   ) throw new M3cSignedFacadeError("invalid-test-hook");
   return Object.freeze({
+    isolated: isolated === true,
     excludeWindows: excludeWindows === true,
     failInitialJournal: failInitialJournal === true,
     afterWrite,
@@ -385,6 +393,24 @@ function providerFailure(error: unknown): Error {
     : new M0ProviderInfrastructureFailure(result.reason);
 }
 
+// This trial accepts only an exact existing child policy, in addition to
+// signature, sequence, capability and current Core/Runtime verification.
+function requireIsolatedPin(verified: VerifiedFeaturePackage) {
+  const { featureId, version, sourceSha256, compatibility } = verified.manifest;
+  const catalog = m0IsolatedPolicyForTests(featureId);
+  const pinned = catalog && (version === "v1" || version === "v2")
+    ? catalog.fixtures[version]
+    : null;
+  if (
+    !pinned || pinned.version !== version || pinned.digest !== sourceSha256 ||
+    pinned.source !== verified.source ||
+    compatibility.capabilities.length !== 1 ||
+    compatibility.capabilities[0] !== featureId ||
+    compatibility.runtimeBuildIds.length !== 1 ||
+    compatibility.runtimeBuildIds[0] !== pinned.compatibility.runtimeBuildIds[0]
+  ) throw new CandidateUnavailable("package-unavailable");
+}
+
 class M3cSignedPackageProvider implements M0PackageProvider {
   readonly #cache: FeaturePackageCache;
   readonly #policy: FeaturePackagePolicy;
@@ -396,6 +422,7 @@ class M3cSignedPackageProvider implements M0PackageProvider {
     policy: FeaturePackagePolicy,
     catalog: M3cIdentityCatalog,
     featureId: string,
+    readonly isolated: boolean,
   ) {
     this.#cache = cache;
     this.#policy = policy;
@@ -434,6 +461,7 @@ class M3cSignedPackageProvider implements M0PackageProvider {
         verified.manifest.compatibility.capabilities,
       )
     ) throw new CandidateUnavailable("package-unavailable");
+    if (this.isolated) requireIsolatedPin(verified);
     return Object.freeze({
       version: metadata.packageSha256,
       digest: metadata.packageSha256,
@@ -526,6 +554,7 @@ function createFacade(
   engine: M0FeatureHost,
   cache: FeaturePackageCache,
   catalog: M3cIdentityCatalog,
+  isolated: boolean,
 ): M3cSignedFeatureHost {
   const queue = new M3cSerialQueue(16);
   const presentation = createSignedTestPresentation(featureId, ownerToken);
@@ -575,6 +604,11 @@ function createFacade(
   ): Promise<M3cPackageMetadata> {
     let verified: VerifiedFeaturePackage;
     try {
+      // Reject non-catalog releases before cache admission or eviction.
+      // The cache still authenticates its own copy, including on reopen.
+      if (isolated) {
+        requireIsolatedPin(await verifySignedFeaturePackage(bytes, policy));
+      }
       const retained = catalog.values().map(({ packageSha256 }) =>
         packageSha256
       );
@@ -842,6 +876,9 @@ function openSigned(
     try {
       const policy = snapshotPolicy(authorization, featureId);
       const hooks = snapshotTestHooks(hooksInput);
+      if (hooks.isolated && !m0IsolatedPolicyForTests(featureId)) {
+        throw new M3cSignedFacadeError("invalid-test-hook");
+      }
       const catalog = new M3cIdentityCatalog(featureId);
       store = new M3cSignedJournalStore(testId, featureId, catalog);
       if (mode === "create") {
@@ -881,9 +918,11 @@ function openSigned(
         policy,
         catalog,
         featureId,
+        hooks.isolated,
       );
       const options: M0SignedHostOpenOptions = {
         testId,
+        isolatedWindowPolicyForTests: hooks.isolated,
         definitionFingerprint: policyFingerprint(policy),
         identityCatalog: catalog,
         packageProvider,
@@ -905,6 +944,7 @@ function openSigned(
         engine,
         cache,
         catalog,
+        hooks.isolated,
       );
     } catch (error) {
       let engineClean = false;
