@@ -324,6 +324,7 @@ export interface M0FeatureHostTestOptions {
 
 export interface M0SignedHostOpenOptions {
   readonly activationAllowed?: () => boolean;
+  readonly onActiveQuarantine?: () => void;
   readonly isolatedWindowPolicyForTests?: boolean;
   readonly testId: string;
   readonly definitionFingerprint: string;
@@ -1271,6 +1272,7 @@ export class M0FeatureHost {
   #cleanupUnproven = false;
   readonly #signedExecution: boolean;
   readonly #activationAllowed?: () => boolean;
+  readonly #onActiveQuarantine?: () => void;
   readonly #isolatedPolicy?:
     | typeof BUILT_IN_WINDOW_POLICIES[number]["authored"]["featureId"]
     | typeof HUB_PANEL_MENU_FEATURE_ID;
@@ -1287,6 +1289,7 @@ export class M0FeatureHost {
       M0SignedHostOpenOptions,
       | "identityCatalog"
       | "activationAllowed"
+      | "onActiveQuarantine"
       | "packageProvider"
       | "recordStore"
       | "isolatedWindowPolicyForTests"
@@ -1296,6 +1299,7 @@ export class M0FeatureHost {
     this.#definitionFingerprint = definitionFingerprint;
     this.#signedExecution = adapters !== undefined;
     this.#activationAllowed = adapters?.activationAllowed;
+    this.#onActiveQuarantine = adapters?.onActiveQuarantine;
     // Pin the choice for the host lifetime, including update and rollback.
     // The test facade may exercise only the same exact built-in catalogs.
     if (adapters?.isolatedWindowPolicyForTests) {
@@ -4322,6 +4326,13 @@ export class M0FeatureHost {
     this.#activeToken = null;
     this.#publishedToken = null;
     this.#volatileBlocked = true;
+    // A lost child has no pending facade command to refresh Core's menu.
+    // Revoke first and notify even if cleanup or persistence then stalls.
+    try {
+      this.#onActiveQuarantine?.();
+    } catch {
+      // Presentation must not interrupt retiring the failed generation.
+    }
     const stopped = await this.#stopRuntime(runtime, reason);
     if (this.#running !== runtime || this.#generation !== generation) return;
     this.#running = null;

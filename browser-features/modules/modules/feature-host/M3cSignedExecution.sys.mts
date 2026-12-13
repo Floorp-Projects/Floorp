@@ -618,6 +618,8 @@ function trialMode(): boolean {
 // resumes. Already admitted work, including an activation or cache write,
 // keeps its original signal, even if the pref is restored in the same turn.
 class SignedRuntime {
+  refreshPresentation?: () => void;
+  onActiveQuarantine = () => this.refreshPresentation?.();
   #grant = new AbortController();
   #running = this.#grant.signal;
   #changed = () => {
@@ -647,6 +649,7 @@ class SignedRuntime {
   allowed = () => !this.#running.aborted && trialMode();
 
   dispose() {
+    this.refreshPresentation = undefined;
     Services.prefs.removeObserver(MODE_PREF, this.#changed);
   }
 }
@@ -692,7 +695,14 @@ function createFacade(
     });
     candidateFailure = null;
   }
-  syncPresentation();
+  if (presentation) {
+    runtime.refreshPresentation = () => {
+      if (!acquisitions.signal.aborted && owners.get(ownerKey) === ownerToken) {
+        syncPresentation();
+      }
+    };
+    syncPresentation();
+  }
   const metadataFor = (token: string | null): M3cPackageMetadata | null =>
     token ? catalog.get(token) : null;
   function schedule<T>(
@@ -1048,6 +1058,7 @@ function openSigned(
         isolatedWindowPolicyForTests: hooks.isolated,
         definitionFingerprint: policyFingerprint(policy),
         activationAllowed: runtime.allowed,
+        onActiveQuarantine: runtime.onActiveQuarantine,
         identityCatalog: catalog,
         packageProvider,
         recordStore: store,

@@ -163,6 +163,7 @@ export async function testSignedIsolatedMenu(): Promise<void> {
     ? prefs.getBoolPref(pref)
     : undefined;
   const enabled: string[] = [], removed: string[] = [];
+  const fallbacks: (string | null)[] = [];
   const key = (owner: AppMenuOwner) => owner.hostEpoch + ":" + owner.generation;
   const connection = registry.registerAdapter(win, {
     render(request) {
@@ -184,6 +185,9 @@ export async function testSignedIsolatedMenu(): Promise<void> {
     },
     remove(request) {
       removed.push(key(request.owner));
+    },
+    setFallback(reason) {
+      fallbacks.push(reason);
     },
   });
   try {
@@ -351,9 +355,49 @@ export async function testSignedIsolatedMenu(): Promise<void> {
           !state.pendingAcknowledgements,
         "Core menu lease released",
       );
+      assertEquals(fallbacks.at(-1), null, "an explicit stop leaves no button");
+
+      assertEquals(
+        (await host.enable("before-child-loss", revision())).status,
+        "succeeded",
+        "reactivate the signed menu",
+      );
+      const lost = await active(first.version, v1, 5);
+      const actor = lost.proc.getExistingActor("NRWindowPolicyProcess");
+      assert(
+        actor && lost.proc.canSend && menuChildren()[0] === lost.proc &&
+          lost.proc.osPid === lost.pid && lost.proc.childID === lost.childID,
+        "still the dedicated menu child verified above",
+      );
+      const offset = fallbacks.length;
+      // Retire only this test actor without a host transaction. Core must
+      // observe the failed heartbeat and restore access on its own.
+      assertEquals(await actor.sendQuery("Stop"), true, "child retired");
+      await exited(lost);
+      const deadline = Date.now() + 8000;
+      while (!(await readJournal(id, featureId)).lifecycle.blockedReason) {
+        if (Date.now() >= deadline) {
+          throw new Error("signed menu quarantine was not recorded");
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      }
+      assertEquals(
+        removed.join(","),
+        enabled.join(","),
+        "failed menu owner released exactly once",
+      );
+      assertEquals(
+        fallbacks.slice(offset).join(","),
+        "recovery-unavailable",
+        "Core restores the built-in command without another facade call",
+      );
+      assertEquals(host.diagnostics().blocked, true, "lost child quarantined");
+      assertEquals(menuChildren().length, 0, "no replacement child");
+      assertEquals(count(), start + 5, "no automatic menu re-evaluation");
     } finally {
       await host.close();
     }
+    assertEquals(fallbacks.at(-1), null, "close releases the fallback");
   } finally {
     if (saved === undefined) prefs.clearUserPref(pref);
     else prefs.setBoolPref(pref, saved);
