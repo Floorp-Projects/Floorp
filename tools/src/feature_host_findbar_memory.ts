@@ -1,0 +1,358 @@
+// SPDX-License-Identifier: MPL-2.0
+
+// FH-R09 / UV-25 diagnostic only. Linux test assembly, no Vite or operator.
+// deno run -A tools/src/feature_host_findbar_memory.ts --steps=64
+// The two workloads get separate browsers and fresh synthetic profiles.
+import { assert, assertEquals } from "@std/assert";
+import { join } from "@std/path";
+import { settleWithin } from "./async_utils.ts";
+import { PROJECT_ROOT } from "./defines.ts";
+import {
+  assertProcessRecoveryPlatform,
+  buildTrace,
+  killBrowser,
+  launchBrowser,
+  recordTrace,
+  reservePort,
+  writePrivateProfile,
+} from "./hotfix_process_recovery.ts";
+
+type Plan = { mode: "updates" | "windows"; steps: number };
+
+export function findbarMemoryPlan(args: readonly string[]): Plan[] {
+  const steps = Number(args[0]?.slice("--steps=".length));
+  assert(
+    args.length === 1 && args[0] === "--steps=" + steps &&
+      Number.isInteger(steps) && steps >= 20 && steps <= 64,
+    "Specify only --steps=N, with 20 through 64 operations per run",
+  );
+  return [{ mode: "updates", steps }, { mode: "windows", steps }];
+}
+
+// Verify that the two runs are comparable before reporting raw deltas.
+// Memory trends have no automatic pass limit in this experiment.
+export function memoryComparison({ mode, steps }: Plan, rows: unknown) {
+  assert(Array.isArray(rows) && rows.length === steps + 4);
+  const phases = [
+    "baseline",
+    ...Array(steps).fill("step"),
+    "collected",
+    "stopped",
+    "final",
+  ];
+  const bytes = rows.map((row, index) => {
+    const completed = Math.min(steps, index);
+    assertEquals(row.phase, phases[index]);
+    assertEquals(row.selections, completed);
+    assertEquals(row.updates, mode === "updates" ? completed : 0);
+    assertEquals(row.windowsOpened, mode === "windows" ? completed : 0);
+    assert(
+      Number.isSafeInteger(row.parentMemoryBytes) && row.parentMemoryBytes > 0,
+    );
+    return row.parentMemoryBytes as number;
+  });
+  return {
+    workloadDeltaBytes: bytes[steps] - bytes[0],
+    liveCollectionDeltaBytes: bytes[steps + 1] - bytes[steps],
+    stopDeltaBytes: bytes[steps + 2] - bytes[steps + 1],
+    finalCollectionDeltaBytes: bytes[steps + 3] - bytes[steps + 2],
+    finalDeltaBytes: bytes[steps + 3] - bytes[0],
+  };
+}
+
+export const memoryExercise = String.raw`
+const {mode, steps, pid, profile, buildID2} = arguments[0];
+const finish = arguments[arguments.length-1];
+const samples = [];
+const checks = [];
+function check(ok, label) {
+  if (!ok) throw new Error(label);
+  checks.push(label);
+}
+const turn = () => new Promise(resolve => Services.tm.dispatchToMainThread(resolve));
+async function until(test, label) {
+  const end = ChromeUtils.now() + 8000;
+  while (!await test()) {
+    if (ChromeUtils.now() >= end) throw new Error("timeout " + label);
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+}
+(async () => {
+  const {utils:Cu, interfaces:Ci} = Components;
+  const root = "resource://noraneko/modules/";
+  const load = name => ChromeUtils.importESModule(root + "feature-host/" + name + ".sys.mjs");
+  const prefs = Services.prefs;
+  check(Services.appinfo.processID === pid && Services.dirsvc.get("ProfD",Ci.nsIFile).path === profile &&
+    prefs.getStringPref("nora.startup.mode","") === "test" && !prefs.getBoolPref("nora.dev.allow_http_loader") &&
+    !prefs.getBoolPref("dom.ipc.processPrelaunch.enabled") &&
+    Cu.isESModuleLoaded(root + "BrowserGlue.sys.mjs") &&
+    ChromeUtils.importESModule(root + "NoranekoConstants.sys.mjs").NoranekoConstants.buildID2 === buildID2,
+    "owned test PID, profile and packaged Core");
+  const {featureRecovery} = ChromeUtils.importESModule(root + "BrowserGlue.sys.mjs");
+  const status = id => featureRecovery.snapshot().find(row => row.id===id)?.status;
+  const find = "findbar-placement", back = "back-button-visibility";
+  const win = Services.wm.getMostRecentWindow("navigator:browser");
+  const ready = w => w.gBrowserInit?.delayedStartupFinished && w.gBrowser;
+  await until(() => ready(win) && status(find)==="active" && status(back)==="active", "pinned startup");
+  await win.SessionStore.promiseInitialized;
+  await win.SessionStore.promiseAllWindowsRestored;
+  const {M0FeatureHost} = load("FeatureHost");
+  const host = await M0FeatureHost.openFindbarPlacement();
+  const peer = await M0FeatureHost.openBackButtonVisibility();
+  const {observeFindbarPlacement} = load("FindbarPlacement");
+  const {observeBackButtonVisibility} = load("BackButtonVisibility");
+  const policy = (observe, w) => {
+    let value;
+    observe(w, current => value = current)();
+    return value;
+  };
+  const g = win.gBrowser;
+  const original = g.selectedTab;
+  const other = g.addTab("about:blank", {inBackground:true,
+    triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});
+  const tabs = [...g.tabs];
+  const firstID = host.windowIdForTests(win);
+  const initialRevision = host.diagnostics.stateRevision;
+  const generations = [new WeakRef(host.runningLifecycleForTests)];
+  const closed = [];
+  const control = new WeakRef(win);
+  const started = ChromeUtils.now();
+  const liveRefs = refs => refs.filter(ref => {
+    const obj = ref.deref();
+    return obj && !Cu.isDeadWrapper(obj);
+  }).length;
+  const manager = Components.classes["@mozilla.org/memory-reporter-manager;1"]
+    .getService(Ci.nsIMemoryReporterManager);
+  const metric = name => {
+    try { const n = manager[name]; return Number.isSafeInteger(n) && n >= 0 ? n : null; }
+    catch { return null; }
+  };
+  const processes = regex => ChromeUtils.getAllDOMProcesses().filter(p => regex.test(p.remoteType));
+  const findChildren = () => processes(/^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/);
+  const backChildren = () => processes(/^webIsolated=https:\/\/fh-back-[a-f0-9-]{36}\.invalid$/);
+  const actor = p => p.getExistingActor("NRWindowPolicyProcess");
+  const peerPID = backChildren()[0]?.osPid;
+  const initialPID = findChildren()[0]?.osPid;
+  let updates = 0, selections = 0;
+  function ledger(h, expected) {
+    const life = h.windowLifecycleDiagnosticsForTests;
+    const scope = h.runningScopeDiagnosticsForTests;
+    check(life.tracked===expected && life.pendingStartup===0 && life.readyWaiters===0 &&
+      life.admissionTasks===0 && life.pendingDetaches===0 && life.cleanupFailures===0 &&
+      life.observers===(expected!==0) && h.windowIdsForTests.length===expected &&
+      scope.resources===expected && scope.childScopes===expected &&
+      !scope.pendingTasks && !scope.taskFailures, h.diagnostics.featureId+" settled with "+expected+" windows");
+    return {...life,...scope};
+  }
+  async function sample(phase) {
+    const stopped = phase==="stopped" || phase==="final";
+    const n = stopped ? 0 : 1;
+    const info = await ChromeUtils.requestProcInfo();
+    const children = findChildren(), peers = backChildren();
+    check(info.pid===pid && children.length===n && peers.length===n &&
+      Array.from(Services.wm.getEnumerator("navigator:browser")).length===1,
+      phase+" process and browser window counts");
+    if (!stopped) {
+      const child = children[0], peerChild = peers[0];
+      const expected = updates % 2 ? "v2" : "v1";
+      const row = info.children.find(r => r.pid===child.osPid);
+      check(child.canSend && row?.childID===child.childID && row.type==="webIsolated" &&
+        !row.windows.length && "webIsolated="+row.origin===child.remoteType &&
+        peerChild.osPid===peerPID && child.osPid!==peerPID && child.osPid!==pid &&
+        (updates || child.osPid===initialPID) &&
+        await actor(child).sendQuery("Health")===expected &&
+        await actor(peerChild).sendQuery("Health")==="v1", phase+" pinned child and unchanged Back peer");
+      check(host.evaluationCountForTests===1+updates && peer.evaluationCountForTests===1 &&
+        host.windowIdForTests(win)===firstID && firstID && host.diagnostics.selectedVersion===expected &&
+        (updates || host.diagnostics.stateRevision===initialRevision) &&
+        status(find)==="active" && status(back)==="active" &&
+        policy(observeFindbarPlacement,win)===(expected==="v1" ? "top" : "browser-default") &&
+        policy(observeBackButtonVisibility,win)==="user-setting", phase+" original window and exact generations");
+    }
+    samples.push({phase, updates, windowsOpened:closed.length, selections,
+      elapsedMs:ChromeUtils.now()-started, parentMemoryBytes:info.memory,
+      heapAllocatedBytes:metric("heapAllocated"), jsHeapBytes:metric("JSMainRuntimeGCHeap"),
+      systemRealms:metric("JSMainRuntimeRealmsSystem"), ghostWindows:metric("ghostWindows"),
+      closedSessionWindows:win.SessionStore.getClosedWindowCount(),
+      weakWindowControl:control.deref()===win,
+      weakLifecycleControl:stopped ? null : generations.at(-1).deref()===host.runningLifecycleForTests,
+      reachableLifecycles:liveRefs(generations), reachableClosedWindows:liveRefs(closed),
+      childPID:children[0]?.osPid ?? null, backPID:peers[0]?.osPid ?? null,
+      findbar:ledger(host,n), back:ledger(peer,n)});
+  }
+  const identity = proc => ({proc,osPid:proc.osPid,childID:proc.childID,oldActor:actor(proc)});
+  async function exited({proc,osPid,childID,oldActor}) {
+    await until(async () => !proc.canSend &&
+      !(await ChromeUtils.requestProcInfo()).children.some(p=>p.pid===osPid || p.childID===childID),
+      "old process exit");
+    let refused = false;
+    try { await oldActor.sendQuery("Health"); } catch { refused = true; }
+    check(refused,"retired actor rejects requests");
+  }
+  async function replace() {
+    const previous = identity(findChildren()[0]);
+    const revision = host.diagnostics.stateRevision;
+    const version = updates % 2 ? "v1" : "v2";
+    const result = await host.update("memory-"+revision, revision, version);
+    check(result.status==="succeeded" && host.diagnostics.stateRevision>revision &&
+      host.runningLifecycleForTests!==generations.at(-1).deref(), "replacement committed");
+    await exited(previous);
+    generations.push(new WeakRef(host.runningLifecycleForTests));
+    updates++;
+  }
+  async function openAndClose() {
+    const second = win.OpenBrowserWindow();
+    try {
+      await until(() => ready(second) && host.windowIdForTests(second) && peer.windowIdForTests(second) &&
+        !host.windowLifecycleDiagnosticsForTests.admissionTasks &&
+        !peer.windowLifecycleDiagnosticsForTests.admissionTasks, "second window admission");
+      ledger(host,2);
+      ledger(peer,2);
+      check(policy(observeFindbarPlacement,second)==="top" &&
+        policy(observeBackButtonVisibility,second)==="user-setting","both policies in second window");
+      closed.push(new WeakRef(second));
+    } finally {
+      second.close();
+    }
+    await until(() => second.closed && !host.windowIdForTests(second) && !peer.windowIdForTests(second) &&
+      !host.windowLifecycleDiagnosticsForTests.pendingDetaches &&
+      !peer.windowLifecycleDiagnosticsForTests.pendingDetaches,"both hosts detached");
+  }
+  async function collect() {
+    // Cross an event-loop boundary before collecting: deref keeps its target
+    // alive for the current job. A WeakRef observes only the reachable wrapper.
+    await turn();
+    Cu.forceGC();
+    Cu.forceCC();
+    Cu.forceGC();
+    await turn();
+  }
+  async function stop() {
+    for (const [id,h,proc] of [[find,host,findChildren()[0]],[back,peer,backChildren()[0]]]) {
+      const previous = identity(proc);
+      await featureRecovery.disable(id);
+      await exited(previous);
+      const report = await h.shutdown();
+      check(!report.errors.length && !report.timedOut && !report.pendingTasks &&
+        !report.pendingResources && !h.runningLifecycleForTests, id+" clean shutdown");
+    }
+    check(policy(observeFindbarPlacement,win)===null && policy(observeBackButtonVisibility,win)===null,
+      "no policy after shutdown");
+  }
+  await sample("baseline");
+  for (let i=0; i<steps; i++) {
+    if (mode==="updates") await replace();
+    else await openAndClose();
+    g.selectedTab = other;
+    await turn();
+    check(g.selectedTab===other && tabs.length===g.tabs.length &&
+      tabs.every((tab,index)=>g.tabs[index]===tab && !tab.hidden), "switch with original tabs intact");
+    g.selectedTab = original;
+    selections++;
+    await sample("step");
+  }
+  await collect();
+  await sample("collected");
+  await stop();
+  await sample("stopped");
+  await collect();
+  await sample("final");
+})().then(()=>finish({checks,samples}),error=>finish({checks,samples,error:String(error)}));
+`;
+
+async function run() {
+  assertProcessRecoveryPlatform(Deno.build.os);
+  const plans = findbarMemoryPlan(Deno.args);
+  const nonce = crypto.randomUUID();
+  const dir = join(PROJECT_ROOT, "_dist", "feature-findbar-memory-" + nonce);
+  const path = join(dir, "trace.json");
+  const port = reservePort();
+  let server = reservePort();
+  while (server === port) server = reservePort();
+  const trace = await buildTrace(nonce, port, server);
+  const buildID2 =
+    (await Deno.readTextFile(join(PROJECT_ROOT, "_dist", "buildid2"))).trim();
+  assert(buildID2);
+  await Deno.mkdir(dir, { mode: 0o700 });
+  console.log(path);
+  try {
+    for (const [i, plan] of plans.entries()) {
+      const profile = join(dir, "profile-" + plan.mode);
+      await writePrivateProfile(profile, port, server);
+      const file = join(profile, "user.js");
+      const prefs = (await Deno.readTextFile(file)).split("\n")
+        .filter((line) =>
+          !line.startsWith('user_pref("security.') &&
+          !line.startsWith('user_pref("nora.startup.mode"')
+        );
+      await Deno.writeTextFile(
+        file,
+        prefs.join("\n") + `
+user_pref("nora.dev.findbar_placement_feature",true);
+user_pref("nora.dev.findbar_placement_process",true);
+user_pref("nora.dev.back_button_visibility_feature",true);
+user_pref("nora.dev.back_button_visibility_process",true);
+user_pref("dom.ipc.processPrelaunch.enabled",false);
+user_pref("browser.tabs.warnOnClose",false);
+`,
+      );
+      const launch = await launchBrowser(
+        profile,
+        port,
+        i + 1,
+        dir,
+        trace.runtimeExpectedBuildId,
+      );
+      try {
+        const pid = launch.root.pid;
+        trace.runtimeBuildId = launch.buildId;
+        const timeout = 45000 + plan.steps * 10000;
+        await launch.client.send("WebDriver:SetTimeouts", { script: timeout });
+        const { value } = await launch.client.sendWithTimeout(
+          "WebDriver:ExecuteAsyncScript",
+          {
+            script: memoryExercise,
+            args: [{ ...plan, pid, profile, buildID2 }],
+          },
+          timeout + 5000,
+        );
+        const scenario: Record<string, unknown> = {
+          ...plan,
+          pid,
+          buildID2,
+          environment: Deno.build.target,
+          diagnosticOnly: true,
+          hardwareVerified: false,
+          ...value,
+        };
+        trace.scenarios.push(scenario);
+        assert(!value.error, plan.mode + " " + value.error);
+        scenario.memory = memoryComparison(plan, value.samples);
+        await launch.client.executeScript(
+          "Services.tm.dispatchToMainThread(() => Services.startup.quit(Components.interfaces.nsIAppStartup.eAttemptQuit)); return true;",
+        );
+        launch.client.abort();
+        assert(
+          await settleWithin(launch.child.status, 30000),
+          "orderly shutdown deadline",
+        );
+        assert((await launch.child.status).success, "orderly shutdown");
+        trace.assertions.push({
+          id: "workload completed and lifecycle cleaned",
+          detail: plan.mode,
+          passed: true,
+        });
+        console.log(plan.mode, scenario.memory);
+      } finally {
+        await killBrowser(launch);
+      }
+      await recordTrace(path, trace);
+    }
+  } catch (error) {
+    trace.failure = String(error);
+    throw error;
+  } finally {
+    await recordTrace(path, trace);
+  }
+}
+if (import.meta.main) await run();
