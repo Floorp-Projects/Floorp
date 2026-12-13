@@ -173,6 +173,60 @@ async function rejected(operation) {
         await running.actor.sendQuery("Health")==="v1",label+" first window and generation unchanged");
     } finally { stop(); }
   }
+  // Delay delivery at the parent actor, after the real child has replied.
+  // Keep the window alive through replacement, so a stale continuation would
+  // be observable as a second publish, a detach, or a quarantine of v2.
+  async function updateWithLateReply(running) {
+    const actor = running.actor;
+    const send = actor.sendQuery;
+    const gate = Promise.withResolvers();
+    let captured = false;
+    let delivered = false;
+    let second, stop;
+    const changes = [];
+    Object.defineProperty(actor,"sendQuery",{configurable:true,value:async function(op,...args) {
+      const reply = await send.call(this,op,...args);
+      if (op==="Attach" && reply===true) {
+        captured = true;
+        await gate.promise;
+        delivered = true;
+      }
+      return reply;
+    }});
+    try {
+      second = win.OpenBrowserWindow();
+      await until(()=>ready(second) && captured,"actual Attach reply held at parent");
+      stop = observeFindbarPlacement(second,value=>changes.push(value));
+      check(host.windowLifecycleDiagnosticsForTests.admissionTasks===1 &&
+        changes.every(value=>value===null) && placement==="top",
+        "v1 window effect not published while reply is held");
+      await change("update","v2");
+      const revision = host.diagnostics.stateRevision;
+      const id = host.windowIdForTests(second);
+      const published = () => changes.filter(value=>value!==null);
+      check(!delivered && id && published().length===1 && changes.at(-1)==="browser-default" &&
+        placement==="browser-default" && host.windowLifecycleDiagnosticsForTests.admissionTasks===1,
+        "v2 alone owns the second window before delayed delivery");
+      const count = changes.length;
+      gate.resolve();
+      await until(()=>delivered && !host.windowLifecycleDiagnosticsForTests.admissionTasks,
+        "late v1 attachment drained");
+      check(changes.length===count && host.windowIdForTests(second)===id &&
+        host.diagnostics.stateRevision===revision && !host.diagnostics.blockedReason &&
+        placement==="browser-default" && status(find)==="active",
+        "v1 response cannot publish, revoke or quarantine the new generation");
+      resources("after late v1 reply",2);
+      second.close();
+      await until(()=>second.closed && changes.at(-1)===null &&
+        !host.windowLifecycleDiagnosticsForTests.pendingDetaches,"new owner releases the second window");
+      resources("after late reply window close",1);
+    } finally {
+      gate.resolve();
+      delete actor.sendQuery;
+      stop?.();
+      if (second && !second.closed) second.close();
+    }
+  }
   const resource=Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
   const alias="fh-"+nonce;
   dir.append("extensions");
@@ -210,7 +264,8 @@ async function rejected(operation) {
     resources("enable",1);
     privateExcluded("enable");
     for (const suffix of [""," repeat"]) {
-      await change("update","v2");
+      if (suffix) await updateWithLateReply(target);
+      else await change("update","v2");
       await gone(target);
       const updated = await active("update"+suffix,"v2");
       resources("update"+suffix,1);
