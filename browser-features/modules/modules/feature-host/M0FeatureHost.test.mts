@@ -927,6 +927,19 @@ async function testPendingRequestRetryReturnsRecordedOutcome(): Promise<void> {
     await within(gate.entered, 10_000, "pending request write gate");
 
     const writesAtPending = writes;
+    const original = {
+      featureId: host.diagnostics.featureId,
+      op: "install" as const,
+      expectedRevision: revision,
+      target: "v1",
+    };
+    const inquiry = host.retryExisting(txId, original);
+    assert(inquiry !== "outcome_unknown_or_expired", "pending write is known");
+    assertEquals(inquiry.status, "pending", "inquiry cannot claim success");
+    assertThrows(
+      () => host.retryExisting(txId, { ...original, target: "v2" }),
+      "a different pending request cannot claim the original outcome",
+    );
     const retry = await host.install(txId, revision, "v1");
     assertEquals(retry.status, "pending", "identical retry returns pending");
     assertEquals(
@@ -1529,6 +1542,58 @@ async function testOutcomeRetentionSurvivesReopenAndEvictsOldEntries(): Promise<
     const writesBeforeUnknown = writes;
     const revisionBeforeUnknown = reopened.host.diagnostics.stateRevision;
     const evaluationsBeforeUnknown = m0PayloadEvaluationsForTests();
+    // UV-19. Reconcile the original request after losing the response.
+    // Each disabled update above advances the revision by exactly two.
+    const current = reopened.host;
+    const original = {
+      featureId: current.diagnostics.featureId,
+      op: "update" as const,
+      expectedRevision: initialRevision + 6,
+      target: "v2",
+    };
+    const replay = current.retryExisting("retention-update-3", original);
+    assert(replay !== "outcome_unknown_or_expired", "retained exact replay");
+    assertEquals(replay.status, "succeeded", "retained result after restart");
+    assertEquals(
+      replay.selectedVersion,
+      "v2",
+      "returns the original selection",
+    );
+    assertEquals(
+      current.diagnostics.selectedVersion,
+      "v1",
+      "current selection is untouched",
+    );
+    for (
+      const conflict of [
+        { ...original, target: "v1" },
+        { ...original, expectedRevision: revisionBeforeUnknown },
+        { ...original, op: "install" as const },
+        { ...original, featureId: "another-feature" },
+      ]
+    ) {
+      assertThrows(
+        () => current.retryExisting("retention-update-3", conflict),
+        "an unrelated result must never be reported as an exact replay",
+      );
+    }
+    for (
+      const expectedRevision of [initialRevision + 2, revisionBeforeUnknown]
+    ) {
+      assertEquals(
+        current.retryExisting("retention-update-1", {
+          ...original,
+          expectedRevision,
+        }),
+        "outcome_unknown_or_expired",
+        "an evicted ID never authorizes another update, even at the current revision",
+      );
+    }
+    assertEquals(
+      current.diagnostics.stateRevision,
+      revisionBeforeUnknown,
+      "inquiries do not change state",
+    );
     assertEquals(
       reopened.host.retryExisting("retention-install"),
       "outcome_unknown_or_expired",

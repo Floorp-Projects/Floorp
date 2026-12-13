@@ -200,6 +200,20 @@ interface Descriptor {
   normalizedInput: string;
 }
 
+type RetryRequest = Readonly<
+  Pick<Descriptor, "featureId" | "op" | "expectedRevision" | "target">
+>;
+
+// For management requests isDescriptor derives normalizedInput from the
+// operation and target and requires a null recovery epoch. Startup recovery
+// belongs to Core and cannot be retried as a management operation.
+function matchesRetry(stored: Descriptor, expected: RetryRequest): boolean {
+  return stored.op !== "startup_recovery" &&
+    stored.featureId === expected.featureId && stored.op === expected.op &&
+    stored.expectedRevision === expected.expectedRevision &&
+    stored.target === expected.target;
+}
+
 // Counts include the active operation. Reserve room for a stop and a retry,
 // and keep Core's own quarantine write independent of both request budgets.
 const QUEUE_LIMITS = { normal: 16, disable: 2, quarantine: 1 } as const;
@@ -2223,8 +2237,18 @@ export class M0FeatureHost {
       "outcome_unknown_or_expired";
   }
 
-  retryExisting(txId: string): Outcome | "outcome_unknown_or_expired" {
-    return this.queryOutcome(txId);
+  // A lost response only authorizes a lookup. After eviction the caller
+  // must reconcile current state before deciding on a separate operation.
+  retryExisting(
+    txId: string,
+    expected?: RetryRequest,
+  ): Outcome | "outcome_unknown_or_expired" {
+    const outcome = this.queryOutcome(txId);
+    if (
+      outcome !== "outcome_unknown_or_expired" && expected !== undefined &&
+      !matchesRetry(outcome.request, expected)
+    ) throw new Error("transaction ID payload conflict");
+    return outcome;
   }
 
   shutdown(): Promise<DisposeReport> {
@@ -2383,7 +2407,7 @@ export class M0FeatureHost {
       if (
         command.kind !== "quarantine" && prior.kind !== "quarantine" &&
         command.txId === prior.txId &&
-        JSON.stringify(command.request) !== JSON.stringify(prior.request)
+        !matchesRetry(prior.request, command.request)
       ) return Promise.reject(new Error("transaction ID payload conflict"));
       if (command.kind === prior.kind) count++;
     }
@@ -2513,7 +2537,7 @@ export class M0FeatureHost {
     }
     const known = this.#findOutcome(txId);
     if (known !== "outcome_unknown_or_expired") {
-      if (JSON.stringify(known.request) !== JSON.stringify(request)) {
+      if (!matchesRetry(known.request, request)) {
         return Promise.reject(new Error("transaction ID payload conflict"));
       }
       return Promise.resolve(detachedOutcome(known));
@@ -2526,7 +2550,7 @@ export class M0FeatureHost {
       if (this.#closed) throw new Error("M0 host closed");
       const queuedKnown = this.#findOutcome(txId);
       if (queuedKnown !== "outcome_unknown_or_expired") {
-        if (JSON.stringify(queuedKnown.request) !== JSON.stringify(request)) {
+        if (!matchesRetry(queuedKnown.request, request)) {
           throw new Error("transaction ID payload conflict");
         }
         return detachedOutcome(queuedKnown);
