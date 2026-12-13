@@ -9,6 +9,10 @@ import type {
   WindowPolicyLease,
 } from "./WindowPlacementRegistry.types.ts";
 
+// Bound synchronous fan-out during publication, preview and shutdown.
+// Each trial policy has an independent registry in each normal window.
+const MAX_LISTENERS_PER_WINDOW = 128;
+
 function readExperimentEnabled(pref: string): boolean {
   if (featureRecovery.blocked) return false;
   if (import.meta.env.MODE !== "dev" && import.meta.env.MODE !== "test") {
@@ -139,6 +143,9 @@ export function createWindowPlacementRegistry<const P extends string>(
     }
     const entry = windowPlacement(window);
     // Each subscription has its own release, including duplicate callbacks.
+    if (entry.listeners.size >= MAX_LISTENERS_PER_WINDOW) {
+      throw new Error("window policy listener limit");
+    }
     const listener: Listener<P> = (value) => callback(value);
     entry.listeners.add(listener);
     try {

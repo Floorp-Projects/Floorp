@@ -196,6 +196,7 @@ async function rejected(operation) {
   let placement, visibility;
   const release = observeFindbarPlacement(win, value=>placement=value);
   const releaseBack = observeBackButtonVisibility(win, value=>visibility=value);
+  const subscriptions = [];
   const dedicated = () => ChromeUtils.getAllDOMProcesses().filter(p=>
     /^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/.test(p.remoteType));
   const backChildren = () => ChromeUtils.getAllDOMProcesses().filter(p=>
@@ -485,7 +486,47 @@ async function rejected(operation) {
     }
     privateExcluded("startup");
     rollbackItem(false);
+    // Count the existing probe and any chrome subscriber. These are Core
+    // listeners of one real policy, not requests sent by the child.
+    const scope = Components.utils.getGlobalForObject(observeFindbarPlacement);
+    const listeners = scope[Symbol.for("floorp.featureHost.findbarPlacement")].windows.get(win).listeners;
+    const baseline = listeners.size;
+    check(baseline>0 && baseline<128,"Findbar primary window has spare listener slots");
+    const notices = [];
+    const listener = value=>notices.push(value);
+    function subscribe() {
+      subscriptions.push(observeFindbarPlacement(win,listener));
+    }
+    function full(label) {
+      const count = notices.length;
+      let reason;
+      try { subscribe(); } catch (error) { reason=error.message; }
+      check(reason==="window policy listener limit" && listeners.size===128 && notices.length===count,
+        label+" listener 129 refused before initial notification");
+    }
+    const added = 128-baseline;
+    for(let i=0;i<added;i++) subscribe();
+    full("Findbar");
+    subscriptions[0]();
+    subscriptions[0]();
+    let failedCalls = 0;
+    const failure = new Error("initial notification failed");
+    let caught;
+    try { observeFindbarPlacement(win,()=>{ failedCalls++; throw failure; }); }
+    catch(error) { caught=error; }
+    check(caught===failure && failedCalls===1 && listeners.size===127,
+      "duplicate unsubscribe and failed initial callback leave exactly one free slot");
+    subscribe();
+    full("replacement");
+    check(notices.length===added+1 && notices.every(value=>value==="top"),
+      "all accepted Findbar subscriptions receive the active policy once");
+    notices.length = 0;
+    let backPolicy;
+    observeBackButtonVisibility(win,value=>backPolicy=value)();
+    check(backPolicy==="user-setting","Back can subscribe in a window with full Findbar listeners");
     await closeSecond("initial",initial);
+    check(!notices.length && listeners.size===128,
+      "another normal window subscribes and closes independently at the Findbar limit");
     if (isolateBack) {
       // Submit all requests in this turn. No update may start before the
       // reserved stop, even when the ordinary queue has reached its limit.
@@ -514,6 +555,11 @@ async function rejected(operation) {
     }
     await gone(initial);
     check(!dedicated().length && placement===null && status(find)==="disabled","disable released process and registration");
+    check(notices.length===added && notices.every(value=>value===null) && failedCalls===1,
+      "stop notifies every retained Findbar subscription once at capacity");
+    counts.push({label:"Findbar listeners",limit:128,baseline,added,removed:notices.length});
+    for (const off of subscriptions.splice(0)) off();
+    check(listeners.size===baseline,"only original subscribers remain after release");
     resources("disabled",0);
     privateExcluded("disable");
     await change("enable");
@@ -600,6 +646,7 @@ async function rejected(operation) {
   } finally {
     ChromeUtils.unregisterProcessActor(fault);
     resource.setSubstitution(alias,null);
+    for (const off of subscriptions) off();
     release();
     releaseBack();
   }

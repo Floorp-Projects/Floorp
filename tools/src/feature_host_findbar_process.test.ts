@@ -92,7 +92,11 @@ async function fixture(
     interfaces: {},
   });
   mock("ChromeUtils", {
-    importESModule: () => ({ setTimeout, clearTimeout }),
+    importESModule: () => ({
+      setTimeout,
+      clearTimeout,
+      PrivateBrowsingUtils: { isWindowPrivate: () => false },
+    }),
     registerProcessActor: () => {},
     unregisterProcessActor: () => {},
     getAllDOMProcesses: () =>
@@ -221,6 +225,74 @@ async function fixture(
 
 const windowContext = (id: number) =>
   JSON.stringify({ epoch: "qa", generation: 1, windowId: "w" + id });
+
+Deno.test("window policy listener slots are per window and policy, including duplicate callbacks", async () => {
+  using cleanup = new DisposableStack();
+  const t = await fixture();
+  cleanup.defer(t.close);
+  const base = new URL(
+    "../../browser-features/modules/modules/feature-host/",
+    import.meta.url,
+  );
+  const { publishFindbarPlacement, observeFindbarPlacement: observe } =
+    await import(new URL("FindbarPlacement.sys.mts", base).href);
+  const { observeBackButtonVisibility } = await import(
+    new URL("BackButtonVisibility.sys.mts", base).href
+  );
+  const win = {
+    closed: false,
+    toolbar: { visible: true },
+    location: { href: "chrome://browser/content/browser.xhtml" },
+    document: { documentElement: { getAttribute: () => "navigator:browser" } },
+  };
+  const release = publishFindbarPlacement(win, "top");
+  cleanup.defer(release);
+  const values: (string | null)[] = [];
+  const listener = (value: string | null) => values.push(value);
+  const subscribe = () => {
+    const off = observe(win, listener);
+    cleanup.defer(off);
+    return off;
+  };
+  const full = () => {
+    const count = values.length;
+    assertEquals(
+      assertThrows(subscribe, Error).message,
+      "window policy listener limit",
+    );
+    assertEquals(values.length, count);
+  };
+  const first = subscribe();
+  for (let i = 1; i < 128; i++) subscribe();
+  assertEquals(values, Array(128).fill("top"));
+  full();
+  const other: (string | null)[] = [];
+  const independent = (value: string | null) => other.push(value);
+  cleanup.defer(observe({ ...win }, independent));
+  cleanup.defer(observeBackButtonVisibility(win, independent));
+  assertEquals(other, [null, null]);
+  first();
+  first();
+  let failedCalls = 0;
+  assertThrows(
+    () =>
+      observe(win, () => {
+        failedCalls++;
+        throw new Error("initial notification failed");
+      }),
+    Error,
+    "initial notification failed",
+  );
+  subscribe();
+  full();
+  assertEquals(values, Array(129).fill("top"));
+  values.length = 0;
+  release();
+  release();
+  assertEquals(values, Array(128).fill(null));
+  assertEquals(other, [null, null]);
+  assertEquals(failedCalls, 1);
+});
 
 Deno.test("isolated Attach bounds outstanding sends before reentry and never blocks Stop", async () => {
   const t = await fixture();
