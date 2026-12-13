@@ -414,11 +414,16 @@ async function workspaceFixture(fault?: string) {
   });
   const observers = new Map<string, () => void>();
   let enabled = true;
+  let mode: string | null = "test";
   const admit = bind(
     {
       uuid: { generateUUID: () => crypto.randomUUID() },
       prefs: {
-        getStringPref: () => "test",
+        getStringPref(name: string) {
+          assertEquals(name, "nora.startup.mode");
+          if (mode === null) throw new Error("unreadable startup mode");
+          return mode;
+        },
         getBoolPref: () => enabled,
         addObserver(name: string, changed: () => void) {
           fail("before " + name);
@@ -443,6 +448,10 @@ async function workspaceFixture(fault?: string) {
     win,
     observers,
     admit: () => admit(win, t.controller.signal),
+    setMode(value: string | null, notify = true) {
+      mode = value;
+      if (notify) observers.get("nora.startup.mode")?.();
+    },
     disable() {
       enabled = false;
       observers.get("floorp.workspaces.enabled")!();
@@ -457,6 +466,7 @@ async function workspaceFixture(fault?: string) {
 for (
   const fault of [
     "abort",
+    "nora.startup.mode",
     "nora.dev.workspace_tab_session",
     "before floorp.workspaces.enabled",
     "floorp.workspaces.enabled",
@@ -493,7 +503,14 @@ Deno.test("Core retirement releases Workspaces observers without a feature close
     const t = await workspaceFixture();
     t.complete();
     const session = await t.admit();
-    assertEquals(t.observers.size, 2);
+    assertEquals(
+      new Set(t.observers.keys()),
+      new Set([
+        "nora.dev.workspace_tab_session",
+        "floorp.workspaces.enabled",
+        "nora.startup.mode",
+      ]),
+    );
     const view = session.observe();
     if (cause === "missing notification") {
       t.win.gBrowser.hideTab = (tab) => {
@@ -546,4 +563,75 @@ Deno.test("a change in the Core visibility assignment fences admissions awaiting
   const owner = await assigned;
   assert(owner.current);
   owner.close();
+});
+
+for (const mode of ["production", null]) {
+  const cause = mode ?? "unreadable mode";
+  Deno.test("Workspaces cancels a pending admission on " + cause, async () => {
+    const t = await workspaceFixture();
+    const pending = t.admit();
+    t.setMode(mode);
+    t.assertDetached();
+    t.setMode("test");
+    await assertRejects(() => pending, Error, "RETIRED");
+    t.complete();
+    t.assertDetached();
+    const next = await t.admit();
+    assert(next.current);
+    next.close();
+    t.assertDetached();
+  });
+
+  Deno.test(
+    "Workspaces recovers visibility and retires old requests on " + cause,
+    async () => {
+      const t = await workspaceFixture();
+      t.complete();
+      const old = await t.admit();
+      const view = old.observe();
+      old.apply(view.cursor, [view.tabs[1].ref]);
+      assert(t.tabs[1].hidden);
+      t.setMode(mode);
+      assert(!t.tabs[1].hidden && !old.current);
+      t.assertDetached();
+      await assertRejects(t.admit, Error, "Workspaces tab session unavailable");
+      t.setMode("test");
+      const next = await t.admit();
+      assertThrows(
+        () => old.apply(view.cursor, [view.tabs[1].ref]),
+        Error,
+        "RETIRED",
+      );
+      assertThrows(() => old.observe(), Error, "RETIRED");
+      assertThrows(() => old.changes(view.cursor), Error, "RETIRED");
+      old.close();
+      assert(next.current && !t.tabs[1].hidden);
+      next.close();
+      t.assertDetached();
+    },
+  );
+}
+
+Deno.test("Workspaces rechecks mode before returning a session and processing each request", async () => {
+  const pending = await workspaceFixture();
+  const opening = pending.admit();
+  pending.setMode("production", false);
+  pending.complete();
+  await assertRejects(() => opening, Error, "RETIRED");
+  pending.assertDetached();
+
+  for (const method of ["observe", "apply", "changes"]) {
+    const t = await workspaceFixture();
+    t.complete();
+    const session = await t.admit();
+    t.setMode("dev");
+    const view = session.observe();
+    session.apply(view.cursor, [view.tabs[1].ref]);
+    assert(t.tabs[1].hidden);
+    const updated = session.observe();
+    t.setMode(null, false);
+    assertThrows(() => session[method](updated.cursor, []), Error, "RETIRED");
+    assert(!session.current && !t.tabs[1].hidden);
+    t.assertDetached();
+  }
 });

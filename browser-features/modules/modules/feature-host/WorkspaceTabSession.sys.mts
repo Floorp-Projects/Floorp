@@ -6,6 +6,7 @@ import { openTabSession } from "./TabSession.sys.mts";
 
 const TRIAL = "nora.dev.workspace_tab_session";
 const ENABLED = "floorp.workspaces.enabled";
+const MODE = "nora.startup.mode";
 const uuid = () => Services.uuid.generateUUID().toString();
 const generations = new WeakMap<Document, number>();
 
@@ -13,14 +14,20 @@ const generations = new WeakMap<Document, number>();
 // and owns the pref observers, so a hung or discarded feature need not stop
 // cooperatively to recover its hidden tabs.
 export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
-  const mode = Services.prefs.getStringPref("nora.startup.mode", "");
-  const allowed = () =>
-    Services.prefs.getBoolPref(TRIAL, false) &&
-    Services.prefs.getBoolPref(ENABLED, true);
+  function allowed() {
+    try {
+      const mode = Services.prefs.getStringPref(MODE, "");
+      return (mode === "test" || mode === "dev") &&
+        Services.prefs.getBoolPref(TRIAL, false) &&
+        Services.prefs.getBoolPref(ENABLED, true);
+    } catch {
+      return false;
+    }
+  }
   if (
     (import.meta.env.MODE !== "dev" && import.meta.env.MODE !== "test") ||
-    (mode !== "dev" && mode !== "test") || featureRecovery.blocked ||
-    !allowed() || !isEligibleFeatureWindow(win) || signal.aborted
+    featureRecovery.blocked || !allowed() || !isEligibleFeatureWindow(win) ||
+    signal.aborted
   ) throw new Error("Workspaces tab session unavailable");
   const doc = win.document;
   const clock = win.performance;
@@ -46,19 +53,25 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
   function changed() {
     if (!allowed()) stop();
   }
+  function requireAccess() {
+    if (!controller.signal.aborted) changed();
+    if (controller.signal.aborted) throw new Error("RETIRED");
+  }
   try {
     detach.push(() => signal.removeEventListener("abort", stop));
     signal.addEventListener("abort", stop, { once: true });
-    for (const pref of [TRIAL, ENABLED]) {
+    for (const pref of [MODE, TRIAL, ENABLED]) {
       if (controller.signal.aborted) throw new Error("RETIRED");
       detach.push(() => Services.prefs.removeObserver(pref, changed));
       Services.prefs.addObserver(pref, changed);
     }
+    requireAccess();
     const session = await openTabSession(win, {
       featureId: "workspaces",
       epoch: uuid(),
       generation,
     }, {
+      // Cleanup still needs to reveal owned tabs after permission is lost.
       eligible: () => isEligibleFeatureWindow(win),
       now: () => clock.now(),
       uuid,
@@ -69,16 +82,26 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
       // Core also retires sessions independently on window and apply faults.
       onClose: stop,
     });
+    requireAccess();
     if (!session.current || generations.get(doc) !== generation) {
       throw new Error("stale Workspaces tab session");
     }
     return Object.freeze({
       get current() {
-        return session.current;
+        return session.current && allowed();
       },
-      observe: session.observe,
-      apply: session.apply,
-      changes: session.changes,
+      observe() {
+        requireAccess();
+        return session.observe();
+      },
+      apply(...args: Parameters<typeof session.apply>) {
+        requireAccess();
+        return session.apply(...args);
+      },
+      changes(cursor: string) {
+        requireAccess();
+        return session.changes(cursor);
+      },
       close: stop,
     });
   } catch (error) {

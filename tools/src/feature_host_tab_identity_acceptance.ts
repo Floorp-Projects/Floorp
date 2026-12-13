@@ -329,6 +329,33 @@ const until = async (predicate, label) => {
             check(!second.current && !target.hidden,order+" closing the selected owner reveals the tab");
             await deny(chosen,"after selected owner closes");
             check(!second.current && !target.hidden,order+" no automatic transfer on close");
+
+            // UV-26. Only change the runtime pref in this owned test profile.
+            if (next==="workspaces") {
+              const modeKey = "nora.startup.mode";
+              const mode = prefs.getStringPref(modeKey);
+              check(mode==="test" && prefs.prefHasUserValue(modeKey),"owned test startup mode");
+              const old = await request(next);
+              const replayOld = hide(old);
+              try {
+                prefs.setStringPref(modeKey,"production");
+                check(!target.hidden && !old.current,"production mode immediately releases Workspaces effects");
+                const reason = await request(next).then(session=>{
+                  session.close();
+                  return null;
+                },error=>error.message);
+                check(reason==="Workspaces tab session unavailable","production mode denies new admission");
+              } finally {
+                prefs.setStringPref(modeKey,mode);
+              }
+              const fresh = await request(next);
+              let reason;
+              try { replayOld(); } catch(e) { reason=e.message; }
+              old.close();
+              check(reason==="RETIRED" && !old.current && fresh.current && !target.hidden,
+                "returning to test mode requires fresh authority and keeps old requests retired");
+              fresh.close();
+            }
             check(other.current && other.changes(otherView.cursor).length===0 &&
               JSON.stringify(snapshot())===before,order+" other lease, stream and tab identities unchanged");
           } finally { requests.abort(); }
