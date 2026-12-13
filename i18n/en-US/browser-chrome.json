@@ -1,4 +1,19 @@
 {
+  "featureRecovery": {
+    "title": "FeatureHost recovery",
+    "showTab": "Show one hidden workspace tab",
+    "skip": "Skip all hosted features on startup",
+    "active": "Active · Disable",
+    "manual": "Manual host",
+    "disabled": "Disabled",
+    "starting": "Starting",
+    "failed": "Startup failed",
+    "quarantined": "Quarantined",
+    "stopping": "Stopping",
+    "stopped": "Stopped for this session",
+    "saveError": "Floorp could not confirm the startup setting was saved. Use Troubleshoot Mode to start without hosted features.",
+    "disableError": "Floorp could not confirm the feature was disabled. To prevent it from starting again, select Skip all hosted features on startup."
+  },
   "tab-refresh": {
     "reload": "Reload tab"
   },

@@ -541,7 +541,23 @@ async function main(): Promise<void> {
           client,
           `await prepareWheel(false); await checkWheel(3);
           const registry = ChromeUtils.importESModule(root + "TabStripWheelGuard.sys.mjs");
-          check(!registry.usesHostedTabStripWheelGuard(win), "production wheel remains built in");`,
+          check(!registry.usesHostedTabStripWheelGuard(win), "production wheel remains built in");
+          const hub = ChromeUtils.importESModule(root + "HubPanelMenuBootstrap.sys.mjs");
+          check(hub.hubPanelMenuStartupSelectionForTests() === "legacy", "production HUB remains built in");
+          const pref = "nora.startup.mode";
+          const mode = Services.prefs.getStringPref(pref);
+          const before = m0PayloadEvaluationsForTests();
+          try {
+            for (const value of ["production", "dev", "test"]) {
+              Services.prefs.setStringPref(pref, value);
+              let rejected = false;
+              try { await M0FeatureHost.openHubPanelMenu(true); } catch (error) {
+                rejected = error.message === "M0 host is dev/test opt-in only";
+              }
+              check(rejected, "production HUB rejected opt-in for " + value);
+              check(m0PayloadEvaluationsForTests() === before, "no production HUB evaluation");
+            }
+          } finally { Services.prefs.setStringPref(pref, mode); }`,
         );
         console.log(
           "PASS production modules blocked acquisition with production, dev, and test runtime settings",

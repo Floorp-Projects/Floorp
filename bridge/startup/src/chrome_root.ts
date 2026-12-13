@@ -68,6 +68,11 @@ if (!isTestMode || isTestOwner) {
   setStartupMarker("nora.startup.test", "");
   setStartupMarker("nora.startup.error", "");
 }
+// Install packaged Core actors and recovery controls even if the optional
+// development loader is unavailable. The loader imports this same ESM.
+if (import.meta.env.MODE === "dev" || import.meta.env.MODE === "test") {
+  ChromeUtils.importESModule("resource://noraneko/modules/BrowserGlue.sys.mjs");
+}
 if (import.meta.env.MODE === "dev") {
   assertHttpLoaderAllowed();
   try {

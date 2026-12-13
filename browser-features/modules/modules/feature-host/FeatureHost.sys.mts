@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { featureRecovery } from "../FeatureRecovery.sys.mts";
 import { M0_FIXTURES } from "./M0Fixtures.sys.mts";
 import { HUB_FIXTURES } from "./HubFixtures.sys.mts";
 import { HUB_PANEL_MENU_DEFINITION as hubPanelMenuDefinition } from "../../../packages/hub-panel-menu/catalog.ts";
@@ -1398,6 +1399,9 @@ export class M0FeatureHost {
     testRootPrefix: "m0" | "feature" | "signed",
     signedOptions?: M0SignedHostOpenOptions,
   ): Promise<M0FeatureHost> {
+    if (featureRecovery.blocked) {
+      throw new Error("FeatureHost disabled at startup");
+    }
     const failAfterRecoveryForTests =
       signedOptions?.failAfterRecoveryForTests === true;
     if (testOptions && !testRoot) {
@@ -1426,6 +1430,10 @@ export class M0FeatureHost {
       : PathUtils.parent(root) === TEST_ROOT &&
         testRootPattern.test(PathUtils.filename(root));
     if (
+      // The signed QA host verifies production acquisition denial in an
+      // isolated test root. A runtime pref cannot opt a built-in host in.
+      (testRootPrefix !== "signed" && import.meta.env.MODE !== "dev" &&
+        import.meta.env.MODE !== "test") ||
       (mode !== "dev" && mode !== "test") ||
       !experimentalOptIn ||
       (testRoot ? !validTestRoot : !approvedBuiltIn)
@@ -1867,6 +1875,15 @@ export class M0FeatureHost {
       fixture,
       request.op === "startup_recovery" ? "succeeded" : "failed_restored",
     );
+  }
+
+  get recoveryStatus() {
+    if (this.#volatileBlocked || this.#record.blockedReason) {
+      return "quarantined";
+    }
+    if (this.#closed) return "stopped";
+    if (!this.#record.desiredEnabled) return "disabled";
+    return this.#running && this.#publishedToken ? "active" : "starting";
   }
 
   get diagnostics(): Readonly<M0Record> {

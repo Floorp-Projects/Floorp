@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: MPL-2.0
+
+import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
+
+let boot = 0;
+
+// Load the actual Core entry with a fresh module graph per simulated startup.
+// Only the Gecko services and hosted modules are substituted.
+async function startup(options: {
+  blocked?: boolean;
+  safe?: boolean;
+  missing?: boolean;
+  writeFailure?: boolean;
+  cleanupFailure?: boolean;
+  actorsFail?: boolean;
+} = {}) {
+  const events: string[] = [];
+  let blocked = !!options.blocked;
+  let active = true;
+  const root = "../../browser-features/modules/modules/";
+  const load = (name: string) =>
+    import(
+      new URL(root + name + ".sys.mts?boot=" + ++boot, import.meta.url).href
+    );
+  const globals = ["ChromeUtils", "Services"].map((name) =>
+    [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  );
+  Object.defineProperty(globalThis, "Services", {
+    configurable: true,
+    value: {
+      appinfo: { inSafeMode: !!options.safe },
+      prefs: {
+        getStringPref: () => "test",
+        getBoolPref: (key: string) =>
+          key === "nora.featureHost.disableOnStartup" && blocked,
+        setBoolPref: (key: string, value: boolean) => {
+          assertEquals(key, "nora.featureHost.disableOnStartup");
+          blocked = value;
+        },
+        prefHasUserValue: () => options.blocked !== undefined,
+        clearUserPref: () => {
+          blocked = false;
+        },
+        savePrefFile: () => {
+          if (options.writeFailure) throw new Error("disk full");
+        },
+      },
+      uuid: { generateUUID: () => "{123}" },
+    },
+  });
+  try {
+    const recovery = await load("FeatureRecovery");
+    Object.defineProperty(globalThis, "ChromeUtils", {
+      configurable: true,
+      value: {
+        importESModule(uri: string) {
+          if (uri === "resource://gre/modules/ActorManagerParent.sys.mjs") {
+            return {
+              ActorManagerParent: {
+                addJSWindowActors(actors: Record<string, unknown>) {
+                  assert("NRSettings" in actors);
+                  events.push("actors");
+                  if (options.actorsFail) throw new Error("Core failure");
+                },
+              },
+            };
+          }
+          if (uri === "resource://noraneko/modules/FeatureRecovery.sys.mjs") {
+            return recovery;
+          }
+          if (
+            uri === "resource://noraneko/modules/FeatureRecoveryMenu.sys.mjs"
+          ) {
+            return { installFeatureRecoveryMenu: () => events.push("menu") };
+          }
+          const name = uri.split("/").at(-1)!.split(".")[0];
+          events.push(name);
+          if (options.missing) throw new Error("missing optional module");
+          switch (name) {
+            case "HubPageDiscovery":
+              throw new Error("missing discovery");
+            case "HubPanelMenuBootstrap":
+              return {
+                initializeHubPanelMenuFeature() {
+                  throw new Error("sync");
+                },
+              };
+            case "FeatureHost":
+              return {
+                M0FeatureHost: {
+                  openFindbarPlacement: () => new Promise(() => {}),
+                  openMultirowNewtabPlacement: () =>
+                    Promise.reject(new Error("private detail")),
+                  openForwardButtonVisibility() {
+                    throw new Error("sync");
+                  },
+                  openBackButtonVisibility: () =>
+                    Promise.resolve({
+                      get recoveryStatus() {
+                        if (!active && options.cleanupFailure) {
+                          return "quarantined";
+                        }
+                        return active ? "active" : "disabled";
+                      },
+                      get diagnostics() {
+                        return { stateRevision: 17 };
+                      },
+                      disable(_id: string, revision: number) {
+                        assertEquals(revision, 17);
+                        events.push("disable");
+                        if (options.writeFailure) {
+                          return Promise.resolve({ status: "storage_failed" });
+                        }
+                        active = false;
+                        if (options.cleanupFailure) {
+                          return Promise.resolve({
+                            status: "failed_quarantined",
+                          });
+                        }
+                        return Promise.resolve({ status: "succeeded" });
+                      },
+                      shutdown() {
+                        events.push("shutdown");
+                        return Promise.resolve({ errors: [], timedOut: false });
+                      },
+                    }),
+                  openTabStripWheelGuard() {
+                    throw new Error("disabled feature started");
+                  },
+                },
+              };
+            case "FindbarPlacement":
+              return { findbarPlacementExperimentEnabled: () => true };
+            case "MultirowNewtabPlacement":
+              return { multirowNewtabPlacementExperimentEnabled: () => true };
+            case "ForwardButtonVisibility":
+              return { forwardButtonVisibilityExperimentEnabled: () => true };
+            case "BackButtonVisibility":
+              return { backButtonVisibilityExperimentEnabled: () => true };
+            case "TabStripWheelGuard":
+              return { tabStripWheelGuardExperimentEnabled: () => false };
+            default:
+              throw new Error("unexpected module");
+          }
+        },
+      },
+    });
+    const glue = await load("BrowserGlue");
+    return { events, recovery: glue.featureRecovery, close };
+  } catch (error) {
+    close();
+    throw error;
+  }
+  function close() {
+    for (const [name, descriptor] of globals) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  }
+}
+
+Deno.test("Core registers actors and recovery before optional imports and never needs a hosted module", async () => {
+  const { events, recovery, close } = await startup({ missing: true });
+  try {
+    assertEquals(events.slice(0, 2), ["actors", "menu"]);
+    assert(events.includes("HubPageDiscovery"));
+    assertEquals(
+      recovery.snapshot().filter((s: { status: string }) =>
+        s.status === "failed"
+      ).length,
+      6,
+    );
+  } finally {
+    close();
+  }
+  await assertRejects(
+    () => startup({ actorsFail: true }),
+    Error,
+    "Core failure",
+  );
+});
+
+Deno.test("sync failure, rejected startup and pending startup do not block peers or Core disable", async () => {
+  const { recovery, events, close } = await startup();
+  try {
+    const states = Object.fromEntries(
+      recovery.snapshot().map((
+        { id, status }: { id: string; status: string },
+      ) => [id, status]),
+    );
+    assertEquals(states, {
+      "hub-panel-menu": "failed",
+      "findbar-placement": "starting",
+      "multirow-newtab-placement": "failed",
+      "forward-button-visibility": "failed",
+      "back-button-visibility": "active",
+      "tab-strip-wheel-guard": "disabled",
+    });
+    assert(!JSON.stringify(recovery.snapshot()).includes("private detail"));
+    await recovery.disable("back-button-visibility");
+    assertEquals(events.filter((e) => e === "disable").length, 1);
+    assertEquals(
+      recovery.snapshot().find((s: { id: string }) =>
+        s.id === "back-button-visibility"
+      ).status,
+      "disabled",
+    );
+    await assertRejects(() => recovery.disable("unknown"));
+  } finally {
+    close();
+  }
+});
+
+Deno.test("recovery startup bypasses all optional imports and freezes the boot decision", async () => {
+  for (const options of [{ blocked: true }, { safe: true }]) {
+    const { events, recovery, close } = await startup(options);
+    try {
+      assertEquals(events, ["actors", "menu"]);
+      assertEquals(recovery.blocked, true);
+      recovery.setBlockedOnStartup(false);
+      assertEquals(recovery.blocked, true);
+      assertEquals(recovery.blockedOnStartup, false);
+    } finally {
+      close();
+    }
+  }
+});
+
+Deno.test("storage errors are visible and trigger local shutdown, never durable success", async () => {
+  const { events, recovery, close } = await startup({ writeFailure: true });
+  try {
+    assertThrows(() => recovery.setBlockedOnStartup(true));
+    assertEquals(recovery.blockedOnStartup, false);
+    await assertRejects(() => recovery.disable("back-button-visibility"));
+    assertEquals(events.slice(-2), ["disable", "shutdown"]);
+    assertEquals(
+      recovery.snapshot().find((s: { id: string }) =>
+        s.id === "back-button-visibility"
+      ).status,
+      "stopped",
+    );
+  } finally {
+    close();
+  }
+});
+
+Deno.test("clean shutdown cannot clear a failed disable quarantine", async () => {
+  const { events, recovery, close } = await startup({ cleanupFailure: true });
+  try {
+    const id = "back-button-visibility";
+    await assertRejects(() => recovery.disable(id), Error, "not confirmed");
+    assertEquals(events.slice(-2), ["disable", "shutdown"]);
+    assertEquals(
+      recovery.snapshot().find((s: { id: string }) => s.id === id).status,
+      "quarantined",
+    );
+    await assertRejects(() => recovery.disable(id), Error, "not active");
+  } finally {
+    close();
+  }
+});
+
+Deno.test("failed pref save does not present recovery as cancelled", async () => {
+  const { recovery, close } = await startup({
+    blocked: true,
+    writeFailure: true,
+  });
+  try {
+    assertThrows(() => recovery.setBlockedOnStartup(false));
+    assertEquals(recovery.blockedOnStartup, true);
+  } finally {
+    close();
+  }
+});

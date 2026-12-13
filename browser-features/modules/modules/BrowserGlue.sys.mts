@@ -5,14 +5,6 @@
 const { ActorManagerParent } = ChromeUtils.importESModule(
   "resource://gre/modules/ActorManagerParent.sys.mjs",
 );
-import { initializeHubPageDiscovery } from "./feature-host/HubPageDiscovery.sys.mts";
-import { initializeHubPanelMenuFeature } from "./feature-host/HubPanelMenuBootstrap.sys.mts";
-import { M0FeatureHost } from "./feature-host/FeatureHost.sys.mts";
-import { findbarPlacementExperimentEnabled } from "./feature-host/FindbarPlacement.sys.mts";
-import { multirowNewtabPlacementExperimentEnabled } from "./feature-host/MultirowNewtabPlacement.sys.mts";
-import { forwardButtonVisibilityExperimentEnabled } from "./feature-host/ForwardButtonVisibility.sys.mts";
-import { backButtonVisibilityExperimentEnabled } from "./feature-host/BackButtonVisibility.sys.mts";
-import { tabStripWheelGuardExperimentEnabled } from "./feature-host/TabStripWheelGuard.sys.mts";
 
 function localPathToResourceURI(path: string) {
   const re = new RegExp(/\.\.\/([a-zA-Z0-9-_/]+)\.sys\.mts/);
@@ -590,37 +582,86 @@ const JS_WINDOW_ACTORS: {
   },
 };
 
-initializeHubPageDiscovery();
-initializeHubPanelMenuFeature();
-if (findbarPlacementExperimentEnabled()) {
-  M0FeatureHost.openFindbarPlacement().catch((error: unknown) => {
-    console.error("[FindbarPlacement] FeatureHost startup failed", error);
-  });
-}
-if (multirowNewtabPlacementExperimentEnabled()) {
-  M0FeatureHost.openMultirowNewtabPlacement().catch((error: unknown) => {
-    console.error(
-      "[MultirowNewtabPlacement] FeatureHost startup failed",
-      error,
-    );
-  });
-}
-if (forwardButtonVisibilityExperimentEnabled()) {
-  M0FeatureHost.openForwardButtonVisibility().catch((error: unknown) => {
-    console.error(
-      "[ForwardButtonVisibility] FeatureHost startup failed",
-      error,
-    );
-  });
-}
-if (backButtonVisibilityExperimentEnabled()) {
-  M0FeatureHost.openBackButtonVisibility().catch((error: unknown) => {
-    console.error("[BackButtonVisibility] FeatureHost startup failed", error);
-  });
-}
-if (tabStripWheelGuardExperimentEnabled()) {
-  M0FeatureHost.openTabStripWheelGuard().catch((error: unknown) => {
-    console.error("[TabStripWheelGuard] FeatureHost startup failed", error);
-  });
-}
+// Register Core actors before evaluating optional ESMs. Neither a missing
+// package nor a pending lifecycle hook can be a dependency of this step.
 ActorManagerParent.addJSWindowActors(JS_WINDOW_ACTORS);
+
+export const { featureRecovery } = ChromeUtils.importESModule(
+  "resource://noraneko/modules/FeatureRecovery.sys.mjs",
+) as typeof import("./FeatureRecovery.sys.mts");
+
+if (STARTUP_MODE === "dev" || STARTUP_MODE === "test") {
+  try {
+    const menu = ChromeUtils.importESModule(
+      "resource://noraneko/modules/FeatureRecoveryMenu.sys.mjs",
+    ) as typeof import("./FeatureRecoveryMenu.sys.mts");
+    menu.installFeatureRecoveryMenu();
+  } catch {
+    console.error("[FeatureHost] recovery menu unavailable");
+  }
+}
+
+const FEATURE_MODULES = "resource://noraneko/modules/feature-host/";
+function host() {
+  const module = ChromeUtils.importESModule(
+    FEATURE_MODULES + "FeatureHost.sys.mjs",
+  ) as typeof import("./feature-host/FeatureHost.sys.mts");
+  return module.M0FeatureHost;
+}
+
+if (!featureRecovery.blocked) {
+  try {
+    const discovery = ChromeUtils.importESModule(
+      FEATURE_MODULES + "HubPageDiscovery.sys.mjs",
+    ) as typeof import("./feature-host/HubPageDiscovery.sys.mts");
+    discovery.initializeHubPageDiscovery();
+  } catch {
+    console.error("[FeatureHost] HUB discovery unavailable");
+  }
+}
+featureRecovery.start("hub-panel-menu", () => {
+  const menu = ChromeUtils.importESModule(
+    FEATURE_MODULES + "HubPanelMenuBootstrap.sys.mjs",
+  ) as typeof import("./feature-host/HubPanelMenuBootstrap.sys.mts");
+  return menu.initializeHubPanelMenuFeature();
+});
+featureRecovery.start("findbar-placement", () => {
+  const policy = ChromeUtils.importESModule(
+    FEATURE_MODULES + "FindbarPlacement.sys.mjs",
+  ) as typeof import("./feature-host/FindbarPlacement.sys.mts");
+  return policy.findbarPlacementExperimentEnabled()
+    ? host().openFindbarPlacement()
+    : null;
+});
+featureRecovery.start("multirow-newtab-placement", () => {
+  const policy = ChromeUtils.importESModule(
+    FEATURE_MODULES + "MultirowNewtabPlacement.sys.mjs",
+  ) as typeof import("./feature-host/MultirowNewtabPlacement.sys.mts");
+  return policy.multirowNewtabPlacementExperimentEnabled()
+    ? host().openMultirowNewtabPlacement()
+    : null;
+});
+featureRecovery.start("forward-button-visibility", () => {
+  const policy = ChromeUtils.importESModule(
+    FEATURE_MODULES + "ForwardButtonVisibility.sys.mjs",
+  ) as typeof import("./feature-host/ForwardButtonVisibility.sys.mts");
+  return policy.forwardButtonVisibilityExperimentEnabled()
+    ? host().openForwardButtonVisibility()
+    : null;
+});
+featureRecovery.start("back-button-visibility", () => {
+  const policy = ChromeUtils.importESModule(
+    FEATURE_MODULES + "BackButtonVisibility.sys.mjs",
+  ) as typeof import("./feature-host/BackButtonVisibility.sys.mts");
+  return policy.backButtonVisibilityExperimentEnabled()
+    ? host().openBackButtonVisibility()
+    : null;
+});
+featureRecovery.start("tab-strip-wheel-guard", () => {
+  const policy = ChromeUtils.importESModule(
+    FEATURE_MODULES + "TabStripWheelGuard.sys.mjs",
+  ) as typeof import("./feature-host/TabStripWheelGuard.sys.mts");
+  return policy.tabStripWheelGuardExperimentEnabled()
+    ? host().openTabStripWheelGuard()
+    : null;
+});

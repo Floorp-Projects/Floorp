@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { featureRecovery } from "../FeatureRecovery.sys.mts";
 import { launchDevPorts } from "../../common/dev-port-offset.ts";
 import {
   configureSharedHubClientDiscovery,
@@ -51,7 +52,9 @@ interface HubChromeWindow extends Window {
 }
 
 const STARTUP_MODE = Services.prefs.getStringPref("nora.startup.mode", "");
-const DEVELOPMENT_ENABLED = STARTUP_MODE === "dev" || STARTUP_MODE === "test";
+const DEVELOPMENT_ENABLED = !featureRecovery.blocked &&
+  (import.meta.env.MODE === "dev" || import.meta.env.MODE === "test") &&
+  (STARTUP_MODE === "dev" || STARTUP_MODE === "test");
 const ALLOW_HTTP = DEVELOPMENT_ENABLED &&
   Services.prefs.getBoolPref("nora.dev.allow_http_loader", false);
 const launchPorts = launchDevPorts();

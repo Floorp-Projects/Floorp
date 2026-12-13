@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { featureRecovery } from "../FeatureRecovery.sys.mts";
 import { isEligibleFeatureWindow } from "./WindowIdentity.sys.mts";
 import type {
   Listener,
@@ -8,6 +9,7 @@ import type {
 } from "./WindowPlacementRegistry.types.ts";
 
 function readExperimentEnabled(pref: string): boolean {
+  if (featureRecovery.blocked) return false;
   if (import.meta.env.MODE !== "dev" && import.meta.env.MODE !== "test") {
     return false;
   }
