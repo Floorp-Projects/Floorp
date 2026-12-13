@@ -62,10 +62,11 @@ export function createHubPanelMenuSignedFallback(owner: symbol) {
   return {
     sync(state: {
       healthy: boolean;
+      explicitlyDisabled: boolean;
       recoveryUnavailable: boolean;
       candidateFailure: "rejected" | "unavailable" | null;
     }): void {
-      if (state.healthy) candidateFallback = null;
+      if (state.healthy || state.explicitlyDisabled) candidateFallback = null;
       else if (state.candidateFailure === "rejected") {
         candidateFallback = "verification-failed";
       } else if (state.candidateFailure === "unavailable") {

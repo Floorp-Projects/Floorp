@@ -139,6 +139,48 @@ async function testRejectedAndCorruptPackageKeepTheBuiltInCommand() {
       "enable verified package",
     );
     assertEquals(fallback.at(-1), null, "enabled package supersedes fallback");
+    const enabledRevision = host.diagnostics().revision;
+    assert(typeof enabledRevision === "number", "numeric enabled revision");
+    assertEquals(
+      (await host.disable("explicit-stop", enabledRevision)).status,
+      "succeeded",
+      "user stopped the menu",
+    );
+    await host.close();
+    host = await signedModule.reopenSignedFeatureHostForTests(
+      id,
+      featureId,
+      true,
+      policy,
+      hooks,
+    );
+    const stoppedRevision = host.diagnostics().revision;
+    assert(typeof stoppedRevision === "number", "numeric stopped revision");
+    const stoppedCount = hostModule.m0PayloadEvaluationsForTests();
+    await assertFacadeRejects(host.stage(corrupt), "package-unavailable");
+    assertEquals(fallback.at(-1), null, "bad stage cannot undo a durable stop");
+    await IOUtils.write(file.path, corrupt);
+    await assertFacadeRejects(
+      host.enable("rejected-enable", stoppedRevision),
+      "package-unavailable",
+    );
+    assertEquals(fallback.at(-1), null, "bad enable preserves a durable stop");
+    assertEquals(
+      host.diagnostics().revision,
+      stoppedRevision,
+      "no selection change",
+    );
+    assertEquals(
+      hostModule.m0PayloadEvaluationsForTests(),
+      stoppedCount,
+      "no evaluation",
+    );
+    await IOUtils.write(file.path, bytes);
+    assertEquals(
+      (await host.enable("explicit-restart", stoppedRevision)).status,
+      "succeeded",
+      "only an accepted enable restores the command",
+    );
     await host.close();
 
     await IOUtils.write(file.path, corrupt);

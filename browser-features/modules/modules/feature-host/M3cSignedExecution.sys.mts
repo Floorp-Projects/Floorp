@@ -625,6 +625,11 @@ function createFacade(
     presentation.sync({
       healthy: state.desiredEnabled && state.selectedHealth === "verified" &&
         !state.blocked,
+      // Preserve a successful user stop across rejected downloads and
+      // preflight failures. A first install has no such user decision.
+      explicitlyDisabled: !state.desiredEnabled &&
+        lastOutcome?.request.op === "disable" &&
+        lastOutcome.status === "succeeded",
       recoveryUnavailable: state.blocked || (!state.desiredEnabled &&
         lastOutcome?.request.op === "enable" &&
         lastOutcome.status === "failed_restored"),
