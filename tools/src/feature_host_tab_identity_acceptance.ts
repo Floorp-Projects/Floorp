@@ -211,6 +211,58 @@ const until = async (predicate, label) => {
       }
     }
   }
+  if (seed) {
+    // UV-16. Real tabs, synthetic Core admissions. Neither order may make
+    // a contested override stick. A separate window keeps its own lease.
+    const uuid = ()=>Services.uuid.generateUUID().toString();
+    const enter = (w, id, control)=>openTabSession(w,
+      {featureId:id,epoch:uuid(),generation:1},
+      {eligible:()=>!PrivateBrowsingUtils.isWindowPrivate(w),uuid,
+        signal:control.signal,now:()=>w.performance.now(),lookup});
+    const control = new b.AbortController();
+    const other = await enter(b,"qa-visibility-a",control);
+    const otherView = other.observe();
+    const target = tabs(a).find(t=>!t.selected && !t.hidden && !t.pinned);
+    check(target && !target.hasAttribute("floorpWorkspaceId"), "unclaimed ordinary visibility fixture");
+    target.setAttribute("floorpWorkspaceId",nonce);
+    try {
+      for (const order of [["a","b"],["b","a"]]) {
+        const owners = order.map(role=>"qa-visibility-"+role);
+        const requests = new a.AbortController();
+        const admissions = await Promise.allSettled(owners.map(id=>enter(a,id,requests)));
+        let conflicts = 0;
+        for (const outcome of admissions) {
+          try {
+            if (outcome.status==="rejected") throw outcome.reason;
+            outcome.value.observe();
+          } catch (e) {
+            if (e.message==="RESOURCE_CONFLICT") conflicts++;
+            else throw e;
+          }
+        }
+        check(conflicts===2 && !target.hidden, order.join("-")+" simultaneous claimants have no winner");
+        requests.abort();
+
+        const pending = new a.AbortController();
+        try {
+          const first = await enter(a,owners[0],pending);
+          const snapshot = first.observe();
+          const ref = snapshot.tabs.find(row=>row.persistentId===lookup(target)).ref;
+          first.apply(snapshot.cursor,[ref]);
+          check(target.hidden,order[0]+" sole candidate can hide an ordinary tab");
+          let reason;
+          try { await enter(a,owners[1],pending); } catch(e) { reason=e.message; }
+          check(reason==="RESOURCE_CONFLICT" && !first.current && !target.hidden,
+            order.join("-")+" late conflict revokes the old override without granting a new one");
+          check(other.current && other.changes(otherView.cursor).length===0,
+            order.join("-")+" other window retains its own lease and event stream");
+        } finally { pending.abort(); }
+      }
+    } finally {
+      target.removeAttribute("floorpWorkspaceId");
+      control.abort();
+    }
+  }
   const stable = JSON.stringify(snapshot());
   reconcile([...normal].reverse());
   check(JSON.stringify(snapshot()) === stable, "later window enumeration does not reshuffle IDs");
