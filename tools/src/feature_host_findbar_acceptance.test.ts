@@ -3,9 +3,50 @@
 import { assertEquals, assertThrows } from "@std/assert";
 import {
   findbarCycleEvidence,
+  findbarIPCEvidence,
   findbarPlan,
 } from "./feature_host_findbar_acceptance.ts";
 import { smokeLimits } from "./feature_host_manual_input.ts";
+
+Deno.test("UV-25 distinguishes lifecycle traffic from QA probes and delayed replies", () => {
+  const plan = findbarPlan(["--cycles=3"]);
+  const sample = (op: string) => ({
+    op,
+    requestBytes: ["Stop", "Health"].includes(op) ? 0 : 184,
+    responseBytes: 16,
+    ms: 1.25,
+  });
+  const rows = [
+    ...Array.from({ length: 6 }, () => sample("Start")),
+    ...Array.from({ length: 11 }, () => sample("Attach")),
+    ...Array.from({ length: 6 }, () => sample("Stop")),
+  ];
+  const summary = findbarIPCEvidence(plan, rows);
+  assertEquals(summary.Health, null);
+  assertEquals(summary.Attach?.count, 11);
+  assertEquals(summary.Stop?.requestBytes, 0);
+  assertEquals(summary.Start?.responseBytes, 96);
+  assertEquals(summary.Attach?.roundTripMs.p95, 1.25);
+  assertEquals(
+    findbarIPCEvidence(plan, [...rows, sample("Health")]).Health?.count,
+    1,
+  );
+  for (
+    const bad of [
+      rows.slice(1),
+      rows.slice(0, -1),
+      [...rows, sample("Attach")],
+      [...rows, sample("Other")],
+      [...rows, { ...sample("Health"), op: ["Health"] }],
+      [...rows, { ...sample("Health"), text: "unexpected" }],
+      rows.with(0, { ...sample("Start"), requestBytes: 0 }),
+      rows.with(1, { ...sample("Start"), responseBytes: 4097 }),
+      rows.with(2, { ...sample("Start"), ms: Number.NaN }),
+      rows.with(6, { ...sample("Attach"), ms: 2001 }),
+      rows.with(-1, { ...sample("Stop"), ms: 301 }),
+    ]
+  ) assertThrows(() => findbarIPCEvidence(plan, bad));
+});
 
 Deno.test("UV-25 keeps both original cycles and bounds opt-in repetition", () => {
   const original = {

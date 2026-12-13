@@ -68,6 +68,60 @@ function distribution(values: number[]) {
   };
 }
 
+// Trial limits for the pinned Findbar protocol. Sizes are measured by
+// re-cloning the values in Gecko. They exclude IPC framing and handles.
+export function findbarIPCEvidence(
+  plan: ReturnType<typeof findbarPlan>,
+  rows: unknown,
+) {
+  const n = plan.cycles.length;
+  const late = plan.cycles.filter((cycle) => cycle.lateReply).length;
+  const limits = { Start: 2000, Attach: 2000, Stop: 300, Health: 1500 };
+  assert(Array.isArray(rows) && rows.length <= 1024);
+  for (const row of rows) {
+    assertEquals(Object.keys(row).sort(), [
+      "ms",
+      "op",
+      "requestBytes",
+      "responseBytes",
+    ]);
+    assert(typeof row.op === "string" && Object.hasOwn(limits, row.op));
+    assert(
+      Number.isFinite(row.ms) && row.ms >= 0 &&
+        row.ms <= limits[row.op as keyof typeof limits],
+    );
+    for (const size of [row.requestBytes, row.responseBytes]) {
+      assert(Number.isSafeInteger(size) && size >= 0 && size <= 4096);
+    }
+    assert(row.responseBytes > 0);
+    assertEquals(
+      row.requestBytes > 0,
+      row.op === "Start" || row.op === "Attach",
+    );
+  }
+  const summarize = (op: keyof typeof limits, expected?: number) => {
+    const group = rows.filter((r) => r.op === op);
+    if (expected !== undefined) assertEquals(group.length, expected, op);
+    if (!group.length) return null;
+    return {
+      count: group.length,
+      requestBytes: group.reduce((sum, r) => sum + r.requestBytes, 0),
+      responseBytes: group.reduce((sum, r) => sum + r.responseBytes, 0),
+      roundTripMs: distribution(group.map((r) => r.ms)),
+    };
+  };
+  return {
+    provenance:
+      "Gecko structured clone payload sizes and sendQuery reply times, excluding QA probes",
+    Start: summarize("Start", 2 * n),
+    Stop: summarize("Stop", 2 * n),
+    // The primary window attaches twice, plus a second after rollback.
+    // Each delayed cycle also holds an old Attach and reattaches that window.
+    Attach: summarize("Attach", 3 * n + 2 * late),
+    Health: summarize("Health"),
+  };
+}
+
 export function findbarCycleEvidence(
   plan: ReturnType<typeof findbarPlan>,
   children: unknown,
@@ -141,6 +195,7 @@ const finish = arguments[arguments.length - 1];
 const checks = [];
 const children = [];
 const cycleMs = [];
+const ipcRows = [];
 const counts = [];
 const samples = [];
 // Smoke limits for this synthetic Linux test only, never release thresholds.
@@ -231,6 +286,58 @@ async function rejected(operation) {
   const before = g.selectedTab;
   const other = g.addTab("about:blank",{inBackground:true,
     triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});
+  let probeSend;
+  function probeHealth(actor) {
+    return (probeSend ?? actor.sendQuery).call(actor,"Health");
+  }
+  async function measureQueries(actor, run) {
+    // QA only. Capture the actual actor reply before updateWithLateReply
+    // holds it for delivery. Do not retain either argument or reply.
+    const proto = Object.getPrototypeOf(actor);
+    const original = Object.getOwnPropertyDescriptor(proto,"sendQuery");
+    const send = actor.sendQuery;
+    let pending = 0, failed = false;
+    function bytes(value) {
+      return value === undefined ? 0 : new win.StructuredCloneHolder("FeatureHost QA", null, value).dataSize;
+    }
+    function observe(op,...args) {
+      if (this.name !== "NRWindowPolicyProcess" ||
+          !/^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/.test(this.manager?.remoteType)) {
+        return send.call(this,op,...args);
+      }
+      if (!["Start","Attach","Stop","Health"].includes(op) || ipcRows.length + pending >= 1024) {
+        failed = true;
+        return send.call(this,op,...args);
+      }
+      let requestBytes;
+      try { requestBytes = bytes(args[0]); }
+      catch {
+        failed = true;
+        return send.call(this,op,...args);
+      }
+      const start = ChromeUtils.now();
+      const result = send.call(this,op,...args);
+      pending++;
+      result.then(reply => {
+        const ms = ChromeUtils.now()-start;
+        pending--;
+        try { ipcRows.push({op,ms,requestBytes,responseBytes:bytes(reply)}); }
+        catch { failed = true; }
+      }, () => { pending--; failed = true; });
+      return result;
+    }
+    Object.defineProperty(proto,"sendQuery",{configurable:true,writable:true,value:observe});
+    probeSend = send;
+    try {
+      await run();
+      await until(()=>!pending,"observed policy replies");
+      check(!failed && ipcRows.length>0,"bounded Findbar lifecycle queries settled");
+    } finally {
+      probeSend = undefined;
+      if (original) Object.defineProperty(proto,"sendQuery",original);
+      else delete proto.sendQuery;
+    }
+  }
   async function active(step,version) {
     const procs = dedicated();
     check(procs.length===1 && procs[0].canSend,step+" has exactly one live Findbar child");
@@ -247,7 +354,7 @@ async function rejected(operation) {
     const actor = proc.getExistingActor("NRWindowPolicyProcess");
     const state = host.diagnostics;
     const start = ChromeUtils.now();
-    const health = await actor.sendQuery("Health");
+    const health = await probeHealth(actor);
     child.healthMs = ChromeUtils.now()-start;
     child.memoryBytes = row.memory;
     check(health===version && status(find)==="active" &&
@@ -270,7 +377,7 @@ async function rejected(operation) {
   async function gone(child) {
     await until(async()=>!child.proc.canSend && !dedicated().some(p=>p.childID===child.childID) &&
       !await summary(child), child.step+" process exit");
-    check(await rejected(()=>child.actor.sendQuery("Health")),child.step+" retired actor rejects requests");
+    check(await rejected(()=>probeHealth(child.actor)),child.step+" retired actor rejects requests");
   }
   function committed(op, revision, result) {
     check(result.status==="succeeded" && host.diagnostics.stateRevision>revision,op+" committed");
@@ -301,7 +408,7 @@ async function rejected(operation) {
       resources(label+" after close",1);
       check(host.windowIdsForTests[0]===firstId && !host.windowIdForTests(second) &&
         host.diagnostics.stateRevision===revision && placement==="top" &&
-        await running.actor.sendQuery("Health")==="v1",label+" first window and generation unchanged");
+        await probeHealth(running.actor)==="v1",label+" first window and generation unchanged");
     } finally { stop(); }
   }
   // Delay delivery at the parent actor, after the real child has replied.
@@ -566,22 +673,24 @@ async function rejected(operation) {
     let target = await active("enable","v1");
     resources("enable",1);
     privateExcluded("enable");
-    for (const {suffix,lateReply} of cycles) {
-      const started = ChromeUtils.now();
-      if (lateReply) await updateWithLateReply(target);
-      else await change("update","v2");
-      await gone(target);
-      const updated = await active("update"+suffix,"v2");
-      resources("update"+suffix,1);
-      privateExcluded("update"+suffix);
-      if (!suffix) await menuRollback();
-      else await change("rollback");
-      await gone(updated);
-      target = await active("rollback"+suffix,"v1");
-      privateExcluded("rollback"+suffix);
-      await closeSecond("rollback"+suffix,target);
-      cycleMs.push(ChromeUtils.now()-started);
-    }
+    await measureQueries(target.actor, async () => {
+      for (const {suffix,lateReply} of cycles) {
+        const started = ChromeUtils.now();
+        if (lateReply) await updateWithLateReply(target);
+        else await change("update","v2");
+        await gone(target);
+        const updated = await active("update"+suffix,"v2");
+        resources("update"+suffix,1);
+        privateExcluded("update"+suffix);
+        if (!suffix) await menuRollback();
+        else await change("rollback");
+        await gone(updated);
+        target = await active("rollback"+suffix,"v1");
+        privateExcluded("rollback"+suffix);
+        await closeSecond("rollback"+suffix,target);
+        cycleMs.push(ChromeUtils.now()-started);
+      }
+    });
     pb.close();
     await until(()=>pb.closed,"private window close");
     check(!store.getBrowserState().includes(marker) && clean(),"private marker absent after closing private window");
@@ -650,7 +759,7 @@ async function rejected(operation) {
     release();
     releaseBack();
   }
-})().then(result=>finish({checks,children,cycleMs,counts,smokeLimits,samples,...result}),
+})().then(result=>finish({checks,children,cycleMs,ipcRows,counts,smokeLimits,samples,...result}),
           error=>finish({checks,children,cycleMs,counts,error:String(error)}));
 `;
 
@@ -815,7 +924,7 @@ user_pref("browser.tabs.warnOnClose",false);
           });
         };
         const [{ value }] = await Promise.all([request, confirm()]);
-        const { samples, ...result } = value;
+        const { samples, ipcRows, ...result } = value;
         if (manualInput) manualSamples = samples;
         if (manual && result.error) result.error = "manual QA check failed";
         const scenario: Record<string, unknown> = {
@@ -832,6 +941,7 @@ user_pref("browser.tabs.warnOnClose",false);
         trace.scenarios.push(scenario);
         assert(!value.error, value.error);
         if (boot === "exercise") {
+          scenario.ipc = findbarIPCEvidence(plan, ipcRows);
           scenario.synthetic = findbarCycleEvidence(
             plan,
             value.children,
