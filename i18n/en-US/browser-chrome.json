@@ -16,6 +16,9 @@
     "details": {
       "caption": "Current activity (excluded from copy). A dash means none or unavailable.",
       "durations": "Latest Core operation times this session (ms, excluded from copy)",
+      "scopes": "Current counts by feature (excluded from copy). A dash means unavailable.",
+      "childScopes": "Window scopes",
+      "pendingTasks": "Pending tasks",
       "opening": "Start",
       "shutdown": "Stop after failed disable",
       "failures": {

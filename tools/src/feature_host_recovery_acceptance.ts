@@ -255,6 +255,7 @@ async function until(predicate, label) {
     const historyList = get("history-list");
     const details = get("history-details");
     const durations = get("history-durations");
+    const scopes = get("history-scopes");
     if (probe) {
       const {copies, canaries, historyMarker} = probe;
       const dialog = get("preview");
@@ -270,6 +271,7 @@ async function until(predicate, label) {
         "local history is empty before explicit expansion");
       check(details && !details.textContent, "current details absent before explicit expansion");
       check(durations && !durations.textContent, "local times absent before explicit expansion");
+      check(scopes && !scopes.textContent, "scope counts absent before explicit expansion");
       disclosure.click();
       await until(() => history.open && historyList.textContent, "local history opened");
       const rows = JSON.parse(historyList.textContent);
@@ -291,6 +293,18 @@ async function until(predicate, label) {
         row.length === 6 && summary.features.some(f => row[0] === f.id) &&
         count(row[3], 2) && count(row[4], 2) && count(row[5], 128)),
         "current details have only known features and bounded counts");
+      const scopeText = scopes.textContent;
+      const live = recovery.localDetails().filter(row => "resources" in row);
+      const lines = scopeText.split("\\n").slice(1);
+      const ja = Services.locale.appLocaleAsBCP47.startsWith("ja");
+      const scopeLabel = ja ? "ウィンドウスコープ数" : "Window scopes";
+      const taskLabel = ja ? "未完了のタスク数" : "Pending tasks";
+      check(lines.length === current.length && live.length === current.length &&
+        live.every(({id,childScopes,pendingTasks}, i) =>
+          current[i][0] === id && [childScopes,pendingTasks].every(value =>
+            value === null || (Number.isInteger(value) && value >= 0 && value <= 128)) &&
+          lines[i] === [id, scopeLabel+" "+(childScopes ?? "—"), taskLabel+" "+(pendingTasks ?? "—")].join(" · ")),
+        "local scope counts match current hosts without identifiers for individual windows or tasks");
       check(Array.isArray(rows) && rows.every(row =>
         Object.keys(row).sort().join() === "id,results" && summary.features.some(f => row.id === f.id) &&
         Array.isArray(row.results) && row.results.length > 0 && row.results.length <= 8 &&
@@ -301,6 +315,7 @@ async function until(predicate, label) {
       if (allFailed) {
         check(rows.length === 0, "no invented history when all hosts failed startup");
         check(!current.length && !details.textContent, "no invented details for failed hosts");
+        check(!scopeText, "no invented scope counts after all six startup failures");
       } else {
         check(rows.some(row => row.id === "findbar-placement" &&
           row.results.some(result => result.version === "v1" && result.status === "succeeded")),
@@ -309,6 +324,8 @@ async function until(predicate, label) {
         check(findbar && findbar[1] === (Services.locale.appLocaleAsBCP47.startsWith("ja") ? "検証済み" : "Verified") &&
           findbar.slice(2,5).every(v => v === "—") && findbar[5] !== "—",
           "verified Findbar has managed resource data and no pending operation or recovery episode");
+        check(live.some(row => row.id === "findbar-placement" && row.childScopes === 2 && row.pendingTasks === 0),
+          "Findbar counts both normal windows, excludes the private window and displays zero pending tasks");
       }
       check(canaries.every(value => !dialog.textContent.includes(value) && !text.includes(value)) &&
         !dialog.textContent.includes("data:text/html") && !dialog.textContent.includes(profile) &&
@@ -319,6 +336,7 @@ async function until(predicate, label) {
       historyList.textContent += historyMarker;
       details.textContent += historyMarker;
       durations.textContent += historyMarker;
+      scopes.textContent += historyMarker;
       report.textContent = text + " ";
       copy.click();
       check(copies.length === 0, "changed preview cannot be copied");
@@ -331,10 +349,12 @@ async function until(predicate, label) {
       await until(() => !history.open && !historyList.textContent, "collapsed history cleared");
       check(!details.textContent, "collapsed current details cleared");
       check(!durations.textContent, "collapsed local times cleared");
+      check(!scopes.textContent, "collapsed scope counts cleared");
       disclosure.click();
       await until(() => history.open && historyList.textContent, "reopened local history");
       check(!historyList.textContent.includes(historyMarker), "reopening creates a fresh local history");
       check(durations.textContent === times, "reopening restores only measured times");
+      check(scopes.textContent === scopeText, "reopening restores only actual scope counts");
       check(!details.textContent.includes(historyMarker) &&
         details.querySelectorAll("tbody tr").length === current.length, "reopening refreshes the current details");
     }
@@ -346,6 +366,7 @@ async function until(predicate, label) {
       check(!historyList.textContent && !get("history-list"), "closing preview discards open local history");
       check(!details.textContent && !get("history-details"), "closing preview discards open details");
       check(!durations.textContent && !get("history-durations"), "closing preview discards local times");
+      check(!scopes.textContent && !get("history-scopes"), "closing preview discards scope counts");
       check(probe.copies.length === 1, "detached button cannot export a discarded snapshot");
     }
   }

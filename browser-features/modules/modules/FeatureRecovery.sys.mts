@@ -45,7 +45,11 @@ interface ManagedHost {
     readonly lastOutcome?: RecordedOutcome | null;
     readonly blockedReason?: string | null;
   };
-  readonly runningScopeDiagnosticsForTests?: { readonly resources: number };
+  readonly runningScopeDiagnosticsForTests?: {
+    readonly resources: number;
+    readonly childScopes?: number;
+    readonly pendingTasks?: number;
+  };
   readonly lastActivationFailureForTests?: string | null;
   windowPolicyTrial?(window: Window): {
     readonly version: string;
@@ -251,20 +255,36 @@ function hostDetails(id: string, host: ManagedHost) {
   } catch {
     // The rest of the local report is still useful.
   }
-  let resources: number | null = null;
+  let scope: ManagedHost["runningScopeDiagnosticsForTests"];
+  try {
+    scope = host.runningScopeDiagnosticsForTests;
+  } catch {
+    // Keep the journal details available without a live scope.
+  }
+  function count(field: "resources" | "childScopes" | "pendingTasks") {
+    try {
+      // M0ModuleHost's per-generation limits. Cumulative task counts
+      // describe earlier work and are not a substitute for pending tasks.
+      return boundedCount(scope?.[field], 128);
+    } catch {
+      return null;
+    }
+  }
+  let activity;
+  try {
+    if (trialRuntime()) {
+      activity = {
+        childScopes: count("childScopes"),
+        pendingTasks: count("pendingTasks"),
+      };
+    }
+  } catch {
+    // The trial gate is unavailable.
+  }
   let selectedHealth: "verified" | "unverified" | null = null;
   let operation: typeof OPERATIONS[number] | null = null;
   let attempts: number | null = null;
   let preflightRejections: number | null = null;
-  try {
-    // M0ModuleHost's dev/test limit for a generation.
-    resources = boundedCount(
-      host.runningScopeDiagnosticsForTests?.resources,
-      128,
-    );
-  } catch {
-    // Keep the journal details available.
-  }
   try {
     const record = host.diagnostics;
     const health = record.selectedHealth;
@@ -303,7 +323,8 @@ function hostDetails(id: string, host: ManagedHost) {
     operation,
     attempts,
     preflightRejections,
-    resources,
+    resources: count("resources"),
+    ...activity,
     ...(activationFailure && { activationFailure }),
   };
 }

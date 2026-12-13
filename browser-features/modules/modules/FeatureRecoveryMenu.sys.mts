@@ -82,6 +82,7 @@ function showLocalDetails(
   table: Element,
   durations: Element,
   failures: Element,
+  scopes: Element,
   labels: typeof en.featureRecovery.details,
 ) {
   const details = featureRecovery.localDetails();
@@ -100,6 +101,17 @@ function showLocalDetails(
   }
   const rows = details.filter((row) => "resources" in row);
   if (!rows.length) return;
+  const counts = rows.flatMap(({ id, childScopes, pendingTasks }) => {
+    if (childScopes === undefined || pendingTasks === undefined) return [];
+    return [[
+      id,
+      labels.childScopes + " " + (childScopes ?? "—"),
+      labels.pendingTasks + " " + (pendingTasks ?? "—"),
+    ].join(" · ")];
+  });
+  if (counts.length) {
+    scopes.textContent = [labels.scopes, ...counts].join("\n");
+  }
   const causes = rows.flatMap(({ id, activationFailure }) =>
     activationFailure ? [id + " · " + labels.failures[activationFailure]] : []
   );
@@ -188,23 +200,30 @@ function previewDiagnostics(
   const failures = doc.createElementNS(html, "div");
   failures.id = MENU_ID + "-history-failures";
   failures.style.whiteSpace = "pre-line";
+  const scopes = doc.createElementNS(html, "div");
+  scopes.id = MENU_ID + "-history-scopes";
+  scopes.style.whiteSpace = "pre-line";
   const list = doc.createElementNS(html, "pre");
   list.id = MENU_ID + "-history-list";
   list.tabIndex = 0;
   list.style.cssText =
     "max-height: 20vh; overflow: auto; white-space: pre-wrap";
-  history.append(summary, details, failures, durations, list);
-  history.addEventListener("toggle", () => {
+  history.append(summary, details, failures, scopes, durations, list);
+  function clearHistory() {
     list.textContent = "";
     details.replaceChildren();
     durations.textContent = "";
     failures.textContent = "";
+    scopes.textContent = "";
+  }
+  history.addEventListener("toggle", () => {
+    clearHistory();
     if (
       !history.open || !dialog.open || !dialog.isConnected ||
       win.document !== doc || !normalWindow(win)
     ) return;
     list.textContent = JSON.stringify(featureRecovery.localHistory(), null, 2);
-    showLocalDetails(details, durations, failures, strings.details);
+    showLocalDetails(details, durations, failures, scopes, strings.details);
   });
   const copy = doc.createElementNS(html, "button");
   copy.id = MENU_ID + "-copy";
@@ -232,10 +251,7 @@ function previewDiagnostics(
   function discard() {
     snapshot = "";
     report.textContent = "";
-    list.textContent = "";
-    details.replaceChildren();
-    durations.textContent = "";
-    failures.textContent = "";
+    clearHistory();
     dialog.remove();
     win.removeEventListener("unload", discard);
   }

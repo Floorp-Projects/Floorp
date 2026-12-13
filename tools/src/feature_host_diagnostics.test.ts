@@ -473,6 +473,95 @@ Deno.test("local details drop unknown hosts, arbitrary values and invalid counts
     assertEquals(recovery.localDetails(), empty);
   }));
 
+Deno.test("scope and pending task counts are fresh, bounded and local to the expanded trial view", async () => {
+  const runtime = { build: "test", mode: "dev", now: () => 1 };
+  await withRecovery(
+    async (recovery) => {
+      let reads = 0;
+      let scope: unknown = {
+        resources: 0,
+        childScopes: 128,
+        pendingTasks: 0,
+        tasks: 123456,
+        windowId: privateData,
+        toJSON: () => privateData,
+      };
+      const host = {
+        recoveryStatus: "active",
+        diagnostics: { stateRevision: 3 },
+        get runningScopeDiagnosticsForTests() {
+          reads++;
+          return scope;
+        },
+      };
+      recovery.start(findbar, () => Promise.resolve(host));
+      recovery.start(privateData, () => Promise.resolve(host));
+      await Promise.resolve();
+      const report = recovery.diagnostics();
+      const history = recovery.localHistory();
+      assertEquals(reads, 0);
+      const first = recovery.localDetails();
+      assertEquals(reads, 1);
+      const base = {
+        id: findbar,
+        selectedHealth: null,
+        operation: null,
+        attempts: null,
+        preflightRejections: null,
+        resources: 0,
+        durationMs: { opening: 0 },
+      };
+      assertEquals(first, [{ ...base, childScopes: 128, pendingTasks: 0 }]);
+      scope = { resources: 0, childScopes: 0, pendingTasks: 128 };
+      assertEquals(recovery.localDetails(), [
+        { ...base, childScopes: 0, pendingTasks: 128 },
+      ]);
+      assertEquals(first[0].childScopes, 128);
+      assertEquals(first[0].pendingTasks, 0);
+      for (
+        const value of [
+          undefined,
+          privateData,
+          "1",
+          -1,
+          0.5,
+          NaN,
+          Infinity,
+          129,
+        ]
+      ) {
+        scope = { resources: 0, childScopes: value, pendingTasks: value };
+        assertEquals(recovery.localDetails(), [
+          { ...base, childScopes: null, pendingTasks: null },
+        ]);
+      }
+      scope = {
+        resources: 0,
+        get childScopes(): never {
+          throw new Error(privateData);
+        },
+        pendingTasks: 2,
+      };
+      assertEquals(recovery.localDetails(), [
+        { ...base, childScopes: null, pendingTasks: 2 },
+      ]);
+      scope = undefined;
+      assertEquals(recovery.localDetails(), [
+        { ...base, resources: null, childScopes: null, pendingTasks: null },
+      ]);
+      const before = reads;
+      assertEquals(recovery.localHistory(), history);
+      assertEquals(recovery.diagnostics(), report);
+      assertEquals(reads, before);
+      runtime.mode = "production";
+      scope = { resources: 0, childScopes: 3, pendingTasks: 3 };
+      assertEquals(recovery.localDetails(), [base]);
+    },
+    undefined,
+    runtime,
+  );
+});
+
 Deno.test("Core measures managed opening and disable separately without adding history or export fields", async () => {
   let time = 23145678;
   await withRecovery(
