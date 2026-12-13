@@ -1,0 +1,164 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+
+# Floorp Agentic QA runbook
+
+The gate is **off by default**. Use a trial to verify the adapters, then
+shadow an actual PR or release. A passing trial never authorizes a merge or
+publication. Keep the Firefox product cohort, native Runtime checks,
+browser integration, signing, bundle validation and release approvals enabled.
+
+## Working on a feature
+
+1. Read the [author Skill](../../.agents/skills/floorp-qa-create/SKILL.md).
+   Start with the affected user journey and its failure modes. Review callers,
+   shared state, persistence, recovery, profile upgrades and ordinary browsing.
+2. Add a mandatory case for a new feature. Use the
+   [sidebar example](../../browser-features/chrome/common/panel-sidebar/_qa/cases.yaml)
+   or [common matrix](../../_qa/cases.yaml). Keep `area.id` stable across
+   files. Record every omitted target and reason. Reproduce reported defects
+   with the affected case and add a deterministic regression test where feasible.
+3. Stage new matrix files. Run the following commands from the root using Python
+   3.12. The validation CLI reads tracked files, including staged additions.
+
+```sh
+python3 -m pip install --only-binary=:all: PyYAML==6.0.3
+python3 -B tools/agentic_qa/cases.py
+python3 -B -m unittest discover -s tools/agentic_qa -v
+deno task test:host
+deno task test:smoke
+```
+
+The schema in [cases.py](cases.py) uses the area/items convention of
+[#3213](https://github.com/Floorp-Projects/Floorp/pull/3213). It adds explicit
+targets, modes, fixture, requirements and a closed action vocabulary. The
+protected controller checks tracked spec references and common coverage.
+Changes inside an existing feature need semantic review, including new user
+behavior not detectable from an entry point. Only complete, simple prose
+patches outside referenced specs qualify for exemption. The exemption
+artifact records why. An ambiguous change goes to QA.
+
+## Flows and trust boundaries
+
+| Stage | Evidence and decision |
+| --- | --- |
+| PR build | [PR QA candidate](../../.github/workflows/pr_qa_candidate.yml) reuses unsigned packaging on the exact head and checks locked public Runtime bytes. The existing Firefox cohort builds a different revision and remains independent. |
+| PR audit | The independent [Custom Reviewer](../../.agents/skills/floorp-qa-audit/SKILL.md) checks the latest PR and its matrices. Require the newest dedicated status from the configured integration on the same PR and SHA. No generic review fallback. |
+| PR intake | [Protected workflow](../../.github/workflows/agentic_qa_pr.yml) checks GitHub association, workflow revision, run, attempt, head, current base and installer metadata. For a missing fork association, require GitHub's PR merge ref, exact merge parents and live fork identity. Ambiguity blocks. |
+| Stable | Revalidate the production v2 bundle after all five native verifications. Match original installer IDs, bytes and identities. Compare with the previous published Stable. Separate Devin sessions add differential cases and audit the complete set. Alpha and validation-only runs are excluded. |
+| Execution | The [Ubuntu controller](../../.github/workflows/agentic_qa.yml) fixes all applicable cases, including the common minimum. ACP orders the batch and may add one exploratory sequence of up to four already authorized operations. Each [product runner](../../.github/workflows/agentic_qa_product.yml) checks plan and ZIP digests before launch. The [execution Skill](../../.agents/skills/floorp-qa-run/SKILL.md) cannot change expectations or issue arbitrary operations. |
+| Decision | CI reconstructs mandatory coverage and operation sequences, checks screenshots, shutdown and identity, then sends verified structured observations to ACP for cross-platform findings. Findings stop promotion. CI rechecks GitHub provenance, latest status and head. The enforcing PR status additionally requires independent evidence review. Only the separate status writer gets statuses write access. |
+
+The draft [#3278](https://github.com/Floorp-Projects/Floorp/pull/3278)
+preflight supplied the metadata and ZIP checks. The protected checkout at
+`4a242617` did not contain that draft or the old Skills.
+[#3274](https://github.com/Floorp-Projects/Floorp/pull/3274) removed the old
+FDH and QA workflows. This change retains that decision and reuses the
+app-shim Marionette host, QA3 session decoder and release verifier.
+The [runner probe](https://github.com/Ryosuke-Asano/floorp-actions-qa-probe)
+established ACP feasibility. Immutable artifact batches avoid polling mutable
+commit statuses for individual keystrokes, limit cost and keep credentials
+off the product machines. Interaction uses WebDriver and chrome commands.
+The upgrade test opens a synthetic previous-version profile with the candidate.
+It does not establish MAR delivery, DEB, PPA or Portable coverage.
+
+## Trial, shadow, enforcement
+
+1. On a same-repository PR targeting main, include `[QA trial]` in its title
+   when opening or add the marker to an existing PR. A head update reruns the
+   trial while the marker is present. Inspect the `pr-trial` artifacts for
+   Linux x64, Windows x64 and macOS arm64, and `release-trial` for those plus
+   Linux arm64 and macOS Intel. Release trials deliberately use published
+   v12.21.4 and v12.21.5. To move that baseline, review both pinned tags.
+   Trial code runs unprivileged on the PR and has no audit credentials.
+2. Before shadowing, protect main and restrict the GitHub Environment
+   `agentic-qa-controller` to the selected branch `main`. Store
+   `WINDSURF_API_KEY` only there. Use a dedicated service user with
+   [Devin CLI access](https://docs.devin.ai/cli/enterprise/devin-auth).
+   Check spend limits and the pinned CLI archive and binary hashes in
+   [devin.py](devin.py). Verify ACP v1 selects `swe-2-flash-medium`.
+   To rotate, provision a replacement, update the environment secret,
+   verify a new shadow session, then revoke the previous key. On suspected
+   exposure revoke immediately, stop shadow runs and inspect access history.
+3. Configure [Devin Review](https://docs.devin.ai/work-with-devin/devin-review#custom-reviewers)
+   to sync the audit Skill from main. Enable account Post CI check and a
+   Custom Reviewer named QA on every push to main-bound PRs. Choose Separate
+   check and **There are no open findings**. Prove that an omitted new case,
+   insufficient interaction coverage and an unobservable expectation each
+   block. Correct the cases and require a new review on the new head.
+   Inspect the actual commit statuses, provider ID, integration login, PR
+   URL and reopening behavior. Set repository variable
+   `AGENTIC_QA_REVIEWER_ID` only after confirming this contract. A checks-only
+   provider or different contract needs an adapter and tests before use.
+4. Set `AGENTIC_QA_MAINTAINERS` to comma-separated numeric GitHub user IDs.
+   Set repository variables `AGENTIC_QA_PR` and `AGENTIC_QA_STABLE`
+   independently to `shadow` when ready. Leave unset or `off` to disable.
+   Shadow posts `Floorp / Agentic QA (shadow)` and preserves the existing
+   release approval flow even on QA failure. A signed shadow run must be
+   arranged as part of an authorized release. Do not dispatch a production
+   release to test this change.
+5. The unsigned PR process shares an account with its local recorder. Hashes
+   establish byte consistency and provenance, but cannot establish that the
+   process reported reality. Before enforcement, create a separate main-only
+   Environment `agentic-qa-pr-evidence` with required maintainers, no
+   self-review and no credentials. Independently verify the exact packages
+   and evidence, reproducing the critical observations away from the PR
+   runner. If confirmed, approve the deployment with only the 64-character
+   fingerprint from the verification job summary in the approval comment.
+   CI checks the actor and approval against that plan and its artifact IDs
+   and digests, then rechecks the current head and review. Reject or leave
+   blocked if independent verification is unavailable.
+6. Only after a permissions review and positive and negative live runs on
+   all targets, obtain maintainer approval for `enforce`. For PRs verify the
+   enforcing status on an actual head before adding `Floorp / Agentic QA`
+   and the dedicated `Devin Review / QA` status to Rulesets with the correct
+   providers and scope. Exemptions must never require a missing reviewer
+   status. Keep existing required checks. For Stable, `enforce` additionally
+   requires an explicit pass for the exact assembled bundle before the
+   existing installer and updater approval environments.
+
+## Evidence, failures and recovery
+
+- Keep the run URL, source SHA, build run and attempt, artifact IDs, hashes,
+  actual version, BuildID and BuildID2. Inspect `qa-plan-*`, `qa-results-*`
+  and `qa-verdict-*`. Missing, stale, duplicate, altered, blocked, cancelled
+  or unconfirmed required rows cannot pass. Never combine attempts.
+- Retention is seven days. Use only synthetic data. Do not archive profiles,
+  raw browser exceptions, service credentials or signed URLs. Preserve
+  redacted evidence for release records before expiry. Record failures by
+  case, affected user action, expected and actual behavior and reproduction
+  rate. Promote reproducible exploratory defects to a required local case.
+  Optional uncertainty is reported separately. A product failure always stops.
+- For a planned manual case or a prelaunch display outage only, repeat the
+  case on the exact package and architecture. An allowlisted maintainer
+  posts an unedited **commit comment on the target SHA** with first line
+  `floorp-qa-v1` and the following JSON on the next line. Use the per-case
+  binding in the plan job summary. Record the actual observation (12–2048
+  characters) and a small, redacted, base64 PNG at least 64 by 64. Commit
+  comments are public. If safe evidence cannot fit, keep the case blocked.
+  Never substitute a manual result for a failure or partial observation.
+
+```json
+{"binding":"<case binding>","status":"pass","observed":"<measured result>","screenshot":"<base64 PNG>"}
+```
+
+- The verifier waits up to ten minutes for manual proof. Use exactly one
+  confirmation per binding. An ambiguous comment list blocks. There are no
+  automatic product retries. For a transient failure keep the failed record,
+  diagnose it, then rerun the whole candidate and QA sequence. Partial reruns
+  can refer to obsolete artifacts. A regression requires a fix, fresh audit,
+  new build and new evidence. Never re-sign or publish to recover a QA job.
+- Budgets are three concurrent builds of at most 90 minutes each, three
+  concurrent product jobs of 25 minutes each, and two controller jobs of
+  22 minutes each. ACP uses at most two isolated turns for a PR and four
+  for Stable, 135 seconds per turn, 256 KiB input and 2 MiB response stream.
+  At most 48 planned cases and one optional exploration are dispatched per
+  target. The Stable author may add twelve cases. Large or truncated diffs
+  need explicit review. The comparison stops at GitHub's 300-file boundary.
+- Record actual billed runner minutes by OS from Actions and service-user
+  ACUs from Devin Costs. Track retries, confirmed defects, false alarms and
+  missed regressions by head and case. Unknown charges remain unknown.
+  Stop expansion if observations disagree with reproduction or the budget
+  is exceeded. For rollback, pause merges and publication, restore previous
+  Rulesets with approval, set the affected variable to `off`, and keep
+  release approvals and deterministic checks intact. Removing a gate does
+  not convert a previous failure to a pass.

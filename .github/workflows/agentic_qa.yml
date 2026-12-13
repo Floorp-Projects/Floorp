@@ -10,6 +10,14 @@ on:
       bundle:
         type: string
     outputs:
+      pr:
+        value: ${{ jobs.plan.outputs.pr }}
+      plan_id:
+        value: ${{ jobs.plan.outputs.plan_id }}
+      plan_sha:
+        value: ${{ jobs.plan.outputs.plan_sha }}
+      fingerprint:
+        value: ${{ jobs.gate.outputs.fingerprint }}
       verdict:
         value: ${{ jobs.gate.outputs.verdict || jobs.plan.outputs.exempt }}
 
@@ -24,6 +32,7 @@ jobs:
     environment: agentic-qa-controller
     outputs:
       mode: ${{ steps.intake.outputs.mode }}
+      pr: ${{ steps.intake.outputs.pr }}
       exempt: ${{ steps.intake.outputs.mode == 'exempt' && 'exempt' || '' }}
       plan_id: ${{ steps.upload.outputs.artifact-id }}
       plan_sha: ${{ steps.controller.outputs.plan_sha }}
@@ -79,9 +88,13 @@ jobs:
     name: Verify every required observation
     needs: [plan, execute]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 22
+    environment: agentic-qa-controller
+    env:
+      QA_PLAN_SHA: ${{ needs.plan.outputs.plan_sha }}
     outputs:
       verdict: ${{ steps.final.outputs.verdict }}
+      fingerprint: ${{ steps.final.outputs.fingerprint }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -93,12 +106,20 @@ jobs:
           artifact-ids: ${{ needs.plan.outputs.plan_id }}
           merge-multiple: true
           path: _dist/agentic-qa/report
+      - name: Verify result matrix and evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QA_MAINTAINERS: ${{ vars.AGENTIC_QA_MAINTAINERS }}
+        run: python3 -B tools/agentic_qa/controller.py collect
+      - run: python3 -B tools/agentic_qa/devin.py install
+      - name: Inspect verified observations
+        env:
+          WINDSURF_API_KEY: ${{ secrets.WINDSURF_API_KEY }}
+        run: python3 -B tools/agentic_qa/controller.py observe
       - id: final
         env:
-          QA_PLAN_SHA: ${{ needs.plan.outputs.plan_sha }}
           GH_TOKEN: ${{ github.token }}
           AGENTIC_QA_REVIEWER_ID: ${{ vars.AGENTIC_QA_REVIEWER_ID }}
-          QA_MAINTAINERS: ${{ vars.AGENTIC_QA_MAINTAINERS }}
         run: python3 -B tools/agentic_qa/controller.py final
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

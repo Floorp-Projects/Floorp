@@ -4,6 +4,15 @@ name: PR QA candidate
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, edited]
+
+# Editing the PR body must neither restart a build nor supersede its status.
+run-name: >-
+  ${{ github.event.action == 'edited' &&
+      (!github.event.changes.title || contains(github.event.changes.title.from, '[QA trial]') ||
+       !contains(github.event.pull_request.title, '[QA trial]') ||
+       github.event.pull_request.head.repo.full_name != github.repository) &&
+      'Metadata only' || format('QA candidate for PR {0}', github.event.pull_request.number) }}
 
 # The product build can run arbitrary PR code. Never inherit secrets here.
 permissions:
@@ -11,15 +20,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: pr-qa-candidate-${{ github.event.pull_request.number }}
+  group: pr-qa-candidate-${{ github.event.action == 'edited' && github.run_id || github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   package:
     if: >-
       github.repository == 'Floorp-Projects/Floorp' &&
-      (vars.AGENTIC_QA_PR == 'shadow' || vars.AGENTIC_QA_PR == 'enforce' ||
-       (github.event.pull_request.head.repo.full_name == github.repository &&
+      ((github.event.action != 'edited' && (vars.AGENTIC_QA_PR == 'shadow' || vars.AGENTIC_QA_PR == 'enforce')) ||
+       ((github.event.action != 'edited' || (github.event.changes.title && !contains(github.event.changes.title.from, '[QA trial]'))) &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
         contains(github.event.pull_request.title, '[QA trial]')))
     strategy:
       fail-fast: false
@@ -35,6 +45,7 @@ jobs:
   # Trial output is never accepted as audited QA, even if every check passed.
   release-trial:
     if: >-
+      (github.event.action != 'edited' || (github.event.changes.title && !contains(github.event.changes.title.from, '[QA trial]'))) &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       contains(github.event.pull_request.title, '[QA trial]')
     uses: ./.github/workflows/agentic_qa_product.yml
@@ -50,6 +61,7 @@ jobs:
   pr-trial:
     needs: package
     if: >-
+      (github.event.action != 'edited' || (github.event.changes.title && !contains(github.event.changes.title.from, '[QA trial]'))) &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       contains(github.event.pull_request.title, '[QA trial]')
     uses: ./.github/workflows/agentic_qa_product.yml
@@ -62,6 +74,11 @@ jobs:
 
   contracts:
     name: QA contract tests
+    if: >-
+      github.event.action != 'edited' ||
+      (github.event.changes.title && !contains(github.event.changes.title.from, '[QA trial]') &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       contains(github.event.pull_request.title, '[QA trial]'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

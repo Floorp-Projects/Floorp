@@ -64,7 +64,7 @@ class Candidates(unittest.TestCase):
                     "size": len(raw), "content": base64.b64encode(raw).decode()}
         return {"actions/runs/42": self.run, "pulls/9": self.pr,
                 "actions/runs/42/artifacts?per_page=100": self.page,
-                f"git/commits/{MERGE}": {"parents": self.parents}}[endpoint]
+                f"git/commits/{MERGE}": {"sha": MERGE, "parents": self.parents}}[endpoint]
 
     def test_uses_exact_pr_head_and_public_runtime_identity(self):
         selected = build.resolve(9, 42)
@@ -87,6 +87,37 @@ class Candidates(unittest.TestCase):
         self.reject(associated["head"], {"sha": MERGE, "repo": {"id": 3}, "ref": "other"})
         self.reject(associated["base"], {"ref": "release", "repo": {"id": 3}})
 
+    def test_fork_without_links_requires_github_merge_of_current_base_and_head(self):
+        self.assertEqual(build.associated_pr(self.run), 9)
+        self.pr["base"]["sha"] = self.parents[0]["sha"]
+        self.run["pull_requests"] = []
+        package, = self.run["referenced_workflows"]
+        package["ref"] = "refs/pull/9/merge"
+        self.assertEqual(build.associated_pr(self.run), 9)
+        self.assertEqual(build.resolve(9, 42)["windows-x64"]["head"], HEAD)
+        for obj, key, value in (
+            (self.run, "head_repository", {"id": 1}),
+            (self.run, "head_repository", {"id": 3}),
+            (self.run, "head_branch", "different"),
+            (self.run, "head_sha", MERGE),
+            (self.run, "event", "push"),
+            (self.run, "path", build.PACKAGE),
+            (self.run, "pull_requests", None),
+            (package, "ref", "refs/pull/9/head"),
+            (package, "ref", "refs/pull/09/merge"),
+            (package, "ref", "refs/pull/99/merge"),
+            (package, "sha", HEAD),
+            (self.parents[0], "sha", MERGE),
+            (self.parents[1], "sha", MERGE),
+            (self.pr["base"], "sha", "d" * 40),
+            (self.pr["head"], "sha", "d" * 40),
+        ):
+            with self.subTest(key=key, value=value), patch.dict(obj, {key: value}):
+                with self.assertRaises(ValueError):
+                    build.associated_pr(self.run)
+                with self.assertRaises(ValueError):
+                    build.resolve(9, 42)
+
     def test_rejects_changed_head_closed_or_retargeted_pr(self):
         self.reject(self.pr, {"state": "closed", "number": 10})
         self.reject(self.pr["head"], {"sha": MERGE, "repo": None, "ref": "other"})
@@ -104,6 +135,20 @@ class Candidates(unittest.TestCase):
         self.reject(self.run["referenced_workflows"][0], {"path": "other", "sha": "bad"})
         self.reject(self.parents[1], {"sha": MERGE})
         self.reject(self.sources, dict.fromkeys(self.sources, b"changed"))
+
+    def test_trial_workflow_checked_on_head_and_merge_in_either_order(self):
+        packaging, = self.run["referenced_workflows"]
+        trial = {"path": f"{build.REPOSITORY}/{build.PRODUCT}@{MERGE}", "sha": MERGE}
+        product = {f"contents/{build.PRODUCT}?ref={ref}": (build.ROOT / build.PRODUCT).read_bytes()
+                   for ref in (HEAD, MERGE)}
+        self.sources.update(product)
+        for refs in ([packaging, trial], [trial, packaging]):
+            self.run["referenced_workflows"] = refs
+            build.resolve(9, 42)
+            self.reject(self.sources, dict.fromkeys(product, b"changed"))
+            self.reject(trial, {"sha": HEAD, "path": "unrelated"})
+        for refs in ([trial], [packaging, packaging], [packaging, trial, trial]):
+            self.reject(self.run, {"referenced_workflows": refs})
 
     def test_rejects_missing_duplicate_and_previous_attempt_artifacts(self):
         self.reject(self.page, {"total_count": 4})
@@ -129,7 +174,9 @@ class Candidates(unittest.TestCase):
 class Workflow(unittest.TestCase):
     def test_unprivileged_pr_head_only(self):
         workflow = yaml.load((build.ROOT / build.WORKFLOW).read_bytes(), Loader=yaml.BaseLoader)
-        self.assertEqual(workflow["on"], {"pull_request": {"branches": ["main"]}})
+        self.assertEqual(workflow["on"], {"pull_request": {
+            "branches": ["main"], "types": ["opened", "synchronize", "reopened", "edited"],
+        }})
         self.assertEqual(workflow["permissions"], {"contents": "read", "actions": "read"})
         package = workflow["jobs"]["package"]
         self.assertNotIn("secrets", package)

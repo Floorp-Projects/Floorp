@@ -59,6 +59,12 @@ jobs:
           else
             python -B tools/agentic_qa/product.py run
           fi
+      - name: Check existing LaunchServices ownership tests on macOS
+        if: inputs.kind == 'release-trial' && runner.os == 'macOS'
+        run: python -B tools/app-shim/test_runtime_launch_test.py
+      - name: Check existing Windows process tests on Windows
+        if: inputs.kind == 'release-trial' && runner.os == 'Windows'
+        run: python -B tools/app-shim/test_runtime_windows_test.py
       - name: Keep first-run evidence even on failure
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -1,0 +1,272 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Synthetic GitHub and ACP exchanges around the real controller and evidence checks."""
+
+import base64
+from contextlib import chdir
+from copy import deepcopy
+import hashlib
+import json
+import os
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import controller as ci
+from contract import batch, binding, check_plan, digest, read_json, record
+from pr_build import ROOT
+from test_cases import PATHS, TRACKED
+from test_contract import HEAD, RUN, ATTEMPT, TARGET, screenshot, simulated_case
+import test_pr_build
+from test_scope import PROSE
+import test_stable
+
+
+MAIN = "c" * 40
+FILES = {i["source"]: (ROOT / i["source"]).read_text(encoding="utf-8") for i in TRACKED.values()}
+
+
+class Controller(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(chdir(ROOT))
+        self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(ci, "WORK", self.work))
+        self.enterContext(patch.object(ci, "ARTIFACT", self.work / "report"))
+        ci.ARTIFACT.mkdir()
+        self.enterContext(patch.dict(os.environ, AGENTIC_QA_REVIEWER_ID="123",
+                                     QA_MAINTAINERS="42", GITHUB_OUTPUT=str(self.work / "outputs")))
+        self.ask = self.enterContext(patch("devin.ask"))
+        self.sleep = self.enterContext(patch("controller.time.sleep"))
+        self.github = self.enterContext(patch("controller.github_api", side_effect=self.get))
+        self.review = self.enterContext(patch("devin.github_api", side_effect=self.get))
+        self.changes = [dict(PROSE, filename="browser-features/chrome/common/panel-sidebar/index.ts")]
+        self.comments = []
+        self.status = dict(id=111, context="Devin Review / QA", state="success",
+                           creator={"id": 123, "login": "devin-ai-integration[bot]"},
+                           url=f"https://api.github.com/repos/Floorp-Projects/Floorp/statuses/{HEAD}",
+                           target_url="https://app.devin.ai/review/floorp-projects/floorp/pull/9")
+
+        # Reuse the GitHub responses of the respective provenance tests. Keep
+        # the fake production Deno command isolated from real local git reads.
+        self.pr = test_pr_build.Candidates()
+        self.addCleanup(self.pr.doCleanups)
+        self.pr.setUp()
+        self.pr.pr["changed_files"] = 1
+        self.pr.pr["base"]["sha"] = MAIN
+        self.enterContext(patch("stable.subprocess", SimpleNamespace(check_output=None)))
+        self.release = test_stable.Stable()
+        self.addCleanup(self.release.doCleanups)
+        self.release.setUp()
+
+    def get(self, endpoint):
+        if endpoint == f"git/trees/{HEAD}?recursive=1":
+            nodes = [dict(path=p, mode="100644", type="blob") for p in PATHS]
+            nodes.extend(dict(path=p, mode="100644", type="blob", size=len(raw.encode()), sha=digest(p))
+                         for p, raw in FILES.items())
+            return {"tree": nodes, "truncated": False}
+        if endpoint.startswith("git/blobs/"):
+            sha = endpoint.split("/")[-1]
+            raw, = [text.encode() for p, text in FILES.items() if digest(p) == sha]
+            return {"sha": sha, "content": base64.b64encode(raw).decode()}
+        if endpoint == "pulls/9/files?per_page=100&page=1":
+            return self.changes
+        if endpoint == f"commits/{HEAD}/statuses?per_page=100":
+            return [self.status] if self.status else []
+        if endpoint == f"commits/{HEAD}/comments?per_page=100":
+            return self.comments
+        if endpoint == f"compare/{'b' * 40}...{HEAD}?per_page=1":
+            return dict(files=self.changes, status="ahead", base_commit={"sha": "b" * 40})
+        return self.pr.get(endpoint)
+
+    def pr_input(self):
+        return ci.prepare(RUN, ATTEMPT, MAIN, 42, None)
+
+    def pr_plan(self):
+        context = self.pr_input()
+        order = [item["key"] for item in reversed(context["context"]["cases"])]
+        self.ask.return_value = "operator", dict(order=order, explore=["startup", "tabs"])
+        plan = ci.instructions(context)
+        self.assertIn("floorp-qa-run", self.ask.call_args.args[0])
+        self.assertEqual([i["key"] for i in batch(plan, TARGET)], [*order, "explore.interaction"])
+        check_plan(plan, digest(plan), RUN, ATTEMPT)
+        return plan
+
+    def test_exempt_only_with_complete_prose_and_current_provenance(self):
+        self.changes = [PROSE]
+        self.status = None
+        data = self.pr_input()
+        self.assertEqual((data["mode"], data["head"]), ("exempt", HEAD))
+        self.assertTrue(data["reason"])
+        self.review.assert_not_called()
+        with patch.dict(self.pr.pr["head"], sha="f" * 40), self.assertRaises(ValueError):
+            self.pr_input()
+        self.changes = [dict(PROSE, patch="")]
+        with self.assertRaisesRegex(ValueError, "dedicated"):
+            self.pr_input()
+        self.ask.assert_not_called()
+
+    def test_no_execution_without_dedicated_audit(self):
+        for edit in (dict(context="Devin Review"), dict(state="pending"), dict(state="failure")):
+            with self.subTest(edit=edit), patch.dict(self.status, edit), self.assertRaises(ValueError):
+                self.pr_input()
+        self.status = None
+        with self.assertRaises(ValueError):
+            self.pr_input()
+        self.ask.assert_not_called()
+
+    def test_pr_rechecks_live_head_review_and_package(self):
+        plan = self.pr_plan()
+        ci.recheck(plan)
+        for source, change in (
+            (self.pr.pr["head"], {"sha": "d" * 40}), (self.pr.pr["base"], {"sha": "d" * 40}),
+            (self.status, {"id": 112}), (self.status, {"state": "pending"}),
+            (self.pr.artifacts[0], {"digest": "sha256:" + "d" * 64}),
+        ):
+            with self.subTest(change=change), patch.dict(source, change), self.assertRaises(ValueError):
+                ci.recheck(plan)
+
+    def test_executor_cannot_drop_repeat_or_invent_work(self):
+        data = self.pr_input()
+        order = [item["key"] for item in data["context"]["cases"]]
+        for keys, explore in ((order[1:], []), (order * 2, []), (order, ["startup", "windows"]),
+                              (order, ["startup", "exec"]), (order, ["startup", "tabs", "tabs"])):
+            self.ask.return_value = "operator", dict(order=keys, explore=explore)
+            with self.subTest(keys=keys, explore=explore), self.assertRaises(ValueError):
+                ci.instructions(deepcopy(data))
+
+    def stable_input(self):
+        # Link the two release manifests to the distinct products used in
+        # simulated_case. A shared Runtime BuildID alone cannot prove upgrade.
+        self.release.previous = deepcopy(self.release.previous)
+        for index, manifest in enumerate((self.release.manifest, self.release.previous)):
+            for target in manifest["targets"]:
+                for native in target["native_verifications"]:
+                    native["build_id2"] = f"5670e7fe-d9a4-488c-beb6-814ed899e9f{index}"
+        return ci.prepare(42, ATTEMPT, HEAD, 0, self.release.bundle)
+
+    def test_stable_additions_are_reviewed_and_rechecked(self):
+        data = self.stable_input()
+        context = data["context"]
+        self.assertTrue(context["specs"] and context["diff"])
+        delta = dict(context["cases"][-1], key="delta.layout", modes=["stable"])
+        delta.pop("source")
+        order = [item["key"] for item in context["cases"]] + [delta["key"]]
+        self.ask.side_effect = [
+            ("author", {"impact": "Check tab layout after an update", "additions": [delta]}),
+            ("reviewer", {"approved": True, "findings": []}),
+            ("operator", {"order": order, "explore": []}),
+            ("observer", {"findings": []}),
+        ]
+        plan = ci.instructions(data)
+        self.assertEqual([c.args[0].splitlines()[1] for c in self.ask.call_args_list],
+                         [f"name: floorp-qa-{role}" for role in ("create", "audit", "run")])
+        self.assertIn(delta, self.ask.call_args_list[1].args[1]["cases"])
+        self.assertEqual(plan["audit"]["digest"], digest(plan["cases"]))
+        self.evidence(plan)
+        summary = ci.check_results(plan)
+        ci.finalize(plan, summary, ci.observe(plan, summary))
+        report = read_json(ci.ARTIFACT / "verdict.json")
+        self.assertEqual(report["verdict"], "pass")
+        self.assertEqual({r["target"] for r in report["results"] if r["key"] == delta["key"]},
+                         set(delta["targets"]))
+        self.release.release["assets"][0]["digest"] = "sha256:" + "e" * 64
+        with self.assertRaisesRegex(ValueError, "Previous Stable changed"):
+            ci.recheck(plan)
+
+    def test_stable_bad_generation_or_audit_stops_before_execution(self):
+        data = self.stable_input()
+        self.ask.return_value = "author", {"impact": "test", "additions": [{"key": "common.smoke"}]}
+        with self.assertRaises(ValueError):
+            ci.instructions(deepcopy(data))
+        self.assertEqual(self.ask.call_count, 1)
+        for reviewer, approved, findings in (("author", True, []), ("other", False, []),
+                                             ("other", True, ["Missing migration coverage"])):
+            self.ask.reset_mock()
+            self.ask.side_effect = [
+                ("author", {"impact": "Check restored tabs", "additions": []}),
+                (reviewer, {"approved": approved, "findings": findings}),
+            ]
+            with self.subTest(reviewer=reviewer, findings=findings), self.assertRaises(ValueError):
+                ci.instructions(deepcopy(data))
+            self.assertEqual(self.ask.call_count, 2)
+
+    def evidence(self, plan, status="pass"):
+        # Synthetic product output travels through the real ZIP and evidence validators.
+        archives, artifacts = {}, []
+        run = plan["run"]
+        source = plan["base"] if plan["mode"] == "pr" else plan["head"]
+        for number, (target, build) in enumerate(plan["candidates"].items(), 200):
+            root = self.work / target
+            root.mkdir()
+            rows = [simulated_case(root, item, build, i) for i, item in enumerate(batch(plan, target))]
+            if target == TARGET and status != "pass":
+                rows[0].update(status=status, observed={}, evidence=[], reason="environment")
+            record(plan, target, rows, root)
+            archive = self.work / f"{target}.zip"
+            with zipfile.ZipFile(archive, "w") as package:
+                for path in root.iterdir():
+                    package.write(path, path.name)
+            content = archive.read_bytes()
+            archives[f"actions/artifacts/{number}/zip"] = content
+            artifacts.append(dict(name=f"qa-results-{run}-{ATTEMPT}-{target}", id=number, expired=False,
+                                  workflow_run={"id": run, "head_sha": source}, size_in_bytes=len(content),
+                                  digest="sha256:" + hashlib.sha256(content).hexdigest()))
+        self.enterContext(patch("transport.github_api", return_value=dict(
+            artifacts=artifacts, total_count=len(artifacts))))
+        self.enterContext(patch("transport.download", side_effect=lambda endpoint, path, *_:
+                                path.write_bytes(archives[endpoint])))
+
+    def test_agent_cannot_pass_a_failed_browser_case(self):
+        plan = self.pr_plan()
+        self.evidence(plan, status="fail")
+        with self.assertRaisesRegex(ValueError, "Product failure"):
+            ci.check_results(plan)
+        self.assertFalse((ci.ARTIFACT / "verdict.json").exists())
+        self.sleep.assert_not_called()
+
+    def test_manual_confirmation_is_finite_and_current(self):
+        plan = self.pr_plan()
+        self.evidence(plan, status="blocked")
+        item = batch(plan, TARGET)[0]
+        data = dict(binding=digest(binding(plan, TARGET, item)), observed="All tabs visible at 200% zoom",
+                    status="pass", screenshot=base64.b64encode(screenshot()).decode())
+        comment = dict(id=555, commit_id=HEAD, user={"id": 42, "type": "User"}, created_at="t", updated_at="t",
+                       body="floorp-qa-v1\n" + json.dumps(data))
+        self.sleep.side_effect = lambda _: self.comments.append(comment)
+        summary = ci.check_results(plan)
+        self.sleep.assert_called_once_with(30)
+        self.assertEqual(summary["manual"][0]["comment"], 555)
+        self.ask.return_value = "observer", {"findings": []}
+        ci.observe(plan, summary)
+        review = self.ask.call_args.args[1]
+        self.assertNotIn(data["observed"], json.dumps(review))
+        self.assertNotIn(data["screenshot"], json.dumps(review))
+
+    def test_manual_without_confirmation_expires(self):
+        plan = self.pr_plan()
+        self.evidence(plan, status="blocked")
+        with self.assertRaisesRegex(ValueError, "maintainer confirmation"):
+            ci.check_results(plan)
+        self.assertEqual(self.sleep.call_count, 20)
+        self.assertFalse((ci.ARTIFACT / "verdict.json").exists())
+
+    def test_pr_through_verdict_rechecks_after_observation(self):
+        plan = self.pr_plan()
+        self.evidence(plan)
+        summary = ci.check_results(plan)
+        self.ask.return_value = "observer", {"findings": ["Inconsistent restored tab"]}
+        with self.assertRaisesRegex(ValueError, "investigation"):
+            ci.finalize(plan, summary, ci.observe(plan, summary))
+        self.ask.return_value = "observer", {"findings": []}
+        observation = ci.observe(plan, summary)
+        with patch.dict(self.status, id=222), self.assertRaises(ValueError):
+            ci.finalize(plan, summary, observation)
+        self.assertFalse((ci.ARTIFACT / "verdict.json").exists())
+        ci.finalize(plan, summary, observation)
+        result = read_json(ci.ARTIFACT / "verdict.json")
+        self.assertEqual(result["verdict"], "pass")
+        self.assertEqual(result["plan"], digest(plan))
+        self.assertEqual(set(result["receipts"]), set(plan["candidates"]))
+        self.assertEqual(len(result["results"]), len(plan["candidates"]) * (len(plan["cases"]) + 1))

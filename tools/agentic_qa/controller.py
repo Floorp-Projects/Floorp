@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 
@@ -80,9 +81,7 @@ def prepare(run, attempt, sha, source_run, bundle):
     if source_run:
         require(positive(source_run), "Invalid PR build run")
         source = github_api(f"actions/runs/{source_run}")
-        links = source["pull_requests"]
-        require(len(links) == 1 and positive(links[0]["number"]), "No unique GitHub PR association")
-        number = links[0]["number"]
+        number = pr_build.associated_pr(source)
         pr = github_api(f"pulls/{number}")
         head = pr["head"]["sha"]
         require(re.fullmatch("[0-9a-f]{40}", head) and head == source["head_sha"]
@@ -123,7 +122,6 @@ def instructions(plan):
             ' Return {"impact":"analysis", "additions":[...]}. Include migration risks.', context)
         require(isinstance(proposal["impact"], str) and 0 < len(proposal["impact"]) <= 4000,
                 "No change analysis")
-        import subprocess
         paths = set(subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0"))
         items.extend(cases.validate_generated(proposal["additions"], paths))
         context["impact"] = proposal["impact"]
@@ -183,7 +181,7 @@ def recheck(plan):
                 "Previous Stable changed")
 
 
-def finalize(plan):
+def check_results(plan):
     roots, receipts = fetch_results(plan, WORK / "results")
     ids = [int(v) for v in os.environ.get("QA_MAINTAINERS", "").split(",") if v.isdigit()]
     comments = []
@@ -203,12 +201,57 @@ def finalize(plan):
                 if str(error) != "Missing or ambiguous maintainer confirmation" or tick == 20:
                     raise
                 time.sleep(30)
-    summary = aggregate(plan, roots, comments, ids)
+    return dict(receipts=receipts, **aggregate(plan, roots, comments, ids))
+
+
+def observe(plan, summary):
+    # Only verified booleans and bounded counters cross into ACP. Never forward
+    # uploaded files, credentials, screenshots, manual text or browser messages.
+    rows = [
+        {**{k: row[k] for k in ("target", "key", "status")},
+         "observed": row["observed"] if row["status"] == "pass" else {}}
+        for row in summary["results"]
+    ]
+    session, result = role("run", """
+Review cross-platform observations for interactions or anomalies that warrant
+human investigation. Manual evidence is checked separately by CI. Respond
+with {"findings":[short blocking findings]} or an empty findings list.
+Never return a gate verdict or request tools.
+""", {"observations": rows, "cases": plan["cases"]})
+    findings = result["findings"]
+    require(isinstance(findings, list) and len(findings) <= 32 and all(
+        isinstance(f, str) and 0 < len(f) <= 1024 for f in findings
+    ), "Invalid observation review")
+    return {"session": session, "findings": findings}
+
+
+def finalize(plan, summary, observation):
+    require(observation["session"] and observation["findings"] == [],
+            "Unresolved product observation requires investigation")
     recheck(plan)
     (ARTIFACT / "verdict.json").write_bytes(canonical(dict(
-        plan=digest(plan), receipts=receipts, verdict="pass", **summary,
+        plan=digest(plan), observer=observation["session"], verdict="pass", **summary,
     )))
-    emit(verdict="pass")
+    fingerprint = digest([digest(plan), summary["receipts"]])
+    if plan["mode"] == "pr":
+        print("Independent PR evidence review fingerprint", fingerprint)
+        if "GITHUB_STEP_SUMMARY" in os.environ:
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                print(f"Independent PR evidence review fingerprint `{fingerprint}`", file=out)
+    emit(verdict="pass", fingerprint=fingerprint)
+
+
+def confirm_pr(plan, fingerprint, approvals, maintainers):
+    # A PR binary and its local recorder share a runner account. Enforcing
+    # the check therefore needs independent review outside that machine.
+    require(plan["mode"] == "pr" and re.fullmatch("[0-9a-f]{64}", fingerprint), "Invalid PR proof")
+    relevant = [review for review in approvals if any(
+        e["name"] == "agentic-qa-pr-evidence" for e in review["environments"]
+    ) and review["comment"] == fingerprint]
+    require(len(relevant) == 1 and relevant[0]["state"] == "approved"
+            and relevant[0]["user"]["id"] in maintainers and relevant[0]["user"]["type"] == "User",
+            "Missing independent review for this attempt and evidence set")
+    recheck(plan)
 
 
 def main():
@@ -223,7 +266,7 @@ def main():
             (ARTIFACT / "exempt.json").write_bytes(canonical(data))
         else:
             (WORK / "input.json").write_bytes(canonical(data))
-        emit(mode=data["mode"])
+        emit(mode=data["mode"], pr=data["pr"] or "")
     elif command == "plan":
         plan = instructions(read_json(WORK / "input.json", 2 * 1024**2))
         (ARTIFACT / "plan.json").write_bytes(canonical(plan))
@@ -235,10 +278,21 @@ def main():
                 for item in plan["cases"]:
                     if target in item["targets"] and item["required"]:
                         print(f"- {target} {item['key']} `{digest(binding(plan, target, item))}`", file=summary)
-    elif command == "final":
+    elif command in {"collect", "observe", "final", "confirm"}:
         plan = read_json(ARTIFACT / "plan.json")
         check_plan(plan, os.environ["QA_PLAN_SHA"], run, attempt)
-        finalize(plan)
+        summary = ARTIFACT / "verified.json"
+        observation = ARTIFACT / "observations.json"
+        if command == "confirm":
+            ids = [int(v) for v in os.environ["QA_MAINTAINERS"].split(",") if v.isdigit()]
+            approvals = github_api(f"actions/runs/{run}/approvals")
+            confirm_pr(plan, os.environ["QA_FINGERPRINT"], approvals, ids)
+        elif command == "collect":
+            summary.write_bytes(canonical(check_results(plan)))
+        elif command == "observe":
+            observation.write_bytes(canonical(observe(plan, read_json(summary, 8 * 1024**2))))
+        else:
+            finalize(plan, read_json(summary, 8 * 1024**2), read_json(observation))
     else:
         raise ValueError("Unknown controller phase")
 

@@ -10,6 +10,7 @@ from threading import Timer
 from zipfile import ZipFile
 
 from cases import require
+from contract import positive
 from pr_build import REPOSITORY, github_api
 
 LIMIT = 512 * 1024**2
@@ -26,8 +27,11 @@ def download(endpoint: str, path: Path, sha256: str, limit: int):
     # Never echo a signed redirect or pass a credential to the browser.
     require(re.fullmatch(r"(actions/artifacts/[1-9][0-9]*/zip|releases/assets/[1-9][0-9]*)", endpoint),
             "Invalid artifact endpoint")
-    cmd = ["gh", "api", "--hostname", "github.com", f"repos/{REPOSITORY}/{endpoint}",
-           "-H", "Accept: application/octet-stream"]
+    cmd = ["gh", "api", "--hostname", "github.com", f"repos/{REPOSITORY}/{endpoint}"]
+    # Release assets need binary negotiation. Actions serves a ZIP redirect
+    # through its standard API endpoint and rejects that Accept header.
+    if endpoint.startswith("releases/assets/"):
+        cmd.extend(["-H", "Accept: application/octet-stream"])
     checksum = hashlib.sha256()
     with path.open("xb") as out, subprocess.Popen(
         cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
@@ -83,22 +87,32 @@ def verify_package(path, expected):
 
 def fetch_results(plan, output):
     run = plan["run"]
+    # workflow_run executes on protected main, not the pull request commit.
+    # The independent case binding inside each result covers the PR head.
+    head = plan["base"] if plan["mode"] == "pr" else plan["head"]
     listing = github_api(f"actions/runs/{run}/artifacts?per_page=100")
-    require(len(listing["artifacts"]) == listing["total_count"], "Incomplete evidence listing")
-    roots, receipts = {}, {}
+    require(positive(listing["total_count"]) and len(listing["artifacts"]) == listing["total_count"],
+            "Incomplete evidence listing")
+    roots, receipts, selected = {}, {}, {}
+    limit = 96 * 1024**2
     for target in plan["candidates"]:
         name = f"qa-results-{run}-{plan['attempt']}-{target}"
         matches = [a for a in listing["artifacts"] if a["name"] == name]
         require(len(matches) == 1, "Missing or duplicate evidence artifact")
         artifact = matches[0]
-        require(artifact["expired"] is False and artifact["workflow_run"]["id"] == run
-                and re.fullmatch("sha256:[0-9a-f]{64}", artifact["digest"]),
+        require(positive(artifact["id"]) and artifact["expired"] is False
+                and artifact["workflow_run"]["id"] == run and artifact["workflow_run"]["head_sha"] == head
+                and positive(artifact["size_in_bytes"]) and artifact["size_in_bytes"] <= limit
+                and isinstance(artifact["digest"], str) and re.fullmatch("sha256:[0-9a-f]{64}", artifact["digest"]),
                 "Unverifiable evidence artifact")
+        selected[target] = artifact
+    require(len({a["id"] for a in selected.values()}) == len(selected), "Reused evidence artifact")
+    for target, artifact in selected.items():
         receipts[target] = {"artifact": artifact["id"], "digest": artifact["digest"]}
         roots[target] = root = output / target
         root.mkdir(parents=True)
         archive = output / (target + ".zip")
-        limit = 96 * 1024**2
         download(f"actions/artifacts/{artifact['id']}/zip", archive, artifact["digest"][7:], limit)
+        require(archive.stat().st_size == artifact["size_in_bytes"], "Evidence artifact size changed")
         unpack(archive, root, limit)
     return roots, receipts

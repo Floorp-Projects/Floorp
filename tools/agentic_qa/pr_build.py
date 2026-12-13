@@ -16,6 +16,7 @@ REPOSITORY = "Floorp-Projects/Floorp"
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ".github/workflows/pr_qa_candidate.yml"
 PACKAGE = ".github/workflows/package.yml"
+PRODUCT = ".github/workflows/agentic_qa_product.yml"
 TARGETS = {
     "linux-x64": ("linux-x86_64", "linux", "x86_64"),
     "windows-x64": ("windows-x86_64", "windows", "x86_64"),
@@ -49,40 +50,89 @@ def _source(path, sha):
     return raw
 
 
-def _check_run(pr_number, run_id, pr, run):
+def _packaging(run):
+    matches = [entry for entry in run["referenced_workflows"]
+               if entry["path"].startswith(f"{REPOSITORY}/{PACKAGE}@")]
+    if (len(matches) != 1 or not re.fullmatch("[a-f0-9]{40}", matches[0]["sha"])
+            or matches[0]["path"] != f"{REPOSITORY}/{PACKAGE}@{matches[0]['sha']}"):
+        raise ValueError("Missing reusable packaging workflow provenance")
+    return matches[0]
+
+
+def _association(run, pr=None):
+    if (run["path"] != WORKFLOW or run["event"] != "pull_request"
+            or run["repository"]["full_name"] != REPOSITORY):
+        raise ValueError("Expected a Floorp PR candidate run")
+    refs = run["pull_requests"]
+    if not isinstance(refs, list) or len(refs) > 1:
+        raise ValueError("Ambiguous GitHub PR association")
+    if refs:
+        number = refs[0]["number"]
+        if not _positive(number):
+            raise ValueError("Invalid PR number")
+    else:
+        # GitHub can omit pull_requests for forks. Do not infer a PR from
+        # matching branch names or SHA alone. Pin the actual merge GitHub ran.
+        package = _packaging(run)
+        ref = re.fullmatch("refs/pull/([1-9][0-9]{0,18})/merge", package["ref"])
+        if not ref or run["head_repository"]["id"] == run["repository"]["id"]:
+            raise ValueError("Missing GitHub PR association")
+        number = int(ref[1])
+    if pr is None:
+        pr = github_api(f"pulls/{number}")
     base, head = pr["base"], pr["head"]
-    if (pr["number"] != pr_number or pr["state"] != "open" or base["ref"] != "main"
+    if (pr["number"] != number or pr["state"] != "open" or base["ref"] != "main"
             or base["repo"]["full_name"] != REPOSITORY or not _positive(base["repo"]["id"])
             or not _positive(head["repo"]["id"]) or not head["ref"]
             or not re.fullmatch("[a-f0-9]{40}", head["sha"])):
         raise ValueError("Expected an open PR against Floorp main")
-    if (run["id"] != run_id or not _positive(run["run_attempt"])
-            or run["path"] != WORKFLOW or run["event"] != "pull_request"
-            or run["status"] != "completed" or run["conclusion"] != "success"
-            or run["repository"]["full_name"] != REPOSITORY
-            or run["repository"]["id"] != base["repo"]["id"]
+    if (run["repository"]["id"] != base["repo"]["id"]
             or run["head_repository"]["id"] != head["repo"]["id"]
             or run["head_sha"] != head["sha"] or run["head_branch"] != head["ref"]):
-        raise ValueError("Expected successful candidate run for the current PR head")
-    refs = run["pull_requests"]
-    if (len(refs) != 1 or refs[0]["number"] != pr_number
-            or refs[0]["head"]["sha"] != head["sha"]
-            or any(refs[0][side]["repo"]["id"] != pr[side]["repo"]["id"]
-                   or refs[0][side]["ref"] != pr[side]["ref"] for side in ("head", "base"))):
-        raise ValueError("Missing or ambiguous GitHub PR association")
+        raise ValueError("Candidate run differs from the current PR head")
+    if refs:
+        if (refs[0]["head"]["sha"] != head["sha"]
+                or any(refs[0][side]["repo"]["id"] != pr[side]["repo"]["id"]
+                       or refs[0][side]["ref"] != pr[side]["ref"] for side in ("head", "base"))):
+            raise ValueError("GitHub PR association mismatch")
+    else:
+        commit = github_api(f"git/commits/{package['sha']}")
+        if (commit["sha"] != package["sha"] or not re.fullmatch("[a-f0-9]{40}", base["sha"])
+                or [parent["sha"] for parent in commit["parents"]] != [base["sha"], head["sha"]]):
+            raise ValueError("Unverified fork merge parents")
+    return number
 
-    # A PR can change its own workflow. Require both files to agree with
-    # protected main, including the actual merge revision used by local uses:.
+
+def associated_pr(run: dict) -> int:
+    """Identify the live PR, including when reporting an unsuccessful build."""
+    try:
+        return _association(run)
+    except (KeyError, IndexError, TypeError, AttributeError) as error:
+        raise ValueError("Missing or malformed PR association") from error
+
+
+def _check_run(pr_number, run_id, pr, run):
+    if (run["id"] != run_id or not _positive(run["run_attempt"])
+            or run["status"] != "completed" or run["conclusion"] != "success"
+            or _association(run, pr) != pr_number):
+        raise ValueError("Expected successful candidate run for the current PR head")
+    head = pr["head"]
+
+    # GitHub also lists the reusable product runner when trial jobs exist.
+    # Local uses: resolves all of these at the caller's merge revision.
     workflows = run["referenced_workflows"]
-    if (len(workflows) != 1 or not workflows[0]["path"].startswith(f"{REPOSITORY}/{PACKAGE}@")
-            or not re.fullmatch("[a-f0-9]{40}", workflows[0]["sha"])):
-        raise ValueError("Missing reusable packaging workflow provenance")
-    revision = workflows[0]["sha"]
-    if revision != head["sha"]:
+    revision = _packaging(run)["sha"]
+    trusted_paths = [WORKFLOW, PACKAGE]
+    if len(workflows) != 1:
+        trial = [entry for entry in workflows if entry["path"].startswith(f"{REPOSITORY}/{PRODUCT}@")]
+        if len(workflows) != 2 or len(trial) != 1 or trial[0]["sha"] != revision:
+            raise ValueError("Unexpected PR candidate workflow revision")
+        trusted_paths.append(PRODUCT)
+    if run["pull_requests"] and revision != head["sha"]:
         parents = github_api(f"git/commits/{revision}")["parents"]
         if len(parents) != 2 or parents[1]["sha"] != head["sha"]:
             raise ValueError("Package workflow revision is unrelated to the PR head")
-    for path in (WORKFLOW, PACKAGE):
+    for path in trusted_paths:
         trusted = (ROOT / path).read_bytes()
         for ref in {revision, head["sha"]}:
             if _source(path, ref) != trusted:
