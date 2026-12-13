@@ -65,6 +65,7 @@ function fixture() {
   const pending = new Set<ReturnType<typeof setTimeout>>();
   const contexts: (number | null)[] = [];
   const opened: string[] = [];
+  const skips: (boolean | undefined)[] = [];
   const tabs = [tab(1), tab(2)];
   const events: string[] = [];
   const data = new Map(
@@ -102,8 +103,9 @@ function fixture() {
       t.isConnected = false;
       record("close");
     },
-    addTab(url: string, options: { userContextId: number }) {
+    addTab(url: string, options: { userContextId: number; skipLoad?: boolean }) {
       opened.push(url);
+      skips.push(options.skipLoad);
       contexts.push(explicit.consumeNext());
       const t = tab(tabs.length + 1);
       const owner = t.linkedBrowser;
@@ -224,6 +226,7 @@ function fixture() {
     pending,
     contexts,
     opened,
+    skips,
     api,
     tabManager,
     browser,
@@ -513,13 +516,14 @@ Deno.test("a cancelled close or reentrant navigation leaves remaining tabs and t
 
 Deno.test("existing URL-only archives and full-state archives still restore successfully", async () => {
   for (const legacy of [true, false]) {
-    const { api, service, events } = fixture();
+    const { api, service, events, skips } = fixture();
     api.archive.tabs = [{
       state: legacy ? null : { entries: [{ url: "about:robots#1" }] },
       url: "about:robots#1",
       pinned: true,
     }];
     assertEquals(await service.restoreArchivedWorkspace("archive"), id);
+    assertEquals(skips, [true], "no competing about:blank navigation");
     assert(events.includes(legacy ? "navigate" : "restore"));
     assertEquals(
       events,

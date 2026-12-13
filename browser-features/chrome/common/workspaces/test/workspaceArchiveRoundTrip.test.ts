@@ -60,23 +60,36 @@ async function roundTrip() {
       const start = "about:robots#start-" + marker;
       const current = "about:mozilla#current-" + marker;
       const containerPage = "about:robots#container-" + marker;
-      const loaded = async (tab: XULElement, url: string) => {
+      const loaded = async (tab: XULElement, url: string, phase: string) => {
         const linked = browser.getBrowserForTab(tab);
         await waitFor(
           () => linked.currentURI?.spec === url && !tab.hasAttribute("busy"),
-          "local page loaded",
+          phase + " local page loaded",
         );
         await TabStateFlusher.flush(linked);
-        await waitFor(() => {
+        try {
+          await waitFor(() => {
+            const { urls, index } = history(tab);
+            return urls[index - 1] === url;
+          }, phase + " SessionStore current entry");
+        } catch {
           const { urls, index } = history(tab);
-          return urls[index - 1] === url;
-        }, "SessionStore collected the current history entry");
+          throw new Error(
+            phase + " SessionStore mismatch, entries=" + urls.length +
+              " index=" + index + " expectedAt=" + (urls.indexOf(url) + 1) +
+              " blank=" + (urls[index - 1] === "about:blank"),
+          );
+        }
       };
       for (const url of [start, current]) {
         browser.getBrowserForTab(first).loadURI(Services.io.newURI(url), {
           triggeringPrincipal: principal,
         });
-        await loaded(first, url);
+        await loaded(
+          first,
+          url,
+          url === start ? "seed first" : "seed navigation",
+        );
       }
       const second = browser.addTab(containerPage, {
         triggeringPrincipal: principal,
@@ -85,7 +98,7 @@ async function roundTrip() {
         inBackground: true,
       });
       browser.selectedTab = second;
-      await loaded(second, containerPage);
+      await loaded(second, containerPage, "seed container");
       const tabs = [first, second];
       const contexts = [0, identity.userContextId];
       for (const [i, tab] of tabs.entries()) {
@@ -101,10 +114,9 @@ async function roundTrip() {
         globalThis.SessionStore.setCustomTabValue(tab, marker, String(i));
       }
       const histories = tabs.map(history);
-      assertEquals(
-        histories[0].urls.at(-2),
-        start,
-        "the first tab has navigable history",
+      assert(
+        histories[0].urls.at(-2) === start,
+        "seed first tab has navigable history",
       );
       const ownedArchives = async () =>
         (await api.listArchivedWorkspaces()).filter((item) =>
@@ -156,10 +168,9 @@ async function roundTrip() {
           else Reflect.deleteProperty(browser, "addTab");
         }
         assert(interrupted, "the second tab creation was reached");
-        assertEquals(
-          await IOUtils.readUTF8(archive.filePath),
-          bytes,
-          "failure keeps the entire archive",
+        assert(
+          await IOUtils.readUTF8(archive.filePath) === bytes,
+          "interrupted restore keeps the entire archive",
         );
         const partial = browser.tabs.filter((tab) => tab !== fallback);
         assertEquals(partial.length, 1, "partial work is retained");
@@ -192,14 +203,14 @@ async function roundTrip() {
           members[1],
           "previously selected tab is selected",
         );
-        await loaded(members[1], containerPage);
+        await loaded(members[1], containerPage, "restored container");
         browser.selectedTab = members[0];
-        await loaded(members[0], current);
+        await loaded(members[0], current, "restored first");
         for (const [i, tab] of members.entries()) {
-          assertEquals(
-            JSON.stringify(history(tab)),
-            JSON.stringify(histories[i]),
-            "history and current entry in tab order",
+          assert(
+            JSON.stringify(history(tab)) === JSON.stringify(histories[i]),
+            "restored tab " + i +
+              " preserves history and current entry in tab order",
           );
           assertEquals(
             globalThis.SessionStore.getCustomTabValue(tab, marker),
@@ -221,7 +232,7 @@ async function roundTrip() {
           "restored history is navigable",
         );
         restoredBrowser.goBack();
-        await loaded(members[0], start);
+        await loaded(members[0], start, "back navigation");
         assert(
           fallback.isConnected && partial[0].isConnected,
           "retry leaves other tabs intact",

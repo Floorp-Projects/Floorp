@@ -685,6 +685,9 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
         userContextId,
         () =>
           globalThis.gBrowser.addTab("about:blank", {
+            // Match SessionStore. A default blank document can finish loading
+            // after setTabState and append an extra entry to restored history.
+            skipLoad: true,
             skipAnimation: true,
             inBackground: true,
             userContextId,
