@@ -182,9 +182,6 @@ const SIGNED_TEST_ROOT = PathUtils.join(
 );
 const SIGNED_TEST_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const { setTimeout, clearTimeout } = ChromeUtils.importESModule(
-  "resource://gre/modules/Timer.sys.mjs",
-);
 
 type Operation = "install" | "enable" | "disable" | "update" | "rollback";
 type RequestOperation = Operation | "startup_recovery";
@@ -292,12 +289,6 @@ interface AttemptEpisode {
 interface WindowEntry {
   id: string;
   window: Window;
-}
-
-interface WindowReadyWaiter {
-  resolve(entry: WindowEntry | null): void;
-  reject(error: Error): void;
-  timer: number;
 }
 
 interface WindowAttachGate {
@@ -1165,7 +1156,6 @@ export class M0FeatureHost {
   readonly #pendingStartupWindows = new Set<Window>();
   readonly #loadListeners = new Map<Window, EventListener>();
   readonly #readyWindows = new WeakSet<Window>();
-  readonly #readyWaiters = new Map<Window, Set<WindowReadyWaiter>>();
   readonly #closeWaiters = new Map<Window, Set<() => void>>();
   readonly #windowAdmissionTasks = new Map<string, Promise<void>>();
   readonly #windowDetachments = new Map<string, Set<Promise<DisposeReport>>>();
@@ -2094,10 +2084,13 @@ export class M0FeatureHost {
       observers: this.#windowObserverInstalled,
       tracked: this.#windowEntries.size,
       pendingStartup: this.#pendingStartupWindows.size,
-      readyWaiters: [...this.#readyWaiters.values()].reduce(
-        (count, waiters) => count + waiters.size,
-        0,
-      ),
+      // Created windows wait on the observer, not a timer. The only
+      // per-attachment waiters are the close-aware test readiness gates.
+      readyWaiters: this.#pendingStartupWindows.size +
+        [...this.#closeWaiters.values()].reduce(
+          (count, waiters) => count + waiters.size,
+          0,
+        ),
       admissionTasks: this.#windowAdmissionTasks.size,
       pendingDetaches: [...this.#windowDetachments.values()].reduce(
         (count, pending) => count + pending.size,
@@ -3584,9 +3577,6 @@ export class M0FeatureHost {
     }
     this.#loadListeners.clear();
     this.#pendingStartupWindows.clear();
-    for (const window of this.#readyWaiters.keys()) {
-      this.#resolveWindowReady(window, null);
-    }
     for (const window of this.#closeWaiters.keys()) {
       this.#signalWindowClosed(window);
     }
@@ -3641,7 +3631,6 @@ export class M0FeatureHost {
     }
     if (!isM0WindowCandidate(window)) {
       this.#pendingStartupWindows.delete(window);
-      this.#resolveWindowReady(window, null);
       return;
     }
     this.#ensureWindowEntry(window);
@@ -3668,11 +3657,9 @@ export class M0FeatureHost {
     }
     const entry = this.#ensureWindowEntry(window);
     if (!entry) {
-      this.#resolveWindowReady(window, null);
       return;
     }
     this.#readyWindows.add(window);
-    this.#resolveWindowReady(window, entry);
     if (this.#admissionsOpen) this.#scheduleWindowAdmission(entry);
   }
 
@@ -3688,65 +3675,19 @@ export class M0FeatureHost {
     return entry;
   }
 
-  #waitForWindowReady(entry: WindowEntry): Promise<WindowEntry | null> {
-    const window = entry.window;
-    let ready: Promise<WindowEntry | null>;
-    if (window.closed || this.#windowEntries.get(window) !== entry) {
-      ready = Promise.resolve(null);
-    } else if (this.#readyWindows.has(window)) {
-      ready = Promise.resolve(entry);
-    } else {
-      this.#onWindowOpened(window);
-      if (this.#readyWindows.has(window)) {
-        ready = Promise.resolve(entry);
-      } else {
-        ready = new Promise<WindowEntry | null>((resolve, reject) => {
-          const waiters = this.#readyWaiters.get(window) ?? new Set();
-          const waiter: WindowReadyWaiter = {
-            resolve,
-            reject,
-            timer: setTimeout(() => {
-              this.#removeReadyWaiter(window, waiter);
-              if (window.closed || this.#windowEntries.get(window) !== entry) {
-                resolve(null);
-              } else {
-                reject(new Error("browser delayed startup timed out"));
-              }
-            }, 30_000),
-          };
-          waiters.add(waiter);
-          this.#readyWaiters.set(window, waiters);
-        });
-      }
+  async #readyForAttach(entry: WindowEntry): Promise<boolean> {
+    if (
+      !this.#readyWindows.has(entry.window) ||
+      !this.#isCurrentWindowEntry(entry)
+    ) {
+      return false;
     }
-    return ready.then(async (resolved) => {
-      if (!resolved) return null;
-      const gate = this.#nextWindowAttachGate?.windowId === entry.id
-        ? this.#nextWindowAttachGate
-        : null;
-      if (!gate) return resolved;
-      this.#nextWindowAttachGate = null;
-      gate.entered();
-      if (await this.#waitForCloseOr(gate.promise, window)) return null;
-      return this.#isCurrentWindowEntry(entry) ? entry : null;
-    });
-  }
-
-  #removeReadyWaiter(window: Window, waiter: WindowReadyWaiter): void {
-    clearTimeout(waiter.timer);
-    const waiters = this.#readyWaiters.get(window);
-    waiters?.delete(waiter);
-    if (waiters?.size === 0) this.#readyWaiters.delete(window);
-  }
-
-  #resolveWindowReady(window: Window, entry: WindowEntry | null): void {
-    const waiters = this.#readyWaiters.get(window);
-    if (!waiters) return;
-    this.#readyWaiters.delete(window);
-    for (const waiter of waiters) {
-      clearTimeout(waiter.timer);
-      waiter.resolve(entry);
-    }
+    const gate = this.#nextWindowAttachGate;
+    if (gate?.windowId !== entry.id) return true;
+    this.#nextWindowAttachGate = null;
+    gate.entered();
+    if (await this.#waitForCloseOr(gate.promise, entry.window)) return false;
+    return this.#isCurrentWindowEntry(entry);
   }
 
   #signalWindowClosed(window: Window): void {
@@ -3874,7 +3815,7 @@ export class M0FeatureHost {
       this.#removeLoadListener(window, listener);
       this.#loadListeners.delete(window);
     }
-    this.#resolveWindowReady(window, null);
+    this.#readyWindows.delete(window);
     this.#signalWindowClosed(window);
     const entry = this.#windowEntries.get(window);
     if (!entry) return;
@@ -3907,8 +3848,18 @@ export class M0FeatureHost {
       if (!isEligibleM0Window(window)) continue;
       const entry = this.#ensureWindowEntry(window);
       if (!entry) continue;
-      if (isM0DelayedStartupFinished(window)) this.#readyWindows.add(window);
-      else this.#onWindowOpened(window);
+      // A created window is not part of the transaction's UI snapshot.
+      // Track it across generations and attach on delayed startup, exactly
+      // as for a window opened after this snapshot.
+      if (!this.#readyWindows.has(window)) {
+        if (isM0DelayedStartupFinished(window)) {
+          this.#pendingStartupWindows.delete(window);
+          this.#readyWindows.add(window);
+        } else {
+          this.#onWindowOpened(window);
+          continue;
+        }
+      }
       entries.push(entry);
     }
     return entries;
@@ -3938,9 +3889,9 @@ export class M0FeatureHost {
     initial = false,
     signal?: AbortSignal,
   ): Promise<boolean> {
-    const ready = await this.#waitForWindowReady(entry);
     if (
-      !ready || !this.#isCurrentWindowAttachment(ready, runtime, token, initial)
+      !await this.#readyForAttach(entry) ||
+      !this.#isCurrentWindowAttachment(entry, runtime, token, initial)
     ) return false;
     this.#windows.set(entry.id, entry.window);
     if (
@@ -4071,6 +4022,7 @@ export class M0FeatureHost {
     if (
       !this.#admissionsOpen || this.#closed || !runtime || !token ||
       this.#publishedToken !== token || this.#windows.has(entry.id) ||
+      !this.#readyWindows.has(entry.window) ||
       this.#windowAdmissionTasks.has(entry.id)
     ) return;
     const controller = new AbortController();

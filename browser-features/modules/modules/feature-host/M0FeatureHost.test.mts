@@ -3481,6 +3481,145 @@ async function testDurableDisableAndBuildMismatch(): Promise<void> {
   }
 }
 
+async function testLateReadinessDuringEnable(): Promise<void> {
+  const late = openTestBrowserWindow();
+  let session: M0TestHostHandle | undefined;
+  let restore: (() => void) | undefined;
+  try {
+    await waitForDelayedStartup(late);
+    // Hold just this test window at "created". Deliver readiness only to
+    // the new host, without re-running Gecko startup in the runner window.
+    const topic = "browser-delayed-startup-finished";
+    const observers = () => {
+      const result = new Set<nsISupports>();
+      const list = Services.obs.enumerateObservers(topic);
+      while (list.hasMoreElements()) result.add(list.getNext());
+      return result;
+    };
+    const before = observers();
+    const init = (late as Window & { gBrowserInit: object }).gBrowserInit;
+    const key = "delayedStartupFinished";
+    const original = Object.getOwnPropertyDescriptor(init, key);
+    Object.defineProperty(init, key, { value: false, configurable: true });
+    restore = () => {
+      if (original) Object.defineProperty(init, key, original);
+      else Reflect.deleteProperty(init, key);
+    };
+    session = await createM0FeatureHostForTests(
+      true,
+      undefined,
+      false,
+      undefined,
+      {
+        onlyWindowsForTests: [late],
+      },
+    );
+    const added = [...observers()].filter((item) => !before.has(item));
+    assertEquals(added.length, 1, "only the owned host subscribes");
+    const host = session.host;
+    await host.install("late-ui-install", 0, "v1");
+    const enabled = await within(
+      host.enable("late-ui-enable", host.diagnostics.stateRevision),
+      5_000,
+      "enable while UI is pending",
+    );
+    assertEquals(
+      enabled.status,
+      "succeeded",
+      "window readiness is not profile readiness",
+    );
+    assertEquals(
+      host.windowIdsForTests.length,
+      0,
+      "no window reference before readiness",
+    );
+    assertEquals(
+      host.windowLifecycleDiagnosticsForTests.admissionTasks,
+      0,
+      "no admission before readiness",
+    );
+    assertEquals(
+      host.windowLifecycleDiagnosticsForTests.pendingStartup,
+      1,
+      "one pending window",
+    );
+    assertEquals(
+      host.runningScopeDiagnosticsForTests.childScopes,
+      0,
+      "no scope before readiness",
+    );
+    const root = late.document.documentElement;
+    assert(
+      !root.hasAttribute("data-floorp-hotfix-m0"),
+      "no effects before readiness",
+    );
+    const next = await host.update(
+      "late-ui-update",
+      host.diagnostics.stateRevision,
+      "v2",
+    );
+    assertEquals(
+      next.status,
+      "succeeded",
+      "replacement succeeds before readiness",
+    );
+    assertEquals(
+      host.windowIdsForTests.length,
+      0,
+      "replacement still excludes the unready window",
+    );
+    restore();
+    restore = undefined;
+    const observer = added[0].QueryInterface?.(Ci.nsIObserver);
+    if (!observer || typeof observer === "function") {
+      throw new Error("expected the host's object observer");
+    }
+    for (let i = 0; i < 2; i++) {
+      observer.observe(late as unknown as nsISupports, topic, "");
+    }
+    await waitForCondition(
+      () =>
+        host.windowLifecycleDiagnosticsForTests.admissionTasks === 0 &&
+        root.hasAttribute("data-floorp-hotfix-m0"),
+      "current generation admitted on readiness",
+    );
+    assertEquals(host.windowIdsForTests.length, 1, "exactly one reference");
+    assertEquals(
+      host.runningScopeDiagnosticsForTests.childScopes,
+      1,
+      "one child scope",
+    );
+    assertEquals(
+      host.runningLifecycleForTests?.health(),
+      "v2:1",
+      "only the latest generation attached",
+    );
+    assertEquals(
+      host.windowLifecycleDiagnosticsForTests.pendingStartup,
+      0,
+      "startup observer released the pending window",
+    );
+    assertEquals(
+      host.diagnostics.blockedReason,
+      null,
+      "delay did not quarantine the feature",
+    );
+    const disabled = await host.disable(
+      "late-ui-disable",
+      host.diagnostics.stateRevision,
+    );
+    assertEquals(disabled.status, "succeeded", "disable succeeds");
+    assert(
+      !root.hasAttribute("data-floorp-hotfix-m0"),
+      "disable removes the single registration",
+    );
+  } finally {
+    restore?.();
+    if (!late.closed) late.close();
+    await session?.cleanup();
+  }
+}
+
 async function testNativeWindowAdmissionAndClose(): Promise<void> {
   let session: M0TestHostHandle | null = null;
   const ownedWindows: Window[] = [];
@@ -4323,6 +4462,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "child managed task evidence survives close and reaches root",
       fn: testChildManagedTaskEvidenceSurvivesClose,
+    },
+    {
+      name: "a created window joins only the latest generation on UI readiness",
+      fn: testLateReadinessDuringEnable,
     },
     {
       name: "native main-window admission and close detach",
