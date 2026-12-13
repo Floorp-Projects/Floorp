@@ -3,6 +3,7 @@
 // UV-09. Linux test assembly only, without Vite or a distribution server.
 // deno run -A tools/src/feature_host_signed_republish_acceptance.ts
 // UV-08. Add --update-phases for the signed pre-commit interruption matrix.
+// UV-13/15. Add --uncertain-disable to interrupt a signed disable after replacement.
 import { assert, assertEquals } from "@std/assert";
 import { encodeBase64Url } from "@std/encoding";
 import { join } from "@std/path";
@@ -247,7 +248,7 @@ function check(ok, label) {
     state.rollback?.packageSha256 === v1.packageSha256 && outcome.txId === txId &&
     outcome.selectedVersion === v2.packageSha256, "committed signed v2 retained with v1 rollback");
   let published;
-  if (boot === "publish") {
+  if (boot === "publish" || boot === "disable-fault") {
     const before = await IOUtils.readUTF8(file);
     published = JSON.parse(before).lifecycle;
     check(!state.blocked && state.desiredEnabled && outcome.status === "succeeded" &&
@@ -261,14 +262,33 @@ function check(ok, label) {
       writes === beforeWrites && before === await IOUtils.readUTF8(file) &&
       same.childID === liveV2.childID && same.pid === liveV2.pid && evaluations() === 1 &&
       observed(null,"browser-default"), "original transaction replay reuses child without side effects");
-    check((await host.disable("disable",revision())).status === "succeeded" &&
-      !host.diagnostics().desiredEnabled && observed(null,"browser-default",null), "one removal on disable");
+    if (boot === "disable-fault") {
+      await host.setNextWriteFaultForTests("before_replace");
+      check((await host.disable("before",revision())).status === "storage_failed" &&
+        before === await IOUtils.readUTF8(file) && !host.diagnostics().blocked &&
+        (await verifyProcess("v2")).childID === liveV2.childID && observed(null,"browser-default"),
+        "known pre-replace failure preserves the active generation");
+      await host.setNextWriteFaultForTests("after_replace");
+      check((await host.disable("disable",revision())).status === "storage_failed" &&
+        host.diagnostics().blocked, "uncertain disable never claims durable success");
+      const durable = (await IOUtils.readJSON(file)).lifecycle;
+      check(!durable.desiredEnabled && durable.pending?.phase === "PREPARED" &&
+        durable.pending.op === "disable" && durable.pending.txId === "disable" &&
+        durable.stateRevision === published.stateRevision + 1 && !durable.attempt,
+        "no compensation writes after uncertain disable");
+      check(observed(null,"browser-default",null) && !host.windowIdsForTests().length,
+        "uncertain disable removes active placement and windows before close");
+    } else {
+      check((await host.disable("disable",revision())).status === "succeeded" &&
+        !host.diagnostics().desiredEnabled && observed(null,"browser-default",null), "one removal on disable");
+    }
     await exited(liveV2);
+    check(!live().length, "signed child gone before host close");
   } else {
-    const disabled = boot === "disabled";
+    const disabled = boot === "disabled" || boot === "finish-disable";
     check(disabled ? !state.desiredEnabled && !state.blocked && outcome.status === "succeeded" :
       state.blocked && outcome.status === "failed_quarantined", "disabled or quarantined intent");
-    check(writes === (boot === "quarantine" ? 1 : 0) && observed(null) && !evaluations(),
+    check(writes === (boot === "quarantine" || boot === "finish-disable" ? 1 : 0) && observed(null) && !evaluations(),
       "no retry loop or transient evaluation");
   }
   check(!host.windowIdsForTests().length && !live().length, "no remaining window or process owner");
@@ -282,6 +302,8 @@ function check(ok, label) {
 if (import.meta.main) {
   assertProcessRecoveryPlatform(Deno.build.os);
   const updatePhases = Deno.args.includes("--update-phases");
+  const uncertainDisable = Deno.args.includes("--uncertain-disable");
+  assert(!(updatePhases && uncertainDisable), "choose one interruption matrix");
   const nonce = crypto.randomUUID();
   const prefix = updatePhases
     ? "feature-signed-update-phases-"
@@ -302,7 +324,9 @@ if (import.meta.main) {
     assertEquals(policy.runtimeBuildId, trace.runtimeExpectedBuildId);
     const trialInputs = await signedTrialInputs(policy, v1.bytes, v2.bytes);
     let launchId = 0;
-    const sequences = updatePhases
+    const sequences = uncertainDisable
+      ? [["commit", "disable-fault", "finish-disable", "disabled"]]
+      : updatePhases
       ? [
         ["PREPARED", "update", "restored", "stable"],
         ["OLD_STOPPED", "update", "restored", "stable"],
@@ -423,7 +447,9 @@ if (import.meta.main) {
           const state = value.snapshot;
           const digest = v2.metadata.packageSha256;
           const lastGood = v1.metadata.packageSha256;
-          const disabled = boot === "publish" || boot === "disabled";
+          const disableFault = boot === "disable-fault";
+          const disabled = boot === "publish" || boot === "disabled" ||
+            disableFault || boot === "finish-disable";
           assertEquals(state.selectedVersion, boundary ? lastGood : digest);
           assertEquals(state.selectedDigest, boundary ? lastGood : digest);
           assertEquals(state.selectedHealth, "verified");
@@ -510,7 +536,11 @@ if (import.meta.main) {
           } else {
             assertEquals(
               value.evaluations,
-              commit ? 2 : interrupt || boot === "publish" ? 1 : 0,
+              commit
+                ? 2
+                : interrupt || boot === "publish" || disableFault
+                ? 1
+                : 0,
             );
             if (commit) original = state.lastOutcome.request;
             const outcome = disabled ? value.outcome : state.lastOutcome;
@@ -530,6 +560,19 @@ if (import.meta.main) {
                 assertEquals(state.pending.targetDigest, digest);
                 assertEquals(state.pending.request, original);
               }
+            } else if (disableFault) {
+              assertEquals(outcome.status, "succeeded");
+              assertEquals(value.published.lastOutcome, outcome);
+              assertEquals(state.lastOutcome, outcome);
+              assertEquals(state.pending.request.op, "disable");
+              assertEquals(
+                state.pending.request.expectedRevision,
+                value.published.stateRevision,
+              );
+              assertEquals(state.pending.before.desiredEnabled, true);
+              assertEquals(state.pending.targetDigest, digest);
+              assertEquals(state.attempt, null);
+              assertEquals(state.blockedReason, null);
             } else if (disabled) {
               assertEquals(outcome.status, "succeeded");
               assertEquals(state.lastOutcome.txId, "disable");
@@ -546,7 +589,7 @@ if (import.meta.main) {
                 "publication-retry-interrupted",
               );
             }
-            if (!interrupt) assertEquals(state.pending, null);
+            if (!interrupt && !disableFault) assertEquals(state.pending, null);
           }
           if (boot === "disabled" || boot === "blocked") {
             assertEquals(before, previous);

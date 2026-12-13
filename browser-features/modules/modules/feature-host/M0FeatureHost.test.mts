@@ -3546,6 +3546,40 @@ async function testWriteFailureBoundaries(): Promise<void> {
       "pre-replace disable failure leaves old runtime untouched",
     );
     assertEquals(runtime?.health(), "v1:1", "old generation remains callable");
+
+    session.failNextWriteForTests("after_replace");
+    const uncertain = await session.host.disable("disable-uncertain", revision);
+    assertEquals(
+      uncertain.status,
+      "storage_failed",
+      "no success on uncertain write",
+    );
+    assertEquals(session.host.recoveryStatus, "quarantined", "runtime blocked");
+    assertEquals(
+      session.host.runningLifecycleForTests,
+      null,
+      "no live runtime",
+    );
+    assertThrows(() => runtime?.health(), "uncertain stop retires the wrapper");
+    assertEquals(
+      session.host.windowIdsForTests.length,
+      0,
+      "all windows detached",
+    );
+    const pending = await IOUtils.readJSON(
+      PathUtils.join(session.root, "state.json"),
+    ) as JsonRecord;
+    assertEquals(
+      pending.desiredEnabled,
+      false,
+      "durable disable intent preserved",
+    );
+    assertEquals(
+      (pending.pending as JsonRecord).txId,
+      "disable-uncertain",
+      "restart resolves the pending operation",
+    );
+    assertEquals(pending.stateRevision, revision + 1, "no compensating write");
   } finally {
     if (session) await finishTestHosts(session);
   }
@@ -4637,7 +4671,8 @@ export async function runAllTests(): Promise<void> {
       fn: testTerminalWriteUncertainty,
     },
     {
-      name: "known pre-replace disable failure preserves active runtime",
+      name:
+        "disable preserves a known pre-replace owner and retires an uncertain one",
       fn: testWriteFailureBoundaries,
     },
     {

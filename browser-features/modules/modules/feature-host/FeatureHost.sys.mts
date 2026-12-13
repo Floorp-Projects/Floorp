@@ -2888,6 +2888,11 @@ export class M0FeatureHost {
         if (!(error instanceof StorageFailure) || !error.uncertain) {
           this.#admissionsOpen = previousAdmission;
           if (previousAdmission) this.#scheduleWindowAdmissions();
+        } else if (this.#running) {
+          // The disable intent may already be durable. Stop this session
+          // without writing over it or claiming success. Reopen reconciles
+          // the actual record, including an interrupted PREPARED disable.
+          await this.#retireAfterStorageFailure(this.#running, "disable");
         }
         throw error;
       }
@@ -3734,12 +3739,10 @@ export class M0FeatureHost {
     };
   }
 
-  async #finalizationStorageFailure(
-    txId: string,
-    request: Descriptor,
+  async #retireAfterStorageFailure(
     runtime: M0ModuleHost,
     reason: string,
-  ): Promise<Outcome> {
+  ): Promise<void> {
     const generation = this.#generation;
     this.#revocationEpoch += 1;
     this.#volatileBlocked = true;
@@ -3747,6 +3750,7 @@ export class M0FeatureHost {
       this.#activeToken = null;
       this.#admissionsOpen = false;
       this.#publishedToken = null;
+      this.#abortHubWaits(new Error("feature storage failure"));
     }
     await this.#stopRuntime(runtime, reason);
     if (this.#running === runtime && this.#generation === generation) {
@@ -3754,6 +3758,15 @@ export class M0FeatureHost {
       this.#windows.clear();
       this.#markers.clear();
     }
+  }
+
+  async #finalizationStorageFailure(
+    txId: string,
+    request: Descriptor,
+    runtime: M0ModuleHost,
+    reason: string,
+  ): Promise<Outcome> {
+    await this.#retireAfterStorageFailure(runtime, reason);
     let selectedVersion = this.#record.selectedVersion;
     try {
       const durable = validateRecord(
