@@ -16,11 +16,11 @@ import {
   assertProcessRecoveryPlatform,
   buildTrace,
   killBrowser,
-  launchBrowser,
   recordTrace,
   reservePort,
   writePrivateProfile,
 } from "./hotfix_process_recovery.ts";
+import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 import { installHubPanelMenuM3ePublicCa } from "./hub_panel_menu_m3e_fixture.ts";
 import { startM3dPackageHttpsFixture } from "./m3d_package_https_fixture.ts";
 
@@ -285,14 +285,14 @@ async function until(condition, label) {
 // switch would provide no evidence about offline browser startup.
 async function launch(
   offline: boolean,
-  ...args: Parameters<typeof launchBrowser>
+  ...args: Parameters<typeof launchFeatureBrowser>
 ) {
   const key = "XRE_START_OFFLINE";
   const previous = Deno.env.get(key);
   try {
     if (offline) Deno.env.set(key, "1");
     else Deno.env.delete(key);
-    return await launchBrowser(...args);
+    return await launchFeatureBrowser(...args);
   } finally {
     if (previous === undefined) Deno.env.delete(key);
     else Deno.env.set(key, previous);
@@ -353,6 +353,7 @@ user_pref("browser.tabs.warnOnClose", false);
       const offline = boot === "first-offline" || boot === "withdrawn";
       const child = await launch(
         offline,
+        trace,
         profile,
         port,
         index + 1,
@@ -360,7 +361,6 @@ user_pref("browser.tabs.warnOnClose", false);
         trace.runtimeExpectedBuildId,
       );
       const pid = child.root.pid;
-      trace.runtimeBuildId = child.buildId;
       try {
         await child.client.send("WebDriver:SetTimeouts", { script: 70000 });
         const { value } = await child.client.sendWithTimeout(

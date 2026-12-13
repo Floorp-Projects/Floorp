@@ -18,11 +18,11 @@ import {
   assertProcessRecoveryPlatform,
   buildTrace,
   killBrowser,
-  launchBrowser,
   recordTrace,
   reservePort,
   writePrivateProfile,
 } from "./hotfix_process_recovery.ts";
+import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 
 const { featureId, fixtures } = FINDBAR_PLACEMENT_DEFINITION;
 
@@ -333,7 +333,8 @@ if (import.meta.main) {
         const commit = boot === "commit";
         const interrupt = boot === "interrupt";
         const update = boot === "update";
-        const launch = await launchBrowser(
+        const launch = await launchFeatureBrowser(
+          trace,
           profile,
           port,
           ++launchId,
@@ -341,7 +342,6 @@ if (import.meta.main) {
           trace.runtimeExpectedBuildId,
         );
         const pid = launch.root.pid;
-        trace.runtimeBuildId = launch.buildId;
         const scenario: Record<string, unknown> = {
           boot,
           trialInputs,

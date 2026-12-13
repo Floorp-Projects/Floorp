@@ -23,11 +23,11 @@ import {
   assertProcessRecoveryPlatform,
   buildTrace,
   killBrowser,
-  launchBrowser,
   recordTrace,
   reservePort,
   writePrivateProfile,
 } from "./hotfix_process_recovery.ts";
+import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 
 const observe = `
 const { boot, nonce, pid, profile, buildID2, labels } = arguments[0];
@@ -279,14 +279,14 @@ user_pref("browser.tabs.warnOnClose",false);
           }
         }
       }
-      const launch = await launchBrowser(
+      const launch = await launchFeatureBrowser(
+        trace,
         profile,
         port,
         index + 1,
         dir,
         trace.runtimeExpectedBuildId,
       );
-      trace.runtimeBuildId = launch.buildId;
       try {
         await launch.client.send("WebDriver:SetTimeouts", { script: 45000 });
         const exercise = async (step: string) => {

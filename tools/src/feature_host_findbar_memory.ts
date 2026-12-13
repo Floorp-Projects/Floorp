@@ -11,11 +11,11 @@ import {
   assertProcessRecoveryPlatform,
   buildTrace,
   killBrowser,
-  launchBrowser,
   recordTrace,
   reservePort,
   writePrivateProfile,
 } from "./hotfix_process_recovery.ts";
+import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 
 type Plan = {
   mode: "updates" | "windows" | "unhosted";
@@ -378,7 +378,8 @@ user_pref("dom.ipc.processPrelaunch.enabled",false);
 user_pref("browser.tabs.warnOnClose",false);
 `,
       );
-      const launch = await launchBrowser(
+      const launch = await launchFeatureBrowser(
+        trace,
         profile,
         port,
         i + 1,
@@ -387,7 +388,6 @@ user_pref("browser.tabs.warnOnClose",false);
       );
       try {
         const pid = launch.root.pid;
-        trace.runtimeBuildId = launch.buildId;
         const timeout = 45000 + plan.steps * 10000;
         await launch.client.send("WebDriver:SetTimeouts", { script: timeout });
         const { value } = await launch.client.sendWithTimeout(

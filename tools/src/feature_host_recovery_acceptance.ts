@@ -13,11 +13,11 @@ import {
   assertProcessRecoveryPlatform,
   buildTrace,
   killBrowser,
-  launchBrowser,
   recordTrace,
   reservePort,
   writePrivateProfile,
 } from "./hotfix_process_recovery.ts";
+import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 
 // Use synthetic SessionStore annotations to distinguish tabs even when
 // two windows contain the same URLs. Never report browsing data in the trace.
@@ -584,7 +584,8 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
           }
         }
       }
-      const launch = await launchBrowser(
+      const launch = await launchFeatureBrowser(
+        trace,
         profile,
         port,
         index + 1,
@@ -592,7 +593,6 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
         trace.runtimeExpectedBuildId,
       );
       const pid = launch.root.pid;
-      trace.runtimeBuildId = launch.buildId;
       const probe = new FeatureProcessProbe();
       let child: Awaited<ReturnType<FeatureProcessProbe["start"]>> | undefined;
       try {

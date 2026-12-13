@@ -14,11 +14,11 @@ import {
   assertProcessRecoveryPlatform,
   buildTrace,
   killBrowser,
-  launchBrowser,
   recordTrace,
   reservePort,
   writePrivateProfile,
 } from "./hotfix_process_recovery.ts";
+import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 import { createHubPanelMenuM3eFixtureBundle } from "./hub_panel_menu_m3e_fixture.ts";
 import { resolveAutoDevPortOffset } from "./port_offset.ts";
 
@@ -386,7 +386,8 @@ async function runRecovery() {
         const disabled = boot === "disabled" || boot === "publish";
         const blocked = boot === "quarantine" || boot === "blocked";
         console.log("Boot", steps[1], boot);
-        const launch = await launchBrowser(
+        const launch = await launchFeatureBrowser(
+          trace,
           profile,
           port,
           ++launchId,
@@ -394,7 +395,6 @@ async function runRecovery() {
           trace.runtimeExpectedBuildId,
         );
         const pid = launch.root.pid;
-        trace.runtimeBuildId = launch.buildId;
         const scenario: Record<string, unknown> = {
           boot,
           trialInputs,

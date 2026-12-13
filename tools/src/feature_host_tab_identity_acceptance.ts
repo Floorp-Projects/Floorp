@@ -9,11 +9,11 @@ import {
   assertProcessRecoveryPlatform,
   buildTrace,
   killBrowser,
-  launchBrowser,
   recordTrace,
   reservePort,
   writePrivateProfile,
 } from "./hotfix_process_recovery.ts";
+import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 
 const exercise = `
 const { boot, nonce, profile, pid, buildID2, expected } = arguments[0];
@@ -516,7 +516,8 @@ user_pref("browser.tabs.warnOnClose", false);
       const [index, boot] of ["seed", "roundtrip", "conflicts", "repaired"]
         .entries()
     ) {
-      const launch = await launchBrowser(
+      const launch = await launchFeatureBrowser(
+        trace,
         profile,
         port,
         index + 1,
@@ -524,7 +525,6 @@ user_pref("browser.tabs.warnOnClose", false);
         trace.runtimeExpectedBuildId,
       );
       const pid = launch.root.pid;
-      trace.runtimeBuildId = launch.buildId;
       try {
         await launch.client.send("WebDriver:SetTimeouts", { script: 60000 });
         const { value } = await launch.client.sendWithTimeout(

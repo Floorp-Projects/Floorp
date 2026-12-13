@@ -22,11 +22,11 @@ import {
   assertProcessRecoveryPlatform,
   buildTrace,
   killBrowser,
-  launchBrowser,
   recordTrace,
   reservePort,
   writePrivateProfile,
 } from "./hotfix_process_recovery.ts";
+import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 
 export function findbarPlan(args: readonly string[]) {
   const wheel = args.filter((arg) => arg.startsWith("--manual-wheel"));
@@ -669,7 +669,8 @@ user_pref("browser.tabs.warnOnClose",false);
     for (const boot of ["exercise", "restart"]) {
       const manualInput = manual && boot === "exercise";
       const manualWheel = wheel && manualInput;
-      const launch = await launchBrowser(
+      const launch = await launchFeatureBrowser(
+        trace,
         profile,
         port,
         boot === "exercise" ? 1 : 2,
@@ -679,7 +680,6 @@ user_pref("browser.tabs.warnOnClose",false);
       );
       try {
         const pid = launch.root.pid;
-        trace.runtimeBuildId = launch.buildId;
         // Content can load packaged ESMs here. No extension is installed. Only
         // this fresh profile sees the temporary resource mapping.
         if (boot === "exercise") {

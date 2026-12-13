@@ -11,11 +11,11 @@ import {
   assertProcessRecoveryPlatform,
   buildTrace,
   killBrowser,
-  launchBrowser,
   recordTrace,
   reservePort,
   writePrivateProfile,
 } from "./hotfix_process_recovery.ts";
+import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 
 const observe = String.raw`
 const {pid, profile, nonce, buildID2} = arguments[0];
@@ -229,7 +229,8 @@ user_pref("browser.tabs.warnOnClose",false);
   const path = join(dir, "trace.json");
   console.log(path);
   try {
-    const launch = await launchBrowser(
+    const launch = await launchFeatureBrowser(
+      trace,
       profile,
       port,
       1,
@@ -237,7 +238,6 @@ user_pref("browser.tabs.warnOnClose",false);
       trace.runtimeExpectedBuildId,
     );
     try {
-      trace.runtimeBuildId = launch.buildId;
       const pid = launch.root.pid;
       const target = join(profile, "extensions", "fh-group-" + nonce);
       await Deno.mkdir(target, { recursive: true, mode: 0o700 });

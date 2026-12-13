@@ -13,11 +13,11 @@ import {
   assertProcessRecoveryPlatform,
   buildTrace,
   killBrowser,
-  launchBrowser,
   recordTrace,
   reservePort,
   writePrivateProfile,
 } from "./hotfix_process_recovery.ts";
+import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 
 const exercise = String.raw`
 const { boot, nonce, profile, pid, buildID2, policy, v1, v2, packages, current, edit, maxBytes } = arguments[0];
@@ -307,7 +307,8 @@ user_pref("browser.tabs.warnOnClose", false);
       const other = seed ? v1.metadata : v2.metadata;
       assertEquals(await Deno.realPath(data), data);
       assertEquals(await Deno.readTextFile(data), current);
-      const launch = await launchBrowser(
+      const launch = await launchFeatureBrowser(
+        trace,
         profile,
         port,
         launchId,
@@ -315,7 +316,6 @@ user_pref("browser.tabs.warnOnClose", false);
         trace.runtimeExpectedBuildId,
       );
       const pid = launch.root.pid;
-      trace.runtimeBuildId = launch.buildId;
       const scenario: Record<string, unknown> = {
         boot,
         trialInputs,

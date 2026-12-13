@@ -10,11 +10,11 @@ import {
   assertProcessRecoveryPlatform,
   buildTrace,
   killBrowser,
-  launchBrowser,
   recordTrace,
   reservePort,
   writePrivateProfile,
 } from "./hotfix_process_recovery.ts";
+import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 
 const suites = [
   { name: "M0HubLifecycle", cases: 18 },
@@ -138,7 +138,8 @@ async function run() {
             !line.startsWith('user_pref("nora.startup.mode"')
           );
         await Deno.writeTextFile(userFile, prefs.join("\n"));
-        const launch = await launchBrowser(
+        const launch = await launchFeatureBrowser(
+          trace,
           profile,
           port,
           i + 1,
@@ -148,7 +149,6 @@ async function run() {
         try {
           const pid = launch.root.pid;
           evidence.pid = pid;
-          trace.runtimeBuildId = launch.buildId;
           await launch.client.send("WebDriver:SetTimeouts", { script: 150000 });
           const { value } = await launch.client.sendWithTimeout(
             "WebDriver:ExecuteAsyncScript",

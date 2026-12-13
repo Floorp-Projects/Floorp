@@ -11,11 +11,11 @@ import {
   assertProcessRecoveryPlatform,
   buildTrace,
   killBrowser,
-  launchBrowser,
   recordTrace,
   reservePort,
   writePrivateProfile,
 } from "./hotfix_process_recovery.ts";
+import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 
 // Stop inside the post-write hook. The driver verifies the durable state
 // independently and kills the owned process tree without releasing the hook.
@@ -348,7 +348,8 @@ async function run() {
       let request: unknown;
       let recoveryEpoch: string | undefined;
       for (const boot of steps) {
-        const launch = await launchBrowser(
+        const launch = await launchFeatureBrowser(
+          trace,
           profile,
           port,
           ++launchId,
@@ -356,7 +357,6 @@ async function run() {
           trace.runtimeExpectedBuildId,
         );
         const pid = launch.root.pid;
-        trace.runtimeBuildId = launch.buildId;
         const scenario: Record<string, unknown> = {
           boot,
           boundary,

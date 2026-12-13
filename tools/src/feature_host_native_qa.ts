@@ -12,11 +12,11 @@ import {
   assertProcessRecoveryPlatform,
   buildTrace,
   killBrowser,
-  launchBrowser,
   recordTrace,
   reservePort,
   writePrivateProfile,
 } from "./hotfix_process_recovery.ts";
+import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 
 const preamble = `
 const { boot, nonce, profile, pid, buildID2, params } = arguments[0];
@@ -119,7 +119,8 @@ export async function runNativeQA(
         { append: true },
       );
       console.log("Boot", boot);
-      const launch = await launchBrowser(
+      const launch = await launchFeatureBrowser(
+        trace,
         profile,
         port,
         index + 1,
@@ -127,7 +128,6 @@ export async function runNativeQA(
         trace.runtimeExpectedBuildId,
       );
       const pid = launch.root.pid;
-      trace.runtimeBuildId = launch.buildId;
       try {
         await launch.client.send("WebDriver:SetTimeouts", { script: 70000 });
         const { value } = await launch.client.sendWithTimeout(
