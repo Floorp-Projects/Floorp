@@ -1209,11 +1209,21 @@ class FileM0RecordStore implements M0RecordStoreAdapter {
     return record;
   }
 
-  prepare(next: unknown): M0PreparedRecordWrite {
+  prepare(next: M0Record, previous: M0Record): M0PreparedRecordWrite {
     const bytes = new TextEncoder().encode(JSON.stringify(next));
     if (bytes.length > M0_RECORD_MAX_BYTES) throw new StorageFailure(false);
     return {
       commit: async () => {
+        // Replacing a live selection requires its existing journal. Reject
+        // an absent or non-file target before starting any write. Once the
+        // write begins, an error can still mean the move already happened.
+        if (
+          previous.desiredEnabled && !previous.pending &&
+          next.pending?.phase === "PREPARED"
+        ) {
+          const file = await IOUtils.stat(this.#recordPath).catch(() => null);
+          if (file?.type !== "regular") throw new M0RecordCommitFailure(false);
+        }
         await IOUtils.write(this.#recordPath, bytes, {
           tmpPath: this.#recordPath + ".tmp",
           flush: true,

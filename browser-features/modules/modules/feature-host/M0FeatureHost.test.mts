@@ -765,6 +765,16 @@ async function testPreparedWriteFailurePreservesActiveWindowMap(): Promise<
       "old generation remains active",
     );
     assertEquals(original.health(), "v1:1", "old generation remains usable");
+    assertEquals(host.recoveryStatus, "active", "no ambiguous write began");
+    assertEquals(
+      (await IOUtils.stat(recordPath)).type,
+      "directory",
+      "an unexpected target is not replaced",
+    );
+    assert(
+      !await IOUtils.exists(recordPath + ".tmp"),
+      "invalid destination refused before staging bytes",
+    );
     assertEquals(
       host.windowIdsForTests.join("|"),
       windowsBefore.join("|"),
