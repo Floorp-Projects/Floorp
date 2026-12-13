@@ -569,3 +569,51 @@ Deno.test("disabled timing gates and bad clocks cannot block opening or stopping
     );
   }
 });
+
+Deno.test("a restored host exposes its last activation category only in local details", () =>
+  withRecovery(async (recovery) => {
+    let cause = "process-reply";
+    let reads = 0;
+    recovery.start(findbar, () =>
+      Promise.resolve({
+        recoveryStatus: "active",
+        diagnostics: {
+          selectedVersion: "v1",
+          lastOutcome: { status: "failed_restored", request: { op: "update" } },
+        },
+        get lastActivationFailureForTests() {
+          reads++;
+          if (cause === "unreadable") throw new Error(privateData);
+          return cause;
+        },
+      }));
+    await Promise.resolve();
+    const snapshot = recovery.diagnostics();
+    const history = recovery.localHistory();
+    assertEquals(reads, 0);
+    for (
+      cause of [
+        "lifecycle-deadline",
+        "process-limit",
+        "process-allocation",
+        "process-identity",
+        "process-reply",
+        "registration",
+        "window-attachment",
+        "cleanup",
+        "other",
+      ]
+    ) {
+      assertEquals(recovery.localDetails()[0].activationFailure, cause);
+    }
+    for (
+      cause of ["process-reply:" + privateData, "unreadable", "constructor"]
+    ) {
+      const details = recovery.localDetails();
+      assertEquals(details.length, 1);
+      assertEquals(details[0].activationFailure, undefined);
+      assert(!JSON.stringify(details).includes(privateData));
+    }
+    assertEquals(recovery.diagnostics(), snapshot);
+    assertEquals(recovery.localHistory(), history);
+  }));

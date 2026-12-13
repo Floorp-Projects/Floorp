@@ -598,13 +598,22 @@ function isLifecycle(value: unknown): value is M0Lifecycle {
     typeof candidate.deactivate === "function";
 }
 
+// The message of a feature rejection cannot prove a Core timeout. Keep
+// only the identity of Core's own errors, without retaining their stacks.
+const lifecycleDeadlines = new WeakSet<object>();
+export function isLifecycleDeadline(error: unknown): boolean {
+  return typeof error === "object" && error !== null &&
+    lifecycleDeadlines.has(error);
+}
+
 function bounded<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   let timer: { cancel(): void } | undefined;
   const timeout = new Promise<T>((_, reject) => {
-    timer = startDeadline(
-      () => reject(new Error("lifecycle deadline")),
-      timeoutMs,
-    );
+    timer = startDeadline(() => {
+      const error = new Error("lifecycle deadline");
+      lifecycleDeadlines.add(error);
+      reject(error);
+    }, timeoutMs);
   });
   return Promise.race([promise, timeout]).finally(() => {
     timer?.cancel();
@@ -736,6 +745,7 @@ export class M0ModuleHost {
       for (const windowId of windows) await this.attachWindow(windowId);
     } catch (error) {
       const failure = new Error(failureDetail(error));
+      if (isLifecycleDeadline(error)) lifecycleDeadlines.add(failure);
       await this.stop("activation-failed");
       throw failure;
     }

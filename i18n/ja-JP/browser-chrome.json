@@ -18,6 +18,18 @@
       "durations": "今回の起動中に Core が測った直近の所要時間（ミリ秒、コピー対象外）",
       "opening": "起動",
       "shutdown": "無効化失敗後の停止",
+      "failures": {
+        "heading": "今回の起動中に各機能が最後に有効化に失敗した段階（コピー対象外）",
+        "lifecycle-deadline": "起動処理の時間超過",
+        "process-limit": "プロセス数の上限",
+        "process-allocation": "子プロセスの確保",
+        "process-identity": "専用プロセスの確認",
+        "process-reply": "子プロセスからの応答",
+        "registration": "機能の登録",
+        "window-attachment": "ウィンドウへの適用",
+        "cleanup": "資源の解放",
+        "other": "その他の有効化失敗"
+      },
       "feature": "機能",
       "health": "選択した版の検証",
       "operation": "処理中の操作",

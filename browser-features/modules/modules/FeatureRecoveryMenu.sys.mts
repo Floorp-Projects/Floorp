@@ -70,6 +70,7 @@ function recoverableTab(win: RecoveryWindow) {
 function showLocalDetails(
   table: Element,
   durations: Element,
+  failures: Element,
   labels: typeof en.featureRecovery.details,
 ) {
   const details = featureRecovery.localDetails();
@@ -88,6 +89,12 @@ function showLocalDetails(
   }
   const rows = details.filter((row) => "resources" in row);
   if (!rows.length) return;
+  const causes = rows.flatMap(({ id, activationFailure }) =>
+    activationFailure ? [id + " · " + labels.failures[activationFailure]] : []
+  );
+  if (causes.length) {
+    failures.textContent = [labels.failures.heading, ...causes].join("\n");
+  }
   const create = (tag: string) =>
     table.ownerDocument.createElementNS(table.namespaceURI, tag);
   function line(
@@ -167,22 +174,26 @@ function previewDiagnostics(
   const durations = doc.createElementNS(html, "div");
   durations.id = MENU_ID + "-history-durations";
   durations.style.whiteSpace = "pre-line";
+  const failures = doc.createElementNS(html, "div");
+  failures.id = MENU_ID + "-history-failures";
+  failures.style.whiteSpace = "pre-line";
   const list = doc.createElementNS(html, "pre");
   list.id = MENU_ID + "-history-list";
   list.tabIndex = 0;
   list.style.cssText =
     "max-height: 20vh; overflow: auto; white-space: pre-wrap";
-  history.append(summary, details, durations, list);
+  history.append(summary, details, failures, durations, list);
   history.addEventListener("toggle", () => {
     list.textContent = "";
     details.replaceChildren();
     durations.textContent = "";
+    failures.textContent = "";
     if (
       !history.open || !dialog.open || !dialog.isConnected ||
       win.document !== doc || !normalWindow(win)
     ) return;
     list.textContent = JSON.stringify(featureRecovery.localHistory(), null, 2);
-    showLocalDetails(details, durations, strings.details);
+    showLocalDetails(details, durations, failures, strings.details);
   });
   const copy = doc.createElementNS(html, "button");
   copy.id = MENU_ID + "-copy";
@@ -213,6 +224,7 @@ function previewDiagnostics(
     list.textContent = "";
     details.replaceChildren();
     durations.textContent = "";
+    failures.textContent = "";
     dialog.remove();
     win.removeEventListener("unload", discard);
   }

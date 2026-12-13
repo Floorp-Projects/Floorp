@@ -29,8 +29,31 @@ async function loadModule() {
     else Reflect.deleteProperty(globalThis, "ChromeUtils");
   }
 }
-const { M0ModuleHost, ResourceScope, activeM0DeadlineTimersForTests } =
-  await loadModule();
+const {
+  M0ModuleHost,
+  ResourceScope,
+  activeM0DeadlineTimersForTests,
+  isLifecycleDeadline,
+} = await loadModule();
+
+Deno.test("only the Core timer can report a lifecycle deadline through activation cleanup", async () => {
+  for (const expired of [false, true]) {
+    const runtime = new M0ModuleHost("epoch", 1, "digest", "", () => "{}");
+    const failure = await assertRejects(() =>
+      runtime.start([], {
+        activate() {
+          if (!expired) throw new Error("lifecycle deadline");
+          return new Promise(() => {});
+        },
+        health: () => "v1",
+        attachWindow() {},
+        deactivate() {},
+      })
+    );
+    assertEquals(isLifecycleDeadline(failure), expired);
+    assertEquals(activeM0DeadlineTimersForTests(), 0);
+  }
+});
 
 function opaqueFailure() {
   let reads = 0;

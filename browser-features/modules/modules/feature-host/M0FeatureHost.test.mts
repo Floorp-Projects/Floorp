@@ -572,6 +572,11 @@ async function testFailedEnableKeepsDisabledSelection(): Promise<void> {
     session = await createM0FeatureHostForTests(true);
     const host = session.host;
     await host.install("m0-broken-install", 0, "broken");
+    assertEquals(
+      host.lastActivationFailureForTests,
+      null,
+      "no activation attempted",
+    );
     const failed = await host.enable(
       "m0-broken-enable",
       host.diagnostics.stateRevision,
@@ -580,6 +585,15 @@ async function testFailedEnableKeepsDisabledSelection(): Promise<void> {
       failed.status,
       "failed_restored",
       `broken fixture is rejected: ${host.diagnostics.blockedReason ?? "none"}`,
+    );
+    assertEquals(
+      host.lastActivationFailureForTests,
+      "other",
+      "restored enable retains only a local category",
+    );
+    assert(
+      !JSON.stringify(host.diagnostics).includes("M0 broken fixture"),
+      "no feature message in the journal",
     );
     assertEquals(
       host.diagnostics.desiredEnabled,
@@ -4246,6 +4260,11 @@ async function testStagedWindowCloseCleanupFailureQuarantines(): Promise<void> {
       host.diagnostics.blockedReason,
       "candidate-window-cleanup-failure",
       "staged cleanup failure is durably diagnosed",
+    );
+    assertEquals(
+      host.lastActivationFailureForTests,
+      "cleanup",
+      "candidate cleanup category",
     );
     assertEquals(
       host.runningLifecycleForTests,

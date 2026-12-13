@@ -70,10 +70,22 @@ export class WindowPolicyProcess implements M0Lifecycle {
   #identity?: { proc: nsIDOMProcessParent; pid: number; childID: number };
   #retired = false;
   #unavailable = false;
+  #activationStep:
+    | "process-limit"
+    | "process-allocation"
+    | "process-identity"
+    | "process-reply"
+    | "registration"
+    | null = null;
   #watching = false;
   readonly #watchedPrefs: string[] = [];
   #timer?: ReturnType<typeof setTimeout>;
   readonly #exit = Promise.withResolvers<void>();
+
+  // This describes the step being attempted, never the exception content.
+  get activationStepForTests() {
+    return this.#activationStep;
+  }
 
   constructor(
     featureId: keyof typeof origins,
@@ -197,8 +209,10 @@ export class WindowPolicyProcess implements M0Lifecycle {
       !Services.prefs.getBoolPref(MENU_OPT_IN, false)
     ) throw new Error("AppMenu process requires opt-in");
     if (reservedProcesses >= PROCESS_LIMIT) {
+      this.#activationStep = "process-limit";
       throw new Error("Window policy process limit");
     }
+    this.#activationStep = "process-allocation";
     register();
     // Gecko may assign its unused preallocated child. Snapshot the old
     // type now, since the same DOMProcess changes type during allocation.
@@ -235,6 +249,7 @@ export class WindowPolicyProcess implements M0Lifecycle {
       throw new Error("retired window policy generation");
     }
     this.#keep = keep;
+    this.#activationStep = "process-identity";
     const proc = keep.domProcess;
     const { osPid: pid, childID } = proc;
     const prior = before.get(pid);
@@ -252,6 +267,7 @@ export class WindowPolicyProcess implements M0Lifecycle {
     if (!await this.#dedicated() || this.#retired || this.#unavailable) {
       throw new Error("Window policy process unavailable");
     }
+    this.#activationStep = "process-reply";
     const actor = this.#actor = proc.getActor(ACTOR);
     const reply: unknown = await actor.sendQuery("Start", {
       context,
@@ -268,7 +284,9 @@ export class WindowPolicyProcess implements M0Lifecycle {
       reply.request.length > 256 || this.#retired || this.#unavailable ||
       !proc.canSend || this.#actor !== actor
     ) throw new Error("Window policy process reply rejected");
+    this.#activationStep = "registration";
     request(reply.request);
+    this.#activationStep = null;
     this.#monitor();
   }
 

@@ -18,6 +18,18 @@
       "durations": "Latest Core operation times this session (ms, excluded from copy)",
       "opening": "Start",
       "shutdown": "Stop after failed disable",
+      "failures": {
+        "heading": "Last failed activation per feature this session (excluded from copy)",
+        "lifecycle-deadline": "Lifecycle operation timed out",
+        "process-limit": "Process limit reached",
+        "process-allocation": "Child process allocation",
+        "process-identity": "Dedicated process verification",
+        "process-reply": "Child process response",
+        "registration": "Feature registration",
+        "window-attachment": "Window setup",
+        "cleanup": "Resource cleanup",
+        "other": "Other activation failure"
+      },
       "feature": "Feature",
       "health": "Selected version",
       "operation": "Pending operation",

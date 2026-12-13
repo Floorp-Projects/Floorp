@@ -46,6 +46,7 @@ interface ManagedHost {
     readonly blockedReason?: string | null;
   };
   readonly runningScopeDiagnosticsForTests?: { readonly resources: number };
+  readonly lastActivationFailureForTests?: string | null;
   windowPolicyTrial?(window: Window): {
     readonly version: string;
     current(): boolean;
@@ -86,6 +87,18 @@ const REPORT_IDS = [
   "tab-strip-wheel-guard",
 ];
 const PHASES = ["PREPARED", "OLD_STOPPED", "CANDIDATE_READY"];
+const ACTIVATION_FAILURES = [
+  "lifecycle-deadline",
+  "process-limit",
+  "process-allocation",
+  "process-identity",
+  "process-reply",
+  "registration",
+  "window-attachment",
+  "cleanup",
+  "other",
+] as const;
+export type ActivationFailure = typeof ACTIVATION_FAILURES[number];
 const OPERATIONS = [
   "install",
   "enable",
@@ -212,6 +225,13 @@ function boundedCount(value: unknown, max: number) {
 // Read only on expanding local history. The journal and live scope can
 // fail independently. Never retain a digest, an epoch or a request argument.
 function hostDetails(id: string, host: ManagedHost) {
+  let activationFailure: ActivationFailure | undefined;
+  try {
+    const category = host.lastActivationFailureForTests;
+    activationFailure = ACTIVATION_FAILURES.find((value) => value === category);
+  } catch {
+    // The rest of the local report is still useful.
+  }
   let resources: number | null = null;
   let selectedHealth: "verified" | "unverified" | null = null;
   let operation: typeof OPERATIONS[number] | null = null;
@@ -265,6 +285,7 @@ function hostDetails(id: string, host: ManagedHost) {
     attempts,
     preflightRejections,
     resources,
+    ...(activationFailure && { activationFailure }),
   };
 }
 

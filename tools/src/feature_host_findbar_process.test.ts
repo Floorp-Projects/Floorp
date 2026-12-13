@@ -270,11 +270,34 @@ Deno.test("isolated Findbar requires an exact child identity and a dedicated pro
     try {
       t[failure]();
       await assertRejects(t.activate);
+      assertEquals(
+        t.lifecycle.activationStepForTests,
+        failure === "shared" ? "process-identity" : "process-reply",
+      );
       await t.lifecycle.deactivate();
       assertEquals(t.events.includes("publish"), false);
       assertEquals(t.events.includes("release"), true);
       assertEquals(t.observers.size, 0);
     } finally {
+      t.close();
+    }
+  }
+});
+
+Deno.test("child allocation and broker registration are distinguished without inspecting the error", async () => {
+  for (const step of ["process-allocation", "registration"]) {
+    const t = await fixture();
+    const error = new Error("lifecycle deadline");
+    try {
+      if (step === "process-allocation") t.gate(Promise.reject(error));
+      await assertRejects(() =>
+        t.lifecycle.activate("{}", () => {
+          throw error;
+        })
+      );
+      assertEquals(t.lifecycle.activationStepForTests, step);
+    } finally {
+      await t.lifecycle.deactivate();
       t.close();
     }
   }
@@ -481,6 +504,7 @@ Deno.test("pending Gecko allocations count across policies until late keep-alive
     const excess = t.peer();
     const attempt = () => excess.activate("{}", () => "{}");
     await assertRejects(attempt, Error, "process limit");
+    assertEquals(excess.activationStepForTests, "process-limit");
     await assertRejects(
       () => peers[0].activate("{}", () => "{}"),
       Error,

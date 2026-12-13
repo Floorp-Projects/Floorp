@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { featureRecovery } from "../FeatureRecovery.sys.mts";
+import {
+  type ActivationFailure,
+  featureRecovery,
+} from "../FeatureRecovery.sys.mts";
 import { decodeBrokerRequest } from "./BrokerRequest.ts";
 import { M0_FIXTURES } from "./M0Fixtures.sys.mts";
 import { HUB_FIXTURES } from "./HubFixtures.sys.mts";
@@ -80,6 +83,7 @@ import { recordM3cCleanupEvidence } from "./M3cCleanupEvidence.ts";
 import {
   type Cleanup,
   type DisposeReport,
+  isLifecycleDeadline,
   type M0Lifecycle,
   M0ModuleHost,
 } from "./M0ModuleHost.sys.mts";
@@ -1212,6 +1216,7 @@ export class M0FeatureHost {
   #running: M0ModuleHost | null = null;
   #epoch = Services.uuid.generateUUID().toString();
   #generation = 0;
+  #lastActivationFailure: ActivationFailure | null = null;
   readonly #now: () => number;
   #recoveryDeadline: number | null = null;
   #revocationEpoch = 0;
@@ -2126,6 +2131,12 @@ export class M0FeatureHost {
   get generationForTests(): number {
     if (!this.#testWritesEnabled) throw new Error("test diagnostics disabled");
     return this.#generation;
+  }
+
+  get lastActivationFailureForTests(): ActivationFailure | null {
+    return FEATURE_HOST_TEST_BUILD && !this.#closed
+      ? this.#lastActivationFailure
+      : null;
   }
 
   get runningLifecycleForTests(): M0Lifecycle | null {
@@ -3127,6 +3138,10 @@ export class M0FeatureHost {
     );
     this.#activeToken = token;
     this.#running = runtime;
+    let isolated:
+      | import("./WindowPolicyProcess.sys.mts").WindowPolicyProcess
+      | undefined;
+    let activationStep: ActivationFailure = "other";
     try {
       this.#assertGenerationCurrent(operationEpoch, runtime, token);
       const featureId = this.#definition.featureId;
@@ -3198,7 +3213,6 @@ export class M0FeatureHost {
       ) {
         hubW0 = this.#hubRegistry.captureW0(windows.map((entry) => entry.id));
       }
-      let isolated: M0Lifecycle | undefined;
       if (this.#isolatedPolicy) {
         const failure = this.#isolatedPolicy === FINDBAR_PLACEMENT_FEATURE_ID
           ? "findbar-process-unavailable"
@@ -3246,6 +3260,7 @@ export class M0FeatureHost {
       if (
         placementCapability && !this.#windowPlacements.has(runtime)
       ) {
+        activationStep = "registration";
         throw new Error(
           `${placementCapability.label} was not registered during activation`,
         );
@@ -3256,6 +3271,7 @@ export class M0FeatureHost {
       }
       this.#assertGenerationCurrent(operationEpoch, runtime, token);
       assertNoActivationFailure();
+      activationStep = "window-attachment";
       for (const entry of windows) {
         assertNoActivationFailure();
         const attached = await this.#attachWindowEntry(
@@ -3269,6 +3285,7 @@ export class M0FeatureHost {
           throw new Error("core window attach failed");
         }
       }
+      activationStep = "other";
       await this.#awaitWindowCleanups(runtime, token);
       this.#assertGenerationCurrent(operationEpoch, runtime, token);
       assertNoActivationFailure();
@@ -3410,6 +3427,20 @@ export class M0FeatureHost {
         this.#activeToken = null;
       }
       const stopped = await this.#stopRuntime(runtime, "candidate-failed");
+      // Keep one local category across a successful fallback. No rejection
+      // object, request, source or process identity enters this diagnostic.
+      if (
+        FEATURE_HOST_TEST_BUILD && ownedGeneration &&
+        this.#generation === generation && !this.#closed
+      ) {
+        this.#lastActivationFailure =
+          stopped.errors.length || stopped.timedOut ||
+            this.#windowCleanupFailures.get(token)?.length
+            ? "cleanup"
+            : isLifecycleDeadline(error)
+            ? "lifecycle-deadline"
+            : isolated?.activationStepForTests ?? activationStep;
+      }
       if (this.#running === runtime && this.#generation === generation) {
         this.#running = null;
         this.#windows.clear();
