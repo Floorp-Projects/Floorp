@@ -23,6 +23,7 @@ function startup(failActivation = false, trial = true) {
   let now = 0;
   let timeout: (() => void) | undefined;
   let delay: number | undefined;
+  let released = 0;
   const win = {
     closed: false,
     delayedStartupPromise: chrome.promise,
@@ -56,7 +57,8 @@ function startup(failActivation = false, trial = true) {
     done: startWorkspacesAfterRestore(
       win,
       () => state.readable,
-      async (canStart) => {
+      async (canStart, signal) => {
+        signal?.addEventListener("abort", () => released++, { once: true });
         state.calls.push("migrate");
         migrating.resolve();
         await migration.promise;
@@ -75,6 +77,9 @@ function startup(failActivation = false, trial = true) {
     state,
     done,
     dispose,
+    get released() {
+      return released;
+    },
     chrome,
     session,
     restored,
@@ -198,6 +203,32 @@ async function lostWindow() {
   }
 }
 
+async function admissionLifetime() {
+  for (const cause of ["replacement", "unreadable", "activation", "owner"]) {
+    const s = startup(cause === "activation");
+    s.ready();
+    await s.migrating.promise;
+    if (cause === "replacement") s.fire("SSWindowRestoring");
+    if (cause === "unreadable") s.state.readable = false;
+    if (cause !== "replacement") s.migration.resolve();
+    const error = await s.done.then(() => null, (error) => error);
+    assertEquals(
+      error instanceof Error,
+      cause === "activation",
+      "original outcome",
+    );
+    assertEquals(
+      s.released,
+      cause === "owner" ? 0 : 1,
+      cause + " controls the admitted session",
+    );
+    s.migration.resolve();
+    s.dispose();
+    assertEquals(s.released, 1, "admission is released exactly once");
+    s.assertDetached();
+  }
+}
+
 async function canceledStartup(cause: string) {
   const s = startup();
   const other = startup();
@@ -316,6 +347,10 @@ export async function runAllTests(): Promise<void> {
     { name: "wait for window, session and migration", fn: delayedStartup },
     { name: "no startup fallback on rejection", fn: failedRestoration },
     { name: "cancel pending or stale activation", fn: lostWindow },
+    {
+      name: "release admission if startup exits before activation",
+      fn: admissionLifetime,
+    },
     { name: "no trial deadline on legacy restore", fn: longRestoration },
     ...[
       "unload",

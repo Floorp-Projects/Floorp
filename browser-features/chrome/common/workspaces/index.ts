@@ -44,8 +44,6 @@ export default class Workspaces extends NoraComponentBase {
   }
 
   init(): void {
-    const controller = new AbortController();
-    onCleanup(() => controller.abort());
     type SessionModule =
       typeof import("#modules/modules/feature-host/WorkspaceTabSession.sys.mts");
     let session:
@@ -53,8 +51,10 @@ export default class Workspaces extends NoraComponentBase {
       | undefined;
     void startWorkspacesAfterRestore(
       globalThis as unknown as WorkspaceStartupWindow,
-      () => enabled() && workspaceDataReady() && workspaceConfigReady(),
-      async (canStart) => {
+      () =>
+        enabled() && workspaceDataReady() && workspaceConfigReady() &&
+        (!session || session.current),
+      async (canStart, signal) => {
         await migrateWorkspacesData(canStart);
         if (
           !canStart() ||
@@ -65,8 +65,8 @@ export default class Workspaces extends NoraComponentBase {
         const broker = ChromeUtils.importESModule(
           "resource://noraneko/modules/feature-host/WorkspaceTabSession.sys.mjs",
         ) as SessionModule;
-        session = await broker.admitWorkspaceTabs(window, controller.signal);
-        if (!canStart()) controller.abort();
+        session = await broker.admitWorkspaceTabs(window, signal);
+        if (!canStart()) session.close();
       },
       () => {
         const iconCtx = new WorkspaceIcons();
@@ -83,7 +83,7 @@ export default class Workspaces extends NoraComponentBase {
           const changed = () =>
             queueMicrotask(() => {
               if (!workspaceDataReady() || !workspaceConfigReady()) {
-                controller.abort();
+                session?.close();
               }
             });
           for (
@@ -137,7 +137,6 @@ export default class Workspaces extends NoraComponentBase {
         new WorkspacesLinkContextMenu(ctx);
       },
     ).catch(() => {
-      controller.abort();
       console.error("[Workspaces] Startup failed, preserving the session");
     });
   }

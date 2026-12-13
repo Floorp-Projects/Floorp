@@ -41,18 +41,24 @@ export function canCreateInitialWorkspace(
 export async function startWorkspacesAfterRestore(
   win: WorkspaceStartupWindow,
   available: () => boolean,
-  migrate: (canStart: () => boolean) => Promise<void>,
+  migrate: (canStart: () => boolean, signal: AbortSignal) => Promise<void>,
   activate: () => void,
   trial = tabSessionTrial(),
 ): Promise<void> {
   if (win.closed || !available()) return;
   const owner = getOwner();
+  // Migration may already have acquired a Core tab session by the time
+  // readiness is invalidated. Its lease belongs to this startup attempt
+  // until activation succeeds, then to the component's lifetime.
+  const lifetime = new AbortController();
   const canceled = Promise.withResolvers<void>();
   let disposed = false;
+  let activated = false;
   let disposeActivation: (() => void) | undefined;
   const cancel = () => {
     disposed = true;
     canceled.resolve();
+    lifetime.abort();
   };
   onCleanup(() => {
     cancel();
@@ -100,7 +106,7 @@ export async function startWorkspacesAfterRestore(
     if (!current()) return;
     // Check the clock at commit too, even if the timer has not run yet.
     await Promise.race([
-      migrate(() => current() && inTime()),
+      migrate(() => current() && inTime(), lifetime.signal),
       canceled.promise,
     ]);
     if (interrupted() || !current()) return;
@@ -111,6 +117,7 @@ export async function startWorkspacesAfterRestore(
       disposeActivation = dispose;
       activate();
     }, owner);
+    activated = true;
   } catch (error) {
     const cleanup = disposeActivation;
     disposeActivation = undefined;
@@ -118,6 +125,7 @@ export async function startWorkspacesAfterRestore(
     throw error;
   } finally {
     disposed = true;
+    if (!activated) lifetime.abort();
     win.removeEventListener("unload", cancel);
     win.removeEventListener("SSWindowRestoring", cancel);
     if (timer !== undefined) win.clearTimeout(timer);
