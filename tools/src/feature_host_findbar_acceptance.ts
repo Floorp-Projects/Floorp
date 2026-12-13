@@ -17,7 +17,7 @@ import {
 } from "./hotfix_process_recovery.ts";
 
 const observe = String.raw`
-const { pid, profile, nonce, buildID2, boot } = arguments[0];
+const { pid, profile, nonce, buildID2, boot, prelaunch } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 const children = [];
@@ -45,7 +45,7 @@ async function rejected(operation) {
   const prefs = Services.prefs;
   check(prefs.getStringPref("nora.startup.mode","") === "test" &&
     !prefs.getBoolPref("nora.dev.allow_http_loader") &&
-    !prefs.getBoolPref("dom.ipc.processPrelaunch.enabled") &&
+    prefs.getBoolPref("dom.ipc.processPrelaunch.enabled") === prelaunch &&
     prefs.getBoolPref("nora.dev.findbar_placement_feature") &&
     prefs.getBoolPref("nora.dev.findbar_placement_process"), "test gates and dedicated process opt-in");
   const base = "resource://noraneko/modules/";
@@ -269,6 +269,7 @@ async function rejected(operation) {
 
 async function run() {
   assertProcessRecoveryPlatform(Deno.build.os);
+  const prelaunch = Deno.args.includes("--prelaunch");
   const nonce = crypto.randomUUID();
   const dir = join(PROJECT_ROOT, "_dist", "feature-findbar-" + nonce);
   const profile = join(dir, "profile");
@@ -292,7 +293,7 @@ async function run() {
 user_pref("nora.dev.findbar_placement_feature",true);
 user_pref("nora.dev.findbar_placement_process",true);
 user_pref("nora.dev.back_button_visibility_feature",true);
-user_pref("dom.ipc.processPrelaunch.enabled",false);
+user_pref("dom.ipc.processPrelaunch.enabled",${prelaunch});
 user_pref("browser.tabs.warnOnClose",false);
 `,
   );
@@ -332,7 +333,7 @@ user_pref("browser.tabs.warnOnClose",false);
           "WebDriver:ExecuteAsyncScript",
           {
             script: observe,
-            args: [{ pid, profile, nonce, buildID2, boot }],
+            args: [{ pid, profile, nonce, buildID2, boot, prelaunch }],
           },
           50000,
         );
@@ -342,6 +343,7 @@ user_pref("browser.tabs.warnOnClose",false);
           buildID2,
           environment: Deno.build.target,
           mode: "test",
+          prelaunch,
           ...value,
         });
         assert(!value.error, value.error);
