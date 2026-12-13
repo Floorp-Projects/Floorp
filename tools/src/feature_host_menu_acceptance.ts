@@ -11,6 +11,8 @@ const exercise = String.raw`
   const load = name => ChromeUtils.importESModule(base + "feature-host/" + name + ".sys.mjs");
   const { featureRecovery } = ChromeUtils.importESModule(base + "BrowserGlue.sys.mjs");
   const status = () => featureRecovery.snapshot().find(row => row.id === id)?.status;
+  const diagnostic = () => featureRecovery.diagnostics().features.find(row => row.id === id);
+  const history = () => featureRecovery.localHistory().find(row => row.id === id)?.results;
   const root = PathUtils.join(profile, "floorp-feature-hub-panel-menu");
   const read = () => IOUtils.readJSON(PathUtils.join(root, "state.json"));
   const processes = () => ChromeUtils.getAllDOMProcesses().filter(p =>
@@ -28,6 +30,10 @@ const exercise = String.raw`
       next.pending.txId === txId && next.pending.phase === "OLD_STOPPED" &&
       !next.attempt.attemptedDigests.length && !next.attempt.rejectedDigests.length,
       "reopening a still unreadable selection keeps the same pending transaction");
+    const row = diagnostic();
+    check(row?.status === "quarantined" && row.version === v1 &&
+      row.phase === "OLD_STOPPED" && row.reason === "storage" &&
+      !JSON.stringify(row).includes(txId), "Core reports the storage fault with the unfinished phase only");
     await until(() => registry.diagnosticsForTests.connections === 1, "adapter on real restart");
     await first.PanelUI.show();
     const buttons = () => first.document.querySelectorAll("#appMenu-floorp-hub-button");
@@ -168,6 +174,9 @@ const exercise = String.raw`
       !state.pending && !state.attempt && state.lastOutcome.txId === txId &&
       state.lastOutcome.status === "succeeded" && processes().length === 1 &&
       registry.diagnosticsForTests.enabled, "verified original bytes finish that transaction once");
+    const row = diagnostic();
+    check(row?.status === "active" && row.version === v1 && row.phase === "succeeded" &&
+      row.reason === null, "storage quarantine clears on the repaired startup");
     // The startup checks above verify a fresh dedicated child, exact version,
     // a single enabled button with no fallback and a real about:hub tab.
     await host.shutdown();
@@ -399,6 +408,9 @@ const exercise = String.raw`
   await until(() => first.PanelUI.panel.state === "open" && buttons().length === 1,
     "one hosted item before child loss");
   const stale = buttons()[0];
+  const priorHistory = history();
+  check(priorHistory?.at(-1)?.operation === "enable" && priorHistory.at(-1).version === v1 &&
+    priorHistory.at(-1).status === "succeeded", "confirmed enable before process loss");
   check(!stale.hasAttribute("data-floorp-feature-host-fallback") &&
     live.proc === processes()[0] && live.proc.osPid === live.pid &&
     live.proc.childID === live.childID && await live.actor.sendQuery("Health") === v1,
@@ -410,6 +422,12 @@ const exercise = String.raw`
   const lost = await read();
   check(lost.desiredEnabled && !lost.pending && lost.selectedVersion === v1 &&
     lost.selectedDigest === params.digests[v1], "fault is distinct from disable");
+  const loss = diagnostic();
+  check(lost.blockedReason === "window-policy-process-unavailable" &&
+    loss?.status === "quarantined" && loss.version === v1 && loss.reason === "process" &&
+    !JSON.stringify(loss).includes("process-reply") &&
+    JSON.stringify(history()) === JSON.stringify(priorHistory),
+    "lost child is distinct from the earlier rejected candidate and adds no fictitious stop");
   const registryAfter = registry.diagnosticsForTests;
   check(!registryAfter.staged && !registryAfter.published && !registryAfter.enabled &&
     !registryAfter.pendingAcknowledgements, "lost menu owner has no live registration");
@@ -432,6 +450,10 @@ const exercise = String.raw`
   g.removeTab(opened, {animate:false});
   g.selectedTab = original;
   core("after child loss", false);
+  check(JSON.stringify(diagnostic()) === JSON.stringify(loss) &&
+    JSON.stringify(history()) === JSON.stringify(priorHistory) &&
+    JSON.stringify(await read()) === JSON.stringify(lost),
+    "neither the stale command nor Core recovery rewrites the diagnosis or committed history");
   check(status() === "quarantined" && !processes().length &&
     host.evaluationCountForTests === 7 && children.length === 7,
     "no new child or evaluation to open the built-in command");
