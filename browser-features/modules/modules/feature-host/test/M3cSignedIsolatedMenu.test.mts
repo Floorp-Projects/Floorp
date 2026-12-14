@@ -205,6 +205,44 @@ async function checkMenuDocumentReadmission(host: M3cSignedFeatureHost) {
       0,
       "no dangling readiness wait",
     );
+    const selected = win.gBrowser.selectedTab;
+    const before = [...win.gBrowser.tabs];
+    let opened: EventTarget | null = null;
+    const disconnect = (event: Event) => {
+      opened = event.target;
+      fresh.connection.dispose();
+    };
+    const strip = win.gBrowser.tabContainer;
+    strip.addEventListener("TabOpen", disconnect, { once: true });
+    let completed: boolean;
+    try {
+      completed = fresh.connection.invoke(fresh.owner);
+    } finally {
+      strip.removeEventListener("TabOpen", disconnect);
+    }
+    assert(
+      opened && !registry.hasAdapter(win),
+      "connection retired inside native TabOpen",
+    );
+    assertEquals(
+      win.gBrowser.tabs.length,
+      before.length + 1,
+      "keep the created tab",
+    );
+    assert(
+      win.gBrowser.tabs.includes(opened) && !before.includes(opened) &&
+        win.gBrowser.selectedTab === selected,
+      "retired command cannot continue to select the new tab",
+    );
+    assert(
+      !completed && !fresh.connection.invoke(fresh.owner),
+      "interrupted command stays retired",
+    );
+    assertEquals(
+      win.gBrowser.tabs.length,
+      before.length + 1,
+      "no retry from the stale connection",
+    );
     win.close();
     const deadline = Date.now() + 8000;
     while (host.windowIdsForTests().includes(replacement)) {
@@ -215,6 +253,11 @@ async function checkMenuDocumentReadmission(host: M3cSignedFeatureHost) {
       removals.join(","),
       [original, replacement].join(","),
       "each document removed once",
+    );
+    assertEquals(
+      registry.diagnosticsForTests.pendingAcknowledgements,
+      0,
+      "window close cancels the disconnected adapter's readiness wait",
     );
   } finally {
     for (const connection of connections) connection.dispose();

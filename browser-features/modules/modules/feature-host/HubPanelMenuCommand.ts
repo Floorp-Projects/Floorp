@@ -12,10 +12,27 @@ export const HUB_PANEL_MENU_SLOT = "afterSettings";
 export const HUB_PANEL_MENU_LOCALIZATION_KEY = "hub.menu.title";
 export const HUB_PANEL_MENU_URL = "about:hub";
 
-export function openHubTab(window: HubMenuWindow): void {
+export function openHubTab(
+  window: HubMenuWindow,
+  current: () => boolean,
+): boolean {
+  const document = window.document;
   const browser = window.gBrowser;
-  browser.selectedTab = browser.addTab(HUB_PANEL_MENU_URL, {
+  const panel = window.PanelUI;
+  const live = () =>
+    !window.closed && window.document === document &&
+    window.gBrowser === browser && current();
+  const principal = Services.scriptSecurityManager.getSystemPrincipal();
+  if (!live()) return false;
+  const tab = browser.addTab(HUB_PANEL_MENU_URL, {
     relatedToCurrent: true,
-    triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+    triggeringPrincipal: principal,
   });
+  // Both TabOpen and TabSelect run listeners synchronously. Keep any
+  // created tab, but do not continue a command whose owner disappeared.
+  if (!live()) return false;
+  browser.selectedTab = tab;
+  if (window.PanelUI !== panel || !live()) return false;
+  panel?.hide?.();
+  return true;
 }

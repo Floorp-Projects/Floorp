@@ -682,6 +682,109 @@ Deno.test("closing a retired menu lease cannot disconnect the current generation
   assertEquals(registry.diagnosticsForTests.connections, 0);
 });
 
+Deno.test("a menu failure while comparing the command owner cancels the command in the other window", async () => {
+  using t = await fixture();
+  const { registry, win, adapter } = t;
+  const peer = Object.assign(new EventTarget(), win, {
+    document: { ...win.document },
+  });
+  const connection = registry.registerAdapter(win, adapter);
+  const other = registry.registerAdapter(peer, adapter);
+  let failures = 0;
+  const lease = await t.publish(1, () => failures++, [win, peer]);
+  const request = {
+    ...lease.owner,
+    get generation() {
+      other.reportFailure(lease.owner, new Error("peer failure"));
+      return lease.owner.generation;
+    },
+  };
+  assertEquals(connection.invoke(request), false);
+  assertEquals(failures, 1);
+  assertEquals(t.opened, []);
+  assertEquals(other.invoke(lease.owner), false);
+  registry.revoke(lease);
+});
+
+Deno.test("a document retiring during an owner's failure report cannot disable a peer", async () => {
+  using t = await fixture();
+  const { registry, win, adapter } = t;
+  const peer = Object.assign(new EventTarget(), win, {
+    document: { ...win.document },
+  });
+  const connection = registry.registerAdapter(win, adapter);
+  const other = registry.registerAdapter(peer, adapter);
+  let failures = 0;
+  const lease = await t.publish(1, () => failures++, [win, peer]);
+  let changed = false;
+  const request = {
+    ...lease.owner,
+    get hostEpoch() {
+      win.document = { ...win.document };
+      changed = true;
+      return lease.owner.hostEpoch;
+    },
+  };
+  assertEquals(
+    connection.reportFailure(request, new Error("old document")),
+    false,
+  );
+  assert(changed);
+  assertEquals(failures, 0);
+  assert(other.invoke(lease.owner));
+  assertEquals(t.opened, ["about:hub"]);
+  registry.revoke(lease);
+});
+
+for (const phase of ["before open", "TabOpen", "TabSelect"]) {
+  Deno.test(
+    "a command revoked on " + phase +
+      " cannot continue its remaining window effects",
+    async () => {
+      using t = await fixture();
+      const { registry, win, adapter } = t;
+      const connection = registry.registerAdapter(win, adapter);
+      const lease = await t.publish();
+      const effects: string[] = [];
+      const revoke = (step: string) => {
+        effects.push(step);
+        if (step === phase) registry.revoke(lease);
+      };
+      const browser = win.gBrowser;
+      const add = browser.addTab;
+      browser.addTab = (url) => {
+        const tab = add(url);
+        revoke("TabOpen");
+        return tab;
+      };
+      Object.defineProperty(browser, "selectedTab", {
+        set() {
+          revoke("TabSelect");
+        },
+      });
+      win.PanelUI.hide = () => effects.push("hide");
+      Object.defineProperty(win, "gBrowser", {
+        get() {
+          if (!effects.length) revoke("before open");
+          return browser;
+        },
+      });
+      const command = connection.invoke(lease.owner);
+      assertEquals(
+        effects,
+        ["before open", "TabOpen", "TabSelect"].slice(
+          0,
+          ["before open", "TabOpen", "TabSelect"].indexOf(phase) + 1,
+        ),
+      );
+      assertEquals(t.opened, phase === "before open" ? [] : ["about:hub"]);
+      assertEquals(command, false);
+      assertEquals(connection.invoke(lease.owner), false);
+      assertEquals(t.opened, phase === "before open" ? [] : ["about:hub"]);
+    },
+  );
+}
+
 Deno.test("a HUB adapter cannot use a grant belonging to a previous document", async () => {
   using t = await fixture();
   const { registry, win, adapter } = t;

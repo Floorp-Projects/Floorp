@@ -340,8 +340,15 @@ export class HubPanelMenu {
 
   #openHubLegacy(): void {
     const browserWindow = this.#window as HubMenuWindow;
-    openHubTab(browserWindow);
-    browserWindow.PanelUI?.hide?.();
+    const view = this.#owned.get("legacy");
+    if (!view) return;
+    openHubTab(
+      browserWindow,
+      () =>
+        !this.#disposed && this.#owned.get("legacy") === view &&
+        view.node.isConnected &&
+        view.node.ownerDocument === browserWindow.document,
+    );
   }
 
   #renderKey(owner: AppMenuRenderRequest["owner"]): string {
