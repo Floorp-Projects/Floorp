@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: MPL-2.0
 """Exercise isolated Findbar and Back in an assembled MODE=test Floorp build.
 
-The source revision is supplied by the operator. This trial does not authenticate
-the build or provide release verification.
+Supply the assembled test build and revision, or run in a disposable checkout:
+python3 tools/test-trial-feature-host.py --build-local --live-workspaces --output /new/path
+Add --tab-identity to opt into persisted ordinary tab IDs in the temporary profile.
+This trial does not authenticate the build or provide release verification.
 """
 
 import argparse
@@ -17,9 +19,11 @@ from pathlib import Path
 import platform
 import plistlib
 import re
+import subprocess
 import tempfile
 
 
+ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
     "final", Path(__file__).with_name("test-final-feature-host.py"))
 final = importlib.util.module_from_spec(SPEC)
@@ -260,9 +264,94 @@ def run_boot(helper, browser, binary, profile, scratch, script, report, boot):
     return row
 
 
+def checkout():
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=ROOT, stderr=subprocess.DEVNULL).strip()
+    return git("rev-parse", "HEAD").decode("ascii"), bool(git("status", "--porcelain"))
+
+
+def build_test():
+    result = subprocess.run(["deno", "task", "feles-build", "feature-host-test"], cwd=ROOT,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    check(result.returncode == 0, "local-build-failed")
+
+
+def local_runtime():
+    target = {"Linux": "linux", "Windows": "windows", "Darwin": "macos"}.get(platform.system())
+    arch = platform.machine().lower()
+    arch = "universal" if target == "macos" else {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch)
+    raw = (ROOT / "floorp-runtime.lock.json").read_bytes()
+    lock = json.loads(raw)
+    commit = lock["source"]["commit"]
+    check(type(commit) is str and re.fullmatch("[a-f0-9]{40}", commit), "invalid-runtime-commit")
+    choices = [a for a in lock["artifacts"] if a["platform"] == target and a["architecture"] == arch]
+    check(target and len(choices) == 1, "unsupported-local-runtime")
+    artifact = choices[0]
+    expected = {key: artifact[key] for key in ("buildId", "version", "architecture", "platform")}
+    expected.update(sourceCommit=commit, sourceTree=lock["source"]["tree"],
+                    artifactSha256=artifact["asset"]["sha256"], artifactId=artifact["asset"]["id"],
+                    applicationIniAssetSha256=artifact["applicationIniAsset"]["sha256"],
+                    applicationIniAssetId=artifact["applicationIniAsset"]["id"])
+    return expected, hashlib.sha256(raw).hexdigest()
+
+
+def local_evidence(resources, runtime, lock_hash):
+    receipt = (ROOT / "_dist/bin/.floorp-runtime-lock.json").read_bytes()
+    installed = json.loads(receipt)
+    check(all(installed.get(k) == v for k, v in runtime.items()), "local-runtime-mismatch")
+    # The executable is only the launcher. Check both manifests and the linked
+    # feature, module and startup trees, including generated chunks.
+    mounts = resources / "noraneko-devdir"
+    files = [resources / "chrome.manifest", mounts / "noraneko.manifest"]
+    for name, source, entry in [("content", "loader-features", "core.js"),
+                                ("resource", "loader-modules", "modules/BrowserGlue.sys.mjs"),
+                                ("startup", "startup", "chrome_root.js")]:
+        folder = mounts / name
+        check(folder.samefile(ROOT / "bridge" / source / "_dist") and (folder / entry).is_file(),
+              "local-mount-mismatch")
+        files.extend(path for path in folder.rglob("*") if path.is_file())
+    parts = sorted((path.relative_to(resources).as_posix(), final.executable_hash(path)) for path in files)
+    return dict(runtimeCommit=runtime["sourceCommit"], runtimeLockSha256=lock_hash,
+                installedLockSha256=hashlib.sha256(receipt).hexdigest(),
+                chromeSha256=hashlib.sha256(json.dumps(parts).encode()).hexdigest())
+
+
+def prepare_local(args, report):
+    head, dirty = checkout()
+    runtime, lock_hash = local_runtime()
+    version = json.loads((ROOT / "package.json").read_bytes())["version"]
+    marker = ROOT / "_dist/buildid2"
+    previous = marker.read_text().strip() if marker.exists() else None
+    build_test()
+    build_id = marker.read_text().strip()
+    check(build_id != previous, "stale-build-id")
+    resources = ROOT / "_dist/bin/floorp"
+    if runtime["platform"] == "macos":
+        args.browser = resources / "Floorp.app"
+        resources = args.browser / "Contents/Resources"
+    else:
+        args.browser = resources / ("floorp.exe" if runtime["platform"] == "windows" else "floorp")
+    args.expected_head, args.expected_build_id2 = head, build_id
+    args.expected_runtime_build_id = runtime["buildId"]
+    args.expected_firefox_version, args.expected_floorp_version = runtime["version"], version
+    evidence = local_evidence(resources, runtime, lock_hash)
+    report["assembly"] = dict(evidence, sourceDirty=dirty)
+
+    def verify():
+        revision, modified = checkout()
+        check(head == revision and local_runtime() == (runtime, lock_hash), "changed-source")
+        report["assembly"]["sourceDirty"] |= modified
+        check(marker.read_text().strip() == build_id and local_evidence(resources, runtime, lock_hash) == evidence,
+              "changed-assembly")
+    return verify
+
+
 def exercise(args, scratch, report):
     check(not any(os.environ.get(f"MOZ_DISABLE_{name}_SANDBOX")
                   for name in ("CONTENT", "GMP", "RDD", "GPU")), "sandbox-disabled")
+    verify = prepare_local(args, report) if args.build_local else None
+    if verify:
+        verify()
     check(re.fullmatch("[0-9a-f]{40}", args.expected_head) and
           re.fullmatch("[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
                        args.expected_build_id2) and re.fullmatch("[0-9]{14}", args.expected_runtime_build_id) and
@@ -292,6 +381,8 @@ def exercise(args, scratch, report):
     profile.mkdir(mode=0o700)
     for boot in ("exercise", "restart"):
         row = run_boot(helper, browser, binary, profile, scratch, script, report, boot)
+        if verify:
+            verify()
         if report["boots"]:
             check(all(report["boots"][0][k] == row[k] for k in ("channel", "sandboxLevel")), "changed-runtime")
         report["boots"].append(row)
@@ -299,6 +390,8 @@ def exercise(args, scratch, report):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--build-local", action="store_true",
+                        help="Build the checkout's offline test Runtime and check its inputs across both boots")
     parser.add_argument("--bundled-test", action="store_true",
                         help="Require the offline test loader in every ordinary and Private window")
     parser.add_argument("--tab-identity", action="store_true",
@@ -308,11 +401,19 @@ def main(argv=None):
                             help="Check Core workspace moves, stop and restart using synthetic memberships")
     workspaces.add_argument("--live-workspaces", action="store_true",
                             help="Exercise the bundled Workspaces controller with two disposable workspaces")
-    for option in ("browser", "output"):
-        parser.add_argument("--" + option, type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--browser", type=Path)
     for option in ("head", "build-id2", "runtime-build-id", "firefox-version", "floorp-version"):
-        parser.add_argument("--expected-" + option, required=True)
+        parser.add_argument("--expected-" + option)
     args = parser.parse_args(argv)
+    inputs = [args.browser, args.expected_head, args.expected_build_id2, args.expected_runtime_build_id,
+              args.expected_firefox_version, args.expected_floorp_version]
+    if args.build_local:
+        if any(value is not None for value in inputs):
+            parser.error("--build-local cannot replace supplied build inputs")
+        args.bundled_test = True
+    elif any(value is None for value in inputs):
+        parser.error("supply --browser and all --expected-* options, or --build-local")
     if args.live_workspaces and not args.bundled_test:
         parser.error("--live-workspaces requires --bundled-test")
     report = dict(status="failed", scope="assembled-test", os=platform.system(), architecture=platform.machine())

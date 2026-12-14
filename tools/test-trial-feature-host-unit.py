@@ -118,6 +118,147 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(report["status"], "passed" if success else "failed")
         return report
 
+    def local_build(self, system="Linux"):
+        self.setup_bundled()
+        self.args = ["--build-local", "--output", str(self.output)]
+        dist = self.root / "_dist"
+        bin_dir = dist / "bin" / "floorp"
+        resources = bin_dir
+        if system == "Darwin":
+            bundle = bin_dir / "Floorp.app" / "Contents"
+            resources = bundle / "Resources"
+            (bundle / "MacOS").mkdir(parents=True)
+            (bundle / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable":"floorp"}))
+            self.browser = bundle / "MacOS" / "floorp"
+        else:
+            self.browser = bin_dir / ("floorp.exe" if system == "Windows" else "floorp")
+        resources.mkdir(parents=True)
+        self.browser.write_bytes(b"executable")
+        (resources / "chrome.manifest").write_bytes(b"manifest")
+        mounts = resources / "noraneko-devdir"
+        mounts.mkdir()
+        (mounts / "noraneko.manifest").write_bytes(b"mounted")
+        for name, source, file in [("content", "loader-features", "core.js"),
+                                   ("resource", "loader-modules", "modules/BrowserGlue.sys.mjs"),
+                                   ("startup", "startup", "chrome_root.js")]:
+            dest = self.root / "bridge" / source / "_dist"
+            (dest / file).parent.mkdir(parents=True)
+            (dest / file).write_bytes(b"entry")
+            (mounts / name).symlink_to(dest, target_is_directory=True)
+        self.chunk = mounts / "resource" / "extra.mjs"
+        self.chunk.write_bytes(b"earlier")
+        platform, arch = {"Linux": ("linux", "x86_64"), "Darwin": ("macos", "universal"),
+                          "Windows": ("windows", "x86_64")}[system]
+        destination = dict(platform=platform, architecture=arch, version=BUILD["version"], buildId=BUILD["buildID"])
+        source = dict(commit="b"*40, tree="c"*40)
+        asset = dict(id=10, sha256="d"*64)
+        ini = dict(id=12, sha256="e"*64)
+        lock = dict(source=source, artifacts=[dict(**destination, asset=asset, applicationIniAsset=ini)])
+        (self.root / "floorp-runtime.lock.json").write_text(json.dumps(lock))
+        installed = dict(**destination, sourceCommit=source["commit"], sourceTree=source["tree"],
+                         artifactId=asset["id"], artifactSha256=asset["sha256"],
+                         applicationIniAssetId=ini["id"], applicationIniAssetSha256=ini["sha256"])
+        self.receipt = dist / "bin" / ".floorp-runtime-lock.json"
+        self.receipt.write_text(json.dumps(installed))
+        (self.root / "package.json").write_text(json.dumps(dict(version=BUILD["floorpVersion"])))
+        self.buildid = dist / "buildid2"
+        self.build = Mock(side_effect=lambda: self.buildid.write_text(BUILD["buildID2"]))
+        self.source = Mock(return_value=("a"*40, False))
+        for p in (patch.object(qa,"ROOT",self.root),patch.object(qa,"checkout",self.source),
+                  patch.object(qa,"build_test",self.build),patch.object(qa.platform,"system",return_value=system),
+                  patch.object(qa.platform,"machine",return_value="AMD64" if system=="Windows" else "x86_64")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_local_build_checks_source_receipt_chrome_and_both_starts(self):
+        self.local_build()
+        report = self.invoke(True)
+        self.build.assert_called_once_with()
+        self.assertEqual(report["expectedHead"], "a"*40)
+        self.assertEqual(report["expected"], dict(BUILD, bundledTest=True))
+        self.assertEqual(report["assembly"]["runtimeCommit"], "b"*40)
+        self.assertFalse(report["assembly"]["sourceDirty"])
+        self.assertRegex(report["assembly"]["chromeSha256"], "^[0-9a-f]{64}$")
+        self.assertEqual(len(report["boots"]),2)
+
+    def test_local_build_windows(self):
+        self.local_build("Windows")
+        self.invoke(True)
+        self.assertEqual(self.helper.HostProcess.call_args.args[:2],(self.browser,self.browser))
+
+    def test_local_build_universal_mac(self):
+        self.local_build("Darwin")
+        self.invoke(True)
+        self.assertEqual(self.helper.HostProcess.call_args.args[:2],(self.browser.parents[2],self.browser))
+
+    def test_local_build_rejects_another_runtimes_receipt(self):
+        self.local_build()
+        self.receipt.write_text(json.dumps(dict(json.loads(self.receipt.read_text()),artifactSha256="f"*64)))
+        self.assertEqual(self.invoke(False)["failure"],"local-runtime-mismatch")
+        self.helper.HostProcess.assert_not_called()
+
+    def test_local_build_reports_a_changed_module_before_restart(self):
+        self.local_build()
+        self.hosts[0].close.side_effect = lambda: self.chunk.write_bytes(b"changed")
+        self.assertEqual(self.invoke(False)["failure"],"changed-assembly")
+        self.assertEqual(len(self.prefs),1)
+
+    def test_local_build_checks_for_changes_after_restart_too(self):
+        self.local_build()
+        self.hosts[1].close.side_effect = lambda: self.chunk.unlink()
+        self.assertEqual(self.invoke(False)["failure"],"changed-assembly")
+        self.assertEqual(len(self.prefs),2)
+
+    def test_local_build_rejects_an_old_build_id(self):
+        self.local_build()
+        self.buildid.write_text(BUILD["buildID2"])
+        self.assertEqual(self.invoke(False)["failure"],"stale-build-id")
+        self.helper.HostProcess.assert_not_called()
+
+    def test_local_build_refuses_a_checkout_change(self):
+        self.local_build()
+        self.source.side_effect = [("a"*40,False),("b"*40,False)]
+        self.assertEqual(self.invoke(False)["failure"],"changed-source")
+        self.helper.HostProcess.assert_not_called()
+
+    def test_runtime_commit_is_never_arbitrary_receipt_text(self):
+        self.local_build()
+        lock = self.root / "floorp-runtime.lock.json"
+        data = json.loads(lock.read_text())
+        data["source"]["commit"] = PRIVATE
+        lock.write_text(json.dumps(data))
+        self.receipt.write_text(json.dumps(dict(json.loads(self.receipt.read_text()), sourceCommit=PRIVATE)))
+        self.assertEqual(self.invoke(False)["failure"], "invalid-runtime-commit")
+        self.build.assert_not_called()
+        self.helper.HostProcess.assert_not_called()
+
+    def test_build_local_distinguishes_a_modified_checkout(self):
+        self.local_build()
+        self.source.return_value = ("a" * 40, True)
+        self.assertTrue(self.invoke(True)["assembly"]["sourceDirty"])
+
+    def test_missing_linked_entry_stops_before_launch(self):
+        self.local_build()
+        (self.chunk.parent / "modules/BrowserGlue.sys.mjs").unlink()
+        self.assertEqual(self.invoke(False)["failure"], "local-mount-mismatch")
+        self.helper.HostProcess.assert_not_called()
+
+    def test_build_local_does_not_change_an_existing_report(self):
+        self.local_build()
+        self.output.mkdir()
+        old = self.output / "report.json"
+        old.write_text("previous")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(qa.main(self.args), 1)
+        self.assertEqual(old.read_text(), "previous")
+        self.build.assert_not_called()
+        self.helper.HostProcess.assert_not_called()
+
+    def test_local_build_cannot_override_supplied_expectations(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            qa.main(self.args+["--build-local"])
+        self.assertFalse(self.output.exists())
+
     def test_two_owned_boots(self):
         report = self.invoke(True)
         self.assertEqual(report["expected"], BUILD)
