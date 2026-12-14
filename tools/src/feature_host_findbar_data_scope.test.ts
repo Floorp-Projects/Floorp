@@ -32,10 +32,10 @@ Deno.test("Findbar test storage follows one document and uninterrupted runtime p
       return !this.isFile();
     }
     isFile() {
-      return this.path.endsWith(".json");
+      return this.path.endsWith(".json") || this.path.endsWith(".tmp");
     }
     exists() {
-      return active && !(missing && this.isFile());
+      return active && !(missing && this.path.endsWith(".json"));
     }
   }
   const root = "/profile/floorp-hotfix-m0-tests/feature-" + crypto.randomUUID();
@@ -118,6 +118,60 @@ Deno.test("Findbar test storage follows one document and uninterrupted runtime p
     assertEquals(listeners.size, 0);
   };
 
+  // Simulate another save between the initial comparison and publication.
+  // These writes are deliberately outside the connection's serial queue.
+  const record = (revision: string, value: boolean) =>
+    JSON.stringify({ schemaVersion: 1, revision, value });
+  const first = crypto.randomUUID();
+  for (
+    const [prior, incoming, reason] of [
+      [null, record(first, true), "VERSION_CONFLICT"],
+      [first, null, "VERSION_CONFLICT"],
+      [first, record(crypto.randomUUID(), false), "VERSION_CONFLICT"],
+      [first, record(first, false), "VERSION_CONFLICT"],
+      [first, "{", "CORRUPT_DATA"],
+      [first, '{"schemaVersion":3}', "INCOMPATIBLE_SCHEMA"],
+    ] as const
+  ) {
+    const session = await open(win, true);
+    const path = session.dataPathForTests;
+    let contents = prior && record(prior, true);
+    missing = contents === null;
+    let published = 0;
+    let attempts = 0;
+    mock("IOUtils", {
+      read: () => Promise.resolve(new TextEncoder().encode(contents!)),
+      writeUTF8: (destination: string, bytes: string) => {
+        attempts++;
+        contents = incoming;
+        missing = incoming === null;
+        if (destination === path) {
+          published++;
+          contents = bytes;
+        }
+        return Promise.resolve();
+      },
+      move: () => {
+        published++;
+        return Promise.resolve();
+      },
+      remove: () => Promise.resolve(),
+    });
+    try {
+      await assertRejects(
+        () => session.connect().compareAndSet(prior, 1, false),
+        Error,
+        reason,
+      );
+      assertEquals(attempts, 1);
+      assertEquals(published, 0);
+      assertEquals(contents, incoming);
+    } finally {
+      await session.close();
+    }
+    detached();
+  }
+
   for (
     const fault of [
       "open",
@@ -127,12 +181,15 @@ Deno.test("Findbar test storage follows one document and uninterrupted runtime p
       "pagehide",
       "close",
       "failure",
+      "stage",
       "write",
+      "move-failed",
+      "late-create",
       "path",
     ]
   ) {
     badPath = fault === "path";
-    missing = fault === "write";
+    missing = ["write", "stage", "move-failed", "late-create"].includes(fault);
     opening = () => {
       if (fault === "open") deny();
       if (fault === "failure") throw new Error("activation failed");
@@ -154,22 +211,47 @@ Deno.test("Findbar test storage follows one document and uninterrupted runtime p
     const session = await open(win, true);
     listeners.get("pagehide")?.({ target: document() });
     const connection = session.connect();
-    if (fault === "write") {
+    if (missing) {
       const started = Promise.withResolvers<void>();
       const flush = Promise.withResolvers<void>();
       let writes = 0;
+      let moves = 0;
       mock("IOUtils", {
-        writeUTF8: () => {
+        writeUTF8: (path: string, _bytes: string, options: unknown) => {
+          assertEquals(path.endsWith(".tmp"), true);
+          assertEquals(options, { mode: "create", flush: true });
           writes++;
+          if (fault !== "stage") return Promise.resolve();
           started.resolve();
           return flush.promise;
         },
+        move: (_from: string, to: string, options: unknown) => {
+          assertEquals(to, session.dataPathForTests);
+          assertEquals(options, { noOverwrite: true });
+          moves++;
+          started.resolve();
+          return flush.promise;
+        },
+        remove: () => Promise.resolve(),
       });
       const pending = connection.compareAndSet(null, 1, false);
       await started.promise;
-      deny();
-      flush.resolve();
-      await assertRejects(() => pending, Error, "WRITE_OUTCOME_UNKNOWN");
+      if (fault === "late-create") missing = false;
+      else deny();
+      if (fault === "late-create" || fault === "move-failed") {
+        flush.reject(new Error("move refused"));
+      } else flush.resolve();
+      if (fault === "write" || fault === "move-failed") {
+        await assertRejects(() => pending, Error, "WRITE_OUTCOME_UNKNOWN");
+        assertEquals(moves, 1);
+      } else if (fault === "late-create") {
+        await assertRejects(() => pending, Error, "VERSION_CONFLICT");
+        assertEquals(moves, 1);
+        deny();
+      } else {
+        await assertRejects(() => pending, Error, "SCOPE_DENIED");
+        assertEquals(moves, 0);
+      }
       assertEquals(writes, 1);
       detached();
     } else if (fault !== "close") {

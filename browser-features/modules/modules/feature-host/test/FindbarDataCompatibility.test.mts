@@ -221,6 +221,67 @@ export async function testFindbarDataLimits(): Promise<void> {
   }
 }
 
+async function testConcurrentSaves() {
+  const win = await openTestWindow(false);
+  let trial: Awaited<ReturnType<typeof openFindbarDataExperiment>> | undefined;
+  try {
+    let interfere: (() => Promise<void>) | null = null;
+    trial = await openFindbarDataExperiment(win, true, async () => {
+      const action = interfere;
+      interfere = null;
+      if (action) await action();
+    });
+    const { connect, dataPathForTests: path, diagnostics } = trial;
+    const connection = connect();
+    const state = JSON.stringify(diagnostics());
+    const tab = win.gBrowser.selectedTab;
+    const revision = Services.uuid.generateUUID().toString().slice(1, -1)
+      .toLowerCase();
+    const initial = JSON.stringify({ schemaVersion: 1, revision, value: true });
+    for (
+      const [expected, replacement, reason] of [
+        [null, initial, "VERSION_CONFLICT"],
+        [revision, null, "VERSION_CONFLICT"],
+        [revision, initial.replace("true", "null"), "VERSION_CONFLICT"],
+        [revision, "{", "CORRUPT_DATA"],
+        [revision, '{"schemaVersion":3}', "INCOMPATIBLE_SCHEMA"],
+      ] as const
+    ) {
+      if (expected !== null) await IOUtils.writeUTF8(path, initial);
+      interfere = async () => {
+        if (replacement === null) await IOUtils.remove(path);
+        else await IOUtils.writeUTF8(path, replacement);
+      };
+      await rejected(connection.compareAndSet(expected, 1, false), reason);
+      assert(!interfere, "another writer reached the comparison boundary");
+      const current = await IOUtils.exists(path)
+        ? await IOUtils.readUTF8(path)
+        : null;
+      assertEquals(current, replacement, "competing result preserved");
+      assertEquals(JSON.stringify(diagnostics()), state, "same selection");
+      assert(
+        win.gBrowser.selectedTab === tab,
+        "original tab is still selected",
+      );
+    }
+    await IOUtils.remove(path);
+    const created = await connection.compareAndSet(null, 1, null);
+    const updated = await connection.compareAndSet(created, 1, true);
+    const value = await connection.read();
+    assert(
+      value.status === "present" && value.value === true &&
+        value.revision === updated && created !== updated,
+      "fresh create and update still succeed",
+    );
+  } finally {
+    try {
+      await trial?.close();
+    } finally {
+      win.close();
+    }
+  }
+}
+
 async function testFindbarDataRevocation() {
   const win = await openTestWindow(false);
   const values: (string | null)[] = [];
@@ -307,6 +368,11 @@ export async function runAllTests(): Promise<void> {
       name:
         "Findbar test storage denies private access and preserves unsupported records",
       fn: testFindbarDataLimits,
+    },
+    {
+      name:
+        "Findbar CAS preserves a competing creation, edit, deletion or unreadable record",
+      fn: testConcurrentSaves,
     },
     {
       name: "Findbar data operations cannot reuse a retired runtime grant",

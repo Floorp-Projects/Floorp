@@ -34,7 +34,11 @@ function allowed(win: Window, document?: Document) {
   }
 }
 
-export async function openFindbarDataExperiment(win: Window, optIn: boolean) {
+export async function openFindbarDataExperiment(
+  win: Window,
+  optIn: boolean,
+  beforePublishForTests?: () => Promise<void>,
+) {
   if (optIn !== true || FEATURE_HOST_TEST_BUILD !== true || !allowed(win)) {
     throw new Error("SCOPE_DENIED");
   }
@@ -137,6 +141,80 @@ export async function openFindbarDataExperiment(win: Window, optIn: boolean) {
     return decode(bytes, digest);
   }
 
+  async function publish(
+    generation: number,
+    digest: string | null,
+    prior: Exclude<PlacementRead, { status: "error" }>,
+    revision: string,
+    json: string,
+  ) {
+    const stage = directory.clone();
+    stage.append("findbar-placement.json." + revision + ".tmp");
+    assertActive(generation);
+    writes++;
+    try {
+      await IOUtils.writeUTF8(stage.path, json, {
+        mode: "create",
+        flush: true,
+      });
+    } catch {
+      throw new Error("UNAVAILABLE");
+    }
+    // The queue owns all admitted writers. Recheck after the flush,
+    // just before submitting the single-record replacement. A missing
+    // destination must stay missing even at publication.
+    let published = false;
+    try {
+      assertActive(generation);
+      if (beforePublishForTests) await beforePublishForTests();
+      const latest = await read(generation, digest);
+      if (latest.status === "error") throw new Error(latest.code);
+      if (
+        latest.status !== prior.status ||
+        (latest.status === "present" && prior.status === "present" &&
+          (latest.revision !== prior.revision ||
+            latest.schemaVersion !== prior.schemaVersion ||
+            latest.value !== prior.value))
+      ) throw new Error("VERSION_CONFLICT");
+      assertActive(generation);
+      if (!stage.exists() || stage.isSymlink() || !stage.isFile()) {
+        throw new Error("UNAVAILABLE");
+      }
+      try {
+        await IOUtils.move(stage.path, file.path, {
+          noOverwrite: prior.status === "missing",
+        });
+        published = true;
+        // A submitted replacement may be durable even if this
+        // generation retired while the OS operation was pending.
+        assertActive(generation);
+      } catch {
+        let conflict = false;
+        try {
+          assertActive(generation);
+          conflict = !published && prior.status === "missing" &&
+            stage.exists() && file.exists();
+        } catch {
+          // Neither the grant nor the publication result is certain.
+        }
+        throw new Error(
+          conflict ? "VERSION_CONFLICT" : "WRITE_OUTCOME_UNKNOWN",
+        );
+      }
+    } finally {
+      if (!published) {
+        try {
+          assertActive(generation);
+          if (stage.exists() && !stage.isSymlink() && stage.isFile()) {
+            await IOUtils.remove(stage.path);
+          }
+        } catch {
+          // Session cleanup owns any remaining bounded staging files.
+        }
+      }
+    }
+  }
+
   // The data connection receives no lifecycle authority, paths or handles.
   function connect() {
     const generation = host.generationForTests;
@@ -177,19 +255,7 @@ export async function openFindbarDataExperiment(win: Window, optIn: boolean) {
               -1,
             ).toLowerCase();
             const json = JSON.stringify({ schemaVersion, revision, value });
-            assertActive(generation);
-            writes++;
-            try {
-              await IOUtils.writeUTF8(file.path, json, {
-                tmpPath: file.path + "." + revision + ".tmp",
-                flush: true,
-              });
-              // The write can already be durable when the grant is lost.
-              // Do not return a revision or roll back the current bytes.
-              assertActive(generation);
-            } catch {
-              throw new Error("WRITE_OUTCOME_UNKNOWN");
-            }
+            await publish(generation, digest, prior, revision, json);
             return revision;
           };
         });
