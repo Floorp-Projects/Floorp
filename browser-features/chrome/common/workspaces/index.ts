@@ -29,6 +29,7 @@ import {
 import { WorkspacesLinkContextMenu } from "./link-context-menu.tsx";
 import { WorkspacesSyncController } from "./workspacesSync.ts";
 import { logWorkspace } from "./utils/workspace-log.ts";
+import { ordinaryWorkspaceWindow } from "./data/window-scope.ts";
 
 @noraComponent(import.meta.hot)
 export default class Workspaces extends NoraComponentBase {
@@ -38,13 +39,17 @@ export default class Workspaces extends NoraComponentBase {
   static getCtx(targetWindow?: Window): WorkspacesService | null {
     const requestedWindow = targetWindow ??
       (typeof window !== "undefined" ? window : null);
-    if (!requestedWindow || !enabled()) {
+    if (
+      !requestedWindow || !enabled() ||
+      !ordinaryWorkspaceWindow(requestedWindow)
+    ) {
       return null;
     }
     return this.windowWorkspacesMap.get(requestedWindow) || null;
   }
 
   init(): void {
+    if (!ordinaryWorkspaceWindow(window)) return;
     type SessionModule =
       typeof import("#modules/modules/feature-host/WorkspaceTabSession.sys.mts");
     let session:

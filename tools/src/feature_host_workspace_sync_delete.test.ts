@@ -13,6 +13,7 @@ import { liveWorkspaceSyncTabs } from "../../browser-features/modules/common/wor
 const sources = await Promise.all([
   "chrome/common/workspaces/workspacesSync.ts",
   "modules/modules/workspaces/FloorpWorkspacesSync.sys.mts",
+  "chrome/common/workspaces/data/window-scope.ts",
 ].map(async (path) => {
   const file = new URL("../../browser-features/" + path, import.meta.url);
   return (await Deno.readTextFile(file))
@@ -255,14 +256,15 @@ export function startAdapter(window, SessionStore, FloorpWorkspacesSync, hooks =
   const WORKSPACE_CONTAINER_BINDINGS_CHANGED = "bindings";
   const isWorkspaceSyncId = id => !!id;
   const observers = hooks.observers ?? {addObserver() {}, removeObserver() {}};
-  const Services = {prefs: observers, obs: observers, wm: {getEnumerator: () => [window]}};
+  const Services = {prefs: observers, obs: observers, wm: {getEnumerator: () => [...(hooks.otherWindows ?? []), window]}};
   const ChromeUtils = {importESModule: () => ({
-    PrivateBrowsingUtils: {isWindowPrivate: () => false}, SessionStore, FloorpWorkspacesSync,
+    PrivateBrowsingUtils: {isWindowPrivate: w => w === window ? false : w.isPrivate}, SessionStore, FloorpWorkspacesSync,
   })};
   class MutationObserver {
     observe() { hooks.attach?.("mutation", this); }
     disconnect() { hooks.detach?.("mutation", this); }
   }
+  ${sources[2]}
   ${sources[0]}
   const stop = () => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); };
   try { new WorkspacesSyncController({}); } catch (error) {
@@ -393,7 +395,7 @@ for (
   );
 }
 
-function interruptedTransfers() {
+function interruptedTransfers(otherWindows: object[] = []) {
   const operations = Array.from({ length: 3 }, () => ({
     workspaceId: id,
     tabId: crypto.randomUUID(),
@@ -463,9 +465,34 @@ function interruptedTransfers() {
       actions.push("register");
       return Promise.resolve(() => actions.push("unregister"));
     },
-  });
+  }, { otherWindows });
   return { ready, finish, stop, actions, operations, gBrowser, window };
 }
+
+Deno.test("restored transfers never inspect Private or unclassified browser tabs", async () => {
+  let inspected = 0;
+  const others = [true, undefined, "unavailable"].map((value) => ({
+    get isPrivate() {
+      if (value === "unavailable") throw new Error("window removed");
+      return value;
+    },
+    get gBrowser() {
+      inspected++;
+      return { tabs: [] };
+    },
+  }));
+  const s = interruptedTransfers(others);
+  try {
+    s.ready.resolve();
+    s.finish.resolve();
+    await nextTurn();
+    assert(s.actions.includes("finish 2 false"));
+    assert(s.actions.includes("register"));
+    assertEquals(inspected, 0);
+  } finally {
+    s.stop();
+  }
+});
 
 for (const cause of ["closed", "new document"]) {
   Deno.test(

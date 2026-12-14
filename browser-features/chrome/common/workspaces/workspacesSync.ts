@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { ordinaryWorkspaceWindow } from "./data/window-scope.ts";
 import { createSignal, onCleanup } from "solid-js";
 import i18next from "i18next";
 import type {
@@ -852,6 +853,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
   private allBrowserTabs(): XULElement[] {
     const tabs: XULElement[] = [];
     for (const candidate of Services.wm.getEnumerator("navigator:browser")) {
+      if (!ordinaryWorkspaceWindow(candidate as unknown as Window)) continue;
       const browserWindow = candidate as unknown as {
         gBrowser?: { tabs: XULElement[] };
       };

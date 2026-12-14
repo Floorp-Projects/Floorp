@@ -26,6 +26,8 @@ const payload = JSON.stringify({
   },
 });
 type Fault =
+  | "private"
+  | "unknown"
   | "window"
   | "tab"
   | "fetch"
@@ -73,8 +75,12 @@ function fixture(fault: Fault) {
       if (fault === "log") throw new Error("qa-profile-path");
     },
   };
+  let reads = 0;
   const windows = ids.map((id, index) => ({
     get gBrowser() {
+      if (index === 1 && (fault === "private" || fault === "unknown")) {
+        reads++;
+      }
       if (index === 1 && fault === "window") fail();
       return {
         tabs: [{
@@ -117,6 +123,12 @@ function fixture(fault: Fault) {
     ChromeUtils: {
       importESModule: () => ({
         NetUtil,
+        PrivateBrowsingUtils: {
+          isWindowPrivate(win: unknown) {
+            if (win === windows[1] && fault === "unknown") fail();
+            return win === windows[1] && fault === "private";
+          },
+        },
         SessionStore: { promiseInitialized: Promise.resolve() },
       }),
     },
@@ -140,6 +152,7 @@ function fixture(fault: Fault) {
   return {
     counts,
     read: () => value,
+    scopeReads: () => reads,
     [Symbol.dispose]() {
       for (const [key, descriptor] of previous) {
         if (descriptor) Object.defineProperty(globalThis, key, descriptor);
@@ -151,6 +164,8 @@ function fixture(fault: Fault) {
 
 for (
   const fault of [
+    "private",
+    "unknown",
     "window",
     "tab",
     "fetch",
@@ -170,6 +185,7 @@ for (
         Error,
         "Workspaces migration unavailable",
       );
+      assertEquals(state.scopeReads(), 0);
       const persisted = Number(fault === "save");
       assertEquals(state.counts, {
         writes: persisted,

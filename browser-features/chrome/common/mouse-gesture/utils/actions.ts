@@ -507,11 +507,11 @@ export const actions: GestureActionRegistration[] = [
   },
   {
     name: "gecko-workspace-next",
-    fn: (win) => win.workspacesFuncs.changeWorkspaceToNext(),
+    fn: (win) => win.workspacesFuncs?.changeWorkspaceToNext(),
   },
   {
     name: "gecko-workspace-previous",
-    fn: (win) => win.workspacesFuncs.changeWorkspaceToPrevious(),
+    fn: (win) => win.workspacesFuncs?.changeWorkspaceToPrevious(),
   },
   {
     name: "floorp-toggle-zen-mode",

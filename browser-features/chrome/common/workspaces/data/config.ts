@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { ordinaryWorkspaceWindow } from "./window-scope.ts";
 import {
   type Accessor,
   createEffect,
@@ -24,6 +25,7 @@ import {
 import { isRight } from "fp-ts/Either";
 
 function createEnabled(): [Accessor<boolean>, Setter<boolean>] {
+  if (!ordinaryWorkspaceWindow(window)) return createSignal(false);
   const [enabled, setEnabled] = createSignal(
     Services.prefs.getBoolPref(WORKSPACE_ENABLED_PREF_NAME, true),
   );

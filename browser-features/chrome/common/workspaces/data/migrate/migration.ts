@@ -1,3 +1,4 @@
+import { ordinaryWorkspaceWindow } from "../window-scope.ts";
 import { zFloorp11WorkspacesSchema } from "./old_type.ts";
 import type { Floorp11Workspaces, WorkspaceDetail } from "./old_type.ts";
 import type { TWorkspace, TWorkspaceID } from "../../utils/type.ts";
@@ -231,6 +232,13 @@ export function migrateWorkspacesData(
                     "navigator:browser",
                   ) as unknown as Iterable<Window>
                 ) {
+                  // Never inspect a private window or retire the only
+                  // legacy copy based on a partial membership scan.
+                  if (!ordinaryWorkspaceWindow(win)) {
+                    throw new Error(
+                      "Workspaces migration requires ordinary windows",
+                    );
+                  }
                   for (const tab of win.gBrowser.tabs) {
                     const wsId = tab.getAttribute("floorpWorkspaceId") ?? "";
                     const wsParse = zWorkspaceID.decode(

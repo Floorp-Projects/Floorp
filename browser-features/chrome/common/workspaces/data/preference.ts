@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { ordinaryWorkspaceWindow } from "./window-scope.ts";
 import { trackStore } from "@solid-primitives/deep";
 import { batch, createEffect, onCleanup } from "solid-js";
 import { createStore, reconcile, unwrap } from "solid-js/store";
@@ -21,6 +22,12 @@ export function createWorkspacePreference<T extends object>(
   initial: T,
   decode: (input: unknown, current?: T) => T | null,
 ) {
+  // Other legacy UI can statically import these modules without starting
+  // the controller. Keep its local defaults inert even in that case.
+  if (!ordinaryWorkspaceWindow(window)) {
+    const [store] = createStore<T>(initial);
+    return [store, () => {}, () => false] as const;
+  }
   const prefs = Services.prefs;
   function currentBytes(): string | null {
     return prefs.getPrefType(key) === prefs.PREF_INVALID
