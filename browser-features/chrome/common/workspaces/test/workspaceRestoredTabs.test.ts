@@ -217,6 +217,9 @@ async function managedStartup(
         return { revision: 0, durability: "memory" };
       },
       canMoveMember: () => false,
+      selectMember() {
+        throw new Error("unexpected tab selection during startup");
+      },
       moveMember: () => false,
       assignMissingMember: () => false,
       assignOpenedMember: () => false,

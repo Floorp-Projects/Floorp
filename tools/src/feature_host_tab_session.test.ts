@@ -3210,6 +3210,298 @@ Deno.test("move commits only its own annotation and preserves a hide for Core cl
   t.assertDetached();
 });
 
+Deno.test("only a managed Workspaces admission can select a current, visible ordinary member", async () => {
+  const t = await workspaceFixture();
+  t.complete();
+  const browser = t.win.gBrowser;
+  const [source, target] = t.tabs;
+  const observer = await t.open();
+  const offered = observer.observe();
+  assert(!observer.selectMember(offered.cursor, 1, offered.tabs[1].ref));
+  observer.close();
+  const s = await t.admit();
+  const view = s.observe();
+  const { cursor, tabs, revision } = view;
+  const ref = tabs[1].ref;
+  let selected = source, writes = 0;
+  Object.defineProperty(browser, "selectedTab", {
+    get: () => selected,
+    set(tab: typeof source) {
+      writes++;
+      selected = tab;
+      t.emit("TabSelect", tab, true);
+    },
+  });
+  assert(!s.selectMember(cursor, 0, ref));
+  assert(!s.selectMember(cursor, 1, tabs[0].ref));
+  assert(!s.selectMember(cursor, 1.5, ref));
+  assertEquals(writes, 0);
+  assertEquals(s.selectMember(cursor, 1, ref), {
+    revision: revision + 1,
+    durability: "memory",
+  });
+  assert(selected === target);
+  assertEquals(s.changes(cursor), [
+    { event: "TabSelect", revision: revision + 1, origin: "workspaces" },
+  ]);
+  assert(!s.selectMember(cursor, 1, ref));
+  const fresh = s.observe();
+  assertThrows(() => s.selectMember(cursor, 1, ref), Error, "RESYNC_REQUIRED");
+  assert(fresh.tabs[1].selected);
+  assertEquals(writes, 1);
+  s.close();
+  assertThrows(
+    () => s.selectMember(fresh.cursor, 0, fresh.tabs[0].ref),
+    Error,
+    "RETIRED",
+  );
+  t.assertDetached();
+});
+
+for (
+  const fault of [
+    "hidden",
+    "became-hidden",
+    "pinned",
+    "split",
+    "group",
+    "other-owner",
+    "no-history",
+    "private",
+    "replaced",
+    "reassigned",
+    "invalid",
+    "redirect",
+  ]
+) {
+  Deno.test(
+    "managed selection refuses without implicit reveal: " + fault,
+    async () => {
+      const tokens = new Map<object, string>();
+      const t = await workspaceFixture(
+        undefined,
+        true,
+        (tab) => tokens.get(tab) ?? null,
+      );
+      const browser = t.win.gBrowser;
+      const [source, target] = t.tabs;
+      tokens.set(source, crypto.randomUUID());
+      tokens.set(target, crypto.randomUUID());
+      const peer = t.makeTab(source.membership);
+      t.tabs.push(peer);
+      tokens.set(peer, crypto.randomUUID());
+      if (fault === "hidden") {
+        target.hidden = true;
+      }
+      if (fault === "invalid") target.membership = "not-an-id";
+      t.complete();
+      const s = await t.admit();
+      const view = s.observe();
+      const { cursor, tabs } = view;
+      switch (fault) {
+        case "became-hidden":
+          target.hidden = true;
+          break;
+        case "pinned":
+          Object.assign(target, { pinned: true });
+          break;
+        case "split":
+          Object.assign(target, { splitview: { tabs: [target, peer] } });
+          break;
+        case "group":
+          Object.assign(target, { group: {} });
+          break;
+        case "other-owner":
+          target.extension = "independent";
+          break;
+        case "no-history":
+          Object.assign(target, {
+            hasAttribute: (name: string) => name === "floorp-disablehistory",
+          });
+          break;
+        case "private":
+          t.win.private = true;
+          break;
+        case "replaced":
+          tokens.set(target, crypto.randomUUID());
+          break;
+        case "reassigned":
+          target.membership = crypto.randomUUID();
+          break;
+        case "redirect":
+          browser.selectedTab = peer;
+          break;
+      }
+      const original = browser.selectedTab;
+      const before = [target.hidden, target.extension, target.membership];
+      let writes = 0;
+      Object.defineProperty(browser, "selectedTab", {
+        get: () => original,
+        set: () => writes++,
+      });
+      const select = () => s.selectMember(cursor, 1, tabs[1].ref);
+      if (fault === "private") assertThrows(select, Error, "RETIRED");
+      else assert(!select());
+      assertEquals(writes, 0);
+      assertEquals(
+        [target.hidden, target.extension, target.membership],
+        before,
+      );
+      s.close();
+      t.assertDetached();
+    },
+  );
+}
+
+for (
+  const fault of [
+    "normal",
+    "lazy",
+    "redirect",
+    "missing-event",
+    "throw",
+    "silent",
+    "extra-event",
+    "new-owner",
+    "membership",
+    "identity",
+    "retired",
+    "busy",
+    "full",
+    "non-lazy",
+    "nested",
+  ]
+) {
+  Deno.test(
+    "Core does not retry or reverse a native selection: " + fault,
+    async () => {
+      const tokens = new Map<object, string>();
+      const t = await workspaceFixture(
+        undefined,
+        true,
+        (tab) => tokens.get(tab) ?? null,
+      );
+      const browser = t.win.gBrowser;
+      const [source, target] = t.tabs;
+      const peer = t.makeTab(source.membership);
+      t.tabs.push(peer);
+      for (const tab of t.tabs) {
+        tokens.set(tab, crypto.randomUUID());
+      }
+      let pending = fault === "lazy";
+      Object.assign(target, {
+        hasAttribute: (name: string) => name === "pending" && pending,
+      });
+      t.complete();
+      const s = await t.admit();
+      const { cursor, tabs, revision } = s.observe();
+      let selected = source, writes = 0, nested: unknown;
+      Object.defineProperty(browser, "selectedTab", {
+        get: () => selected,
+        set: (next: typeof source) => {
+          writes++;
+          if (fault === "silent") return;
+          if (fault === "nested") {
+            nested = s.selectMember(cursor, 2, tabs[2].ref);
+          }
+          if (fault === "busy" || fault === "lazy" || fault === "non-lazy") {
+            t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+            if (fault !== "busy") {
+              pending = false;
+              t.win.dispatchEvent(new Event("SSWindowStateReady"));
+            }
+          }
+          selected = next;
+          if (fault !== "missing-event") t.emit("TabSelect", next, true);
+          if (fault === "throw") throw new Error("native failed");
+          if (fault === "redirect") {
+            selected = peer;
+            t.emit("TabSelect", peer, true);
+          }
+          if (fault === "extra-event") t.emit("TabMove", peer, true);
+          if (fault === "new-owner") target.extension = "independent";
+          if (fault === "identity") tokens.set(target, crypto.randomUUID());
+          if (fault === "membership") target.membership = crypto.randomUUID();
+          if (fault === "retired") s.close();
+          if (fault === "full") {
+            t.win.dispatchEvent(new Event("SSWindowRestoring"));
+          }
+        },
+      });
+      const select = () => s.selectMember(cursor, 1, tabs[1].ref);
+      if (["normal", "lazy", "nested"].includes(fault)) {
+        assertEquals(select(), {
+          revision: revision + 1,
+          durability: "memory",
+        });
+        if (fault === "nested") assertEquals(nested, false);
+        if (fault === "lazy") {
+          assertThrows(() => s.changes(cursor), Error, "RESYNC_REQUIRED");
+          assert(s.current && s.observe().tabs[1].selected);
+        }
+      } else {
+        assertThrows(select, Error, "WRITE_OUTCOME_UNKNOWN");
+        if (s.current) assertThrows(select, Error, "RESYNC_REQUIRED");
+      }
+      assertEquals(writes, 1);
+      assert(
+        selected ===
+          (fault === "redirect" ? peer : fault === "silent" ? source : target),
+      );
+      s.close();
+      t.assertDetached();
+    },
+  );
+}
+
+for (const fault of ["event", "new-owner", "stop", "stable"]) {
+  Deno.test(
+    "the final admission for native selection catches " + fault,
+    async () => {
+      const t = await workspaceFixture();
+      t.complete();
+      const s = await t.admit();
+      const { cursor, tabs } = s.observe();
+      const [source, target] = t.tabs;
+      const read = target.getAttribute.bind(target);
+      let reads = 0, writes = 0, selected = source, interrupted = false;
+      target.getAttribute = (name) => {
+        const result = read(name);
+        if (name === "floorpWorkspaceId" && ++reads === 3) {
+          interrupted = true;
+          if (fault === "new-owner") target.extension = "peer";
+          if (fault === "stop") t.disable();
+        }
+        return result;
+      };
+      Object.assign(target, {
+        hasAttribute: (name: string) => {
+          if (name === "pending" && fault === "event") {
+            t.emit("TabMove", source, true);
+          }
+          return false;
+        },
+      });
+      Object.defineProperty(t.win.gBrowser, "selectedTab", {
+        get: () => selected,
+        set: (next: typeof source) => {
+          writes++;
+          selected = next;
+          t.emit("TabSelect", next, true);
+        },
+      });
+      const select = () => s.selectMember(cursor, 1, tabs[1].ref);
+      if (fault === "stop") assertThrows(select, Error, "RETIRED");
+      else assertEquals(!!select(), fault === "stable");
+      if (fault !== "event") assert(interrupted);
+      assertEquals(writes, fault === "stable" ? 1 : 0);
+      assert(selected === (fault === "stable" ? target : source));
+      s.close();
+      t.assertDetached();
+    },
+  );
+}
+
 Deno.test("a multi-move keeps only untouched members and their original fallback", async () => {
   const t = await workspaceFixture();
   const from = t.tabs[1].membership, to = crypto.randomUUID();

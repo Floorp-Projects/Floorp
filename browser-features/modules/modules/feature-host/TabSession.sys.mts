@@ -260,9 +260,12 @@ export async function openTabSession(
   const changes: Change[] = [];
   let revision = 0;
   let lost = false;
-  let applying = false;
+  let applying: boolean | "selection" = false;
+  let selecting = false;
   let observing = false;
-  let expected: { tab: Tab; type: "TabShow" | "TabHide" } | undefined;
+  let expected:
+    | { tab: Tab; type: "TabShow" | "TabHide" | "TabSelect" }
+    | undefined;
   let cursor = "";
   let refs = new WeakMap<Tab, string>();
   let observedSplits = new WeakMap<Tab, Tab["splitview"]>();
@@ -353,7 +356,7 @@ export async function openTabSession(
       restoringTab = true;
       return;
     }
-    if (!claim || applying) return close();
+    if (!claim || (applying && applying !== "selection")) return close();
     restoringTab = true;
     lost = true;
     changes.length = 0;
@@ -1018,6 +1021,70 @@ export async function openTabSession(
     }
   }
 
+  // Selecting a hidden tab in Gecko implicitly reveals it, including
+  // siblings, and may remove another owner's hiddenBy annotation. Only an
+  // already visible ordinary member may use this path. Reveal is separate.
+  function selectMember(value: string, index: number, ref: string) {
+    if (!workspaceMoves || applying || observing || selecting) return false;
+    selecting = true;
+    try {
+      const tab = movable(value, index, ref);
+      if (!tab) return false;
+      const row = snapshot[index];
+      if (row.hidden || row.selected) return false;
+      const epoch = restoreEpoch();
+      const version = revision;
+      const lazy = tab.hasAttribute("pending");
+      if (
+        tab.getAttribute("floorpWorkspaceId") !== row.membership ||
+        !canChange(tab, row.persistentId) || !currentRecord(tab, row) ||
+        tab.hidden || browser.tabs[index] !== tab ||
+        browser.tabs.length !== snapshot.length ||
+        refs.get(browser.selectedTab) !== selectedRef
+      ) return false;
+      verifyCursor(value);
+      if (epoch !== restoreEpoch() || version !== revision) return false;
+
+      applying = "selection";
+      expected = { tab, type: "TabSelect" };
+      try {
+        browser.selectedTab = tab;
+        ensureCurrent();
+        // Busy/Ready can insert the selected lazy browser synchronously.
+        // It invalidates the cursor, even when the requested selection is
+        // confirmed. A whole window restore retires this session instead.
+        const completed = restoreEpoch();
+        if (
+          (completed !== epoch &&
+            (!lazy || completed !== epoch + 1 ||
+              tab.hasAttribute("pending"))) ||
+          !sameIdentity(tab, index) || !canChange(tab, row.persistentId) ||
+          !currentRecord(tab, row) ||
+          tab.getAttribute("floorpWorkspaceId") !== row.membership ||
+          tab.hidden || browser.tabs[index] !== tab ||
+          browser.tabs.length !== snapshot.length || browser.selectedTab !== tab
+        ) throw new Error("STALE");
+        ensureCurrent();
+        if (
+          expected || version + 1 !== revision ||
+          completed !== restoreEpoch() ||
+          (lost && completed === epoch)
+        ) throw new Error("STALE");
+        return { revision, durability: "memory" as const };
+      } catch {
+        // TabSelect can synchronously redirect, retire or restore. Never
+        // retry, or put the source tab back over a more recent selection.
+        lost = true;
+        throw new Error("WRITE_OUTCOME_UNKNOWN");
+      } finally {
+        expected = undefined;
+        applying = false;
+      }
+    } finally {
+      selecting = false;
+    }
+  }
+
   function validDestination(to: string) {
     return workspaceMoves && typeof to === "string" && to.length === 36 &&
       WORKSPACE_ID.test(to);
@@ -1177,6 +1244,7 @@ export async function openTabSession(
       return writeMembership(value, index, ref, to, true);
     },
     assignOpenedMember,
+    selectMember,
     canMoveMember(value: string, index: number, ref: string) {
       return !!movable(value, index, ref);
     },

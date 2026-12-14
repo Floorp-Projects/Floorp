@@ -267,7 +267,7 @@ const exercise = `
     // Abort during the final native membership sample. A rejection after
     // the fact is insufficient if a tab was hidden after Core already ran
     // the retirement handler and emptied its ledger.
-    for (const action of ["hide","show","offer","move","assign"]) {
+    for (const action of ["hide","show","offer","move","assign","select","select-final"]) {
       const lease = new a.AbortController();
       const client = await admitWorkspaceTabs(a,lease.signal);
       const index = tabs(a).indexOf(source);
@@ -286,7 +286,7 @@ const exercise = `
         let reads=0;
         Object.defineProperty(source,"getAttribute",{configurable:true,value(name){
           const value=read.call(this,name);
-          if(name===memberKey && ++reads===(visibility?3:2)) lease.abort();
+          if(name===memberKey && ++reads===(visibility || action==="select-final"?3:2)) lease.abort();
           return value;
         }});
         let error;
@@ -294,6 +294,7 @@ const exercise = `
           try {
             if (action==="hide") client.apply(cursor,[row.ref]);
             if (action==="show") client.apply(cursor,[],[row.ref]);
+            if (action==="select" || action==="select-final") client.selectMember(cursor,index,row.ref);
             if (action==="offer") client.canMoveMember(cursor,index,row.ref);
             if (action==="move") client.moveMember(cursor,index,row.ref,to);
             if (action==="assign") client.assignMissingMember(cursor,index,row.ref,to);
@@ -310,6 +311,57 @@ const exercise = `
         if(previousMember===null) source.removeAttribute(memberKey);
         else source.setAttribute(memberKey,previousMember);
       }
+    }
+    // Demand the same selection admission from the live adapter. A stale
+    // request must not reach Gecko's automatic show-on-selection behavior.
+    const focusLease = new a.AbortController();
+    const focus = await admitWorkspaceTabs(a,focusLease.signal);
+    const priorFocus = a.gBrowser.selectedTab;
+    try {
+      source.setAttribute(memberKey,nonce);
+      const index = tabs(a).indexOf(source);
+      const select = view => focus.selectMember(view.cursor,index,view.tabs[index].ref);
+      const stale = focus.observe();
+      noTabNotification(() => {
+        check(replaceDuringOwnerRead(1,()=>select(stale))===false &&
+          a.gBrowser.selectedTab===priorFocus,"identity replaced during ownership sampling prevents selection");
+      },"changed identity before selection");
+      const guarded = focus.observe();
+      ss.setCustomTabValue(source,"hiddenBy","other-owner");
+      try {
+        noTabNotification(() => {
+          check(select(guarded)===false && a.gBrowser.selectedTab===priorFocus &&
+            ss.getCustomTabValue(source,"hiddenBy")==="other-owner",
+            "a later visibility owner cannot be cleared through selection");
+        },"selection after another owner");
+      } finally {
+        ss.deleteCustomTabValue(source,"hiddenBy");
+      }
+      a.gBrowser.hideTab(source);
+      const hidden = focus.observe();
+      noTabNotification(() => {
+        check(hidden.tabs[index].hidden && select(hidden)===false &&
+          source.hidden && a.gBrowser.selectedTab===priorFocus,
+          "a hidden tab needs a separate authorized reveal");
+      },"hidden selection");
+      a.gBrowser.showTab(source);
+      const fresh = focus.observe();
+      const receipt = select(fresh);
+      const changes = focus.changes(fresh.cursor);
+      check(receipt.durability==="memory" && receipt.revision===fresh.revision+1 &&
+        changes.length===1 && changes[0].event==="TabSelect" && changes[0].origin==="workspaces" &&
+        a.gBrowser.selectedTab===source && !source.hidden && raw(source)===sourceID &&
+        raw(b.gBrowser.selectedTab)===secondID,"a live visible member receives exactly one owned selection");
+      a.gBrowser.selectedTab=priorFocus;
+      noTabNotification(() => {
+        check(select(fresh)===false && a.gBrowser.selectedTab===priorFocus && raw(source)===sourceID,
+          "the previous selection cannot replay over a later choice");
+      },"old selection after user input");
+    } finally {
+      focusLease.abort();
+      if(source.hidden) a.gBrowser.showTab(source);
+      if(previousMember===null) source.removeAttribute(memberKey);
+      else source.setAttribute(memberKey,previousMember);
     }
     const workspaces = await admitWorkspaceTabs(a,controller.signal);
     try {

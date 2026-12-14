@@ -163,6 +163,10 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
         requireAccess();
         return session.canMoveMember(...args);
       },
+      selectMember(...args: Parameters<typeof session.selectMember>) {
+        requireAccess();
+        return session.selectMember(...args);
+      },
       moveMember(...args: Parameters<typeof session.moveMember>) {
         requireAccess();
         return session.moveMember(...args);
