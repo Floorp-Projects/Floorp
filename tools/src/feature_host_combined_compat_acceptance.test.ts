@@ -129,3 +129,37 @@ Deno.test("forward upgrade keeps both managed readers while replaying every user
     assertThrows(() => verifyLog(i ? oldLog : currentLog));
   }
 });
+
+Deno.test("identity roundtrip opts in only with both current readers and opts out on downgrade", () => {
+  const pref = "nora.dev.tab_session_identity";
+  const ordinary = combinedCompatPlan("abc");
+  const stages = combinedCompatPlan("abc", "identity");
+  assertEquals(stages.map((s) => s.boot), ordinary.map((s) => s.boot));
+  for (const [index, stage] of stages.entries()) {
+    const { params, prefs, copySessionFromPrevious } = ordinary[index];
+    assertEquals(stage.copySessionFromPrevious, copySessionFromPrevious);
+    assertEquals(stage.params, { ...params, identity: true });
+    assertEquals(
+      stage.prefs,
+      index === 0 ? prefs : { ...prefs, [pref]: index % 2 === 1 },
+    );
+    const log = params.managed ? currentLog : oldLog;
+    assert(stage.verifyLog(log));
+    assertThrows(() => stage.verifyLog(params.managed ? oldLog : currentLog));
+    assertThrows(
+      () => stage.verifyLog(log + "\nv1:" + crypto.randomUUID()),
+      Error,
+      "tab identity",
+    );
+  }
+  for (
+    const stage of [
+      ...ordinary,
+      ...historicalControl("abc"),
+      ...combinedCompatPlan("abc", "forward"),
+    ]
+  ) {
+    assert(!(pref in stage.prefs));
+    assert(!("identity" in stage.params));
+  }
+});

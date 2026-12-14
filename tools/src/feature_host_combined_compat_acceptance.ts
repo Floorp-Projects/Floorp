@@ -5,6 +5,7 @@
 // deno run -A tools/src/feature_host_combined_compat_acceptance.ts
 // Use --old-control to check whether the older pair can read its own seed.
 // Use --forward to keep both current readers through two further restarts.
+// Use --identity to opt into Core tab IDs only on the two managed boots.
 import { assertEquals } from "@std/assert";
 import { runNativeQA } from "./feature_host_native_qa.ts";
 import {
@@ -19,8 +20,9 @@ import {
 
 export function combinedCompatPlan(
   nonce: string,
-  mode: "roundtrip" | "forward" = "roundtrip",
+  mode: "roundtrip" | "forward" | "identity" = "roundtrip",
 ) {
+  const identity = mode === "identity";
   const workspace = compatPlan(nonce);
   const split = splitCompatPlan(nonce);
   // Keep the reader and its activation evidence together. User operations
@@ -38,16 +40,30 @@ export function combinedCompatPlan(
         ? "managed-restart-" + (index - 1)
         : step.boot,
       copySessionFromPrevious: step.copySessionFromPrevious,
-      verifyLog: sv.verifyLog,
+      verifyLog: identity
+        ? (output: string) => {
+          if (
+            /v1:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i
+              .test(output)
+          ) {
+            throw new Error("unexpected tab identity in browser diagnostics");
+          }
+          return sv.verifyLog(output);
+        }
+        : sv.verifyLog,
       prefs: {
         ...ws.prefs,
         ...sv.prefs,
+        ...(identity && index > 0
+          ? { "nora.dev.tab_session_identity": ws.params.managed }
+          : {}),
         "noraneko.features.enabled": JSON.stringify({
           common: entries,
           static: [],
         }),
       },
       params: {
+        ...(identity ? { identity: true } : {}),
         index,
         entries,
         previous: ws.params.previous,
@@ -131,12 +147,55 @@ export const combinedCompatScript = `
   }
   await flush();
   const tabs=Array.from(gb.tabs), pair=tabs.slice(0,2), wrapper=pair[0]?.splitview;
+  let inspectIds, recordNewTab;
+  if(params.identity){
+    const pref="nora.dev.tab_session_identity", key="floorp-core-tab-id";
+    check(prefs.prefHasUserValue(pref)===(index>0) && prefs.getBoolPref(pref,false)===managed &&
+      Components.utils.isESModuleLoaded(base+"feature-host/TabSessionIdentity.sys.mjs")===managed,
+      "Core tab ID trial only on the two opted-in boots");
+    const id=tab=>ss.getCustomTabValue(tab,key);
+    const absent=(tab,name)=>!Object.hasOwn(ss.getInternalObjectState(tab)??{},name) &&
+      ss.getCustomTabValue(tab,name)==="";
+    const valid=tab=>/^v1:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id(tab));
+    if(managed) await until(()=>tabs.every(valid),"Core assigned restored tab IDs");
+    const initial=tabs.map(id);
+    // Only the first upgrade writes this run-specific digest to the synthetic
+    // window. The downgrade adds one tab outside its ordered prefix.
+    const witness=nonce+"-tab-identities";
+    const digest=async ids=>{
+      const bytes=new first.TextEncoder().encode(JSON.stringify([nonce,ids]));
+      const hash=await first.crypto.subtle.digest("SHA-256",bytes);
+      return Array.from(new Uint8Array(hash),byte=>byte.toString(16).padStart(2,"0")).join("");
+    };
+    let expected="";
+    if(index>=2){
+      const retained=before.length-Number(index===3);
+      expected=await digest(initial.slice(0,retained));
+    }
+    inspectIds=label=>{
+      const count=managed?tabs.length:index===0?0:before.length;
+      const assigned=tabs.slice(0,count);
+      check(assigned.every(valid) && new Set(assigned.map(id)).size===count &&
+        tabs.slice(count).every(tab=>absent(tab,key)) && tabs.every(tab=>absent(tab,"floorp-qa-core-tab-id")) &&
+        initial.every((value,i)=>id(tabs[i])===value) && ss.getCustomWindowValue(first,witness)===expected,
+        label+" stable ordered Core IDs, "+count+" assigned out of "+tabs.length);
+    };
+    recordNewTab=async tab=>{
+      if(managed) await until(()=>valid(tab),"Core assigned the new B tab");
+      initial.push(id(tab));
+      if(index===1){
+        expected=await digest(initial);
+        ss.setCustomWindowValue(first,witness,expected);
+      }
+    };
+  }
   // The QA witness is independent of both features. Never rewrite lost
   // memberships or split markers, even if a later selection could repair them.
   const saved=index ? JSON.parse(ss.getCustomWindowValue(first,nonce)) : {
     group:ss.getCustomTabValue(pair[0],groupKey), id:wrapper.splitViewId, split:splitBytes()
   };
   function inspect(label,histories){
+    inspectIds?.(label);
     const {order,defaultID,data}=JSON.parse(workspaceBytes());
     const [a,b]=order;
     check(a===nonce && defaultID===nonce && order.length===(saved.workspace?2:1) &&
@@ -215,6 +274,7 @@ export const combinedCompatScript = `
   tabs.push(next);
   gb.selectedTab=next;
   await flush();
+  if(recordNewTab) await recordNewTab(next);
   inspect("after user operations",after);
   check(inB() && pair.every(t=>t.hidden===!managed),"B selected with the expected suspended panes at shutdown");
 `;
@@ -222,8 +282,11 @@ export const combinedCompatScript = `
 if (import.meta.main) {
   const control = Deno.args[0] === "--old-control";
   const forward = Deno.args[0] === "--forward";
-  if (Deno.args.length !== (control || forward ? 1 : 0)) {
-    throw new Error("Expected no options, --old-control or --forward");
+  const identity = Deno.args[0] === "--identity";
+  if (Deno.args.length !== (control || forward || identity ? 1 : 0)) {
+    throw new Error(
+      "Expected no options, --old-control, --forward or --identity",
+    );
   }
   await verifyLegacyFixture("workspaces-7e44eb3", requireLegacyWorkspace);
   await verifyLegacyFixture("split-view-7e44eb3", requireLegacySplit);
@@ -232,10 +295,14 @@ if (import.meta.main) {
       ? "feature-combined-control"
       : forward
       ? "feature-combined-forward"
+      : identity
+      ? "feature-combined-identity"
       : "feature-combined-compat",
     combinedCompatScript,
-    control
-      ? historicalControl
-      : (nonce) => combinedCompatPlan(nonce, forward ? "forward" : "roundtrip"),
+    control ? historicalControl : (nonce) =>
+      combinedCompatPlan(
+        nonce,
+        forward ? "forward" : identity ? "identity" : "roundtrip",
+      ),
   );
 }
