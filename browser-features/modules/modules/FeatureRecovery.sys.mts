@@ -79,6 +79,27 @@ interface Entry {
 const entries = new Map<string, Entry>();
 const blocked = Services.appinfo.inSafeMode || readBlocked();
 
+// Trial bounds for the Core stop command. A deadline does not cancel a
+// journal write or attest to cleanup. Only a new host can reconcile it.
+const DISABLE_WAIT_MS = 10_000;
+const SHUTDOWN_WAIT_MS = 3_000;
+
+async function waitForStop<T>(work: Promise<T>, ms: number) {
+  let cancel: (() => void) | undefined;
+  const deadline = new Promise<undefined>((resolve) => {
+    const timers = typeof globalThis.setTimeout === "function"
+      ? globalThis
+      : ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+    const timer = timers.setTimeout(() => resolve(undefined), ms);
+    cancel = () => timers.clearTimeout(timer);
+  });
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    cancel?.();
+  }
+}
+
 function statusOf(entry: Entry): Status | "unavailable" {
   try {
     const value = entry.host ? entry.host.recoveryStatus : entry.status;
@@ -602,15 +623,18 @@ export const featureRecovery = Object.freeze({
     let quarantined = false;
     const finishDisable = measure(id, entry, "disable");
     try {
-      const result = await host.disable(
-        Services.uuid.generateUUID().toString().slice(1, -1),
-        host.diagnostics.stateRevision,
+      const result = await waitForStop(
+        host.disable(
+          Services.uuid.generateUUID().toString().slice(1, -1),
+          host.diagnostics.stateRevision,
+        ),
+        DISABLE_WAIT_MS,
       );
-      if (result.status === "succeeded") {
+      if (result?.status === "succeeded") {
         entry.host = host;
         return;
       }
-      quarantined = result.status === "failed_quarantined";
+      quarantined = !result || result.status === "failed_quarantined";
     } catch {
       // A rejected transaction cannot establish durable disable intent.
     } finally {
@@ -621,10 +645,10 @@ export const featureRecovery = Object.freeze({
     entry.status = "quarantined";
     const finishShutdown = measure(id, entry, "shutdown");
     try {
-      const report = await host.shutdown();
+      const report = await waitForStop(host.shutdown(), SHUTDOWN_WAIT_MS);
       // Shutdown may have nothing left to dispose after a failed cleanup.
       if (
-        !quarantined && host.recoveryStatus !== "quarantined" &&
+        report && !quarantined && host.recoveryStatus !== "quarantined" &&
         !report.timedOut && !report.errors.length
       ) entry.status = "stopped";
     } finally {

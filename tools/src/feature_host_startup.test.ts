@@ -13,6 +13,8 @@ async function startup(options: {
   writeFailure?: boolean;
   cleanupFailure?: boolean;
   actorsFail?: boolean;
+  disabling?: Promise<{ status: string }>;
+  shuttingDown?: Promise<{ errors: string[]; timedOut: boolean }>;
 } = {}) {
   const events: string[] = [];
   let blocked = !!options.blocked;
@@ -108,6 +110,7 @@ async function startup(options: {
                       disable(_id: string, revision: number) {
                         assertEquals(revision, 17);
                         events.push("disable");
+                        if (options.disabling) return options.disabling;
                         if (options.writeFailure) {
                           return Promise.resolve({ status: "storage_failed" });
                         }
@@ -121,6 +124,7 @@ async function startup(options: {
                       },
                       shutdown() {
                         events.push("shutdown");
+                        if (options.shuttingDown) return options.shuttingDown;
                         return Promise.resolve({ errors: [], timedOut: false });
                       },
                     }),
@@ -240,6 +244,66 @@ Deno.test("storage errors are visible and trigger local shutdown, never durable 
       "stopped",
     );
   } finally {
+    close();
+  }
+});
+
+Deno.test("a stalled durable disable and shutdown cannot hold the recovery command or resurrect a host", async () => {
+  const disabling = Promise.withResolvers<{ status: string }>();
+  const shuttingDown = Promise.withResolvers<
+    { errors: string[]; timedOut: boolean }
+  >();
+  const { events, recovery, close } = await startup({
+    disabling: disabling.promise,
+    shuttingDown: shuttingDown.promise,
+  });
+  const original = { setTimeout, clearTimeout };
+  const pending = new Map<number, () => void>();
+  const id = "back-button-visibility";
+  const status = () =>
+    recovery.snapshot().find((row: { id: string }) => row.id === id).status;
+  try {
+    Object.assign(globalThis, {
+      setTimeout(callback: () => void, ms: number) {
+        assert(!pending.has(ms));
+        pending.set(ms, callback);
+        return ms;
+      },
+      clearTimeout(timer: number) {
+        pending.delete(timer);
+      },
+    });
+    const request = recovery.disable(id);
+    const result = assertRejects(() => request, Error, "not confirmed");
+    try {
+      assertEquals(status(), "stopping");
+      assertEquals([...pending.keys()], [10000]);
+      pending.get(10000)!();
+      // Drain promise callbacks without advancing to another deadline.
+      await new Promise<void>((resolve) => original.setTimeout(resolve, 0));
+      assertEquals(events.slice(-2), ["disable", "shutdown"]);
+      assertEquals(status(), "quarantined");
+      assertEquals([...pending.keys()], [3000]);
+      pending.get(3000)!();
+      await result;
+      assertEquals(pending.size, 0);
+      assertEquals(status(), "quarantined");
+      disabling.resolve({ status: "succeeded" });
+      shuttingDown.resolve({ errors: [], timedOut: false });
+      await new Promise<void>((resolve) => original.setTimeout(resolve, 0));
+      assertEquals(status(), "quarantined");
+      await assertRejects(() => recovery.disable(id), Error, "not active");
+      assertEquals(events.filter((e) => e === "disable" || e === "shutdown"), [
+        "disable",
+        "shutdown",
+      ]);
+    } finally {
+      disabling.resolve({ status: "storage_failed" });
+      shuttingDown.resolve({ errors: [], timedOut: true });
+      await result;
+    }
+  } finally {
+    Object.assign(globalThis, original);
     close();
   }
 });
