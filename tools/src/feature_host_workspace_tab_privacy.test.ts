@@ -28,7 +28,7 @@ export function create({globalThis, document, Services, console, data, session, 
   const WORKSPACE_TAB_ATTRIBUTION_ID = "floorpWorkspaceId";
   const WORKSPACE_LAST_SHOW_ID = "floorpWorkspaceLastShowId";
   const WORKSPACE_PENDING_EXIT_PREF_NAME = "pending";
-  const configStore = {closePopupAfterClick: false};
+  const configStore = {closePopupAfterClick: false, exitOnLastTabClose: data.exit};
   const workspacesDataStore = {data, defaultID: data.defaultID};
   const selectedWorkspaceID = () => data.selected;
   const setSelectedWorkspaceID = value => data.selected = value;
@@ -85,7 +85,12 @@ for (const broken of [false, true]) {
   });
 }
 
-function fixture(ids: string[], session?: object, brokenConsole = false) {
+function fixture(
+  ids: string[],
+  session?: object,
+  brokenConsole = false,
+  exit = false,
+) {
   const logs: unknown[][] = [];
   const record = (level: string) => (...args: unknown[]) => {
     logs.push([level, ...args]);
@@ -116,7 +121,11 @@ function fixture(ids: string[], session?: object, brokenConsole = false) {
     globalThis: Object.assign(new EventTarget(), { gBrowser }),
     document,
     Services: {
-      prefs: { getBoolPref: () => false, getStringPref: () => url },
+      prefs: {
+        getBoolPref: (key: string) =>
+          exit && key === "browser.tabs.closeWindowWithLastTab",
+        getStringPref: () => url,
+      },
       scriptSecurityManager: { getSystemPrincipal: () => ({}) },
     },
     console: {
@@ -127,6 +136,7 @@ function fixture(ids: string[], session?: object, brokenConsole = false) {
     },
     data: {
       size: 2,
+      exit,
       isWorkspaceID: (id: string) => id === a || id === b,
       getRawWorkspace: () => ({ userContextId: 0 }),
       getSelectedWorkspaceID: () => selected,
@@ -137,6 +147,67 @@ function fixture(ids: string[], session?: object, brokenConsole = false) {
   });
   manager.active = true;
   return { manager, logs, opened, gBrowser, selected: () => selected };
+}
+
+for (const exit of [false, true]) {
+  Deno.test(
+    "last-tab handling never appropriates a survivor with changing membership, exit=" +
+      exit,
+    () => {
+      const { manager, gBrowser } = fixture([a, b], undefined, false, exit);
+      const [closing, survivor] = gBrowser.tabs;
+      let reads = 0, writes = 0, switches = 0;
+      survivor.getAttribute = (key: string) =>
+        key === membership ? (++reads === 1 ? b : a) : null;
+      manager.setWorkspaceIdToAttribute = () => writes++;
+      manager.changeWorkspace = () => switches++;
+      manager.updateTabsVisibility = () => {};
+      manager.reuseOrReplaceTrackedReplacement = () => null;
+      manager.handleTabClose({ target: closing });
+      assertEquals(reads > 0, true);
+      assertEquals(writes, 0);
+      assertEquals(switches, 0);
+      assertStrictEquals(gBrowser.selectedTab, closing);
+    },
+  );
+}
+
+for (const change of ["none", "reassign", "close", "select", "restore"]) {
+  Deno.test(
+    "last-tab switch rechecks the survivor after native correction: " + change,
+    () => {
+      const session = { current: true, restoreEpoch: 0 };
+      const { manager, gBrowser } = fixture([a, b, a], session);
+      const [closing, survivor, native] = gBrowser.tabs;
+      const switched: string[] = [];
+      manager.firefoxReplacementTracker.finishTabClose = () => native;
+      manager.unclaimedReplacement = () => true;
+      manager.reuseOrReplaceTrackedReplacement = () => {
+        switch (change) {
+          case "reassign":
+            survivor.getAttribute = (key: string) =>
+              key === membership ? a : null;
+            break;
+          case "close":
+            survivor.isConnected = false;
+            gBrowser.tabs.splice(1, 1);
+            break;
+          case "select":
+            manager.dataManagerCtx.setCurrentWorkspaceID(b);
+            break;
+          case "restore":
+            session.restoreEpoch++;
+            break;
+        }
+        return native;
+      };
+      manager.setWorkspaceIdToAttribute = fail;
+      manager.changeWorkspace = (id: string) => switched.push(id);
+      manager.handleTabClose({ target: closing });
+      assertEquals(switched, change === "none" ? [b] : []);
+      assertStrictEquals(gBrowser.selectedTab, closing);
+    },
+  );
 }
 
 Deno.test("unreadable and missing restored memberships log only their categories", () => {

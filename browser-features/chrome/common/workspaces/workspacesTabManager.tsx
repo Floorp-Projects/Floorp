@@ -182,6 +182,7 @@ export class WorkspacesTabManager {
     // Skip workspace-empty logic when bulk-removing tabs (e.g. workspace deletion)
     if (this.suppressTabCloseHandling || !this.ownsTabVisibility(tab)) return;
 
+    const epoch = this.session?.restoreEpoch;
     let workspaceId = this.getWorkspaceIdFromAttribute(tab);
 
     // If the tab has no workspace attribute, assign it to the current workspace
@@ -222,27 +223,23 @@ export class WorkspacesTabManager {
     const exitOnLastTabClose = configStore.exitOnLastTabClose &&
       Services.prefs.getBoolPref("browser.tabs.closeWindowWithLastTab", true);
 
-    const resolveWorkspaceIdForClose = (
-      targetTab: XULElement,
-    ): TWorkspaceID => {
-      return this.getWorkspaceIdFromAttribute(targetTab) ?? currentWorkspaceId;
-    };
-    const workspaceTabs = remainingUserTabs.filter((t) => {
-      return resolveWorkspaceIdForClose(t) === closingWorkspaceId;
-    });
+    // Classify each survivor once. A second partition can contradict the
+    // first and incorrectly turn someone else's tab into a replacement.
+    let becomingEmpty = isCurrentWorkspace;
+    let firstOtherId: TWorkspaceID | null = null;
+    if (isCurrentWorkspace) {
+      for (const survivor of remainingUserTabs) {
+        const owner = this.getWorkspaceIdFromAttribute(survivor);
+        if (!owner || owner === closingWorkspaceId) {
+          becomingEmpty = false;
+          break;
+        }
+        firstOtherId ??= owner;
+      }
+    }
 
-    if (isCurrentWorkspace && workspaceTabs.length === 0) {
-      // Current workspace is becoming empty.
-      // Check if there are tabs in OTHER workspaces.
-      const otherWorkspaceTabs = remainingUserTabs.filter((t) => {
-        const wsId = resolveWorkspaceIdForClose(t);
-        return wsId !== closingWorkspaceId;
-      });
-
-      if (otherWorkspaceTabs.length > 0) {
-        // There are tabs in other workspaces.
-        // Check if exitOnLastTabClose is enabled - if not, just create a new tab
-        // and switch to another workspace instead of closing the window.
+    if (becomingEmpty) {
+      if (firstOtherId) {
         if (!exitOnLastTabClose) {
           if (
             replacementTab && !this.reuseOrReplaceTrackedReplacement(
@@ -252,14 +249,18 @@ export class WorkspacesTabManager {
             )
           ) return;
 
-          // Find the first workspace with tabs and switch to it
-          const firstOtherTab = otherWorkspaceTabs[0];
-          const targetWorkspaceId = this.getWorkspaceIdFromAttribute(
-            firstOtherTab,
-          );
-          if (targetWorkspaceId) {
-            this.changeWorkspace(targetWorkspaceId);
-          }
+          // Correcting a native replacement can dispatch tab events.
+          // A stale close must not move the user to another workspace.
+          const first = remainingUserTabs[0];
+          if (
+            first.ownerDocument === document && first.isConnected &&
+            !first.hasAttribute("closing") &&
+            globalThis.gBrowser.tabs.includes(first) &&
+            this.getWorkspaceIdFromAttribute(first) === firstOtherId &&
+            this.dataManagerCtx.getSelectedWorkspaceID() ===
+              closingWorkspaceId &&
+            this.canRefresh(epoch)
+          ) this.changeWorkspace(firstOtherId);
           return;
         }
 
@@ -280,7 +281,7 @@ export class WorkspacesTabManager {
           tab,
           closingWorkspaceId,
           replacement,
-          otherWorkspaceTabs,
+          remainingUserTabs,
         );
       } else {
         // If no other workspace tabs exist, this is the last tab in the window.
@@ -301,32 +302,15 @@ export class WorkspacesTabManager {
         // exitOnLastTabClose is true. Only the exact replacement for this
         // transaction is disposable; Floorp Start, user newtabs, and stale
         // blank tabs all keep the window alive (#2509).
-        if (remainingUserTabs.length === 0) {
-          const replacement = replacementTab
-            ? this.reuseOrReplaceTrackedReplacement(
-              replacementTab,
-              closingWorkspaceId,
-              true,
-            )
-            : null;
-          if (replacementTab && !replacement) return;
-          this.deferExit(tab, closingWorkspaceId, replacement, []);
-        } else {
-          // Remaining user tabs exist (e.g., user just opened a new tab).
-          // Keep any tracked native replacement only after validating its
-          // origin context, then assign the first user tab to the workspace.
-          if (
-            replacementTab && !this.reuseOrReplaceTrackedReplacement(
-              replacementTab,
-              closingWorkspaceId,
-              false,
-            )
-          ) return;
-          const newTab = remainingUserTabs[0];
-          this.setWorkspaceIdToAttribute(newTab, closingWorkspaceId);
-          globalThis.gBrowser.selectedTab = newTab;
-          this.updateTabsVisibility();
-        }
+        const replacement = replacementTab
+          ? this.reuseOrReplaceTrackedReplacement(
+            replacementTab,
+            closingWorkspaceId,
+            true,
+          )
+          : null;
+        if (replacementTab && !replacement) return;
+        this.deferExit(tab, closingWorkspaceId, replacement, []);
       }
     } else if (replacementTab) {
       // A Firefox replacement should normally imply the current workspace is
