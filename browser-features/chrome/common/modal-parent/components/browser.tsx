@@ -4,10 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { modalSize } from "../data/data";
-import { launchDevPorts } from "#modules/common/dev-port-offset.ts";
-
-/** Launch-local dev port resolver (FDH Gate 2 task 2-B). */
-const launchDevPort = launchDevPorts();
+import { modalChildURL } from "../modalBrowser.ts";
 
 export function ModalBrowser() {
   return (
@@ -17,9 +14,7 @@ export function ModalBrowser() {
       remote="true"
       maychangeremoteness="true"
       messagemanagergroup="browsers"
-      src={import.meta.env.DEV
-        ? launchDevPort.httpOrigin("modalChild", "/")
-        : "chrome://noraneko-modal-child/content/index.html"}
+      src={modalChildURL}
       flex="1"
       style={{
         "width": modalSize().width ? `${modalSize().width}px` : "800px",

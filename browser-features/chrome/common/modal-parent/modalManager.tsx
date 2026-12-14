@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { getModalActor } from "./modalBrowser.ts";
 import { onCleanup } from "solid-js";
 import {
   type ModalSize,
@@ -23,12 +24,6 @@ import { MODAL_TERMINAL_REASONS } from "./utils/type.ts";
 
 export interface ModalActorLike {
   sendQuery(message: string, data: unknown): Promise<unknown>;
-}
-
-interface BrowsingContextLike {
-  currentWindowGlobal: {
-    getActor(name: string): ModalActorLike;
-  };
 }
 
 interface FocusableElement {
@@ -112,17 +107,7 @@ function defaultEnvironment(): ModalManagerEnvironment {
       document?.getElementById("modal-parent-container") as
         | (HTMLElement & FocusableElement)
         | null,
-    getActor: () => {
-      const browser = document?.getElementById("modal-child-browser") as
-        | (XULElement & { browsingContext: BrowsingContextLike })
-        | null;
-      if (!browser?.browsingContext?.currentWindowGlobal) {
-        return null;
-      }
-      return browser.browsingContext.currentWindowGlobal.getActor(
-        "NRChromeModal",
-      );
-    },
+    getActor: getModalActor,
     getSize: modalSize,
     setVisible: setModalVisible,
     setSize: (size) => setModalSize(size),
