@@ -70,8 +70,12 @@ async function fixture(fault?: string, windowOnly = false) {
       fail("remove " + type);
     },
   };
+  const doc = {};
   const tabs = [0, 1].map((index) => ({
     index,
+    ownerDocument: doc,
+    isConnected: true,
+    closing: false,
     linkedPanel: "panel-" + index,
     linkedBrowser: {},
     getAttribute: () => null,
@@ -94,6 +98,7 @@ async function fixture(fault?: string, windowOnly = false) {
     Object.defineProperty(globalThis, key, { configurable: true, value });
   };
   mock("closed", false);
+  mock("document", doc);
   mock("gBrowser", browser);
   mock("addEventListener", events.addEventListener);
   mock("removeEventListener", events.removeEventListener);
@@ -170,6 +175,7 @@ async function fixture(fault?: string, windowOnly = false) {
   const event = new CustomEvent(activate, { detail: { tabs } });
   return {
     prepare,
+    browser,
     session,
     settings: await import(settings),
     inject: (step: string) => fault = step,
@@ -353,6 +359,121 @@ Deno.test("Split View fills missing group settings without changing existing val
     t.marker();
     assertEquals(t.writes.filter((k) => k === "pref"), writes);
   }
+});
+
+for (const fault of ["foreign", "closed", "closing", "moved", "duplicate"]) {
+  Deno.test(
+    "Split View rejects a marker group with a " + fault +
+      " pane before reading session data",
+    async () => {
+      using t = await fixture();
+      const s = t.prepare();
+      s.start();
+      await s.ready();
+      const pair = [...t.event.detail.tabs];
+      const other = pair[1];
+      if (fault === "foreign") other.ownerDocument = {};
+      if (fault === "closed") other.isConnected = false;
+      if (fault === "closing") other.closing = true;
+      if (fault === "moved") t.browser.tabs.pop();
+      if (fault === "duplicate") pair[1] = pair[0];
+      let reads = 0;
+      pair[0].getAttribute = () => {
+        reads++;
+        return null;
+      };
+      t.callback(activate)(
+        new CustomEvent(activate, { detail: { tabs: pair } }),
+      );
+      assertEquals(reads, 0);
+      assertEquals(t.writes, []);
+      assertEquals(t.layout.reads, 0);
+      if (fault === "moved") t.browser.tabs.push(other);
+      other.ownerDocument = t.browser.tabs[0].ownerDocument;
+      other.isConnected = true;
+      other.closing = false;
+      t.marker();
+      assertEquals(t.writes.filter((k) => k === "set").length, 4);
+    },
+  );
+}
+for (const action of [activate, deactivate]) {
+  Deno.test(
+    "Split View stops " + action +
+      " when an attribute change moves its pane to another window",
+    async () => {
+      using t = await fixture();
+      const s = t.prepare();
+      s.start();
+      await s.ready();
+      const tab = t.event.detail.tabs[0];
+      const key = action === activate ? "setAttribute" : "removeAttribute";
+      const write = tab[key];
+      tab[key] = (name) => {
+        const result = write(name);
+        tab.ownerDocument = {};
+        return result;
+      };
+      t.callback(action)(t.event);
+      assertEquals(
+        t.writes.filter((k) => k === "set" || k === "delete" || k === "pref"),
+        [],
+      );
+      assertEquals(t.writes.length, 1);
+    },
+  );
+}
+Deno.test("Split View display cannot source a layout or positions from another window", async () => {
+  using t = await fixture();
+  const s = t.prepare();
+  s.start();
+  await s.ready();
+  t.layout.raw = JSON.stringify({ groups: [customGroup] });
+  const [first, second] = t.browser.tabs;
+  const foreign = { ...second, ownerDocument: {} };
+  let reads = 0;
+  foreign.getAttribute = () => {
+    reads++;
+    return null;
+  };
+  assertEquals(t.session.getSplitViewGroupIdForTab(foreign), null);
+  for (const tabs of [[first, foreign], [foreign, second]]) {
+    assertEquals(t.session.getSplitViewGroupIdForTabs(tabs), null);
+    assertEquals(t.session.resolveLayoutForSplitTabs(tabs), "horizontal");
+    assertEquals(
+      t.session.resolvePaneSizesForSplitTabs(tabs).gridColRatio,
+      0.5,
+    );
+  }
+  assertEquals(reads, 0);
+  assertEquals(t.layout.reads, 0);
+  assertEquals(
+    t.session.getSplitViewGroupIdForTabs([first, second]),
+    "original",
+  );
+  assertEquals(
+    t.session.resolveLayoutForSplitTabs([first, second]),
+    "vertical",
+  );
+  assertEquals(
+    t.session.resolvePaneSizesForSplitTabs([first, second]),
+    customGroup.paneSizes,
+  );
+});
+
+Deno.test("Split View rechecks membership after a settings read before persisting layouts", async () => {
+  using t = await fixture();
+  const s = t.prepare();
+  s.start();
+  await s.ready();
+  t.layout.raw = JSON.stringify({ groups: [otherGroup] });
+  t.layout.onRead = () => {
+    t.browser.tabs[0].isConnected = false;
+  };
+  t.marker();
+  assertEquals(t.writes.filter((k) => k === "set").length, 4);
+  assertEquals(t.layout.reads, 1);
+  assertEquals(t.layout.raw, JSON.stringify({ groups: [otherGroup] }));
 });
 
 Deno.test("Split View defers startup through replacement, then ignores subsequent lazy restores", async () => {

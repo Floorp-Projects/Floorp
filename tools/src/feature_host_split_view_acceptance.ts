@@ -309,6 +309,23 @@ const exercise = `
         ss.getCustomTabValue(t, paneKey) || t.hasAttribute("floorpSplitViewGroupId") ||
         t.hasAttribute("floorpSplitViewPaneIndex"));
 
+      // Simulate a delayed notification arriving at the wrong manager.
+      // Neither the normal source nor an unrelated private tab is writable.
+      const ordinary = first.gBrowser;
+      const foreign=ordinary.tabs[0];
+      const privateIntact=()=>tabs.every(t=>!ss.getCustomTabValue(t,groupKey) && !ss.getCustomTabValue(t,paneKey) &&
+        !t.hasAttribute("floorpSplitViewGroupId") && !t.hasAttribute("floorpSplitViewPaneIndex"));
+      check(privateIntact(),"private markers absent before misrouted activation");
+      const relay=members=>ordinary.tabContainer.dispatchEvent(new first.CustomEvent("TabSplitViewActivate",{
+        detail:{tabs:members},bubbles:false
+      }));
+      relay([foreign,tabs[1]]);
+      check(privateIntact(),"mixed notification cannot annotate a private pane");
+      relay(tabs);
+      check(privateIntact(),"ordinary manager rejects two private panes");
+      for(const verify of verifyNormal)verify("after misrouted private activation");
+      verifySettings("after misrouted private activation");
+
       secondPrivate = first.OpenBrowserWindow({private:true});
       await until(() => ready(secondPrivate) && initialized(secondPrivate), "another private Split View manager");
       await secondPrivate.delayedStartupPromise;

@@ -24,6 +24,7 @@ import {
   SPLIT_VIEW_GROUP_SESSION_KEY,
   SPLIT_VIEW_PANE_INDEX_ATTRIBUTE,
   SPLIT_VIEW_PANE_INDEX_SESSION_KEY,
+  type SplitViewGBrowser,
   type SplitViewLayout,
   type SplitViewPaneSizes,
   type SplitViewTab,
@@ -112,14 +113,23 @@ function initSessionStoreSplitPersistence(
   );
 }
 
+// A notification is not proof that the panes still belong to this normal
+// window. In particular, never inspect SessionStore for a foreign pane.
+function localPane(browser: SplitViewGBrowser, tab: SplitViewTab): boolean {
+  const el = tabEl(tab) as XULElement & { closing?: boolean };
+  return el?.ownerDocument === globalThis.document && el.isConnected &&
+    !el.closing && browser.tabs.includes(tab);
+}
+
 export function getSplitViewGroupIdForTab(
   tab: SplitViewTab,
   ss: SessionStoreWin | null = getSessionStore(),
 ): string | null {
   if (splitViewWindowOnly) {
+    if (tabEl(tab)?.ownerDocument !== document) return null;
     const wrapper = tab.splitview;
     if (
-      !wrapper || tabEl(tab).ownerDocument !== document ||
+      !wrapper ||
       !livePrivateSplits().includes(wrapper) || !privateLayouts
     ) {
       return null;
@@ -138,7 +148,8 @@ export function getSplitViewGroupIdForTab(
     return entry.groupId;
   }
   try {
-    return readGroupId(tab, ss);
+    const browser = getGBrowser();
+    return browser && localPane(browser, tab) ? readGroupId(tab, ss) : null;
   } catch {
     // Display can fall back. A restore or marker write cannot.
     return null;
@@ -330,6 +341,15 @@ export function setPersistedGroupPaneSizes(
 export function getSplitViewGroupIdForTabs(
   tabs: SplitViewTab[],
 ): string | null {
+  // A valid first pane does not make a mixed group local.
+  if (splitViewWindowOnly) {
+    if (!tabs.every((tab) => tabEl(tab)?.ownerDocument === document)) {
+      return null;
+    }
+  } else {
+    const browser = getGBrowser();
+    if (!browser || !tabs.every((tab) => localPane(browser, tab))) return null;
+  }
   for (const tab of tabs) {
     const groupId = getSplitViewGroupIdForTab(tab);
     if (groupId) {
@@ -442,11 +462,20 @@ export function applySplitViewSessionMarkersForTabs(
 ): void {
   const owner = activeRestore;
   if (!owner) return;
-  const current = owner.capture();
+  const valid = owner.capture();
+  const browser = owner.browser;
+  if (
+    !valid() || !browser || !Array.isArray(tabs) || tabs.length < 2 ||
+    tabs.length > browser.tabs.length
+  ) return;
+  const members = [...tabs];
+  if (new Set(members).size !== members.length) return;
+  const current = () =>
+    valid() && members.length === tabs.length &&
+    members.every((tab, index) =>
+      tab === tabs[index] && localPane(browser, tab)
+    ) && valid();
   if (!current()) return;
-  if (!Array.isArray(tabs) || tabs.length < 2) {
-    return;
-  }
 
   let savedGroupId: string | null = null;
   const ss = getSessionStore();
@@ -523,9 +552,11 @@ function onTabSplitViewDeactivate(e: Event, current: () => boolean): void {
   const ss = getSessionStore();
   for (const tab of tabs) {
     if (!current()) return;
-    if (!tab.splitview && browser.tabs.includes(tab)) {
-      writeSplitMarkers(tab, ss, current, null);
-    }
+    if (!localPane(browser, tab) || tab.splitview) continue;
+    const detached = () =>
+      current() && localPane(browser, tab) && !tab.splitview && current();
+    writeSplitMarkers(tab, ss, detached, null);
+    if (!detached()) return;
   }
 }
 
