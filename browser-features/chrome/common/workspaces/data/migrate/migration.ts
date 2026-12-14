@@ -32,6 +32,11 @@ export function prepareWorkspaceMigration(
   });
   if (before !== null && before !== initial) return null;
 
+  // A preference getter can synchronously invalidate this migration while
+  // still returning the expected bytes. Recheck before each side effect.
+  const matches = (value: string | null) =>
+    canInitialize() && read() === value && canInitialize();
+
   return (
     defaultID: TWorkspaceID | null,
     data: ReadonlyMap<TWorkspaceID, TWorkspace>,
@@ -47,11 +52,11 @@ export function prepareWorkspaceMigration(
     }
     // Publish all fields together through the existing preference observer.
     const expected = JSON.stringify({ defaultID, data: [...data], order });
-    if (!canInitialize() || read() !== before) return false;
+    if (!matches(before)) return false;
     prefs.setStringPref(key, expected);
-    if (!canInitialize() || read() !== expected) return false;
+    if (!matches(expected)) return false;
     prefs.savePrefFile(null as unknown as nsIFile);
-    return canInitialize() && read() === expected;
+    return matches(expected);
   };
 }
 
@@ -369,7 +374,7 @@ export function migrateWorkspacesData(
                 );
 
                 try {
-                  if (!sourceUnchanged()) {
+                  if (!sourceUnchanged() || !canInitialize()) {
                     resolve();
                     return;
                   }

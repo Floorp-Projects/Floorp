@@ -115,10 +115,47 @@ function verifyBeforeRemoval() {
   assertThrows(() => publish(id, entries, [id]), "save errors stop removal");
 }
 
+function canceledDuringRead(writes: number, saves: number) {
+  const { prefs, commit } = fixture();
+  assert(commit, "prepare migration");
+  const read = prefs.getStringPref;
+  prefs.getStringPref = () => {
+    const value = read();
+    // A restore can revoke admission while the getter still returns
+    // exactly the expected destination bytes.
+    if (prefs.writes === writes && prefs.saves === saves) prefs.ready = false;
+    return value;
+  };
+  const remove = commit(id, entries, [id]);
+  assert(!prefs.ready, "canceled during the intended read");
+  assertEquals(prefs.writes, writes, "no publication after cancellation");
+  assertEquals(prefs.saves, saves, "no save after cancellation");
+  assert(!remove, "no authorization to remove PF11 after cancellation");
+  assertEquals(
+    prefs.bytes,
+    writes
+      ? JSON.stringify({ defaultID: id, data: [[id, legacy]], order: [id] })
+      : JSON.stringify(empty),
+    "leave already published bytes intact",
+  );
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceMigrationRecovery.test.ts", [
     { name: "preserve current or replaced v4", fn: preserveNewerDestination },
     { name: "publish a single complete store", fn: publishWholeStore },
     { name: "retain PF11 on write or save conflict", fn: verifyBeforeRemoval },
+    {
+      name: "cancel on v4 read before publication",
+      fn: () => canceledDuringRead(0, 0),
+    },
+    {
+      name: "cancel on v4 read before save",
+      fn: () => canceledDuringRead(1, 0),
+    },
+    {
+      name: "cancel on v4 read before legacy removal",
+      fn: () => canceledDuringRead(1, 1),
+    },
   ]);
 }
