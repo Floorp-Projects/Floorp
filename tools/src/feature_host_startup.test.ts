@@ -167,6 +167,7 @@ Deno.test("Core registers actors and recovery before optional imports and never 
   const { events, recovery, close } = await startup({ missing: true });
   try {
     assertEquals(events.slice(0, 2), ["actors", "menu"]);
+    assert(events.includes("TabSession"));
     assert(events.includes("HubPageDiscovery"));
     assertEquals(
       recovery.snapshot().filter((s: { status: string }) =>

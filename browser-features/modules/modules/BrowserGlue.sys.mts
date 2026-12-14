@@ -610,6 +610,16 @@ function host() {
 }
 
 if (!featureRecovery.blocked) {
+  if (STARTUP_MODE === "dev" || STARTUP_MODE === "test") {
+    try {
+      const tabs = ChromeUtils.importESModule(
+        "resource://noraneko/modules/feature-host/TabSession.sys.mjs",
+      ) as typeof import("./feature-host/TabSession.sys.mts");
+      tabs.installTabRestoreTracking();
+    } catch {
+      console.error("[FeatureHost] tab restore tracking unavailable");
+    }
+  }
   try {
     const discovery = ChromeUtils.importESModule(
       FEATURE_MODULES + "HubPageDiscovery.sys.mjs",

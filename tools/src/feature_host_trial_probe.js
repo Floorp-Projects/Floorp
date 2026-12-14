@@ -176,6 +176,71 @@ export async function runTrialProbe(platform, expected) {
     }
     check(rejected, "old actor retired");
   }
+  // UV-04. A restore in a running window can start after all global
+  // startup promises have resolved. Request admission inside Gecko's event.
+  async function restoreAdmission() {
+    const { openTabSession } = load("TabSession");
+    const stop = new win.AbortController();
+    let next = 0, busy = false, ready = false;
+    const uuid = () => expected.buildID2 + "-" + (++next);
+    const request = async () => {
+      try {
+        const session = await openTabSession(win, {
+          featureId: "trial",
+          epoch: uuid(),
+          generation: 1,
+        }, {
+          eligible: () => true,
+          signal: stop.signal,
+          uuid,
+          now: () => win.performance.now(),
+        });
+        try {
+          const view = session.observe();
+          return ready && session.current &&
+              view.tabs.length === win.gBrowser.tabs.length
+            ? "snapshot"
+            : "early";
+        } finally {
+          session.close();
+        }
+      } catch (error) {
+        return error instanceof Error
+          ? error.message
+          : String(error).replace(/^Error: /, "");
+      }
+    };
+    const admission = Promise.withResolvers();
+    win.addEventListener("SSWindowStateBusy", () => {
+      busy = true;
+      admission.resolve(request());
+    }, { once: true, signal: stop.signal });
+    win.addEventListener("SSWindowStateReady", () => {
+      ready = true;
+    }, { once: true, signal: stop.signal });
+    try {
+      win.SessionStore.setWindowState(
+        win,
+        JSON.stringify({
+          windows: [{ tabs: [{ entries: [] }], selected: 1 }],
+        }),
+        false,
+      );
+      await until(() => busy && ready, "window restore cycle");
+      const result = await admission.promise;
+      check(
+        result !== "early",
+        "No usable tab snapshot before window readiness",
+      );
+      check(
+        result === "NOT_READY" || result === "snapshot",
+        "no early observation during window restore",
+      );
+      check(await request() === "snapshot", "fresh post-restore observation");
+    } finally {
+      stop.abort();
+    }
+  }
   try {
     const browser = win.gBrowser;
     const marker = "floorp-trial-" + expected.buildID2;
@@ -195,6 +260,7 @@ export async function runTrialProbe(platform, expected) {
       );
     };
     if (boot === "exercise") {
+      await restoreAdmission();
       const firstWork = browser.addTrustedTab(urls[0]);
       browser.selectedTab = firstWork;
       win.SessionStore.setCustomTabValue(firstWork, marker, "1");

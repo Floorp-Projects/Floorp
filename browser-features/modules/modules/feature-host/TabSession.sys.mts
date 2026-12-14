@@ -11,6 +11,57 @@ import type {
 const MAX_EVENTS = 64;
 const MAX_AGE = 30000;
 const MAX_TABS = 4096;
+// SessionStore's startup promises stay resolved across later restores. A
+// session opened by a Busy listener has already missed that notification.
+// Core records only readiness, never a serialized window or its tab data.
+const busy = new WeakMap<Document, boolean>();
+
+export function trackTabRestore(win: Window) {
+  const doc = win.document;
+  if (busy.has(doc)) return;
+  const update = (event: Event) => {
+    if (event.target === win && win.document === doc) {
+      busy.set(doc, event.type === "SSWindowStateBusy");
+    }
+  };
+  const detach = () => {
+    win.removeEventListener("SSWindowStateBusy", update, true);
+    win.removeEventListener("SSWindowStateReady", update, true);
+    busy.delete(doc);
+  };
+  try {
+    win.addEventListener("SSWindowStateBusy", update, true);
+    win.addEventListener("SSWindowStateReady", update, true);
+    win.addEventListener("unload", detach, { once: true });
+    busy.set(doc, false);
+  } catch (error) {
+    detach();
+    throw error;
+  }
+}
+
+export function installTabRestoreTracking() {
+  if (import.meta.env.MODE !== "dev" && import.meta.env.MODE !== "test") return;
+  const { isCandidateFeatureWindow } = ChromeUtils.importESModule(
+    "resource://noraneko/modules/feature-host/WindowIdentity.sys.mjs",
+  ) as typeof import("./WindowIdentity.sys.mts");
+  const watch = (win: Window) => {
+    if (isCandidateFeatureWindow(win)) trackTabRestore(win);
+  };
+  Services.obs.addObserver((subject) => {
+    if (!subject) return;
+    const win = subject as unknown as Window;
+    win.addEventListener("load", () => watch(win), { once: true });
+  }, "domwindowopened");
+  Services.obs.addObserver((subject) => {
+    if (subject) watch(subject as unknown as Window);
+  }, "browser-delayed-startup-finished");
+  const windows = Services.wm.getEnumerator("navigator:browser");
+  while (windows.hasMoreElements()) {
+    watch(windows.getNext() as unknown as Window);
+  }
+}
+
 const EVENTS = [
   "TabOpen",
   "TabClose",
@@ -114,6 +165,7 @@ export async function openTabSession(
 
   // Fence a request made before a new allocation even if delayed startup
   // finishes only after the change.
+  if (busy.get(doc)) throw new Error("NOT_READY");
   const registry = TabVisibilityLease.forDocument(doc);
   if (!registry.revision && admission.initialVisibilityCandidates) {
     registry.configure(admission.initialVisibilityCandidates, null, 0);
@@ -201,7 +253,7 @@ export async function openTabSession(
     }
     await Promise.race([Promise.all(milestones), cancelled.promise]);
     if (
-      retired || !eligible() || !win.gBrowser?.selectedTab ||
+      retired || !eligible() || busy.get(doc) || !win.gBrowser?.selectedTab ||
       !win.gBrowser.tabs.includes(win.gBrowser.selectedTab)
     ) throw new Error("NOT_READY");
   } catch (error) {
@@ -299,7 +351,7 @@ export async function openTabSession(
       close();
       throw new Error("RETIRED");
     }
-    if (restoringTab) throw new Error("NOT_READY");
+    if (restoringTab || busy.get(doc)) throw new Error("NOT_READY");
     if (!claim?.current) throw new Error("RESOURCE_CONFLICT");
   }
 
@@ -577,7 +629,8 @@ export async function openTabSession(
     apply,
     close,
     get current() {
-      return !retired && !restoringTab && claim?.current === true &&
+      return !retired && !restoringTab && !busy.get(doc) &&
+        claim?.current === true &&
         eligible() &&
         win.gBrowser === browser;
     },

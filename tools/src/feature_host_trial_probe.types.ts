@@ -35,7 +35,8 @@ type TrialTab = {
   linkedBrowser: { currentURI: { spec: string } };
 };
 
-export type TrialWindow = ProbeWindow & {
+export type TrialWindow = ProbeWindow & EventTarget & {
+  performance: { now(): number };
   gBrowser: {
     tabs: ArrayLike<TrialTab>;
     selectedTab: TrialTab;
@@ -43,6 +44,7 @@ export type TrialWindow = ProbeWindow & {
   };
   SessionStore: {
     promiseAllWindowsRestored: Promise<void>;
+    setWindowState(win: TrialWindow, state: string, overwrite: boolean): void;
     setCustomTabValue(tab: TrialTab, key: string, value: string): void;
     getCustomTabValue(tab: TrialTab, key: string): string;
   };

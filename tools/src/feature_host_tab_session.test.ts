@@ -2,7 +2,7 @@
 
 import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 
-const { openTabSession } = await import(
+const { openTabSession, trackTabRestore } = await import(
   new URL(
     "../../browser-features/modules/modules/feature-host/TabSession.sys.mts",
     import.meta.url,
@@ -110,6 +110,50 @@ function fixture() {
     },
   };
 }
+
+Deno.test("an admission after Busy cannot read the window until its own Ready", async () => {
+  const t = fixture(), peer = fixture();
+  t.complete();
+  peer.complete();
+  trackTabRestore(t.win);
+  trackTabRestore(peer.win);
+  t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+  trackTabRestore(t.win);
+  peer.win.dispatchEvent(new Event("SSWindowStateReady"));
+  await assertRejects(() => t.open(), Error, "NOT_READY");
+  const unaffected = await peer.open();
+  const view = unaffected.observe();
+  t.win.dispatchEvent(new Event("SSWindowStateReady"));
+  const session = await t.open();
+  assertEquals(session.observe().tabs.length, 2);
+  assertEquals(unaffected.changes(view.cursor), []);
+  session.close();
+  unaffected.close();
+});
+
+Deno.test("an earlier Busy listener cannot reuse a live observation during dispatch", async () => {
+  const t = fixture();
+  t.complete();
+  trackTabRestore(t.win);
+  let current: boolean | undefined, error: unknown;
+  t.win.addEventListener("SSWindowStateBusy", () => {
+    current = session.current;
+    try {
+      session.observe();
+    } catch (e) {
+      error = e;
+    }
+  });
+  const session = await t.open();
+  const view = session.observe();
+  t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+  assertEquals(current, false);
+  assert(error instanceof Error && error.message === "NOT_READY");
+  t.win.dispatchEvent(new Event("SSWindowStateReady"));
+  assertThrows(() => session.changes(view.cursor), Error, "RESYNC_REQUIRED");
+  assertEquals(session.observe().tabs.length, 2);
+  session.close();
+});
 
 Deno.test("tab observation never admits partial windows, even on late or reversed delivery", async () => {
   for (const late of [false, true]) {
