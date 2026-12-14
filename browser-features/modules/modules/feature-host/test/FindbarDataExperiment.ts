@@ -12,6 +12,7 @@ import {
 import { M3cSerialQueue } from "../M3cSerialQueue.ts";
 import type { M3cPreparedOperation } from "../M3cSerialQueue.types.ts";
 import { isEligibleFeatureWindow } from "../WindowIdentity.sys.mts";
+import type { M0DurableWriteObserverForTests } from "../FeatureHost.sys.mts";
 import type { PlacementRead } from "./FindbarDataExperiment.types.ts";
 
 const { createFeatureHostForTests, FEATURE_HOST_TEST_BUILD } = ChromeUtils
@@ -39,6 +40,7 @@ export async function openFindbarDataExperiment(
   win: Window,
   optIn: boolean,
   beforePublishForTests?: () => Promise<void>,
+  afterDurableWriteForTests?: M0DurableWriteObserverForTests,
 ) {
   if (optIn !== true || FEATURE_HOST_TEST_BUILD !== true || !allowed(win)) {
     throw new Error("SCOPE_DENIED");
@@ -84,7 +86,7 @@ export async function openFindbarDataExperiment(
       true,
       undefined,
       false,
-      { onlyWindowsForTests: [win] },
+      { onlyWindowsForTests: [win], afterDurableWriteForTests },
     );
   } catch (error) {
     retire();

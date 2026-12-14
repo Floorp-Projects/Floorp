@@ -366,7 +366,10 @@ async function testRetiredDataPressure() {
   const off = observeFindbarPlacement(win, (value) => values.push(value));
   let trial: Awaited<ReturnType<typeof openFindbarDataExperiment>> | undefined;
   try {
-    trial = await openFindbarDataExperiment(win, true);
+    let inspect: (() => Promise<void>) | undefined;
+    trial = await openFindbarDataExperiment(win, true, undefined, async () => {
+      await inspect?.();
+    });
     const { connect, diagnostics, dataPathForTests, changeCode } = trial;
     const first = connect();
     const revision = await first.compareAndSet(null, 1, true);
@@ -379,10 +382,92 @@ async function testRetiredDataPressure() {
     const bytes = await IOUtils.readUTF8(dataPathForTests);
     const retired = [first];
     for (const op of ["update", "rollback"] as const) {
+      const phases: string[] = [];
+      // Pause the real transaction after its journal writes, without
+      // advancing the queue holding this very update.
+      inspect = async () => {
+        const before = diagnostics();
+        const phase = before.pending?.phase ?? before.lastOutcome?.status;
+        if (
+          phase !== "OLD_STOPPED" && phase !== "CANDIDATE_READY" &&
+          phase !== "committed_pending_publish"
+        ) return;
+        const journal = await IOUtils.readUTF8(file);
+        const placements = values.slice();
+        const stale = retired[retired.length - 1];
+        const requests = Promise.all([
+          rejected(Promise.resolve().then(connect), "FEATURE_RETIRED"),
+          rejected(stale.read(), "FEATURE_RETIRED"),
+          rejected(stale.compareAndSet(revision, 1, false), "FEATURE_RETIRED"),
+        ]);
+        const ready = await Promise.race([
+          requests.then(() => true),
+          new Promise<false>((resolve) =>
+            Services.tm.dispatchToMainThread(() => resolve(false))
+          ),
+        ]);
+        assert(
+          ready,
+          phase + " refuses without waiting for the update to finish",
+        );
+        assertEquals(
+          JSON.stringify(diagnostics()),
+          JSON.stringify(before),
+          phase + " selection intact",
+        );
+        assertEquals(
+          await IOUtils.readUTF8(file),
+          journal,
+          phase + " journal byte-identical",
+        );
+        assertEquals(
+          await IOUtils.readUTF8(dataPathForTests),
+          bytes,
+          phase + " keeps the last user edit",
+        );
+        assertEquals(
+          values.join(),
+          placements.join(),
+          phase + " registration unchanged",
+        );
+        assert(
+          gBrowser.selectedTab === selected &&
+            tabs.length === gBrowser.tabs.length && tabs.every((tab, i) =>
+              gBrowser.tabs[i] === tab
+            ),
+          phase + " tabs unchanged",
+        );
+        // The first stop record precedes the write reserving an attempt.
+        // Both must reject all three requests, including after reservation.
+        const attempt = before.attempt;
+        if (!attempt) throw new Error("missing activation attempt at " + phase);
+        const attempted = attempt.attemptedDigests;
+        const target = before.pending?.targetDigest ?? before.selectedDigest;
+        assertEquals(
+          attempt.targetDigest,
+          target,
+          phase + " tracks this exact candidate",
+        );
+        assertEquals(
+          attempt.rejectedDigests.length,
+          0,
+          phase + " no rejection in the success control",
+        );
+        if (attempted.length) {
+          assertEquals(attempted[0], target, phase + " reservation matches");
+        }
+        phases.push(phase + "-" + attempted.length);
+      };
       assertEquals(
         (await changeCode(op, "uv05-pressure-" + op)).status,
         "succeeded",
         op + " published",
+      );
+      inspect = undefined;
+      assertEquals(
+        phases.join(),
+        "OLD_STOPPED-0,OLD_STOPPED-1,CANDIDATE_READY-1,committed_pending_publish-1",
+        op + " all unpublished boundaries",
       );
       const current = connect();
       const state = JSON.stringify(diagnostics());
