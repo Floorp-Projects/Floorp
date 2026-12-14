@@ -156,6 +156,7 @@ if (!options["model-only"]) {
   await Deno.writeTextFile(
     stub,
     `export const workspacesDataStore={data:new Map(),order:[]};
+export function workspaceDataReady(){return workspacesDataStore.data instanceof Map && Array.isArray(workspacesDataStore.order);}
 export function setWorkspacesDataStore(key,value){workspacesDataStore[key]=typeof value==='function'?value(workspacesDataStore[key]):value;}`,
   );
   const adapterPath = join(scratch, "adapter.ts");
@@ -187,6 +188,7 @@ export function setWorkspacesDataStore(key,value){workspacesDataStore[key]=typeo
     format: "esm",
     platform: "neutral",
     conditions: ["browser"],
+    alias: { "#features-chrome": join(root, "browser-features/chrome") },
     outfile: join(scratch, "adapter.sys.mjs"),
     // System-module tests supply the browser globals that the real chrome entry
     // naturally has. The tab API and SessionStore remain the actual browser's.
