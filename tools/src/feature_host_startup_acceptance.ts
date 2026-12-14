@@ -42,6 +42,38 @@ export function startupTabMatches(
     tab.entries[0].url === previous && tab.entries[1].url === current;
 }
 
+// A disabled host still watches the open windows for a later enable.
+// Only a full shutdown returns those observers to the process baseline.
+export function startupScopeMatches(
+  row: {
+    observers: boolean;
+    tracked: number;
+    windows: number;
+    resources: number;
+    childScopes: number;
+    pendingTasks: number;
+    taskFailures: number;
+    pendingStartup: number;
+    readyWaiters: number;
+    admissionTasks: number;
+    pendingDetaches: number;
+    cleanupFailures: number;
+  },
+  state: "active" | "disabled" | "closed",
+  windows: number,
+  menu: boolean,
+) {
+  const attached = state === "active" ? windows : 0;
+  return row.observers === (state !== "closed") &&
+    row.tracked === (state === "closed" ? 0 : windows) &&
+    row.windows === attached && row.childScopes === attached &&
+    row.resources === (menu && attached ? 1 : attached) &&
+    row.pendingTasks === 0 && row.taskFailures === 0 &&
+    row.pendingStartup === 0 && row.readyWaiters === 0 &&
+    row.admissionTasks === 0 && row.pendingDetaches === 0 &&
+    row.cleanupFailures === 0;
+}
+
 const exercise = String.raw`
   const load = name => ChromeUtils.importESModule(base+"feature-host/"+name+".sys.mjs");
   const {featureRecovery:core} = ChromeUtils.importESModule(base+"BrowserGlue.sys.mjs");
@@ -164,7 +196,9 @@ const exercise = String.raw`
     ["multirow-newtab-placement","multirow-","MultirowNewtabPlacement","user-setting"],
     ["hub-panel-menu","menu-"],
   ];
-  const enabled = boot === "all" ? specs : boot === "single" ? specs.slice(0,1) : [];
+  const regular = boot === "regular";
+  const control = boot === "baseline";
+  const enabled = boot === "all" || regular ? specs : boot === "single" ? specs.slice(0,1) : [];
   const status = id => core.snapshot().find(item=>item.id===id)?.status;
   const childList = () => ChromeUtils.getAllDOMProcesses().filter(p=>
     /^webIsolated=https:\/\/fh-(?:[a-z]+-)?[a-f0-9-]{36}\.invalid$/.test(p.remoteType));
@@ -186,6 +220,19 @@ const exercise = String.raw`
   if (bypass) {
     check(!Components.utils.isESModuleLoaded(base+"feature-host/FeatureHost.sys.mjs"),"startup bypass skipped host import");
   }
+  if (boot==="disabled") {
+    const {M0FeatureHost:host,m0PayloadEvaluationsForTests:evaluations}=load("FeatureHost");
+    check(evaluations()===0,"no startup evaluations after disabling all six");
+    for (const [id,,name] of specs) {
+      const h=name?await host["open"+name]():await host.openHubPanelMenu(true);
+      const d=h.diagnostics;
+      check(h.recoveryStatus==="disabled" && !h.runningLifecycleForTests &&
+        !h.windowIdsForTests.length && d.featureId===id && d.desiredEnabled===false &&
+        !d.pending && !d.attempt && !d.blockedReason && d.lastOutcome?.request.op==="disable" &&
+        d.lastOutcome.status==="succeeded",id+" persisted normal disable after restart");
+    }
+    check(evaluations()===0 && !childList().length,"reopening preserved disabled intent");
+  }
   const children = new Map(), samples = [];
   const actorName = "NRWindowPolicyProcess";
   const initial = childList();
@@ -204,15 +251,15 @@ const exercise = String.raw`
     const actor = proc.getExistingActor(actorName);
     const version = id==="hub-panel-menu"?"hub-menu-v1":"v1";
     check(actor && await actor.sendQuery("Health")===version,id+" initial health");
-    children.set(id,{proc,actor,version});
+    children.set(id,{proc,actor,version,probe:actor.sendQuery.bind(actor)});
     samples.push({id,pid:row.pid,childID:row.childID,bytes:row.memory});
   }
   async function peers(phase) {
     const live = childList();
     check(live.length===children.size,phase+" process count");
-    for (const [id,{proc,actor,version}] of children) {
+    for (const [id,{proc,actor,version,probe}] of children) {
       check(status(id)==="active" && live.includes(proc) && proc.canSend &&
-        proc.getExistingActor(actorName)===actor && await actor.sendQuery("Health")===version,
+        proc.getExistingActor(actorName)===actor && await probe("Health")===version,
         phase+" unchanged "+id);
     }
     for (const [id,,name,value] of specs) {
@@ -224,9 +271,110 @@ const exercise = String.raw`
   }
   await peers("healthy");
   if (large) await restoreLazy("healthy", probes[1]);
+  const scopeMatches = ${startupScopeMatches.toString()};
+  const hosts = new Map(), snapshots = [], ipc = [], restoreQueries = [];
+  let pending = 0, failed = false;
+  // Only the six already-running actors, from the first window change to
+  // normal stop. QA health probes use the original bound method above.
+  function measure(id, actor) {
+    const original = Object.getOwnPropertyDescriptor(actor,"sendQuery");
+    const send = actor.sendQuery;
+    const size = value => value === undefined ? 0 :
+      new first.StructuredCloneHolder("FeatureHost QA",null,value).dataSize;
+    Object.defineProperty(actor,"sendQuery",{configurable:true,value:function(op,...args) {
+      if (!["Attach","Health","Stop"].includes(op) || ipc.length+pending>=512) {
+        failed=true;
+        return send.call(this,op,...args);
+      }
+      let requestBytes;
+      try { requestBytes=size(args[0]); } catch { failed=true; }
+      const start=ChromeUtils.now();
+      const result=send.call(this,op,...args);
+      pending++;
+      result.then(reply=>{
+        pending--;
+        const ms=ChromeUtils.now()-start;
+        try { ipc.push({id,op,ms,requestBytes,responseBytes:size(reply)}); }
+        catch { failed=true; }
+      },()=>{pending--;failed=true;});
+      return result;
+    }});
+    restoreQueries.push(()=>{
+      if (original) Object.defineProperty(actor,"sendQuery",original);
+      else delete actor.sendQuery;
+    });
+  }
+  async function snapshot(phase, wins, closed=false) {
+    if (control) {
+      const info=await ChromeUtils.requestProcInfo();
+      check(info.pid===pid && info.memory>0 && !childList().length &&
+        specs.every(([id])=>status(id)==="disabled"),phase+" no-host control");
+      snapshots.push({phase,parentBytes:info.memory});
+      inspectSession(phase,true);
+      return;
+    }
+    const registry=load("AppMenuRegistry").getSharedAppMenuRegistry();
+    const menuActive=children.has("hub-panel-menu");
+    const read = () => Array.from(hosts,([id,h])=>({
+      id,state:closed?"closed":children.has(id)?"active":"disabled",
+      ...h.runningScopeDiagnosticsForTests,...h.windowLifecycleDiagnosticsForTests,
+      windows:h.windowIdsForTests.length,
+    }));
+    try {
+      await until(()=>{
+        const d=registry.diagnosticsForTests;
+        return d.connections===wins.length && d.staged===menuActive && d.published===menuActive &&
+          d.enabled===menuActive && d.pendingAcknowledgements===0 && read().every(row=>
+            scopeMatches(row,row.state,wins.length,row.id==="hub-panel-menu"));
+      }, phase+" settled scopes");
+    } catch (error) {
+      throw new Error(error+" "+JSON.stringify({rows:read(),menu:registry.diagnosticsForTests}));
+    }
+    const info=await ChromeUtils.requestProcInfo();
+    const memory=samples.map(({id,pid,childID})=>{
+      const row=info.children.find(p=>p.pid===pid || p.childID===childID);
+      check(children.has(id)?row?.pid===pid && row.childID===childID && row.memory>0:!row,
+        phase+" native process "+id);
+      return {id,bytes:row?.memory??0};
+    });
+    check(info.pid===pid && info.memory>0 && hosts.size===6,phase+" parent and hosts");
+    for (const [id,h] of hosts) {
+      const ids=wins.map(w=>h.windowIdForTests(w));
+      check(closed?ids.every(i=>i===null):
+        ids.every(Boolean) && new Set(ids).size===wins.length &&
+        (!children.has(id) || ids.every(i=>h.windowIdsForTests.includes(i))),
+        phase+" exact window registrations "+id);
+    }
+    snapshots.push({phase,parentBytes:info.memory,memory,rows:read(),menu:registry.diagnosticsForTests});
+    inspectSession(phase,true);
+  }
+  async function observeHosts() {
+    const host=load("FeatureHost").M0FeatureHost;
+    for (const [id,,name] of specs) {
+      const instance=name?await host["open"+name]():await host.openHubPanelMenu(true);
+      check(instance.evaluationCountForTests===1 && instance.runningLifecycleForTests,
+        "reuse active "+id+" without evaluation");
+      hosts.set(id,instance);
+      measure(id,children.get(id).actor);
+    }
+  }
+  async function changeWindows() {
+    await snapshot("baseline",normal);
+    for (let i=0;i<2;i++) {
+      const extra=first.OpenBrowserWindow();
+      try {
+        await until(()=>ready(extra) && menu(extra),"additional ordinary window");
+        await snapshot("open "+i,[...normal,extra]);
+        await peers("open "+i);
+      } finally { extra.close(); }
+      await until(()=>extra.closed && windows().length===2,"additional window closed");
+      await snapshot("close "+i,normal);
+      await peers("close "+i);
+    }
+  }
   const shutdown = [];
-  for (const [id] of enabled) {
-    const {proc,actor} = children.get(id);
+  async function stopHost(id) {
+    const {proc,actor,probe} = children.get(id);
     const t = ChromeUtils.now();
     const action = openRecovery(id);
     check(action && !action.disabled, id+" individually stoppable");
@@ -239,17 +387,60 @@ const exercise = String.raw`
     } else action.doCommand();
     await until(()=>status(id)===(fault?"quarantined":"disabled") &&
       !proc.canSend && !childList().includes(proc), id+" retired");
-    shutdown.push({id,fault,ms:ChromeUtils.now()-t});
+    const measured={id,fault,ms:ChromeUtils.now()-t};
+    shutdown.push(measured);
+    if (regular) {
+      const {pid,childID}=samples.find(s=>s.id===id);
+      await until(async()=>!(await ChromeUtils.requestProcInfo()).children.some(p=>
+        p.pid===pid || p.childID===childID),id+" native process exit");
+      const timing=core.localDetails().find(row=>row.id===id)?.durationMs;
+      check([timing?.opening,timing?.disable].every(ms=>Number.isSafeInteger(ms) && ms>=0),
+        id+" Core durations independent of polling");
+      measured.durationMs=timing;
+    }
     let rejected = false;
-    try { await actor.sendQuery("Health"); } catch { rejected = true; }
+    try { await probe("Health"); } catch { rejected = true; }
     check(rejected,id+" old actor revoked");
     children.delete(id);
     check(openRecovery(id).disabled,id+" recovery menu reflects retirement");
     await peers("after "+id);
+    if (regular) await snapshot("after "+id,normal);
+  }
+  async function releaseHosts() {
+    await until(()=>!pending,"all queries returned");
+    check(!failed && ipc.every(row=>row.ms>=0 && row.requestBytes>=0 && row.responseBytes>0),
+      "bounded actor replies with structured clone sizes");
+    for (const [id,h] of hosts) {
+      const count=op=>ipc.filter(row=>row.id===id && row.op===op).length;
+      check(count("Attach")===2 && count("Stop")===1,id+" two new attachments and one stop");
+      const report=await h.shutdown();
+      check(!report.errors.length && !report.timedOut && !report.pendingTasks &&
+        !report.pendingResources && !h.runningLifecycleForTests,id+" clean shutdown");
+    }
+    await snapshot("shutdown",normal,true);
+  }
+  try {
+    if (regular) await observeHosts();
+    if (regular || control) await changeWindows();
+    for (const [id] of enabled) await stopHost(id);
+    if (regular) await releaseHosts();
+  } finally {
+    for (const restore of restoreQueries) restore();
+  }
+  if (regular || control) {
+    // Keep immediate samples above. Forced collection gives a separate
+    // comparison and does not establish the natural steady-state cost.
+    const turn=()=>new Promise(resolve=>Services.tm.dispatchToMainThread(resolve));
+    await turn();
+    Components.utils.forceGC();
+    Components.utils.forceCC();
+    Components.utils.forceGC();
+    await turn();
+    await snapshot("after forced collection",normal,regular);
   }
   inspectSession("final",true);
   if (large) await restoreLazy("final", probes[2], true);
-  return {checks,samples,shutdown,tabsPerWindow,session,runtime:Services.appinfo.version};
+  return {checks,samples,shutdown,tabsPerWindow,session,snapshots,ipc,runtime:Services.appinfo.version};
 `;
 
 if (import.meta.main) {
@@ -301,6 +492,16 @@ if (import.meta.main) {
         copySessionFromFirst: true,
       },
       { boot: "all", prefs: { ...prefs, ...all }, copySessionFromFirst: true },
+      {
+        boot: "regular",
+        prefs: { ...prefs, ...all },
+        copySessionFromFirst: true,
+      },
+      {
+        boot: "disabled",
+        prefs: { ...prefs, ...all },
+        restartPrevious: true,
+      },
       {
         boot: "bypass",
         prefs: { ...prefs, ...all, "nora.featureHost.disableOnStartup": true },

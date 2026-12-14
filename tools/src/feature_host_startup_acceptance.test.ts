@@ -3,6 +3,7 @@
 import { assert, assertEquals, assertThrows } from "@std/assert";
 import {
   startupPlan,
+  startupScopeMatches,
   startupTabMatches,
 } from "./feature_host_startup_acceptance.ts";
 
@@ -58,4 +59,48 @@ Deno.test("equal current URLs cannot hide changed window, position, history or l
   assert(!matches(loaded));
   assert(!matches(state, false));
   assert(matches(loaded, false));
+});
+
+Deno.test("regular startup distinguishes window scopes, global menu, disabled and closed hosts", () => {
+  const active = {
+    observers: true,
+    tracked: 3,
+    windows: 3,
+    resources: 3,
+    childScopes: 3,
+    pendingTasks: 0,
+    taskFailures: 0,
+    pendingStartup: 0,
+    readyWaiters: 0,
+    admissionTasks: 0,
+    pendingDetaches: 0,
+    cleanupFailures: 0,
+  };
+  for (const global of [false, true]) {
+    const running = { ...active, resources: global ? 1 : 3 };
+    const disabled = { ...active, windows: 0, resources: 0, childScopes: 0 };
+    const closed = { ...disabled, observers: false, tracked: 0 };
+    for (
+      const [row, state] of [
+        [running, "active"],
+        [disabled, "disabled"],
+        [closed, "closed"],
+      ] as const
+    ) {
+      assert(startupScopeMatches(row, state, 3, global));
+      for (const [key, value] of Object.entries(row)) {
+        const stale = {
+          ...row,
+          [key]: typeof value === "boolean" ? !value : value + 1,
+        };
+        assert(
+          !startupScopeMatches(stale, state, 3, global),
+          state + " " + key,
+        );
+      }
+    }
+    assert(!startupScopeMatches(running, "active", 2, global));
+    assert(!startupScopeMatches(running, "active", 3, !global));
+    assert(!startupScopeMatches(disabled, "closed", 3, global));
+  }
 });
