@@ -1138,6 +1138,54 @@ function testOpenInMainWindowReplaysPostData(): void {
   }
 }
 
+async function testFullscreenSuppressionDestroysAndBlocksTemporaryPanel(): Promise<
+  void
+> {
+  const controller = PanelNavigator.gPanelSidebar;
+  assert(controller, "panel sidebar must be initialized");
+  const root = document.documentElement;
+  const originalDomFullscreen = root.getAttribute("inDOMFullscreen");
+  const originalFullscreen = root.getAttribute("inFullscreen");
+  const restoreAttributes = () => {
+    if (originalDomFullscreen === null) {
+      root.removeAttribute("inDOMFullscreen");
+    } else {
+      root.setAttribute("inDOMFullscreen", originalDomFullscreen);
+    }
+    if (originalFullscreen === null) {
+      root.removeAttribute("inFullscreen");
+    } else {
+      root.setAttribute("inFullscreen", originalFullscreen);
+    }
+  };
+
+  try {
+    root.setAttribute("inDOMFullscreen", "true");
+    assertEquals(
+      controller.openTemporaryPanelFromUrl("https://example.com/", "link", 0),
+      false,
+      "temporary panel must not open while fullscreen hides the sidebar",
+    );
+
+    root.removeAttribute("inDOMFullscreen");
+    assertEquals(
+      controller.openTemporaryPanelFromUrl("https://example.com/", "link", 0),
+      true,
+      "temporary panel should open outside fullscreen suppression",
+    );
+    assert(controller.temporaryPanelInstance(), "instance should exist");
+
+    root.setAttribute("inDOMFullscreen", "true");
+    await waitFor(
+      () => !controller.temporaryPanelInstance(),
+      "fullscreen hiding the sidebar destroys the temporary instance",
+    );
+  } finally {
+    restoreAttributes();
+    controller.destroyTemporaryPanel();
+  }
+}
+
 async function testUrlTemplateAndContainerInheritance(): Promise<void> {
   const controller = PanelNavigator.gPanelSidebar;
   assert(controller, "panel sidebar must be initialized");
@@ -1348,6 +1396,10 @@ export async function runAllTests(): Promise<void> {
       {
         name: "open in main window replays POST data",
         fn: testOpenInMainWindowReplaysPostData,
+      },
+      {
+        name: "fullscreen suppression destroys and blocks temporary panels",
+        fn: testFullscreenSuppressionDestroysAndBlocksTemporaryPanel,
       },
       {
         name: "URL template and container inheritance",

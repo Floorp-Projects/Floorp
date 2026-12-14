@@ -41,6 +41,12 @@ import { getTemporaryWebPanelRegistry } from "../temporary/runtime.ts";
 import { resolveSearchTarget } from "../temporary/search.ts";
 import { applyUrlTemplate } from "../temporary/template.ts";
 import { createFormPostDataStream } from "../utils/web-panel-browser.ts";
+import { isPanelSidebarVisibilitySuppressed } from "../utils/visibility-suppression.ts";
+
+function canOpenTemporaryPanel(): boolean {
+  return temporaryWebPanelConfig().enabled && isPanelSidebarEnabled() &&
+    !isPanelSidebarVisibilitySuppressed();
+}
 
 export class CPanelSidebar {
   private panelDisposers: Map<string, () => void> = new Map();
@@ -119,6 +125,24 @@ export class CPanelSidebar {
       }
     });
     onCleanup(unsubscribeClose);
+    const visibilityObserver = new MutationObserver(() => {
+      if (
+        isPanelSidebarVisibilitySuppressed() && this.temporaryPanelInstance()
+      ) {
+        this.destroyTemporaryPanel();
+      }
+    });
+    visibilityObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: [
+        "inDOMFullscreen",
+        "inFullscreen",
+        "macOSNativeFullscreen",
+        "chromehidden",
+        "invisibleBMS",
+      ],
+    });
+    onCleanup(() => visibilityObserver.disconnect());
     onCleanup(() => {
       try {
         this.destroyTemporaryPanel();
@@ -173,7 +197,7 @@ export class CPanelSidebar {
     sourceUserContextId?: number,
   ): boolean {
     const config = temporaryWebPanelConfig();
-    if (!config.enabled || !isPanelSidebarEnabled() || !input.trim()) {
+    if (!canOpenTemporaryPanel() || !input.trim()) {
       return false;
     }
 
@@ -196,7 +220,7 @@ export class CPanelSidebar {
     sourceUserContextId?: number,
   ): Promise<boolean> {
     const config = temporaryWebPanelConfig();
-    if (!config.enabled || !isPanelSidebarEnabled() || !input.trim()) {
+    if (!canOpenTemporaryPanel() || !input.trim()) {
       return false;
     }
     const sequence = ++this.temporaryOpenSequence;
@@ -213,7 +237,7 @@ export class CPanelSidebar {
     sourceUserContextId?: number,
   ): boolean {
     const config = temporaryWebPanelConfig();
-    if (!config.enabled || !isPanelSidebarEnabled()) {
+    if (!canOpenTemporaryPanel()) {
       return false;
     }
 
