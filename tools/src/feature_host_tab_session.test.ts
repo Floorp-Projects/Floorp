@@ -1230,6 +1230,7 @@ async function workspaceBinding() {
       encodeURIComponent(
         `export function bind(Services, openTabSession, isEligibleFeatureWindow) {
         const featureRecovery = { blocked: false };
+        const Components = { utils: { isESModuleLoaded: () => false } };
         ${
           source.replace(/^import .*;$/gm, "")
             .replaceAll("import.meta.env.MODE", '"test"')

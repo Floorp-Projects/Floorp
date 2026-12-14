@@ -144,6 +144,49 @@ const exercise = `
       all().every(t=>absent(t,qa)), "new tabs are distinct from the QA experiment");
     const sourceID = raw(source);
     const secondID = raw(b.gBrowser.selectedTab);
+    // Exercise the same temporary adapter as Workspaces. Its view contains
+    // only cursor-local references, never the Core's stored UUIDs.
+    const { admitWorkspaceTabs } = ChromeUtils.importESModule(
+      "resource://noraneko/modules/feature-host/WorkspaceTabSession.sys.mjs");
+    const controller = new a.AbortController();
+    const memberKey = "floorpWorkspaceId";
+    const previousMember = source.getAttribute(memberKey);
+    const workspaces = await admitWorkspaceTabs(a,controller.signal);
+    try {
+      source.setAttribute(memberKey,nonce);
+      const index = tabs(a).indexOf(source);
+      const view = workspaces.observe();
+      const member = view.tabs[index];
+      check(member.mutable && member.membership===nonce &&
+        workspaces.canMoveMember(view.cursor,index,member.ref),
+        "a current ordinary tab is eligible for a workspace move");
+      check(view.tabs.every(row=>row.persistentId===null) &&
+        tabs(a).every(tab=>!JSON.stringify(view).includes(raw(tab).slice(3))),
+        "Workspaces receives no stored identity or internal comparison token");
+      const replacement = "v1:"+Services.uuid.generateUUID().toString().slice(1,-1);
+      ss.setCustomTabValue(source,key,replacement);
+      check(valid(source) && raw(source)!==sourceID && tabs(a)[index]===source &&
+        workspaces.changes(view.cursor).length===0,
+        "only SessionStore changed on the observed DOM node");
+      check(!workspaces.canMoveMember(view.cursor,index,member.ref),
+        "the old observation cannot move a tab with a different persisted ID");
+      let rejected = false;
+      try { workspaces.apply(view.cursor,[member.ref]); }
+      catch (error) { rejected = error.message==="STALE"; }
+      check(rejected && !source.hidden && raw(source)===replacement && workspaces.current,
+        "a stale hide has no effect and never repairs the test record");
+      ss.setCustomTabValue(source,key,sourceID);
+      const fresh = workspaces.observe();
+      check(fresh.cursor!==view.cursor && fresh.tabs[index].ref!==member.ref &&
+        workspaces.canMoveMember(fresh.cursor,index,fresh.tabs[index].ref),
+        "fresh observation works after restoring the original identity");
+    } finally {
+      controller.abort();
+      if (previousMember===null) source.removeAttribute(memberKey);
+      else source.setAttribute(memberKey,previousMember);
+    }
+    check(!workspaces.current && raw(source)===sourceID && !source.hidden,
+      "adapter retirement leaves the tab and its identity in Core");
     const pb = a.OpenBrowserWindow({private:true});
     await until(()=>ready(pb) && pb.SessionStore,"private window ready");
     check(PrivateBrowsingUtils.isWindowPrivate(pb),"private control is genuinely private");
@@ -229,6 +272,8 @@ const exercise = `
 if (import.meta.main) {
   const prefs = {
     "noraneko.features.enabled": JSON.stringify({ common: [], static: [] }),
+    "nora.dev.workspace_tab_session": true,
+    "floorp.workspaces.enabled": true,
   };
   await runNativeQA(
     "feature-tab-identity-trial",

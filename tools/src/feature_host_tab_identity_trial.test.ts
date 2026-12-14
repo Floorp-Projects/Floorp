@@ -167,6 +167,7 @@ async function fixture(build = "test", explicit = true) {
     fire,
     restored,
     start: () => module.installTabSessionIdentityTrial(),
+    reader: () => module.createTabIdentityReader(),
     failScan: (v: boolean) => failed = v,
     intercept: (cb: () => void) => duringRead = cb,
     onFinalClassification(cb: () => void) {
@@ -246,6 +247,36 @@ Deno.test("trial waits for all normal restores, coalesces bursts and never reads
   b.dispatchEvent(new Event("TabOpen"));
   await f.drain();
   assertEquals(f.writes.length, 3);
+});
+
+Deno.test("an admitted Core reader compares records locally and expires with the trial", async () => {
+  using f = await fixture();
+  const [a, , pb] = f.windows;
+  const member = f.tab(a), other = f.tab(a);
+  const excluded = f.tab(pb);
+  assertEquals(f.reader(), undefined);
+  f.start();
+  const read = f.reader();
+  assertEquals(read(member), null);
+  f.restored.resolve();
+  await f.drain();
+  const token = read(member);
+  assert(token && token !== read(other) && !member.values[key].includes(token));
+  assertEquals(read(member), token);
+  assertEquals(read(excluded), null);
+  assert(!f.reads.includes(excluded));
+  member.values[key] = "v1:" + crypto.randomUUID();
+  assertEquals(read(member), null);
+  a.dispatchEvent(new Event("SSWindowStateReady"));
+  await f.drain();
+  assert(read(member) && read(member) !== token);
+  assertEquals(f.writes, [member, other]);
+  f.intercept(() => f.revoke());
+  assertEquals(read(other), null);
+  assertEquals(f.reader(), undefined);
+  const count = f.reads.length;
+  assertEquals(read(member), null);
+  assertEquals(f.reads.length, count);
 });
 
 Deno.test("a revoked generation cannot write through a reentrant SessionStore read", async () => {

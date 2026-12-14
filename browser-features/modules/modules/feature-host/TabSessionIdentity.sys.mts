@@ -262,6 +262,29 @@ function createIdentity(
 const trial = "nora.dev.tab_session_identity";
 const mode = "nora.startup.mode";
 let installed = false;
+let trialLookup: ReturnType<typeof createIdentity>["lookup"] | undefined;
+
+// For a single Core admission only. Compare the installed trial's records
+// without handing a stable cross-session or cross-window key to its caller.
+export function createTabIdentityReader() {
+  const lookup = trialLookup;
+  if (!lookup) return;
+  const known = new WeakMap<XULElement, { id: string; token: string }>();
+  let sequence = 0;
+  return (tab: XULElement): string | null => {
+    if (lookup !== trialLookup) return null;
+    const id = lookup(tab);
+    if (!id || lookup !== trialLookup) {
+      known.delete(tab);
+      return null;
+    }
+    const prior = known.get(tab);
+    if (prior?.id === id) return prior.token;
+    const token = "local-" + ++sequence;
+    known.set(tab, { id, token });
+    return token;
+  };
+}
 
 // Only BrowserGlue starts this Core-owned trial. No Feature receives an ID,
 // a tab object, a storage key, or a way to request writes.
@@ -302,6 +325,7 @@ export function installTabSessionIdentityTrial(): void {
   function stop() {
     if (stopped) return;
     stopped = true;
+    trialLookup = undefined;
     for (const controller of controllers) controller.abort();
     controllers.clear();
     for (const remove of detach.splice(0)) {
@@ -495,6 +519,7 @@ export function installTabSessionIdentityTrial(): void {
       Services.obs.addObserver(observer, topic);
     }
     requireAccess();
+    trialLookup = identity.lookup;
     schedule();
   } catch (error) {
     stop();

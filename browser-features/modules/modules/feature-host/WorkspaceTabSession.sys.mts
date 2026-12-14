@@ -78,6 +78,15 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
       Services.prefs.addObserver(pref, changed);
     }
     requireAccess();
+    // A Workspaces admission cannot load or start the optional Core trial.
+    const identityModule =
+      "resource://noraneko/modules/feature-host/TabSessionIdentity.sys.mjs";
+    const lookup = Components.utils.isESModuleLoaded(identityModule)
+      ? (ChromeUtils.importESModule(
+        identityModule,
+      ) as typeof import("./TabSessionIdentity.sys.mts"))
+        .createTabIdentityReader()
+      : undefined;
     const session = await openTabSession(win, {
       featureId: "workspaces",
       epoch: uuid(),
@@ -87,6 +96,7 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
       eligible: () => isEligibleFeatureWindow(win),
       now: () => clock.now(),
       uuid,
+      lookup,
       signal: controller.signal,
       waitForRestore: true,
       // The sole current hosted visibility capability. Split View manages
@@ -107,7 +117,13 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
       },
       observe() {
         requireAccess();
-        return session.observe();
+        const view = session.observe();
+        // The comparison token belongs to the Core snapshot. Workspaces
+        // only uses the short-lived TabRef and the observation cursor.
+        if (lookup) {
+          for (const tab of view.tabs) tab.persistentId = null;
+        }
+        return view;
       },
       apply(...args: Parameters<typeof session.apply>) {
         requireAccess();
