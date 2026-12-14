@@ -220,6 +220,30 @@ const lifecycle = String.raw`
       }
       await expectExpired(sameTurn,latest,label+" same turn");
       check(typeof offer(first)==="function",label+" fresh offer after restoring opt-in");
+      for (const dispatched of [false,true]) {
+        const when = label+(dispatched?" after dispatch":" before dispatch");
+        const proposalAtSubmit = proposal(first);
+        const action = offer(other);
+        const files = async () => (await IOUtils.getChildren(
+          PathUtils.join(profile,"floorp-feature-"+id,"packages"))).sort();
+        const cache = await files();
+        check(proposalAtSubmit?.current() && typeof action==="function" &&
+          (op!=="update" || !cache.some(path=>path.endsWith(fixtures.v2.digest+".js"))),
+          when+" fresh proposal before submission");
+        const pending = action();
+        check(!offer(first),when+" another command cannot enter during the pending selection");
+        // Dispatch takes a microtask. The pinned digest also yields before
+        // cache admission. Cover both sides without a timer.
+        if (dispatched) await Promise.resolve();
+        try {
+          prefs.setBoolPref(pref,false);
+        } finally {
+          prefs.setBoolPref(pref,true);
+        }
+        await expectExpired(()=>pending,proposalAtSubmit,when);
+        check(JSON.stringify(await files())===JSON.stringify(cache) && typeof offer(first)==="function",
+          when+" no candidate added to the cache and selection is available again");
+      }
     }
     // Changing Runtime would also retire a live process. Exercise the grant
     // alone while there is no process or window registry to observe it.

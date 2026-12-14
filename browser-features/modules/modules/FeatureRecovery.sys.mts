@@ -78,13 +78,22 @@ interface ManagedHost {
   windowPolicyRollback?(window: Window): SelectionOffer | undefined;
   windowPolicyUpdate?(window: Window): SelectionOffer | undefined;
   windowPolicyEnable?(window: Window): SelectionOffer | undefined;
-  rollback?(txId: string, revision: number): Promise<RecordedOutcome>;
+  rollback?(
+    txId: string,
+    revision: number,
+    current: () => boolean,
+  ): Promise<RecordedOutcome>;
   update?(
     txId: string,
     revision: number,
     version: "v2",
+    current: () => boolean,
   ): Promise<RecordedOutcome>;
-  enable?(txId: string, revision: number): Promise<RecordedOutcome>;
+  enable?(
+    txId: string,
+    revision: number,
+    current: () => boolean,
+  ): Promise<RecordedOutcome>;
   disable(txId: string, revision: number): Promise<RecordedOutcome>;
   shutdown(): Promise<{ errors: readonly string[]; timedOut: boolean }>;
 }
@@ -537,6 +546,17 @@ function saveStartupChoice(key: string, value: boolean) {
   }
 }
 
+// A queued writer can outlive the menu's wait. Drop its reference to the
+// original document and proposal even when that writer never returns.
+function selectionPreflight(check: (() => boolean) | undefined) {
+  return {
+    current: () => check?.() === true,
+    retire() {
+      check = undefined;
+    },
+  };
+}
+
 // Each menu item refers to a single window publication (or an explicit
 // disabled selection). Stop remains independent and can retire an in-flight
 // request. Never look up a replacement host to complete an old command.
@@ -583,17 +603,22 @@ function selectionAction(window: Window, id: string, operation: Selection) {
       }
       const token = Symbol(operation);
       entry.selection = token;
+      const preflight = selectionPreflight(() =>
+        entry.selection === token && entry.host === host && trialRuntime() &&
+        statusOf(entry) === required && offer.current()
+      );
       const finish = measure(id, entry, operation);
       let result: RecordedOutcome | undefined;
       let expired = false;
       try {
         const txId = Services.uuid.generateUUID().toString().slice(1, -1);
         const request = operation === "update"
-          ? host.update!(txId, revision, "v2")
-          : host[operation]!(txId, revision);
+          ? host.update!(txId, revision, "v2", preflight.current)
+          : host[operation]!(txId, revision, preflight.current);
         result = await waitForCommand(request, SELECTION_WAIT_MS);
         expired = !result;
       } finally {
+        preflight.retire();
         finish?.();
         if (entry.selection === token) {
           entry.selection = undefined;

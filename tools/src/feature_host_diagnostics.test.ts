@@ -1363,6 +1363,7 @@ for (const operation of ["update", "enable"] as const) {
         const result = Promise.withResolvers<{ status: string }>();
         const active = operation === "update";
         const calls: unknown[][] = [];
+        let permitted: (() => boolean) | undefined;
         let shutdowns = 0;
         const host = {
           recoveryStatus: active ? "active" : "disabled",
@@ -1370,6 +1371,11 @@ for (const operation of ["update", "enable"] as const) {
           windowPolicyUpdate: () => ({ revision: 73, current: () => true }),
           windowPolicyEnable: () => ({ revision: 73, current: () => true }),
           [operation](...args: unknown[]) {
+            // The in-memory preflight guard is separate from the exact
+            // transaction arguments. A stalled writer must lose it too.
+            const current = args.pop();
+            assert(typeof current === "function" && permitted === undefined);
+            permitted = current as () => boolean;
             calls.push(args);
             return result.promise;
           },
@@ -1400,12 +1406,15 @@ for (const operation of ["update", "enable"] as const) {
           await assertRejects(second);
           assertEquals(proposal(), undefined);
           assertEquals(calls, [active ? ["tx", 73, "v2"] : ["tx", 73]]);
+          assert(permitted && permitted());
           assertEquals([...timers.keys()], [30000]);
           timers.get(30000)!();
           await awaiting;
+          assertEquals(permitted(), false);
           assertEquals(timers.size, 0);
           result.resolve({ status: "succeeded" });
           await result.promise;
+          assertEquals(permitted(), false);
           assertEquals(shutdowns, 1);
           assertEquals(proposal(), undefined);
           assertEquals(recovery.diagnostics().features, [{

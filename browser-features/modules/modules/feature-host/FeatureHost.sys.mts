@@ -2783,20 +2783,41 @@ export class M0FeatureHost {
     return this.#execute(txId, expectedRevision, "install", version);
   }
 
-  enable(txId: string, expectedRevision: number) {
-    return this.#execute(txId, expectedRevision, "enable", null);
+  enable(txId: string, expectedRevision: number, stillOffered?: () => boolean) {
+    return this.#execute(txId, expectedRevision, "enable", null, stillOffered);
   }
 
   disable(txId: string, expectedRevision: number) {
     return this.#execute(txId, expectedRevision, "disable", null);
   }
 
-  update(txId: string, expectedRevision: number, version: string) {
-    return this.#execute(txId, expectedRevision, "update", version);
+  update(
+    txId: string,
+    expectedRevision: number,
+    version: string,
+    stillOffered?: () => boolean,
+  ) {
+    return this.#execute(
+      txId,
+      expectedRevision,
+      "update",
+      version,
+      stillOffered,
+    );
   }
 
-  rollback(txId: string, expectedRevision: number) {
-    return this.#execute(txId, expectedRevision, "rollback", null);
+  rollback(
+    txId: string,
+    expectedRevision: number,
+    stillOffered?: () => boolean,
+  ) {
+    return this.#execute(
+      txId,
+      expectedRevision,
+      "rollback",
+      null,
+      stillOffered,
+    );
   }
 
   queryOutcome(txId: string): Outcome | "outcome_unknown_or_expired" {
@@ -3204,6 +3225,7 @@ export class M0FeatureHost {
     expectedRevision: number,
     op: Operation,
     target: string | null,
+    stillOffered?: () => boolean,
   ): Promise<Outcome> {
     if (!FEATURE_HOST_TEST_BUILD) {
       return Promise.reject(new Error("invalid-policy"));
@@ -3249,7 +3271,9 @@ export class M0FeatureHost {
         throw new Error("stale_revision");
       }
       try {
-        return detachedOutcome(await this.#perform(txId, request));
+        return detachedOutcome(
+          await this.#perform(txId, request, stillOffered),
+        );
       } catch (error) {
         if (error instanceof M0ProviderInfrastructureFailure) {
           this.#blockOnProviderFailure(error);
@@ -3290,7 +3314,11 @@ export class M0FeatureHost {
     });
   }
 
-  async #perform(txId: string, request: Descriptor): Promise<Outcome> {
+  async #perform(
+    txId: string,
+    request: Descriptor,
+    stillOffered?: () => boolean,
+  ): Promise<Outcome> {
     const operationEpoch = this.#revocationEpoch;
     this.#assertOperationCurrent(operationEpoch);
     const before = this.#record;
@@ -3306,6 +3334,11 @@ export class M0FeatureHost {
     const checkSelection = () => {
       this.#assertOperationCurrent(operationEpoch);
       this.#requireSelectionPermission();
+      // A menu's document and generation authorize preflight only. Once
+      // prepared, recovery follows the journal even if that window closes.
+      if (stillOffered && !stillOffered()) {
+        throw new Error("Selection no longer available");
+      }
     };
     if (request.op === "install") {
       if (before.selectedVersion !== null || !request.target) {

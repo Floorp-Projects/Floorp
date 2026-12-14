@@ -91,6 +91,7 @@ async function setup(
     version: "v2",
     status: "active",
     unavailable: false,
+    selection: undefined as (() => boolean) | undefined,
     result: () => Promise.resolve({ status: "succeeded" }),
     disable: () => Promise.resolve({ status: "succeeded" }),
     shutdown: () =>
@@ -233,18 +234,26 @@ async function setup(
           },
           windowPolicyRollback: (win: typeof first) =>
             state.version === "v2" ? offer(win, "active") : undefined,
-          rollback(txId: string, revision: number) {
+          rollback(txId: string, revision: number, current: () => boolean) {
+            state.selection = current;
             calls.push({ id, txId, revision });
             return state.result();
           },
           windowPolicyUpdate: (win: typeof first) =>
             state.version === "v1" ? offer(win, "active") : undefined,
           windowPolicyEnable: (win: typeof first) => offer(win, "disabled"),
-          update(_txId: string, revision: number, target: string) {
+          update(
+            _txId: string,
+            revision: number,
+            target: string,
+            current: () => boolean,
+          ) {
+            state.selection = current;
             changes.push({ id, revision, target });
             return state.result();
           },
-          enable(_txId: string, revision: number) {
+          enable(_txId: string, revision: number, current: () => boolean) {
+            state.selection = current;
             changes.push({ id, revision });
             return state.result();
           },
@@ -485,6 +494,40 @@ Deno.test("failed startup preference save keeps other controls and allows a fres
     assertEquals(state.saves, 2);
   }
 });
+
+for (const operation of ["update", "enable", "rollback"] as const) {
+  Deno.test(
+    operation + " keeps the original menu authority through preflight only",
+    async () => {
+      for (const interrupted of ["none", "document", "generation", "stop"]) {
+        if (operation === "enable" && interrupted === "stop") continue;
+        using env = await setup("test");
+        const { state, recovery, first } = env;
+        state.status = operation === "enable" ? "disabled" : "active";
+        state.version = operation === "update" ? "v1" : "v2";
+        const gate = Promise.withResolvers<{ status: string }>();
+        state.result = () => gate.promise;
+        const pending = recovery[operation + "Action"](first, findbar)();
+        const valid = state.selection;
+        try {
+          assert(valid?.());
+          if (interrupted === "document") first.closed = true;
+          if (interrupted === "generation") state.generation++;
+          if (interrupted === "stop") {
+            const stop = recovery.disable(findbar);
+            assert(!valid?.());
+            await stop;
+          }
+          assertEquals(valid?.(), interrupted === "none");
+        } finally {
+          gate.resolve({ status: "succeeded" });
+          await pending;
+        }
+        assertEquals(valid?.(), false);
+      }
+    },
+  );
+}
 
 for (const operation of ["update", "enable"] as const) {
   const updating = operation === "update";
