@@ -167,6 +167,9 @@ async function fixture(
         osPid: process.osPid + 1,
       };
     },
+    disconnect() {
+      process.canSend = false;
+    },
     shutdown(childID: number) {
       for (const observer of [...observers]) {
         if (typeof observer === "function") {
@@ -356,6 +359,88 @@ for (const resume of [false, true]) {
     },
   );
 }
+
+for (const phase of ["Start", "registration"] as const) {
+  Deno.test(`isolated policy is not ready during ${phase}`, async () => {
+    const t = await fixture();
+    const probes: Promise<PromiseSettledResult<unknown>[]>[] = [];
+    const probe = () => {
+      probes.push(Promise.allSettled([
+        t.lifecycle.attachWindow(windowContext(1)),
+        Promise.try(() => t.lifecycle.health()),
+      ]));
+    };
+    try {
+      if (phase === "Start") t.onStart(probe);
+      await t.lifecycle.activate("{}", () => {
+        if (phase === "registration") probe();
+        return "{}";
+      });
+      assertEquals(probes.length, 1);
+      assertEquals(
+        (await probes[0]).map((result) => result.status),
+        ["rejected", "rejected"],
+      );
+      assertEquals(t.events, ["allocate", "Start"]);
+      assertEquals(t.lifecycle.health(), "v1");
+      await t.lifecycle.attachWindow(windowContext(1));
+      assertEquals(t.events, ["allocate", "Start", "Attach"]);
+    } finally {
+      await t.lifecycle.deactivate();
+      t.close();
+    }
+  });
+}
+
+Deno.test("isolated registration cannot acknowledge a generation revoked during the broker call", async () => {
+  const t = await fixture();
+  try {
+    await assertRejects(() =>
+      t.lifecycle.activate("{}", () => {
+        t.setRuntime("production");
+        t.setRuntime("test");
+        return "{}";
+      })
+    );
+    assertEquals(t.lifecycle.activationStepForTests, "registration");
+    assertThrows(() => t.lifecycle.health(), Error, "unavailable");
+    await assertRejects(() => t.lifecycle.attachWindow(windowContext(1)));
+    await t.lifecycle.deactivate();
+    assertEquals(t.events, [
+      "allocate",
+      "Start",
+      "unavailable",
+      "Stop",
+      "release",
+    ]);
+  } finally {
+    await t.lifecycle.deactivate();
+    t.close();
+  }
+});
+
+Deno.test("an Attach reply cannot revive a disconnected actor before the shutdown notification", async () => {
+  const t = await fixture();
+  const reply = Promise.withResolvers<boolean>();
+  t.onAttach(() => reply.promise);
+  try {
+    await t.activate();
+    const attaching = t.lifecycle.attachWindow(windowContext(1));
+    t.disconnect();
+    reply.resolve(true);
+    await assertRejects(() => attaching, Error, "attachment rejected");
+    assertThrows(() => t.lifecycle.health(), Error, "unavailable");
+    await assertRejects(() => t.lifecycle.attachWindow(windowContext(2)));
+    assertEquals(t.events, ["allocate", "Start", "publish", "Attach"]);
+    t.shutdown(2);
+    await t.lifecycle.deactivate();
+    assertEquals(t.events.slice(-2), ["unavailable", "release"]);
+  } finally {
+    reply.resolve(true);
+    await t.lifecycle.deactivate();
+    t.close();
+  }
+});
 
 Deno.test("isolated Attach bounds outstanding sends before reentry and never blocks Stop", async () => {
   const t = await fixture();
@@ -555,6 +640,9 @@ Deno.test("isolated Findbar requires an exact child identity and a dedicated pro
         t.lifecycle.activationStepForTests,
         failure === "shared" ? "process-identity" : "process-reply",
       );
+      assertThrows(() => t.lifecycle.health(), Error, "unavailable");
+      await assertRejects(() => t.lifecycle.attachWindow(windowContext(1)));
+      assertEquals(t.events.includes("Attach"), false);
       await t.lifecycle.deactivate();
       assertEquals(t.events.includes("publish"), false);
       assertEquals(t.events.includes("release"), true);
@@ -577,6 +665,9 @@ Deno.test("child allocation and broker registration are distinguished without in
         })
       );
       assertEquals(t.lifecycle.activationStepForTests, step);
+      assertThrows(() => t.lifecycle.health(), Error, "unavailable");
+      await assertRejects(() => t.lifecycle.attachWindow(windowContext(1)));
+      assertEquals(t.events.includes("Attach"), false);
     } finally {
       await t.lifecycle.deactivate();
       t.close();

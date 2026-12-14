@@ -186,15 +186,27 @@ export class WindowPolicyProcess implements M0Lifecycle {
     }
   }
 
+  // Keep the actor during Start so Stop can always reach it. It cannot
+  // serve windows until both the child reply and Core registration pass.
+  #readyActor() {
+    if (
+      this.#activationStep !== null || this.#retired || this.#unavailable ||
+      !this.#identity?.proc.canSend
+    ) return;
+    return this.#actor;
+  }
+
   #monitor() {
     if (this.#retired || this.#unavailable) return;
     this.#timer = setTimeout(async () => {
       this.#timer = undefined;
       try {
-        const actor = this.#actor;
+        const actor = this.#readyActor();
         if (
           !actor ||
-          await within(actor.sendQuery("Health"), RESPONSE_MS) !== this.version
+          await within(actor.sendQuery("Health"), RESPONSE_MS) !==
+            this.version ||
+          this.#readyActor() !== actor
         ) {
           this.#fail();
           return;
@@ -299,20 +311,25 @@ export class WindowPolicyProcess implements M0Lifecycle {
     ) throw new Error("Window policy process reply rejected");
     this.#activationStep = "registration";
     request(reply.request);
+    // The broker can synchronously revoke this generation.
+    if (
+      this.#retired || this.#unavailable || !proc.canSend ||
+      this.#actor !== actor
+    ) throw new Error("Window policy process unavailable");
     this.#activationStep = null;
     this.#monitor();
   }
 
   health() {
-    if (this.#retired || this.#unavailable || !this.#actor) {
+    if (!this.#readyActor()) {
       throw new Error("Window policy process unavailable");
     }
     return this.version;
   }
 
   async attachWindow(context: string) {
-    const actor = this.#actor;
-    if (!actor || this.#retired || this.#unavailable) {
+    const actor = this.#readyActor();
+    if (!actor) {
       throw new Error("window policy attachment rejected");
     }
     if (this.#pendingAttachments >= ATTACH_LIMIT) {
@@ -326,7 +343,7 @@ export class WindowPolicyProcess implements M0Lifecycle {
     try {
       if (
         await actor.sendQuery("Attach", context) !== true ||
-        this.#actor !== actor || this.#unavailable || this.#retired
+        this.#readyActor() !== actor
       ) throw new Error("window policy attachment rejected");
     } finally {
       this.#releaseAttachments(1);

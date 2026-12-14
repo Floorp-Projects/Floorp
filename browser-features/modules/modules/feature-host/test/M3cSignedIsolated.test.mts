@@ -294,10 +294,58 @@ export async function testSignedIsolated(): Promise<void> {
   }
 }
 
+async function testWindowPolicyRegistration() {
+  const { WindowPolicyProcess } = ChromeUtils.importESModule(
+    "resource://noraneko/modules/feature-host/WindowPolicyProcess.sys.mjs",
+  ) as typeof import("../WindowPolicyProcess.sys.mts");
+  const { featureId, fixtures: { v1 } } = FINDBAR_PLACEMENT_DEFINITION;
+  const context = { epoch: "qa-registration", generation: 1 };
+  const window = JSON.stringify({ ...context, windowId: "window-1" });
+  let failures = 0;
+  const policy = new WindowPolicyProcess(
+    featureId,
+    v1.version,
+    v1.digest,
+    () => failures++,
+  );
+  let child: Awaited<ReturnType<typeof liveChild>> | undefined;
+  const probes: Promise<PromiseSettledResult<unknown>[]>[] = [];
+  try {
+    await policy.activate(JSON.stringify(context), (json) => {
+      assertEquals(
+        json,
+        '{"type":"findbar-placement.register","placement":"top"}',
+        "pinned Findbar registration",
+      );
+      // The real child has replied. Reenter before Core commits registration.
+      probes.push(Promise.allSettled([
+        policy.attachWindow(window),
+        Promise.try(() => policy.health()),
+      ]));
+      return '{"ok":true}';
+    });
+    child = await liveChild("v1");
+    assertEquals(probes.length, 1, "one registration");
+    const [attach, health] = await probes[0];
+    assertEquals(attach.status, "rejected", "no premature attachment");
+    assertEquals(health.status, "rejected", "not ready during registration");
+    await policy.attachWindow(window);
+    assertEquals(policy.health(), "v1", "same child ready after registration");
+    assertEquals(failures, 0, "early calls do not retire the child");
+  } finally {
+    await policy.deactivate();
+    if (child) await exited(child);
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("M3cSignedIsolated.test.mts", [{
     name:
       "signed Findbar uses one dedicated child per pinned policy generation",
     fn: testSignedIsolated,
+  }, {
+    name:
+      "UV-04/05 Findbar serves windows only after Core accepts registration",
+    fn: testWindowPolicyRegistration,
   }]);
 }
