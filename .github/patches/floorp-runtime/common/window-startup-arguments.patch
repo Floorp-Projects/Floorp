@@ -1,0 +1,18 @@
+diff --git a/toolkit/modules/BrowserUtils.sys.mjs b/toolkit/modules/BrowserUtils.sys.mjs
+--- a/toolkit/modules/BrowserUtils.sys.mjs
++++ b/toolkit/modules/BrowserUtils.sys.mjs
+@@ -903,4 +903,12 @@
+     }
+-
+-    return Promise.allSettled(allTasks);
++
++    if (!idleDispatch) {
++      // Every non-idle consumer has received its inputs. Keeping them in
++      // callSingleListener's shared scope would retain a closed window for
++      // the lifetime of the slowest unrelated startup promise.
++      jsGlobal = null;
++      args = null;
++    }
++
++    return Promise.allSettled(allTasks);
+   },

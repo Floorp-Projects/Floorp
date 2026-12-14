@@ -52,6 +52,72 @@ const script = String.raw`
     const value = ref.deref();
     return value && !Cu.isDeadWrapper(value);
   }).length;
+  // Use a non-persistent category with a synthetic global. One consumer
+  // stays pending until after collection. No test code is loaded from disk.
+  async function checkStartupReferences() {
+    const { BrowserUtils } = ChromeUtils.importESModule("resource://gre/modules/BrowserUtils.sys.mjs");
+    const categoryName = "floorp-window-lifetime-qa";
+    const gate = Promise.withResolvers();
+    const keys = [];
+    const calls = [];
+    const register = method => {
+      const key = "floorp-lifetime-qa.js#" + method;
+      Services.catMan.addCategoryEntry(categoryName, key, "Probe." + method, false, false);
+      keys.push(key);
+    };
+    function dispatch(idleDispatch) {
+      const payload = {};
+      const scope = {
+        Probe:{
+          start(arg) {
+            check(arg === payload, "pending startup received original argument");
+            calls.push("start");
+            return gate.promise;
+          },
+          peer(arg) {
+            check(arg === payload, "peer received original argument");
+            calls.push("peer");
+          }
+        }
+      };
+      const done = BrowserUtils.callModulesFromCategory(
+        {categoryName, jsGlobal:scope, idleDispatch}, payload);
+      return {done, refs:[new WeakRef(scope), new WeakRef(payload)]};
+    }
+    try {
+      register("start");
+      register("peer");
+      const immediate = dispatch(false);
+      check(calls.slice().sort().join() === "peer,start", "peers run before first response");
+      let settled = false;
+      immediate.done.then(() => { settled = true; });
+      await collect();
+      check(!settled, "consumer is still pending during collection");
+      check(live(immediate.refs) === 0, "dispatcher released both global and arguments before response");
+      const tasks = [];
+      const idle = {closed:false, requestIdleCallback(fn) { tasks.push(fn); }};
+      const later = dispatch(idle);
+      check(tasks.length === 2 && calls.length === 2, "idle consumers remain deferred");
+      await collect();
+      check(live(later.refs) === 2, "queued dispatch retains its inputs");
+      for (const task of tasks.splice(0)) task();
+      check(calls.slice().sort().join() === "peer,peer,start,start", "idle delivery exactly once");
+      const dropped = dispatch(idle);
+      idle.closed = true;
+      for (const task of tasks.splice(0)) task();
+      check(calls.length === 4 && (await dropped.done).length === 2, "closed idle target skipped");
+      gate.resolve();
+      for (const job of [immediate, later]) {
+        const results = await job.done;
+        check(results.length === 2 && results.every(r=>r.status === "fulfilled"),
+          "startup completion still covers every listener");
+      }
+    } finally {
+      gate.resolve();
+      for (const key of keys) Services.catMan.deleteCategoryEntry(categoryName, key, false);
+    }
+  }
+  if (!params.defaults) await checkStartupReferences();
   async function sample(phase) {
     const info = await ChromeUtils.requestProcInfo();
     check(control.deref() === first && controlDoc.deref() === first.document, phase + " live references");
