@@ -2,6 +2,7 @@
 
 import { featureRecovery } from "../FeatureRecovery.sys.mts";
 import { launchDevPorts } from "../../common/dev-port-offset.ts";
+import { hubDisconnect } from "../../common/HubConnectGate.ts";
 import {
   configureSharedHubClientDiscovery,
   getSharedHubRegistry,
@@ -545,26 +546,10 @@ export const HubPageDiscoveryService = {
     hubPageDiscovery.disconnectActor(actor);
   },
   disconnectRequest(actor: HubActor, data: unknown): void {
-    if (typeof data !== "string" || data.length > 4096) return;
-    let value: unknown;
-    try {
-      value = JSON.parse(data);
-    } catch {
-      return;
-    }
-    if (
-      !value || typeof value !== "object" ||
-      Object.getPrototypeOf(value) !== Object.prototype
-    ) return;
-    const request = value as Record<string, unknown>;
+    const request = hubDisconnect(data);
+    if (!request) return;
     const connection = hubPageDiscovery.currentConnection(actor);
     if (
-      Object.keys(request).length !== 2 ||
-      typeof request.requestId !== "string" || request.requestId.length < 1 ||
-      request.requestId.length > 80 ||
-      (request.connectionNonce !== null &&
-        (typeof request.connectionNonce !== "string" ||
-          request.connectionNonce.length > 80)) ||
       !connection || request.requestId !== connection.requestId ||
       (request.connectionNonce !== null &&
         request.connectionNonce !== connection.connectionNonce)

@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { HubConnectGate } from "../common/HubConnectGate.ts";
+
 export class NRFeatureHubChild extends JSWindowActorChild {
+  readonly #connections = new HubConnectGate(
+    (id) => this.sendAsyncMessage("NRFeatureHub:Connect", id),
+    (message) => this.sendAsyncMessage("NRFeatureHub:Disconnect", message),
+  );
   #listenerWindow: Window | null = null;
 
   actorCreated(): void {
@@ -64,10 +70,7 @@ export class NRFeatureHubChild extends JSWindowActorChild {
       return;
     }
     if (event.type === "nora:feature-hub-connect") {
-      const detail = (event as CustomEvent<unknown>).detail;
-      if (typeof detail === "string" && detail.length <= 4096) {
-        this.sendAsyncMessage("NRFeatureHub:Connect", detail);
-      }
+      this.#connections.request((event as CustomEvent<unknown>).detail);
       return;
     }
     const detail = (event as CustomEvent<unknown>).detail;
@@ -76,13 +79,12 @@ export class NRFeatureHubChild extends JSWindowActorChild {
         this.sendAsyncMessage("NRFeatureHub:Acknowledge", detail);
       }
     } else if (event.type === "nora:feature-hub-disconnect") {
-      if (typeof detail === "string" && detail.length <= 4096) {
-        this.sendAsyncMessage("NRFeatureHub:Disconnect", detail);
-      }
+      this.#connections.cancel(detail);
     }
   }
 
   didDestroy(): void {
+    this.#connections.close();
     const contentWindow = this.#listenerWindow;
     if (!contentWindow) return;
     contentWindow.removeEventListener("nora:feature-hub-ack", this);

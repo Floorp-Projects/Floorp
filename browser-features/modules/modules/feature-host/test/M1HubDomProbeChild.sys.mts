@@ -152,6 +152,31 @@ export class M1HubDomProbeChild extends JSWindowActorChild {
       return JSON.stringify({ ok: true });
     }
     if (
+      message.name === "M1HubDomProbe:ResyncBurst" &&
+      message.data === undefined
+    ) {
+      const contentWindow = this.#listenerWindow ?? this.contentWindow;
+      if (!contentWindow) return JSON.stringify({ ok: false });
+      // Let React issue every request. Capture the final ID before any
+      // asynchronous snapshot or acknowledgement can replace it.
+      const requests = new Set<string>();
+      for (let i = 0; i < 64; i++) {
+        const before = this.#protocol.connectCount;
+        contentWindow.dispatchEvent(
+          new contentWindow.Event("nora:feature-hub-resyncing"),
+        );
+        const id = this.#protocol.latest.requestId;
+        if (this.#protocol.connectCount !== before + 1 || !id) {
+          return JSON.stringify({ ok: false });
+        }
+        requests.add(id);
+      }
+      return JSON.stringify({
+        ok: requests.size === 64,
+        requestId: this.#protocol.latest.requestId,
+      });
+    }
+    if (
       message.name === "M1HubDomProbe:Resync" &&
       message.data === undefined
     ) {

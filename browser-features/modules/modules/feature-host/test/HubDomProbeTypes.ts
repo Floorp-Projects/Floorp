@@ -56,6 +56,7 @@ export type HubDomProbeCommand =
   | "CreateSameOriginFrame"
   | "RemoveSameOriginFrame"
   | "FaultInjectTransportDisconnect"
+  | "ResyncBurst"
   | "Resync";
 
 export type HubDomProbeTestWindowGlobal =

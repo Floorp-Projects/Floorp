@@ -10,11 +10,16 @@ import {
 import type {
   HubDomProbeRead,
   HubDomProbeTestBrowserWindow,
+  HubDomProbeTestGBrowser,
   HubDomProbeTestTab,
   HubDomProbeTestUtilsModule,
   HubDomProbeWindowIdentityModule,
 } from "./HubDomProbeTypes.ts";
-import type { HubGenerationLease, HubHostClaim } from "../HubRegistryTypes.ts";
+import type {
+  HubGenerationLease,
+  HubHostClaim,
+  HubLiveDocument,
+} from "../HubRegistryTypes.ts";
 import { launchDevPorts } from "../../../common/dev-port-offset.ts";
 
 const { setTimeout } = ChromeUtils.importESModule(
@@ -100,6 +105,95 @@ function versionIsRendered(
       `${version} の機能ホットフィックスが有効です。`,
     ].includes(probe.messageBody ?? "") &&
     probe.dynamicLinks.some((link) => link.route === ROUTE);
+}
+
+async function testResyncBurst(
+  browser: HubDomProbeTestGBrowser,
+  tab: HubDomProbeTestTab,
+  document: HubLiveDocument,
+  lease: HubGenerationLease,
+): Promise<void> {
+  const registry = HubPageDiscoveryService.sharedRegistryForTests();
+  const original = browser.selectedTab;
+  const ordinary = browser.addTab("about:blank", {
+    inBackground: true,
+    triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+  });
+  try {
+    const before = (await readHubDomProbe(tab)).protocol;
+    const baseline = registry.diagnosticsForTests;
+    const response = await sendHubDomProbeCommand(tab, "ResyncBurst");
+    if (typeof response !== "string") throw new Error("missing burst response");
+    const burst = JSON.parse(response) as { ok: boolean; requestId?: string };
+    assert(
+      burst.ok && !!burst.requestId &&
+        burst.requestId !== before.latest.requestId,
+      "React generated 64 distinct requests in one turn",
+    );
+    browser.selectedTab = ordinary;
+    assertEquals(
+      browser.selectedTab,
+      ordinary,
+      "Core can select an ordinary tab",
+    );
+    browser.selectedTab = original;
+    assertEquals(
+      browser.selectedTab,
+      original,
+      "Core can restore the selection",
+    );
+    await waitForHubDomProbe(
+      tab,
+      (probe) => {
+        const { ackCount, lastAcknowledgement: ack } = probe.protocol;
+        return ackCount > before.ackCount &&
+          ack.requestId === burst.requestId &&
+          !!ack.connectionNonce &&
+          ack.connectionNonce !== before.latest.connectionNonce &&
+          versionIsRendered(probe, "hub-v2");
+      },
+      "the final request renders and sends a fresh React acknowledgement",
+      3_000,
+    );
+    // This does not publish a revision. It checks the parent's recorded
+    // acknowledgement for the current connection, not just the DOM event.
+    const snapshot = await registry.waitForCurrentSnapshot(
+      lease.owner,
+      [document],
+      new AbortController().signal,
+      2_000,
+    );
+    const after = (await readHubDomProbe(tab)).protocol;
+    const ack = after.lastAcknowledgement;
+    assertEquals(after.connectCount - before.connectCount, 64);
+    assertEquals(after.blockedConnectCount, before.blockedConnectCount);
+    assertEquals(after.blockedAckCount, before.blockedAckCount);
+    assertEquals(ack.requestId, burst.requestId);
+    assertEquals(
+      ack.connectionNonce,
+      document.ensureParentClient()?.connectionId,
+    );
+    assertEquals(ack.epoch, snapshot.epoch);
+    assertEquals(ack.revision, snapshot.hubRevision);
+    assertEquals(snapshot.hubRevision, baseline.hubRevision);
+    assertEquals(registry.diagnosticsForTests.clients, baseline.clients);
+    assertEquals(
+      registry.diagnosticsForTests.pendingAcknowledgements,
+      baseline.pendingAcknowledgements,
+    );
+    assertEquals(
+      registry.diagnosticsForTests.pendingTimers,
+      baseline.pendingTimers,
+    );
+    const delivered = after.snapshotCount - before.snapshotCount;
+    assert(
+      delivered >= 1 && delivered <= 2,
+      `64 requests delivered ${delivered} snapshots`,
+    );
+  } finally {
+    if (original.isConnected) browser.selectedTab = original;
+    if (ordinary.isConnected) browser.removeTab(ordinary);
+  }
 }
 
 async function testNeverConnectedAndDisconnectedDocumentsResync(): Promise<
@@ -395,6 +489,17 @@ async function testNeverConnectedAndDisconnectedDocumentsResync(): Promise<
       tab.linkedBrowser.browsingContext.currentWindowGlobal,
       windowGlobal,
       "dynamic link navigation keeps the same WindowGlobal",
+    );
+    await testResyncBurst(
+      primary.gBrowser,
+      tab,
+      disconnectedW0[0],
+      updateLease,
+    );
+    assertEquals(
+      tab.linkedBrowser.browsingContext.currentWindowGlobal,
+      windowGlobal,
+      "the burst stays on the same live document",
     );
   } finally {
     if (tab?.isConnected) primary.gBrowser.removeTab(tab);
