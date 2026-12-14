@@ -21,10 +21,11 @@ function assertSyntheticProfile(nonce: string): void {
 
 export function createTabSessionIdentityForTests(nonce: string) {
   assertSyntheticProfile(nonce);
-  return createIdentity(
+  const { reconcile, lookup, watchCopies } = createIdentity(
     TAB_SESSION_IDENTITY_TEST_KEY,
     () => assertSyntheticProfile(nonce),
   );
+  return Object.freeze({ reconcile, lookup, watchCopies });
 }
 
 function createIdentity(
@@ -166,6 +167,14 @@ function createIdentity(
     orderedWindows: readonly Window[],
     copies: readonly XULElement[] = [],
   ): void {
+    // Explicit synthetic QA uses the same rules in one synchronous call.
+    const pass = reconcileSteps(orderedWindows, copies);
+    while (!pass.next().done) { /* drain */ }
+  }
+  function* reconcileSteps(
+    orderedWindows: readonly Window[],
+    copies: readonly XULElement[] = [],
+  ): Generator<void> {
     requireAccess();
     // A SessionStore callback can finish another restore synchronously.
     // Each completed pass replaces the entire map, so its identity fences
@@ -187,6 +196,7 @@ function createIdentity(
       for (const win of orderedWindows) {
         if (!ordinaryWindow(win)) continue;
         for (const tab of win.gBrowser.tabs) {
+          yield;
           if (!awaitingCopy.has(tab) && eligible(tab)) entries.set(tab, null);
         }
       }
@@ -197,6 +207,7 @@ function createIdentity(
     }
     if (assigned !== initial) return;
     for (const tab of entries.keys()) {
+      yield;
       const known = initial.get(tab);
       const id = read(tab);
       if (assigned !== initial) return;
@@ -222,6 +233,7 @@ function createIdentity(
       }
     }
     for (const [tab, prior] of entries) {
+      yield;
       if (assigned !== initial) return;
       if (prior && owners.get(prior) === tab) {
         next.set(tab, prior);
@@ -254,13 +266,22 @@ function createIdentity(
         if (prior && assigned === initial) needsRekey.set(tab, prior);
       }
     }
+    try {
+      requireAccess();
+    } catch {
+      // Revoked while reading. Never publish an incomplete owner map.
+      return;
+    }
     if (assigned === initial) assigned = next;
   }
-  return Object.freeze({ reconcile, lookup, watchCopies });
+  return Object.freeze({ reconcile, lookup, watchCopies, reconcileSteps });
 }
 
 const trial = "nora.dev.tab_session_identity";
 const MAX_LIVE_TABS = 4096;
+// Bound each main-thread turn, including eligibility checks and reads.
+// The explicit QA reader drains the same iterator synchronously.
+const MAX_STEPS_PER_TURN = 32;
 const mode = "nora.startup.mode";
 let installed = false;
 let trialLookup: ReturnType<typeof createIdentity>["lookup"] | undefined;
@@ -324,9 +345,11 @@ export function installTabSessionIdentityTrial(): void {
   let stopped = false, queued = false, revision = 0;
   let overLimit = false;
   let scanning: number | undefined;
+  let pending: Generator<void> | undefined;
   function stop() {
     if (stopped) return;
     stopped = true;
+    pending = undefined;
     trialLookup = undefined;
     for (const controller of controllers) controller.abort();
     controllers.clear();
@@ -401,12 +424,19 @@ export function installTabSessionIdentityTrial(): void {
   function schedule() {
     if (stopped) return;
     revision++;
+    // Never resume across a changed restore order. A replacement pass
+    // reads back any writes already committed to SessionStore.
+    pending = undefined;
+    enqueue();
+  }
+  function enqueue() {
     if (queued) return;
     queued = true;
     try {
       Services.tm.dispatchToMainThread(scan);
     } catch {
       queued = false;
+      pending = undefined;
     }
   }
   function connectRestore(win: Window, signal: AbortSignal) {
@@ -436,7 +466,7 @@ export function installTabSessionIdentityTrial(): void {
   function capacityChanged() {
     // A normal close needs no new assignment. Resume a deferred pass on
     // the first close that can bring all windows back under the limit.
-    if (overLimit) schedule();
+    if (overLimit || pending) schedule();
   }
   function attach(win: Window) {
     const doc = win.document;
@@ -483,6 +513,7 @@ export function installTabSessionIdentityTrial(): void {
     if (stopped) return;
     try {
       requireAccess();
+      if (pending) return advance(pending);
       const windows = Services.wm.getEnumerator("navigator:browser");
       const ordered: Window[] = [];
       let complete = true, count = 0;
@@ -507,13 +538,26 @@ export function installTabSessionIdentityTrial(): void {
       }
       if (!complete || !ordered.length) return;
       overLimit = false;
-      scanning = revision;
-      identity.reconcile(ordered);
+      advance(identity.reconcileSteps(ordered));
     } catch {
+      pending = undefined;
       // An incomplete enumeration must not reassign an existing owner's ID.
     } finally {
       scanning = undefined;
     }
+  }
+  function advance(pass: Generator<void>) {
+    scanning = revision;
+    pending = pass;
+    for (let i = 0; i < MAX_STEPS_PER_TURN; i++) {
+      const { done } = pass.next();
+      if (pending !== pass) return;
+      if (done) {
+        pending = undefined;
+        return;
+      }
+    }
+    enqueue();
   }
   function opened(subject: unknown) {
     if (stopped || !subject) return;

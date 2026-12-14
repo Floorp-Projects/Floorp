@@ -28,7 +28,7 @@ const exercise = `
   await until(()=>menu() && valid(original),"initial identity and Core menu");
   const originalId=read(original);
   const start=first.performance.now();
-  let restored=0, removed=0;
+  let restored=0, removed=0, turns=0, longest=0;
   if(boot==="overflow"){
     check(tabs().length===1 && !label(original),"only the original tab exists");
     const events=[];
@@ -60,6 +60,19 @@ const exercise = `
     const last=all.at(-1);
     const before=first.performance.now();
     gb.removeTab(last,{animate:false});
+    let sampled=before;
+    while (!valid(all[1]) && first.performance.now()-before<20000) {
+      await turn();
+      const now=first.performance.now();
+      longest=Math.max(longest,now-sampled);
+      sampled=now;
+      ++turns;
+    }
+    menu().querySelector("menupopup").dispatchEvent(new first.Event("popupshowing",{bubbles:true}));
+    check(valid(all[1]) && absent(all.at(-2)) && !menu().hidden &&
+      !first.document.getElementById("floorp-feature-recovery-startup").disabled &&
+      gb.selectedTab===original && read(original)===originalId,
+      "Core recovery is operable between first and last assignments");
     await until(()=>!last.isConnected && gb.tabs.length===limit && valid(all.at(-2)),
       "native close resumes the trial without another TabOpen");
     removed=first.performance.now()-before;
@@ -83,7 +96,8 @@ const exercise = `
   check(!!menu() && !menu().hidden && isTabRestoreReady(first),"Core still ready: "+boot);
   return {checks,runtime:Services.appinfo.version,live:live.length,
     pending:live.filter(t=>t.hasAttribute("pending")).length,
-    ...(boot==="overflow"?{restoreMs:restored,closeToLastAssignmentMs:removed}:{})};
+    ...(boot==="overflow"?{restoreMs:restored,closeToLastAssignmentMs:removed,
+      turnsBeforeFirst:turns,longestTurnBeforeFirstMs:longest}:{})};
 `;
 
 if (import.meta.main) {

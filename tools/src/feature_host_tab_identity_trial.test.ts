@@ -270,6 +270,15 @@ Deno.test("tab identity resumes at the live limit after a close in either window
       win.gBrowser.tabs.pop();
       closing.isConnected = false;
     }
+    for (let pass = 0; pass < 512 && f.queued.length; pass++) {
+      const writes = f.writes.length, reads = f.reads.length;
+      assertEquals(f.queued.length, 1);
+      f.queued.shift()!();
+      assert(
+        f.writes.length - writes <= 32 && f.reads.length - reads <= 64,
+        "yield to Core after a bounded number of SessionStore calls",
+      );
+    }
     await f.drain();
     assertEquals(f.writes.length, 4096);
     assert(first.values[key] && last.values[key]);
@@ -280,6 +289,57 @@ Deno.test("tab identity resumes at the live limit after a close in either window
     assertEquals(f.queued.length, 0);
   }
 });
+
+for (const interrupt of ["revoke", "restore", "close"]) {
+  Deno.test(
+    "a pending identity batch stops before further writes on " + interrupt,
+    async () => {
+      using f = await fixture();
+      const [win] = f.windows;
+      const members = Array.from({ length: 128 }, () => f.tab(win));
+      f.start();
+      f.restored.resolve();
+      await setImmediate();
+      for (let i = 0; i < 32 && !f.writes.length; i++) {
+        assertEquals(f.queued.length, 1);
+        f.queued.shift()!();
+        await setImmediate();
+      }
+      const partial = f.writes.length;
+      assert(partial > 0 && partial <= 32);
+      const saved = f.writes.map((tab) => tab.values[key]);
+      const last = members.at(-1)!;
+      if (interrupt === "revoke") {
+        f.revoke();
+      } else if (interrupt === "restore") {
+        win.ready = false;
+        win.dispatchEvent(new Event("SSWindowStateBusy"));
+      } else {
+        last.isConnected = false;
+        win.gBrowser.tabs.pop();
+        win.dispatchEvent(new Event("TabClose"));
+      }
+      assertEquals(f.queued.length, 1);
+      f.queued.shift()!();
+      assertEquals(f.writes.length, partial);
+      if (interrupt === "restore") {
+        win.ready = true;
+        win.dispatchEvent(new Event("SSWindowStateReady"));
+      }
+      for (let i = 0; i < 32 && f.queued.length; i++) f.queued.shift()!();
+      assertEquals(f.queued.length, 0);
+      assertEquals(
+        f.writes.length,
+        interrupt === "revoke" ? partial : win.gBrowser.tabs.length,
+      );
+      assertEquals(
+        members.slice(0, partial).map((tab) => tab.values[key]),
+        saved,
+      );
+      if (interrupt !== "restore") assert(!Object.hasOwn(last.values, key));
+    },
+  );
+}
 
 Deno.test("an admitted Core reader compares records locally and expires with the trial", async () => {
   using f = await fixture();
