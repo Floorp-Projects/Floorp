@@ -15,6 +15,8 @@ import type { WorkspaceSyncDocument } from "#modules/common/workspace-sync-types
 import type {
   SyncSessionStore,
   WorkspaceSyncAPI,
+  WorkspaceSyncProgressListener,
+  WorkspaceSyncTabBrowser,
 } from "../workspacesSyncTypes.ts";
 import type { WorkspacesService } from "../workspacesService.ts";
 import {
@@ -269,6 +271,63 @@ async function testPendingContainersNeverOpenOrOverwrite(): Promise<void> {
       originalData as unknown as TWorkspacesStoreData["data"],
     );
     setWorkspacesDataStore("order", originalOrder);
+  }
+}
+
+function testInterruptedRegistration() {
+  const browser = gBrowser as unknown as WorkspaceSyncTabBrowser;
+  const add = browser.addTabsProgressListener;
+  const remove = browser.removeTabsProgressListener;
+  const installed = Object.getOwnPropertyDescriptor(
+    browser,
+    "addTabsProgressListener",
+  );
+  const removed = Object.getOwnPropertyDescriptor(
+    browser,
+    "removeTabsProgressListener",
+  );
+  const fault = new Error("after progress registration");
+  let listener: WorkspaceSyncProgressListener | undefined;
+  let releases = 0;
+  // Forward to the real window, then fail before provider initialization.
+  // Do not yield to other browser tasks while the methods are replaced.
+  try {
+    browser.addTabsProgressListener = (value) => {
+      add.call(browser, value);
+      listener = value;
+      throw fault;
+    };
+    browser.removeTabsProgressListener = (value) => {
+      remove.call(browser, value);
+      if (listener === value) releases++;
+    };
+    createRoot((dispose) => {
+      try {
+        const error = assertThrows(
+          () => new WorkspacesSyncController({} as WorkspacesService),
+          "native registration failure reaches the activation owner",
+        );
+        assert(
+          error === fault && !!listener,
+          "the browser accepted this provider's listener",
+        );
+      } finally {
+        dispose();
+      }
+    });
+    assertEquals(
+      releases,
+      1,
+      "the original browser removed this listener exactly once",
+    );
+  } finally {
+    if (installed) {
+      Object.defineProperty(browser, "addTabsProgressListener", installed);
+    } else Reflect.deleteProperty(browser, "addTabsProgressListener");
+    if (removed) {
+      Object.defineProperty(browser, "removeTabsProgressListener", removed);
+    } else Reflect.deleteProperty(browser, "removeTabsProgressListener");
+    if (listener && !releases) remove.call(browser, listener);
   }
 }
 
@@ -528,6 +587,11 @@ async function testExplicitPendingTabMoveClosesOriginalIdentity(): Promise<
 
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceContainerAdapter.test.ts", [
+    {
+      name:
+        "a partial Sync registration relinquishes its native progress listener",
+      fn: testInterruptedRegistration,
+    },
     {
       name:
         "a retired provider preserves both restored tabs after delayed readiness",

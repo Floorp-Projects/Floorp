@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { assert, assertEquals, assertNotStrictEquals } from "@std/assert";
+import {
+  assert,
+  assertEquals,
+  assertNotStrictEquals,
+  assertThrows,
+} from "@std/assert";
 
 // Run the real window adapter, readiness barrier, mutation queue and Sync
 // deletion together. Only the Gecko bindings and profile storage are local.
@@ -140,7 +145,7 @@ Deno.test("confirmed deletion and legacy private-window requests still retire th
 // Keep the window alive across component replacement, just as on hot reload.
 const { startAdapter } = await import(
   "data:application/typescript," + encodeURIComponent(`
-export function startAdapter(window, SessionStore, FloorpWorkspacesSync) {
+export function startAdapter(window, SessionStore, FloorpWorkspacesSync, hooks = {}) {
   const gBrowser = window.gBrowser, Ci = {nsIDocShell: {}};
   const cleanups = [], onCleanup = fn => cleanups.push(fn);
   const createSignal = () => [() => 0, () => {}];
@@ -149,15 +154,22 @@ export function startAdapter(window, SessionStore, FloorpWorkspacesSync) {
   const WORKSPACE_TAB_ATTRIBUTION_ID = "floorpWorkspaceId";
   const WORKSPACE_CONTAINER_BINDINGS_CHANGED = "bindings";
   const isWorkspaceSyncId = id => !!id;
-  const observers = {addObserver() {}, removeObserver() {}};
+  const observers = hooks.observers ?? {addObserver() {}, removeObserver() {}};
   const Services = {prefs: observers, obs: observers, wm: {getEnumerator: () => [window]}};
   const ChromeUtils = {importESModule: () => ({
     PrivateBrowsingUtils: {isWindowPrivate: () => false}, SessionStore, FloorpWorkspacesSync,
   })};
-  class MutationObserver {observe() {} disconnect() {}}
+  class MutationObserver {
+    observe() { hooks.attach?.("mutation", this); }
+    disconnect() { hooks.detach?.("mutation", this); }
+  }
   ${sources[0]}
-  new WorkspacesSyncController({});
-  return () => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); };
+  const stop = () => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); };
+  try { new WorkspacesSyncController({}); } catch (error) {
+    stop();
+    throw error;
+  }
+  return stop;
 }
 `)
 );
@@ -180,6 +192,106 @@ const sourceKey = "floorp-workspace-sync-reopen-source";
 const targetKey = "floorp-workspace-sync-reopen-target";
 const syncId = "floorp-workspace-sync-id";
 const ownerKey = "floorp-workspace-sync-owner";
+
+// Event targets and observers keep strong references to this window adapter.
+// Make registration fail after taking ownership, or throw after removal.
+for (
+  const fault of [
+    "attach progress",
+    "attach mutation",
+    "attach engine",
+    "detach progress",
+    "detach bindings",
+    "unregister",
+  ]
+) {
+  Deno.test(
+    "workspace provider unwinds independent listeners after " + fault,
+    async () => {
+      const active = new Map<string, unknown>();
+      const removed: string[] = [];
+      const actions: string[] = [];
+      function attach(name: string, listener: unknown) {
+        assert(!active.has(name));
+        active.set(name, listener);
+        if (fault === "attach " + name) throw new Error(fault);
+      }
+      function detach(name: string, listener: unknown) {
+        if (active.get(name) !== listener) return;
+        removed.push(name);
+        active.delete(name);
+        if (fault === "detach " + name) throw new Error(fault);
+      }
+      const hooks = {
+        attach,
+        detach,
+        observers: {
+          addObserver(a: unknown, b: unknown) {
+            if (typeof a === "string") attach(a, b);
+            else attach(String(b), a);
+          },
+          removeObserver(a: unknown, b: unknown) {
+            if (typeof a === "string") detach(a, b);
+            else detach(String(b), a);
+          },
+        },
+      };
+      const container = {
+        addEventListener: attach,
+        removeEventListener: detach,
+      };
+      const browser = {
+        tabs: [],
+        tabContainer: container,
+        addTabsProgressListener: (listener: unknown) =>
+          attach("progress", listener),
+        removeTabsProgressListener: (listener: unknown) =>
+          detach("progress", listener),
+      };
+      const start = () =>
+        startAdapter(
+          {
+            ...container,
+            gBrowser: browser,
+            closed: false,
+            document: {},
+            clearTimeout() {},
+            dispatchEvent() {},
+          },
+          { promiseAllWindowsRestored: Promise.resolve() },
+          {
+            ready() {
+              actions.push("ready");
+            },
+            register() {
+              actions.push("register");
+              return () => {
+                actions.push("unregister");
+                if (fault === "unregister") throw new Error(fault);
+              };
+            },
+          },
+          hooks,
+        );
+      if (fault.startsWith("attach")) {
+        assertThrows(start, Error, fault);
+        await nextTurn();
+        assertEquals(actions, []);
+      } else {
+        const stop = start();
+        await nextTurn();
+        assertEquals(active.size, 14);
+        assertEquals(actions, ["ready", "register"]);
+        stop();
+        stop();
+        assertEquals(actions, ["ready", "register", "unregister"]);
+        assertEquals(removed.length, 14);
+      }
+      assertEquals([...active.keys()], []);
+      assert(removed.includes("move") && removed.includes("progress"));
+    },
+  );
+}
 
 function interruptedTransfers() {
   const operations = Array.from({ length: 3 }, () => ({

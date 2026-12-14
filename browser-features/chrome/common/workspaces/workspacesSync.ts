@@ -110,6 +110,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     if (this.privateWindow) return;
 
     const onChange = (event?: Event) => {
+      if (this.stopped) return;
       if (event?.type === "TabClose" && event.target) {
         const tab = event.target as XULElement;
         const programmatic = this.programmaticClosures.has(tab);
@@ -155,14 +156,14 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
       this.scheduleCapture();
     };
     const onPrefsChange = () => this.scheduleCapture();
-    const onWorkspaceTabMoved = (event: Event) =>
-      this.onWorkspaceTabMoved(event);
-    this.window.addEventListener(
-      WORKSPACE_TAB_MOVED_EVENT,
-      onWorkspaceTabMoved,
-    );
-    const onSyncChange = () => this.revision[1]((value) => value + 1);
+    const onWorkspaceTabMoved = (event: Event) => {
+      if (!this.stopped) this.onWorkspaceTabMoved(event);
+    };
+    const onSyncChange = () => {
+      if (!this.stopped) this.revision[1]((value) => value + 1);
+    };
     const onContainerChange = () => {
+      if (this.stopped) return;
       onSyncChange();
       this.scheduleCapture();
       this.window.dispatchEvent(new Event("floorp-workspace-container-ready"));
@@ -178,6 +179,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     ];
     const progressListener: WorkspaceSyncProgressListener = {
       onLocationChange: (browser, progress, request, location, flags) => {
+        if (this.stopped) return;
         if (progress.isTopLevel) {
           const incoming = this.navigationFor(browser);
           if (incoming) {
@@ -203,7 +205,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         this.scheduleCapture();
       },
       onStateChange: (browser, progress, request, flags, _status) => {
-        if (!progress.isTopLevel) return;
+        if (this.stopped || !progress.isTopLevel) return;
         const incoming = this.navigationFor(browser);
         const requested = this.requestURL(request);
         if (!incoming) {
@@ -249,24 +251,6 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         }
       },
     };
-    for (const event of events) {
-      gBrowser.tabContainer.addEventListener(event, onChange);
-    }
-    this.tabBrowser.addTabsProgressListener(progressListener);
-    const workspaceMoves = new MutationObserver(() => this.scheduleCapture());
-    workspaceMoves.observe(gBrowser.tabContainer as Node, {
-      attributes: true,
-      attributeFilter: [WORKSPACE_TAB_ATTRIBUTION_ID],
-      subtree: true,
-    });
-    Services.prefs.addObserver(WORKSPACE_DATA_PREF_NAME, onPrefsChange);
-    Services.obs.addObserver(onSyncChange, WORKSPACE_SYNC_CHANGED);
-    Services.obs.addObserver(
-      onContainerChange,
-      WORKSPACE_CONTAINER_BINDINGS_CHANGED,
-    );
-    Services.prefs.addObserver(WORKSPACE_SYNC_ENGINE_PREF, onSyncChange);
-
     const registration = new AbortController();
     const browser = gBrowser;
     const document = this.window.document;
@@ -304,34 +288,87 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         retryDelay = Math.min(retryDelay * 2, 30_000);
       }
     };
-    initialize();
-
-    onCleanup(() => {
+    // Keep the original targets even if the browser is replaced. Some
+    // native registrations can throw after accepting the listener.
+    const detach: (() => void)[] = [];
+    const stop = () => {
+      if (this.stopped) return;
       this.stopped = true;
+      this.active = false;
+      let failed = false;
+      const attempt = (release: () => void) => {
+        try {
+          release();
+        } catch {
+          failed = true;
+        }
+      };
       for (const incoming of this.incomingNavigations.values()) {
-        incoming.cancel(new Error("Workspace window is shutting down"));
+        attempt(() =>
+          incoming.cancel(new Error("Workspace window is shutting down"))
+        );
       }
-      registration.abort();
-      this.window.clearTimeout(retryTimer);
-      unregister?.();
-      this.window.clearTimeout(this.timer);
-      for (const event of events) {
-        gBrowser.tabContainer.removeEventListener(event, onChange);
-      }
-      this.tabBrowser.removeTabsProgressListener(progressListener);
-      workspaceMoves.disconnect();
-      Services.prefs.removeObserver(WORKSPACE_DATA_PREF_NAME, onPrefsChange);
-      this.window.removeEventListener(
+      attempt(() => registration.abort());
+      attempt(() => this.window.clearTimeout(retryTimer));
+      if (unregister) attempt(unregister);
+      attempt(() => this.window.clearTimeout(this.timer));
+      for (const release of detach.splice(0).reverse()) attempt(release);
+      if (failed) console.error("[WorkspacesSync] Window cleanup incomplete");
+    };
+    onCleanup(stop);
+    const container = browser.tabContainer;
+    const progress = this.tabBrowser;
+    const moves = new MutationObserver(() => this.scheduleCapture());
+    try {
+      detach.push(() =>
+        this.window.removeEventListener(
+          WORKSPACE_TAB_MOVED_EVENT,
+          onWorkspaceTabMoved,
+        )
+      );
+      this.window.addEventListener(
         WORKSPACE_TAB_MOVED_EVENT,
         onWorkspaceTabMoved,
       );
-      Services.obs.removeObserver(onSyncChange, WORKSPACE_SYNC_CHANGED);
-      Services.obs.removeObserver(
+      for (const event of events) {
+        detach.push(() => container.removeEventListener(event, onChange));
+        container.addEventListener(event, onChange);
+      }
+      detach.push(() => progress.removeTabsProgressListener(progressListener));
+      progress.addTabsProgressListener(progressListener);
+      detach.push(() => moves.disconnect());
+      moves.observe(container as Node, {
+        attributes: true,
+        attributeFilter: [WORKSPACE_TAB_ATTRIBUTION_ID],
+        subtree: true,
+      });
+      detach.push(() =>
+        Services.prefs.removeObserver(WORKSPACE_DATA_PREF_NAME, onPrefsChange)
+      );
+      Services.prefs.addObserver(WORKSPACE_DATA_PREF_NAME, onPrefsChange);
+      detach.push(() =>
+        Services.obs.removeObserver(onSyncChange, WORKSPACE_SYNC_CHANGED)
+      );
+      Services.obs.addObserver(onSyncChange, WORKSPACE_SYNC_CHANGED);
+      detach.push(() =>
+        Services.obs.removeObserver(
+          onContainerChange,
+          WORKSPACE_CONTAINER_BINDINGS_CHANGED,
+        )
+      );
+      Services.obs.addObserver(
         onContainerChange,
         WORKSPACE_CONTAINER_BINDINGS_CHANGED,
       );
-      Services.prefs.removeObserver(WORKSPACE_SYNC_ENGINE_PREF, onSyncChange);
-    });
+      detach.push(() =>
+        Services.prefs.removeObserver(WORKSPACE_SYNC_ENGINE_PREF, onSyncChange)
+      );
+      Services.prefs.addObserver(WORKSPACE_SYNC_ENGINE_PREF, onSyncChange);
+      initialize();
+    } catch (error) {
+      stop();
+      throw error;
+    }
   }
 
   isAvailable(): boolean {
