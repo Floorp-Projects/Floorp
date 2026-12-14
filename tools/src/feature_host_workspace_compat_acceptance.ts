@@ -7,6 +7,7 @@
 // mkdir "$prior" && git archive 7e44eb3d9effafce8b535952a8d3b497bd713da8:browser-features/chrome/common/workspaces | tar -x -C "$prior"
 // deno run -A tools/src/feature_host_workspace_compat_acceptance.ts
 // Append --hidden-split to compare old and current recovery of hidden native panes.
+// Use --hidden-split-identity to also verify IDs in the two managed readers.
 // Use --hidden-split-core to recover that session without a live controller.
 // Use --restoring-split to interrupt Core recovery with a native tab restore.
 // Use --interrupted-restart to quit while a different owner still holds a pane.
@@ -194,13 +195,23 @@ export const compatScript = workspaceSetup + `
 
 // Each reader gets an independent copy of the same orderly shutdown. Only
 // Workspaces is loaded. Gecko creates and restores the actual split wrapper.
-export function hiddenSplitPlan(nonce: string) {
+export function hiddenSplitPlan(nonce: string, identity = false) {
   const [seed, trial, control] = compatPlan(nonce);
   return [seed, control, trial, trial].map(({ params, prefs }, i) => ({
     boot: ["old-hidden-seed", "old-control", "upgrade", "interrupt"][i],
     copySessionFromFirst: i !== 0,
-    params: { ...params, restoreB: i !== 0 },
-    prefs: { ...prefs, "browser.tabs.splitView.enabled": true },
+    params: {
+      ...params,
+      restoreB: i !== 0,
+      ...(identity && params.managed ? { identity: true } : {}),
+    },
+    prefs: {
+      ...prefs,
+      "browser.tabs.splitView.enabled": true,
+      ...(identity && params.managed
+        ? { "nora.dev.tab_session_identity": true }
+        : {}),
+    },
   }));
 }
 
@@ -256,7 +267,19 @@ export const hiddenSplitScript = workspaceSetup + `
   const [a,b]=order;
   const tabs=Array.from(gb.tabs);
   const pair=tabs.slice(0,2), current=tabs[2], wrapper=pair[0]?.splitview;
+  const readID=tab=>ss.getCustomTabValue(tab,"floorp-core-tab-id");
+  const trial=!!params.identity;
+  check(prefs.getBoolPref("nora.dev.tab_session_identity",false)===trial &&
+    (!trial || managed),"identity trial only on requested managed readers");
+  if(trial) await until(()=>tabs.every(t=>readID(t).startsWith("v1:")),"Core observed the three restored tabs");
+  const ids=tabs.map(readID);
+  check(trial ? new Set(ids).size===3 && ids.every(id=>
+    /^v1:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id))
+    : ids.every(id=>id===""),"three distinct IDs or no IDs outside the trial");
+  const sameIDs=label=>check(tabs.every((tab,i)=>readID(tab)===ids[i]),
+    label+" no ID was replaced or reassigned");
   const contents=label=>{
+    sameIDs(label);
     check(gb.tabs.length===3 && tabs.length===3 && tabs.every((tab,i)=>
       gb.tabs[i]===tab && tab.isConnected && recorded(tab)===url(i) &&
       ss.getCustomTabValue(tab,nonce)===String(i) &&
@@ -302,6 +325,7 @@ export const hiddenSplitScript = workspaceSetup + `
         ${interruptedSelection}
         check(shows.join()==="0" && api.getSelectedWorkspaceID()===b && api.ownsTabVisibility(),
           "navigation preserves the session and does not show the claimed pane"+state());
+        sameIDs("interrupted switch");
       } finally {
         pair[0].removeEventListener("TabShow",takeOwnership);
         pair[1].removeEventListener("TabShow",observePeer);
@@ -750,6 +774,7 @@ export const hiddenCoreScript = `
 
 if (import.meta.main) {
   const hidden = Deno.args[0] === "--hidden-split";
+  const identity = Deno.args[0] === "--hidden-split-identity";
   const core = Deno.args[0] === "--hidden-split-core";
   const restore = Deno.args[0] === "--restoring-split";
   const restart = Deno.args[0] === "--interrupted-restart";
@@ -759,13 +784,14 @@ if (import.meta.main) {
   const nativeClaim = Deno.args[0] === "--claimed-split-native";
   if (
     Deno.args.length !==
-      (hidden || core || restore || restart || close || revoke || claim ||
+      (hidden || identity || core || restore || restart || close || revoke ||
+          claim ||
           nativeClaim
         ? 1
         : 0)
   ) {
     throw new Error(
-      "Expected no options, --hidden-split, --hidden-split-core, --interrupted-restart, --interrupted-close, --claimed-split, --claimed-split-native --restoring-split or --revoked-split",
+      "Expected no options, --hidden-split, --hidden-split-identity, --hidden-split-core, --interrupted-restart, --interrupted-close, --claimed-split, --claimed-split-native, --restoring-split or --revoked-split",
     );
   }
   await verifyLegacyFixture(prior, requireLegacyWorkspace);
@@ -807,11 +833,13 @@ if (import.meta.main) {
       hiddenCoreScript,
       hiddenCorePlan,
     );
-  } else if (hidden) {
+  } else if (hidden || identity) {
     await runNativeQA(
-      "feature-workspace-hidden-split",
+      identity
+        ? "feature-workspace-hidden-split-identity"
+        : "feature-workspace-hidden-split",
       hiddenSplitScript,
-      hiddenSplitPlan,
+      (nonce) => hiddenSplitPlan(nonce, identity),
     );
   } else {
     await runNativeQA("feature-workspace-compat", compatScript, compatPlan);

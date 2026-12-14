@@ -71,6 +71,23 @@ Deno.test("hidden native panes use independent old and current readers of one se
   assert(new Function("return async function(){" + hiddenSplitScript + "}")());
 });
 
+Deno.test("only managed readers opt in to identity on the legacy split seed", () => {
+  const standard = hiddenSplitPlan("abc");
+  const stages = hiddenSplitPlan("abc", true);
+  assertEquals(stages.length, 4);
+  assertEquals(stages.slice(0, 2), standard.slice(0, 2));
+  for (const [i, stage] of stages.entries()) {
+    const ordinary = standard[i];
+    assert(!("nora.dev.tab_session_identity" in ordinary.prefs));
+    if (i < 2) continue;
+    assertEquals(stage, {
+      ...ordinary,
+      params: { ...ordinary.params, identity: true },
+      prefs: { ...ordinary.prefs, "nora.dev.tab_session_identity": true },
+    });
+  }
+});
+
 Deno.test("Core recovery gets the original shutdown without loading a replacement policy", () => {
   const stages = hiddenCorePlan("abc");
   assertEquals(stages[0], hiddenSplitPlan("abc")[0]);
