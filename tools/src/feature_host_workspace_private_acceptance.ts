@@ -3,6 +3,8 @@
 // Linux dev or bundled test build. The ordinary window is the positive control.
 // --live-update runs a separate UV-24 pair with a dedicated Findbar child.
 // --process-loss also interrupts that child after rollback, then restarts.
+// --browser-loss interrupts the owned browser after a saved disable and
+// recovers the two ordinary tabs with both Private windows open at exit.
 import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 
 export const workspacePrivateScript = String.raw`
@@ -14,7 +16,9 @@ export const workspacePrivateScript = String.raw`
   const snapshot = () => JSON.stringify(bytes());
   const owned = win => !!win.workspacesFuncs?.ownsTabVisibility();
   const membership = "floorpWorkspaceId";
-  await until(() => owned(first) && first.gBrowser.selectedTab.getAttribute(membership) === nonce, "normal controller active");
+  const resumed = params.browserLoss && params.restart;
+  await until(() => owned(first) && (resumed ||
+    first.gBrowser.selectedTab.getAttribute(membership) === nonce), "normal controller active");
   check(!PrivateBrowsingUtils.isWindowPrivate(first), "verified normal controller");
   const buttonId = "workspaces-toolbar-button", panelId = "workspacesToolbarButtonPanel";
   await until(() => first.document.getElementById(buttonId) && first.document.getElementById(panelId),
@@ -29,7 +33,7 @@ export const workspacePrivateScript = String.raw`
     popup.dispatchEvent(new first.Event("popupshowing",{bubbles:true}));
     return !!first.document.getElementById("floorp-feature-recovery-suspend-visibility");
   };
-  check(!suspension() && !original.hidden, "no suspension action without an owned hidden tab");
+  if (!resumed) check(!suspension() && !original.hidden, "no suspension action without an owned hidden tab");
   const {featureRecovery} = ChromeUtils.importESModule(base + "BrowserGlue.sys.mjs");
   const report = () => JSON.stringify([featureRecovery.diagnostics(),featureRecovery.localDetails(),
     featureRecovery.localHistory()]);
@@ -42,6 +46,14 @@ export const workspacePrivateScript = String.raw`
   // Only the additional pair opts into this host. Workspaces and Split View
   // are the stateful peers, not the feature being replaced.
   const samples = [];
+  const digest = async text => Array.from(new Uint8Array(await first.crypto.subtle.digest(
+    "SHA-256", new TextEncoder().encode(text)))).join("-");
+  const firstPage = "about:robots#first-"+nonce;
+  const page = "about:robots#ordinary-audit-"+nonce;
+  const currentURL = t => t.entries[(t.index || t.entries.length)-1]?.url;
+  const savedState = (w,record) => digest(JSON.stringify([snapshot(),record,w.selected,
+    w.tabs.map(t => [t.extData?.[tabKey], t.floorpWorkspaceId, currentURL(t), !!t.hidden])]));
+  const findbarJournal = () => IOUtils.readUTF8(PathUtils.join(profile,"floorp-feature-findbar-placement","state.json"));
   let quarantineDigest;
   async function exerciseFindbar(inspect) {
     const id = "findbar-placement";
@@ -79,8 +91,7 @@ export const workspacePrivateScript = String.raw`
         state().version === "v1" && state().phase === null &&
         state().reason === (journal.blockedReason === "findbar-process-unavailable" ? "process" : "cleanup") &&
         clean(record) && clean(report()), op+" durable quarantine distinct from confirmed rollback");
-      quarantineDigest = Array.from(new Uint8Array(await first.crypto.subtle.digest(
-        "SHA-256", new TextEncoder().encode(record)))).join("-");
+      quarantineDigest = await digest(record);
       const lifecycle = host.windowLifecycleDiagnosticsForTests;
       check(!host.windowIdsForTests.length && !host.windowIdForTests(first) &&
         !lifecycle.observers && !lifecycle.pendingStartup && !lifecycle.readyWaiters &&
@@ -99,7 +110,10 @@ export const workspacePrivateScript = String.raw`
         return;
       }
       const steps = [["startup_recovery","v1"]];
-      if (inspect) steps.push(["update","v2"],["disable","v2"],["enable","v2"],["rollback","v1"]);
+      if (inspect) {
+        steps.push(["update","v2"],["disable","v2"]);
+        if (!params.browserLoss) steps.push(["enable","v2"],["rollback","v1"]);
+      }
       for (const [op,version] of steps) {
         const active = op !== "disable";
         const count = Number(active);
@@ -196,6 +210,58 @@ export const workspacePrivateScript = String.raw`
     check(files.length===1,"only ordinary archive after shutdown");
     return await IOUtils.readUTF8(files[0]);
   };
+  if (resumed) {
+    const id = "findbar-placement";
+    const state = () => featureRecovery.diagnostics().features.find(r => r.id === id);
+    await until(() => state()?.status === "disabled", "disabled intent restored after browser loss");
+    const {M0FeatureHost,m0PayloadEvaluationsForTests} =
+      ChromeUtils.importESModule(base+"feature-host/FeatureHost.sys.mjs");
+    const {FINDBAR_PLACEMENT_DEFINITION:{fixtures},observeFindbarPlacement} =
+      ChromeUtils.importESModule(base+"feature-host/FindbarPlacement.sys.mjs");
+    const host = await M0FeatureHost.openFindbarPlacement();
+    const record = await findbarJournal();
+    const journal = JSON.parse(record);
+    let published;
+    observeFindbarPlacement(first,value=>published=value)();
+    check(journal.featureId===id && journal.desiredEnabled===false && journal.selectedVersion==="v2" &&
+      journal.selectedDigest===fixtures.v2.digest && journal.selectedHealth==="verified" &&
+      !journal.attempt && !journal.pending && !journal.blockedReason &&
+      journal.lastOutcome?.request.op==="disable" && journal.lastOutcome.status==="succeeded" &&
+      record===JSON.stringify(host.diagnostics) && state().phase==="succeeded" && state().version==="v2",
+      "verified v2 remains disabled after an abnormal exit");
+    check(!featureRecovery.blocked && m0PayloadEvaluationsForTests()===0 && published===null &&
+      !host.windowIdsForTests.length && !featureRecovery.windowPolicies(first).length &&
+      !ChromeUtils.getAllDOMProcesses().some(p=>p.remoteType?.startsWith("webIsolated=https://fh-")),
+      "neither selected code nor the fallback starts a child or publishes");
+    const gb = first.gBrowser;
+    const step = nonce+"-disable";
+    check(windows().length===1 && gb.tabs.length===2 && ss.getCustomWindowValue(first,"qa-step")===step,
+      "only the checkpointed ordinary window reopened");
+    const tabs = [...gb.tabs];
+    const hidden = tabs.find(t=>t.getAttribute(membership)===nonce);
+    const selected = gb.selectedTab, other = selected.getAttribute(membership);
+    check(hidden && hidden!==selected && hidden.hidden && !selected.hidden && other && other!==nonce &&
+      normal.getSelectedWorkspaceID()===other && suspension(),"restored both owners and the selected workspace");
+    await until(() => selected.linkedBrowser.currentURI?.spec===page &&
+      tabs.every(t=>idOf(t).startsWith("v1:")), "selected document and tab identities available");
+    const live = JSON.parse(ss.getBrowserState());
+    const before = ss.getCustomWindowValue(first,"qa-digest");
+    check(live.windows.length===1 && !live.windows[0].isPrivate && before &&
+      await savedState(live.windows[0],record)===before,
+      "tab IDs, order, URLs, membership, visibility, selection, settings and journal match the checkpoint");
+    const prefsFile = await IOUtils.readUTF8(PathUtils.join(profile,"prefs.js"));
+    check(clean([record,report(),snapshot(),prefsFile,JSON.stringify(live)].join(" ")) && noIdentity(report()),
+      "no Private history or diagnostic ID leak after crash recovery");
+    const ids = tabs.map(idOf);
+    for (const [target,tab,url] of [[nonce,hidden,firstPage],[other,selected,page]]) {
+      normal.changeWorkspace(target);
+      await until(() => normal.getSelectedWorkspaceID()===target && gb.selectedTab===tab &&
+        !tab.hidden && tab.linkedBrowser.currentURI?.spec===url, "restored workspace usable");
+      check(gb.tabs.length===2 && tabs.every((t,i)=>t===gb.tabs[i] && idOf(t)===ids[i] &&
+        t.hidden===(t!==tab)) && state().status==="disabled", "workspace switch without replacing a restored tab");
+    }
+    return {checks,runtime:Services.appinfo.version};
+  }
   if(params.restart){
     if (params.liveUpdate) await exerciseFindbar();
     const record = JSON.parse(ss.getCustomWindowValue(first,nonce));
@@ -313,6 +379,15 @@ export const workspacePrivateScript = String.raw`
     check(pair.every(t => !ss.getCustomTabValue(t, "floorp.splitViewGroupId") &&
       !ss.getCustomTabValue(t, "floorp.splitViewPaneIndex")), "no persistent pane associations");
   }
+  if (params.browserLoss) {
+    original.linkedBrowser.loadURI(Services.io.newURI(firstPage), {
+      triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()
+    });
+    await until(() => original.linkedBrowser.currentURI?.spec === firstPage && !original.hasAttribute("busy"),
+      "first ordinary document loaded before hiding it");
+    await TabStateFlusher.flush(original.linkedBrowser);
+    await until(() => currentURL(JSON.parse(ss.getTabState(original))) === firstPage,"first document recorded");
+  }
   const x = normal.createNoNameWorkspace();
   check(clean(report()),"no Private history in normal diagnostics while both windows are open");
   check(x !== nonce && normal.getSelectedWorkspaceID() === x && snapshot() !== firstData, "normal mutation control");
@@ -338,8 +413,7 @@ export const workspacePrivateScript = String.raw`
     // A newly opened workspace tab can still have no history. SessionSaver
     // filters those tabs even though getBrowserState includes them. Require
     // an actual selected document before exercising the first transition.
-    const page = "about:robots#ordinary-audit-"+nonce;
-    const recorded = t => t.entries[(t.index || t.entries.length)-1]?.url === page;
+    const recorded = t => currentURL(t) === page;
     normalTab.linkedBrowser.loadURI(Services.io.newURI(page), {
       triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()
     });
@@ -353,6 +427,8 @@ export const workspacePrivateScript = String.raw`
         label+" retains the exact ordinary IDs");
       check(w.selected === selected,label+" ordinary selection retained");
       check(recorded(w.tabs[selected-1]),label+" selected ordinary document retained");
+      if (params.browserLoss) check(currentURL(w.tabs[ordinary.indexOf(original)]) === firstPage,
+        label+" hidden ordinary document retained");
       check(w.tabs.every((t,i) => t.floorpWorkspaceId === ordinary[i].getAttribute(membership)),
         label+" ordinary workspace membership and order retained");
       check(w.tabs.every((t,i) => !!t.hidden === (ordinary[i] === original)),
@@ -397,6 +473,13 @@ export const workspacePrivateScript = String.raw`
       check(normalRows.length === 1 && clean(JSON.stringify({...live, windows:normalRows})),
         op+" ordinary live session excludes both Private histories");
       verifyOrdinary(normalRows[0],op+" live");
+      if (params.browserLoss && op==="disable") {
+        // Flush the ordinary configuration before taking the recovery file.
+        // Only a digest goes into the synthetic window marker.
+        prefs.savePrefFile(null);
+        const value = await savedState(normalRows[0],await findbarJournal());
+        ss.setCustomWindowValue(first,"qa-digest",value);
+      }
       await SessionSaver.run();
       const disk = await IOUtils.readUTF8(SessionFile.Paths.recovery,{decompress:true});
       const saved = JSON.parse(disk);
@@ -404,7 +487,17 @@ export const workspacePrivateScript = String.raw`
       check(saved.windows.length === 1 && !saved.windows[0].isPrivate,op+" recovery has one ordinary window only");
       check(saved.windows[0].extData?.["qa-step"] === step,op+" fresh recovery file for this operation");
       verifyOrdinary(saved.windows[0],op+" recovery");
+      if (params.browserLoss && op==="disable") {
+        check(saved.windows[0].extData["qa-digest"]===await savedState(saved.windows[0],await findbarJournal()),
+          "live and recovery checkpoints agree before abnormal exit");
+      }
     });
+    if (params.browserLoss) {
+      check(samples.at(-1).op==="disable" && changes.size===0 && windows().length===3 &&
+        privateTabs.every(({w})=>!w.closed && w.gBrowser.activeSplitView),
+        "confirmed disable with both Private splits still open");
+      return {checks,runtime:Services.appinfo.version,samples,crashCheckpoint:"disabled-with-private-windows"};
+    }
   }
   left.close();
   await until(() => left.closed && windows().length === 2, "first Private closed");
@@ -439,19 +532,29 @@ export const workspacePrivateScript = String.raw`
 `;
 
 export function workspacePrivatePlan(nonce: string, args: readonly string[]) {
+  const browserLoss = args.length === 1 && args[0] === "--browser-loss";
   const processLoss = args.length === 1 && args[0] === "--process-loss";
-  const liveUpdate = processLoss ||
+  const liveUpdate = browserLoss || processLoss ||
     (args.length === 1 && args[0] === "--live-update");
   if (args.length && !liveUpdate) {
-    throw new Error("Expected no arguments, --live-update or --process-loss");
+    throw new Error(
+      "Expected no arguments, --live-update, --process-loss or --browser-loss",
+    );
   }
+  const initial = JSON.stringify({
+    defaultID: nonce,
+    data: [[nonce, { name: "Initial", userContextId: 0 }]],
+    order: [nonce],
+  });
   const modes = liveUpdate ? [true] : [false, true];
   return modes.flatMap((managed) =>
     modes.flatMap((workspaceFirst) =>
       [false, true].map((restart) => ({
         boot: [
           managed ? "managed" : "legacy",
-          processLoss
+          browserLoss
+            ? "crash"
+            : processLoss
             ? "loss"
             : liveUpdate
             ? "update"
@@ -461,11 +564,26 @@ export function workspacePrivatePlan(nonce: string, args: readonly string[]) {
           restart ? "reopen" : "live",
         ].join("-"),
         restartPrevious: restart,
+        ...(browserLoss && !restart
+          ? {
+            crashAfter: "disabled-with-private-windows",
+            // A user.js seed would erase the second workspace on restart.
+            seedProfile: async (profile: string) => {
+              await Deno.writeTextFile(
+                profile + "/prefs.js",
+                'user_pref("floorp.workspaces.v4.store", ' +
+                  JSON.stringify(initial) + ");\n",
+                { createNew: true, mode: 0o600 },
+              );
+            },
+          }
+          : {}),
         params: {
           managed,
           restart,
           ...(liveUpdate ? { liveUpdate } : {}),
           ...(processLoss ? { processLoss } : {}),
+          ...(browserLoss ? { browserLoss } : {}),
         },
         prefs: {
           ...(liveUpdate
@@ -484,11 +602,9 @@ export function workspacePrivatePlan(nonce: string, args: readonly string[]) {
           }),
           "floorp.workspaces.enabled": true,
           "nora.dev.workspace_tab_session": managed,
-          "floorp.workspaces.v4.store": JSON.stringify({
-            defaultID: nonce,
-            data: [[nonce, { name: "Initial", userContextId: 0 }]],
-            order: [nonce],
-          }),
+          ...(browserLoss
+            ? { "browser.sessionstore.resume_from_crash": true }
+            : { "floorp.workspaces.v4.store": initial }),
         },
       }))
     )

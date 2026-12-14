@@ -11,7 +11,11 @@ const feature = "nora.dev.findbar_placement_feature";
 const process = "nora.dev.findbar_placement_process";
 
 Deno.test("bundled and HTTP variants require exactly the same Private scenarios", () => {
-  for (const flags of [[], ["--live-update"], ["--process-loss"]]) {
+  for (
+    const flags of [[], ["--live-update"], ["--process-loss"], [
+      "--browser-loss",
+    ]]
+  ) {
     const dev = nativeQAArguments(flags);
     assertEquals(dev, { args: flags, assembly: undefined });
     for (
@@ -22,10 +26,21 @@ Deno.test("bundled and HTTP variants require exactly the same Private scenarios"
     ) {
       const selected = nativeQAArguments(source);
       assertEquals(selected.assembly, "bundled-test");
-      assertEquals(
-        workspacePrivatePlan("same", selected.args),
-        workspacePrivatePlan("same", flags),
-      );
+      if (!flags.includes("--browser-loss")) {
+        assertEquals(
+          workspacePrivatePlan("same", selected.args),
+          workspacePrivatePlan("same", flags),
+        );
+        continue;
+      }
+      const plan = (args: string[]) =>
+        workspacePrivatePlan("same", args).map(
+          ({ seedProfile, ...stage }) => ({
+            ...stage,
+            seed: typeof seedProfile,
+          }),
+        );
+      assertEquals(plan(selected.args), plan(flags));
     }
   }
   assertThrows(() => nativeQAArguments(["--bundled-test", "--bundled-test"]));
@@ -105,12 +120,60 @@ Deno.test("an explicit process loss repeats every update check then reopens the 
   );
 });
 
+Deno.test("browser loss requires a confirmed disable and an unmodified second boot of the crash profile", async () => {
+  const [first, second, ...rest] = workspacePrivatePlan("unique", [
+    "--browser-loss",
+  ]);
+  assertEquals(rest, []);
+  assertEquals([first.boot, second.boot], [
+    "managed-crash-live",
+    "managed-crash-reopen",
+  ]);
+  assertEquals([first.crashAfter, second.crashAfter], [
+    "disabled-with-private-windows",
+    undefined,
+  ]);
+  assertEquals([first.restartPrevious, second.restartPrevious], [false, true]);
+  assertEquals(first.prefs, second.prefs);
+  assert("browser.sessionstore.resume_from_crash" in first.prefs);
+  assertEquals(first.prefs["browser.sessionstore.resume_from_crash"], true);
+  assert(first.prefs[feature] && first.prefs[process]);
+  assert(!Object.hasOwn(first.prefs, "floorp.workspaces.v4.store"));
+  assertEquals(first.params, {
+    managed: true,
+    restart: false,
+    liveUpdate: true,
+    browserLoss: true,
+  });
+  assertEquals(second.params, { ...first.params, restart: true });
+  assertEquals(second.seedProfile, undefined);
+  const dir = await Deno.makeTempDir();
+  try {
+    assert(first.seedProfile);
+    await first.seedProfile(dir);
+    const baseline = workspacePrivatePlan("unique", [])[0].prefs;
+    assert("floorp.workspaces.v4.store" in baseline);
+    assertEquals(
+      await Deno.readTextFile(dir + "/prefs.js"),
+      'user_pref("floorp.workspaces.v4.store", ' +
+        JSON.stringify(
+          baseline["floorp.workspaces.v4.store"],
+        ) + ");\n",
+    );
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("a typo or repeated flag cannot silently substitute a different Private test matrix", () => {
   for (
     const args of [
       ["--update"],
       ["--live-update", "--live-update"],
       ["--process-loss", "--process-loss"],
+      ["--browser-loss", "--browser-loss"],
+      ["--process-loss", "--browser-loss"],
+      ["--live-update", "--browser-loss"],
       ["--live-update", "--process-loss"],
       [
         "--live-update",

@@ -82,6 +82,7 @@ export async function runNativeQA(
     prefs: Record<string, string | boolean | number>;
     params?: Record<string, unknown>;
     restartPrevious?: boolean;
+    crashAfter?: string;
     runInRestoredWindow?: string;
     copySessionFromFirst?: boolean;
     copySessionFromPrevious?: boolean;
@@ -116,8 +117,17 @@ export async function runNativeQA(
       profile: string;
       prefs: Record<string, string | boolean | number>;
     } | undefined;
-    for (const [index, test] of cases(nonce).entries()) {
+    const plan = cases(nonce);
+    for (const [index, test] of plan.entries()) {
       const { boot, params } = test;
+      if (test.crashAfter !== undefined) {
+        assert(
+          test.crashAfter &&
+            test.prefs["browser.sessionstore.resume_from_crash"] === true &&
+            plan[index + 1]?.restartPrevious,
+          "crash requires a checkpoint and recovery of the same profile",
+        );
+      }
       if (bundled) {
         assert(
           !Object.keys(test.prefs).some((key) =>
@@ -194,6 +204,7 @@ export async function runNativeQA(
         trace.runtimeExpectedBuildId,
       );
       const pid = launch.root.pid;
+      let terminated = false;
       try {
         await launch.client.send("WebDriver:SetTimeouts", { script: 70000 });
         const args = [{ boot, nonce, profile, pid, buildID2, params, bundled }];
@@ -247,7 +258,7 @@ export async function runNativeQA(
           },
           75000,
         );
-        trace.scenarios.push({
+        const scenario = {
           boot,
           pid,
           restartedPrevious: !!test.restartPrevious,
@@ -256,24 +267,39 @@ export async function runNativeQA(
           mode: bundled ? "test" : "dev",
           loader: bundled ? "bundled" : "vite",
           ...value,
-        });
+        };
+        trace.scenarios.push(scenario);
         assert(!value.error, boot + " " + value.error);
         assert(value.checks.length > 2);
         for (const id of value.checks) {
           trace.assertions.push({ id, detail: boot, passed: true });
         }
-        await launch.client.executeScript(
-          "Services.tm.dispatchToMainThread(() => Services.startup.quit(Components.interfaces.nsIAppStartup.eAttemptQuit)); return true;",
-        );
-        launch.client.abort();
-        assert(
-          await settleWithin(launch.child.status, 30000),
-          "orderly quit deadline",
-        );
-        assert((await launch.child.status).success, "orderly quit failed");
+        if (test.crashAfter) {
+          assertEquals(
+            value.crashCheckpoint,
+            test.crashAfter,
+            "explicit crash checkpoint",
+          );
+          const killed = await killBrowser(launch);
+          terminated = true;
+          scenario.exit = killed.exit;
+          scenario.portClosed = killed.portClosed;
+          assertEquals(killed.exit.signal, "SIGKILL");
+          assert(killed.portClosed);
+        } else {
+          await launch.client.executeScript(
+            "Services.tm.dispatchToMainThread(() => Services.startup.quit(Components.interfaces.nsIAppStartup.eAttemptQuit)); return true;",
+          );
+          launch.client.abort();
+          assert(
+            await settleWithin(launch.child.status, 30000),
+            "orderly quit deadline",
+          );
+          assert((await launch.child.status).success, "orderly quit failed");
+        }
         previous = { profile, prefs: test.prefs };
       } finally {
-        await killBrowser(launch);
+        if (!terminated) await killBrowser(launch);
       }
       if (test.verifyLog) {
         const logs = await Promise.all(
@@ -285,7 +311,9 @@ export async function runNativeQA(
         trace.assertions.push({ id, detail: boot, passed: true });
       }
       trace.assertions.push({
-        id: "orderly shutdown",
+        id: test.crashAfter
+          ? "forced exit after " + test.crashAfter
+          : "orderly shutdown",
         detail: boot,
         passed: true,
       });
