@@ -8,6 +8,7 @@ import {
   type TestCase,
 } from "../../../../chrome/test/utils/test_harness.ts";
 import { signFeaturePackage } from "../package/FeaturePackageVerifier.ts";
+import { waitForCommand } from "../../RecoveryDeadline.ts";
 import type {
   Hooks,
   Host,
@@ -1157,9 +1158,10 @@ async function testSignedRuntimeInterruption(
   }
 }
 
-async function testInactiveSelectionInterrupted(
-  operation: "install" | "update" | "rollback",
+async function testSignedSelectionInterrupted(
+  operation: "install" | "update" | "rollback" | "enable",
   point: "preflight" | "prepared" | "selection",
+  live = false,
 ) {
   const { FINDBAR_PLACEMENT_DEFINITION: { featureId, fixtures } } = ChromeUtils
     .importESModule(
@@ -1170,6 +1172,8 @@ async function testInactiveSelectionInterrupted(
   const auth = authorizationFor(key, featureId);
   const pref = "nora.startup.mode";
   let armed = false, revoked = false, prepared = false, readsAfterLoss = 0;
+  let writes = 0;
+  const quarantine = Promise.withResolvers<boolean>();
   function interrupt(at: typeof point) {
     if (!armed || at !== point || revoked) return;
     const had = Services.prefs.prefHasUserValue(pref);
@@ -1196,6 +1200,12 @@ async function testInactiveSelectionInterrupted(
         return Promise.resolve(null);
       },
       afterDurableWriteForTests(snapshot) {
+        if (armed) {
+          writes++;
+          if (snapshot.blockedReason === "findbar-process-unavailable") {
+            quarantine.resolve(true);
+          }
+        }
         const pending = snapshot.pending as Record<string, unknown> | null;
         if (pending?.txId !== "interrupted" || pending.phase !== "PREPARED") {
           return;
@@ -1248,6 +1258,13 @@ async function testInactiveSelectionInterrupted(
         "select v2",
       );
     }
+    if (live) {
+      assertEquals(
+        (await host.enable("live", revision())).status,
+        "succeeded",
+        "live owner before interrupted command",
+      );
+    }
     const before = host.diagnostics();
     const path = journalFile(id, featureId).path;
     const saved = await IOUtils.read(path);
@@ -1255,14 +1272,59 @@ async function testInactiveSelectionInterrupted(
     const evaluations = count();
     const target = operation === "update" ? second : first;
     const request = (tx: string) =>
-      operation === "rollback"
-        ? host.rollback(tx, revision())
+      operation === "rollback" || operation === "enable"
+        ? host[operation](tx, revision())
         : host[operation](tx, revision(), target);
     armed = true;
+    if (live) {
+      // The live child's own policy observer independently revokes the
+      // owner. Only Core may record that fault, never the stale command.
+      const previous = await readJournal(id, featureId);
+      await assertFacadeRejects(request("interrupted"), "quarantined");
+      assert(revoked, "live owner lost permission during preflight");
+      assert(
+        await waitForCommand(quarantine.promise, 8000),
+        "Core recorded the lost child",
+      );
+      assert(!prepared, "no transaction started during revocation");
+      assertEquals(
+        host.queryOutcome("interrupted"),
+        "outcome_unknown_or_expired",
+        "no command receipt",
+      );
+      const journal = await readJournal(id, featureId);
+      assertEquals(journal.lifecycle.pending, null, "nothing pending");
+      assertEquals(
+        journal.lifecycle.selectedDigest,
+        before.selectedPackageSha256,
+        "same live selection",
+      );
+      assertEquals(
+        journal.highWater?.packageSha256,
+        previous.highWater?.packageSha256,
+        "same floor",
+      );
+      assertEquals(
+        host.diagnostics().blocked,
+        true,
+        "restoring mode cannot clear quarantine",
+      );
+      await assertFacadeRejects(request("fresh"), "quarantined");
+      assertEquals(writes, 1, "only the Core quarantine was persisted");
+      assertEquals(readsAfterLoss, 0, "no additional data access");
+      assertEquals(count(), evaluations, "no candidate or fallback evaluated");
+      return;
+    }
     if (point === "preflight") {
       await assertFacadeRejects(request("interrupted"), "invalid-policy");
       assert(!prepared, "no PREPARED after authority loss");
+      assertEquals(writes, 0, "no durable write");
       assert(bytesEqual(await IOUtils.read(path), saved), "journal unchanged");
+      assertEquals(
+        host.queryOutcome("interrupted"),
+        "outcome_unknown_or_expired",
+        "no command receipt",
+      );
     } else {
       const result = await request("interrupted");
       assert(prepared, "PREPARED reached");
@@ -1293,6 +1355,11 @@ async function testInactiveSelectionInterrupted(
     );
     assertEquals(host.diagnostics().desiredEnabled, false, "still inactive");
     assertEquals(
+      count(),
+      evaluations,
+      "revocation cannot evaluate a candidate",
+    );
+    assertEquals(
       (await request("fresh")).status,
       "succeeded",
       "fresh admission",
@@ -1302,6 +1369,19 @@ async function testInactiveSelectionInterrupted(
       target,
       "new selection",
     );
+    if (operation === "enable") {
+      assertEquals(
+        count(),
+        evaluations + 1,
+        "only the newly authorized request activated",
+      );
+      assertEquals(
+        (await host.disable("final-stop", revision())).status,
+        "succeeded",
+        "Core can stop it",
+      );
+      return;
+    }
     assertEquals(
       count(),
       evaluations,
@@ -1931,13 +2011,20 @@ const tests: TestCase[] = [
   },
   ...([
     ["install", "preflight"],
+    ["enable", "preflight"],
+    ["update", "preflight"],
+    ["rollback", "preflight"],
     ["install", "prepared"],
     ["update", "prepared"],
     ["rollback", "prepared"],
     ["rollback", "selection"],
   ] as const).map(([op, point]) => ({
     name: `UV-26 inactive ${op} loses permission at ${point}`,
-    fn: () => testInactiveSelectionInterrupted(op, point),
+    fn: () => testSignedSelectionInterrupted(op, point),
+  })),
+  ...(["update", "rollback"] as const).map((op) => ({
+    name: `UV-26 live ${op} loses permission at preflight`,
+    fn: () => testSignedSelectionInterrupted(op, "preflight", true),
   })),
   {
     name: "mode and internal signed-root checks precede filesystem effects",

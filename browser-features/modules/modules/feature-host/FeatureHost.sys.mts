@@ -3250,11 +3250,12 @@ export class M0FeatureHost {
     if (request.op === "rollback" && !this.#rollbackEligible(before)) {
       throw new Error("rollback target lacks current-build health proof");
     }
-    const inactiveSelection = !before.desiredEnabled &&
-      (request.op === "update" || request.op === "rollback");
-    if (inactiveSelection) this.#requireSelectionPermission();
+    // The facade checked its grant before entering the engine queue.
+    // Recheck across preflight, before any command can reach PREPARED.
+    this.#requireSelectionPermission();
     const fixture = await this.#store.ensure(targetVersion);
     this.#assertOperationCurrent(operationEpoch);
+    this.#requireSelectionPermission();
     if (request.op === "enable" || before.desiredEnabled) {
       return await this.#activate(
         txId,
@@ -3266,8 +3267,7 @@ export class M0FeatureHost {
         operationEpoch,
       );
     }
-    if (inactiveSelection) {
-      this.#requireSelectionPermission();
+    if (request.op === "update" || request.op === "rollback") {
       const rollbackTarget = this.#healthyRollbackTarget(
         before,
         fixture.digest,
