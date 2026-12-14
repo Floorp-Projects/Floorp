@@ -33,7 +33,7 @@ Deno.test("SessionStore can save a closed tab's disabled capabilities", async ()
     patch.replaceAll(SOURCE_SCHEMA_PATH, PACKED_SCHEMA_PATH),
   );
 
-  // Only extend definitions.tab.properties. Keep rejecting unknown keys.
+  // Constrain the existing property without redefining it or admitting other keys.
   const lines = patch.split("\n").slice(4);
   assert(!lines.some((line) => line.startsWith("-")));
   const added = lines.filter((line) => line.startsWith("+"))
@@ -49,10 +49,13 @@ Deno.test("SessionStore can save a closed tab's disabled capabilities", async ()
     1,
     "declare tab.disallow exactly once across the session schema patches",
   );
-  const properties = JSON.parse(`{${added.trimEnd().replace(/,$/, "")}}`);
-  assertEquals(Object.keys(properties), ["disallow"]);
-  assertEquals(properties.disallow.type, "string");
-  const format = new RegExp(properties.disallow.pattern);
+  assert(/"disallow": \{[^}]*"type": "string"/.test(tabState));
+  const constraints = JSON.parse(`{${added.trimEnd().replace(/,$/, "")}}`);
+  assertEquals(Object.keys(constraints), ["patternProperties"]);
+  assertEquals(Object.keys(constraints.patternProperties), ["^disallow$"]);
+  const format = new RegExp(
+    constraints.patternProperties["^disallow$"].pattern,
+  );
 
   // Both native CollectDocShellCapabilities implementations use this order.
   // An empty list clears a previous restriction. JavaScript is not serialized.

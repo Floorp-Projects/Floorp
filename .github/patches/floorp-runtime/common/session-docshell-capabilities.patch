@@ -1,16 +1,16 @@
 diff --git a/browser/components/sessionstore/session.schema.json b/browser/components/sessionstore/session.schema.json
-index 109e8adc83bc1b89955c3a5e6afbc8be41e40c5a..f7d7eb40f85e9d24b619324ee788595a3ab636a8 100644
 --- a/browser/components/sessionstore/session.schema.json
 +++ b/browser/components/sessionstore/session.schema.json
-@@ -368,6 +368,11 @@
-           "items": {
-             "$ref": "#/definitions/entry"
-           }
-         },
-+        "disallow": {
-+          "$comment": "ContentSessionStore::CollectDocShellCapabilities returns comma-separated names, or an empty string when re-enabled.",
-+          "type": "string",
+@@ -362,6 +362,12 @@
+     },
+     "tab": {
+       "type": "object",
++      "patternProperties": {
++        "^disallow$": {
++          "$comment": "Match the names emitted by CollectDocShellCapabilities, including an empty reset.",
 +          "pattern": "^(?:(?:MetaRedirects|Subframes|Images|Media|DNSPrefetch|WindowControl|Auth|ContentRetargeting(?:OnChildren)?)(?:,(?:MetaRedirects|Subframes|Images|Media|DNSPrefetch|WindowControl|Auth|ContentRetargeting(?:OnChildren)?))*)?$"
-+        },
-         "removeAfterRestore": {
-           "type": "boolean"
++        }
++      },
+       "properties": {
+         "entries": {
+           "type": "array",

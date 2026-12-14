@@ -70,14 +70,21 @@ Packaging checks for an exact reverse-applicable patch before applying it, so
 JavaScript already included by the source build is not patched twice. Missing
 or partially applied patches still fail the build.
 
-`session-docshell-capabilities.patch` declares the optional `disallow` string
-that SessionStore writes for open and closed tabs. Firefox 162 rejects the
-field during a session save even though its own tab serializer produces it.
-The pattern follows both native `CollectDocShellCapabilities` implementations,
+`session-closed-tab-notification.patch` keeps pending closed-tab notifications
+on the matching closing record. A final state update that beats the timer
+delivers the change before reporting shutdown flush completion. The timer
+still handles tabs without a final update. The extracted build uses
+`tools/patches/browser-modules-sessionstore-closed-tab-notification.patch`.
+Run `tools/src/session_notification_patch.test.ts` for both event orders.
+
+`session-docshell-capabilities.patch` constrains the optional `disallow` string
+declared by `tab-state-and-split-view.patch` for open and closed tabs. The
+anchored property matcher avoids a second declaration. The pattern follows
+both native `CollectDocShellCapabilities` implementations,
 including an empty reset. Unknown tab keys remain invalid. Apply the same
 schema change to extracted builds via
 `tools/patches/browser-modules-sessionstore-session-capabilities.schema.patch`.
-The patch is independent of the Floorp tab fields above. Check the emitted
+Check the emitted
 names in `SessionStoreListener.cpp` and `SessionStoreUtils.cpp` when updating
 the Runtime and run `tools/src/session_schema_patch.test.ts`.
 
