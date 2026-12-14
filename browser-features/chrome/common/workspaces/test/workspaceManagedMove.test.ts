@@ -21,6 +21,10 @@ export async function runAllTests(): Promise<void> {
     })),
     { name: "managed native move to B", fn: () => exercise("move") },
     {
+      name: "refuse a move whose only remaining member became hidden",
+      fn: () => exercise("unowned-hide"),
+    },
+    {
       name: "refuse a move with no safe fallback",
       fn: () => exercise("other-owner"),
     },

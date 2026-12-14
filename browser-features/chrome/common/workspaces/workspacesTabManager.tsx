@@ -1512,7 +1512,11 @@ export class WorkspacesTabManager {
       const remaining = browser.tabs.filter((tab) =>
         !moving.has(tab) && this.getWorkspaceIdFromAttribute(tab) === from
       );
-      replacement = remaining.find(canMove);
+      // The selection capability never implicitly reveals a hidden tab.
+      // Reject before moving anything if no visible replacement remains.
+      replacement = remaining.find((tab) =>
+        (!session || !tab.hidden) && canMove(tab)
+      );
       if (remaining.length && !replacement) return false;
     }
 
@@ -1547,6 +1551,23 @@ export class WorkspacesTabManager {
     if (!replace) return true;
     if (replacement) {
       if (!canMove(replacement)) return false;
+      if (session) {
+        // Keep the cursor from before the first move. Only an untouched
+        // member of that observation can replace the old selection.
+        const index = indices.get(replacement);
+        if (!observed || index === undefined) return false;
+        try {
+          return !!session.selectMember(
+            observed.cursor,
+            index,
+            observed.tabs[index].ref,
+          );
+        } catch {
+          // Earlier membership writes may already be committed. Neither
+          // repeat them nor force another selection on an unknown result.
+          return false;
+        }
+      }
       browser.selectedTab = replacement;
     } else {
       this.changeWorkspace(this.dataManagerCtx.getDefaultWorkspaceID());

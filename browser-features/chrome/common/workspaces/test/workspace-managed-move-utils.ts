@@ -22,6 +22,7 @@ export async function exercise(
     | "busy"
     | "busy-ready"
     | "move"
+    | "unowned-hide"
     | "other-owner"
     | "retired"
     | "retargeted"
@@ -597,7 +598,14 @@ export async function exercise(
             "moving to B selects the ordinary fallback in A",
           );
         } else {
-          if (scenario === "other-owner") {
+          if (scenario === "unowned-hide") {
+            gb.hideTab(fallback);
+            assert(
+              fallback.hidden &&
+                ss.getCustomTabValue(fallback, "hiddenBy") === "",
+              "only the fallback's visibility changed after opening the menu",
+            );
+          } else if (scenario === "other-owner") {
             gb.hideTab(fallback, otherOwner);
             assert(
               fallback.hidden &&
@@ -627,7 +635,13 @@ export async function exercise(
           }
           // Exercise the original listener even if the UI disabled the item.
           item.dispatchEvent(new Event("command"));
-          if (scenario === "other-owner") {
+          if (scenario === "unowned-hide") {
+            assert(
+              fallback.hidden &&
+                ss.getCustomTabValue(fallback, "hiddenBy") === "",
+              "moving a tab cannot implicitly reveal a hidden replacement",
+            );
+          } else if (scenario === "other-owner") {
             assert(
               fallback.hidden &&
                 globalThis.SessionStore.getCustomTabValue(

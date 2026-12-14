@@ -1215,13 +1215,21 @@ function moveFixture() {
     },
     canMoveMember: (_cursor: string, index: number) =>
       !fixed.has(f.tabs[index]),
+    selectMember(_cursor: string, index: number) {
+      if (fixed.has(f.tabs[index]) || f.tabs[index].hidden) return false;
+      f.browser.selectedTab = f.tabs[index];
+      return { revision: 2, durability: "memory" };
+    },
     moveMember(_cursor: string, index: number, _ref: string, to: string) {
       if (fixed.has(f.tabs[index])) return false;
       f.tabs[index].setAttribute(membership, to);
       return { durability: "memory", revision: 1 };
     },
     observe: () => ({
-      tabs: f.tabs.map((t) => ({
+      cursor: "move",
+      tabs: f.tabs.map((t, index) => ({
+        ref: "tab-" + index,
+        hidden: t.hidden,
         mutable: !fixed.has(t),
         membership: t.getAttribute(membership),
       })),
@@ -1489,6 +1497,66 @@ Deno.test("managed moves cannot fall back to a direct attribute write on Core re
     assert(browser.selectedTab === (fault === "control" ? b : a));
   }
 });
+
+for (
+  const fault of [
+    "hidden",
+    "alternate",
+    "deny",
+    "unknown",
+    "redirect",
+    "stable",
+  ]
+) {
+  Deno.test(
+    "managed replacement after a move requires the original visible offer: " +
+      fault,
+    () => {
+      const { tabManager, tabs, browser, events, api } = moveFixture();
+      const [source, first] = tabs;
+      const last = tab(3);
+      if (fault === "alternate" || fault === "redirect") tabs.push(last);
+      if (fault === "hidden" || fault === "alternate") first.hidden = true;
+      if (fault === "redirect") api.hook = () => browser.selectedTab = last;
+      const session = tabManager.session;
+      const calls: unknown[][] = [];
+      let observeCount = 0;
+      const observe = session.observe;
+      session.observe = () => {
+        observeCount++;
+        return observe();
+      };
+      session.selectMember = (cursor: string, index: number, ref: string) => {
+        calls.push([cursor, index, ref]);
+        if (fault === "deny") return false;
+        if (fault === "unknown") throw new Error("WRITE_OUTCOME_UNKNOWN");
+        browser.selectedTab = tabs[index];
+        return { revision: 2, durability: "memory" };
+      };
+      const moved = tabManager.moveMembers(other, id, [source]);
+      const ok = fault === "alternate" || fault === "stable";
+      assertEquals(moved, ok);
+      assertEquals(observeCount, 1);
+      const index = fault === "alternate" ? 2 : 1;
+      assertEquals(
+        calls,
+        fault === "hidden" || fault === "redirect"
+          ? []
+          : [["move", index, "tab-" + index]],
+      );
+      assertEquals(events, fault === "hidden" ? [] : ["move"]);
+      assertEquals(
+        source.getAttribute(membership),
+        fault === "hidden" ? id : other,
+      );
+      assertEquals(first.hidden, fault === "hidden" || fault === "alternate");
+      assert(
+        browser.selectedTab ===
+          (fault === "redirect" ? last : ok ? tabs[index] : source),
+      );
+    },
+  );
+}
 
 Deno.test("move rejects stale source, destination or fallback before the first mutation", () => {
   for (
