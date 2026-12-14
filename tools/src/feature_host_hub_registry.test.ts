@@ -27,7 +27,7 @@ async function loadRegistry() {
 
 const { HubRegistry, HubRegistryError } = await loadRegistry();
 
-function fixture() {
+function fixture(withEntry = false) {
   const registry = new HubRegistry({ epoch: "registry" });
   const claim = registry.claimHost("hub-probe", "host");
   const lease = registry.beginGeneration({
@@ -35,6 +35,20 @@ function fixture() {
     hostEpoch: claim.hostEpoch,
     generation: 1,
   });
+  if (withEntry) {
+    lease.registerDescriptor(JSON.stringify({
+      localId: "sample",
+      route: "/extensions/hub-probe/sample",
+      titleKey: "hotfixHub.sample.title",
+      navigation: { labelKey: "hotfixHub.sample.navigation", order: 10 },
+      view: {
+        kind: "message",
+        titleKey: "hotfixHub.sample.title",
+        bodyKey: "hotfixHub.sample.body",
+        params: { version: "hub-v1" },
+      },
+    }));
+  }
   registry.sealGeneration(lease);
   const controller = new AbortController();
   const publish = (...documents: HubLiveDocument[]) =>
@@ -45,6 +59,7 @@ function fixture() {
   }
   return {
     registry,
+    lease,
     controller,
     publish,
     drained,
@@ -270,4 +285,93 @@ Deno.test("a failed HUB close subscription cannot remove a later registration", 
   assertEquals(t.registry.diagnosticsForTests.clients, 1);
   callbacks[1]();
   assertEquals(t.registry.diagnosticsForTests.clients, 0);
+});
+
+for (const phase of ["publication", "disposal", "failed send"] as const) {
+  Deno.test(
+    "HUB continues past an unreadable client during " + phase,
+    async () => {
+      using t = fixture(true);
+      const { client: lost } = page("lost"), { client: peer } = page("peer");
+      let removed = 0, unreadable = false;
+      const revisions: number[] = [];
+      const gone = (): never => {
+        throw Object.create(null);
+      };
+      lost.onClosed = () => () => {
+        removed++;
+      };
+      lost.isClosed = () => unreadable ? gone() : false;
+      lost.sendSnapshot = () => {
+        if (phase === "failed send" && revisions.length) {
+          unreadable = true;
+          gone();
+        }
+      };
+      peer.sendSnapshot = (data) =>
+        revisions.push(JSON.parse(data).snapshot.hubRevision);
+      t.registry.registerClient(lost);
+      t.registry.registerClient(peer);
+      unreadable = phase === "publication";
+      await t.publish();
+      assertEquals(revisions, [0, 1]);
+      unreadable = true;
+      t.lease.dispose();
+      assertEquals(revisions, [0, 1, 2]);
+      assertEquals(removed, 1);
+      assertEquals(t.registry.diagnosticsForTests.clients, 1);
+      assertEquals(t.registry.diagnosticsForTests.publishedEntries, 0);
+      t.drained();
+    },
+  );
+}
+
+Deno.test("a synchronous HUB disposal cannot deliver an older revision to peers", async () => {
+  using t = fixture(true);
+  const { client: first } = page("first"), { client: second } = page("second");
+  const revisions: number[] = [];
+  first.sendSnapshot = (data) => {
+    if (JSON.parse(data).snapshot.hubRevision === 1) t.lease.dispose();
+  };
+  second.sendSnapshot = (data) =>
+    revisions.push(JSON.parse(data).snapshot.hubRevision);
+  t.registry.registerClient(first);
+  t.registry.registerClient(second);
+  await assertRejects(
+    () => t.publish(),
+    HubRegistryError,
+    "publication superseded",
+  );
+  assertEquals(revisions, [0, 2]);
+  assertEquals(t.registry.diagnosticsForTests.publishedEntries, 0);
+  t.drained();
+});
+
+Deno.test("failure from an older HUB send cannot erase a newer delivery", async () => {
+  using t = fixture(true);
+  const { client } = page();
+  client.sendSnapshot = (data) => {
+    if (JSON.parse(data).snapshot.hubRevision === 1) {
+      t.lease.dispose();
+      throw new Error("old delivery failed");
+    }
+  };
+  t.registry.registerClient(client);
+  await assertRejects(
+    () => t.publish(),
+    HubRegistryError,
+    "publication superseded",
+  );
+  const ack = (hubRevision: number) =>
+    t.registry.acknowledge(
+      client,
+      JSON.stringify({
+        type: "snapshot-ack",
+        epoch: "registry",
+        hubRevision,
+      }),
+    );
+  assertEquals(ack(1), false);
+  assertEquals(ack(2), true);
+  t.drained();
 });

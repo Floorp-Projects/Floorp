@@ -672,7 +672,7 @@ export class HubRegistry {
     this.#rejectOwnerWaiters(state.owner);
     if (changed) {
       this.#revision += 1;
-      this.#broadcastCurrentSnapshot();
+      this.#broadcastSnapshot(this.#snapshot());
     }
   }
 
@@ -938,19 +938,12 @@ export class HubRegistry {
     };
   }
 
-  #broadcastCurrentSnapshot(): void {
-    const snapshot = this.#snapshot();
-    const json = JSON.stringify({ type: "snapshot", snapshot });
-    for (const connection of this.#clients.values()) {
-      if (connection.isClosed()) {
-        this.removeClient(connection);
-        continue;
-      }
-      try {
-        this.#sendSnapshot(connection, snapshot, json);
-      } catch {
-        if (connection.isClosed()) this.removeClient(connection);
-      }
+  #clientClosed(connection: HubClientConnection): boolean {
+    try {
+      return connection.isClosed();
+    } catch {
+      // A document that has gone away must not block other deliveries.
+      return true;
     }
   }
 
@@ -959,15 +952,17 @@ export class HubRegistry {
     snapshot: HubSnapshot,
     json = JSON.stringify({ type: "snapshot", snapshot }),
   ): void {
-    this.#latestDelivered.set(connection, {
-      epoch: snapshot.epoch,
-      revision: snapshot.hubRevision,
-    });
+    const delivery = { epoch: snapshot.epoch, revision: snapshot.hubRevision };
+    this.#latestDelivered.set(connection, delivery);
     try {
       connection.sendSnapshot(json);
     } catch (error) {
-      this.#latestDelivered.delete(connection);
-      this.#renderedAcknowledgement.delete(connection);
+      // Sending can synchronously publish another revision. Its delivery
+      // and acknowledgement belong to the nested send, not this failure.
+      if (this.#latestDelivered.get(connection) === delivery) {
+        this.#latestDelivered.delete(connection);
+        this.#renderedAcknowledgement.delete(connection);
+      }
       throw error;
     }
   }
@@ -979,11 +974,18 @@ export class HubRegistry {
       snapshot,
     }),
   ): void {
-    for (const connection of this.#clients.values()) {
-      if (connection.isClosed()) {
+    // Registration already sends the current snapshot. Do not walk new
+    // connections or deliver a superseded revision after a reentrant send.
+    for (const [id, connection] of [...this.#clients]) {
+      if (this.#revision !== snapshot.hubRevision) return;
+      if (this.#clients.get(id) !== connection) continue;
+      const closed = this.#clientClosed(connection);
+      if (this.#clients.get(id) !== connection) continue;
+      if (closed) {
         this.removeClient(connection);
         continue;
       }
+      if (this.#revision !== snapshot.hubRevision) return;
       const delivered = this.#latestDelivered.get(connection);
       if (
         delivered?.epoch === snapshot.epoch &&
@@ -992,7 +994,8 @@ export class HubRegistry {
       try {
         this.#sendSnapshot(connection, snapshot, json);
       } catch {
-        if (connection.isClosed()) this.removeClient(connection);
+        if (this.#clients.get(id) !== connection) continue;
+        if (this.#clientClosed(connection)) this.removeClient(connection);
         else reportFailure("Snapshot delivery failed");
       }
     }
