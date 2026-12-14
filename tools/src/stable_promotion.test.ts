@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assertEquals, assertRejects } from "@std/assert";
-import { verifyStablePromotion } from "./stable_promotion.ts";
+import {
+  readPromotionRepository,
+  verifyStablePromotion,
+} from "./stable_promotion.ts";
 
 const stable = "1".repeat(40);
 const candidate = "2".repeat(40);
@@ -149,4 +152,56 @@ Deno.test("unapproved replacement values cannot change the promotion target", as
   ) {
     await assertRejects(() => verifyStablePromotion(record, repository()));
   }
+});
+
+Deno.test({
+  name: "promotion reads exact commit objects and original commit ancestry",
+  ignore:
+    (await Deno.permissions.query({ name: "run", command: "git" })).state !==
+      "granted",
+  async fn(t) {
+    const cwd = await Deno.makeTempDir();
+    const git = async (...args: string[]) => {
+      const r = await new Deno.Command("git", {
+        cwd,
+        args: [
+          "-c",
+          "user.name=Fixture",
+          "-c",
+          "user.email=test@example.invalid",
+          "-c",
+          "commit.gpgSign=false",
+          "-c",
+          "tag.gpgSign=false",
+          ...args,
+        ],
+      }).output();
+      if (!r.success) throw new Error(new TextDecoder().decode(r.stderr));
+      return new TextDecoder().decode(r.stdout).trim();
+    };
+    try {
+      await git("init", "-q");
+      await git("commit", "--allow-empty", "-m", "base");
+      const base = await git("rev-parse", "HEAD");
+      await git("commit", "--allow-empty", "-m", "candidate");
+      const tip = await git("rev-parse", "HEAD");
+      await git("tag", "-a", "fixture", "-m", "label");
+      const tag = await git("rev-parse", "refs/tags/fixture");
+      const repo = readPromotionRepository(cwd);
+      assertEquals(await repo.isAncestor(base, tip), true);
+      await t.step("reject annotated tags", async () => {
+        await assertRejects(
+          () => repo.isAncestor(base, tag),
+          Error,
+          "commit object",
+        );
+      });
+      await t.step("ignore local grafts", async () => {
+        await Deno.writeTextFile(cwd + "/.git/info/grafts", tip + "\n");
+        assertEquals(await repo.isAncestor(base, tip), true);
+      });
+    } finally {
+      await Deno.remove(cwd, { recursive: true });
+    }
+  },
 });

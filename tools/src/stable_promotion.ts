@@ -148,17 +148,33 @@ export function readPromotionRepository(
   const run = (args: string[]) =>
     new Deno.Command("git", {
       args: ["--no-replace-objects", ...args],
+      env: {
+        GIT_GRAFT_FILE: Deno.build.os === "windows" ? "NUL" : "/dev/null",
+      },
       cwd: directory,
       stdout: "piped",
       stderr: "piped",
     }).output();
   return {
     async readRef(ref) {
-      const result = await run(["rev-parse", "--verify", `${ref}^{commit}`]);
+      const result = await run(["rev-parse", "--verify", ref]);
       if (!result.success) throw new Error(`missing local commit for ${ref}`);
       return new TextDecoder().decode(result.stdout).trim();
     },
     async isAncestor(ancestor, descendant) {
+      for (const sha of [ancestor, descendant]) {
+        const type = await run([
+          "cat-file",
+          "-t",
+          checkString(sha, SHA, "commit SHA"),
+        ]);
+        if (
+          !type.success ||
+          new TextDecoder().decode(type.stdout).trim() !== "commit"
+        ) {
+          throw new Error("Stable promotion requires a commit object");
+        }
+      }
       const result = await run([
         "merge-base",
         "--is-ancestor",
