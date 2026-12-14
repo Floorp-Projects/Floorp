@@ -11,6 +11,7 @@ const url = (s: string) =>
 async function fixture(fault?: string) {
   const effects: string[] = [];
   const frames: Array<() => void> = [];
+  const cancelled: number[] = [];
   class Panels {
     children = [];
     get splitViewPanels() {
@@ -58,7 +59,7 @@ async function fixture(fault?: string) {
     export const ensureSelectedPanelDeckSelected=()=>{};
     export const forceCleanupDragState=()=>mock.log("cleanup");
     export const ensureSplitPaneTabBrowsersAreWarmed=()=>mock.log("warm");
-    export const scheduleSplitPaneWarmRetries=()=>{};
+    export const scheduleSplitPaneWarmRetries=()=>mock.log("timers");
     export const reorderSplitTabsForDesiredOrder=()=>{};
     // ${crypto.randomUUID()}
   `);
@@ -68,6 +69,7 @@ async function fixture(fault?: string) {
     document: { getElementById: () => null, querySelectorAll: () => [] },
     customElements: { get: () => Wrapper },
     log: (s: string) => effects.push(s),
+    cancelAnimationFrame: (id: number) => cancelled.push(id),
     requestAnimationFrame: (f: () => void) => frames.push(f),
   });
   async function load(name: string) {
@@ -79,7 +81,7 @@ async function fixture(fault?: string) {
       .replace(/"\.\.?\/[^"]+\.js"/g, JSON.stringify(hooks));
     return import(url(`
       import {mock} from "${hooks}";
-      const {document,customElements,requestAnimationFrame}=mock;
+      const {document,customElements,requestAnimationFrame,cancelAnimationFrame}=mock;
       ${code}
     `));
   }
@@ -102,6 +104,7 @@ async function fixture(fault?: string) {
   return {
     effects,
     frames,
+    cancelled,
     browser,
     panels,
     Wrapper,
@@ -227,5 +230,19 @@ Deno.test("retained Split View callbacks and old drawing work are inert after re
   active.call(t.panels);
   Reflect.apply(remove, t.panels, [[]]);
   setter.call(t.panels, []);
+  assertEquals(t.effects, before);
+});
+
+Deno.test("panel presentation bounds redraws during repeated show and never sets retry timers", async () => {
+  const t = await fixture();
+  const a = t.install();
+  const wrapper = new t.Wrapper();
+  for (let i = 0; i < 32; i++) t.browser.showSplitViewPanels(wrapper.tabs);
+  assertEquals(t.frames.length, 1);
+  assert(!t.effects.includes("timers"));
+  a.unpatch();
+  assertEquals(t.cancelled, [1]);
+  const before = [...t.effects];
+  t.frames[0]();
   assertEquals(t.effects, before);
 });

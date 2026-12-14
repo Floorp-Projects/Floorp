@@ -3,7 +3,11 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { getGBrowser, type SplitViewGBrowser, type SplitViewTab } from "../data/types.js";
+import {
+  getGBrowser,
+  type SplitViewGBrowser,
+  type SplitViewTab,
+} from "../data/types.js";
 import { findTabByPanelId } from "../utils/find-tab.js";
 
 /**
@@ -225,107 +229,4 @@ export function ensureSplitPaneTabBrowsersAreWarmed(
 
   removeSplitPaneTabsFromLayerCache(gb, ids);
   reviveSplitPanePaneBrowsers(gb, ids, logger);
-
-  // The pane that was `selectedTab` immediately before the current selection
-  // can still be processed by AsyncTabSwitcher postActions one frame later,
-  // often the last id in `splitViewPanels` order after sequential cycling.
-  const lastId = ids[ids.length - 1];
-  if (lastId) {
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        removeSplitPaneTabsFromLayerCache(gb, [lastId]);
-        reviveSplitPanePaneBrowsers(gb, [lastId], logger);
-      });
-    });
-  }
-}
-
-/**
- * Session restore often leaves split tabs UNLOADED until each is selected once.
- * Re-run warm after delays so switcher state has settled (matches manual console timing).
- */
-export function scheduleSplitPaneWarmRetries(logger: ConsoleInstance): void {
-  const delays = [0, 80, 250, 800, 2500];
-  for (const ms of delays) {
-    setTimeout(() => {
-      ensureSplitPaneTabBrowsersAreWarmed(logger);
-    }, ms);
-  }
-}
-
-type GBWithSelected = SplitViewGBrowser & {
-  selectedTab: SplitViewTab;
-};
-
-/**
- * Briefly selects each split tab in `splitViewPanels` order so Gecko runs the
- * normal `requestTab` / load path for every pane, then restores the previous
- * selection. Used after session restore to avoid "click each tab once".
- */
-/** Extra hold on the last split tab so remote paint can finish before restoring selection. */
-const LAST_SPLIT_PANE_SETTLE_MS = 220;
-
-export function scheduleSequentialSplitTabSelectionForLoad(
-  logger: ConsoleInstance,
-  stepMs = 25,
-): void {
-  const gb = getGBrowser() as GBWithSelected | null;
-  if (!gb?.tabpanels) {
-    return;
-  }
-
-  let ids: string[];
-  try {
-    ids = gb.tabpanels.splitViewPanels;
-  } catch {
-    return;
-  }
-  if (!ids || ids.length < 2) {
-    return;
-  }
-
-  const root = document?.getElementById("tabbrowser-tabpanels");
-  if (!root?.hasAttribute("data-floorp-split")) {
-    return;
-  }
-
-  const anchor = findTabForPanelId(gb, ids[0]!);
-  if (!anchor || tabOwnerDocumentHidden(anchor)) {
-    return;
-  }
-
-  const saved = gb.selectedTab;
-  let index = 0;
-
-  const step = (): void => {
-    if (tabOwnerDocumentHidden(anchor)) {
-      logger.debug("[splitPaneCycle] aborted: window hidden");
-      return;
-    }
-
-    if (index < ids.length) {
-      const id = ids[index]!;
-      const tab = findTabForPanelId(gb, id);
-      if (tab) {
-        gb.selectedTab = tab;
-        logger.debug(`[splitPaneCycle] select ${id} (${index + 1}/${ids.length})`);
-      }
-      index++;
-      const aboutToRestore = index === ids.length;
-      const delay = aboutToRestore
-        ? Math.max(stepMs, LAST_SPLIT_PANE_SETTLE_MS)
-        : stepMs;
-      setTimeout(step, delay);
-      return;
-    }
-
-    gb.selectedTab = saved;
-    logger.debug("[splitPaneCycle] restored selectedTab");
-    ensureSplitPaneTabBrowsersAreWarmed(logger);
-    for (const extra of [30, 120, 400, 700]) {
-      setTimeout(() => ensureSplitPaneTabBrowsersAreWarmed(logger), extra);
-    }
-  };
-
-  setTimeout(step, 0);
 }

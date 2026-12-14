@@ -17,8 +17,6 @@ const log = console.createInstance({
   prefix: "nora@split-view:active-pane",
 });
 
-let splitPanelClassObserver: MutationObserver | null = null;
-let deckResyncRaf = 0;
 /** Ignore class mutations caused by our own `syncSplitViewDeckSelectedClass` (avoids observer ↔ sync loops). */
 let suppressDeckClassObserver = false;
 
@@ -118,59 +116,6 @@ export function syncSplitViewDeckSelectedClass(
   );
 }
 
-function scheduleSplitDeckResyncFromObserver(): void {
-  if (deckResyncRaf) {
-    cancelAnimationFrame(deckResyncRaf);
-  }
-  deckResyncRaf = requestAnimationFrame(() => {
-    deckResyncRaf = 0;
-    const gb = getGBrowser();
-    const tp = document?.getElementById("tabbrowser-tabpanels");
-    if (!gb || !tp?.hasAttribute("data-floorp-split")) {
-      return;
-    }
-    if (!isMultiPaneSplitUiActive(gb)) {
-      return;
-    }
-    syncSplitViewDeckSelectedClass(gb);
-  });
-}
-
-function attachSplitPanelClassObserver(tabpanels: HTMLElement): void {
-  if (splitPanelClassObserver) {
-    return;
-  }
-  splitPanelClassObserver = new MutationObserver((records) => {
-    if (suppressDeckClassObserver) {
-      return;
-    }
-    for (const rec of records) {
-      if (rec.type !== "attributes" || rec.attributeName !== "class") {
-        continue;
-      }
-      const el = rec.target as HTMLElement;
-      if (el.classList?.contains("split-view-panel")) {
-        scheduleSplitDeckResyncFromObserver();
-        break;
-      }
-    }
-  });
-  splitPanelClassObserver.observe(tabpanels, {
-    subtree: true,
-    attributes: true,
-    attributeFilter: ["class"],
-  });
-}
-
-function detachSplitPanelClassObserver(): void {
-  splitPanelClassObserver?.disconnect();
-  splitPanelClassObserver = null;
-  if (deckResyncRaf) {
-    cancelAnimationFrame(deckResyncRaf);
-    deckResyncRaf = 0;
-  }
-}
-
 function clearActivePaneIndicator(): void {
   const tabpanels = document?.getElementById("tabbrowser-tabpanels");
   if (!tabpanels) return;
@@ -194,7 +139,11 @@ export function ensureSplitPanelsActiveClassFromState(): void {
     !hasLiveSplitPanelsState(ids.length, root.hasAttribute("data-floorp-split"))
   ) {
     log.debug(
-      `[ensureActiveClass] skip ids=${ids?.length ?? "undef"} root=${!!root} floorpSplit=${root?.hasAttribute("data-floorp-split") ?? false}`,
+      `[ensureActiveClass] skip ids=${
+        ids?.length ?? "undef"
+      } root=${!!root} floorpSplit=${
+        root?.hasAttribute("data-floorp-split") ?? false
+      }`,
     );
     return;
   }
@@ -211,7 +160,9 @@ export function ensureSplitPanelsActiveClassFromState(): void {
     if (!child.classList.contains("split-view-panel")) {
       skippedNotPanel++;
       log.debug(
-        `[ensureActiveClass] id=${id} missing .split-view-panel class list=[${[...child.classList].join(", ")}]`,
+        `[ensureActiveClass] id=${id} missing .split-view-panel class list=[${
+          [...child.classList].join(", ")
+        }]`,
       );
       continue;
     }
@@ -246,7 +197,9 @@ export function refreshActiveSplitPaneIndicator(): void {
   const activeIndex = splitTabs.indexOf(selectedTab);
 
   log.debug(
-    `[refreshIndicator] splitTabs=${splitTabs.length} source=${gBrowser.activeSplitView ? "wrapper" : "splitViewPanels"} ` +
+    `[refreshIndicator] splitTabs=${splitTabs.length} source=${
+      gBrowser.activeSplitView ? "wrapper" : "splitViewPanels"
+    } ` +
       `activeIndex=${activeIndex}`,
   );
 
@@ -266,66 +219,146 @@ export function refreshActiveSplitPaneIndicator(): void {
  * Tracks split view selection changes and keeps pane presentation state in sync.
  */
 export function initActivePaneTracker(logger: ConsoleInstance): void {
-  const tabContainer = getGBrowser()?.tabContainer;
-  if (!tabContainer) return;
+  const gb = getGBrowser();
+  const tabContainer = gb?.tabContainer;
+  const panels = gb?.tabpanels;
+  if (!gb || !tabContainer || !panels) return;
+  const doc = document;
+  const detach: Array<() => void> = [];
+  let live = true;
+  type Refresh = {
+    id?: number;
+    tab: SplitViewTab;
+    wrapper: SplitViewTab["splitview"];
+    deckOnly: boolean;
+  };
+  let pending: Refresh | undefined;
+  const current = () =>
+    live && document === doc && getGBrowser() === gb &&
+    gb.tabContainer === tabContainer && gb.tabpanels === panels;
+  const cancel = () => {
+    const work = pending;
+    pending = undefined;
+    if (work?.id !== undefined) cancelAnimationFrame(work.id);
+  };
 
-  const scheduleAfterTabSelect = (): void => {
-    requestAnimationFrame(() => {
-      log.debug("[schedule] TabSelect+rAF0");
-      const gb = getGBrowser();
-      if (gb && isMultiPaneSplitUiActive(gb)) {
-        ensureSplitPanelsActiveClassFromState();
-      }
-      refreshActiveSplitPaneIndicator();
-      requestAnimationFrame(() => {
-        const gb2 = getGBrowser();
-        if (gb2 && isMultiPaneSplitUiActive(gb2)) {
-          syncSplitViewDeckSelectedClass(gb2);
-          ensureSplitPaneTabBrowsersAreWarmed(log);
+  // Switcher postActions can run after the first paint. Keep one pending
+  // frame per document, including for the second pass. New native signals
+  // supersede stale work, never select a tab and never start retry timers.
+  const schedule = (deckOnly = false) => {
+    if (!current()) return;
+    if (doc.hidden) {
+      cancel();
+      return;
+    }
+    const tab = gb.selectedTab;
+    const wrapper = tab?.splitview;
+    if (!tab || !wrapper) {
+      cancel();
+      if (!deckOnly) clearActivePaneIndicator();
+      return;
+    }
+    if (
+      pending?.id !== undefined && pending.tab === tab &&
+      pending.wrapper === wrapper
+    ) {
+      if (!deckOnly) pending.deckOnly = false;
+      return;
+    }
+    cancel();
+    const work: Refresh = { tab, wrapper, deckOnly };
+    pending = work;
+    const valid = () =>
+      pending === work && current() && !doc.hidden &&
+      gb.selectedTab === tab && tab.splitview === wrapper &&
+      isMultiPaneSplitUiActive(gb);
+    const paint = (second = false) => {
+      if (pending !== work) return;
+      work.id = undefined;
+      try {
+        if (!valid()) return;
+        if (work.deckOnly) {
+          syncSplitViewDeckSelectedClass(gb);
+          return;
         }
-      });
-    });
-  };
-
-  const scheduleAfterSplitActivate = (): void => {
-    requestAnimationFrame(() => {
-      log.debug("[schedule] TabSplitViewActivate+rAF");
-      ensureSplitPanelsActiveClassFromState();
-      ensureSplitPaneTabBrowsersAreWarmed(log);
-      refreshActiveSplitPaneIndicator();
-      const gb = getGBrowser();
-      if (gb) {
-        syncSplitViewDeckSelectedClass(gb);
+        ensureSplitPanelsActiveClassFromState();
+        if (!valid()) return;
+        refreshActiveSplitPaneIndicator();
+        if (!valid()) return;
+        ensureSplitPaneTabBrowsersAreWarmed(log);
+        if (!second && valid()) {
+          work.id = requestAnimationFrame(() => paint(true));
+        }
+      } finally {
+        if (pending === work && work.id === undefined) pending = undefined;
       }
-    });
+    };
+    work.id = requestAnimationFrame(() => paint());
   };
-
-  const onDeactivate = (): void => {
+  const refresh = (event: Event) => {
+    if (!current()) return;
+    if (
+      event.type === "SSTabRestored" &&
+      !(gb.activeSplitView?.tabs.includes(
+        event.target as unknown as SplitViewTab,
+      ))
+    ) return;
+    if (
+      event.type === "TabSwitched" &&
+      (event as CustomEvent).detail?.tab !== gb.selectedTab
+    ) return;
+    schedule();
+  };
+  const deactivate = () => {
+    if (!current()) return;
+    cancel();
     clearActivePaneIndicator();
-    log.debug("[TabSplitViewDeactivate] cleared stale split pane attrs");
   };
 
-  tabContainer.addEventListener("TabSelect", scheduleAfterTabSelect);
-  tabContainer.addEventListener(
-    "TabSplitViewActivate",
-    scheduleAfterSplitActivate,
-  );
-  tabContainer.addEventListener("TabSplitViewDeactivate", onDeactivate);
-
-  const tp = getGBrowser()?.tabpanels as HTMLElement | null | undefined;
-  if (tp) {
-    attachSplitPanelClassObserver(tp);
+  const stop = () => {
+    if (!live) return;
+    live = false;
+    for (const remove of [cancel, ...detach.splice(0).reverse()]) {
+      try {
+        remove();
+      } catch {
+        logger.warn("[active-pane-tracker] Cannot remove listener");
+      }
+    }
+  };
+  onCleanup(stop);
+  try {
+    for (
+      const [target, name, handler] of [
+        [tabContainer, "TabSelect", refresh],
+        [tabContainer, "TabSplitViewActivate", refresh],
+        [tabContainer, "TabSplitViewDeactivate", deactivate],
+        [tabContainer, "SSTabRestored", refresh],
+        [panels, "TabSwitched", refresh],
+        [doc, "visibilitychange", refresh],
+      ] as const
+    ) {
+      detach.push(() => target.removeEventListener(name, handler));
+      target.addEventListener(name, handler);
+    }
+    const observer = new MutationObserver((records) => {
+      if (!current() || suppressDeckClassObserver) return;
+      if (
+        records.some((rec) =>
+          rec.type === "attributes" && rec.attributeName === "class" &&
+          (rec.target as HTMLElement).classList?.contains("split-view-panel")
+        )
+      ) schedule(true);
+    });
+    detach.push(() => observer.disconnect());
+    observer.observe(panels, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class"],
+    });
+  } catch (error) {
+    stop();
+    throw error;
   }
-
-  onCleanup(() => {
-    detachSplitPanelClassObserver();
-    tabContainer.removeEventListener("TabSelect", scheduleAfterTabSelect);
-    tabContainer.removeEventListener(
-      "TabSplitViewActivate",
-      scheduleAfterSplitActivate,
-    );
-    tabContainer.removeEventListener("TabSplitViewDeactivate", onDeactivate);
-  });
-
   logger.debug("[active-pane-tracker] listeners attached");
 }

@@ -184,7 +184,7 @@ const exercise = `
         label + "unrelated Workspace annotations");
       check(tabs.every((t,i) => ss.getCustomTabValue(t, groupKey) === group(i) &&
         ss.getCustomTabValue(t, paneKey) === pane(i)), label + "exact group and pane annotations including partial group");
-      if (native || boot === "legacy" || boot === "invalid-static" || boot === "restore") {
+      if (native || boot === "legacy" || boot === "invalid-static" || boot === "restore" || boot === "switches") {
         const split = tabs[0].splitview;
         check(split && split.tabs.length === 2 && split.tabs[0] === tabs[0] &&
           split.tabs[1] === tabs[1] && Number.isSafeInteger(split.splitViewId),
@@ -193,6 +193,55 @@ const exercise = `
     }
     verify("restored");
     verifyNormal.push(verify);
+    if(boot==="switches"){
+      // Exercise real selections and wait for native panel readiness. Do
+      // not keep either pane loaded by issuing unrequested selections.
+      const pair=tabs.slice(0,2), wrapper=tabs[0].splitview, ordinary=tabs[2];
+      check(wrapper && pair.every(t=>t.splitview===wrapper),key+" native split for switching");
+      const request=t=>{ if(gb.selectedTab!==t){expected.push(t);gb.selectedTab=t;} };
+      const expected=[],actual=[];
+      const onSelect=e=>actual.push(e.target);
+      const frame=()=>new Promise(resolve=>win.requestAnimationFrame(resolve));
+      const active=()=>gb.activeSplitView===wrapper && pair.every((t,i)=>
+        t.isConnected && !t.hidden && t.splitview===wrapper && !t.hasAttribute("pending") &&
+        t.linkedBrowser.currentURI.spec===url(id(i)) && t.linkedBrowser.docShellIsActive &&
+        win.document.getElementById(t.linkedPanel)?.classList.contains("split-view-panel-active"));
+      const original=win.setTimeout;
+      const descriptor=Object.getOwnPropertyDescriptor(win,"setTimeout");
+      let retries=0;
+      const intercept=function(...args){
+        if(Components.stack.caller?.name==="scheduleSplitPaneWarmRetries")retries++;
+        return Reflect.apply(original,win,args);
+      };
+      win.focus();
+      await until(()=>!win.document.hidden,key+" foreground browser window");
+      gb.tabContainer.addEventListener("TabSelect",onSelect);
+      try{
+        Object.defineProperty(win,"setTimeout",{value:intercept,writable:true,configurable:true});
+        request(pair[0]);
+        await until(()=>active(),key+" both restored panes loaded without selecting their peer");
+        await frame();
+        for(let n=0;n<12;++n){
+          request(ordinary);
+          request(pair[n%2]);
+        }
+        await frame();
+        await frame();
+        check(active() && gb.selectedTab===pair[1],key+" both panes active after twelve quick round trips");
+        request(tabs[selectedIndex]);
+        await frame();
+        await frame();
+        check(expected.length>=24 && expected.length===actual.length && actual.every((t,i)=>t===expected[i]),
+          key+" exactly the requested TabSelect sequence, count="+actual.length);
+        check(retries===0,key+" no delayed pane retry timers, count="+retries);
+      }finally{
+        gb.tabContainer.removeEventListener("TabSelect",onSelect);
+        if(descriptor)Object.defineProperty(win,"setTimeout",descriptor);
+        else delete win.setTimeout;
+      }
+      verify("after fast switching");
+      verifySettings(key+" after fast switching");
+    }
     if (boot==="restore") {
       // Gecko supplies Busy/Ready for a real restore. Deliver the legacy
       // callbacks inside it, as if a prior wrapper had just detached.
@@ -512,6 +561,7 @@ if (import.meta.main) {
     "disabled",
     "legacy",
     "restore",
+    "switches",
     "failed-registration",
     "incompatible",
     "duplicate",

@@ -22,7 +22,6 @@ import { ensureSelectedPanelDeckSelected } from "../utils/sync-split-deck-select
 import { forceCleanupDragState } from "../utils/force-cleanup.js";
 import {
   ensureSplitPaneTabBrowsersAreWarmed,
-  scheduleSplitPaneWarmRetries,
 } from "./activate-split-pane-browsers.js";
 
 export interface TabpanelsPatchResult {
@@ -440,6 +439,10 @@ function installTabpanels(
   }
 
   // --- Patch showSplitViewPanels ---
+  // Direct pane changes need not dispatch a native activation. Keep just
+  // the latest set of panes until the next frame in that case.
+  let pendingShow: SplitViewTab[] = [];
+  let showFrame: number | undefined;
   if (typeof gBrowser.showSplitViewPanels === "function") {
     const origShowSplitViewPanels = gBrowser.showSplitViewPanels.bind(gBrowser);
     const show = (tabs: SplitViewTab[]) => {
@@ -529,7 +532,6 @@ function installTabpanels(
           "showSplitViewPanels",
         );
         if (!overrides.live) return;
-        scheduleSplitPaneWarmRetries(logger);
         const bumpSplitViewUi = (): void => {
           if (!overrides.live) return;
           ensureSplitPaneTabBrowsersAreWarmed(logger);
@@ -537,11 +539,28 @@ function installTabpanels(
           refreshActiveSplitPaneIndicator();
         };
         bumpSplitViewUi();
-        requestAnimationFrame(() => {
-          if (!overrides.live) return;
-          bumpSplitViewUi();
-          if (overrides.live) requestAnimationFrame(() => bumpSplitViewUi());
-        });
+        if (!overrides.live) return;
+        pendingShow = validTabs;
+        if (showFrame === undefined) {
+          showFrame = requestAnimationFrame(() => {
+            showFrame = undefined;
+            const requested = pendingShow;
+            pendingShow = [];
+            if (
+              !overrides.live || getGBrowser() !== gBrowser ||
+              gBrowser.tabpanels !== tabpanels || document.hidden
+            ) return;
+            const ids = tabpanels.splitViewPanels;
+            if (
+              ids.length === requested.length && requested.every((tab, i) =>
+                tab.linkedPanel === ids[i] &&
+                gBrowser.tabs.includes(tab)
+              ) && requested.includes(gBrowser.selectedTab)
+            ) {
+              bumpSplitViewUi();
+            }
+          });
+        }
       } catch (e) {
         logger.error(`[patch:showSplitViewPanels] original threw: ${e}`);
       } finally {
@@ -558,8 +577,13 @@ function installTabpanels(
 
   return {
     unpatch() {
+      const restored = overrides.release();
+      pendingShow = [];
+      const id = showFrame;
+      showFrame = undefined;
+      if (id !== undefined) cancelAnimationFrame(id);
       if (
-        !overrides.release() || getGBrowser() !== gBrowser ||
+        !restored || getGBrowser() !== gBrowser ||
         gBrowser.tabpanels !== tabpanels
       ) return;
       tabpanels.removeAttribute("data-floorp-split");
