@@ -11,6 +11,7 @@ export interface TrialRequest {
   workspaceMoves?: boolean;
   liveWorkspaces?: boolean;
   findbarLayout?: boolean;
+  restartUpdate?: boolean;
   boot: string;
   pid: number;
   profile: string;

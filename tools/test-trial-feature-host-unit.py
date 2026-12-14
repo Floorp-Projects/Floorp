@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Test the two-boot trial runner without opening a browser."""
+"""Test the offline trial runner without opening a browser."""
 
 from contextlib import redirect_stderr, redirect_stdout
 import copy
@@ -401,6 +401,131 @@ class TrialTests(unittest.TestCase):
         ]
         self.first["receipts"].append(dict(id=qa.BACK,op="disable",version="v1",before=3,after=8))
         self.second["receipts"] = copy.deepcopy(self.first["receipts"][-2:])
+
+    def setup_restart_update(self):
+        self.setup_layout()
+        self.args.append("--restart-update")
+        self.helper.unused_port.side_effect = range(2828, 2833)
+        def receipt(operation, version, before, after):
+            return dict(id=qa.FIND, op=operation, version=version, before=before, after=after)
+        enable = receipt("enable", "v1", 11, 13)
+        update = receipt("update", "v2", 13, 15)
+        restored = receipt("startup_recovery", "v2", 15, 18)
+        rollback = receipt("rollback", "v1", 18, 20)
+        stop = receipt("disable", "v1", 20, 22)
+        saved, back = self.second["receipts"]
+        prefix = self.second["checks"][:5]
+        late = "post-update tab and history remain reachable"
+        intact = ["Back remains stopped across update restart", *qa.END[:-1]]
+        active, disabled = self.first["ownership"][1], self.second["ownership"]
+        def observation(phase):
+            return [dict(active, phase=phase), dict(disabled[1], phase=phase)]
+        def child(version, pid):
+            return dict(id=qa.FIND, version=version, pid=pid, childID=pid+1000)
+        self.carry = dict(self.second, boot="carry", findbar="active", evaluations=2,
+                          checks=[*prefix, "prior disable verified before resume", *qa.ADMIT,
+                                  "resumed Findbar above content", qa.RETIRED, *qa.ADMIT,
+                                  "updated Findbar below content before shutdown", late,
+                                  *intact, "verified v2 remains active for normal shutdown"],
+                          receipts=[saved, back, enable, update],
+                          children=[child("v1", 51), child("v2", 52)],
+                          ownership=observation("carry"))
+        self.updated = dict(self.second, boot="updated", evaluations=2,
+                            checks=[*prefix, "successful startup follows the exact menu update",
+                                    *qa.ADMIT, "restarted v2 below content", late,
+                                    qa.RETIRED, *qa.ADMIT, "rollback restores Findbar above content", late,
+                                    qa.RETIRED, "disabled Findbar after rollback", late, *intact, qa.END[-1]],
+                            receipts=[back, update.copy(), restored, rollback, stop],
+                            children=[child("v2", 61),child("v1", 62)],
+                            ownership=[*observation("restored"), *observation("reverted"), *disabled])
+        self.settled = dict(self.second, boot="settled", checks=[*prefix, "no automatic reactivation after rollback",
+                            "final disabled Findbar below content", late, *intact, qa.END[-1]],
+                            receipts=[stop,back])
+        for pid, result in enumerate((self.carry, self.updated, self.settled), 13):
+            host = Mock(pid=pid, verified=True, returncode=0, requested_signal=None)
+            host.poll.return_value = None
+            host.wait.side_effect = lambda timeout, owner=host: setattr(owner.poll, "return_value", 0)
+            host.identity = host._matching_identity.return_value = (pid, "time", PRIVATE)
+            host._process_rows.side_effect = lambda child, owner=host: (
+                [PRIVATE] if child == 52 and owner.pid == 13 and owner.poll() is None else [])
+            self.hosts.append(host)
+            client = Mock()
+            client.script.return_value = True
+            client.command.side_effect = [{}, {"value":result}]
+            self.clients.append(client)
+        self.helper.Marionette.side_effect = self.clients
+
+    def test_menu_update_survives_normal_quit_before_rollback_and_final_restart(self):
+        self.setup_restart_update()
+        report = self.invoke(True)
+        self.assertTrue(report["expected"]["restartUpdate"])
+        self.assertEqual([b["boot"] for b in report["boots"]], ["exercise","restart","carry","updated","settled"])
+        self.assertEqual([b["evaluations"] for b in report["boots"]], [5,0,2,2,0])
+        self.assertEqual([b["findbar"] for b in report["boots"]], ["disabled","disabled","active","disabled","disabled"])
+        self.assertEqual([c.args[0] for c in self.hosts[2]._process_rows.call_args_list], [51,52,52])
+        for host in self.hosts:
+            host.close.assert_called_once()
+
+    def test_carried_child_must_still_exist_before_quit(self):
+        self.setup_restart_update()
+        self.hosts[2]._process_rows.side_effect = lambda pid: []
+        report = self.invoke(False)
+        self.assertEqual(report["failure"], "missing-active-child")
+        self.assertEqual(len(report["boots"]), 2)
+        self.hosts[2].wait.assert_not_called()
+
+    def test_started_version_must_record_a_new_revision(self):
+        self.setup_restart_update()
+        self.updated["receipts"][2] = dict(self.updated["receipts"][2], after=15)
+        self.updated["receipts"][3] = dict(self.updated["receipts"][3], before=15)
+        report = self.invoke(False)
+        self.assertEqual(report["failure"], "menu-receipt")
+        self.assertEqual(len(report["boots"]), 3)
+
+    def test_startup_must_follow_the_exact_revision_held_at_quit(self):
+        self.setup_restart_update()
+        self.updated["receipts"][1] = dict(self.updated["receipts"][1], after=14)
+        self.updated["receipts"][2] = dict(self.updated["receipts"][2], before=14)
+        report = self.invoke(False)
+        self.assertEqual(report["failure"], "changed-menu-receipts")
+        self.assertEqual(len(report["boots"]), 3)
+
+    def test_carried_child_must_exit_with_its_parent(self):
+        self.setup_restart_update()
+        self.hosts[2]._process_rows.side_effect = lambda pid: [PRIVATE] if pid == 52 else []
+        self.assertEqual(len(self.invoke(False)["boots"]), 2)
+        self.hosts[3].wait.assert_not_called()
+
+    def test_changed_source_receipt_at_active_restart_is_refused(self):
+        self.setup_restart_update()
+        self.updated["receipts"][1] = dict(self.updated["receipts"][1], before=14)
+        self.assertEqual(len(self.invoke(False)["boots"]),3)
+        self.hosts[4].wait.assert_not_called()
+
+    def test_wrong_final_revision_cannot_attest_a_disable(self):
+        self.setup_restart_update()
+        self.settled["receipts"][0] = dict(self.settled["receipts"][0],after=23)
+        self.assertEqual(len(self.invoke(False)["boots"]),4)
+
+    def test_extended_results_require_the_complete_work_and_process_evidence(self):
+        self.setup_restart_update()
+        for row in (self.carry,self.updated,self.settled):
+            options = dict(findbar_layout=True, bundled_test=True, restart_update=True)
+            for key in ("checks","ownership","receipts"):
+                for index in range(len(row[key])):
+                    fields = copy.deepcopy(row)
+                    del fields[key][index]
+                    with self.assertRaises(qa.final.Rejected):
+                        qa.validate_result(fields,row["boot"],11,**options)
+            with self.assertRaises(qa.final.Rejected):
+                qa.validate_result(row,row["boot"],11,bundled_test=True,findbar_layout=True)
+        with self.assertRaises(qa.final.Rejected):
+            qa.validate_result(dict(self.updated,children=self.carry["children"]),"updated",11,**options)
+
+    def test_restart_update_requires_the_bundled_layout(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            qa.main(self.args + ["--bundled-test","--restart-update"])
+        self.assertFalse(self.prefs)
 
     def test_findbar_layout_needs_actual_placement_evidence_for_every_transition(self):
         self.setup_layout()

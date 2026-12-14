@@ -221,3 +221,23 @@ Deno.test("native trial requires a test build, local startup and isolated proces
     );
   }
 });
+
+Deno.test("additional update boots require an explicit layout trial", async () => {
+  for (const boot of ["carry", "updated", "settled"]) {
+    await assertRejects(
+      () => runTrialProbe(environment(), { ...expected, boot }),
+      Error,
+      "trial identity",
+    );
+    await assertRejects(
+      () =>
+        runTrialProbe(environment(), {
+          ...expected,
+          boot,
+          restartUpdate: true,
+        }),
+      Error,
+      "trial configuration",
+    );
+  }
+});

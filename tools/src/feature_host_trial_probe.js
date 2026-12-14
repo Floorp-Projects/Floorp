@@ -20,6 +20,7 @@ export async function runTrialProbe(platform, expected) {
   const moves = expected.workspaceMoves === true;
   const controller = expected.liveWorkspaces === true;
   const layout = expected.findbarLayout === true;
+  const cycle = ["carry", "updated", "settled"].includes(boot);
   const topRequested = () =>
     prefs.prefHasUserValue("floorp.design.configs") &&
     JSON.parse(prefs.getStringPref("floorp.design.configs")).uiCustomization
@@ -34,7 +35,8 @@ export async function runTrialProbe(platform, expected) {
     checks.push(label);
   }
   check(
-    (boot === "exercise" || boot === "restart") &&
+    (boot === "exercise" || boot === "restart" ||
+      (cycle && expected.restartUpdate === true)) &&
       appinfo.processID === pid && PathUtils.profileDir === expected.profile &&
       appinfo.appBuildID === expected.buildID &&
       appinfo.platformBuildID === expected.buildID &&
@@ -56,6 +58,7 @@ export async function runTrialProbe(platform, expected) {
       (!identity ||
         (prefs.prefHasUserValue(trial) && prefs.getBoolPref(trial, false))) &&
       (!controller || (bundled && !moves)) &&
+      (expected.restartUpdate !== true || layout) &&
       (!layout || (bundled && topRequested())) &&
       (!(moves || controller) ||
         (prefs.prefHasUserValue(moveTrial) &&
@@ -165,7 +168,8 @@ export async function runTrialProbe(platform, expected) {
   await win.SessionStore.promiseAllWindowsRestored;
   const initial = boot === "exercise" ? "active" : "disabled";
   check(
-    status(find) === initial && status(back) === initial,
+    status(find) === (boot === "updated" ? "active" : initial) &&
+      status(back) === initial,
     "automatic startup selections",
   );
   if (identity) {
@@ -229,6 +233,7 @@ export async function runTrialProbe(platform, expected) {
   }
   /** @type {{id:string,op:string,version:string,before:number,after:number}[]} */
   const receipts = [];
+  const updateWitness = "floorp-trial-" + expected.buildID2 + "-menu-update";
   /** @param {string} id @param {string} op @param {number} [revision] */
   async function receipt(id, op, revision) {
     const record = (id === find ? host : peer).diagnostics;
@@ -236,17 +241,42 @@ export async function runTrialProbe(platform, expected) {
       PathUtils.join(expected.profile, "floorp-feature-" + id, "state.json"),
       { decompress: false },
     );
-    const outcome = record.lastOutcome;
+    let outcome = record.lastOutcome;
+    let after = record.stateRevision;
+    // A successful boot archives the user's exact operation and commits
+    // its own startup transaction. Keep the original witness within this
+    // isolated profile, never in the report sent to the driver.
+    if (boot === "updated" && id === find && op === "update") {
+      const startup = outcome;
+      outcome = record.recentOutcomes.at(-1);
+      const witness = JSON.parse(
+        win.SessionStore.getCustomWindowValue(win, updateWitness),
+      );
+      after = witness.after;
+      check(
+        startup?.request.op === "startup_recovery" &&
+          startup.request.featureId === find &&
+          startup.request.expectedRevision === null &&
+          startup.request.recoveryEpoch &&
+          startup.txId === startup.request.recoveryEpoch &&
+          startup.status === "succeeded" && startup.selectedVersion === "v2" &&
+          outcome?.selectedVersion === "v2" && outcome.txId !== startup.txId &&
+          Number.isSafeInteger(after) && after < record.stateRevision &&
+          JSON.stringify(witness.update) === JSON.stringify(outcome),
+        "successful startup follows the exact menu update",
+      );
+    }
     const before = outcome?.request.expectedRevision;
     if (
       saved !== JSON.stringify(record) || record.featureId !== id ||
       record.pending || record.attempt || record.blockedReason ||
       record.selectedHealth !== "verified" ||
       record.desiredEnabled !== (op !== "disable") ||
-      outcome?.request.op !== op ||
+      outcome?.request.op !== op || outcome.request.featureId !== id ||
       outcome.status !== "succeeded" ||
+      outcome.selectedVersion !== record.selectedVersion ||
       (revision !== undefined && revision !== before) ||
-      !Number.isSafeInteger(before) || !(record.stateRevision > before)
+      !Number.isSafeInteger(before) || !(after > before)
     ) {
       throw new Error("unconfirmed recovery command");
     }
@@ -255,8 +285,17 @@ export async function runTrialProbe(platform, expected) {
       op,
       version: record.selectedVersion,
       before,
-      after: record.stateRevision,
+      after,
     });
+    if (after !== record.stateRevision) {
+      receipts.push({
+        id,
+        op: "startup_recovery",
+        version: record.selectedVersion,
+        before: after,
+        after: record.stateRevision,
+      });
+    }
     return outcome;
   }
   /** @param {ReturnType<typeof win.document.getElementById>} item @param {string} id @param {string} op */
@@ -521,7 +560,7 @@ export async function runTrialProbe(platform, expected) {
       await until(() => valid.test(read(tab)), "ordinary tab ID");
       orderedIds.push(read(tab));
     };
-    if (identity && boot === "restart") {
+    if (identity && boot !== "exercise") {
       const saved = JSON.parse(
         win.SessionStore.getCustomWindowValue(win, witness),
       );
@@ -575,6 +614,59 @@ export async function runTrialProbe(platform, expected) {
           "workspace selection and hidden work survive",
         );
       }
+    };
+    // The extra tab is created only after the Recovery menu committed v2.
+    // Preserve the original selection as well as newer work on rollback.
+    const lateURL = "about:robots#after-menu-update";
+    const lateWitness = marker + "-after-menu-update";
+    const late = async (create = false) => {
+      const selected = browser.selectedTab;
+      if (create) {
+        if (workspaceTabs("late").length) {
+          throw new Error("unexpected late tab");
+        }
+        const tab = browser.addTrustedTab(lateURL);
+        win.SessionStore.setCustomTabValue(tab, savedWork, "late");
+      }
+      const matches = workspaceTabs("late");
+      const tab = matches[0];
+      if (matches.length !== 1 || !tab || tab === selected || tab.hidden) {
+        throw new Error("missing late tab");
+      }
+      browser.selectedTab = tab;
+      const hasEntry = () => {
+        const state = JSON.parse(win.SessionStore.getTabState(tab));
+        return state.entries[(state.index || state.entries.length) - 1]?.url ===
+          lateURL;
+      };
+      await until(
+        () => tab.linkedBrowser.currentURI.spec === lateURL,
+        "late tab navigation",
+      );
+      const { TabStateFlusher } = ChromeUtils.importESModule(
+        "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs",
+      );
+      await until(async () => {
+        await TabStateFlusher.flushWindow(win);
+        return hasEntry();
+      }, "late tab history");
+      if (identity) {
+        await until(() => valid.test(read(tab)), "late tab identity");
+      }
+      if (create && identity) {
+        win.SessionStore.setCustomWindowValue(win, lateWitness, read(tab));
+      }
+      check(
+        browser.selectedTab === tab &&
+          tab.linkedBrowser.currentURI.spec === lateURL && hasEntry() &&
+          (!controller || tab.getAttribute(member) === from) &&
+          (!identity ||
+            (!orderedIds.includes(read(tab)) &&
+              win.SessionStore.getCustomWindowValue(win, lateWitness) ===
+                read(tab))),
+        "post-update tab and history remain reachable",
+      );
+      browser.selectedTab = selected;
     };
     if (boot === "exercise") {
       if (controller) {
@@ -1218,6 +1310,64 @@ export async function runTrialProbe(platform, expected) {
         "private window detached",
       );
       intact(latestWork);
+    } else if (boot === "carry") {
+      const items = await recoveryItems(win);
+      check(
+        items.resume && !items.update && !live(find).length &&
+          !live(back).length &&
+          m0PayloadEvaluationsForTests() === 0,
+        "prior disable verified before resume",
+      );
+      await receipt(find, "disable");
+      await receipt(back, "disable");
+      await menuCommand(items.resume, find, "enable");
+      const resumed = await admit(find, "v1");
+      await checkLayout(true, "resumed Findbar above content");
+      const update = await menuCommand(
+        (await recoveryItems(win)).update,
+        find,
+        "update",
+      );
+      win.SessionStore.setCustomWindowValue(
+        win,
+        updateWitness,
+        JSON.stringify({ update, after: host.diagnostics.stateRevision }),
+      );
+      await gone(resumed);
+      await admit(find, "v2");
+      await checkLayout(false, "updated Findbar below content before shutdown");
+      await late(true);
+      snapshot("carry", find);
+      snapshot("carry", back);
+    } else if (boot === "updated") {
+      await receipt(back, "disable");
+      await receipt(find, "update");
+      const updated = await admit(find, "v2");
+      await checkLayout(false, "restarted v2 below content");
+      snapshot("restored", find);
+      snapshot("restored", back);
+      await late();
+      await menuCommand((await recoveryItems(win)).rollback, find, "rollback");
+      await gone(updated);
+      const reverted = await admit(find, "v1");
+      await checkLayout(true, "rollback restores Findbar above content");
+      snapshot("reverted", find);
+      snapshot("reverted", back);
+      await late();
+      await menuCommand((await recoveryItems(win)).stop, find, "disable");
+      await gone(reverted);
+      await checkLayout(false, "disabled Findbar after rollback");
+      await late();
+    } else if (boot === "settled") {
+      const items = await recoveryItems(win);
+      check(
+        items.resume && !items.stop && !items.rollback && !items.update &&
+          !live(find).length && !live(back).length &&
+          m0PayloadEvaluationsForTests() === 0,
+        "no automatic reactivation after rollback",
+      );
+      await checkLayout(false, "final disabled Findbar below content");
+      await late();
     } else {
       const items = await recoveryItems(win);
       check(
@@ -1262,6 +1412,15 @@ export async function runTrialProbe(platform, expected) {
         );
       }
     }
+    if (cycle) {
+      check(
+        status(back) === "disabled" && !live(back).length &&
+          visibility.at(-1) === null && !peer.diagnostics.desiredEnabled &&
+          !peer.diagnostics.pending && !peer.diagnostics.attempt &&
+          !peer.diagnostics.blockedReason,
+        "Back remains stopped across update restart",
+      );
+    }
     check(
       clean() && !win.SessionStore.getBrowserState().includes(privateMark),
       "no private marker in normal session or diagnostics",
@@ -1269,25 +1428,47 @@ export async function runTrialProbe(platform, expected) {
     verifyWork();
     const evaluations = m0PayloadEvaluationsForTests();
     check(
-      evaluations === (boot === "exercise" ? 5 : 0),
+      evaluations ===
+        (boot === "exercise"
+          ? 5
+          : boot === "carry" || boot === "updated"
+          ? 2
+          : 0),
       "exact evaluation count",
     );
-    check(
-      [host, peer].every((h) =>
-        !h.diagnostics.desiredEnabled && !h.diagnostics.pending &&
-        !h.diagnostics.attempt && !h.diagnostics.blockedReason &&
-        h.diagnostics.lastOutcome?.status === "succeeded" &&
-        h.diagnostics.lastOutcome.request.op === "disable"
-      ) &&
-        [find, back].every((id) =>
-          !live(id).length && status(id) === "disabled"
+    if (boot === "carry") {
+      const running = live(find);
+      check(
+        status(find) === "active" && running.length === 1 &&
+          running[0].osPid === children.at(-1)?.pid &&
+          running[0].canSend &&
+          await running[0].getExistingActor("NRWindowPolicyProcess").sendQuery(
+              "Health",
+            ) === "v2" &&
+          host.diagnostics.desiredEnabled &&
+          host.diagnostics.selectedVersion === "v2" &&
+          !host.diagnostics.pending && !host.diagnostics.attempt &&
+          placement.at(-1) === "browser-default",
+        "verified v2 remains active for normal shutdown",
+      );
+    } else {
+      check(
+        [host, peer].every((h) =>
+          !h.diagnostics.desiredEnabled && !h.diagnostics.pending &&
+          !h.diagnostics.attempt && !h.diagnostics.blockedReason &&
+          h.diagnostics.lastOutcome?.status === "succeeded" &&
+          h.diagnostics.lastOutcome.request.op === "disable"
         ) &&
-        placement.at(-1) === null && visibility.at(-1) === null,
-      "durable stops without process or registration",
-    );
-    snapshot("disabled", find);
-    snapshot("disabled", back);
-    if (layout && boot === "restart") {
+          [find, back].every((id) =>
+            !live(id).length && status(id) === "disabled"
+          ) &&
+          placement.at(-1) === null && visibility.at(-1) === null,
+        "durable stops without process or registration",
+      );
+      snapshot("disabled", find);
+      snapshot("disabled", back);
+    }
+    if (layout && (boot === "restart" || boot === "settled")) {
       await receipt(find, "disable");
       await receipt(back, "disable");
     }

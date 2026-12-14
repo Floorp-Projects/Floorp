@@ -5,6 +5,7 @@
 Supply the assembled test build and revision, or run in a disposable checkout:
 python3 tools/test-trial-feature-host.py --build-local --live-workspaces --output /new/path
 Add --tab-identity to opt into persisted ordinary tab IDs in the temporary profile.
+Add --findbar-layout --restart-update to carry an updated child through normal quit.
 This trial does not authenticate the build or provide release verification.
 """
 
@@ -118,6 +119,50 @@ OWNERSHIP = {
 }
 
 
+# Extra boots follow the original two complete controls. One Findbar v2
+# process remains live at normal quit. Back is never re-enabled.
+UPDATE_CHILDREN = {
+    "carry": [(FIND, "v1"), (FIND, "v2")],
+    "updated": [(FIND, "v2"), (FIND, "v1")],
+    "settled": [],
+}
+LATE_TAB = "post-update tab and history remain reachable"
+UPDATE_PEER = "Back remains stopped across update restart"
+CHECKS.update({
+    "carry": [*START, "prior disable verified before resume", *ADMIT,
+              "resumed Findbar above content", RETIRED, *ADMIT,
+              "updated Findbar below content before shutdown", LATE_TAB,
+              UPDATE_PEER, *END[:-1], "verified v2 remains active for normal shutdown"],
+    "updated": [*START, "successful startup follows the exact menu update",
+                *ADMIT, "restarted v2 below content", LATE_TAB, RETIRED, *ADMIT,
+                "rollback restores Findbar above content", LATE_TAB, RETIRED,
+                "disabled Findbar after rollback", LATE_TAB, UPDATE_PEER, *END],
+    "settled": [*START, "no automatic reactivation after rollback",
+                "final disabled Findbar below content", LATE_TAB, UPDATE_PEER, *END],
+})
+OWNERSHIP.update({
+    "carry": [("carry", FIND, 1), ("carry", BACK, 0)],
+    "updated": [("restored", FIND, 1), ("restored", BACK, 0),
+                ("reverted", FIND, 1), ("reverted", BACK, 0), *STOPPED],
+    "settled": STOPPED,
+})
+
+
+def check_continuity(previous, current):
+    # Disabled hosts do no evaluation or writes on restart. A selected
+    # healthy version records a new boot attempt, not another user command.
+    before, after = previous["receipts"], current["receipts"]
+    if current["boot"] == "restart":
+        valid = before[-2:] == after
+    elif current["boot"] == "carry":
+        valid = before == after[:2]
+    elif current["boot"] == "updated":
+        valid = before[1] == after[0] and before[-1] == after[1] and before[-1]["after"] < after[2]["after"]
+    else:
+        valid = current["boot"] == "settled" and [before[-1], before[0]] == after
+    check(valid, "changed-menu-receipts")
+
+
 def preferences(port, *, tab_identity=False, workspace_moves=False, bundled_test=False,
                 live_workspaces=False, findbar_layout=False, seed=False):
     prefs = {
@@ -166,8 +211,12 @@ def positive(value):
 def verify_menu_receipts(rows, boot):
     sequence = [(FIND, "update", "v2"), (FIND, "rollback", "v1"), (FIND, "disable", "v1"),
                 (FIND, "enable", "v1"), (FIND, "disable", "v1"), (BACK, "disable", "v1")]
-    if boot == "restart":
+    if boot in ("restart", "settled"):
         sequence = sequence[-2:]
+    elif boot == "carry":
+        sequence = [*sequence[-2:], (FIND, "enable", "v1"), (FIND, "update", "v2")]
+    elif boot == "updated":
+        sequence = [sequence[-1], sequence[0], (FIND, "startup_recovery", "v2"), *sequence[1:3]]
     check(isinstance(rows, list) and len(rows) == len(sequence), "menu-receipt")
     revisions = {}
     for row, action in zip(rows, sequence):
@@ -179,7 +228,10 @@ def verify_menu_receipts(rows, boot):
 
 
 def validate_result(result, boot, pid, *, tab_identity=False, workspace_moves=False, bundled_test=False,
-                    live_workspaces=False, findbar_layout=False):
+                    live_workspaces=False, findbar_layout=False, restart_update=False):
+    check(not restart_update or findbar_layout, "trial-configuration")
+    check(boot not in UPDATE_CHILDREN or restart_update, "trial-configuration")
+    selected = "active" if boot == "carry" else "disabled"
     check(not findbar_layout or bundled_test, "trial-configuration")
     check(not live_workspaces or (bundled_test and not workspace_moves), "trial-configuration")
     fields = {
@@ -189,7 +241,7 @@ def validate_result(result, boot, pid, *, tab_identity=False, workspace_moves=Fa
         fields.add("receipts")
     check(boot in CHECKS and isinstance(result, dict) and set(result) == fields and
         result["status"] == "passed" and result["boot"] == boot and
-        result["findbar"] == result["back"] == "disabled", "probe-failed")
+        result["findbar"] == selected and result["back"] == "disabled", "probe-failed")
     if findbar_layout:
         verify_menu_receipts(result["receipts"], boot)
     channel, level, checks = result["channel"], result["sandboxLevel"], result["checks"]
@@ -231,7 +283,7 @@ def validate_result(result, boot, pid, *, tab_identity=False, workspace_moves=Fa
                        pendingTasks=0, taskFailures=0, pendingStartup=0, readyWaiters=0, admissionTasks=0,
                        pendingDetaches=0, cleanupFailures=0)
         check(sample == settled and all(type(sample[k]) is type(v) for k, v in settled.items()), "unsettled-ownership")
-    expected = SAMPLES if boot == "exercise" else []
+    expected = SAMPLES if boot == "exercise" else UPDATE_CHILDREN.get(boot, [])
     children = result["children"]
     check(isinstance(children, list) and len(children) == len(expected) and
           type(result["evaluations"]) is int and result["evaluations"] == len(expected), "trial-counts")
@@ -243,7 +295,7 @@ def validate_result(result, boot, pid, *, tab_identity=False, workspace_moves=Fa
         pids.add(row["pid"])
         ids.add(row["childID"])
     return dict(boot=boot, channel=channel, sandboxLevel=level, checkCount=len(checks), children=children,
-                ownership=ownership, evaluations=len(expected), findbar="disabled", back="disabled", ownedHostPid=pid,
+                ownership=ownership, evaluations=len(expected), findbar=selected, back="disabled", ownedHostPid=pid,
                 **({"receipts": result["receipts"]} if findbar_layout else {}))
 
 
@@ -288,12 +340,18 @@ def run_boot(helper, browser, binary, profile, scratch, script, report, boot):
         check(host.poll() is None and host._matching_identity(host.pid) == host.identity, "changed-owner")
         row = validate_result(result.get("value", result), boot, host.pid,
                               tab_identity=tab_identity, workspace_moves=workspace_moves, bundled_test=bundled,
-                              live_workspaces=live_workspaces, findbar_layout=layout)
-        # Require OS exit while the owning browser is still alive. Never signal
-        # a PID taken from a probe or store a process listing in the evidence.
-        for child in row["children"]:
+                              live_workspaces=live_workspaces, findbar_layout=layout,
+                              restart_update=report["expected"].get("restartUpdate") is True)
+        # Retired children must exit before quit. Only carry holds a verified
+        # v2 until normal shutdown. Never signal a PID provided by a probe.
+        retired = row["children"]
+        if boot == "carry":
+            retired, active = retired[:-1], retired[-1]
+        for child in retired:
             helper.wait_for("child exit", lambda: not host._process_rows(child["pid"]), 15)
         check(host.poll() is None and host._matching_identity(host.pid) == host.identity, "changed-owner")
+        if boot == "carry":
+            check(host._process_rows(active["pid"]), "missing-active-child")
         check(client.script("Services.tm.dispatchToMainThread(() => "
                             "Services.startup.quit(Components.interfaces.nsIAppStartup.eAttemptQuit)); "
                             "return true;") is True, "quit-request")
@@ -303,6 +361,8 @@ def run_boot(helper, browser, binary, profile, scratch, script, report, boot):
         check(host.poll() == 0 and host.returncode == 0, "unconfirmed-host-exit")
         if helper.IS_WINDOWS and host.pid != host.process.pid:
             helper.wait_for("adopted browser exit", lambda: host._matching_identity(host.pid) != host.identity, 10)
+        if boot == "carry":
+            helper.wait_for("updated child exit", lambda: not host._process_rows(active["pid"]), 15)
     check(host.requested_signal is None and host.returncode == 0, "forced-host-exit")
     check(final.executable_hash(binary) == report["executableSha256"], "changed-browser")
     row["hostExitCode"] = host.returncode
@@ -421,30 +481,37 @@ def exercise(args, scratch, report):
         expected["liveWorkspaces"] = True
     if args.findbar_layout:
         expected["findbarLayout"] = True
+    if args.restart_update:
+        expected["restartUpdate"] = True
     report.update(expectedHead=args.expected_head, expected=expected, executableSha256=final.executable_hash(binary),
                   probeSha256=hashlib.sha256(script.encode()).hexdigest(), boots=[])
     helper = final.runtime_helpers()
     profile = scratch / "profile"
     profile.mkdir(mode=0o700)
-    for boot in ("exercise", "restart"):
+    boots = ["exercise", "restart"]
+    if args.restart_update:
+        boots.extend(UPDATE_CHILDREN)
+    for boot in boots:
         row = run_boot(helper, browser, binary, profile, scratch, script, report, boot)
         if verify:
             verify()
         if report["boots"]:
             check(all(report["boots"][0][k] == row[k] for k in ("channel", "sandboxLevel")), "changed-runtime")
             if args.findbar_layout:
-                check(report["boots"][0]["receipts"][-2:] == row["receipts"], "changed-menu-receipts")
+                check_continuity(report["boots"][-1], row)
         report["boots"].append(row)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--build-local", action="store_true",
-                        help="Build the checkout's offline test Runtime and check its inputs across both boots")
+                        help="Build the checkout's offline test Runtime and check its inputs across all boots")
     parser.add_argument("--bundled-test", action="store_true",
                         help="Require the offline test loader in every ordinary and Private window")
     parser.add_argument("--findbar-layout", action="store_true",
                         help="Use recovery menu commands and verify saved outcomes and open Findbar placement")
+    parser.add_argument("--restart-update", action="store_true",
+                        help="Verify an active update, rollback and final disable across additional normal restarts")
     parser.add_argument("--tab-identity", action="store_true",
                         help="Check Core tab ID continuity and Private exclusion in the temporary trial profile")
     workspaces = parser.add_mutually_exclusive_group()
@@ -467,6 +534,8 @@ def main(argv=None):
         parser.error("supply --browser and all --expected-* options, or --build-local")
     if args.live_workspaces and not args.bundled_test:
         parser.error("--live-workspaces requires --bundled-test")
+    if args.restart_update and not args.findbar_layout:
+        parser.error("--restart-update requires --findbar-layout")
     if args.findbar_layout and not args.bundled_test:
         parser.error("--findbar-layout requires --bundled-test")
     report = dict(status="failed", scope="assembled-test", os=platform.system(), architecture=platform.machine())
