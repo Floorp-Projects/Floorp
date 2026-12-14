@@ -1766,6 +1766,93 @@ Deno.test("cannot remove or archive the active workspace onto another owner's ta
   }
 });
 
+for (
+  const fault of [
+    "accepted",
+    "before-select",
+    "restore",
+    "retired",
+    "rekey",
+    "denied",
+    "reordered",
+    "redirect",
+    "after-switch",
+  ]
+) {
+  Deno.test("managed deletion waits for the target selection: " + fault, () => {
+    const f = deletionFixture(true);
+    const { browser, tabs, tabManager, fallback } = f;
+    const [source, newer] = tabs;
+    const session = tabManager.session;
+    session.restoreEpoch = 3;
+    let signal: AbortSignal | undefined;
+    f.service.syncController.deleteWorkspace = (
+      _key: string,
+      attempt: AbortSignal,
+    ) => {
+      signal = attempt;
+      f.events.push("sync");
+      return Promise.resolve();
+    };
+    let accepted = 0, captures = 0, changed = false;
+    const capture = session.captureMove.bind(session);
+    session.captureMove = () => {
+      captures++;
+      const get = capture();
+      return () => {
+        if (fault === "rekey" && changed) throw new Error("STALE");
+        return get();
+      };
+    };
+    tabManager.revealBeforeSelection = () => {
+      changed = true;
+      if (fault === "before-select") browser.selectedTab = newer;
+      if (fault === "restore") session.restoreEpoch++;
+      if (fault === "retired") f.api.active = false;
+      return true;
+    };
+    session.selectMember = (cursor: string, index: number, ref: string) => {
+      assertEquals([cursor, index, ref], ["move", 2, "tab-2"]);
+      accepted++;
+      if (fault === "denied") return false;
+      browser.selectedTab = fallback;
+      if (fault === "redirect") browser.selectedTab = newer;
+      if (fault === "reordered") {
+        tabs.splice(0, 2, newer, source);
+        throw new Error("WRITE_OUTCOME_UNKNOWN");
+      }
+      return { revision: 1, durability: "memory" };
+    };
+    tabManager.updateTabsVisibility = () => {
+      if (fault === "after-switch") browser.selectedTab = newer;
+    };
+    f.service.deleteWorkspace(id);
+    const ok = fault === "accepted";
+    assertEquals(signal?.aborted, !ok);
+    assertEquals(
+      f.events,
+      ok ? ["sync", "close", "close", "delete"] : ["sync"],
+    );
+    assertEquals(captures, 1);
+    assertEquals(
+      accepted,
+      ["before-select", "restore", "retired", "rekey"].includes(fault) ? 0 : 1,
+    );
+    assertEquals(f.data.has(id), !ok);
+    if (!ok) assert(tabs.length === 3 && tabs.every((t) => t.isConnected));
+    assert(
+      browser.selectedTab === (
+        fault === "before-select" || fault === "redirect" ||
+          fault === "after-switch"
+          ? newer
+          : ok || fault === "reordered"
+          ? fallback
+          : source
+      ),
+    );
+  });
+}
+
 Deno.test("deletion refuses a connected member adopted by another document during Sync", () => {
   for (const managed of [false, true]) {
     const f = deletionFixture(managed);

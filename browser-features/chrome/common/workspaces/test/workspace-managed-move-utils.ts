@@ -40,6 +40,7 @@ export async function exercise(
     | "stale-last-show"
     | "delete-alternate"
     | "delete-reveal"
+    | "delete-reorder"
     | "delete-create"
     | "delete-empty"
     | "switch"
@@ -410,7 +411,35 @@ export async function exercise(
           for (const tab of tabs) {
             tab.addEventListener("TabClose", (event) => closed.push(event));
           }
+          let reordered = false;
+          if (scenario === "delete-reorder") {
+            moving.addEventListener("TabSelect", () => {
+              gb.moveTabTo(destination, { tabIndex: 0 });
+              reordered = gb.tabs[0] === destination;
+            }, { once: true });
+          }
           command.dispatchEvent(new Event("command"));
+          if (scenario === "delete-reorder") {
+            assert(reordered, "the user moved the source during selection");
+            assertEquals(
+              closed.length,
+              0,
+              "a stale selection cannot authorize closing the moved tab",
+            );
+            assert(
+              tabs.every((tab) => tab.isConnected && gb.tabs.includes(tab)) &&
+                gb.tabs.length === 3 && gb.tabs[0] === destination &&
+                destination.getAttribute(membership) === b &&
+                moving.getAttribute(membership) === a && !moving.hidden &&
+                gb.selectedTab === moving &&
+                api.getSelectedWorkspaceID() === b &&
+                api.ownsTabVisibility() && shows.length === 0 &&
+                fallback.hidden &&
+                ss.getCustomTabValue(fallback, "hiddenBy") === otherOwner,
+              "keep the new order, the actual selection and all memberships after an uncertain switch",
+            );
+            return;
+          }
           if (interrupted) {
             assertEquals(
               claimed.length,

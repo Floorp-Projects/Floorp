@@ -885,7 +885,14 @@ export class WorkspacesTabManager {
     canClose?: (tab: XULElement, index: number) => boolean,
   ): boolean {
     if (!this.ownsTabVisibility()) return false;
-    const tabs = globalThis.gBrowser.tabs;
+    const browser = globalThis.gBrowser;
+    const session = this.session;
+    const tabs = browser.tabs;
+    let selection = browser.selectedTab;
+    let epoch = session?.restoreEpoch;
+    const stillSelected = () =>
+      !session ||
+      (this.canRefresh(epoch) && browser.selectedTab === selection);
     const tabsToRemove = [];
 
     for (const tab of tabs) {
@@ -904,29 +911,48 @@ export class WorkspacesTabManager {
     try {
       const currentWorkspaceId = this.dataManagerCtx.getSelectedWorkspaceID();
       if (workspaceId === currentWorkspaceId) {
+        let offered;
+        try {
+          offered = session?.captureMove();
+        } catch {
+          return false;
+        }
         const destination = this.deletionDestination(
           workspaceId,
           fallbackWorkspaceId,
         );
-        if (!destination || !this.ownsTabVisibility()) return false;
+        if (!destination || !this.ownsTabVisibility() || !stillSelected()) {
+          return false;
+        }
         const { target, tab } = destination;
         // A viable destination at menu time can be claimed by a native
         // TabOpen or TabShow listener. Leave the source tabs untouched
         // unless the same workspace still owns the final selection.
         if (!tab && !this.selectNewWorkspaceTab(target)) return false;
-        const next = tab ?? globalThis.gBrowser.selectedTab;
+        const next = tab ?? browser.selectedTab;
+        if (!tab) selection = next;
+        const current = () =>
+          this.dataManagerCtx.getSelectedWorkspaceID() === workspaceId &&
+          this.ownsTabVisibility() && stillSelected();
         if (
-          !this.ownsTabVisibility() ||
-          this.resolveSwitchTab(next, target) !== next ||
-          !this.revealBeforeSelection(next, target) ||
-          this.dataManagerCtx.getSelectedWorkspaceID() !== workspaceId
+          !current() || this.resolveSwitchTab(next, target) !== next ||
+          !current() || !this.revealBeforeSelection(next, target) || !current()
         ) return false;
-        if (tab) globalThis.gBrowser.selectedTab = next;
+        if (tab) {
+          if (session) {
+            if (!this.selectObservedMember(tab, target, offered, current)) {
+              return false;
+            }
+            // A completed lazy selection can advance the restore epoch.
+            epoch = session.restoreEpoch;
+          } else {
+            browser.selectedTab = next;
+          }
+          selection = next;
+        }
         if (
-          !this.ownsTabVisibility() ||
-          this.dataManagerCtx.getSelectedWorkspaceID() !== workspaceId ||
-          globalThis.gBrowser.selectedTab !== next ||
-          this.resolveSwitchTab(next, target) !== next
+          !current() || browser.selectedTab !== next ||
+          this.resolveSwitchTab(next, target) !== next || !stillSelected()
         ) return false;
         this.dataManagerCtx.setCurrentWorkspaceID(target);
         this.updateTabsVisibility();
@@ -953,7 +979,8 @@ export class WorkspacesTabManager {
           !this.ownsTabVisibility() || !tab.isConnected ||
           this.getWorkspaceIdFromAttribute(tab) !== workspaceId ||
           (canClose && !canClose(tab, i)) ||
-          !safeToClose(tab)
+          !safeToClose(tab) || !stillSelected() ||
+          (session && tab === selection)
         ) return false;
         try {
           globalThis.gBrowser.removeTab(tab);
@@ -1184,6 +1211,33 @@ export class WorkspacesTabManager {
     }
   }
 
+  // Reveal invalidates the previous cursor. Preserve the original
+  // identity table across that event, then let Core check and perform
+  // the actual selection against a fresh observation.
+  private selectObservedMember(
+    tab: XULElement,
+    workspaceId: TWorkspaceID,
+    offered: ReturnType<WorkspaceSession["captureMove"]> | undefined,
+    current: () => boolean,
+  ) {
+    const session = this.session;
+    if (!session || !offered) return false;
+    try {
+      const view = offered();
+      const browser = globalThis.gBrowser;
+      const index = browser.tabs.indexOf(tab);
+      const row = view.tabs[index];
+      return !!row?.mutable && !row.hidden &&
+        row.membership?.replace(/[{}]/g, "") === workspaceId &&
+        current() && browser.tabs[index] === tab &&
+        !!session.selectMember(view.cursor, index, row.ref);
+    } catch {
+      // A refusal or an uncertain native effect cannot justify a second
+      // selection, a new tab, or stopping the whole window.
+      return false;
+    }
+  }
+
   // A hidden tab chosen by the user is an exact target. Never replace it
   // with a remembered member or a new tab, even if ownership has changed.
   public get selectHiddenTab() {
@@ -1267,23 +1321,7 @@ export class WorkspacesTabManager {
       if (!current()) return false;
       expected = tab;
       if (session && !split) {
-        try {
-          // Reveal invalidates the previous cursor. Preserve the original
-          // identity table across that event, then let Core check and
-          // perform the actual selection against a fresh observation.
-          if (!offered) return false;
-          const view = offered();
-          const index = browser.tabs.indexOf(tab);
-          const row = view.tabs[index];
-          if (
-            !row?.mutable || row.hidden ||
-            row.membership?.replace(/[{}]/g, "") !== workspaceId ||
-            !current() || browser.tabs[index] !== tab ||
-            !session.selectMember(view.cursor, index, row.ref)
-          ) return false;
-        } catch {
-          // A refusal or an uncertain native effect cannot justify a
-          // second selection, a new tab, or stopping the whole window.
+        if (!this.selectObservedMember(tab, workspaceId, offered, current)) {
           return false;
         }
       } else {

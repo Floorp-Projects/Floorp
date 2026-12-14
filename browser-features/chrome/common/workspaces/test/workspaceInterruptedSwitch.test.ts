@@ -6,6 +6,11 @@ import { exercise } from "./workspace-managed-move-utils.ts";
 
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceInterruptedSwitch.test.ts", [
+    {
+      name:
+        "managed deletion stops when the user moves the source during selection",
+      fn: () => exercise("delete-reorder"),
+    },
     ...[true, false].flatMap((managed) =>
       (["delete-reveal", "delete-create", "delete-empty"] as const).map(
         (scenario) => ({
