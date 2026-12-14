@@ -362,8 +362,16 @@ export class WorkspacesTabManager {
     if (!this.ownsTabVisibility()) return;
     const expected = new Set(otherTabs);
     if (replacement) expected.add(replacement);
-    this.pendingExit = setTimeout(() => {
-      this.pendingExit = undefined;
+    // Gecko seeds userTypedValue while loading a custom new-tab page.
+    // A different value belongs to an intervening edit.
+    const original = replacement &&
+      globalThis.gBrowser.getBrowserForTab(replacement).userTypedValue;
+    const untouched = (tab: XULElement) => {
+      const typed = globalThis.gBrowser.getBrowserForTab(tab).userTypedValue;
+      return !typed ||
+        (typed === original && typed === globalThis.BROWSER_NEW_TAB_URL);
+    };
+    const canExit = () => {
       if (
         !this.ownsTabVisibility() ||
         !configStore.exitOnLastTabClose ||
@@ -372,21 +380,36 @@ export class WorkspacesTabManager {
           true,
         ) ||
         this.dataManagerCtx.getSelectedWorkspaceID() !== workspaceId
-      ) return;
+      ) return false;
       const browser = globalThis.gBrowser;
       const remaining = browser.tabs.filter((tab) => tab !== closing);
-      if (
-        remaining.length !== expected.size ||
-        !remaining.every((tab) => expected.has(tab)) ||
-        (replacement && (browser.selectedTab !== replacement ||
-          this.getWorkspaceIdFromAttribute(replacement) !== workspaceId)) ||
-        otherTabs.some((tab) =>
-          !tab.hasAttribute("hidden") ||
-          !this.getWorkspaceIdFromAttribute(tab) ||
-          this.getWorkspaceIdFromAttribute(tab) === workspaceId
-        )
-      ) return;
-      Services.prefs.setBoolPref(WORKSPACE_PENDING_EXIT_PREF_NAME, true);
+      return remaining.length === expected.size &&
+        remaining.every((tab) => expected.has(tab)) &&
+        (!replacement || (browser.selectedTab === replacement &&
+          this.canRestoreTab(replacement, workspaceId) &&
+          !replacement.hasAttribute("pinned") &&
+          untouched(replacement))) &&
+        otherTabs.every((tab) => {
+          const owner = this.getWorkspaceIdFromAttribute(tab);
+          return tab.hasAttribute("hidden") && owner && owner !== workspaceId;
+        });
+    };
+    this.pendingExit = setTimeout(() => {
+      this.pendingExit = undefined;
+      if (!canExit()) return;
+      const marker = WORKSPACE_PENDING_EXIT_PREF_NAME;
+      if (!Services.prefs.getBoolPref(marker, false)) {
+        const hadValue = Services.prefs.prefHasUserValue(marker);
+        Services.prefs.setBoolPref(marker, true);
+        // Preference observers can synchronously stop the owner or create
+        // more work. Only withdraw a marker we just wrote.
+        if (!Services.prefs.getBoolPref(marker, false)) return;
+        if (!canExit()) {
+          if (hadValue) Services.prefs.setBoolPref(marker, false);
+          else Services.prefs.clearUserPref(marker);
+          return;
+        }
+      }
       globalThis.close();
     }, 0);
   }

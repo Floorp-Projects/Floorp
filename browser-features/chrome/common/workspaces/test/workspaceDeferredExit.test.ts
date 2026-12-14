@@ -19,7 +19,14 @@ import {
 
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceDeferredExit.test.ts", [
-    ...["disable", "background tab", "switch workspace"].map((action) => ({
+    ...[
+      "disable",
+      "background tab",
+      "switch workspace",
+      "pin replacement",
+      "type address",
+      "marker observer",
+    ].map((action) => ({
       name: "pending last-tab exit loses authority after " + action,
       fn: () =>
         withWindows(true, true, async (open) => {
@@ -35,18 +42,60 @@ export async function runAllTests(): Promise<void> {
           // Change the decision before the next task. A background tab does
           // not change the selected replacement or the current workspace.
           let added: XULElement | undefined;
-          if (action === "disable") {
-            Services.prefs.setBoolPref(WORKSPACE_ENABLED_PREF_NAME, false);
-          } else if (action === "background tab") {
+          const replacement = win.gBrowser.selectedTab;
+          const newBackgroundTab = () => {
             added = win.gBrowser.addTab("about:robots", {
               triggeringPrincipal: Services.scriptSecurityManager
                 .getSystemPrincipal(),
               inBackground: true,
-            }) as XULElement;
+            });
+          };
+          const onMarker = () => {
+            if (
+              Services.prefs.getBoolPref(
+                WORKSPACE_PENDING_EXIT_PREF_NAME,
+                false,
+              )
+            ) {
+              newBackgroundTab();
+            }
+          };
+          if (action === "disable") {
+            Services.prefs.setBoolPref(WORKSPACE_ENABLED_PREF_NAME, false);
+          } else if (action === "background tab") {
+            newBackgroundTab();
+          } else if (action === "pin replacement") {
+            win.gBrowser.pinTab(replacement);
+            assert(replacement.hasAttribute("pinned"), "replacement pinned");
+          } else if (action === "type address") {
+            const browser = win.gBrowser.getBrowserForTab(replacement);
+            browser.userTypedValue = "https://example.invalid/new";
+            assertEquals(
+              browser.userTypedValue,
+              "https://example.invalid/new",
+              "input pending",
+            );
+          } else if (action === "marker observer") {
+            Services.prefs.addObserver(
+              WORKSPACE_PENDING_EXIT_PREF_NAME,
+              onMarker,
+            );
           } else {
             win.workspacesFuncs.changeWorkspace(other);
           }
-          await settle();
+          try {
+            await settle();
+          } finally {
+            if (action === "marker observer") {
+              Services.prefs.removeObserver(
+                WORKSPACE_PENDING_EXIT_PREF_NAME,
+                onMarker,
+              );
+            }
+          }
+          if (action === "marker observer" || action === "background tab") {
+            assert(added, "background tab created");
+          }
           assert(!win.closed, "a stale close cannot terminate the window");
           assert(win.gBrowser.tabs.includes(hidden), "other work survives");
           if (added) {

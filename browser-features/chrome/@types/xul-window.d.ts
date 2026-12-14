@@ -54,6 +54,7 @@ interface GBrowser {
     options?: { floorpSingleTab: true },
   ): void;
   getBrowserForTab(tab: XULElement): {
+    userTypedValue?: string | null;
     currentURI?: { spec: string; scheme?: string; host?: string };
     contentPrincipal?: unknown;
     loadURI: (
