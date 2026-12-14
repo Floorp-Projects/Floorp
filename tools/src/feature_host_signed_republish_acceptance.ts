@@ -5,6 +5,8 @@
 // UV-08. Add --update-phases for the signed pre-commit interruption matrix.
 // UV-13/15. Add --uncertain-disable to interrupt a signed disable after replacement.
 // UV-18. Add --stalled-close to close while a signed PREPARED disable is held.
+// Add --stalled-read or --rejected-read to delay signed recovery until after
+// its deadline, then finish the original journal read with bytes or an error.
 // Add --stalled-disable or --queued-disable to bound just the caller's wait
 // during a durable stop or behind an earlier transaction, respectively.
 import { assert, assertEquals } from "@std/assert";
@@ -77,7 +79,7 @@ export async function signedFindbarPackages() {
 // Interruption hooks stay suspended until SIGKILL. The close test releases
 // its disable hook only after checking the child. Reopens receive no bytes.
 const exercise = String.raw`
-const { boot, boundary, nonce, launchId, profile, pid, buildID2, policy, v1, v2, bytes, original } = arguments[0];
+const { boot, boundary, readFault, nonce, launchId, profile, pid, buildID2, policy, v1, v2, bytes, original } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const txId = boundary ? "uv08-signed-update" : "uv09-signed-update";
 const checks = [], children = [], values = [];
@@ -169,7 +171,7 @@ function check(ok, label) {
     evaluations: evaluations(), runtime: Services.appinfo.version,
   });
   const open = creating ? signed.createSignedFeatureHostForTests : signed.reopenSignedFeatureHostForTests;
-  const host = await open(nonce, policy.featureId, true, {trustKind:"core-system-principal",policy}, {
+  const startHost = () => open(nonce, policy.featureId, true, {trustKind:"core-system-principal",policy}, {
     isolatedWindowPolicyForTests: true,
     async afterDurableWriteForTests(snapshot) {
       writes++;
@@ -222,6 +224,51 @@ function check(ok, label) {
       await new Promise(() => {});
     },
   });
+  async function stallRead() {
+    const before = await IOUtils.readUTF8(file);
+    const io = Components.utils.getGlobalForObject(open).IOUtils;
+    const read = Object.getOwnPropertyDescriptor(io,"read");
+    const gate = Promise.withResolvers();
+    let reads = 0, drained = false, timer;
+    const unchanged = async () => reads === 1 && writes === 0 && !evaluations() &&
+      !live().length && observed(null) && await IOUtils.readUTF8(file) === before;
+    const refusal = async () => {
+      try { await startHost(); } catch (error) { return error.code; }
+      throw new Error("unexpected signed recovery before retry");
+    };
+    try {
+      Object.defineProperty(io,"read",{...read, value:async function(path,opts) {
+        if (path === file && opts?.maxBytes === 262145) {
+          if (++reads !== 1) throw new Error("repeated signed journal read");
+          const bytes = await read.value.call(io,path,opts);
+          await gate.promise;
+          drained = true;
+          if (readFault === "rejected-read") throw new Error("late signed read failure");
+          return bytes;
+        }
+        return read.value.apply(io,arguments);
+      }});
+      const started = ChromeUtils.now();
+      const deadline = new Promise((_, reject) => {
+        timer = win.setTimeout(() => reject(new Error("signed opening still pending after 38 s, reads="+reads)),38000);
+      });
+      const code = await Promise.race([refusal(),deadline]);
+      const elapsed = ChromeUtils.now() - started;
+      check(code === "recovery-deadline" && Math.ceil(elapsed) >= 30000 && elapsed < 38000 &&
+        !drained && await unchanged(),"signed "+readFault+" expired after "+Math.round(elapsed)+" ms ("+code+")");
+      check(await refusal() === "owner-active" && await refusal() === "owner-active" && await unchanged(),
+        "two retries refused without a second read while the signed owner drains");
+      gate.resolve();
+      await new Promise(resolve => Services.tm.dispatchToMainThread(resolve));
+      check(drained && await unchanged(),"late "+readFault+" cannot write, evaluate, start or publish");
+    } finally {
+      gate.resolve();
+      win.clearTimeout(timer);
+      Object.defineProperty(io,"read",read);
+    }
+  }
+  if (boot === "publish" && readFault) await stallRead();
+  const host = await startHost();
   const revision = () => host.diagnostics().revision;
   const stage = async item => {
     const entry = await host.stage(Uint8Array.from(bytes[item.version]));
@@ -444,6 +491,9 @@ if (import.meta.main) {
   const stalledClose = Deno.args.includes("--stalled-close");
   const stalledDisable = Deno.args.includes("--stalled-disable");
   const queuedDisable = Deno.args.includes("--queued-disable");
+  const readFaults = ["stalled-read", "rejected-read"].filter((flag) =>
+    Deno.args.includes("--" + flag)
+  );
   assert(
     [
       updatePhases,
@@ -451,6 +501,7 @@ if (import.meta.main) {
       stalledClose,
       stalledDisable,
       queuedDisable,
+      ...readFaults,
     ]
       .filter(Boolean).length <= 1,
     "choose one interruption matrix",
@@ -475,7 +526,9 @@ if (import.meta.main) {
     assertEquals(policy.runtimeBuildId, trace.runtimeExpectedBuildId);
     const trialInputs = await signedTrialInputs(policy, v1.bytes, v2.bytes);
     let launchId = 0;
-    const sequences = queuedDisable
+    const sequences = readFaults.length
+      ? [["commit", "publish", "disabled"]]
+      : queuedDisable
       ? [["queued-disable"]]
       : stalledDisable
       ? [["commit", "stalled-disable", "finish-disable", "disabled"]]
@@ -545,6 +598,7 @@ if (import.meta.main) {
               script: exercise,
               args: [{
                 boot,
+                readFault: readFaults[0] ?? null,
                 boundary,
                 nonce,
                 launchId,

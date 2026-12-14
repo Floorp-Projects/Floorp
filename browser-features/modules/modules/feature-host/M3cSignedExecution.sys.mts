@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { DISABLE_WAIT_MS, waitForCommand } from "../RecoveryDeadline.ts";
+import {
+  DISABLE_WAIT_MS,
+  isRecoveryDeadline,
+  waitForCommand,
+} from "../RecoveryDeadline.ts";
 import {
   createM0EmptyRecordForSignedTests,
   createSignedTestPresentation,
@@ -542,6 +546,9 @@ class M3cSignedPackageProvider implements M0PackageProvider {
 }
 
 function safeError(error: unknown): M3cSignedFacadeError {
+  if (isRecoveryDeadline(error)) {
+    return new M3cSignedFacadeError("recovery-deadline");
+  }
   try {
     if (error instanceof M3cSignedFacadeError) {
       const code = error.code;
@@ -1036,6 +1043,7 @@ function openSigned(
   return (async () => {
     let cache: FeaturePackageCache | null = null;
     let engine: M0FeatureHost | null = null;
+    let openingDrain: Promise<void> | undefined;
     let store: M3cSignedJournalStore | null = null;
     let clean = true;
     const createdCacheDirectories: nsIFile[] = [];
@@ -1103,6 +1111,7 @@ function openSigned(
         recordStore: store,
         testOptions,
         onEngineCreated: (created) => engine = created,
+        onOpeningDrain: (pending) => openingDrain = pending,
         failAfterRecoveryForTests: hooks.failAfterRecovery,
       };
       if (!runtime.allowed()) throw new M3cSignedFacadeError("dev-test-only");
@@ -1167,8 +1176,14 @@ function openSigned(
           clean = false;
         }
       }
-      if (clean && innerOwnerRetired && owners.get(ownerKey) === ownerToken) {
-        owners.delete(ownerKey);
+      if (clean && innerOwnerRetired) {
+        // A late journal read may still populate the abandoned catalog.
+        // Refuse retries before cache setup until Core lets go of the root.
+        const release = () => {
+          if (owners.get(ownerKey) === ownerToken) owners.delete(ownerKey);
+        };
+        if (openingDrain) void openingDrain.then(release);
+        else release();
       }
       throw safeError(error);
     }

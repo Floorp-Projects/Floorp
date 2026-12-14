@@ -346,6 +346,7 @@ export interface M0SignedHostOpenOptions {
   readonly recordStore: M0RecordStoreAdapter;
   readonly testOptions?: M0FeatureHostTestOptions;
   readonly onEngineCreated?: (host: M0FeatureHost) => void;
+  readonly onOpeningDrain?: (drain: Promise<void>) => void;
   readonly failAfterRecoveryForTests?: boolean;
 }
 
@@ -1824,8 +1825,10 @@ export class M0FeatureHost {
       // shared until it settles so repeated opens cannot pile up more I/O.
       const pending = host.#openingIO;
       host.#openingIO = undefined;
-      if (pending) void pending.then(forget, forget);
-      else forget();
+      if (pending) {
+        const drain = pending.then(forget, forget);
+        signedOptions?.onOpeningDrain?.(drain);
+      } else forget();
     }
   }
 
@@ -1836,10 +1839,7 @@ export class M0FeatureHost {
     start: () => Promise<T>,
     quarantine = false,
   ): Promise<T> {
-    if (
-      this.#recoveryDeadline === null ||
-      !(this.#recordStore instanceof FileM0RecordStore)
-    ) return start();
+    if (this.#recoveryDeadline === null) return start();
     if (this.#openingIO) throw new StorageFailure(false);
     const deadline = this.#recoveryDeadline +
       (quarantine ? RECOVERY_QUARANTINE_WRITE_MS : 0);
@@ -1863,6 +1863,8 @@ export class M0FeatureHost {
   }
 
   #loadPackage(digest: string, version: string) {
+    // Signed cache reads share a queue with cache.close().
+    if (this.#signedExecution) return this.#store.load(digest, version);
     return this.#duringOpen(() => this.#store.load(digest, version));
   }
 
