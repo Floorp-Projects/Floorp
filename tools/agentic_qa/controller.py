@@ -11,8 +11,8 @@ import time
 
 import cases
 from cases import require
-from contract import (RUNNERS, MissingConfirmation, aggregate, binding, canonical, check_plan,
-                      digest, manual_confirmation, positive, read_json)
+from contract import (RUNNERS, MissingConfirmation, binding, canonical, check_plan, digest,
+                      inspect_results, manual_confirmations, positive, read_json)
 import devin
 import pr_build
 from pr_build import github_api
@@ -23,6 +23,8 @@ from transport import fetch_results, receipts, result_artifacts
 WORK = Path("_dist/agentic-qa")
 ARTIFACT = WORK / "report"
 SKILLS = Path(__file__).resolve().parents[2] / ".agents/skills"
+# Up to 48 cases on five targets can carry small inline manual screenshots.
+REPORT_LIMIT = 24 * 1024**2
 
 
 def emit(**values):
@@ -207,26 +209,36 @@ def maintainers():
 
 
 def confirmations(plan):
-    comments = github_api(f"commits/{plan['head']}/comments?per_page=100")
-    require(len(comments) < 100, "Incomplete manual confirmation listing")
-    return comments
+    comments, seen = [], set()
+    for page in range(1, 6):
+        batch = github_api(f"commits/{plan['head']}/comments?per_page=100&page={page}")
+        require(isinstance(batch, list) and len(batch) <= 100, "Incomplete manual confirmation listing")
+        for comment in batch:
+            require(positive(comment.get("id")) and comment["id"] not in seen,
+                    "Incomplete manual confirmation listing")
+            seen.add(comment["id"])
+        comments.extend(batch)
+        if len(batch) < 100:
+            return comments
+    raise ValueError("Incomplete manual confirmation listing")
 
 
 def check_results(plan):
     roots, collected = fetch_results(plan, WORK / "results")
+    summary, pending = inspect_results(plan, roots)
     ids = maintainers()
-    comments = []
-    # Let the evidence validator decide whether a required row qualifies for
-    # manual substitution. Optional uncertainty needs no GitHub comments.
-    for tick in range(22):
-        try:
-            return dict(receipts=collected, **aggregate(plan, roots, comments, ids))
-        except MissingConfirmation:
-            if not ids or tick == 21:
-                raise
+    # Only a pending human observation can wait. Product verification is
+    # complete, including later targets and malformed or missing evidence.
+    for tick in range(21):
         if tick:
             time.sleep(30)
-        comments = confirmations(plan)
+        comments = confirmations(plan) if pending and ids else []
+        try:
+            manual = manual_confirmations(plan, pending, comments, ids)
+            return dict(receipts=collected, manual=manual, **summary)
+        except MissingConfirmation:
+            if not ids or tick == 20:
+                raise
 
 
 def recheck_evidence(plan, summary):
@@ -234,10 +246,10 @@ def recheck_evidence(plan, summary):
     # Require the original immutable archives and the same live confirmations.
     require(receipts(result_artifacts(plan)) == summary["receipts"], "Evidence artifacts changed")
     items = {item["key"]: item for item in plan["cases"] if item["required"]}
-    missing = [(row["target"], items[row["key"]]) for row in summary["results"]
+    missing = [digest(binding(plan, row["target"], items[row["key"]])) for row in summary["results"]
                if row["key"] in items and row["status"] != "pass"]
     comments = confirmations(plan) if missing else []
-    current = [manual_confirmation(plan, target, item, comments, maintainers()) for target, item in missing]
+    current = manual_confirmations(plan, missing, comments, maintainers())
     require(current == summary["manual"], "Manual evidence changed")
     recheck(plan)
 
@@ -328,15 +340,15 @@ def main():
         summary = ARTIFACT / "verified.json"
         observation = ARTIFACT / "observations.json"
         if command == "confirm":
-            verdict = read_json(ARTIFACT / "verdict.json", 8 * 1024**2)
+            verdict = read_json(ARTIFACT / "verdict.json", REPORT_LIMIT)
             approvals = github_api(f"actions/runs/{run}/approvals")
             confirm_pr(plan, verdict, os.environ["QA_FINGERPRINT"], approvals, int(os.environ["GITHUB_ACTOR_ID"]))
         elif command == "collect":
             summary.write_bytes(canonical(check_results(plan)))
         elif command == "observe":
-            observation.write_bytes(canonical(observe(plan, read_json(summary, 8 * 1024**2))))
+            observation.write_bytes(canonical(observe(plan, read_json(summary, REPORT_LIMIT))))
         else:
-            finalize(plan, read_json(summary, 8 * 1024**2), read_json(observation))
+            finalize(plan, read_json(summary, REPORT_LIMIT), read_json(observation))
     else:
         raise ValueError("Unknown controller phase")
 

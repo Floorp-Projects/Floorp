@@ -171,8 +171,14 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
 {"binding":"<case binding>","status":"pass","observed":"<measured result>","screenshot":"<base64 PNG>"}
 ```
 
-- The verifier waits up to ten minutes for manual proof. Use exactly one
-  confirmation per binding. An ambiguous comment list blocks. There are no
+- The verifier checks all product results before waiting up to ten minutes
+  for manual proof. Use exactly one confirmation per binding. CI reads up
+  to five pages of 100 commit comments, enough for two 240-result matrices.
+  A full fifth page or a repeated comment ID blocks an incomplete listing.
+  Previous attempts have different bindings. Only the current proof can
+  satisfy the requirement. Duplicate fields or confirmations for a current
+  binding block the run. The verifier rechecks the comments and archive
+  metadata after the observer turn and again after PR approval. There are no
   automatic product retries. For a transient failure keep the failed record,
   diagnose it, then rerun the whole candidate and QA sequence. Partial reruns
   can refer to obsolete artifacts. A regression requires a fix, fresh audit,

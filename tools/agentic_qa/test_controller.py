@@ -80,8 +80,9 @@ class Controller(unittest.TestCase):
             return self.changes
         if endpoint == f"commits/{HEAD}/statuses?per_page=100":
             return [self.status] if self.status else []
-        if endpoint == f"commits/{HEAD}/comments?per_page=100":
-            return self.comments
+        if endpoint.startswith(f"commits/{HEAD}/comments?per_page=100&page="):
+            page = int(endpoint.split("=")[-1])
+            return self.comments[(page - 1) * 100:page * 100]
         if endpoint == f"compare/{'b' * 40}...{HEAD}?per_page=1":
             return dict(files=self.changes, status="ahead", base_commit={"sha": "b" * 40})
         return self.pr.get(endpoint)
@@ -213,7 +214,7 @@ class Controller(unittest.TestCase):
                 ci.instructions(deepcopy(data))
             self.assertEqual(self.ask.call_count, 2)
 
-    def evidence(self, plan, status="pass", key="common.smoke"):
+    def evidence(self, plan, status="pass", key="common.smoke", failure_target=None):
         # Synthetic product output travels through the real ZIP and evidence validators.
         archives, artifacts = {}, []
         run = plan["run"]
@@ -223,6 +224,8 @@ class Controller(unittest.TestCase):
             root.mkdir()
             automated = [item for item in batch(plan, target) if item["automation"] == "auto"]
             rows = [simulated_case(root, item, build, i, plan) for i, item in enumerate(automated)]
+            if target == failure_target:
+                rows[0].update(status="fail", observed={}, evidence=[])
             if target == TARGET and status != "pass":
                 row = next(row for row in rows if row["key"] == key)
                 item = next(i for i in automated if i["key"] == key)
@@ -272,6 +275,12 @@ class Controller(unittest.TestCase):
         self.assertNotIn(data["observed"], json.dumps(review))
         self.assertNotIn(data["screenshot"], json.dumps(review))
         ci.recheck_evidence(plan, summary)
+        earlier = [dict(comment, id=i, body="Other comment") for i in range(1, 101)]
+        self.comments = earlier + [comment]
+        ci.recheck_evidence(plan, summary)
+        self.comments = [comment] + earlier + [dict(comment, id=556)]
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            ci.recheck_evidence(plan, summary)
         for changed in ([], [comment, comment], [dict(comment, id=556)], [dict(comment, updated_at="edited")]):
             self.comments = changed
             with self.assertRaises(ValueError):
@@ -296,6 +305,16 @@ class Controller(unittest.TestCase):
             ci.check_results(plan)
         self.assertEqual(self.sleep.call_count, 20)
         self.assertFalse((ci.ARTIFACT / "verdict.json").exists())
+
+    def test_later_product_failure_precedes_wait_for_an_earlier_display_outage(self):
+        plan = self.pr_plan()
+        self.assertEqual(next(iter(plan["candidates"])), TARGET)
+        self.evidence(plan, status="blocked", failure_target="windows-x64")
+        self.github.reset_mock()
+        with self.assertRaisesRegex(ValueError, "Product failure"):
+            ci.check_results(plan)
+        self.sleep.assert_not_called()
+        self.github.assert_not_called()
 
     def test_optional_manual_and_exploration_do_not_fetch_confirmations(self):
         item = dict(TRACKED["common.smoke"], id="layout", required=False, automation="manual",
@@ -331,10 +350,28 @@ class Controller(unittest.TestCase):
     def test_required_confirmation_rejects_incomplete_listing(self):
         plan = self.pr_plan()
         self.evidence(plan, status="blocked")
+        for comments in ([{}] * 100, [{"id": i} for i in range(1, 501)],
+                         [{"id": i} for i in range(1, 101)] + [{"id": 100}]):
+            self.comments = comments
+            with self.assertRaisesRegex(ValueError, "Incomplete manual confirmation listing"):
+                ci.confirmations(plan)
         self.comments = [{}] * 100
         with self.assertRaisesRegex(ValueError, "Incomplete manual confirmation listing"):
             ci.check_results(plan)
         self.sleep.assert_not_called()
+
+    def test_confirmation_pages_cover_the_maximum_matrix(self):
+        plan = {"head": HEAD}
+        bindings = [digest(["manual", i]) for i in range(240)]
+        for i, proof in enumerate(reversed(bindings), 1):
+            data = dict(binding=proof, observed="Selected tab returned after restart", status="pass",
+                        screenshot=base64.b64encode(screenshot(i)).decode())
+            self.comments.append(dict(id=i, commit_id=HEAD, user={"id": 42, "type": "User"},
+                                      created_at="t", updated_at="t", body="floorp-qa-v1\n" + json.dumps(data)))
+        self.github.reset_mock()
+        manual = ci.manual_confirmations(plan, bindings, ci.confirmations(plan), {42})
+        self.assertEqual([entry["binding"] for entry in manual], bindings)
+        self.assertEqual(self.github.call_count, 3)
 
     def test_pr_through_verdict_rechecks_after_observation(self):
         plan = self.pr_plan()

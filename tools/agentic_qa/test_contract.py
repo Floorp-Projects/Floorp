@@ -364,6 +364,28 @@ class GateTest(unittest.TestCase):
         comment["body"] = comment["body"].replace("\n", "\r\n")
         self.assertEqual(len(aggregate(self.plan, self.roots, [comment], [42])["manual"]), 1)
 
+    def test_an_old_duplicate_field_does_not_poison_new_evidence_on_the_same_commit(self):
+        self.prepare(manual=True)
+        item = self.plan["cases"][-1]
+        current = self.confirmation(item)
+        previous = self.confirmation(item, binding="b" * 64)
+        previous.update(id=97, body=previous["body"].replace("{", '{"status":"fail",', 1))
+        report = aggregate(self.plan, self.roots, [previous, current], [42])
+        self.assertEqual([entry["comment"] for entry in report["manual"]], [99])
+        ambiguous = current["body"][:-1] + ', "binding":"' + 'b' * 64 + '"}'
+        self.reject(self.rows, [dict(current, id=98, body=ambiguous), current])
+
+    def test_invalid_confirmation_json_only_blocks_its_current_binding(self):
+        self.prepare(manual=True)
+        item = self.plan["cases"][-1]
+        current = self.confirmation(item)
+        for extra in (',', ', "extra":' + '[' * 2000):
+            previous = self.confirmation(item, binding="b" * 64)
+            previous.update(id=97, body=previous["body"][:-1] + extra)
+            report = aggregate(self.plan, self.roots, [previous, current], [42])
+            self.assertEqual([entry["comment"] for entry in report["manual"]], [99])
+            self.reject(self.rows, [dict(current, id=98, body=current["body"][:-1] + extra), current])
+
     def test_manual_substitute_only_for_unobserved_environment_failure(self):
         self.prepare()
         item = self.plan["cases"][0]

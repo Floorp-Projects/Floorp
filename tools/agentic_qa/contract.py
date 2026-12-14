@@ -249,35 +249,48 @@ class MissingConfirmation(ValueError):
     """A maintainer has not yet submitted a result for this binding."""
 
 
-def manual_confirmation(plan, target, item, comments, maintainers):
-    """Use GitHub-authored comment metadata, never a runner-supplied reviewer identity."""
-    matches = []
+def manual_confirmations(plan, pending, comments, maintainers):
+    """Resolve each pending binding from GitHub metadata, independent of the runner."""
+    if not pending:
+        return []
+    required, matches = set(pending), {}
+    require(len(required) == len(pending), "Duplicate manual obligation")
     for comment in comments:
-        if (not positive(comment["user"]["id"]) or comment["user"]["id"] not in maintainers
-                or comment["user"]["type"] != "User"
+        user = comment.get("user") or {}
+        if (not positive(user.get("id")) or user["id"] not in maintainers or user["type"] != "User"
                 or comment["commit_id"] != plan["head"] or not comment["body"].startswith(("floorp-qa-v1\n", "floorp-qa-v1\r\n"))):
             continue
-        data = json.loads(comment["body"].split("\n", 1)[1], object_pairs_hook=unique)
-        if data["binding"] != digest(binding(plan, target, item)):
+        raw = comment["body"].split("\n", 1)[1]
+        # An earlier attempt on this commit can have malformed proof. Check
+        # *all* binding fields before enforcing uniqueness on this attempt.
+        try:
+            fields = json.loads(raw, object_pairs_hook=tuple)
+        except (ValueError, RecursionError):
+            require(not any(proof in raw for proof in required), "Invalid manual confirmation")
             continue
+        if not isinstance(fields, tuple) or not any(
+            k == "binding" and isinstance(v, str) and v in required for k, v in fields
+        ):
+            continue
+        data = unique(fields)
+        require(data["binding"] not in matches, "Ambiguous maintainer confirmation")
         require(positive(comment["id"]) and comment["created_at"] == comment["updated_at"]
                 and data["status"] == "pass"
                 and isinstance(data["observed"], str) and 12 <= len(data["observed"].strip()) <= 2048,
                 "Invalid manual observation")
         png(base64.b64decode(data["screenshot"], validate=True))
-        matches.append({"user": comment["user"]["id"], "comment": comment["id"], **{
+        matches[data["binding"]] = {"user": user["id"], "comment": comment["id"], **{
             k: data[k] for k in ("binding", "observed", "screenshot")
-        }})
-    require(len(matches) <= 1, "Ambiguous maintainer confirmation")
-    if not matches:
+        }}
+    if matches.keys() != required:
         raise MissingConfirmation("Missing maintainer confirmation")
-    return matches[0]
+    return [matches[proof] for proof in pending]
 
 
-def aggregate(plan, roots, comments=(), maintainers=()):
-    """Check the entire Cartesian obligation set against a previously verified plan."""
+def inspect_results(plan, roots):
+    """Check every product result before asking for any missing human proof."""
     require(set(roots) == set(plan["candidates"]), "Incomplete runner set")
-    summary = {"results": [], "manual": [], "investigate": []}
+    summary, pending = {"results": [], "investigate": []}, []
     for target, root in roots.items():
         todo = {case["key"]: case for case in batch(plan, target)}
         build = plan["candidates"][target]
@@ -300,11 +313,17 @@ def aggregate(plan, roots, comments=(), maintainers=()):
                 check_proof(row, item, root, used, builds, identity)
             elif item["required"]:
                 check_unstarted(row, item, root, used, identity)
-                summary["manual"].append(manual_confirmation(plan, target, item, comments, maintainers))
+                pending.append(digest(identity))
             else:
                 summary["investigate"].append([target, item["key"], status])
             summary["results"].append({
                 k: row[k] for k in ("target", "key", "duration_ms", "status", "observed")
             })
         require(not todo, "Missing planned results")
-    return summary
+    return summary, pending
+
+
+def aggregate(plan, roots, comments=(), maintainers=()):
+    """Check the entire Cartesian obligation set against a previously verified plan."""
+    summary, pending = inspect_results(plan, roots)
+    return dict(summary, manual=manual_confirmations(plan, pending, comments, maintainers))
