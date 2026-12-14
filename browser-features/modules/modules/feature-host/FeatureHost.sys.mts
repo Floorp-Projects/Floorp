@@ -3761,6 +3761,20 @@ export class M0FeatureHost {
         const isMenuOwnerCurrent = (): boolean =>
           this.#isCurrentGeneration(runtime, token) &&
           !runtime.scope.revoked && this.#publishedToken === token;
+        // Reserve cleanup before staging a generation. At the Core limit
+        // there would be no disposer to release the slot for recovery.
+        runtime.scope.register(() => {
+          const menuLease = this.#appMenuGenerationLeases.get(runtime);
+          if (!menuLease) return;
+          const reason = this.#appMenuRemovalReasons.get(runtime) ?? "remove";
+          const errors = this.#appMenuRegistry.revoke(menuLease, reason);
+          if (errors.length) {
+            throw new AggregateError(
+              errors,
+              "app-menu generation cleanup failed",
+            );
+          }
+        });
         const menuLease = this.#appMenuRegistry.beginGeneration(
           {
             featureId: this.#definition.featureId,
@@ -3771,16 +3785,6 @@ export class M0FeatureHost {
           isMenuOwnerCurrent,
         );
         this.#appMenuGenerationLeases.set(runtime, menuLease);
-        runtime.scope.register(() => {
-          const reason = this.#appMenuRemovalReasons.get(runtime) ?? "remove";
-          const errors = this.#appMenuRegistry.revoke(menuLease, reason);
-          if (errors.length) {
-            throw new AggregateError(
-              errors,
-              "app-menu generation cleanup failed",
-            );
-          }
-        });
       }
       let hubW0: readonly HubLiveDocument[] = [];
       if (

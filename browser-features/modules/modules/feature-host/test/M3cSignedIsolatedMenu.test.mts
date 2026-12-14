@@ -751,6 +751,166 @@ async function testRevokeDuringReplacement(
   }
 }
 
+async function testMenuResourceLimit(): Promise<void> {
+  const win = currentNormalWindow();
+  await win.delayedStartupPromise;
+  const { featureId, first, second, authorization, sign } =
+    await menuPackages();
+  const { M0ModuleHost } = ChromeUtils.importESModule(
+    "resource://noraneko/modules/feature-host/M0ModuleHost.sys.mjs",
+  ) as typeof import("../M0ModuleHost.sys.mts");
+  const registry = getSharedAppMenuRegistry();
+  const enabled: AppMenuOwner[] = [], removed: AppMenuOwner[] = [];
+  const competitors: InstanceType<typeof M0ModuleHost>[] = [];
+  const id = testId();
+  const tx = "resource-limit";
+  const prefs = Services.prefs;
+  const pref = "nora.dev.hub_panel_menu_process";
+  const saved = prefs.prefHasUserValue(pref)
+    ? prefs.getBoolPref(pref)
+    : undefined;
+  const connection = registry.registerAdapter(win, {
+    render: () => "rendered",
+    setEnabled(owner, value) {
+      if (value) enabled.push(owner);
+    },
+    remove(request) {
+      removed.push(request.owner);
+    },
+  });
+  let held = 0, released = 0;
+  const drain = async () => {
+    await Promise.all(competitors.map((unit) => unit.stop("test-cleanup")));
+  };
+  try {
+    prefs.setBoolPref(pref, true);
+    let candidate: string, fallback: string;
+    const host = await signedModule.createSignedFeatureHostForTests(
+      id,
+      featureId,
+      true,
+      authorization,
+      {
+        isolatedWindowPolicyForTests: true,
+        async afterDurableWriteForTests({ pending }) {
+          if (
+            !pending || typeof pending !== "object" ||
+            !("txId" in pending) || pending.txId !== tx ||
+            !("phase" in pending) || pending.phase !== "OLD_STOPPED" ||
+            !("targetDigest" in pending)
+          ) return;
+          // Occupy all real Core slots after v1 retires, then release
+          // them only when the journal has selected v1 for recovery.
+          if (pending.targetDigest === candidate && held === 0) {
+            for (let i = 0; i < 12; i++) {
+              const peer = new M0ModuleHost(
+                id,
+                i + 1,
+                "pressure",
+                "",
+                () => "{}",
+                () => 0,
+              );
+              competitors.push(peer);
+              for (let n = 0; n < 128; n++) {
+                peer.scope.register(() => {
+                  released++;
+                });
+                held++;
+              }
+            }
+          } else if (pending.targetDigest === fallback && !released) {
+            await drain();
+          }
+        },
+      },
+    );
+    try {
+      const revision = () => Number(host.diagnostics().revision);
+      fallback = (await host.stage(await sign(first))).packageSha256;
+      assertEquals(
+        (await host.install("install", revision(), fallback)).status,
+        "succeeded",
+        "install signed v1",
+      );
+      assertEquals(
+        (await host.enable("enable", revision())).status,
+        "succeeded",
+        "enable signed v1",
+      );
+      const old = await liveMenu(first.version);
+      const owner = enabled[0]!;
+      assert(owner && enabled.length === 1, "one live v1 owner");
+      candidate = (await host.stage(await sign(second))).packageSha256;
+      const before = revision();
+      const count = hostModule.m0PayloadEvaluationsForTests();
+      const outcome = await host.update(tx, before, candidate);
+      assertEquals(held, 1536, "v2 encountered the full Core budget");
+      assertEquals(
+        released,
+        held,
+        "all competing scopes returned before fallback",
+      );
+      assertEquals(
+        outcome.status,
+        "failed_restored",
+        "no stranded v2 lease blocks v1 recovery",
+      );
+      await exited(old);
+      const restored = await liveMenu(first.version);
+      const record = await readJournal(id, featureId);
+      assert(
+        restored.childID !== old.childID &&
+          record.lifecycle.selectedDigest === fallback &&
+          record.lifecycle.pending === null &&
+          record.lifecycle.attempt === null &&
+          record.highWater?.packageSha256 === candidate &&
+          !host.diagnostics().blocked,
+        "v1 recovers in a fresh child while retaining the signed high-water mark",
+      );
+      assertEquals(
+        hostModule.m0PayloadEvaluationsForTests(),
+        count + 1,
+        "only the fallback evaluated",
+      );
+      assertEquals(removed.length, 1, "only the former v1 delivery removed");
+      assertEquals(enabled.length, 2, "only v1 and its replacement enabled");
+      assert(
+        removed[0] === owner && enabled[1]!.generation > owner.generation &&
+          registry.diagnosticsForTests.enabled && !connection.invoke(owner),
+        "the retired owner cannot invoke the replacement",
+      );
+      const path = journalFile(id, featureId).path;
+      const bytes = await IOUtils.read(path);
+      assert(
+        JSON.stringify(await host.update(tx, before, candidate)) ===
+            JSON.stringify(outcome) &&
+          bytesEqual(bytes, await IOUtils.read(path)) &&
+          (await liveMenu(first.version)).proc === restored.proc,
+        "retry returns the same receipt without a write or a new child",
+      );
+      assertEquals(
+        (await host.update("retry-with-capacity", revision(), candidate))
+          .status,
+        "succeeded",
+        "a fresh update can use the returned capacity",
+      );
+      await exited(restored);
+      await liveMenu(second.version);
+      assertEquals(enabled.length, 3, "v2 delivered exactly once");
+      assertEquals(removed.length, 2, "restored delivery removed exactly once");
+    } finally {
+      await host.close();
+    }
+  } finally {
+    await drain();
+    if (saved === undefined) prefs.clearUserPref(pref);
+    else prefs.setBoolPref(pref, saved);
+    connection.dispose();
+    await removeTestRoots(id);
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("M3cSignedIsolatedMenu.test.mts", [{
     name:
@@ -768,5 +928,9 @@ export async function runAllTests(): Promise<void> {
     name:
       "an uncertain rollback retires v2 before close and restores v2 on reopen",
     fn: () => testRevokeDuringReplacement("rollback"),
+  }, {
+    name:
+      "a full Core resource budget cannot strand an unowned signed menu generation",
+    fn: testMenuResourceLimit,
   }]);
 }
