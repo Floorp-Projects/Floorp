@@ -265,6 +265,89 @@ const exercise = `
     }
   }
   verifySettings("after tab operations");
+  if (boot === "failed-registration") {
+    // Fail deliberately after the real window has installed both native
+    // patches, but before SessionStore registration can complete.
+    let child,probe,desc,hook,originals,failed=0,installed=false;
+    const snapshot=w=>{
+      const gb=w.gBrowser, tp=gb?.tabpanels;
+      if(!tp)return;
+      const prototype=w.customElements.get("tab-split-view-wrapper")?.prototype;
+      return {gb,tp,prototype,show:gb.showSplitViewPanels,own:Object.hasOwn(gb,"showSplitViewPanels"),
+        panels:Object.getOwnPropertyDescriptor(tp,"splitViewPanels")?.set,
+        set:tp.setSplitViewActive,remove:tp.removeTabsFromSplitview,reverse:prototype?.reverseTabs};
+    };
+    const intercept=doc=>{
+      if(child || doc.documentURI!=="chrome://browser/content/browser.xhtml")return;
+      child=doc.defaultView;
+      const add=child.addEventListener;
+      desc=Object.getOwnPropertyDescriptor(child,"addEventListener");
+      hook=function(type,...args){
+        // Call sites inside the window can use the global function unbound.
+        const receiver=this instanceof child.EventTarget?this:child;
+        const result=Reflect.apply(add,receiver,[type,...args]);
+        if(receiver!==child || failed)return result;
+        if(!initialized(child)){
+          const before=snapshot(child);
+          if(before?.show && before?.reverse)originals=before;
+        }else if(type==="SSWindowStateReady"){
+          const active=snapshot(child);
+          if(active?.panels && active.own){
+            installed=!!originals && active.gb===originals.gb && active.tp===originals.tp &&
+              active.prototype===originals.prototype && active.set!==originals.set &&
+              active.show!==originals.show && active.reverse!==originals.reverse;
+            failed++;
+            if(desc)Object.defineProperty(child,"addEventListener",desc);
+            else delete child.addEventListener;
+            throw new Error("injected Split View listener registration failure");
+          }
+        }
+        return result;
+      };
+      Object.defineProperty(child,"addEventListener",{value:hook,configurable:true,writable:true});
+    };
+    Services.obs.addObserver(intercept,"document-element-inserted");
+    try{
+      probe=first.OpenBrowserWindow();
+      await until(()=>probe===child && ready(probe) && failed &&
+        probe.document.getElementById("floorp-feature-recovery"),"new ordinary window with interrupted registration");
+      check(installed && failed===1,"observed the native panel and wrapper replacements before the fault");
+      const current=snapshot(probe);
+      check(current.gb===originals.gb && current.tp===originals.tp && current.prototype===originals.prototype,
+        "the failed window still uses the same native controls");
+      check(!initialized(probe),"failed manager removed its stylesheet");
+      check(current.panels===originals.panels && current.set===originals.set && current.remove===originals.remove,
+        "failed manager removed panel overrides");
+      check(current.show===originals.show && current.own===originals.own && current.reverse===originals.reverse,
+        "failed manager restored the exact show and reverse methods");
+      const gb=probe.gBrowser, initial=gb.selectedTab;
+      const extra=gb.addTab("about:blank",{inBackground:true,triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});
+      gb.selectedTab=extra;
+      check(gb.selectedTab===extra && !extra.hidden,"ordinary tab selection after interrupted split startup");
+      const wrapper=gb.addTabSplitView([initial,extra],{insertBefore:initial});
+      check(wrapper && gb.activeSplitView===wrapper && wrapper.tabs.length===2 &&
+        [initial,extra].every(t=>t.isConnected && !t.hidden && !ss.getCustomTabValue(t,groupKey) &&
+          !ss.getCustomTabValue(t,paneKey)), "native split works without the failed manager");
+      wrapper.unsplitTabs();
+      // Gecko removes the wrapper in its child-list MutationObserver.
+      await until(()=>!wrapper.isConnected && !gb.splitViews.includes(wrapper),"native wrapper removed");
+      check(!gb.activeSplitView && gb.tabs.length===2 && !extra.splitview && !initial.splitview &&
+        initial.isConnected && extra.isConnected && gb.tabs.includes(initial) && gb.tabs.includes(extra),
+        "native unsplit keeps both tabs");
+      for(const verify of verifyNormal)verify("after peer failure");
+      verifySettings("after peer failure");
+    }finally{
+      Services.obs.removeObserver(intercept,"document-element-inserted");
+      if(child && !child.closed && child.addEventListener===hook){
+        if(desc)Object.defineProperty(child,"addEventListener",desc);
+        else delete child.addEventListener;
+      }
+      if(probe && !probe.closed)probe.close();
+      await until(()=>windows().length===2 && (!probe || probe.closed),"failed manager window closed");
+    }
+    verifySettings("after failed window closes");
+  }
+
   if (boot === "private") {
     const marker = "private-split-" + nonce;
     const changes = new Set();
@@ -429,6 +512,7 @@ if (import.meta.main) {
     "disabled",
     "legacy",
     "restore",
+    "failed-registration",
     "incompatible",
     "duplicate",
     "private",

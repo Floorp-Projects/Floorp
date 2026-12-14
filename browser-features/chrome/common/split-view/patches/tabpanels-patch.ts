@@ -84,6 +84,11 @@ export function patchTabpanels(
   let patchedSplitViewPanels = false;
   let patchedIsSplitViewActive = false;
   let patchedRemoveTabsFromSplitview = false;
+  const originalShow = Object.getOwnPropertyDescriptor(
+    gBrowser,
+    "showSplitViewPanels",
+  );
+  let installedShow: typeof gBrowser.showSplitViewPanels | undefined;
   let origShowSplitViewPanels: ((tabs: SplitViewTab[]) => void) | null = null;
 
   // --- Patch splitViewPanels setter ---
@@ -176,7 +181,9 @@ export function patchTabpanels(
         // Re-entrancy guard
         if (state.inSplitViewPanelsSet) {
           logger.warn(
-            `[patch:splitViewPanels.set] skipped (re-entrant); incoming=[${newPanels.join(", ")}]`,
+            `[patch:splitViewPanels.set] skipped (re-entrant); incoming=[${
+              newPanels.join(", ")
+            }]`,
           );
           return;
         }
@@ -442,7 +449,9 @@ export function patchTabpanels(
       if (state.inShowSplitViewPanels) {
         logger.warn(
           `[patch:showSplitViewPanels] skipped (re-entrant); argTabs=${tabs.length} ` +
-            `linkedPanels=[${tabs.map((t) => t?.linkedPanel ?? "?").join(", ")}]`,
+            `linkedPanels=[${
+              tabs.map((t) => t?.linkedPanel ?? "?").join(", ")
+            }]`,
         );
         return;
       }
@@ -536,6 +545,7 @@ export function patchTabpanels(
         state.inShowSplitViewPanels = false;
       }
     };
+    installedShow = gBrowser.showSplitViewPanels;
     logger.debug("[patch] showSplitViewPanels patched");
   } else {
     logger.warn("[patch] showSplitViewPanels not found on gBrowser");
@@ -545,11 +555,6 @@ export function patchTabpanels(
 
   return {
     unpatch() {
-      const gBrowser = getGBrowser();
-      if (!gBrowser?.tabpanels) return;
-
-      const tabpanels = gBrowser.tabpanels;
-
       if (patchedSplitViewPanels) {
         delete (tabpanels as unknown as Record<string, unknown>)
           .splitViewPanels;
@@ -563,8 +568,12 @@ export function patchTabpanels(
         delete (tabpanels as unknown as Record<string, unknown>)
           .removeTabsFromSplitview;
       }
-      if (origShowSplitViewPanels) {
-        gBrowser.showSplitViewPanels = origShowSplitViewPanels;
+      // Preserve the prototype method and its receiver instead of leaving
+      // a bound copy shadowing subsequent Gecko updates on the instance.
+      if (installedShow && gBrowser.showSplitViewPanels === installedShow) {
+        if (originalShow) {
+          Object.defineProperty(gBrowser, "showSplitViewPanels", originalShow);
+        } else Reflect.deleteProperty(gBrowser, "showSplitViewPanels");
       }
 
       tabpanels.removeAttribute("data-floorp-split");

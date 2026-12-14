@@ -10,12 +10,12 @@ import {
   updateHandles,
 } from "./components/split-view-splitters.js";
 import {
-  initLayoutPicker,
   destroyLayoutPicker,
+  initLayoutPicker,
 } from "./components/split-view-layout-picker.js";
 import {
-  initToolbarButtonEnhancement,
   destroyToolbarButtonEnhancement,
+  initToolbarButtonEnhancement,
 } from "./components/split-view-toolbar-button.js";
 import splitViewStyles from "./styles/split-view.css?inline";
 import { createPatchState } from "./patches/patch-state.js";
@@ -30,11 +30,11 @@ import {
   initPaneDrag,
   updatePaneDragGrips,
 } from "./components/split-view-pane-drag.js";
-import { initTabDrop, destroyTabDrop } from "./components/split-view-tab-drop.js";
 import {
-  applyLayout,
-  applyLayoutAttribute,
-} from "./layout.js";
+  destroyTabDrop,
+  initTabDrop,
+} from "./components/split-view-tab-drop.js";
+import { applyLayout, applyLayoutAttribute } from "./layout.js";
 import type { SplitViewLayout } from "./data/types.js";
 
 /**
@@ -43,9 +43,6 @@ import type { SplitViewLayout } from "./data/types.js";
  */
 export class SplitViewManager {
   private styleElement: HTMLStyleElement | null = null;
-  private patchState = createPatchState();
-  private tabpanelsPatch: { unpatch(): void } | null = null;
-  private wrapperPatch: { unpatch(): void } | null = null;
   private logger: ConsoleInstance;
 
   constructor(logger: ConsoleInstance) {
@@ -53,58 +50,97 @@ export class SplitViewManager {
   }
 
   init(): void {
-    this.logger.debug("Initializing SplitViewManager");
+    const logger = this.logger;
+    const releases: Array<() => void> = [];
+    let starting = true;
+    let retired = false;
+    const stop = () => {
+      retired = true;
+      // Unload can run while a native registration is still on the stack.
+      // Wait for that call to finish before disposing its result.
+      if (starting) return;
+      let failed = false;
+      for (const release of releases.splice(0).reverse()) {
+        try {
+          release();
+        } catch {
+          failed = true;
+        }
+      }
+      if (failed) {
+        logger.warn("[split-view] Could not release every registration");
+      }
+    };
 
-    this.injectStyles();
+    onCleanup(stop);
+    try {
+      logger.debug("Initializing SplitViewManager");
+      releases.push(() => this.removeStyles());
+      this.injectStyles();
+      if (retired) return;
 
-    this.tabpanelsPatch = patchTabpanels(
-      this.logger,
-      this.patchState,
-      (panelIds: string[], layout: SplitViewLayout) => {
-        applyLayoutAttribute(this.logger, layout, panelIds.length);
-        updateHandles(panelIds, layout);
-        updatePaneDragGrips(this.logger, panelIds);
-      },
-    );
-
-    this.wrapperPatch = patchSplitViewWrapper(this.logger);
-
-    initContextMenu(this.logger);
-    initLayoutPicker();
-    initToolbarButtonEnhancement();
-    initSplitViewEvents(this.logger);
-    initActivePaneTracker(this.logger);
-    initSessionRestore(this.logger);
-    initPaneDrag(this.logger);
-    initTabDrop(this.logger);
-
-    // React to layout config changes
-    createEffect(() => {
-      const config = splitViewConfig();
-      this.logger.debug(
-        `[effect] layout config changed: ${config.layout}, maxPanes=${config.maxPanes}`,
+      releases.push(clearSplitHandles);
+      const panels = patchTabpanels(
+        logger,
+        createPatchState(),
+        (panelIds: string[], layout: SplitViewLayout) => {
+          if (retired) return;
+          applyLayoutAttribute(logger, layout, panelIds.length);
+          if (retired) return;
+          updateHandles(panelIds, layout);
+          if (!retired) updatePaneDragGrips(logger, panelIds);
+        },
       );
-      applyLayout(this.logger);
-    });
+      if (panels) releases.push(() => panels.unpatch());
+      if (retired) return;
+      const wrapper = patchSplitViewWrapper(logger);
+      if (wrapper) releases.push(() => wrapper.unpatch());
+      if (retired) return;
 
-    onCleanup(() => this.destroy());
-  }
+      const doc = document;
+      for (
+        const id of [
+          "floorp_openInSplitView",
+          "floorp_addPaneToSplitView",
+          "floorp_moveTabToPane",
+        ]
+      ) {
+        releases.push(() => doc.getElementById(id)?.remove());
+      }
+      // Record the inverse before the first listener can be attached.
+      // Components without a separate disposer use Solid's current owner.
+      for (
+        const [start, release] of [
+          [initContextMenu],
+          [initLayoutPicker, destroyLayoutPicker],
+          [initToolbarButtonEnhancement, destroyToolbarButtonEnhancement],
+          [initSplitViewEvents],
+          [initActivePaneTracker],
+          [initSessionRestore],
+          [initPaneDrag, destroyPaneDrag],
+          [initTabDrop, destroyTabDrop],
+        ] as const
+      ) {
+        if (retired) return;
+        if (release) releases.push(release);
+        start(logger);
+      }
+      if (retired) return;
 
-  private destroy(): void {
-    this.logger.debug("Destroying SplitViewManager");
-    this.removeStyles();
-    this.tabpanelsPatch?.unpatch();
-    this.wrapperPatch?.unpatch();
-    destroyPaneDrag();
-    destroyTabDrop();
-    clearSplitHandles();
-    destroyLayoutPicker();
-    destroyToolbarButtonEnhancement();
-
-    // Remove dynamically created context menu items
-    document?.getElementById("floorp_openInSplitView")?.remove();
-    document?.getElementById("floorp_addPaneToSplitView")?.remove();
-    document?.getElementById("floorp_moveTabToPane")?.remove();
+      createEffect(() => {
+        const config = splitViewConfig();
+        logger.debug(
+          `[effect] layout config changed: ${config.layout}, maxPanes=${config.maxPanes}`,
+        );
+        if (!retired) applyLayout(logger);
+      });
+    } catch (error) {
+      retired = true;
+      throw error;
+    } finally {
+      starting = false;
+      if (retired) stop();
+    }
   }
 
   // ===== Style injection =====
