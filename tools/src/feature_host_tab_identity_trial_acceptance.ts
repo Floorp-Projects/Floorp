@@ -233,6 +233,52 @@ const exercise = `
     check(raw(tabs(a)[0])===original[0] && raw(tabs(a)[1])===original[1] &&
       raw(b.gBrowser.selectedTab)===secondID && all().every(t=>absent(t,qa)),
       "other tabs and the peer window keep their identities");
+    // Close a whole window containing the rekeyed duplicate. Retain the
+    // client on the surviving side without issuing a cooperative abort.
+    const beforeWindow = snapshot();
+    const prior = b;
+    const owner = new a.AbortController();
+    const retired = await admitWorkspaceTabs(prior,owner.signal);
+    const old = retired.observe();
+    const windowsBefore = ss.getClosedWindowCount();
+    const refuses = fn => {
+      try { fn(); } catch(error) { return error.message==="RETIRED"; }
+      return false;
+    };
+    try {
+      check(retired.current && old.tabs.length===3 &&
+        old.tabs.every(row=>row.persistentId===null), "old admission bound to the duplicate's window");
+      prior.close();
+      await until(()=>prior.closed && windows().length===1 &&
+        ss.getClosedWindowCount()===windowsBefore+1,"native closed window available");
+      check(!owner.signal.aborted && !retired.current && refuses(()=>retired.observe()) &&
+        refuses(()=>retired.changes(old.cursor)), "closing a whole window retires its unattended client");
+      const witness = add(a,"during-close");
+      await flushed(a,[witness]);
+      await until(()=>valid(witness),"Core still identifies tabs while peer is closed");
+      check(raw(witness)!==copyID && raw(witness)!==secondID && raw(undo)===sourceID &&
+        identities(tabs(a)), "closed peer and live source retain distinct identities");
+      a.gBrowser.removeTab(witness,{animate:false,skipSessionStore:true});
+      b = ss.undoCloseWindow(0);
+      await until(()=>ready(b) && rank(b)==="b" && windows().length===2 &&
+        tabs(b).length===3 && tabs(b).every(valid),"native whole window undo");
+      await flushed(b,tabs(b));
+      check(b!==prior && ss.getClosedWindowCount()===windowsBefore &&
+        snapshot()===beforeWindow && identities(all()) &&
+        raw(tabs(b).find(t=>label(t)==="copy"))===copyID,
+        "whole-window undo preserves source, duplicate, histories, selection and order");
+      const replacement = await admitWorkspaceTabs(b,owner.signal);
+      const fresh = replacement.observe();
+      check(replacement.current && fresh.cursor!==old.cursor && fresh.tabs.length===old.tabs.length &&
+        fresh.tabs.every(row=>row.persistentId===null && old.tabs.every(x=>x.ref!==row.ref)),
+        "reopened window has fresh references without exposing persistent IDs");
+      check(!retired.current && refuses(()=>retired.apply(old.cursor,[old.tabs[0].ref])) &&
+        replacement.current && replacement.changes(fresh.cursor).length===0 &&
+        snapshot()===beforeWindow && tabs(b).every(t=>!t.hidden),
+        "closed window cannot change the reopened session");
+    } finally {
+      owner.abort();
+    }
     save();
   } else {
     check(b && !PrivateBrowsingUtils.isWindowPrivate(b) &&
