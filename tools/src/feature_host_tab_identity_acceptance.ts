@@ -394,6 +394,46 @@ const until = async (predicate, label) => {
         rejectHide(home,returned,awayRow.ref,"DENIED","destination handle in the original window");
       } finally { moves.abort(); }
 
+      // UV-04/05. These record changes do not require a TabMove, a
+      // selection change, or a Busy/Ready pair. An empty delta would
+      // let the consumer keep using an obsolete workspace snapshot.
+      const silent = new a.AbortController();
+      try {
+        const home = await enter(a,"qa-visibility-a",silent);
+        const before = JSON.stringify(snapshot()), id = raw(target);
+        const failure = run => { try { run(); } catch (e) { return e.message; } };
+        for (const field of ["workspace","hiddenBy","identity"]) {
+          const peer = other.observe(), view = home.observe();
+          const row = view.tabs[tabs(a).indexOf(target)];
+          check(row.mutable && row.membership===nonce && row.persistentId &&
+            !target.hidden && !target.selected && !home.changes(view.cursor).length,
+            field+" starts from an unchanged ordinary observation");
+          try {
+            if (field==="workspace") target.setAttribute("floorpWorkspaceId",uuid());
+            if (field==="hiddenBy") ss.setCustomTabValue(target,"hiddenBy",nonce);
+            if (field==="identity") ss.setCustomTabValue(target,key,"v1:"+uuid().slice(1,-1).toLowerCase());
+            check(failure(()=>home.changes(view.cursor))==="RESYNC_REQUIRED",
+              field+" rejects a false empty delta");
+          } finally {
+            if (field==="workspace") target.setAttribute("floorpWorkspaceId",nonce);
+            if (field==="hiddenBy") ss.deleteCustomTabValue(target,"hiddenBy");
+            if (field==="identity") {
+              ss.setCustomTabValue(target,key,id);
+              reconcile(normal);
+            }
+          }
+          check(failure(()=>home.changes(view.cursor))==="RESYNC_REQUIRED" &&
+            failure(()=>home.apply(view.cursor,[row.ref]))==="RESYNC_REQUIRED" && !target.hidden,
+            field+" reversal does not restore old authority");
+          const fresh = home.observe();
+          check(fresh.cursor!==view.cursor && !home.changes(fresh.cursor).length &&
+            other.current && !other.changes(peer.cursor).length &&
+            lookup(target)===row.persistentId && JSON.stringify(snapshot())===before &&
+            all().every(t=>recorded(t)===samePage),
+            field+" refresh keeps histories, IDs, selection and peer cursor");
+        }
+      } finally { silent.abort(); }
+
       const recovery = (win=a) => {
         const menu = win.document.getElementById("floorp-feature-recovery");
         menu.querySelector("menupopup").dispatchEvent(new win.Event("popupshowing",{bubbles:true}));

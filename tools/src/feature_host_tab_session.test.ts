@@ -725,6 +725,179 @@ Deno.test("membership, window and generation fence all visibility writes and cle
   assert(t.tabs[1].hidden, "never reveal a new extension owner's tab");
 });
 
+Deno.test("an empty queue cannot conceal a silent change to the observed tab", async (t) => {
+  for (
+    const field of [
+      "membership",
+      "identity",
+      "ownership",
+      "selection",
+      "visibility",
+      "replacement",
+      "order",
+      "pane",
+      "sharing",
+      "missing",
+    ]
+  ) {
+    await t.step(field, async () => {
+      const f = fixture();
+      f.complete();
+      const [first, tab] = f.tabs;
+      const membership = tab.membership;
+      const id = crypto.randomUUID();
+      let token = id;
+      const session = await f.open(
+        1,
+        10000,
+        undefined,
+        (candidate) => candidate === tab ? token : null,
+      );
+      try {
+        const view = session.observe();
+        assertEquals(session.changes(view.cursor), []);
+        switch (field) {
+          case "membership":
+            tab.membership = crypto.randomUUID();
+            break;
+          case "identity":
+            token = crypto.randomUUID();
+            break;
+          case "ownership":
+            tab.extension = "other";
+            break;
+          case "selection":
+            f.win.gBrowser.selectedTab = tab;
+            break;
+          case "visibility":
+            tab.hidden = true;
+            break;
+          case "replacement":
+            f.tabs[0] = f.makeTab(first.membership);
+            break;
+          case "order":
+            f.tabs.reverse();
+            break;
+          case "pane":
+            Object.assign(tab, { splitview: {} });
+            break;
+          case "sharing":
+            tab.linkedBrowser._sharingState.webRTC.sharing = true;
+            break;
+          case "missing":
+            f.tabs.pop();
+            break;
+        }
+        assertThrows(
+          () => session.changes(view.cursor),
+          Error,
+          "RESYNC_REQUIRED",
+        );
+        Object.assign(tab, {
+          membership,
+          extension: "",
+          hidden: false,
+          splitview: undefined,
+        });
+        f.win.gBrowser.selectedTab = first;
+        tab.linkedBrowser._sharingState.webRTC.sharing = false;
+        token = id;
+        f.tabs.splice(0, f.tabs.length, first, tab);
+        assertThrows(
+          () => session.changes(view.cursor),
+          Error,
+          "RESYNC_REQUIRED",
+        );
+        assertThrows(
+          () => session.apply(view.cursor, [view.tabs[1].ref]),
+          Error,
+          "RESYNC_REQUIRED",
+        );
+        assert(session.current && !tab.hidden);
+        const fresh = session.observe();
+        assertEquals(session.changes(fresh.cursor), []);
+        session.apply(fresh.cursor, [fresh.tabs[1].ref]);
+        assert(tab.hidden);
+        assertEquals(
+          session.changes(fresh.cursor).map((r: { event: string }) => r.event),
+          ["TabHide"],
+        );
+      } finally {
+        session.close();
+      }
+      assert(!tab.hidden);
+    });
+  }
+});
+
+Deno.test("checking for an empty queue cannot certify an interrupted read", async (t) => {
+  for (
+    const fault of [
+      "retire",
+      "restore",
+      "read",
+      "busy",
+      "replacement",
+      "notification",
+    ]
+  ) {
+    await t.step(fault, async () => {
+      const f = fixture();
+      f.complete();
+      const session = await f.open();
+      try {
+        const view = session.observe();
+        const store = f.win.SessionStore;
+        const read = store.getCustomTabValue;
+        let called = false;
+        store.getCustomTabValue = (tab) => {
+          if (!called && tab === f.tabs[1]) {
+            called = true;
+            if (fault === "retire") session.close();
+            if (fault === "restore") {
+              f.win.dispatchEvent(new Event("SSWindowStateBusy"));
+              f.win.dispatchEvent(new Event("SSWindowStateReady"));
+            }
+            if (fault === "read") throw new Error("SessionStore unavailable");
+            if (fault === "busy") {
+              assertThrows(() => session.changes(view.cursor), Error, "BUSY");
+              assertThrows(() => session.observe(), Error, "BUSY");
+              assertThrows(
+                () => session.apply(view.cursor, [view.tabs[1].ref]),
+                Error,
+                "BUSY",
+              );
+              assert(!tab.hidden);
+            }
+            if (fault === "replacement") {
+              f.tabs[0].membership = crypto.randomUUID();
+            }
+            if (fault === "notification") f.emit("TabMove", tab);
+          }
+          return read(tab);
+        };
+        if (fault === "busy") assertEquals(session.changes(view.cursor), []);
+        else if (fault === "notification") {
+          assertEquals(session.changes(view.cursor)[0].event, "TabMove");
+        } else {
+          assertThrows(
+            () => session.changes(view.cursor),
+            Error,
+            fault === "retire" ? "RETIRED" : "RESYNC_REQUIRED",
+          );
+        }
+        assert(called);
+        if (fault !== "retire") {
+          const fresh = session.observe();
+          assertEquals(session.changes(fresh.cursor), []);
+        }
+      } finally {
+        session.close();
+      }
+    });
+  }
+});
+
 Deno.test("expired, overflowing or retired observations require resync", async () => {
   const t = fixture();
   t.complete();

@@ -647,6 +647,42 @@ export async function openTabSession(
     }
   }
 
+  function snapshotMatches(ordered: Tab[]) {
+    if (
+      ordered.length !== snapshot.length ||
+      ordered.some((tab, i) => refs.get(tab) !== snapshot[i].ref)
+    ) return false;
+    ensureCurrent();
+    if (admission.lookup && ordered.some((tab, i) => !sameIdentity(tab, i))) {
+      return false;
+    }
+    ensureCurrent();
+    // A later identity or ownership read can change an earlier tab without
+    // an event. Finish all SessionStore reads before the final DOM check.
+    const ownershipChanged = ordered.some((tab, i) =>
+      lost || retired ||
+      snapshot[i].mutable !== canChange(tab, snapshot[i].persistentId) ||
+      !currentRecord(tab, snapshot[i])
+    );
+    ensureCurrent();
+    const current = browser.tabs;
+    const selected = browser.selectedTab;
+    return !(
+      ownershipChanged || current.length !== ordered.length ||
+      !ordered.includes(selected) ||
+      ordered.some((tab, i) => {
+        const row = snapshot[i];
+        const raw = tab.getAttribute("floorpWorkspaceId");
+        return current[i] !== tab || !tab.isConnected ||
+          tab.ownerDocument !== doc || row.selected !== (tab === selected) ||
+          row.hidden !== !!tab.hidden ||
+          (tab.splitview ?? undefined) !== observedSplits.get(tab) ||
+          row.unassigned !== (raw === null) ||
+          row.membership !== workspaceMembership(raw);
+      })
+    );
+  }
+
   function readSnapshot() {
     ensureCurrent();
     if (applying || browser.tabs.length > MAX_TABS) throw new Error("BUSY");
@@ -662,40 +698,11 @@ export async function openTabSession(
       if (tab.splitview) observedSplits.set(tab, tab.splitview);
     }
     snapshot = ordered.map(describe);
-    ensureCurrent();
-    if (admission.lookup && ordered.some((tab, i) => !sameIdentity(tab, i))) {
+    if (!snapshotMatches(ordered) || lost || baseline !== revision) {
       lost = true;
       throw new Error("RESYNC_REQUIRED");
     }
-    ensureCurrent();
-    // A later identity or ownership read can change an earlier tab without
-    // an event. Finish all SessionStore reads before the final DOM check.
-    const ownershipChanged = ordered.some((tab, i) =>
-      lost || retired ||
-      snapshot[i].mutable !== canChange(tab, snapshot[i].persistentId) ||
-      !currentRecord(tab, snapshot[i])
-    );
-    ensureCurrent();
-    const current = browser.tabs;
-    const selected = browser.selectedTab;
-    selectedRef = refs.get(selected);
-    if (
-      ownershipChanged || current.length !== ordered.length ||
-      !ordered.includes(selected) ||
-      ordered.some((tab, i) => {
-        const row = snapshot[i];
-        const raw = tab.getAttribute("floorpWorkspaceId");
-        return current[i] !== tab || !tab.isConnected ||
-          tab.ownerDocument !== doc || row.selected !== (tab === selected) ||
-          row.hidden !== !!tab.hidden ||
-          (tab.splitview ?? undefined) !== observedSplits.get(tab) ||
-          row.unassigned !== (raw === null) ||
-          row.membership !== workspaceMembership(raw);
-      }) || lost || baseline !== revision
-    ) {
-      lost = true;
-      throw new Error("RESYNC_REQUIRED");
-    }
+    selectedRef = snapshot.find((row) => row.selected)?.ref;
     return {
       epoch,
       cursor,
@@ -719,7 +726,7 @@ export async function openTabSession(
     const tab = browser.tabs[index] as Tab;
     const split = observedSplits.get(tab);
     if (
-      applying || owner.featureId !== "workspaces" ||
+      applying || observing || owner.featureId !== "workspaces" ||
       !Number.isSafeInteger(index) ||
       !row?.membership || row.ref !== ref || refs.get(tab) !== ref ||
       !split || !browser.floorpShowSplitPane
@@ -784,7 +791,7 @@ export async function openTabSession(
     show: readonly string[] = [],
   ) {
     verifyCursor(value);
-    if (applying) throw new Error("BUSY");
+    if (applying || observing) throw new Error("BUSY");
     if (baseline !== revision || snapshot.length !== browser.tabs.length) {
       throw new Error("STALE");
     }
@@ -1055,12 +1062,34 @@ export async function openTabSession(
       return !!movable(value, index, ref);
     },
     changes(value: string) {
+      if (observing) throw new Error("BUSY");
       verifyCursor(value);
       // Native tab events do not describe workspace annotation changes.
       // An empty delta could silently retain the old membership.
       if (moved.size) {
         lost = true;
         throw new Error("RESYNC_REQUIRED");
+      }
+      // Native events are invalidations, not complete row deltas. Before
+      // returning no events, prove that the same snapshot is still usable.
+      // SessionStore can change an ID, hiddenBy or membership silently.
+      // A reentrant read inside hideTab/showTab still sees the last
+      // committed queue until the expected notification. The caller
+      // retires the session if the native operation never delivers it.
+      if (!changes.length && !expected) {
+        observing = true;
+        try {
+          if (
+            browser.tabs.length !== snapshot.length ||
+            !snapshotMatches(Array.from(browser.tabs as Tab[]))
+          ) lost = true;
+        } catch {
+          // Never certify an unreadable record, even after a later repair.
+          lost = true;
+        } finally {
+          observing = false;
+        }
+        verifyCursor(value);
       }
       return changes.map(({ event, revision, origin }) => ({
         event,
