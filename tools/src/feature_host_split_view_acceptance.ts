@@ -258,6 +258,43 @@ const exercise = `
       check(!other.tabpanels.hasAttribute("split-view-layout") &&
         gb.tabpanels.getAttribute("split-view-layout") === "vertical",
         "private layout is confined to its originating window");
+
+      const more = [2,3].map(i => gb.addTab(url(marker + i), {
+        inBackground:true, triggeringPrincipal:principal
+      }));
+      gb.selectedTab = more[0];
+      const temporary = gb.addTabSplitView(more, {insertBefore:more[0]});
+      await until(() => temporary && gb.activeSplitView === temporary &&
+        gb.splitViews.includes(split) && gb.splitViews.includes(temporary) &&
+        gb.tabpanels.getAttribute("split-view-layout") === "vertical",
+        "another split inherits the private window default");
+      popup.dispatchEvent(new pb.Event("popupshowing", {bubbles:true}));
+      const horizontal = popup.querySelector('[data-floorp-context-menu-key="floorp.split-view.layout.horizontal"]');
+      check(horizontal && !horizontal.disabled && horizontal.getAttribute("checked") !== "true",
+        "the second split can change its own layout");
+      horizontal.doCommand();
+      await until(() => !gb.tabpanels.hasAttribute("split-view-layout"),
+        "the private window default is now horizontal");
+      gb.selectedTab = tabs[0];
+      await until(() => gb.activeSplitView === split &&
+        gb.tabpanels.getAttribute("split-view-layout") === "vertical",
+        "the suspended first split kept its layout");
+      gb.selectedTab = more[1];
+      await until(() => gb.activeSplitView === temporary &&
+        !gb.tabpanels.hasAttribute("split-view-layout"),
+        "the second split stayed horizontal");
+      temporary.unsplitTabs();
+      await until(() => !gb.splitViews.includes(temporary) && more.every(t => !t.splitview),
+        "only the second wrapper was released");
+      gb.selectedTab = tabs[1];
+      await until(() => gb.activeSplitView === split &&
+        gb.tabpanels.getAttribute("split-view-layout") === "vertical",
+        "removing a neighbouring split preserved the first layout");
+      check([...tabs,...more].every((t,i) => !t.hidden &&
+        t.linkedBrowser.currentURI.spec === url(marker + i) &&
+        !ss.getCustomTabValue(t, groupKey) && !ss.getCustomTabValue(t, paneKey) &&
+        !t.hasAttribute("floorpSplitViewGroupId") && !t.hasAttribute("floorpSplitViewPaneIndex")),
+        "all four private tabs stay usable and unannotated");
     } finally {
       try {
         if (secondPrivate && !secondPrivate.closed) secondPrivate.close();
