@@ -4,6 +4,7 @@
 // deno run -A tools/src/feature_host_signed_republish_acceptance.ts
 // UV-08. Add --update-phases for the signed pre-commit interruption matrix.
 // UV-13/15. Add --uncertain-disable to interrupt a signed disable after replacement.
+// UV-18. Add --stalled-close to close while a signed PREPARED disable is held.
 import { assert, assertEquals } from "@std/assert";
 import { encodeBase64Url } from "@std/encoding";
 import { join } from "@std/path";
@@ -71,8 +72,8 @@ export async function signedFindbarPackages() {
   return { policy, v1: await sign("v1", 1), v2: await sign("v2", 2) };
 }
 
-// The durable-write hook returns evidence to the external driver and stays
-// suspended until SIGKILL. A reopen receives metadata but no package bytes.
+// Interruption hooks stay suspended until SIGKILL. The close test releases
+// its disable hook only after checking the child. Reopens receive no bytes.
 const exercise = String.raw`
 const { boot, boundary, nonce, launchId, profile, pid, buildID2, policy, v1, v2, bytes, original } = arguments[0];
 const finish = arguments[arguments.length - 1];
@@ -108,12 +109,16 @@ function check(ok, label) {
     "packaged catalog matches both signed sources");
   const commit = boot === "commit", interrupt = boot === "interrupt";
   const update = boot === "update", fallback = boot === "fallback";
+  const stallClose = boot === "stalled-close";
+  const entered = stallClose && Promise.withResolvers();
+  const gate = stallClose && Promise.withResolvers();
   const live = () => ChromeUtils.getAllDOMProcesses().filter(p =>
     p.canSend && /^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/.test(p.remoteType));
   async function exited(old) {
     const until = Date.now() + 8000;
     while (live().some(p => p.childID === old.childID) ||
-      (await ChromeUtils.requestProcInfo()).children.some(p => p.childID === old.childID || p.pid === old.pid)) {
+      (await ChromeUtils.requestProcInfo()).children.some(p => p.childID === old.childID || p.pid === old.pid) ||
+      (stallClose && await IOUtils.exists("/proc/"+old.pid))) {
       if (Date.now() >= until) throw new Error("retired signed child still present");
       await new Promise(resolve => setTimeout(resolve, 25));
     }
@@ -147,6 +152,11 @@ function check(ok, label) {
     isolatedWindowPolicyForTests: true,
     async afterDurableWriteForTests(snapshot) {
       writes++;
+      if (stallClose && snapshot.pending?.txId === "disable" && snapshot.pending.phase === "PREPARED") {
+        entered.resolve(snapshot);
+        await gate.promise;
+        return;
+      }
       if (boundary) {
         const pending = snapshot.pending;
         const phase = fallback ? "CANDIDATE_READY" : boundary;
@@ -248,7 +258,7 @@ function check(ok, label) {
     state.rollback?.packageSha256 === v1.packageSha256 && outcome.txId === txId &&
     outcome.selectedVersion === v2.packageSha256, "committed signed v2 retained with v1 rollback");
   let published;
-  if (boot === "publish" || boot === "disable-fault") {
+  if (boot === "publish" || boot === "disable-fault" || stallClose) {
     const before = await IOUtils.readUTF8(file);
     published = JSON.parse(before).lifecycle;
     check(!state.blocked && state.desiredEnabled && outcome.status === "succeeded" &&
@@ -262,7 +272,49 @@ function check(ok, label) {
       writes === beforeWrites && before === await IOUtils.readUTF8(file) &&
       same.childID === liveV2.childID && same.pid === liveV2.pid && evaluations() === 1 &&
       observed(null,"browser-default"), "original transaction replay reuses child without side effects");
-    if (boot === "disable-fault") {
+    if (stallClose) {
+      let stopSettled = false, closeSettled = false;
+      const stopping = host.disable("disable",revision()).then(
+        () => null, error => error.code
+      ).finally(() => stopSettled = true);
+      try {
+        const prepared = await Promise.race([entered.promise, stopping]);
+        const saved = await IOUtils.readUTF8(file);
+        check(prepared?.pending?.op === "disable" && !prepared.desiredEnabled &&
+          prepared.stateRevision === published.stateRevision + 1 &&
+          JSON.stringify(JSON.parse(saved).lifecycle) === JSON.stringify(prepared) &&
+          host.queryOutcome("disable").status === "pending" && writes === beforeWrites + 1 &&
+          observed(null,"browser-default") && await IOUtils.exists("/proc/"+liveV2.pid),
+          "signed PREPARED disable is durable with v2 still published");
+        const closing = host.close();
+        closing.then(() => closeSettled = true, () => closeSettled = true);
+        check(host.close() === closing &&
+          await host.update(txId,expectedRevision,v2.packageSha256).then(() => false, () => true),
+          "close shares the drain and rejects even an exact replay");
+        await exited(liveV2);
+        check(!live().length && observed(null,"browser-default",null) && !host.windowIdsForTests().length,
+          "close retires the signed v2 PID and placement before the held disable drains");
+        let reopenError;
+        try {
+          await signed.reopenSignedFeatureHostForTests(nonce,policy.featureId,true,
+            {trustKind:"core-system-principal",policy},{isolatedWindowPolicyForTests:true});
+        } catch (error) {
+          reopenError = error.code;
+        }
+        check(reopenError === "owner-active" && !stopSettled && !closeSettled &&
+          !host.cleanupDiagnosticsForTests().proven && host.queryOutcome("disable").status === "pending" &&
+          await IOUtils.readUTF8(file) === saved && writes === beforeWrites + 1 && evaluations() === 1,
+          "the held writer retains sole ownership without a terminal receipt");
+        gate.resolve();
+        const [reason] = await Promise.all([stopping, closing]);
+        check(reason === "host shutdown" && host.cleanupDiagnosticsForTests().proven &&
+          host.queryOutcome("disable").status === "pending" && writes === beforeWrites + 1 &&
+          await IOUtils.readUTF8(file) === saved && observed(null,"browser-default",null) && !live().length,
+          "drain completes with the original PREPARED disable for next startup");
+      } finally {
+        gate.resolve();
+      }
+    } else if (boot === "disable-fault") {
       await host.setNextWriteFaultForTests("before_replace");
       check((await host.disable("before",revision())).status === "storage_failed" &&
         before === await IOUtils.readUTF8(file) && !host.diagnostics().blocked &&
@@ -303,7 +355,11 @@ if (import.meta.main) {
   assertProcessRecoveryPlatform(Deno.build.os);
   const updatePhases = Deno.args.includes("--update-phases");
   const uncertainDisable = Deno.args.includes("--uncertain-disable");
-  assert(!(updatePhases && uncertainDisable), "choose one interruption matrix");
+  const stalledClose = Deno.args.includes("--stalled-close");
+  assert(
+    [updatePhases, uncertainDisable, stalledClose].filter(Boolean).length <= 1,
+    "choose one interruption matrix",
+  );
   const nonce = crypto.randomUUID();
   const prefix = updatePhases
     ? "feature-signed-update-phases-"
@@ -324,7 +380,9 @@ if (import.meta.main) {
     assertEquals(policy.runtimeBuildId, trace.runtimeExpectedBuildId);
     const trialInputs = await signedTrialInputs(policy, v1.bytes, v2.bytes);
     let launchId = 0;
-    const sequences = uncertainDisable
+    const sequences = stalledClose
+      ? [["commit", "stalled-close", "finish-disable", "disabled"]]
+      : uncertainDisable
       ? [["commit", "disable-fault", "finish-disable", "disabled"]]
       : updatePhases
       ? [
@@ -447,7 +505,8 @@ if (import.meta.main) {
           const state = value.snapshot;
           const digest = v2.metadata.packageSha256;
           const lastGood = v1.metadata.packageSha256;
-          const disableFault = boot === "disable-fault";
+          const disableFault = boot === "disable-fault" ||
+            boot === "stalled-close";
           const disabled = boot === "publish" || boot === "disabled" ||
             disableFault || boot === "finish-disable";
           assertEquals(state.selectedVersion, boundary ? lastGood : digest);
@@ -564,6 +623,8 @@ if (import.meta.main) {
               assertEquals(outcome.status, "succeeded");
               assertEquals(value.published.lastOutcome, outcome);
               assertEquals(state.lastOutcome, outcome);
+              assertEquals(state.pending.txId, "disable");
+              assertEquals(state.pending.phase, "PREPARED");
               assertEquals(state.pending.request.op, "disable");
               assertEquals(
                 state.pending.request.expectedRevision,
@@ -577,6 +638,17 @@ if (import.meta.main) {
               assertEquals(outcome.status, "succeeded");
               assertEquals(state.lastOutcome.txId, "disable");
               assertEquals(state.lastOutcome.status, "succeeded");
+              if (stalledClose && boot === "finish-disable") {
+                assert(previous);
+                const prepared = JSON.parse(
+                  new TextDecoder().decode(previous),
+                ).lifecycle;
+                assertEquals(
+                  state.lastOutcome.request,
+                  prepared.pending.request,
+                );
+                assertEquals(state.stateRevision, prepared.stateRevision + 1);
+              }
               assertEquals(state.attempt, null);
               assertEquals(state.blockedReason, null);
               if (boot === "publish") {

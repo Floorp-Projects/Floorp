@@ -48,6 +48,8 @@ const testIdPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const hashPattern = /^[a-f0-9]{64}$/;
 const owners = new Map<string, symbol>();
+// Trial grace for already accepted commands, not a bound on durable I/O.
+const CLOSE_GRACE_MS = 3_000;
 const safeEngineErrors = new Set([
   "invalid-policy",
   "invalid transaction ID",
@@ -673,6 +675,7 @@ function createFacade(
   const queue = new M3cSerialQueue(16);
   const presentation = createSignedTestPresentation(featureId, ownerToken);
   const acquisitions = new AbortController();
+  let cancelCloseDeadline: (() => void) | undefined;
   let candidateFailure: "rejected" | "unavailable" | null = null;
 
   function syncPresentation(): void {
@@ -935,8 +938,9 @@ function createFacade(
       });
     },
     close() {
-      acquisitions.abort();
-      return queue.close(async () => {
+      const closing = queue.close(async () => {
+        cancelCloseDeadline?.();
+        cancelCloseDeadline = undefined;
         try {
           const report = await engine.shutdown();
           let cacheCloseError: unknown = null;
@@ -964,6 +968,26 @@ function createFacade(
           presentation?.close();
         }
       });
+      // Close admission before aborting downloads (which can reenter close).
+      // Let accepted work drain normally, but a hung writer must not own a
+      // live child indefinitely. shutdown() shares its original result with
+      // the drain above. Cache and owner release still require both drains.
+      if (!acquisitions.signal.aborted) {
+        if (queue.pendingCount) {
+          const timers = ChromeUtils.importESModule(
+            "resource://gre/modules/Timer.sys.mjs",
+          );
+          const timer = timers.setTimeout(() => {
+            cancelCloseDeadline = undefined;
+            void engine.shutdown().catch(() => {
+              // The shared shutdown rejection is reported by close.
+            });
+          }, CLOSE_GRACE_MS);
+          cancelCloseDeadline = () => timers.clearTimeout(timer);
+        }
+        acquisitions.abort();
+      }
+      return closing;
     },
   };
   return Object.freeze(facade);
