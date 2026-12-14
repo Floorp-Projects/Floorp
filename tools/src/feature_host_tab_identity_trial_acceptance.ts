@@ -144,6 +144,33 @@ const exercise = `
       all().every(t=>absent(t,qa)), "new tabs are distinct from the QA experiment");
     const sourceID = raw(source);
     const secondID = raw(b.gBrowser.selectedTab);
+    // Fault injection in this disposable profile only. Let the real
+    // SessionStore answer first, then replace the record before the caller
+    // receives the ownership result. No startup or reconciliation hooks.
+    const replaceDuringOwnerRead = (at, action) => {
+      const name = "getCustomTabValue";
+      const original = Object.getOwnPropertyDescriptor(ss,name);
+      const read = ss[name];
+      const replacement = "v1:"+Services.uuid.generateUUID().toString().slice(1,-1);
+      let reads = 0;
+      Object.defineProperty(ss,name,{configurable:true,value(tab,field) {
+        const value = read.call(ss,tab,field);
+        if (tab===source && field==="hiddenBy" && ++reads===at) {
+          ss.setCustomTabValue(tab,key,replacement);
+        }
+        return value;
+      }});
+      try {
+        const result = action();
+        check(reads===at && raw(source)===replacement,
+          "the ownership read completed with a different stored tab ID");
+        return result;
+      } finally {
+        if (original) Object.defineProperty(ss,name,original);
+        else delete ss[name];
+        ss.setCustomTabValue(source,key,sourceID);
+      }
+    };
     // Exercise the same temporary adapter as Workspaces. Its view contains
     // only cursor-local references, never the Core's stored UUIDs.
     const { admitWorkspaceTabs } = ChromeUtils.importESModule(
@@ -180,6 +207,24 @@ const exercise = `
       check(fresh.cursor!==view.cursor && fresh.tabs[index].ref!==member.ref &&
         workspaces.canMoveMember(fresh.cursor,index,fresh.tabs[index].ref),
         "fresh observation works after restoring the original identity");
+      const allowed = replaceDuringOwnerRead(1, () =>
+        workspaces.canMoveMember(fresh.cursor,index,fresh.tabs[index].ref));
+      check(!allowed && workspaces.current && !source.hidden,
+        "a replacement within the ownership read blocks the very first move");
+      const last = workspaces.observe();
+      let hides = 0;
+      const hidden = () => hides++;
+      source.addEventListener("TabHide",hidden);
+      try {
+        const reason = replaceDuringOwnerRead(2, () => {
+          try { workspaces.apply(last.cursor,[last.tabs[index].ref]); }
+          catch (error) { return error.message; }
+        });
+        check(reason==="STALE" && hides===0 && !source.hidden && !workspaces.current,
+          "replacement before hide retires the session before any native change");
+      } finally {
+        source.removeEventListener("TabHide",hidden);
+      }
     } finally {
       controller.abort();
       if (previousMember===null) source.removeAttribute(memberKey);
@@ -208,6 +253,11 @@ const exercise = `
         a.gBrowser.selectedTab===selectedBefore && raw(source)===replacement,
         "a Core command cannot follow a changed tab ID on the same element");
       ss.setCustomTabValue(source,key,sourceID);
+      const raced = reveal();
+      replaceDuringOwnerRead(2, () => raced.doCommand());
+      check(source.hidden && source.getAttribute(memberKey)===nonce &&
+        a.gBrowser.selectedTab===selectedBefore,
+        "Core declines recovery when the final ownership read replaces the ID");
       reveal().doCommand();
       check(!source.hidden && raw(source)===sourceID && a.gBrowser.selectedTab===selectedBefore &&
         source.getAttribute(memberKey)===nonce,"a fresh Core command reveals the original tab");

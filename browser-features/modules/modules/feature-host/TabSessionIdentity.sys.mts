@@ -49,7 +49,7 @@ function createIdentity(
   // getCustomTabValue alone conflates missing and empty. On this Runtime
   // getInternalObjectState(tab) returns its custom values without collecting
   // URLs or history. Only the absence of our key permits a new assignment.
-  function read(tab: XULElement): string | null | undefined {
+  function read(tab: XULElement, unclaimed = false): string | null | undefined {
     try {
       // A retained reader must obey the same trial gate as reconciliation.
       // Either SessionStore getter can synchronously retire the document.
@@ -63,9 +63,21 @@ function createIdentity(
         return undefined;
       }
       if (!Object.hasOwn(values, key)) return null;
-      const raw: unknown = SessionStore.getCustomTabValue(tab, key);
-      requireAccess();
-      if (!eligible(tab)) return undefined;
+      // For the final comparison, sample both fields from the same native
+      // custom-values record. A second SessionStore call could itself finish
+      // a restore. Do not invoke accessors or infer ownership on malformed data.
+      let raw: unknown;
+      if (unclaimed) {
+        if (
+          "hiddenBy" in values &&
+          Object.getOwnPropertyDescriptor(values, "hiddenBy")?.value !== ""
+        ) return undefined;
+        raw = Object.getOwnPropertyDescriptor(values, key)?.value;
+      } else {
+        raw = SessionStore.getCustomTabValue(tab, key);
+        requireAccess();
+        if (!eligible(tab)) return undefined;
+      }
       if (
         typeof raw === "string" && raw.startsWith("v1:") &&
         uuid.test(raw.slice(3))
@@ -93,9 +105,11 @@ function createIdentity(
       (!permitted || permitted(tab));
   }
 
-  function lookup(tab: XULElement): string | null {
+  function lookup(tab: XULElement, unclaimed = false): string | null {
     const id = assigned.get(tab);
-    return id && read(tab) === id && assigned.get(tab) === id ? id : null;
+    return id && read(tab, unclaimed) === id && assigned.get(tab) === id
+      ? id
+      : null;
   }
 
   // TabOpen precedes the source flush. The copy is not an empty record
@@ -293,9 +307,9 @@ export function createTabIdentityReader() {
   if (!lookup) return;
   const known = new WeakMap<XULElement, { id: string; token: string }>();
   let sequence = 0;
-  return (tab: XULElement): string | null => {
+  return (tab: XULElement, unclaimed = false): string | null => {
     if (lookup !== trialLookup) return null;
-    const id = lookup(tab);
+    const id = lookup(tab, unclaimed);
     if (!id || lookup !== trialLookup) {
       known.delete(tab);
       return null;

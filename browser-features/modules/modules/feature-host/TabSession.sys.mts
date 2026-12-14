@@ -175,7 +175,7 @@ interface Admission {
   initialVisibilityCandidates?: readonly string[];
   waitForRestore?: boolean;
   deadline?: number;
-  lookup?(tab: XULElement): string | null;
+  lookup?(tab: XULElement, unclaimed?: boolean): string | null;
 }
 
 interface Change {
@@ -514,8 +514,20 @@ export async function openTabSession(
   // Restore can replace SessionStore data without replacing the DOM node
   // or sending a tab event. A TabRef alone cannot fence such a change.
   function sameIdentity(tab: Tab, index: number) {
+    const expected = snapshot[index].persistentId;
     return !admission.lookup ||
-      admission.lookup(tab) === snapshot[index].persistentId;
+      admission.lookup(tab) === expected;
+  }
+  // An ownership read can finish restoring the record under this node.
+  // For tracked, mutable rows, compare the ID and owner in one record
+  // before trusting the result. Leave the optional trial out of startup.
+  function currentRecord(tab: Tab, row: typeof snapshot[number]) {
+    if (retired || signal.aborted) throw new Error("RETIRED");
+    return row.persistentId === null ||
+      (admission.lookup?.(tab, row.mutable) === row.persistentId &&
+        (!row.mutable ||
+          (ordinary(tab) &&
+            !tab.linkedBrowser?._sharingState?.webRTC?.sharing)));
   }
   let baseline = 0;
   function verifyCursor(value: string) {
@@ -563,7 +575,8 @@ export async function openTabSession(
     // A later identity or ownership read can change an earlier tab without
     // an event. Finish all SessionStore reads before the final DOM check.
     const ownershipChanged = ordered.some((tab, i) =>
-      lost || retired || snapshot[i].mutable !== canChange(tab)
+      lost || retired || snapshot[i].mutable !== canChange(tab) ||
+      !currentRecord(tab, snapshot[i])
     );
     ensureCurrent();
     const current = browser.tabs;
@@ -703,7 +716,10 @@ export async function openTabSession(
     try {
       for (const { tab, row, hide: conceal } of targets) {
         ensureCurrent();
-        if (JSON.stringify(describe(tab)) !== JSON.stringify(row)) {
+        if (
+          JSON.stringify(describe(tab)) !== JSON.stringify(row) ||
+          !currentRecord(tab, row)
+        ) {
           throw new Error("STALE");
         }
         // SessionStore and identity reads can synchronously retire this
@@ -711,7 +727,8 @@ export async function openTabSession(
         // cleanup may already have run before this tab joins the lease.
         ensureCurrent();
         if (
-          revision !== expectedRevision ||
+          revision !== expectedRevision || row.hidden !== !!tab.hidden ||
+          row.selected !== (browser.selectedTab === tab) ||
           tab.getAttribute("floorpWorkspaceId") !== row.membership
         ) throw new Error("STALE");
         if (row.hidden !== conceal) {
@@ -809,6 +826,7 @@ export async function openTabSession(
       if (
         !tab || !row.mutable || !row.membership || row.ref !== ref ||
         refs.get(tab) !== ref || !sameIdentity(tab, index) || !canChange(tab) ||
+        !currentRecord(tab, row) ||
         tab.getAttribute("floorpWorkspaceId") !== row.membership
       ) return false;
       verifyCursor(value);

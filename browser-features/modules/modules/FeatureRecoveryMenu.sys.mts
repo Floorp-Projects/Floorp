@@ -49,7 +49,8 @@ function recoveryIdentity(tab: XULElement) {
       .createTabIdentityReader();
     if (!lookup) return;
     const expected = lookup(tab);
-    return (current: XULElement) => lookup(current) === expected;
+    return (current: XULElement, unclaimed = false) =>
+      lookup(current, unclaimed) === expected;
   } catch {
     // An unavailable optional module cannot disable Core recovery.
     return;
@@ -61,7 +62,7 @@ function recoveryIdentity(tab: XULElement) {
 // reveal a split sibling or change the selected tab or workspace membership.
 function recoverableTab(
   win: RecoveryWindow,
-  matches?: (tab: XULElement) => boolean,
+  matches?: (tab: XULElement, unclaimed?: boolean) => boolean,
 ) {
   try {
     const { document: doc, SessionStore: store, gBrowser: browser } = win;
@@ -102,7 +103,8 @@ function recoverableTab(
             unclaimed(tab, index))
         ) {
           // Both a controller and an identity lookup can re-enter the store.
-          return !matches || (matches(tab) && unclaimed(tab, index))
+          return !matches || (matches(tab) && unclaimed(tab, index) &&
+              matches(tab, true) && current(tab, index))
             ? tab
             : undefined;
         }

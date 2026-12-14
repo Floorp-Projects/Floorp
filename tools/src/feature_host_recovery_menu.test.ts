@@ -301,6 +301,7 @@ const tabTransitions = [
   "replace the browser",
   "replace SessionStore",
   "replace identity during final claim lookup",
+  "replace identity during last recheck",
   "replace Workspaces",
   "move to a different window",
 ] as const;
@@ -383,7 +384,8 @@ async function exercise(
   });
   const trial = scenario === "split-identity" ||
     (typeof scenario === "object" &&
-      scenario.change === "replace identity during final claim lookup");
+      (scenario.change === "replace identity during final claim lookup" ||
+        scenario.change === "replace identity during last recheck"));
   Object.defineProperty(globalThis, "Components", {
     configurable: true,
     value: {
@@ -672,6 +674,11 @@ async function exercise(
             if (change === "replace identity during final claim lookup") {
               tab.token = crypto.randomUUID();
             }
+            if (
+              change === "replace identity during last recheck" && reads === 3
+            ) {
+              tab.token = crypto.randomUUID();
+            }
             if (change === "join a group") tab.group = {};
             if (change === "become a split pane") tab.splitview = {};
             if (change === "replace the browser") win.gBrowser = { ...browser };
@@ -708,7 +715,11 @@ async function exercise(
       );
       assertEquals(
         reads,
-        adopted || change === "append another hidden tab" ? 1 : 2,
+        adopted || change === "append another hidden tab"
+          ? 1
+          : change === "replace identity during last recheck"
+          ? 3
+          : 2,
       );
       assertEquals(shows, 0);
       return;

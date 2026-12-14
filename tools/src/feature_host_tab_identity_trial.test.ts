@@ -438,6 +438,24 @@ Deno.test("an admitted Core reader compares records locally and expires with the
   assertEquals(f.reads.length, count);
 });
 
+Deno.test("a final identity check needs the same unclaimed record", async () => {
+  using f = await fixture();
+  const member = f.tab(f.windows[0]);
+  f.start();
+  f.restored.resolve();
+  await f.drain();
+  const read = f.reader();
+  const token = read(member);
+  assert(token && read(member, true) === token);
+  f.intercept(() => {
+    member.values.hiddenBy = "extension";
+  });
+  assertEquals(read(member, true), null);
+  assertEquals(member.values.hiddenBy, "extension");
+  assert(read(member), "the ordinary observation still identifies this tab");
+  assertEquals(f.writes, [member]);
+});
+
 Deno.test("a revoked generation cannot write through a reentrant SessionStore read", async () => {
   using f = await fixture();
   f.tab(f.windows[0]);

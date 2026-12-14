@@ -1893,6 +1893,58 @@ for (const operation of ["move", "hide"]) {
   });
 }
 
+for (const operation of ["observe", "move", "hide", "show"]) {
+  Deno.test(`an ID replaced during the last ownership read prevents ${operation}`, async () => {
+    const t = fixture();
+    t.complete();
+    const member = t.tabs[1];
+    member.hidden = operation === "show";
+    let id = crypto.randomUUID(), reads = 0, writes = 0;
+    const s = await t.open(
+      1,
+      10000,
+      undefined,
+      (tab) => tab === member ? id : null,
+    );
+    try {
+      const { cursor, tabs } = s.observe();
+      const ref = tabs[1].ref;
+      for (const event of ["TabShow", "TabHide"]) {
+        t.events.addEventListener(event, () => writes++);
+      }
+      const last = operation === "move" ? 1 : 2;
+      t.win.SessionStore.getCustomTabValue = (tab) => {
+        if (tab === member && ++reads === last) id = crypto.randomUUID();
+        return tab.extension;
+      };
+      if (operation === "move") {
+        assert(!s.canMoveMember(cursor, 1, ref));
+      } else if (operation === "observe") {
+        assertThrows(() => s.observe(), Error, "RESYNC_REQUIRED");
+      } else {
+        assertThrows(
+          () =>
+            operation === "hide"
+              ? s.apply(cursor, [ref])
+              : s.apply(cursor, [], [ref]),
+          Error,
+          "STALE",
+        );
+      }
+      assertEquals(reads, last);
+      assertEquals(writes, 0);
+      assertEquals(member.hidden, operation === "show");
+      if (operation === "move" || operation === "observe") {
+        const fresh = s.observe();
+        assertEquals(fresh.tabs[1].persistentId, id);
+        assert(s.canMoveMember(fresh.cursor, 1, fresh.tabs[1].ref));
+      }
+    } finally {
+      s.close();
+    }
+  });
+}
+
 async function restoredSplitFixture(lookup?: (tab: object) => string | null) {
   const t = await workspaceFixture();
   const left = t.tabs[1], right = t.makeTab(left.membership);
