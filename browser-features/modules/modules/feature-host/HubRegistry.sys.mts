@@ -56,6 +56,22 @@ export class HubRegistryError extends Error {
   }
 }
 
+function reportFailure(message: string): void {
+  try {
+    console.error("[HubRegistry] " + message);
+  } catch {
+    // Logging must not interrupt delivery to other windows or teardown.
+  }
+}
+
+function cleanup(action: () => void, message: string): void {
+  try {
+    action();
+  } catch {
+    reportFailure(message);
+  }
+}
+
 export function parseHubPageDescriptor(
   json: string,
   featureId: string,
@@ -318,18 +334,44 @@ export class HubRegistry {
     const previous = this.#clients.get(connection.connectionId);
     if (previous && previous !== connection) this.removeClient(previous);
     this.#clients.set(connection.connectionId, connection);
+    let release: (() => void) | undefined;
     if (!this.#clientSubscriptions.has(connection)) {
-      this.#clientSubscriptions.set(
-        connection,
-        connection.onClosed(() => this.removeClient(connection)),
-      );
+      // onClosed can call back synchronously, or throw after installing its
+      // callback. A stale callback cannot remove a later registration.
+      let unsubscribe: (() => void) | undefined;
+      release = () => unsubscribe?.();
+      this.#clientSubscriptions.set(connection, release);
+      const close = () => {
+        if (this.#clientSubscriptions.get(connection) === release) {
+          this.removeClient(connection);
+        }
+      };
+      try {
+        unsubscribe = connection.onClosed(close);
+      } catch {
+        close();
+        throw new HubRegistryError("HUB client registration failed");
+      }
+      if (this.#clientSubscriptions.get(connection) !== release) {
+        cleanup(unsubscribe, "Client listener cleanup failed");
+        return;
+      }
     }
     const snapshot = this.#snapshot();
     const delivered = this.#latestDelivered.get(connection);
     if (
       delivered?.epoch !== snapshot.epoch ||
       delivered.revision !== snapshot.hubRevision
-    ) this.#sendSnapshot(connection, snapshot);
+    ) {
+      try {
+        this.#sendSnapshot(connection, snapshot);
+      } catch {
+        if (release && this.#clientSubscriptions.get(connection) === release) {
+          this.removeClient(connection);
+        }
+        throw new HubRegistryError("HUB client snapshot failed");
+      }
+    }
   }
 
   removeClient(connection: HubClientConnection): void {
@@ -339,13 +381,11 @@ export class HubRegistry {
     this.#latestDelivered.delete(connection);
     this.#renderedAcknowledgement.delete(connection);
     const unsubscribe = this.#clientSubscriptions.get(connection);
-    if (unsubscribe) {
-      this.#clientSubscriptions.delete(connection);
-      unsubscribe();
-    }
+    this.#clientSubscriptions.delete(connection);
     for (const waiter of [...this.#waiters]) {
       if (waiter.connection === connection) waiter.connection = null;
     }
+    if (unsubscribe) cleanup(unsubscribe, "Client listener cleanup failed");
   }
 
   acknowledge(connection: HubClientConnection, json: string): boolean {
@@ -510,18 +550,21 @@ export class HubRegistry {
     this.#assertWaitCurrent(owner, claim, absentFeatureId);
     if (signal.aborted) throw this.#abortReason(signal);
     if (documents.length === 0) return snapshot;
+    let finished = false;
+    const cancelled = () => finished || signal.aborted;
     const waits = documents.map((document) =>
       this.#beginAckWait(
         document,
         owner,
         claim,
         snapshot,
+        cancelled,
         absentFeatureId,
       )
     );
     let timer = 0;
     let timerActive = false;
-    let abortHandler: (() => void) | null = null;
+    let abortHandler!: () => void;
     const timeout = new Promise<never>((_, reject) => {
       this.#pendingPublicationTimers += 1;
       timerActive = true;
@@ -546,11 +589,15 @@ export class HubRegistry {
       this.#assertWaitCurrent(owner, claim, absentFeatureId);
       return snapshot;
     } finally {
+      finished = true;
       if (timerActive) {
-        clearTimeout(timer);
+        cleanup(() => clearTimeout(timer), "Publication timer cleanup failed");
         this.#pendingPublicationTimers -= 1;
       }
-      if (abortHandler) signal.removeEventListener("abort", abortHandler);
+      cleanup(
+        () => signal.removeEventListener("abort", abortHandler),
+        "Abort listener cleanup failed",
+      );
       for (const wait of waits) wait.dispose();
     }
   }
@@ -652,6 +699,7 @@ export class HubRegistry {
     owner: HubOwner | null,
     claim: HubHostClaim | null,
     snapshot: HubSnapshot,
+    cancelled: () => boolean,
     absentFeatureId?: string,
   ): { promise: Promise<void>; dispose(): void } {
     let resolve!: () => void;
@@ -683,36 +731,47 @@ export class HubRegistry {
     this.#waiters.add(waiter);
     let unsubscribeAvailable: (() => void) | null = null;
     let unsubscribeClosed: (() => void) | null = null;
-    try {
-      unsubscribeAvailable = document.onParentClientAvailable(() =>
-        this.#connectWaiter(waiter)
+    // Listener installation and subsequent notifications can both fail.
+    // Never read a thrown value from a document that may have disappeared.
+    const failed = () =>
+      waiter.reject(
+        new HubRegistryError("HUB document registration failed"),
       );
-      unsubscribeClosed = document.onClosed(() => {
+    const guarded = (action: () => void) => () => {
+      if (waiter.settled || cancelled()) return;
+      try {
+        action();
+      } catch {
+        failed();
+      }
+    };
+    try {
+      const available = guarded(() => this.#connectWaiter(waiter));
+      unsubscribeAvailable = document.onParentClientAvailable(available);
+      unsubscribeClosed = document.onClosed(guarded(() => {
         if (!document.isLive()) {
           this.#removeClosedDocumentClient(waiter);
           waiter.resolve();
         }
-      });
-      this.#connectWaiter(waiter);
-      if (!document.isLive()) waiter.resolve();
-    } catch (error) {
-      waiter.reject(error instanceof Error ? error : new Error(String(error)));
+      }));
+      available();
+      if (!waiter.settled && !cancelled() && !document.isLive()) {
+        waiter.resolve();
+      }
+    } catch {
+      failed();
     }
     void promise.catch(() => {});
     return {
       promise,
       dispose: () => {
-        try {
-          unsubscribeAvailable?.();
-        } catch {
-          console.error("[HubRegistry] Availability listener cleanup failed");
-        }
-        try {
-          unsubscribeClosed?.();
-        } catch {
-          console.error("[HubRegistry] Close listener cleanup failed");
-        }
         this.#waiters.delete(waiter);
+        if (unsubscribeAvailable) {
+          cleanup(unsubscribeAvailable, "Availability listener cleanup failed");
+        }
+        if (unsubscribeClosed) {
+          cleanup(unsubscribeClosed, "Close listener cleanup failed");
+        }
       },
     };
   }
@@ -747,13 +806,8 @@ export class HubRegistry {
       this.removeClient(waiter.connection);
     }
     waiter.connection = connection;
-    try {
-      this.registerClient(connection);
-      this.#resolveWaiterFromRenderedAcknowledgement(waiter);
-    } catch (error) {
-      waiter.connection = null;
-      waiter.reject(error instanceof Error ? error : new Error(String(error)));
-    }
+    this.registerClient(connection);
+    this.#resolveWaiterFromRenderedAcknowledgement(waiter);
   }
 
   #removeClosedDocumentClient(waiter: AckWaiter): void {
@@ -762,7 +816,7 @@ export class HubRegistry {
         waiter.document.ensureParentClient();
       if (connection) this.removeClient(connection);
     } catch {
-      console.error("[HubRegistry] Closed document cleanup failed");
+      reportFailure("Closed document cleanup failed");
     }
   }
 
@@ -846,14 +900,20 @@ export class HubRegistry {
   }
 
   #abortReason(signal: AbortSignal): Error {
-    const reason = signal.reason;
-    if (reason instanceof Error) return reason;
-    if (
-      typeof reason === "object" && reason !== null && "message" in reason
-    ) return new Error(String(reason.message));
-    return new HubRegistryError(
-      typeof reason === "string" && reason ? reason : "publication aborted",
-    );
+    try {
+      const reason: unknown = signal.reason;
+      if (typeof reason === "string" && reason) {
+        return new HubRegistryError(reason);
+      }
+      if (Error.isError(reason)) {
+        const message = Object.getOwnPropertyDescriptor(reason, "message")
+          ?.value;
+        if (typeof message === "string") return new Error(message);
+      }
+    } catch {
+      // The signal or its reason may belong to a retired compartment.
+    }
+    return new HubRegistryError("publication aborted");
   }
 
   #assertUniqueRoutes(entries: ReadonlyMap<string, HubSnapshotEntry>): void {
@@ -933,7 +993,7 @@ export class HubRegistry {
         this.#sendSnapshot(connection, snapshot, json);
       } catch {
         if (connection.isClosed()) this.removeClient(connection);
-        else console.error("[HubRegistry] Snapshot delivery failed");
+        else reportFailure("Snapshot delivery failed");
       }
     }
   }
