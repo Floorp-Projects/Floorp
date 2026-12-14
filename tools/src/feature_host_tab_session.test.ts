@@ -4270,6 +4270,110 @@ for (
   );
 }
 
+for (const phase of ["before", "after"]) {
+  for (
+    const change of [
+      "own",
+      "sibling",
+      "sharing",
+      "membership",
+      "pinned",
+      "order",
+      "wrapper",
+      "hidden",
+      "closing",
+      "protected",
+    ]
+  ) {
+    Deno.test(
+      "the last ownership read cannot change a pane " + phase +
+        " split selection: " + change,
+      async () => {
+        const t = await restoredSplitFixture();
+        const { session, wrapper, browser, left, right } = t;
+        const original = browser.selectedTab;
+        const store = t.win.SessionStore;
+        const read = store.getCustomTabValue;
+        let selected = original, writes = 0, reads = 0, injected = false;
+        try {
+          assert(t.reveal());
+          const view = session.observe();
+          Object.assign(store, {
+            getInternalObjectState: (tab: typeof left) => ({
+              hiddenBy: tab.extension,
+            }),
+          });
+          Object.defineProperty(browser, "selectedTab", {
+            get: () => selected,
+            set: (tab: typeof left) => {
+              writes++;
+              selected = tab;
+              Object.assign(browser, { activeSplitView: wrapper });
+              t.emit("TabSelect", tab, true);
+            },
+          });
+          store.getCustomTabValue = (tab) => {
+            const value = read(tab);
+            if (tab === right && ++reads === (phase === "before" ? 2 : 3)) {
+              injected = true;
+              switch (change) {
+                case "own":
+                  right.extension = "other";
+                  break;
+                case "sibling":
+                  left.extension = "other";
+                  break;
+                case "sharing":
+                  left.linkedBrowser._sharingState.webRTC.sharing = true;
+                  break;
+                case "membership":
+                  left.membership = crypto.randomUUID();
+                  break;
+                case "pinned":
+                  Object.assign(left, { pinned: true });
+                  break;
+                case "order":
+                  wrapper.tabs.reverse();
+                  break;
+                case "wrapper":
+                  wrapper.hidden = true;
+                  break;
+                case "hidden":
+                  left.hidden = true;
+                  break;
+                case "closing":
+                  Object.assign(left, { closing: true });
+                  break;
+                case "protected":
+                  Object.assign(left, {
+                    hasAttribute: (name: string) =>
+                      name === "floorp-disablehistory",
+                  });
+                  break;
+              }
+            }
+            return value;
+          };
+          const ask = () =>
+            session.selectMember(view.cursor, 2, view.tabs[2].ref, "split");
+          if (phase === "before") assert(!ask());
+          else assertThrows(ask, Error, "WRITE_OUTCOME_UNKNOWN");
+          assert(injected);
+          assertEquals(writes, phase === "before" ? 0 : 1);
+          assert(selected === (phase === "before" ? original : right));
+          assertEquals(left.extension, change === "sibling" ? "other" : "");
+          assertEquals(right.extension, change === "own" ? "other" : "");
+          assert(session.current);
+        } finally {
+          store.getCustomTabValue = read;
+          session.close();
+          t.assertDetached();
+        }
+      },
+    );
+  }
+}
+
 Deno.test("a split-only switch can reveal the original pair without granting ordinary visibility or moves", async () => {
   const { session, browser, reveal, left, right, wrapper, shown } =
     await restoredSplitFixture();

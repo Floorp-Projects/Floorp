@@ -1099,7 +1099,10 @@ export async function openTabSession(
       );
     if (
       target.wrapper.hidden || target.panes.some((pane) => pane.hidden) ||
-      !target.current() || !records()
+      !target.confirmSelection(false, records) ||
+      target.panes.some((pane) =>
+        pane.hasAttribute("pending") !== lazy.includes(pane)
+      )
     ) return false;
     verifyCursor(value);
     if (epoch !== restoreEpoch() || version !== revision) return false;
@@ -1108,8 +1111,8 @@ export async function openTabSession(
       // Count only the two panes of this wrapper, never a general grace
       // window for a further restore.
       cycles === lazy.length &&
-      target.panes.every((pane) => !pane.hasAttribute("pending")) &&
-      target.selected() && records());
+      target.confirmSelection(true, records) &&
+      target.panes.every((pane) => !pane.hasAttribute("pending")));
   }
 
   function commitSelection(

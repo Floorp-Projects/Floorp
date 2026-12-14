@@ -628,6 +628,56 @@ export const hiddenCoreScript = `
         tabs.every(t=>savedHidden(t)===false) && gb.selectedTab===original && !gb.activeSplitView &&
         !command(),"independent Core command reveals both panes after retirement");
       intact("after manual recovery");
+      if (claim) {
+        const retry=new first.AbortController();
+        const change=boundary===0?left:right;
+        const selected=[];
+        const onSelect=e=>selected.push(tabs.indexOf(e.target));
+        try {
+          prefs.setBoolPref(key,true);
+          const next=await admitWorkspaceTabs(first,retry.signal);
+          const visible=next.observe();
+          check(next.current && pair.every((t,i)=>!visible.tabs[i].hidden && !t.hidden) &&
+            gb.selectedTab===original,"new lease observes a visible pair after Core recovery");
+          let reads=0, changed=false;
+          gb.tabContainer.addEventListener("TabSelect",onSelect);
+          Object.defineProperty(ss,"getCustomTabValue",{configurable:true,value:function(tab,name){
+            const value=get.apply(this,arguments);
+            if(name==="hiddenBy" && tab===right && ++reads===2){
+              changed=true;
+              ss.setCustomTabValue(change,"hiddenBy",owner);
+            }
+            return value;
+          }});
+          let result, refused;
+          try { result=next.selectMember(visible.cursor,1,visible.tabs[1].ref,"split"); }
+          catch(e){ refused=e.message; }
+          finally{
+            if(prop) Object.defineProperty(ss,"getCustomTabValue",prop);
+            else delete ss.getCustomTabValue;
+          }
+          check(changed && !refused && result===false && next.current &&
+            !selected.length && gb.selectedTab===original && !gb.activeSplitView &&
+            ss.getCustomTabValue(change,"hiddenBy")===owner &&
+            (!records || tabs.every((t,i)=>record(t)===records[i])),
+            "claim in the last pane read prevents native selection "+boot+
+            " changed="+changed+" selections="+selected.join()+" refused="+refused);
+          intact("refused pane selection");
+          ss.deleteCustomTabValue(change,"hiddenBy");
+          const refreshed=next.observe();
+          const committed=next.selectMember(refreshed.cursor,1,refreshed.tabs[1].ref,"split");
+          check(committed?.revision===refreshed.revision+1 && selected.join()==="1" &&
+            gb.activeSplitView===wrapper && gb.selectedTab===right && !wrapper.hidden &&
+            pair.every(t=>!t.hidden && gb.visibleTabs.includes(t)) &&
+            (!records || tabs.every((t,i)=>record(t)===records[i])),
+            "fresh request selects the same split once after release");
+          intact("fresh selection");
+        } finally{
+          gb.tabContainer.removeEventListener("TabSelect",onSelect);
+          retry.abort();
+          prefs.setBoolPref(key,false);
+        }
+      }
       return {checks,runtime:Services.appinfo.version};
     }
     if(boot==="last-reopened"){

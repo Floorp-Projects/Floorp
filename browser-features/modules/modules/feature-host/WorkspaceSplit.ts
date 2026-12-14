@@ -19,7 +19,10 @@ interface SplitWindow {
     floorpShowSplitPane?(tab: XULElement, wrapper: XULElement): void;
     floorpRevealSplitWrapper?(wrapper: XULElement): void;
   };
-  SessionStore?: { getCustomTabValue(tab: XULElement, key: string): string };
+  SessionStore?: {
+    getCustomTabValue(tab: XULElement, key: string): string;
+    getInternalObjectState?(tab: XULElement): unknown;
+  };
   FirefoxViewHandler?: { tab?: XULElement };
 }
 
@@ -54,7 +57,7 @@ export function workspaceSplit(
   ) return;
 
   const hidden = panes.map((pane) => pane.hidden);
-  const matches = (selection: XULElement) =>
+  const samePair = (selection: XULElement) =>
     win.document === doc && win.gBrowser === browser &&
     win.SessionStore === store && browser.selectedTab === selection &&
     wrapper.isConnected && wrapper.ownerDocument === doc &&
@@ -66,11 +69,32 @@ export function workspaceSplit(
       !pane.pinned && !pane.group &&
       !pane.hasAttribute("floorp-disablehistory") &&
       pane !== win.FirefoxViewHandler?.tab &&
-      !pane.linkedBrowser?._sharingState?.webRTC?.sharing &&
-      store.getCustomTabValue(pane, "hiddenBy") === ""
+      !pane.linkedBrowser?._sharingState?.webRTC?.sharing
     );
+  const matches = (selection: XULElement) =>
+    samePair(selection) &&
+    panes.every((pane) => store.getCustomTabValue(pane, "hiddenBy") === "");
   const current = () => matches(selected);
   if (!current()) return;
+
+  // A custom-value or identity read on the second pane can change the
+  // first one without a tab event. Inspect both live custom-value records
+  // after those reads, then recheck the native pair. Never invoke a
+  // hiddenBy accessor or retain a SessionStore record across selection.
+  const unclaimed = () => {
+    if (!store.getInternalObjectState) {
+      return panes.every((pane) =>
+        store.getCustomTabValue(pane, "hiddenBy") === ""
+      );
+    }
+    const records = panes.map((pane) => store.getInternalObjectState!(pane));
+    return records.every((record) =>
+      record === undefined ||
+      (!!record && typeof record === "object" && !Array.isArray(record) &&
+        (!("hiddenBy" in record) ||
+          Object.getOwnPropertyDescriptor(record, "hiddenBy")?.value === ""))
+    );
+  };
 
   return {
     wrapper,
@@ -78,9 +102,13 @@ export function workspaceSplit(
     membership,
     start,
     current,
-    selected: () =>
-      !wrapper.hidden && "activeSplitView" in browser &&
-      browser.activeSplitView === wrapper && matches(tab),
+    confirmSelection(applied: boolean, identities: () => boolean) {
+      const expected = applied ? tab : selected;
+      return matches(expected) && identities() && unclaimed() &&
+        samePair(expected) && !wrapper.hidden &&
+        (!applied || ("activeSplitView" in browser &&
+          browser.activeSplitView === wrapper));
+    },
     reveal(authorized: () => boolean, beforeShow?: (pane: Pane) => void) {
       // SessionStore reads in current() can synchronously retire the
       // caller. Fence each native reveal, including the wrapper itself.
