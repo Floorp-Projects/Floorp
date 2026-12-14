@@ -476,25 +476,29 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
       );
   }
 
+  private containerPrompt() {
+    return nativeWorkspaceContainerPrompt();
+  }
+
   async reopenContainerTab(id: TWorkspaceID): Promise<void> {
     if (!this.isContainerAvailable() || !this.api.isSelected(id)) return;
     const bindings = getWorkspaceContainerBindings();
     if (!bindings.acquirePrompt()) return;
     const epoch = bindings.getEpoch();
-    const prompt = nativeWorkspaceContainerPrompt();
+    const prompt = this.containerPrompt();
     const title = i18next.t("workspaces.containers.title");
-    let source: XULElement | undefined;
+    let selection: { tab: XULElement; tabId: string } | undefined;
     try {
-      const pending = this.tabs(id).filter((tab) =>
-        this.containerPendingTabs.has(this.tabId(tab))
-      );
+      const pending = this.tabs(id)
+        .map((tab) => ({ tab, tabId: this.tabId(tab) }))
+        .filter(({ tabId }) => this.containerPendingTabs.has(tabId));
       const index = prompt.select(
         title,
         i18next.t("workspaces.containers.reopen-select"),
-        pending.map((tab) => tab.getAttribute("label") ?? ""),
+        pending.map(({ tab }) => tab.getAttribute("label") ?? ""),
       );
       if (index === null || !pending[index]) return;
-      source = pending[index];
+      selection = pending[index];
       if (
         !prompt.confirm(
           title,
@@ -504,15 +508,32 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     } finally {
       bindings.releasePrompt(epoch);
     }
-    if (
-      !source || this.stopped || !this.api.isSelected(id) ||
-      !bindings.isCurrentEpoch(epoch)
-    ) return;
-    const tabId = this.tabId(source);
+    if (!selection) return;
+    const { tab: source, tabId } = selection;
+    if (!gBrowser.tabs.includes(source)) return;
+    const browser = gBrowser.getBrowserForTab(source);
+    const originalURL = browser.currentURI?.spec;
+    const originalInput = browser.userTypedValue;
+    const pinned = source.hasAttribute("pinned");
+    // A prompt, Sync call or native unload check can yield to a move,
+    // an identity transfer or an address edit without changing the URI.
+    // Never allocate a fresh ID to check an earlier selection.
+    const stillSelected = () =>
+      !this.stopped && this.isContainerAvailable() &&
+      this.api.isSelected(id) && bindings.isCurrentEpoch(epoch) &&
+      !this.api.isRetired(tabId) && this.containerPendingTabs.has(tabId) &&
+      gBrowser.tabs.includes(source) && !source.hasAttribute("closing") &&
+      source.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) === id &&
+      this.sessionStore.getCustomTabValue(source, TAB_ID_KEY) === tabId &&
+      gBrowser.getBrowserForTab(source) === browser &&
+      browser.currentURI?.spec === originalURL &&
+      browser.userTypedValue === originalInput &&
+      source.hasAttribute("pinned") === pinned;
+    if (!stillSelected()) return;
     const desired = this.api.getSyncedTab(id, tabId);
     if (!desired?.container) return;
     const resolution = await bindings.resolve(desired.container);
-    if (!bindings.isCurrentEpoch(epoch)) return;
+    if (!stillSelected()) return;
     if (resolution.status !== "resolved") {
       prompt.alert(title, workspaceContainerPendingText(resolution) ?? "");
       return;
@@ -526,15 +547,9 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     let succeeded = false;
     let sourceClosed = false;
     let transferring = false;
-    const originalURL = gBrowser.getBrowserForTab(source).currentURI?.spec;
     this.applying = true;
     try {
-      if (
-        this.stopped || !this.api.isSelected(id) ||
-        !bindings.isCurrentEpoch(epoch)
-      ) {
-        throw new Error("Workspace changed");
-      }
+      if (!stillSelected()) return;
       replacement = this.ctx.withExplicitTabUserContext(
         resolution.userContextId,
         () =>
@@ -572,27 +587,30 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
       ]);
       // Native permitUnload may spin a nested event loop. Complete it before
       // transferring stable identity, then revalidate all participants below.
+      if (abort.signal.aborted || !stillSelected()) {
+        throw new Error("Workspace changed during navigation");
+      }
       if (await this.tabBrowser.runBeforeUnloadForTabs([source])) {
         throw new Error("The original tab's unload was canceled");
       }
       const latest = this.api.getSyncedTab(id, tabId);
       const current = bindings.lookup(desired.container);
       if (
-        abort.signal.aborted || this.stopped || !this.api.isSelected(id) ||
-        !bindings.isCurrentEpoch(epoch) ||
-        this.api.isRetired(tabId) || latest?.url !== desired.url ||
+        abort.signal.aborted || !stillSelected() ||
+        latest?.url !== desired.url ||
         JSON.stringify(latest?.container) !==
           JSON.stringify(desired.container) ||
         current.status !== "resolved" ||
         current.userContextId !== resolution.userContextId ||
-        current.instanceId !== resolution.instanceId ||
-        ![...gBrowser.tabs].includes(source) ||
-        gBrowser.getBrowserForTab(source).currentURI?.spec !== originalURL
+        current.instanceId !== resolution.instanceId
       ) throw new Error("Workspace container changed during tab replacement");
       if (desired.pinned) gBrowser.pinTab(replacement);
       gBrowser.moveTabTo(replacement, {
         tabIndex: [...gBrowser.tabs].indexOf(source),
       });
+      if (abort.signal.aborted || !stillSelected()) {
+        throw new Error("Workspace changed during tab placement");
+      }
       // Keep exactly one owner while changing the physical browsing context.
       transferring = true;
       this.sessionStore.setCustomTabValue(
