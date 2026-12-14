@@ -39,6 +39,7 @@ interface RecordedOutcome {
 
 interface ManagedHost {
   readonly recoveryStatus: Status;
+  readonly recoveryGeneration?: number;
   readonly recoveryStorageFailure?: boolean;
   readonly recoveryQuarantineReason?: string | null;
   readonly diagnostics: {
@@ -897,6 +898,36 @@ export const featureRecovery = Object.freeze({
 
   enableAction(window: Window, id: string) {
     return selectionAction(window, id, "enable");
+  },
+
+  // A stop offered by another document can remain attached after a new
+  // publication, even when version and host are unchanged. Keep the direct
+  // Core stop independent of offers, trial grants and optional diagnostics.
+  captureStopTarget(id: string) {
+    try {
+      const host = entries.get(id)?.host;
+      if (!host) return;
+      const target = new WeakRef(host);
+      const generation = host.recoveryGeneration;
+      return (): "unchanged" | "replaced" | "unavailable" => {
+        try {
+          const current = entries.get(id)?.host;
+          // A pending, failed or confirmed stop has its own outcome to show.
+          if (!current || current.recoveryStatus !== "active") {
+            return "unchanged";
+          }
+          return current === target.deref() &&
+              current.recoveryGeneration === generation
+            ? "unchanged"
+            : "replaced";
+        } catch {
+          return "unavailable";
+        }
+      };
+    } catch {
+      // A fault in one host must leave the remaining rows usable.
+      return;
+    }
   },
 
   async disable(id: string) {

@@ -99,6 +99,7 @@
     "updateError": "Floorp could not confirm the update to v2. Reopen the recovery menu to check the current status.",
     "rollback": "Roll back feature code from v2 to v1",
     "rollbackError": "Floorp could not confirm a rollback to v1. Reopen the recovery menu to check the current status.",
+    "stopExpired": "The feature restarted and was not stopped. Select it again to stop it.",
     "disableError": "Floorp could not confirm the feature was disabled. To prevent it from starting again, select Skip all hosted features on startup."
   },
   "tab-refresh": {

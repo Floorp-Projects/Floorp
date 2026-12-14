@@ -2436,6 +2436,12 @@ export class M0FeatureHost {
     );
   }
 
+  // The stop row follows one publication, not the journal revision. A
+  // PREPARED record must not invalidate the stop for the still-live owner.
+  get recoveryGeneration() {
+    return this.#publishedToken ? this.#running?.generation : undefined;
+  }
+
   get recoveryStatus() {
     if (this.#volatileBlocked || this.#record.blockedReason) {
       return "quarantined";

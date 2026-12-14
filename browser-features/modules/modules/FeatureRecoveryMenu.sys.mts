@@ -631,6 +631,7 @@ function attach(win: RecoveryWindow) {
   // Read the Core snapshot on each open. No wait for UI extensions, settings
   // pages or host readiness. Windows never share DOM nodes or listeners.
   let render = 0;
+  let expiredStop: string | undefined;
   popup.addEventListener("popupshowing", () => {
     if (!normalWindow(win) || win.document !== doc || !popup.isConnected) {
       return;
@@ -760,19 +761,42 @@ function attach(win: RecoveryWindow) {
       }
     });
     popup.appendChild(preview);
+    if (expiredStop) {
+      const notice = doc.createXULElement("menuitem");
+      notice.id = MENU_ID + "-stop-expired";
+      notice.setAttribute("disabled", "true");
+      notice.setAttribute("label", expiredStop);
+      expiredStop = undefined;
+      popup.appendChild(notice);
+    }
     popup.appendChild(doc.createXULElement("menuseparator"));
     for (const { id, status } of featureRecovery.snapshot()) {
       const item = doc.createXULElement("menuitem");
       item.id = MENU_ID + "-" + id;
-      item.setAttribute("label", id + " — " + strings[status]);
-      if (status === "active") {
+      const checkStop = status === "active"
+        ? featureRecovery.captureStopTarget(id)
+        : undefined;
+      const shown = status === "active" && !checkStop ? "unavailable" : status;
+      item.setAttribute("label", id + " — " + strings[shown]);
+      if (checkStop) {
+        const expired = () => {
+          const result = checkStop();
+          if (result === "unchanged") return false;
+          // The popup can close as soon as the command fires. Show this
+          // once on its next opening, alongside a fresh stop for the owner.
+          expiredStop = id + " — " +
+            (result === "replaced" ? strings.stopExpired : strings.unavailable);
+          item.setAttribute("label", expiredStop);
+          return true;
+        };
         item.addEventListener("command", () => {
           if (!current(item) || item.hasAttribute("disabled")) return;
           item.setAttribute("disabled", "true");
+          if (expired()) return;
           comparison.end();
           // Returning from a comparison can retire the invoking window or
           // rebuild this menu before the stop was submitted.
-          if (!current(item)) return;
+          if (!current(item) || expired()) return;
           void featureRecovery.disable(id).catch(() => {
             if (win.closed) return;
             // Another window may have acted on the same active row. Only

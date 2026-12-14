@@ -204,6 +204,10 @@ async function setup(
       };
       recovery.start(id, () =>
         Promise.resolve({
+          get recoveryGeneration() {
+            read("recoveryGeneration");
+            return state.generation;
+          },
           get recoveryStatus() {
             read("recoveryStatus");
             return state.status;
@@ -705,6 +709,99 @@ Deno.test("stop retires a captured rollback even before the host finishes disabl
   pending.resolve({ status: "succeeded" });
   await stopping;
   assertEquals(calls, []);
+});
+
+Deno.test("a still attached stop from a previous publication cannot retire the replacement", async () => {
+  for (const mode of ["test", "dev"] as const) {
+    using env = await setup(mode);
+    const { first, second, state, stopped, alerts } = env;
+    first.render();
+    second.render();
+    const stale = second.enabled(findbar);
+    // The revision and even the public version may be unchanged after a
+    // restart of the same code. Ownership, not the item ID, must change.
+    state.generation++;
+    stale.command();
+    await Promise.resolve();
+    assertEquals(stopped, []);
+    assertEquals(alerts, []);
+    assert(stale.hasAttribute("disabled"));
+    assert(
+      stale.attrs.get("label")?.includes(
+        mode === "test" ? "not stopped" : "停止していません",
+      ),
+    );
+    second.render();
+    assert(second.get("stop-expired")?.hasAttribute("disabled"));
+    second.enabled("startup");
+    second.enabled("diagnostics");
+    second.enabled(findbar).command();
+    await Promise.resolve();
+    assertEquals(stopped, [findbar]);
+    second.render();
+    assert(!second.get("stop-expired"));
+  }
+});
+
+Deno.test("the stop for a current publication survives a pending change to the journal", async () => {
+  using env = await setup();
+  const { first, state, stopped } = env;
+  first.render();
+  const stop = first.enabled(findbar);
+  state.revision++;
+  state.unavailable = true;
+  stop.command();
+  await Promise.resolve();
+  assertEquals(stopped, [findbar]);
+});
+
+Deno.test("a lost stop target cannot remove the recovery controls for a peer", async () => {
+  for (const when of ["render", "command"]) {
+    using env = await setup();
+    const { first, trial, stopped, alerts } = env;
+    if (when === "render") trial.fault = "recoveryGeneration";
+    first.render();
+    if (when === "command") {
+      trial.fault = "recoveryGeneration";
+      first.enabled(findbar).command();
+    }
+    assert(first.get(findbar)?.hasAttribute("disabled"));
+    assertEquals(
+      first.get(findbar)?.attrs.get("label"),
+      findbar + " — Status unavailable",
+    );
+    first.enabled("startup");
+    first.enabled("diagnostics");
+    first.enabled(policies[1]).command();
+    await Promise.resolve();
+    assertEquals(stopped, [policies[1]]);
+    assertEquals(alerts, []);
+  }
+});
+
+Deno.test("a replacement during comparison cleanup retires the original stop", async () => {
+  using env = await setup();
+  const { first, state, trial, stopped } = env;
+  trial.included.set(findbar, true);
+  trial.included.set(policies[1], true);
+  first.render();
+  first.enabled("trial-start").command();
+  first.render();
+  first.enabled("trial-" + findbar).command();
+  const stop = first.enabled(findbar);
+  trial.included.set = (id, on) => {
+    Map.prototype.set.call(trial.included, id, on);
+    if (id === findbar && on) state.generation++;
+    return trial.included;
+  };
+  stop.command();
+  assert(stop.isConnected);
+  assertEquals(state.generation, 3);
+  assertEquals(stopped, []);
+  first.render();
+  assert(first.get("stop-expired")?.hasAttribute("disabled"));
+  first.enabled(findbar).command();
+  assertEquals(stopped, [findbar]);
 });
 
 Deno.test("a stale stop in another window distinguishes a confirmed disable from a failure", async () => {

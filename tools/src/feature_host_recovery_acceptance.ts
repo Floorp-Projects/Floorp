@@ -65,7 +65,7 @@ const lifecycle = String.raw`
   const subscriptions = normal.map((win,i) =>
     observeFindbarPlacement(win,value=>publications[i].push(value)));
   const sequence = [expected==="active"?"top":null];
-  async function inspect(op,version) {
+  async function inspect(op,version,staleStop) {
     const active = op!=="disable";
     const effect = active ? (version==="v1"?"top":"browser-default") : null;
     const count = active ? 2 : 0;
@@ -126,8 +126,23 @@ const lifecycle = String.raw`
     check(normal.every((w,i)=>w.gBrowser.tabs.length===2 && w.gBrowser.selectedTab===session[i][1] &&
       session[i].every((t,j)=>t===w.gBrowser.tabs[j] && !t.hidden && recordedURL(t)===uri(j))),
       op+" tabs, URLs and selection remain accessible");
+    if (staleStop) {
+      check(staleStop.isConnected && !staleStop.disabled && owner,op+" other window still has the earlier active row");
+      const label=staleStop.getAttribute("label");
+      staleStop.doCommand();
+      await Promise.resolve();
+      check(status()==="active" && staleStop.disabled && staleStop.getAttribute("label")!==label,
+        op+" attached stop from the retired publication leaves its successor active");
+      check(await read()===record && evaluations()===sample.evaluations &&
+        publications.every(log=>JSON.stringify(log)===JSON.stringify(sequence)) &&
+        live().length===1 && live()[0]===owner.proc && await owner.probe("Health")===version,
+        op+" no stop receipt, policy loss, evaluation or child replacement");
+    }
     for(const win of normal) {
       const buttons=show(win);
+      const expired=win.document.getElementById(menuId+"-stop-expired");
+      check(staleStop && win===other ? expired?.disabled && expired.getAttribute("label")===staleStop.getAttribute("label") : !expired,
+        op+" previous stop notice belongs to the originating window only");
       check(buttons.disable && buttons.disable.disabled===!active &&
         ["update","enable","rollback"].every(action =>
           action===(!active?"enable":version==="v1"?"update":"rollback")
@@ -236,12 +251,14 @@ const lifecycle = String.raw`
   async function change(op,version) {
     if (op!=="disable") await withdrawPermission(op);
     const saved = op!=="disable" && recovery[op+"Action"](other,id);
-    const stale = show(other)[op];
+    const offered=show(other);
+    const stale = offered[op];
+    const staleStop=op==="update" || op==="rollback"?offered.disable:undefined;
     const command = show(first)[op];
     check(command && !command.disabled && stale && !stale.disabled &&
       (op==="disable" || typeof saved==="function"),op+" offered in both windows");
     command.doCommand();
-    await inspect(op,version);
+    await inspect(op,version,staleStop);
     const durable = await read();
     check(!stale.isConnected,op+" old menu retired");
     stale.dispatchEvent(new other.Event("command",{bubbles:true}));
