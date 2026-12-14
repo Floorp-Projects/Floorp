@@ -165,11 +165,21 @@ def _navigate(client):
                     gb.selectedBrowser?.browsingContext?.isActive &&
                     !gb.selectedBrowser.webProgress.isLoadingDocument;
             })()""")
-            panel = client.script("return window.wrappedJSObject.gBrowser.selectedTab.linkedPanel;")
-            if not isinstance(panel, str) or not panel:
+            # Startup can replace the tab Marionette attached to. Bind to the
+            # browser the user sees, never the first handle in an unordered list.
+            tab = client.script("""
+                const {NavigableManager} = ChromeUtils.importESModule(
+                    "chrome://remote/content/shared/NavigableManager.sys.mjs");
+                const gb = window.wrappedJSObject.gBrowser;
+                return [gb.selectedTab.linkedPanel, NavigableManager.getIdForBrowser(gb.selectedBrowser)];
+            """)
+            if not isinstance(tab, list) or len(tab) != 2 or not all(isinstance(v, str) and v for v in tab):
                 raise Mismatch("missing-start-tab")
+            panel, handle = tab
             stage = "enter-local-page"
             client.context("content")
+            stage = "bind-start-tab"
+            client.switch(handle)  # focus=False keeps the user's selection intact.
             stage = "inspect-start-page"
             wait("missing-visible-start-page", """document.visibilityState === 'visible' &&
                 document.readyState === 'complete'""")

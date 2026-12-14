@@ -56,8 +56,11 @@ first clean file. The same checks apply to `common.session` and the
 previous-Stable profile in `common.upgrade`. Preserve both launch records
 and screenshots. Never upload the profile.
 
-The navigation check waits for the selected tab and its visible startup
-document to finish loading. It navigates to **First** once, clicks the
+The navigation check waits for the selected tab to settle. Startup may
+have replaced the tab that WebDriver originally attached to. Bind to the
+selected browser's handle without moving focus, then check its visible
+document. A missing or stale handle stops the case before navigation.
+The runner navigates to **First** once, clicks the
 visible link once and waits for **Last** to render. The selected tab must
 still be the same. Its URL, the WebDriver URL and both ordered HTTP
 receipts must match. A driver error blocks the result. During the first

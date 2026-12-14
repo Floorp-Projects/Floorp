@@ -115,9 +115,10 @@ class BrowserTest(unittest.TestCase):
 class NavigationTest(unittest.TestCase):
     def setUp(self):
         self.client = Mock()
-        self.start = [True, "start-panel", True]
+        self.tab = ["start-panel", "selected-handle"]
+        self.start = [True, self.tab, True]
         self.client.script.side_effect = lambda script, *args: (
-            "start-panel" if script.startswith("return window.") else True)
+            self.tab if "getIdForBrowser" in script else True)
         self.pages = browser.local_pages.Pages("http://127.0.0.1/first", "http://127.0.0.1/last",
                                                "http://127.0.0.1/other", [])
         self.pages.visits.extend([self.pages.first, self.pages.last])
@@ -140,7 +141,7 @@ class NavigationTest(unittest.TestCase):
         self.client.context.assert_called_with("chrome")
 
     def test_busy_tab_and_loading_document_must_settle_before_the_only_navigation(self):
-        self.client.script.side_effect = [False, True, "start-panel", False, True, True, True, True]
+        self.client.script.side_effect = [False, True, self.tab, False, True, True, True, True]
         with patch("settings_ui.time.sleep") as sleep:
             self.assertEqual(browser._navigate(self.client), {"loaded": True})
         self.assertEqual(sleep.call_count, 2)
@@ -148,9 +149,37 @@ class NavigationTest(unittest.TestCase):
         self.assertIn("readyState", self.client.script.call_args_list[3].args[0])
         self.client.navigate.assert_called_once_with(self.pages.first)
 
+    def test_bind_selected_browser_before_reading_content_and_never_change_focus(self):
+        self.assertEqual(browser._navigate(self.client), {"loaded": True})
+        self.client.switch.assert_called_once_with("selected-handle")
+        calls = [item[0] for item in self.client.mock_calls]
+        self.assertLess(calls.index("switch"), calls.index("navigate"))
+        self.assertIn("getIdForBrowser(gb.selectedBrowser)", self.client.script.call_args_list[1].args[0])
+        native = Marionette.__new__(Marionette)
+        native.command = Mock()
+        native.switch("selected-handle")
+        native.command.assert_called_once_with("WebDriver:SwitchToWindow",
+                                               {"handle": "selected-handle", "focus": False})
+
+    def test_missing_handle_and_failed_switch_never_use_another_tab(self):
+        for invalid in (["start-panel", None], ["start-panel", ""], [None, "handle"], "handle", ["a"]):
+            self.client.script.side_effect = [True, invalid]
+            with self.subTest(tab=invalid), self.assertRaisesRegex(browser.Mismatch, "missing-start-tab"):
+                browser._navigate(self.client)
+            self.client.switch.assert_not_called()
+        self.client.script.side_effect = self.start
+        self.client.switch.side_effect = RuntimeError("private")
+        with self.assertRaisesRegex(browser.ControlUnavailable, "^bind-start-tab$"):
+            browser._navigate(self.client)
+        self.client.switch.assert_called_once_with("selected-handle")
+        self.client.handles.assert_not_called()
+        self.client.navigate.assert_not_called()
+        self.client.command.assert_not_called()
+        self.client.context.assert_called_with("chrome")
+
     def test_stalled_launch_or_missing_selection_never_navigates(self):
         for replies, failure in (([False], "missing-idle-start-tab"), ([True, None], "missing-start-tab"),
-                                 ([True, "start-panel", False], "missing-visible-start-page")):
+                                 ([True, self.tab, False], "missing-visible-start-page")):
             self.client.script.side_effect = replies
             with self.subTest(label=failure), patch("settings_ui.time.monotonic", side_effect=range(0, 80, 8)), \
                     patch("settings_ui.time.sleep"), self.assertRaisesRegex(browser.Mismatch, failure):
