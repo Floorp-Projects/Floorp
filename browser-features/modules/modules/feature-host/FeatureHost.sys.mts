@@ -1795,11 +1795,8 @@ export class M0FeatureHost {
         }
         return host;
       } catch (error) {
-        host.#removeWindowObservers();
         await host.shutdown();
-        if (
-          !signedOptions || host.quiescenceForSignedTests().proven
-        ) {
+        if (host.quiescenceForSignedTests().proven) {
           if (owners.get(root) === host) owners.delete(root);
         }
         throw error;
@@ -2643,13 +2640,8 @@ export class M0FeatureHost {
   shutdown(): Promise<DisposeReport> {
     if (this.#shutdownPromise) return this.#shutdownPromise;
     this.#closed = true;
-    this.#abortHubWaits(new Error("host shutdown"));
     this.#revocationEpoch += 1;
     this.#admissionsOpen = false;
-    this.#removeWindowObservers();
-    this.#attaching.clear();
-    this.#windows.clear();
-    this.#markers.clear();
     const retiring = this.#queued.length ? this.#running : null;
     this.#publishedToken = null;
     this.#shutdownPromise = Promise.resolve().then(async () => {
@@ -2675,34 +2667,50 @@ export class M0FeatureHost {
       if (this.#signedExecution) await this.#awaitAllWindowDetachments();
       try {
         this.#hubClaim?.release();
-      } catch (error) {
+      } catch {
         this.#markCleanupUnproven("hub-host-release");
-        if (!this.#signedExecution) throw error;
       }
       this.#hubClaim = null;
       try {
         this.#appMenuClaim?.release();
-      } catch (error) {
+      } catch {
         this.#markCleanupUnproven("app-menu-host-release");
-        if (!this.#signedExecution) throw error;
       }
       this.#appMenuClaim = null;
       if (this.#pinnedMenuFallback) {
-        this.#appMenuRegistry.setFallback(this.#pinnedMenuFallback, null);
+        try {
+          this.#appMenuRegistry.setFallback(this.#pinnedMenuFallback, null);
+        } catch {
+          this.#markCleanupUnproven("app-menu-fallback-release");
+        }
       }
       this.#windows.clear();
       this.#markers.clear();
       this.#windowEntries.clear();
       if (
         result.errors.length === 0 && !result.timedOut &&
-        (!this.#signedExecution || !this.#cleanupUnproven) &&
+        !this.#cleanupUnproven &&
         !this.#record.blockedReason &&
         !this.#volatileBlocked
       ) owners.delete(this.root);
       else this.#volatileBlocked = true;
       this.#shutdownCompleted = true;
+      // A clean runtime stop cannot attest to the host's own resources.
+      // Signed callers also check the separate quiescence evidence.
+      if (
+        !this.#signedExecution && this.#cleanupUnproven && !result.errors.length
+      ) {
+        return { ...result, errors: ["host cleanup unconfirmed"] };
+      }
       return result;
     });
+    // Revoke before calling listeners. A second shutdown during cleanup
+    // must join the original one, even when a registration has been lost.
+    this.#abortHubWaits(new Error("host shutdown"));
+    this.#removeWindowObservers();
+    this.#attaching.clear();
+    this.#windows.clear();
+    this.#markers.clear();
     return this.#shutdownPromise;
   }
 
@@ -2743,7 +2751,7 @@ export class M0FeatureHost {
       return report;
     } catch (error) {
       this.#markCleanupUnproven("runtime-stop-rejected:" + reason);
-      if (!this.#signedExecution) throw error;
+      if (!this.#signedExecution && reason !== "host-shutdown") throw error;
       return { errors: ["runtime stop rejected"], timedOut: false };
     }
   }
@@ -4084,9 +4092,8 @@ export class M0FeatureHost {
     for (const topic of this.#observedTopics) {
       try {
         Services.obs.removeObserver(this.#windowObserver, topic);
-      } catch (error) {
+      } catch {
         this.#markCleanupUnproven("window-observer-remove");
-        if (!this.#signedExecution) throw error;
       }
       this.#observedTopics.delete(topic);
     }
@@ -4107,9 +4114,8 @@ export class M0FeatureHost {
   #removeLoadListener(window: Window, listener: EventListener): void {
     try {
       window.removeEventListener("load", listener);
-    } catch (error) {
+    } catch {
       this.#markCleanupUnproven("window-load-listener-remove");
-      if (!this.#signedExecution) throw error;
     }
   }
 

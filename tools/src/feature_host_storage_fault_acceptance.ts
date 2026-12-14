@@ -5,6 +5,7 @@
 // Optional --stalled-queue: fill Findbar's normal queue behind a PREPARED update.
 // Optional --stalled-rollback: hold a Core Findbar rollback across its deadline and restart.
 // Optional --stalled-disable: hold Findbar's first PREPARED write across Core's stop deadline.
+// Optional --stalled-disable-detach: also lose one isolated Findbar observer before shutdown.
 // Optional --stalled-read: hold only the first journal read on a Forward test root.
 // Optional --stalled-directory: delay root setup before any journal read.
 // Optional --stalled-cache: delay the first lookup of the pinned Forward v1 package.
@@ -97,7 +98,8 @@ async function refusal(promise) {
   await ss.promiseInitialized;
   await ss.promiseAllWindowsRestored;
   const queueFault = boot === "stalled-queue";
-  const stopDuringWrite = queueFault || boot === "stalled-disable";
+  const detachFault = boot === "stalled-disable-detach";
+  const stopDuringWrite = queueFault || detachFault || boot === "stalled-disable";
   const rollbackFault = boot === "stalled-rollback", rollbackRecovered = boot === "rollback-recovered";
   const directoryFault = boot === "stalled-directory";
   const cacheFault = boot === "stalled-cache";
@@ -532,6 +534,30 @@ async function refusal(promise) {
           let settled = 0;
           const track = work => refusal(work).finally(()=>settled++);
           let pending, writes = 0, expired;
+          // Only the isolated host in this profile also watches application quit.
+          // Remove its first registration at the service so Gecko itself rejects
+          // the duplicate removal. Never replace the shared observer service.
+          function loseObserver() {
+            const topics = ["domwindowopened","browser-delayed-startup-finished",
+              "domwindowclosed","quit-application-granted"];
+            const observers = topic => {
+              const list = Services.obs.enumerateObservers(topic), seen = new Set();
+              while (list.hasMoreElements()) seen.add(list.getNext());
+              return seen;
+            };
+            const [opened,...others] = topics.map(observers);
+            const matches = [...opened].filter(item => others.every(set=>set.has(item)));
+            check(matches.length===1 && host.windowLifecycleDiagnosticsForTests.observers,
+              "only isolated Findbar watches the three window topics and quit");
+            const observer = matches[0].QueryInterface(Components.interfaces.nsIObserver);
+            Services.obs.removeObserver(observer,topics[0]);
+            let failed = false;
+            try { Services.obs.removeObserver(observer,topics[0]); } catch { failed = true; }
+            check(failed && !observers(topics[0]).has(matches[0]) &&
+              topics.slice(1).every(topic=>observers(topic).has(matches[0])),
+              "Gecko rejects duplicate removal of only the first Findbar observer");
+            return () => topics.every(topic=>!observers(topic).has(matches[0]));
+          }
           // Only delay the first matching write in this newly created profile.
           // Forward all writes and disable calls, including any unexpected retry.
           function intercept(path, bytes, options) {
@@ -697,6 +723,7 @@ async function refusal(promise) {
               await io.readUTF8(file) === before, "stop pending before replacing active v1 journal");
             independent("during write");
             await bounded(checkNewWindow(queueFault ? "queued stop" : "during stop write"));
+            const detached = detachFault ? loseObserver() : null;
             check(await bounded(response) === "Feature disable not confirmed",
               "Core returns unconfirmed disable while the write is still held");
             const elapsed = ChromeUtils.now()-started;
@@ -708,12 +735,20 @@ async function refusal(promise) {
               .children.some(p => p.pid === row.pid || p.childID === row.childID)) {
               await bounded(new Promise(resolve => win.setTimeout(resolve,25)));
             }
-            if(queueFault){
+            if(queueFault || detached){
               await bounded(until(async()=>!await io.exists("/proc/"+row.pid),"Findbar child PID exited"));
+            }
+            if(queueFault){
               check(await bounded(M0FeatureHost.openFindbarPlacement())===host && !settled &&
                 !host.runningLifecycleForTests,"queue held by the original owner after child exit");
             }
             retired("before release",false);
+            if (detached) {
+              const windows = host.windowLifecycleDiagnosticsForTests;
+              check(detached() && !windows.observers && !windows.tracked && !windows.readyWaiters &&
+                !windows.admissionTasks && !windows.pendingDetaches && !host.runningLifecycleForTests,
+                "independent observers, windows and child retired despite failed first removal");
+            }
             independent("before release");
             check(await io.readUTF8(file) === before, "no journal replacement before release");
             gate.resolve();
@@ -728,6 +763,12 @@ async function refusal(promise) {
             }
             check(terminal !== "succeeded" && await io.readUTF8(file) === JSON.stringify(pending),
               "late write leaves only the exact interrupted operation for the next startup");
+            if (detached) {
+              const report = await bounded(host.shutdown());
+              check(!report.timedOut && report.errors.length > 0 && host.recoveryStatus==="quarantined" &&
+                detached() && await bounded(M0FeatureHost.openFindbarPlacement())===host,
+                "failed removal stays in the shutdown report and prevents a replacement owner");
+            }
             await bounded(new Promise(resolve => Services.tm.dispatchToMainThread(resolve)));
             retired("after late write",true);
             independent("after late write");
@@ -1065,7 +1106,7 @@ async function run() {
   const rollbackFault = Deno.args.length === 1 &&
     Deno.args[0] === "--stalled-rollback";
   const stalled = Deno.args.length === 1 &&
-    Deno.args[0] === "--stalled-disable";
+    ["--stalled-disable", "--stalled-disable-detach"].includes(Deno.args[0]);
   const readFault = Deno.args.length === 1 &&
     [
       "--stalled-read",
@@ -1157,7 +1198,7 @@ user_pref("browser.tabs.warnOnClose",false);
       const [index, boot] of (readFault
         ? [Deno.args[0].slice(2)]
         : stalled
-        ? ["stalled-disable", "disable-recovered", "disable-retained"]
+        ? [Deno.args[0].slice(2), "disable-recovered", "disable-retained"]
         : rollbackFault
         ? ["stalled-rollback", "rollback-recovered"]
         : candidateFault
@@ -1463,7 +1504,7 @@ user_pref("browser.tabs.warnOnClose",false);
           assertEquals(state.featureId, id);
           assertEquals(state.selectedVersion, "v1");
           assertEquals(state.desiredEnabled, !find);
-          if (find && boot === "stalled-disable") {
+          if (find && boot === Deno.args[0].slice(2)) {
             assertEquals(state.pending.op, "disable");
             assertEquals(state.pending.phase, "PREPARED");
             assertEquals(state.pending.before.desiredEnabled, true);
