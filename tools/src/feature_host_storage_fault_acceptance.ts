@@ -595,6 +595,61 @@ async function refusal(promise) {
           }
           check(typeof original?.value === "function" && !Object.hasOwn(host,"disable"),
             "scoped test hooks available");
+          async function checkNewWindow(label, resume) {
+            const later = win.OpenBrowserWindow();
+            const seen = [];
+            let off, offPeer, backValue;
+            try {
+              await until(()=>later.gBrowserInit?.delayedStartupFinished && later.gBrowser,
+                label+" later window startup");
+              off = observeFindbarPlacement(later,value=>seen.push(value));
+              offPeer = observeBackButtonVisibility(later,value=>backValue=value);
+              await until(()=>host.windowIdForTests(later) && backValue==="user-setting" &&
+                !host.windowLifecycleDiagnosticsForTests.admissionTasks,label+" independent Back admission");
+              check(host.windowIdsForTests.length===1 && host.windowIdsForTests[0]===host.windowIdForTests(win) &&
+                seen.length===1 && seen[0]===null && values.at(-1)==="top" && !prior.signal.aborted &&
+                await io.exists("/proc/"+row.pid),label+" pending stop grants no new window to the existing child");
+              if (resume) {
+                await resume();
+                await until(()=>host.windowIdsForTests.length===2 && seen.at(-1)==="top" &&
+                  !host.windowLifecycleDiagnosticsForTests.admissionTasks,label+" resumed admission");
+                check(JSON.stringify(seen)===JSON.stringify([null,"top"]) && prior.current() &&
+                  backValue==="user-setting" && values.at(-1)==="top" && await io.readUTF8(file)===before,
+                  "known pre-write refusal admits the deferred window exactly once without replacement");
+              }
+            } finally {
+              later.close();
+              off?.();
+              offPeer?.();
+              await until(()=>later.closed && !host.windowIdForTests(later) &&
+                !host.windowLifecycleDiagnosticsForTests.pendingDetaches,label+" window closed");
+            }
+          }
+          if (!queueFault) {
+            const stat = Object.getOwnPropertyDescriptor(io,"stat");
+            const held = Promise.withResolvers(), release = Promise.withResolvers();
+            let lookups=0;
+            function preflight(path) {
+              if (path===file && ++lookups===1) {
+                held.resolve();
+                return release.promise.then(()=>null);
+              }
+              return stat.value.apply(this,arguments);
+            }
+            Object.defineProperty(io,"stat",{...stat,value:preflight});
+            try {
+              const probe=host.disable("uv15-lookup-"+nonce,state.stateRevision);
+              await Promise.race([held.promise,probe.then(()=>{ throw new Error("missing stop preflight"); })]);
+              await checkNewWindow("before preflight",async()=>{
+                release.resolve();
+                check((await probe).status==="storage_failed" && status(find)==="active" && lookups===1,
+                  "known pre-write stop failure keeps the same generation");
+              });
+            } finally {
+              release.resolve();
+              Object.defineProperty(io,"stat",stat);
+            }
+          }
           Object.defineProperty(io,"write",{...original,value:intercept});
           try {
             Object.defineProperty(host,"disable",{configurable:true,value:function(...args) {
@@ -641,6 +696,7 @@ async function refusal(promise) {
               pending.pending.before.desiredEnabled && pending.pending.before.selectedDigest === state.selectedDigest &&
               await io.readUTF8(file) === before, "stop pending before replacing active v1 journal");
             independent("during write");
+            await bounded(checkNewWindow(queueFault ? "queued stop" : "during stop write"));
             check(await bounded(response) === "Feature disable not confirmed",
               "Core returns unconfirmed disable while the write is still held");
             const elapsed = ChromeUtils.now()-started;

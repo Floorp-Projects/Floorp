@@ -2825,6 +2825,12 @@ export class M0FeatureHost {
           reject(error);
         } finally {
           this.#queued.splice(this.#queued.indexOf(entry), 1);
+          // A stale stop or a known pre-write failure leaves the original
+          // owner live. Revisit only windows that still exist and are ready.
+          if (
+            command.kind === "disable" && this.#rescanAdmissions &&
+            this.#admissionsOpen && !this.#closed && !this.#volatileBlocked
+          ) this.#scheduleWindowAdmissions();
         }
       },
     };
@@ -4549,6 +4555,13 @@ export class M0FeatureHost {
     // draining. Track it for shutdown without blocking the new owner.
     const key = `${token}:${entry.id}`;
     if (this.#windowAdmissionTasks.has(key)) return;
+    // Stop granting new windows as soon as a validated stop is queued,
+    // even behind another writer. Already admitted readiness checks keep
+    // their identity and deadline until the transaction actually revokes.
+    if (this.#queued.some(({ command }) => command.kind === "disable")) {
+      this.#rescanAdmissions = true;
+      return;
+    }
     // Later windows need both native startup and their chrome adapter.
     // Whichever arrives last schedules the attachment. No generation,
     // timer or child request is held while optional chrome imports run.
