@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { isRecoveryDeadline } from "./RecoveryDeadline.ts";
+
 // Core owns this switch. Never import a package, its catalog, or its journal
 // here. A broken host must not take down the next-start control.
 const BLOCK_PREF = "nora.featureHost.disableOnStartup";
@@ -71,6 +73,7 @@ type CoreOperation = "opening" | "rollback" | "disable" | "shutdown";
 
 interface Entry {
   status: Status;
+  openingDeadline?: boolean;
   host?: ManagedHost;
   rollingBack?: boolean;
   rollbackUnconfirmed?: boolean;
@@ -360,7 +363,12 @@ function diagnostic(id: string, entry: Entry) {
   if (status === "unavailable") return { ...row, reason: "unavailable" };
   if (!entry.host) {
     if (blocked) return { ...row, reason: "startup_blocked" };
-    if (status === "failed") return { ...row, reason: "startup_failed" };
+    if (status === "failed") {
+      return {
+        ...row,
+        reason: entry.openingDeadline ? "startup_deadline" : "startup_failed",
+      };
+    }
     if (status === "quarantined" || status === "stopped") {
       return {
         ...row,
@@ -435,8 +443,9 @@ export const featureRecovery = Object.freeze({
     const entry: Entry = { status: "starting" };
     entries.set(id, entry);
     const finishOpening = measure(id, entry, "opening");
-    const failed = () => {
+    const failed = (error: unknown) => {
       finishOpening?.();
+      entry.openingDeadline = isRecoveryDeadline(error);
       entry.status = "failed";
       console.error("[FeatureHost] startup failed", id);
     };
@@ -450,8 +459,8 @@ export const featureRecovery = Object.freeze({
         finishOpening?.();
         entry.host = host;
       }, failed);
-    } catch {
-      failed();
+    } catch (error) {
+      failed(error);
     }
   },
 

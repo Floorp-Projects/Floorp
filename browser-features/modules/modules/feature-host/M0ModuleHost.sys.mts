@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { M0RecoveryDeadline } from "../RecoveryDeadline.ts";
+export { M0RecoveryDeadline };
+
 const { setTimeout, clearTimeout } = ChromeUtils.importESModule(
   "resource://gre/modules/Timer.sys.mjs",
 );
@@ -628,14 +631,6 @@ const lifecycleDeadlines = new WeakSet<object>();
 export function isLifecycleDeadline(error: unknown): boolean {
   return typeof error === "object" && error !== null &&
     lifecycleDeadlines.has(error);
-}
-
-// Recovery must not reject a package just because its bytes arrived
-// too late. Distinguish the timer from errors returned by a provider.
-export class M0RecoveryDeadline extends Error {
-  constructor() {
-    super("recovery-deadline");
-  }
 }
 
 export function withM0Deadline<T>(

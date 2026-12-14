@@ -140,7 +140,11 @@ async function setup(mode = "test", runtime = mode) {
       );
     // Both modules must see the same build and the same isolated host map.
     const coreURL = moduleURL(
-      await Deno.readTextFile(new URL("./FeatureRecovery.sys.mts", file)),
+      (await Deno.readTextFile(new URL("./FeatureRecovery.sys.mts", file)))
+        .replace(
+          "./RecoveryDeadline.ts",
+          new URL("./RecoveryDeadline.ts", file).href,
+        ),
     ) + "#" + crypto.randomUUID();
     const { featureRecovery: recovery } = await import(coreURL);
     const menu = await import(moduleURL(

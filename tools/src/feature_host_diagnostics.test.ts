@@ -37,7 +37,11 @@ async function withRecovery(
       });
       const source = await Deno.readTextFile(moduleURL);
       url = "data:application/typescript," + encodeURIComponent(
-        source.replaceAll("import.meta.env.MODE", JSON.stringify(timing.build)),
+        source.replaceAll("import.meta.env.MODE", JSON.stringify(timing.build))
+          .replace(
+            "./RecoveryDeadline.ts",
+            new URL("./RecoveryDeadline.ts", moduleURL).href,
+          ),
       );
     }
     const loaded = await import(url + "#" + crypto.randomUUID());
@@ -54,6 +58,66 @@ async function withRecovery(
     }
   }
 }
+
+Deno.test("only a Core recovery deadline identifies a timed-out opening without inspecting a thrown value", () =>
+  withRecovery(async (recovery) => {
+    const clock = Object.getOwnPropertyDescriptor(globalThis, "ChromeUtils");
+    Object.defineProperty(globalThis, "ChromeUtils", {
+      configurable: true,
+      value: { importESModule: () => ({ setTimeout, clearTimeout }) },
+    });
+    try {
+      const { M0RecoveryDeadline } = await import(
+        new URL("./feature-host/M0ModuleHost.sys.mts", moduleURL).href
+      );
+      const deadline = new M0RecoveryDeadline();
+      let inspected = false;
+      const trap = () => {
+        inspected = true;
+        throw new Error(privateData);
+      };
+      const hostile = new Proxy({}, { get: trap, getPrototypeOf: trap });
+      const values = [
+        deadline,
+        new M0RecoveryDeadline(),
+        new Error(deadline.message),
+        Object.create(M0RecoveryDeadline.prototype),
+        hostile,
+        privateData,
+      ];
+      const ids = [
+        "hub-panel-menu",
+        findbar,
+        "multirow-newtab-placement",
+        "forward-button-visibility",
+        back,
+        "tab-strip-wheel-guard",
+      ];
+      ids.forEach((id, i) =>
+        recovery.start(id, () => {
+          if (i % 2 === 0) throw values[i];
+          return Promise.reject(values[i]);
+        })
+      );
+      await Promise.resolve();
+      assertEquals(
+        recovery.diagnostics().features,
+        ids.map((id, i) => ({
+          id,
+          status: "failed",
+          version: null,
+          phase: null,
+          reason: i < 2 ? "startup_deadline" : "startup_failed",
+        })),
+      );
+      assert(!inspected);
+      assertEquals(recovery.localHistory(), []);
+      assertEquals(recovery.localDetails(), []);
+    } finally {
+      if (clock) Object.defineProperty(globalThis, "ChromeUtils", clock);
+      else Reflect.deleteProperty(globalThis, "ChromeUtils");
+    }
+  }));
 
 Deno.test("diagnostics read only on request and expose an exact allowlist", () =>
   withRecovery(async (recovery) => {

@@ -327,7 +327,11 @@ async function refusal(promise) {
               expired = win.setTimeout(() => reject(new Error("initial I/O test exceeded 60 s")),60000);
             });
             const bounded = promise => Promise.race([promise,deadline]);
-            const first = refusal(createFeatureHostForTests(definition,true,root,!cacheFault));
+            let openingError;
+            const first = refusal(createFeatureHostForTests(definition,true,root,!cacheFault).catch(error=>{
+              openingError=error;
+              throw error;
+            }));
             await bounded(entered.promise);
             if (reservationFault) {
               // Compare the exact write intent or the already durable reservation.
@@ -377,6 +381,32 @@ async function refusal(promise) {
             check(results.every(reason => reason === "recovery-deadline") && dirs === 1 && reads === expectedReads &&
               Math.ceil(elapsed) >= 30000 && elapsed < 60000,
               "one 30 s recovery budget for both opens, observed "+Math.round(elapsed)+" ms");
+            const moduleURI = base+"feature-host/M0ModuleHost.sys.mjs";
+            const { M0RecoveryDeadline } = ChromeUtils.importESModule(moduleURI);
+            check(openingError instanceof M0RecoveryDeadline,"actual opening hit the packaged recovery timer");
+            if (boot === "stalled-read") {
+              // BrowserGlue has already registered all six built-ins. Exercise
+              // the packaged Core and its timer in a second Gecko module loader.
+              const opts = {global:"devtools"};
+              const { featureRecovery: isolated } = ChromeUtils.importESModule(base+"FeatureRecovery.sys.mjs",opts);
+              const { withM0Deadline } = ChromeUtils.importESModule(moduleURI,opts);
+              const before = JSON.stringify(core.diagnostics());
+              check(isolated !== core && !isolated.snapshot().length,"independent Core startup registry");
+              const wait = Promise.withResolvers();
+              try {
+                isolated.start(find,()=>withM0Deadline(wait.promise,10,"recovery"));
+                isolated.start(back,()=>Promise.reject(new Error(openingError.message)));
+                await until(()=>isolated.snapshot().every(row=>row.status==="failed"),"both startup failures reported");
+                const rows = isolated.diagnostics().features;
+                check(rows.length===2 && rows[0].id===find && rows[0].reason==="startup_deadline" &&
+                  rows[1].id===back && rows[1].reason==="startup_failed" &&
+                  rows.every(row=>row.version===null && row.phase===null) && !isolated.localHistory().length &&
+                  JSON.stringify(core.diagnostics())===before,
+                  "packaged Core distinguishes its own deadline from identical provider text without touching live hosts");
+              } finally {
+                wait.resolve();
+              }
+            }
             if (finalFault) check(await unchanged(),
               "deadline leaves no live Forward effect, reread or replacement while the final write is held");
             if (loadFault) check(await unchanged(), "deadline preserves the exact unattempted reservation");

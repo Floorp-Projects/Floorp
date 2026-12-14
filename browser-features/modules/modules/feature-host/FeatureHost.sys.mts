@@ -4,6 +4,7 @@ import {
   type ActivationFailure,
   featureRecovery,
 } from "../FeatureRecovery.sys.mts";
+import { isRecoveryDeadline } from "../RecoveryDeadline.ts";
 import { decodeBrokerRequest } from "./BrokerRequest.ts";
 import { M0_FIXTURES } from "./M0Fixtures.sys.mts";
 import { HUB_FIXTURES } from "./HubFixtures.sys.mts";
@@ -1855,7 +1856,7 @@ export class M0FeatureHost {
       if (!(this.#now() < deadline)) throw new M0RecoveryDeadline();
       return result;
     } catch (error) {
-      if (!(error instanceof M0RecoveryDeadline)) this.#openingIO = undefined;
+      if (!isRecoveryDeadline(error)) this.#openingIO = undefined;
       throw error;
     }
   }
@@ -1870,7 +1871,7 @@ export class M0FeatureHost {
   }
 
   #blockOnRecoveryReadFailure(error: unknown): boolean {
-    if (error instanceof M0RecoveryDeadline) throw error;
+    if (isRecoveryDeadline(error)) throw error;
     if (error instanceof M0ProviderInfrastructureFailure) {
       this.#blockOnProviderFailure(error);
       throw error;
@@ -2171,7 +2172,7 @@ export class M0FeatureHost {
     try {
       return await this.#loadPackage(selectedDigest, selectedVersion);
     } catch (error) {
-      if (error instanceof M0RecoveryDeadline) throw error;
+      if (isRecoveryDeadline(error)) throw error;
       if (error instanceof M0ProviderInfrastructureFailure) {
         this.#blockOnProviderFailure(error);
         throw error;
@@ -2903,7 +2904,7 @@ export class M0FeatureHost {
     try {
       await prepared.commit();
     } catch (error) {
-      if (error instanceof M0RecoveryDeadline) throw error;
+      if (isRecoveryDeadline(error)) throw error;
       if (error instanceof M0RecordCommitFailure) {
         throw new StorageFailure(error.uncertain);
       }
@@ -3324,7 +3325,7 @@ export class M0FeatureHost {
         await this.#write({ ...before, pending, attempt: null });
         this.#assertOperationCurrent(operationEpoch);
       } catch (error) {
-        if (error instanceof M0RecoveryDeadline) throw error;
+        if (isRecoveryDeadline(error)) throw error;
         if (
           (!(error instanceof StorageFailure) || !error.uncertain) &&
           !this.#closed && this.#revocationEpoch === operationEpoch &&
@@ -3660,7 +3661,7 @@ export class M0FeatureHost {
           },
         });
       } catch (error) {
-        if (error instanceof M0RecoveryDeadline) throw error;
+        if (isRecoveryDeadline(error)) throw error;
         return await this.#finalizationStorageFailure(
           txId,
           request,
@@ -3726,7 +3727,7 @@ export class M0FeatureHost {
         terminalOutcome = outcome;
         assertNoActivationFailure();
       } catch (error) {
-        if (terminalOutcome || error instanceof M0RecoveryDeadline) throw error;
+        if (terminalOutcome || isRecoveryDeadline(error)) throw error;
         return await this.#finalizationStorageFailure(
           txId,
           request,
@@ -3767,7 +3768,7 @@ export class M0FeatureHost {
         this.#markers.clear();
         if (this.#publishedToken === token) this.#publishedToken = null;
       }
-      if (error instanceof M0RecoveryDeadline) throw error;
+      if (isRecoveryDeadline(error)) throw error;
       if (terminalOutcome) {
         // A child can lose authority while the successful receipt is being
         // flushed. Restore Core access without changing that receipt.
@@ -3780,7 +3781,7 @@ export class M0FeatureHost {
             blockedReason: "post-terminal-failure",
           });
         } catch (error) {
-          if (error instanceof M0RecoveryDeadline) throw error;
+          if (isRecoveryDeadline(error)) throw error;
           if (error instanceof StorageFailure) this.#storageQuarantine = true;
           this.#volatileBlocked = true;
         }
@@ -3871,7 +3872,7 @@ export class M0FeatureHost {
         try {
           fallback = await this.#loadPackage(fallbackDigest, fallbackVersion);
         } catch (fallbackError) {
-          if (fallbackError instanceof M0RecoveryDeadline) throw fallbackError;
+          if (isRecoveryDeadline(fallbackError)) throw fallbackError;
           if (fallbackError instanceof M0ProviderInfrastructureFailure) {
             this.#blockOnProviderFailure(fallbackError);
             if (this.#signedExecution) throw fallbackError;
@@ -4020,7 +4021,7 @@ export class M0FeatureHost {
         });
       }
     } catch (error) {
-      if (error instanceof M0RecoveryDeadline) throw error;
+      if (isRecoveryDeadline(error)) throw error;
       return { txId, request, status: "storage_failed", selectedVersion };
     }
     return { txId, request, status: "storage_failed", selectedVersion };
@@ -4909,7 +4910,7 @@ export class M0FeatureHost {
         blockedReason: reason,
       });
     } catch (error) {
-      if (error instanceof M0RecoveryDeadline) throw error;
+      if (isRecoveryDeadline(error)) throw error;
       return { ...entry, status: "storage_failed" };
     }
   }
