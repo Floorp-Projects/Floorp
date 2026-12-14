@@ -2868,7 +2868,18 @@ export class M0FeatureHost {
       } catch (error) {
         if (error instanceof M0ProviderInfrastructureFailure) {
           this.#blockOnProviderFailure(error);
-          if (this.#signedExecution) throw error;
+          if (this.#signedExecution) {
+            // ensure() may fail before PREPARED, while the old publication
+            // still owns its child and window effects. A blocked host cannot
+            // accept a later disable. Revoke without rewriting the journal.
+            if (this.#running) {
+              await this.#retireBlockedRuntime(
+                this.#running,
+                "provider-failure",
+              );
+            }
+            throw error;
+          }
           return {
             txId,
             request,
@@ -3834,14 +3845,21 @@ export class M0FeatureHost {
     runtime: M0ModuleHost,
     reason: string,
   ): Promise<void> {
+    this.#blockOnStorageFailure();
+    await this.#retireBlockedRuntime(runtime, reason);
+  }
+
+  async #retireBlockedRuntime(
+    runtime: M0ModuleHost,
+    reason: string,
+  ): Promise<void> {
     const generation = this.#generation;
     this.#revocationEpoch += 1;
-    this.#blockOnStorageFailure();
     if (this.#running === runtime) {
       this.#activeToken = null;
       this.#admissionsOpen = false;
       this.#publishedToken = null;
-      this.#abortHubWaits(new Error("feature storage failure"));
+      this.#abortHubWaits(new Error("feature host blocked"));
     }
     await this.#stopRuntime(runtime, reason);
     if (this.#running === runtime && this.#generation === generation) {

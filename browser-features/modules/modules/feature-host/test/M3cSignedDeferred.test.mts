@@ -62,16 +62,24 @@ async function child(version: string) {
 }
 
 export async function testSignedDeferred(): Promise<void> {
+  await exerciseDeferred(false);
+}
+
+export async function testDeferredProviderFault(): Promise<void> {
+  await exerciseDeferred(true);
+}
+
+async function exerciseDeferred(providerFault: boolean): Promise<void> {
   const { featureId, fixtures } = FINDBAR_PLACEMENT_DEFINITION;
   const main = currentNormalWindow();
   const message = Services.locale.appLocaleAsBCP47.startsWith("ja")
     ? "閉じたウィンドウの処理中だったため、更新を見送りました。自動では再試行しません。"
     : "The update was deferred while closing a window. It won’t retry automatically.";
-  function checkNotice(expected: boolean, phase: string) {
-    const popup = main.document.querySelector(
+  function checkNotice(expected: boolean, phase: string, win = main) {
+    const popup = win.document.querySelector(
       "#floorp-feature-recovery > menupopup",
     );
-    const view = main.document.defaultView;
+    const view = win.document.defaultView;
     assert(popup && view, phase + ": Core recovery menu");
     popup.dispatchEvent(new view.Event("popupshowing", { bubbles: true }));
     const prefix = "floorp-feature-recovery-update-deferred-";
@@ -92,6 +100,7 @@ export async function testSignedDeferred(): Promise<void> {
   const auth = authorizationFor(authority, featureId);
   const id = testId();
   let writes = 0;
+  let failRead = false;
   const host = await signedModule.createSignedFeatureHostForTests(
     id,
     featureId,
@@ -99,6 +108,12 @@ export async function testSignedDeferred(): Promise<void> {
     { ...auth, policy: { ...auth.policy, allowedCapabilities: [featureId] } },
     {
       isolatedWindowPolicyForTests: true,
+      readFindbarDataForTests: providerFault
+        ? () =>
+          failRead
+            ? Promise.reject(new Error("synthetic read failure"))
+            : Promise.resolve(null)
+        : undefined,
       afterDurableWriteForTests: () => {
         writes++;
       },
@@ -219,6 +234,67 @@ export async function testSignedDeferred(): Promise<void> {
       '[null,"top"]',
       "no transient release or replacement",
     );
+    if (providerFault) {
+      // Admit another normal window after the deferral. A provider fault
+      // on the explicit retry must retire the owner in both windows even
+      // though the deferred request never reached PREPARED.
+      const peer = await openTestWindow(false);
+      let unsubscribe: (() => void) | undefined;
+      try {
+        await peer.delayedStartupPromise;
+        const peerId = getFeatureWindowIdentity(peer);
+        const peerValues: (string | null)[] = [];
+        unsubscribe = observeFindbarPlacement(peer, (v) => peerValues.push(v));
+        await until(
+          () =>
+            host.windowIdsForTests().includes(peerId) &&
+            peerValues.at(-1) === "top",
+          "late window admitted under v1",
+        );
+        checkNotice(true, "late window sees the deferral", peer);
+        const released: string[] = [];
+        for (const windowId of [mainId, peerId]) {
+          await host.registerWindowCleanupForTests(windowId, () => {
+            released.push(windowId);
+          });
+        }
+        failRead = true;
+        await assertFacadeRejects(update(), "provider-unexpected");
+        const state = host.diagnostics();
+        assert(
+          state.blocked && state.blockCategory === "unexpected" &&
+            state.desiredEnabled && state.selectedPackageSha256 === first,
+          "provider block preserves the enabled selection",
+        );
+        assertEquals(revision(), expected, "retry does not change revision");
+        assertEquals(writes, before, "no writes on provider failure");
+        assertEquals(count(), evaluations, "no fallback or v2 evaluation");
+        assertEquals(
+          host.queryOutcome(txId),
+          "outcome_unknown_or_expired",
+          "no receipt for an unprepared retry",
+        );
+        assert(
+          bytesEqual(saved, await IOUtils.read(journal)),
+          "failed retry leaves the journal and release floor unchanged",
+        );
+        checkNotice(false, "provider block clears the original notice");
+        checkNotice(false, "provider block clears the late notice", peer);
+        assertEquals(values.at(-1), null, "main placement released");
+        assertEquals(peerValues.at(-1), null, "late placement released");
+        assert(
+          released.length === 2 && released.includes(mainId) &&
+            released.includes(peerId),
+          "each window cleanup ran exactly once before close",
+        );
+        assertEquals(host.windowIdsForTests().length, 0, "no windows retained");
+        await until(() => !original.proc.canSend, "blocked child retired");
+      } finally {
+        unsubscribe?.();
+        peer.close();
+      }
+      return;
+    }
     assertEquals(
       (await update()).status,
       "succeeded",
@@ -254,5 +330,9 @@ export async function runAllTests(): Promise<void> {
   await runTests("M3cSignedDeferred.test.mts", [{
     name: "FH-R07 live update waits for explicit retry after window cleanup",
     fn: testSignedDeferred,
+  }, {
+    name:
+      "FH-R06/07 a failed provider retry retires both windows and clears the deferral",
+    fn: testDeferredProviderFault,
   }]);
 }

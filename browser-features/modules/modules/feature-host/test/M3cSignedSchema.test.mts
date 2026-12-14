@@ -135,6 +135,24 @@ export async function testSignedSchema(
   const revision = () => Number(host.diagnostics().revision);
   const count = hostModule.m0PayloadEvaluationsForTests;
   const values: (string | null)[] = [];
+  const checkProviderStop = async () => {
+    assertEquals(
+      host.diagnostics().blockCategory,
+      "unexpected",
+      "provider fault remains distinct from a storage failure",
+    );
+    assertEquals(values.at(-1), null, "placement released before close");
+    assertEquals(host.windowIdsForTests().length, 0, "all windows detached");
+    const { evidence } = host.cleanupDiagnosticsForTests();
+    assert(
+      !evidence.includes("runtime-still-owned") &&
+        !evidence.includes("window-admission-pending") &&
+        !evidence.includes("window-detach-pending") &&
+        !evidence.includes("signed-window-cleanup-pending"),
+      "no live generation or pending window work before close",
+    );
+    await waitForChildren(0);
+  };
   let win: Window | undefined;
   let stop: (() => void) | undefined;
   try {
@@ -226,6 +244,7 @@ export async function testSignedSchema(
           "interrupted transition retained for recovery",
         );
         assert(bytesEqual(data, edited), "unreadable data preserved");
+        await checkProviderStop();
         session();
         return;
       }
@@ -339,6 +358,11 @@ export async function testSignedSchema(
       assert(bytesEqual(await IOUtils.read(path), saved), "journal unchanged");
       assertEquals(count(), evaluations, "no candidate evaluation");
       assertEquals(
+        host.diagnostics().blocked,
+        false,
+        "reader rejection is local",
+      );
+      assertEquals(
         JSON.stringify(values),
         publications,
         "no transient publication",
@@ -375,6 +399,12 @@ export async function testSignedSchema(
       bytesEqual(await IOUtils.read(path), saved),
       "read deadline leaves journal intact",
     );
+    assertEquals(
+      host.queryOutcome("unreadable"),
+      "outcome_unknown_or_expired",
+      "no PREPARED transaction for the failed preflight",
+    );
+    await checkProviderStop();
     session();
 
     // Positive control: the very same schema 2 bytes are valid for v2.
