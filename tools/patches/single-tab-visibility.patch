@@ -114,7 +114,7 @@ diff --git a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs b/moz-src/
 +            : 0,
        });
      } else {
-@@ -7865,5 +7879,85 @@ export class Tabbrowser {
+@@ -7865,5 +7879,95 @@ export class Tabbrowser {
 -  showTab(aTab) {
 +  // Older Runtimes ignore extra arguments to showTab and hideTab.
 +  get floorpSingleTabVisibility() {
@@ -143,18 +143,44 @@ diff --git a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs b/moz-src/
 +    this.#showTab(aTab, singleTab);
 +  }
 +
-+  // Core rechecks the pair after each synchronous TabShow. Only Core
-+  // may reveal the wrapper once both panes have been accounted for.
-+  floorpShowSplitPane(aTab, aWrapper) {
++  // A single pane operation must also respect a new claim on its sibling.
++  // Core rechecks after each TabShow, including before publishing the pair.
++  #floorpCanRevealSplit(aWrapper, aTab) {
 +    if (
 +      aWrapper?.localName !== "tab-split-view-wrapper" ||
 +      !aWrapper.isConnected ||
-+      aWrapper.ownerDocument !== this.document ||
-+      !aTab ||
-+      aTab.pinned ||
-+      !this.#floorpCanChangeSingleTab(aTab, aWrapper) ||
-+      !aWrapper.tabs.includes(aTab)
++      aWrapper.ownerDocument !== this.document
 +    ) {
++      return false;
++    }
++    const tabs = Array.from(aWrapper.tabs);
++    if (
++      tabs.length !== 2 ||
++      tabs[0] === tabs[1] ||
++      (aTab && !tabs.includes(aTab)) ||
++      !tabs.every(
++        tab =>
++          tab &&
++          !tab.pinned &&
++          this.#floorpCanChangeSingleTab(tab, aWrapper)
++      )
++    ) {
++      return false;
++    }
++    const current = aWrapper.tabs;
++    return (
++      current.length === 2 &&
++      tabs.every(
++        (tab, i) =>
++          current[i] === tab &&
++          tab.splitview === aWrapper &&
++          (aTab || !tab.hidden)
++      )
++    );
++  }
++
++  floorpShowSplitPane(aTab, aWrapper) {
++    if (!aTab?.hidden || !this.#floorpCanRevealSplit(aWrapper, aTab)) {
 +      return;
 +    }
 +    // Even a visible pane can belong to an unfinished hidden wrapper.
@@ -166,23 +192,7 @@ diff --git a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs b/moz-src/
 +  }
 +
 +  floorpRevealSplitWrapper(aWrapper) {
-+    if (
-+      aWrapper?.localName !== "tab-split-view-wrapper" ||
-+      !aWrapper.isConnected ||
-+      aWrapper.ownerDocument !== this.document
-+    ) {
-+      return;
-+    }
-+    let tabs = aWrapper.tabs;
-+    if (
-+      tabs.length === 2 &&
-+      tabs.every(
-+        tab =>
-+          !tab.hidden &&
-+          !tab.pinned &&
-+          this.#floorpCanChangeSingleTab(tab, aWrapper)
-+      )
-+    ) {
++    if (this.#floorpCanRevealSplit(aWrapper, null)) {
 +      this.#showSplitWrapper(aWrapper);
 +    }
 +  }
@@ -201,7 +211,7 @@ diff --git a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs b/moz-src/
        return;
      }
      aTab.removeAttribute("hidden");
-@@ -7877,4 +7971,8 @@ export class Tabbrowser {
+@@ -7877,4 +7981,8 @@ export class Tabbrowser {
      let event = this.document.createEvent("Events");
      event.initEvent("TabShow", true, false);
      aTab.dispatchEvent(event);
@@ -210,14 +220,14 @@ diff --git a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs b/moz-src/
 +      return;
 +    }
      lazy.SessionStore.deleteCustomTabValue(aTab, "hiddenBy");
-@@ -7889,5 +7987,5 @@ export class Tabbrowser {
+@@ -7889,5 +7997,5 @@ export class Tabbrowser {
          }
        }
 -      aTab.splitview.toggleAttribute("hidden", false);
 +      this.#showSplitWrapper(aTab.splitview);
      }
    }
-@@ -7895,6 +7993,10 @@ export class Tabbrowser {
+@@ -7895,6 +8003,10 @@ export class Tabbrowser {
 -  hideTab(aTab, aSource) {
 +  hideTab(aTab, aSource, aOptions = undefined) {
 +    const singleTab = aOptions?.floorpSingleTab === true;
@@ -229,7 +239,7 @@ diff --git a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs b/moz-src/
        aTab.pinned ||
        aTab.selected ||
        aTab.closing ||
-@@ -7919,6 +8021,10 @@ export class Tabbrowser {
+@@ -7919,6 +8031,10 @@ export class Tabbrowser {
      let event = this.document.createEvent("Events");
      event.initEvent("TabHide", true, false);
      aTab.dispatchEvent(event);

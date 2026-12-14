@@ -12,6 +12,7 @@
 // Use --interrupted-close to exercise native close actions, Ctrl+Tab and All Tabs.
 // Use --revoked-split to retire the trial during each final ownership read.
 // Use --claimed-split for an external claim just before each native reveal.
+// Use --claimed-split-native for the same claim without the Core ID trial.
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
 import { PROJECT_ROOT } from "./defines.ts";
@@ -373,14 +374,17 @@ export function revokedSplitPlan(nonce: string) {
   ];
 }
 
-export function claimedSplitPlan(nonce: string) {
+export function claimedSplitPlan(nonce: string, identity = true) {
   const [seed, absent] = hiddenCorePlan(nonce);
   return [
     seed,
     ...["claim-first", "claim-second", "claim-wrapper"].map((boot) => ({
       ...absent,
       boot,
-      prefs: { ...absent.prefs, "nora.dev.tab_session_identity": true },
+      ...(identity ? {} : { params: { nativeClaim: true } }),
+      prefs: identity
+        ? { ...absent.prefs, "nora.dev.tab_session_identity": true }
+        : absent.prefs,
     })),
   ];
 }
@@ -447,11 +451,15 @@ export const hiddenCoreScript = `
       const record = tab=>ss.getCustomTabValue(tab,"floorp-core-tab-id");
       let reads=0, retired=false, reason, session, result, owner, records;
       try {
-        if (claim) {
+        if (claim && !params?.nativeClaim) {
           await until(()=>tabs.every(t=>record(t).startsWith("v1:")),"IDs for the ordinary restored tabs");
           records=tabs.map(record);
           check(new Set(records).size===3 && prefs.getBoolPref("nora.dev.tab_session_identity"),
             "three distinct IDs before the competing claim");
+        } else if (claim) {
+          check(!prefs.getBoolPref("nora.dev.tab_session_identity", false) &&
+            !Components.utils.isESModuleLoaded(base+"feature-host/TabSessionIdentity.sys.mjs"),
+            "no identity reader for the native owner check");
         }
         prefs.setBoolPref(key,true);
         session=await admitWorkspaceTabs(first,control.signal);
@@ -479,7 +487,8 @@ export const hiddenCoreScript = `
         catch(e) { reason=e.message; }
         if (claim) {
           check(owner && session.current && !reason && result===false &&
-            ss.getCustomTabValue(peer,"hiddenBy")===owner && tabs.every((t,i)=>record(t)===records[i]) &&
+            ss.getCustomTabValue(peer,"hiddenBy")===owner &&
+            (params?.nativeClaim ? !records : tabs.every((t,i)=>record(t)===records[i])) &&
             shown.join()===[0,1].slice(0,boundary).join() && pair.every((t,i)=>t.hidden===(i>=boundary)) &&
             wrapper.hidden && !gb.activeSplitView && gb.selectedTab===original && !original.hidden,
             "the whole pair respects the new claim before "+boot+" shown="+shown);
@@ -659,20 +668,25 @@ if (import.meta.main) {
   const close = Deno.args[0] === "--interrupted-close";
   const revoke = Deno.args[0] === "--revoked-split";
   const claim = Deno.args[0] === "--claimed-split";
+  const nativeClaim = Deno.args[0] === "--claimed-split-native";
   if (
     Deno.args.length !==
-      (hidden || core || restart || close || revoke || claim ? 1 : 0)
+      (hidden || core || restart || close || revoke || claim || nativeClaim
+        ? 1
+        : 0)
   ) {
     throw new Error(
-      "Expected no options, --hidden-split, --hidden-split-core, --interrupted-restart, --interrupted-close, --claimed-split or --revoked-split",
+      "Expected no options, --hidden-split, --hidden-split-core, --interrupted-restart, --interrupted-close, --claimed-split, --claimed-split-native or --revoked-split",
     );
   }
   await verifyLegacyFixture(prior, requireLegacyWorkspace);
-  if (claim) {
+  if (claim || nativeClaim) {
     await runNativeQA(
-      "feature-workspace-split-claim",
+      claim
+        ? "feature-workspace-split-claim"
+        : "feature-workspace-split-claim-native",
       hiddenCoreScript,
-      claimedSplitPlan,
+      (nonce) => claimedSplitPlan(nonce, claim),
     );
   } else if (revoke) {
     await runNativeQA(

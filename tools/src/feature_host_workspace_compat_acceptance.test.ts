@@ -120,6 +120,19 @@ Deno.test("split ownership changes only enable ID comparison in the three restor
   ]);
 });
 
+Deno.test("the native split owner check can run without the optional ID trial", () => {
+  const [seed, absent] = hiddenCorePlan("abc");
+  assertEquals(claimedSplitPlan("abc", false), [
+    seed,
+    ...["claim-first", "claim-second", "claim-wrapper"].map((boot) => ({
+      ...absent,
+      boot,
+      params: { nativeClaim: true },
+      copySessionFromFirst: true,
+    })),
+  ]);
+});
+
 Deno.test("an interrupted split is reopened from that very profile without replaying its seed", () => {
   const [seed, interrupted, restart, last, reopened] = interruptedRestartPlan(
     "abc",

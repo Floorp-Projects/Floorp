@@ -183,6 +183,20 @@ Deno.test("split recovery reveals only the original unclaimed pane and stops at 
   assertEquals(shows.length, 0);
   assertEquals(left.hidden, true);
   claims.delete(left);
+  claims.set(right, "sibling-owner");
+  browser.floorpShowSplitPane(left, wrapper);
+  assertEquals(shows.length, 0, "do not reveal the sibling of a claimed pane");
+  assertEquals(claims.get(right), "sibling-owner");
+  assertEquals(Reflect.get(wrapper, "floorpPendingReveal"), undefined);
+  claims.delete(right);
+  wrapper.tabs = [left, left];
+  browser.floorpShowSplitPane(left, wrapper);
+  browser.floorpRevealSplitWrapper(wrapper);
+  assertEquals(shows.length, 0, "a duplicate is not a pair");
+  wrapper.tabs = [left, right, pane()];
+  browser.floorpShowSplitPane(left, wrapper);
+  assertEquals(shows.length, 0, "a larger split cannot inherit the operation");
+  wrapper.tabs = [left, right];
   browser.floorpShowSplitPane(left, wrapper);
   assertEquals(shows.length, 1);
   assertEquals(shows[0] === left, true);
@@ -192,6 +206,13 @@ Deno.test("split recovery reveals only the original unclaimed pane and stops at 
   assertEquals(claims.get(left), "new-owner");
   assertEquals(deleted.length, 0);
   assertEquals(Reflect.get(wrapper, "floorpPendingReveal"), true);
+  browser.floorpShowSplitPane(right, wrapper);
+  assertEquals(
+    shows.length,
+    1,
+    "a claim from TabShow protects the next sibling",
+  );
+  assertEquals(right.hidden, true);
   browser.floorpRevealSplitWrapper(wrapper);
   assertEquals(wrapper.hidden, true);
   claims.clear();
@@ -203,6 +224,10 @@ Deno.test("split recovery reveals only the original unclaimed pane and stops at 
   assertEquals(wrapper.hidden, true, "a new owner in the last notification");
   assertEquals(invalidations, 0);
   claims.clear();
+  wrapper.tabs = [left, left];
+  browser.floorpRevealSplitWrapper(wrapper);
+  assertEquals(wrapper.hidden, true, "publishing also requires distinct panes");
+  wrapper.tabs = [left, right];
   browser.floorpRevealSplitWrapper(wrapper);
   assertEquals(wrapper.hidden, false);
   assertEquals(!!Reflect.get(wrapper, "floorpPendingReveal"), false);
