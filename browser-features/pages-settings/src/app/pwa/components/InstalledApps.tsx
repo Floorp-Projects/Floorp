@@ -113,13 +113,22 @@ export function InstalledApps() {
 
   // A successful mutation is authoritative. A focus read started earlier
   // may still return the previous name, container or a removed row.
-  const finishMutation = (id: string, patch: Partial<InstalledApp> | null) => {
+  const finishMutation = (
+    edited: InstalledApp,
+    patch: Partial<InstalledApp> | null,
+  ) => {
     listRevision.current++;
-    setInstalledApps((current) =>
-      patch === null
-        ? current.filter((app) => app.id !== id)
-        : current.map((app) => app.id === id ? { ...app, ...patch } : app)
-    );
+    setInstalledApps((current) => {
+      if (patch === null) return current.filter((app) => app.id !== edited.id);
+      // During a legacy macOS rename, a focus read can see the store
+      // between removal and reinstallation. Restore just the confirmed row.
+      if (!current.some((app) => app.id === edited.id)) {
+        return [...current, { ...edited, ...patch }];
+      }
+      return current.map((app) =>
+        app.id === edited.id ? { ...app, ...patch } : app
+      );
+    });
     setSelectedApp(null);
     setActiveDialog(null);
     setError("");
@@ -130,7 +139,7 @@ export function InstalledApps() {
 
     try {
       await renamePwaApp(selectedApp.id, newName);
-      finishMutation(selectedApp.id, { name: newName, short_name: newName });
+      finishMutation(selectedApp, { name: newName, short_name: newName });
     } catch (e) {
       setError(t("progressiveWebApp.errorRenaming"));
       console.error("Error renaming app:", e);
@@ -142,7 +151,7 @@ export function InstalledApps() {
 
     try {
       await uninstallPwaApp(selectedApp.id);
-      finishMutation(selectedApp.id, null);
+      finishMutation(selectedApp, null);
     } catch (e) {
       setError(t("progressiveWebApp.errorUninstalling"));
       console.error("Error uninstalling app:", e);
@@ -154,7 +163,7 @@ export function InstalledApps() {
 
     try {
       await setSsbContainer(selectedApp.id, selectedContainerId);
-      finishMutation(selectedApp.id, { userContextId: selectedContainerId });
+      finishMutation(selectedApp, { userContextId: selectedContainerId });
     } catch (e) {
       setError(
         t(
@@ -234,7 +243,7 @@ export function InstalledApps() {
                                   className="ml-1 text-xs underline"
                                   onClick={async () => {
                                     await setSsbContainer(app.id, 0);
-                                    finishMutation(app.id, {
+                                    finishMutation(app, {
                                       userContextId: 0,
                                     });
                                   }}

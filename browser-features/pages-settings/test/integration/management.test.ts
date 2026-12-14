@@ -353,6 +353,58 @@ export async function runManagementTests() {
     });
   }
   tests.push({
+    name: "A focus refresh during PWA rename cannot lose the confirmed app",
+    fn: async () => {
+      const original = Object.getOwnPropertyDescriptor(
+        globalThis,
+        "NRRenameSsb",
+      )!.value;
+      const previous = management.apps;
+      const keep = {
+        ...app,
+        id: "two",
+        name: "Second app",
+        userContextId: 1,
+      };
+      const renamed = "Updated first app";
+      const reinstall = Promise.withResolvers<void>();
+      management.apps = { [app.id]: { ...app }, [keep.id]: keep };
+      try {
+        expose("NRRenameSsb", async (id: string, name: string) => {
+          assertEquals(id, app.id, "Rename the first app");
+          assertEquals(name, renamed, "Send the new name");
+          // Legacy macOS rename removes the record before reinstalling it.
+          delete management.apps[id];
+          await reinstall.promise;
+          management.apps[id] = { ...app, name };
+          return "ok";
+        });
+        await route("features/webapps", "#enable-pwa");
+        await until(() => listed(app.name) && listed(keep.name), "Both apps");
+        await button("Rename App");
+        await input("[role=dialog] input", renamed);
+        await button("Rename");
+        assert(!management.apps[app.id], "Reinstall is pending");
+        keep.name = "Updated second app";
+        document.documentElement.dispatchEvent(new Event("focus"));
+        await until(() => listed(keep.name), "Focus refresh did not arrive");
+        reinstall.resolve();
+        await until(dialogClosed, "Rename dialog did not close");
+        assertEquals(
+          document.querySelectorAll(`img[alt="${renamed}"]`).length,
+          1,
+          "Confirmed app missing or duplicated after a partial list read",
+        );
+        assert(listed(keep.name), "Other container lost its refreshed name");
+      } finally {
+        reinstall.resolve();
+        await reinstall.promise;
+        expose("NRRenameSsb", original);
+        management.apps = previous;
+      }
+    },
+  });
+  tests.push({
     name: "An unconfirmed PWA removal keeps the app and offers a retry",
     fn: async () => {
       const original = Object.getOwnPropertyDescriptor(
