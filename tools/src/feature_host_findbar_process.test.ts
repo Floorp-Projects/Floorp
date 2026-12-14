@@ -156,11 +156,13 @@ async function fixture(
     },
   });
   // Emulate the module build substitution, keeping the startup prefs on.
-  const source = await Deno.readTextFile(
-    new URL(
-      "../../browser-features/modules/modules/feature-host/WindowPolicyProcess.sys.mts",
-      import.meta.url,
-    ),
+  const url = new URL(
+    "../../browser-features/modules/modules/feature-host/WindowPolicyProcess.sys.mts",
+    import.meta.url,
+  );
+  const source = (await Deno.readTextFile(url)).replace(
+    "./BrokerRequest.ts",
+    new URL("./BrokerRequest.ts", url).href,
   );
   const { WindowPolicyProcess } = await import(
     "data:application/typescript," + encodeURIComponent(
@@ -278,6 +280,16 @@ async function fixture(
 
 const windowContext = (id: number) =>
   JSON.stringify({ epoch: "qa", generation: 1, windowId: "w" + id });
+
+async function expectPolicyRefusal(
+  submit: () => Promise<unknown>,
+  message: string,
+  code: string,
+) {
+  const error = await assertRejects(submit, Error, message);
+  assertEquals({ ...error }, { code, retryable: false });
+  assertEquals("retryAfterMs" in error, false);
+}
 
 function browserDocument() {
   return { documentElement: { getAttribute: () => "navigator:browser" } };
@@ -710,19 +722,19 @@ Deno.test("isolated policy limits the opening envelope before allocating or regi
   const context = JSON.stringify({ epoch: "qa", generation: 1 });
   try {
     for (const value of [context.padEnd(513), null, ["wrong shape"]]) {
-      await assertRejects(
+      await expectPolicyRefusal(
         () => t.lifecycle.activate(value, () => "{}"),
-        Error,
         "policy message limit",
+        typeof value === "string" ? "QUOTA_EXCEEDED" : "INVALID_ARGUMENT",
       );
     }
     for (const key of ["version", "digest"]) {
       const peer = t.peer();
       peer[key] = "a".repeat(65);
-      await assertRejects(
+      await expectPolicyRefusal(
         () => peer.activate(context, () => "{}"),
-        Error,
         "policy message limit",
+        "QUOTA_EXCEEDED",
       );
     }
     assertEquals(t.events, []);
@@ -747,10 +759,10 @@ Deno.test("an oversized Attach never reaches sendQuery or a pending attachment s
         windowId: "window",
       }]
     ) {
-      await assertRejects(
+      await expectPolicyRefusal(
         () => t.lifecycle.attachWindow(value),
-        Error,
         "policy message limit",
+        typeof value === "string" ? "QUOTA_EXCEEDED" : "INVALID_ARGUMENT",
       );
     }
     assertEquals(t.events, before);
@@ -784,7 +796,11 @@ Deno.test("isolated Attach bounds outstanding sends before reentry and never blo
     await t.activate();
     for (let i = 0; i < 128; i++) sends.push(send());
     assertEquals(gates.length, 128);
-    await assertRejects(() => excess!, Error, "attachment limit");
+    await expectPolicyRefusal(
+      () => excess!,
+      "attachment limit",
+      "RATE_LIMITED",
+    );
     assertEquals(t.lifecycle.health(), "v1");
     gates[0].resolve(true);
     await sends[0];
@@ -846,10 +862,10 @@ Deno.test("outstanding Attach survives retirement until reply or matching child 
     });
     try {
       await peer.activate("{}", () => "{}");
-      await assertRejects(
+      await expectPolicyRefusal(
         () => peer.attachWindow(windowContext(1)),
-        Error,
         "Core attachment limit",
+        "RATE_LIMITED",
       );
     } finally {
       await peer.deactivate();
@@ -1196,7 +1212,7 @@ Deno.test("pending Gecko allocations count across policies until late keep-alive
     t.gate();
     const excess = t.peer();
     const attempt = () => excess.activate("{}", () => "{}");
-    await assertRejects(attempt, Error, "process limit");
+    await expectPolicyRefusal(attempt, "process limit", "QUOTA_EXCEEDED");
     assertEquals(excess.activationStepForTests, "process-limit");
     await assertRejects(
       () => peers[0].activate("{}", () => "{}"),

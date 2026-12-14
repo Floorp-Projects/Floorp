@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import type { M0Lifecycle } from "./M0ModuleHost.sys.mts";
+import { rejectRequest } from "./BrokerRequest.ts";
 
 const { setTimeout, clearTimeout } = ChromeUtils.importESModule(
   "resource://gre/modules/Timer.sys.mjs",
@@ -84,8 +85,11 @@ let pendingAttachments = 0;
 // structured clone on the sending side too, before reserving any slots.
 // Pinned versions are short labels and SHA-256 is 64 hex characters.
 function limitField(value: unknown, units: number) {
-  if (typeof value !== "string" || value.length > units) {
-    throw new Error("Window policy message limit");
+  if (typeof value !== "string") {
+    rejectRequest("INVALID_ARGUMENT", "Window policy message limit");
+  }
+  if (value.length > units) {
+    rejectRequest("QUOTA_EXCEEDED", "Window policy message limit");
   }
 }
 
@@ -269,7 +273,7 @@ export class WindowPolicyProcess implements M0Lifecycle {
     limitField(digest, 64);
     if (reservedProcesses >= PROCESS_LIMIT) {
       this.#activationStep = "process-limit";
-      throw new Error("Window policy process limit");
+      rejectRequest("QUOTA_EXCEEDED", "Window policy process limit");
     }
     this.#activationStep = "process-allocation";
     register();
@@ -368,10 +372,10 @@ export class WindowPolicyProcess implements M0Lifecycle {
     }
     limitField(context, 512);
     if (this.#pendingAttachments >= ATTACH_LIMIT) {
-      throw new Error("Window policy attachment limit");
+      rejectRequest("RATE_LIMITED", "Window policy attachment limit");
     }
     if (pendingAttachments >= PROCESS_LIMIT * ATTACH_LIMIT) {
-      throw new Error("Core attachment limit");
+      rejectRequest("RATE_LIMITED", "Core attachment limit");
     }
     this.#pendingAttachments++;
     pendingAttachments++;

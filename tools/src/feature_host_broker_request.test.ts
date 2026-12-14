@@ -3,6 +3,31 @@
 import { assertEquals, assertThrows } from "@std/assert";
 import { decodeBrokerRequest } from "../../browser-features/modules/modules/feature-host/BrokerRequest.ts";
 
+Deno.test("broker contract errors identify the correction without disclosing the request or suggesting a timer", () => {
+  const marker = JSON.stringify({ type: "marker", windowId: "private-value" });
+  for (
+    const [input, source, code] of [
+      [null, null, "INVALID_ARGUMENT"],
+      ["invalid private-value", null, "INVALID_ARGUMENT"],
+      ["[]", null, "INVALID_ARGUMENT"],
+      ["あ".repeat(2731), null, "QUOTA_EXCEEDED"],
+      ["x".repeat(8193), null, "QUOTA_EXCEEDED"],
+      [marker, null, "PERMISSION_DENIED"],
+      [marker, "other", "PERMISSION_DENIED"],
+      ['{"type":"register"}', "private-value", "PERMISSION_DENIED"],
+    ] as const
+  ) {
+    const error = assertThrows(() => decodeBrokerRequest(input, source), Error);
+    assertEquals({ ...error }, { code, retryable: false });
+    assertEquals(error.message.includes("private-value"), false);
+    assertEquals("retryAfterMs" in error, false);
+  }
+  assertEquals(
+    decodeBrokerRequest(marker, "private-value"),
+    JSON.parse(marker),
+  );
+});
+
 Deno.test("broker accepts exactly 8192 UTF-8 bytes and rejects one byte more", () => {
   const encoder = new TextEncoder();
   for (const text of ["a".repeat(8100), "あ".repeat(2700), "🍀".repeat(2025)]) {
