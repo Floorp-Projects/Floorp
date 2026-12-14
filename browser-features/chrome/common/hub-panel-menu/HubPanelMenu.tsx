@@ -110,7 +110,10 @@ export class HubPanelMenu {
     const parent = this.#parentElement;
     const settings = this.#settingsButton;
     const existing = this.#owned.get(key);
-    if (existing?.node?.isConnected) {
+    if (
+      parent && existing?.node.isConnected &&
+      existing.node.parentElement === parent
+    ) {
       this.#stopReadiness(key);
       existing.setEnabled(request.enabled);
       return "rendered";
@@ -236,14 +239,26 @@ export class HubPanelMenu {
     const button = this.#window.document.getElementById(
       HUB_PANEL_MENU_TRIGGER_ID,
     );
+    const parent = this.#parentElement;
+    const settings = this.#settingsButton;
     if (
-      button?.getAttribute("open") !== "true" || this.#owned.size !== 0 ||
-      !this.#parentElement || !this.#settingsButton
+      this.#disposed || button?.getAttribute("open") !== "true" ||
+      !parent || !settings
     ) return;
+    // A closed panel may have rebuilt its contents. Replace our missing
+    // fallback on the next opening without taking over a hosted slot.
+    const existing = this.#owned.get("legacy");
+    if (existing) {
+      if (existing.node.isConnected && existing.node.parentElement === parent) {
+        return;
+      }
+      this.#removeOwned("legacy", "replacement");
+    }
+    if (this.#owned.size || this.#disposed) return;
     this.#mount(
       "legacy",
-      this.#parentElement,
-      this.#settingsButton,
+      parent,
+      settings,
       true,
       () => this.#openHubLegacy(),
       undefined,
@@ -281,6 +296,7 @@ export class HubPanelMenu {
         isForeground: () => this.#window.document.hasFocus(),
       }
       : undefined;
+    const document = parent.ownerDocument;
     let view: OwnedHubPanelMenuView;
     try {
       view = mountOwnedHubPanelMenuView({
@@ -290,7 +306,17 @@ export class HubPanelMenu {
         localizationKey,
         enabled,
         owner,
-        onCommand,
+        onCommand: () => {
+          // A removed node still has its listeners until cleanup. A live
+          // generation alone cannot authorize a displaced menu item.
+          if (
+            view && !this.#disposed && this.#owned.get(key) === view &&
+            view.node.isConnected && !view.node.disabled &&
+            view.node.parentElement === parent &&
+            view.node.ownerDocument === document &&
+            document === this.#window.document && parent === this.#parentElement
+          ) onCommand();
+        },
         readLabel: (key, fallback) =>
           i18next.t(key, { defaultValue: fallback }),
         observeTranslations: (update) => addI18nObserver(() => update()),
@@ -314,13 +340,13 @@ export class HubPanelMenu {
     }
     const owned = this.#owned.get(key);
     if (owned) {
+      // Disposing the view can synchronously move focus or replace it.
+      this.#owned.delete(key);
+      if (key === "legacy") this.#legacyRendered = false;
       try {
         owned.dispose(reason);
       } catch (error) {
         errors.push(error instanceof Error ? error : new Error(String(error)));
-      } finally {
-        this.#owned.delete(key);
-        if (key === "legacy") this.#legacyRendered = false;
       }
     } else if (reason === "remove") {
       const trigger = this.#window.document.getElementById(

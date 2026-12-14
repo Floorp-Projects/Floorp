@@ -296,7 +296,7 @@ const exercise = String.raw`
       await until(() => w.PanelUI.panel.state === "closed", label+" old menu closed");
       w.location.reload();
       await until(() => w.document !== previous && ready(w), label+" new browser document");
-      const current = await show("new");
+      let current = await show("new");
       const freshId = host.windowIdForTests(w);
       check(current !== stale && host.windowIdForTests(first) === primary &&
         (!hosted || (oldId && freshId && oldId !== freshId && !host.windowIdsForTests.includes(oldId))) &&
@@ -314,6 +314,54 @@ const exercise = String.raw`
         check(!count && browser.selectedTab === selected && browser.tabs.length === baseline.length &&
           baseline.every((t,i) => t === browser.tabs[i]) && w.PanelUI.panel.state === "open",
           label+(discarded ? " retired wrapper destroyed" : " retired chrome command inert after dispatch"));
+        const parent = current.parentElement, next = current.nextSibling;
+        const other = w.document.createXULElement("vbox");
+        try {
+          current.remove();
+          current.dispatchEvent(new w.Event("command",{bubbles:true}));
+          check(!current.isConnected && !count && browser.selectedTab===selected &&
+            browser.tabs.length===baseline.length && w.PanelUI.panel.state==="open",
+            label+" a disconnected button cannot dispatch the live command");
+          parent.append(other);
+          other.append(current);
+          current.dispatchEvent(new w.Event("command",{bubbles:true}));
+          check(current.isConnected && !count && browser.selectedTab===selected &&
+            browser.tabs.length===baseline.length && w.PanelUI.panel.state==="open",
+            label+" a reparented button cannot dispatch the original command");
+        } finally {
+          parent.insertBefore(current,next);
+          other.remove();
+        }
+        check(current.parentElement===parent && !current.disabled && !count &&
+          baseline.every((t,i)=>browser.tabs[i]===t),label+" original menu slot restored");
+        const previousClass = parent.getAttribute("class");
+        try {
+          parent.classList.remove("panel-subview-body");
+          current.dispatchEvent(new w.Event("command",{bubbles:true}));
+          check(current.isConnected && current.parentElement===parent && !count &&
+            browser.selectedTab===selected && browser.tabs.length===baseline.length &&
+            w.PanelUI.panel.state==="open",label+" former menu body cannot invoke a live command");
+        } finally {
+          parent.setAttribute("class",previousClass);
+        }
+        try {
+          current.disabled=true;
+          current.dispatchEvent(new w.Event("command",{bubbles:true}));
+          check(current.disabled && !count && browser.selectedTab===selected &&
+            browser.tabs.length===baseline.length && w.PanelUI.panel.state==="open",
+            label+" disabled entry cannot invoke a live command");
+        } finally {
+          current.disabled=false;
+        }
+        const removed = current;
+        removed.remove();
+        w.PanelUI.hide();
+        await until(()=>w.PanelUI.panel.state==="closed",label+" close after losing the button");
+        current=await show("repaired");
+        removed.dispatchEvent(new w.Event("command",{bubbles:true}));
+        check(removed!==current && !removed.isConnected && !count &&
+          browser.selectedTab===selected && browser.tabs.length===baseline.length &&
+          w.PanelUI.panel.state==="open",label+" removed item cannot use the repaired menu");
         current.doCommand();
         const tab = browser.selectedTab;
         check(count === 1 && !baseline.includes(tab) && browser.tabs.length === baseline.length+1,
