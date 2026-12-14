@@ -2,6 +2,7 @@
 
 // UV-15/20. Linux test build, deno run -A tools/src/feature_host_storage_fault_acceptance.ts
 // Optional --stalled-disable: hold Findbar's first PREPARED write across Core's stop deadline.
+// Optional --stalled-read: hold only the first journal read on a Forward test root.
 // Default: obstruct IOUtils' temporary file with a non-empty directory.
 // Optional --enospc: run unprivileged with /dev/fuse, mke2fs and fuse2fs
 // (e2fsprogs 1.47). Only two private 4 MiB journal images may be filled.
@@ -86,7 +87,7 @@ async function refusal(promise) {
   const g = win.gBrowser, ss = win.SessionStore;
   await ss.promiseInitialized;
   await ss.promiseAllWindowsRestored;
-  if (boot === "prepare" || boot === "stalled-disable") {
+  if (boot === "prepare" || boot === "stalled-disable" || boot === "stalled-read") {
     const a = g.selectedTab;
     const principal = Services.scriptSecurityManager.getSystemPrincipal();
     const uri = "about:robots#uv15-" + nonce;
@@ -100,14 +101,14 @@ async function refusal(promise) {
     const { TabStateFlusher } = ChromeUtils.importESModule(
       "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
     await TabStateFlusher.flushWindow(win);
-    if (boot === "stalled-disable") {
+    if (boot === "stalled-disable" || boot === "stalled-read") {
       await until(async () => {
         await TabStateFlusher.flushWindow(win);
         return [a,b].every((tab,i)=>{
           const saved = JSON.parse(ss.getTabState(tab));
           return saved.entries[(saved.index || saved.entries.length)-1]?.url === uri+(i ? "-b" : "-a");
         });
-      }, "synthetic histories committed before injecting write fault");
+      }, boot === "stalled-read" ? "synthetic histories committed before injecting read fault" : "synthetic histories committed before injecting write fault");
     }
   }
   const tabs = ["a", "b"].map(tag => Array.from(g.tabs).find(t => ss.getCustomTabValue(t, nonce) === tag));
@@ -149,6 +150,115 @@ async function refusal(promise) {
         await until(() => values.at(-1) === "top" && visibility === "user-setting", "both policies registered");
         const state = host.diagnostics;
         check(count() === 2 && state.selectedVersion === "v1", "both enabled from original selection");
+        if (boot === "stalled-read") {
+          const { createFeatureHostForTests } = ChromeUtils.importESModule(hostURI);
+          const { FORWARD_BUTTON_VISIBILITY_DEFINITION: definition, observeForwardButtonVisibility } =
+            ChromeUtils.importESModule(base+"feature-host/ForwardButtonVisibility.sys.mjs");
+          const root = PathUtils.join(profile,"floorp-hotfix-m0-tests","feature-"+nonce);
+          const file = PathUtils.join(root,"state.json");
+          const io = Components.utils.getGlobalForObject(M0FeatureHost).IOUtils;
+          check(/^[a-f0-9-]{36}$/.test(nonce) && !await io.exists(root) &&
+            !prefs.getBoolPref("nora.dev.forward_button_visibility_feature",false),
+            "new isolated Forward test root without automatic activation");
+          const peer = core.windowPolicies(win).find(item => item.id === back)?.lease;
+          const notices = [];
+          const unsubscribe = observeForwardButtonVisibility(win,value => notices.push(value));
+          const published = (...items) => JSON.stringify(notices) === JSON.stringify(items);
+          const reopen = () => createFeatureHostForTests(definition,true,root,true);
+          const read = Object.getOwnPropertyDescriptor(io,"read");
+          const write = Object.getOwnPropertyDescriptor(io,"write");
+          const entered = Promise.withResolvers(), gate = Promise.withResolvers();
+          let reads = 0, writes = 0, pending, expired, fresh;
+          // Hold exactly the first journal read on reopen. Do not delay any
+          // other read or any write. Observe every subsequent attempt.
+          function intercept(path) {
+            if (path !== file || ++reads !== 1) return read.value.apply(this,arguments);
+            pending = gate.promise.then(() => read.value.apply(this,arguments));
+            entered.resolve();
+            return pending;
+          }
+          function monitor(path) {
+            if (path === file) writes++;
+            return write.value.apply(this,arguments);
+          }
+          function independent(label) {
+            check(ids.every(id => status(id) === "active") && host.recoveryStatus === "active" &&
+              values.at(-1) === "top" && peer?.current() && visibility === "user-setting",
+              label+" Findbar and Back remain active");
+            peer.include(false);
+            check(visibility === null,label+" independent Back exclusion");
+            peer.include(true);
+            check(visibility === "user-setting",label+" independent Back restoration");
+            for (const [i,tab] of tabs.entries()) {
+              g.selectedTab = tab;
+              const saved = JSON.parse(ss.getTabState(tab));
+              check(g.tabs[i] === tab && g.selectedTab === tab && !tab.hidden &&
+                saved.entries[(saved.index || saved.entries.length)-1].url ===
+                  "about:robots#uv15-"+nonce+"-"+(i ? "b" : "a"), label+" tab "+i+" remains usable");
+            }
+          }
+          try {
+            const seed = await createFeatureHostForTests(definition,true,root,false);
+            check(seed.root === root && seed.host.recoveryStatus === "active" &&
+              seed.host.diagnostics.selectedDigest === definition.fixtures.v1.digest &&
+              count() === 3 && published(null,"user-setting"), "Forward v1 activated once before restart");
+            const stopped = await seed.shutdownForRestartForTests();
+            const before = await io.readUTF8(file);
+            const saved = JSON.parse(before);
+            check(!stopped.errors.length && !stopped.timedOut && published(null,"user-setting",null) &&
+              saved.desiredEnabled && saved.selectedHealth === "verified" && !saved.pending && !saved.attempt,
+              "clean stop leaves a real enabled journal requiring recovery");
+            Object.defineProperty(io,"read",{...read,value:intercept});
+            Object.defineProperty(io,"write",{...write,value:monitor});
+            const started = ChromeUtils.now();
+            const deadline = new Promise((_,reject) => {
+              expired = win.setTimeout(() => reject(new Error("initial read test exceeded 60 s")),60000);
+            });
+            const bounded = promise => Promise.race([promise,deadline]);
+            const first = refusal(reopen());
+            await bounded(entered.promise);
+            const concurrent = refusal(reopen());
+            independent("during initial read");
+            const results = await bounded(Promise.all([first,concurrent]));
+            const elapsed = ChromeUtils.now()-started;
+            check(results.every(reason => reason === "recovery-deadline") && reads === 1 &&
+              Math.ceil(elapsed) >= 30000 && elapsed < 60000,
+              "one 30 s recovery budget for both opens, observed "+Math.round(elapsed)+" ms");
+            check(await bounded(refusal(reopen())) === "recovery-deadline" &&
+              reads === 1 && !writes && count() === 3 && published(null,"user-setting",null) &&
+              await io.readUTF8(file) === before,
+              "another open cannot start a second read while the expired read is pending");
+            independent("after recovery deadline");
+            gate.resolve();
+            const bytes = await bounded(pending);
+            // Let the real read and its owner finalizers settle before the
+            // positive control. No retry loop or simulated recovery clock.
+            await bounded(new Promise(resolve => Services.tm.dispatchToMainThread(resolve)));
+            check(new TextDecoder().decode(bytes) === before && await io.readUTF8(file) === before &&
+              reads === 1 && !writes && count() === 3 && published(null,"user-setting",null),
+              "late valid bytes cannot evaluate Forward, publish or write a recovery record");
+            fresh = await bounded(reopen());
+            const current = fresh.host.diagnostics;
+            check(fresh.host !== seed.host && fresh.host.recoveryStatus === "active" &&
+              current.desiredEnabled && current.selectedHealth === "verified" &&
+              current.selectedDigest === saved.selectedDigest && !current.pending && !current.attempt &&
+              current.lastOutcome.request.op === "startup_recovery" && current.lastOutcome.status === "succeeded" &&
+              reads === 2 && writes > 0 && current.stateRevision === saved.stateRevision+writes &&
+              await io.readUTF8(file) === JSON.stringify(current) && count() === 4 &&
+              fresh.host.evaluationCountForTests === 1 && published(null,"user-setting",null,"user-setting"),
+              "only a new open after settlement reads again and recovers v1 exactly once");
+            independent("after fresh open");
+            const closed = await bounded(fresh.shutdown());
+            check(!closed.errors.length && !closed.timedOut && published(null,"user-setting",null,"user-setting",null),
+              "fresh Forward host releases its publication");
+          } finally {
+            win.clearTimeout(expired);
+            Object.defineProperty(io,"read",read);
+            Object.defineProperty(io,"write",write);
+            gate.resolve();
+            unsubscribe();
+          }
+        }
         if (boot === "stalled-disable") {
           check(prefs.getBoolPref("nora.dev.findbar_placement_process") &&
             !prefs.getBoolPref("nora.dev.back_button_visibility_process",false), "only Findbar uses a dedicated child");
@@ -359,7 +469,12 @@ async function run() {
   assertProcessRecoveryPlatform(Deno.build.os);
   const stalled = Deno.args.length === 1 &&
     Deno.args[0] === "--stalled-disable";
-  const mode = stalled ? "stalled" : storageMode(Deno.args);
+  const readFault = Deno.args.length === 1 && Deno.args[0] === "--stalled-read";
+  const mode = readFault
+    ? "read"
+    : stalled
+    ? "stalled"
+    : storageMode(Deno.args);
   const enospc = mode === "volume";
   const fullDevice = mode === "device";
   if (fullDevice) await checkFullDevice();
@@ -421,7 +536,9 @@ user_pref("browser.tabs.warnOnClose",false);
       }
     }
     for (
-      const [index, boot] of (stalled
+      const [index, boot] of (readFault
+        ? ["stalled-read"]
+        : stalled
         ? ["stalled-disable", "disable-recovered", "disable-retained"]
         : [
           "write",
@@ -492,7 +609,9 @@ user_pref("browser.tabs.warnOnClose",false);
         trace.runtimeExpectedBuildId,
       );
       try {
-        await launch.client.send("WebDriver:SetTimeouts", { script: 45000 });
+        await launch.client.send("WebDriver:SetTimeouts", {
+          script: readFault ? 65000 : 45000,
+        });
         const exercise = async (step: string) => {
           const pid = launch.root.pid;
           const { value } = await launch.client.sendWithTimeout(
@@ -508,7 +627,7 @@ user_pref("browser.tabs.warnOnClose",false);
                 labels: { en: en.featureRecovery, ja: ja.featureRecovery },
               }],
             },
-            50000,
+            readFault ? 70000 : 50000,
           );
           trace.scenarios.push({
             step,
@@ -600,7 +719,14 @@ user_pref("browser.tabs.warnOnClose",false);
       for (const { id, file, marker } of journals) {
         assertEquals(await Deno.realPath(file), file);
         const bytes = await Deno.readFile(file);
-        if (stalled) {
+        if (readFault) {
+          const active = JSON.parse(new TextDecoder().decode(bytes));
+          assertEquals(active.featureId, id);
+          assertEquals(active.selectedVersion, "v1");
+          assertEquals(active.desiredEnabled, true);
+          assertEquals(active.pending, null);
+          assertEquals(active.lastOutcome.status, "succeeded");
+        } else if (stalled) {
           const state = JSON.parse(new TextDecoder().decode(bytes));
           const find = id === "findbar-placement";
           assertEquals(state.featureId, id);
@@ -664,6 +790,23 @@ user_pref("browser.tabs.warnOnClose",false);
           }
         }
       }
+      if (readFault) {
+        const file = join(
+          profile,
+          "floorp-hotfix-m0-tests",
+          "feature-" + nonce,
+          "state.json",
+        );
+        assertEquals(await Deno.realPath(file), file);
+        const state = JSON.parse(await Deno.readTextFile(file));
+        assertEquals(state.featureId, "forward-button-visibility");
+        assertEquals(state.selectedVersion, "v1");
+        assertEquals(state.desiredEnabled, true);
+        assertEquals(state.pending, null);
+        assertEquals(state.attempt, null);
+        assertEquals(state.lastOutcome.request.op, "startup_recovery");
+        assertEquals(state.lastOutcome.status, "succeeded");
+      }
       for (const [file, hash] of packages) {
         assertEquals(await Deno.realPath(file), file);
         assertEquals(
@@ -674,7 +817,9 @@ user_pref("browser.tabs.warnOnClose",false);
         );
       }
       trace.assertions.push({
-        id: stalled
+        id: readFault
+          ? "Forward recovered only on fresh open and both peers stayed enabled"
+          : stalled
           ? "exact Findbar disable journal and independently active Back after orderly exit"
           : "journal and original package bytes after orderly exit",
         detail: boot,
