@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// Owned Linux profiles only. Run with a dev assembly and the repository's
-// Vite servers, so a positive result requires the real legacy chrome loader.
+// Owned Linux profiles only. Require the real legacy chrome loader, either
+// from the dev servers or from the explicitly built local test bundle.
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
 import { settleWithin } from "./async_utils.ts";
@@ -19,7 +19,7 @@ import {
 import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 
 const preamble = `
-const { boot, nonce, profile, pid, buildID2, params } = arguments[0];
+const { boot, nonce, profile, pid, buildID2, params, bundled } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 const check = (ok, label) => {
@@ -43,9 +43,14 @@ const until = async (predicate, label) => {
     Services.dirsvc.get("ProfD", Components.interfaces.nsIFile).path === profile, "owned profile and PID");
   await until(() => {
     check(!prefs.getStringPref("nora.startup.error", ""), "legacy loader has no startup error");
-    return prefs.getStringPref("nora.startup.mode", "") === "dev" &&
-      prefs.getStringPref("nora.startup.loader", "") === "loaded";
+    return prefs.getStringPref("nora.startup.mode", "") === (bundled ? "test" : "dev") &&
+      prefs.getStringPref("nora.startup.loader", "") === (bundled ? "bundled" : "loaded");
   }, "legacy chrome startup");
+  if (bundled) {
+    check(!prefs.getBoolPref("nora.dev.allow_http_loader", true) &&
+      prefs.getIntPref("security.sandbox.content.level", 0) > 0,
+      "packaged chrome with HTTP loader disabled and content sandbox enabled");
+  }
   check(Components.utils.isESModuleLoaded(base + "BrowserGlue.sys.mjs") &&
     ChromeUtils.importESModule(base + "NoranekoConstants.sys.mjs").NoranekoConstants.buildID2 === buildID2,
     "current packaged Core was preloaded");
@@ -70,7 +75,9 @@ export async function runNativeQA(
     seedProfile?: (profile: string) => Promise<void>;
     verifyLog?: (output: string) => string;
   }[],
+  assembly?: "bundled-test",
 ) {
+  const bundled = assembly === "bundled-test";
   assertProcessRecoveryPlatform(Deno.build.os);
   const nonce = crypto.randomUUID();
   const dir = join(PROJECT_ROOT, "_dist", name + "-" + nonce);
@@ -84,18 +91,29 @@ export async function runNativeQA(
     (await Deno.readTextFile(join(PROJECT_ROOT, "_dist", "buildid2"))).trim();
   console.log(path);
   try {
-    assertEquals(
-      await resolveAutoDevPortOffset(),
-      0,
-      "default Vite ports must be free",
-    );
-    await run(console.log);
+    if (!bundled) {
+      assertEquals(
+        await resolveAutoDevPortOffset(),
+        0,
+        "default Vite ports must be free",
+      );
+      await run(console.log);
+    }
     let previous: {
       profile: string;
       prefs: Record<string, string | boolean | number>;
     } | undefined;
     for (const [index, test] of cases(nonce).entries()) {
       const { boot, params } = test;
+      if (bundled) {
+        assert(
+          !Object.keys(test.prefs).some((key) =>
+            key.startsWith("nora.startup.") ||
+            key.startsWith("security.") || key === "nora.dev.allow_http_loader"
+          ),
+          "bundled test uses the assembly's loader and security defaults",
+        );
+      }
       if (test.seedProfile) {
         assert(
           !test.restartPrevious && !test.copySessionFromFirst &&
@@ -113,7 +131,7 @@ export async function runNativeQA(
         assertEquals(await Deno.realPath(profile), profile);
       } else {
         profile = join(dir, "profile-" + index);
-        await writePrivateProfile(profile, port, server);
+        await writePrivateProfile(profile, port, server, assembly);
         await test.seedProfile?.(profile);
       }
       if (test.copySessionFromFirst || test.copySessionFromPrevious) {
@@ -130,8 +148,10 @@ export async function runNativeQA(
         }
       }
       const prefs = {
-        "nora.dev.allow_http_loader": true,
-        "security.chrome_baseline_csp.enabled": false,
+        ...(bundled ? {} : {
+          "nora.dev.allow_http_loader": true,
+          "security.chrome_baseline_csp.enabled": false,
+        }),
         "browser.startup.homepage": "about:blank",
         "browser.startup.page": 3,
         "browser.sessionstore.newTabOnRestore": false,
@@ -163,7 +183,7 @@ export async function runNativeQA(
       const pid = launch.root.pid;
       try {
         await launch.client.send("WebDriver:SetTimeouts", { script: 70000 });
-        const args = [{ boot, nonce, profile, pid, buildID2, params }];
+        const args = [{ boot, nonce, profile, pid, buildID2, params, bundled }];
         // Closing the chrome window hosting an async Marionette command
         // unloads the command's document. Pick the surviving window by
         // its test marker, never by OS focus or handle order.
@@ -220,7 +240,8 @@ export async function runNativeQA(
           restartedPrevious: !!test.restartPrevious,
           buildID2,
           environment: Deno.build.target,
-          mode: "dev",
+          mode: bundled ? "test" : "dev",
+          loader: bundled ? "bundled" : "vite",
           ...value,
         });
         assert(!value.error, boot + " " + value.error);
@@ -263,6 +284,6 @@ export async function runNativeQA(
     throw error;
   } finally {
     await recordTrace(path, trace);
-    await stop();
+    if (!bundled) await stop();
   }
 }

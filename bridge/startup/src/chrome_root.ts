@@ -61,6 +61,10 @@ function assertHttpLoaderAllowed(): void {
 
 const isTestMode = import.meta.env.MODE === "test" ||
   import.meta.env.MODE === "test-packaged";
+// Build the trial explicitly. Neither a profile pref nor a packaged test
+// suite can opt into a different loader at runtime.
+const bundledTrial = import.meta.env.MODE === "test" &&
+  import.meta.env.FLOORP_BUNDLED_TRIAL === "enabled";
 const isTestOwner = isTestMode &&
   claimTestRunOwnership(Services.ppmm.sharedData);
 if (!isTestMode || isTestOwner) {
@@ -79,7 +83,25 @@ if (!isTestMode || isTestOwner) {
 if (import.meta.env.MODE === "dev" || import.meta.env.MODE === "test") {
   ChromeUtils.importESModule("resource://noraneko/modules/BrowserGlue.sys.mjs");
 }
-if (
+if (bundledTrial) {
+  const target = document;
+  const current = () => !globalThis.closed && globalThis.document === target;
+  try {
+    // @ts-expect-error Packaged chrome resource, resolved by Gecko.
+    const loader = await import("chrome://noraneko/content/core.js");
+    if (current()) {
+      await loader.default();
+      if (isTestOwner && current()) {
+        setStartupMarker("nora.startup.loader", "bundled");
+      }
+    }
+  } catch (error) {
+    if (isTestOwner && current()) {
+      setStartupMarker("nora.startup.error", "bundled-loader-failed");
+    }
+    throw error;
+  }
+} else if (
   import.meta.env.MODE === "dev" ||
   (import.meta.env.MODE === "test" && !isTestOwner)
 ) {

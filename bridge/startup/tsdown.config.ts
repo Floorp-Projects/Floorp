@@ -12,6 +12,9 @@ export default [
     ],
     outDir: "_dist",
     platform: "browser",
+    // Leave no runtime switch in ordinary test artifacts. tsdown's
+    // explicit --env option overrides this build-time default.
+    define: { "import.meta.env.FLOORP_BUNDLED_TRIAL": "undefined" },
     treeshake: false,
     plugins: [genJarmnPlugin("startup", "noraneko-startup", "content")],
     external: /^resource:\/\/|^chrome:\/\//g,

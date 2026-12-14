@@ -802,11 +802,15 @@ export async function writePrivateProfile(
   profilePath: string,
   marionettePort: number,
   osServerPort: number,
+  assembly?: "bundled-test",
 ) {
   await Deno.mkdir(profilePath, { recursive: true, mode: 0o700 });
   await Deno.chmod(profilePath, 0o700);
   const prefs = [
-    'user_pref("nora.startup.mode", "test");',
+    // The bundled trial verifies startup markers written by the assembly.
+    ...(assembly === "bundled-test"
+      ? []
+      : ['user_pref("nora.startup.mode", "test");']),
     'user_pref("nora.dev.allow_http_loader", false);',
     'user_pref("nora.dev.os_server.profile_token_file", false);',
     'user_pref("remote.active-protocols", 0);',
@@ -814,8 +818,10 @@ export async function writePrivateProfile(
     `user_pref("marionette.port", ${marionettePort});`,
     `user_pref("${OS_SERVER_PORT_PREF}", ${osServerPort});`,
     'user_pref("browser.sessionstore.resume_from_crash", false);',
-    'user_pref("security.allow_parent_unrestricted_js_loads", true);',
-    'user_pref("security.disallow_privileged_https_script_loads", false);',
+    ...(assembly === "bundled-test" ? [] : [
+      'user_pref("security.allow_parent_unrestricted_js_loads", true);',
+      'user_pref("security.disallow_privileged_https_script_loads", false);',
+    ]),
   ].join("\n") + "\n";
   const file = await Deno.open(join(profilePath, "user.js"), {
     createNew: true,

@@ -1,17 +1,24 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import {
+  assert,
   assertEquals,
   assertStrictEquals,
   assertStringIncludes,
 } from "@std/assert";
+import { writePrivateProfile } from "./hotfix_process_recovery.ts";
 
 // Run chrome_root with the packaged bridge helpers. Only the window, Gecko
 // services and the HTTP import are substituted. Scope the doubles to one
 // bootstrap invocation rather than installing them on the Deno global.
 async function boot(
   initialize: () => void,
-  options: { failWrite?: boolean; testChild?: boolean } = {},
+  options: {
+    failWrite?: boolean;
+    testChild?: boolean;
+    testOwner?: boolean;
+    bundle?: boolean;
+  } = {},
 ) {
   const entry = new URL(
     "../../bridge/startup/src/chrome_root.ts",
@@ -21,14 +28,24 @@ async function boot(
   const httpImport = "import(`${url}?t=${Date.now()}`)";
   // Fail immediately if the bridge changes. Never try a real HTTP import.
   assertStringIncludes(original, httpImport);
+  const bundled = !!(options.testChild || options.testOwner) &&
+    options.bundle === true;
   const source = original
     .replaceAll('from "./', 'from "' + new URL(".", entry).href)
-    .replaceAll("import.meta.env.MODE", options.testChild ? '"test"' : '"dev"')
+    .replaceAll(
+      "import.meta.env.MODE",
+      options.testChild || options.testOwner ? '"test"' : '"dev"',
+    )
+    .replaceAll(
+      "import.meta.env.FLOORP_BUNDLED_TRIAL",
+      options.bundle ? '"enabled"' : "undefined",
+    )
+    .replaceAll('import("chrome://noraneko/content/core.js")', "packaged")
     .replace(httpImport, "loader")
     .replace(
       "const launchDevPort =",
       `export async function start({
-      globalThis, document, ChromeUtils, Services, loader
+      globalThis, document, ChromeUtils, Services, loader, packaged
     }) {
       const launchDevPort =`,
     ) + "\n}";
@@ -47,9 +64,10 @@ async function boot(
       },
     },
     Services: {
-      ppmm: { sharedData: { has: () => true } },
+      ppmm: { sharedData: { has: () => !options.testOwner, set: () => {} } },
       prefs: {
-        getBoolPref: (name: string) => name === "nora.dev.allow_http_loader",
+        getBoolPref: (name: string) =>
+          !bundled && name === "nora.dev.allow_http_loader",
         setStringPref(name: string, value: string) {
           if (options.failWrite && name === "nora.startup.error" && value) {
             throw new Error("write failed");
@@ -64,6 +82,12 @@ async function boot(
         initialize();
       },
     },
+    packaged: {
+      default() {
+        events.push("packaged");
+        initialize();
+      },
+    },
   };
   const error = await start(env).then(
     () => undefined,
@@ -71,10 +95,57 @@ async function boot(
   );
   assertEquals(events, [
     "resource://noraneko/modules/BrowserGlue.sys.mjs",
-    "loader",
+    bundled ? "packaged" : "loader",
   ]);
   return { markers, error };
 }
+
+Deno.test("the explicit test bundle uses packaged chrome in every window without the HTTP loader", async () => {
+  const result = await boot(() => {}, { bundle: true, testOwner: true });
+  assertEquals(result.error, undefined);
+  assertEquals(result.markers.get("nora.startup.mode"), "test");
+  assertEquals(result.markers.get("nora.startup.loader"), "bundled");
+  const peer = await boot(() => {}, { bundle: true, testChild: true });
+  assertEquals(peer.error, undefined);
+  assertEquals(peer.markers.size, 0);
+  const dev = await boot(() => {}, { bundle: true });
+  assertEquals(dev.error, undefined);
+  assertEquals(dev.markers.get("nora.startup.mode"), "dev");
+  assertEquals(dev.markers.get("nora.startup.loader"), "loaded");
+});
+
+Deno.test("a failing local bundle keeps the preloaded Core and reports only a category", async () => {
+  let reads = 0;
+  const failure = {
+    toString() {
+      reads++;
+      throw new Error("private details");
+    },
+  };
+  const { error, markers } = await boot(() => {
+    throw failure;
+  }, { bundle: true, testOwner: true });
+  assertStrictEquals(error, failure);
+  assertEquals(reads, 0);
+  assertEquals(markers.get("nora.startup.loader"), "");
+  assertEquals(markers.get("nora.startup.error"), "bundled-loader-failed");
+});
+
+Deno.test("the bundled QA profile cannot predeclare startup or enable privileged HTTP loading", async () => {
+  const folder = await Deno.makeTempDir();
+  try {
+    await writePrivateProfile(folder, 12345, 23456, "bundled-test");
+    const prefs = await Deno.readTextFile(folder + "/user.js");
+    assertStringIncludes(
+      prefs,
+      'user_pref("nora.dev.allow_http_loader", false);',
+    );
+    assert(!prefs.includes("nora.startup.") && !prefs.includes("security."));
+    assertStringIncludes(prefs, 'user_pref("marionette.port", 12345);');
+  } finally {
+    await Deno.remove(folder, { recursive: true });
+  }
+});
 
 Deno.test("dev bootstrap keeps loader text out of the profile", async () => {
   const failure = new Error("tab https://example.invalid/private-path");

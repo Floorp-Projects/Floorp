@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Linux dev assembly. FH-R01/02/03/04/05/06, UV-01/03/04/05.
+// --bundled-test requires test modules, local chrome assets, and startup
+// built with --env.MODE=test --env.FLOORP_BUNDLED_TRIAL=enabled. No Vite server.
 // Only the live destination controller may choose a new membership. The
 // driver never sets membership. It changes one Core ID only in the final
 // stale-command test, after verifying the entire four-boot handoff.
@@ -314,5 +316,5 @@ if (import.meta.main) {
         })),
       ]
       : cases;
-  });
+  }, Deno.args.includes("--bundled-test") ? "bundled-test" : undefined);
 }
