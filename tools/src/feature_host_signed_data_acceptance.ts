@@ -59,6 +59,7 @@ async function until(condition, label) {
   const seed = boot === "upgrade", rollback = boot === "rollback";
   const preflight = boot === "preflight-fault", preflightTx = "preflight-update";
   const fault = boot === "read-fault", restored = boot === "restored";
+  const ready = boot === "candidate-ready", reopened = boot === "restored-v2";
   const late = boot === "post-commit", quarantined = boot === "quarantined";
   const uri = i => "about:robots#signed-data-" + nonce + "-" + i;
   const options = { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() };
@@ -156,11 +157,28 @@ async function until(condition, label) {
   const previousRevision = boot === "retained" ? (await IOUtils.readJSON(journal)).lifecycle.stateRevision : null;
   const durableBlock = quarantined ? await IOUtils.readUTF8(journal) : null;
   let inaccessible = false, failedReads = 0, writes = 0, cleanups = 0;
-  let stagedChild;
+  let stagedChild, stagedReplacement;
   const host = await open(nonce, policy.featureId, true, {trustKind:"core-system-principal",policy}, {
     isolatedWindowPolicyForTests:true,
     async afterDurableWriteForTests({ pending, attempt, lastOutcome, selectedDigest }) {
       writes++;
+      if (ready && pending?.txId==="ready-edit" && pending.phase==="CANDIDATE_READY") {
+        if (pending.targetDigest===v2.packageSha256) {
+          check(stagedChild && !stagedReplacement && selectedDigest===v2.packageSha256 &&
+            attempt.attemptedDigests.join()===[v1.packageSha256,v2.packageSha256].join() &&
+            evaluations()===3 && observed(null,"browser-default",null) && await same(edit),
+            "compatible recovery staged once after the rejected v1");
+          stagedReplacement=await verifyChild("v2",stagedChild);
+          return;
+        }
+        check(!stagedChild && pending.op==="rollback" && pending.targetDigest===v1.packageSha256 &&
+          selectedDigest===v2.packageSha256 && attempt.attemptedDigests.join()===v1.packageSha256 &&
+          evaluations()===2 && observed(null,"browser-default",null),
+          "v1 staged privately while v2 still selected");
+        stagedChild=await verifyChild("v1",owner);
+        await applyEdit();
+        return;
+      }
       if (late && lastOutcome?.txId==="late-edit" && lastOutcome.status==="committed_pending_publish") {
         check(!stagedChild && !pending && selectedDigest===v1.packageSha256 &&
           attempt.attemptedDigests.join()===v1.packageSha256 && evaluations()===2 &&
@@ -229,7 +247,7 @@ async function until(condition, label) {
       "quarantine survives restart without a second evaluation or transaction");
     await unchanged("quarantined restart");
   } else {
-    const item = rollback || restored || late ? v2 : v1;
+    const item = rollback || restored || ready || reopened || late ? v2 : v1;
     selected(item, item === v2 ? v1 : v2);
     check(reads.length && reads.every(r => r === JSON.parse(current).revision) &&
       evaluations() === 1 && observed(null,item === v2 ? "browser-default" : "top"),
@@ -257,6 +275,25 @@ async function until(condition, label) {
       selected(v1,v2);
       owner = await verifyChild("v1",owner);
       await unchanged("code rollback");
+    } else if (ready) {
+      const result=await host.rollback("ready-edit",revision());
+      check(stagedChild && result.status==="failed_restored" &&
+        result.selectedVersion===v2.packageSha256 && host.queryOutcome("ready-edit").status===result.status &&
+        reads.at(-1)===JSON.parse(edit).revision && evaluations()===3 &&
+        observed(null,"browser-default",null,"browser-default"),
+        "schema change after candidate staging restores only the compatible v2 publication");
+      selected(v2,v1);
+      const replacement=await verifyChild("v2",stagedChild);
+      check(replacement.childID===stagedReplacement?.childID && replacement.pid===stagedReplacement?.pid &&
+        replacement.childID!==owner.childID && replacement.childID!==stagedChild.childID &&
+        await same(edit),"fresh v2 owner with the new revision intact");
+      owner=replacement;
+      await unchanged("pre-commit restoration");
+    } else if (reopened) {
+      check(host.queryOutcome("ready-edit").status==="failed_restored" && !failedReads && await same(current) &&
+        observed(null,"browser-default") && evaluations()===1,
+        "restart retains the newer edit and opens only the restored v2");
+      await unchanged("restart after pre-commit restoration");
     } else if (late) {
       const result=await host.rollback("late-edit",revision());
       check(stagedChild && result.status==="failed_quarantined" &&
@@ -396,6 +433,8 @@ user_pref("browser.tabs.warnOnClose", false);
     const newer = fixture(2, "top");
     const compatible = fixture(1, true);
     const finalEdit = fixture(2, "top");
+    const beforeReady = fixture(1, true);
+    const afterReady = fixture(2, "top");
     const beforeCommit = fixture(1, true);
     const afterCommit = fixture(2, "top");
     await Deno.mkdir(namespace, { mode: 0o700 });
@@ -409,6 +448,8 @@ user_pref("browser.tabs.warnOnClose", false);
         { boot: "retained", current: compatible, edit: null },
         { boot: "read-fault", current: compatible, edit: finalEdit },
         { boot: "restored", current: finalEdit, edit: null },
+        { boot: "candidate-ready", current: beforeReady, edit: afterReady },
+        { boot: "restored-v2", current: afterReady, edit: null },
         { boot: "post-commit", current: beforeCommit, edit: afterCommit },
         { boot: "quarantined", current: afterCommit, edit: null },
       ].entries()
@@ -419,14 +460,19 @@ user_pref("browser.tabs.warnOnClose", false);
       const fault = boot === "read-fault", restored = boot === "restored";
       const late = boot === "post-commit", quarantined = boot === "quarantined";
       const blocked = late || quarantined;
-      const latestV2 = seed || fault || restored;
+      const ready = boot === "candidate-ready",
+        reopened = boot === "restored-v2";
+      const latestV2 = seed || fault || restored || ready || reopened;
       const selected = latestV2 ? v2.metadata : v1.metadata;
       const other = latestV2 ? v1.metadata : v2.metadata;
       assertEquals(await Deno.realPath(data), data);
-      if (late) {
+      if (ready || late) {
         // A new explicit QA edit permits staging v1. The browser writes
-        // another revision only after v1 is durably selected.
-        assertEquals(await Deno.readTextFile(data), finalEdit);
+        // another revision at the designated durable boundary.
+        assertEquals(
+          await Deno.readTextFile(data),
+          ready ? finalEdit : afterReady,
+        );
         await Deno.writeTextFile(data, current, { create: false });
       }
       assertEquals(await Deno.readTextFile(data), current);
@@ -487,13 +533,18 @@ user_pref("browser.tabs.warnOnClose", false);
             ? [null, "top", null, "browser-default", null]
             : quarantined
             ? [null]
-            : restored || late
+            : ready
+            ? [null, "browser-default", null, "browser-default", null]
+            : restored || reopened || late
             ? [null, "browser-default", null]
             : edit
             ? [null, "browser-default", null, "top", null]
             : [null, "top", null],
         );
-        assertEquals(value.evaluations, quarantined ? 0 : edit ? 2 : 1);
+        assertEquals(
+          value.evaluations,
+          quarantined ? 0 : ready ? 3 : edit ? 2 : 1,
+        );
         assertEquals(
           value.failedReads,
           boot === "preflight-fault" || fault ? 1 : 0,
@@ -512,6 +563,7 @@ user_pref("browser.tabs.warnOnClose", false);
           launch.buildId,
         );
         assertEquals(outcome.desiredEnabled, true);
+        if (ready) assertEquals(outcome.lastOutcome.txId, "ready-edit");
         if (blocked) {
           assertEquals(outcome.pending, null);
           assertEquals(outcome.attempt.attemptedDigests, [
@@ -539,13 +591,13 @@ user_pref("browser.tabs.warnOnClose", false);
           outcome.lastOutcome.status,
           blocked
             ? "failed_quarantined"
-            : restored
+            : restored || ready
             ? "failed_restored"
             : "succeeded",
         );
         assertEquals(
           outcome.lastOutcome.request.op,
-          restored || blocked
+          restored || ready || blocked
             ? "rollback"
             : edit
             ? boot === "upgrade" ? "update" : "rollback"
