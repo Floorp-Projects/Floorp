@@ -26,7 +26,11 @@ function register() {
   registered = true;
 }
 
-async function within<T>(operation: Promise<T>, ms: number): Promise<T> {
+async function within<T>(
+  operation: Promise<T>,
+  ms: number,
+  cleanupErrors?: unknown[],
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -39,7 +43,15 @@ async function within<T>(operation: Promise<T>, ms: number): Promise<T> {
       }),
     ]);
   } finally {
-    if (timer !== undefined) clearTimeout(timer);
+    if (timer !== undefined && cleanupErrors) {
+      try {
+        clearTimeout(timer);
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    } else if (timer !== undefined) {
+      clearTimeout(timer);
+    }
   }
 }
 
@@ -366,11 +378,15 @@ export class WindowPolicyProcess implements M0Lifecycle {
     reservedProcesses--;
   }
 
-  async #stopActor(actor: JSProcessActorParent) {
+  async #stopActor(actor: JSProcessActorParent, cleanupErrors: unknown[]) {
     const id = this.#identity;
     if (!id?.proc.canSend) return;
     try {
-      if (await within(actor.sendQuery("Stop"), 300) === true) return;
+      // Cancellation of the deadline is independent of the child's reply.
+      // Report that error to deactivate without escalating a confirmed Stop.
+      if (await within(actor.sendQuery("Stop"), 300, cleanupErrors) === true) {
+        return;
+      }
     } catch {
       if (!id.proc.canSend) return;
     }
@@ -406,7 +422,7 @@ export class WindowPolicyProcess implements M0Lifecycle {
       errors.push(error);
     }
     try {
-      if (actor) await this.#stopActor(actor);
+      if (actor) await this.#stopActor(actor, errors);
     } catch (error) {
       errors.push(error);
     }

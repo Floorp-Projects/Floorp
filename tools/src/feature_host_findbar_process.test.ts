@@ -21,7 +21,7 @@ async function fixture(
   let stopFails = false;
   let brokenObserver = false;
   let brokenRelease = false;
-  let failCancellation = false;
+  let failCancellation: "heartbeat" | "Stop" | null = null;
   let allocation: Promise<void> | undefined;
   let runtime = "test";
   const watchers = new Map<string, () => void>();
@@ -97,9 +97,10 @@ async function fixture(
       setTimeout,
       clearTimeout(id: number) {
         clearTimeout(id);
-        if (failCancellation) {
-          failCancellation = false;
-          throw new Error("heartbeat cancellation failed");
+        const phase = events.at(-1) === "Stop" ? "Stop" : "heartbeat";
+        if (failCancellation === phase) {
+          failCancellation = null;
+          throw new Error(phase + " cancellation failed");
         }
       },
       PrivateBrowsingUtils: { isWindowPrivate: () => false },
@@ -210,8 +211,8 @@ async function fixture(
       brokenObserver = kind === "observer";
       brokenRelease = kind === "keep";
     },
-    failNextCancellation() {
-      failCancellation = true;
+    failNextCancellation(phase: "heartbeat" | "Stop" = "heartbeat") {
+      failCancellation = phase;
     },
     existing: (type: string, differentActor = false) => {
       process.remoteType = type;
@@ -966,6 +967,49 @@ Deno.test("heartbeat cancellation failure cannot hide an unconfirmed keep-alive 
     assertEquals(t.events.slice(-2), ["Stop", "release"]);
     assertEquals(t.watchers.size, 0);
     assertEquals(t.observers.size, 0);
+  } finally {
+    t.close();
+  }
+});
+
+Deno.test("an acknowledged Stop is never retried as a forced exit after timer cleanup fails", async () => {
+  const t = await fixture();
+  try {
+    await t.activate();
+    // The first cancellation is the heartbeat, the second guards Stop.
+    t.failNextCancellation("Stop");
+    const error = await assertRejects(() => t.lifecycle.deactivate(), Error);
+    await t.lifecycle.deactivate();
+    assertEquals(t.events.filter((e) => e.startsWith("kill-")), []);
+    assertEquals(t.events.slice(-2), ["Stop", "release"]);
+    assertEquals(t.events.filter((e) => e === "release").length, 1);
+    assertEquals(t.observers.size, 0);
+    assertEquals(t.watchers.size, 0);
+    assertEquals(error.message, "Stop cancellation failed");
+  } finally {
+    t.close();
+  }
+});
+
+Deno.test("Stop timer cleanup cannot mask unproven process ownership", async () => {
+  const t = await fixture();
+  try {
+    await t.activate();
+    t.shared();
+    t.failStop();
+    t.failNextCancellation("Stop");
+    const error = await assertRejects(
+      () => t.lifecycle.deactivate(),
+      AggregateError,
+    );
+    assertEquals(error.errors.map((e) => e.message), [
+      "Stop cancellation failed",
+      "Window policy process ownership unproven",
+    ]);
+    assertEquals(t.events.filter((e) => e.startsWith("kill-")), []);
+    assertEquals(t.events.slice(-2), ["Stop", "release"]);
+    assertEquals(t.observers.size, 0);
+    assertEquals(t.watchers.size, 0);
   } finally {
     t.close();
   }
