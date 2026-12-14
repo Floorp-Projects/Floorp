@@ -101,6 +101,20 @@ async function roundTrip() {
       await loaded(second, containerPage, "seed container");
       const tabs = [first, second];
       const contexts = [0, identity.userContextId];
+      // Gecko can publish the page title after the navigation and history.
+      // A label change during the archive write must still cancel deletion.
+      await waitFor(
+        () =>
+          tabs.every((tab) => {
+            const linked = browser.getBrowserForTab(tab) as
+              & ReturnType<GBrowser["getBrowserForTab"]>
+              & { contentTitle?: string };
+            return !!linked.contentTitle &&
+              tab.getAttribute("label") === linked.contentTitle;
+          }),
+        "both page titles reached the tab strip before capture",
+      );
+      const titles = tabs.map((tab) => tab.getAttribute("label"));
       for (const [i, tab] of tabs.entries()) {
         assertEquals(
           tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID),
@@ -141,6 +155,19 @@ async function roundTrip() {
         assertEquals(archive?.archiveId, id, "own archive on disk");
         assertEquals(archive.tabCount, 2, "both tabs archived");
         const bytes = await IOUtils.readUTF8(archive.filePath);
+        const saved = JSON.parse(bytes);
+        assertEquals(
+          saved.snapshot.tabs.length,
+          titles.length,
+          "saved tab count",
+        );
+        for (const [i, title] of titles.entries()) {
+          assertEquals(
+            saved.snapshot.tabs[i].title,
+            title,
+            "visible title saved at index " + i,
+          );
+        }
 
         // Damage only this test's own archive. Neither an array-like object
         // nor an unusable second history should even open the first tab.
