@@ -217,10 +217,13 @@ Deno.test("Private Split View keeps layout and pane sizes local to each wrapper"
   using t = await fixture(undefined, true);
   const doc = {};
   t.mock("document", doc);
+  const splitViews: { isConnected: boolean; ownerDocument: object }[] = [];
+  t.mock("gBrowser", { splitViews });
   const old = t.prepare().start();
   const stop = t.prepare().start();
   const makeSplit = () => {
-    const splitview = {};
+    const splitview = { isConnected: true, ownerDocument: doc };
+    splitViews.push(splitview);
     return [0, 1].map(() => ({ splitview, ownerDocument: doc }));
   };
   const a = makeSplit(), b = makeSplit();
@@ -244,10 +247,35 @@ Deno.test("Private Split View keeps layout and pane sizes local to each wrapper"
   assertEquals(session.resolvePaneSizesForSplitTabs(b).gridColRatio, 0.5);
   old();
   assertEquals(session.getPersistedGroupLayout(id), "vertical");
+  const removed = session.getSplitViewGroupIdForTabs(b);
+  assert(removed);
+  // Selecting another tab leaves the split in the native wrapper list.
+  // An unsplit removes it, even before a queued resize finishes.
+  splitViews.splice(1, 1);
+  assertEquals(session.getPersistedGroupLayout(removed), null);
+  session.setPersistedGroupPaneSizes(removed, customGroup.paneSizes);
+  assertEquals(session.getPersistedGroupPaneSizes(removed), null);
+  assertEquals(session.getSplitViewGroupIdForTabs(b), null);
+  assertEquals(session.resolveLayoutForSplitTabs(a), "horizontal");
+  assertEquals(session.resolvePaneSizesForSplitTabs(c), customGroup.paneSizes);
+  a[0].splitview.isConnected = false;
+  assertEquals(session.getSplitViewGroupIdForTabs(a), null);
+  c[0].splitview.ownerDocument = {};
+  assertEquals(session.getPersistedGroupLayout(id), null);
+  c[0].splitview.ownerDocument = doc;
   stop();
   session.setPersistedGroupLayout(id, "vertical");
   assertEquals(session.getSplitViewGroupIdForTabs(c), null);
   assertEquals(session.getPersistedGroupLayout(id), null);
+  const restart = t.prepare().start();
+  const next = session.getSplitViewGroupIdForTabs(c);
+  assert(next && next !== id);
+  session.setPersistedGroupLayout(id, "horizontal");
+  assertEquals(session.getPersistedGroupLayout(id), null);
+  assertEquals(session.getPersistedGroupLayout(next), "vertical");
+  t.mock("closed", true);
+  assertEquals(session.getPersistedGroupLayout(next), null);
+  restart();
   assertEquals(t.writes, []);
   assertEquals(t.layout.reads, 0);
   assertEquals(t.persistence, []);

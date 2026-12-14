@@ -50,6 +50,8 @@ export interface SplitViewGBrowser {
   /** All multi-selected tabs (Ctrl+click / Shift+click). */
   selectedTabs: SplitViewTab[];
   activeSplitView: SplitViewWrapper | null;
+  /** Includes suspended splits and splits inside tab groups. */
+  readonly splitViews?: readonly XULElement[];
   showSplitViewPanels(tabs: SplitViewTab[]): void;
   moveTabBefore(tab: SplitViewTab, beforeTab: SplitViewTab | null): void;
   moveTabToSplitView(tab: SplitViewTab, wrapper: SplitViewWrapper | null): void;
