@@ -308,6 +308,64 @@ Deno.test("stop retires a captured rollback even before the host finishes disabl
   assertEquals(calls, []);
 });
 
+Deno.test("a stale stop in another window distinguishes a confirmed disable from a failure", async () => {
+  for (const result of ["succeeded", "failed_quarantined", "storage_failed"]) {
+    using env = await setup();
+    const { first, second, recovery, state, stopped, alerts } = env;
+    state.disable = () => Promise.resolve({ status: result });
+    first.render();
+    second.render();
+    const stale = second.enabled(findbar);
+    first.enabled(findbar).command();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const status = recovery.snapshot().find((row: { id: string }) =>
+      row.id === findbar
+    ).status;
+    assertEquals(alerts.length, result === "succeeded" ? 0 : 1);
+    stale.command();
+    await Promise.resolve();
+    assertEquals(stopped, [findbar]);
+    assert(stale.hasAttribute("disabled"));
+    if (result === "succeeded") {
+      assertEquals(status, "disabled");
+      assertEquals(alerts, []);
+      assertEquals(stale.attrs.get("label"), findbar + " — Disabled");
+    } else {
+      assertEquals(
+        status,
+        result === "storage_failed" ? "stopped" : "quarantined",
+      );
+      assertEquals(alerts.length, 2);
+      assert(alerts.every((text) => text.includes("could not confirm")));
+    }
+  }
+});
+
+Deno.test("another window sees stop in progress without hiding a later failure", async () => {
+  using env = await setup("dev");
+  const { first, second, state, stopped, alerts } = env;
+  const pending = Promise.withResolvers<{ status: string }>();
+  state.disable = () => pending.promise;
+  first.render();
+  second.render();
+  const stale = second.enabled(findbar);
+  first.enabled(findbar).command();
+  try {
+    stale.command();
+    await Promise.resolve();
+    assertEquals(stopped, [findbar]);
+    assertEquals(alerts, [findbar + " — 停止処理中"]);
+    assertEquals(stale.attrs.get("label"), alerts[0]);
+    assert(stale.hasAttribute("disabled"));
+  } finally {
+    pending.resolve({ status: "failed_quarantined" });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+  assertEquals(alerts.length, 2);
+  assert(alerts[1].includes("無効化を確認できませんでした"));
+  assertEquals(stopped, [findbar]);
+});
+
 Deno.test("redraw, generation replacement, revision changes and shutdown retire menu commands", async () => {
   using env = await setup();
   const { first, calls, state } = env;

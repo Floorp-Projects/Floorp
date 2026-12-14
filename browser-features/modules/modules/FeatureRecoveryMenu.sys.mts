@@ -621,13 +621,24 @@ function attach(win: RecoveryWindow) {
           item.setAttribute("disabled", "true");
           comparison.end();
           void featureRecovery.disable(id).catch(() => {
-            if (!win.closed) {
-              Services.prompt.alert(
-                win as unknown as mozIDOMWindowProxy,
-                strings.title,
-                strings.disableError,
-              );
+            if (win.closed) return;
+            // Another window may have acted on the same active row. Only
+            // a confirmed disable retires the warning. A pending stop can
+            // still fail and its original command will report that result.
+            const latest = featureRecovery.snapshot().find((entry) =>
+              entry.id === id
+            )?.status;
+            let message = strings.disableError;
+            if (latest === "disabled" || latest === "stopping") {
+              message = id + " — " + strings[latest];
+              if (current(item)) item.setAttribute("label", message);
+              if (latest === "disabled") return;
             }
+            Services.prompt.alert(
+              win as unknown as mozIDOMWindowProxy,
+              strings.title,
+              message,
+            );
           });
         });
       } else {

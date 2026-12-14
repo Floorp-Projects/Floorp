@@ -808,10 +808,21 @@ async function until(predicate, label) {
       check(!detached.isConnected && backStatus()==="active", "discarded menu cannot disable the live host");
       const disable = first.document.getElementById(menuId + "-" + backId);
       check(disable && !disable.disabled, "active Back command available");
+      const peerStop = other.document.getElementById(menuId + "-" + backId);
+      check(peerStop && !peerStop.disabled, "other window still shows active Back");
       disable.doCommand();
       await until(() => backStatus() === "disabled", "Back disabled via Core menu");
       check(normal.every(w => backPolicy(w) === null && placement(w) === "top"),
         "disabling Back removes both registrations and leaves Findbar active");
+      const stopped = JSON.stringify(recovery.localHistory());
+      peerStop.doCommand();
+      await new Promise(resolve=>Services.tm.dispatchToMainThread(resolve));
+      toggle();
+      const confirmed = first.document.getElementById(menuId + "-" + backId);
+      check(peerStop.isConnected && peerStop.disabled && confirmed.disabled &&
+        peerStop.getAttribute("label")===confirmed.getAttribute("label") &&
+        stopped===JSON.stringify(recovery.localHistory()) && backStatus()==="disabled",
+        "stale peer command reflects the confirmed disable without another transaction");
       menu(other).querySelector("menupopup").dispatchEvent(new other.Event("popupshowing", {bubbles:true}));
       check(other.document.getElementById(menuId+"-trial-interrupted")?.disabled &&
         !other.document.getElementById(menuId+"-trial-end"),
