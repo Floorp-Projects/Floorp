@@ -1980,14 +1980,11 @@ export class M0FeatureHost {
     if (!record.desiredEnabled) {
       if (!record.pending) return;
       const pending = record.pending;
-      // The stop did not replace the selection. An older snapshot may
-      // still carry a proof invalidated on a previous host or runtime.
-      const disabledBefore = pending.op === "disable"
-        ? record
-        : withSnapshot(record, pending.before);
+      // While disabled, no pending operation has replaced the selection.
+      // Its snapshot may still carry a proof invalidated on a later open.
       const status = pending.op === "disable" ? "succeeded" : "failed_restored";
       await this.#terminal(pending.txId, pending.request, status, {
-        ...disabledBefore,
+        ...record,
         desiredEnabled: false,
         pending: null,
         attempt: null,

@@ -947,6 +947,141 @@ async function testRecoveryEvidence(): Promise<void> {
   }
 }
 
+async function testInactiveRecoveryHealth(): Promise<void> {
+  const { featureId, fixtures } = FINDBAR_PLACEMENT_DEFINITION;
+  const definition = { featureId, fixtures };
+  const options = { excludeWindowsForTests: true };
+  const writes: Readonly<Record<string, unknown>>[] = [];
+  const phases: string[] = [];
+  const session = await createFeatureHostForTests(
+    definition,
+    true,
+    undefined,
+    false,
+    {
+      ...options,
+      afterDurableWriteForTests(state) {
+        const pending = state.pending as { txId: string; phase: string } | null;
+        if (
+          pending && !state.desiredEnabled &&
+          ["install", "resume", "rollback", "update"].includes(pending.txId)
+        ) {
+          writes.push(state);
+          phases.push(pending.txId + "/" + pending.phase);
+        }
+        return Promise.resolve();
+      },
+    },
+  );
+  const { host, root } = session;
+  const revision = () => host.diagnostics.stateRevision;
+  let reopened: typeof session | undefined;
+  try {
+    for (
+      const result of [
+        await host.install("install", revision(), "v1"),
+        await host.enable("start", revision()),
+        await host.update("upgrade", revision(), "v2"),
+        await host.disable("stop", revision()),
+        await host.enable("resume", revision()),
+        await host.disable("stop-again", revision()),
+        await host.rollback("rollback", revision()),
+        await host.update("update", revision(), "v2"),
+      ]
+    ) assertEquals(result.status, "succeeded", "setup " + result.txId);
+    assertEquals(
+      phases.join(),
+      [
+        "install/PREPARED",
+        "resume/PREPARED",
+        "resume/OLD_STOPPED",
+        "resume/OLD_STOPPED",
+        "resume/CANDIDATE_READY",
+        "rollback/PREPARED",
+        "update/PREPARED",
+      ].join(),
+      "all disabled write boundaries",
+    );
+    await session.shutdownForRestartForTests();
+    const evaluations = m0PayloadEvaluationsForTests();
+    for (const [index, state] of writes.entries()) {
+      const pending = state.pending as {
+        txId: string;
+        before: Record<string, unknown>;
+      };
+      const label = phases[index];
+      const cases = [state];
+      if (pending.txId === "install") {
+        assertEquals(
+          state.selectedVersion,
+          null,
+          "first install has no selection",
+        );
+      } else {
+        assertEquals(state.selectedHealth, "verified", label);
+        // A different build may invalidate the proof during this reopen,
+        // or have already persisted the downgrade just before a crash.
+        const old = {
+          hostBuildId: "m0-schema-2",
+          runtimeBuildId: "old-runtime",
+        };
+        cases.push({
+          ...state,
+          selectedHealthBuild: old,
+          pending: {
+            ...pending,
+            before: { ...pending.before, selectedHealthBuild: old },
+          },
+        }, {
+          ...state,
+          selectedHealth: "unverified",
+          selectedHealthBuild: null,
+          stateRevision: Number(state.stateRevision) + 1,
+        });
+      }
+      for (const record of cases) {
+        await IOUtils.writeJSON(PathUtils.join(root, "state.json"), record);
+        reopened = await createFeatureHostForTests(
+          definition,
+          true,
+          root,
+          true,
+          options,
+        );
+        const result = reopened.host.diagnostics;
+        assertEquals(result.lastOutcome?.txId, pending.txId, label);
+        assertEquals(result.lastOutcome?.status, "failed_restored", label);
+        assertEquals(result.pending, null, label);
+        assertEquals(result.desiredEnabled, false, label);
+        assertEquals(result.selectedDigest, state.selectedDigest, label);
+        assertEquals(result.rollbackDigest, state.rollbackDigest, label);
+        const valid = record === state && state.selectedHealth === "verified";
+        assertEquals(
+          result.selectedHealth,
+          valid ? "verified" : "unverified",
+          label + " current health",
+        );
+        if (!valid) {
+          assertEquals(
+            result.selectedHealthBuild,
+            null,
+            label + " cleared proof",
+          );
+        }
+        assertEquals(
+          m0PayloadEvaluationsForTests(),
+          evaluations,
+          label + " no activation",
+        );
+        await reopened.shutdownForRestartForTests();
+      }
+    }
+  } finally {
+    await reopened?.cleanup();
+    await session.cleanup();
+  }
+}
+
 async function testWrongOwner(): Promise<void> {
   let message = "";
   let session:
@@ -987,6 +1122,11 @@ await runTests("FindbarPlacementLifecycle.test.mts", [
   {
     name: "recovery respects attempted candidates and durable stop intent",
     fn: testRecoveryEvidence,
+  },
+  {
+    name:
+      "UV-13/15 interrupted inactive commands never reinstate invalidated build health",
+    fn: testInactiveRecoveryHealth,
   },
   {
     name:
