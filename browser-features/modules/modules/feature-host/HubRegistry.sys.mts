@@ -30,6 +30,7 @@ const MAX_ENTRIES_PER_OWNER = 16;
 const MAX_PUBLICATION_DOCUMENTS = 128;
 const MAX_WAITING_DOCUMENTS = 12 * MAX_PUBLICATION_DOCUMENTS;
 const DEFAULT_PUBLICATION_TIMEOUT_MS = 2_000;
+const publicationClock = ChromeUtils as typeof ChromeUtils & { now(): number };
 const forbiddenKeys = new Set(["__proto__", "prototype", "constructor"]);
 const hostClaims = new Map<
   string,
@@ -58,6 +59,14 @@ export class HubRegistryError extends Error {
     super(code);
     this.name = "HubRegistryError";
   }
+}
+
+function remainingTime(deadline: number): number {
+  const remaining = deadline - publicationClock.now();
+  if (!(remaining > 0)) {
+    throw new HubRegistryError("publication acknowledgement timed out");
+  }
+  return Math.ceil(remaining);
 }
 
 function reportFailure(message: string): void {
@@ -615,6 +624,9 @@ export class HubRegistry {
   ): Promise<HubSnapshot> {
     this.#assertWaitCurrent(owner, claim, absentFeatureId);
     if (signal.aborted) throw this.#abortReason(signal);
+    // Delivery and registration can run synchronous code. Count that
+    // time even if the timer has not yet had a chance to fire.
+    remainingTime(deadline);
     if (documents.length === 0) return snapshot;
     let finished = false;
     const cancelled = () => finished || signal.aborted;
@@ -632,12 +644,13 @@ export class HubRegistry {
     let timerActive = false;
     let abortHandler!: () => void;
     const timeout = new Promise<never>((_, reject) => {
+      const delay = remainingTime(deadline);
       this.#pendingPublicationTimers += 1;
       timerActive = true;
       timer = setTimeout(
         () =>
           reject(new HubRegistryError("publication acknowledgement timed out")),
-        Math.max(0, deadline - Date.now()),
+        delay,
       );
     });
     const aborted = new Promise<never>((_, reject) => {
@@ -653,6 +666,7 @@ export class HubRegistry {
       ]);
       if (signal.aborted) throw this.#abortReason(signal);
       this.#assertWaitCurrent(owner, claim, absentFeatureId);
+      remainingTime(deadline);
       return snapshot;
     } finally {
       finished = true;
@@ -962,7 +976,7 @@ export class HubRegistry {
     if (
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 10_000
     ) throw new HubRegistryError("invalid HUB publication deadline");
-    return Date.now() + timeoutMs;
+    return publicationClock.now() + timeoutMs;
   }
 
   #abortReason(signal: AbortSignal): Error {

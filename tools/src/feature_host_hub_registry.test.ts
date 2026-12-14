@@ -6,11 +6,16 @@ import type {
   HubLiveDocument,
 } from "../../browser-features/modules/modules/feature-host/HubRegistryTypes.ts";
 
+let clock = () => performance.now();
+
 async function loadRegistry() {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "ChromeUtils");
   Object.defineProperty(globalThis, "ChromeUtils", {
     configurable: true,
-    value: { importESModule: () => ({ setTimeout, clearTimeout }) },
+    value: {
+      now: () => clock(),
+      importESModule: () => ({ setTimeout, clearTimeout }),
+    },
   });
   try {
     return await import(
@@ -482,3 +487,50 @@ Deno.test("an oversized HUB discovery cannot subscribe even the first document",
   assertEquals(connections, 128);
   assertEquals(registry.diagnosticsForTests.clients, 128);
 });
+
+for (const stage of ["broadcast", "setup", "reply"] as const) {
+  Deno.test(
+    "HUB counts synchronous " + stage + " against its publication deadline",
+    async () => {
+      using t = fixture(true);
+      const { client, doc, closed, available } = page();
+      let elapsed = 0;
+      let installed = 0;
+      const advance = () => {
+        elapsed += 2001;
+      };
+      clock = () => elapsed;
+      try {
+        if (stage === "broadcast") {
+          client.sendSnapshot = (json) => {
+            if (JSON.parse(json).snapshot.hubRevision > 0) advance();
+          };
+          t.registry.registerClient(client);
+        }
+        const listen = doc.onParentClientAvailable;
+        doc.onParentClientAvailable = (callback) => {
+          installed++;
+          if (stage === "setup") advance();
+          return listen(callback);
+        };
+        let live = true;
+        doc.isLive = () => live;
+        const pending = t.publish(doc);
+        if (stage === "reply") advance();
+        live = false;
+        for (const close of closed) close();
+        await assertRejects(
+          () => pending,
+          HubRegistryError,
+          "publication acknowledgement timed out",
+        );
+        assertEquals(installed, stage === "broadcast" ? 0 : 1);
+        assertEquals(available.size, 0);
+        assertEquals(closed.size, 0);
+        t.drained();
+      } finally {
+        clock = () => performance.now();
+      }
+    },
+  );
+}
