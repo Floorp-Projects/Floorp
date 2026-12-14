@@ -101,7 +101,9 @@ export function findbarIPCEvidence(
     assert(typeof row.op === "string" && Object.hasOwn(limits, row.op));
     assert(
       Number.isFinite(row.ms) && row.ms >= 0 &&
-        row.ms <= limits[row.op as keyof typeof limits],
+        (row.op === "Health"
+          ? row.ms < limits.Health
+          : row.ms <= limits[row.op as keyof typeof limits]),
     );
     for (const size of [row.requestBytes, row.responseBytes]) {
       assert(Number.isSafeInteger(size) && size >= 0 && size <= 4096);
@@ -708,6 +710,18 @@ async function rejected(operation) {
         await closeSecond("rollback"+suffix,target);
         cycleMs.push(ChromeUtils.now()-started);
       }
+      // Fast replacements may all finish before the first heartbeat.
+      // Require a second automatic query from the final child to prove
+      // Core accepted the first reply and rearmed its own monitor.
+      const completed = ipcRows.length;
+      const revision = host.diagnostics.stateRevision;
+      await until(()=>ipcRows.slice(completed).filter(row=>row.op==="Health").length>=2,
+        "two automatic Findbar health replies after the final rollback");
+      check(dedicated().length===1 && dedicated()[0]===target.proc &&
+        target.proc.getExistingActor("NRWindowPolicyProcess")===target.actor &&
+        target.proc.canSend && status(find)==="active" && placement==="top" &&
+        host.diagnostics.stateRevision===revision,
+        "normal heartbeat repeats without replacing the child or rewriting the journal");
     });
     pb.close();
     await until(()=>pb.closed,"private window close");
@@ -1029,7 +1043,12 @@ user_pref("browser.tabs.warnOnClose",false);
         trace.scenarios.push(scenario);
         assert(!value.error, value.error);
         if (boot === "exercise") {
-          scenario.ipc = findbarIPCEvidence(plan, ipcRows);
+          const ipc = findbarIPCEvidence(plan, ipcRows);
+          assert(
+            ipc.Health && ipc.Health.count >= 2,
+            "automatic heartbeat samples",
+          );
+          scenario.ipc = ipc;
           scenario.synthetic = findbarCycleEvidence(
             plan,
             value.children,

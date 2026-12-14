@@ -31,6 +31,14 @@ Deno.test("UV-25 distinguishes lifecycle traffic from QA probes and delayed repl
     findbarIPCEvidence(plan, [...rows, sample("Health")]).Health?.count,
     1,
   );
+  assertEquals(
+    findbarIPCEvidence(plan, [
+      ...rows,
+      { ...sample("Health"), ms: 1499.99 },
+      sample("Health"),
+    ]).Health?.count,
+    2,
+  );
   for (
     const bad of [
       rows.slice(1),
@@ -39,6 +47,7 @@ Deno.test("UV-25 distinguishes lifecycle traffic from QA probes and delayed repl
       [...rows, sample("Other")],
       [...rows, { ...sample("Health"), op: ["Health"] }],
       [...rows, { ...sample("Health"), text: "unexpected" }],
+      [...rows, { ...sample("Health"), ms: 1500 }],
       rows.with(0, { ...sample("Start"), requestBytes: 0 }),
       rows.with(1, { ...sample("Start"), responseBytes: 4097 }),
       rows.with(2, { ...sample("Start"), ms: Number.NaN }),
