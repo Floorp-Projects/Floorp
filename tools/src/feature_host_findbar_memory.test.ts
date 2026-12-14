@@ -157,7 +157,15 @@ function postReturn(
     idleError?: boolean;
     observe?: ReturnType<typeof findbarMemoryPlan>[number]["mode"];
     naturalIdle?: boolean;
-    fault?: "clock" | "window" | "task" | "parent" | "child";
+    fault?:
+      | "clock"
+      | "window"
+      | "task"
+      | "parent"
+      | "child"
+      | "missing"
+      | "incomplete"
+      | "swapped";
   } = {},
 ) {
   const order: string[] = [];
@@ -166,6 +174,29 @@ function postReturn(
     : [300, 320, 230];
   let now = 0;
   const win = { SessionStore: { getClosedWindowCount: () => 2 } };
+  const key = Symbol.for("floorp-memory-qa-test");
+  const mode = options.observe ?? "updates";
+  const ref = (i: number) => ({
+    deref: () => now < 60000 || i < 2 ? {} : undefined,
+  });
+  const windows = Array.from(
+    { length: mode === "updates" ? 0 : 20 },
+    (_, i) => ref(i),
+  );
+  const generations = Array.from({
+    length: mode === "unhosted" ? 0 : mode === "windows" ? 1 : 21,
+  }, () => ref(3));
+  if (options.fault === "incomplete") windows.pop();
+  if (options.fault !== "missing") {
+    Object.defineProperty(win, key, {
+      configurable: true,
+      value: [
+        { deref: () => options.fault === "swapped" ? {} : win },
+        windows,
+        generations,
+      ],
+    });
+  }
   const affected = (fault: typeof options.fault) =>
     now >= 60_000 && options.fault === fault;
   const policies = ["findbar-placement", "back-button-visibility"];
@@ -212,7 +243,9 @@ function postReturn(
       finalParentMemoryBytes: 250,
       observeIdle: !!options.observe,
       naturalIdle: options.naturalIdle,
-      mode: options.observe,
+      mode,
+      nonce: "test",
+      steps: 20,
     }, {
       appinfo: { processID: options.pid ?? 17 },
       dirsvc: { get: () => ({ path: "synthetic" }) },
@@ -261,7 +294,7 @@ function postReturn(
       queueMicrotask(callback);
     }, finish)
   );
-  return { result, order };
+  return { result, order, handedOff: () => Object.hasOwn(win, key) };
 }
 
 Deno.test("UV-25 natural idle excludes pressure and requires the same three workload controls", async () => {
@@ -494,5 +527,30 @@ Deno.test("UV-25 separates workload, collection and stop without a memory pass t
         )
       );
     }
+  }
+});
+
+Deno.test("UV-25 tracks live weak targets through the command boundary and removes its handoff", async () => {
+  for (const mode of ["updates", "windows", "combined", "unhosted"] as const) {
+    const { result, handedOff } = postReturn({
+      observe: mode,
+      naturalIdle: true,
+    });
+    const { samples, error } = await result;
+    assertEquals(error, undefined);
+    assertEquals(handedOff(), false, "no state left on the surviving window");
+    assertEquals(
+      samples.map((s) => s.reachableClosedWindows),
+      mode === "updates" ? [0, 0, 0, 0, 0] : [20, 20, 20, 2, 2],
+    );
+    const n = mode === "unhosted" ? 0 : mode === "windows" ? 1 : 21;
+    assertEquals(samples.map((s) => s.reachableLifecycles), [n, n, n, 0, 0]);
+  }
+  for (const fault of ["missing", "incomplete", "swapped"] as const) {
+    const { result, order } = postReturn({ observe: "combined", fault });
+    const { error, samples } = await result;
+    assert(error, fault);
+    assertEquals(samples.length, 0, "invalid handoff is not evidence");
+    assert(!order.includes("minimized"), fault);
   }
 });

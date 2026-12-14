@@ -165,7 +165,7 @@ const memoryReporter = String.raw`
 `;
 
 export const memoryExercise = String.raw`
-const {mode, steps, pid, profile, buildID2, naturalIdle} = arguments[0];
+const {mode, steps, pid, profile, buildID2, naturalIdle, reclaim, nonce} = arguments[0];
 const finish = arguments[arguments.length-1];
 const samples = [];
 const checks = [];
@@ -211,9 +211,10 @@ async function until(test, label) {
   const tabs = [...g.tabs];
   const firstID = host?.windowIdForTests(win);
   const initialRevision = host?.diagnostics.stateRevision;
-  const generations = hosted ? [new WeakRef(host.runningLifecycleForTests)] : [];
-  const closed = [];
-  const control = new WeakRef(win);
+  const generations = new win.Array();
+  if (hosted) generations.push(new win.WeakRef(host.runningLifecycleForTests));
+  const closed = new win.Array();
+  const control = new win.WeakRef(win);
   const started = ChromeUtils.now();
   const liveRefs = refs => refs.filter(ref => {
     const obj = ref.deref();
@@ -306,7 +307,7 @@ async function until(test, label) {
         " committed, outcome="+result.status+", durationMs="+Math.round(ChromeUtils.now()-start)+
         ", lastFailure="+(host.lastActivationFailureForTests ?? "unknown"));
     await exited(previous);
-    generations.push(new WeakRef(host.runningLifecycleForTests));
+    generations.push(new win.WeakRef(host.runningLifecycleForTests));
     updates++;
     return ChromeUtils.now()-start;
   }
@@ -361,7 +362,7 @@ async function until(test, label) {
         check(policy(observeFindbarPlacement,second)===null &&
           policy(observeBackButtonVisibility,second)===null,"unhosted second window");
       }
-      closed.push(new WeakRef(second));
+      closed.push(new win.WeakRef(second));
     } finally {
       second.close();
     }
@@ -408,13 +409,24 @@ async function until(test, label) {
     await collect();
     await sample("final");
   }
+  // Only the surviving synthetic QA window holds the weak targets. Its own
+  // array and WeakRef constructors keep the Marionette sandbox out of the
+  // measured object graph between commands. No process or host is retained.
+  if (naturalIdle || reclaim) {
+    const key=Symbol.for("floorp-memory-qa-"+nonce);
+    check(!Object.hasOwn(win,key),"unused weak sample key");
+    Object.defineProperty(win,key,{
+      configurable:true,
+      value:new win.Array(control,closed,generations),
+    });
+  }
 })().then(()=>finish({checks,samples}),error=>finish({checks,samples,error:String(error)}));
 `;
 
 // Measure elapsed time from this second command, once the workload has
 // returned. Only the explicit reclamation run applies pressure.
 export const memoryReclaim = String.raw`
-const {pid, profile, buildID2, finalParentMemoryBytes, observeIdle, naturalIdle, mode} = arguments[0];
+const {pid, profile, buildID2, finalParentMemoryBytes, observeIdle, naturalIdle, mode, steps, nonce} = arguments[0];
 const finish = arguments[arguments.length-1];
 const samples = [];
 function check(ok, label) {
@@ -424,6 +436,18 @@ function check(ok, label) {
   ${ownedParent}
   ${memoryReporter}
   const started = ChromeUtils.now();
+  const first=Services.wm.getEnumerator("navigator:browser");
+  const owner=Array.from(first)[0];
+  const key=Symbol.for("floorp-memory-qa-"+nonce);
+  const batch=owner?.[key];
+  check(Array.isArray(batch) && Object.hasOwn(owner,key) && delete owner[key], "weak sample handoff");
+  const [baseline,closed,generations]=batch;
+  check(baseline.deref()===owner && closed.length===(mode==="updates"?0:steps) &&
+    generations.length===(mode==="unhosted"?0:mode==="windows"?1:steps+1), "complete weak sample for this window");
+  const reachable=refs=>refs.filter(ref=>{
+    const target=ref.deref();
+    return target && !Cu.isDeadWrapper(target);
+  }).length;
   let last = started;
   function elapsed() {
     const now = ChromeUtils.now();
@@ -437,7 +461,7 @@ function check(ok, label) {
   let control;
   function ownership(win) {
     // Do not keep hosts or closed windows alive across commands. Observe
-    // only the existing local counters and the surviving browser window.
+    // the counters, weak references and the surviving browser window.
     control ??= new WeakRef(win);
     const weakWindowControl = control.deref()===win && !Cu.isDeadWrapper(win);
     check(weakWindowControl, "same browser window");
@@ -468,7 +492,9 @@ function check(ok, label) {
       phase+" same parent, one browser window and no policy children");
     check(Number.isSafeInteger(info.memory) && info.memory>0 &&
       Number.isSafeInteger(previous) && previous>0,phase+" parent memory");
+    check(baseline.deref()===windows[0], "same surviving control window");
     samples.push({phase, elapsedMs:elapsed(), parentMemoryBytes:info.memory,
+      reachableClosedWindows:reachable(closed), reachableLifecycles:reachable(generations),
       ...(observeIdle && ownership(windows[0])),
       parentDeltaBytes:info.memory-previous, residentBytes:metric("resident"),
       residentUniqueBytes:metric("residentUnique"), heapAllocatedBytes:metric("heapAllocated"),
@@ -552,7 +578,7 @@ user_pref("browser.tabs.warnOnClose",false);
           "WebDriver:ExecuteAsyncScript",
           {
             script: memoryExercise,
-            args: [{ ...plan, pid, profile, buildID2 }],
+            args: [{ ...plan, pid, profile, buildID2, nonce }],
           },
           timeout + 5000,
         );
@@ -582,6 +608,8 @@ user_pref("browser.tabs.warnOnClose",false);
                 profile,
                 buildID2,
                 mode: plan.mode,
+                steps: plan.steps,
+                nonce,
                 observeIdle,
                 naturalIdle: plan.naturalIdle === true,
                 finalParentMemoryBytes: value.samples.at(-1).parentMemoryBytes,
