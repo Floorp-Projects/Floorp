@@ -17,6 +17,7 @@ import {
   interruptedClosePlan,
   interruptedRestartPlan,
   requireLegacyWorkspace,
+  restoringSplitPlan,
   revokedSplitPlan,
 } from "./feature_host_workspace_compat_acceptance.ts";
 
@@ -93,6 +94,19 @@ Deno.test("Core recovery gets the original shutdown without loading a replacemen
     );
   }
   assert(new Function("return async function(){" + hiddenCoreScript + "}")());
+});
+
+Deno.test("recovery before, during and across Ready uses the same original unowned split", () => {
+  const [seed, absent] = hiddenCorePlan("abc");
+  assertEquals(restoringSplitPlan("abc"), [
+    seed,
+    ...["restore-busy", "restore-ready", "restore-second", "restore-wrapper"]
+      .map((boot) => ({
+        ...absent,
+        boot,
+        copySessionFromFirst: true,
+      })),
+  ]);
 });
 
 Deno.test("each split retirement starts from the same hidden legacy pair", () => {

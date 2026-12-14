@@ -8,6 +8,7 @@
 // deno run -A tools/src/feature_host_workspace_compat_acceptance.ts
 // Append --hidden-split to compare old and current recovery of hidden native panes.
 // Use --hidden-split-core to recover that session without a live controller.
+// Use --restoring-split to interrupt Core recovery with a native tab restore.
 // Use --interrupted-restart to quit while a different owner still holds a pane.
 // Use --interrupted-close to exercise native close actions, Ctrl+Tab and All Tabs.
 // Use --revoked-split to retire the trial during each final ownership read.
@@ -352,6 +353,15 @@ export function hiddenCorePlan(nonce: string) {
   ];
 }
 
+export function restoringSplitPlan(nonce: string) {
+  const [seed, absent] = hiddenCorePlan(nonce);
+  return [
+    seed,
+    ...["restore-busy", "restore-ready", "restore-second", "restore-wrapper"]
+      .map((boot) => ({ ...absent, boot })),
+  ];
+}
+
 export function interruptedRestartPlan(nonce: string) {
   const [seed, absent] = hiddenCorePlan(nonce);
   return [
@@ -435,6 +445,66 @@ export const hiddenCoreScript = `
     };
     const late=boot==="last-show" || boot==="last-reopened";
     const savedHidden=tab=>JSON.parse(ss.getTabState(tab)).hidden;
+    if(boot.startsWith("restore-")){
+      // A different tab restores under the same menu, owner, selection and
+      // native split. Only its restore epoch can retire the queued action.
+      const boundary=boot==="restore-second"?1:boot==="restore-wrapper"?2:0;
+      const other=gb.addTab("about:blank",{inBackground:true,skipAnimation:true,
+        triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});
+      const old=command();
+      check(old && !old.disabled && wrapper.hidden && pair.every(t=>t.hidden),
+        boot+" pending hidden panes and attached offer");
+      const shown=[];
+      let busy=0,complete=0,guarded=false;
+      const begin=()=>{
+        busy++;
+        if(boot==="restore-busy"){
+          old.doCommand();
+          guarded=!command() &&
+            !first.document.getElementById("floorp-feature-recovery-diagnostics").disabled &&
+            !first.document.getElementById("floorp-feature-recovery-startup").disabled;
+        }
+      };
+      const end=()=>complete++;
+      const restore=()=>ss.setTabState(other,JSON.stringify({entries:[{url:"about:blank#restore-pair"}],index:1}));
+      const onShow=e=>{
+        if(!pair.includes(e.target))return;
+        shown.push(pair.indexOf(e.target));
+        if(boundary && shown.length===boundary)restore();
+      };
+      try {
+        gb.tabContainer.addEventListener("TabShow",onShow);
+        first.addEventListener("SSWindowStateBusy",begin);
+        first.addEventListener("SSWindowStateReady",end);
+        if(boundary)old.doCommand();
+        else restore();
+        await until(()=>busy>0 && complete===busy,boot+" real restore finished");
+        if(boot==="restore-ready"){
+          check(old.isConnected && !old.disabled,boot+" old item remains on the same menu");
+          old.doCommand();
+        }
+        if(boot==="restore-busy")check(guarded,boot+" no split offer during Busy, independent controls active");
+        check(shown.join()===[0,1].slice(0,boundary).join() && pair.every((t,i)=>t.hidden===(i>=boundary)) &&
+          wrapper.hidden && !gb.activeSplitView && gb.selectedTab===original && !original.hidden,
+          boot+" no stale pane or wrapper reveal; TabShow order="+shown.join());
+        check(pair.every(savedHidden) && !savedHidden(original) && pair.every(t=>!gb.visibleTabs.includes(t)),
+          boot+" unpublished panes absent from saved and visible tabs");
+      } finally {
+        first.removeEventListener("SSWindowStateBusy",begin);
+        first.removeEventListener("SSWindowStateReady",end);
+        gb.tabContainer.removeEventListener("TabShow",onShow);
+        gb.removeTab(other,{animate:false});
+      }
+      intact(boot+" before retry");
+      const fresh=command();
+      check(fresh && !fresh.disabled,boot+" new recovery offer after Ready");
+      fresh.doCommand();
+      check(!wrapper.hidden && !gb.activeSplitView && gb.selectedTab===original && !command() &&
+        pair.every(t=>!t.hidden && gb.visibleTabs.includes(t)) && tabs.every(t=>savedHidden(t)===false),
+        boot+" fresh command restores both panes without selecting them");
+      intact(boot+" after retry");
+      return {checks,runtime:Services.appinfo.version};
+    }
     const claim = boot.startsWith("claim-");
     if (boot.startsWith("revoke-") || claim) {
       const key="nora.dev.workspace_tab_session";
@@ -664,6 +734,7 @@ export const hiddenCoreScript = `
 if (import.meta.main) {
   const hidden = Deno.args[0] === "--hidden-split";
   const core = Deno.args[0] === "--hidden-split-core";
+  const restore = Deno.args[0] === "--restoring-split";
   const restart = Deno.args[0] === "--interrupted-restart";
   const close = Deno.args[0] === "--interrupted-close";
   const revoke = Deno.args[0] === "--revoked-split";
@@ -671,12 +742,13 @@ if (import.meta.main) {
   const nativeClaim = Deno.args[0] === "--claimed-split-native";
   if (
     Deno.args.length !==
-      (hidden || core || restart || close || revoke || claim || nativeClaim
+      (hidden || core || restore || restart || close || revoke || claim ||
+          nativeClaim
         ? 1
         : 0)
   ) {
     throw new Error(
-      "Expected no options, --hidden-split, --hidden-split-core, --interrupted-restart, --interrupted-close, --claimed-split, --claimed-split-native or --revoked-split",
+      "Expected no options, --hidden-split, --hidden-split-core, --interrupted-restart, --interrupted-close, --claimed-split, --claimed-split-native --restoring-split or --revoked-split",
     );
   }
   await verifyLegacyFixture(prior, requireLegacyWorkspace);
@@ -699,6 +771,12 @@ if (import.meta.main) {
       "feature-workspace-split-close",
       hiddenCoreScript,
       interruptedClosePlan,
+    );
+  } else if (restore) {
+    await runNativeQA(
+      "feature-workspace-split-restore",
+      hiddenCoreScript,
+      restoringSplitPlan,
     );
   } else if (restart) {
     await runNativeQA(
