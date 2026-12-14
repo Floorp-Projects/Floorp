@@ -72,6 +72,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   private explicitTabUserContextOperations =
     new ExplicitTabUserContextOperations();
   private readonly archiveLifetime = new AbortController();
+  private releaseRestoreFocus?: () => void;
 
   /**
    * Opens one tab without replacing an explicitly selected container with the
@@ -617,6 +618,49 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
 
   public async restoreArchivedWorkspace(archiveId: string) {
     if (!this.workspaceActive()) return null;
+    // Loading, navigating and removing an archive can all finish after a
+    // different tab choice. Keep the restored work, but do not take focus
+    // back, even if the user has already returned to the initiating tab.
+    this.releaseRestoreFocus?.();
+    const browser = globalThis.gBrowser;
+    const container = browser.tabContainer;
+    let expected = browser.selectedTab;
+    const source = this.getSelectedWorkspaceID();
+    const changed = (event: Event) => {
+      if (event.target !== expected) release();
+    };
+    const release = () => {
+      container.removeEventListener("TabSelect", changed, true);
+      if (this.releaseRestoreFocus === release) {
+        this.releaseRestoreFocus = undefined;
+      }
+    };
+    const current = () =>
+      this.workspaceActive() && source === this.getSelectedWorkspaceID() &&
+      browser === globalThis.gBrowser && browser.selectedTab === expected &&
+      this.releaseRestoreFocus === release;
+    this.releaseRestoreFocus = release;
+    try {
+      container.addEventListener("TabSelect", changed, {
+        capture: true,
+        signal: this.archiveLifetime.signal,
+      });
+      return await this.restoreArchive(archiveId, current, (tab) => {
+        if (!current()) return;
+        expected = tab;
+        browser.selectedTab = tab;
+      });
+    } finally {
+      release();
+    }
+  }
+
+  private async restoreArchive(
+    archiveId: string,
+    current: () => boolean,
+    select: (tab: XULElement) => void,
+  ) {
+    if (!this.workspaceActive()) return null;
     const snapshot = await this.archiveService.loadSnapshot(archiveId);
     if (!this.workspaceActive()) return null;
     if (!snapshot) {
@@ -649,6 +693,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       restored = await this.restoreTabsFromSnapshot(
         restoredWorkspaceId,
         snapshot.tabs,
+        select,
       );
     } catch {
       return null;
@@ -674,7 +719,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     );
     if (!removed || !complete()) return null;
 
-    this.changeWorkspace(restoredWorkspaceId);
+    if (current()) this.changeWorkspace(restoredWorkspaceId);
     return restoredWorkspaceId;
   }
 
@@ -802,6 +847,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   private async restoreTabsFromSnapshot(
     workspaceId: TWorkspaceID,
     tabs: TWorkspaceSnapshotTab[],
+    select: (tab: XULElement) => void,
   ) {
     const restored: XULElement[] = [];
     if (!tabs.length) return restored;
@@ -902,7 +948,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     if (!this.workspaceActive()) throw new Error("Workspace retired");
     if (targetTab) {
       requireTarget(targetTab);
-      globalThis.gBrowser.selectedTab = targetTab;
+      select(targetTab);
     }
 
     this.tabManagerCtx.updateTabsVisibility();

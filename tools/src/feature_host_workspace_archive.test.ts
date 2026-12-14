@@ -132,6 +132,7 @@ function fixture() {
   type Listener = { onLocationChange(...args: unknown[]): void };
   const listeners = new Set<Listener>();
   const browser = {
+    tabContainer: new EventTarget(),
     addTabsProgressListener: (listener: Listener) => listeners.add(listener),
     removeTabsProgressListener: (listener: Listener) =>
       listeners.delete(listener),
@@ -1963,6 +1964,73 @@ Deno.test("deletion rechecks the replacement after Sync and after a default chan
     }
   }
 });
+
+for (
+  const step of [
+    "load",
+    "restore",
+    "navigate",
+    "pin",
+    "lookup",
+    "discard",
+    "return",
+    "redirect",
+    "control",
+  ]
+) {
+  Deno.test(
+    "restoring an archive preserves a later tab choice at " + step,
+    async () => {
+      const f = fixture();
+      const { browser, tabs, api, service, events } = f;
+      const [source, other] = tabs;
+      const url = "about:robots#saved";
+      api.archive.tabs = [{
+        url,
+        state: step === "navigate" ? null : { entries: [{ url }] },
+        pinned: step === "pin",
+        isSelected: true,
+      }];
+      const choices: Tab[] = [];
+      let current = source;
+      const select = (tab: Tab) => {
+        current = tab;
+        choices.push(tab);
+        const event = new Event("TabSelect");
+        Object.defineProperty(event, "target", { value: tab });
+        browser.tabContainer.dispatchEvent(event);
+      };
+      Object.defineProperty(browser, "selectedTab", {
+        get: () => current,
+        set: (target: Tab) => {
+          select(target);
+          if (step === "redirect") select(other);
+        },
+      });
+      api.hook = (name) => {
+        if (name === step) select(other);
+        if (step === "return" && name === "restore") {
+          select(other);
+          select(source);
+        }
+      };
+      const pending = service.restoreArchivedWorkspace("archive");
+      if (step === "load") select(other);
+      assertEquals(await pending, id);
+      const target = tabs.at(-1)!;
+      const control = step === "control";
+      assertEquals(events.includes("discard"), true);
+      assertEquals(events.includes("select"), control);
+      assert(
+        current === (control ? target : step === "return" ? source : other),
+      );
+      assertEquals(
+        choices.filter((t) => t === target).length,
+        ["control", "redirect", "lookup", "discard"].includes(step) ? 1 : 0,
+      );
+    },
+  );
+}
 
 Deno.test("restore preserves a visibility claim acquired during tab creation, pin or selection", async () => {
   for (const phase of ["open", "pin", "select", "control"]) {

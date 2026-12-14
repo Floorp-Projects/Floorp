@@ -7,6 +7,7 @@ import {
   runTests,
 } from "../../../test/utils/test_harness.ts";
 import { hasOriginUserContextId } from "../utils/tab-replacement-lifecycle.ts";
+import { WorkspacesArchiveService } from "../utils/workspaces-archive-service.ts";
 import { WORKSPACE_TAB_ATTRIBUTION_ID } from "../utils/workspaces-static-names.ts";
 import type { WorkspacesService } from "../workspacesService.ts";
 import { waitFor, withWindows } from "./workspace-last-tab-test-utils.ts";
@@ -345,6 +346,64 @@ async function roundTrip() {
           0,
           "no duplicate archive remains",
         );
+        // The request was made before the tab choice. Even switching back
+        // to the initiating tab is a newer decision while archive I/O waits.
+        for (const back of [false, true]) {
+          const source = browser.selectedTab;
+          const user = members.find((tab) => tab !== source)!;
+          const copy = await new WorkspacesArchiveService().saveSnapshot(
+            saved.snapshot,
+          );
+          const pending = api.restoreArchivedWorkspace(copy);
+          browser.selectedTab = user;
+          if (back) browser.selectedTab = source;
+          const chosen = back ? source : user;
+          assert(
+            browser.selectedTab === chosen,
+            "new selection during archive I/O",
+          );
+          const seen: EventTarget[] = [];
+          const observe = (event: Event) => {
+            if (event.target) seen.push(event.target);
+          };
+          browser.tabContainer.addEventListener("TabSelect", observe, true);
+          let next;
+          try {
+            next = await pending;
+          } finally {
+            browser.tabContainer.removeEventListener(
+              "TabSelect",
+              observe,
+              true,
+            );
+          }
+          assert(
+            next && next !== restored && api.isWorkspaceID(next),
+            "background restore completed in its own workspace",
+          );
+          assertEquals(
+            browser.tabs.filter((t) =>
+              t.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) === next
+            ).length,
+            2,
+            "both background members survived",
+          );
+          assertEquals(
+            seen.length,
+            0,
+            "archive completion must not select another tab",
+          );
+          assert(
+            browser.selectedTab === chosen && !chosen.hidden &&
+              api.getSelectedWorkspaceID() === restored,
+            "newer choice still visible after restore",
+          );
+          assertEquals(
+            (await ownedArchives()).length,
+            0,
+            "verified background copy completed",
+          );
+        }
       } finally {
         // A failed post-save guard may leave a copy without returning its ID.
         for (const item of await ownedArchives()) {
