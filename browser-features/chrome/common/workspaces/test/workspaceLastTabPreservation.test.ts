@@ -12,10 +12,141 @@ import {
   waitFor,
   withWindows,
 } from "./workspace-last-tab-test-utils.ts";
-import { WORKSPACE_TAB_ATTRIBUTION_ID } from "../utils/workspaces-static-names.ts";
+import {
+  WORKSPACE_DATA_PREF_NAME,
+  WORKSPACE_TAB_ATTRIBUTION_ID,
+} from "../utils/workspaces-static-names.ts";
+import { getOriginUserContextId } from "../utils/tab-replacement-lifecycle.ts";
+import type { WorkspacesService } from "../workspacesService.ts";
 
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceLastTabPreservation.test.ts", [
+    {
+      name: "a replacement reassigned during TabOpen keeps its new membership",
+      fn: () =>
+        withWindows(false, false, async (open) => {
+          const win = await open();
+          const hidden = addHiddenWorkspace(win);
+          const destination = hidden.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID);
+          assert(destination, "second workspace is live");
+          const browser = win.gBrowser;
+          const closing = browser.selectedTab;
+          const captured: XULElement[] = [];
+          const redirect = (event: Event) => {
+            if (
+              (event as CustomEvent).detail?.floorpReplacementForTab !== closing
+            ) return;
+            const tab = event.target as XULElement;
+            captured.push(tab);
+            tab.setAttribute(WORKSPACE_TAB_ATTRIBUTION_ID, destination);
+          };
+          browser.tabContainer.addEventListener("TabOpen", redirect);
+          try {
+            browser.removeTab(closing, { animate: false });
+          } finally {
+            browser.tabContainer.removeEventListener("TabOpen", redirect);
+          }
+          await settle();
+          assertEquals(captured.length, 1, "one native replacement");
+          assert(
+            !win.closed && browser.tabs.includes(hidden),
+            "other work survives",
+          );
+          assert(browser.tabs.includes(captured[0]), "redirected tab survives");
+          assertEquals(
+            captured[0].getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID),
+            destination,
+            "TabOpen assignment survives TabClose",
+          );
+        }),
+    },
+    {
+      name:
+        "a native replacement pinned during container correction is no longer disposable",
+      fn: async () => {
+        const { ContextualIdentityService } = ChromeUtils.importESModule(
+          "moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs",
+        );
+        const { userContextId } = ContextualIdentityService.create(
+          "Workspace " + Services.uuid.generateUUID().toString(),
+          "fingerprint",
+          "blue",
+        );
+        try {
+          await withWindows(false, false, async (open) => {
+            const win = await open();
+            const api = win.workspacesFuncs as unknown as Pick<
+              WorkspacesService,
+              "getSelectedWorkspaceID" | "getCurrentWorkspaceUserContextId"
+            >;
+            const workspace = api.getSelectedWorkspaceID();
+            const data = JSON.parse(
+              Services.prefs.getStringPref(WORKSPACE_DATA_PREF_NAME),
+            ) as { data: [string, { userContextId: number }][] };
+            const entry = data.data.find(([id]) => id === workspace);
+            assert(entry, "workspace present");
+            entry[1].userContextId = userContextId;
+            Services.prefs.setStringPref(
+              WORKSPACE_DATA_PREF_NAME,
+              JSON.stringify(data),
+            );
+            await waitFor(
+              () => api.getCurrentWorkspaceUserContextId() === userContextId,
+              "container selected",
+            );
+            const browser = win.gBrowser;
+            const closing = browser.selectedTab;
+            const native: XULElement[] = [];
+            let pinned = false;
+            let original: number | null = null;
+            const retain = (event: Event) => {
+              if (
+                (event as CustomEvent).detail?.floorpReplacementForTab ===
+                  closing
+              ) {
+                native.push(event.target as XULElement);
+                original = getOriginUserContextId(
+                  browser.getBrowserForTab(native[0]),
+                );
+              } else if (native.length && !pinned) {
+                browser.pinTab(native[0]);
+                pinned = native[0].hasAttribute("pinned");
+              }
+            };
+            browser.tabContainer.addEventListener("TabOpen", retain);
+            try {
+              browser.removeTab(closing, { animate: false });
+            } finally {
+              browser.tabContainer.removeEventListener("TabOpen", retain);
+            }
+            await settle();
+            assertEquals(native.length, 1, "one native replacement");
+            assertEquals(original, 0, "native replacement needs correction");
+            assert(pinned, "native tab pinned by the second TabOpen");
+            assert(
+              !win.closed && browser.tabs.includes(native[0]),
+              "pinned tab survives correction",
+            );
+            assert(native[0].hasAttribute("pinned"), "retains pin");
+            assert(
+              browser.selectedTab !== native[0],
+              "native tab not reused in the wrong container",
+            );
+            assertEquals(
+              getOriginUserContextId(
+                browser.getBrowserForTab(browser.selectedTab),
+              ),
+              userContextId,
+              "selected replacement uses workspace container",
+            );
+          });
+        } finally {
+          await Promise.resolve(
+            ContextualIdentityService.remove(userContextId),
+          );
+        }
+      },
+    },
     ...[
       { closeWithLastTab: false, exitWorkspace: false },
       { closeWithLastTab: false, exitWorkspace: true },

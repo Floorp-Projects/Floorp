@@ -215,6 +215,12 @@ export class WorkspacesTabManager {
         remainingTabs.includes(trackedReplacement)
       ? trackedReplacement
       : null;
+    // TabOpen listeners can adopt the keep-alive tab before TabClose.
+    // The native correlation identifies its origin, not its current owner.
+    if (
+      replacementTab &&
+      !this.unclaimedReplacement(replacementTab, closingWorkspaceId)
+    ) return;
     const remainingUserTabs = excludeTrackedReplacement(
       remainingTabs,
       replacementTab,
@@ -343,6 +349,23 @@ export class WorkspacesTabManager {
 
   private pendingExit?: ReturnType<typeof setTimeout>;
 
+  private unclaimedReplacement(
+    tab: XULElement,
+    workspaceId: TWorkspaceID,
+    originalInput: string | null = globalThis.BROWSER_NEW_TAB_URL,
+  ) {
+    if (
+      !this.canRestoreTab(tab, workspaceId) ||
+      tab.hasAttribute("pinned") || tab.hidden ||
+      ("splitview" in tab && tab.splitview) || ("group" in tab && tab.group)
+    ) return false;
+    // Gecko seeds userTypedValue while loading a custom new-tab page.
+    // A different value belongs to an intervening edit.
+    const typed = globalThis.gBrowser.getBrowserForTab(tab).userTypedValue;
+    return !typed ||
+      (typed === originalInput && typed === globalThis.BROWSER_NEW_TAB_URL);
+  }
+
   private cancelPendingExit() {
     if (this.pendingExit === undefined) return;
     clearTimeout(this.pendingExit);
@@ -362,15 +385,8 @@ export class WorkspacesTabManager {
     if (!this.ownsTabVisibility()) return;
     const expected = new Set(otherTabs);
     if (replacement) expected.add(replacement);
-    // Gecko seeds userTypedValue while loading a custom new-tab page.
-    // A different value belongs to an intervening edit.
     const original = replacement &&
       globalThis.gBrowser.getBrowserForTab(replacement).userTypedValue;
-    const untouched = (tab: XULElement) => {
-      const typed = globalThis.gBrowser.getBrowserForTab(tab).userTypedValue;
-      return !typed ||
-        (typed === original && typed === globalThis.BROWSER_NEW_TAB_URL);
-    };
     const canExit = () => {
       if (
         !this.ownsTabVisibility() ||
@@ -386,9 +402,11 @@ export class WorkspacesTabManager {
       return remaining.length === expected.size &&
         remaining.every((tab) => expected.has(tab)) &&
         (!replacement || (browser.selectedTab === replacement &&
-          this.canRestoreTab(replacement, workspaceId) &&
-          !replacement.hasAttribute("pinned") &&
-          untouched(replacement))) &&
+          this.unclaimedReplacement(
+            replacement,
+            workspaceId,
+            original ?? null,
+          ))) &&
         otherTabs.every((tab) => {
           const owner = this.getWorkspaceIdFromAttribute(tab);
           return tab.hasAttribute("hidden") && owner && owner !== workspaceId;
@@ -672,7 +690,9 @@ export class WorkspacesTabManager {
       );
       throw new Error("Workspace tab browsing context mismatch");
     }
-    if (!replacement) {
+    // Creating the corrected tab dispatches TabOpen and possibly TabSelect.
+    // The original may have become user work during either event.
+    if (!replacement || !this.unclaimedReplacement(replacement, workspaceId)) {
       return workspaceTab;
     }
 
