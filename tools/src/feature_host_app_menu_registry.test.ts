@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { assert, assertEquals, assertThrows } from "@std/assert";
+import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 
 async function fixture() {
   const cleanup = new DisposableStack();
@@ -78,6 +78,147 @@ async function fixture() {
     [Symbol.dispose]: () => cleanup.dispose(),
   };
 }
+
+for (const action of ["render", "forget", "revoke"] as const) {
+  Deno.test(
+    "a failing unload listener removal cannot strand a menu wait during " +
+      action,
+    async () => {
+      using t = await fixture();
+      const lease = t.registry.beginGeneration(
+        { featureId: "hub-panel-menu", hostEpoch: "test", generation: 1 },
+        () => {},
+        () => true,
+      );
+      t.registry.stageDescriptor(lease, { command: "open-hub" });
+      const control = new AbortController();
+      let abortRemovals = 0;
+      const signal: EventTarget = control.signal;
+      const remove = signal.removeEventListener.bind(signal);
+      signal.removeEventListener = (...args) => {
+        abortRemovals++;
+        remove(...args);
+      };
+      const pending = t.registry.stageAndWait(lease, [t.win], control.signal);
+      assertEquals(t.registry.diagnosticsForTests.pendingAcknowledgements, 1);
+      t.win.removeEventListener = () => {
+        throw new Error("private-window-title");
+      };
+      if (action === "render") t.registry.registerAdapter(t.win, t.adapter);
+      if (action === "forget") t.registry.forgetWindow(lease, t.win);
+      const errors = t.registry.revoke(lease);
+      assertEquals(t.registry.diagnosticsForTests.pendingAcknowledgements, 0);
+      assertEquals(abortRemovals, 1);
+      await assertRejects(
+        () => pending,
+        Error,
+        "app-menu readiness cleanup failed",
+      );
+      assertEquals(errors.map((e: Error) => e.message), [
+        "app-menu readiness cleanup failed",
+      ]);
+      assertEquals(t.registry.revoke(lease), []);
+      // The listener left in a disappearing window is inert.
+      t.win.dispatchEvent(new Event("unload"));
+      control.abort();
+      assertEquals(abortRemovals, 1);
+    },
+  );
+}
+
+Deno.test("late menu cleanup failure denies commands even before the failure callback", async () => {
+  using t = await fixture();
+  let available = true;
+  const failures: string[] = [];
+  const connection = t.registry.registerAdapter(t.win, {
+    ...t.adapter,
+    render: () => available ? "rendered" : null,
+  });
+  const lease = await t.publish(1, (_owner, _id, error, kind) => {
+    failures.push(kind + " " + error.message);
+  });
+  available = false;
+  connection.notifyReady();
+  assertEquals(t.registry.diagnosticsForTests.pendingAcknowledgements, 1);
+  t.win.removeEventListener = () => {
+    throw new Error("private-window-title");
+  };
+  available = true;
+  connection.notifyReady();
+  assertEquals(connection.invoke(lease.owner), false);
+  assertThrows(() => t.registry.prepareEnable(lease), Error, "cleanup failed");
+  assertThrows(() => t.registry.enable(lease), Error, "cleanup failed");
+  assertEquals(connection.invoke(lease.owner), false);
+  assertEquals(t.opened, []);
+  assertEquals(t.registry.diagnosticsForTests.pendingAcknowledgements, 0);
+  await Promise.resolve();
+  assertEquals(failures, ["render app-menu readiness cleanup failed"]);
+  assertEquals(t.registry.revoke(lease).length, 1);
+  connection.dispose();
+});
+
+Deno.test("partial late menu listener installation is undone and reported", async () => {
+  using t = await fixture();
+  let available = true;
+  const failures: string[] = [];
+  const connection = t.registry.registerAdapter(t.win, {
+    ...t.adapter,
+    render: () => available ? "rendered" : null,
+  });
+  const lease = await t.publish(1, (_owner, _id, error, kind) => {
+    failures.push(kind + " " + error.message);
+  });
+  let removals = 0;
+  const add = t.win.addEventListener.bind(t.win);
+  const remove = t.win.removeEventListener.bind(t.win);
+  t.win.addEventListener = (...args) => {
+    add(...args);
+    throw new Error("private-window-title");
+  };
+  t.win.removeEventListener = (...args) => {
+    removals++;
+    remove(...args);
+  };
+  available = false;
+  connection.notifyReady();
+  assertEquals(removals, 1);
+  assertEquals(t.registry.diagnosticsForTests.pendingAcknowledgements, 0);
+  await Promise.resolve();
+  assertEquals(failures, ["render app-menu readiness setup failed"]);
+  assertEquals(connection.invoke(lease.owner), false);
+  assertEquals(t.registry.revoke(lease), []);
+  connection.dispose();
+});
+
+Deno.test("closing a window after failed setup leaves acknowledged menu peers usable", async () => {
+  using t = await fixture();
+  let available = true;
+  const failures: string[] = [];
+  const connection = t.registry.registerAdapter(t.win, {
+    ...t.adapter,
+    render: () => available ? "rendered" : null,
+  });
+  const lease = await t.publish(1, (_owner, _id, _error, kind) => {
+    failures.push(kind);
+  });
+  const other = Object.assign(new EventTarget(), t.win);
+  const peer = t.registry.registerAdapter(other, t.adapter);
+  await t.registry.admitWindow(lease, other, new AbortController().signal);
+  t.win.addEventListener = () => {
+    throw new Error("window unloading");
+  };
+  available = false;
+  connection.notifyReady();
+  t.registry.closeWindow(lease, t.win);
+  await Promise.resolve();
+  assertEquals(failures, []);
+  assertEquals(t.registry.diagnosticsForTests.pendingAcknowledgements, 0);
+  assertEquals(connection.invoke(lease.owner), false);
+  assert(peer.invoke(lease.owner));
+  assertEquals(t.opened, ["about:hub"]);
+  assertEquals(t.registry.revoke(lease), []);
+  peer.dispose();
+});
 
 Deno.test("an adapter cannot impersonate the registry readiness deadline", async () => {
   using t = await fixture();
