@@ -47,7 +47,14 @@ async function waitForChildren(n: number) {
 // UV-12 / UV-22. Only this test owns these bytes. The live setting and
 // production storage are outside the synthetic reader contract.
 export async function testSignedSchema(
-  lateEdit?: "upgrade" | "unreadable" | "ready" | "committed",
+  lateEdit?:
+    | "upgrade"
+    | "unreadable"
+    | "ready"
+    | "committed"
+    | "install"
+    | "update"
+    | "rollback",
 ): Promise<void> {
   const { featureId, fixtures } = FINDBAR_PLACEMENT_DEFINITION;
   const firstKey = { ...await createSigningAuthority(), keyId: "schema-first" };
@@ -135,6 +142,87 @@ export async function testSignedSchema(
   const revision = () => Number(host.diagnostics().revision);
   const count = hostModule.m0PayloadEvaluationsForTests;
   const values: (string | null)[] = [];
+  const rejectInactive = async (
+    operation: "install" | "update" | "rollback",
+    target: string,
+    floor = target,
+  ) => {
+    // Inactive commands only cross PREPARED. Changing the synthetic
+    // record there must not select a reader which can no longer use it.
+    const tx = "inactive-edit";
+    const rev = revision();
+    const previous = (await readJournal(id, featureId)).lifecycle;
+    assertEquals(previous.desiredEnabled, false, "starts inactive");
+    const evaluations = count();
+    const publications = JSON.stringify(values);
+    const beforeReads = reads;
+    let editedAt = -1;
+    data = setting(1, true);
+    const edit = setting(operation === "update" ? 3 : 2, "top");
+    onWrite = (snapshot) => {
+      const pending = snapshot.pending as Record<string, unknown> | null;
+      if (pending?.txId !== tx || pending.phase !== "PREPARED") return;
+      assertEquals(pending.targetDigest, target, "prepared intended reader");
+      editedAt = reads;
+      data = edit.slice();
+    };
+    const submit = () =>
+      operation === "rollback"
+        ? host.rollback(tx, rev)
+        : host[operation](tx, rev, target);
+    const result = await submit();
+    assert(editedAt > beforeReads, "preflight ran before the edit");
+    assertEquals(
+      result.status,
+      "failed_restored",
+      "reject incompatible reader",
+    );
+    assert(reads > editedAt, "current bytes checked after PREPARED");
+    const journal = await readJournal(id, featureId);
+    assertEquals(
+      journal.highWater?.packageSha256,
+      floor,
+      "release floor retained",
+    );
+    for (
+      const key of [
+        "desiredEnabled",
+        "selectedDigest",
+        "selectedHealth",
+        "rollbackDigest",
+        "pending",
+        "attempt",
+        "blockedReason",
+      ]
+    ) {
+      assertEquals(journal.lifecycle[key], previous[key], "preserve " + key);
+    }
+    const stored = await IOUtils.read(path);
+    const consulted = reads;
+    await host.close();
+    host = await signedModule.reopenSignedFeatureHostForTests(
+      id,
+      featureId,
+      true,
+      authorization,
+      hooks,
+    );
+    assertEquals(
+      (await submit()).status,
+      "failed_restored",
+      "retry after reopen",
+    );
+    assertEquals(host.diagnostics().desiredEnabled, false, "stays inactive");
+    assertEquals(reads, consulted, "no second attempt");
+    assert(
+      bytesEqual(await IOUtils.read(path), stored),
+      "journal not rewritten",
+    );
+    assert(bytesEqual(data, edit), "preserve edited bytes");
+    assertEquals(count(), evaluations, "no evaluation");
+    assertEquals(JSON.stringify(values), publications, "no publication");
+    await waitForChildren(0);
+  };
   const checkProviderStop = async () => {
     assertEquals(
       host.diagnostics().blockCategory,
@@ -162,11 +250,19 @@ export async function testSignedSchema(
     const original = browser.selectedTab;
     stop = observeFindbarPlacement(win, (value) => values.push(value));
     const first = await stage("v1", firstKey);
+    if (lateEdit === "install") {
+      await rejectInactive("install", first);
+      return;
+    }
     assertEquals(
       (await host.install("install", revision(), first)).status,
       "succeeded",
       "v1 installed",
     );
+    if (lateEdit === "update") {
+      await rejectInactive("update", await stage("v2", currentKey));
+      return;
+    }
     assertEquals(
       (await host.enable("enable", revision())).status,
       "succeeded",
@@ -190,6 +286,17 @@ export async function testSignedSchema(
       assert(browser.tabs.includes(added), "new tab retained");
       assert(browser.selectedTab === added, "post-update selection retained");
     };
+    if (lateEdit === "rollback") {
+      assertEquals(
+        (await host.disable("stop", revision())).status,
+        "succeeded",
+        "disable v2",
+      );
+      await waitForChildren(0);
+      await rejectInactive("rollback", first, second);
+      session();
+      return;
+    }
     data = setting(1, true);
     const latest = data.slice();
     const before = count();
@@ -550,21 +657,31 @@ export async function testSignedSchema(
 }
 
 export async function runAllTests(): Promise<void> {
-  await runTests("M3cSignedSchema.test.mts", [{
-    name:
-      "UV-12/22 signed rollback and recovery preserve newer Findbar data and tabs",
-    fn: testSignedSchema,
-  }, {
-    name: "UV-12/22 signed rollback checks edits made after OLD_STOPPED",
-    fn: () => testSignedSchema("upgrade"),
-  }, {
-    name: "UV-12/15/22 no fallback on a read fault after OLD_STOPPED",
-    fn: () => testSignedSchema("unreadable"),
-  }, {
-    name: "UV-12/22 restore v2 after a schema edit at CANDIDATE_READY",
-    fn: () => testSignedSchema("ready"),
-  }, {
-    name: "UV-12/22 withhold v1 after a schema edit before publication",
-    fn: () => testSignedSchema("committed"),
-  }]);
+  await runTests("M3cSignedSchema.test.mts", [
+    {
+      name:
+        "UV-12/22 signed rollback and recovery preserve newer Findbar data and tabs",
+      fn: testSignedSchema,
+    },
+    {
+      name: "UV-12/22 signed rollback checks edits made after OLD_STOPPED",
+      fn: () => testSignedSchema("upgrade"),
+    },
+    {
+      name: "UV-12/15/22 no fallback on a read fault after OLD_STOPPED",
+      fn: () => testSignedSchema("unreadable"),
+    },
+    {
+      name: "UV-12/22 restore v2 after a schema edit at CANDIDATE_READY",
+      fn: () => testSignedSchema("ready"),
+    },
+    {
+      name: "UV-12/22 withhold v1 after a schema edit before publication",
+      fn: () => testSignedSchema("committed"),
+    },
+    ...(["install", "update", "rollback"] as const).map((op) => ({
+      name: `UV-12/13/22 inactive ${op} checks schema edits at PREPARED`,
+      fn: () => testSignedSchema(op),
+    })),
+  ]);
 }

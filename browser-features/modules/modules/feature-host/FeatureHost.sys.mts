@@ -3117,15 +3117,19 @@ export class M0FeatureHost {
           phase: "PREPARED",
         },
       });
-      this.#assertOperationCurrent(operationEpoch);
-      return await this.#terminal(txId, request, "succeeded", {
-        ...this.#record,
-        selectedVersion: fixture.version,
-        selectedDigest: fixture.digest,
-        desiredEnabled: false,
-        selectedHealth: "unverified",
-        selectedHealthBuild: null,
-      });
+      return await this.#finishInactiveSelection(
+        txId,
+        request,
+        operationEpoch,
+        {
+          ...this.#record,
+          selectedVersion: fixture.version,
+          selectedDigest: fixture.digest,
+          desiredEnabled: false,
+          selectedHealth: "unverified",
+          selectedHealthBuild: null,
+        },
+      );
     }
     if (!before.selectedVersion || !before.selectedDigest) {
       throw new Error("not installed");
@@ -3274,23 +3278,56 @@ export class M0FeatureHost {
           phase: "PREPARED",
         },
       });
-      this.#assertOperationCurrent(operationEpoch);
-      return await this.#terminal(txId, request, "succeeded", {
-        ...this.#record,
-        selectedVersion: fixture.version,
-        selectedDigest: fixture.digest,
-        selectedHealth: request.op === "rollback" ? "verified" : "unverified",
-        selectedHealthBuild: request.op === "rollback"
-          ? before.rollbackHealthBuild
-          : null,
-        rollbackVersion: rollbackTarget?.version ?? null,
-        rollbackDigest: rollbackTarget?.digest ?? null,
-        rollbackHealthBuild: rollbackTarget?.healthBuild ?? null,
-        pending: null,
-        attempt: null,
-      });
+      return await this.#finishInactiveSelection(
+        txId,
+        request,
+        operationEpoch,
+        {
+          ...this.#record,
+          selectedVersion: fixture.version,
+          selectedDigest: fixture.digest,
+          selectedHealth: request.op === "rollback" ? "verified" : "unverified",
+          selectedHealthBuild: request.op === "rollback"
+            ? before.rollbackHealthBuild
+            : null,
+          rollbackVersion: rollbackTarget?.version ?? null,
+          rollbackDigest: rollbackTarget?.digest ?? null,
+          rollbackHealthBuild: rollbackTarget?.healthBuild ?? null,
+          pending: null,
+          attempt: null,
+        },
+      );
     }
     throw new Error("unsupported operation");
+  }
+
+  async #finishInactiveSelection(
+    txId: string,
+    request: Descriptor,
+    operationEpoch: number,
+    next: M0Record & { selectedVersion: string },
+  ): Promise<Outcome> {
+    this.#assertOperationCurrent(operationEpoch);
+    // No activation follows an inactive selection. PREPARED may have
+    // yielded to a data edit since ensure() checked the proposed reader.
+    if (this.#store.checkCurrentData) {
+      try {
+        await this.#store.checkCurrentData(next.selectedVersion);
+      } catch (error) {
+        if (error instanceof M0ProviderInfrastructureFailure) throw error;
+        this.#assertOperationCurrent(operationEpoch);
+        // Keep the selection and stop intent in PREPARED. The journal
+        // already advanced the release floor on admission.
+        return await this.#terminal(
+          txId,
+          request,
+          "failed_restored",
+          this.#record,
+        );
+      }
+      this.#assertOperationCurrent(operationEpoch);
+    }
+    return await this.#terminal(txId, request, "succeeded", next);
   }
 
   #selectedEligible(record: M0Record): boolean {
