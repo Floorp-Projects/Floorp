@@ -2,6 +2,7 @@
 
 // UV-15/20. Linux test build, deno run -A tools/src/feature_host_storage_fault_acceptance.ts
 // Optional --stalled-candidate: stop unpublished Findbar v2 during CANDIDATE_READY.
+// Optional --stalled-update-receipt: lose published Findbar v2 before its update receipt returns.
 // Optional --stalled-queue: fill Findbar's normal queue behind a PREPARED update.
 // Optional --stalled-rollback: hold a Core Findbar rollback across its deadline and restart.
 // Optional --stalled-disable: hold Findbar's first PREPARED write across Core's stop deadline.
@@ -84,8 +85,13 @@ async function refusal(promise) {
   const blocked = boot === "blocked";
   const failed = boot === "unwritable" || boot === "corrupt";
   const recovered = boot === "disable-recovered" || boot === "disable-retained";
+  const updateReceipt = boot === "stalled-update-receipt";
+  const receiptRetained = boot === "receipt-retained";
   const expected = blocked ? "stopped" : failed ? "failed" : "active";
-  if (recovered) {
+  if (receiptRetained) {
+    check(!core.blocked && status(find)==="quarantined" && status(back)==="active",
+      "restart preserves the failed publication quarantine and active Back");
+  } else if (recovered) {
     check(!core.blocked && status(find)==="disabled" && status(back)==="active",
       "restart replays only the interrupted disable and leaves Back active");
   } else {
@@ -110,7 +116,7 @@ async function refusal(promise) {
   const finalFault = commitFault || receiptFault;
   const writeFault = prepareFault || finalFault;
   const openingFault = finalFault || reservationFault || cacheFault || directoryFault || boot === "stalled-read";
-  if (boot === "prepare" || stopDuringWrite || openingFault || rollbackFault) {
+  if (boot === "prepare" || stopDuringWrite || openingFault || rollbackFault || updateReceipt) {
     const a = g.selectedTab;
     const principal = Services.scriptSecurityManager.getSystemPrincipal();
     const uri = "about:robots#uv15-" + nonce;
@@ -124,7 +130,7 @@ async function refusal(promise) {
     const { TabStateFlusher } = ChromeUtils.importESModule(
       "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
     await TabStateFlusher.flushWindow(win);
-    if (stopDuringWrite || openingFault || rollbackFault) {
+    if (stopDuringWrite || openingFault || rollbackFault || updateReceipt) {
       await until(async () => {
         await TabStateFlusher.flushWindow(win);
         return [a,b].every((tab,i)=>{
@@ -138,7 +144,22 @@ async function refusal(promise) {
   check(tabs.every(t => t && !t.hidden) && g.selectedTab === tabs[1], "both tabs and post-edit selection available");
   if (!blocked) {
     const { M0FeatureHost, m0PayloadEvaluationsForTests: count } = ChromeUtils.importESModule(hostURI);
-    if (recovered) {
+    if (receiptRetained) {
+      const host = await M0FeatureHost.openFindbarPlacement();
+      const state = host.diagnostics, receipt = state.lastOutcome;
+      const replay = await host.update("uv15-receipt-"+nonce,receipt.request.expectedRevision,"v2");
+      check(state.blockedReason==="post-terminal-failure" && receipt.status==="succeeded" &&
+        JSON.stringify(replay)===JSON.stringify(receipt) && !host.runningLifecycleForTests && count()===1 &&
+        !ChromeUtils.getAllDOMProcesses().some(p=>p.remoteType?.startsWith("webIsolated=https://fh-")) &&
+        !core.windowPolicies(win).some(item=>item.id===find) &&
+        core.windowPolicies(win).some(item=>item.id===back && item.lease.current()),
+        "restart replays the original successful update without another evaluation, child or placement");
+      check(g.tabs.length===2 && tabs.every((t,i)=>{
+        const saved = JSON.parse(ss.getTabState(t));
+        return t===g.tabs[i] && saved.entries[(saved.index||saved.entries.length)-1]?.url===
+          "about:robots#uv15-"+nonce+"-"+(i ? "b" : "a");
+      }), "both histories retain their order after publication failure");
+    } else if (recovered) {
       const host = await M0FeatureHost.openFindbarPlacement();
       const state = host.diagnostics;
       const outcome = state.lastOutcome;
@@ -779,7 +800,7 @@ async function refusal(promise) {
             gate.resolve();
           }
         }
-        if (rollbackFault || rollbackRecovered || boot === "stalled-candidate" ||
+        if (rollbackFault || rollbackRecovered || updateReceipt || boot === "stalled-candidate" ||
           boot === "candidate-recovered" || boot === "candidate-retained" || boot === "queue-recovered") {
           const tx = (boot==="queue-recovered"?"uv15-queue-":"uv15-candidate-")+nonce;
           const file = PathUtils.join(profile,"floorp-feature-"+find,"state.json");
@@ -822,7 +843,86 @@ async function refusal(promise) {
             prior?.current() && peer?.current() && host.windowIdsForTests.length===1,
             "one isolated policy with an independent Back peer");
           const old=await dedicated(rollbackRecovered ? "v2" : "v1");
-          if (rollbackRecovered) {
+          if (updateReceipt) {
+            const id="uv15-receipt-"+nonce, original=Object.getOwnPropertyDescriptor(io,"write");
+            const entered=Promise.withResolvers(), gate=Promise.withResolvers();
+            let receipt, durable, held=false, completed=false, writes=0, overlaps=0;
+            async function intercept(path,bytes,options) {
+              if (path===file) {
+                writes++;
+                if (held) overlaps++;
+                const record=JSON.parse(new TextDecoder().decode(bytes));
+                if (!receipt && record.lastOutcome?.txId===id && record.lastOutcome.status==="succeeded" &&
+                    options.tmpPath===file+".tmp" && options.flush) {
+                  receipt=record;
+                  held=true;
+                  entered.resolve();
+                  await gate.promise;
+                  try {
+                    const result=await original.value.apply(io,arguments);
+                    durable=await io.readUTF8(file);
+                    return result;
+                  } finally {
+                    held=false;
+                  }
+                }
+              }
+              return original.value.apply(io,arguments);
+            }
+            check(typeof original?.value==="function","scoped success receipt hook available");
+            Object.defineProperty(io,"write",{...original,value:intercept});
+            try {
+              const updating=host.update(id,state.stateRevision,"v2").finally(()=>completed=true);
+              await Promise.race([entered.promise,updating]);
+              const before=await io.readUTF8(file), committed=JSON.parse(before);
+              check(held && !completed && writes===6 && committed.lastOutcome.txId===id &&
+                committed.lastOutcome.status==="committed_pending_publish" &&
+                receipt.stateRevision===committed.stateRevision+1 && receipt.selectedVersion==="v2" &&
+                !receipt.pending && !receipt.attempt && !receipt.blockedReason &&
+                JSON.stringify(receipt.lastOutcome)===JSON.stringify({...committed.lastOutcome,status:"succeeded"}),
+                "only the commit is durable while the exact update success receipt waits");
+              await until(()=>exited(old),"original Findbar PID exit");
+              const next=await dedicated("v2"), lease=policy(find);
+              check(next.pid!==old.pid && next.childID!==old.childID && prior.signal.aborted &&
+                !prior.current() && lease?.current() && !lease.signal.aborted &&
+                JSON.stringify(values)==='["top",null,"browser-default"]',
+                "v2 published while the update receipt is pending, PID "+next.pid);
+              const actor=next.proc.getExistingActor("NRWindowPolicyProcess");
+              check(await actor.sendQuery("Stop")===true,"retire only the live policy in its dedicated child");
+              await until(()=>lease.signal.aborted,"heartbeat detects the retired v2 policy");
+              function retired(label) {
+                let denied=false;
+                try { lease.include(true); } catch { denied=true; }
+                const scope=host.runningScopeDiagnosticsForTests;
+                check(denied && !lease.current() && !policy(find) && status(find)==="quarantined" &&
+                  !host.runningLifecycleForTests && !host.windowIdsForTests.length && !children().length &&
+                  !scope.resources && !scope.childScopes && !scope.pendingTasks && count()===3 &&
+                  JSON.stringify(values)==='["top",null,"browser-default",null]',
+                  label+" revoked v2 cannot reapply the placement or retain a window");
+                independent(label);
+              }
+              check(!lease.current() && !policy(find),"aborted publication immediately loses Core authority");
+              await until(async()=>await exited(next) && !children().length && !host.runningLifecycleForTests,
+                "failed v2 PID exits before the receipt is released");
+              retired("before release");
+              check(held && !completed && !overlaps && writes===6 && await io.readUTF8(file)===before &&
+                JSON.stringify(host.diagnostics)===before && await M0FeatureHost.openFindbarPlacement()===host &&
+                JSON.stringify(host.queryOutcome(id))===JSON.stringify(committed.lastOutcome),
+                "no second owner, competing quarantine write or premature receipt");
+              gate.resolve();
+              const result=await updating, saved=await io.readUTF8(file);
+              const replay=await host.update(id,state.stateRevision,"v2");
+              check(!held && !overlaps && writes===7 && durable===JSON.stringify(receipt) &&
+                saved===JSON.stringify({...receipt,stateRevision:receipt.stateRevision+1,blockedReason:"post-terminal-failure"}) &&
+                JSON.stringify(host.diagnostics)===saved && await io.readUTF8(file)===saved &&
+                [result,replay,host.queryOutcome(id)].every(o=>JSON.stringify(o)===JSON.stringify(receipt.lastOutcome)),
+                "one late receipt then one quarantine, identical returned, queried and replayed outcome");
+              retired("after receipt");
+            } finally {
+              Object.defineProperty(io,"write",original);
+              gate.resolve();
+            }
+          } else if (rollbackRecovered) {
             const result=state.lastOutcome, before=await io.readUTF8(file);
             check(!state.pending && !state.attempt && !state.blockedReason && state.desiredEnabled &&
               result.request.op==="rollback" && result.status==="failed_restored" && result.selectedVersion==="v2" &&
@@ -1103,6 +1203,8 @@ async function run() {
     Deno.args[0] === "--stalled-queue";
   const candidateFault = Deno.args.length === 1 &&
     Deno.args[0] === "--stalled-candidate";
+  const updateReceipt = Deno.args.length === 1 &&
+    Deno.args[0] === "--stalled-update-receipt";
   const rollbackFault = Deno.args.length === 1 &&
     Deno.args[0] === "--stalled-rollback";
   const stalled = Deno.args.length === 1 &&
@@ -1127,6 +1229,8 @@ async function run() {
     ? "rollback"
     : candidateFault
     ? "candidate"
+    : updateReceipt
+    ? "update-receipt"
     : queueFault
     ? "queue"
     : storageMode(Deno.args);
@@ -1152,7 +1256,7 @@ async function run() {
     prefs.join("\n") + `
 user_pref("nora.dev.findbar_placement_feature",true);
 ${
-      stalled || candidateFault || queueFault || rollbackFault
+      stalled || candidateFault || queueFault || rollbackFault || updateReceipt
         ? 'user_pref("nora.dev.findbar_placement_process",true);'
         : ""
     }
@@ -1203,6 +1307,8 @@ user_pref("browser.tabs.warnOnClose",false);
         ? ["stalled-rollback", "rollback-recovered"]
         : candidateFault
         ? ["stalled-candidate", "candidate-recovered", "candidate-retained"]
+        : updateReceipt
+        ? ["stalled-update-receipt", "receipt-retained"]
         : queueFault
         ? ["stalled-queue", "queue-recovered"]
         : [
@@ -1387,6 +1493,35 @@ user_pref("browser.tabs.warnOnClose",false);
       for (const { id, file, marker } of journals) {
         assertEquals(await Deno.realPath(file), file);
         const bytes = await Deno.readFile(file);
+        if (updateReceipt) {
+          const state = JSON.parse(new TextDecoder().decode(bytes));
+          const find = id === "findbar-placement";
+          assertEquals(state.featureId, id);
+          assertEquals(state.selectedVersion, find ? "v2" : "v1");
+          assertEquals(state.desiredEnabled, true);
+          assertEquals(state.pending, null);
+          assertEquals(state.attempt, null);
+          assertEquals(state.lastOutcome.status, "succeeded");
+          assertEquals(
+            state.blockedReason,
+            find ? "post-terminal-failure" : null,
+          );
+          if (find) {
+            assertEquals(state.lastOutcome.txId, "uv15-receipt-" + nonce);
+            assertEquals(state.lastOutcome.request.op, "update");
+            assertEquals(state.lastOutcome.request.target, "v2");
+            if (boot === "stalled-update-receipt") {
+              expected.set(id, bytes);
+            } else {
+              assertEquals(
+                bytes,
+                expected.get(id),
+                "no rewrite of the quarantined receipt",
+              );
+            }
+          }
+          continue;
+        }
         if (rollbackFault) {
           const state = JSON.parse(new TextDecoder().decode(bytes));
           const find = id === "findbar-placement";
@@ -1609,6 +1744,8 @@ user_pref("browser.tabs.warnOnClose",false);
           ? "same Findbar rollback request, enabled v2 selection and active Back after orderly exit"
           : candidateFault
           ? "unpublished Findbar candidate and Back journal after orderly exit"
+          : updateReceipt
+          ? "successful Findbar update, publication quarantine and independent Back after orderly exit"
           : queueFault
           ? "original v1 and only the admitted update journal after queue saturation"
           : "journal and original package bytes after orderly exit",

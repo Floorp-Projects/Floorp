@@ -1433,6 +1433,8 @@ async function testTerminalWriteObserverFailurePreservesOutcome(): Promise<
   const connections: AppMenuAdapterConnection[] = [];
   const owners = new Map<Window, AppMenuOwner>();
   const txId = "stage2-terminal-write-health";
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
   let injected = false;
   let host:
     | Awaited<ReturnType<typeof M0FeatureHost.openHubPanelMenuForTests>>
@@ -1474,13 +1476,35 @@ async function testTerminalWriteObserverFailurePreservesOutcome(): Promise<
                 "failure during terminal durable observer " + privateMarker,
               ),
             );
+            entered.resolve();
+            return release.promise;
           }
           return Promise.resolve();
         },
       },
     );
     const revision = host.diagnostics.stateRevision;
-    const terminal = await host.update(txId, revision, "hub-menu-v2");
+    const updating = host.update(txId, revision, "hub-menu-v2");
+    try {
+      await Promise.race([entered.promise, updating]);
+      assert(injected, "terminal observer reported a published menu failure");
+      assertEquals(
+        host.recoveryStatus,
+        "quarantined",
+        "Core withdraws the failed menu before the terminal observer returns",
+      );
+      await waitForCondition(() => {
+        const state = registry.diagnosticsForTests;
+        const resources = host?.runningScopeDiagnosticsForTests;
+        return !state.published && !state.enabled &&
+          !host?.runningLifecycleForTests && resources?.resources === 0 &&
+          resources.childScopes === 0 && resources.pendingTasks === 0;
+      }, "menu owner released independently of the stalled writer");
+      assertEquals(host.diagnostics.blockedReason, null, "no parallel writer");
+    } finally {
+      release.resolve();
+    }
+    const terminal = await updating;
     assertEquals(
       terminal.status,
       "succeeded",

@@ -2347,7 +2347,7 @@ export class M0FeatureHost {
     const lease = placements?.get(window);
     if (!lease) return;
     const current = () =>
-      this.#publishedToken === token &&
+      this.#publishedToken === token && !runtime.scope.revoked &&
       this.#isCurrentGeneration(runtime, token) &&
       placements?.get(window) === lease && this.recoveryStatus === "active" &&
       isEligibleFeatureWindow(window);
@@ -3477,6 +3477,19 @@ export class M0FeatureHost {
     );
     this.#activeToken = token;
     this.#running = runtime;
+    const failActivation = (error: Error) => {
+      activationFailure ??= error;
+      if (this.#publishedToken !== token) return;
+      // Publication precedes the terminal write. Retire the owner even if
+      // that write never returns. The activation remains the sole writer
+      // and joins the same stop when it reconciles the receipt below.
+      this.#volatileBlocked = true;
+      this.#activeQuarantineReason = "post-terminal-failure";
+      void this.#retireBlockedRuntime(runtime, "candidate-failed").catch(() => {
+        this.#markCleanupUnproven("failed-publication-stop");
+      });
+      this.#notifyQuarantine();
+    };
     let isolated:
       | import("./WindowPolicyProcess.sys.mts").WindowPolicyProcess
       | undefined;
@@ -3515,7 +3528,7 @@ export class M0FeatureHost {
         ): void => {
           if (this.#running !== runtime || this.#activeToken !== token) return;
           if (!activationCompleted) {
-            activationFailure ??= error;
+            failActivation(error);
             return;
           }
           if (this.#publishedToken === token) {
@@ -3592,11 +3605,12 @@ export class M0FeatureHost {
             if (!this.#isCurrentGeneration(runtime, token)) return;
             // No further requests are admitted, even if durable cleanup has
             // to wait for an in-flight update or a blocked actor.
-            runtime.scope.revoke();
             if (!activationCompleted) {
-              activationFailure ??= new Error(failure);
+              failActivation(new Error(failure));
+              runtime.scope.revoke();
               return;
             }
+            runtime.scope.revoke();
             void this.#quarantineActiveGeneration(
               runtime,
               token,
@@ -3750,6 +3764,7 @@ export class M0FeatureHost {
       this.#publishedToken = token;
       for (const entry of windows) this.#publishWindowEffects(entry, token);
       if (appMenuLease) this.#appMenuRegistry.enable(appMenuLease);
+      assertNoActivationFailure();
       try {
         outcome = await this.#terminal(
           txId,
@@ -4663,6 +4678,16 @@ export class M0FeatureHost {
     }
   }
 
+  #notifyQuarantine(): void {
+    // A lost child has no pending facade command to refresh Core's menu.
+    try {
+      this.#restorePinnedMenu();
+      this.#onActiveQuarantine?.();
+    } catch {
+      // Presentation must not interrupt retiring the failed generation.
+    }
+  }
+
   async #quarantineActiveGeneration(
     runtime: M0ModuleHost,
     token: string,
@@ -4696,14 +4721,7 @@ export class M0FeatureHost {
     // Keep the fixed Core reason visible even during a stalled stop or
     // journal write. A successful earlier transaction remains history.
     this.#activeQuarantineReason = reason;
-    // A lost child has no pending facade command to refresh Core's menu.
-    // Revoke first and notify even if cleanup or persistence then stalls.
-    try {
-      this.#restorePinnedMenu();
-      this.#onActiveQuarantine?.();
-    } catch {
-      // Presentation must not interrupt retiring the failed generation.
-    }
+    this.#notifyQuarantine();
     const stopped = await this.#stopRuntime(runtime, reason);
     if (this.#running !== runtime || this.#generation !== generation) return;
     this.#running = null;
