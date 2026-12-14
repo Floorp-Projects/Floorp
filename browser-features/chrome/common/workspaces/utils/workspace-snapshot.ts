@@ -230,6 +230,31 @@ export function canRestoreSnapshot(snapshot: TWorkspaceSnapshot): boolean {
     Array.isArray(snapshot.tabs) && snapshot.tabs.every(canRestoreTab);
 }
 
+// Core's v1 IDs belong to SessionStore, including undo. A workspace copy
+// can outlive the original tab or be restored while it is still open.
+// Project only at export so the close guard still sees a changed identity.
+export function workspaceSnapshotForExport(
+  snapshot: TWorkspaceSnapshot,
+): TWorkspaceSnapshot {
+  const key = "floorp-core-tab-id";
+  const tabs = snapshot.tabs.map((row) => {
+    const values = row.state?.extData;
+    if (!values || typeof values !== "object" || !Object.hasOwn(values, key)) {
+      return row;
+    }
+    const extData = { ...values } as Record<string, unknown>;
+    const id = extData[key];
+    if (
+      typeof id !== "string" ||
+      !/^v1:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+        .test(id)
+    ) return row;
+    delete extData[key];
+    return { ...row, state: { ...row.state, extData } };
+  });
+  return { ...snapshot, tabs };
+}
+
 const readTab = (
   tab: XULElement,
   manager: WorkspacesDataManagerBase,

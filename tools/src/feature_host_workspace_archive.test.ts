@@ -493,6 +493,56 @@ Deno.test("genuinely empty workspaces and blank tabs are still restorable", asyn
   }
 });
 
+for (const destination of ["capture", "archive"]) {
+  Deno.test(
+    "Core session-only IDs stay out of workspace " + destination +
+      " without changing other data",
+    async () => {
+      for (const candidate of ["v1:" + id, "v1:unknown", "v2:" + id, ""]) {
+        const { api, tabs, service } = fixture();
+        const member = tabs[0];
+        const key = "floorp-core-tab-id";
+        const original = {
+          ...JSON.parse(member.state),
+          extData: { [key]: candidate, annotation: "kept", another: "" },
+        };
+        member.state = JSON.stringify(original);
+        const snapshot = destination === "capture"
+          ? await service.captureWorkspaceSnapshot(id)
+          : (await service.archiveWorkspace(id)) === "archive"
+          ? api.archive
+          : null;
+        assert(snapshot);
+        const state = JSON.parse(JSON.stringify(snapshot.tabs[0].state));
+        const expected = structuredClone(original);
+        if (candidate === "v1:" + id) delete expected.extData[key];
+        assertEquals(state, expected);
+        assertEquals(JSON.parse(member.state), original);
+      }
+    },
+  );
+}
+
+Deno.test("a changed Core ID while saving vetoes closure even though it is not archived", async () => {
+  const { api, tabs, service, events, data } = fixture();
+  const key = "floorp-core-tab-id";
+  const original = {
+    ...JSON.parse(tabs[1].state),
+    extData: { [key]: "v1:" + id, annotation: "kept" },
+  };
+  tabs[1].state = JSON.stringify(original);
+  api.hook = (step) => {
+    if (step === "save") {
+      original.extData[key] = "v1:" + other;
+      tabs[1].state = JSON.stringify(original);
+    }
+  };
+  assertEquals(await service.archiveWorkspace(id), null);
+  assert(data.has(id) && tabs.length === 2 && !events.includes("close"));
+  assert(!JSON.stringify(api.archive).includes(key));
+  assertEquals(JSON.parse(tabs[1].state), original);
+});
+
 Deno.test("archive includes brace-wrapped restored memberships before closing exact tabs", async () => {
   const { api, tabs, service, events } = fixture();
   tabs[1].setAttribute(membership, "{" + id + "}");

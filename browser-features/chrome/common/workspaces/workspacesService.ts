@@ -34,6 +34,7 @@ import {
   createWorkspaceSnapshot,
   ensureSessionStore,
   restoredTabMatches,
+  workspaceSnapshotForExport,
   workspaceTabs,
 } from "./utils/workspace-snapshot";
 import {
@@ -534,6 +535,13 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   }
 
   public async captureWorkspaceSnapshot(id?: TWorkspaceID) {
+    const snapshot = await this.collectWorkspaceSnapshot(id);
+    return snapshot && this.workspaceActive()
+      ? workspaceSnapshotForExport(snapshot)
+      : null;
+  }
+
+  private async collectWorkspaceSnapshot(id?: TWorkspaceID) {
     if (!this.workspaceActive()) return null;
     const snapshot = await createWorkspaceSnapshot(
       id ?? this.getSelectedWorkspaceID(),
@@ -563,7 +571,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       !this.canLeaveForDeletion(targetWorkspaceId)
     ) return null;
     const members = workspaceTabs(targetWorkspaceId);
-    const snapshot = await this.captureWorkspaceSnapshot(targetWorkspaceId);
+    const snapshot = await this.collectWorkspaceSnapshot(targetWorkspaceId);
     if (!snapshot || !this.workspaceActive()) {
       return null;
     }
@@ -575,7 +583,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       return null;
     }
     const archiveId = await this.archiveService.saveSnapshot(
-      snapshot,
+      workspaceSnapshotForExport(snapshot),
       () => this.workspaceActive(),
     );
     if (archiveId === null) return null;

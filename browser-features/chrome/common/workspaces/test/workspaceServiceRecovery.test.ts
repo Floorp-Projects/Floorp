@@ -67,7 +67,8 @@ async function protectWorkspace(key: string) {
       syncController: {
         deleteWorkspace: () => Promise.resolve(record("sync")),
       },
-      captureWorkspaceSnapshot: () => {
+      // Interrupt raw collection before either the guard or export projection.
+      collectWorkspaceSnapshot: () => {
         record("capture");
         return Promise.resolve(snapshot);
       },
