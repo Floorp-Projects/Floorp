@@ -1228,9 +1228,10 @@ async function workspaceBinding() {
   const { bind } = await import(
     "data:application/typescript," +
       encodeURIComponent(
-        `export function bind(Services, openTabSession, isEligibleFeatureWindow) {
+        `export function bind(Services, openTabSession, isEligibleFeatureWindow, lookup) {
         const featureRecovery = { blocked: false };
-        const Components = { utils: { isESModuleLoaded: () => false } };
+        const Components = { utils: { isESModuleLoaded: () => !!lookup } };
+        const ChromeUtils = { importESModule: () => ({createTabIdentityReader:()=>lookup}) };
         ${
           source.replace(/^import .*;$/gm, "")
             .replaceAll("import.meta.env.MODE", '"test"')
@@ -1243,7 +1244,11 @@ async function workspaceBinding() {
   return bind;
 }
 
-async function workspaceFixture(fault?: string, tracking = true) {
+async function workspaceFixture(
+  fault?: string,
+  tracking = true,
+  lookup?: (tab: object) => string | null,
+) {
   const bind = await workspaceBinding();
   const t = fixture(tracking);
   const win = Object.assign(t.win, { performance, private: false });
@@ -1317,6 +1322,7 @@ async function workspaceFixture(fault?: string, tracking = true) {
     },
     openTabSession,
     () => !win.private,
+    lookup,
   );
   return {
     ...t,
@@ -1767,6 +1773,53 @@ for (const event of ["SSWindowStateBusy", "unload"]) {
       t.win.dispatchEvent(new Event("SSWindowStateReady"));
       assertEquals(session.current, event === "SSWindowStateBusy");
       session.close();
+    },
+  );
+}
+
+for (const withIDs of [false, true]) {
+  Deno.test(
+    "a move menu can reobserve unchanged members without restoring old authority, IDs=" +
+      withIDs,
+    async () => {
+      const tokens = new WeakMap<object, string>();
+      const t = await workspaceFixture(
+        undefined,
+        true,
+        withIDs ? (tab) => tokens.get(tab) ?? null : undefined,
+      );
+      t.complete();
+      for (const tab of t.tabs) tokens.set(tab, crypto.randomUUID());
+      const session = await t.admit();
+      const offered = session.captureMove();
+      const old = session.observe();
+      t.emit("TabSelect", t.tabs[0]);
+      const next = offered();
+      assert(
+        next.cursor !== old.cursor &&
+          next.tabs.every((row: { persistentId: unknown }) =>
+            row.persistentId === null
+          ),
+      );
+      assert(session.canMoveMember(next.cursor, 1, next.tabs[1].ref));
+      assertThrows(
+        () => session.canMoveMember(old.cursor, 1, old.tabs[1].ref),
+        Error,
+        "RESYNC_REQUIRED",
+      );
+      assertThrows(() => offered(), Error, "STALE");
+      if (withIDs) {
+        for (const i of [1, 0]) {
+          const act = session.captureMove();
+          session.observe();
+          tokens.set(t.tabs[i], crypto.randomUUID());
+          assertThrows(() => act(), Error, "STALE");
+        }
+      }
+      const last = session.captureMove();
+      t.disable();
+      assertThrows(() => last(), Error, "RETIRED");
+      t.assertDetached();
     },
   );
 }

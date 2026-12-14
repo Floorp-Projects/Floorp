@@ -109,6 +109,21 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
     if (!session.current || admissions.get(doc) !== admission) {
       throw new Error("stale Workspaces tab session");
     }
+    const observeCurrent = (expected?: readonly (string | null)[]) => {
+      requireAccess();
+      const view = session.observe();
+      if (
+        expected && (view.tabs.length !== expected.length ||
+          view.tabs.some((row, i) => row.persistentId !== expected[i]))
+      ) {
+        throw new Error("STALE");
+      }
+      // Neither the identity nor its local comparison token leaves Core.
+      if (lookup) {
+        for (const tab of view.tabs) tab.persistentId = null;
+      }
+      return view;
+    };
     return Object.freeze({
       get current() {
         // A missed pref notification must release existing effects too.
@@ -116,14 +131,22 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
         return hasAccess() && session.current;
       },
       observe() {
+        return observeCurrent();
+      },
+      captureMove() {
         requireAccess();
-        const view = session.observe();
-        // The comparison token belongs to the Core snapshot. Workspaces
-        // only uses the short-lived TabRef and the observation cursor.
-        if (lookup) {
-          for (const tab of view.tabs) tab.persistentId = null;
-        }
-        return view;
+        // A location or Ready refresh invalidates the old observation. Keep
+        // only comparison tokens, including potential selection fallbacks.
+        // Reacquire fully checked references on the actual command.
+        const expected = lookup
+          ? session.observe().tabs.map((row) => row.persistentId)
+          : undefined;
+        let used = false;
+        return () => {
+          if (used) throw new Error("STALE");
+          used = true;
+          return observeCurrent(expected);
+        };
       },
       apply(...args: Parameters<typeof session.apply>) {
         requireAccess();

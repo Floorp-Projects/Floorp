@@ -178,6 +178,12 @@ const exercise = `
         await close();
         check(await digest(false)===witness,"refused move leaves the exact prior session");
         const fresh=await open();
+        // Exercise a visibility refresh while the submenu stays open. This
+        // invalidates the cursor without changing the target or any peer.
+        b.dispatchEvent(new b.Event("SSWindowStateReady"));
+        await Promise.resolve();
+        check(await digest(false)===witness && fresh.isConnected && popup.state==="open" &&
+          b.TabContextMenu.contextTab===moved && live(b),"ready refresh leaves the same target");
         popup.activateItem(fresh);
         await until(()=>moves===1,"fresh native move");
         check(moved.getAttribute(member)===nonce && saved(moved)===nonce && moved.hidden &&

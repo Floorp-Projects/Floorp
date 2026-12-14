@@ -215,6 +215,9 @@ async function managedStartup(
         return { revision: 0, durability: "memory" };
       },
       canMoveMember: () => false,
+      captureMove: () => {
+        throw new Error("unexpected move during startup");
+      },
       revealSplit: () => false,
       changes: () => [],
       close() {

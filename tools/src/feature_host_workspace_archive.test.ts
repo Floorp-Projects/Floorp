@@ -1105,6 +1105,10 @@ function moveFixture() {
   const fixed = new Set<Tab>();
   f.tabManager.dataManagerCtx.getSelectedWorkspaceID = () => id;
   f.tabManager.session = {
+    captureMove() {
+      const offered = this.observe();
+      return () => offered;
+    },
     canMoveMember: (_cursor: string, index: number) =>
       !fixed.has(f.tabs[index]),
     observe: () => ({

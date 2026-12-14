@@ -1235,7 +1235,7 @@ export class WorkspacesTabManager {
     workspaceId: TWorkspaceID,
     from: TWorkspaceID,
     tabs: XULElement[],
-    offered?: ReturnType<WorkspaceSession["observe"]>,
+    offered?: ReturnType<WorkspaceSession["captureMove"]>,
   ) {
     const browser = globalThis.gBrowser;
     const valid = () =>
@@ -1245,7 +1245,7 @@ export class WorkspacesTabManager {
     const session = this.session;
     let view;
     try {
-      view = offered ?? session?.observe();
+      view = offered ? offered() : session?.observe();
     } catch {
       return false;
     }
@@ -1324,11 +1324,11 @@ export class WorkspacesTabManager {
     const original = (multi ? globalThis.gBrowser.selectedTabs : [context])
       .map((tab) => new WeakRef(tab));
     // Restoration can replace a member or its fallback in place while the
-    // menu is open. Keep the offered cursor and opaque references. Taking a
-    // new snapshot on command would silently authorize the replacement.
+    // menu is open. Core checks the original identities against a fresh
+    // observation so unrelated visibility refreshes don't stale the command.
     let offered;
     try {
-      offered = this.session?.observe();
+      offered = this.session?.captureMove();
     } catch {
       return null;
     }
