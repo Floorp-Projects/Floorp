@@ -5027,6 +5027,21 @@ export class M0FeatureHost {
       });
   }
 
+  // A subscriber or a browser property read may retire the window or
+  // consume the opening budget. Recheck ownership after such calls.
+  #canPublishWindow(
+    entry: WindowEntry,
+    runtime: M0ModuleHost,
+    token: string,
+  ): boolean {
+    return (this.#record.lastOutcome?.status !== "committed_pending_publish" ||
+      !this.#recoveryExpired()) &&
+      !runtime.scope.revoked && this.#isCurrentGeneration(runtime, token) &&
+      this.#publishedToken === token &&
+      this.#windows.get(entry.id) === entry.window &&
+      this.#windowEntries.get(entry.window) === entry;
+  }
+
   #publishWindowEffects(entry: WindowEntry, token: string): void {
     const runtime = this.#running;
     if (
@@ -5057,15 +5072,8 @@ export class M0FeatureHost {
         lease(entry.closedByGecko ? entry.document : undefined);
       };
       scope.register(cleanup);
-      // A first subscriber can consume the rest of the opening budget.
-      // A completed activation is no longer governed by this deadline.
       const current = () =>
-        (this.#record.lastOutcome?.status !== "committed_pending_publish" ||
-          !this.#recoveryExpired()) &&
-        !scope.revoked && this.#isCurrentGeneration(runtime, token) &&
-        this.#publishedToken === token &&
-        this.#windows.get(entry.id) === entry.window &&
-        this.#windowEntries.get(entry.window) === entry;
+        this.#canPublishWindow(entry, runtime, token) && !scope.revoked;
       release = placement.publish(entry.window, () => {
         // The scope can be revoked inside a publication callback. Preserve
         // the host evidence even if its registered cleanup has already run.
@@ -5420,7 +5428,14 @@ export class M0FeatureHost {
         published || scope.revoked || !this.#isCurrentWindowEntry(entry) ||
         root !== window.document.documentElement
       ) return;
-      previous = root.getAttribute(attribute);
+      const original = root.getAttribute(attribute);
+      if (
+        !this.#isCurrentWindowEntry(entry) ||
+        root !== window.document.documentElement ||
+        !this.#canPublishWindow(entry, runtime, token) ||
+        scope.revoked || published || this.#markers.get(markerKey) !== publish
+      ) return;
+      previous = original;
       published = true;
       root.setAttribute(attribute, token);
     };

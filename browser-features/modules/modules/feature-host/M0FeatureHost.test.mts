@@ -5512,6 +5512,79 @@ async function testCandidateLeavesBrowserUntouched(): Promise<void> {
   }
 }
 
+async function testShutdownDuringMarkerPublication(): Promise<void> {
+  const win = openTestBrowserWindow();
+  const attribute = "data-floorp-hotfix-m0";
+  const restore: (() => void)[] = [];
+  let session: M0TestHostHandle | undefined;
+  try {
+    await waitForDelayedStartup(win);
+    const root = win.document.documentElement;
+    root.setAttribute(attribute, "browser-owned");
+    session = await createM0FeatureHostForTests(true);
+    session.useOnlyWindowForTests(win);
+    const host = session.host;
+    await host.install("closing-install", 0, "v1");
+    const read = root.getAttribute.bind(root);
+    const write = root.setAttribute.bind(root);
+    let retired = false;
+    let writes = 0;
+    for (const name of ["getAttribute", "setAttribute"]) {
+      const descriptor = Object.getOwnPropertyDescriptor(root, name);
+      restore.push(() => {
+        if (descriptor) Object.defineProperty(root, name, descriptor);
+        else Reflect.deleteProperty(root, name);
+      });
+    }
+    Object.defineProperty(root, "getAttribute", {
+      configurable: true,
+      value(name: string) {
+        const value = read(name);
+        if (name === attribute && !retired) {
+          retired = true;
+          void host.shutdown();
+        }
+        return value;
+      },
+    });
+    Object.defineProperty(root, "setAttribute", {
+      configurable: true,
+      value(name: string, value: string) {
+        if (name === attribute) writes++;
+        write(name, value);
+      },
+    });
+    const [result] = await Promise.allSettled([
+      host.enable("closing-enable", host.diagnostics.stateRevision),
+    ]);
+    assert(retired, "shutdown during the publication read");
+    const report = await host.shutdown();
+    assertEquals(
+      writes,
+      0,
+      "a retired generation must never touch the browser marker",
+    );
+    assertEquals(
+      read(attribute),
+      "browser-owned",
+      "retain the original browser value",
+    );
+    assert(
+      result.status === "rejected" || result.value.status !== "succeeded",
+      "the interrupted enable did not succeed",
+    );
+    assert(
+      !report.timedOut && report.errors.length === 0,
+      "retired generation cleaned up",
+    );
+    assertEquals(host.runningLifecycleForTests, null, "no retained runtime");
+  } finally {
+    for (const undo of restore) undo();
+    if (session) await session.cleanup();
+    if (!win.closed) win.close();
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
     {
@@ -5776,6 +5849,11 @@ export async function runAllTests(): Promise<void> {
       name:
         "candidate registration waits for publication and preserves intervening browser changes",
       fn: testCandidateLeavesBrowserUntouched,
+    },
+    {
+      name:
+        "shutdown during the marker read cancels publication before the first DOM write",
+      fn: testShutdownDuringMarkerPublication,
     },
     {
       name: "staged window close cleanup failure quarantines candidate",
