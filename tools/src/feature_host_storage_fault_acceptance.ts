@@ -72,8 +72,14 @@ async function refusal(promise) {
     ids.every(id => status(id) && status(id) !== "starting"), "Core recovery menu and startup results");
   const blocked = boot === "blocked";
   const failed = boot === "unwritable" || boot === "corrupt";
+  const recovered = boot === "disable-recovered" || boot === "disable-retained";
   const expected = blocked ? "stopped" : failed ? "failed" : "active";
-  check(core.blocked === blocked && ids.every(id => status(id) === expected), "automatic startup " + expected);
+  if (recovered) {
+    check(!core.blocked && status(find)==="disabled" && status(back)==="active",
+      "restart replays only the interrupted disable and leaves Back active");
+  } else {
+    check(core.blocked === blocked && ids.every(id => status(id) === expected), "automatic startup " + expected);
+  }
   const hostURI = base + "feature-host/FeatureHost.sys.mjs";
   if (blocked) check(!Components.utils.isESModuleLoaded(hostURI), "Core skip does not load any host");
 
@@ -108,7 +114,24 @@ async function refusal(promise) {
   check(tabs.every(t => t && !t.hidden) && g.selectedTab === tabs[1], "both tabs and post-edit selection available");
   if (!blocked) {
     const { M0FeatureHost, m0PayloadEvaluationsForTests: count } = ChromeUtils.importESModule(hostURI);
-    if (failed) {
+    if (recovered) {
+      const host = await M0FeatureHost.openFindbarPlacement();
+      const state = host.diagnostics;
+      const outcome = state.lastOutcome;
+      check(count()===1 && !state.desiredEnabled && !state.pending && !state.attempt &&
+        outcome?.status==="succeeded" && outcome.request.op==="disable" &&
+        host.queryOutcome(outcome.txId).status==="succeeded" && !host.windowIdsForTests.length &&
+        !host.runningLifecycleForTests && !host.runningScopeDiagnosticsForTests.resources &&
+        !ChromeUtils.getAllDOMProcesses().some(p=>p.remoteType?.startsWith("webIsolated=https://fh-")),
+        "Findbar remains disabled without evaluation, a new child or any effects");
+      check(core.windowPolicies(win).some(item=>item.id===back && item.lease.current()) &&
+        !core.windowPolicies(win).some(item=>item.id===find),"Back alone published");
+      check(g.tabs.length===2 && tabs.every((t,i)=>{
+        const state = JSON.parse(ss.getTabState(t));
+        return t===g.tabs[i] && state.entries[(state.index||state.entries.length)-1]?.url===
+          "about:robots#uv15-"+nonce+"-"+(i ? "b" : "a");
+      }),"original tab order and both histories after disable");
+    } else if (failed) {
       check(count() === 0, "no initial evaluation from failed recovery");
       const failure = await refusal(M0FeatureHost.openFindbarPlacement());
       check(boot === "unwritable" ? failure === "storage_failed" : Boolean(failure), "explicit reopen also fails");
@@ -180,7 +203,7 @@ async function refusal(promise) {
                   "about:robots#uv15-"+nonce+"-"+(i ? "b" : "a"), label+" tab "+i+" remains usable");
             }
           }
-          function retired(label) {
+          function retired(label, prepared) {
             const report = core.diagnostics().features.find(item => item.id === find);
             let rejected = false;
             try { prior.include(true); } catch { rejected = true; }
@@ -190,9 +213,22 @@ async function refusal(promise) {
               !child.canSend && !processes().length &&
               JSON.stringify(values) === JSON.stringify(["top",null]) && count() === 2,
               label+" old authority, child and publication gone without fallback or confirmed disable");
+            const txId = pending.pending.txId;
+            const outcome = host.queryOutcome(txId);
+            const current = host.diagnostics;
             check(calls.length === 1 && writes === 1 &&
-              host.queryOutcome(pending.pending.txId) === "outcome_unknown_or_expired",
-              label+" one stop request and one PREPARED write, no receipt");
+              current.lastOutcome?.txId !== txId && !current.recentOutcomes.some(row=>row.txId===txId),
+              label+" one stop request and one PREPARED write, no terminal receipt");
+            if (prepared) {
+              check(outcome.status==="pending" && outcome.txId===txId && outcome.selectedVersion==="v1" &&
+                JSON.stringify(outcome.request)===JSON.stringify(pending.pending.request) &&
+                current.pending?.txId===txId && current.pending.phase==="PREPARED" &&
+                JSON.stringify(host.retryExisting(txId))===JSON.stringify(outcome),
+                "durable PREPARED is queryable only as pending");
+            } else {
+              check(outcome==="outcome_unknown_or_expired" && !current.pending,
+                "no saved transaction before the write completes");
+            }
           }
           check(typeof original?.value === "function" && !Object.hasOwn(host,"disable"),
             "scoped test hooks available");
@@ -227,7 +263,7 @@ async function refusal(promise) {
               .children.some(p => p.pid === row.pid || p.childID === row.childID)) {
               await bounded(new Promise(resolve => win.setTimeout(resolve,25)));
             }
-            retired("before release");
+            retired("before release",false);
             independent("before release");
             check(await io.readUTF8(file) === before, "no journal replacement before release");
             gate.resolve();
@@ -235,7 +271,7 @@ async function refusal(promise) {
             check(terminal !== "succeeded" && await io.readUTF8(file) === JSON.stringify(pending),
               "late write leaves only the exact interrupted disable for the next startup");
             await bounded(new Promise(resolve => Services.tm.dispatchToMainThread(resolve)));
-            retired("after late write");
+            retired("after late write",true);
             independent("after late write");
           } finally {
             win.clearTimeout(expired);
@@ -370,6 +406,9 @@ user_pref("browser.tabs.warnOnClose",false);
     };
   });
   const expected = new Map<string, Uint8Array>();
+  let interrupted:
+    | { txId: string; revision: number; digest: string }
+    | undefined;
   const packages = new Map<string, string>();
   console.log(path);
   try {
@@ -382,20 +421,24 @@ user_pref("browser.tabs.warnOnClose",false);
       }
     }
     for (
-      const [index, boot] of (stalled ? ["stalled-disable"] : [
-        "write",
-        "blocked",
-        "unwritable",
-        "corrupt",
-        "repaired",
-      ]).entries()
+      const [index, boot] of (stalled
+        ? ["stalled-disable", "disable-recovered", "disable-retained"]
+        : [
+          "write",
+          "blocked",
+          "unwritable",
+          "corrupt",
+          "repaired",
+        ]).entries()
     ) {
       // Only move files created by this run. Keep all original and corrupt
       // journal bytes as evidence. The application performs no repair here.
       if (boot === "corrupt" || boot === "repaired") {
         for (const { id, file, temp, saved } of journals) {
           const volume = volumes.get(id);
-          if (volume && boot === "corrupt") await volume.release();
+          if (volume && boot === "corrupt") {
+            await volume.release();
+          }
           assertEquals(await Deno.realPath(file), file);
           assertEquals(await Deno.readFile(file), expected.get(id));
           const backup = boot === "corrupt"
@@ -563,7 +606,7 @@ user_pref("browser.tabs.warnOnClose",false);
           assertEquals(state.featureId, id);
           assertEquals(state.selectedVersion, "v1");
           assertEquals(state.desiredEnabled, !find);
-          if (find) {
+          if (find && boot === "stalled-disable") {
             assertEquals(state.pending.op, "disable");
             assertEquals(state.pending.phase, "PREPARED");
             assertEquals(state.pending.before.desiredEnabled, true);
@@ -572,13 +615,35 @@ user_pref("browser.tabs.warnOnClose",false);
               state.selectedDigest,
             );
             assert(state.lastOutcome.txId !== state.pending.txId);
+            interrupted = {
+              txId: state.pending.txId,
+              revision: state.stateRevision,
+              digest: state.selectedDigest,
+            };
+          } else if (find) {
+            assert(interrupted);
+            assertEquals(state.pending, null);
+            assertEquals(state.attempt, null);
+            assertEquals(state.lastOutcome.txId, interrupted.txId);
+            assertEquals(state.lastOutcome.status, "succeeded");
+            assertEquals(state.lastOutcome.request.op, "disable");
+            assertEquals(state.selectedDigest, interrupted.digest);
+            assertEquals(state.stateRevision, interrupted.revision + 1);
+            if (boot === "disable-recovered") {
+              expected.set(id, bytes);
+            } else {assertEquals(
+                bytes,
+                expected.get(id),
+                "no second disable or rewrite on next startup",
+              );}
           } else assertEquals(state.pending, null);
         } else if (boot !== "repaired") {
           assertEquals(bytes, expected.get(id), "journal preserved");
           if (boot !== "corrupt") {
             const volume = volumes.get(id);
-            if (volume) await volume.full();
-            else if (fullDevice) {
+            if (volume) {
+              await volume.full();
+            } else if (fullDevice) {
               assertEquals(await Deno.readLink(file + ".tmp"), "/dev/full");
               await checkFullDevice();
             } else assertEquals(await Deno.readTextFile(marker), nonce);
@@ -610,7 +675,7 @@ user_pref("browser.tabs.warnOnClose",false);
       }
       trace.assertions.push({
         id: stalled
-          ? "one interrupted Findbar disable and independently active Back after orderly exit"
+          ? "exact Findbar disable journal and independently active Back after orderly exit"
           : "journal and original package bytes after orderly exit",
         detail: boot,
         passed: true,
