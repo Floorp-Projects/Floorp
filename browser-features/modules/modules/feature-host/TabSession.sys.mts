@@ -14,20 +14,18 @@ const MAX_TABS = 4096;
 // SessionStore's startup promises stay resolved across later restores. A
 // session opened by a Busy listener has already missed that notification.
 // Core records only readiness, never a serialized window or its tab data.
-const restores = new WeakMap<
-  Document,
-  {
-    registered: boolean;
-    busy: boolean;
-    epoch: number;
-    retirement: AbortController;
-    identified: WeakSet<XULElement>;
-  }
->();
+interface RestoreState {
+  registered: boolean;
+  phase: "ready" | "restoring" | "busy";
+  epoch: number;
+  retirement: AbortController;
+  identified: WeakSet<XULElement>;
+}
+const restores = new WeakMap<Document, RestoreState>();
 
 export function isTabRestoreReady(win: Window): boolean {
   const state = restores.get(win.document);
-  return state?.registered === true && !state.busy;
+  return state?.registered === true && state.phase === "ready";
 }
 
 export function trackTabRestore(win: Window) {
@@ -35,9 +33,9 @@ export function trackTabRestore(win: Window) {
   if (restores.has(doc)) return;
   // Window registration can re-enter through another startup notification.
   // Reserve the document first, without granting observation or visibility.
-  const state = {
+  const state: RestoreState = {
     registered: false,
-    busy: false,
+    phase: "ready",
     epoch: 0,
     retirement: new AbortController(),
     identified: new WeakSet<XULElement>(),
@@ -46,11 +44,21 @@ export function trackTabRestore(win: Window) {
   let detached = false;
   let watchingHide = false;
   const update = (event: Event) => {
-    if (!detached && event.target === win && win.document === doc) {
-      state.busy = event.type === "SSWindowStateBusy";
-      // Even a synchronous Busy/Ready pair invalidates work started
-      // before restoration. A duplicate Ready alone does not.
-      if (state.busy) state.epoch++;
+    if (detached || event.target !== win || win.document !== doc) return;
+    if (event.type === "SSWindowRestoring") {
+      // Gecko announces a full replacement before Busy. Close admission
+      // in capture, before an earlier listener can reuse the old cursor.
+      // Nested work within Busy gets no second Busy, only the outer Ready.
+      if (state.phase === "ready") {
+        state.phase = "restoring";
+        state.epoch++;
+      }
+    } else if (event.type === "SSWindowStateBusy") {
+      // A lazy tab may send Busy directly. Count a full restore only once.
+      if (state.phase !== "restoring") state.epoch++;
+      state.phase = "busy";
+    } else if (state.phase === "busy") {
+      state.phase = "ready";
     }
   };
   const onHide = (event: Event) => {
@@ -70,6 +78,7 @@ export function trackTabRestore(win: Window) {
     for (
       const remove of [
         () => win.removeEventListener("SSWindowStateBusy", update, true),
+        () => win.removeEventListener("SSWindowRestoring", update, true),
         () => win.removeEventListener("SSWindowStateReady", update, true),
         () => win.removeEventListener("unload", detach),
         () => {
@@ -86,6 +95,7 @@ export function trackTabRestore(win: Window) {
   };
   try {
     win.addEventListener("SSWindowStateBusy", update, true);
+    win.addEventListener("SSWindowRestoring", update, true);
     win.addEventListener("SSWindowStateReady", update, true);
     win.addEventListener("unload", detach, { once: true });
     if (!detached) {
@@ -273,12 +283,15 @@ export async function openTabSession(
   // Fence a request made before a new allocation even if delayed startup
   // finishes only after the change.
   const restore = restores.get(doc);
-  if (!restore?.registered || (restore.busy && !admission.waitForRestore)) {
+  if (
+    !restore?.registered ||
+    (restore.phase !== "ready" && !admission.waitForRestore)
+  ) {
     throw new Error("NOT_READY");
   }
   const restoreEpoch = () => restore.epoch;
   const restoreReady = () =>
-    restore.registered && !restore.busy && !restoringTab;
+    restore.registered && restore.phase === "ready" && !restoringTab;
   // A previously verified tab cannot fall back to DOM-only authority on
   // a failed read, even across admissions. Keep no ID or token here.
   const identified = restore.identified;

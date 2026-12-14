@@ -441,7 +441,7 @@ export async function runTrialProbe(platform, expected) {
   // startup promises have resolved. Request admission inside Gecko's event.
   /** @param {import("./feature_host_trial_probe.types.ts").TrialWindow} target */
   async function restoreAdmission(target) {
-    const { openTabSession } = load("TabSession");
+    const { openTabSession, isTabRestoreReady } = load("TabSession");
     const { isEligibleFeatureWindow } = load("WindowIdentity");
     check(
       isEligibleFeatureWindow(target),
@@ -450,25 +450,73 @@ export async function runTrialProbe(platform, expected) {
     const stop = new target.AbortController();
     let next = 0, busy = false, ready = false;
     const uuid = () => expected.buildID2 + "-" + (++next);
+    const open = (waitForRestore = false, owner = target) =>
+      openTabSession(owner, {
+        featureId: "trial",
+        epoch: uuid(),
+        generation: 1,
+      }, {
+        eligible: () => isEligibleFeatureWindow(owner),
+        waitForRestore,
+        signal: stop.signal,
+        uuid,
+        now: () => owner.performance.now(),
+      });
+    // Only the test driver joins the two signals. The real child knows
+    // nothing about the tabs and never receives any window data.
+    await until(() =>
+      host.windowPolicyTrial(target)?.current() &&
+      isTabRestoreReady(target), "normal Findbar publication before restore");
+    const publication = host.windowPolicyTrial(target);
+    const [proc] = live(find);
+    const actor = proc.getExistingActor("NRWindowPolicyProcess");
+    const answer = async () =>
+      await actor.sendQuery("Health") === "v1" &&
+      proc.canSend && proc.osPid > 0 && proc.osPid !== pid &&
+      live(find).length === 1 && live(find)[0] === proc &&
+      publication.version === "v1" && publication.current();
+    check(
+      await answer() && !busy && !ready,
+      "dedicated Findbar reply before native restore",
+    );
+    const previous = await open();
+    const before = previous.observe();
+    const initialEpoch = previous.restoreEpoch;
+    /** @type {Array<typeof target.gBrowser.selectedTab>} */
+    let restored = [];
+    let restoredEpoch = -1;
+    let selection = -1;
+    let matched = false;
     const request = async (waitForRestore = false, owner = target) => {
       try {
-        const session = await openTabSession(owner, {
-          featureId: "trial",
-          epoch: uuid(),
-          generation: 1,
-        }, {
-          eligible: () => isEligibleFeatureWindow(owner),
-          waitForRestore,
-          signal: stop.signal,
-          uuid,
-          now: () => owner.performance.now(),
-        });
+        const session = await open(waitForRestore, owner);
         try {
           const view = session.observe();
-          return ready && session.current &&
-              view.tabs.length === owner.gBrowser.tabs.length
-            ? "snapshot"
-            : "early";
+          const tabs = Array.from(owner.gBrowser.tabs);
+          const selected = tabs.indexOf(owner.gBrowser.selectedTab);
+          const refs = tabs.map((_, i) => view.tabs[i]?.ref);
+          if (
+            !ready || !session.current || !isTabRestoreReady(owner) ||
+            view.tabs.length !== tabs.length || selected < 0 ||
+            new Set(refs).size !== tabs.length ||
+            !tabs.every((tab, i) =>
+              typeof refs[i] === "string" && refs[i] &&
+              view.tabs[i].selected === (i === selected) &&
+              view.tabs[i].hidden === !!tab.hidden
+            ) ||
+            session.changes(view.cursor).length !== 0
+          ) return "early";
+          if (owner === target && waitForRestore) {
+            restored = tabs;
+            restoredEpoch = session.restoreEpoch;
+            selection = selected;
+          } else if (owner === target) {
+            matched = session.restoreEpoch === restoredEpoch &&
+              restoredEpoch > initialEpoch && selection === selected &&
+              tabs.length === restored.length &&
+              tabs.every((tab, i) => tab === restored[i]);
+          }
+          return "snapshot";
         } finally {
           session.close();
         }
@@ -480,8 +528,32 @@ export async function runTrialProbe(platform, expected) {
     };
     const admission = Promise.withResolvers();
     const waiting = Promise.withResolvers();
+    let denied = false, retired = false, earlyRead = false;
+    // Gecko dispatches Restoring before Busy. Core's capture listener
+    // must close admission even before the per-session teardown listener.
+    target.addEventListener("SSWindowRestoring", () => {
+      try {
+        previous.changes(before.cursor);
+        earlyRead = true;
+      } catch (error) {
+        denied = (error instanceof Error
+              ? error.message
+              : String(error).replace(/^Error: /, "")) === "NOT_READY" &&
+          !isTabRestoreReady(target) && !previous.current && !busy && !ready &&
+          publication.current();
+      }
+    }, { capture: true, once: true, signal: stop.signal });
     target.addEventListener("SSWindowStateBusy", () => {
       busy = true;
+      try {
+        previous.changes(before.cursor);
+      } catch (error) {
+        retired = (error instanceof Error
+              ? error.message
+              : String(error).replace(/^Error: /, "")) === "RETIRED" &&
+          !isTabRestoreReady(target) && !previous.current && !ready &&
+          publication.current();
+      }
       admission.resolve(request());
       waiting.resolve(request(true));
     }, { once: true, signal: stop.signal });
@@ -498,6 +570,18 @@ export async function runTrialProbe(platform, expected) {
       );
       await until(() => busy && ready, "window restore cycle");
       const result = await admission.promise;
+      if (earlyRead) {
+        throw new Error("old cursor returned during native replacement");
+      }
+      if (!retired) throw new Error("previous session not retired at Busy");
+      check(
+        denied && retired,
+        "busy state refuses the old cursor despite a live Findbar",
+      );
+      check(
+        result === "NOT_READY",
+        "new request refused while native restore is busy",
+      );
       check(
         result !== "early",
         "No usable tab snapshot before window readiness",
@@ -510,7 +594,16 @@ export async function runTrialProbe(platform, expected) {
         await waiting.promise === "snapshot",
         "bounded admission observes only after window readiness",
       );
-      check(await request() === "snapshot", "fresh post-restore observation");
+      check(
+        isTabRestoreReady(target) && await answer(),
+        "same Findbar child replies after native restore",
+      );
+      const fresh = await request();
+      check(
+        matched,
+        "early and late arrivals agree on the restored tab order and selection",
+      );
+      check(fresh === "snapshot", "fresh post-restore observation");
       if (controller) {
         const before = win.gBrowser.selectedTab;
         check(

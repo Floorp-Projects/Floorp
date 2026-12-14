@@ -47,12 +47,19 @@ INTACT = "tab identity, order and selection preserved"
 WORK = "both synthetic tabs, their order, URLs, markers and new selection survive"
 TWO = "two ordinary policy windows"
 PRIVATE = "private window excluded from both policies"
+EARLY = "dedicated Findbar reply before native restore"
+BUSY = "busy state refuses the old cursor despite a live Findbar"
+REFUSED = "new request refused while native restore is busy"
+LATE = "same Findbar child replies after native restore"
+MATCHED = "early and late arrivals agree on the restored tab order and selection"
+RESTORE_CHECKS = [EARLY, BUSY, REFUSED, LATE, MATCHED]
 END = ["no private marker in normal session or diagnostics", WORK, "exact evaluation count",
        "durable stops without process or registration"]
 CHECKS = {
-    "exercise": [*START, "trial uses an eligible ordinary window", "No usable tab snapshot before window readiness",
+    "exercise": [*START, "trial uses an eligible ordinary window", EARLY, BUSY, REFUSED,
+                 "No usable tab snapshot before window readiness",
                  "no early observation during window restore", "bounded admission observes only after window readiness",
-                 "fresh post-restore observation", *ADMIT, *ADMIT, TWO, PRIVATE,
+                 LATE, MATCHED, "fresh post-restore observation", *ADMIT, *ADMIT, TWO, PRIVATE,
                  "ordinary recovery menus offer Findbar update and stop",
                  "update committed", RETIRED, *ADMIT, TWO, PRIVATE, INTACT,
                  WORK, "Core recovery offers rollback", RETIRED, *ADMIT, TWO, PRIVATE,
@@ -296,6 +303,7 @@ def validate_result(result, boot, pid, *, tab_identity=False, workspace_moves=Fa
         ids.add(row["childID"])
     return dict(boot=boot, channel=channel, sandboxLevel=level, checkCount=len(checks), children=children,
                 ownership=ownership, evaluations=len(expected), findbar=selected, back="disabled", ownedHostPid=pid,
+                **({"restoreChecks": [s for s in checks if s in RESTORE_CHECKS]} if boot == "exercise" else {}),
                 **({"receipts": result["receipts"]} if findbar_layout else {}))
 
 

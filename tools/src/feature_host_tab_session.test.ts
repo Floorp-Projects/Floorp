@@ -274,6 +274,7 @@ Deno.test("tracking reserves the document before registration but admits only af
   await assertRejects(() => opening!, Error, "NOT_READY");
   assertEquals(calls, [
     "SSWindowStateBusy",
+    "SSWindowRestoring",
     "SSWindowStateReady",
     "unload",
     "pagehide",
@@ -287,6 +288,7 @@ Deno.test("a Busy captured during tracker setup survives until a real Ready", as
   for (
     const stage of [
       "SSWindowStateBusy",
+      "SSWindowRestoring",
       "SSWindowStateReady",
       "unload",
       "pagehide",
@@ -402,6 +404,7 @@ Deno.test("failed tracking revokes partial listeners even when one removal fails
   };
   assertThrows(() => trackTabRestore(t.win), Error, "tracker registration");
   assertEquals(removals.sort(), [
+    "SSWindowRestoring",
     "SSWindowStateBusy",
     "SSWindowStateReady",
     "unload",
@@ -410,7 +413,7 @@ Deno.test("failed tracking revokes partial listeners even when one removal fails
   // delayed-startup hook can account for a Busy missed in the meantime.
   t.win.dispatchEvent(new Event("SSWindowStateReady"));
   trackTabRestore(t.win);
-  assertEquals(installed.length, 3);
+  assertEquals(installed.length, 4);
   await assertRejects(t.open, Error, "NOT_READY");
   const peer = fixture();
   peer.complete();
@@ -431,7 +434,7 @@ Deno.test("unload during tracker registration cannot revive a retired document",
   };
   trackTabRestore(t.win);
   trackTabRestore(t.win);
-  assertEquals(installed, 3);
+  assertEquals(installed, 4);
   t.win.addEventListener = add;
   await assertRejects(t.open, Error, "NOT_READY");
   t.win.document = {};
@@ -479,6 +482,68 @@ Deno.test("a completed Busy/Ready invalidates only the original window's in-flig
   assertEquals(a.observe().tabs.length, 2);
   a.close();
   b.close();
+});
+
+Deno.test("replacement closes reads and writes before a session's own Restoring listener", async () => {
+  const t = fixture(), peer = fixture();
+  t.complete();
+  peer.complete();
+  const other = await peer.open();
+  const peerView = other.observe();
+  const errors: string[] = [];
+  const live: boolean[] = [];
+  let hides = 0;
+  t.events.addEventListener("TabHide", () => hides++);
+  t.win.addEventListener("SSWindowRestoring", () => {
+    live.push(isTabRestoreReady(t.win), session.current);
+    for (
+      const operation of [
+        () => session.changes(view.cursor),
+        () => session.observe(),
+        () => session.apply(view.cursor, [view.tabs[1].ref]),
+      ]
+    ) {
+      try {
+        operation();
+      } catch (error) {
+        errors.push((error as Error).message);
+      }
+    }
+  });
+  const session = await t.open();
+  const view = session.observe();
+  t.win.dispatchEvent(new Event("SSWindowRestoring"));
+  assertEquals(live, [false, false]);
+  assertEquals(errors, ["NOT_READY", "NOT_READY", "NOT_READY"]);
+  assertEquals(hides, 0);
+  assert(!t.tabs[1].hidden);
+  assertThrows(() => session.changes(view.cursor), Error, "RETIRED");
+  await assertRejects(t.open, Error, "NOT_READY");
+  t.win.dispatchEvent(new Event("SSWindowStateReady"));
+  await assertRejects(t.open, Error, "NOT_READY");
+  t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+  await assertRejects(t.open, Error, "NOT_READY");
+  assertEquals(other.changes(peerView.cursor), []);
+  t.win.dispatchEvent(new Event("SSWindowStateReady"));
+  const next = await t.open(2);
+  assertEquals(next.restoreEpoch, 1);
+  assert(next.current && other.current);
+  assertThrows(() => session.observe(), Error, "RETIRED");
+  next.close();
+  other.close();
+});
+
+Deno.test("a replacement during Busy needs only Gecko's outer Ready", async () => {
+  const t = fixture();
+  t.complete();
+  const session = await t.open();
+  t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+  t.win.dispatchEvent(new Event("SSWindowRestoring"));
+  await assertRejects(t.open, Error, "NOT_READY");
+  t.win.dispatchEvent(new Event("SSWindowStateReady"));
+  const next = await t.open(2);
+  assert(next.current && !session.current && isTabRestoreReady(t.win));
+  next.close();
 });
 
 Deno.test("an earlier Busy listener cannot reuse a live observation during dispatch", async () => {

@@ -265,7 +265,7 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(report["expectedHead"], "a" * 40)
         self.assertEqual(report["probeSha256"], hashlib.sha256(self.script.encode()).hexdigest())
         self.assertEqual(report["executableSha256"], hashlib.sha256(self.browser.read_bytes()).hexdigest())
-        self.assertEqual([row["checkCount"] for row in report["boots"]], [72, 9])
+        self.assertEqual([row["checkCount"] for row in report["boots"]], [77, 9])
         self.assertEqual([row["ownership"] for row in report["boots"]],
                          [self.first["ownership"], self.second["ownership"]])
         self.assertEqual([row["hostExitCode"] for row in report["boots"]], [0, 0])
@@ -319,7 +319,7 @@ class TrialTests(unittest.TestCase):
         self.setup_tab_identity()
         report = self.invoke(True)
         self.assertEqual(report["expected"], dict(BUILD, tabIdentity=True))
-        self.assertEqual([row["checkCount"] for row in report["boots"]], [86, 11])
+        self.assertEqual([row["checkCount"] for row in report["boots"]], [91, 11])
         self.assertNotIn("Core ID", json.dumps(report))
         for index, boot in enumerate(("exercise", "restart")):
             sent = self.clients[index].command.call_args.args[1]["args"][0]
@@ -354,7 +354,7 @@ class TrialTests(unittest.TestCase):
         self.setup_workspace_moves()
         report = self.invoke(True)
         self.assertEqual(report["expected"], dict(BUILD, workspaceMoves=True))
-        self.assertEqual([row["checkCount"] for row in report["boots"]], [83, 11])
+        self.assertEqual([row["checkCount"] for row in report["boots"]], [88, 11])
         for index, text in enumerate(self.prefs):
             self.assertNotIn("tab_session_identity", text)
             self.assertIn('user_pref("nora.dev.workspace_tab_session", true);', text)
@@ -365,7 +365,7 @@ class TrialTests(unittest.TestCase):
         self.setup_workspace_moves()
         report = self.invoke(True)
         self.assertEqual(report["expected"], dict(BUILD, workspaceMoves=True, tabIdentity=True))
-        self.assertEqual([row["checkCount"] for row in report["boots"]], [97, 13])
+        self.assertEqual([row["checkCount"] for row in report["boots"]], [102, 13])
         self.assertNotIn("membership", json.dumps(report))
 
     def setup_bundled(self):
@@ -531,7 +531,7 @@ class TrialTests(unittest.TestCase):
         self.setup_layout()
         report = self.invoke(True)
         self.assertEqual(report["expected"],dict(BUILD,bundledTest=True,findbarLayout=True))
-        self.assertEqual([b["checkCount"] for b in report["boots"]],[81,11])
+        self.assertEqual([b["checkCount"] for b in report["boots"]],[86,11])
         self.assertEqual([b["receipts"] for b in report["boots"]],
                          [self.first["receipts"], self.second["receipts"]])
         for text in self.prefs:
@@ -578,7 +578,7 @@ class TrialTests(unittest.TestCase):
         self.setup_bundled()
         report = self.invoke(True)
         self.assertEqual(report["expected"], dict(BUILD, bundledTest=True))
-        self.assertEqual([row["checkCount"] for row in report["boots"]], [75, 10])
+        self.assertEqual([row["checkCount"] for row in report["boots"]], [80, 10])
         for index, result in enumerate((self.first, self.second)):
             self.assertNotIn("noraneko.features.enabled", self.prefs[index])
             self.assertIs(self.clients[index].command.call_args.args[1]["args"][0]["bundledTest"], True)
@@ -594,7 +594,7 @@ class TrialTests(unittest.TestCase):
         self.setup_workspace_moves()
         self.setup_bundled()
         report = self.invoke(True)
-        self.assertEqual([row["checkCount"] for row in report["boots"]], [100, 14])
+        self.assertEqual([row["checkCount"] for row in report["boots"]], [105, 14])
         for prefs in self.prefs:
             line = next(row for row in prefs.splitlines() if '"noraneko.features.enabled"' in row)
             self.assertEqual(json.loads(json.loads(line.split(", ", 1)[1][:-2])), {"common": [], "static": []})
@@ -730,6 +730,28 @@ class TrialTests(unittest.TestCase):
         with patch.dict(qa.os.environ, {"MOZ_DISABLE_CONTENT_SANDBOX": "1"}):
             self.invoke(False)
         self.helper.HostProcess.assert_not_called()
+
+    def test_restore_requires_both_child_replies_and_a_consistent_snapshot(self):
+        probes = [
+            "dedicated Findbar reply before native restore",
+            "busy state refuses the old cursor despite a live Findbar",
+            "new request refused while native restore is busy",
+            "same Findbar child replies after native restore",
+            "early and late arrivals agree on the restored tab order and selection",
+        ]
+        checks = self.first["checks"]
+        self.assertEqual([s for s in checks if s in probes], probes)
+        row = qa.validate_result(self.first, "exercise", 11)
+        self.assertEqual(row["restoreChecks"], probes)
+        for label in probes:
+            index = checks.index(label)
+            with self.assertRaises(qa.final.Rejected):
+                qa.validate_result(dict(self.first, checks=checks[:index] + checks[index + 1:]), "exercise", 11)
+        early, late = checks.index(probes[0]), checks.index(probes[3])
+        swapped = list(checks)
+        swapped[early], swapped[late] = swapped[late], swapped[early]
+        with self.assertRaises(qa.final.Rejected):
+            qa.validate_result(dict(self.first, checks=swapped), "exercise", 11)
 
     def test_closed_result(self):
         def rejects(result, boot="exercise"):
