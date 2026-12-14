@@ -965,3 +965,53 @@ Deno.test("TabShow cannot transfer a split reveal to a new owner, order, wrapper
     session.close();
   }
 });
+
+for (const before of ["first pane", "second pane", "wrapper"] as const) {
+  Deno.test(
+    "a final split ownership read can retire Workspaces before the " + before,
+    async () => {
+      const t = await restoredSplitFixture();
+      const { session, browser, left, right, wrapper, shown } = t;
+      const selected = browser.selectedTab;
+      const { cursor, tabs } = session.observe();
+      const expected = before === "first pane"
+        ? []
+        : before === "second pane"
+        ? [0]
+        : [0, 1];
+      const store = t.win.SessionStore;
+      const read = store.getCustomTabValue;
+      let rightReads = 0, wrapperCalls = 0;
+      const revealWrapper = browser.floorpRevealSplitWrapper;
+      browser.floorpRevealSplitWrapper = (split) => {
+        wrapperCalls++;
+        revealWrapper(split);
+      };
+      store.getCustomTabValue = (tab) => {
+        // The first pass binds the pair. Retire on the final pane check
+        // after authorization, before the next native write.
+        if (
+          tab === right && ++rightReads > 1 && shown.length === expected.length
+        ) {
+          store.getCustomTabValue = read;
+          t.disable();
+        }
+        return read(tab);
+      };
+      assertThrows(
+        () => session.revealSplit(cursor, 1, tabs[1].ref),
+        Error,
+        "RETIRED",
+      );
+      assert(!session.current && browser.selectedTab === selected);
+      t.assertDetached();
+      assertEquals(shown, expected);
+      assertEquals(wrapperCalls, 0);
+      assert(wrapper.hidden);
+      assertEquals([left.hidden, right.hidden], [
+        expected.length < 1,
+        expected.length < 2,
+      ]);
+    },
+  );
+}

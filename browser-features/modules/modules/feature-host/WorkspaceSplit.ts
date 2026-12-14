@@ -78,7 +78,10 @@ export function workspaceSplit(
     start,
     current,
     reveal(authorized: () => boolean, beforeShow?: (pane: Pane) => void) {
-      if (!authorized() || !current()) return false;
+      // SessionStore reads in current() can synchronously retire the
+      // caller. Fence each native reveal, including the wrapper itself.
+      const canReveal = () => authorized() && current() && authorized();
+      if (!canReveal()) return false;
       for (const [i, pane] of panes.entries()) {
         if (!hidden[i]) continue;
         // Normal Gecko showTab would clear a new hiddenBy and recursively
@@ -86,10 +89,10 @@ export function workspaceSplit(
         beforeShow?.(pane);
         hidden[i] = false;
         browser.floorpShowSplitPane?.(pane, wrapper);
-        if (!authorized() || !current()) return false;
+        if (!canReveal()) return false;
       }
       browser.floorpRevealSplitWrapper?.(wrapper);
-      return authorized() && current() && !wrapper.hidden;
+      return canReveal() && !wrapper.hidden;
     },
   };
 }
