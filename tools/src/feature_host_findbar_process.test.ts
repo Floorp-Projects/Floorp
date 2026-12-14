@@ -396,16 +396,25 @@ for (const stage of ["stop", "undo", "recovered"]) {
       cleanup.defer(detach);
       cleanup.defer(observe(win, (value: string | null) => calls.push(value)));
       armed = true;
+      const reports: unknown[][] = [];
+      const report = (...args: unknown[]) => {
+        reports.push(args);
+      };
       if (stage === "stop") {
-        const old = publish(win, "top");
+        const old = publish(win, "top", report);
         assertThrows(() => old(), AggregateError, "removal failed");
         old();
         assertThrows(() => old.include(true), Error, "stale window policy");
-      } else {assertThrows(
-          () => publish(win, "top"),
+      } else {
+        assertThrows(
+          () => publish(win, "top", report),
           AggregateError,
           "publication failed",
-        );}
+        );
+      }
+      // When publish throws there is no lease to report cleanup through.
+      // Never forward listener errors or payloads to the host.
+      assertEquals(reports, stage === "undo" ? [[]] : []);
       detach();
       assertEquals(calls, [null, "top", null]);
       if (stage === "recovered") {

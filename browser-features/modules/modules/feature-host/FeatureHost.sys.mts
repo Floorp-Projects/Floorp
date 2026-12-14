@@ -102,7 +102,11 @@ const M0_FEATURE_ID = "experimental-local-sample";
 function windowPlacementCapability<P extends string>(
   name: string,
   isPlacement: (value: unknown) => value is P,
-  publish: (window: Window, placement: P) => WindowPolicyLease,
+  publish: (
+    window: Window,
+    placement: P,
+    onFailedUndo: () => void,
+  ) => WindowPolicyLease,
   field: "placement" | "visibility" | "mode" = "placement",
 ) {
   return {
@@ -112,7 +116,8 @@ function windowPlacementCapability<P extends string>(
       if (!isPlacement(value)) {
         throw new Error(`invalid ${name} ${field} registration`);
       }
-      return (window: Window) => publish(window, value);
+      return (window: Window, onFailedUndo: () => void) =>
+        publish(window, value, onFailedUndo);
     },
   };
 }
@@ -1458,7 +1463,7 @@ export class M0FeatureHost {
   readonly #hubWaitControllers = new Set<AbortController>();
   readonly #markers = new Map<string, () => void>();
   readonly #windowPlacements = new WeakMap<M0ModuleHost, {
-    publish: (window: Window) => WindowPolicyLease;
+    publish: (window: Window, onFailedUndo: () => void) => WindowPolicyLease;
     published: WeakMap<
       Window,
       { lease: WindowPolicyLease; signal: AbortSignal }
@@ -5029,7 +5034,9 @@ export class M0FeatureHost {
       // Publication synchronously notifies chrome. Acquire cleanup capacity
       // first so a rejected owner is never observable, even transiently.
       let release: WindowPolicyLease | undefined;
+      let undoFailed = false;
       const cleanup = () => {
+        if (undoFailed) throw new Error("window policy cleanup unconfirmed");
         if (!release) return;
         const lease = release;
         release = undefined;
@@ -5039,7 +5046,12 @@ export class M0FeatureHost {
         lease(entry.closedByGecko ? entry.document : undefined);
       };
       scope.register(cleanup);
-      release = placement.publish(entry.window);
+      release = placement.publish(entry.window, () => {
+        // The scope can be revoked inside a publication callback. Preserve
+        // the host evidence even if its registered cleanup has already run.
+        undoFailed = true;
+        this.#markCleanupUnproven("window-policy-undo");
+      });
       // An observer can close the window or retire this generation.
       if (
         scope.revoked || !this.#isCurrentGeneration(runtime, token) ||

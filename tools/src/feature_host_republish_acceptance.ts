@@ -217,6 +217,52 @@ function check(ok, label) {
       try { await failed?.cleanup(); }
       finally { if(!secondary.closed) secondary.close(); }
     }
+    // Distinguish an unsuccessful publication from failure of its
+    // compensating removal. The latter has no lease to return to the host.
+    for (const incomplete of [false,true]) {
+      const testWindow=win.OpenBrowserWindow();
+      let owner, off;
+      try {
+        const deadline=Date.now()+10000;
+        while(!testWindow.gBrowserInit?.delayedStartupFinished) {
+          if (testWindow.closed || Date.now()>=deadline) throw new Error("publication control window startup");
+          await new Promise(resolve=>setTimeout(resolve,25));
+        }
+        owner=await createFeatureHostForTests(definition,true,undefined,false,{onlyWindowsForTests:[testWindow]});
+        const engine=owner.host;
+        const notices=[];
+        let undoing=false;
+        off=observeFindbarPlacement(testWindow,value=>{
+          notices.push(value);
+          if (value==="browser-default") {
+            undoing=true;
+            throw new Error("private publication details "+nonce);
+          }
+          if (undoing && incomplete) throw new Error("private cleanup details "+nonce);
+        });
+        const result=await engine.update("uv11-publish-undo",engine.diagnostics.stateRevision,"v2");
+        const reason=engine.diagnostics.blockedReason;
+        const category=engine.lastActivationFailureForTests;
+        const saved=await IOUtils.readUTF8(PathUtils.join(owner.root,"state.json"));
+        check(result.status==="failed_quarantined" && engine.evaluationCountForTests===2 &&
+          !engine.runningLifecycleForTests && !engine.runningScopeDiagnosticsForTests.resources &&
+          JSON.stringify(notices)==='["top",null,"browser-default",null]' && !saved.includes(nonce),
+          "publication interrupted after commit with one withdrawal and no second owner");
+        const closed=await owner.cleanup();
+        const evidence=engine.quiescenceForSignedTests();
+        check(reason===(incomplete?"post-commit-hub-publication-cleanup-failure":"post-commit-hub-publication-failure") &&
+          (category==="cleanup")===incomplete && !closed.timedOut && !!closed.errors.length===incomplete &&
+          evidence.proven===!incomplete && !JSON.stringify([evidence,closed]).includes(nonce),
+          "Core distinguishes "+(incomplete?"unproven":"confirmed")+" publication cleanup, observed "+
+          [reason,category,closed.errors.length,evidence.proven].join("/"));
+        check(tab===win.gBrowser.selectedTab && tabs.every((t,i)=>t===win.gBrowser.tabs[i]) &&
+          win.gBrowser.tabs.length===tabs.length,"primary tab order and selection survive partial publication");
+      } finally {
+        off?.();
+        try { await owner?.cleanup(); }
+        finally { if(!testWindow.closed) testWindow.close(); }
+      }
+    }
   }
   const txId = boundary ? "uv08-update" : "uv09-update";
   const values = [];

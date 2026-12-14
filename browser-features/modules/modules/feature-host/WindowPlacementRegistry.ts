@@ -127,7 +127,11 @@ export function createWindowPlacementRegistry<const P extends string>(
 
   // Explicit test hosts also use this registry. Opt-in is applied at startup
   // and by the chrome subscriber, independently of publication.
-  function publish(window: Window, placement: P): WindowPolicyLease {
+  function publish(
+    window: Window,
+    placement: P,
+    onFailedUndo?: () => void,
+  ): WindowPolicyLease {
     if (!isPlacement(placement)) throw new Error(`invalid ${label}`);
     const entry = windowPlacement(window);
     if (!entry) throw new Error(`ineligible ${name} window`);
@@ -144,6 +148,9 @@ export function createWindowPlacementRegistry<const P extends string>(
       if (errors.length) {
         entry.value = null;
         errors.push(...notify(state, window, entry));
+        // No lease will be returned to the resource scope. Report only
+        // uncertainty, never the contents of a chrome listener's error.
+        if (state.unconfirmed.has(entry.document)) onFailedUndo?.();
         throw new AggregateError(
           errors,
           `${label} publication failed`,
