@@ -1,3 +1,17 @@
+diff --git a/browser/components/sessionstore/TabState.sys.mjs b/browser/components/sessionstore/TabState.sys.mjs
+--- a/browser/components/sessionstore/TabState.sys.mjs
++++ b/browser/components/sessionstore/TabState.sys.mjs
+@@ -139,3 +139,9 @@ class _TabState {
+   collect(tab, extData) {
+-    return this.#collectBaseTabData(tab, { extData });
++    let data = this.#collectBaseTabData(tab, { extData });
++    // TabShow can run for both panes before Core releases the hidden
++    // wrapper. Keep its last published visibility in the session.
++    if (tab.floorpPendingSplitReveal) {
++      data.hidden = true;
++    }
++    return data;
+   }
 diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/components/tabbrowser/Tabbrowser.sys.mjs
 --- a/browser/components/tabbrowser/Tabbrowser.sys.mjs
 +++ b/browser/components/tabbrowser/Tabbrowser.sys.mjs

@@ -6,6 +6,7 @@ Deno.test("single-tab visibility is identical in source and extracted Runtime pa
   const file = "single-tab-visibility.patch";
   const target = "browser/components/tabbrowser/Tabbrowser.sys.mjs";
   const tab = "browser/components/tabbrowser/content/tab.mjs";
+  const state = "browser/components/sessionstore/TabState.sys.mjs";
   const read = async (dir: string) =>
     (await Deno.readTextFile(dir + "/" + file)).replaceAll("\r\n", "\n");
   const source = await read(".github/patches/floorp-runtime/common");
@@ -18,13 +19,42 @@ Deno.test("single-tab visibility is identical in source and extracted Runtime pa
     "both operations require explicit opt-in",
   );
   assertStringIncludes(source, `diff --git a/${tab} b/${tab}\n`);
+  assertStringIncludes(source, `diff --git a/${state} b/${state}\n`);
   assertEquals(
     extracted,
     source.replaceAll(target, `moz-src/${target}`).replaceAll(
       tab,
       "browser/chrome/browser/content/browser/tabbrowser/tab.mjs",
-    ),
+    ).replaceAll(state, `moz-src/${state}`),
   );
+});
+
+Deno.test("session collection retains the hidden state until the split is published", async () => {
+  const patch = await Deno.readTextFile(
+    "tools/patches/single-tab-visibility.patch",
+  );
+  const body = patch.split(/^@@ .*$/m).find((part) =>
+    part.includes("collect(tab, extData)")
+  );
+  assertEquals(!!body, true);
+  const lines = body!.split("\n").filter((line) =>
+    line.startsWith("+") && !line.startsWith("+++")
+  );
+  const collect = new Function(`return class {
+    #collectBaseTabData(tab, options) { return { hidden: tab.hidden, ...options }; }
+    collect(tab, extData) {
+      ${lines.map((line) => line.slice(1)).join("\n")}
+    }
+  }`)();
+  const store = new collect();
+  const extData = { hiddenBy: "other" };
+  const tab = { hidden: false, floorpPendingSplitReveal: true };
+  assertEquals(store.collect(tab, extData), { hidden: true, extData });
+  assertEquals(tab.hidden, false);
+  tab.floorpPendingSplitReveal = false;
+  assertEquals(store.collect(tab, extData), { hidden: false, extData });
+  tab.hidden = true;
+  assertEquals(store.collect(tab, extData), { hidden: true, extData });
 });
 
 Deno.test("split recovery reveals only the original unclaimed pane and stops at TabShow", async () => {

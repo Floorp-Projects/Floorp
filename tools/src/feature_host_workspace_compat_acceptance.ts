@@ -219,8 +219,13 @@ const interruptedSelection = `
       "numbered shortcut cannot activate an interrupted split"+state);
     check(visible.length===1 && visible[0]===originalTab,
       "both panes stay outside numbered navigation until recovery completes"+state);
-    check(wrapper.hidden && pair[1].hidden && ss.getCustomTabValue(pair[1],"hiddenBy")===nonce,
-      "numbered navigation preserves the sibling claim"+state);
+    if(boot==="last-show" || boot==="last-reopened"){
+      check(wrapper.hidden && ss.getCustomTabValue(pair[0],"hiddenBy")===nonce &&
+        !ss.getCustomTabValue(pair[1],"hiddenBy"),"numbered navigation preserves the late claim"+state);
+    }else{
+      check(wrapper.hidden && pair[1].hidden && ss.getCustomTabValue(pair[1],"hiddenBy")===nonce,
+        "numbered navigation preserves the sibling claim"+state);
+    }
   }
 `;
 
@@ -350,6 +355,8 @@ export function interruptedRestartPlan(nonce: string) {
     seed,
     { ...absent, boot: "interrupted" },
     { boot: "reopened", restartPrevious: true, prefs: absent.prefs },
+    { ...absent, boot: "last-show" },
+    { boot: "last-reopened", restartPrevious: true, prefs: absent.prefs },
   ];
 }
 
@@ -383,7 +390,8 @@ export const hiddenCoreScript = `
           const state=JSON.parse(ss.getTabState(tab));
           return tab.isConnected && gb.tabs[i]===tab && tab.getAttribute("floorpWorkspaceId")===(i===2?b:a) &&
             state.entries[(state.index||state.entries.length)-1]?.url==="about:robots#workspace-"+nonce+"-"+i &&
-            ss.getCustomTabValue(tab,nonce)===String(i);
+            ss.getCustomTabValue(tab,nonce)===String(i) &&
+            ss.getCustomTabValue(tab,nonce+"-membership")===(i===2?b:a);
         }) && prefs.getStringPref(key)===store && !first.workspacesFuncs &&
         wrapper && wrapper.tabs.length===2 && pair.every((t,i)=>t.splitview===wrapper && wrapper.tabs[i]===t),
         label+" original tabs, order, memberships and stored data");
@@ -394,7 +402,16 @@ export const hiddenCoreScript = `
       menu.querySelector("menupopup").dispatchEvent(new first.Event("popupshowing",{bubbles:true}));
       return first.document.getElementById("floorp-feature-recovery-show-split");
     };
-    if(boot==="reopened"){
+    const late=boot==="last-show" || boot==="last-reopened";
+    const savedHidden=tab=>JSON.parse(ss.getTabState(tab)).hidden;
+    if(boot==="last-reopened"){
+      check(ss.getCustomTabValue(left,"hiddenBy")===nonce && !ss.getCustomTabValue(right,"hiddenBy") &&
+        pair.every(t=>t.hidden) && wrapper.hidden && gb.selectedTab===original && !original.hidden &&
+        !gb.activeSplitView && gb.visibleTabs.length===1 && gb.visibleTabs[0]===original &&
+        pair.every(t=>!first.document.getElementById(t.linkedPanel)?.classList.contains("split-view-panel-active")),
+        "restored split respects the late left owner before any navigation");
+      check(!command(),"no Core reveal before release of the late claim");
+    }else if(boot==="reopened"){
       const claimed=ss.getCustomTabValue(right,"hiddenBy")===nonce;
       const state=" hidden="+pair.map(t=>t.hidden)+" wrapper="+wrapper.hidden+
         " selected="+gb.tabs.indexOf(gb.selectedTab)+" claimed="+claimed;
@@ -410,10 +427,24 @@ export const hiddenCoreScript = `
       check(wrapper.hidden && pair.every(t=>t.hidden) && ss.getCustomTabValue(right,"hiddenBy")===nonce &&
         !command(),"a new owner on the other pane prevents recovery");
       ss.deleteCustomTabValue(right,"hiddenBy");
-      left.addEventListener("TabShow",()=>ss.setCustomTabValue(right,"hiddenBy",nonce),{once:true});
-      command().doCommand();
-      check(!left.hidden && wrapper.hidden && right.hidden && gb.selectedTab===original &&
-        ss.getCustomTabValue(right,"hiddenBy")===nonce && !command(),"synchronous claim stops the second reveal");
+      if(late){
+        const shown=[];
+        left.addEventListener("TabShow",()=>shown.push(0),{once:true});
+        right.addEventListener("TabShow",()=>{
+          shown.push(1);
+          ss.setCustomTabValue(left,"hiddenBy",nonce);
+        },{once:true});
+        command().doCommand();
+        check(shown.join()==="0,1" && !left.hidden && !right.hidden && wrapper.hidden &&
+          !gb.activeSplitView && gb.selectedTab===original && ss.getCustomTabValue(left,"hiddenBy")===nonce &&
+          !ss.getCustomTabValue(right,"hiddenBy") && !command(),
+          "second TabShow claims the left pane before wrapper reveal");
+      }else{
+        left.addEventListener("TabShow",()=>ss.setCustomTabValue(right,"hiddenBy",nonce),{once:true});
+        command().doCommand();
+        check(!left.hidden && wrapper.hidden && right.hidden && gb.selectedTab===original &&
+          ss.getCustomTabValue(right,"hiddenBy")===nonce && !command(),"synchronous claim stops the second reveal");
+      }
     }
     ${interruptedSelection}
     if(boot==="close-ordinary" || boot==="close-others"){
@@ -454,20 +485,29 @@ export const hiddenCoreScript = `
       check(gb.selectedTab===left && gb.activeSplitView===wrapper,"recovered panes are selectable again");
       return {checks,runtime:Services.appinfo.version};
     }
-    if(boot==="interrupted"){
+    if(boot==="interrupted" || boot==="last-show"){
       const {TabStateFlusher}=ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
       await TabStateFlusher.flushWindow(first);
       intact("before interrupted shutdown");
-      check(wrapper.hidden && right.hidden && gb.selectedTab===original &&
-        ss.getCustomTabValue(right,"hiddenBy")===nonce && !command(),"peer still claimed at shutdown");
+      if(late){
+        check(wrapper.hidden && !left.hidden && !right.hidden && gb.selectedTab===original &&
+          !gb.activeSplitView && ss.getCustomTabValue(left,"hiddenBy")===nonce &&
+          !ss.getCustomTabValue(right,"hiddenBy") && !command(),"late claim still held at shutdown");
+      }else{
+        check(wrapper.hidden && right.hidden && gb.selectedTab===original &&
+          ss.getCustomTabValue(right,"hiddenBy")===nonce && !command(),"peer still claimed at shutdown");
+      }
+      check(pair.every(savedHidden) && !savedHidden(original),"only published visibility is saved");
       return {checks,runtime:Services.appinfo.version};
     }
-    ss.deleteCustomTabValue(right,"hiddenBy");
+    ss.deleteCustomTabValue(late?left:right,"hiddenBy");
+    check(pair.every(t=>!ss.getCustomTabValue(t,"hiddenBy")),"current owner released");
     command().doCommand();
     check(!wrapper.hidden && pair.every(t=>!t.hidden && gb.visibleTabs.includes(t)) &&
       first.getComputedStyle(wrapper).display!=="none" && gb.selectedTab===original &&
       !gb.activeSplitView && !command(),"Core reveals just this split without selecting it");
     intact("after recovery");
+    check(tabs.every(t=>savedHidden(t)===false),"recovered split saved as visible");
     for(const [i,tab] of pair.entries()){
       gb.selectedTab=tab;
       await until(()=>gb.activeSplitView===wrapper && gb.selectedTab===tab &&

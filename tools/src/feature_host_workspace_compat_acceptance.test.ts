@@ -94,7 +94,9 @@ Deno.test("Core recovery gets the original shutdown without loading a replacemen
 });
 
 Deno.test("an interrupted split is reopened from that very profile without replaying its seed", () => {
-  const [seed, interrupted, restart] = interruptedRestartPlan("abc");
+  const [seed, interrupted, restart, last, reopened] = interruptedRestartPlan(
+    "abc",
+  );
   const [source, absent] = hiddenCorePlan("abc");
   assertEquals(seed, source);
   assertEquals(interrupted.boot, "interrupted");
@@ -107,6 +109,8 @@ Deno.test("an interrupted split is reopened from that very profile without repla
   assert(!("copySessionFromFirst" in restart));
   assert(!("copySessionFromPrevious" in restart));
   assertEquals(restart.prefs, absent.prefs);
+  assertEquals(last, { ...absent, boot: "last-show" });
+  assertEquals(reopened, { ...restart, boot: "last-reopened" });
 });
 
 Deno.test("closing the last ordinary tab starts with the original pair and no replacement policy", () => {
