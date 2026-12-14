@@ -636,7 +636,11 @@ export const featureRecovery = Object.freeze({
       finishOpening?.();
       entry.openingDeadline = isRecoveryDeadline(error);
       entry.status = "failed";
-      console.error("[FeatureHost] startup failed", id);
+      try {
+        console.error("[FeatureHost] startup failed", id);
+      } catch {
+        // This also handles asynchronous failures. Do not reject again.
+      }
     };
     try {
       const opening = open();

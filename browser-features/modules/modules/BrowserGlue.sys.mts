@@ -590,6 +590,14 @@ export const { featureRecovery } = ChromeUtils.importESModule(
   "resource://noraneko/modules/FeatureRecovery.sys.mjs",
 ) as typeof import("./FeatureRecovery.sys.mts");
 
+function reportUnavailable(component: string) {
+  try {
+    console.error(`[FeatureHost] ${component} unavailable`);
+  } catch {
+    // A failing diagnostic must not interrupt Core or the remaining hosts.
+  }
+}
+
 if (STARTUP_MODE === "dev" || STARTUP_MODE === "test") {
   try {
     const menu = ChromeUtils.importESModule(
@@ -597,7 +605,7 @@ if (STARTUP_MODE === "dev" || STARTUP_MODE === "test") {
     ) as typeof import("./FeatureRecoveryMenu.sys.mts");
     menu.installFeatureRecoveryMenu();
   } catch {
-    console.error("[FeatureHost] recovery menu unavailable");
+    reportUnavailable("recovery menu");
   }
 }
 
@@ -617,7 +625,7 @@ if (!featureRecovery.blocked) {
       ) as typeof import("./feature-host/TabSession.sys.mts");
       tabs.installTabRestoreTracking();
     } catch {
-      console.error("[FeatureHost] tab restore tracking unavailable");
+      reportUnavailable("tab restore tracking");
     }
   }
   try {
@@ -626,7 +634,7 @@ if (!featureRecovery.blocked) {
     ) as typeof import("./feature-host/HubPageDiscovery.sys.mts");
     discovery.initializeHubPageDiscovery();
   } catch {
-    console.error("[FeatureHost] HUB discovery unavailable");
+    reportUnavailable("HUB discovery");
   }
 }
 featureRecovery.start("hub-panel-menu", () => {

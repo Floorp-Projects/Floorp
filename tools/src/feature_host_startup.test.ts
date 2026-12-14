@@ -13,6 +13,7 @@ async function startup(options: {
   writeFailure?: boolean;
   cleanupFailure?: boolean;
   actorsFail?: boolean;
+  menuFail?: boolean;
   disabling?: Promise<{ status: string }>;
   shuttingDown?: Promise<{ errors: string[]; timedOut: boolean }>;
 } = {}) {
@@ -73,6 +74,7 @@ async function startup(options: {
           if (
             uri === "resource://noraneko/modules/FeatureRecoveryMenu.sys.mjs"
           ) {
+            if (options.menuFail) throw new Error("unavailable menu");
             return { installFeatureRecoveryMenu: () => events.push("menu") };
           }
           const name = uri.split("/").at(-1)!.split(".")[0];
@@ -215,6 +217,66 @@ Deno.test("sync failure, rejected startup and pending startup do not block peers
     close();
   }
 });
+
+for (const failAt of ["all", "hub-panel-menu", "multirow-newtab-placement"]) {
+  Deno.test(`optional startup diagnostics cannot block recovery (${failAt})`, async () => {
+    const reports: unknown[][] = [];
+    const error = console.error;
+    try {
+      console.error = (...args: unknown[]) => {
+        reports.push(args);
+        if (failAt === "all" || args[1] === failAt) {
+          throw new Error("console unavailable");
+        }
+      };
+      const { recovery, events, close } = await startup({ menuFail: true });
+      try {
+        assertEquals(events[0], "actors");
+        assertEquals(recovery.snapshot().length, 6);
+        for (const name of ["hub-panel-menu", "multirow-newtab-placement"]) {
+          assertEquals(
+            recovery.snapshot().find((row: { id: string }) => row.id === name)
+              .status,
+            "failed",
+          );
+          assert(reports.some((args) => args[1] === name));
+        }
+        for (
+          const item of [
+            "recovery menu",
+            "tab restore tracking",
+            "HUB discovery",
+          ]
+        ) {
+          assert(
+            reports.some(([line]) =>
+              line === `[FeatureHost] ${item} unavailable`
+            ),
+          );
+        }
+        assert(reports.flat().every((value) => typeof value === "string"));
+        assert(!JSON.stringify(reports).includes("private detail"));
+        const status = () =>
+          recovery.snapshot().find((row: { id: string }) =>
+            row.id === "back-button-visibility"
+          ).status;
+        assertEquals(status(), "active");
+        await recovery.disable("back-button-visibility");
+        assertEquals(status(), "disabled");
+        assertEquals(events.filter((e) => e === "disable").length, 1);
+      } finally {
+        close();
+      }
+      await assertRejects(
+        () => startup({ actorsFail: true }),
+        Error,
+        "Core failure",
+      );
+    } finally {
+      console.error = error;
+    }
+  });
+}
 
 Deno.test("recovery startup bypasses all optional imports and freezes the boot decision", async () => {
   for (const options of [{ blocked: true }, { safe: true }]) {
