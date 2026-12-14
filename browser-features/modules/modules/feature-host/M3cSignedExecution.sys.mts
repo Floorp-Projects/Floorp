@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { DISABLE_WAIT_MS, waitForCommand } from "../RecoveryDeadline.ts";
 import {
   createM0EmptyRecordForSignedTests,
   createSignedTestPresentation,
@@ -857,12 +858,17 @@ function createFacade(
         };
       });
     },
-    disable(txId, expectedRevision) {
-      return schedule(() => {
+    async disable(txId, expectedRevision) {
+      const work = schedule(() => {
         const id = assertString(txId, "invalid-transaction-id");
         const revision = assertRevision(expectedRevision);
         return async () => detached(await engine.disable(id, revision));
       }, "disable");
+      // Include time behind an earlier update. An expired request may
+      // still fail revision checks, so do not close a newer owner here.
+      const outcome = await waitForCommand(work, DISABLE_WAIT_MS);
+      if (!outcome) throw new M3cSignedFacadeError("disable-unconfirmed");
+      return outcome;
     },
     rollback(txId, expectedRevision) {
       return schedule(() => {

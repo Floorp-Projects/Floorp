@@ -14,3 +14,25 @@ export class M0RecoveryDeadline extends Error {
 export function isRecoveryDeadline(error: unknown): boolean {
   return typeof error === "object" && error !== null && deadlines.has(error);
 }
+
+// A caller timeout is not a receipt. Keep observing the underlying operation
+// without allowing the next queued command to overtake its writes.
+export const DISABLE_WAIT_MS = 10_000;
+
+export async function waitForCommand<T>(work: Promise<T>, ms: number) {
+  let cancel: (() => void) | undefined;
+  const deadline = new Promise<undefined>((resolve) => {
+    const timers = typeof globalThis.setTimeout === "function"
+      ? globalThis
+      : ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs", {
+        global: "contextual",
+      });
+    const timer = timers.setTimeout(() => resolve(undefined), ms);
+    cancel = () => timers.clearTimeout(timer);
+  });
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    cancel?.();
+  }
+}

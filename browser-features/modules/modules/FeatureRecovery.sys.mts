@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { isRecoveryDeadline } from "./RecoveryDeadline.ts";
+import {
+  DISABLE_WAIT_MS,
+  isRecoveryDeadline,
+  waitForCommand,
+} from "./RecoveryDeadline.ts";
 
 // Core owns this switch. Never import a package, its catalog, or its journal
 // here. A broken host must not take down the next-start control.
@@ -87,24 +91,7 @@ const blocked = Services.appinfo.inSafeMode || readBlocked();
 // Trial bounds for Core recovery commands. A deadline does not cancel a
 // journal write or attest to cleanup. Only a new host can reconcile it.
 const ROLLBACK_WAIT_MS = 30_000;
-const DISABLE_WAIT_MS = 10_000;
 const SHUTDOWN_WAIT_MS = 3_000;
-
-async function waitForCommand<T>(work: Promise<T>, ms: number) {
-  let cancel: (() => void) | undefined;
-  const deadline = new Promise<undefined>((resolve) => {
-    const timers = typeof globalThis.setTimeout === "function"
-      ? globalThis
-      : ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
-    const timer = timers.setTimeout(() => resolve(undefined), ms);
-    cancel = () => timers.clearTimeout(timer);
-  });
-  try {
-    return await Promise.race([work, deadline]);
-  } finally {
-    cancel?.();
-  }
-}
 
 function statusOf(entry: Entry): Status | "unavailable" {
   try {

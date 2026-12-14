@@ -5,6 +5,8 @@
 // UV-08. Add --update-phases for the signed pre-commit interruption matrix.
 // UV-13/15. Add --uncertain-disable to interrupt a signed disable after replacement.
 // UV-18. Add --stalled-close to close while a signed PREPARED disable is held.
+// Add --stalled-disable or --queued-disable to bound just the caller's wait
+// during a durable stop or behind an earlier transaction, respectively.
 import { assert, assertEquals } from "@std/assert";
 import { encodeBase64Url } from "@std/encoding";
 import { join } from "@std/path";
@@ -110,15 +112,34 @@ function check(ok, label) {
   const commit = boot === "commit", interrupt = boot === "interrupt";
   const update = boot === "update", fallback = boot === "fallback";
   const stallClose = boot === "stalled-close";
-  const entered = stallClose && Promise.withResolvers();
-  const gate = stallClose && Promise.withResolvers();
+  const stallDisable = boot === "stalled-disable";
+  const queueDisable = boot === "queued-disable";
+  const holdStop = stallClose || stallDisable;
+  const heldTx = queueDisable ? txId : holdStop ? "disable" : null;
+  const entered = heldTx && Promise.withResolvers();
+  const gate = heldTx && Promise.withResolvers();
+  const creating = commit || update || queueDisable;
+  async function expectUnconfirmed(stopping, started) {
+    let timer;
+    try {
+      const watchdog = new Promise((_, reject) => {
+        timer = win.setTimeout(() => reject(new Error("no signed disable response within 15 s")),15000);
+      });
+      const code = await Promise.race([stopping,watchdog]);
+      const elapsed = ChromeUtils.now() - started;
+      check(code === "disable-unconfirmed" && Math.ceil(elapsed) >= 10000 && elapsed < 15000,
+        "signed disable unconfirmed after "+Math.round(elapsed)+" ms");
+    } finally {
+      win.clearTimeout(timer);
+    }
+  }
   const live = () => ChromeUtils.getAllDOMProcesses().filter(p =>
     p.canSend && /^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/.test(p.remoteType));
   async function exited(old) {
     const until = Date.now() + 8000;
     while (live().some(p => p.childID === old.childID) ||
       (await ChromeUtils.requestProcInfo()).children.some(p => p.childID === old.childID || p.pid === old.pid) ||
-      (stallClose && await IOUtils.exists("/proc/"+old.pid))) {
+      (heldTx && await IOUtils.exists("/proc/"+old.pid))) {
       if (Date.now() >= until) throw new Error("retired signed child still present");
       await new Promise(resolve => setTimeout(resolve, 25));
     }
@@ -140,19 +161,19 @@ function check(ok, label) {
   const observed = (...items) => JSON.stringify(values) === JSON.stringify(items);
   const start = count();
   const evaluations = () => count() - start;
-  check(!live().length && observed(null) && !!bytes === (commit || update), "fresh process and registration state");
+  check(!live().length && observed(null) && !!bytes === creating, "fresh process and registration state");
   const file = PathUtils.join(profile, "floorp-hotfix-signed-tests-v1", nonce, policy.featureId, "state.json");
   let writes = 0, expectedRevision = original?.expectedRevision;
   const result = snapshot => ({
     nonce, launchId, checks, snapshot, writes, children, values,
     evaluations: evaluations(), runtime: Services.appinfo.version,
   });
-  const open = commit || update ? signed.createSignedFeatureHostForTests : signed.reopenSignedFeatureHostForTests;
+  const open = creating ? signed.createSignedFeatureHostForTests : signed.reopenSignedFeatureHostForTests;
   const host = await open(nonce, policy.featureId, true, {trustKind:"core-system-principal",policy}, {
     isolatedWindowPolicyForTests: true,
     async afterDurableWriteForTests(snapshot) {
       writes++;
-      if (stallClose && snapshot.pending?.txId === "disable" && snapshot.pending.phase === "PREPARED") {
+      if (heldTx && snapshot.pending?.txId === heldTx && snapshot.pending.phase === "PREPARED") {
         entered.resolve(snapshot);
         await gate.promise;
         return;
@@ -206,7 +227,7 @@ function check(ok, label) {
     const entry = await host.stage(Uint8Array.from(bytes[item.version]));
     check(Object.keys(item).every(key => item[key] === entry[key]), "exact signed "+item.version+" metadata");
   };
-  if (commit || update) {
+  if (creating) {
     await stage(v1);
     check((await host.install("install",revision(),v1.packageSha256)).status === "succeeded" &&
       !evaluations() && !live().length && observed(null), "installation without activation");
@@ -217,7 +238,56 @@ function check(ok, label) {
     await stage(v2);
     check(evaluations() === 1 && observed(null,"top"), "staging did not activate v2");
     expectedRevision = revision();
-    await host.update(txId,expectedRevision,v2.packageSha256);
+    const updating = host.update(txId,expectedRevision,v2.packageSha256);
+    if (queueDisable) {
+      // Use the current revision at submission. Only the preceding update
+      // can make this command stale, after the caller has stopped waiting.
+      let settled = false;
+      updating.then(() => settled = true, () => settled = true);
+      const stopId = "queued-stop";
+      let stopRevision;
+      try {
+        const prepared = await Promise.race([entered.promise,updating]);
+        const saved = await IOUtils.readUTF8(file);
+        const heldWrites = writes;
+        stopRevision = revision();
+        check(prepared.pending?.op === "update" && prepared.pending.targetDigest === v2.packageSha256 &&
+          stopRevision === expectedRevision + 1 && stopRevision === prepared.stateRevision &&
+          JSON.stringify(JSON.parse(saved).lifecycle) === JSON.stringify(prepared) &&
+          host.queryOutcome(txId).status === "pending","update holds PREPARED before signed stop admission");
+        const started = ChromeUtils.now();
+        await expectUnconfirmed(host.disable(stopId,stopRevision).then(
+          () => null, error => error.code
+        ),started);
+        const same = await verifyProcess("v1");
+        check(!settled && writes === heldWrites && saved === await IOUtils.readUTF8(file) &&
+          host.queryOutcome(txId).status === "pending" && host.queryOutcome(stopId) === "outcome_unknown_or_expired" &&
+          same.pid === children[0].pid && same.childID === children[0].childID &&
+          evaluations() === 1 && observed(null,"top"),"expired caller leaves earlier update and live v1 untouched");
+      } finally {
+        gate.resolve();
+      }
+      const outcome = await updating;
+      await exited(children[0]);
+      const liveV2 = await verifyProcess("v2");
+      const saved = await IOUtils.readUTF8(file);
+      const completedWrites = writes;
+      const stale = await host.disable(stopId,stopRevision).then(() => null, error => error.code);
+      const same = await verifyProcess("v2");
+      check(outcome.status === "succeeded" && host.diagnostics().desiredEnabled && !host.diagnostics().blocked &&
+        stale === "stale_revision" && host.queryOutcome(stopId) === "outcome_unknown_or_expired" &&
+        saved === await IOUtils.readUTF8(file) && writes === completedWrites && evaluations() === 2 &&
+        observed(null,"top",null,"browser-default") && same.pid === liveV2.pid && same.childID === liveV2.childID,
+        "the original update wins and the stale stop cannot disable its replacement");
+      await host.close();
+      await exited(liveV2);
+      off();
+      check(host.cleanupDiagnosticsForTests().proven && !live().length &&
+        observed(null,"top",null,"browser-default",null) && saved === await IOUtils.readUTF8(file),
+        "only explicit close retires v2 and leaves the successful update durable");
+      return { ...result(JSON.parse(saved).lifecycle), outcome, stopRevision };
+    }
+    await updating;
     throw new Error("missed " + (boundary || "committed_pending_publish"));
   }
   if (fallback) throw new Error("missed fallback CANDIDATE_READY");
@@ -258,7 +328,7 @@ function check(ok, label) {
     state.rollback?.packageSha256 === v1.packageSha256 && outcome.txId === txId &&
     outcome.selectedVersion === v2.packageSha256, "committed signed v2 retained with v1 rollback");
   let published;
-  if (boot === "publish" || boot === "disable-fault" || stallClose) {
+  if (boot === "publish" || boot === "disable-fault" || holdStop) {
     const before = await IOUtils.readUTF8(file);
     published = JSON.parse(before).lifecycle;
     check(!state.blocked && state.desiredEnabled && outcome.status === "succeeded" &&
@@ -272,8 +342,9 @@ function check(ok, label) {
       writes === beforeWrites && before === await IOUtils.readUTF8(file) &&
       same.childID === liveV2.childID && same.pid === liveV2.pid && evaluations() === 1 &&
       observed(null,"browser-default"), "original transaction replay reuses child without side effects");
-    if (stallClose) {
-      let stopSettled = false, closeSettled = false;
+    if (holdStop) {
+      let stopSettled = false, closeSettled = false, replaySettled = false;
+      const started = ChromeUtils.now();
       const stopping = host.disable("disable",revision()).then(
         () => null, error => error.code
       ).finally(() => stopSettled = true);
@@ -286,6 +357,19 @@ function check(ok, label) {
           host.queryOutcome("disable").status === "pending" && writes === beforeWrites + 1 &&
           observed(null,"browser-default") && await IOUtils.exists("/proc/"+liveV2.pid),
           "signed PREPARED disable is durable with v2 still published");
+        let queuedReplay;
+        if (stallDisable) {
+          // Even a recorded result goes through the signed transaction queue.
+          queuedReplay = host.update(txId,expectedRevision,v2.packageSha256).then(
+            receipt => receipt.status, error => error.code
+          ).finally(() => replaySettled = true);
+          await expectUnconfirmed(stopping,started);
+          const current = await verifyProcess("v2");
+          check(stopSettled && !replaySettled && current.pid === liveV2.pid && current.childID === liveV2.childID &&
+            host.queryOutcome("disable").status === "pending" && observed(null,"browser-default") &&
+            saved === await IOUtils.readUTF8(file) && writes === beforeWrites + 1,
+            "stop response expires independently of the writer and its queued replay");
+        }
         const closing = host.close();
         closing.then(() => closeSettled = true, () => closeSettled = true);
         check(host.close() === closing &&
@@ -301,13 +385,15 @@ function check(ok, label) {
         } catch (error) {
           reopenError = error.code;
         }
-        check(reopenError === "owner-active" && !stopSettled && !closeSettled &&
+        check(reopenError === "owner-active" && stopSettled === stallDisable && !replaySettled && !closeSettled &&
           !host.cleanupDiagnosticsForTests().proven && host.queryOutcome("disable").status === "pending" &&
           await IOUtils.readUTF8(file) === saved && writes === beforeWrites + 1 && evaluations() === 1,
           "the held writer retains sole ownership without a terminal receipt");
         gate.resolve();
-        const [reason] = await Promise.all([stopping, closing]);
-        check(reason === "host shutdown" && host.cleanupDiagnosticsForTests().proven &&
+        const [reason,,replayed] = await Promise.all([stopping, closing, queuedReplay]);
+        if (stallDisable) check(replayed === "succeeded", "accepted replay drains after the writer");
+        check(reason === (stallDisable ? "disable-unconfirmed" : "host shutdown") &&
+          host.cleanupDiagnosticsForTests().proven &&
           host.queryOutcome("disable").status === "pending" && writes === beforeWrites + 1 &&
           await IOUtils.readUTF8(file) === saved && observed(null,"browser-default",null) && !live().length,
           "drain completes with the original PREPARED disable for next startup");
@@ -356,8 +442,17 @@ if (import.meta.main) {
   const updatePhases = Deno.args.includes("--update-phases");
   const uncertainDisable = Deno.args.includes("--uncertain-disable");
   const stalledClose = Deno.args.includes("--stalled-close");
+  const stalledDisable = Deno.args.includes("--stalled-disable");
+  const queuedDisable = Deno.args.includes("--queued-disable");
   assert(
-    [updatePhases, uncertainDisable, stalledClose].filter(Boolean).length <= 1,
+    [
+      updatePhases,
+      uncertainDisable,
+      stalledClose,
+      stalledDisable,
+      queuedDisable,
+    ]
+      .filter(Boolean).length <= 1,
     "choose one interruption matrix",
   );
   const nonce = crypto.randomUUID();
@@ -380,7 +475,11 @@ if (import.meta.main) {
     assertEquals(policy.runtimeBuildId, trace.runtimeExpectedBuildId);
     const trialInputs = await signedTrialInputs(policy, v1.bytes, v2.bytes);
     let launchId = 0;
-    const sequences = stalledClose
+    const sequences = queuedDisable
+      ? [["queued-disable"]]
+      : stalledDisable
+      ? [["commit", "stalled-disable", "finish-disable", "disabled"]]
+      : stalledClose
       ? [["commit", "stalled-close", "finish-disable", "disabled"]]
       : uncertainDisable
       ? [["commit", "disable-fault", "finish-disable", "disabled"]]
@@ -398,7 +497,7 @@ if (import.meta.main) {
     for (const sequence of sequences) {
       const boundary = updatePhases ? sequence[0] : null;
       const steps = updatePhases ? sequence.slice(1) : sequence;
-      const name = boundary ? boundary + "-" + steps[1] : steps[1];
+      const name = boundary ? boundary + "-" + steps[1] : steps[1] ?? steps[0];
       const profile = join(dir, "profile-" + name);
       await writePrivateProfile(profile, port, server);
       const file = join(
@@ -456,7 +555,7 @@ if (import.meta.main) {
                 v1: v1.metadata,
                 v2: v2.metadata,
                 original: original ?? null,
-                bytes: commit || update
+                bytes: commit || update || queuedDisable
                   ? { v1: [...v1.bytes], v2: [...v2.bytes] }
                   : null,
               }],
@@ -506,7 +605,7 @@ if (import.meta.main) {
           const digest = v2.metadata.packageSha256;
           const lastGood = v1.metadata.packageSha256;
           const disableFault = boot === "disable-fault" ||
-            boot === "stalled-close";
+            boot === "stalled-close" || boot === "stalled-disable";
           const disabled = boot === "publish" || boot === "disabled" ||
             disableFault || boot === "finish-disable";
           assertEquals(state.selectedVersion, boundary ? lastGood : digest);
@@ -592,6 +691,33 @@ if (import.meta.main) {
             if (!(blocked || (update && boundary === "OLD_STOPPED"))) {
               live = value.children.at(-1).pid;
             }
+          } else if (queuedDisable) {
+            assertEquals(value.evaluations, 2);
+            assertEquals(value.values, [
+              null,
+              "top",
+              null,
+              "browser-default",
+              null,
+            ]);
+            assertEquals(state.pending, null);
+            assertEquals(state.attempt, null);
+            assertEquals(state.blockedReason, null);
+            assertEquals(state.lastOutcome, value.outcome);
+            assertEquals(state.lastOutcome.txId, "uv09-signed-update");
+            assertEquals(state.lastOutcome.status, "succeeded");
+            assertEquals(state.lastOutcome.request.op, "update");
+            assertEquals(state.lastOutcome.request.target, digest);
+            assertEquals(
+              state.lastOutcome.request.expectedRevision + 1,
+              value.stopRevision,
+            );
+            assert(state.stateRevision > value.stopRevision);
+            assert(
+              !state.recentOutcomes.some((entry: { txId: string }) =>
+                entry.txId === "queued-stop"
+              ),
+            );
           } else {
             assertEquals(
               value.evaluations,
@@ -638,7 +764,9 @@ if (import.meta.main) {
               assertEquals(outcome.status, "succeeded");
               assertEquals(state.lastOutcome.txId, "disable");
               assertEquals(state.lastOutcome.status, "succeeded");
-              if (stalledClose && boot === "finish-disable") {
+              if (
+                (stalledClose || stalledDisable) && boot === "finish-disable"
+              ) {
                 assert(previous);
                 const prepared = JSON.parse(
                   new TextDecoder().decode(previous),
