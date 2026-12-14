@@ -7,7 +7,7 @@
 // Optional --stalled-rollback: hold a Core Findbar rollback across its deadline and restart.
 // Optional --stalled-disable: hold Findbar's first PREPARED write across Core's stop deadline.
 // Then replay the actual interrupted and successful stop with a contradictory
-// enabled flag or conflicting version, keeping the original bytes outside
+// enabled flag, revision or version, keeping the original bytes outside
 // the disposable profile.
 // Optional --stalled-disable-detach: also lose one isolated Findbar observer before shutdown.
 // Optional --stalled-read: hold only the first journal read on a Forward test root.
@@ -1332,6 +1332,8 @@ user_pref("browser.tabs.warnOnClose",false);
           "disable-retained",
           ...(Deno.args[0] === "--stalled-disable"
             ? [
+              "invalid-stop-revision",
+              "invalid-stop-receipt-revision",
               "invalid-stop-prepared",
               "invalid-stop-completed",
               "invalid-stop-before",
@@ -1367,7 +1369,8 @@ user_pref("browser.tabs.warnOnClose",false);
           await Deno.readFile(file),
           expected.get("findbar-placement"),
         );
-        const source = boot === "invalid-stop-completed"
+        const source = boot === "invalid-stop-completed" ||
+            boot === "invalid-stop-receipt-revision"
           ? "disable-recovered"
           : "stalled-disable";
         const state = JSON.parse(
@@ -1400,6 +1403,16 @@ user_pref("browser.tabs.warnOnClose",false);
           } else {
             state.selectedHealthBuild.runtimeBuildId = "previous-qa-runtime";
           }
+        } else if (
+          boot === "invalid-stop-revision" ||
+          boot === "invalid-stop-receipt-revision"
+        ) {
+          // A recorded request must predate its own durable write. Additional
+          // revisions (e.g. invalidating health) may separate those events.
+          const request = (state.pending ?? state.lastOutcome).request;
+          assert(Number.isSafeInteger(request.expectedRevision));
+          assert(request.expectedRevision < state.stateRevision);
+          request.expectedRevision = state.stateRevision;
         } else if (
           boot === "invalid-stop-before" || boot === "invalid-stop-target"
         ) {

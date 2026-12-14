@@ -2102,12 +2102,15 @@ async function finishTestHosts(
 // A retained ID must name one request across all three parts of the journal.
 // The separate committed-publication tests cover the legitimate overlap
 // between a commit and its own recovery attempt.
-async function testConflictingJournalIds(
-  collision:
+async function testInconsistentJournal(
+  conflict:
     | "recent/recent"
     | "recent/last"
     | "recent/pending"
-    | "last/pending",
+    | "last/pending"
+    | "recent revision"
+    | "last revision"
+    | "pending revision",
 ): Promise<void> {
   const options = { excludeWindowsForTests: true };
   const first = await createM0FeatureHostForTests(
@@ -2145,8 +2148,9 @@ async function testConflictingJournalIds(
     assertEquals(pending.txId, "interrupted", "pending transaction");
     assertEquals(pending.phase, "PREPARED", "before any attempt");
 
-    // Change just one ID. All individual descriptors remain well-formed.
-    switch (collision) {
+    // Change just one ID or revision. All individual descriptors remain
+    // well-formed, but no write could have persisted this combination.
+    switch (conflict) {
       case "recent/recent":
         recent[0].txId = recent[1].txId;
         break;
@@ -2158,6 +2162,17 @@ async function testConflictingJournalIds(
         break;
       case "last/pending":
         last.txId = pending.txId;
+        break;
+      case "recent revision":
+        (recent[0].request as JsonRecord).expectedRevision =
+          record.stateRevision;
+        break;
+      case "last revision":
+        (last.request as JsonRecord).expectedRevision =
+          Number(record.stateRevision) + 1;
+        break;
+      case "pending revision":
+        (pending.request as JsonRecord).expectedRevision = record.stateRevision;
         break;
     }
     await seedRecord(root, record);
@@ -2182,7 +2197,7 @@ async function testConflictingJournalIds(
     } catch (error) {
       rejected = errorMessage(error) === "invalid M0 state record";
     }
-    assert(rejected, "conflicting transaction IDs must reject open");
+    assert(rejected, "open must reject inconsistent journal " + conflict);
     assertEquals(m0PayloadEvaluationsForTests(), evaluations, "no evaluation");
     assertEquals(writes, 0, "no recovery writes");
     assertEquals(await IOUtils.readUTF8(path), original, "journal preserved");
@@ -5417,7 +5432,12 @@ export async function runAllTests(): Promise<void> {
     ] as const)
       .map((collision) => ({
         name: "reject conflicting journal transaction IDs " + collision,
-        fn: () => testConflictingJournalIds(collision),
+        fn: () => testInconsistentJournal(collision),
+      })),
+    ...(["recent revision", "last revision", "pending revision"] as const)
+      .map((conflict) => ({
+        name: "reject impossible journal " + conflict,
+        fn: () => testInconsistentJournal(conflict),
       })),
     {
       name: "fresh sandbox lifecycle across enable/update/rollback",

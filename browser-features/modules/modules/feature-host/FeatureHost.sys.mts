@@ -732,6 +732,12 @@ function validateRecord(
     throw new Error("invalid M0 state record");
   }
   const record = value as Partial<M0Record>;
+  const revision = record.stateRevision ?? -1;
+  // Admission requires the current revision. Even PREPARED advances it
+  // once, and later recovery or health invalidation can advance it again.
+  // Internal startup recovery is the only request without a revision.
+  const invalidRevision = ({ expectedRevision }: Descriptor) =>
+    expectedRevision !== null && expectedRevision >= revision;
   const keys = [
     "schemaVersion",
     "featureId",
@@ -755,8 +761,7 @@ function validateRecord(
     record.schemaVersion !== 2 ||
     record.featureId !== catalog.featureId ||
     typeof record.desiredEnabled !== "boolean" ||
-    !Number.isSafeInteger(record.stateRevision) ||
-    (record.stateRevision ?? -1) < 0 ||
+    !Number.isSafeInteger(revision) || revision < 0 ||
     !(record.selectedVersion === null ||
       isVersion(record.selectedVersion, catalog)) ||
     !(record.rollbackVersion === null ||
@@ -777,14 +782,15 @@ function validateRecord(
     record.recentOutcomes.length > 32 ||
     !record.recentOutcomes.every((entry) => isOutcome(entry, catalog)) ||
     record.recentOutcomes.some((outcome) =>
-      outcome.status === "pending" ||
+      invalidRevision(outcome.request) || outcome.status === "pending" ||
       outcome.status === "committed_pending_publish" ||
       outcome.status === "storage_failed"
     ) ||
     !(record.lastOutcome === null ||
       isOutcome(record.lastOutcome, catalog)) ||
     (record.lastOutcome !== null &&
-      (record.lastOutcome.status === "pending" ||
+      (invalidRevision(record.lastOutcome.request) ||
+        record.lastOutcome.status === "pending" ||
         record.lastOutcome.status === "storage_failed")) ||
     !(record.pending === null || isPending(record.pending, catalog)) ||
     !(record.attempt === null ||
@@ -814,7 +820,8 @@ function validateRecord(
           record.lastOutcome?.request.op === "disable" &&
           record.lastOutcome.status === "succeeded"))) ||
     (record.pending !== null &&
-      (record.pending.txId === "" ||
+      (invalidRevision(record.pending.request) ||
+        record.pending.txId === "" ||
         record.pending.request.op === "startup_recovery" &&
           record.pending.request.recoveryEpoch !== record.pending.txId)) ||
     // OLD_STOPPED reserves an episode. CANDIDATE_READY is written only
