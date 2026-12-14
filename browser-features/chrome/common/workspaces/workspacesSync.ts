@@ -1226,11 +1226,34 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     missingTabIds: ReadonlySet<string>,
     signal?: AbortSignal,
   ): Promise<void | WorkspaceSyncApplyResult> {
-    if (signal?.aborted) {
-      throw new Error("Workspace Sync account changed");
-    }
-    if (this.stopped) throw new Error("Workspace window is shutting down");
-    assertWorkspaceDataReady();
+    const browserWindow = this.window.document;
+    const owner = gBrowser;
+    const id = document.workspaceId as TWorkspaceID;
+    const requireCurrent = () => {
+      if (signal?.aborted) throw new Error("Workspace Sync account changed");
+      if (
+        this.stopped || this.window.closed ||
+        this.window.document !== browserWindow || gBrowser !== owner
+      ) throw new Error("Workspace window is shutting down");
+      assertWorkspaceDataReady();
+    };
+    // TabClose and other native operations can run observers synchronously.
+    // A previous snapshot alone cannot authorize actions on the next tab.
+    const requireTarget = (tab: XULElement, tabId: string) => {
+      requireCurrent();
+      if (
+        !owner.tabs.includes(tab) || tab.hasAttribute("closing") ||
+        this.replacementTabs.has(tab) ||
+        tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) !== id ||
+        this.sessionStore.getCustomTabValue(tab, TAB_REOPEN_TARGET_KEY) ||
+        this.sessionStore.getCustomTabValue(tab, TAB_ID_KEY) !== tabId
+      ) throw new Error("Workspace Sync tab changed");
+      const workspace = this.sessionStore.getCustomTabValue(tab, TAB_OWNER_KEY);
+      if (workspace && workspace !== id) {
+        throw new Error("Workspace Sync tab changed");
+      }
+    };
+    requireCurrent();
     const navigations: IncomingWorkspaceNavigation[] = [];
     const pendingContainerTabIds: string[] = [];
     let pendingDefaultContainer = false;
@@ -1238,7 +1261,6 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     this.applying = true;
     this.window.clearTimeout(this.timer);
     try {
-      const id = document.workspaceId as TWorkspaceID;
       let localContainerId = this.ctx.getRawWorkspace(id)?.userContextId ?? 0;
       const bindings = document.version === 2
         ? getWorkspaceContainerBindings()
@@ -1248,10 +1270,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
           throw new Error("Missing workspace container reference");
         }
         const resolution = await bindings.resolve(document.defaultContainer);
-        if (signal?.aborted || this.stopped) {
-          throw new Error("Workspace Sync account changed");
-        }
-        assertWorkspaceDataReady();
+        requireCurrent();
         pendingDefaultContainer = resolution.status !== "resolved";
         if (resolution.status === "resolved") {
           localContainerId = resolution.userContextId;
@@ -1273,19 +1292,23 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         });
         return map as unknown as TWorkspacesStoreData["data"];
       });
+      requireCurrent();
       if (!workspacesDataStore.order.includes(id)) {
         setWorkspacesDataStore("order", (previous) => [...previous, id]);
+        requireCurrent();
       }
 
       const local = new Map(this.tabs(id).map((tab) => [this.tabId(tab), tab]));
       const remote = new Map(document.tabs.map((tab) => [tab.id, tab]));
       for (const [tabId, tab] of local) {
         if (remote.get(tabId)?.deleted) {
+          requireTarget(tab, tabId);
           this.removeProgrammaticTab(tab);
         }
       }
       let previousTab: XULElement | undefined;
       for (const remoteTab of liveWorkspaceSyncTabs(document)) {
+        requireCurrent();
         let tab = local.get(remoteTab.id);
         let created = false;
         let tabContainerId = localContainerId;
@@ -1295,10 +1318,8 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
             throw new Error("Missing tab container reference");
           }
           const resolution = await bindings.resolve(remoteTab.container);
-          if (signal?.aborted || this.stopped) {
-            throw new Error("Workspace Sync account changed");
-          }
-          assertWorkspaceDataReady();
+          requireCurrent();
+          if (tab) requireTarget(tab, remoteTab.id);
           if (
             resolution.status !== "resolved" ||
             (tab && workspaceContainerNeedsReopen(
@@ -1334,6 +1355,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
                   .getSystemPrincipal(),
               }),
           );
+          requireCurrent();
           this.sessionStore.setCustomTabValue(tab, TAB_ID_KEY, remoteTab.id);
           this.sessionStore.setCustomTabValue(tab, TAB_OWNER_KEY, id);
           this.sessionStore.setCustomTabValue(
@@ -1345,6 +1367,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
           created = true;
         }
         if (!tab) continue;
+        requireTarget(tab, remoteTab.id);
         if (remoteTab.container) {
           this.rememberContainer(tab, remoteTab.container, instanceId);
         }
@@ -1378,6 +1401,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
             ),
           );
         }
+        requireTarget(tab, remoteTab.id);
         if (remoteTab.pinned && !tab.hasAttribute("pinned")) {
           gBrowser.pinTab(tab);
         }
@@ -1385,12 +1409,16 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
           gBrowser.unpinTab(tab);
         }
         if (previousTab) {
+          requireTarget(tab, remoteTab.id);
           const index = [...gBrowser.tabs].indexOf(previousTab);
+          if (index < 0) throw new Error("Workspace Sync tab changed");
           gBrowser.moveTabTo(tab, { tabIndex: index + 1 });
         }
         previousTab = tab;
       }
+      requireCurrent();
       this.ctx.tabManagerCtx.updateTabsVisibility();
+      requireCurrent();
       this.physicalOrder.set(
         id,
         this.tabs(id).map((tab) => this.tabId(tab)).filter((tabId) =>
@@ -1399,15 +1427,18 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
       );
       this.applying = false;
       await this.waitForIncoming(navigations);
-      assertWorkspaceDataReady();
-      completed = true;
+      requireCurrent();
       if (bindings) {
         this.revision[1]((value) => value + 1);
+        requireCurrent();
         this.window.dispatchEvent(
           new Event("floorp-workspace-container-ready"),
         );
+        requireCurrent();
+        completed = true;
         return { pendingContainerTabIds, pendingDefaultContainer };
       }
+      completed = true;
     } finally {
       this.applying = false;
       if (

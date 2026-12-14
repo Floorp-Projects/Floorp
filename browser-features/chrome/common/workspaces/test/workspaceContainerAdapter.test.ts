@@ -274,6 +274,105 @@ async function testPendingContainersNeverOpenOrOverwrite(): Promise<void> {
   }
 }
 
+async function testMoveDuringIncomingClose() {
+  const uuid = () => Services.uuid.generateUUID().toString().slice(1, -1);
+  const id = uuid(), destination = uuid();
+  const { SessionStore: store } = ChromeUtils.importESModule(
+    "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
+  ) as { SessionStore: SyncSessionStore };
+  const previous = new Map(
+    workspacesDataStore.data as unknown as Map<TWorkspaceID, TWorkspace>,
+  );
+  const order = [...workspacesDataStore.order];
+  const selected = gBrowser.selectedTab;
+  const owned: XULElement[] = [];
+  const ids = [uuid(), uuid()];
+  const key = "floorp-workspace-sync-id";
+  const controller = Object.assign(
+    Object.create(WorkspacesSyncController.prototype),
+    {
+      window,
+      sessionStore: store,
+      active: false,
+      stopped: false,
+      api: { isRetired: () => false },
+      replacementTabs: new WeakSet(),
+      programmaticClosures: new WeakSet(),
+      physicalOrder: new Map(),
+      ctx: {
+        getRawWorkspace: () => undefined,
+        tabManagerCtx: { updateTabsVisibility() {} },
+      },
+    },
+  ) as WorkspacesSyncController;
+  let moved = 0;
+  const move = (event: Event) => {
+    if (event.target !== owned[0]) return;
+    moved++;
+    owned[1].setAttribute(WORKSPACE_TAB_ATTRIBUTION_ID, destination);
+  };
+  try {
+    for (const tabId of ids) {
+      const tab = gBrowser.addTab("about:blank", {
+        inBackground: true,
+        userContextId: 0,
+        triggeringPrincipal: Services.scriptSecurityManager
+          .getSystemPrincipal(),
+      });
+      owned.push(tab);
+      tab.setAttribute(WORKSPACE_TAB_ATTRIBUTION_ID, id);
+      store.setCustomTabValue(tab, key, tabId);
+      store.setCustomTabValue(tab, "floorp-workspace-sync-owner", id);
+    }
+    const document: WorkspaceSyncDocument = {
+      version: 1,
+      workspaceId: id,
+      name: "Incoming close fixture",
+      icon: null,
+      metadata: { modifiedAt: 1, modifiedBy: id },
+      tabs: ids.map((tabId, position) => ({
+        id: tabId,
+        position,
+        deleted: true,
+        title: "",
+        url: "",
+        pinned: false,
+        modifiedAt: 1,
+        modifiedBy: id,
+      })),
+    };
+    gBrowser.tabContainer.addEventListener("TabClose", move, true);
+    const rejected = await controller.apply(document, new Set()).then(
+      () => false,
+      () => true,
+    );
+    assert(
+      moved === 1 && !gBrowser.tabs.includes(owned[0]),
+      "native TabClose moved the second tab",
+    );
+    assert(
+      gBrowser.tabs.includes(owned[1]) && !owned[1].hasAttribute("closing") &&
+        owned[1].getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) === destination &&
+        store.getCustomTabValue(owned[1], key) === ids[1] &&
+        gBrowser.selectedTab === selected,
+      "an earlier workspace cannot close a tab after it moved",
+    );
+    assert(rejected, "a stale batch must remain unconfirmed");
+  } finally {
+    gBrowser.tabContainer.removeEventListener("TabClose", move, true);
+    for (const tab of owned) {
+      if (gBrowser.tabs.includes(tab)) {
+        gBrowser.removeTab(tab, { animate: false });
+      }
+    }
+    setWorkspacesDataStore(
+      "data",
+      previous as unknown as TWorkspacesStoreData["data"],
+    );
+    setWorkspacesDataStore("order", order);
+  }
+}
+
 function testInterruptedRegistration() {
   const browser = gBrowser as unknown as WorkspaceSyncTabBrowser;
   const add = browser.addTabsProgressListener;
@@ -587,6 +686,10 @@ async function testExplicitPendingTabMoveClosesOriginalIdentity(): Promise<
 
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceContainerAdapter.test.ts", [
+    {
+      name: "native TabClose cannot authorize deletion after a workspace move",
+      fn: testMoveDuringIncomingClose,
+    },
     {
       name:
         "a partial Sync registration relinquishes its native progress listener",
