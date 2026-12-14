@@ -22,13 +22,13 @@ on:
         default: false
     secrets:
       UPDATES_ACTIONS_TOKEN:
-        description: "Token scoped only to dispatching and reading Floorp-Updates Actions"
+        description: "Token for dispatching and reading Floorp-Updates Actions"
         required: true
       PORTABLE_ACTIONS_TOKEN:
-        description: "Token scoped only to dispatching and reading Floorp-Portable-v2 Actions"
+        description: "Token for dispatching and reading Floorp-Portable-v2 Actions"
         required: true
       NIX_ACTIONS_TOKEN:
-        description: "Token scoped to dispatching and reading Floorp-Nix Actions"
+        description: "Token for dispatching and reading Floorp-Nix Actions"
         required: true
       KEYMASK:
         required: false
