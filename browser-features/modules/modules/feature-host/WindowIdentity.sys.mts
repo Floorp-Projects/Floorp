@@ -41,21 +41,30 @@ function isWebPanelWindow(window: Window): boolean {
 function matchesBrowserWindow(
   window: Window,
   requireToolbar: boolean,
+  closing?: Document,
 ): boolean {
   try {
-    if (window.closed) return false;
+    if (closing ? window.closed !== true : window.closed) return false;
     const document = window.document;
+    if (closing && closing !== document) return false;
     return document?.documentElement?.getAttribute("windowtype") ===
         "navigator:browser" &&
       PrivateBrowsingUtils.isWindowPrivate(window) === false &&
       !isWebPanelWindow(window) &&
       (!requireToolbar || window.toolbar?.visible === true) &&
-      !window.closed && window.document === document;
+      (closing ? window.closed === true : !window.closed) &&
+      window.document === document;
   } catch {
     // A closing document may lose its docshell before domwindowclosed.
     // Skip it without interrupting admission of the other windows.
     return false;
   }
+}
+
+// Only the final withdrawal from a document identified by domwindowclosed
+// may outlive window.closed. This never qualifies a window for admission.
+export function isClosingFeatureDocument(window: Window, document: Document) {
+  return matchesBrowserWindow(window, false, document);
 }
 
 export function isCandidateFeatureWindow(window: Window): boolean {

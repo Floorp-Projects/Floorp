@@ -17,6 +17,6 @@ export interface PlacementState<P extends string> {
 
 // The original publication owns the slot even while its effect is hidden.
 export interface WindowPolicyLease {
-  (): void;
+  (closedDocument?: Document): void;
   include(enabled: boolean): void;
 }

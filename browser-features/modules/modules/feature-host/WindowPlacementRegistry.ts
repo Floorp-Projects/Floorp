@@ -3,6 +3,7 @@
 import { featureRecovery } from "../FeatureRecovery.sys.mts";
 import {
   isCandidateFeatureWindow,
+  isClosingFeatureDocument,
   isEligibleFeatureWindow,
 } from "./WindowIdentity.sys.mts";
 import type {
@@ -44,15 +45,20 @@ function notify<P extends string>(
   state: PlacementState<P>,
   window: Window,
   entry: WindowPlacement<P>,
+  closedDocument?: Document,
 ): unknown[] {
   const errors: unknown[] = [];
   const placement = entry.value;
   for (const listener of Array.from(entry.listeners)) {
     // A preview listener may retire its own lease. The nested removal
     // has already notified every remaining listener in this window.
+    const current = closedDocument
+      ? placement === null && closedDocument === entry.document &&
+        isClosingFeatureDocument(window, closedDocument)
+      : policyDocument(window, placement === null || entry.muted) ===
+        entry.document;
     if (
-      policyDocument(window, placement === null || entry.muted) !==
-        entry.document ||
+      !current ||
       state.windows.get(window) !== entry || entry.value !== placement
     ) break;
     if (!entry.listeners.has(listener)) continue;
@@ -132,7 +138,7 @@ export function createWindowPlacementRegistry<const P extends string>(
       entry.notifying = false;
     }
     let released = false;
-    const release = () => {
+    const release = (closedDocument?: Document) => {
       if (released) return;
       released = true;
       entry.muted = false;
@@ -140,7 +146,7 @@ export function createWindowPlacementRegistry<const P extends string>(
       entry.notifying = true;
       entry.value = null;
       try {
-        const errors = notify(state, window, entry);
+        const errors = notify(state, window, entry, closedDocument);
         if (errors.length) {
           throw new AggregateError(errors, `${label} removal failed`);
         }

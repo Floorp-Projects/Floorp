@@ -320,6 +320,7 @@ interface WindowEntry {
   readonly window: Window;
   readonly document: Document;
   readonly onPageHide: EventListener;
+  closedByGecko?: true;
 }
 
 interface WindowAttachGate {
@@ -4653,6 +4654,10 @@ export class M0FeatureHost {
 
   #onWindowClosed(window: Window): void {
     if (this.#testOnlyWindows && !this.#testOnlyWindows.has(window)) return;
+    // Gecko sets closed before domwindowclosed, often before pagehide.
+    // Only leases owned by this exact entry can withdraw at that point.
+    const entry = this.#windowEntries.get(window);
+    if (entry) entry.closedByGecko = true;
     if (this.#testOnlyWindowForTests === window) {
       this.#testOnlyWindowForTests = null;
       this.#testOnlyWindows = null;
@@ -4984,7 +4989,7 @@ export class M0FeatureHost {
         if (placement.published.get(entry.window)?.lease === lease) {
           placement.published.delete(entry.window);
         }
-        lease();
+        lease(entry.closedByGecko ? entry.document : undefined);
       };
       scope.register(cleanup);
       release = placement.publish(entry.window);

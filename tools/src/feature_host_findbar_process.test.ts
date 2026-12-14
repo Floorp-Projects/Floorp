@@ -401,6 +401,72 @@ Deno.test("eligibility checks cannot release and then mute a replacement owner",
   assertEquals(calls, ["top", null, "browser-default"]);
 });
 
+Deno.test("Gecko window close withdraws from its exact original document once", async () => {
+  using cleanup = new DisposableStack();
+  const { win, publish, observe } = await placementFixture(cleanup);
+  const lease = publish(win, "top");
+  cleanup.defer(lease);
+  const calls: (string | null)[] = [];
+  cleanup.defer(observe(win, (value: string | null) => calls.push(value)));
+  const original = win.document;
+  win.closed = true;
+  assertThrows(() => lease.include(false), Error, "stale window policy");
+  lease(original);
+  lease(original);
+  assertEquals(calls, ["top", null]);
+  assertThrows(() => publish(win, "top"), Error, "ineligible");
+});
+
+for (
+  const reason of [
+    "private",
+    "replacement",
+    "other",
+    "web-panel",
+    "discarded",
+  ] as const
+) {
+  Deno.test("Gecko close cannot notify a " + reason + " document", async () => {
+    using cleanup = new DisposableStack();
+    const { win, publish, observe } = await placementFixture(cleanup);
+    const lease = publish(win, "top");
+    cleanup.defer(lease);
+    const calls: (string | null)[] = [];
+    cleanup.defer(observe(win, (value: string | null) => calls.push(value)));
+    const original = win.document;
+    win.closed = true;
+    if (reason === "private") win.isPrivate = true;
+    if (reason === "replacement") win.document = browserDocument();
+    if (reason === "web-panel") win.location.href += "?floorpWebPanelId=1";
+    if (reason === "discarded") {
+      Object.defineProperty(win, "document", {
+        get() {
+          throw new Error("discarded");
+        },
+      });
+    }
+    lease(reason === "other" ? browserDocument() : original);
+    assertEquals(calls, ["top"]);
+  });
+}
+
+Deno.test("a terminal withdrawal rechecks the document before each callback", async () => {
+  using cleanup = new DisposableStack();
+  const { win, publish, observe } = await placementFixture(cleanup);
+  const lease = publish(win, "top");
+  cleanup.defer(lease);
+  const first: (string | null)[] = [], second: (string | null)[] = [];
+  cleanup.defer(observe(win, (value: string | null) => {
+    first.push(value);
+    if (value === null) win.document = browserDocument();
+  }));
+  cleanup.defer(observe(win, (value: string | null) => second.push(value)));
+  win.closed = true;
+  lease(win.document);
+  assertEquals(first, ["top", null]);
+  assertEquals(second, ["top"]);
+});
+
 for (const reason of ["private", "closed", "discarded"] as const) {
   Deno.test(
     "window policy cleanup does not retarget a " + reason + " window",
