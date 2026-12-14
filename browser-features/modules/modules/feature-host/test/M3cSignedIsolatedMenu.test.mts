@@ -643,6 +643,7 @@ async function testRevokeDuringReplacement(
   const fallback: (string | null)[] = [];
   const id = testId();
   const tx = "revoke-at-" + fault;
+  const renders: boolean[] = [];
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const prefs = Services.prefs;
@@ -651,7 +652,10 @@ async function testRevokeDuringReplacement(
     ? prefs.getBoolPref(pref)
     : undefined;
   const connection = registry.registerAdapter(win, {
-    render: () => "rendered",
+    render(request) {
+      renders.push(request.enabled);
+      return "rendered";
+    },
     setEnabled(owner, value) {
       if (value) enabled.push(owner);
     },
@@ -858,6 +862,7 @@ async function testRevokeDuringReplacement(
       let child: Awaited<ReturnType<typeof liveMenu>>;
       let invoked: boolean;
       let preserved: boolean;
+      let lateRenders: boolean[];
       try {
         const early = await Promise.race([entered.promise, update]);
         assert(!early, "v2 success is durable but its caller is still waiting");
@@ -873,11 +878,21 @@ async function testRevokeDuringReplacement(
         const { gBrowser } = win;
         const selected = gBrowser.selectedTab;
         const tabs = Array.from(gBrowser.tabs);
+        const start = renders.length;
+        connection.notifyReady();
+        assertEquals(
+          renders.length,
+          start + 1,
+          "one active render before interruption",
+        );
+        assertEquals(renders.at(-1), true, "v2 notification is enabled");
         // The child loses permission while Core is still awaiting the final
         // write. Restoring the pref in the same turn cannot revive the owner.
         prefs.setBoolPref(pref, false);
         prefs.setBoolPref(pref, true);
         try {
+          connection.notifyReady();
+          lateRenders = renders.slice(start + 1);
           invoked = connection.invoke(owner);
           preserved = gBrowser.selectedTab === selected &&
             tabs.length === gBrowser.tabs.length &&
@@ -896,6 +911,11 @@ async function testRevokeDuringReplacement(
       assert(
         !invoked && preserved,
         "revoked v2 command cannot open a tab before the terminal write returns",
+      );
+      assertEquals(
+        lateRenders.length,
+        0,
+        "a revoked signed child cannot redraw the menu before cleanup",
       );
       await exited(child);
       assertEquals(

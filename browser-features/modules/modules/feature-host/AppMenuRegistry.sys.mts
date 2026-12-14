@@ -832,14 +832,29 @@ export class AppMenuRegistry {
     return promise;
   }
 
+  #canDeliver(
+    entry: AdapterEntry,
+    lease: AppMenuGenerationLease,
+    state: LeaseState,
+  ): boolean {
+    // Staging and publication render a disabled button before Core grants
+    // command authority. Once enabled, the process can lose that authority
+    // synchronously, before its scope has finished removing the delivery.
+    return this.#currentAdapter(entry) &&
+      this.#leases.get(lease) === state && !state.revoked &&
+      !state.waitCleanupFailed && !state.failure &&
+      state.windows.get(entry.window) === entry.document &&
+      !state.expired.has(entry.window) &&
+      (state.enabled
+        ? this.#active === lease && state.isCurrent()
+        : this.#active === lease || this.#staged === lease);
+  }
+
   #deliver(entry: AdapterEntry, lease: AppMenuGenerationLease): void {
     const state = this.#leases.get(lease);
     if (
-      !state || state.revoked || state.waitCleanupFailed || !state.descriptor ||
-      !this.#currentAdapter(entry) ||
-      state.windows.get(entry.window) !== entry.document ||
-      state.expired.has(entry.window) ||
-      state.failure || entry.deliveryOwner
+      !state?.descriptor || entry.deliveryOwner ||
+      !this.#canDeliver(entry, lease, state)
     ) return;
     const waiter = this.#windowWaiter(
       state,
@@ -857,7 +872,7 @@ export class AppMenuRegistry {
     entry.deliveredLease = lease;
     try {
       acknowledgement = entry.adapter.render(
-        this.#request(state, state.enabled && this.#active === lease),
+        this.#request(state, state.enabled),
       );
     } catch (error) {
       renderFailed = true;
@@ -866,18 +881,12 @@ export class AppMenuRegistry {
       entry.deliveryOwner = null;
       entry.deliveryLease = null;
     }
-    if (
-      this.#leases.get(lease) !== state || state.revoked || state.failure ||
-      !this.#currentAdapter(entry) ||
-      state.windows.get(entry.window) !== entry.document ||
-      (this.#active !== lease && this.#staged !== lease)
-    ) return;
+    if (!this.#canDeliver(entry, lease, state)) return;
     if (waiter?.expireIfLate()) return;
     if (renderFailed) {
       this.#failDelivery(state, entry, lease, renderFailure(renderError));
       return;
     }
-    if (state.failure) return;
     if (acknowledgement === null) {
       this.#markUnavailable(state, entry, lease);
       return;
@@ -885,11 +894,12 @@ export class AppMenuRegistry {
     const trigger = entry.document.getElementById(
       HUB_PANEL_MENU_TRIGGER_ID,
     );
+    const menuOpen = trigger?.getAttribute("open") === "true";
+    if (!this.#canDeliver(entry, lease, state)) return;
     if (!trigger) {
       this.#markUnavailable(state, entry, lease);
       return;
     }
-    const menuOpen = trigger.getAttribute("open") === "true";
     if (
       (menuOpen && acknowledgement !== "rendered") ||
       (!menuOpen && acknowledgement !== "rendered" &&
@@ -903,10 +913,6 @@ export class AppMenuRegistry {
       );
       return;
     }
-    if (
-      !this.#currentAdapter(entry) ||
-      state.windows.get(entry.window) !== entry.document
-    ) return;
     state.acknowledgements.set(entry.window, entry.connection);
     this.#settleWaiters(state, entry.window, lease, true);
   }
@@ -948,7 +954,8 @@ export class AppMenuRegistry {
       !state.published || !isEligibleFeatureWindow(window) ||
       state.windows.get(window) !== window.document ||
       state.expired.has(window) ||
-      this.#windowWaiter(state, lease, window, "published")
+      this.#windowWaiter(state, lease, window, "published") ||
+      (state.enabled && !state.isCurrent())
     ) return;
     const document = state.windows.get(window);
     const promise = this.#waitForWindow(

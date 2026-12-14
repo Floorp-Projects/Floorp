@@ -663,6 +663,66 @@ Deno.test("a synchronous menu readiness notification during disable keeps its ac
   connection.dispose();
 });
 
+for (
+  const when of ["before readiness", "during readiness", "reconnect", "active"]
+) {
+  Deno.test(
+    "an active menu that loses its host does not render again: " + when,
+    async () => {
+      using t = await fixture();
+      let current = true;
+      const issued: boolean[] = [];
+      let withdrawn = 0;
+      const adapter = {
+        ...t.adapter,
+        render(request: { enabled: boolean }) {
+          issued.push(request.enabled);
+          return "rendered";
+        },
+        remove() {
+          withdrawn++;
+        },
+      };
+      let connection = t.registry.registerAdapter(t.win, adapter);
+      const lease = t.registry.beginGeneration(
+        { featureId: "hub-panel-menu", hostEpoch: "test", generation: 1 },
+        () => {},
+        () => current,
+      );
+      t.registry.stageDescriptor(lease, { command: "open-hub" });
+      const { signal } = new AbortController();
+      await t.registry.stageAndWait(lease, [t.win], signal);
+      await t.registry.publishAndWait(lease, [t.win], signal);
+      t.registry.prepareEnable(lease);
+      t.registry.enable(lease);
+      assertEquals(issued, [false, false]);
+      if (when === "during readiness") {
+        Object.defineProperty(t.win.toolbar, "visible", {
+          get() {
+            current = false;
+            return true;
+          },
+        });
+      } else current = when === "active";
+      if (when === "reconnect") {
+        connection = t.registry.registerAdapter(t.win, adapter);
+      } else connection.notifyReady();
+      assertEquals(current, when === "active");
+      assertEquals(
+        t.registry.diagnosticsForTests.pendingAcknowledgements,
+        0,
+        "retired windows do not start another wait",
+      );
+      assertEquals(issued, current ? [false, false, true] : [false, false]);
+      assertEquals(connection.invoke(lease.owner), current);
+      assertEquals(t.registry.revoke(lease), []);
+      assertEquals(withdrawn, 1);
+      assertEquals(t.registry.diagnosticsForTests.pendingAcknowledgements, 0);
+      connection.dispose();
+    },
+  );
+}
+
 Deno.test("a menu replacement acknowledged during disable cannot be put back on hold by its predecessor", async () => {
   using t = await fixture();
   let available = true;
