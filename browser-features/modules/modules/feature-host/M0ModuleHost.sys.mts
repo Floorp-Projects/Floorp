@@ -169,10 +169,26 @@ export function isResourceLimit(error: unknown): boolean {
 
 class TrialGenerationLimits {
   readonly #requests = new TrialRequestWindow(TRIAL_REQUESTS_PER_SECOND);
+  #rateLimited = 0;
+  #quotaExceeded = 0;
   #held = 0;
   #windowScopes = 0;
 
   constructor(readonly now: () => number) {}
+
+  // Two saturating counters shared by all window scopes. Never retain a
+  // request, window identity or individual rejection for diagnostics.
+  get refusals() {
+    return {
+      rateLimited: this.#rateLimited,
+      quotaExceeded: this.#quotaExceeded,
+    };
+  }
+
+  #quota(message: string): never {
+    if (this.#quotaExceeded < 0x7fff_ffff) this.#quotaExceeded++;
+    throw resourceLimit(message);
+  }
 
   admitRequest(): void {
     const now = this.now();
@@ -180,6 +196,7 @@ class TrialGenerationLimits {
     const local = this.#requests.retryAfterMs(now);
     const retryAfterMs = Math.max(local, coreRequests.retryAfterMs(sharedNow));
     if (retryAfterMs > 0) {
+      if (this.#rateLimited < 0x7fff_ffff) this.#rateLimited++;
       // A retry is a new request, never a reservation. Do not queue it,
       // charge either window or include message contents in the refusal.
       const message = local
@@ -201,10 +218,10 @@ class TrialGenerationLimits {
 
   reserveWindow(): void {
     if (this.#windowScopes >= TRIAL_WINDOW_SCOPES) {
-      throw resourceLimit("generation window scope limit");
+      this.#quota("generation window scope limit");
     }
     if (coreWindowScopes >= TRIAL_CORE_SCALE * TRIAL_WINDOW_SCOPES) {
-      throw resourceLimit("Core window scope limit");
+      this.#quota("Core window scope limit");
     }
     this.#windowScopes++;
     coreWindowScopes++;
@@ -217,10 +234,10 @@ class TrialGenerationLimits {
 
   reserve(): void {
     if (this.#held >= TRIAL_LIVE_RESOURCES) {
-      throw resourceLimit("generation resource limit");
+      this.#quota("generation resource limit");
     }
     if (coreHeld >= TRIAL_CORE_SCALE * TRIAL_LIVE_RESOURCES) {
-      throw resourceLimit("Core resource limit");
+      this.#quota("Core resource limit");
     }
     this.#held++;
     coreHeld++;
@@ -283,6 +300,10 @@ export class ResourceScope {
 
   get taskFailures(): number {
     return this.#taskFailures;
+  }
+
+  get brokerRefusalsForTests() {
+    return this.#limits?.refusals ?? null;
   }
 
   get resourceCount(): number {

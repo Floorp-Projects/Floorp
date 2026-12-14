@@ -1343,6 +1343,7 @@ export class M0FeatureHost {
   };
   #record: M0Record;
   #running: M0ModuleHost | null = null;
+  #stoppedRefusals: M0ModuleHost["scope"]["brokerRefusalsForTests"] = null;
   #activationMs: { start: number; windows: number } | null = null;
   #epoch = Services.uuid.generateUUID().toString();
   #generation = 0;
@@ -2428,6 +2429,12 @@ export class M0FeatureHost {
       : null;
   }
 
+  get brokerRefusalsForTests() {
+    if (!FEATURE_HOST_TEST_BUILD || this.#closed) return null;
+    if (this.#running) return this.#running.scope.brokerRefusalsForTests;
+    return this.#stoppedRefusals && { ...this.#stoppedRefusals };
+  }
+
   get activationDurationForTests() {
     if (
       !FEATURE_HOST_TEST_BUILD || !this.#activationMs ||
@@ -2794,6 +2801,15 @@ export class M0FeatureHost {
       this.#markCleanupUnproven("runtime-stop-rejected:" + reason);
       if (!this.#signedExecution && reason !== "host-shutdown") throw error;
       return { errors: ["runtime stop rejected"], timedOut: false };
+    } finally {
+      // Keep only the latest generation's two counts for local recovery
+      // after a failed activation. Never hold the scope alive for a report.
+      if (
+        FEATURE_HOST_TEST_BUILD && !this.#closed &&
+        this.#generation === runtime.generation
+      ) {
+        this.#stoppedRefusals = runtime.scope.brokerRefusalsForTests;
+      }
     }
   }
 
@@ -3570,6 +3586,7 @@ export class M0FeatureHost {
     );
     this.#activeToken = token;
     this.#running = runtime;
+    this.#stoppedRefusals = null;
     this.#activationMs = null;
     const failActivation = (error: Error) => {
       activationFailure ??= error;

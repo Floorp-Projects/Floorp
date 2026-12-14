@@ -291,6 +291,9 @@ Deno.test("trial refusal describes when the next call can be made without requeu
     checkLimit(limit(), 2);
     now += 0.875;
     checkLimit(limit(), 1);
+    const snapshot = host.scope.brokerRefusalsForTests;
+    assertEquals(snapshot, { rateLimited: 3, quotaExceeded: 0 });
+    snapshot.rateLimited = 99;
     checkLimit(
       assertThrows(
         () => host.scope.register(() => {}),
@@ -306,9 +309,27 @@ Deno.test("trial refusal describes when the next call can be made without requeu
       ),
     );
     assertEquals(count, 128);
+    assertEquals(host.scope.brokerRefusalsForTests, {
+      rateLimited: 3,
+      quotaExceeded: 2,
+    });
     now++;
     assertEquals(send("{}"), "{}");
     assertEquals(count, 129);
+    const next = new M0ModuleHost(
+      "epoch",
+      2,
+      "digest",
+      "",
+      () => "{}",
+      () => now,
+    );
+    assertEquals(next.scope.brokerRefusalsForTests, {
+      rateLimited: 0,
+      quotaExceeded: 0,
+    });
+    assertEquals(new ResourceScope().brokerRefusalsForTests, null);
+    await next.stop("test");
   } finally {
     await host.stop("test");
   }
@@ -318,6 +339,10 @@ Deno.test("trial refusal describes when the next call can be made without requeu
     "resource scope revoked",
   );
   assert(!("retryAfterMs" in revoked));
+  assertEquals(host.scope.brokerRefusalsForTests, {
+    rateLimited: 3,
+    quotaExceeded: 2,
+  });
 });
 
 Deno.test("trial broker counts rejected and attached requests in one rolling generation window", async () => {

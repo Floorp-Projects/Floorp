@@ -746,6 +746,15 @@ async function until(test, label) {
         proto.activate=activate;
         const host=session.host;
         sample.state=host.recoveryStatus;
+        const counters=host.brokerRefusalsForTests;
+        check(counters?.rateLimited===Number(!spare) &&
+          counters.quotaExceeded===Number(spare && !canPublish),
+          "only the charged generation reports the matching refusal");
+        sample.counters={...counters};
+        counters.rateLimited=999;
+        check(host.brokerRefusalsForTests.rateLimited===Number(!spare) &&
+          !JSON.stringify(host.diagnostics).includes("rateLimited"),
+          "broker summary is detached and absent from the journal");
         const initial=host.runningScopeDiagnosticsForTests;
         check(sample.replies===1 && sample.syntheticRequests===capacity-Number(spare) &&
           sample.burstMs<1000 && held()===sample.syntheticResources && host.evaluationCountForTests===1 &&
