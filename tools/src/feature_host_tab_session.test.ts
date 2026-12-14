@@ -2282,6 +2282,46 @@ Deno.test("a workspace move rechecks one live member without replacing its obser
   assertThrows(check, Error, "RETIRED");
 });
 
+Deno.test("ending the optional identity trial requires a fresh observation but not a Workspaces restart", async () => {
+  let active = true;
+  const ids = new WeakMap<object, string>();
+  const lookup = Object.assign(
+    (tab: object) => active ? ids.get(tab) ?? null : null,
+    {
+      active: () => active,
+    },
+  );
+  const t = await workspaceFixture(undefined, true, lookup);
+  const member = t.tabs[1];
+  ids.set(member, crypto.randomUUID());
+  t.complete();
+  const session = await t.admit();
+  const first = session.observe();
+  session.apply(first.cursor, [first.tabs[1].ref]);
+  const before = session.observe();
+  assert(member.hidden && before.tabs[1].hiddenByOwner);
+  const priorMove = session.captureMove();
+  const offered = session.observe();
+  active = false;
+  assert(!session.canMoveMember(offered.cursor, 1, offered.tabs[1].ref));
+  assertThrows(
+    () => session.apply(offered.cursor, [], [offered.tabs[1].ref]),
+    Error,
+    "STALE",
+  );
+  assertThrows(() => priorMove(), Error, "STALE");
+  assert(member.hidden && session.current);
+  const fresh = session.observe();
+  assert(fresh.tabs[1].mutable && !fresh.tabs[1].hiddenByOwner);
+  session.apply(fresh.cursor, [], [fresh.tabs[1].ref]);
+  assert(!member.hidden);
+  const again = session.observe();
+  session.apply(again.cursor, [again.tabs[1].ref]);
+  assert(member.hidden);
+  session.close();
+  assert(!member.hidden);
+});
+
 Deno.test("an earlier Core assignment fences the very first read without blocking new tabs", async () => {
   const assigned = new WeakSet<object>();
   const readable = new WeakMap<object, string>();

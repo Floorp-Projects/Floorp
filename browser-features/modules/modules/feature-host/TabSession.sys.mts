@@ -204,6 +204,7 @@ interface Admission {
   deadline?: number;
   lookup?: {
     (tab: XULElement, unclaimed?: boolean): string | null;
+    active?(): boolean;
     assigned?(tab: XULElement): boolean;
     captureHide?(
       tab: XULElement,
@@ -272,8 +273,12 @@ export async function openTabSession(
   // A previously verified tab cannot fall back to DOM-only authority on
   // a failed read, even across admissions. Keep no ID or token here.
   const identified = restore.identified;
+  // An explicitly ended trial supplies no more comparisons. Existing
+  // ID-bound commands still fail their token check. A new observation
+  // may then use the ordinary, document-local Workspaces contract.
   const comparable = (tab: XULElement, id: string | null) =>
-    id !== null || !identified.has(tab);
+    id !== null || !identified.has(tab) || !admission.lookup ||
+    admission.lookup.active?.() === false;
   const registry = TabVisibilityLease.forDocument(doc);
   if (!registry.revision && admission.initialVisibilityCandidates) {
     registry.configure(admission.initialVisibilityCandidates, null, 0);

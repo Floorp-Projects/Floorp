@@ -553,6 +553,10 @@ Deno.test("Core distinguishes an unresolved assignment from a never-assigned tab
   active.values[key] = "v1:" + crypto.randomUUID();
   const reader = f.reader();
   assertEquals(reader(active), null);
+  assert(
+    reader.active(),
+    "the reader is still required while the ID is unresolved",
+  );
   assertEquals(reader(fresh), null);
   const before = f.reads.length;
   assert(reader.assigned(active));
@@ -562,6 +566,7 @@ Deno.test("Core distinguishes an unresolved assignment from a never-assigned tab
   assert(reader(active) && reader.assigned(active));
   f.revoke();
   assert(!reader.assigned(active));
+  assert(!reader.active(), "trial revocation is distinct from a failed lookup");
   assertEquals(f.writes, [active]);
 });
 

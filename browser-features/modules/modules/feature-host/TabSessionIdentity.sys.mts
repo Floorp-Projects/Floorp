@@ -328,6 +328,7 @@ export function createTabIdentityReader() {
     return token;
   };
   return Object.assign(read, {
+    active: () => identity === trialIdentity,
     // Absence of a token can also mean the published record no longer
     // matches. Distinguish this locally without another SessionStore read.
     assigned: (tab: XULElement) =>
