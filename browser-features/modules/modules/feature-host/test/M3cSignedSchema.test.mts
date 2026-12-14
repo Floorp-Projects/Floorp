@@ -57,6 +57,8 @@ export async function testSignedSchema(
     | "committed"
     | "close-ready"
     | "close-committed"
+    | "lower"
+    | "equivocation"
     | "install"
     | "update"
     | "rollback",
@@ -86,6 +88,7 @@ export async function testSignedSchema(
   let data: Uint8Array | null = null;
   let reads = 0;
   let stall = false;
+  let failRead = false;
   let duringRead: (() => Promise<void>) | undefined;
   let onWrite: Hooks["afterDurableWriteForTests"];
   const hooks: Hooks = {
@@ -95,6 +98,7 @@ export async function testSignedSchema(
       : undefined,
     readFindbarDataForTests: () => {
       reads++;
+      if (failRead) return Promise.reject(new Error("data unavailable"));
       if (stall) return new Promise<never>(() => {});
       if (duringRead) {
         const snapshot = data?.slice() ?? null;
@@ -303,6 +307,71 @@ export async function testSignedSchema(
       assert(browser.tabs.includes(added), "new tab retained");
       assert(browser.selectedTab === added, "post-update selection retained");
     };
+    if (lateEdit === "lower" || lateEdit === "equivocation") {
+      // Both signers remain trusted. The release floor alone rules out
+      // these updates, even if the current record cannot be read.
+      const lower = lateEdit === "lower";
+      const other = lower
+        ? await stage("v1", currentKey)
+        : await stage("v2", firstKey);
+      assert(other !== first && other !== second, "distinct signed envelope");
+      const edit = setting(2, "top");
+      data = edit.slice();
+      const saved = await IOUtils.read(path);
+      const journal = await readJournal(id, featureId);
+      assertEquals(journal.highWater?.releaseSequence, 2, "v2 release floor");
+      assertEquals(journal.highWater?.packageSha256, second, "floor identity");
+      assertEquals(journal.lifecycle.rollbackDigest, first, "exact v1 LKG");
+      const rev = revision();
+      const consulted = reads;
+      const evaluations = count();
+      const publications = JSON.stringify(values);
+      await waitForChildren(1);
+      const [proc] = children();
+      const { osPid, childID } = proc;
+      const actor = proc.getActor("NRWindowPolicyProcess");
+      assertEquals(await actor.sendQuery("Health"), "v2", "v2 serving");
+      failRead = true;
+      // The exact LKG is eligible only via rollback, never as an update.
+      for (const target of lower ? [other, first] : [other]) {
+        const tx = target === first ? "lkg-as-update" : "update-" + lateEdit;
+        await assertFacadeRejects(
+          host.update(tx, rev, target),
+          lower ? "sequence-too-low" : "sequence-equivocation",
+        );
+        assertEquals(reads, consulted, "no access to current data");
+        assertEquals(count(), evaluations, "no candidate evaluation");
+        assertEquals(revision(), rev, "no revision consumed");
+        assertEquals(
+          host.queryOutcome(tx),
+          "outcome_unknown_or_expired",
+          "rejected before PREPARED",
+        );
+        assert(
+          bytesEqual(await IOUtils.read(path), saved),
+          "journal unchanged",
+        );
+        assert(bytesEqual(data, edit), "latest schema 2 edit preserved");
+        assertEquals(
+          host.diagnostics().blocked,
+          false,
+          "healthy v2 not blocked",
+        );
+        assertEquals(
+          JSON.stringify(values),
+          publications,
+          "no publication change",
+        );
+        assert(
+          children().length === 1 && children()[0] === proc &&
+            proc.osPid === osPid && proc.childID === childID &&
+            await actor.sendQuery("Health") === "v2",
+          "same healthy v2 child",
+        );
+        session();
+      }
+      return;
+    }
     if (lateEdit === "rollback") {
       assertEquals(
         (await host.disable("stop", revision())).status,
@@ -704,6 +773,10 @@ export async function runAllTests(): Promise<void> {
         "UV-12/22 signed rollback and recovery preserve newer Findbar data and tabs",
       fn: testSignedSchema,
     },
+    ...(["lower", "equivocation"] as const).map((kind) => ({
+      name: `UV-12/22 refuse ${kind} before a failed data read can retire v2`,
+      fn: () => testSignedSchema(kind),
+    })),
     {
       name: "UV-12/22 signed rollback checks edits made after OLD_STOPPED",
       fn: () => testSignedSchema("upgrade"),

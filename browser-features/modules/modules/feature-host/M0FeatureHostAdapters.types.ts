@@ -30,5 +30,8 @@ export interface M0PreparedRecordWrite {
 
 export interface M0RecordStoreAdapter {
   read(): Promise<unknown | null>;
+  // Read-only check for a new install/update, never a replay or rollback.
+  // prepare() remains authoritative for the actual durable transition.
+  checkNewAdmission?(version: string): void;
   prepare(next: unknown, previous: unknown): M0PreparedRecordWrite;
 }

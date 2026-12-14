@@ -231,6 +231,14 @@ export class M3cSignedJournalStore implements M0RecordStoreAdapter {
     return journal.lifecycle;
   }
 
+  checkNewAdmission(version: string): void {
+    // Reject a known stale or conflicting release before the provider
+    // touches current feature data. An unknown digest still goes through
+    // the provider's normal package-unavailable path. Never advance here.
+    const metadata = this.#catalog.get(version);
+    if (metadata) admitM3cPackage(this.#highWater, metadata);
+  }
+
   prepare(next: unknown, previous: unknown): M0PreparedRecordWrite {
     if (!this.#journal) throw new M3cJournalError("invalid-journal");
     let candidateHighWater = this.#highWater;

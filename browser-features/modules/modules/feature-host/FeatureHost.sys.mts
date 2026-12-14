@@ -3259,6 +3259,7 @@ export class M0FeatureHost {
         throw new Error("invalid install");
       }
       this.#requireSelectionPermission();
+      this.#recordStore.checkNewAdmission?.(request.target);
       const fixture = await this.#store.ensure(request.target);
       this.#assertOperationCurrent(operationEpoch);
       this.#requireSelectionPermission();
@@ -3411,6 +3412,9 @@ export class M0FeatureHost {
     // The facade checked its grant before entering the engine queue.
     // Recheck across preflight, before any command can reach PREPARED.
     this.#requireSelectionPermission();
+    if (request.op === "update") {
+      this.#recordStore.checkNewAdmission?.(targetVersion);
+    }
     const fixture = await this.#store.ensure(targetVersion);
     this.#assertOperationCurrent(operationEpoch);
     this.#requireSelectionPermission();
