@@ -42,7 +42,23 @@ function getSearchService(): SearchServiceLike {
 
 export interface ResolvedSearchTarget {
   url: string;
-  postData?: unknown;
+  postDataBody?: string;
+}
+
+export function extractSearchPostDataBody(
+  postData: unknown,
+): string | undefined {
+  try {
+    const mimeStream = postData as { data?: nsIInputStream } | null | undefined;
+    const supportsString = mimeStream?.data?.QueryInterface?.(
+      Ci.nsISupportsCString,
+    ) as { data?: unknown } | undefined;
+    return typeof supportsString?.data === "string"
+      ? supportsString.data
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function resolveSearchTarget(
@@ -82,7 +98,7 @@ export async function resolveSearchTarget(
     }
     return {
       url: submission.uri.spec,
-      postData: submission.postData ?? undefined,
+      postDataBody: extractSearchPostDataBody(submission.postData),
     };
   } catch (error) {
     console.error("[TemporaryWebPanel] Failed to resolve search target", error);

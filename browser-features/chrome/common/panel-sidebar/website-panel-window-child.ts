@@ -321,7 +321,7 @@ export class WebsitePanelWindowChild {
 
     globalThis.requestAnimationFrame(() => {
       loadUriInWebPanelBrowser(browser, loadURL, {
-        postData: getTemporaryWebPanelRegistry().get(panelId)?.postData,
+        postDataBody: getTemporaryWebPanelRegistry().get(panelId)?.postDataBody,
       });
       this.setZoomLevel(browser);
     });

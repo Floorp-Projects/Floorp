@@ -4,6 +4,7 @@
 import {
   assert,
   assertEquals,
+  assertNotEquals,
   runTests,
 } from "../../../test/utils/test_harness.ts";
 import {
@@ -12,6 +13,7 @@ import {
   type WebPanelBrowserElement,
 } from "../utils/web-panel-browser.ts";
 import { prepareWebPanelTab } from "../website-panel-window-child.ts";
+import { extractSearchPostDataBody } from "../temporary/search.ts";
 
 function testWebPanelLoadUsesSupportedOptions(): void {
   const captured: { uri: nsIURI | null; options: object | null } = {
@@ -54,6 +56,49 @@ function testWebPanelLoadUsesSupportedOptions(): void {
     postData,
     "should forward POST submission data to Gecko",
   );
+}
+
+function testPostDataBodyCreatesFreshStreams(): void {
+  const capturedOptions: Array<Record<string, unknown>> = [];
+  const browser = {
+    loadURI(_uri: nsIURI, options?: object): void {
+      capturedOptions.push(options as Record<string, unknown>);
+    },
+  } as unknown as WebPanelBrowserElement;
+
+  const body = "q=Floorp+Browser";
+  loadUriInWebPanelBrowser(browser, "https://example.com/search", {
+    postDataBody: body,
+  });
+  loadUriInWebPanelBrowser(browser, "https://example.com/search", {
+    postDataBody: body,
+  });
+
+  const first = capturedOptions[0]?.postData as nsIMIMEInputStream | undefined;
+  const second = capturedOptions[1]?.postData as nsIMIMEInputStream | undefined;
+  assert(first && second, "POST body should create MIME input streams");
+  assertNotEquals(
+    first,
+    second,
+    "each navigation should receive a fresh unread POST stream",
+  );
+  assertEquals(
+    extractSearchPostDataBody(first),
+    body,
+    "search POST extraction should recover the replayable form body",
+  );
+  for (const stream of [first, second]) {
+    const dataStream = stream.data;
+    assert(dataStream, "POST stream should have a data stream");
+    const queryInterface = dataStream.QueryInterface;
+    assert(queryInterface, "POST data stream should support QueryInterface");
+    const supportsString = queryInterface.call(
+      dataStream,
+      Ci.nsISupportsCString,
+    ) as nsISupportsCString;
+    const data = supportsString.data;
+    assertEquals(data, body, "fresh POST stream should contain the form body");
+  }
 }
 
 function testUsesTabbrowserSelectedBrowser(): void {
@@ -163,6 +208,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "web panel loads with Gecko-supported options",
       fn: testWebPanelLoadUsesSupportedOptions,
+    },
+    {
+      name: "POST body creates a fresh stream for each navigation",
+      fn: testPostDataBodyCreatesFreshStreams,
     },
     {
       name: "web panel resolves the tabbrowser-selected browser",

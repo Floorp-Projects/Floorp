@@ -72,7 +72,7 @@ export interface TemporaryWebPanelInstance {
   userContextId: number;
   zoomLevel?: number | null;
   userAgent?: boolean | null;
-  postData?: unknown;
+  postDataBody?: string;
   source: TemporaryWebPanelSource;
   createdAt: number;
 }

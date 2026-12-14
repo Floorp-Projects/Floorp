@@ -40,6 +40,7 @@ import { isHttpOrHttpsURLSpec } from "../temporary/input.ts";
 import { getTemporaryWebPanelRegistry } from "../temporary/runtime.ts";
 import { resolveSearchTarget } from "../temporary/search.ts";
 import { applyUrlTemplate } from "../temporary/template.ts";
+import { createFormPostDataStream } from "../utils/web-panel-browser.ts";
 
 export class CPanelSidebar {
   private panelDisposers: Map<string, () => void> = new Map();
@@ -207,7 +208,7 @@ export class CPanelSidebar {
   }
 
   private openTemporaryPanelTarget(
-    target: { url: string; postData?: unknown },
+    target: { url: string; postDataBody?: string },
     source: TemporaryWebPanelInstance["source"],
     sourceUserContextId?: number,
   ): boolean {
@@ -232,7 +233,7 @@ export class CPanelSidebar {
       userContextId,
       zoomLevel: config.zoomLevel,
       userAgent: config.userAgent,
-      postData: target.postData,
+      postDataBody: target.postDataBody,
       source,
       createdAt: Date.now(),
     };
@@ -458,11 +459,18 @@ export class CPanelSidebar {
     const url = this.getPanelData(panelId)?.url ?? "";
     const userContextId = this.getPanelData(panelId)?.userContextId ??
       undefined;
-    globalThis.gBrowser.addTab(url, {
+    const postDataBody = this.isTemporaryPanel(panelId)
+      ? this.temporaryPanelInstance()?.postDataBody
+      : undefined;
+    const options: Record<string, unknown> = {
       triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
       inBackground: false,
       userContextId: userContextId,
-    });
+    };
+    if (postDataBody !== undefined) {
+      options.postData = createFormPostDataStream(postDataBody);
+    }
+    globalThis.gBrowser.addTab(url, options);
   }
 
   public deletePanel(panelId: string) {

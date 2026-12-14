@@ -12,6 +12,7 @@ import {
   saveZoomLevel,
   type WebPanelBrowserElement,
 } from "./utils/web-panel-browser.ts";
+import { getTemporaryWebPanelRegistry } from "./temporary/runtime.ts";
 
 export class WebsitePanel {
   private static instance: WebsitePanel;
@@ -77,7 +78,10 @@ export class WebsitePanel {
       if (!uri) {
         return;
       }
-      loadUriInWebPanelBrowser(browser, uri);
+      loadUriInWebPanelBrowser(browser, uri, {
+        postDataBody: getTemporaryWebPanelRegistry().get(webpanelId)
+          ?.postDataBody,
+      });
     } catch (e) {
       console.error("Failed to go to index page in webpanel", e);
     }

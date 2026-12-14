@@ -5,6 +5,7 @@ import { batch } from "solid-js";
 import {
   assert,
   assertEquals,
+  assertNotEquals,
   runTests,
 } from "../../../test/utils/test_harness.ts";
 import {
@@ -27,6 +28,7 @@ import {
   temporaryWebPanelConfig,
 } from "../temporary/config.ts";
 import { getTemporaryWebPanelRegistry } from "../temporary/runtime.ts";
+import { extractSearchPostDataBody } from "../temporary/search.ts";
 import {
   getWebPanelChromeWindow,
   getWebPanelContentBrowser,
@@ -1068,6 +1070,74 @@ async function testDisablementGuardsAndDestruction(): Promise<void> {
   }
 }
 
+function testOpenInMainWindowReplaysPostData(): void {
+  const controller = PanelNavigator.gPanelSidebar;
+  assert(controller, "panel sidebar must be initialized");
+  assertEquals(
+    controller.openTemporaryPanelFromUrl(
+      "https://example.com/search",
+      "link",
+      0,
+    ),
+    true,
+    "temporary panel should open before main-window forwarding",
+  );
+  const panelId = controller.temporaryPanelInstance()?.id;
+  assert(panelId, "temporary panel id should exist");
+  const body = "q=Floorp+Browser";
+  getTemporaryWebPanelRegistry().update(panelId, { postDataBody: body });
+
+  const browserWithTabs = globalThis.gBrowser as unknown as {
+    addTab?: (url: string, options: Record<string, unknown>) => unknown;
+  };
+  const originalOwnDescriptor = Object.getOwnPropertyDescriptor(
+    browserWithTabs,
+    "addTab",
+  );
+  const calls: Array<{ url: string; options: Record<string, unknown> }> = [];
+  Object.defineProperty(browserWithTabs, "addTab", {
+    configurable: true,
+    writable: true,
+    value: (url: string, options: Record<string, unknown>) => {
+      calls.push({ url, options });
+      return {};
+    },
+  });
+
+  try {
+    controller.openInMainWindow(panelId);
+    controller.openInMainWindow(panelId);
+  } finally {
+    if (originalOwnDescriptor) {
+      Object.defineProperty(
+        browserWithTabs,
+        "addTab",
+        originalOwnDescriptor,
+      );
+    } else {
+      delete (browserWithTabs as Record<string, unknown>).addTab;
+    }
+    controller.destroyTemporaryPanel();
+  }
+
+  assertEquals(calls.length, 2, "both main-window openings should be captured");
+  const firstPostData = calls[0]?.options.postData;
+  const secondPostData = calls[1]?.options.postData;
+  assert(firstPostData && secondPostData, "POST data should be forwarded");
+  assertNotEquals(
+    firstPostData,
+    secondPostData,
+    "each opening should receive a fresh unread POST stream",
+  );
+  for (const postData of [firstPostData, secondPostData]) {
+    assertEquals(
+      extractSearchPostDataBody(postData),
+      body,
+      "main-window POST stream should contain the original form body",
+    );
+  }
+}
+
 async function testUrlTemplateAndContainerInheritance(): Promise<void> {
   const controller = PanelNavigator.gPanelSidebar;
   assert(controller, "panel sidebar must be initialized");
@@ -1274,6 +1344,10 @@ export async function runAllTests(): Promise<void> {
       {
         name: "disablement guards and destruction",
         fn: testDisablementGuardsAndDestruction,
+      },
+      {
+        name: "open in main window replays POST data",
+        fn: testOpenInMainWindowReplaysPostData,
       },
       {
         name: "URL template and container inheritance",

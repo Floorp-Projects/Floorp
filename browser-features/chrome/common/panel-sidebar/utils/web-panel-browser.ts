@@ -103,16 +103,32 @@ export function getWebPanelContentBrowser(
   );
 }
 
+export function createFormPostDataStream(
+  postDataBody: string,
+): nsIMIMEInputStream {
+  const stringStream = Cc["@mozilla.org/io/string-input-stream;1"]
+    .createInstance(Ci.nsIStringInputStream);
+  stringStream.setByteStringData(postDataBody);
+
+  const postData = Cc["@mozilla.org/network/mime-input-stream;1"]
+    .createInstance(Ci.nsIMIMEInputStream);
+  postData.addHeader("Content-Type", "application/x-www-form-urlencoded");
+  postData.setData(stringStream);
+  return postData;
+}
+
 export function loadUriInWebPanelBrowser(
   browser: WebPanelBrowserElement,
   url: string,
-  options: { postData?: unknown } = {},
+  options: { postData?: unknown; postDataBody?: string } = {},
 ): void {
   const principal = Services.scriptSecurityManager.getSystemPrincipal();
   const loadURIOptions: Record<string, unknown> = {
     triggeringPrincipal: principal,
   };
-  if (options.postData) {
+  if (options.postDataBody !== undefined) {
+    loadURIOptions.postData = createFormPostDataStream(options.postDataBody);
+  } else if (options.postData) {
     loadURIOptions.postData = options.postData;
   }
 
