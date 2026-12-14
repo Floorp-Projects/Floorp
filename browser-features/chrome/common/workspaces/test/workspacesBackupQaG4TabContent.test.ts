@@ -33,6 +33,7 @@ interface QaPrincipal {
 interface QaBrowser {
   currentURI: { spec: string };
   contentTitle: string;
+  webNavigation: { canGoBack: boolean };
   loadURI(
     uri: { spec: string },
     options: { triggeringPrincipal: QaPrincipal },
@@ -73,6 +74,9 @@ interface SessionTabState {
 const { SessionStore } = ChromeUtils.importESModule(
   "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
 ) as { SessionStore: { getTabState(tab: XULElement): string } };
+const { TabStateFlusher } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs",
+) as { TabStateFlusher: { flush(browser: QaBrowser): Promise<unknown> } };
 const { E10SUtils } = ChromeUtils.importESModule(
   "resource://gre/modules/E10SUtils.sys.mjs",
 ) as {
@@ -282,6 +286,153 @@ async function testHistoryPinsSelection(): Promise<void> {
       assertEquals(gb(win).selectedTab, hist, "H-05 selected tab restored");
     },
   );
+}
+
+// H-24: a manual backup taken before SessionStore's periodic history update.
+async function testRecentNavigation(): Promise<void> {
+  const { HttpServer } = ChromeUtils.importESModule(
+    "chrome://remote/content/server/httpd.sys.mjs",
+  ) as {
+    HttpServer: new () => {
+      start(port: number): void;
+      stop(): Promise<void>;
+      identity: { primaryPort: number };
+      registerPathHandler(
+        path: string,
+        handler: (
+          request: unknown,
+          response: {
+            write(html: string): void;
+            setHeader(name: string, value: string, merge: boolean): void;
+          },
+        ) => void,
+      ): void;
+    };
+  };
+  const server = new HttpServer();
+  for (const name of ["first", "last"]) {
+    server.registerPathHandler("/" + name, (_, response) => {
+      response.setHeader("Content-Type", "text/html; charset=utf-8", false);
+      response.write(`<!doctype html><title>${name}</title>`);
+    });
+  }
+  server.start(-1);
+  try {
+    const base = `http://127.0.0.1:${server.identity.primaryPort}`;
+    const start = base + "/first";
+    const end = base + "/last";
+    await withCleanup(async (track) => {
+      await withWindows(false, false, async (open) => {
+        const win = (await open()) as QaWindow;
+        const backup = win.workspacesBackupFuncs;
+        assert(backup, "backup API");
+        const tabs = gb(win);
+        const settings = tabs.selectedTab;
+        const triggeringPrincipal = Services.scriptSecurityManager
+          .getSystemPrincipal();
+        const active = tabs.addTab(start, { triggeringPrincipal });
+        tabs.selectedTab = active;
+        const browser = tabs.getBrowserForTab(active);
+        await waitFor(
+          () =>
+            browser.currentURI.spec === start &&
+            browser.contentTitle === "first",
+          "first page",
+        );
+        // Only the first navigation has reached the parent when the user
+        // follows a link, switches to Settings and clicks Back up now.
+        await TabStateFlusher.flush(browser);
+        assertEquals(
+          tabState(active).entries?.at(-1)?.url,
+          start,
+          "first entry",
+        );
+        browser.loadURI(Services.io.newURI(end), { triggeringPrincipal });
+        await waitFor(
+          () =>
+            browser.currentURI.spec === end &&
+            browser.contentTitle === "last" && browser.webNavigation.canGoBack,
+          "second page with a back entry",
+        );
+        tabs.selectedTab = settings;
+        const saved = await backup.backupNow();
+        track(saved.fileName);
+        const file = await readBackup(saved.fileName);
+        const records = file.windows.flatMap((w) => w.tabs).filter((t) =>
+          t.url === end
+        );
+        assertEquals(records.length, 1, "H-24 current URL saved exactly once");
+        const state = records[0].state as SessionTabState | null;
+        assertEquals(
+          state?.entries?.map((entry) => entry.url).join(","),
+          [start, end].join(","),
+          "H-24 saved history includes the most recent navigation",
+        );
+        assertEquals(state?.index, 2, "H-24 saved current history index");
+        tabs.removeTab(active);
+        const result = await backup.restoreBackup(saved.fileName);
+        assert(result.success, "H-24 restore succeeds");
+        const restored = findTab(win, end);
+        assert(restored, "H-24 restored tab");
+        const history = tabState(restored);
+        assertEquals(history.entries?.[0]?.url, start, "H-24 back entry");
+        assertEquals(history.index, 2, "H-24 restored current history index");
+        tabs.selectedTab = restored;
+        await waitFor(
+          () => {
+            const page = tabs.getBrowserForTab(restored);
+            return page.currentURI.spec === end &&
+              page.contentTitle === "last" && page.webNavigation.canGoBack;
+          },
+          "H-24 reopened page is the second one",
+        );
+      }, false);
+    });
+  } finally {
+    await server.stop();
+  }
+}
+
+// H-25: a cancelled flush cannot certify the previous cached entry.
+async function testCancelledHistoryFlush(): Promise<void> {
+  await withCleanup(async () => {
+    await withWindows(false, false, async (open) => {
+      const win = (await open()) as QaWindow;
+      const backup = win.workspacesBackupFuncs;
+      assert(backup, "backup API");
+      const tabs = gb(win);
+      const covered = tabs.getBrowserForTab(tabs.selectedTab);
+      const omitted = tabs.addTab("about:blank", {
+        triggeringPrincipal: Services.scriptSecurityManager
+          .getSystemPrincipal(),
+        inBackground: true,
+      });
+      omitted.setAttribute("floorp-disablehistory", "true");
+      const excluded = tabs.getBrowserForTab(omitted);
+      const manual = async () =>
+        (await backup.listBackups()).filter((b) => b.kind === "manual").length;
+      const before = await manual();
+      let excludedFlushed = false;
+      let failure: unknown;
+      const flush = TabStateFlusher.flush;
+      TabStateFlusher.flush = (browser) => {
+        if (browser === excluded) excludedFlushed = true;
+        if (browser === covered) return Promise.resolve(false);
+        return flush.call(TabStateFlusher, browser);
+      };
+      try {
+        await backup.backupNow();
+      } catch (error) {
+        // The backup service belongs to a different window's global.
+        failure = (error as { message?: unknown } | null)?.message;
+      } finally {
+        TabStateFlusher.flush = flush;
+      }
+      assertEquals(failure, "tab-history-flush-failed", "H-25 capture aborted");
+      assert(!excludedFlushed, "H-25 no-history tab skipped before flushing");
+      assertEquals(await manual(), before, "H-25 no incomplete file written");
+    }, false);
+  });
 }
 
 // H-03 / H-04
@@ -823,6 +974,14 @@ export async function runAllTests(): Promise<void> {
     {
       name: "H-22/23 split view and tab groups round trip",
       fn: testSplitViewAndGroups,
+    },
+    {
+      name: "H-24 manual backup immediately after navigation",
+      fn: testRecentNavigation,
+    },
+    {
+      name: "H-25 cancelled history flush aborts the backup",
+      fn: testCancelledHistoryFlush,
     },
   ]);
 }

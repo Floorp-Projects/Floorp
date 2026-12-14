@@ -258,6 +258,62 @@ const lookupPrivateContainer = (): PrivateContainerLookup => {
   }
 };
 
+const captureContainerId = (): number | null => {
+  const container = lookupPrivateContainer();
+  if (container.status === "unknown") {
+    throw new Error("private-container-detection-failed");
+  }
+  return container.status === "configured" ? container.userContextId : null;
+};
+
+const excludeFromBackup = (tab: XULElement, privateId: number | null) =>
+  tab.hasAttribute("floorp-disablehistory") ||
+  (privateId !== null &&
+    toNumber(tab.getAttribute("usercontextid")) === privateId);
+
+/**
+ * getTabState reads the parent's cache. A page can already be visible while
+ * the cache still points to the previous history entry. Flush live tabs
+ * together before taking the synchronous snapshot, without waking lazy tabs.
+ */
+const flushTabHistories = async (
+  windows: BrowserWindow[],
+  privateId: number | null,
+): Promise<void> => {
+  const { TabStateFlusher } = ChromeUtils.importESModule(
+    "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs",
+  ) as { TabStateFlusher: { flush(browser: unknown): Promise<unknown> } };
+  const updates: Promise<unknown>[] = [];
+  for (const { gBrowser } of windows) {
+    if (!gBrowser) continue;
+    for (const tab of gBrowser.tabs) {
+      if (
+        !(tab as XULElement & { linkedPanel?: string }).linkedPanel ||
+        tab.hasAttribute("pending") || excludeFromBackup(tab, privateId)
+      ) continue;
+      updates.push(TabStateFlusher.flush(gBrowser.getBrowserForTab(tab)));
+    }
+  }
+  if (!updates.length) return;
+  // A hung or crashed tab must not leave a backup running indefinitely or
+  // let a destructive restore proceed with an unreliable safety copy.
+  let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
+  try {
+    const results = await Promise.race([
+      Promise.all(updates),
+      new Promise<never>((_, reject) => {
+        timer = globalThis.setTimeout(
+          () => reject(new Error("tab-history-flush-timeout")),
+          10_000,
+        );
+      }),
+    ]);
+    if (results.includes(false)) throw new Error("tab-history-flush-failed");
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+};
+
 /* -------------------------------------------------------------------------
  * Window helpers
  * ---------------------------------------------------------------------- */
@@ -1572,16 +1628,9 @@ export class WorkspacesBackupService {
     const entries: CapturedTabEntry[] = [];
 
     for (const tab of gBrowser.tabs) {
-      const userContextId = toNumber(tab.getAttribute("usercontextid"));
       // Private containers live in normal windows, so they must be excluded by
       // identity rather than by window privacy.
-      if (
-        privateContainerUserContextId !== null &&
-        userContextId === privateContainerUserContextId
-      ) {
-        continue;
-      }
-      if (tab.hasAttribute("floorp-disablehistory")) {
+      if (excludeFromBackup(tab, privateContainerUserContextId)) {
         continue;
       }
 
@@ -1683,18 +1732,12 @@ export class WorkspacesBackupService {
     if (windows.length === 0) {
       throw new Error("no-browser-window");
     }
-    const privateContainer = lookupPrivateContainer();
-    if (privateContainer.status === "unknown") {
-      // Fail closed: without a reliable container identity we cannot tell
-      // private-container tabs apart from normal ones.
+    const sessionStore = await ensureSessionStore();
+    const privateContainerUserContextId = captureContainerId();
+    await flushTabHistories(windows, privateContainerUserContextId);
+    if (captureContainerId() !== privateContainerUserContextId) {
       throw new Error("private-container-detection-failed");
     }
-    const privateContainerUserContextId =
-      privateContainer.status === "configured"
-        ? privateContainer.userContextId
-        : null;
-
-    const sessionStore = await ensureSessionStore();
     const focusedWindow = Services.wm.getMostRecentWindow(
       "navigator:browser",
     ) as BrowserWindow | null;
