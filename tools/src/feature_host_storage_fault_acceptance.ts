@@ -7,7 +7,8 @@
 // Optional --stalled-rollback: hold a Core Findbar rollback across its deadline and restart.
 // Optional --stalled-disable: hold Findbar's first PREPARED write across Core's stop deadline.
 // Then replay the actual interrupted and successful stop with a contradictory
-// enabled flag, keeping the original bytes outside the disposable profile.
+// enabled flag or conflicting version, keeping the original bytes outside
+// the disposable profile.
 // Optional --stalled-disable-detach: also lose one isolated Findbar observer before shutdown.
 // Optional --stalled-read: hold only the first journal read on a Forward test root.
 // Optional --stalled-directory: delay root setup before any journal read.
@@ -86,8 +87,9 @@ async function refusal(promise) {
     ids.every(id => status(id) && status(id) !== "starting"), "Core recovery menu and startup results");
   const blocked = boot === "blocked";
   const failed = boot === "unwritable" || boot === "corrupt";
-  const recovered = boot === "disable-recovered" || boot === "disable-retained";
-  const inconsistent = boot==="invalid-stop-prepared" || boot==="invalid-stop-completed";
+  const changedBuild = boot === "stop-old-build" || boot === "stop-health-cleared";
+  const recovered = boot === "disable-recovered" || boot === "disable-retained" || changedBuild;
+  const inconsistent = boot.startsWith("invalid-stop-");
   const updateReceipt = boot === "stalled-update-receipt";
   const receiptRetained = boot === "receipt-retained";
   const expected = blocked ? "stopped" : failed ? "failed" : "active";
@@ -186,6 +188,8 @@ async function refusal(promise) {
         !host.runningLifecycleForTests && !host.runningScopeDiagnosticsForTests.resources &&
         !ChromeUtils.getAllDOMProcesses().some(p=>p.remoteType?.startsWith("webIsolated=https://fh-")),
         "Findbar remains disabled without evaluation, a new child or any effects");
+      if(changedBuild)check(state.selectedHealth==="unverified" && state.selectedHealthBuild===null,
+        "finishing a stop never restores another build's health proof");
       check(core.windowPolicies(win).some(item=>item.id===back && item.lease.current()) &&
         !core.windowPolicies(win).some(item=>item.id===find),"Back alone published");
       check(g.tabs.length===2 && tabs.every((t,i)=>{
@@ -1327,7 +1331,14 @@ user_pref("browser.tabs.warnOnClose",false);
           "disable-recovered",
           "disable-retained",
           ...(Deno.args[0] === "--stalled-disable"
-            ? ["invalid-stop-prepared", "invalid-stop-completed"]
+            ? [
+              "invalid-stop-prepared",
+              "invalid-stop-completed",
+              "invalid-stop-before",
+              "invalid-stop-target",
+              "stop-old-build",
+              "stop-health-cleared",
+            ]
             : []),
         ]
         : rollbackFault
@@ -1347,18 +1358,18 @@ user_pref("browser.tabs.warnOnClose",false);
         ]).entries()
     ) {
       let inconsistentStop: Uint8Array | undefined;
-      if (
-        boot === "invalid-stop-prepared" || boot === "invalid-stop-completed"
-      ) {
+      const changedBuild = boot === "stop-old-build" ||
+        boot === "stop-health-cleared";
+      if (boot.startsWith("invalid-stop-") || changedBuild) {
         const { file } = journals[0];
         assertEquals(await Deno.realPath(file), file);
         assertEquals(
           await Deno.readFile(file),
           expected.get("findbar-placement"),
         );
-        const source = boot === "invalid-stop-prepared"
-          ? "stalled-disable"
-          : "disable-recovered";
+        const source = boot === "invalid-stop-completed"
+          ? "disable-recovered"
+          : "stalled-disable";
         const state = JSON.parse(
           await Deno.readTextFile(join(dir, source + ".json")),
         );
@@ -1368,15 +1379,68 @@ user_pref("browser.tabs.warnOnClose",false);
           "disable",
         );
         assertEquals(!!state.pending, source === "stalled-disable");
-        inconsistentStop = new TextEncoder().encode(
-          JSON.stringify({ ...state, desiredEnabled: true }),
-        );
+        if (changedBuild) {
+          // Replay the earlier writer's two possible disk states around
+          // health invalidation. Neither authorizes a fresh evaluation.
+          assertEquals(state.selectedHealth, "verified");
+          assertEquals(
+            state.pending.before.selectedHealthBuild,
+            state.selectedHealthBuild,
+          );
+          assertEquals(
+            state.selectedHealthBuild.runtimeBuildId,
+            trace.runtimeExpectedBuildId,
+          );
+          state.pending.before.selectedHealthBuild.runtimeBuildId =
+            "previous-qa-runtime";
+          if (boot === "stop-health-cleared") {
+            state.selectedHealth = "unverified";
+            state.selectedHealthBuild = null;
+            state.stateRevision++;
+          } else {
+            state.selectedHealthBuild.runtimeBuildId = "previous-qa-runtime";
+          }
+        } else if (
+          boot === "invalid-stop-before" || boot === "invalid-stop-target"
+        ) {
+          // Each version / digest pair is valid in isolation. Retiring v1
+          // cannot select another package or change the previous snapshot.
+          const digest = encodeHex(
+            await crypto.subtle.digest(
+              "SHA-256",
+              await Deno.readFile(
+                join(
+                  PROJECT_ROOT,
+                  "browser-features/packages/findbar-placement/v2.js.txt",
+                ),
+              ),
+            ),
+          );
+          assertEquals(state.selectedVersion, "v1");
+          assertEquals(
+            state.pending.before.selectedDigest,
+            state.selectedDigest,
+          );
+          assertEquals(state.pending.targetDigest, state.selectedDigest);
+          assert(digest !== state.selectedDigest);
+          if (boot === "invalid-stop-before") {
+            state.pending.before.selectedVersion = "v2";
+            state.pending.before.selectedDigest = digest;
+          } else {
+            state.pending.targetVersion = "v2";
+            state.pending.targetDigest = digest;
+          }
+        } else {
+          state.desiredEnabled = true;
+        }
+        const replacement = new TextEncoder().encode(JSON.stringify(state));
+        if (!changedBuild) inconsistentStop = replacement;
         await Deno.rename(file, join(dir, boot + "-previous.json"));
-        await Deno.writeFile(file, inconsistentStop, {
+        await Deno.writeFile(file, replacement, {
           createNew: true,
           mode: 0o600,
         });
-        expected.set("findbar-placement", inconsistentStop);
+        expected.set("findbar-placement", replacement);
       }
       // Only move files created by this run. Keep all original and corrupt
       // journal bytes as evidence. The application performs no repair here.
@@ -1735,8 +1799,15 @@ user_pref("browser.tabs.warnOnClose",false);
             assertEquals(state.lastOutcome.status, "succeeded");
             assertEquals(state.lastOutcome.request.op, "disable");
             assertEquals(state.selectedDigest, interrupted.digest);
-            assertEquals(state.stateRevision, interrupted.revision + 1);
-            if (boot === "disable-recovered") {
+            assertEquals(
+              state.stateRevision,
+              interrupted.revision + (changedBuild ? 2 : 1),
+            );
+            if (changedBuild) {
+              assertEquals(state.selectedHealth, "unverified");
+              assertEquals(state.selectedHealthBuild, null);
+            }
+            if (boot === "disable-recovered" || changedBuild) {
               expected.set(id, bytes);
             } else {assertEquals(
                 bytes,
