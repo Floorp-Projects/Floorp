@@ -220,6 +220,136 @@ Deno.test("closing a window after failed setup leaves acknowledged menu peers us
   peer.dispose();
 });
 
+for (const phase of ["render", "disable"] as const) {
+  Deno.test(`a late menu ${phase} failure denies commands without inspecting the thrown value`, async () => {
+    using t = await fixture();
+    let ready = true;
+    let inspected = false;
+    const failure = Object.defineProperty(Object.create(null), "message", {
+      get() {
+        inspected = true;
+        throw new Error("unavailable window");
+      },
+    });
+    const connection = t.registry.registerAdapter(t.win, {
+      ...t.adapter,
+      render() {
+        if (ready) return "rendered";
+        if (phase === "render") throw failure;
+        return null;
+      },
+      setEnabled(_owner: unknown, enabled: boolean) {
+        if (!enabled) throw failure;
+      },
+    });
+    const failures: string[] = [];
+    const lease = await t.publish(1, (_owner, _id, error, kind) => {
+      failures.push(kind + " " + error.message);
+    });
+    ready = false;
+    connection.notifyReady();
+    ready = true;
+    connection.notifyReady();
+    assertEquals(inspected, false);
+    assertEquals(failures, ["render app-menu adapter render failed"]);
+    assertEquals(connection.invoke(lease.owner), false);
+    assertEquals(t.opened, []);
+    assertEquals(t.registry.diagnosticsForTests.pendingAcknowledgements, 0);
+    assertEquals(t.registry.revoke(lease), []);
+    connection.dispose();
+  });
+}
+
+Deno.test("an adapter that fails to enable cannot leave the command ready", async () => {
+  using t = await fixture();
+  const connection = t.registry.registerAdapter(t.win, {
+    ...t.adapter,
+    setEnabled() {
+      throw Object.create(null);
+    },
+  });
+  const lease = t.registry.beginGeneration(
+    { featureId: "hub-panel-menu", hostEpoch: "test", generation: 1 },
+    () => {},
+    () => true,
+  );
+  t.registry.stageDescriptor(lease, { command: "open-hub" });
+  const signal = new AbortController().signal;
+  await t.registry.stageAndWait(lease, [t.win], signal);
+  await t.registry.publishAndWait(lease, [t.win], signal);
+  assertThrows(
+    () => t.registry.prepareEnable(lease),
+    Error,
+    "app-menu adapter render failed",
+  );
+  assertThrows(
+    () => t.registry.enable(lease),
+    Error,
+    "app-menu adapter render failed",
+  );
+  assertEquals(connection.invoke(lease.owner), false);
+  assertEquals(t.registry.revoke(lease), []);
+  connection.dispose();
+});
+
+Deno.test("reported menu errors preserve label validation without retaining window data", async () => {
+  using t = await fixture();
+  const connection = t.registry.registerAdapter(t.win, t.adapter);
+  const messages = [
+    "invalid HUB menu label",
+    "https://private.invalid/?form=secret",
+  ];
+  const failures: Error[] = [];
+  for (const [index, message] of messages.entries()) {
+    const lease = await t.publish(index + 1, (_owner, _id, error) => {
+      failures.push(error);
+    });
+    const reported = new Error(message, { cause: t.win });
+    assert(connection.reportFailure(lease.owner, reported));
+    assertEquals(connection.invoke(lease.owner), false);
+    assertEquals(t.registry.revoke(lease), []);
+  }
+  assertEquals(failures.map((error) => error.message), [
+    "invalid HUB menu label",
+    "app-menu adapter render failed",
+  ]);
+  assert(failures.every((error) => !("cause" in error)));
+  connection.dispose();
+});
+
+Deno.test("a menu removal error from a retired window cannot strand another window", async () => {
+  using t = await fixture();
+  const removed: string[] = [];
+  const connection = t.registry.registerAdapter(t.win, {
+    ...t.adapter,
+    remove() {
+      removed.push("first");
+      throw Object.create(null);
+    },
+  });
+  const failures: Error[] = [];
+  const lease = await t.publish(
+    1,
+    (_owner, _id, error) => failures.push(error),
+  );
+  const other = Object.assign(new EventTarget(), t.win);
+  const peer = t.registry.registerAdapter(other, {
+    ...t.adapter,
+    remove: () => removed.push("other"),
+  });
+  await t.registry.admitWindow(lease, other, new AbortController().signal);
+  const errors = t.registry.revoke(lease);
+  assertEquals(errors.length, 1);
+  assertEquals(errors[0].message, "app-menu adapter removal failed");
+  assertEquals(failures, [errors[0]]);
+  assertEquals(connection.invoke(lease.owner), false);
+  assertEquals(peer.invoke(lease.owner), false);
+  assertEquals(t.registry.revoke(lease), []);
+  connection.dispose();
+  peer.dispose();
+  assertEquals(removed, ["first", "other"]);
+});
+
 Deno.test("an adapter cannot impersonate the registry readiness deadline", async () => {
   using t = await fixture();
   const connection = t.registry.registerAdapter(t.win, t.adapter);

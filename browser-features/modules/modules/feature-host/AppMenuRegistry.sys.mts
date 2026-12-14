@@ -158,17 +158,19 @@ interface LeaseState {
   failure: Error | null;
 }
 
-function asError(value: unknown): Error {
-  if (value instanceof Error) return value;
-  if (typeof value === "object" && value !== null) {
-    try {
-      const message = Reflect.get(value, "message");
-      if (typeof message === "string") return new Error(message);
-    } catch {
-      return new Error(String(value));
-    }
+// Do not coerce or retain a rejection from a window. Even reading its
+// message can run adapter code before Core revokes the acknowledgement.
+function renderFailure(value: unknown): Error {
+  try {
+    if (
+      Error.isError(value) &&
+      Object.getOwnPropertyDescriptor(value, "message")?.value ===
+        "invalid HUB menu label"
+    ) return new Error("invalid HUB menu label");
+  } catch {
+    // The window's compartment may already have gone away.
   }
-  return new Error(String(value));
+  return new Error("app-menu adapter render failed");
 }
 
 function sameOwner(left: AppMenuOwner | null, right: AppMenuOwner): boolean {
@@ -390,7 +392,13 @@ export class AppMenuRegistry {
       if (!entry || state.acknowledgements.get(window) !== entry.connection) {
         throw new Error("app-menu adapter readiness was revoked");
       }
-      entry.adapter.setEnabled(state.owner, true);
+      try {
+        entry.adapter.setEnabled(state.owner, true);
+      } catch (error) {
+        const failure = renderFailure(error);
+        this.#failDelivery(state, entry, lease, failure);
+        throw failure;
+      }
     }
   }
 
@@ -412,8 +420,12 @@ export class AppMenuRegistry {
       if (entry) {
         try {
           this.#removeDelivery(entry, lease, state, reason);
-        } catch (error) {
-          failures.push({ entry, window, error: asError(error) });
+        } catch {
+          failures.push({
+            entry,
+            window,
+            error: new Error("app-menu adapter removal failed"),
+          });
         }
       }
     }
@@ -429,8 +441,8 @@ export class AppMenuRegistry {
           failure.entry.connection.id,
           failure.error,
         );
-      } catch (error) {
-        errors.push(asError(error));
+      } catch {
+        errors.push(new Error("app-menu failure callback failed"));
       }
     }
     state.acknowledgements.clear();
@@ -539,8 +551,8 @@ export class AppMenuRegistry {
       if (state && targetLease) {
         try {
           this.#removeDelivery(entry, targetLease, state, "remove");
-        } catch (error) {
-          errors.push(asError(error));
+        } catch {
+          errors.push(new Error("app-menu adapter removal failed"));
         }
       }
     }
@@ -554,8 +566,8 @@ export class AppMenuRegistry {
           entry?.connection.id ?? "window-close",
           errors[0],
         );
-      } catch (error) {
-        errors.push(asError(error));
+      } catch {
+        errors.push(new Error("app-menu failure callback failed"));
       }
     }
     if (errors.length) {
@@ -783,7 +795,7 @@ export class AppMenuRegistry {
       (this.#active !== lease && this.#staged !== lease)
     ) return;
     if (renderFailed) {
-      this.#failDelivery(state, entry, lease, asError(renderError));
+      this.#failDelivery(state, entry, lease, renderFailure(renderError));
       return;
     }
     if (state.failure) return;
@@ -830,12 +842,7 @@ export class AppMenuRegistry {
     try {
       entry.adapter.setEnabled(state.owner, false);
     } catch (error) {
-      this.#failDelivery(
-        state,
-        entry,
-        lease,
-        error instanceof Error ? error : new Error(String(error)),
-      );
+      this.#failDelivery(state, entry, lease, renderFailure(error));
       return;
     } finally {
       delete entry.disablingLease;
@@ -995,7 +1002,7 @@ export class AppMenuRegistry {
     if (!lease) return false;
     const state = this.#leases.get(lease);
     if (!state) return false;
-    this.#failDelivery(state, entry, lease, error);
+    this.#failDelivery(state, entry, lease, renderFailure(error));
     return true;
   }
 
@@ -1054,8 +1061,8 @@ export class AppMenuRegistry {
       }
       try {
         this.#removeDelivery(entry, lease, state, "remove");
-      } catch (error) {
-        errors.push(asError(error));
+      } catch {
+        errors.push(new Error("app-menu adapter removal failed"));
       }
       if (errors.length && !state.failure) {
         try {
@@ -1066,8 +1073,8 @@ export class AppMenuRegistry {
             entry.connection.id,
             errors[0],
           );
-        } catch (error) {
-          errors.push(asError(error));
+        } catch {
+          errors.push(new Error("app-menu failure callback failed"));
         }
       } else if (
         current && !this.#connections.has(entry.window) &&
