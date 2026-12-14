@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // FH-R09 / UV-18, UV-25. Linux test assembly, one fresh normal profile, no Vite.
-// deno run -A tools/src/feature_host_process_limit_acceptance.ts [--ipc-rounds=128] [--concurrent-registrations]
+// deno run -A tools/src/feature_host_process_limit_acceptance.ts [--ipc-rounds=128] [--concurrent-registrations] [--late-replies]
+// --late-replies separately holds real Start and Attach replies until the
+// owning generation has expired and its replacement is running (UV-04/07).
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
 import { settleWithin } from "./async_utils.ts";
@@ -26,6 +28,68 @@ export function ipcRounds(args: readonly string[]) {
     "Expected one --ipc-rounds=N, with an integer from 1 through 128",
   );
   return rounds;
+}
+
+export function processLimitPlan(args: readonly string[]) {
+  const late = args.at(-1) === "--late-replies";
+  const load = late ? args.slice(0, -1) : args;
+  const concurrent = load.at(-1) === "--concurrent-registrations";
+  const rounds = ipcRounds(concurrent ? load.slice(0, -1) : load);
+  return { rounds, concurrent, late };
+}
+
+export function assertLateReplies(
+  samples: readonly Record<string, unknown>[],
+  parent: number,
+) {
+  assertEquals(samples.length, 2);
+  const pids = new Set([parent]), ids = new Set<number>();
+  function distinct(set: Set<number>, value: unknown) {
+    assert(
+      typeof value === "number" && Number.isSafeInteger(value) && value > 0 &&
+        !set.has(value),
+    );
+    set.add(value);
+  }
+  for (const [index, sample] of samples.entries()) {
+    const {
+      pid,
+      childID,
+      successorPid,
+      successorChildID,
+      capturedMs,
+      expiredMs,
+      deliveredMs,
+    } = sample;
+    distinct(pids, pid);
+    distinct(pids, successorPid);
+    distinct(ids, childID);
+    distinct(ids, successorChildID);
+    assert(
+      typeof capturedMs === "number" && capturedMs >= 0 && capturedMs < 2000 &&
+        typeof expiredMs === "number" && Number.isFinite(expiredMs) &&
+        expiredMs >= 2000 && capturedMs < expiredMs &&
+        typeof deliveredMs === "number" && Number.isFinite(deliveredMs) &&
+        deliveredMs >= 2000 && deliveredMs > expiredMs,
+    );
+    assertEquals(sample, {
+      op: index ? "Attach" : "Start",
+      pid,
+      childID,
+      successorPid,
+      successorChildID,
+      capturedMs,
+      expiredMs,
+      deliveredMs,
+      registrations: index,
+      deliveries: 1,
+      deadline: true,
+      actorRejected: true,
+      stale: true,
+      successorHealthy: true,
+      remaining: 0,
+    });
+  }
 }
 
 // Serialized into the parent script below. Each lane issues its next query
@@ -294,7 +358,7 @@ export function burstFindbarRegistration(
 }
 
 const exercise = String.raw`
-const {pid, profile, nonce, buildID2, rounds, concurrent} = arguments[0];
+const {pid, profile, nonce, buildID2, rounds, concurrent, late} = arguments[0];
 const quotaDetails = ${quotaDetails.toString()};
 const dispatchFindbarReply = ${dispatchFindbarReply.toString()};
 const burstFindbarRegistration = ${burstFindbarRegistration.toString()};
@@ -303,6 +367,7 @@ const withAttachmentPressure = ${withAttachmentPressure.toString()};
 const limits = ${JSON.stringify(smokeLimits)};
 const finish = arguments[arguments.length - 1];
 const checks = [], children = [], samples = [], failures = [], pressure = [];
+const lateReplies = late ? [] : undefined;
 const limit = 12; // Trial limit for this adapter, not a release budget.
 const burst = concurrent ? {
   source:"One real Start registration per child. Synthetic broker calls injected in the parent.",
@@ -353,7 +418,7 @@ async function until(test, label) {
   };
   check(idle(),"no automatic Feature hosts");
   const {WindowPolicyProcess} = load("WindowPolicyProcess");
-  const {M0ModuleHost,activeM0DeadlineTimersForTests} = load("M0ModuleHost");
+  const {M0ModuleHost,activeM0DeadlineTimersForTests,isLifecycleDeadline} = load("M0ModuleHost");
   const find = load("FindbarPlacement").FINDBAR_PLACEMENT_DEFINITION;
   const back = load("BackButtonVisibility").BACK_BUTTON_VISIBILITY_DEFINITION;
   const owned = new Set(), active = new Map(), created = new Set();
@@ -934,13 +999,126 @@ async function until(test, label) {
         !activeM0DeadlineTimersForTests() && recoveryAvailable(),"concurrent starts return to Core baseline");
     }
   }
+  // Use separate generations after all capacity samples. Only delivery of
+  // a verified native reply is held. Health and Stop continue over IPC.
+  async function checkLateReply(actorProto, op) {
+    const sample={op,deliveries:0};
+    lateReplies.push(sample);
+    const {version,digest}=find.fixtures.v1;
+    const windowId="deadline-window";
+    const registration=JSON.stringify({type:"findbar-placement.register",placement:"top"});
+    function create() {
+      const id=++generation;
+      const policy=new WindowPolicyProcess(find.featureId,version,digest,()=>failures.push(id));
+      const unit={id,policy,registrations:0};
+      unit.host=new M0ModuleHost(nonce,id,digest,"",(epoch,owner,json,window)=>{
+        unit.registrations++;
+        if(epoch!==nonce || owner!==id || json!==registration || window!==null) {
+          throw new Error("unexpected deadline registration");
+        }
+        return "{}";
+      },now);
+      return unit;
+    }
+    const old=create(), next=create();
+    const captured=Promise.withResolvers(), release=Promise.withResolvers();
+    const descriptor=Object.getOwnPropertyDescriptor(actorProto,"sendQuery");
+    const send=actorProto.sendQuery;
+    const method=op==="Start"?"activate":"attachWindow";
+    const invoke=old.policy[method].bind(old.policy);
+    let started, actor, child, rejected, lateSend;
+    old.policy[method]=(context,request)=>{
+      lateSend=request;
+      const pending=invoke(context,request);
+      rejected=pending.then(()=>false,()=>true);
+      return pending;
+    };
+    const context=JSON.stringify({epoch:nonce,generation:old.id,...(op==="Attach" && {windowId})});
+    function hold(name,...args) {
+      const result=send.call(this,name,...args);
+      if(name!==op || this.name!=="NRWindowPolicyProcess" ||
+        (name==="Start"?args[0].context:args[0])!==context) return result;
+      return result.then(async reply=>{
+        if(actor) throw new Error("duplicate lifecycle reply");
+        actor=this;
+        child=this.manager;
+        sample.capturedMs=now()-started;
+        sample.pid=child.osPid;
+        sample.childID=child.childID;
+        check(child.canSend && /^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/.test(child.remoteType) &&
+          (op==="Attach" ? reply===true :
+            reply.pid===sample.pid && reply.remoteType===child.remoteType && reply.health===version &&
+            reply.digest===digest && reply.request===registration),op+" real reply before delivery");
+        captured.resolve();
+        await release.promise;
+        sample.deliveredMs=now()-started;
+        sample.deliveries++;
+        return reply;
+      });
+    }
+    async function stop(unit) {
+      const report=await unit.host.stop("deadline trial");
+      check(!report.timedOut && !report.errors.length && !report.pendingTasks && !report.pendingResources &&
+        !unit.host.scopeDiagnosticsForTests.childScopes && !unit.host.lifecycleForTests,
+        op+" retired generation "+unit.id);
+      await until(async()=>!processes().length && !(await rows()).length,"deadline child exit");
+    }
+    try {
+      Object.defineProperty(actorProto,"sendQuery",{configurable:true,writable:true,value:hold});
+      if(op==="Attach") await old.host.start([],old.policy);
+      started=now();
+      const pending=op==="Start" ? old.host.start([],old.policy) : old.host.attachWindow(windowId);
+      const outcome=pending.then(()=>false,error=>isLifecycleDeadline(error));
+      check(await Promise.race([captured.promise.then(()=>true),outcome.then(()=>false)]),
+        op+" captured before Core settled");
+      const info=await rows();
+      check(info.length===1 && info[0].pid===sample.pid && info[0].childID===sample.childID &&
+        !info[0].windows.length && activeM0DeadlineTimersForTests()===1 &&
+        await actor.sendQuery("Health")===version,op+" live dedicated child while reply held");
+      exerciseCore();
+      sample.deadline=await outcome;
+      sample.expiredMs=now()-started;
+      // In particular, Attach has failed but its window is still live.
+      // The expired callback must already be fenced before host.stop().
+      let refused=false;
+      try { lateSend(registration); } catch { refused=true; }
+      check(sample.deadline && !sample.deliveries && refused && old.registrations===Number(op==="Attach"),
+        op+" Core deadline rejects a retained request before release");
+      await stop(old);
+      sample.actorRejected=false;
+      try { await actor.sendQuery("Health"); } catch { sample.actorRejected=true; }
+      await next.host.start([windowId],next.policy);
+      const proc=processes()[0];
+      sample.successorPid=proc.osPid;
+      sample.successorChildID=proc.childID;
+      check(!child.canSend && sample.actorRejected && next.registrations===1 &&
+        next.host.scopeDiagnosticsForTests.childScopes===1,op+" replacement before release");
+      release.resolve();
+      sample.stale=await rejected;
+      sample.registrations=old.registrations;
+      sample.successorHealthy=processes().length===1 && next.registrations===1 &&
+        next.host.scopeDiagnosticsForTests.childScopes===1 && next.host.health===version &&
+        await proc.getExistingActor("NRWindowPolicyProcess").sendQuery("Health")===version;
+      check(sample.stale && sample.deliveries===1 && sample.registrations===Number(op==="Attach") &&
+        sample.successorHealthy,op+" late reply rejected without disturbing new generation");
+      await stop(next);
+      sample.remaining=activeM0DeadlineTimersForTests();
+      check(!sample.remaining && !failures.length && recoveryAvailable(),op+" Core baseline restored");
+    } finally {
+      release.resolve();
+      if(descriptor) Object.defineProperty(actorProto,"sendQuery",descriptor);
+      else delete actorProto.sendQuery;
+      await Promise.allSettled([old.host.stop("cleanup"),next.host.stop("cleanup")]);
+    }
+  }
+  let actorProto;
   Services.obs.addObserver(observe,"ipc:content-created");
   Services.obs.addObserver(observe,"process-type-set");
   try {
     await inspect("baseline",0);
     for (let i=0;i<limit;i++) await start(find);
     await inspect("full",limit);
-    const actorProto=concurrent?
+    actorProto=concurrent || late?
       Object.getPrototypeOf(active.keys().next().value.getExistingActor("NRWindowPolicyProcess")):null;
     if (ipc) await compareHealth();
     await refuse(back,"thirteenth across policies");
@@ -1026,13 +1204,15 @@ async function until(test, label) {
     Services.obs.removeObserver(observe,"process-type-set");
     await Promise.allSettled(Array.from(owned,adapter=>adapter.deactivate()));
   }
-})().then(()=>finish({nonce,checks,children,samples,failures,pressure,...(ipc && {ipc}),...(burst && {burst})}),
-          error=>finish({nonce,checks,children,samples,failures,pressure,...(ipc && {ipc}),...(burst && {burst}),error:String(error)}));
+  if (late) {
+    for (const op of ["Start","Attach"]) await checkLateReply(actorProto,op);
+  }
+})().then(()=>finish({nonce,checks,children,samples,failures,pressure,...(ipc && {ipc}),...(burst && {burst}),...(late && {lateReplies})}),
+          error=>finish({nonce,checks,children,samples,failures,pressure,...(ipc && {ipc}),...(burst && {burst}),...(late && {lateReplies}),error:String(error)}));
 `;
 
 async function run() {
-  const concurrent = Deno.args.at(-1) === "--concurrent-registrations";
-  const rounds = ipcRounds(concurrent ? Deno.args.slice(0, -1) : Deno.args);
+  const { rounds, concurrent, late } = processLimitPlan(Deno.args);
   assertProcessRecoveryPlatform(Deno.build.os);
   const nonce = crypto.randomUUID();
   const dir = join(PROJECT_ROOT, "_dist", "feature-process-limit-" + nonce);
@@ -1083,7 +1263,7 @@ ${
         "WebDriver:ExecuteAsyncScript",
         {
           script: exercise,
-          args: [{ pid, profile, nonce, buildID2, rounds, concurrent }],
+          args: [{ pid, profile, nonce, buildID2, rounds, concurrent, late }],
         },
         75000,
       );
@@ -1098,6 +1278,8 @@ ${
       assert(!value.error, value.error);
       assertEquals(value.children.length, 13);
       assertEquals(value.failures, []);
+      if (late) assertLateReplies(value.lateReplies, pid);
+      else assertEquals(value.lateReplies, undefined);
       assertEquals(
         value.samples.map((sample: { live: number }) => sample.live),
         [0, 12, 12, 11, 12, 0],

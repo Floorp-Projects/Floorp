@@ -118,6 +118,91 @@ Deno.test("UV-18/25 Health load is opt-in and bounded before launch", () => {
   );
 });
 
+Deno.test("UV-04/07 held process replies require explicit opt-in after the existing load flags", () => {
+  for (
+    const args of [[], ["--ipc-rounds=2"], ["--concurrent-registrations"], [
+      "--ipc-rounds=2",
+      "--concurrent-registrations",
+    ]]
+  ) {
+    const previous = {
+      rounds: args.includes("--ipc-rounds=2") ? 2 : 0,
+      concurrent: args.includes("--concurrent-registrations"),
+    };
+    assertEquals(qa.processLimitPlan(args), { ...previous, late: false });
+    assertEquals(qa.processLimitPlan([...args, "--late-replies"]), {
+      ...previous,
+      late: true,
+    });
+  }
+  for (
+    const invalid of [
+      "--late-replies",
+      "--ipc-rounds=1",
+      "--concurrent-registrations",
+    ]
+  ) {
+    assertThrows(() => qa.processLimitPlan(["--late-replies", invalid]));
+  }
+});
+
+Deno.test("UV-04/07 require both real replies, each expired before delivery into a retired generation", () => {
+  const samples = ["Start", "Attach"].map((op, i) => ({
+    op,
+    pid: 10 + i,
+    childID: 20 + i,
+    successorPid: 30 + i,
+    successorChildID: 40 + i,
+    capturedMs: 100,
+    expiredMs: 2001,
+    deliveredMs: 2050,
+    registrations: i,
+    deliveries: 1,
+    deadline: true,
+    actorRejected: true,
+    stale: true,
+    successorHealthy: true,
+    remaining: 0,
+  }));
+  qa.assertLateReplies(samples, 1);
+  assertThrows(() =>
+    qa.assertLateReplies([{ ...samples[0], expiredMs: 1999 }, samples[1]], 1)
+  );
+  for (
+    const bad of [samples.slice(0, 1), [...samples].reverse(), [
+      ...samples,
+      samples[0],
+    ]]
+  ) {
+    assertThrows(() => qa.assertLateReplies(bad, 1));
+  }
+  for (
+    const [key, wrong] of Object.entries({
+      pid: 1,
+      childID: 40,
+      successorPid: 11,
+      successorChildID: 0,
+      capturedMs: 2001,
+      expiredMs: Number.NaN,
+      deliveredMs: 1999,
+      registrations: 1,
+      deliveries: 2,
+      deadline: false,
+      actorRejected: false,
+      stale: false,
+      successorHealthy: false,
+      remaining: 1,
+    })
+  ) {
+    assertThrows(() =>
+      qa.assertLateReplies([{ ...samples[0], [key]: wrong }, samples[1]], 1)
+    );
+  }
+  assertThrows(() =>
+    qa.assertLateReplies([samples[0], { ...samples[1], registrations: 2 }], 1)
+  );
+});
+
 Deno.test("UV-18/25 QA load sends once per child at a time and samples Core with replies outstanding", async () => {
   for (const width of [1, 12]) {
     const active = new Set<number>();
