@@ -15,6 +15,16 @@ export class DownloadBarManager {
       "noraneko.downloadbar.enable",
       this.observerDownloadbarPref,
     );
+    globalThis.addEventListener(
+      "unload",
+      () => {
+        Services.prefs.removeObserver(
+          "noraneko.downloadbar.enable",
+          this.observerDownloadbarPref,
+        );
+      },
+      { once: true },
+    );
     if (!globalThis.gFloorp) {
       globalThis.gFloorp = {};
     }
