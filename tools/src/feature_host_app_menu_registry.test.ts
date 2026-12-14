@@ -808,6 +808,124 @@ Deno.test("HUB publication does not transfer a staged document's readiness to it
   registry.revoke(lease);
 });
 
+Deno.test("a retired document's queued HUB timeout cannot quarantine its readmitted peer", async () => {
+  let now = 0;
+  using t = await fixture(() => now);
+  const { registry, win, adapter } = t;
+  const failures: string[] = [];
+  let ready = true;
+  const old = registry.registerAdapter(win, {
+    ...adapter,
+    render: () => ready ? "rendered" : null,
+  });
+  const lease = await t.publish(
+    1,
+    (_owner, _id, _error, kind) => failures.push(kind),
+  );
+  ready = false;
+  old.notifyReady();
+  assertEquals(registry.diagnosticsForTests.pendingAcknowledgements, 1);
+  now = 2000;
+  old.notifyReady();
+  assertEquals(registry.diagnosticsForTests.pendingAcknowledgements, 0);
+  assertEquals(old.invoke(lease.owner), false);
+  // Replace the document and acknowledge its new admission before the
+  // previous timeout reaches the generation failure handler.
+  win.document = { ...win.document };
+  const current = registry.registerAdapter(win, adapter);
+  await registry.admitWindow(lease, win, new AbortController().signal);
+  await Promise.resolve();
+  assertEquals(failures, []);
+  assert(current.invoke(lease.owner));
+  assertEquals(t.opened, ["about:hub"]);
+  registry.closeWindow(lease, win);
+  assertEquals(registry.revoke(lease), []);
+});
+
+for (const failedCleanup of [false, true]) {
+  Deno.test(
+    "an unreadable menu document leaves only proven generation failures: " +
+      failedCleanup,
+    async () => {
+      let now = 0;
+      using t = await fixture(() => now);
+      const { registry, win, adapter } = t;
+      const failures: string[] = [];
+      let ready = true;
+      const old = registry.registerAdapter(win, {
+        ...adapter,
+        render: () => ready ? "rendered" : null,
+      });
+      const lease = await t.publish(
+        1,
+        (_owner, _id, error) => failures.push(error.message),
+      );
+      ready = false;
+      old.notifyReady();
+      if (failedCleanup) {
+        win.removeEventListener = () => {
+          throw new Error("no listener");
+        };
+      }
+      now = 2000;
+      old.notifyReady();
+      const document = win.document;
+      Object.defineProperty(win, "document", {
+        configurable: true,
+        get() {
+          throw new Error("discarded docshell");
+        },
+      });
+      try {
+        await Promise.resolve();
+        assertEquals(
+          failures,
+          failedCleanup ? ["app-menu readiness cleanup failed"] : [],
+        );
+      } finally {
+        Object.defineProperty(win, "document", { value: document });
+        registry.closeWindow(lease, win);
+        assertEquals(registry.revoke(lease).length, failedCleanup ? 1 : 0);
+      }
+    },
+  );
+}
+
+Deno.test("a new HUB connection installed during old waiter cleanup is not overwritten", async () => {
+  using t = await fixture();
+  const { registry, win, adapter } = t;
+  let ready = true;
+  const old = registry.registerAdapter(win, {
+    ...adapter,
+    render: () => ready ? "rendered" : null,
+  });
+  const lease = await t.publish();
+  ready = false;
+  old.notifyReady();
+  assertEquals(registry.diagnosticsForTests.pendingAcknowledgements, 1);
+  win.document = { ...win.document };
+  let nested: { invoke(owner: unknown): boolean } | undefined;
+  const remove = win.removeEventListener.bind(win);
+  win.removeEventListener = (...args) => {
+    remove(...args);
+    win.removeEventListener = remove;
+    nested = registry.registerAdapter(win, adapter);
+  };
+  assertThrows(
+    () => registry.registerAdapter(win, adapter),
+    Error,
+    "replaced during cleanup",
+  );
+  assert(nested);
+  assertEquals(registry.diagnosticsForTests.connections, 1);
+  assertEquals(registry.diagnosticsForTests.pendingAcknowledgements, 0);
+  await registry.admitWindow(lease, win, new AbortController().signal);
+  assert(nested.invoke(lease.owner));
+  assertEquals(old.invoke(lease.owner), false);
+  registry.closeWindow(lease, win);
+  assertEquals(registry.revoke(lease), []);
+});
+
 Deno.test("a menu replaced while rendering cannot receive a stale fallback callback", async () => {
   using t = await fixture();
   const { registry, win, adapter } = t;

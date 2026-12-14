@@ -493,8 +493,10 @@ export class AppMenuRegistry {
       throw new Error("ineligible app-menu adapter window");
     }
     const document = window.document;
-    this.#forgetReplacedDocuments(window, document);
     const previous = this.#connections.get(window);
+    // Removing the old readiness listeners can itself register an adapter.
+    // Dispose only the connection we saw before invoking any cleanup.
+    this.#forgetReplacedDocuments(window, document);
     if (previous) previous.connection.dispose();
     // remove() can synchronously install a replacement. Never overwrite its
     // connection or hand that connection to a different adapter.
@@ -937,6 +939,7 @@ export class AppMenuRegistry {
       state.expired.has(window) ||
       this.#windowWaiter(state, lease, window, "published")
     ) return;
+    const document = state.windows.get(window);
     const promise = this.#waitForWindow(
       lease,
       window,
@@ -945,15 +948,24 @@ export class AppMenuRegistry {
       DEFAULT_READY_TIMEOUT_MS,
       false,
     );
-    // A partial listener installation can already have removed the waiter.
-    // Its rejection still belongs to this lease.
+    // The rejection runs in a microtask. The same WindowProxy may already
+    // have been admitted with a new document. An unproven listener cleanup
+    // still applies to the whole generation, even across replacement.
     void promise.catch((error: unknown) => {
+      if (!state.waitCleanupFailed) {
+        try {
+          if (
+            window.closed || window.document !== document ||
+            state.windows.get(window) !== document
+          ) return;
+        } catch {
+          // The old window may already be a dead wrapper.
+          return;
+        }
+      }
       if (
-        state.revoked ||
-        this.#leases.get(lease) !== state ||
-        this.#active !== lease ||
-        (!state.waitCleanupFailed &&
-          (window.closed || !state.windows.has(window)))
+        state.revoked || this.#leases.get(lease) !== state ||
+        this.#active !== lease
       ) return;
       this.#recordFailure(
         state,
