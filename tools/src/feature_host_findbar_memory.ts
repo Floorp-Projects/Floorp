@@ -5,6 +5,8 @@
 // --dialogs opens the local packaged sidebar form in each additional window.
 // --fresh-driver starts a new WebDriver session before the post-run samples.
 // --combined adds a replacement with two live windows at every step.
+// --fresh-driver with --reclaim also requires closed window and host weak
+// references to clear after a separate, explicit GC/CC/GC turn.
 // --natural-idle never requests GC, cycle collection or memory minimization.
 // Each workload gets a separate browser and fresh synthetic profile.
 import { assert, assertEquals } from "@std/assert";
@@ -466,7 +468,7 @@ async function until(test, label) {
 // Measure elapsed time from this second command, once the workload has
 // returned. Only the explicit reclamation run applies pressure.
 export const memoryReclaim = String.raw`
-const {pid, profile, buildID2, finalParentMemoryBytes, observeIdle, naturalIdle, mode, steps, nonce} = arguments[0];
+const {pid, profile, buildID2, finalParentMemoryBytes, observeIdle, naturalIdle, freshDriver, mode, steps, nonce} = arguments[0];
 const finish = arguments[arguments.length-1];
 const samples = [];
 function check(ok, label) {
@@ -559,6 +561,19 @@ function check(ok, label) {
   if (!naturalIdle) {
     await new Promise(resolve=>manager.minimizeMemoryUsage({run:()=>resolve()}));
     await sample("minimized");
+    if (freshDriver) {
+      // The last deref() can itself keep a target alive for this job.
+      // Preserve the immediate reading before a separate GC/CC turn.
+      await idle();
+      Cu.forceGC();
+      Cu.forceCC();
+      Cu.forceGC();
+      await idle();
+      await sample("confirmed");
+      const final=samples.at(-1);
+      check(final.reachableClosedWindows===0 && final.reachableLifecycles===0,
+        "closed windows and retired hosts released after fresh driver and explicit collection");
+    }
   }
 })().then(()=>finish({samples}),error=>finish({samples,error:String(error)}));
 `;
@@ -679,6 +694,7 @@ user_pref("browser.tabs.warnOnClose",false);
                 nonce,
                 observeIdle,
                 naturalIdle: plan.naturalIdle === true,
+                freshDriver: plan.freshDriver === true,
                 finalParentMemoryBytes: value.samples.at(-1).parentMemoryBytes,
               }],
             },
@@ -693,6 +709,7 @@ user_pref("browser.tabs.warnOnClose",false);
               "idle",
               ...targets.map((ms) => "idle-" + ms / 1000 + "s"),
               ...(plan.naturalIdle ? [] : ["minimized"]),
+              ...(plan.freshDriver && !plan.naturalIdle ? ["confirmed"] : []),
             ],
           );
           if (observeIdle) {

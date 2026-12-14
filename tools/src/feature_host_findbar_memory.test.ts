@@ -157,6 +157,7 @@ function postReturn(
     idleError?: boolean;
     observe?: ReturnType<typeof findbarMemoryPlan>[number]["mode"];
     naturalIdle?: boolean;
+    freshDriver?: boolean;
     fault?:
       | "clock"
       | "window"
@@ -165,6 +166,8 @@ function postReturn(
       | "child"
       | "missing"
       | "incomplete"
+      | "retainedWindow"
+      | "retainedOwner"
       | "swapped";
   } = {},
 ) {
@@ -172,12 +175,18 @@ function postReturn(
   const readings = options.observe
     ? [300, 320, 311, 290, 245, 230]
     : [300, 320, 230];
+  if (options.freshDriver) readings.push(212);
   let now = 0;
   const win = { SessionStore: { getClosedWindowCount: () => 2 } };
   const key = Symbol.for("floorp-memory-qa-test");
   const mode = options.observe ?? "updates";
-  const ref = (i: number) => ({
-    deref: () => now < 60000 || i < 2 ? {} : undefined,
+  const ref = (i: number, owner = false) => ({
+    deref: () =>
+      (i === 0 &&
+          options.fault === (owner ? "retainedOwner" : "retainedWindow")) ||
+        (!order.includes("cc") && (now < 60000 || (!owner && i < 2)))
+        ? {}
+        : undefined,
   });
   const windows = Array.from(
     { length: mode === "updates" ? 0 : 20 },
@@ -185,7 +194,7 @@ function postReturn(
   );
   const generations = Array.from({
     length: mode === "unhosted" ? 0 : mode === "windows" ? 1 : 21,
-  }, () => ref(3));
+  }, (_, i) => ref(i, true));
   if (options.fault === "incomplete") windows.pop();
   if (options.fault !== "missing") {
     Object.defineProperty(win, key, {
@@ -243,6 +252,7 @@ function postReturn(
       finalParentMemoryBytes: 250,
       observeIdle: !!options.observe,
       naturalIdle: options.naturalIdle,
+      freshDriver: options.freshDriver,
       mode,
       nonce: "test",
       steps: 20,
@@ -262,7 +272,12 @@ function postReturn(
       },
     }, {
       interfaces: {},
-      utils: { isESModuleLoaded: () => true, isDeadWrapper: () => false },
+      utils: {
+        isESModuleLoaded: () => true,
+        isDeadWrapper: () => false,
+        forceGC: () => order.push("gc"),
+        forceCC: () => order.push("cc"),
+      },
       classes: {
         "@mozilla.org/memory-reporter-manager;1": { getService: () => manager },
       },
@@ -629,5 +644,72 @@ Deno.test("UV-25 real dialog churn is recorded for every closed window and never
     assertThrows(() =>
       memoryComparison(plan, rows.with(1, { ...rows[1], ...change }))
     );
+  }
+});
+
+Deno.test("UV-25 fresh driver checks actual weak targets after the final diagnostic GC and CC", async () => {
+  for (
+    const observe of [
+      undefined,
+      "updates",
+      "windows",
+      "combined",
+      "unhosted",
+    ] as const
+  ) {
+    const { result, order, handedOff } = postReturn({
+      observe,
+      freshDriver: true,
+    });
+    const { samples, error } = await result;
+    assertEquals(error, undefined);
+    assertEquals(handedOff(), false);
+    assertEquals(order.slice(-8), [
+      "minimized",
+      "sample",
+      "idle",
+      "gc",
+      "cc",
+      "gc",
+      "idle",
+      "sample",
+    ]);
+    assertEquals(samples.at(-2)?.phase, "minimized");
+    assertEquals(samples.at(-1)?.phase, "confirmed");
+    assertEquals(samples.at(-1)?.reachableClosedWindows, 0);
+    assertEquals(samples.at(-1)?.reachableLifecycles, 0);
+    if (observe === "combined") {
+      assertEquals(samples.at(-2)?.reachableClosedWindows, 2);
+    }
+  }
+  for (const fault of ["retainedWindow", "retainedOwner"] as const) {
+    const { result } = postReturn({
+      observe: "combined",
+      freshDriver: true,
+      fault,
+    });
+    const { samples, error } = await result;
+    assert(error, fault);
+    assertEquals(samples.at(-1)?.phase, "confirmed");
+    assertEquals(
+      samples.at(-1)?.reachableClosedWindows,
+      fault === "retainedWindow" ? 1 : 0,
+    );
+    assertEquals(
+      samples.at(-1)?.reachableLifecycles,
+      fault === "retainedOwner" ? 1 : 0,
+    );
+  }
+  const { result, order } = postReturn({
+    observe: "windows",
+    naturalIdle: true,
+    freshDriver: true,
+  });
+  const { samples, error } = await result;
+  assertEquals(error, undefined);
+  assertEquals(samples.at(-1)?.phase, "idle-120s");
+  assertEquals(samples.at(-1)?.reachableClosedWindows, 2);
+  for (const pressure of ["gc", "cc", "minimized"]) {
+    assert(!order.includes(pressure));
   }
 });
