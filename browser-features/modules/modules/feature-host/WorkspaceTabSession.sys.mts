@@ -60,7 +60,7 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
     }
   }
   function changed() {
-    if (!allowed()) stop();
+    if (signal.aborted || !allowed()) stop();
   }
   function hasAccess() {
     if (!controller.signal.aborted) changed();
@@ -72,6 +72,8 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
   try {
     detach.push(() => signal.removeEventListener("abort", stop));
     signal.addEventListener("abort", stop, { once: true });
+    // An abort before addEventListener completes will not be replayed.
+    if (signal.aborted) throw new Error("RETIRED");
     for (const pref of [MODE, TRIAL, ENABLED]) {
       if (controller.signal.aborted) throw new Error("RETIRED");
       detach.push(() => Services.prefs.removeObserver(pref, changed));
@@ -94,6 +96,7 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
     }, {
       // Cleanup still needs to reveal owned tabs after permission is lost.
       eligible: () => isEligibleFeatureWindow(win),
+      authorized: hasAccess,
       now: () => clock.now(),
       uuid,
       lookup,

@@ -237,6 +237,33 @@ const exercise = `
     };
     const memberKey = "floorpWorkspaceId";
     const previousMember = source.getAttribute(memberKey);
+    // Abort between the adapter's initial check and actual listener
+    // registration. Adding a listener does not replay an earlier abort.
+    const early = new a.AbortController();
+    const signal = early.signal;
+    const addListener = signal.addEventListener;
+    const originalAdd = Object.getOwnPropertyDescriptor(signal,"addEventListener");
+    let delivered = false, earlyOwner, admissionError;
+    Object.defineProperty(signal,"addEventListener",{configurable:true,value(type,...args){
+      if(type==="abort" && !delivered) {
+        delivered = true;
+        early.abort();
+      }
+      return addListener.call(this,type,...args);
+    }});
+    try {
+      earlyOwner = await admitWorkspaceTabs(a,signal);
+    } catch(error) {
+      admissionError = error.message;
+    } finally {
+      if (originalAdd) Object.defineProperty(signal,"addEventListener",originalAdd);
+      else delete signal.addEventListener;
+      earlyOwner?.close();
+    }
+    check(delivered && signal.aborted && !earlyOwner && admissionError==="RETIRED" &&
+      raw(source)===sourceID && !source.hidden && source.getAttribute(memberKey)===previousMember,
+      "registration cannot miss a parent abort or publish the cancelled Workspaces owner");
+
     const workspaces = await admitWorkspaceTabs(a,controller.signal);
     try {
       source.setAttribute(memberKey,nonce);

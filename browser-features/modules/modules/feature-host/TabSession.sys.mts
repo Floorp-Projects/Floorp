@@ -205,6 +205,9 @@ type Tab = XULElement & {
 };
 interface Admission {
   eligible(): boolean;
+  // Recheck the live grant after native reads. Revocation must not prevent
+  // Core from withdrawing its own effects from an eligible document.
+  authorized?(): boolean;
   uuid(): string;
   now(): number;
   signal: AbortSignal;
@@ -373,7 +376,9 @@ export async function openTabSession(
   function remaining() {
     const elapsed = admission.now() - started;
     if (
-      retired || signal.aborted || !(elapsed >= 0 && elapsed < budget)
+      !(elapsed >= 0 && elapsed < budget) ||
+      (admission.authorized && !admission.authorized()) ||
+      retired || signal.aborted
     ) throw new Error("RETIRED");
     return Math.ceil(budget - elapsed);
   }
@@ -616,6 +621,7 @@ export async function openTabSession(
       return !retired && eligible() && win.gBrowser === browser &&
         win.SessionStore === source.store &&
         browser.tabContainer === container &&
+        (!admission.authorized || admission.authorized()) &&
         !retired && !signal.aborted;
     } catch {
       return false;
@@ -1107,7 +1113,11 @@ export async function openTabSession(
       current.milestones.some((p, i) => p !== source.milestones[i]) ||
       !browser.selectedTab ||
       !browser.tabs.includes(browser.selectedTab) || !live() || !restoreReady()
-    ) throw new Error("NOT_READY");
+    ) {
+      // A live grant check can synchronously retire this admission.
+      // Retrying a readiness wait cannot restore its authority.
+      throw new Error(retired || signal.aborted ? "RETIRED" : "NOT_READY");
+    }
     remaining();
     claim = registry.claim(
       owner,

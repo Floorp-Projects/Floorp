@@ -2610,6 +2610,81 @@ Deno.test("Workspaces rechecks mode before returning a session and processing ea
   }
 });
 
+Deno.test("Workspaces cannot miss parent cancellation while registering its first listener", async () => {
+  const t = await workspaceFixture();
+  t.complete();
+  const signal: EventTarget = t.controller.signal;
+  const add = signal.addEventListener.bind(signal);
+  signal.addEventListener = (name, fn, options) => {
+    if (name === "abort") t.controller.abort();
+    add(name, fn, options);
+  };
+  await assertRejects(t.admit, Error, "RETIRED");
+  t.assertDetached();
+});
+
+for (const action of ["observe", "apply", "move", "assign"]) {
+  Deno.test(
+    "Workspaces loses permission during a native ownership read in " + action,
+    async () => {
+      const t = await workspaceFixture();
+      t.complete();
+      const old = await t.admit();
+      const target = t.tabs[1];
+      if (action === "assign") Reflect.set(target, "membership", null);
+      const member = target.membership;
+      const before = old.observe();
+      const ref = before.tabs[1].ref;
+      const next = crypto.randomUUID();
+      const ss = t.win.SessionStore;
+      const read = ss.getCustomTabValue;
+      let fired = false, hides = 0;
+      const count = () => hides++;
+      t.events.addEventListener("TabHide", count);
+      ss.getCustomTabValue = (tab) => {
+        if (!fired && tab === target) {
+          fired = true;
+          t.setMode("production", false);
+        }
+        return read(tab);
+      };
+      const send = () => {
+        switch (action) {
+          case "observe":
+            return old.observe();
+          case "apply":
+            return old.apply(before.cursor, [ref]);
+          case "move":
+            return old.moveMember(before.cursor, 1, ref, next);
+          case "assign":
+            return old.assignMissingMember(before.cursor, 1, ref, next);
+        }
+      };
+      assertThrows(send, Error, "RETIRED");
+      assert(fired && !target.hidden);
+      assertEquals(target.membership, member);
+      assertEquals(hides, 0);
+      t.events.removeEventListener("TabHide", count);
+      t.assertDetached();
+      t.setMode("test");
+      assert(!old.current);
+      const fresh = await t.admit();
+      const view = fresh.observe();
+      if (action === "assign") {
+        assert(
+          fresh.assignMissingMember(view.cursor, 1, view.tabs[1].ref, next),
+        );
+      } else {
+        fresh.apply(view.cursor, [view.tabs[1].ref]);
+        assert(target.hidden);
+      }
+      fresh.close();
+      assert(!target.hidden);
+      t.assertDetached();
+    },
+  );
+}
+
 Deno.test("Workspaces current retires even when mode loss was not notified", async () => {
   const t = await workspaceFixture();
   t.complete();
