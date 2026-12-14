@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { SplitViewOverrides } from "./owned-overrides.js";
 import type { SplitViewWrapper } from "../data/types.js";
 import { getGBrowser } from "../data/types.js";
 import { reorderSplitTabsForDesiredOrder } from "../utils/reorder-panes.js";
@@ -26,41 +27,43 @@ export function patchSplitViewWrapper(
     return null;
   }
 
-  const wrapperProto = WrapperClass.prototype as SplitViewWrapper &
-    Record<string, unknown>;
+  const wrapperProto = WrapperClass.prototype as
+    & SplitViewWrapper
+    & Record<string, unknown>;
   const origReverseTabs = wrapperProto.reverseTabs;
 
-  Object.defineProperty(wrapperProto, "reverseTabs", {
-    value: function (this: SplitViewWrapper) {
-      const tabs = this.tabs;
-      logger.debug(`[patch:reverseTabs] tabs.length=${tabs.length}`);
-      if (tabs.length === 2 && origReverseTabs) {
-        origReverseTabs.call(this);
-        return;
-      }
+  const overrides = new SplitViewOverrides();
+  try {
+    overrides.method(
+      wrapperProto,
+      "reverseTabs",
+      function (this: SplitViewWrapper) {
+        if (!overrides.live) return;
+        const tabs = this.tabs;
+        logger.debug(`[patch:reverseTabs] tabs.length=${tabs.length}`);
+        if (tabs.length === 2 && origReverseTabs) {
+          origReverseTabs.call(this);
+          return;
+        }
 
-      const gBrowser = getGBrowser();
-      if (!gBrowser) return;
-      const reversed = [...tabs].reverse();
-      reorderSplitTabsForDesiredOrder(gBrowser, reversed);
-      gBrowser.showSplitViewPanels(reversed);
-    },
-    configurable: true,
-    writable: true,
-  });
-
-  logger.debug("[patch] MozTabSplitViewWrapper.reverseTabs patched");
+        const gBrowser = getGBrowser();
+        if (!gBrowser) return;
+        const reversed = [...tabs].reverse();
+        reorderSplitTabsForDesiredOrder(gBrowser, reversed);
+        gBrowser.showSplitViewPanels(reversed);
+      },
+    );
+    logger.debug("[patch] MozTabSplitViewWrapper.reverseTabs patched");
+  } catch (error) {
+    overrides.release();
+    throw error;
+  }
 
   return {
     unpatch() {
-      Object.defineProperty(wrapperProto, "reverseTabs", {
-        value: origReverseTabs,
-        configurable: true,
-        writable: true,
-      });
-      logger.debug(
-        "[unpatch] MozTabSplitViewWrapper.reverseTabs restored",
-      );
+      if (overrides.release()) {
+        logger.debug("[unpatch] MozTabSplitViewWrapper.reverseTabs restored");
+      }
     },
   };
 }

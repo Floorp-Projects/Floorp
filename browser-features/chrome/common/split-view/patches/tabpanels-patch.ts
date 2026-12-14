@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { SplitViewOverrides } from "./owned-overrides.js";
 import type { SplitViewLayout, SplitViewTab } from "../data/types.js";
 import { getGBrowser } from "../data/types.js";
 import { clearSplitHandles } from "../components/split-view-splitters.js";
@@ -35,6 +36,21 @@ export interface TabpanelsPatchResult {
  * - showSplitViewPanels: filters out tabs with destroyed browsers
  */
 export function patchTabpanels(
+  logger: ConsoleInstance,
+  state: PatchState,
+  onPanelsChanged: (panelIds: string[], layout: SplitViewLayout) => void,
+): TabpanelsPatchResult | null {
+  const overrides = new SplitViewOverrides();
+  try {
+    return installTabpanels(overrides, logger, state, onPanelsChanged);
+  } catch (error) {
+    overrides.release();
+    throw error;
+  }
+}
+
+function installTabpanels(
+  overrides: SplitViewOverrides,
   logger: ConsoleInstance,
   state: PatchState,
   onPanelsChanged: (panelIds: string[], layout: SplitViewLayout) => void,
@@ -80,17 +96,6 @@ export function patchTabpanels(
     return splitTabCount;
   };
 
-  // --- Track originals for unpatch ---
-  let patchedSplitViewPanels = false;
-  let patchedIsSplitViewActive = false;
-  let patchedRemoveTabsFromSplitview = false;
-  const originalShow = Object.getOwnPropertyDescriptor(
-    gBrowser,
-    "showSplitViewPanels",
-  );
-  let installedShow: typeof gBrowser.showSplitViewPanels | undefined;
-  let origShowSplitViewPanels: ((tabs: SplitViewTab[]) => void) | null = null;
-
   // --- Patch splitViewPanels setter ---
   const origPanelsDesc = Object.getOwnPropertyDescriptor(
     proto,
@@ -98,10 +103,9 @@ export function patchTabpanels(
   );
 
   if (origPanelsDesc?.set && origPanelsDesc?.get) {
-    patchedSplitViewPanels = true;
-
-    Object.defineProperty(tabpanels, "splitViewPanels", {
+    overrides.define(tabpanels, "splitViewPanels", {
       set(newPanels: string[]) {
+        if (!overrides.live) return;
         // Always call the original setter to ensure upstream state:
         // - .split-view-panel class on panels
         // - column attributes
@@ -114,6 +118,7 @@ export function patchTabpanels(
           );
         }
 
+        if (!overrides.live) return;
         console.debug("[patch:splitViewPanels.set]", "setter called", {
           panelsLength: newPanels.length,
           panelIds: newPanels,
@@ -127,12 +132,11 @@ export function patchTabpanels(
         // keep attributes aligned with splitViewPanels order.
         if (
           newPanels.length === 4 &&
-          (this as Element).getAttribute("split-view-layout") === "grid-2x2"
+          this.getAttribute("split-view-layout") === "grid-2x2"
         ) {
-          const root = this as HTMLElement;
           for (let i = 0; i < 4; i++) {
             const id = newPanels[i]!;
-            const child = root.querySelector(`#${CSS.escape(id)}`);
+            const child = this.querySelector(`#${CSS.escape(id)}`);
             if (child) {
               child.setAttribute("column", String(i));
             }
@@ -142,14 +146,13 @@ export function patchTabpanels(
         // Also set column attributes for grid-3pane layouts (3 panes).
         // The CSS uses column="0", "1", "2" to place panels in grid cells.
         if (newPanels.length === 3) {
-          const layoutAttr = (this as Element).getAttribute(
+          const layoutAttr = this.getAttribute(
             "split-view-layout",
           );
           if (layoutAttr?.startsWith("grid-3pane-")) {
-            const root = this as HTMLElement;
             for (let i = 0; i < 3; i++) {
               const id = newPanels[i]!;
-              const child = root.querySelector(`#${CSS.escape(id)}`);
+              const child = this.querySelector(`#${CSS.escape(id)}`);
               if (child) {
                 child.setAttribute("column", String(i));
               }
@@ -160,8 +163,8 @@ export function patchTabpanels(
         // Ensure ALL split-view panels have split-view-panel-active class.
         // Also clean up stale classes from panels NOT in the current split view.
         const currentPanelSet = new Set(newPanels);
-        const tabpanelsEl = this as HTMLElement;
-        for (const child of tabpanelsEl.children) {
+
+        for (const child of this.children) {
           const childId = child.id;
           if (currentPanelSet.has(childId)) {
             if (!child.classList.contains("split-view-panel-active")) {
@@ -251,13 +254,8 @@ export function patchTabpanels(
     | undefined;
 
   if (typeof origSetSplitViewActive === "function") {
-    patchedIsSplitViewActive = true;
-
-    (
-      tabpanels as unknown as {
-        setSplitViewActive: (updatedValue: boolean) => void;
-      }
-    ).setSplitViewActive = function (this: HTMLElement, updatedValue: boolean) {
+    const setActive = function (this: HTMLElement, updatedValue: boolean) {
+      if (!overrides.live) return;
       // Capture split panel IDs BEFORE they are cleared by native code:
       const panelsForBefore = (
         this as unknown as { splitViewPanels?: string[] }
@@ -279,6 +277,7 @@ export function patchTabpanels(
         logger.error(`[patch:setSplitViewActive] original threw: ${e}`);
       }
 
+      if (!overrides.live) return;
       const splitTabCount = syncSplitTabMarkerAttrs();
 
       const tabsToolbar = document?.getElementById("TabsToolbar");
@@ -369,6 +368,7 @@ export function patchTabpanels(
         }
       }
     };
+    overrides.method(tabpanels, "setSplitViewActive", setActive);
     logger.debug("[patch] setSplitViewActive method patched");
   } else {
     logger.warn("[patch] setSplitViewActive method not found on prototype");
@@ -385,16 +385,11 @@ export function patchTabpanels(
     | undefined;
 
   if (typeof origRemoveTabsFromSplitview === "function") {
-    patchedRemoveTabsFromSplitview = true;
-
-    (
-      tabpanels as unknown as {
-        removeTabsFromSplitview: (tabs: SplitViewTab[]) => void;
-      }
-    ).removeTabsFromSplitview = function (
+    const removeTabs = function (
       this: HTMLElement,
       tabs: SplitViewTab[],
     ) {
+      if (!overrides.live) return;
       // Capture panel IDs BEFORE native clears #splitViewPanels.
       // The native code splices all panels from #splitViewPanels and then
       // calls setSplitViewActive(false) internally, so by the time our
@@ -411,6 +406,7 @@ export function patchTabpanels(
       }
 
       // Direct cleanup of presentation state for dismissed panels.
+      if (!overrides.live) return;
       // The native setSplitViewActive(false) already ran inside
       // origRemoveTabsFromSplitview, but it couldn't capture panel IDs
       // because #splitViewPanels was already cleared.
@@ -435,6 +431,7 @@ export function patchTabpanels(
       // pendingpaint with opacity:0. Let the switcher handle deactivation
       // through its normal unloadNonRequiredTabs flow.
     };
+    overrides.method(tabpanels, "removeTabsFromSplitview", removeTabs);
     logger.debug("[patch] removeTabsFromSplitview method patched");
   } else {
     logger.warn(
@@ -444,8 +441,9 @@ export function patchTabpanels(
 
   // --- Patch showSplitViewPanels ---
   if (typeof gBrowser.showSplitViewPanels === "function") {
-    origShowSplitViewPanels = gBrowser.showSplitViewPanels.bind(gBrowser);
-    gBrowser.showSplitViewPanels = (tabs: SplitViewTab[]) => {
+    const origShowSplitViewPanels = gBrowser.showSplitViewPanels.bind(gBrowser);
+    const show = (tabs: SplitViewTab[]) => {
+      if (!overrides.live) return;
       if (state.inShowSplitViewPanels) {
         logger.warn(
           `[patch:showSplitViewPanels] skipped (re-entrant); argTabs=${tabs.length} ` +
@@ -521,23 +519,28 @@ export function patchTabpanels(
 
       state.inShowSplitViewPanels = true;
       try {
-        origShowSplitViewPanels!(validTabs);
+        origShowSplitViewPanels(validTabs);
+        if (!overrides.live) return;
         syncSplitTabMarkerAttrs();
+        if (!overrides.live) return;
         applySplitViewSessionMarkersForTabs(
           logger,
           validTabs,
           "showSplitViewPanels",
         );
+        if (!overrides.live) return;
         scheduleSplitPaneWarmRetries(logger);
         const bumpSplitViewUi = (): void => {
+          if (!overrides.live) return;
           ensureSplitPaneTabBrowsersAreWarmed(logger);
           ensureSplitPanelsActiveClassFromState();
           refreshActiveSplitPaneIndicator();
         };
         bumpSplitViewUi();
         requestAnimationFrame(() => {
+          if (!overrides.live) return;
           bumpSplitViewUi();
-          requestAnimationFrame(() => bumpSplitViewUi());
+          if (overrides.live) requestAnimationFrame(() => bumpSplitViewUi());
         });
       } catch (e) {
         logger.error(`[patch:showSplitViewPanels] original threw: ${e}`);
@@ -545,7 +548,7 @@ export function patchTabpanels(
         state.inShowSplitViewPanels = false;
       }
     };
-    installedShow = gBrowser.showSplitViewPanels;
+    overrides.method(gBrowser, "showSplitViewPanels", show);
     logger.debug("[patch] showSplitViewPanels patched");
   } else {
     logger.warn("[patch] showSplitViewPanels not found on gBrowser");
@@ -555,27 +558,10 @@ export function patchTabpanels(
 
   return {
     unpatch() {
-      if (patchedSplitViewPanels) {
-        delete (tabpanels as unknown as Record<string, unknown>)
-          .splitViewPanels;
-      }
-      if (patchedIsSplitViewActive) {
-        // Restore the original prototype method by removing the instance override
-        delete (tabpanels as unknown as Record<string, unknown>)
-          .setSplitViewActive;
-      }
-      if (patchedRemoveTabsFromSplitview) {
-        delete (tabpanels as unknown as Record<string, unknown>)
-          .removeTabsFromSplitview;
-      }
-      // Preserve the prototype method and its receiver instead of leaving
-      // a bound copy shadowing subsequent Gecko updates on the instance.
-      if (installedShow && gBrowser.showSplitViewPanels === installedShow) {
-        if (originalShow) {
-          Object.defineProperty(gBrowser, "showSplitViewPanels", originalShow);
-        } else Reflect.deleteProperty(gBrowser, "showSplitViewPanels");
-      }
-
+      if (
+        !overrides.release() || getGBrowser() !== gBrowser ||
+        gBrowser.tabpanels !== tabpanels
+      ) return;
       tabpanels.removeAttribute("data-floorp-split");
       tabpanels.removeAttribute("split-view-layout");
       const tabsToolbar = document?.getElementById("TabsToolbar");
