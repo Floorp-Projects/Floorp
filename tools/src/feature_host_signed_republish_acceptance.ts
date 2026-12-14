@@ -9,6 +9,8 @@
 // UV-15/18. --create-collision races actual exclusive creates with synthetic
 // prefixes during v2 staging and PREPARED while the v1 child is still active,
 // then during rollback and disable with v2 running after a restart.
+// --full-device sends just those four writes to Linux /dev/full instead.
+// This tests the write error, not directory creation on a full volume.
 // UV-18. Add --stalled-close to close while a signed PREPARED disable is held.
 // Add --stalled-read or --rejected-read to delay signed recovery until after
 // its deadline, then finish the original journal read with bytes or an error.
@@ -24,6 +26,7 @@
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { encodeBase64Url } from "@std/encoding";
 import { join } from "@std/path";
+import { checkFullDevice } from "./feature_host_enospc.ts";
 import { validateM3cSignedJournal } from "../../browser-features/modules/modules/feature-host/M3cSignedJournal.ts";
 import {
   FeaturePackageError,
@@ -103,7 +106,7 @@ async function findbarFixtures(separateSigners: boolean) {
 // Interruption hooks stay suspended until SIGKILL. The close test releases
 // its disable hook only after checking the child. Reopens receive no bytes.
 const exercise = String.raw`
-const { boot, boundary, readFault, createFault, createCollision, nonce, launchId, profile, pid, buildID2, policy, v1, v2, bytes, original } = arguments[0];
+const { boot, boundary, readFault, createFault, createCollision, fullDevice, nonce, launchId, profile, pid, buildID2, policy, v1, v2, bytes, original } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const txId = boundary ? "uv08-signed-update" : "uv09-signed-update";
 const enableId = "uv09-signed-reenable";
@@ -522,10 +525,9 @@ function check(ok, label) {
     const entry = await host.stage(Uint8Array.from(bytes[item.version]));
     check(Object.keys(item).every(key => item[key] === entry[key]), "exact signed "+item.version+" metadata");
   };
-  async function collideWithCreate(operation,previousPrefix) {
-    // Only these two fresh QA files can be touched. Win the exclusive create
-    // with a short prefix, then let Gecko try the full unmodified request.
-    // This is a real create failure, not a short write by the OS.
+  async function failFirstWrite(operation,previousPrefix) {
+    // Match only the exact synthetic host, file, phase and payload. The two
+    // fault modes distinguish exclusive creation from the write itself.
     const cache = PathUtils.join(profile,"floorp-signed-package-cache-v1","tests",nonce,policy.featureId);
     const staging = operation === "stage";
     const afterRestart = operation === "rollback" || operation === "disable";
@@ -552,6 +554,15 @@ function check(ok, label) {
     const io = Components.utils.getGlobalForObject(open).IOUtils;
     const write = Object.getOwnPropertyDescriptor(io,"write");
     let attempts = 0, prefix, fault, outcome;
+    let control, size;
+    if (fullDevice) {
+      // Gecko IOUtils maps a low-level write failure differently from a
+      // storage quota rejection. Compare against a direct device control
+      // in this same process, independently of the host's error handling.
+      control = await write.value.call(io,"/dev/full",new win.Uint8Array(512),{mode:"append",flush:true})
+        .then(()=>null,error=>error.name);
+      check(control==="NotReadableError",label+" direct 512-byte device control ("+control+")");
+    }
     Object.defineProperty(io,"write",{...write,value:async function(path,data,options) {
       if (path !== target || ++attempts !== 1) return write.value.apply(io,arguments);
       const pending = staging ? null : JSON.parse(new win.TextDecoder().decode(data)).lifecycle.pending;
@@ -560,6 +571,13 @@ function check(ok, label) {
         pending?.txId === requestId && pending.op === operation && pending.phase === "PREPARED" &&
         pending.targetDigest === (operation==="rollback"?v1:v2).packageSha256),
         label+" verified the exact write before injection");
+      if (fullDevice) {
+        // Append to the independently checked Linux character device. Never
+        // try to replace, rename or truncate it, or modify the profile volume.
+        size = data.length;
+        try { return await write.value.call(io,"/dev/full",data,{mode:"append",flush:true}); }
+        catch (error) { fault = error.name; throw error; }
+      }
       prefix = data.slice(0,31);
       await write.value.call(io,target,prefix,{mode:"create",flush:true});
       try { return await write.value.apply(io,arguments); }
@@ -574,8 +592,13 @@ function check(ok, label) {
     } finally {
       Object.defineProperty(io,"write",write);
     }
-    check(attempts === 1 && fault === "NoModificationAllowedError" && await matches(target,prefix),
-      label+" native create refused once, short prefix intact ("+fault+")");
+    if (fullDevice) {
+      check(attempts === 1 && fault === control && size>31 && !await IOUtils.exists(target),
+        label+" one native write to the full device failed ("+fault+", "+size+" bytes)");
+    } else {
+      check(attempts === 1 && fault === "NoModificationAllowedError" && await matches(target,prefix),
+        label+" native create refused once, short prefix intact ("+fault+")");
+    }
     check(outcome === (staging ? "provider-cache-io" : "storage_failed") &&
       host.queryOutcome(requestId) === "outcome_unknown_or_expired" &&
       revision() === startRevision && savedWrites === writes && saved === await IOUtils.readUTF8(file),
@@ -604,9 +627,9 @@ function check(ok, label) {
       host.diagnostics().selectedPackageSha256 === v1.packageSha256 &&
       host.diagnostics().selectedHealth === "verified" && observed(null,"top"), "verified v1 active");
     await verifyProcess("v1");
-    if (createCollision) await collideWithCreate("stage");
+    if (createCollision || fullDevice) await failFirstWrite("stage");
     await stage(v2);
-    if (createCollision) await collideWithCreate("update");
+    if (createCollision || fullDevice) await failFirstWrite("update");
     check(evaluations() === 1 && observed(null,"top"), "staging did not activate v2");
     expectedRevision = revision();
     const updating = host.update(txId,expectedRevision,v2.packageSha256);
@@ -745,9 +768,9 @@ function check(ok, label) {
       writes === beforeWrites && before === await IOUtils.readUTF8(file) &&
       same.childID === liveV2.childID && same.pid === liveV2.pid && evaluations() === 1 &&
       observed(null,"browser-default"), "original transaction replay reuses child without side effects");
-    if (createCollision) {
-      const prefix = await collideWithCreate("rollback");
-      await collideWithCreate("disable",prefix);
+    if (createCollision || fullDevice) {
+      const prefix = await failFirstWrite("rollback");
+      await failFirstWrite("disable",prefix);
     }
     if (holdStop) {
       let stopSettled = false, closeSettled = false, replaySettled = false;
@@ -850,6 +873,11 @@ if (import.meta.main) {
   const reenableFallback = Deno.args.includes("--reenable-fallback");
   const uncertainDisable = Deno.args.includes("--uncertain-disable");
   const createCollision = Deno.args.includes("--create-collision");
+  const fullDevice = Deno.args.includes("--full-device");
+  if (fullDevice) {
+    assertEquals(Deno.args, ["--full-device"]);
+    await checkFullDevice();
+  }
   const stalledClose = Deno.args.includes("--stalled-close");
   const stalledDisable = Deno.args.includes("--stalled-disable");
   const queuedDisable = Deno.args.includes("--queued-disable");
@@ -879,6 +907,7 @@ if (import.meta.main) {
       reenableFallback,
       uncertainDisable,
       createCollision,
+      fullDevice,
       stalledClose,
       stalledDisable,
       queuedDisable,
@@ -927,7 +956,8 @@ if (import.meta.main) {
           ? ["commit", "stalled-temp", "publish", "disabled"]
           : ["commit", writeFaults[0], "quarantine", "blocked"],
       ]
-      : readFaults.length || createFaults.length || createCollision
+      : readFaults.length || createFaults.length || createCollision ||
+          fullDevice
       ? [["commit", "publish", "disabled"]]
       : reenableFallback
       ? [["reenable", "reserve", "resume", "resumed"]]
@@ -986,6 +1016,7 @@ if (import.meta.main) {
           boot,
           trialInputs,
           createCollision,
+          fullDevice,
           boundary,
           launchId,
           pid,
@@ -1013,6 +1044,7 @@ if (import.meta.main) {
                 readFault: readFaults[0] ?? null,
                 createFault: createFaults[0] ?? null,
                 createCollision,
+                fullDevice,
                 boundary,
                 nonce,
                 launchId,
@@ -1069,7 +1101,8 @@ if (import.meta.main) {
             assertEquals(await Deno.realPath(cached), cached);
             assertEquals(await Deno.readFile(cached), bytes);
           }
-          if (createCollision) {
+          if (createCollision || fullDevice) {
+            if (fullDevice) await checkFullDevice();
             const cache = join(
               profile,
               "floorp-signed-package-cache-v1",
