@@ -245,13 +245,21 @@ Deno.test("managed visibility applies only eligible references against the offer
     })
   ));
   const calls: unknown[][] = [];
+  const requests: unknown[][] = [];
   const { manager, logs } = fixture([b], {
     current: true,
     observe: () => Object.freeze({ cursor: "original", tabs }),
+    assignMissingMember: (...args: unknown[]) => {
+      // A null membership may be an unreadable annotation. A refusal
+      // leaves this row untouched and the original observation valid.
+      requests.push(args);
+      return false;
+    },
     apply: (...args: unknown[]) => calls.push(args),
     close: fail,
   });
   manager.updateTabsVisibility();
+  assertEquals(requests, [["original", 4, "ref4", a]]);
   assertEquals(calls, [["original", ["ref2", "ref6", "ref9"], [
     "ref1",
     "ref5",
