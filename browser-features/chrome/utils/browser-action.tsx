@@ -92,6 +92,7 @@ export namespace BrowserActionUtils {
     area: string = CustomizableUI.AREA_NAVBAR,
     styleElement: JSXElement | null = null,
     position: number | null = 0,
+    { showInPrivateBrowsing = true }: { showInPrivateBrowsing?: boolean } = {},
   ) {
     if (styleElement) {
       render(() => styleElement, document?.head, {
@@ -116,6 +117,7 @@ export namespace BrowserActionUtils {
         id: widgetId,
         type: "view",
         viewId: targetViewId,
+        showInPrivateBrowsing,
         tooltiptext: document?.l10n?.formatValue(l10nId) ?? "",
         label: document?.l10n?.formatValue(l10nId) ?? "",
         removable: true,

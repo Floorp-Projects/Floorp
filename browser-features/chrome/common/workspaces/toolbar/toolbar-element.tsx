@@ -72,6 +72,9 @@ export class WorkspacesToolbarButton {
       CustomizableUI.AREA_TABSTRIP,
       this.StyleElement() as JSX.Element,
       0,
+      // CustomizableUI creates this widget in every window by default.
+      // Private windows have neither a Workspaces controller nor a panel.
+      { showInPrivateBrowsing: false },
     );
 
     const setupInterval = () => {

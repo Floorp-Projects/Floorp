@@ -14,6 +14,9 @@ const exercise = `
   const membership = "floorpWorkspaceId";
   await until(() => owned(first) && first.gBrowser.selectedTab.getAttribute(membership) === nonce, "normal controller active");
   check(!PrivateBrowsingUtils.isWindowPrivate(first), "verified normal controller");
+  const buttonId = "workspaces-toolbar-button", panelId = "workspacesToolbarButtonPanel";
+  await until(() => first.document.getElementById(buttonId) && first.document.getElementById(panelId),
+    "ordinary Workspaces toolbar and panel ready");
   const normal = first.workspacesFuncs;
   const original = first.gBrowser.selectedTab;
   const firstData = snapshot();
@@ -51,6 +54,8 @@ const exercise = `
   const checkPrivate = (w, phase) => {
     check(PrivateBrowsingUtils.isWindowPrivate(w) && !w.workspacesFuncs &&
       !w.document.getElementById("floorp-feature-recovery"), phase + " Private window has no ordinary commands");
+    check(!w.document.getElementById(buttonId) && !w.document.getElementById(panelId),
+      phase + " no orphaned Workspaces button or panel");
     check(w.gBrowser.tabs.every(tab => !tab.hidden && !tab.hasAttribute(membership) &&
       !tab.hasAttribute("floorpWorkspaceLastShowId")), phase + " no Private workspace associations");
   };
