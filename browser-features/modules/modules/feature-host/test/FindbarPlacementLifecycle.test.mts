@@ -668,6 +668,120 @@ async function testCorruptJournalReopen(): Promise<void> {
   }
 }
 
+async function testDisableRecovery(): Promise<void> {
+  const normal = await openWindow(false);
+  const values: (FindbarPlacement | null)[] = [];
+  const options = { onlyWindowsForTests: [normal] };
+  let unsubscribe: (() => void) | undefined;
+  let session:
+    | Awaited<ReturnType<typeof createFeatureHostForTests>>
+    | undefined;
+  let reopened: typeof session;
+  try {
+    unsubscribe = observeFindbarPlacement(
+      normal,
+      (value) => values.push(value),
+    );
+    const writes: Readonly<Record<string, unknown>>[] = [];
+    session = await createFeatureHostForTests(
+      FINDBAR_PLACEMENT_DEFINITION,
+      true,
+      undefined,
+      false,
+      {
+        ...options,
+        afterDurableWriteForTests(record) {
+          writes.push(record);
+          return Promise.resolve();
+        },
+      },
+    );
+    const { host, root } = session;
+    const journal = PathUtils.join(root, "state.json");
+    const update = await host.update(
+      "update",
+      host.diagnostics.stateRevision,
+      "v2",
+    );
+    assertEquals(update.status, "succeeded", "v2 is selected");
+    assertEquals(host.diagnostics.rollbackVersion, "v1", "v1 is available");
+    writes.length = 0;
+    const disable = await host.disable(
+      "disable",
+      host.diagnostics.stateRevision,
+    );
+    assertEquals(disable.status, "succeeded", "stop is durable");
+    assertEquals(writes.length, 2, "capture PREPARED and terminal stop");
+    const stopped = await session.shutdownForRestartForTests();
+    assert(!stopped.timedOut && !stopped.errors.length, "disabled host stops");
+    const evaluations = m0PayloadEvaluationsForTests();
+    const publications = values.length;
+    const open = () =>
+      createFeatureHostForTests(
+        FINDBAR_PLACEMENT_DEFINITION,
+        true,
+        root,
+        true,
+        options,
+      );
+    for (const record of writes) {
+      const phase = record.pending ? "prepared" : "completed";
+      assertEquals(
+        record.desiredEnabled,
+        false,
+        phase + " stop records intent",
+      );
+      const corrupt = JSON.stringify({ ...record, desiredEnabled: true });
+      await IOUtils.write(journal, new TextEncoder().encode(corrupt));
+      let error = "";
+      try {
+        reopened = await open();
+      } catch (cause) {
+        error = String(cause);
+      }
+      assert(
+        error.includes("invalid M0 state record"),
+        phase + " stop contradicts enabled intent",
+      );
+      assertEquals(
+        new TextDecoder().decode(await IOUtils.read(journal)),
+        corrupt,
+        "the contradictory journal is not rewritten",
+      );
+      assertEquals(
+        m0PayloadEvaluationsForTests(),
+        evaluations,
+        "no evaluation",
+      );
+      assertEquals(values.length, publications, "no publication");
+
+      await IOUtils.writeJSON(journal, record);
+      reopened = await open();
+      const result = reopened.host.diagnostics;
+      assertEquals(result.desiredEnabled, false, phase + " stop wins over v1");
+      assertEquals(result.pending, null, "stop is complete");
+      assertEquals(result.lastOutcome?.txId, "disable", "same stop");
+      assertEquals(
+        result.lastOutcome?.status,
+        "succeeded",
+        "success preserved",
+      );
+      assertEquals(m0PayloadEvaluationsForTests(), evaluations, "no retry");
+      assertEquals(values.length, publications, "no placement");
+      const report = await reopened.shutdownForRestartForTests();
+      assert(!report.timedOut && !report.errors.length, "reopened host stops");
+    }
+  } finally {
+    try {
+      await reopened?.cleanup();
+      await session?.cleanup();
+    } finally {
+      unsubscribe?.();
+      normal.close();
+    }
+  }
+}
+
 async function testWrongOwner(): Promise<void> {
   let message = "";
   let session:
@@ -704,6 +818,10 @@ await runTests("FindbarPlacementLifecycle.test.mts", [
   {
     name: "corrupt findbar journal prevents evaluation and window ownership",
     fn: testCorruptJournalReopen,
+  },
+  {
+    name: "pending and completed stops reject contradictory enabled intent",
+    fn: testDisableRecovery,
   },
   {
     name:

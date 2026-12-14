@@ -783,6 +783,14 @@ function validateRecord(
       record.rollbackDigest !==
         catalog.digestForVersion(record.rollbackVersion)) ||
     (record.desiredEnabled && record.selectedVersion === null) ||
+    // Disable saves false atomically with PREPARED. An enabled bit here
+    // would turn a stop into a recovery activation. A later transaction
+    // can retain the previous stop receipt until its own selection commits.
+    (record.desiredEnabled &&
+      (record.pending?.op === "disable" ||
+        (record.pending === null &&
+          record.lastOutcome?.request.op === "disable" &&
+          record.lastOutcome.status === "succeeded"))) ||
     (record.pending !== null &&
       (record.pending.txId === "" ||
         record.pending.request.op === "startup_recovery" &&
