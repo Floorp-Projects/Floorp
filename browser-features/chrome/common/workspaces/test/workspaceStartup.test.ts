@@ -364,6 +364,43 @@ async function interruptedMigration() {
   }
 }
 
+async function restoreDuringRead(
+  source: "readable" | "selectedTab",
+  completed: string,
+) {
+  const s = startup();
+  let interrupted = false;
+  const fromBrowser = source === "selectedTab";
+  const value = fromBrowser ? s.win.gBrowser.selectedTab : s.state.readable;
+  // The preference or native getter still returns a valid value after
+  // synchronously announcing a full replacement of the window session.
+  Object.defineProperty(fromBrowser ? s.win.gBrowser : s.state, source, {
+    get() {
+      if (!interrupted && s.state.calls.join() === completed) {
+        interrupted = true;
+        s.fire("SSWindowRestoring");
+      }
+      return value;
+    },
+  });
+  try {
+    s.ready();
+    s.migration.resolve();
+    await s.done;
+    s.assertDetached();
+    assert(interrupted, "replacement occurred inside the readiness check");
+    assertEquals(s.state.calls.join(), completed, "no work after cancellation");
+    assertEquals(
+      s.released,
+      completed ? 1 : 0,
+      "release only an existing admission",
+    );
+    assert(!s.state.canStart(), "the previous session cannot resume");
+  } finally {
+    s.dispose();
+  }
+}
+
 async function longRestoration() {
   const s = startup(false, false);
   s.advanceOutsideTrial();
@@ -425,6 +462,16 @@ export async function runAllTests(): Promise<void> {
       name: "no revival after migration loses readiness",
       fn: interruptedMigration,
     },
+    ...(["readable", "selectedTab"] as const).flatMap((source) =>
+      [
+        ["migration", ""],
+        ["commit", "migrate"],
+        ["activation", "migrate,commit"],
+      ].map(([step, completed]) => ({
+        name: "restore during " + source + " check before " + step,
+        fn: () => restoreDuringRead(source, completed),
+      }))
+    ),
     ...["unload", "restore", "detached", "unavailable", "expired", "owner"]
       .map((cause) => ({
         name: "retire during synchronous activation on " + cause,

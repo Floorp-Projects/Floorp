@@ -101,10 +101,14 @@ export async function startWorkspacesAfterRestore(
     // produces Busy/Ready without replacing the window's session.
     win.addEventListener("SSWindowRestoring", cancel);
     const browser = win.gBrowser;
-    const current = () =>
-      !disposed && !win.closed && available() && win.gBrowser === browser &&
-      Boolean(browser?.selectedTab) &&
-      browser.tabs.includes(browser.selectedTab);
+    const current = () => {
+      const ready = !disposed && !win.closed && available() &&
+        win.gBrowser === browser && Boolean(browser?.selectedTab) &&
+        browser.tabs.includes(browser.selectedTab);
+      // A pref or native getter can synchronously deliver SSWindowRestoring
+      // and still return a valid value from the previous window session.
+      return ready && !disposed;
+    };
     if (!current()) return;
     // Once a migration has observed an invalid input it may have skipped
     // reading the legacy file or publishing the destination. A later Ready
@@ -130,7 +134,7 @@ export async function startWorkspacesAfterRestore(
     }, owner);
     // A restore, a pref observer or a menu command can invalidate the
     // admission during construction. Transfer ownership only after return.
-    if (interrupted() || !current() || disposed) return;
+    if (interrupted() || !current()) return;
     activated = true;
   } finally {
     disposed = true;
