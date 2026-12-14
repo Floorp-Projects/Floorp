@@ -54,6 +54,21 @@ export function findbarLayoutMatches(
     (above ? bar.bottom <= content.top : bar.top >= content.bottom);
 }
 
+export function startupActivationMatches(
+  active: boolean,
+  measured: { start: number; windows: number } | null,
+  detail: { activationMs?: { start: number; windows: number } },
+) {
+  if (!active) return measured === null && !("activationMs" in detail);
+  const times = detail.activationMs;
+  return !!measured && !!times &&
+    Object.keys(times).sort().join() === "start,windows" &&
+    [times.start, times.windows].every((ms) =>
+      Number.isSafeInteger(ms) && ms >= 0
+    ) &&
+    measured.start === times.start && measured.windows === times.windows;
+}
+
 // A disabled host still watches the open windows for a later enable.
 // Only a full shutdown returns those observers to the process baseline.
 export function startupScopeMatches(
@@ -216,6 +231,12 @@ const exercise = String.raw`
   const control = boot === "baseline";
   const enabled = boot === "all" || regular || rotating ? specs : boot === "single" ? specs.slice(0,1) : [];
   const status = id => core.snapshot().find(item=>item.id===id)?.status;
+  const activationMatches = ${startupActivationMatches.toString()};
+  function activation(id,host,active){
+    const rows=core.localDetails().filter(row=>row.id===id);
+    return rows.length===1 && activationMatches(active,host.activationDurationForTests,rows[0])
+      ? rows[0].activationMs??null : false;
+  }
   const childList = () => ChromeUtils.getAllDOMProcesses().filter(p=>
     /^webIsolated=https:\/\/fh-(?:[a-z]+-)?[a-f0-9-]{36}\.invalid$/.test(p.remoteType));
   const selection = (win,name) => {
@@ -246,6 +267,7 @@ const exercise = String.raw`
         !h.windowIdsForTests.length && d.featureId===id && d.desiredEnabled===false &&
         !d.pending && !d.attempt && !d.blockedReason && d.lastOutcome?.request.op==="disable" &&
         d.lastOutcome.status==="succeeded",id+" persisted normal disable after restart");
+      check(activation(id,h,false)===null,id+" no activation timings after disabled restart");
     }
     check(evaluations()===0 && !childList().length,"reopening preserved disabled intent");
   }
@@ -492,6 +514,7 @@ const exercise = String.raw`
       const journal=await IOUtils.readUTF8(PathUtils.join(profile,"floorp-feature-"+id,"state.json"));
       check(JSON.parse(journal).featureId===id && !journal.includes(privateTag),
         phase+" normal journal excludes private marker for "+id);
+      check(!journal.includes("activationMs"),phase+" journal excludes activation times for "+id);
     }
     if(!privateWindows.length)check(!ss.getBrowserState().includes(privateTag),
       phase+" normal SessionStore excludes private markers");
@@ -502,6 +525,12 @@ const exercise = String.raw`
     const layoutMatches=${findbarLayoutMatches.toString()};
     const bars=await Promise.all(normal.map(w=>w.gBrowser.getFindBar()));
     const generations=new Set([children.get(id).proc.childID]);
+    // Sample the gap before each successor publishes. Two successive
+    // generations can legitimately measure the same rounded durations.
+    const releases=[];
+    const unwatch=load("FindbarPlacement").observeFindbarPlacement(normal[0],value=>{
+      if(value===null)releases.push(activation(id,host,false)===null);
+    });
     async function layout(phase,above){
       const owner=children.get(id);
       const read=()=>({...host.runningScopeDiagnosticsForTests,...host.windowLifecycleDiagnosticsForTests,
@@ -509,6 +538,12 @@ const exercise = String.raw`
       await until(()=>scopeMatches(read(),owner?"active":"disabled",normal.length,false),
         phase+" Findbar ownership settled");
       const row={phase,version:owner?.version??null,scope:read()};
+      check(releases.length===rotations.length && releases.every(Boolean),
+        phase+" activation times cleared at every prior Findbar release");
+      const times=activation(id,host,!!owner);
+      check(times!==false && !JSON.stringify([core.diagnostics(),core.localHistory(),core.snapshot()])
+        .includes("activationMs"),phase+" only current Findbar activation timings in local details");
+      if(times)row.activationMs={start:times.start,windows:times.windows};
       if(owner){
         const process=(await ChromeUtils.requestProcInfo()).children.find(p=>p.pid===owner.proc.osPid);
         check(process && process.type==="webIsolated" && process.childID===owner.proc.childID &&
@@ -538,8 +573,8 @@ const exercise = String.raw`
       }
       inspectSession(phase);
     }
-    for(const bar of bars)bar.open(bar.FIND_NORMAL);
     try {
+      for(const bar of bars)bar.open(bar.FIND_NORMAL);
       await layout("initial",true);
       for(let step=0;step<4;step++){
         const upgrade=step%2===0, version=upgrade?"v2":"v1", phase="live "+step+" "+version;
@@ -569,6 +604,7 @@ const exercise = String.raw`
       await stopHost(id);
       await layout("disabled",false);
     } finally {
+      unwatch();
       for(const bar of bars)bar.close();
     }
   }
@@ -601,6 +637,9 @@ const exercise = String.raw`
     try { await probe("Health"); } catch { rejected = true; }
     check(rejected,id+" old actor revoked");
     children.delete(id);
+    const timed=core.localDetails().filter(row=>"activationMs" in row);
+    check(timed.length===children.size && [...children.keys()].every(key=>timed.some(row=>row.id===key)),
+      id+" only surviving hosts retain activation times");
     check(openRecovery(id).disabled,id+" recovery menu reflects retirement");
     await peers("after "+id);
     if (regular) await snapshot("after "+id,normal);

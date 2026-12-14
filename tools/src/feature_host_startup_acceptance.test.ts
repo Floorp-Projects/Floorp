@@ -3,10 +3,35 @@
 import { assert, assertEquals, assertThrows } from "@std/assert";
 import {
   findbarLayoutMatches,
+  startupActivationMatches,
   startupPlan,
   startupScopeMatches,
   startupTabMatches,
 } from "./feature_host_startup_acceptance.ts";
+
+Deno.test("activation measurements match only the published host and disappear on release", () => {
+  const timing = { start: 32, windows: 0 };
+  const detail = { activationMs: { ...timing } };
+  assert(startupActivationMatches(true, timing, detail));
+  assert(startupActivationMatches(false, null, {}));
+  assert(!startupActivationMatches(true, null, detail));
+  assert(!startupActivationMatches(true, timing, {}));
+  assert(!startupActivationMatches(false, timing, {}));
+  assert(!startupActivationMatches(false, null, detail));
+  assert(!startupActivationMatches(false, timing, detail));
+  for (const key of ["start", "windows"]) {
+    const stale = { ...timing, [key]: 31 };
+    assert(!startupActivationMatches(true, stale, detail));
+    for (
+      const invalid of [-1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]
+    ) {
+      const bad = { ...timing, [key]: invalid };
+      assert(!startupActivationMatches(true, bad, { activationMs: bad }));
+    }
+  }
+  const extra = { ...timing, epoch: "ignored" };
+  assert(!startupActivationMatches(true, timing, { activationMs: extra }));
+});
 
 Deno.test("a live Findbar needs both its expected stylesheet and actual placement", () => {
   const content = { top: 60, bottom: 720 };
