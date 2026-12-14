@@ -366,6 +366,24 @@ const exercise = `
       await until(() => gb.activeSplitView === split &&
         gb.tabpanels.getAttribute("split-view-layout") === "vertical",
         "the suspended first split kept its layout");
+      // Switch twice in one frame. The first activation's callback runs
+      // before the second one, with the same number of panels in both splits.
+      const between=await new Promise((resolve,reject)=>pb.requestAnimationFrame(()=>{
+        try{
+          gb.selectedTab=more[0];
+          check(gb.activeSplitView===temporary && !gb.tabpanels.hasAttribute("split-view-layout"),
+            "rapid switch starts on the horizontal pair");
+          pb.requestAnimationFrame(()=>resolve(gb.activeSplitView===split && gb.selectedTab===tabs[1] &&
+            gb.tabpanels.getAttribute("split-view-layout")==="vertical"));
+          gb.selectedTab=tabs[1];
+          check(gb.activeSplitView===split && gb.tabpanels.getAttribute("split-view-layout")==="vertical",
+            "second switch selects the original vertical pair in the same frame");
+        }catch(error){reject(error);}
+      }));
+      check(between,"pending activation of the other pair cannot change the current layout");
+      await new Promise(resolve=>pb.requestAnimationFrame(resolve));
+      check(gb.activeSplitView===split && gb.tabpanels.getAttribute("split-view-layout")==="vertical",
+        "active split keeps its own layout after both callbacks");
       gb.selectedTab = more[1];
       await until(() => gb.activeSplitView === temporary &&
         !gb.tabpanels.hasAttribute("split-view-layout"),
