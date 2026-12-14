@@ -727,6 +727,140 @@ for (const cause of ["not ready", "expired", "aborted", "busy"]) {
   });
 }
 
+for (
+  const changed of [
+    "window startup",
+    "initialization",
+    "all windows",
+    "session store",
+    "unreadable before",
+    "unreadable after",
+    "timer cleanup",
+    "tab container",
+    "late empty selection",
+  ]
+) {
+  Deno.test(
+    "tab readiness rejects a stale native source before taking a lease: " +
+      changed,
+    async () => {
+      const t = fixture();
+      const old = { ...t.win.SessionStore };
+      const unresolved = new Promise<void>(() => {});
+      const native = t.win.gBrowser;
+      const timer = admissionTimer(t.win, () => {
+        if (changed === "timer cleanup") t.win.gBrowser = { ...native };
+        if (changed === "tab container") {
+          native.tabContainer = new EventTarget();
+        }
+        if (changed === "late empty selection") {
+          native.selectedTab = t.makeTab("absent");
+        }
+      });
+      const unavailable = () =>
+        Object.defineProperty(t.win.SessionStore, "promiseInitialized", {
+          get() {
+            throw new Error("failed to query the native store");
+          },
+        });
+      if (changed === "unreadable before") unavailable();
+      const opening = t.open();
+      if (changed === "unreadable after") unavailable();
+      if (changed === "window startup") {
+        t.win.delayedStartupPromise = unresolved;
+      }
+      if (changed === "initialization") {
+        t.win.SessionStore.promiseInitialized = unresolved;
+      }
+      if (changed === "all windows") {
+        t.win.SessionStore.promiseAllWindowsRestored = unresolved;
+      }
+      if (changed === "session store") t.win.SessionStore = old;
+      t.complete();
+      try {
+        await assertRejects(() => opening, Error, "NOT_READY");
+        assertEquals(timer.clears, 1);
+        t.win.gBrowser = native;
+        native.selectedTab = t.tabs[0];
+        native.tabContainer = t.events;
+        t.win.delayedStartupPromise = t.ready.promise;
+        t.win.SessionStore = old;
+        Object.assign(t.win, { setTimeout, clearTimeout });
+        const next = await t.open(2);
+        const view = next.observe();
+        t.emit("TabMove", t.tabs[1]);
+        assertEquals(next.changes(view.cursor).length, 1);
+        next.close();
+      } finally {
+        t.controller.abort();
+      }
+    },
+  );
+}
+
+for (const changed of ["container", "store", "container during install"]) {
+  Deno.test(
+    "an observation stays bound to the native source that registered it: " +
+      changed,
+    async () => {
+      const t = fixture();
+      t.complete();
+      const add = t.events.addEventListener.bind(t.events);
+      const remove = t.events.removeEventListener.bind(t.events);
+      const listeners = new Set<string>();
+      let interrupt = changed === "container during install";
+      t.events.addEventListener = (...args) => {
+        const [name] = args;
+        add(...args);
+        listeners.add(name);
+        if (interrupt && name === "TabMove") {
+          t.win.gBrowser.tabContainer = new EventTarget();
+        }
+      };
+      t.events.removeEventListener = (...args) => {
+        remove(...args);
+        listeners.delete(args[0]);
+      };
+      try {
+        if (changed === "container during install") {
+          await assertRejects(() => t.open(), Error, "RETIRED");
+          assertEquals([...listeners], []);
+          t.win.gBrowser.tabContainer = t.events;
+          await assertRejects(() => t.open(), Error, "RETIRED");
+          interrupt = false;
+        } else {
+          const session = await t.open();
+          const first = session.observe();
+          session.apply(first.cursor, [first.tabs[1].ref]);
+          assert(t.tabs[1].hidden);
+          const view = session.observe();
+          const activeStore = t.win.SessionStore;
+          if (changed === "container") {
+            t.win.gBrowser.tabContainer = new EventTarget();
+          } else {
+            t.win.SessionStore = { ...activeStore };
+          }
+          assert(!session.current);
+          t.win.gBrowser.tabContainer = t.events;
+          t.win.SessionStore = activeStore;
+          assert(!session.current && !t.tabs[1].hidden);
+          assertThrows(() => session.changes(view.cursor), Error, "RETIRED");
+          assert(!t.tabs[1].hidden);
+          assertThrows(() => session.observe(), Error, "RETIRED");
+        }
+        assertEquals([...listeners], []);
+        t.win.gBrowser.tabContainer = t.events;
+        const next = await t.open(2);
+        assert(next.current);
+        next.close();
+        assertEquals([...listeners], []);
+      } finally {
+        t.controller.abort();
+      }
+    },
+  );
+}
+
 Deno.test("an expired admission cannot contend for visibility before timer delivery", async () => {
   for (const deadline of [1, 60000]) {
     const t = fixture();

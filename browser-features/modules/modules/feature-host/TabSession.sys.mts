@@ -68,6 +68,23 @@ function startupListeners(promise: PromiseLike<unknown>) {
   return listeners;
 }
 
+function readStartup(win: Window) {
+  try {
+    const store = win.SessionStore;
+    const milestones = [
+      win.delayedStartupPromise,
+      store.promiseInitialized,
+      store.promiseAllWindowsRestored,
+    ];
+    if (milestones.every((p) => typeof p?.then === "function")) {
+      return { store, milestones };
+    }
+  } catch {
+    // The window may have lost its SessionStore during startup.
+  }
+  throw new Error("NOT_READY");
+}
+
 // Only the trial installer may admit sessions. Passive Core recovery
 // observation must not enable the API on a blocked startup.
 const restores = new WeakMap<Document, {
@@ -368,6 +385,9 @@ export async function openTabSession(
     if (!ready) startupReady.reject(new Error("NOT_READY"));
     else if (--outstanding === 0) startupReady.resolve();
   };
+  let browser: typeof win.gBrowser;
+  let container: typeof browser.tabContainer;
+  let source: ReturnType<typeof readStartup>;
   const release = reserveReadiness(doc, owner.featureId);
   try {
     const initialEpoch = restoreEpoch();
@@ -393,15 +413,8 @@ export async function openTabSession(
     listen(win, "SSWindowStateReady", resume);
     listen(signal, "abort", close, { once: true });
     timer = win.setTimeout(() => expire?.(), remaining());
-    const milestones = [
-      win.delayedStartupPromise,
-      win.SessionStore.promiseInitialized,
-      win.SessionStore.promiseAllWindowsRestored,
-    ];
-    if (milestones.some((p) => typeof p?.then !== "function")) {
-      throw new Error("NOT_READY");
-    }
-    const distinct = new Set(milestones);
+    source = readStartup(win);
+    const distinct = new Set(source.milestones);
     outstanding = distinct.size;
     for (const promise of distinct) {
       const listeners = startupListeners(promise);
@@ -422,9 +435,11 @@ export async function openTabSession(
       waiting = undefined;
     }
     if (retired) throw new Error("RETIRED");
+    browser = win.gBrowser;
+    container = browser?.tabContainer;
     if (
-      !eligible() || !restoreReady() || !win.gBrowser?.selectedTab ||
-      !win.gBrowser.tabs.includes(win.gBrowser.selectedTab)
+      !container || !browser.selectedTab ||
+      !browser.tabs.includes(browser.selectedTab)
     ) throw new Error("NOT_READY");
   } catch (error) {
     void startupReady.promise.catch(() => {});
@@ -444,7 +459,6 @@ export async function openTabSession(
       }
     }
   }
-  const browser = win.gBrowser;
 
   // A lost stream cannot become valid again after a clock correction.
   // Keep sampling local to its cursor: a callback can replace the snapshot,
@@ -598,8 +612,14 @@ export async function openTabSession(
   function live() {
     // Window access can dispatch a stop or begin a new restore. Consult
     // Core's authority after the last call out to the browser.
-    return !retired && eligible() && win.gBrowser === browser &&
-      !retired && !signal.aborted;
+    try {
+      return !retired && eligible() && win.gBrowser === browser &&
+        win.SessionStore === source.store &&
+        browser.tabContainer === container &&
+        !retired && !signal.aborted;
+    } catch {
+      return false;
+    }
   }
 
   function ensureCurrent() {
@@ -1079,7 +1099,16 @@ export async function openTabSession(
 
   try {
     remaining();
-    if (!restoreReady()) throw new Error("NOT_READY");
+    // The Runtime retains each of these promises. A completed promise
+    // cannot admit a replacement source, even during timer cancellation.
+    const current = readStartup(win);
+    if (
+      current.store !== source.store ||
+      current.milestones.some((p, i) => p !== source.milestones[i]) ||
+      !browser.selectedTab ||
+      !browser.tabs.includes(browser.selectedTab) || !live() || !restoreReady()
+    ) throw new Error("NOT_READY");
+    remaining();
     claim = registry.claim(
       owner,
       () => {
@@ -1094,7 +1123,7 @@ export async function openTabSession(
     );
     if (!claim.acquire()) throw new Error("RESOURCE_CONFLICT");
     for (const name of EVENTS) {
-      listen(browser.tabContainer, name, onEvent);
+      listen(container, name, onEvent);
     }
     remaining();
     ensureCurrent();
@@ -1108,7 +1137,12 @@ export async function openTabSession(
     apply,
     close,
     get current() {
-      return live() && restoreReady() && claim?.current === true;
+      // Restoring a detached target later cannot recover missed events.
+      if (!live()) {
+        close();
+        return false;
+      }
+      return restoreReady() && claim?.current === true;
     },
     get restoreEpoch() {
       return restoreEpoch();

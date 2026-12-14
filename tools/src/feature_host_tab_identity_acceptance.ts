@@ -357,6 +357,48 @@ const until = async (predicate, label) => {
         "a fresh grant sees the complete restored window");
       current.close();
     }
+    // UV-04/06. Substitute a readiness signal only until the old
+    // continuation runs. Replacing the tab event source is synchronous.
+    {
+      const original=JSON.stringify(snapshot());
+      const peer=other.observe();
+      const startup=a.delayedStartupPromise;
+      const browser=a.gBrowser, native=browser.tabContainer;
+      const scope=new a.AbortController();
+      try {
+        const prior=enter(a,"qa-ready-0",scope,3);
+        let rejected;
+        try {
+          a.delayedStartupPromise=new a.Promise(()=>{});
+          check(a.delayedStartupPromise!==startup,"replace the startup source during a real admission");
+          try { (await prior).close(); } catch(error) { rejected=error.message; }
+        } finally { a.delayedStartupPromise=startup; }
+        check(rejected==="NOT_READY" && a.delayedStartupPromise===startup,
+          "an earlier startup signal cannot admit a replacement source ("+rejected+")");
+        const current=await enter(a,"qa-ready-0",scope,4);
+        const view=current.observe();
+        let reason, live;
+        try {
+          browser.tabContainer=new a.EventTarget();
+          live=current.current;
+          try { current.changes(view.cursor); } catch(error) { reason=error.message; }
+        } finally { browser.tabContainer=native; }
+        check(!live && reason==="RETIRED" && !current.current,
+          "a detached event source cannot answer with an empty change list");
+        const next=await enter(a,"qa-ready-0",scope,5);
+        const fresh=next.observe();
+        const t=tabs(a).find(tab=>!tab.selected && !tab.pinned && !tab.hidden);
+        try {
+          browser.hideTab(t);
+          check(t.hidden,"the replacement subscription sees a native change");
+        } finally { if(t.hidden) browser.showTab(t); }
+        const events=next.changes(fresh.cursor);
+        check(events.length===2 && events[0].event==="TabHide" && events[1].event==="TabShow" &&
+          events.every((e,i)=>e.revision===fresh.revision+i+1 && e.origin==="core") &&
+          JSON.stringify(snapshot())===original && other.current && !other.changes(peer.cursor).length,
+          "re-admission preserves both windows and observes each new event once");
+      } finally { scope.abort(); }
+    }
     // A delayed timer must not allow an expired contender to revoke
     // the live policy. Advance only the trial admission clock, before
     // Gecko runs a new task. Exercise both the requested and Core limits.
