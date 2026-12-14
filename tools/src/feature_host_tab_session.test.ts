@@ -2282,6 +2282,100 @@ Deno.test("a workspace move rechecks one live member without replacing its obser
   assertThrows(check, Error, "RETIRED");
 });
 
+for (const reacquire of [false, true]) {
+  Deno.test(
+    "losing a known identity cannot restore write access on a fresh observation, new admission " +
+      reacquire,
+    async () => {
+      const ids = new WeakMap<object, string>();
+      const t = await workspaceFixture(
+        undefined,
+        true,
+        (tab) => ids.get(tab) ?? null,
+      );
+      const member = t.tabs[1], other = t.makeTab(member.membership);
+      t.tabs.push(other);
+      const id = crypto.randomUUID();
+      ids.set(member, id);
+      ids.set(other, crypto.randomUUID());
+      t.complete();
+      let s = await t.admit();
+      try {
+        const first = s.observe();
+        assert(
+          first.tabs[1].mutable &&
+            s.canMoveMember(first.cursor, 1, first.tabs[1].ref),
+        );
+        ids.delete(member);
+        if (reacquire) {
+          s.close();
+          s = await t.admit();
+        }
+        const next = s.observe();
+        const original = member.membership;
+        assert(!next.tabs[1].mutable);
+        assert(!s.canMoveMember(next.cursor, 1, next.tabs[1].ref));
+        assertEquals(
+          s.moveMember(next.cursor, 1, next.tabs[1].ref, crypto.randomUUID()),
+          false,
+        );
+        assertThrows(
+          () => s.apply(next.cursor, [next.tabs[1].ref]),
+          Error,
+          "DENIED",
+        );
+        assert(!member.hidden && member.membership === original);
+        assert(s.canMoveMember(next.cursor, 2, next.tabs[2].ref));
+        s.apply(next.cursor, [next.tabs[2].ref]);
+        assert(other.hidden);
+        ids.set(member, id);
+        const fresh = s.observe();
+        assert(
+          fresh.tabs[1].mutable &&
+            s.canMoveMember(fresh.cursor, 1, fresh.tabs[1].ref),
+        );
+        s.apply(fresh.cursor, [fresh.tabs[1].ref]);
+        assert(member.hidden);
+      } finally {
+        s.close();
+      }
+      assert(!member.hidden && !other.hidden);
+    },
+  );
+}
+
+Deno.test("an unidentified observation cannot replace a previous hide's ownership check", async () => {
+  const t = fixture();
+  const member = t.tabs[1];
+  let id: string | null = crypto.randomUUID();
+  t.complete();
+  const session = await t.open(
+    1,
+    10000,
+    undefined,
+    (tab) => tab === member ? id : null,
+  );
+  const first = session.observe();
+  session.apply(first.cursor, [first.tabs[1].ref]);
+  assert(member.hidden);
+  id = null;
+  const unreadable = session.observe();
+  assert(!unreadable.tabs[1].hiddenByOwner);
+  assertThrows(
+    () => session.apply(unreadable.cursor, [unreadable.tabs[1].ref]),
+    Error,
+    "DENIED",
+  );
+  assertThrows(
+    () => session.apply(unreadable.cursor, [], [unreadable.tabs[1].ref]),
+    Error,
+    "DENIED",
+  );
+  id = crypto.randomUUID();
+  session.close();
+  assert(member.hidden, "a different record cannot inherit the old hide");
+});
+
 for (const operation of ["move", "hide"]) {
   Deno.test(`a replaced tab ID invalidates a pending ${operation} on the same DOM node`, async () => {
     const t = fixture();
@@ -2417,6 +2511,32 @@ async function restoredSplitFixture(lookup?: (tab: object) => string | null) {
     return session.revealSplit(view.cursor, 1, view.tabs[1].ref);
   };
   return { ...t, session, browser, reveal, left, right, wrapper, shown };
+}
+
+for (const lost of ["left", "right", "selected"] as const) {
+  Deno.test(
+    "a new split observation cannot bypass an unavailable " + lost +
+      " identity",
+    async () => {
+      const ids = new WeakMap<object, string>();
+      const t = await restoredSplitFixture((tab) => ids.get(tab) ?? null);
+      const tab = lost === "selected" ? t.tabs[0] : t[lost];
+      const id = crypto.randomUUID();
+      ids.set(tab, id);
+      try {
+        t.session.observe();
+        ids.delete(tab);
+        assert(!t.reveal());
+        assertEquals(t.shown, []);
+        assert(t.wrapper.hidden && t.left.hidden && t.right.hidden);
+        ids.set(tab, id);
+        assert(t.reveal());
+        assertEquals(t.shown, [0, 1]);
+      } finally {
+        t.session.close();
+      }
+    },
+  );
 }
 
 Deno.test("changing only the second pane ID prevents either split pane being shown", async () => {

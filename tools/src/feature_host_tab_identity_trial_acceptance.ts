@@ -238,6 +238,21 @@ const exercise = `
       catch (error) { rejected = error.message==="STALE"; }
       check(rejected && !source.hidden && raw(source)===replacement && workspaces.current,
         "a stale hide has no effect and never repairs the test record");
+      const missing = workspaces.observe();
+      const unavailable = missing.tabs[index];
+      check(!unavailable.mutable && !unavailable.hiddenByOwner &&
+        !workspaces.canMoveMember(missing.cursor,index,unavailable.ref),
+        "a new observation cannot grant access to a known but unresolved ID");
+      check(!workspaces.moveMember(missing.cursor,index,unavailable.ref,
+        Services.uuid.generateUUID().toString().slice(1,-1)) &&
+        source.getAttribute(memberKey)===nonce,
+        "a fresh reference cannot move the unresolved record");
+      let refused = false;
+      try { workspaces.apply(missing.cursor,[unavailable.ref]); }
+      catch (error) { refused = error.message==="DENIED"; }
+      check(refused && !source.hidden && raw(source)===replacement && workspaces.current &&
+        raw(b.gBrowser.selectedTab)===secondID,
+        "a fresh reference cannot hide an unresolved record or change the peer");
       ss.setCustomTabValue(source,key,sourceID);
       const fresh = workspaces.observe();
       check(fresh.cursor!==view.cursor && fresh.tabs[index].ref!==member.ref &&

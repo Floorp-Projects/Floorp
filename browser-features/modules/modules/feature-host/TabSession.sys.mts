@@ -16,7 +16,12 @@ const MAX_TABS = 4096;
 // Core records only readiness, never a serialized window or its tab data.
 const restores = new WeakMap<
   Document,
-  { registered: boolean; busy: boolean; retirement: AbortController }
+  {
+    registered: boolean;
+    busy: boolean;
+    retirement: AbortController;
+    identified: WeakSet<XULElement>;
+  }
 >();
 
 export function isTabRestoreReady(win: Window): boolean {
@@ -33,6 +38,7 @@ export function trackTabRestore(win: Window) {
     registered: false,
     busy: false,
     retirement: new AbortController(),
+    identified: new WeakSet<XULElement>(),
   };
   restores.set(doc, state);
   let detached = false;
@@ -262,6 +268,11 @@ export async function openTabSession(
   }
   const restoreReady = () =>
     restore.registered && !restore.busy && !restoringTab;
+  // A previously verified tab cannot fall back to DOM-only authority on
+  // a failed read, even across admissions. Keep no ID or token here.
+  const identified = restore.identified;
+  const comparable = (tab: XULElement, id: string | null) =>
+    id !== null || !identified.has(tab);
   const registry = TabVisibilityLease.forDocument(doc);
   if (!registry.revision && admission.initialVisibilityCandidates) {
     registry.configure(admission.initialVisibilityCandidates, null, 0);
@@ -507,8 +518,9 @@ export async function openTabSession(
 
   // Gecko refuses to hide tabs sharing camera, microphone or screen.
   // Core must still be able to reveal a previously owned hidden tab.
-  function canChange(tab: Tab) {
-    return mutable(tab) && !tab.linkedBrowser?._sharingState?.webRTC?.sharing;
+  function canChange(tab: Tab, id: string | null) {
+    return comparable(tab, id) && mutable(tab) &&
+      !tab.linkedBrowser?._sharingState?.webRTC?.sharing;
   }
 
   function workspaceMembership(tab: Tab) {
@@ -530,7 +542,8 @@ export async function openTabSession(
     // membership without a tab event. Sample native state after them.
     const persistentId = admission.lookup?.(tab) ?? null;
     if (retired || signal.aborted) throw new Error("RETIRED");
-    const mutable = canChange(tab);
+    if (persistentId !== null) identified.add(tab);
+    const mutable = canChange(tab, persistentId);
     return {
       ref,
       selected: browser.selectedTab === tab,
@@ -618,7 +631,8 @@ export async function openTabSession(
     // A later identity or ownership read can change an earlier tab without
     // an event. Finish all SessionStore reads before the final DOM check.
     const ownershipChanged = ordered.some((tab, i) =>
-      lost || retired || snapshot[i].mutable !== canChange(tab) ||
+      lost || retired ||
+      snapshot[i].mutable !== canChange(tab, snapshot[i].persistentId) ||
       !currentRecord(tab, snapshot[i])
     );
     ensureCurrent();
@@ -681,9 +695,11 @@ export async function openTabSession(
     if (
       browser.tabs[selected] !== browser.selectedTab ||
       refs.get(browser.selectedTab) !== snapshot[selected].ref ||
+      !comparable(browser.selectedTab, snapshot[selected].persistentId) ||
       !target.panes.every((pane, i) => {
         const saved = snapshot[target.start + i];
-        return saved && observedSplits.get(pane) === split &&
+        return saved && comparable(pane, saved.persistentId) &&
+          observedSplits.get(pane) === split &&
           refs.get(pane) === saved.ref && pane.hidden === saved.hidden &&
           pane.getAttribute("floorpWorkspaceId") === saved.membership;
       })
@@ -838,7 +854,8 @@ export async function openTabSession(
     const tab = browser.tabs[index] as Tab;
     if (
       !tab || !row.mutable || !row.membership || row.ref !== ref ||
-      refs.get(tab) !== ref || !sameIdentity(tab, index) || !canChange(tab) ||
+      refs.get(tab) !== ref || !sameIdentity(tab, index) ||
+      !canChange(tab, row.persistentId) ||
       !currentRecord(tab, row) ||
       tab.getAttribute("floorpWorkspaceId") !== row.membership
     ) return;
