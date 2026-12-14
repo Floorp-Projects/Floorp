@@ -3254,15 +3254,20 @@ export class M0FeatureHost {
       this.#record.pending ||
       this.#record.lastOutcome?.status === "committed_pending_publish"
     ) throw new Error("recovery required before new transaction");
+    // Cache verification and the data reader are separate async boundaries.
+    // A restored preference cannot renew the grant of an interrupted command.
+    const checkSelection = () => {
+      this.#assertOperationCurrent(operationEpoch);
+      this.#requireSelectionPermission();
+    };
     if (request.op === "install") {
       if (before.selectedVersion !== null || !request.target) {
         throw new Error("invalid install");
       }
-      this.#requireSelectionPermission();
+      checkSelection();
       this.#recordStore.checkNewAdmission?.(request.target);
-      const fixture = await this.#store.ensure(request.target);
-      this.#assertOperationCurrent(operationEpoch);
-      this.#requireSelectionPermission();
+      const fixture = await this.#store.ensure(request.target, checkSelection);
+      checkSelection();
       await this.#write({
         ...before,
         pending: {
@@ -3411,13 +3416,12 @@ export class M0FeatureHost {
     }
     // The facade checked its grant before entering the engine queue.
     // Recheck across preflight, before any command can reach PREPARED.
-    this.#requireSelectionPermission();
+    checkSelection();
     if (request.op === "update") {
       this.#recordStore.checkNewAdmission?.(targetVersion);
     }
-    const fixture = await this.#store.ensure(targetVersion);
-    this.#assertOperationCurrent(operationEpoch);
-    this.#requireSelectionPermission();
+    const fixture = await this.#store.ensure(targetVersion, checkSelection);
+    checkSelection();
     if (request.op === "enable" || before.desiredEnabled) {
       if (request.op === "enable") this.#installWindowObservers();
       return await this.#activate(

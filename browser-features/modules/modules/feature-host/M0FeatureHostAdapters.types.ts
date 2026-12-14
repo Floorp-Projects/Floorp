@@ -13,7 +13,10 @@ export interface M0IdentityCatalog {
 }
 
 export interface M0PackageProvider {
-  ensure(version: string): Promise<PinnedFixture<string>>;
+  ensure(
+    version: string,
+    beforeDataRead?: () => void,
+  ): Promise<PinnedFixture<string>>;
   load(
     digest: string,
     version: string,

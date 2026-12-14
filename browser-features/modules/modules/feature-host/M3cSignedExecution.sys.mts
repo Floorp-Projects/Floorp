@@ -495,8 +495,8 @@ class M3cSignedPackageProvider implements M0PackageProvider {
     }
   }
 
-  async ensure(version: string) {
-    return await this.#load(version, version);
+  async ensure(version: string, beforeDataRead?: () => void) {
+    return await this.#load(version, version, beforeDataRead);
   }
 
   async load(digest: string, version: string, beforeDataRead?: () => void) {

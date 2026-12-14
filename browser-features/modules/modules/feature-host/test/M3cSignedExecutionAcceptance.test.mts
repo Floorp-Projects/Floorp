@@ -7,7 +7,10 @@ import {
   runTests,
   type TestCase,
 } from "../../../../chrome/test/utils/test_harness.ts";
-import { signFeaturePackage } from "../package/FeaturePackageVerifier.ts";
+import {
+  FEATURE_PACKAGE_MAX_BYTES,
+  signFeaturePackage,
+} from "../package/FeaturePackageVerifier.ts";
 import { waitForCommand } from "../../RecoveryDeadline.ts";
 import type {
   Hooks,
@@ -1357,7 +1360,7 @@ async function testSignedRuntimeInterruption(
 
 async function testSignedSelectionInterrupted(
   operation: "install" | "update" | "rollback" | "enable",
-  point: "preflight" | "prepared" | "selection",
+  point: "cache" | "preflight" | "prepared" | "selection",
   live = false,
 ) {
   const { FINDBAR_PLACEMENT_DEFINITION: { featureId, fixtures } } = ChromeUtils
@@ -1369,6 +1372,7 @@ async function testSignedSelectionInterrupted(
   const auth = authorizationFor(key, featureId);
   const pref = "nora.startup.mode";
   let armed = false, revoked = false, prepared = false, readsAfterLoss = 0;
+  let dataReads = 0;
   let writes = 0;
   const quarantine = Promise.withResolvers<boolean>();
   function interrupt(at: typeof point) {
@@ -1392,6 +1396,7 @@ async function testSignedSelectionInterrupted(
       isolatedWindowPolicyForTests: true,
       excludeWindowsForTests: true,
       readFindbarDataForTests() {
+        dataReads++;
         if (armed && revoked) readsAfterLoss++;
         interrupt(prepared ? "selection" : "preflight");
         return Promise.resolve(null);
@@ -1472,6 +1477,7 @@ async function testSignedSelectionInterrupted(
       operation === "rollback" || operation === "enable"
         ? host[operation](tx, revision())
         : host[operation](tx, revision(), target);
+    const previousReads = dataReads;
     armed = true;
     if (live) {
       // The live child's own policy observer independently revokes the
@@ -1512,8 +1518,54 @@ async function testSignedSelectionInterrupted(
       assertEquals(count(), evaluations, "no candidate or fallback evaluated");
       return;
     }
-    if (point === "preflight") {
-      await assertFacadeRejects(request("interrupted"), "invalid-policy");
+    if (point === "preflight" || point === "cache") {
+      if (point === "cache") {
+        // The package bytes are ready but the provider has not yet read
+        // current data. Revoke this command's grant in that interval.
+        const file = featureRoot(
+          "floorp-signed-package-cache-v1",
+          id,
+          featureId,
+        );
+        file.append(target);
+        const io: typeof IOUtils = Components.utils.getGlobalForObject(
+          signedModule.createSignedFeatureHostForTests,
+        ).IOUtils;
+        const read = Object.getOwnPropertyDescriptor(io, "read");
+        assert(
+          read && typeof read.value === "function",
+          "cache reader available",
+        );
+        let intercepted = 0;
+        try {
+          Object.defineProperty(io, "read", {
+            ...read,
+            value(...args: Parameters<typeof IOUtils.read>) {
+              const result: Promise<Uint8Array> = read.value.apply(io, args);
+              if (
+                args[0] !== file.path ||
+                args[1]?.maxBytes !== FEATURE_PACKAGE_MAX_BYTES + 1
+              ) return result;
+              return result.then((bytes) => {
+                intercepted++;
+                interrupt("cache");
+                return bytes;
+              });
+            },
+          });
+          await assertFacadeRejects(request("interrupted"), "invalid-policy");
+        } finally {
+          Object.defineProperty(io, "read", read);
+        }
+        assertEquals(intercepted, 1, "only the requested envelope read once");
+        assertEquals(
+          dataReads,
+          previousReads,
+          "no data read from a revoked request",
+        );
+      } else {
+        await assertFacadeRejects(request("interrupted"), "invalid-policy");
+      }
       assert(!prepared, "no PREPARED after authority loss");
       assertEquals(writes, 0, "no durable write");
       assert(bytesEqual(await IOUtils.read(path), saved), "journal unchanged");
@@ -1561,6 +1613,9 @@ async function testSignedSelectionInterrupted(
       "succeeded",
       "fresh admission",
     );
+    if (point === "cache") {
+      assert(dataReads > previousReads, "the new grant can read current data");
+    }
     assertEquals(
       host.diagnostics().selectedPackageSha256,
       target,
@@ -2217,6 +2272,10 @@ const tests: TestCase[] = [
     fn: testSignedActivationInterruptedAfterWrite,
   },
   ...([
+    ["install", "cache"],
+    ["enable", "cache"],
+    ["update", "cache"],
+    ["rollback", "cache"],
     ["install", "preflight"],
     ["enable", "preflight"],
     ["update", "preflight"],
