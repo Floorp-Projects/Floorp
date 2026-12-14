@@ -56,9 +56,21 @@ export function applyInputTemplate(
     throw new Error(`Invalid input template: ${error}`);
   }
 
-  return template
-    .replaceAll(rawToken, input)
-    .replaceAll(encodedToken, encodeURIComponent(input));
+  let output = "";
+  let index = 0;
+  while (index < template.length) {
+    const openIndex = template.indexOf("{", index);
+    if (openIndex === -1) {
+      output += template.slice(index);
+      break;
+    }
+    output += template.slice(index, openIndex);
+    const closeIndex = template.indexOf("}", openIndex + 1);
+    const token = template.slice(openIndex, closeIndex + 1);
+    output += token === rawToken ? input : encodeURIComponent(input);
+    index = closeIndex + 1;
+  }
+  return output;
 }
 
 export function validateHttpInputTemplate(

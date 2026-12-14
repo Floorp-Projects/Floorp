@@ -37,6 +37,22 @@ function testUrlTemplateRawAndEncoded(): void {
     "https://example.com/",
     "empty template should return the input",
   );
+  assertEquals(
+    applyUrlTemplate(
+      "https://example.test/?u={url}",
+      "https://example.com/?x=$&{urlEncoded}$`",
+    ),
+    "https://example.test/?u=https://example.com/?x=$&{urlEncoded}$`",
+    "raw input must be inserted literally without replacement patterns or reprocessing",
+  );
+  assertEquals(
+    applyQueryTemplate(
+      "https://example.test/?q={query}",
+      "{queryEncoded} $& $`",
+    ),
+    "https://example.test/?q={queryEncoded} $& $`",
+    "raw query input must not be treated as another template token",
+  );
 }
 
 function testTemplateValidation(): void {
