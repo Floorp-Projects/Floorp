@@ -106,12 +106,21 @@ export async function startWorkspacesAfterRestore(
       Boolean(browser?.selectedTab) &&
       browser.tabs.includes(browser.selectedTab);
     if (!current()) return;
-    // Check the clock at commit too, even if the timer has not run yet.
+    // Once a migration has observed an invalid input it may have skipped
+    // reading the legacy file or publishing the destination. A later Ready
+    // cannot turn that attempt into a successful first run.
+    let interruptedMigration = false;
+    const canMigrate = () => {
+      if (!interruptedMigration && (!current() || !inTime())) {
+        interruptedMigration = true;
+      }
+      return !interruptedMigration;
+    };
     await Promise.race([
-      migrate(() => current() && inTime(), lifetime.signal),
+      migrate(canMigrate, lifetime.signal),
       canceled.promise,
     ]);
-    if (interrupted() || !current()) return;
+    if (interrupted() || interruptedMigration || !current()) return;
 
     // The promise callback has no Solid owner. Dispose this child on unload,
     // hot replacement and partial initialization failure, without retrying.

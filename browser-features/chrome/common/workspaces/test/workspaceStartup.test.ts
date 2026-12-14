@@ -55,6 +55,7 @@ function startup(failActivation = false, trial = true) {
     readable: true,
     calls: [] as string[],
     interrupt: undefined as (() => void) | undefined,
+    canStart: () => false,
   };
   const { done, dispose } = createRoot((dispose) => ({
     dispose,
@@ -63,6 +64,7 @@ function startup(failActivation = false, trial = true) {
       () => state.readable,
       async (canStart, signal) => {
         signal?.addEventListener("abort", () => released++, { once: true });
+        state.canStart = canStart;
         state.calls.push("migrate");
         migrating.resolve();
         await migration.promise;
@@ -340,6 +342,28 @@ async function interruptedActivation(cause: string) {
   assertEquals(s.state.calls.length, 5, "no double cleanup");
 }
 
+async function interruptedMigration() {
+  const s = startup();
+  try {
+    s.ready();
+    await s.migrating.promise;
+    s.state.readable = false;
+    assert(!s.state.canStart(), "migration observes lost readiness");
+    s.state.readable = true;
+    s.migration.resolve();
+    await s.done;
+    assertEquals(
+      s.state.calls.join(),
+      "migrate",
+      "a later Ready cannot revive this migration",
+    );
+    assertEquals(s.released, 1, "the unfinished admission is withdrawn");
+    s.assertDetached();
+  } finally {
+    s.dispose();
+  }
+}
+
 async function longRestoration() {
   const s = startup(false, false);
   s.advanceOutsideTrial();
@@ -397,6 +421,10 @@ export async function runAllTests(): Promise<void> {
       fn: admissionLifetime,
     },
     { name: "no trial deadline on legacy restore", fn: longRestoration },
+    {
+      name: "no revival after migration loses readiness",
+      fn: interruptedMigration,
+    },
     ...["unload", "restore", "detached", "unavailable", "expired", "owner"]
       .map((cause) => ({
         name: "retire during synchronous activation on " + cause,
