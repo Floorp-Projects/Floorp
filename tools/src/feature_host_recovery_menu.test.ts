@@ -55,6 +55,7 @@ function windowMock(isPrivate: boolean) {
 }
 
 type SplitScenario =
+  | "split-restore"
   | "split-owners"
   | "split-claim"
   | "split-retarget"
@@ -219,7 +220,35 @@ function exerciseSplit(
     assertEquals(shown, []);
     return;
   }
-  if (scenario === "split-identity") {
+  if (scenario === "split-restore") {
+    const stale = available();
+    win.dispatchEvent(new Event("SSWindowStateBusy"));
+    win.dispatchEvent(new Event("SSWindowStateReady"));
+    invoke(stale);
+    assertEquals(
+      shown,
+      [],
+      "the same pair cannot inherit a pre-restore command",
+    );
+    win.dispatchEvent(new Event("SSWindowRestoring"));
+    assert(!render());
+    win.dispatchEvent(new Event("SSWindowStateBusy"));
+    assert(!render());
+    win.dispatchEvent(new Event("SSWindowStateReady"));
+    left.addEventListener("TabShow", () => {
+      win.dispatchEvent(new Event("SSWindowStateBusy"));
+      win.dispatchEvent(new Event("SSWindowStateReady"));
+    }, { once: true });
+    invoke(available());
+    assertEquals(
+      shown,
+      [0],
+      "restoration during TabShow retires the remaining steps",
+    );
+    assert(!left.hidden && right.hidden && wrapper.hidden);
+    unchanged();
+    invoke(available());
+  } else if (scenario === "split-identity") {
     for (const pane of panes) {
       const item = available();
       pane.token = crypto.randomUUID();
@@ -609,7 +638,8 @@ async function exercise(
     if (
       scenario === "split-owners" || scenario === "split-claim" ||
       scenario === "split-retarget" || scenario === "split-load" ||
-      scenario === "split-unavailable" || scenario === "split-identity"
+      scenario === "split-unavailable" || scenario === "split-identity" ||
+      scenario === "split-restore"
     ) {
       exerciseSplit(regular, popup, scenario);
       assertEquals(writes, 0);
@@ -784,6 +814,37 @@ async function exercise(
         "no speculative reveal on failed lookup",
       );
       fault = false;
+      const old = recovery();
+      regular.dispatchEvent(new Event("SSWindowRestoring"));
+      old.dispatchEvent(new Event("command"));
+      assertEquals(shown.length, 0, "no reveal during native replacement");
+      assert(recovery().attrs.has("disabled"));
+      regular.dispatchEvent(new Event("SSWindowStateBusy"));
+      assert(recovery().attrs.has("disabled"));
+      assert(
+        popup.children.some((item) =>
+          item.id === "floorp-feature-recovery-diagnostics" &&
+          !item.attrs.has("disabled")
+        ),
+      );
+      regular.dispatchEvent(new Event("SSWindowStateReady"));
+      const attached = recovery();
+      regular.dispatchEvent(new Event("SSWindowStateBusy"));
+      regular.dispatchEvent(new Event("SSWindowStateReady"));
+      attached.dispatchEvent(new Event("command"));
+      assertEquals(shown.length, 0, "a stale menu cannot cross Busy and Ready");
+      const changing = recovery();
+      onCheck = () => {
+        regular.dispatchEvent(new Event("SSWindowStateBusy"));
+        regular.dispatchEvent(new Event("SSWindowStateReady"));
+      };
+      changing.dispatchEvent(new Event("command"));
+      assertEquals(onCheck, undefined);
+      assertEquals(
+        shown.length,
+        0,
+        "a restore during the last ownership check retires the reveal",
+      );
       for (const change of ["owner", "render", "private", "move", "close"]) {
         const item = recovery();
         const candidate = tabs[4];
@@ -1017,6 +1078,9 @@ Deno.test("Core split recovery checks both identities before each pane and its w
 
 Deno.test("opening recovery scans the tab list a bounded number of times across many claimed splits", () =>
   exercise("test", "en-US", "split-load"));
+
+Deno.test("a window restore retires split recovery before and between reveals", () =>
+  exercise("test", "en-US", "split-restore"));
 
 Deno.test("unreadable selection cannot remove the other recovery commands", () =>
   exercise("test", "en-US", "split-unavailable"));

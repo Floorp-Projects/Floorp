@@ -7,6 +7,7 @@ import {
   localBuildIdentity,
 } from "./feature-host/FeatureHostBuild.ts";
 import { TabVisibilityLease } from "./feature-host/TabVisibilityLease.ts";
+import { watchTabRestore } from "./feature-host/TabRestore.ts";
 import { workspaceSplit } from "./feature-host/WorkspaceSplit.ts";
 import en from "../../../i18n/en-US/browser-chrome.json" with { type: "json" };
 import ja from "../../../i18n/ja-JP/browser-chrome.json" with { type: "json" };
@@ -646,6 +647,12 @@ function attach(win: RecoveryWindow) {
   const popup = doc.createXULElement("menupopup");
   menu.appendChild(popup);
   const comparison = policyComparison(win, popup, strings);
+  let restore: ReturnType<typeof watchTabRestore> | undefined;
+  try {
+    restore = watchTabRestore(win);
+  } catch {
+    // Uncertain tab state may suppress reveals, never stop or diagnostics.
+  }
 
   // Read the Core snapshot on each open. No wait for UI extensions, settings
   // pages or host readiness. Windows never share DOM nodes or listeners.
@@ -656,6 +663,10 @@ function attach(win: RecoveryWindow) {
       return;
     }
     const token = ++render;
+    const epoch = restore?.epoch;
+    const tabsReady = () =>
+      restore?.registered && restore.phase === "ready" &&
+      restore.epoch === epoch;
     const current = (item: Element) =>
       render === token && item.parentNode === popup && popup.isConnected &&
       normalWindow(win) && win.document === doc;
@@ -689,17 +700,19 @@ function attach(win: RecoveryWindow) {
     const show = doc.createXULElement("menuitem");
     show.id = MENU_ID + "-show-tab";
     show.setAttribute("label", strings.showTab);
-    const target = recoverableTab(win);
+    const target = tabsReady() ? recoverableTab(win) : undefined;
     if (!current(toggle)) return;
-    if (target) {
+    if (target && tabsReady()) {
       const reference = new WeakRef(target);
       const membership = target.getAttribute("floorpWorkspaceId");
       const matches = recoveryIdentity(target);
       show.addEventListener("command", () => {
         const tab = reference.deref();
         if (
-          tab && current(show) && recoverableTab(win, matches) === tab &&
-          tab.getAttribute("floorpWorkspaceId") === membership && current(show)
+          tab && current(show) && tabsReady() &&
+          recoverableTab(win, matches) === tab &&
+          tab.getAttribute("floorpWorkspaceId") === membership &&
+          current(show) && tabsReady()
         ) win.gBrowser?.showTab(tab, { floorpSingleTab: true });
       });
     } else {
@@ -708,18 +721,18 @@ function attach(win: RecoveryWindow) {
     popup.appendChild(show);
     let revealSplit: ReturnType<typeof splitRecovery>;
     try {
-      revealSplit = splitRecovery(win);
+      if (tabsReady()) revealSplit = splitRecovery(win);
     } catch {
       // A closing tab strip cannot take away diagnostics or feature stop.
     }
     if (!current(toggle)) return;
-    if (revealSplit) {
+    if (revealSplit && tabsReady()) {
       const split = doc.createXULElement("menuitem");
       split.id = MENU_ID + "-show-split";
       split.setAttribute("label", strings.showSplit);
       split.addEventListener(
         "command",
-        () => revealSplit(() => current(split)),
+        () => revealSplit(() => current(split) && !!tabsReady()),
       );
       popup.appendChild(split);
     }

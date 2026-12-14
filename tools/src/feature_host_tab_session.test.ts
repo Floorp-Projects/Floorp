@@ -9,6 +9,9 @@ const tabSession = new URL(
 const { openTabSession, trackTabRestore, isTabRestoreReady } = await import(
   tabSession.href
 );
+const { watchTabRestore } = await import(
+  new URL("./TabRestore.ts", tabSession).href
+);
 
 function fixture(tracking = true, openSession = openTabSession) {
   const ready = Promise.withResolvers<void>();
@@ -253,6 +256,31 @@ Deno.test("failure to register the Core restore observer remains visible", async
   };
   assertThrows(() => core.install(), Error, "observer service failed");
   assertEquals(core.reports, []);
+});
+
+Deno.test("passive Core restore observation cannot enable the tab session trial", async () => {
+  const t = fixture(false);
+  t.complete();
+  const listener = t.win.addEventListener.bind(t.win);
+  let count = 0;
+  t.win.addEventListener = (key, callback, options) => {
+    count++;
+    listener(key, callback, options);
+  };
+  const passive = watchTabRestore(t.win);
+  assert(passive.registered && passive.phase === "ready");
+  assert(!isTabRestoreReady(t.win));
+  await assertRejects(t.open, Error, "NOT_READY");
+  t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+  trackTabRestore(t.win);
+  assert(passive === watchTabRestore(t.win));
+  assertEquals(count, 5);
+  await assertRejects(t.open, Error, "NOT_READY");
+  t.win.dispatchEvent(new Event("SSWindowStateReady"));
+  const active = await t.open();
+  assert(active.current && active.restoreEpoch === passive.epoch);
+  t.win.dispatchEvent(new Event("unload"));
+  assert(!passive.registered && passive.signal.aborted && !active.current);
 });
 
 Deno.test("tracking reserves the document before registration but admits only after it", async () => {

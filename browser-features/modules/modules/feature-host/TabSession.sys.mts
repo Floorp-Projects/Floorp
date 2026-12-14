@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { watchTabRestore } from "./TabRestore.ts";
 import { WORKSPACE_ID, workspaceSplit } from "./WorkspaceSplit.ts";
 import { TabVisibilityLease } from "./TabVisibilityLease.ts";
 import type {
@@ -11,102 +12,24 @@ import type {
 const MAX_EVENTS = 64;
 const MAX_AGE = 30000;
 const MAX_TABS = 4096;
-// SessionStore's startup promises stay resolved across later restores. A
-// session opened by a Busy listener has already missed that notification.
-// Core records only readiness, never a serialized window or its tab data.
-interface RestoreState {
-  registered: boolean;
-  phase: "ready" | "restoring" | "busy";
-  epoch: number;
-  retirement: AbortController;
+// Only the trial installer may admit sessions. Passive Core recovery
+// observation must not enable the API on a blocked startup.
+const restores = new WeakMap<Document, {
+  state: ReturnType<typeof watchTabRestore>;
   identified: WeakSet<XULElement>;
-}
-const restores = new WeakMap<Document, RestoreState>();
+}>();
 
 export function isTabRestoreReady(win: Window): boolean {
-  const state = restores.get(win.document);
+  const state = restores.get(win.document)?.state;
   return state?.registered === true && state.phase === "ready";
 }
 
 export function trackTabRestore(win: Window) {
   const doc = win.document;
   if (restores.has(doc)) return;
-  // Window registration can re-enter through another startup notification.
-  // Reserve the document first, without granting observation or visibility.
-  const state: RestoreState = {
-    registered: false,
-    phase: "ready",
-    epoch: 0,
-    retirement: new AbortController(),
-    identified: new WeakSet<XULElement>(),
-  };
-  restores.set(doc, state);
-  let detached = false;
-  let watchingHide = false;
-  const update = (event: Event) => {
-    if (detached || event.target !== win || win.document !== doc) return;
-    if (event.type === "SSWindowRestoring") {
-      // Gecko announces a full replacement before Busy. Close admission
-      // in capture, before an earlier listener can reuse the old cursor.
-      // Nested work within Busy gets no second Busy, only the outer Ready.
-      if (state.phase === "ready") {
-        state.phase = "restoring";
-        state.epoch++;
-      }
-    } else if (event.type === "SSWindowStateBusy") {
-      // A lazy tab may send Busy directly. Count a full restore only once.
-      if (state.phase !== "restoring") state.epoch++;
-      state.phase = "busy";
-    } else if (state.phase === "busy") {
-      state.phase = "ready";
-    }
-  };
-  const onHide = (event: Event) => {
-    // The same outer window can host a replacement chrome document.
-    // Ignore content navigation and notifications from other documents.
-    if (event.isTrusted && event.target === doc) detach();
-  };
-  const detach = () => {
-    if (detached) return;
-    detached = true;
-    state.registered = false;
-    // Release owned hides while the departing tab strip still exists.
-    // Cancel pending sessions too, even if startup never finishes.
-    state.retirement.abort();
-    // A failed registration may have missed Busy or left a listener behind.
-    // Keep this document unavailable. A replacement gets its own tracker.
-    for (
-      const remove of [
-        () => win.removeEventListener("SSWindowStateBusy", update, true),
-        () => win.removeEventListener("SSWindowRestoring", update, true),
-        () => win.removeEventListener("SSWindowStateReady", update, true),
-        () => win.removeEventListener("unload", detach),
-        () => {
-          if (watchingHide) win.removeEventListener("pagehide", onHide, true);
-        },
-      ]
-    ) {
-      try {
-        remove();
-      } catch {
-        // Invalidate before removal so even a surviving Ready is inert.
-      }
-    }
-  };
-  try {
-    win.addEventListener("SSWindowStateBusy", update, true);
-    win.addEventListener("SSWindowRestoring", update, true);
-    win.addEventListener("SSWindowStateReady", update, true);
-    win.addEventListener("unload", detach, { once: true });
-    if (!detached) {
-      watchingHide = true;
-      win.addEventListener("pagehide", onHide, true);
-    }
-    if (win.closed || win.document !== doc) detach();
-    if (!detached) state.registered = true;
-  } catch (error) {
-    detach();
-    throw error;
+  const state = watchTabRestore(win);
+  if (state.registered && win.document === doc) {
+    restores.set(doc, { state, identified: new WeakSet() });
   }
 }
 
@@ -282,9 +205,11 @@ export async function openTabSession(
 
   // Fence a request made before a new allocation even if delayed startup
   // finishes only after the change.
-  const restore = restores.get(doc);
+  const tracking = restores.get(doc);
+  if (!tracking) throw new Error("NOT_READY");
+  const restore = tracking.state;
   if (
-    !restore?.registered ||
+    !restore.registered ||
     (restore.phase !== "ready" && !admission.waitForRestore)
   ) {
     throw new Error("NOT_READY");
@@ -294,7 +219,7 @@ export async function openTabSession(
     restore.registered && restore.phase === "ready" && !restoringTab;
   // A previously verified tab cannot fall back to DOM-only authority on
   // a failed read, even across admissions. Keep no ID or token here.
-  const identified = restore.identified;
+  const identified = tracking.identified;
   // An explicitly ended trial supplies no more comparisons. Existing
   // ID-bound commands still fail their token check. A new observation
   // may then use the ordinary, document-local Workspaces contract.
@@ -384,8 +309,8 @@ export async function openTabSession(
   let timer: number | undefined;
   let expire: (() => void) | undefined = close;
   try {
-    listen(restore.retirement.signal, "abort", close, { once: true });
-    if (restore.retirement.signal.aborted) throw new Error("RETIRED");
+    listen(restore.signal, "abort", close, { once: true });
+    if (restore.signal.aborted) throw new Error("RETIRED");
     listen(win, "unload", close, { once: true });
     listen(win, "SSWindowRestoring", close, { once: true });
     listen(win, "SSWindowStateBusy", pause);

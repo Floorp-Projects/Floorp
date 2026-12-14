@@ -634,6 +634,68 @@ async function until(predicate, label, limit = 10000) {
       if (seedWithoutHost) ss.setCustomWindowValue(win,witness,digest);
       check(ss.getCustomWindowValue(win,witness)===digest, "window " + i + " original ordered Core IDs");
     }
+    if (boot==="hidden" || afterFailure) {
+      // UV-04/05. Restore a different, disposable tab so the hidden target,
+      // its membership, selection and identity all stay exactly the same.
+      const add = () => gb.addTab("about:blank", {
+        triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal(),inBackground:true
+      });
+      const target = afterFailure ? add() : tabs[0];
+      const other = add(), selected = gb.selectedTab;
+      const item = name => win.document.getElementById(menuId+"-"+name);
+      const render = () => {
+        menu(win).querySelector("menupopup").dispatchEvent(new win.Event("popupshowing",{bubbles:true}));
+        return item("show-tab");
+      };
+      const label = boot+" window "+i+" native restore";
+      let busy=0, completed=0, reveals=0, guarded=false;
+      const shown=e=>{ if(e.target===target) reveals++; };
+      const finished=()=>completed++;
+      let stale;
+      const restoring=()=>{
+        busy++;
+        if(i===0) {
+          stale.doCommand();
+          guarded=target.hidden && render().disabled && !item("diagnostics").disabled && !item("startup").disabled;
+        }
+      };
+      try {
+        if(afterFailure) {
+          target.setAttribute("floorpWorkspaceId",nonce);
+          gb.hideTab(target);
+        }
+        stale=render();
+        check(target.hidden && stale && !stale.disabled && !ss.getCustomTabValue(target,"hiddenBy"),
+          label+" initial command for an unclaimed tab");
+        gb.tabContainer.addEventListener("TabShow",shown);
+        win.addEventListener("SSWindowStateBusy",restoring);
+        win.addEventListener("SSWindowStateReady",finished);
+        ss.setTabState(other,JSON.stringify({entries:[{url:"about:blank#restore-probe"}],index:1}));
+        await until(()=>busy>0 && completed===busy,label+" Busy and Ready");
+        if(i===0) {
+          check(!reveals && target.hidden,label+" no TabShow from the old command during Busy");
+          check(guarded,label+" no reveal during Busy, unrelated controls usable");
+        } else {
+          check(stale.isConnected && !stale.disabled,label+" original item still attached after Ready");
+          stale.doCommand();
+        }
+        check(!reveals && target.hidden && gb.selectedTab===selected && target.getAttribute("floorpWorkspaceId")===nonce,
+          label+" old command cannot cross restoration");
+        const fresh=render();
+        check(fresh && !fresh.disabled,label+" fresh offer after Ready");
+        if(afterFailure) {
+          fresh.doCommand();
+          check(reveals===1 && !target.hidden && gb.selectedTab===selected && !Components.utils.isESModuleLoaded(hostURI),
+            label+" fresh command works without importing the host");
+        }
+      } finally {
+        win.removeEventListener("SSWindowStateBusy",restoring);
+        win.removeEventListener("SSWindowStateReady",finished);
+        gb.tabContainer.removeEventListener("TabShow",shown);
+        gb.removeTab(other,{animate:false});
+        if(afterFailure)gb.removeTab(target,{animate:false});
+      }
+    }
     if (boot === "hidden") {
       const target = tabs[0];
       check(target.hidden && target.getAttribute("floorpWorkspaceId") === nonce,
