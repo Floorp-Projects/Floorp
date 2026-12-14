@@ -34,7 +34,35 @@ const {
   ResourceScope,
   activeM0DeadlineTimersForTests,
   isLifecycleDeadline,
+  withM0Deadline,
 } = await loadModule();
+
+Deno.test("an interrupted startup read has its own deadline and never reports a lifecycle failure", async () => {
+  for (const outcome of ["late", "late-error", "success", "failure"]) {
+    const gate = Promise.withResolvers<string>();
+    const result = withM0Deadline(gate.promise, 5, "recovery");
+    assertEquals(activeM0DeadlineTimersForTests(), 1);
+    if (outcome === "success") {
+      gate.resolve("journal");
+      assertEquals(await result, "journal");
+    } else if (outcome === "failure") {
+      const fault = new Error("io");
+      gate.reject(fault);
+      assertEquals(await assertRejects(() => result), fault);
+    } else {
+      const error = await assertRejects(
+        () => result,
+        Error,
+        "recovery-deadline",
+      );
+      assert(!isLifecycleDeadline(error));
+      if (outcome === "late") gate.resolve("late journal");
+      else gate.reject(new Error("late io"));
+      assertEquals(await assertRejects(() => result), error);
+    }
+    assertEquals(activeM0DeadlineTimersForTests(), 0);
+  }
+});
 
 Deno.test("only the Core timer can report a lifecycle deadline through activation cleanup", async () => {
   for (const expired of [false, true]) {

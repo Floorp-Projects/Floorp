@@ -630,10 +630,18 @@ export function isLifecycleDeadline(error: unknown): boolean {
     lifecycleDeadlines.has(error);
 }
 
-function bounded<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+export function withM0Deadline<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  phase: "lifecycle" | "recovery" = "lifecycle",
+): Promise<T> {
   let timer: { cancel(): void } | undefined;
   const timeout = new Promise<T>((_, reject) => {
     timer = startDeadline(() => {
+      if (phase === "recovery") {
+        reject(new Error("recovery-deadline"));
+        return;
+      }
       const error = new Error("lifecycle deadline");
       lifecycleDeadlines.add(error);
       reject(error);
@@ -753,7 +761,7 @@ export class M0ModuleHost {
         }
         return broker(this.epoch, this.generation, json, null);
       };
-      await bounded(
+      await withM0Deadline(
         Promise.resolve(exports.activate(
           JSON.stringify({
             epoch: this.epoch,
@@ -783,7 +791,7 @@ export class M0ModuleHost {
     }
     const child = this.scope.child(windowId);
     try {
-      await bounded(
+      await withM0Deadline(
         Promise.resolve(lifecycle.attachWindow(
           JSON.stringify({
             epoch: this.epoch,

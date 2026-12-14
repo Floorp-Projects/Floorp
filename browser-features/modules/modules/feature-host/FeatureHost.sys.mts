@@ -87,6 +87,7 @@ import {
   isLifecycleDeadline,
   type M0Lifecycle,
   M0ModuleHost,
+  withM0Deadline,
 } from "./M0ModuleHost.sys.mts";
 
 import type { WindowPolicyLease } from "./WindowPlacementRegistry.types.ts";
@@ -1669,6 +1670,7 @@ export class M0FeatureHost {
     }
     owners.set(root, host);
     signedOptions?.onEngineCreated?.(host);
+    let initialRead: Promise<unknown> | undefined;
     const openingPromise = (async () => {
       try {
         // The journal and initial package are part of opening, too. A
@@ -1683,7 +1685,23 @@ export class M0FeatureHost {
           permissions: 0o700,
         });
         host.#installWindowObservers();
-        const storedRecord = await host.#recordStore.read();
+        let storedRecord: unknown;
+        if (host.#recordStore instanceof FileM0RecordStore) {
+          // A late read is neither an empty profile nor permission to
+          // evaluate the selected package. Never race a journal write.
+          const remaining = host.#recoveryDeadline - host.#now();
+          if (!(remaining > 0)) throw new Error("recovery-deadline");
+          initialRead = host.#recordStore.read();
+          storedRecord = await withM0Deadline(
+            initialRead,
+            remaining,
+            "recovery",
+          );
+          initialRead = undefined;
+          if (host.#recoveryExpired()) throw new Error("recovery-deadline");
+        } else {
+          storedRecord = await host.#recordStore.read();
+        }
         if (storedRecord !== null) {
           host.#record = validateRecord(
             storedRecord,
@@ -1754,10 +1772,16 @@ export class M0FeatureHost {
     try {
       return await openingPromise;
     } finally {
-      if (openingHosts.get(root) === openingPromise) {
-        openingHosts.delete(root);
-        openingDefinitions.delete(root);
-      }
+      const forget = () => {
+        if (openingHosts.get(root) === openingPromise) {
+          openingHosts.delete(root);
+          openingDefinitions.delete(root);
+        }
+      };
+      // IOUtils cannot cancel a submitted read. Keep its failed opening
+      // shared until it settles so repeated opens cannot pile up more I/O.
+      if (initialRead) void initialRead.then(forget, forget);
+      else forget();
     }
   }
 
