@@ -152,6 +152,40 @@ Deno.test("workspace moves require explicit admission on both starts independent
   }
 });
 
+Deno.test("live Workspaces requires bundled mode, one controller and explicit tab session opt-in", async () => {
+  for (const boot of ["exercise", "restart"]) {
+    for (
+      const [bundledTest, workspaceMoves, explicit, enabled] of [
+        [false, false, true, true],
+        [true, true, true, true],
+        [true, false, false, true],
+        [true, false, true, false],
+      ]
+    ) {
+      const trial = environment();
+      const prefs = trial.Services.prefs;
+      const get = prefs.getBoolPref;
+      prefs.prefHasUserValue = () => explicit;
+      prefs.getBoolPref = (key) =>
+        key === "nora.dev.workspace_tab_session"
+          ? enabled
+          : key === "floorp.workspaces.enabled" || get(key);
+      await assertRejects(
+        () =>
+          runTrialProbe(trial, {
+            ...expected,
+            boot,
+            liveWorkspaces: true,
+            bundledTest,
+            workspaceMoves,
+          }),
+        Error,
+        "trial configuration",
+      );
+    }
+  }
+});
+
 Deno.test("native trial requires a test build, local startup and isolated processes", async () => {
   for (
     const candidate of [

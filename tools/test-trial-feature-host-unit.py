@@ -266,6 +266,54 @@ class TrialTests(unittest.TestCase):
         self.args.append("--bundled-test")
         self.assertEqual(self.invoke(False)["failure"], "missing-checks")
 
+    def test_live_workspaces_seed_only_once_and_witness_each_operation(self):
+        self.setup_tab_identity()
+        self.setup_bundled()
+        self.args.append("--live-workspaces")
+        after = {
+            "explicit Core ID trial": "live workspace owner",
+            "fresh post-restore observation": "workspace switch keeps an independent tab",
+            "bundled chrome in second and private windows": "live workspace window scopes",
+            "private tab has no Core ID": "private workspace still excluded",
+            "work retains ordered Core IDs": "workspace selection and hidden work survive",
+            "bundled chrome in late window": "late workspace owner",
+            "saved tabs retain their Core IDs": "workspace membership on disk",
+            "restart offers resume without evaluating Findbar": "reopened workspace can reveal saved work",
+        }
+        for result in (self.first, self.second):
+            labels = result["checks"]
+            result["checks"] = [item for label in labels for item in
+                                ([label, after[label]] if label in after else [label])]
+        labels = self.first["checks"]
+        labels.insert(labels.index("trial uses an eligible ordinary window"), "bundled restore control without workspace owner")
+        labels.insert(labels.index("workspace switch keeps an independent tab"), "competing admission leaves live workspace intact")
+        labels.insert(labels.index("workspace membership on disk") + 1, "newly hidden page in the same checkpoint")
+        labels = self.second["checks"]
+        labels.insert(labels.index("reopened workspace can reveal saved work"), "newly hidden page restores after restart")
+        report = self.invoke(True)
+        self.assertEqual(report["expected"], dict(BUILD, tabIdentity=True, bundledTest=True, liveWorkspaces=True))
+        for index, result in enumerate((self.first, self.second)):
+            labels = result["checks"]
+            prefs = self.prefs[index]
+            self.assertIn('user_pref("nora.dev.workspace_tab_session", true);', prefs)
+            self.assertIn("./workspaces/index.ts", prefs)
+            self.assertEqual("floorp.workspaces.v4.store" in prefs, index == 0)
+            for i, label in enumerate(labels):
+                if label in after.values() or label in ("bundled restore control without workspace owner",
+                                                       "competing admission leaves live workspace intact",
+                                                       "newly hidden page in the same checkpoint",
+                                                       "newly hidden page restores after restart"):
+                    with self.assertRaises(qa.final.Rejected):
+                        qa.validate_result(dict(result, checks=labels[:i] + labels[i + 1:]),
+                                           result["boot"], 11, tab_identity=True, bundled_test=True, live_workspaces=True)
+
+    def test_live_workspaces_never_runs_as_a_core_mock(self):
+        for flags in (["--live-workspaces"], ["--bundled-test", "--workspace-moves", "--live-workspaces"]):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                qa.main([*self.args, *flags])
+            self.assertEqual(error.exception.code, 2)
+        self.helper.HostProcess.assert_not_called()
+
     def test_every_workspace_observation_is_required(self):
         self.setup_workspace_moves()
         for result in (self.first, self.second):

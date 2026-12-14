@@ -9,6 +9,7 @@ export interface TrialRequest {
   bundledTest?: boolean;
   tabIdentity?: boolean;
   workspaceMoves?: boolean;
+  liveWorkspaces?: boolean;
   boot: string;
   pid: number;
   profile: string;
@@ -44,6 +45,12 @@ type TrialTab = {
 };
 
 export type TrialWindow = ProbeWindow & EventTarget & {
+  workspacesFuncs?: {
+    ownsTabVisibility(): boolean;
+    getSelectedWorkspaceID(): string;
+    isWorkspaceID(id: string): boolean;
+    changeWorkspace(id: string): void;
+  };
   Event: typeof Event;
   document: {
     getElementById(id: string):
@@ -68,6 +75,7 @@ export type TrialWindow = ProbeWindow & EventTarget & {
   SessionStore: {
     promiseAllWindowsRestored: Promise<void>;
     getBrowserState(): string;
+    getTabState(tab: TrialTab): string;
     setWindowState(win: TrialWindow, state: string, overwrite: boolean): void;
     setCustomTabValue(tab: TrialTab, key: string, value: string): void;
     getCustomTabValue(tab: TrialTab, key: string): string;

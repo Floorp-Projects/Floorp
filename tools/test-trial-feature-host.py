@@ -78,6 +78,16 @@ MOVE_AFTER = {
     WORK: "work retains committed workspace memberships",
     "private marker excluded from saved work": "saved tabs retain committed workspace memberships",
 }
+LIVE_AFTER = {
+    "automatic startup selections": ["live workspace owner"],
+    "fresh post-restore observation": ["competing admission leaves live workspace intact",
+                                       "workspace switch keeps an independent tab"],
+    PRIVATE: ["private workspace still excluded"],
+    WORK: ["workspace selection and hidden work survive"],
+    "private marker excluded from saved work": ["workspace membership on disk", "newly hidden page in the same checkpoint"],
+    "restart offers resume without evaluating Findbar": ["newly hidden page restores after restart",
+                                                         "reopened workspace can reveal saved work"],
+}
 STOPPED = [("disabled", FIND, 0), ("disabled", BACK, 0)]
 OWNERSHIP = {
     "exercise": [("startup", BACK, 1), ("startup", FIND, 1),
@@ -93,7 +103,8 @@ OWNERSHIP = {
 }
 
 
-def preferences(port, *, tab_identity=False, workspace_moves=False, bundled_test=False):
+def preferences(port, *, tab_identity=False, workspace_moves=False, bundled_test=False,
+                live_workspaces=False, seed=False):
     prefs = {
         "marionette.port": port, "browser.shell.checkDefaultBrowser": False,
         "browser.aboutwelcome.enabled": False, "browser.startup.page": 3,
@@ -108,10 +119,19 @@ def preferences(port, *, tab_identity=False, workspace_moves=False, bundled_test
             prefs[f"nora.dev.{feature}_{kind}"] = True
     if tab_identity:
         prefs["nora.dev.tab_session_identity"] = True
-    if workspace_moves:
+    if workspace_moves or live_workspaces:
         prefs["nora.dev.workspace_tab_session"] = True
         prefs["floorp.workspaces.enabled"] = True
-        if bundled_test:
+        if live_workspaces:
+            prefs["noraneko.features.enabled"] = json.dumps({"common": ["./workspaces/index.ts"], "static": []})
+            if seed:
+                first, second = "10000000-0000-4000-8000-000000000001", "20000000-0000-4000-8000-000000000002"
+                prefs["floorp.workspaces.v4.store"] = json.dumps({
+                    "defaultID": first, "order": [first, second],
+                    "data": [[first, {"name": "First", "userContextId": 0}],
+                             [second, {"name": "Second", "userContextId": 0}]],
+                })
+        elif bundled_test:
             # Only the synthetic move test owns this session. Leave the
             # chrome loader active and require the per-document marks.
             prefs["noraneko.features.enabled"] = json.dumps({"common": [], "static": []})
@@ -122,7 +142,9 @@ def positive(value):
     return type(value) is int and 0 < value < 2**53
 
 
-def validate_result(result, boot, pid, *, tab_identity=False, workspace_moves=False, bundled_test=False):
+def validate_result(result, boot, pid, *, tab_identity=False, workspace_moves=False, bundled_test=False,
+                    live_workspaces=False):
+    check(not live_workspaces or (bundled_test and not workspace_moves), "trial-configuration")
     check(boot in CHECKS and isinstance(result, dict) and set(result) == {
         "status", "boot", "channel", "sandboxLevel", "checks", "children", "evaluations", "findbar", "back", "ownership"
     } and result["status"] == "passed" and result["boot"] == boot and
@@ -137,15 +159,23 @@ def validate_result(result, boot, pid, *, tab_identity=False, workspace_moves=Fa
                 expected_checks.append("bundled chrome in original window")
             elif label == TWO and TWO not in expected_checks:
                 expected_checks.append("bundled chrome in second and private windows")
+                if live_workspaces:
+                    expected_checks.append("live workspace window scopes")
             elif label == "a new normal window offers resume without owning Findbar":
                 expected_checks.append("bundled chrome in late window")
+                if live_workspaces:
+                    expected_checks.append("late workspace owner")
         if workspace_moves and boot == "exercise" and label == WORK and WORK not in expected_checks:
             expected_checks.extend(MOVE_STEPS)
+        if live_workspaces and label == "trial uses an eligible ordinary window":
+            expected_checks.append("bundled restore control without workspace owner")
         expected_checks.append(label)
         if tab_identity and label in IDENTITY_AFTER:
             expected_checks.append(IDENTITY_AFTER[label])
         if workspace_moves and label in MOVE_AFTER:
             expected_checks.append(MOVE_AFTER[label])
+        if live_workspaces and label in LIVE_AFTER:
+            expected_checks.extend(LIVE_AFTER[label])
     check(checks == expected_checks, "missing-checks")
     ownership = result["ownership"]
     check(isinstance(ownership, list) and len(ownership) == len(OWNERSHIP[boot]), "missing-ownership")
@@ -174,7 +204,9 @@ def run_boot(helper, browser, binary, profile, scratch, script, report, boot):
     tab_identity = report["expected"].get("tabIdentity") is True
     workspace_moves = report["expected"].get("workspaceMoves") is True
     bundled = report["expected"].get("bundledTest") is True
-    prefs = preferences(port, tab_identity=tab_identity, workspace_moves=workspace_moves, bundled_test=bundled)
+    live_workspaces = report["expected"].get("liveWorkspaces") is True
+    prefs = preferences(port, tab_identity=tab_identity, workspace_moves=workspace_moves, bundled_test=bundled,
+                        live_workspaces=live_workspaces, seed=boot == "exercise")
     (profile / "user.js").write_text("".join(
         f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()), encoding="utf-8")
     check(final.executable_hash(binary) == report["executableSha256"], "changed-browser")
@@ -206,7 +238,8 @@ def run_boot(helper, browser, binary, profile, scratch, script, report, boot):
         result = client.command("WebDriver:ExecuteAsyncScript", {"script": script, "args": [args]})
         check(host.poll() is None and host._matching_identity(host.pid) == host.identity, "changed-owner")
         row = validate_result(result.get("value", result), boot, host.pid,
-                              tab_identity=tab_identity, workspace_moves=workspace_moves, bundled_test=bundled)
+                              tab_identity=tab_identity, workspace_moves=workspace_moves, bundled_test=bundled,
+                              live_workspaces=live_workspaces)
         # Require OS exit while the owning browser is still alive. Never signal
         # a PID taken from a probe or store a process listing in the evidence.
         for child in row["children"]:
@@ -250,6 +283,8 @@ def exercise(args, scratch, report):
         expected["workspaceMoves"] = True
     if args.bundled_test:
         expected["bundledTest"] = True
+    if args.live_workspaces:
+        expected["liveWorkspaces"] = True
     report.update(expectedHead=args.expected_head, expected=expected, executableSha256=final.executable_hash(binary),
                   probeSha256=hashlib.sha256(script.encode()).hexdigest(), boots=[])
     helper = final.runtime_helpers()
@@ -268,13 +303,18 @@ def main(argv=None):
                         help="Require the offline test loader in every ordinary and Private window")
     parser.add_argument("--tab-identity", action="store_true",
                         help="Check Core tab ID continuity and Private exclusion in the temporary trial profile")
-    parser.add_argument("--workspace-moves", action="store_true",
-                        help="Check Core workspace moves, stop and restart using synthetic memberships")
+    workspaces = parser.add_mutually_exclusive_group()
+    workspaces.add_argument("--workspace-moves", action="store_true",
+                            help="Check Core workspace moves, stop and restart using synthetic memberships")
+    workspaces.add_argument("--live-workspaces", action="store_true",
+                            help="Exercise the bundled Workspaces controller with two disposable workspaces")
     for option in ("browser", "output"):
         parser.add_argument("--" + option, type=Path, required=True)
     for option in ("head", "build-id2", "runtime-build-id", "firefox-version", "floorp-version"):
         parser.add_argument("--expected-" + option, required=True)
     args = parser.parse_args(argv)
+    if args.live_workspaces and not args.bundled_test:
+        parser.error("--live-workspaces requires --bundled-test")
     report = dict(status="failed", scope="assembled-test", os=platform.system(), architecture=platform.machine())
     try:
         args.output.mkdir(mode=0o700, parents=True)

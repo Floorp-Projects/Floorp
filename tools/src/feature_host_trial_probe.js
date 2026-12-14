@@ -18,6 +18,7 @@ export async function runTrialProbe(platform, expected) {
   const bundled = expected.bundledTest === true;
   const identity = expected.tabIdentity === true;
   const moves = expected.workspaceMoves === true;
+  const controller = expected.liveWorkspaces === true;
   const moveTrial = "nora.dev.workspace_tab_session";
   const trial = "nora.dev.tab_session_identity";
   /** @type {string[]} */
@@ -49,7 +50,8 @@ export async function runTrialProbe(platform, expected) {
       !prefs.getBoolPref("dom.ipc.processPrelaunch.enabled") &&
       (!identity ||
         (prefs.prefHasUserValue(trial) && prefs.getBoolPref(trial, false))) &&
-      (!moves ||
+      (!controller || (bundled && !moves)) &&
+      (!(moves || controller) ||
         (prefs.prefHasUserValue(moveTrial) &&
           prefs.getBoolPref(moveTrial, false) &&
           prefs.getBoolPref("floorp.workspaces.enabled", false))) &&
@@ -129,6 +131,25 @@ export async function runTrialProbe(platform, expected) {
   }
   if (moves) {
     check(!("workspacesFuncs" in win), "explicit workspace move trial");
+  }
+  const member = "floorpWorkspaceId";
+  const from = "10000000-0000-4000-8000-000000000001";
+  const to = "20000000-0000-4000-8000-000000000002";
+  /** @param {typeof win} target */
+  const owns = (target) => {
+    const api = target.workspacesFuncs;
+    return api?.ownsTabVisibility() && api.isWorkspaceID(to) &&
+      api.getSelectedWorkspaceID() === from &&
+      target.gBrowser.selectedTab.getAttribute(member) === from;
+  };
+  if (controller) {
+    await until(() => owns(win), "workspace startup");
+    check(
+      owns(win) && Components.utils.isESModuleLoaded(
+        base + "feature-host/WorkspaceTabSession.sys.mjs",
+      ),
+      "live workspace owner",
+    );
   }
   const host = await M0FeatureHost.openFindbarPlacement();
   const peer = await M0FeatureHost.openBackButtonVisibility();
@@ -278,33 +299,34 @@ export async function runTrialProbe(platform, expected) {
   }
   // UV-04. A restore in a running window can start after all global
   // startup promises have resolved. Request admission inside Gecko's event.
-  async function restoreAdmission() {
+  /** @param {import("./feature_host_trial_probe.types.ts").TrialWindow} target */
+  async function restoreAdmission(target) {
     const { openTabSession } = load("TabSession");
     const { isEligibleFeatureWindow } = load("WindowIdentity");
     check(
-      isEligibleFeatureWindow(win),
+      isEligibleFeatureWindow(target),
       "trial uses an eligible ordinary window",
     );
-    const stop = new win.AbortController();
+    const stop = new target.AbortController();
     let next = 0, busy = false, ready = false;
     const uuid = () => expected.buildID2 + "-" + (++next);
-    const request = async (waitForRestore = false) => {
+    const request = async (waitForRestore = false, owner = target) => {
       try {
-        const session = await openTabSession(win, {
+        const session = await openTabSession(owner, {
           featureId: "trial",
           epoch: uuid(),
           generation: 1,
         }, {
-          eligible: () => isEligibleFeatureWindow(win),
+          eligible: () => isEligibleFeatureWindow(owner),
           waitForRestore,
           signal: stop.signal,
           uuid,
-          now: () => win.performance.now(),
+          now: () => owner.performance.now(),
         });
         try {
           const view = session.observe();
           return ready && session.current &&
-              view.tabs.length === win.gBrowser.tabs.length
+              view.tabs.length === owner.gBrowser.tabs.length
             ? "snapshot"
             : "early";
         } finally {
@@ -318,17 +340,17 @@ export async function runTrialProbe(platform, expected) {
     };
     const admission = Promise.withResolvers();
     const waiting = Promise.withResolvers();
-    win.addEventListener("SSWindowStateBusy", () => {
+    target.addEventListener("SSWindowStateBusy", () => {
       busy = true;
       admission.resolve(request());
       waiting.resolve(request(true));
     }, { once: true, signal: stop.signal });
-    win.addEventListener("SSWindowStateReady", () => {
+    target.addEventListener("SSWindowStateReady", () => {
       ready = true;
     }, { once: true, signal: stop.signal });
     try {
-      win.SessionStore.setWindowState(
-        win,
+      target.SessionStore.setWindowState(
+        target,
         JSON.stringify({
           windows: [{ tabs: [{ entries: [] }], selected: 1 }],
         }),
@@ -349,6 +371,14 @@ export async function runTrialProbe(platform, expected) {
         "bounded admission observes only after window readiness",
       );
       check(await request() === "snapshot", "fresh post-restore observation");
+      if (controller) {
+        const before = win.gBrowser.selectedTab;
+        check(
+          await request(true, win) === "RESOURCE_CONFLICT" &&
+            owns(win) && win.gBrowser.selectedTab === before && !before.hidden,
+          "competing admission leaves live workspace intact",
+        );
+      }
     } finally {
       stop.abort();
     }
@@ -368,9 +398,13 @@ export async function runTrialProbe(platform, expected) {
         peer.diagnostics,
       ]).includes(privateMark);
     const urls = ["about:blank#before-update", "about:blank#after-update"];
-    const member = "floorpWorkspaceId";
-    const from = "10000000-0000-4000-8000-000000000001";
-    const to = "20000000-0000-4000-8000-000000000002";
+    const savedWork = marker + "-workspace";
+    const otherURL = "about:robots#independent";
+    const recentURL = "about:robots#recent";
+    const workspaceTabs = (name = "second") =>
+      Array.from(browser.tabs).filter((tab) =>
+        win.SessionStore.getCustomTabValue(tab, savedWork) === name
+      );
     // The witness belongs only to this disposable profile. Never return
     // identifiers to the driver or reconstruct them from the restored tabs.
     const key = "floorp-core-tab-id";
@@ -426,9 +460,102 @@ export async function runTrialProbe(platform, expected) {
           "work retains committed workspace memberships",
         );
       }
+      if (controller) {
+        const other = workspaceTabs();
+        const recent = workspaceTabs("recent");
+        check(
+          owns(win) && marked.every((tab) =>
+            tab.getAttribute(member) === from
+          ) &&
+            other.length === 1 && other[0].hidden &&
+            other[0].getAttribute(member) === to &&
+            recent.length === 1 && recent[0].hidden &&
+            recent[0].getAttribute(member) === to,
+          "workspace selection and hidden work survive",
+        );
+      }
     };
     if (boot === "exercise") {
-      await restoreAdmission();
+      if (controller) {
+        // UV-04 needs a successful admission. UV-16 requires the same
+        // request to fail on the window already owned by Workspaces.
+        const pref = "noraneko.features.enabled";
+        const selection = prefs.getStringPref(pref, "");
+        let control;
+        try {
+          prefs.setStringPref(pref, JSON.stringify({ common: [], static: [] }));
+          control = win.OpenBrowserWindow();
+          const target = control;
+          await until(() =>
+            target.gBrowserInit?.delayedStartupFinished &&
+            bundleReady(target), "bundled restore control");
+          check(
+            !target.workspacesFuncs && owns(win),
+            "bundled restore control without workspace owner",
+          );
+          await restoreAdmission(target);
+        } finally {
+          prefs.setStringPref(pref, selection);
+          if (control && !control.closed) control.close();
+        }
+        const target = control;
+        await until(
+          () =>
+            target.closed &&
+            [host, peer].every((h) =>
+              !h.windowIdForTests(target) &&
+              !h.windowLifecycleDiagnosticsForTests.pendingDetaches &&
+              !h.windowLifecycleDiagnosticsForTests.admissionTasks
+            ),
+          "restore control detached",
+        );
+      } else {
+        await restoreAdmission(win);
+      }
+      if (controller) {
+        const api = win.workspacesFuncs;
+        if (!api) throw new Error("missing workspace owner after restore");
+        const selected = browser.selectedTab;
+        api.changeWorkspace(to);
+        if (api.getSelectedWorkspaceID() !== to || !selected.hidden) {
+          throw new Error("switch failed");
+        }
+        const independent = browser.addTrustedTab(otherURL);
+        browser.selectedTab = independent;
+        await until(
+          () => independent.linkedBrowser.currentURI.spec === otherURL,
+          "independent work loaded",
+        );
+        win.SessionStore.setCustomTabValue(independent, savedWork, "second");
+        const { TabStateFlusher } = ChromeUtils.importESModule(
+          "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs",
+        );
+        await until(async () => {
+          await TabStateFlusher.flushWindow(win);
+          const state = JSON.parse(win.SessionStore.getTabState(independent));
+          return state.extData?.[savedWork] === "second" &&
+            state.floorpWorkspaceId === to &&
+            state.entries[(state.index || state.entries.length) - 1]?.url ===
+              otherURL;
+        }, "independent session recorded before hiding");
+        // Exercise the other timing too. Hide this tab immediately after
+        // navigation, without reading or flushing its SessionStore state.
+        const recent = browser.addTrustedTab(recentURL);
+        browser.selectedTab = recent;
+        await until(
+          () => recent.linkedBrowser.currentURI.spec === recentURL,
+          "recent workspace navigation",
+        );
+        win.SessionStore.setCustomTabValue(recent, savedWork, "recent");
+        browser.selectedTab = independent;
+        api.changeWorkspace(from);
+        check(
+          owns(win) && browser.selectedTab === selected && !selected.hidden &&
+            independent.getAttribute(member) === to && independent.hidden &&
+            recent.getAttribute(member) === to && recent.hidden,
+          "workspace switch keeps an independent tab",
+        );
+      }
       const firstWork = browser.addTrustedTab(urls[0]);
       browser.selectedTab = firstWork;
       win.SessionStore.setCustomTabValue(firstWork, marker, "1");
@@ -482,6 +609,14 @@ export async function runTrialProbe(platform, expected) {
           "bundled chrome in second and private windows",
         );
       }
+      if (controller) {
+        await until(() => owns(other), "other workspace owner");
+        check(
+          owns(win) && owns(other) && !pb.workspacesFuncs &&
+            !pb.gBrowser.selectedTab.getAttribute(member),
+          "live workspace window scopes",
+        );
+      }
       const ids = policies.map((h) => h.windowIdForTests(win));
       /** @type {unknown[]} */
       const placements = [];
@@ -527,6 +662,15 @@ export async function runTrialProbe(platform, expected) {
                 key,
               ),
             "private tab has no Core ID",
+          );
+        }
+        if (controller) {
+          check(
+            !pb.workspacesFuncs &&
+              Array.from(pb.gBrowser.tabs).every((tab) =>
+                !tab.getAttribute(member)
+              ),
+            "private workspace still excluded",
           );
         }
       };
@@ -760,6 +904,10 @@ export async function runTrialProbe(platform, expected) {
         await until(() => bundleReady(later), "bundled late startup");
         check(bundleReady(later), "bundled chrome in late window");
       }
+      if (controller) {
+        await until(() => owns(later), "later workspace owner");
+        check(owns(later) && owns(win), "late workspace owner");
+      }
       const stale = featureRecovery.enableAction(later, find);
       check(
         typeof stale === "function" && !host.windowIdForTests(later) &&
@@ -848,6 +996,25 @@ export async function runTrialProbe(platform, expected) {
       const { SessionFile } = ChromeUtils.importESModule(
         session + "SessionFile.sys.mjs",
       );
+      const checkpoint = marker + "-checkpoint";
+      if (controller) {
+        const { TabStateFlusher } = ChromeUtils.importESModule(
+          session + "TabStateFlusher.sys.mjs",
+        );
+        store.setCustomWindowValue(win, checkpoint, "after-disable");
+        await TabStateFlusher.flushWindow(win);
+        const [independent] = workspaceTabs();
+        const beforeSave = JSON.parse(store.getTabState(independent));
+        if (
+          beforeSave.extData?.[savedWork] !== "second" ||
+          beforeSave.floorpWorkspaceId !== to ||
+          beforeSave
+              .entries[(beforeSave.index || beforeSave.entries.length) - 1]
+              ?.url !== otherURL
+        ) {
+          throw new Error("hidden workspace tab lost before save");
+        }
+      }
       await SessionSaver.run();
       const disk = await platform.IOUtils.readUTF8(SessionFile.Paths.recovery, {
         decompress: true,
@@ -882,6 +1049,37 @@ export async function runTrialProbe(platform, expected) {
           "saved tabs retain committed workspace memberships",
         );
       }
+      if (controller) {
+        if (
+          JSON.parse(disk).windows[0].extData?.[checkpoint] !== "after-disable"
+        ) {
+          throw new Error("workspace checkpoint missing");
+        }
+        /** @type {{floorpWorkspaceId?:string,extData?:Record<string,string>,entries:{url:string}[]}[]} */
+        const rows = JSON.parse(disk).windows[0].tabs;
+        const independent = rows.filter((row) =>
+          row.extData?.[savedWork] === "second"
+        );
+        const work = rows.filter((row) => row.extData?.[marker]);
+        check(
+          work.length === 2 && work.every((row) =>
+            row.floorpWorkspaceId === from
+          ) &&
+            independent.length === 1 &&
+            independent[0].floorpWorkspaceId === to &&
+            independent[0].entries.some((entry) => entry.url === otherURL),
+          "workspace membership on disk",
+        );
+        const recent = rows.filter((row) =>
+          row.extData?.[savedWork] === "recent"
+        );
+        check(
+          recent.length === 1 && recent[0].floorpWorkspaceId === to &&
+            recent[0].entries.some((entry) => entry.url === recentURL) &&
+            rows.indexOf(independent[0]) < rows.indexOf(recent[0]),
+          "newly hidden page in the same checkpoint",
+        );
+      }
       pb.close();
       await until(
         () => pb.closed && !store.getBrowserState().includes(privateMark),
@@ -895,6 +1093,41 @@ export async function runTrialProbe(platform, expected) {
           !live(find).length && m0PayloadEvaluationsForTests() === 0,
         "restart offers resume without evaluating Findbar",
       );
+      if (controller) {
+        const api = win.workspacesFuncs;
+        const [independent] = workspaceTabs();
+        const selected = browser.selectedTab;
+        if (!api || !independent?.hidden || !owns(win)) {
+          throw new Error("missing restored work");
+        }
+        api.changeWorkspace(to);
+        await until(
+          () =>
+            browser.selectedTab === independent && !independent.hidden &&
+            independent.linkedBrowser.currentURI.spec === otherURL &&
+            selected.hidden,
+          "restored workspace selection",
+        );
+        const [recent] = workspaceTabs("recent");
+        if (!recent || recent.hidden) throw new Error("missing recent work");
+        browser.selectedTab = recent;
+        await until(
+          () => recent.linkedBrowser.currentURI.spec === recentURL,
+          "recent workspace selection",
+        );
+        check(
+          browser.selectedTab === recent &&
+            recent.getAttribute(member) === to &&
+            !independent.hidden && selected.hidden,
+          "newly hidden page restores after restart",
+        );
+        api.changeWorkspace(from);
+        check(
+          owns(win) && independent.hidden && browser.selectedTab === selected &&
+            !selected.hidden,
+          "reopened workspace can reveal saved work",
+        );
+      }
     }
     check(
       clean() && !win.SessionStore.getBrowserState().includes(privateMark),
