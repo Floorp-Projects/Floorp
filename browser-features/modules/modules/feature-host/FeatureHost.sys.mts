@@ -2566,14 +2566,12 @@ export class M0FeatureHost {
     this.#attaching.clear();
     this.#windows.clear();
     this.#markers.clear();
-    const retiring = this.#queued.length && this.#publishedToken
-      ? this.#running
-      : null;
+    const retiring = this.#queued.length ? this.#running : null;
     this.#publishedToken = null;
     this.#shutdownPromise = Promise.resolve().then(async () => {
-      // A writer may still own the journal indefinitely. Retire the
-      // published generation independently. Keep root ownership and the
-      // shutdown promise until the original writer has actually drained.
+      // A writer may still own the journal indefinitely. Even before
+      // publication a candidate can own a process and window scopes.
+      // Stop it independently, keeping the root until the writer drains.
       const retired = retiring
         ? await this.#stopRuntime(retiring, "host-shutdown")
         : null;
@@ -3005,8 +3003,10 @@ export class M0FeatureHost {
         });
       } catch (error) {
         if (!(error instanceof StorageFailure) || !error.uncertain) {
-          this.#admissionsOpen = previousAdmission;
-          if (previousAdmission) this.#scheduleWindowAdmissions();
+          if (!this.#closed && this.#revocationEpoch === operationEpoch) {
+            this.#admissionsOpen = previousAdmission;
+            if (previousAdmission) this.#scheduleWindowAdmissions();
+          }
         } else if (this.#running) {
           // The disable intent may already be durable. Stop this session
           // without writing over it or claiming success. Reopen reconciles
@@ -3252,6 +3252,7 @@ export class M0FeatureHost {
       } catch (error) {
         if (
           (!(error instanceof StorageFailure) || !error.uncertain) &&
+          !this.#closed && this.#revocationEpoch === operationEpoch &&
           this.#record.pending?.txId !== txId
         ) {
           this.#admissionsOpen = previousAdmission;
