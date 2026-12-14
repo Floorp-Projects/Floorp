@@ -294,6 +294,69 @@ Deno.test("window policy listener slots are per window and policy, including dup
   assertEquals(failedCalls, 1);
 });
 
+for (const resume of [false, true]) {
+  Deno.test(
+    "a placement retired during " + (resume ? "resume" : "mute") +
+      " fences later listeners and replacement",
+    async () => {
+      using cleanup = new DisposableStack();
+      const t = await fixture();
+      cleanup.defer(t.close);
+      const path = new URL(
+        "../../browser-features/modules/modules/feature-host/FindbarPlacement.sys.mts",
+        import.meta.url,
+      );
+      const {
+        publishFindbarPlacement: publish,
+        observeFindbarPlacement: observe,
+      } = await import(path.href);
+      const win = {
+        closed: false,
+        toolbar: { visible: true },
+        location: { href: "chrome://browser/content/browser.xhtml" },
+        document: {
+          documentElement: { getAttribute: () => "navigator:browser" },
+        },
+      };
+      const old = publish(win, "top");
+      cleanup.defer(old);
+      if (resume) old.include(false);
+      let armed = false;
+      let refusal: string | undefined;
+      const replace = () => publish(win, "browser-default");
+      cleanup.defer(observe(win, () => {
+        if (!armed) return;
+        armed = false;
+        old();
+        try {
+          cleanup.defer(replace());
+        } catch (error) {
+          refusal = (error as Error).message;
+        }
+      }));
+      const peer: (string | null)[] = [];
+      cleanup.defer(observe(win, (value: string | null) => peer.push(value)));
+      const before = resume ? null : "top";
+      assertEquals(peer, [before]);
+      armed = true;
+      old.include(resume);
+      assertEquals(refusal, "findbar placement already owned");
+      assertEquals(
+        peer,
+        [before, null],
+        "only the nested removal reaches the peer",
+      );
+      const fresh = replace();
+      cleanup.defer(fresh);
+      old();
+      assertThrows(() => old.include(!resume), Error, "stale window policy");
+      assertEquals(peer, [before, null, "browser-default"]);
+      fresh();
+      assertEquals(peer, [before, null, "browser-default", null]);
+    },
+  );
+}
+
 Deno.test("isolated Attach bounds outstanding sends before reentry and never blocks Stop", async () => {
   const t = await fixture();
   const gates: PromiseWithResolvers<boolean>[] = [];

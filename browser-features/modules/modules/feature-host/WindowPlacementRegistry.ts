@@ -25,7 +25,11 @@ function readExperimentEnabled(pref: string): boolean {
 
 function notify<P extends string>(entry: WindowPlacement<P>): unknown[] {
   const errors: unknown[] = [];
+  const placement = entry.value;
   for (const listener of Array.from(entry.listeners)) {
+    // A preview listener may retire its own lease. The nested removal
+    // has already notified every remaining listener in this window.
+    if (entry.value !== placement) break;
     if (!entry.listeners.has(listener)) continue;
     try {
       listener(entry.muted ? null : entry.value);
@@ -105,6 +109,7 @@ export function createWindowPlacementRegistry<const P extends string>(
       if (released) return;
       released = true;
       entry.muted = false;
+      const notifying = entry.notifying;
       entry.notifying = true;
       entry.value = null;
       try {
@@ -113,7 +118,8 @@ export function createWindowPlacementRegistry<const P extends string>(
           throw new AggregateError(errors, `${label} removal failed`);
         }
       } finally {
-        entry.notifying = false;
+        // Keep the slot reserved until the outer preview callback returns.
+        entry.notifying = notifying;
       }
     };
     return Object.assign(release, {

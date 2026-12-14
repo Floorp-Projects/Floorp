@@ -845,6 +845,47 @@ async function until(predicate, label) {
         !other.document.getElementById(menuId+"-trial-end"),
         "other window reports the interruption after restoring the surviving policy");
     });
+    check(!recovery.localDetails().some(r=>r.id===backId && r.activationMs) &&
+      recovery.localDetails().some(r=>r.id==="findbar-placement" && r.activationMs),
+      "only the surviving policy retains its activation times");
+    // Back is stopped. Exercise the registry alone in its now-vacant slot.
+    // Neither a replacement nor a second delivery may escape the release
+    // of the lease while its preview notification is still on the stack.
+    const {publishBackButtonVisibility:publish}=ChromeUtils.importESModule(
+      base+"feature-host/BackButtonVisibility.sys.mjs");
+    const afterStop=JSON.stringify(recovery.diagnostics());
+    for(const resume of [false,true]){
+      const lease=publish(first,"user-setting");
+      let armed=false,refusal,unexpected,fresh,off,watch;
+      const seen=[];
+      try {
+        if(resume)lease.include(false);
+        off=observeBackButtonVisibility(first,()=>{
+          if(!armed)return;
+          armed=false;
+          lease();
+          try{unexpected=publish(first,"browser-default");}
+          catch(error){refusal=error.message;}
+        });
+        watch=observeBackButtonVisibility(first,value=>seen.push(value));
+        armed=true;
+        lease.include(resume);
+        const initial=resume?null:"user-setting";
+        check(!unexpected && refusal==="back button visibility already owned" &&
+          JSON.stringify(seen)===JSON.stringify([initial,null]),
+          "synchronous retirement fences replacement and ends preview delivery, resume="+resume);
+        fresh=publish(first,"browser-default");
+        lease();
+        check(backPolicy(first)==="browser-default" && backPolicy(other)===null &&
+          JSON.stringify(seen)===JSON.stringify([initial,null,"browser-default"]),
+          "only a later independent owner can publish, resume="+resume);
+      }finally{
+        watch?.();off?.();fresh?.();unexpected?.();lease();
+      }
+      check(normal.every(w=>backPolicy(w)===null && placement(w)==="top") &&
+        backStatus()==="disabled" && JSON.stringify(recovery.diagnostics())===afterStop,
+        "registry exercise leaves startup and peer policies unchanged");
+    }
   } else {
     await until(() => backStatus() !== "starting", "Back startup complete");
     check(backStatus() === (blocked ? "stopped" : allFailed ? "failed" : "disabled") && normal.every(w => backPolicy(w) === null),
