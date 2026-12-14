@@ -15,6 +15,21 @@ Deno.test("the signed data driver only interrupts at one explicitly requested du
   ) {
     const args = ["--interrupt-edit", phase];
     assertEquals(signedEditInterruption(args), phase);
+    assertEquals(
+      signedEditInterruption([...args, "--unsupported-schema"]),
+      phase,
+    );
+    assertThrows(() => signedEditInterruption(["--unsupported-schema"]));
+    assertThrows(() =>
+      signedEditInterruption([
+        ...args,
+        "--unsupported-schema",
+        "--unsupported-schema",
+      ])
+    );
+    assertThrows(() =>
+      signedEditInterruption([...args, "--unsupported-schema=2"])
+    );
     assertThrows(() => signedEditInterruption([phase]));
     assertThrows(() => signedEditInterruption([...args, phase]));
     assertThrows(() => signedEditInterruption(["--profile", phase]));

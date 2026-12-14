@@ -3,6 +3,7 @@
 // UV-03/08/09/12/13/15/19/22. Linux test build only. No Vite or distribution server.
 // deno run -A tools/src/feature_host_signed_data_acceptance.ts
 // Add --interrupt-edit PHASE for a fresh four-boot rollback crash trial.
+// Append --unsupported-schema to exclude both readers after the edit.
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
 import { validateM3cSignedJournal } from "../../browser-features/modules/modules/feature-host/M3cSignedJournal.ts";
@@ -24,7 +25,9 @@ export function signedEditInterruption(args: readonly string[]) {
   if (!args.length) return null;
   const [option, phase] = args;
   assert(
-    args.length === 2 && option === "--interrupt-edit" &&
+    (args.length === 2 ||
+      (args.length === 3 && args[2] === "--unsupported-schema")) &&
+      option === "--interrupt-edit" &&
       (phase === "PREPARED" || phase === "OLD_STOPPED" ||
         phase === "CANDIDATE_READY" || phase === "committed_pending_publish"),
     "Expected --interrupt-edit with PREPARED, OLD_STOPPED, CANDIDATE_READY or committed_pending_publish",
@@ -73,6 +76,7 @@ async function until(condition, label) {
   const interrupt = boot === "interrupt-edit", interruptedTx = "rollback-with-new-edit";
   const recovery = boot === "recover-edit", stable = boot === "stable-edit";
   const committed = boundary === "committed_pending_publish";
+  const unsupported = (recovery || stable) && JSON.parse(current).schemaVersion===3;
   const preflight = boot === "preflight-fault", preflightTx = "preflight-update";
   const fault = boot === "read-fault", restored = boot === "restored";
   const ready = boot === "candidate-ready", reopened = boot === "restored-v2";
@@ -184,7 +188,7 @@ async function until(condition, label) {
   check(observed(null) && !live().length, "no inherited child or placement");
   const open = seed ? signed.createSignedFeatureHostForTests : signed.reopenSignedFeatureHostForTests;
   const previousRevision = boot === "retained" ? (await IOUtils.readJSON(journal)).lifecycle.stateRevision : null;
-  const durableBlock = quarantined ? await IOUtils.readUTF8(journal) : null;
+  const durableBlock = quarantined || (unsupported && stable) ? await IOUtils.readUTF8(journal) : null;
   const stoppedBytes = retry ? await IOUtils.read(journal) : null;
   if (retry) {
     // Fault injection on a separate copy, including both verified packages.
@@ -385,6 +389,31 @@ async function until(condition, label) {
     session = await saved();
     await applyEdit();
     await unchanged("post-update schema 2 edit");
+  } else if (unsupported) {
+    const receipt=host.queryOutcome(interruptedTx);
+    const selected=committed ? v1 : v2;
+    check(host.diagnostics().blocked && !live().length && !evaluations() &&
+      !host.windowIdsForTests().length && observed(null) && await same(current),
+      "no compatible reader, no evaluation or child publication");
+    check(receipt.status==="failed_quarantined" && receipt.selectedVersion===selected.packageSha256 &&
+      receipt.request.op==="rollback" && Number.isSafeInteger(receipt.request.expectedRevision) &&
+      receipt.request.expectedRevision<revision(),
+      "quarantine retains the exact interrupted selection and request");
+    const saved=await IOUtils.readUTF8(journal);
+    if (recovery) {
+      check(reads.length===1 && reads[0]===JSON.parse(current).revision && writes>0,
+        "reject the only untried recovery candidate before evaluation");
+    } else {
+      check(!reads.length && !writes && durableBlock===saved,
+        "subsequent startup cannot retry quarantined bytes or rewrite the journal");
+    }
+    const beforeWrites=writes, beforeReads=reads.length;
+    const replay=await host.rollback(interruptedTx,receipt.request.expectedRevision);
+    check(JSON.stringify(replay)===JSON.stringify(receipt) && await IOUtils.readUTF8(journal)===saved &&
+      reads.length===beforeReads && writes===beforeWrites && !evaluations() && !live().length &&
+      observed(null) && await same(current),
+      "lost response replay cannot escape quarantine or mutate the incompatible edit");
+    await unchanged("unsupported schema recovery");
   } else if (recovery || stable) {
     const state=host.diagnostics();
     const receipt=host.queryOutcome(interruptedTx);
@@ -588,10 +617,10 @@ async function until(condition, label) {
     }
   }
   await host.close();
-  if (quarantined) {
+  if (quarantined || (unsupported && stable)) {
     check(!writes && await IOUtils.readUTF8(journal)===durableBlock,
       "closing a quarantined restart preserves its receipt");
-  } else await exited(owner);
+  } else if (!unsupported) await exited(owner);
   off();
   check(host.cleanupDiagnosticsForTests().proven && !live().length && values.at(-1) === null &&
     await same(edit ?? current), "verified cleanup does not rewind the latest edit");
@@ -614,6 +643,7 @@ function fixture(schemaVersion: number, value: boolean | string) {
 
 if (import.meta.main) {
   const boundary = signedEditInterruption(Deno.args);
+  const unsupported = Deno.args[2] === "--unsupported-schema";
   assertProcessRecoveryPlatform(Deno.build.os);
   const nonce = crypto.randomUUID();
   const dir = join(PROJECT_ROOT, "_dist", "feature-signed-data-" + nonce);
@@ -659,7 +689,7 @@ ${boundary ? 'user_pref("browser.sessionstore.resume_from_crash", true);' : ""}
     const compatible = fixture(1, true);
     const finalEdit = fixture(2, "top");
     const beforeReady = fixture(1, true);
-    const afterReady = fixture(2, "top");
+    const afterReady = fixture(unsupported ? 3 : 2, "top");
     const beforeInactive = fixture(1, true);
     const afterInactive = fixture(2, "top");
     const beforeCommit = fixture(1, true);
@@ -699,6 +729,7 @@ ${boundary ? 'user_pref("browser.sessionstore.resume_from_crash", true);' : ""}
       const seed = boot === "upgrade";
       const interrupt = boot === "interrupt-edit";
       const recovery = boot === "recover-edit", stable = boot === "stable-edit";
+      const rejected = (recovery || stable) && unsupported;
       const committed = boundary === "committed_pending_publish";
       const fault = boot === "read-fault", restored = boot === "restored";
       const late = boot === "post-commit", quarantined = boot === "quarantined";
@@ -708,7 +739,8 @@ ${boundary ? 'user_pref("browser.sessionstore.resume_from_crash", true);' : ""}
       const inactive = boot === "inactive-rollback",
         retry = boot === "inactive-retry";
       const latestV2 = seed || fault || restored || ready || reopened ||
-        inactive || retry || (interrupt && !committed) || recovery || stable;
+        inactive || retry || (interrupt && !committed) ||
+        ((recovery || stable) && !(rejected && committed));
       const selected = latestV2 ? v2.metadata : v1.metadata;
       const other = latestV2 ? v1.metadata : v2.metadata;
       assertEquals(await Deno.realPath(data), data);
@@ -740,6 +772,7 @@ ${boundary ? 'user_pref("browser.sessionstore.resume_from_crash", true);' : ""}
       const scenario: Record<string, unknown> = {
         boot,
         boundary,
+        unsupported,
         trialInputs,
         launchId,
         pid,
@@ -787,7 +820,7 @@ ${boundary ? 'user_pref("browser.sessionstore.resume_from_crash", true);' : ""}
           value.values,
           seed || fault
             ? [null, "top", null, "browser-default", null]
-            : quarantined
+            : quarantined || rejected
             ? [null]
             : ready
             ? [null, "browser-default", null, "browser-default", null]
@@ -804,7 +837,7 @@ ${boundary ? 'user_pref("browser.sessionstore.resume_from_crash", true);' : ""}
           value.evaluations,
           interrupt && (boundary === "PREPARED" || boundary === "OLD_STOPPED")
             ? 1
-            : quarantined
+            : quarantined || rejected
             ? 0
             : ready
             ? 3
@@ -827,7 +860,9 @@ ${boundary ? 'user_pref("browser.sessionstore.resume_from_crash", true);' : ""}
         assertEquals(outcome.selectedDigest, selected.packageSha256);
         assertEquals(
           outcome.rollbackDigest,
-          committed && (recovery || stable) ? null : other.packageSha256,
+          committed && !rejected && (recovery || stable)
+            ? null
+            : other.packageSha256,
         );
         assertEquals(outcome.selectedHealth, "verified");
         assertEquals(
@@ -879,6 +914,19 @@ ${boundary ? 'user_pref("browser.sessionstore.resume_from_crash", true);' : ""}
             value.journal,
           );
           assertEquals(await Deno.readTextFile(data), edit);
+        } else if (rejected) {
+          assertEquals(outcome.pending, null);
+          assertEquals(
+            outcome.attempt.attemptedDigests,
+            committed || boundary === "CANDIDATE_READY"
+              ? [v1.metadata.packageSha256]
+              : [],
+          );
+          assertEquals(outcome.attempt.rejectedDigests, [
+            v2.metadata.packageSha256,
+          ]);
+          assertEquals(outcome.attempt.request, interruptedRequest);
+          assertEquals(value.children, []);
         } else if (blocked) {
           assertEquals(outcome.pending, null);
           assertEquals(outcome.attempt.attemptedDigests, [
@@ -900,24 +948,33 @@ ${boundary ? 'user_pref("browser.sessionstore.resume_from_crash", true);' : ""}
         }
         assertEquals(
           outcome.blockedReason,
-          blocked ? "post-commit-data-rejected" : null,
+          rejected
+            ? committed
+              ? "recovery-fallback-rejected"
+              : "recovery-preflight-rejected"
+            : blocked
+            ? "post-commit-data-rejected"
+            : null,
         );
         if (recovery || stable) {
-          const receipt = recovery
+          const receipt = recovery || rejected
             ? outcome.lastOutcome
             : outcome.recentOutcomes.find((row: { txId: string }) =>
               row.txId === "rollback-with-new-edit"
             );
           assertEquals(receipt.txId, "rollback-with-new-edit");
           assertEquals(receipt.request, interruptedRequest);
-          assertEquals(receipt.status, "failed_restored");
-          assertEquals(receipt.selectedVersion, v2.metadata.packageSha256);
+          assertEquals(
+            receipt.status,
+            rejected ? "failed_quarantined" : "failed_restored",
+          );
+          assertEquals(receipt.selectedVersion, selected.packageSha256);
         }
         assertEquals(
           outcome.lastOutcome.status,
           interrupt && committed
             ? "committed_pending_publish"
-            : blocked
+            : blocked || rejected
             ? "failed_quarantined"
             : restored || ready || inactive || recovery
             ? "failed_restored"
@@ -927,7 +984,7 @@ ${boundary ? 'user_pref("browser.sessionstore.resume_from_crash", true);' : ""}
           outcome.lastOutcome.request.op,
           interrupt && !committed
             ? "startup_recovery"
-            : restored || ready || inactive || blocked || recovery
+            : restored || ready || inactive || blocked || recovery || rejected
             ? "rollback"
             : retry
             ? "enable"
@@ -999,9 +1056,13 @@ ${boundary ? 'user_pref("browser.sessionstore.resume_from_crash", true);' : ""}
         new TextDecoder("utf-8", { fatal: true }).decode(bytes),
       );
       assertEquals(saved, {
-        schemaVersion: latestV2 || blocked || interrupt ? 2 : 1,
+        schemaVersion: rejected || (interrupt && unsupported)
+          ? 3
+          : latestV2 || blocked || interrupt
+          ? 2
+          : 1,
         revision: JSON.parse(latest).revision,
-        value: latestV2 || blocked || interrupt ? "top" : true,
+        value: latestV2 || blocked || interrupt || rejected ? "top" : true,
       });
       assertEquals(selected.version, latestV2 ? "v2" : "v1");
       scenario.data = saved;
