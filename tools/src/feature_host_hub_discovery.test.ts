@@ -7,8 +7,8 @@ import {
   assertThrows,
 } from "@std/assert";
 
-// Each synthetic window has its own module global. Exercise the actual
-// discovery and document lifetimes without starting an actor or a registry.
+// Each synthetic window has its own module global. The connection tests
+// provide a real registry and a synchronous actor substitute.
 const source = (await Deno.readTextFile(
   new URL(
     "../../browser-features/modules/modules/feature-host/HubPageDiscovery.sys.mts",
@@ -19,8 +19,9 @@ const source = (await Deno.readTextFile(
   .replaceAll("import.meta.env.MODE", '"test"');
 const { create } = await import(
   "data:application/typescript," + encodeURIComponent(`
-export function create(win) {
+export function create(win, registry) {
   const globalThis = {}, featureRecovery = {blocked: false};
+  const getSharedHubRegistry = () => registry;
   const launchDevPorts = () => ({});
   const getFeatureWindowIdentity = () => "primary";
   const isEligibleFeatureWindow = window => window === win && !window.closed;
@@ -34,7 +35,10 @@ export function create(win) {
   };
   ${source}
   const discovery = HubPageDiscoveryService.discoveryIdentityForTests();
-  return () => discovery.discoverLiveHubDocuments(["primary"]);
+  return {
+    discover: () => discovery.discoverLiveHubDocuments(["primary"]),
+    service: HubPageDiscoveryService, discovery,
+  };
 }
 `)
 );
@@ -43,12 +47,16 @@ interface LiveDocument {
   isLive(): boolean;
   close(): void;
   onClosed(callback: () => void): () => void;
+  onParentClientAvailable(callback: () => void): () => void;
+  ensureParentClient():
+    | { requestId: string | null; connectionNonce: string }
+    | null;
 }
 
 const kinds = ["progress", "TabClose", "unload"] as const;
 type Kind = typeof kinds[number];
 
-function fixture() {
+function fixture(registry?: unknown) {
   const context: { parent: null; currentWindowGlobal: object | null } = {
     parent: null,
     currentWindowGlobal: null,
@@ -98,9 +106,163 @@ function fixture() {
     },
   };
   browser.ownerDocument.defaultView = win;
-  const discover: () => LiveDocument[] = create(win);
-  return { discover, navigate, fault, failure, win, added, removed, active };
+  const { discover, service, discovery }: {
+    discover(): LiveDocument[];
+    service: {
+      connectActor(
+        actor: object,
+        manager: object,
+        id: string,
+      ): ReturnType<LiveDocument["ensureParentClient"]>;
+      handleAcknowledgement(actor: object, json: string): boolean;
+    };
+    discovery: {
+      currentConnection(
+        actor: object,
+      ): ReturnType<LiveDocument["ensureParentClient"]>;
+    };
+  } = create(win, registry);
+  return {
+    discover,
+    navigate,
+    fault,
+    failure,
+    win,
+    added,
+    removed,
+    active,
+    service,
+    discovery,
+  };
 }
+
+async function connectionFixture() {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "ChromeUtils");
+  Object.defineProperty(globalThis, "ChromeUtils", {
+    configurable: true,
+    value: { importESModule: () => ({ setTimeout, clearTimeout }) },
+  });
+  try {
+    const { HubRegistry } = await import(
+      new URL(
+        "../../browser-features/modules/modules/feature-host/HubRegistry.sys.mts",
+        import.meta.url,
+      ).href
+    );
+    const registry = new HubRegistry({ epoch: "test" });
+    const t = fixture(registry);
+    const [browser] = t.win.gBrowser.browsers;
+    const actor = {
+      sendAsyncMessage(_name: string, _data: string) {},
+    };
+    const manager = Object.assign(
+      browser.browsingContext.currentWindowGlobal!,
+      {
+        getActor: () => actor,
+      },
+    );
+    Object.assign(browser.browsingContext, {
+      top: { embedderElement: browser },
+    });
+    const [doc] = t.discover();
+    return {
+      doc,
+      actor,
+      registry,
+      current: () => t.discovery.currentConnection(actor),
+      connect: (id: string) => t.service.connectActor(actor, manager, id),
+      ack: (requestId: string, connectionNonce: string) =>
+        t.service.handleAcknowledgement(
+          actor,
+          JSON.stringify({
+            type: "snapshot-ack",
+            requestId,
+            connectionNonce,
+            epoch: "test",
+            hubRevision: 0,
+          }),
+        ),
+      [Symbol.dispose]: () => doc.close(),
+    };
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "ChromeUtils", previous);
+    else Reflect.deleteProperty(globalThis, "ChromeUtils");
+  }
+}
+
+Deno.test("HUB failed snapshot registration retires the actor binding and its nonce before retry", async () => {
+  using t = await connectionFixture();
+  let rejected = "";
+  t.actor.sendAsyncMessage = (_name, json) => {
+    rejected = JSON.parse(json).connectionNonce;
+    throw Object.create(null);
+  };
+  assertThrows(() => t.connect("request"), Error, "HUB client snapshot failed");
+  assert(rejected);
+  assertEquals(t.registry.diagnosticsForTests.clients, 0);
+  assertEquals(t.current(), null);
+  assertEquals(t.doc.ensureParentClient()?.requestId, null);
+  t.actor.sendAsyncMessage = () => {};
+  const retry = t.connect("request");
+  assert(retry && retry.connectionNonce !== rejected);
+  assertStrictEquals(t.doc.ensureParentClient(), retry);
+  assertStrictEquals(t.connect("request"), retry);
+  assertEquals(t.registry.diagnosticsForTests.clients, 1);
+  assert(!t.ack("request", rejected));
+  assert(t.ack("request", retry.connectionNonce));
+  t.doc.close();
+  assertEquals(t.registry.diagnosticsForTests.clients, 0);
+});
+
+Deno.test("a failed HUB send cannot roll back a reentrant replacement", async () => {
+  using t = await connectionFixture();
+  t.actor.sendAsyncMessage = () => {
+    t.actor.sendAsyncMessage = () => {};
+    t.connect("new");
+    throw Object.create(null);
+  };
+  assertThrows(() => t.connect("old"), Error, "HUB client snapshot failed");
+  const current = t.current();
+  assert(current && current.requestId === "new");
+  assertStrictEquals(t.doc.ensureParentClient(), current);
+  assertEquals(t.registry.diagnosticsForTests.clients, 1);
+  assert(t.ack("new", current.connectionNonce));
+});
+
+Deno.test("HUB parent discovery preserves a request that arrives during its availability notification", async () => {
+  using t = await connectionFixture();
+  const once = t.doc.onParentClientAvailable(() => {
+    once();
+    t.connect("new");
+  });
+  const parent = t.doc.ensureParentClient();
+  const current = t.current();
+  assert(current && current.requestId === "new");
+  assertStrictEquals(parent, current);
+  assertStrictEquals(t.doc.ensureParentClient(), current);
+  assert(t.ack("new", current.connectionNonce));
+});
+
+Deno.test("a failing HUB close listener and logger cannot prevent later cleanup", () => {
+  const t = fixture();
+  const [doc] = t.discover();
+  let closed = 0;
+  const fail = () => {
+    throw Object.create(null);
+  };
+  doc.onClosed(fail);
+  doc.onClosed(() => closed++);
+  const previous = console.error;
+  try {
+    console.error = fail;
+    doc.close();
+    doc.close();
+  } finally {
+    console.error = previous;
+  }
+  assertEquals(closed, 1);
+  assertEquals(t.active.size, 0);
+});
 
 Deno.test("repeated HUB discovery reuses the live document and close is idempotent", () => {
   const s = fixture();

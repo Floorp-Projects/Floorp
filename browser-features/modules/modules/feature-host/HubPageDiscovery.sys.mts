@@ -87,7 +87,11 @@ function runTeardownAction(action: () => void): void {
   try {
     action();
   } catch {
-    console.error("[HubPageDiscovery] Client teardown failed");
+    try {
+      console.error("[HubPageDiscovery] Client teardown failed");
+    } catch {
+      // A logging failure must not strand the remaining close listeners.
+    }
   }
 }
 
@@ -269,12 +273,9 @@ class HubPageDocument implements HubLiveDocument {
     }
     if (!actor || hubPageDiscovery.isRetiredActor(actor)) return null;
     if (!this.#connection || this.#connection.isClosed()) {
-      this.#connection = hubPageDiscovery.connectActor(
-        actor,
-        this.manager,
-        this,
-        null,
-      );
+      // connectActor sets the binding before notifying listeners. They can
+      // synchronously replace the placeholder with a connected client.
+      hubPageDiscovery.connectActor(actor, this.manager, this, null);
     }
     return this.#connection;
   }
@@ -576,7 +577,16 @@ export const HubPageDiscoveryService = {
       document,
       requestId,
     );
-    getSharedHubRegistry().registerClient(connection);
+    try {
+      getSharedHubRegistry().registerClient(connection);
+    } catch (error) {
+      // The first send can fail after discovery bound the document. Retire
+      // only that binding, never a replacement installed during the send.
+      if (hubPageDiscovery.currentConnection(actor) === connection) {
+        runTeardownAction(() => hubPageDiscovery.disconnectActor(actor, false));
+      }
+      throw error;
+    }
     return connection;
   },
   disconnectActor(actor: HubActor): void {
