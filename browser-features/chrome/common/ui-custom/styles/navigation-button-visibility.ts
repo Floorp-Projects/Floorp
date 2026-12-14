@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { createEffect } from "solid-js";
+import { createEffect, onCleanup } from "solid-js";
 import type { BackButtonVisibility } from "../../../../modules/modules/feature-host/BackButtonVisibility.sys.mts";
 import type { ForwardButtonVisibility } from "../../../../modules/modules/feature-host/ForwardButtonVisibility.sys.mts";
 import {
@@ -42,19 +42,30 @@ export function followChromeExtrasCSS(
   observeForward?: ReturnType<typeof hostedForwardObserver>,
   observeBack?: ReturnType<typeof hostedBackObserver>,
 ): void {
+  // A subscription can synchronously dispose this root. Solid cannot clean
+  // up observers or effects registered after that disposal has returned.
+  let retired = false;
+  onCleanup(() => {
+    retired = true;
+  });
   const forward = followWindowPolicy<ForwardButtonVisibility>(
     "forward button",
     "user-setting",
     () => observeForward ?? hostedForwardObserver(win),
   );
+  if (retired) return;
   const back = followWindowPolicy<BackButtonVisibility>(
     "back button",
     "user-setting",
     () => observeBack ?? hostedBackObserver(win),
   );
+  if (retired) return;
   createEffect(() => {
+    if (retired) return;
     const settings = readSettings();
+    if (retired) return;
     const design = readDesign();
+    if (retired) return;
     const effective = {
       ...settings,
       autohideForwardButton: forward.value() === "user-setting" &&
@@ -78,6 +89,6 @@ export function followChromeExtrasCSS(
       css +=
         `\n@media -moz-pref("userChrome.autohide.back_button") {\n${leptonBackDefaultCSS}\n${backCustomizationCSS}\n}`;
     }
-    render(css, settings);
+    if (!retired) render(css, settings);
   });
 }
