@@ -63,7 +63,12 @@ export class StatusBarManager {
   init() {
     globalThis.CustomizableUI.registerArea("nora-statusbar", {
       type: globalThis.CustomizableUI.TYPE_TOOLBAR,
-      defaultPlacements: ["screenshot-button", "fullscreen-button"],
+      // CustomizableUI keeps this array in the process-wide area registry.
+      // Allocate it in the registry's realm so it cannot pin this window.
+      defaultPlacements: Cu.cloneInto(
+        ["screenshot-button", "fullscreen-button"],
+        globalThis.CustomizableUI,
+      ) as string[],
     });
 
     const statusbarNode = document?.getElementById("nora-statusbar");
