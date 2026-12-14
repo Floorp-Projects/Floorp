@@ -428,6 +428,41 @@ const exercise = `
       check(source.hidden && a.gBrowser.selectedTab===selectedBefore &&
         raw(source)===current && source.getAttribute(memberKey)===nonce,
         "two unassigned replacement IDs cannot authorize the same recovery command");
+      ss.setCustomTabValue(source,key,"v2:future");
+      const unknown = reveal();
+      ss.setCustomTabValue(source,key,current);
+      unknown.doCommand();
+      check(source.hidden && raw(source)===current && a.gBrowser.selectedTab===selectedBefore,
+        "a command built with an unknown format cannot act on a newly readable record");
+      const method = "getInternalObjectState";
+      const previous = Object.getOwnPropertyDescriptor(ss,method);
+      const state = ss[method];
+      let failures = 0, unreadable;
+      Object.defineProperty(ss,method,{configurable:true,value(tab) {
+        if (tab===source) {
+          failures++;
+          throw new Error("synthetic identity read failure");
+        }
+        return state.call(ss,tab);
+      }});
+      try {
+        unreadable = reveal();
+      } finally {
+        if (previous) Object.defineProperty(ss,method,previous);
+        else delete ss[method];
+      }
+      unreadable.doCommand();
+      check(failures>0 && source.hidden && raw(source)===current &&
+        a.gBrowser.selectedTab===selectedBefore,
+        "a temporary identity read failure cannot authorize a subsequently readable record");
+      ss.setCustomTabValue(source,key,"v2:future");
+      reveal().doCommand();
+      check(!source.hidden && raw(source)==="v2:future" && source.getAttribute(memberKey)===nonce &&
+        a.gBrowser.selectedTab===selectedBefore,
+        "a fresh command can recover a tab without changing an unknown record");
+      a.gBrowser.hideTab(source,undefined,{floorpSingleTab:true});
+      ss.setCustomTabValue(source,key,current);
+      check(source.hidden,"ordinary recovery remains available after an unknown format");
       reveal().doCommand();
       check(!source.hidden && raw(source)===current && source.getAttribute(memberKey)===nonce &&
         a.gBrowser.selectedTab===selectedBefore,

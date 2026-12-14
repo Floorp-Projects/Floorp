@@ -45,11 +45,17 @@ function createIdentity(
   // read or the new ID cannot be written, retry even after the source closes.
   const needsRekey = new WeakMap<XULElement, string | null>();
   const awaitingCopy = new WeakSet<XULElement>();
+  // An unknown format is neither a free slot nor a usable ID. Keep just
+  // that distinction for local recovery, never the unrecognised content.
+  const unknownFormat = Symbol();
 
   // getCustomTabValue alone conflates missing and empty. On this Runtime
   // getInternalObjectState(tab) returns its custom values without collecting
   // URLs or history. Only the absence of our key permits a new assignment.
-  function read(tab: XULElement, unclaimed = false): string | null | undefined {
+  function inspect(
+    tab: XULElement,
+    unclaimed = false,
+  ): string | null | typeof unknownFormat | undefined {
     try {
       // A retained reader must obey the same trial gate as reconciliation.
       // Either SessionStore getter can synchronously retire the document.
@@ -82,10 +88,16 @@ function createIdentity(
         typeof raw === "string" && raw.startsWith("v1:") &&
         uuid.test(raw.slice(3))
       ) return raw.slice(3);
+      if (typeof raw === "string") return unknownFormat;
     } catch {
       // A read failure is not an empty record.
     }
     return undefined;
+  }
+
+  function read(tab: XULElement, unclaimed = false): string | null | undefined {
+    const id = inspect(tab, unclaimed);
+    return id === unknownFormat ? undefined : id;
   }
 
   function ordinaryWindow(win: Window): boolean {
@@ -291,7 +303,7 @@ function createIdentity(
   return Object.freeze({
     reconcile,
     lookup,
-    read,
+    inspect,
     assigned: (tab: XULElement) => assigned.has(tab),
     watchCopies,
     reconcileSteps,
@@ -338,12 +350,12 @@ export function createTabIdentityReader() {
     // record and element without publishing an assignment or a handle.
     captureRecovery(tab: XULElement) {
       if (identity !== trialIdentity) return;
-      const expected = identity.read(tab);
+      const expected = identity.inspect(tab);
       if (expected === undefined || identity !== trialIdentity) return;
       const original = new WeakRef(tab);
       return (current: XULElement, unclaimed = false) =>
         original.deref() === current && identity === trialIdentity &&
-        identity.read(current, unclaimed) === expected &&
+        identity.inspect(current, unclaimed) === expected &&
         identity === trialIdentity;
     },
     // A failed read invalidates observation tokens. An already installed

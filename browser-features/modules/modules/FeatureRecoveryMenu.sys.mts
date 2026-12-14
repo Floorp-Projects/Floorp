@@ -54,6 +54,11 @@ function recoveryIdentity(tab: XULElement) {
     if (expected === null) {
       const matches = lookup.captureRecovery(tab);
       if (matches) return matches;
+      // With no readable record the ordinary Core checks still apply.
+      // If the trial ends or the record becomes readable, the user must
+      // observe the current tab again before revealing it.
+      return (current: XULElement) =>
+        lookup.active() && !lookup.captureRecovery(current) && lookup.active();
     }
     return (current: XULElement, unclaimed = false) =>
       lookup(current, unclaimed) === expected;

@@ -639,6 +639,32 @@ Deno.test("a Core recovery command can compare an unassigned record without gran
   assert(!fresh(member) && !reader.captureRecovery(member));
 });
 
+Deno.test("Core recovery distinguishes an unknown format from absent and newly readable tab IDs", async () => {
+  using f = await fixture();
+  const [a] = f.windows;
+  const member = f.tab(a);
+  f.start();
+  f.restored.resolve();
+  await f.drain();
+  const reader = f.reader();
+  member.values[key] = "v2:future";
+  assertEquals(reader(member), null);
+  const current = reader.captureRecovery(member);
+  assert(current && current(member, true));
+  member.values.hiddenBy = "other";
+  assert(!current(member, true));
+  delete member.values.hiddenBy;
+  assertEquals(member.values[key], "v2:future");
+  delete member.values[key];
+  assert(!current(member));
+  member.values[key] = "v1:" + crypto.randomUUID();
+  assert(!current(member) && !current(member, true));
+  assertEquals(reader(member), null);
+  assertEquals(f.writes, [member]);
+  f.revoke();
+  assert(!current(member));
+});
+
 Deno.test("a Core hide remains bound to one record even across a rejected observation", async () => {
   using f = await fixture();
   const [a] = f.windows;
