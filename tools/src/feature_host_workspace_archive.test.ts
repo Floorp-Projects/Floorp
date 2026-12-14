@@ -9,7 +9,8 @@ const root = new URL(
   "../../browser-features/chrome/common/workspaces/",
   import.meta.url,
 );
-const sources = await Promise.all([
+const [archiveSource, ...sources] = await Promise.all([
+  "utils/workspaces-archive-service.ts",
   "utils/tab-replacement-lifecycle.ts",
   "utils/workspace-snapshot.ts",
   "workspacesTabManager.tsx",
@@ -19,8 +20,14 @@ const sources = await Promise.all([
     .replace(/^import [^;]+;$/gm, "")
     .replace(/^export /gm, "")
 ));
-const { create } = await import(
+const { create, archiveWithIO } = await import(
   "data:application/typescript," + encodeURIComponent(`
+export function archiveWithIO(IOUtils) {
+  const PathUtils = {profileDir: "profile", join: (...parts) => parts.join("/")};
+  const Services = {uuid: {generateUUID: () => "{archive}"}};
+  ${archiveSource}
+  return new WorkspacesArchiveService();
+}
 export function create(input) {
   const {globalThis, Services, document, ChromeUtils, workspacesDataStore, setWorkspacesDataStore} = input;
   const window = globalThis;
@@ -623,6 +630,52 @@ Deno.test("selected tab's Gecko access clock changes on every read without chang
     1,
   );
 });
+
+for (const stop of ["missing", "existing", "created", "written", "none"]) {
+  Deno.test(`archive checks ownership after directory I/O (stop: ${stop})`, async () => {
+    const { api, service, events, tabs, store, data, lifetime } = fixture();
+    const directory = "profile/workspaces/archive";
+    const writes: string[] = [];
+    service.archiveService = archiveWithIO({
+      exists(path: string) {
+        assertEquals(path, directory);
+        if (stop === "missing" || stop === "existing") api.active = false;
+        return Promise.resolve(stop === "existing");
+      },
+      makeDirectory(path: string) {
+        writes.push(path);
+        if (stop === "created") lifetime.abort();
+        return Promise.resolve();
+      },
+      writeJSON(
+        path: string,
+        file: { version: number; snapshot: typeof api.archive },
+      ) {
+        writes.push(path);
+        assertEquals(file.version, 1);
+        assertEquals(file.snapshot.tabs.map((t) => t.url), [
+          "about:robots#1",
+          "about:robots#2",
+        ]);
+        if (stop === "written") api.active = false;
+        return Promise.resolve();
+      },
+    });
+    const saved = await service.archiveWorkspace(id);
+    const expected = stop === "missing" || stop === "existing"
+      ? []
+      : [directory];
+    if (stop === "written" || stop === "none") {
+      expected.push(directory + "/archive.json");
+    }
+    assertEquals(writes, expected);
+    assertEquals(saved, stop === "none" ? "archive" : null);
+    assertEquals(tabs.length, stop === "none" ? 0 : 2);
+    assertEquals(data.has(id), stop !== "none");
+    assertEquals(store.order, stop === "none" ? [other] : [id, other]);
+    assertEquals(events.includes("sync"), stop === "none");
+  });
+}
 
 Deno.test("stop or movement during archive cannot close unrelated or newer work", async () => {
   for (

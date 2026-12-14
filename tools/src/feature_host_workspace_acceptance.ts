@@ -150,9 +150,39 @@ const exercise = `
       "Core offers a local stop for the managed policy");
     stale.doCommand();
     check(b.hidden && first.workspacesFuncs.ownsTabVisibility(), "detached stop cannot release a policy");
-    current.doCommand();
+    // UV-05. Retire this owner while its real archive lookup is in flight.
+    // A null result alone cannot prove the old owner wrote no snapshot.
+    const {archiveWorkspace, captureWorkspaceSnapshot} = first.workspacesFuncs;
+    const workspace = b.getAttribute(membership);
+    const directory = PathUtils.join(profile, "workspaces", "archive");
+    const io = Components.utils.getGlobalForObject(archiveWorkspace).IOUtils;
+    const exists = Object.getOwnPropertyDescriptor(io, "exists");
+    check(typeof exists?.value === "function" && !await io.exists(directory) &&
+      (await captureWorkspaceSnapshot(workspace))?.tabs.length === 1,
+      "the active window can capture its sole member before the first archive");
+    let stopped = false;
+    async function intercept(path) {
+      const found = await exists.value.apply(this, arguments);
+      if (path === directory && !stopped) {
+        check(!found && current.isConnected && !current.disabled &&
+          first.workspacesFuncs.ownsTabVisibility(), "first lookup precedes local stop");
+        current.doCommand();
+        stopped = true;
+      }
+      return found;
+    }
+    try {
+      Object.defineProperty(io, "exists", {...exists, value:intercept});
+      check(await archiveWorkspace(workspace) === null && stopped,
+        "the pending archive did not commit after retirement");
+    } finally {
+      Object.defineProperty(io, "exists", exists);
+    }
     check(!a.hidden && !b.hidden && gb.selectedTab === a && !first.workspacesFuncs.ownsTabVisibility(),
       "Core releases this window's managed tabs without changing selection");
+    check(await archiveWorkspace(workspace) === null && await captureWorkspaceSnapshot(workspace) === null &&
+      !await io.exists(directory) && !(await other.workspacesFuncs.listArchivedWorkspaces()).length,
+      "neither the pending archive nor a replay wrote a directory or snapshot");
     first.workspacesFuncs.changeWorkspace(b.getAttribute(membership));
     check(gb.tabs.length === 2 && gb.tabs[0] === a && gb.tabs[1] === b &&
       !a.hidden && !b.hidden && gb.selectedTab === a &&

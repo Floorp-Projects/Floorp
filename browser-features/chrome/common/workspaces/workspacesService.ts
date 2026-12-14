@@ -569,7 +569,11 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     ) {
       return null;
     }
-    const archiveId = await this.archiveService.saveSnapshot(snapshot);
+    const archiveId = await this.archiveService.saveSnapshot(
+      snapshot,
+      () => this.workspaceActive(),
+    );
+    if (archiveId === null) return null;
     // Preserve the saved copy and the live workspace if either changed.
     return this.deleteCurrentWorkspace(targetWorkspaceId, guard)
       ? archiveId

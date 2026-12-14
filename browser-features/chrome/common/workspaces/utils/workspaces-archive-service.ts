@@ -11,11 +11,13 @@ import type {
 
 const SNAPSHOT_FILE_EXTENSION = ".json";
 
-const ensureDirectory = async (path: string) => {
+const ensureDirectory = async (path: string, canSave?: () => boolean) => {
   try {
     if (!(await IOUtils.exists(path))) {
+      if (canSave && !canSave()) return false;
       await IOUtils.makeDirectory(path);
     }
+    return true;
   } catch (error) {
     console.error("WorkspacesArchiveService: failed to ensure directory");
     throw error;
@@ -153,13 +155,23 @@ const decodeSnapshot = (data: unknown): TWorkspaceSnapshot => {
 };
 
 export class WorkspacesArchiveService {
-  public async saveSnapshot(snapshot: TWorkspaceSnapshot): Promise<string> {
+  public saveSnapshot(snapshot: TWorkspaceSnapshot): Promise<string>;
+  public saveSnapshot(
+    snapshot: TWorkspaceSnapshot,
+    canSave: () => boolean,
+  ): Promise<string | null>;
+  public async saveSnapshot(
+    snapshot: TWorkspaceSnapshot,
+    canSave?: () => boolean,
+  ): Promise<string | null> {
     const archiveDirectory = getArchiveDirectory();
-    await ensureDirectory(archiveDirectory);
+    if (!await ensureDirectory(archiveDirectory, canSave)) return null;
 
     const archiveId = createArchiveId();
     const path = getSnapshotPath(archiveId);
 
+    // A window can lose its lease during either directory lookup or creation.
+    if (canSave && !canSave()) return null;
     await safeWriteJSON(path, createArchiveFile(snapshot));
 
     return archiveId;
