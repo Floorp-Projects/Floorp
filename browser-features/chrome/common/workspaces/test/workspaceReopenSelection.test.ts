@@ -18,7 +18,14 @@ import {
 } from "../../../test/utils/test_harness.ts";
 
 async function testSelection(
-  action: "type" | "move" | "resolve-move" | "begin-reassign" | "unchanged",
+  action:
+    | "type"
+    | "move"
+    | "resolve-move"
+    | "begin-reassign"
+    | "target-closed"
+    | "target-reassigned"
+    | "unchanged",
 ) {
   // Refuse to run against a build without the instance-local prompt seam.
   // No native dialog or observer should be involved in this fixture.
@@ -151,6 +158,15 @@ async function testSelection(
           await Promise.resolve();
           if (action === "type") browser.userTypedValue = input;
           if (action === "move") move();
+          if (action === "target-closed") {
+            gBrowser.removeTab(created[0], { animate: false });
+          }
+          if (action === "target-reassigned") {
+            store.setCustomTabValue(created[0], targetKey, "");
+            store.setCustomTabValue(created[0], idKey, newId);
+            store.setCustomTabValue(created[0], ownerKey, destination);
+            manager.setWorkspaceIdToAttribute(created[0], destination);
+          }
           return false;
         },
         removeTab(...args: Parameters<WorkspaceSyncTabBrowser["removeTab"]>) {
@@ -180,6 +196,27 @@ async function testSelection(
           store.getCustomTabValue(target, targetKey) === "",
         "the confirmed target receives the source identity",
       );
+    } else if (action === "target-closed" || action === "target-reassigned") {
+      assert(
+        gBrowser.tabs.includes(source) && !source.hasAttribute("closing") &&
+          store.getCustomTabValue(source, idKey) === oldId &&
+          store.getCustomTabValue(source, ownerKey) === id &&
+          store.getCustomTabValue(source, sourceKey) === "",
+        "loss of the replacement preserves the original tab and identity",
+      );
+      assertEquals(closed.length, 0, "no removal after target ownership loss");
+      if (action === "target-closed") {
+        assert(!gBrowser.tabs.includes(target), "the target was closed");
+      } else {
+        assert(
+          gBrowser.tabs.includes(target) &&
+            store.getCustomTabValue(target, idKey) === newId &&
+            store.getCustomTabValue(target, ownerKey) === destination &&
+            target.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) === destination &&
+            store.getCustomTabValue(target, targetKey) === "",
+          "the next owner keeps its tab and identity",
+        );
+      }
     } else {
       assert(
         order.length === gBrowser.tabs.length &&
@@ -246,6 +283,14 @@ export async function runAllTests(): Promise<void> {
     {
       name: "reassignment during begin prevents opening a replacement",
       fn: () => testSelection("begin-reassign"),
+    },
+    {
+      name: "closing the target during unload preserves the original",
+      fn: () => testSelection("target-closed"),
+    },
+    {
+      name: "reassignment of the target during unload preserves both tabs",
+      fn: () => testSelection("target-reassigned"),
     },
     {
       name: "an unchanged selection still transfers to the replacement",

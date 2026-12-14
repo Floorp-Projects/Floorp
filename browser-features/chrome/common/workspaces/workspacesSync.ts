@@ -555,6 +555,23 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     let succeeded = false;
     let sourceClosed = false;
     let transferring = false;
+    // The original selection can remain valid while the temporary target
+    // closes or acquires another owner during navigation or permitUnload.
+    // In that case neither transfer the source identity nor close the target.
+    const ownsReplacement = (tab: XULElement) => {
+      if (
+        !this.replacementTabs.has(tab) || !gBrowser.tabs.includes(tab) ||
+        tab.hasAttribute("closing")
+      ) return false;
+      try {
+        const currentId = this.sessionStore.getCustomTabValue(tab, TAB_ID_KEY);
+        return (!currentId || (transferring && currentId === tabId)) &&
+          this.sessionStore.getCustomTabValue(tab, TAB_REOPEN_TARGET_KEY) ===
+            transaction;
+      } catch {
+        return false;
+      }
+    };
     this.applying = true;
     try {
       if (!stillSelected()) return;
@@ -595,7 +612,10 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
       ]);
       // Native permitUnload may spin a nested event loop. Complete it before
       // transferring stable identity, then revalidate all participants below.
-      if (abort.signal.aborted || !stillSelected()) {
+      if (
+        abort.signal.aborted || !stillSelected() ||
+        !ownsReplacement(replacement)
+      ) {
         throw new Error("Workspace changed during navigation");
       }
       if (await this.tabBrowser.runBeforeUnloadForTabs([source])) {
@@ -610,13 +630,17 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
           JSON.stringify(desired.container) ||
         current.status !== "resolved" ||
         current.userContextId !== resolution.userContextId ||
-        current.instanceId !== resolution.instanceId
+        current.instanceId !== resolution.instanceId ||
+        !ownsReplacement(replacement)
       ) throw new Error("Workspace container changed during tab replacement");
       if (desired.pinned) gBrowser.pinTab(replacement);
       gBrowser.moveTabTo(replacement, {
         tabIndex: [...gBrowser.tabs].indexOf(source),
       });
-      if (abort.signal.aborted || !stillSelected()) {
+      if (
+        abort.signal.aborted || !stillSelected() ||
+        !ownsReplacement(replacement)
+      ) {
         throw new Error("Workspace changed during tab placement");
       }
       // Keep exactly one owner while changing the physical browsing context.
@@ -637,12 +661,14 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         resolution.instanceId,
       );
       if (gBrowser.selectedTab === source) gBrowser.selectedTab = replacement;
+      if (
+        abort.signal.aborted || this.stopped || !ownsReplacement(replacement) ||
+        this.sessionStore.getCustomTabValue(replacement, TAB_ID_KEY) !==
+          tabId ||
+        this.sessionStore.getCustomTabValue(replacement, TAB_OWNER_KEY) !== id
+      ) throw new Error("Workspace transfer lost its target");
       this.removeProgrammaticTab(source, true, true);
       if ([...gBrowser.tabs].includes(source)) {
-        this.sessionStore.setCustomTabValue(replacement, TAB_ID_KEY, "");
-        this.sessionStore.setCustomTabValue(replacement, TAB_OWNER_KEY, "");
-        this.sessionStore.setCustomTabValue(source, TAB_ID_KEY, tabId);
-        this.sessionStore.setCustomTabValue(source, TAB_OWNER_KEY, id);
         throw new Error("The original tab was not closed");
       }
       sourceClosed = true;
@@ -657,7 +683,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     } catch {
       abort.abort();
       if (transferring && [...gBrowser.tabs].includes(source)) {
-        if (replacement) {
+        if (replacement && ownsReplacement(replacement)) {
           this.sessionStore.setCustomTabValue(replacement, TAB_ID_KEY, "");
           this.sessionStore.setCustomTabValue(replacement, TAB_OWNER_KEY, "");
         }
@@ -665,12 +691,16 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         this.sessionStore.setCustomTabValue(source, TAB_OWNER_KEY, id);
         this.sessionStore.setCustomTabValue(source, TAB_REOPEN_SOURCE_KEY, "");
       }
-      if (replacement && !succeeded && !sourceClosed) {
+      if (
+        replacement && !succeeded && !sourceClosed &&
+        ownsReplacement(replacement)
+      ) {
         this.removeProgrammaticTab(replacement, false, true);
       }
       reportSyncFailure("Could not reopen container tab");
       prompt.alert(title, i18next.t("workspaces.containers.operation-failed"));
     } finally {
+      if (replacement) this.replacementTabs.delete(replacement);
       Services.obs.removeObserver(cancel, "weave:service:start-over");
       this.applying = false;
       await this.api.finishContainerReopen(token, succeeded);
