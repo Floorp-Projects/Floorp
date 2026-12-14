@@ -863,6 +863,7 @@ async function testRevokeDuringReplacement(
       let invoked: boolean;
       let preserved: boolean;
       let lateRenders: boolean[];
+      let acceptedFailure: boolean;
       try {
         const early = await Promise.race([entered.promise, update]);
         assert(!early, "v2 success is durable but its caller is still waiting");
@@ -893,6 +894,10 @@ async function testRevokeDuringReplacement(
         try {
           connection.notifyReady();
           lateRenders = renders.slice(start + 1);
+          acceptedFailure = connection.reportFailure(
+            owner,
+            new Error("late after process loss"),
+          );
           invoked = connection.invoke(owner);
           preserved = gBrowser.selectedTab === selected &&
             tabs.length === gBrowser.tabs.length &&
@@ -916,6 +921,10 @@ async function testRevokeDuringReplacement(
         lateRenders.length,
         0,
         "a revoked signed child cannot redraw the menu before cleanup",
+      );
+      assert(
+        !acceptedFailure,
+        "a late adapter report cannot replace the process fault",
       );
       await exited(child);
       assertEquals(

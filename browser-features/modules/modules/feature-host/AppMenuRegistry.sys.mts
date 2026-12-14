@@ -1107,11 +1107,7 @@ export class AppMenuRegistry {
     const failure = renderFailure(error);
     // Reading the incoming owner and enforcing the deadline can run
     // window cleanup. Do not attribute an old adapter's report to a peer.
-    if (
-      !this.#currentAdapter(entry) || this.#leases.get(lease) !== state ||
-      state.revoked || state.failure || state.expired.has(entry.window) ||
-      state.windows.get(entry.window) !== entry.document
-    ) return false;
+    if (!this.#canDeliver(entry, lease, state)) return false;
     this.#failDelivery(state, entry, lease, failure);
     return true;
   }
@@ -1128,15 +1124,13 @@ export class AppMenuRegistry {
       !state || state.owner.featureId !== HUB_PANEL_MENU_FEATURE_ID ||
       !sameOwner(state.owner, owner)
     ) return false;
+    // The window read itself can retire the host. Check Core's authority
+    // after that read at each step of the command, as for a render.
     const current = () =>
-      this.#active === lease && state.isCurrent() &&
-      this.#currentAdapter(entry) &&
-      this.#active === lease && !state.revoked && !state.waitCleanupFailed &&
-      !state.failure && state.published && state.enabled &&
-      !state.waiters.has(entry.window) && !state.expired.has(entry.window) &&
+      this.#active === lease && this.#canDeliver(entry, lease, state) &&
+      state.published && state.enabled && !state.waiters.has(entry.window) &&
       state.acknowledgements.get(entry.window) === entry.connection &&
-      state.descriptor?.command === HUB_PANEL_MENU_COMMAND &&
-      state.windows.get(entry.window) === entry.document;
+      state.descriptor?.command === HUB_PANEL_MENU_COMMAND;
     return current() && openHubTab(entry.window as HubMenuWindow, current);
   }
 

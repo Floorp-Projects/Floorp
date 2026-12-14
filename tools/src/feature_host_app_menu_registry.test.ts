@@ -77,11 +77,12 @@ async function fixture(now = () => performance.now()) {
       throw new Error("unexpected menu failure");
     },
     windows = [win],
+    isCurrent = () => true,
   ) => {
     const lease = registry.beginGeneration(
       { featureId: claim.featureId, hostEpoch: claim.hostEpoch, generation },
       onFailure,
-      () => true,
+      isCurrent,
     );
     registry.stageDescriptor(lease, { command: "open-hub" });
     const { signal } = new AbortController();
@@ -924,6 +925,75 @@ for (
     },
   );
 }
+
+for (const boundary of ["open", "select", "hide", "uninterrupted"]) {
+  Deno.test(
+    "HUB loses its host during the last window check before " + boundary,
+    async () => {
+      using t = await fixture();
+      let current = true, armed = false;
+      const connection = t.registry.registerAdapter(t.win, t.adapter);
+      const lease = await t.publish(1, undefined, [t.win], () => current);
+      const browser = t.win.gBrowser;
+      let selected = browser.selectedTab;
+      const initial = selected;
+      let hides = 0;
+      t.win.PanelUI.hide = () => hides++;
+      Object.defineProperty(browser, "selectedTab", {
+        get() {
+          armed = !t.opened.length
+            ? boundary === "open"
+            : selected === initial
+            ? boundary === "select"
+            : boundary === "hide";
+          return selected;
+        },
+        set(tab) {
+          selected = tab;
+          armed = false;
+        },
+      });
+      Object.defineProperty(t.win.toolbar, "visible", {
+        get() {
+          if (armed) current = false;
+          return true;
+        },
+      });
+      const success = boundary === "uninterrupted";
+      assertEquals(connection.invoke(lease.owner), success);
+      assertEquals(current, success);
+      assertEquals(t.opened, boundary === "open" ? [] : ["about:hub"]);
+      assertEquals(
+        selected === initial,
+        boundary === "open" || boundary === "select",
+      );
+      assertEquals(hides, Number(success));
+      assertEquals(t.registry.revoke(lease), []);
+      connection.dispose();
+    },
+  );
+}
+
+Deno.test("a retired HUB adapter cannot report a second cause during cleanup", async () => {
+  using t = await fixture();
+  let current = true;
+  const failures: string[] = [];
+  const connection = t.registry.registerAdapter(t.win, t.adapter);
+  const lease = await t.publish(
+    1,
+    (_o, _id, _err, kind) => failures.push(kind),
+    [t.win],
+    () => current,
+  );
+  current = false;
+  assertEquals(
+    connection.reportFailure(lease.owner, new Error("late render")),
+    false,
+  );
+  assertEquals(failures, []);
+  assertEquals(t.registry.revoke(lease), []);
+  connection.dispose();
+});
 
 for (const phase of ["before open", "TabOpen", "TabSelect"]) {
   Deno.test(
