@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// Shared type for modules loaded by the loader.
-// Used as the common contract between loadEnabledModules and initializeModules.
-interface LoaderModule {
-  name: string;
+interface ModuleExports {
   init?: () => Promise<void>;
   initBeforeSessionStoreInit?: () => Promise<void>;
   default?: new () => unknown;
+}
+
+// Only the catalog owns the registration key. Feature exports may include
+// their own "name" or other fields unrelated to the loader contract.
+interface LoaderModule {
+  name: string;
+  exports: ModuleExports;
 }
 
 import { initI18NForBrowserChrome } from "#i18n/config-browser-chrome.ts";
@@ -18,14 +22,36 @@ import {
   _rejectOtherLoadStates,
 } from "./modules-hooks.ts";
 
-console.log("[noraneko] Initializing scripts...");
+function reportFailure(message: string) {
+  // A feature exception can contain browsing data or throw on coercion.
+  try {
+    console.error(`[noraneko] ${message}`);
+  } catch {
+    // Diagnostics must not abort the rest of the batch.
+  }
+}
+
+function failModule(name: string, phase: string) {
+  _registerModuleLoadState(name, false);
+  reportFailure(`Failed to ${phase} module ${name}`);
+}
 
 export default async function initScripts() {
-  console.log("[noraneko] initScripts called");
+  try {
+    const target = document;
+    const current = () => !globalThis.closed && globalThis.document === target;
+    if (current()) await loadForDocument(current);
+  } finally {
+    // Even an abandoned window or failed SessionStore must release waiters.
+    await _rejectOtherLoadStates();
+  }
+}
+
+async function loadForDocument(current: () => boolean) {
   try {
     Services.prefs.setStringPref("nora.loader.initialized", String(Date.now()));
-  } catch (e) {
-    console.error("[noraneko] Failed to set loader initialized marker:", e);
+  } catch {
+    reportFailure("Failed to set loader initialized marker");
   }
 
   // Import required modules and initialize i18n
@@ -34,16 +60,20 @@ export default async function initScripts() {
     "resource://noraneko/modules/NoranekoConstants.sys.mjs",
   );
   initI18NForBrowserChrome();
-  console.debug(
-    `[noraneko-buildid2]\nuuid: ${NoranekoConstants.buildID2}\ndate: ${
-      new Date(
-        Number.parseInt(
-          NoranekoConstants.buildID2.slice(0, 13).replace("-", ""),
-          16,
-        ),
-      ).toISOString()
-    }`,
-  );
+  try {
+    console.debug(
+      `[noraneko-buildid2]\nuuid: ${NoranekoConstants.buildID2}\ndate: ${
+        new Date(
+          Number.parseInt(
+            NoranekoConstants.buildID2.slice(0, 13).replace("-", ""),
+            16,
+          ),
+        ).toISOString()
+      }`,
+    );
+  } catch {
+    // Build diagnostics are optional.
+  }
 
   setPrefFeatures(MODULES_KEYS);
 
@@ -53,10 +83,9 @@ export default async function initScripts() {
   ) as typeof MODULES_KEYS;
 
   // Load enabled modules
-  const modules = await loadEnabledModules(enabled_features);
+  const modules = await loadEnabledModules(enabled_features, current);
 
-  // Initialize modules after session is ready
-  await initializeModules(modules);
+  if (current()) await initializeModules(modules, current);
 }
 
 function setPrefFeatures(all_features_keys: typeof MODULES_KEYS) {
@@ -84,6 +113,7 @@ function isPanelSidebarModule(moduleName: string): boolean {
 
 async function loadEnabledModules(
   enabled_features: typeof MODULES_KEYS,
+  current: () => boolean,
 ): Promise<LoaderModule[]> {
   const isWebPanelChild = isWebPanelChildWindow();
 
@@ -107,14 +137,12 @@ async function loadEnabledModules(
           return true;
         })
         .map(async (moduleName): Promise<LoaderModule | null> => {
+          if (!current()) return null;
           try {
-            const module = await categoryValue[moduleName]();
-            return {
-              name: moduleName,
-              ...(module as Omit<LoaderModule, "name">),
-            };
-          } catch (e) {
-            console.error(`[noraneko] Failed to load module ${moduleName}:`, e);
+            const module = await categoryValue[moduleName]() as ModuleExports;
+            return { name: moduleName, exports: module };
+          } catch {
+            if (current()) failModule(moduleName, "load");
             return null;
           }
         }),
@@ -124,39 +152,44 @@ async function loadEnabledModules(
   return results.filter((m): m is LoaderModule => m !== null);
 }
 
-async function initializeModules(modules: LoaderModule[]) {
+async function initializeModules(
+  modules: LoaderModule[],
+  current: () => boolean,
+) {
   const isWebPanelChild = isWebPanelChildWindow();
 
+  const prepared: LoaderModule[] = [];
   for (const module of modules) {
+    if (!current()) return;
     try {
-      await module?.initBeforeSessionStoreInit?.();
-    } catch (e) {
-      console.error(
-        `[noraneko] Failed to initBeforeSessionStoreInit module ${module.name}:`,
-        e,
-      );
+      await module.exports.initBeforeSessionStoreInit?.();
+      prepared.push(module);
+    } catch {
+      if (current()) failModule(module.name, "prepare");
     }
   }
 
+  if (!current()) return;
   if (!isWebPanelChild) {
     // @ts-expect-error SessionStore type not defined
     await SessionStore.promiseInitialized;
   }
 
-  for (const module of modules) {
+  for (const { name, exports: module } of prepared) {
+    if (!current()) return;
     try {
-      if (module?.init) {
+      if (module.init) {
         await module.init();
+        if (!current()) return;
       }
-      if (module?.default) {
+      if (module.default) {
         new module.default();
+        if (!current()) return;
       }
-      _registerModuleLoadState(module.name, true);
-    } catch (e) {
-      console.error(`[noraneko] Failed to init module ${module.name}:`, e);
-      _registerModuleLoadState(module.name, false);
+      _registerModuleLoadState(name, true);
+    } catch {
+      if (current()) failModule(name, "init");
     }
   }
-  _registerModuleLoadState("__init_all__", true);
-  await _rejectOtherLoadStates();
+  if (current()) _registerModuleLoadState("__init_all__", true);
 }
