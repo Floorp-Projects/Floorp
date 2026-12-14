@@ -115,6 +115,10 @@ def commands(cohorts, support, python, product, output, batch_size):
                 "--certificate-path", str(support / "certs"),
                 "--extra-profile-file", str(support / "bin/plugins"),
                 "--testing-modules-dir", str(support / "modules"),
+                # Keep Glean's metrics ping scheduler out of browser tests.
+                # Set this only on Gecko: the harness uses MOZ_AUTOMATION to
+                # retry failures and change manifest discovery.
+                "--setenv", "MOZ_AUTOMATION=1",
                 # Match Mozilla's empty add-on discovery response in the test profile.
                 "--setpref", "extensions.getAddons.langpacks.url=data:;base64,eyJyZXN1bHRzIjpbXX0%3D",
                 "--setpref", "floorp.notifications.enabled=false",

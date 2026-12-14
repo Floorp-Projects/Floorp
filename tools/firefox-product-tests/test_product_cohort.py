@@ -59,6 +59,10 @@ class TestProductCohort(TestCase):
                 prefs.append(cohort.FIREFOX_HOME_PREF)
             for argv in (job["argv"], job["discovery_argv"]):
                 self.assertEqual(
+                    [value for option, value in zip(argv, argv[1:]) if option == "--setenv"],
+                    ["MOZ_AUTOMATION=1"],
+                )
+                self.assertEqual(
                     [value for option, value in zip(argv, argv[1:]) if option == "--setpref"],
                     prefs,
                 )

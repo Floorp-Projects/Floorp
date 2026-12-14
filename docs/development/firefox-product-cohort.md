@@ -114,3 +114,9 @@ retains the original count failure under `daily_control.product_unexpected`
 and both native records under `known_assertions` on a match. Control logs
 are in `daily-control/` alongside the product evidence. The control does
 not count toward the 289 product cases.
+
+The harness passes `--setenv MOZ_AUTOMATION=1` to the browser for both runs.
+This selects Firefox's automation behavior for Glean, which otherwise starts
+a background metrics ping scheduler on a normal desktop profile. Setting the
+variable on the Python harness would also enable retries and affect discovery.
+The original leak checks and zero-byte parent threshold remain in force.
