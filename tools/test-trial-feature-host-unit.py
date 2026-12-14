@@ -227,6 +227,45 @@ class TrialTests(unittest.TestCase):
         self.assertEqual([row["checkCount"] for row in report["boots"]], [97, 13])
         self.assertNotIn("membership", json.dumps(report))
 
+    def setup_bundled(self):
+        self.args.append("--bundled-test")
+        for result in (self.first, self.second):
+            labels = result["checks"]
+            labels.insert(labels.index("automatic startup selections"), "bundled chrome in original window")
+            if result is self.first:
+                labels.insert(labels.index(qa.TWO), "bundled chrome in second and private windows")
+                labels.insert(labels.index("a new normal window offers resume without owning Findbar"),
+                              "bundled chrome in late window")
+
+    def test_bundled_requires_all_window_marks_on_both_boots(self):
+        self.setup_bundled()
+        report = self.invoke(True)
+        self.assertEqual(report["expected"], dict(BUILD, bundledTest=True))
+        self.assertEqual([row["checkCount"] for row in report["boots"]], [75, 10])
+        for index, result in enumerate((self.first, self.second)):
+            self.assertNotIn("noraneko.features.enabled", self.prefs[index])
+            self.assertIs(self.clients[index].command.call_args.args[1]["args"][0]["bundledTest"], True)
+            labels = result["checks"]
+            for i, label in enumerate(labels):
+                if label.startswith("bundled chrome"):
+                    with self.assertRaises(qa.final.Rejected):
+                        qa.validate_result(dict(result, checks=labels[:i] + labels[i + 1:]),
+                                           result["boot"], 11, bundled_test=True)
+
+    def test_synthetic_moves_do_not_compete_with_the_bundled_workspace_controller(self):
+        self.setup_tab_identity()
+        self.setup_workspace_moves()
+        self.setup_bundled()
+        report = self.invoke(True)
+        self.assertEqual([row["checkCount"] for row in report["boots"]], [100, 14])
+        for prefs in self.prefs:
+            line = next(row for row in prefs.splitlines() if '"noraneko.features.enabled"' in row)
+            self.assertEqual(json.loads(json.loads(line.split(", ", 1)[1][:-2])), {"common": [], "static": []})
+
+    def test_bundled_refuses_an_unmarked_core_only_run(self):
+        self.args.append("--bundled-test")
+        self.assertEqual(self.invoke(False)["failure"], "missing-checks")
+
     def test_every_workspace_observation_is_required(self):
         self.setup_workspace_moves()
         for result in (self.first, self.second):

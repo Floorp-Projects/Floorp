@@ -64,6 +64,58 @@ Deno.test("trial refuses a different native owner or version before accessing Fe
   }
 });
 
+Deno.test("bundled trial requires an error-free loader and exactly one mark on this document", async () => {
+  for (const boot of ["exercise", "restart"]) {
+    for (
+      const [loader, error, marks] of [
+        ["loaded", "", 1],
+        ["bundled", "bundled-loader-failed", 1],
+        ["bundled", "", 0],
+        ["bundled", "", 2],
+      ] as const
+    ) {
+      const platform = environment();
+      const prefs = platform.Services.prefs;
+      prefs.getStringPref = (key) =>
+        key === "nora.startup.mode"
+          ? "test"
+          : key === "nora.startup.loader"
+          ? loader
+          : error;
+      const load = platform.ChromeUtils.importESModule;
+      Object.assign(platform.ChromeUtils, {
+        importESModule: (uri: string) =>
+          uri.endsWith("NoranekoConstants.sys.mjs") ? load(uri) : {
+            FEATURE_HOST_TEST_BUILD: true,
+            featureRecovery: {
+              snapshot: () => {
+                throw Error("premature snapshot");
+              },
+            },
+          },
+      });
+      Object.assign(platform.Services, {
+        wm: {
+          getMostRecentWindow: () => ({
+            gBrowserInit: { delayedStartupFinished: true },
+            performance: {
+              getEntriesByName: (name: string, kind: string) =>
+                name === "floorp-test-bundled-chrome-ready" && kind === "mark"
+                  ? new Array(marks)
+                  : [],
+            },
+          }),
+        },
+      });
+      await assertRejects(
+        () => runTrialProbe(platform, { ...expected, boot, bundledTest: true }),
+        Error,
+        "bundled chrome in original window",
+      );
+    }
+  }
+});
+
 Deno.test("trial ID evidence requires an explicit user value on both starts", async () => {
   for (const boot of ["exercise", "restart"]) {
     for (const [explicit, value] of [[false, true], [true, false]]) {

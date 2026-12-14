@@ -6,6 +6,7 @@ import type {
 } from "./feature_host_final_probe.types.ts";
 
 export interface TrialRequest {
+  bundledTest?: boolean;
   tabIdentity?: boolean;
   workspaceMoves?: boolean;
   boot: string;
@@ -58,7 +59,7 @@ export type TrialWindow = ProbeWindow & EventTarget & {
   OpenBrowserWindow(options?: { private: boolean }): TrialWindow;
   closed: boolean;
   close(): void;
-  performance: { now(): number };
+  performance: Pick<Performance, "now" | "getEntriesByName">;
   gBrowser: {
     tabs: ArrayLike<TrialTab>;
     selectedTab: TrialTab;

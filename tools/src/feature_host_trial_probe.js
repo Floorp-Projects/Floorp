@@ -15,6 +15,7 @@ export async function runTrialProbe(platform, expected) {
     base + "NoranekoConstants.sys.mjs",
   );
   const { boot, pid } = expected;
+  const bundled = expected.bundledTest === true;
   const identity = expected.tabIdentity === true;
   const moves = expected.workspaceMoves === true;
   const moveTrial = "nora.dev.workspace_tab_session";
@@ -81,6 +82,24 @@ export async function runTrialProbe(platform, expected) {
         win.setTimeout(() => resolve(undefined), 25)
       );
     }
+  }
+  /** @param {typeof win} target */
+  const bundleReady = (target) =>
+    !target.closed &&
+    prefs.getStringPref("nora.startup.loader", "") === "bundled" &&
+    !prefs.getStringPref("nora.startup.error", "") &&
+    target.performance.getEntriesByName(
+        "floorp-test-bundled-chrome-ready",
+        "mark",
+      ).length === 1;
+  if (bundled) {
+    await until(
+      () =>
+        prefs.getStringPref("nora.startup.loader", "") ||
+        prefs.getStringPref("nora.startup.error", ""),
+      "bundled loader",
+    );
+    check(bundleReady(win), "bundled chrome in original window");
   }
   const find = "findbar-placement", back = "back-button-visibility";
   /** @param {string} id */
@@ -453,6 +472,16 @@ export async function runTrialProbe(platform, expected) {
         "ordinary and private startup",
       );
       const policies = [host, peer];
+      if (bundled) {
+        await until(
+          () => bundleReady(other) && bundleReady(pb),
+          "bundled secondary startup",
+        );
+        check(
+          bundleReady(other) && bundleReady(pb),
+          "bundled chrome in second and private windows",
+        );
+      }
       const ids = policies.map((h) => h.windowIdForTests(win));
       /** @type {unknown[]} */
       const placements = [];
@@ -727,6 +756,10 @@ export async function runTrialProbe(platform, expected) {
           featureRecovery.enableAction(later, find),
         "later window with a resume action",
       );
+      if (bundled) {
+        await until(() => bundleReady(later), "bundled late startup");
+        check(bundleReady(later), "bundled chrome in late window");
+      }
       const stale = featureRecovery.enableAction(later, find);
       check(
         typeof stale === "function" && !host.windowIdForTests(later) &&

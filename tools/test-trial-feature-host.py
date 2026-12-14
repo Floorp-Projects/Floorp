@@ -93,7 +93,7 @@ OWNERSHIP = {
 }
 
 
-def preferences(port, *, tab_identity=False, workspace_moves=False):
+def preferences(port, *, tab_identity=False, workspace_moves=False, bundled_test=False):
     prefs = {
         "marionette.port": port, "browser.shell.checkDefaultBrowser": False,
         "browser.aboutwelcome.enabled": False, "browser.startup.page": 3,
@@ -111,6 +111,10 @@ def preferences(port, *, tab_identity=False, workspace_moves=False):
     if workspace_moves:
         prefs["nora.dev.workspace_tab_session"] = True
         prefs["floorp.workspaces.enabled"] = True
+        if bundled_test:
+            # Only the synthetic move test owns this session. Leave the
+            # chrome loader active and require the per-document marks.
+            prefs["noraneko.features.enabled"] = json.dumps({"common": [], "static": []})
     return prefs
 
 
@@ -118,7 +122,7 @@ def positive(value):
     return type(value) is int and 0 < value < 2**53
 
 
-def validate_result(result, boot, pid, *, tab_identity=False, workspace_moves=False):
+def validate_result(result, boot, pid, *, tab_identity=False, workspace_moves=False, bundled_test=False):
     check(boot in CHECKS and isinstance(result, dict) and set(result) == {
         "status", "boot", "channel", "sandboxLevel", "checks", "children", "evaluations", "findbar", "back", "ownership"
     } and result["status"] == "passed" and result["boot"] == boot and
@@ -128,6 +132,13 @@ def validate_result(result, boot, pid, *, tab_identity=False, workspace_moves=Fa
           positive(level), "trial-configuration")
     expected_checks = []
     for label in CHECKS[boot]:
+        if bundled_test:
+            if label == "automatic startup selections":
+                expected_checks.append("bundled chrome in original window")
+            elif label == TWO and TWO not in expected_checks:
+                expected_checks.append("bundled chrome in second and private windows")
+            elif label == "a new normal window offers resume without owning Findbar":
+                expected_checks.append("bundled chrome in late window")
         if workspace_moves and boot == "exercise" and label == WORK and WORK not in expected_checks:
             expected_checks.extend(MOVE_STEPS)
         expected_checks.append(label)
@@ -162,7 +173,8 @@ def run_boot(helper, browser, binary, profile, scratch, script, report, boot):
     port = helper.unused_port()
     tab_identity = report["expected"].get("tabIdentity") is True
     workspace_moves = report["expected"].get("workspaceMoves") is True
-    prefs = preferences(port, tab_identity=tab_identity, workspace_moves=workspace_moves)
+    bundled = report["expected"].get("bundledTest") is True
+    prefs = preferences(port, tab_identity=tab_identity, workspace_moves=workspace_moves, bundled_test=bundled)
     (profile / "user.js").write_text("".join(
         f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()), encoding="utf-8")
     check(final.executable_hash(binary) == report["executableSha256"], "changed-browser")
@@ -194,7 +206,7 @@ def run_boot(helper, browser, binary, profile, scratch, script, report, boot):
         result = client.command("WebDriver:ExecuteAsyncScript", {"script": script, "args": [args]})
         check(host.poll() is None and host._matching_identity(host.pid) == host.identity, "changed-owner")
         row = validate_result(result.get("value", result), boot, host.pid,
-                              tab_identity=tab_identity, workspace_moves=workspace_moves)
+                              tab_identity=tab_identity, workspace_moves=workspace_moves, bundled_test=bundled)
         # Require OS exit while the owning browser is still alive. Never signal
         # a PID taken from a probe or store a process listing in the evidence.
         for child in row["children"]:
@@ -236,6 +248,8 @@ def exercise(args, scratch, report):
         expected["tabIdentity"] = True
     if args.workspace_moves:
         expected["workspaceMoves"] = True
+    if args.bundled_test:
+        expected["bundledTest"] = True
     report.update(expectedHead=args.expected_head, expected=expected, executableSha256=final.executable_hash(binary),
                   probeSha256=hashlib.sha256(script.encode()).hexdigest(), boots=[])
     helper = final.runtime_helpers()
@@ -250,6 +264,8 @@ def exercise(args, scratch, report):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--bundled-test", action="store_true",
+                        help="Require the offline test loader in every ordinary and Private window")
     parser.add_argument("--tab-identity", action="store_true",
                         help="Check Core tab ID continuity and Private exclusion in the temporary trial profile")
     parser.add_argument("--workspace-moves", action="store_true",
