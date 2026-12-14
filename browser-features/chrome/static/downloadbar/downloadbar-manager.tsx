@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { createEffect, createSignal } from "solid-js";
+import { createEffect, createSignal, onCleanup } from "solid-js";
 import type {} from "solid-styled-jsx";
+import { observeWindowPreference } from "../../utils/window-preference.ts";
 
 export class DownloadBarManager {
   _showDownloadBar = createSignal(
@@ -10,11 +11,12 @@ export class DownloadBarManager {
   showDownloadBar = this._showDownloadBar[0];
   setShowDownloadBar = this._showDownloadBar[1];
   constructor() {
-    //? this effect will not called when pref is changed to same value.
-    Services.prefs.addObserver(
+    onCleanup(observeWindowPreference(
+      window,
+      Services.prefs,
       "noraneko.downloadbar.enable",
       this.observerDownloadbarPref,
-    );
+    ));
     if (!globalThis.gFloorp) {
       globalThis.gFloorp = {};
     }

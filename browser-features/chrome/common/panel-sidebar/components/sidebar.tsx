@@ -30,6 +30,7 @@ import { OverlaySplitter } from "./overlay-splitter";
 import { BrowserBox } from "./browser-box";
 import type { CPanelSidebar } from "./panel-sidebar";
 import { getPanelMountTargets } from "./mount-target.ts";
+import { observeWindowPreference } from "../../../utils/window-preference.ts";
 
 export class PanelSidebarElem {
   ctx: CPanelSidebar;
@@ -110,9 +111,13 @@ export class PanelSidebarElem {
     else createRoot(execEnabledEffect);
 
     this.setVerticalTabBgColor();
-    Services.prefs.addObserver("sidebar.verticalTabs", () => {
-      this.setVerticalTabBgColor();
-    });
+    const stop = observeWindowPreference(
+      window,
+      Services.prefs,
+      "sidebar.verticalTabs",
+      () => this.setVerticalTabBgColor(),
+    );
+    if (owner) onCleanup(stop);
   }
 
   private async restoreSelectedPanel() {

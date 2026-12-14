@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import type { Panels } from "./utils/type.ts";
+import { observeWindowPreference } from "../../utils/window-preference.ts";
 import {
   isWebPanelChildUrl,
   WEB_PANEL_URL_PARAM,
@@ -259,8 +260,11 @@ export class WebsitePanelWindowChild {
       this.setZoomLevel(browser);
     });
 
-    Services.prefs.addObserver(PANEL_SIDEBAR_DATA_PREF_NAME, () => {
-      this.setZoomLevel(browser);
-    });
+    observeWindowPreference(
+      window,
+      Services.prefs,
+      PANEL_SIDEBAR_DATA_PREF_NAME,
+      () => this.setZoomLevel(browser),
+    );
   }
 }
