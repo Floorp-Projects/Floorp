@@ -732,8 +732,14 @@ export function isLifecycleDeadline(error: unknown): boolean {
     lifecycleDeadlines.has(error);
 }
 
-export function withM0Deadline<T>(
-  promise: Promise<T>,
+function lifecycleDeadline() {
+  const error = new Error("lifecycle deadline");
+  lifecycleDeadlines.add(error);
+  return error;
+}
+
+export async function withM0Deadline<T>(
+  operation: Promise<T> | (() => T | Promise<T>),
   timeoutMs: number,
   phase: "lifecycle" | "recovery" = "lifecycle",
 ): Promise<T> {
@@ -744,9 +750,7 @@ export function withM0Deadline<T>(
         reject(new M0RecoveryDeadline());
         return;
       }
-      const error = new Error("lifecycle deadline");
-      lifecycleDeadlines.add(error);
-      reject(error);
+      reject(lifecycleDeadline());
     }, timeoutMs);
     if (!timer) {
       // Recovery may already have submitted I/O. Keep the opening owner
@@ -758,9 +762,41 @@ export function withM0Deadline<T>(
       );
     }
   });
-  return Promise.race([promise, timeout]).finally(() => {
+  try {
+    // Arm the timer before entering the lifecycle. An already submitted
+    // recovery operation must still have its eventual rejection observed.
+    if (!timer && typeof operation === "function") return await timeout;
+    const work = typeof operation === "function" ? operation() : operation;
+    return await Promise.race([timeout, work]);
+  } finally {
     timer?.cancel();
-  });
+  }
+}
+
+async function runLifecycleStep(
+  invoke: (check: () => void) => void | Promise<void>,
+) {
+  const budget = 2_000;
+  const end = coreClock.now() + budget;
+  let state: "pending" | "accepted" | "failed" = "pending";
+  // Synchronous work and promise reactions can outlast the timer's due
+  // time. Once admitted, the callback instead follows its resource scope.
+  const check = () => {
+    if (state === "accepted") return;
+    if (state === "failed") throw new Error("lifecycle step failed");
+    if (!(coreClock.now() < end)) throw lifecycleDeadline();
+  };
+  try {
+    await withM0Deadline(() => {
+      check();
+      return invoke(check);
+    }, budget);
+    check();
+    state = "accepted";
+  } catch (error) {
+    state = "failed";
+    throw error;
+  }
 }
 
 // Core supplies the source separately from the message body. A generation
@@ -872,15 +908,17 @@ export class M0ModuleHost {
         }
         return broker(this.epoch, this.generation, json, null);
       };
-      await withM0Deadline(
-        Promise.resolve(exports.activate(
+      await runLifecycleStep((check) =>
+        exports.activate(
           JSON.stringify({
             epoch: this.epoch,
             generation: this.generation,
           }),
-          request,
-        )),
-        2_000,
+          (json) => {
+            check();
+            return request(json);
+          },
+        )
       );
       if (exports.health().length === 0) {
         throw new Error("fixture health failed");
@@ -903,8 +941,8 @@ export class M0ModuleHost {
     }
     const child = this.scope.child(windowId);
     try {
-      await withM0Deadline(
-        Promise.resolve(lifecycle.attachWindow(
+      await runLifecycleStep((check) =>
+        lifecycle.attachWindow(
           JSON.stringify({
             epoch: this.epoch,
             generation: this.generation,
@@ -915,10 +953,10 @@ export class M0ModuleHost {
             if (child.revoked || this.scope.revoked || this.#stopPromise) {
               throw new Error("resource scope revoked");
             }
+            check();
             return broker(this.epoch, this.generation, json, windowId);
           },
-        )),
-        2_000,
+        )
       );
       return !child.revoked && !this.scope.revoked && !this.#stopPromise;
     } catch (error) {

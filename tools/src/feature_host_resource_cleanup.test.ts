@@ -97,6 +97,85 @@ Deno.test("only the Core timer can report a lifecycle deadline through activatio
   }
 });
 
+for (const phase of ["activate", "attachWindow"] as const) {
+  for (const point of ["request", "return", "cancel"] as const) {
+    Deno.test(
+      phase + " checks its budget at " + point + " before the timer task",
+      async () => {
+        for (const elapsed of [1_999, 2_000]) {
+          let now = 0;
+          let running = false;
+          const fixture = await loadModule({
+            setTimeout: () => 1,
+            clearTimeout() {
+              if (point === "cancel" && running) now = elapsed;
+            },
+          }, () => now);
+          let calls = 0;
+          let retained: ((json: string) => string) | undefined;
+          const host = new fixture.M0ModuleHost(
+            "epoch",
+            1,
+            "digest",
+            "",
+            () => {
+              calls++;
+              return "{}";
+            },
+          );
+          const step = (_: string, send: (json: string) => string) => {
+            retained = send;
+            running = true;
+            if (point === "request") {
+              now = elapsed;
+              try {
+                send("{}");
+              } catch {
+                // Swallowing the broker error cannot make this step succeed.
+              }
+            }
+            if (point === "return") {
+              return Promise.resolve().then(() => {
+                now = elapsed;
+              });
+            }
+          };
+          const start = () =>
+            host.start([], {
+              activate: phase === "activate" ? step : () => {},
+              attachWindow: phase === "attachWindow" ? step : () => {},
+              health: () => "v1",
+              deactivate() {},
+            });
+          if (phase === "attachWindow") await start();
+          const run = phase === "activate"
+            ? start
+            : () => host.attachWindow("window");
+          try {
+            if (elapsed === 2_000) {
+              const failure = await assertRejects(run);
+              assert(fixture.isLifecycleDeadline(failure));
+              assert(retained);
+              assertThrows(() => retained!("{}"));
+              assertEquals(calls, 0);
+            } else {
+              await run();
+              assert(retained);
+              now += 10_000;
+              assertEquals(retained("{}"), "{}");
+              assertEquals(calls, point === "request" ? 2 : 1);
+            }
+          } finally {
+            running = false;
+            await host.stop("test");
+            assertEquals(fixture.activeM0DeadlineTimersForTests(), 0);
+          }
+        }
+      },
+    );
+  }
+}
+
 function opaqueFailure() {
   let reads = 0;
   const failure = {
@@ -433,6 +512,62 @@ for (const fault of ["start", "cancel"] as const) {
     },
   );
 }
+
+Deno.test("a missing deadline timer cannot admit an already resolved opening or a new activation", async () => {
+  const fixture = await faultyDeadline();
+  fixture.breakTimer("start");
+  const result = fixture.withM0Deadline(Promise.resolve(true), 100, "recovery");
+  const error = await assertRejects(() => result);
+  assert(error instanceof M0RecoveryDeadline);
+  let calls = 0;
+  const host = new fixture.M0ModuleHost("epoch", 1, "digest", "", () => "{}");
+  await assertRejects(
+    () =>
+      host.start([], {
+        activate() {
+          calls++;
+        },
+        health: () => "v1",
+        attachWindow() {},
+        deactivate() {},
+      }),
+    Error,
+    "lifecycle timer unavailable",
+  );
+  assertEquals(calls, 0);
+  assertEquals(fixture.activeM0DeadlineTimersForTests(), 0);
+});
+
+Deno.test("a rejected attachment cannot keep sending before its caller detaches it", async () => {
+  let retained: ((json: string) => string) | undefined;
+  let calls = 0;
+  const host = new M0ModuleHost("epoch", 1, "digest", "", () => {
+    calls++;
+    return "{}";
+  });
+  await host.start([], {
+    activate() {},
+    health: () => "v1",
+    attachWindow(_: string, send: (json: string) => string) {
+      retained = send;
+      return Promise.reject(new Error("failed attachment"));
+    },
+    deactivate() {},
+  });
+  try {
+    await assertRejects(
+      () => host.attachWindow("test"),
+      Error,
+      "failed attachment",
+    );
+    assert(retained);
+    assertThrows(() => retained!("{}"));
+    assertEquals(calls, 0);
+  } finally {
+    await host.stop("test");
+    assertEquals(activeM0DeadlineTimersForTests(), 0);
+  }
+});
 
 Deno.test("a missing recovery timer keeps submitted I/O under the startup deadline fence", async () => {
   const fixture = await faultyDeadline();
