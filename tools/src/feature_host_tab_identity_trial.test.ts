@@ -160,7 +160,19 @@ async function fixture(build = "test", explicit = true) {
   }
   return {
     windows,
+    window,
     tab,
+    onTabList(w: Win, callback: () => void) {
+      const tabs = w.gBrowser.tabs;
+      Object.defineProperty(w.gBrowser, "tabs", {
+        configurable: true,
+        get() {
+          Object.defineProperty(w.gBrowser, "tabs", { value: tabs });
+          callback();
+          return tabs;
+        },
+      });
+    },
     reads,
     writes,
     queued,
@@ -288,6 +300,61 @@ Deno.test("tab identity resumes at the live limit after a close in either window
     b.dispatchEvent(new Event("TabClose"));
     assertEquals(f.queued.length, 0);
   }
+});
+
+for (const interrupt of ["restore", "late window"]) {
+  Deno.test(
+    "trial discards the window list on " + interrupt + " during tab counting",
+    async () => {
+      using f = await fixture();
+      const [a, b] = f.windows;
+      f.start();
+      f.restored.resolve();
+      await f.drain();
+      const expected = [f.tab(a), f.tab(b)];
+      const waiting = interrupt === "restore" ? a : f.window();
+      f.onTabList(b, () => {
+        // The first window has already passed the readiness check.
+        waiting.ready = false;
+        if (waiting === a) {
+          a.dispatchEvent(new Event("SSWindowStateBusy"));
+        } else {
+          expected.push(f.tab(waiting));
+          f.windows.push(waiting);
+          f.fire("domwindowopened", waiting);
+          waiting.dispatchEvent(new Event("load"));
+        }
+      });
+      a.dispatchEvent(new Event("TabOpen"));
+      await f.drain();
+      assert(!waiting.ready);
+      assertEquals([f.reads.length, f.writes.length], [0, 0]);
+      waiting.ready = true;
+      waiting.dispatchEvent(new Event("SSWindowStateReady"));
+      await f.drain();
+      assertEquals(f.writes, expected);
+    },
+  );
+}
+
+Deno.test("a close during tab counting resumes without another notification", async () => {
+  using f = await fixture();
+  const [a, b] = f.windows;
+  f.start();
+  f.restored.resolve();
+  await f.drain();
+  for (let i = 0; i < 4096; i++) f.tab(a);
+  const last = f.tab(b);
+  const closing = a.gBrowser.tabs.at(-1)!;
+  f.onTabList(b, () => {
+    Object.assign(closing, { closing: true });
+    a.dispatchEvent(new Event("TabClose"));
+  });
+  b.dispatchEvent(new Event("TabOpen"));
+  for (let turn = 0; turn < 512 && f.queued.length; turn++) f.queued.shift()!();
+  assertEquals(f.queued.length, 0);
+  assertEquals(f.writes.length, 4096);
+  assert(last.values[key] && !f.reads.includes(closing));
 });
 
 for (const interrupt of ["revoke", "restore", "close"]) {

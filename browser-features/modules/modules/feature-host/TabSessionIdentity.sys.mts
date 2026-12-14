@@ -343,7 +343,7 @@ export function installTabSessionIdentityTrial(): void {
   const controllers = new Set<AbortController>();
   const detach: (() => void)[] = [];
   let stopped = false, queued = false, revision = 0;
-  let overLimit = false;
+  let counting = false, overLimit = false;
   let scanning: number | undefined;
   let pending: Generator<void> | undefined;
   function stop() {
@@ -464,9 +464,9 @@ export function installTabSessionIdentityTrial(): void {
     });
   }
   function capacityChanged() {
-    // A normal close needs no new assignment. Resume a deferred pass on
-    // the first close that can bring all windows back under the limit.
-    if (overLimit || pending) schedule();
+    // A close can invalidate a count before the limit is even known.
+    // After a completed pass under the limit no new assignment is needed.
+    if (counting || overLimit || pending) schedule();
   }
   function attach(win: Window) {
     const doc = win.document;
@@ -514,6 +514,8 @@ export function installTabSessionIdentityTrial(): void {
     try {
       requireAccess();
       if (pending) return advance(pending);
+      const start = revision;
+      counting = true;
       const windows = Services.wm.getEnumerator("navigator:browser");
       const ordered: Window[] = [];
       let complete = true, count = 0;
@@ -536,13 +538,17 @@ export function installTabSessionIdentityTrial(): void {
         }
         ordered.push(win);
       }
-      if (!complete || !ordered.length) return;
+      // A later window can re-enter startup or start another restore in
+      // one already counted. Only the queued replacement may use that order.
+      counting = false;
+      if (revision !== start || !complete || !ordered.length) return;
       overLimit = false;
       advance(identity.reconcileSteps(ordered));
     } catch {
       pending = undefined;
       // An incomplete enumeration must not reassign an existing owner's ID.
     } finally {
+      counting = false;
       scanning = undefined;
     }
   }
