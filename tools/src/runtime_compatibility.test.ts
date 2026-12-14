@@ -46,6 +46,40 @@ Deno.test("Firefox 159 session and split patches match in production and local b
   }
 });
 
+Deno.test("duplicateTab strips only the trial's recognized identity from the new tab state", async () => {
+  const patch = await Deno.readTextFile(
+    "tools/patches/browser-modules-sessionstore-SessionStore.sys.patch",
+  );
+  const key = "floorp-core-tab-id";
+  const hunks = patch.split(/^@@ .*@@.*$/m).filter((hunk) =>
+    hunk.includes(key)
+  );
+  assertEquals(hunks.length, 1);
+  const hunk = hunks[0];
+  const restore = hunk.indexOf("this.#restoreTab(newTab, tabState,");
+  assertEquals(restore > hunk.indexOf(key), true);
+  const added = hunk.slice(0, restore).split("\n")
+    .filter((line) => line.startsWith("+"))
+    .map((line) => line.slice(1)).join("\n");
+  const duplicate = new Function(
+    "tabState",
+    '"use strict";\n' + added + "\nreturn tabState;",
+  );
+  const id = "v1:" + crypto.randomUUID();
+  const annotation = { floorpWorkspaceId: "a", floorpSplitViewGroupId: "pair" };
+  const extData = Object.freeze({ ...annotation, [key]: id });
+  const source = Object.freeze({ extData, index: 2 });
+  assertEquals(duplicate(source), { extData: annotation, index: 2 });
+  assertEquals(source.extData[key], id);
+  for (const unknown of ["", "v1:bad", "v2:" + crypto.randomUUID(), null]) {
+    const original = { extData: { ...annotation, [key]: unknown } };
+    assertEquals(duplicate(original), {
+      extData: { ...annotation, [key]: unknown },
+    });
+  }
+  assertEquals(duplicate({ index: 1 }), { index: 1 });
+});
+
 Deno.test("Workspace Sync engine registration matches in production and local builds", async () => {
   const source = await Deno.readTextFile(
     ".github/patches/floorp-runtime/common/workspace-sync.patch",

@@ -174,7 +174,26 @@ index 9fa4c8e8ccd..03a41e7c401 100644
        preferredRemoteType: aTab.linkedBrowser.remoteType,
        tabGroup: aTab.group,
      };
-@@ -5287,18 +5299,35 @@
+@@ -4158,6 +4170,18 @@
+         aWindow.gBrowser.selectedTab = newTab;
+       }
+
++      // A native duplicate is a new tab, including when its destination
++      // cannot persist history. Keep undo and the original extData intact.
++      const key = "floorp-core-tab-id";
++      const id = tabState.extData?.[key];
++      if (
++        typeof id === "string" &&
++        /^v1:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)
++      ) {
++        tabState = { ...tabState, extData: { ...tabState.extData } };
++        delete tabState.extData[key];
++      }
++
+       // Restore the state into the new tab.
+       this.#restoreTab(newTab, tabState, {
+         restoreImmediately: aRestoreImmediately,
+@@ -5287,18 +5311,35 @@
    // This method deletes all the closedTabs matching userContextId.
    #forgetTabsWithUserContextId(userContextId) {
      const clearClosedTabs = windowState => {
@@ -221,7 +240,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
        }
      };
 
-@@ -5309,18 +5338,22 @@
+@@ -5309,18 +5350,22 @@
        }
      }
 
@@ -250,7 +269,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
          this.#removeClosedWindow(i);
          this.#saveableClosedWindowData.delete(windowState);
        }
-@@ -6072,6 +6105,247 @@
+@@ -6072,6 +6117,247 @@
        entry.sourceWindowId = windowId;
      }
      return tabData;
@@ -498,7 +517,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
    }
 
    #initSplitViewIds(state) {
-@@ -6210,6 +6484,9 @@
+@@ -6210,6 +6496,9 @@
        winData.tabs = [];
      }
 
@@ -508,7 +527,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
      // See SessionStore.#restoreTabs for a description of what
      // selectTab represents.
      let selectTab = 0;
-@@ -6532,6 +6809,8 @@
+@@ -6532,6 +6821,8 @@
        this.#sendRestoreCompletedNotifications();
        return;
      }
@@ -517,7 +536,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
 
      // Restore closed windows if any.
      if (root._closedWindows) {
-@@ -7753,6 +8032,10 @@
+@@ -7753,6 +8044,10 @@
     *          Whether the tab state is worth saving
     */
    #shouldSaveTabState(aTabState) {
@@ -528,7 +547,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
      // If the tab has only a transient about: history entry, no other
      // session history, and no userTypedValue, then we don't actually want to
      // store this tab's data.
-@@ -7881,6 +8164,8 @@
+@@ -7881,6 +8176,8 @@
      // Make sure that we don't modify the global state as provided by
      // SessionStartup.state.
      let state = Cu.cloneInto(startupState, {});
@@ -537,7 +556,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
      let hasPinnedTabs = false;
      let defaultState = {
        windows: [],
-@@ -7938,6 +8223,16 @@
+@@ -7938,6 +8235,16 @@
            // We don't want to increment tIndex here.
            continue;
          } else if (window.tabs[tIndex].groupId) {
@@ -554,7 +573,7 @@ index 9fa4c8e8ccd..03a41e7c401 100644
            // Convert any open groups into saved groups.
            let groupStateToSave = window.groups.find(
              groupState => groupState.id == window.tabs[tIndex].groupId
-@@ -8052,6 +8347,24 @@
+@@ -8052,6 +8359,24 @@
            // We don't want to increment wIndex here.
            continue;
          }
