@@ -378,6 +378,111 @@ for (const fail of [false, true]) {
   );
 }
 
+for (const stage of ["stop", "undo", "recovered"]) {
+  Deno.test(
+    "window policy cleanup must be proven before another publication: " + stage,
+    async () => {
+      using cleanup = new DisposableStack();
+      const { win, publish, observe } = await placementFixture(cleanup);
+      const calls: (string | null)[] = [];
+      let armed = false;
+      const detach = observe(win, (value: string | null) => {
+        if (!armed) return;
+        if (value === "top" && stage !== "stop") throw new Error("refused");
+        if (value === null && stage !== "recovered") {
+          throw new Error("cannot prove cleanup");
+        }
+      });
+      cleanup.defer(detach);
+      cleanup.defer(observe(win, (value: string | null) => calls.push(value)));
+      armed = true;
+      if (stage === "stop") {
+        const old = publish(win, "top");
+        assertThrows(() => old(), AggregateError, "removal failed");
+        old();
+        assertThrows(() => old.include(true), Error, "stale window policy");
+      } else {assertThrows(
+          () => publish(win, "top"),
+          AggregateError,
+          "publication failed",
+        );}
+      detach();
+      assertEquals(calls, [null, "top", null]);
+      if (stage === "recovered") {
+        const next = publish(win, "browser-default");
+        next();
+        assertEquals(calls, [null, "top", null, "browser-default", null]);
+      } else {
+        for (let i = 0; i < 2; i++) {
+          assertThrows(
+            () => publish(win, "browser-default"),
+            Error,
+            "cleanup unconfirmed",
+          );
+          assertEquals(calls, [null, "top", null]);
+        }
+        const other = { ...win, document: browserDocument() };
+        const peer = publish(other, "top");
+        peer();
+        const back = await import(
+          new URL(
+            "../../browser-features/modules/modules/feature-host/BackButtonVisibility.sys.mts",
+            import.meta.url,
+          ).href
+        );
+        const healthy = back.publishBackButtonVisibility(win, "user-setting");
+        healthy();
+        win.document = browserDocument();
+        const replacement = publish(win, "browser-default");
+        replacement();
+        assertEquals(calls, [null, "top", null]);
+      }
+    },
+  );
+}
+
+Deno.test("a skipped withdrawal does not permit reuse of its original document", async () => {
+  using cleanup = new DisposableStack();
+  const { win, publish, observe } = await placementFixture(cleanup);
+  const original = win.document;
+  const calls: (string | null)[] = [];
+  cleanup.defer(observe(win, (value: string | null) => calls.push(value)));
+  const release = publish(win, "top");
+  win.isPrivate = true;
+  release();
+  win.isPrivate = false;
+  assertEquals(calls, [null, "top"]);
+  assertThrows(
+    () => publish(win, "browser-default"),
+    Error,
+    "cleanup unconfirmed",
+  );
+  win.document = browserDocument();
+  const next = publish(win, "browser-default");
+  next();
+  win.document = original;
+  assertThrows(() => publish(win, "top"), Error, "cleanup unconfirmed");
+  assertEquals(calls, [null, "top"]);
+});
+
+Deno.test("a failed preview can be withdrawn synchronously before a replacement", async () => {
+  using cleanup = new DisposableStack();
+  const { win, publish, observe } = await placementFixture(cleanup);
+  const old = publish(win, "top");
+  let fail = true;
+  const seen: (string | null)[] = [];
+  cleanup.defer(observe(win, (value: string | null) => {
+    seen.push(value);
+    if (value === null && fail) throw new Error("cannot preview");
+  }));
+  assertThrows(() => old.include(false), AggregateError, "preview failed");
+  fail = false;
+  old();
+  const next = publish(win, "browser-default");
+  next();
+  assertEquals(seen, ["top", null, null, "browser-default", null]);
+});
+
 Deno.test("same-document withdrawal survives a hidden toolbar", async () => {
   using cleanup = new DisposableStack();
   const { win, publish, observe } = await placementFixture(cleanup);

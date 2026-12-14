@@ -149,6 +149,74 @@ function check(ok, label) {
       stop();
       await session.cleanup();
     }
+    // UV-11. An observer that cannot acknowledge removal leaves this
+    // document's slot uncertain even after the original host has stopped.
+    const secondary=win.OpenBrowserWindow();
+    let failed, unsubscribe, audit, armed=false;
+    const notifications=[];
+    try {
+      const deadline=Date.now()+10000;
+      while (!secondary.gBrowserInit?.delayedStartupFinished) {
+        if (secondary.closed || Date.now()>=deadline) throw new Error("second window startup");
+        await new Promise(resolve=>setTimeout(resolve,25));
+      }
+      const {publishFindbarPlacement}=ChromeUtils.importESModule(base+"feature-host/FindbarPlacement.sys.mjs");
+      const {publishBackButtonVisibility,observeBackButtonVisibility}=
+        ChromeUtils.importESModule(base+"feature-host/BackButtonVisibility.sys.mjs");
+      failed=await createFeatureHostForTests(definition,true,undefined,false,{
+        onlyWindowsForTests:[secondary],
+      });
+      const isolatedHost=failed.host;
+      await verifyProcess("v1");
+      const first=children.at(-1);
+      unsubscribe=observeFindbarPlacement(secondary,value=>{
+        if (armed && value===null) throw new Error("injected-uncertain-removal-"+nonce);
+      });
+      audit=observeFindbarPlacement(secondary,value=>notifications.push(value));
+      armed=true;
+      const before=isolatedHost.evaluationCountForTests;
+      const rejected=await isolatedHost.update("uv11-observer-stop",isolatedHost.diagnostics.stateRevision,"v2");
+      check(rejected.status==="failed_quarantined" && isolatedHost.diagnostics.blockedReason==="old-cleanup-failure" &&
+        before===1 && isolatedHost.evaluationCountForTests===before && !isolatedHost.runningLifecycleForTests &&
+        JSON.stringify(notifications)==='["top",null]',"observer withdrawal failure stops before v2 or fallback");
+      unsubscribe();
+      const saved=await IOUtils.readUTF8(PathUtils.join(failed.root,"state.json"));
+      check(!saved.includes(nonce) && !saved.includes("injected-uncertain-removal"),
+        "journal excludes observer error details");
+      const end=Date.now()+8000;
+      while ((await ChromeUtils.requestProcInfo()).children.some(p=>p.childID===first.childID)) {
+        if (Date.now()>=end) throw new Error("unconfirmed policy child retained");
+        await new Promise(resolve=>setTimeout(resolve,25));
+      }
+      await verifyProcess(null);
+      let reason, replacement;
+      try { replacement=publishFindbarPlacement(secondary,"browser-default"); }
+      catch(error) { reason=error.message; }
+      finally { replacement?.(); }
+      check(reason==="findbar placement cleanup unconfirmed" && JSON.stringify(notifications)==='["top",null]',
+        "direct replacement cannot reuse an uncertain window slot ("+reason+")");
+      const healthy=publishFindbarPlacement(win,"top");
+      const back=publishBackButtonVisibility(secondary,"user-setting");
+      try {
+        let primary, independent;
+        observeFindbarPlacement(win,v=>primary=v)();
+        observeBackButtonVisibility(secondary,v=>independent=v)();
+        const menu=secondary.document.getElementById("floorp-feature-recovery");
+        menu.querySelector("menupopup").dispatchEvent(new secondary.Event("popupshowing",{bubbles:true}));
+        check(primary==="top" && independent==="user-setting" && !menu.hidden &&
+          !secondary.document.getElementById("floorp-feature-recovery-startup").disabled &&
+          tab===win.gBrowser.selectedTab && win.gBrowser.tabs.length===tabs.length &&
+          tabs.every((t,i)=>t===win.gBrowser.tabs[i]) && JSON.stringify(notifications)==='["top",null]' &&
+          await IOUtils.readUTF8(PathUtils.join(failed.root,"state.json"))===saved,
+          "uncertain slot leaves other windows, Back, Core recovery, tabs and journal intact");
+      } finally { back(); healthy(); }
+    } finally {
+      armed=false;
+      unsubscribe?.();
+      audit?.();
+      try { await failed?.cleanup(); }
+      finally { if(!secondary.closed) secondary.close(); }
+    }
   }
   const txId = boundary ? "uv08-update" : "uv09-update";
   const values = [];

@@ -60,11 +60,19 @@ function notify<P extends string>(
     if (
       !current ||
       state.windows.get(window) !== entry || entry.value !== placement
-    ) break;
+    ) {
+      // Do not send a withdrawal into a private or replaced document.
+      // If the old document returns, a missed removal is still unproven.
+      if (placement === null) state.unconfirmed.add(entry.document);
+      break;
+    }
     if (!entry.listeners.has(listener)) continue;
     try {
       listener(entry.muted ? null : entry.value);
     } catch (error) {
+      // Publication may still be compensated, and muting for a preview
+      // is reversible. Only a failed removal fences the next owner.
+      if (placement === null) state.unconfirmed.add(entry.document);
       errors.push(error);
     }
   }
@@ -86,7 +94,11 @@ export function createWindowPlacementRegistry<const P extends string>(
   };
   if (!registryGlobal[stateKey]) {
     Object.defineProperty(registryGlobal, stateKey, {
-      value: { enabled: readExperimentEnabled(pref), windows: new WeakMap() },
+      value: {
+        enabled: readExperimentEnabled(pref),
+        windows: new WeakMap(),
+        unconfirmed: new WeakSet(),
+      },
     });
   }
   const state = registryGlobal[stateKey]!;
@@ -119,6 +131,9 @@ export function createWindowPlacementRegistry<const P extends string>(
     if (!isPlacement(placement)) throw new Error(`invalid ${label}`);
     const entry = windowPlacement(window);
     if (!entry) throw new Error(`ineligible ${name} window`);
+    if (state.unconfirmed.has(entry.document)) {
+      throw new Error(`${label} cleanup unconfirmed`);
+    }
     if (entry.value !== null || entry.notifying) {
       throw new Error(`${label} already owned`);
     }

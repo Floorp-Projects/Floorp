@@ -13,6 +13,7 @@ export interface WindowPlacement<P extends string> {
 export interface PlacementState<P extends string> {
   readonly enabled: boolean;
   readonly windows: WeakMap<Window, WindowPlacement<P>>;
+  readonly unconfirmed: WeakSet<Document>;
 }
 
 // The original publication owns the slot even while its effect is hidden.
