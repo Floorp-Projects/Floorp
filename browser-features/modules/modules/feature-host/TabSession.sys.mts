@@ -298,18 +298,11 @@ export async function openTabSession(
     lost = true;
     changes.length = 0;
     try {
-      releaseEffects();
+      claim.pause();
     } catch {
-      // close() re-enters releaseEffects via the lease. Let the registry
-      // observe the failure before returning from this native event.
-      try {
-        close();
-      } catch (error) {
-        if (
-          !cleanupFailed || !(error instanceof Error) ||
-          error.message !== "VISIBILITY_CLEANUP_FAILED"
-        ) throw error;
-      }
+      // The registry has already withdrawn this owner and recorded the
+      // failed cleanup. Retire the remaining window and restore listeners.
+      close();
     }
   }
   function resume() {

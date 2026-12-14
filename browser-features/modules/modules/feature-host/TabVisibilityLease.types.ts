@@ -9,5 +9,6 @@ export interface TabVisibilityOwner {
 export interface TabVisibilityClaim {
   readonly current: boolean;
   acquire(): boolean;
+  pause(): void;
   release(): void;
 }

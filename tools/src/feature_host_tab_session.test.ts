@@ -914,6 +914,61 @@ Deno.test("never expose malformed workspace annotations to an observation", asyn
   s.close();
 });
 
+Deno.test("Ready during TabShow cannot publish or hide again inside a restore pause", async () => {
+  const t = fixture();
+  t.complete();
+  const s = await t.open();
+  const before = s.observe();
+  s.apply(before.cursor, [before.tabs[1].ref]);
+  let current = false, observed = false, shown = 0;
+  t.events.addEventListener("TabShow", () => {
+    if (++shown !== 1) return;
+    t.win.dispatchEvent(new Event("SSWindowStateReady"));
+    current = s.current;
+    try {
+      const nested = s.observe();
+      observed = true;
+      s.apply(nested.cursor, [nested.tabs[1].ref]);
+    } catch {
+      // No new observation may enter a previous observation's cleanup.
+    }
+  });
+  t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+  assertEquals({ current, observed, shown }, {
+    current: false,
+    observed: false,
+    shown: 1,
+  });
+  assert(s.current && !t.tabs[1].hidden);
+  assertThrows(() => s.changes(before.cursor), Error, "RESYNC_REQUIRED");
+  const view = s.observe();
+  s.apply(view.cursor, [view.tabs[1].ref]);
+  assert(t.tabs[1].hidden);
+  s.close();
+  assertEquals(shown, 2);
+  assert(!t.tabs[1].hidden);
+});
+
+Deno.test("another Busy during a restore release cannot recursively recheck the same hide", async () => {
+  const t = fixture();
+  t.complete();
+  const s = await t.open();
+  const before = s.observe();
+  s.apply(before.cursor, [before.tabs[1].ref]);
+  let reads = 0;
+  const read = t.win.SessionStore.getCustomTabValue;
+  t.win.SessionStore.getCustomTabValue = (tab) => {
+    if (++reads < 4) t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+    return read(tab);
+  };
+  t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+  assertEquals(reads, 1);
+  assert(!s.current && !t.tabs[1].hidden);
+  t.win.dispatchEvent(new Event("SSWindowStateReady"));
+  assert(s.current);
+  s.close();
+});
+
 Deno.test("a lazy tab restore invalidates the observation but only a whole window restore retires the lease", async () => {
   const t = fixture();
   t.complete();

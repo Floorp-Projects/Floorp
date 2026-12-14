@@ -281,6 +281,45 @@ const exercise = `
       return item;
     };
     const selectedBefore = a.gBrowser.selectedTab;
+    const pausing = new a.AbortController();
+    const paused = await admitWorkspaceTabs(a,pausing.signal);
+    try {
+      source.setAttribute(memberKey,nonce);
+      const index = tabs(a).indexOf(source);
+      const initial = paused.observe();
+      paused.apply(initial.cursor,[initial.tabs[index].ref]);
+      check(source.hidden && paused.current,"acquired a hide before restore");
+      let shows = 0, available = false, published = false;
+      const onShow = () => {
+        if (++shows !== 1) return;
+        // Only these restore notifications are synthetic. The hide, show
+        // and callback are native and run on the real tab.
+        a.dispatchEvent(new a.Event("SSWindowStateReady"));
+        available = paused.current;
+        try {
+          const nested = paused.observe();
+          published = true;
+          paused.apply(nested.cursor,[nested.tabs[index].ref]);
+        } catch {}
+      };
+      source.addEventListener("TabShow",onShow);
+      try {
+        a.dispatchEvent(new a.Event("SSWindowStateBusy"));
+      } finally {
+        source.removeEventListener("TabShow",onShow);
+        a.dispatchEvent(new a.Event("SSWindowStateReady"));
+      }
+      check(!available && !published && shows===1 && !source.hidden,
+        "nested Ready cannot rehide the tab during native restore cleanup");
+      const fresh = paused.observe();
+      check(paused.current && fresh.cursor!==initial.cursor && !fresh.tabs[index].hiddenByOwner &&
+        raw(source)===sourceID && a.gBrowser.selectedTab===selectedBefore,
+        "fresh work after restore keeps its selection and record");
+    } finally {
+      pausing.abort();
+      if (previousMember===null) source.removeAttribute(memberKey);
+      else source.setAttribute(memberKey,previousMember);
+    }
     const retiredHide = new a.AbortController();
     const oldLease = await admitWorkspaceTabs(a,retiredHide.signal);
     try {

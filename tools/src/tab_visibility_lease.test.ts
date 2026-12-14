@@ -191,6 +191,70 @@ Deno.test("Core can suspend only the exact visibility owner in the originating d
   other.release();
 });
 
+for (const action of ["resume", "release", "close", "fail"]) {
+  Deno.test(
+    "restore cleanup can only return the original live lease: " + action,
+    () => {
+      const doc = {};
+      const registry = TabVisibilityLease.forDocument(doc);
+      const revision = registry.configure([workspace.featureId], null, 0);
+      let calls = 0;
+      const hidden = new Map([[{}, "workspace"]]);
+      const claim = registry.claim(
+        workspace,
+        () => {
+          if (++calls !== 1) return;
+          assert(!claim.current && !claim.acquire());
+          assert(TabVisibilityLease.protects(doc, {}));
+          assertEquals(TabVisibilityLease.suspendAction(doc), undefined);
+          assertThrows(
+            () => registry.configure([], null, revision),
+            Error,
+            "unavailable",
+          );
+          assertThrows(
+            () => registry.claim(other, () => {}),
+            Error,
+            "unavailable",
+          );
+          claim.pause();
+          if (action === "close") registry.close();
+          if (action === "release") claim.release();
+          if (action === "fail") throw new Error("unproven");
+          hidden.clear();
+        },
+        revision,
+        hidden,
+      );
+      assert(claim.acquire());
+      if (action === "fail") {
+        assertThrows(() => claim.pause(), Error, "unproven");
+      } else claim.pause();
+      assertEquals(calls, 1);
+      assertEquals(registry.revision, revision);
+      assertEquals(claim.current, action === "resume");
+      assertEquals(claim.acquire(), action === "resume");
+      assertEquals(TabVisibilityLease.cleanupFailed(doc), action === "fail");
+      assertEquals(TabVisibilityLease.suspendAction(doc), undefined);
+      claim.release();
+      assertEquals(calls, action === "resume" ? 2 : 1);
+      if (action === "close" || action === "fail") {
+        assertThrows(
+          () => registry.claim(workspace, () => {}),
+          Error,
+          "unavailable",
+        );
+      } else {
+        const replacement = registry.claim(workspace, () => {});
+        assert(replacement.acquire());
+        claim.pause();
+        assert(replacement.current);
+        replacement.release();
+      }
+    },
+  );
+}
+
 Deno.test("unproven visibility cleanup blocks takeover, including reentrant requests", () => {
   const window = new TabVisibilityLease();
   const claim = window.claim(workspace, () => {

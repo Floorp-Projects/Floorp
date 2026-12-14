@@ -191,6 +191,15 @@ export class TabVisibilityLease {
         if (!isCurrent()) this.#active = { owner, revoke: onRevoke, hidden };
         return true;
       },
+      pause: () => {
+        // Native TabShow may synchronously dispatch Busy, Ready or disable.
+        // Withdraw the lease until the entire cleanup succeeds. Only the
+        // original, still admitted owner may resume after a lazy restore.
+        const active = this.#active;
+        if (active?.owner !== owner) return;
+        this.#revoke();
+        if (this.#candidates.get(featureId) === owner) this.#active = active;
+      },
       release: () => {
         if (this.#candidates.get(featureId) !== owner) return;
         this.#candidates.delete(featureId);
