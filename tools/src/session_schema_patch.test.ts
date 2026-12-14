@@ -38,6 +38,17 @@ Deno.test("SessionStore can save a closed tab's disabled capabilities", async ()
   assert(!lines.some((line) => line.startsWith("-")));
   const added = lines.filter((line) => line.startsWith("+"))
     .map((line) => line.slice(1)).join("\n");
+  // The tab-state patch extends the same object. A later duplicate key
+  // could silently replace the capability pattern when the schema is parsed.
+  const tabState = extractPatchPart(
+    await Deno.readTextFile(SOURCE_PATCH),
+    SOURCE_SCHEMA_PATH,
+  );
+  assertEquals(
+    (patch + "\n" + tabState).match(/^\+\s*"disallow"\s*:/gm)?.length,
+    1,
+    "declare tab.disallow exactly once across the session schema patches",
+  );
   const properties = JSON.parse(`{${added.trimEnd().replace(/,$/, "")}}`);
   assertEquals(Object.keys(properties), ["disallow"]);
   assertEquals(properties.disallow.type, "string");
