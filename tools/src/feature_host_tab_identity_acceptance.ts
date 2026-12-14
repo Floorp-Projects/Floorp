@@ -670,6 +670,64 @@ const until = async (predicate, label) => {
   reconcile([...normal].reverse());
   check(JSON.stringify(snapshot()) === stable, "later window enumeration does not reshuffle IDs");
   if (boot === "roundtrip") {
+    // UV-03/04/05. Two restored windows, the same workspace and matching
+    // generation numbers. Retire one synchronously inside the other's
+    // native TabHide and swap the roles, keeping the live stream intact.
+    const {admitWorkspaceTabs} = ChromeUtils.importESModule(
+      base+"feature-host/WorkspaceTabSession.sys.mjs");
+    const prefs = Services.prefs;
+    const saved = ["nora.dev.workspace_tab_session","floorp.workspaces.enabled"]
+      .map(key=>[key,prefs.prefHasUserValue(key)?prefs.getBoolPref(key):null]);
+    const targets = normal.map(w=>tabs(w).find(t=>!t.selected && !t.hidden && !t.pinned));
+    check(targets.every(t=>t && !t.hasAttribute("floorpWorkspaceId")),
+      "two unclaimed restored workspace targets");
+    const sameSession = ()=>JSON.stringify(snapshot())===stable && all().every(t=>recorded(t)===samePage);
+    const refusal = run=>{try {run();}catch(e){return e.message;}};
+    try {
+      for (const [key] of saved) prefs.setBoolPref(key,true);
+      for (const t of targets) t.setAttribute("floorpWorkspaceId",nonce);
+      for(const [from,to] of [[0,1],[1,0]]) {
+        const title = rank(normal[from])+" retired during "+rank(normal[to])+" TabHide";
+        const signals = normal.map(w=>new w.AbortController());
+        let nested=0;
+        const stop = ()=>{nested++;signals[from].abort();};
+        try {
+          const sessions = await Promise.all(normal.map((w,i)=>admitWorkspaceTabs(w,signals[i].signal)));
+          const views = sessions.map(s=>s.observe());
+          const refs = views.map(view=>view.tabs.find(row=>row.membership===nonce)?.ref);
+          const left=sessions[from], right=sessions[to], cursor=views[to].cursor;
+          check(refs.every(Boolean) && refs[0]!==refs[1] && views[0].epoch!==views[1].epoch &&
+            refusal(()=>right.apply(views[from].cursor,[refs[to]]))==="RESYNC_REQUIRED" &&
+            refusal(()=>right.apply(cursor,[refs[from]]))==="DENIED" &&
+            right.changes(cursor).length===0 && targets.every(t=>!t.hidden) && sameSession(),
+            title+" rejects the peer cursor and reference before mutation");
+          left.apply(views[from].cursor,[refs[from]]);
+          check(targets[from].hidden && right.changes(cursor).length===0,title+" first effect is local");
+          targets[to].addEventListener("TabHide",stop,{once:true});
+          right.apply(cursor,[refs[to]]);
+          const events = right.changes(cursor);
+          check(nested===1 && !left.current && right.current && !targets[from].hidden && targets[to].hidden &&
+            events.length===1 && events[0].event==="TabHide" && sameSession(),
+            title+" emits only the survivor's event and reveals only the retiring window");
+          const next = right.observe();
+          const owned = next.tabs.find(row=>row.membership===nonce);
+          check(owned?.hiddenByOwner && refusal(()=>left.apply(next.cursor,[],[owned.ref]))==="RETIRED" &&
+            targets[to].hidden && right.changes(next.cursor).length===0,title+" stale caller cannot reveal the peer");
+          right.apply(next.cursor,[],[owned.ref]);
+          check(targets.every(t=>!t.hidden && t.getAttribute("floorpWorkspaceId")===nonce) &&
+            sameSession() && raw(tabs(b)[1])===unsupported,title+" survivor can release its own restored member");
+        } finally {
+          targets[to].removeEventListener("TabHide",stop);
+          for(const signal of signals)signal.abort();
+        }
+      }
+    } finally {
+      for (const t of targets) t.removeAttribute("floorpWorkspaceId");
+      for (const [key,value] of saved) {
+        if (value===null) prefs.clearUserPref(key);
+        else prefs.setBoolPref(key,value);
+      }
+    }
     // Inject copied values into two independent records for the next cold start.
     const retained = raw(tabs(a)[0]);
     ss.setCustomTabValue(tabs(a)[1], key, retained);
