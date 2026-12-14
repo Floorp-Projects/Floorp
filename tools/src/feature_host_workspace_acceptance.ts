@@ -95,6 +95,45 @@ export const workspaceScript = `
         gb.removeTab(c,{animate:false,skipSessionStore:true});
       }
     }
+    if (boot === "managed") {
+      // Install a claim after reveal, as the controller checks whether it
+      // is about to select a lazy browser. No native event announces it.
+      const api = first.workspacesFuncs;
+      const original = Object.getOwnPropertyDescriptor(b,"hasAttribute");
+      const has = b.hasAttribute;
+      let claimed = false, selected = 0;
+      const onSelect = () => selected++;
+      gb.tabContainer.addEventListener("TabSelect",onSelect,true);
+      first.addEventListener("floorp-workspace-container-ready",count);
+      try {
+        Object.defineProperty(b,"hasAttribute",{
+          configurable:true,
+          value(name) {
+            const result=has.call(this,name);
+            if(!claimed && !b.hidden && name==="pending") {
+              claimed=true;
+              ss.setCustomTabValue(b,"hiddenBy","late-owner");
+            }
+            return result;
+          }
+        });
+        api.changeWorkspace(b.getAttribute(membership));
+        check(claimed && ss.getCustomTabValue(b,"hiddenBy")==="late-owner",
+          "another owner acquired the tab after reveal");
+        check(selected===0, "a late ownership claim prevents even a transient TabSelect");
+        check(gb.selectedTab===a && !a.hidden && notifications===0,
+          "the source remains selected and reachable without a switch notification");
+        check(api.ownsTabVisibility() && api.getSelectedWorkspaceID()===nonce &&
+          gb.tabs.length===2,"selection refusal leaves the live controller and both tabs intact");
+      } finally {
+        if(original) Object.defineProperty(b,"hasAttribute",original);
+        else delete b.hasAttribute;
+        ss.deleteCustomTabValue(b,"hiddenBy");
+        gb.tabContainer.removeEventListener("TabSelect",onSelect,true);
+        first.removeEventListener("floorp-workspace-container-ready",count);
+        if(gb.selectedTab===a && !b.hidden) gb.hideTab(b);
+      }
+    }
     first.workspacesFuncs.changeWorkspace(b.getAttribute(membership));
     check(gb.selectedTab === b && a.hidden && !b.hidden, "Core applied a window policy");
     check(otherSelected === second.gBrowser.selectedTab && !otherSelected.hidden, "other window unchanged");

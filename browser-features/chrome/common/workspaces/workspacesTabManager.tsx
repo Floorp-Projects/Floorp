@@ -1260,11 +1260,41 @@ export class WorkspacesTabManager {
 
     if (!current()) return;
     let expected = original;
-    const select = (tab: XULElement) => {
+    const session = this.session;
+    let offered: ReturnType<WorkspaceSession["captureMove"]> | undefined;
+    const select = (tab: XULElement, split?: unknown) => {
       const lazy = this.session && tab.hasAttribute("pending");
       if (!current()) return false;
       expected = tab;
-      browser.selectedTab = tab;
+      if (session && !split) {
+        try {
+          // Reveal invalidates the previous cursor. Preserve the original
+          // identity table across that event, then let Core check and
+          // perform the actual selection against a fresh observation.
+          if (!offered) return false;
+          const view = offered();
+          const index = browser.tabs.indexOf(tab);
+          const row = view.tabs[index];
+          if (
+            !row?.mutable || row.hidden ||
+            row.membership?.replace(/[{}]/g, "") !== workspaceId ||
+            !current() || browser.tabs[index] !== tab ||
+            !session.selectMember(view.cursor, index, row.ref)
+          ) return false;
+        } catch {
+          // A refusal or an uncertain native effect cannot justify a
+          // second selection, a new tab, or stopping the whole window.
+          return false;
+        }
+      } else {
+        // Only the same already admitted split can use native selection
+        // in a managed window. An ordinary tab cannot become a bypass.
+        if (
+          session && (!("splitview" in tab) || tab.splitview !== split ||
+            tab.hidden || !this.visibilityUnclaimed(tab) || !current())
+        ) return false;
+        browser.selectedTab = tab;
+      }
       // Gecko inserts a lazy browser synchronously between TabShow and
       // TabSelect. Accept one completed Busy/Ready only across that setter.
       // A full window restore retires the session independently.
@@ -1283,6 +1313,14 @@ export class WorkspacesTabManager {
       const currentTabInTargetWorkspace = currentTab &&
         this.getWorkspaceIdFromAttribute(currentTab) === workspaceId;
 
+      if (session && (exactTab || !currentTabInTargetWorkspace)) {
+        try {
+          offered = session.captureMove();
+        } catch {
+          return;
+        }
+        if (!current()) return;
+      }
       if (exactTab) {
         // Hiding the popup and saving the previous marker may have
         // synchronously invalidated this document, tab or visibility lease.
@@ -1316,11 +1354,14 @@ export class WorkspacesTabManager {
         const candidate = remembered ?? members[0];
         if (!current()) return;
         if (candidate) {
+          const split = session && "splitview" in candidate
+            ? candidate.splitview
+            : undefined;
           const next = this.resolveSwitchTab(candidate, workspaceId, "switch");
           if (
             !next || !current() ||
             !this.revealBeforeSelection(next, workspaceId) ||
-            !select(next) ||
+            !select(next, next === candidate ? split : undefined) ||
             this.getWorkspaceIdFromAttribute(next) !== workspaceId ||
             !this.visibilityUnclaimed(next)
           ) return;

@@ -210,6 +210,97 @@ for (const change of ["none", "reassign", "close", "select", "restore"]) {
   );
 }
 
+function switchFixture(fault = "none") {
+  const calls: string[] = [];
+  let version = 0;
+  const view = () => ({
+    cursor: "selection",
+    tabs: [a, b, a].map((membership, index) => ({
+      membership,
+      mutable: true,
+      hidden: false,
+      ref: "ref-" + index,
+    })),
+  });
+  const session = {
+    current: true,
+    restoreEpoch: 0,
+    close: fail,
+    observe: view,
+    canMoveMember: () => true,
+    captureMove() {
+      calls.push("capture");
+      const initial = version;
+      return () => {
+        calls.push("refresh");
+        if (version !== initial) throw new Error("STALE");
+        const result = view();
+        if (fault === "hidden") result.tabs[1].hidden = true;
+        if (fault === "reassigned") result.tabs[1].membership = a;
+        if (fault === "lost") result.tabs[1].mutable = false;
+        return result;
+      };
+    },
+    selectMember(cursor: string, index: number, ref: string) {
+      calls.push(cursor + "/" + index + "/" + ref);
+      if (fault === "reject") return false;
+      if (fault === "unknown") throw new Error("WRITE_OUTCOME_UNKNOWN");
+      env.gBrowser.selectedTab = env.gBrowser.tabs[index];
+      return { revision: 1, durability: "memory" };
+    },
+  };
+  const env = fixture([a, b, a], session);
+  env.manager.visibilityUnclaimed = () => true;
+  const replace = () => version++;
+  return { ...env, session, calls, replace };
+}
+
+for (const exact of [true, false]) {
+  for (
+    const fault of [
+      "none",
+      "reject",
+      "unknown",
+      "identity",
+      "hidden",
+      "reassigned",
+      "lost",
+    ]
+  ) {
+    Deno.test(
+      "managed switch uses Core for " + (exact ? "exact" : "remembered") +
+        " member: " + fault,
+      () => {
+        const { manager, gBrowser, calls, replace, selected, opened } =
+          switchFixture(fault);
+        const [source, target] = gBrowser.tabs;
+        const offered = Object.assign(target, { hidden: exact });
+        manager.revealBeforeSelection = () => {
+          if (fault === "identity") replace();
+          offered.hidden = false;
+          return true;
+        };
+        let applied = 0;
+        manager.updateTabsVisibility = () => applied++;
+        manager.changeWorkspace(b, exact ? offered : undefined);
+        const requested = ["none", "reject", "unknown"].includes(fault);
+        assertEquals(calls, [
+          "capture",
+          "refresh",
+          ...(requested ? ["selection/1/ref-1"] : []),
+        ]);
+        assertEquals(opened, []);
+        assertEquals(applied, fault === "none" ? 1 : 0);
+        assertEquals(selected(), fault === "none" ? b : a);
+        assertStrictEquals(
+          gBrowser.selectedTab,
+          fault === "none" ? target : source,
+        );
+      },
+    );
+  }
+}
+
 for (
   const at of [
     "destination",
@@ -222,11 +313,7 @@ for (
 ) {
   for (const change of ["select", "restore", "retire"]) {
     Deno.test("managed switch stops on " + change + " during " + at, () => {
-      const session = { current: true, restoreEpoch: 0, close: fail };
-      const { manager, gBrowser, selected, opened } = fixture(
-        [a, b, a],
-        session,
-      );
+      const { session, manager, gBrowser, selected, opened } = switchFixture();
       const [source, target, latest] = gBrowser.tabs;
       let changed = false;
       const interrupt = (stage: string) => {
@@ -292,11 +379,7 @@ for (
   Deno.test(
     "a native lazy selection needs its own completed restore: " + fault,
     () => {
-      const session = { current: true, restoreEpoch: 0, close: fail };
-      const { manager, gBrowser, selected, opened } = fixture(
-        [a, b, a],
-        session,
-      );
+      const { session, manager, gBrowser, selected, opened } = switchFixture();
       const [source, target, latest] = gBrowser.tabs;
       let pending = fault !== "already-loaded", active = source, selections = 0;
       const has = target.hasAttribute;
