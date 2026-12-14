@@ -232,6 +232,29 @@ async function until(condition, label) {
       !host.windowIdsForTests().length && !live().length && values.at(-1)===null,
       label+" retains verified v2, v1 rollback and disabled intent without a live owner");
   }
+  // The exact v1 rollback package is still in the cache after relaunch.
+  // A new update must not use it, even with a broken current-data reader.
+  async function refuseLowerUpdate(tx) {
+    const before = await IOUtils.readUTF8(journal);
+    const rev = revision(), consulted = reads.length, faults = failedReads;
+    const evals = evaluations(), committed = writes, shown = JSON.stringify(values);
+    check(!inaccessible, "data reader available before " + tx);
+    let code;
+    inaccessible = true;
+    try {
+      code = await host.update(tx,rev,v1.packageSha256).then(() => null, e => e.code);
+    } finally {
+      inaccessible = false;
+    }
+    check(code === "sequence-too-low" && failedReads === faults && reads.length === consulted,
+      tx + " rejected by the release floor before touching data");
+    check(revision() === rev && writes === committed && await IOUtils.readUTF8(journal) === before &&
+      host.queryOutcome(tx) === "outcome_unknown_or_expired" && await same(current),
+      tx + " preserves receipts, current bytes and the durable release floor");
+    check(evaluations() === evals && JSON.stringify(values) === shown && !host.diagnostics().blocked,
+      tx + " leaves the current host and publication unchanged");
+    await unchanged(tx);
+  }
   let owner, preflightJournal;
   if (seed) {
     const stage = async item => {
@@ -269,6 +292,8 @@ async function until(condition, label) {
     await unchanged("quarantined restart");
   } else if (retry) {
     stoppedV2("restart");
+    await refuseLowerUpdate("lower-disabled");
+    stoppedV2("rejected lower update");
     const stored=JSON.parse(await IOUtils.readUTF8(journal)).lifecycle.lastOutcome;
     const original=stored.request.expectedRevision;
     check(stored.txId===inactiveTx && stored.request.op==="rollback" &&
@@ -299,6 +324,11 @@ async function until(condition, label) {
     owner = await verifyChild(item.version);
     await unchanged("reopen");
     if (rollback) {
+      await refuseLowerUpdate("lower-active");
+      selected(v2,v1);
+      const retained = await verifyChild("v2");
+      check(retained.pid === owner.pid && retained.childID === owner.childID,
+        "the original v2 child still serves after the rejected lower update");
       const before = await IOUtils.readUTF8(journal);
       const oldRevision = revision();
       const beforeReads = reads.length;
