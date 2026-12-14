@@ -2200,6 +2200,116 @@ for (
   );
 }
 
+for (
+  const fault of [
+    "owner",
+    "untrusted",
+    "present",
+    "late",
+    "retired",
+    "busy",
+    "reentered",
+    "history",
+    "membership",
+    "identity",
+    "write",
+    "control",
+  ]
+) {
+  Deno.test(
+    "Workspaces accepts the original opening only during dispatch: " + fault,
+    async () => {
+      let token = "first";
+      const t = await workspaceFixture(undefined, true, () => token);
+      t.complete();
+      const session = await t.admit();
+      const before = session.observe();
+      const tab = t.makeTab(crypto.randomUUID());
+      unassign(tab);
+      if (fault === "present") tab.membership = "unknown";
+      let writes = 0;
+      const write = tab.setAttribute.bind(tab);
+      tab.setAttribute = (key, value) => {
+        writes++;
+        write(key, value);
+        if (fault === "write") throw new Error("after write");
+      };
+      t.tabs.push(tab);
+      const to = crypto.randomUUID();
+      const read = t.win.SessionStore.getCustomTabValue;
+      let unrelated = 0;
+      t.win.SessionStore.getCustomTabValue = (target) => {
+        if (target !== tab) unrelated++;
+        return read(target);
+      };
+      let handled: Event | undefined;
+      let result: unknown, second: unknown;
+      const handle = (event: Event) => {
+        handled = event;
+        if (fault === "late") return;
+        if (fault === "owner") tab.extension = "another";
+        if (fault === "present") unassign(tab);
+        if (fault === "retired") t.disable();
+        if (fault === "busy") {
+          t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+          t.win.dispatchEvent(new Event("SSWindowStateReady"));
+        }
+        if (fault === "reentered") t.emit("TabMove", tab, true);
+        if (fault === "history") {
+          tab.hasAttribute = (...keys: string[]) =>
+            keys[0] === "floorp-disablehistory";
+        }
+        if (fault === "membership") tab.membership = "other";
+        if (fault === "identity") token = "new";
+        try {
+          result = session.assignOpenedMember(event, to);
+          second = session.assignOpenedMember(event, crypto.randomUUID());
+        } catch (error) {
+          result = error;
+        }
+      };
+      t.events.addEventListener("TabOpen", handle);
+      try {
+        t.emit("TabOpen", tab, fault !== "untrusted");
+      } finally {
+        t.events.removeEventListener("TabOpen", handle);
+      }
+      assert(handled);
+      if (fault === "late") result = session.assignOpenedMember(handled, to);
+      if (fault === "retired") {
+        assert(result instanceof Error && result.message === "RETIRED");
+      } else if (fault === "write") {
+        assert(
+          result instanceof Error && result.message === "WRITE_OUTCOME_UNKNOWN",
+        );
+      } else if (fault === "control") {
+        assert(result && !(result instanceof Error));
+        assertEquals(second, false);
+      } else assertEquals(result, false);
+      const expected = fault === "control" || fault === "write";
+      assertEquals(writes, expected ? 1 : 0);
+      assertEquals(
+        tab.membership,
+        expected ? to : fault === "membership" ? "other" : null,
+      );
+      assertEquals(
+        unrelated,
+        0,
+        "opening one tab must not read every other record",
+      );
+      if (expected) {
+        assertThrows(
+          () => session.changes(before.cursor),
+          Error,
+          "RESYNC_REQUIRED",
+        );
+      }
+      session.close();
+      t.assertDetached();
+    },
+  );
+}
+
 Deno.test("only Workspaces can commit an observed move, with no generic write authority", async () => {
   const t = fixture();
   t.complete();

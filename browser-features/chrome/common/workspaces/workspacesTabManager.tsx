@@ -424,7 +424,6 @@ export class WorkspacesTabManager {
 
   private handleTabOpen = (event: Event) => {
     try {
-      const epoch = this.session?.restoreEpoch;
       const tab = (event as CustomEvent).target as XULElement;
       if (!this.ownsTabVisibility(tab)) return;
       this.firefoxReplacementTracker.observeTabOpen(
@@ -432,9 +431,25 @@ export class WorkspacesTabManager {
         globalThis.gBrowser.tabs as XULElement[],
         (event as CustomEvent<unknown>).detail,
       );
+    } catch {
+      // A missing replacement transaction cannot authorize later reuse.
+    }
+  };
+
+  // Only the earlier tab-container listener may assign membership. The
+  // window listener above must never retry a rejection or uncertain write.
+  public assignOpenedTab(event: Event, tab: XULElement) {
+    try {
+      const epoch = this.session?.restoreEpoch;
       if (!tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)) {
         // Resolving an invalid selected workspace can run other effects.
         const id = this.dataManagerCtx.getSelectedWorkspaceID();
+        if (this.session) {
+          if (this.dataManagerCtx.isWorkspaceID(id) && this.canRefresh(epoch)) {
+            this.session.assignOpenedMember(event, id);
+          }
+          return;
+        }
         if (
           this.canRefresh(epoch) && tab.ownerDocument === document &&
           tab.isConnected && !tab.hasAttribute("closing") &&
@@ -443,9 +458,9 @@ export class WorkspacesTabManager {
         ) this.setWorkspaceIdToAttribute(tab, id);
       }
     } catch {
-      // ignore tab-open handler error
+      logWorkspace("error", "[Workspaces] Could not assign an opened tab");
     }
-  };
+  }
 
   private everyPane(
     tab: XULElement,

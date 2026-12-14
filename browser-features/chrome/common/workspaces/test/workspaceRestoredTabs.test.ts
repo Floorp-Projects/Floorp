@@ -19,6 +19,7 @@ import type { WorkspacesDataManager } from "../workspacesDataManagerBase.tsx";
 import type { WorkspaceIcons } from "../utils/workspace-icons.ts";
 import type { TWorkspaceID, WorkspaceStartupWindow } from "../utils/type.ts";
 import { startWorkspacesAfterRestore } from "../utils/workspace-startup.ts";
+import { withWindows } from "./workspace-last-tab-test-utils.ts";
 
 const id = "10000000-0000-0000-0000-000000000001" as TWorkspaceID;
 const orphan = "10000000-0000-0000-0000-000000000002";
@@ -218,6 +219,7 @@ async function managedStartup(
       canMoveMember: () => false,
       moveMember: () => false,
       assignMissingMember: () => false,
+      assignOpenedMember: () => false,
       captureMove: () => {
         throw new Error("unexpected move during startup");
       },
@@ -317,8 +319,88 @@ async function managedStartup(
   }
 }
 
+async function openingMembership() {
+  const pref = "nora.dev.workspace_tab_session";
+  const prefs = Services.prefs;
+  const previous = prefs.prefHasUserValue(pref)
+    ? prefs.getBoolPref(pref)
+    : null;
+  try {
+    prefs.setBoolPref(pref, true);
+    await withWindows(false, false, async (open) => {
+      const win = await open();
+      const browser = win.gBrowser;
+      const membership = WORKSPACE_TAB_ATTRIBUTION_ID;
+      const workspace = win.workspacesFuncs?.getSelectedWorkspaceID();
+      const selected = browser.selectedTab;
+      const owner = "open-claim@example.invalid";
+      const ss = globalThis.SessionStore;
+      assert(
+        workspace && selected.getAttribute(membership) === workspace,
+        "the initial workspace is usable",
+      );
+      const add = () =>
+        browser.addTab("about:blank", {
+          inBackground: true,
+          triggeringPrincipal: Services.scriptSecurityManager
+            .getSystemPrincipal(),
+        }) as XULElement;
+      let opening: Event | undefined;
+      const claim = (event: Event) => {
+        opening = event;
+        ss.setCustomTabValue(event.target as XULElement, "hiddenBy", owner);
+      };
+      browser.tabContainer.addEventListener("TabOpen", claim, {
+        capture: true,
+        once: true,
+      });
+      const protectedTab = add();
+      try {
+        assert(
+          opening?.target === protectedTab && opening.isTrusted,
+          "the browser fired the native opening notification",
+        );
+        assert(
+          !protectedTab.hasAttribute(membership) &&
+            ss.getCustomTabValue(protectedTab, "hiddenBy") === owner,
+          "TabOpen respects a preceding visibility claim",
+        );
+        const ordinary = add();
+        assert(
+          ordinary.getAttribute(membership) === workspace &&
+            browser.selectedTab === selected &&
+            !protectedTab.hasAttribute(membership) && !ordinary.hidden,
+          "another opening assigns only the live ordinary tab",
+        );
+      } finally {
+        browser.tabContainer.removeEventListener("TabOpen", claim, true);
+        assert(
+          "deleteCustomTabValue" in ss &&
+            typeof ss.deleteCustomTabValue === "function",
+          "native claim cleanup",
+        );
+        ss.deleteCustomTabValue(protectedTab, "hiddenBy");
+      }
+      win.dispatchEvent(new Event("SSWindowStateReady"));
+      await Promise.resolve();
+      assert(
+        protectedTab.getAttribute(membership) === workspace &&
+          browser.selectedTab === selected,
+        "a fresh observation may assign the released tab",
+      );
+    });
+  } finally {
+    if (previous === null) prefs.clearUserPref(pref);
+    else prefs.setBoolPref(pref, previous);
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceRestoredTabs.test.ts", [
+    {
+      name: "Core verifies a new workspace tab during its native TabOpen",
+      fn: openingMembership,
+    },
     {
       name: "pending exit preserves restored tabs and selection",
       fn: preserveTabs,

@@ -932,12 +932,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     const tabEvent = event as CustomEvent;
     const tab = (tabEvent.target || tabEvent.detail) as XULElement;
     if (!tab || !this.tabManagerCtx.ownsTabVisibility(tab)) return;
-    if (!tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)) {
-      this.tabManagerCtx.setWorkspaceIdToAttribute(
-        tab,
-        this.getSelectedWorkspaceID(),
-      );
-    }
+    this.tabManagerCtx.assignOpenedTab(event, tab);
 
     const explicitUserContextId = this.explicitTabUserContextOperations
       .consumeNext();

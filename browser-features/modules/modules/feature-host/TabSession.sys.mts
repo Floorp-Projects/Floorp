@@ -256,6 +256,9 @@ export async function openTabSession(
   let cursor = "";
   let refs = new WeakMap<Tab, string>();
   let observedSplits = new WeakMap<Tab, Tab["splitview"]>();
+  // At most one opening can be used by the native Workspaces listener.
+  // The event key must not keep a tab alive if bubbling stops early.
+  let opening: WeakMap<Event, ReturnType<typeof describe>> | undefined;
   const cancelled = Promise.withResolvers<never>();
   const eligible = () =>
     win.document === doc && !win.closed && admission.eligible() &&
@@ -273,6 +276,7 @@ export async function openTabSession(
   if (!restore?.registered || (restore.busy && !admission.waitForRestore)) {
     throw new Error("NOT_READY");
   }
+  const restoreEpoch = () => restore.epoch;
   const restoreReady = () =>
     restore.registered && !restore.busy && !restoringTab;
   // A previously verified tab cannot fall back to DOM-only authority on
@@ -306,6 +310,7 @@ export async function openTabSession(
 
   function close() {
     if (retired) return;
+    opening = undefined;
     retired = true;
     waiting?.resolve();
     for (const remove of detach.splice(0)) {
@@ -331,6 +336,7 @@ export async function openTabSession(
   // Drop the old observation, but keep the admission for the same document.
   // SSWindowRestoring is the separate start of a full window replacement.
   function pause() {
+    opening = undefined;
     if (!claim && admission.waitForRestore) {
       restoringTab = true;
       return;
@@ -432,18 +438,36 @@ export async function openTabSession(
       owned.delete(event.target as Tab);
     }
     revision++;
-    if (!cursor || lost) return;
-    if (changes.length >= MAX_EVENTS) {
-      lost = true;
-      changes.length = 0;
-      return;
+    opening = undefined;
+    if (cursor && !lost) {
+      if (changes.length >= MAX_EVENTS) {
+        lost = true;
+        changes.length = 0;
+      } else {
+        changes.push({
+          event: event.type,
+          revision,
+          time: admission.now(),
+          origin: own ? owner.featureId : "core",
+        });
+      }
     }
-    changes.push({
-      event: event.type,
-      revision,
-      time: admission.now(),
-      origin: own ? owner.featureId : "core",
-    });
+    if (
+      !workspaceMoves || event.type !== "TabOpen" || !event.isTrusted ||
+      applying || observing || !restoreReady() || browser.tabs.length > MAX_TABS
+    ) return;
+    const tab = event.target as Tab;
+    const version = revision, epoch = restoreEpoch();
+    try {
+      if (!ordinary(tab) || tab.hasAttribute("floorpWorkspaceId")) return;
+      const row = describe(tab);
+      if (
+        row.mutable && row.unassigned && revision === version &&
+        !retired && epoch === restoreEpoch() && restoreReady()
+      ) opening = new WeakMap([[event, row]]);
+    } catch {
+      // A later full observation can reconsider an unreadable new tab.
+    }
   }
 
   function ordinary(tab: Tab) {
@@ -891,6 +915,55 @@ export async function openTabSession(
     ) return tab;
   }
 
+  function validDestination(to: string) {
+    return workspaceMoves && typeof to === "string" && to.length === 36 &&
+      WORKSPACE_ID.test(to);
+  }
+
+  // A normal TabOpen must not trigger a full snapshot of the other tabs.
+  // The native listener may consume its original event once, synchronously.
+  function assignOpenedMember(event: Event, to: string) {
+    const row = opening?.get(event);
+    if (!row) return false;
+    opening = undefined;
+    if (
+      !validDestination(to) || !event.currentTarget || observing || applying
+    ) return false;
+    const tab = event.target as Tab;
+    const version = revision, epoch = restoreEpoch();
+    ensureCurrent();
+    if (
+      refs.get(tab) !== row.ref || !canChange(tab, row.persistentId) ||
+      (admission.lookup?.(tab, true) ?? null) !== row.persistentId
+    ) return false;
+    ensureCurrent();
+    if (
+      !ordinary(tab) || tab.hidden !== row.hidden ||
+      row.selected !== (browser.selectedTab === tab) ||
+      tab.linkedBrowser?._sharingState?.webRTC?.sharing ||
+      !browser.tabs.includes(tab) || tab.hasAttribute("floorpWorkspaceId") ||
+      epoch !== restoreEpoch() || version !== revision || retired ||
+      signal.aborted
+    ) return false;
+    applying = true;
+    lost = true;
+    changes.length = 0;
+    try {
+      tab.setAttribute("floorpWorkspaceId", to);
+      ensureCurrent();
+      if (
+        revision !== version || epoch !== restoreEpoch() ||
+        tab.getAttribute("floorpWorkspaceId") !== to ||
+        !browser.tabs.includes(tab)
+      ) throw new Error("STALE");
+      return { revision: ++revision, durability: "memory" as const };
+    } catch {
+      throw new Error("WRITE_OUTCOME_UNKNOWN");
+    } finally {
+      applying = false;
+    }
+  }
+
   // This is the legacy membership attribute only. The controller decides
   // the destination. Core owns the write and any existing visibility lease.
   function writeMembership(
@@ -900,10 +973,7 @@ export async function openTabSession(
     to: string,
     initial: boolean,
   ) {
-    if (
-      !workspaceMoves || typeof to !== "string" || to.length !== 36 ||
-      !WORKSPACE_ID.test(to)
-    ) return false;
+    if (!validDestination(to)) return false;
     const tab = movable(value, index, ref, initial);
     if (!tab) return false;
     const from = snapshot[index].membership;
@@ -972,7 +1042,7 @@ export async function openTabSession(
       return live() && restoreReady() && claim?.current === true;
     },
     get restoreEpoch() {
-      return restore.epoch;
+      return restoreEpoch();
     },
     moveMember(value: string, index: number, ref: string, to: string) {
       return writeMembership(value, index, ref, to, false);
@@ -980,6 +1050,7 @@ export async function openTabSession(
     assignMissingMember(value: string, index: number, ref: string, to: string) {
       return writeMembership(value, index, ref, to, true);
     },
+    assignOpenedMember,
     canMoveMember(value: string, index: number, ref: string) {
       return !!movable(value, index, ref);
     },
