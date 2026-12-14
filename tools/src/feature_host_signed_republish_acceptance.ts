@@ -10,6 +10,7 @@
 // --stalled-package / --rejected-package do the same during cache verification.
 // --stalled-temp, --stalled-move and --stalled-final hold a recovery write
 // before replacement, after submission, or after actual window publication.
+// --stalled-detach also fails cleanup in a second window during the final write.
 // --stalled-create, --stalled-create-temp and --rejected-create delay initial
 // empty journal replacement, its temporary file, and a write failure.
 // Add --stalled-disable or --queued-disable to bound just the caller's wait
@@ -236,24 +237,54 @@ function check(ok, label) {
     },
   });
   async function stallWrite() {
-    const final = boot === "stalled-final", moving = boot === "stalled-move";
+    const detach = boot === "stalled-detach";
+    const final = boot === "stalled-final" || detach, moving = boot === "stalled-move";
     const originalBytes = await IOUtils.readUTF8(file);
     const io = Components.utils.getGlobalForObject(open).IOUtils;
     const write = Object.getOwnPropertyDescriptor(io,"write");
     const move = Object.getOwnPropertyDescriptor(io,"move");
     const gate = Promise.withResolvers(), settled = Promise.withResolvers();
+    const peerValues = [];
+    let peer, unsubscribe, failedDetach = false, retiredBeforeDeadline = false;
     let temps = 0, moves = 0, held = false, timer, child;
     const refuse = async () => {
       try { await startHost(); } catch (error) { return error.code; }
       throw new Error("unexpected success while signed write held");
     };
     try {
+      if (detach) {
+        peer = win.OpenBrowserWindow();
+        await new Promise(resolve => {
+          const ready = (subject) => {
+            if (subject !== peer) return;
+            Services.obs.removeObserver(ready,"browser-delayed-startup-finished");
+            resolve();
+          };
+          Services.obs.addObserver(ready,"browser-delayed-startup-finished");
+          if (peer.gBrowserInit?.delayedStartupFinished) ready(peer);
+        });
+        unsubscribe = observeFindbarPlacement(peer,value => {
+          peerValues.push(value);
+          if (value===null && peerValues.length===3) {
+            failedDetach = true;
+            throw new Error("trial window removal failed");
+          }
+        });
+      }
       Object.defineProperty(io,"write",{...write,value:async function(path) {
         const receipt = await write.value.apply(io,arguments);
         if (path === file+".tmp" && ++temps === (final ? 3 : 1) && !moving) {
           if (final) {
             child = await verifyProcess("v2");
             check(observed(null,"browser-default"),"placement live at the final write");
+            if (detach) {
+              check(JSON.stringify(peerValues)===JSON.stringify([null,"browser-default"]),
+                "second normal window published by the same child");
+              peer.close();
+              await exited(child);
+              retiredBeforeDeadline = peer.closed && failedDetach && observed(null,"browser-default",null) &&
+                peerValues.length===3 && temps===3 && moves===2 && ChromeUtils.now()-started < 30000;
+            }
           }
           held = true;
           await gate.promise;
@@ -277,6 +308,8 @@ function check(ok, label) {
       });
       const code = await Promise.race([refuse(),watchdog]);
       const elapsed = ChromeUtils.now()-started;
+      if (detach) check(retiredBeforeDeadline,
+        "failed second-window cleanup revokes the first window and child before the deadline");
       check(held && code === "recovery-deadline" && Math.ceil(elapsed) >= 30000 && elapsed < 38000,
         "signed "+boot+" expired after "+Math.round(elapsed)+" ms ("+code+")");
       if (final) await exited(child);
@@ -298,15 +331,20 @@ function check(ok, label) {
       check(idle() && after === (moving ? candidate : saved) &&
         (final ? observed(null,"browser-default",null) : observed(null)),
         "only a move already submitted can land after expiry");
+      if (detach) check(await refuse() === "owner-active" && idle() &&
+        await IOUtils.readUTF8(file) === saved && peerValues.length === 3,
+        "unproven cleanup refuses a fresh owner even after the writer drains");
       return result(JSON.parse(after).lifecycle);
     } finally {
       gate.resolve();
       win.clearTimeout(timer);
       Object.defineProperty(io,"move",move);
       Object.defineProperty(io,"write",write);
+      unsubscribe?.();
+      if (peer && !peer.closed) peer.close();
     }
   }
-  if (["stalled-temp","stalled-final","stalled-move"].includes(boot)) return await stallWrite();
+  if (["stalled-temp","stalled-final","stalled-move","stalled-detach"].includes(boot)) return await stallWrite();
   async function stallRead() {
     const before = await IOUtils.readUTF8(file);
     const packageRead = readFault.endsWith("-package");
@@ -654,7 +692,12 @@ if (import.meta.main) {
     "stalled-create-temp",
     "rejected-create",
   ].filter((flag) => Deno.args.includes("--" + flag));
-  const writeFaults = ["stalled-temp", "stalled-move", "stalled-final"].filter(
+  const writeFaults = [
+    "stalled-temp",
+    "stalled-move",
+    "stalled-final",
+    "stalled-detach",
+  ].filter(
     (flag) => Deno.args.includes("--" + flag),
   );
   const readFaults = [
@@ -954,7 +997,8 @@ if (import.meta.main) {
             assert(previous);
             const prior =
               JSON.parse(new TextDecoder().decode(previous)).lifecycle;
-            const isFinal = boot === "stalled-final";
+            const isFinal = boot === "stalled-final" ||
+              boot === "stalled-detach";
             assertEquals(value.evaluations, Number(isFinal));
             assertEquals(state.lastOutcome, prior.lastOutcome);
             assertEquals(state.lastOutcome.request, original);
