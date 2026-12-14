@@ -613,6 +613,7 @@ async function refusal(promise) {
             let rejected = false;
             try { prior.include(true); } catch { rejected = true; }
             check(report?.reason === "disable_unconfirmed" && report.status === "quarantined" &&
+              report.phase === null && report.version === null &&
               !policy(find) && prior.signal.aborted && !prior.current() && rejected &&
               !host.windowIdsForTests.length && !host.runningScopeDiagnosticsForTests.resources &&
               !child.canSend && !processes().length &&
@@ -1157,6 +1158,10 @@ async function refusal(promise) {
             const row = core.diagnostics().features.find(item => item.id === back);
             check(row.reason === "disable_unconfirmed" && row.status === "quarantined" && visibility === null,
               "live authority revoked and next startup unconfirmed");
+            check(row.phase === "storage_failed" && row.version === "v1" &&
+              Object.keys(row).sort().join() === "id,phase,reason,status,version" &&
+              !core.localHistory().some(item => item.id === back),
+              "known Back storage failure is distinct from a timeout and creates no durable success");
           } else {
             check(update.status === "succeeded" && values.at(-1) === "browser-default" && count() === 3,
               "writable control updates once");

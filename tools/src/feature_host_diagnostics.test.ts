@@ -791,6 +791,107 @@ Deno.test("failed disable retains just durations for Core work after giving up t
   );
 });
 
+for (const phase of ["storage_failed", "failed_quarantined"]) {
+  Deno.test(`Core keeps the known disable result ${phase} after releasing the host`, () =>
+    withRecovery(async (recovery) => {
+      const done = Promise.withResolvers<void>();
+      const result = {
+        status: phase,
+        selectedVersion: "v2",
+        txId: privateData,
+        request: { op: "disable", target: privateData },
+      };
+      let reads = 0;
+      recovery.start(findbar, () =>
+        Promise.resolve({
+          recoveryStatus: "active",
+          get diagnostics() {
+            reads++;
+            return {
+              stateRevision: 17,
+              selectedVersion: "v2",
+              lastOutcome: { status: "succeeded" },
+            };
+          },
+          disable: async () => {
+            await done.promise;
+            return result;
+          },
+          shutdown: () => Promise.resolve({ errors: [], timedOut: false }),
+        }));
+      await Promise.resolve();
+      const row = () => recovery.diagnostics().features[0];
+      const stop = recovery.disable(findbar);
+      assertEquals(row(), {
+        id: findbar,
+        status: "stopping",
+        version: null,
+        phase: null,
+        reason: null,
+      });
+      done.resolve();
+      await assertRejects(() => stop, Error, "not confirmed");
+      result.status = "succeeded";
+      result.selectedVersion = privateData;
+      assertEquals(row(), {
+        id: findbar,
+        status: phase === "failed_quarantined" ? "quarantined" : "stopped",
+        version: "v2",
+        phase,
+        reason: "disable_unconfirmed",
+      });
+      assertEquals(reads, 1, "no second journal read during shutdown");
+      assertEquals(recovery.localHistory(), []);
+      assert(!JSON.stringify(recovery.diagnostics()).includes(privateData));
+    }));
+}
+
+Deno.test("unknown disable outcomes and unreadable versions cannot contaminate the report", () =>
+  withRecovery(async (recovery) => {
+    const failures = [
+      { status: "storage_failed", selectedVersion: privateData },
+      {
+        status: "failed_quarantined",
+        get selectedVersion(): never {
+          throw new Error(privateData);
+        },
+      },
+      { status: privateData, selectedVersion: "v1" },
+      { status: "pending", selectedVersion: "v1" },
+    ];
+    const ids = [
+      findbar,
+      "multirow-newtab-placement",
+      "forward-button-visibility",
+      back,
+    ];
+    ids.forEach((id, i) =>
+      recovery.start(id, () =>
+        Promise.resolve({
+          recoveryStatus: "active",
+          diagnostics: { stateRevision: 0 },
+          disable: () => Promise.resolve(failures[i]),
+          shutdown: () => Promise.resolve({ errors: [], timedOut: false }),
+        }))
+    );
+    await Promise.resolve();
+    for (const id of ids) {
+      await assertRejects(() => recovery.disable(id), Error, "not confirmed");
+    }
+    assertEquals(
+      recovery.diagnostics().features,
+      ids.map((id, i) => ({
+        id,
+        status: i === 1 ? "quarantined" : "stopped",
+        reason: "disable_unconfirmed",
+        phase: i < 2 ? failures[i].status : null,
+        version: null,
+      })),
+    );
+    assertEquals(recovery.localHistory(), []);
+    assert(!JSON.stringify(recovery.diagnostics()).includes(privateData));
+  }));
+
 Deno.test("disabled timing gates and bad clocks cannot block opening or stopping", async () => {
   for (
     const [build, mode] of [["production", "dev"], ["dev", "production"], [

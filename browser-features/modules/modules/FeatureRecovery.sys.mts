@@ -70,7 +70,7 @@ interface ManagedHost {
     current(): boolean;
   } | undefined;
   rollback?(txId: string, revision: number): Promise<{ status: string }>;
-  disable(txId: string, revision: number): Promise<{ status: string }>;
+  disable(txId: string, revision: number): Promise<RecordedOutcome>;
   shutdown(): Promise<{ errors: readonly string[]; timedOut: boolean }>;
 }
 
@@ -82,6 +82,10 @@ interface Entry {
   host?: ManagedHost;
   rollingBack?: boolean;
   rollbackUnconfirmed?: boolean;
+  disableFailure?: {
+    phase: "storage_failed" | "failed_quarantined";
+    version: string | null;
+  };
   durationMs?: Partial<Record<CoreOperation, number>>;
 }
 
@@ -362,6 +366,7 @@ function diagnostic(id: string, entry: Entry) {
     if (status === "quarantined" || status === "stopped") {
       return {
         ...row,
+        ...entry.disableFailure,
         reason: entry.rollbackUnconfirmed
           ? "rollback_unconfirmed"
           : "disable_unconfirmed",
@@ -660,11 +665,21 @@ export const featureRecovery = Object.freeze({
         ),
         DISABLE_WAIT_MS,
       );
-      if (result?.status === "succeeded") {
+      const phase = result?.status;
+      if (phase === "succeeded") {
         entry.host = host;
         return;
       }
-      quarantined = !result || result.status === "failed_quarantined";
+      quarantined = !result || phase === "failed_quarantined";
+      if (phase === "storage_failed" || phase === "failed_quarantined") {
+        // Retain only the observed failure and allowlisted version. The host
+        // may still have the previous success on disk or no readable journal.
+        entry.disableFailure = { phase, version: null };
+        entry.disableFailure.version = reportVersion(
+          id,
+          result?.selectedVersion,
+        );
+      }
     } catch {
       // A rejected transaction cannot establish durable disable intent.
     } finally {
