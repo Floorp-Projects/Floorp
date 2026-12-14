@@ -369,12 +369,15 @@ async function testSystemAssignedKeyCannotBeSaved(): Promise<void> {
 
 async function testUnchangedSaveDoesNotCustomizeKey(): Promise<void> {
   const calls: Array<{ id: string; combo: XulCombo }> = [];
-  const restoreKeySync = patchKeySync(calls);
+  const restoreKeySync = patchKeySync(calls, [createEntry()]);
   let closeCount = 0;
   const rendered = await renderEditor(() => {
     closeCount += 1;
   });
   try {
+    await act(async () => {
+      await nextPaint();
+    });
     const save = findSaveButton(queryModalScope());
     await act(async () => {
       save.click();
@@ -382,6 +385,41 @@ async function testUnchangedSaveDoesNotCustomizeKey(): Promise<void> {
     });
     assertEquals(calls.length, 0, "an unchanged save must not reach changeKey");
     assertEquals(closeCount, 1, "an unchanged save closes the editor");
+  } finally {
+    rendered.cleanup();
+    restoreKeySync();
+  }
+}
+
+async function testLiveBindingChangeDoesNotSuppressSave(): Promise<void> {
+  const calls: Array<{ id: string; combo: XulCombo }> = [];
+  const restoreKeySync = patchKeySync(calls, [
+    createEntry({ key: "U", shortcutText: "Ctrl+U" }),
+  ]);
+  let closeCount = 0;
+  const rendered = await renderEditor(() => {
+    closeCount += 1;
+  });
+  try {
+    await act(async () => {
+      await nextPaint();
+    });
+    const save = findSaveButton(queryModalScope());
+    await act(async () => {
+      save.click();
+      await nextPaint();
+    });
+    assertEquals(
+      calls.length,
+      1,
+      "a live binding change must not be hidden by the stale editor entry",
+    );
+    assertEquals(
+      calls[0]?.combo.key,
+      "T",
+      "saving writes the draft shown in the editor",
+    );
+    assertEquals(closeCount, 1, "a successful save closes the editor");
   } finally {
     rendered.cleanup();
     restoreKeySync();
@@ -459,6 +497,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "unchanged save does not customize the key",
       fn: testUnchangedSaveDoesNotCustomizeKey,
+    },
+    {
+      name: "live binding change does not suppress save",
+      fn: testLiveBindingChangeDoesNotSuppressSave,
     },
     {
       name: "dismissed editor does not close again after save",

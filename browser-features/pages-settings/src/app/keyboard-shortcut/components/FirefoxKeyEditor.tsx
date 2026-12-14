@@ -144,7 +144,7 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
     useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const { keys } = useFirefoxKeys();
+  const { keys, loading: firefoxKeysLoading } = useFirefoxKeys();
   const { config } = useKeyboardShortcutConfig();
 
   const invalidCombo = xulKey !== null &&
@@ -297,13 +297,20 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
 
   const handleSave = async (): Promise<void> => {
     if (saving || !xulKey || invalidCombo || entry.systemAssigned) return;
-    const initialModifiers = xulStringToModifiers(entry.modifiers, isMac());
-    if (
-      sameModifiers(modifiers, initialModifiers) &&
-      xulKeyMatchesEntry(xulKey, entry)
-    ) {
-      onClose();
-      return;
+    const liveEntry = keys.find((candidate) => candidate.id === entry.id);
+    const comparisonEntry = liveEntry ?? (firefoxKeysLoading ? entry : null);
+    if (comparisonEntry !== null) {
+      const liveModifiers = xulStringToModifiers(
+        comparisonEntry.modifiers,
+        isMac(),
+      );
+      if (
+        sameModifiers(modifiers, liveModifiers) &&
+        xulKeyMatchesEntry(xulKey, comparisonEntry)
+      ) {
+        onClose();
+        return;
+      }
     }
     setSaving(true);
     setSaveError(null);
