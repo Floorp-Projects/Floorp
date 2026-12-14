@@ -376,6 +376,12 @@ export class WorkspacesTabManager {
     if (!this.canRefresh(epoch)) return;
     const expected = new Set(otherTabs);
     if (replacement) expected.add(replacement);
+    // A chrome load can already be queued while both currentURI and
+    // userTypedValue still describe the initial new-tab page. Older
+    // Runtimes only have the selection and input checks below.
+    const pendingLoad = replacement &&
+      globalThis.gBrowser.floorpTabLoadToken?.(replacement);
+    if (replacement && pendingLoad === null) return;
     const original = replacement &&
       globalThis.gBrowser.getBrowserForTab(replacement).userTypedValue;
     // A restore can start and finish with exactly the same tabs. Keep the
@@ -388,7 +394,9 @@ export class WorkspacesTabManager {
       globalThis.removeEventListener("SSWindowStateBusy", cancel, true);
     };
     const current = () =>
-      this.canRefresh(epoch) && this.cancelPendingExit === cancel;
+      this.canRefresh(epoch) && this.cancelPendingExit === cancel &&
+      (!replacement ||
+        globalThis.gBrowser.floorpTabLoadToken?.(replacement) === pendingLoad);
     const canExit = () => {
       if (
         !current() ||

@@ -18,9 +18,10 @@ import {
   WORKSPACE_TAB_ATTRIBUTION_ID,
 } from "../utils/workspaces-static-names.ts";
 
-async function restoreDuringExit(
+async function interveneDuringExit(
   managed: boolean,
   when: "before" | "during" | "control",
+  action: "restore" | "navigation" = "restore",
 ) {
   const trial = "nora.dev.workspace_tab_session";
   const prefs = Services.prefs;
@@ -34,14 +35,24 @@ async function restoreDuringExit(
       const hidden = addHiddenWorkspace(win);
       const browser = win.gBrowser;
       const closing = browser.selectedTab;
-      let restored = false;
-      const restore = () => {
-        win.dispatchEvent(new Event("SSWindowStateBusy"));
-        win.dispatchEvent(new Event("SSWindowStateReady"));
-        restored = true;
+      let intervened = false;
+      const intervene = () => {
+        if (action === "navigation") {
+          browser.getBrowserForTab(replacement).loadURI(
+            Services.io.newURI("about:robots#exit"),
+            {
+              triggeringPrincipal: Services.scriptSecurityManager
+                .getSystemPrincipal(),
+            },
+          );
+        } else {
+          win.dispatchEvent(new Event("SSWindowStateBusy"));
+          win.dispatchEvent(new Event("SSWindowStateReady"));
+        }
+        intervened = true;
       };
       const onMarker = () => {
-        if (prefs.getBoolPref(marker, false)) restore();
+        if (prefs.getBoolPref(marker, false)) intervene();
       };
       browser.removeTab(closing, { animate: false });
       assert(
@@ -57,15 +68,23 @@ async function restoreDuringExit(
         return;
       }
       const replacement = browser.selectedTab;
-      if (when === "before") restore();
+      if (when === "before") intervene();
       else prefs.addObserver(marker, onMarker);
       try {
         await settle();
       } finally {
         if (when === "during") prefs.removeObserver(marker, onMarker);
       }
-      assert(restored, "restore intervened " + when + " marker write");
-      assert(!win.closed, "old exit cannot close the restored window");
+      assert(intervened, action + " intervened " + when + " marker write");
+      assert(!win.closed, "old exit cannot close the window after " + action);
+      if (action === "navigation") {
+        await waitFor(
+          () =>
+            browser.getBrowserForTab(replacement).currentURI?.spec ===
+              "about:robots#exit",
+          "navigation in the replacement survives",
+        );
+      }
       assert(
         !prefs.getBoolPref(marker, false),
         "cancelled exit leaves no marker",
@@ -73,7 +92,7 @@ async function restoreDuringExit(
       assert(
         browser.tabs.includes(hidden) && browser.tabs.includes(replacement) &&
           browser.selectedTab === replacement,
-        "same tabs and selection survive restore",
+        "same tabs and selection survive " + action,
       );
     });
   } finally {
@@ -87,7 +106,13 @@ export async function runAllTests(): Promise<void> {
     ...[false, true].flatMap((managed) =>
       (["control", "before", "during"] as const).map((when) => ({
         name: (managed ? "managed" : "legacy") + " restore at exit " + when,
-        fn: () => restoreDuringExit(managed, when),
+        fn: () => interveneDuringExit(managed, when),
+      }))
+    ),
+    ...[false, true].flatMap((managed) =>
+      (["before", "during"] as const).map((when) => ({
+        name: (managed ? "managed" : "legacy") + " navigation at exit " + when,
+        fn: () => interveneDuringExit(managed, when, "navigation"),
       }))
     ),
     ...[

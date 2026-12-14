@@ -35,3 +35,35 @@ diff --git a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs b/moz-src/
 +        // Floorp: bind the keep-alive tab to this exact closing transaction.
 +        eventDetail: { floorpReplacementForTab: aTab },
          skipAnimation: true,
+@@ -7740,3 +7766,18 @@
++  // Floorp: guard a pending tab operation against a newer chrome load.
++  // The visible URI can still be unchanged when the request returns.
++  floorpTabLoadToken(aTab) {
++    const browser = aTab.linkedBrowser;
++    if (!aTab.isConnected || aTab.ownerDocument !== this.document || !browser) {
++      return null;
++    }
++    let token = floorpTabLoadTokens.get(browser);
++    if (!token) {
++      token = Object.freeze({});
++      floorpTabLoadTokens.set(browser, token);
++    }
++    return token;
++  }
++
+   getBrowserForTab(aTab) {
+     return aTab.linkedBrowser;
+   }
+@@ -11043,3 +11084,7 @@
++// Allocate an opaque witness only while a caller needs one. Do not retain
++// a tab, a URI or a history entry for this comparison.
++const floorpTabLoadTokens = new WeakMap();
++
+ let URILoadingWrapper = {
+   _normalizeLoadURIOptions(browser, loadURIOptions) {
+     if (!loadURIOptions.triggeringPrincipal) {
+@@ -11150,3 +11195,4 @@
+   _internalMaybeFixupLoadURI(browser, uriString, uri, loadURIOptions) {
++    floorpTabLoadTokens.delete(browser);
+     this._normalizeLoadURIOptions(browser, loadURIOptions);
+     // Some callers pass undefined/null when calling
