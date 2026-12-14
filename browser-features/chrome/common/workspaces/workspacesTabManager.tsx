@@ -37,6 +37,12 @@ interface TabEvent extends Event {
   forUnsplit?: boolean;
 }
 
+type WorkspaceSession = Awaited<
+  ReturnType<
+    typeof import("#modules/modules/feature-host/WorkspaceTabSession.sys.mts").admitWorkspaceTabs
+  >
+>;
+
 export class WorkspacesTabManager {
   dataManagerCtx: WorkspacesDataManager;
   iconCtx: WorkspaceIcons;
@@ -51,11 +57,7 @@ export class WorkspacesTabManager {
   constructor(
     iconCtx: WorkspaceIcons,
     dataManagerCtx: WorkspacesDataManager,
-    private readonly session?: Awaited<
-      ReturnType<
-        typeof import("#modules/modules/feature-host/WorkspaceTabSession.sys.mts").admitWorkspaceTabs
-      >
-    >,
+    private readonly session?: WorkspaceSession,
   ) {
     this.iconCtx = iconCtx;
     this.dataManagerCtx = dataManagerCtx;
@@ -1228,6 +1230,7 @@ export class WorkspacesTabManager {
     workspaceId: TWorkspaceID,
     from: TWorkspaceID,
     tabs: XULElement[],
+    offered?: ReturnType<WorkspaceSession["observe"]>,
   ) {
     const browser = globalThis.gBrowser;
     const valid = () =>
@@ -1237,7 +1240,7 @@ export class WorkspacesTabManager {
     const session = this.session;
     let view;
     try {
-      view = session?.observe();
+      view = offered ?? session?.observe();
     } catch {
       return false;
     }
@@ -1315,6 +1318,15 @@ export class WorkspacesTabManager {
     const multi = context.multiselected;
     const original = (multi ? globalThis.gBrowser.selectedTabs : [context])
       .map((tab) => new WeakRef(tab));
+    // Restoration can replace a member or its fallback in place while the
+    // menu is open. Keep the offered cursor and opaque references. Taking a
+    // new snapshot on command would silently authorize the replacement.
+    let offered;
+    try {
+      offered = this.session?.observe();
+    } catch {
+      return null;
+    }
     let used = false;
     return (workspaceId: TWorkspaceID) => {
       if (used || !this.ownsTabVisibility()) return;
@@ -1330,7 +1342,8 @@ export class WorkspacesTabManager {
         !tabs.every((tab, i) => tab === original[i].deref())
       ) return;
       if (
-        this.moveMembers(workspaceId, from, tabs) && this.ownsTabVisibility()
+        this.moveMembers(workspaceId, from, tabs, offered) &&
+        this.ownsTabVisibility()
       ) {
         this.updateTabsVisibility();
       }

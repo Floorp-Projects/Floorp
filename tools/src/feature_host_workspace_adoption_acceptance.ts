@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// Linux dev assembly. FH-R01/02/03/06, UV-01/03/04.
+// Linux dev assembly. FH-R01/02/03/04/05/06, UV-01/03/04/05.
 // Only the live destination controller may choose a new membership. The
-// driver never sets a workspace attribute, stored membership or Core ID.
+// driver never sets membership. It changes one Core ID only in the final
+// stale-command test, after verifying the entire four-boot handoff.
 import { runNativeQA } from "./feature_host_native_qa.ts";
 
 const exercise = `
@@ -142,6 +143,51 @@ const exercise = `
       check(await digest(false)===witness && moved===b.gBrowser.selectedTab &&
         original.hidden && !peer.hidden && !moved.hidden && live(a) && live(b),
         "controllers honor the selection made during Core recovery without reverting data");
+      const node=id=>b.document.getElementById(id);
+      const root=node("tabContextMenu"), menu=node("context_MoveTabToOtherWorkspace");
+      const popup=node("WorkspacesTabContextMenu");
+      const open=async()=>{
+        root.openPopup(moved,"after_start",0,0,true,false);
+        await until(()=>root.state==="open","tab menu open");
+        popup.openPopup(menu,"end_before",0,0,false,false);
+        await until(()=>popup.state==="open","workspace submenu open");
+        const item=Array.from(popup.children).find(child=>
+          child.getAttribute("data-floorp-context-menu-key")==="floorp.workspaces.tab.target."+nonce);
+        check(item && !item.disabled && item.isConnected && b.TabContextMenu.contextTab===moved,
+          "workspace menu targets the adopted tab");
+        return item;
+      };
+      const close=async()=>{
+        popup.hidePopup();
+        root.hidePopup();
+        await until(()=>root.state==="closed" && popup.state==="closed","menus closed");
+      };
+      let moves=0;
+      const count=()=>moves++;
+      const previous=read(moved);
+      b.addEventListener("floorp-workspace-tab-moved",count);
+      try {
+        const stale=await open();
+        const replacement="v1:"+Services.uuid.generateUUID().toString().slice(1,-1);
+        ss.setCustomTabValue(moved,key,replacement);
+        stale.dispatchEvent(new b.Event("command"));
+        check(!moves && moved.getAttribute(member)===destination && saved(moved)===destination &&
+          read(moved)===replacement && moved===b.gBrowser.selectedTab && original.hidden &&
+          !peer.hidden && !moved.hidden,"old menu cannot move a restored record on the same element");
+        ss.setCustomTabValue(moved,key,previous);
+        await close();
+        check(await digest(false)===witness,"refused move leaves the exact prior session");
+        const fresh=await open();
+        popup.activateItem(fresh);
+        await until(()=>moves===1,"fresh native move");
+        check(moved.getAttribute(member)===nonce && saved(moved)===nonce && moved.hidden &&
+          read(moved)===previous && b.gBrowser.selectedTab===peer && !peer.hidden &&
+          original.hidden && live(a) && live(b),"a new command moves just the intended current tab");
+      } finally {
+        b.removeEventListener("floorp-workspace-tab-moved",count);
+        ss.setCustomTabValue(moved,key,previous);
+        await close();
+      }
     }
     return {checks,runtime:Services.appinfo.version};
   }

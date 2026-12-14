@@ -1184,6 +1184,45 @@ Deno.test("move commands bind context and multiselection and never retarget anot
   }
 });
 
+Deno.test("the menu must use its original observation for all members and the selection fallback", () => {
+  for (const changed of [0, 1, 2, -1]) {
+    const { tabs, tabManager, browser, events } = moveFixture();
+    tabs.push(tab(3));
+    Object.assign(tabs[0], { multiselected: true });
+    Object.assign(browser, { selectedTabs: tabs.slice(0, 2) });
+    const tokens = tabs.map(() => crypto.randomUUID());
+    const session = tabManager.session;
+    const observe = session.observe;
+    let calls = 0;
+    session.observe = () => {
+      calls++;
+      const view = observe();
+      return {
+        ...view,
+        cursor: String(calls),
+        tabs: view.tabs.map((row: object, i: number) => ({
+          ...row,
+          ref: tokens[i],
+        })),
+      };
+    };
+    session.canMoveMember = (cursor: string, index: number, ref: string) =>
+      cursor === String(calls) && tokens[index] === ref;
+    const move = tabManager.captureTabContextMove();
+    assert(move);
+    if (changed >= 0) tokens[changed] = crypto.randomUUID();
+    move(other);
+    const ok = changed < 0;
+    assertEquals(events, ok ? ["move", "move"] : []);
+    assertEquals(
+      tabs.map((t) => t.getAttribute(membership)),
+      ok ? [other, other, id] : [id, id, id],
+    );
+    assert(browser.selectedTab === tabs[ok ? 2 : 0]);
+    assertEquals(calls, 1);
+  }
+});
+
 Deno.test("retirement inside the first move notification prevents further work", () => {
   const { tabs, tabManager, browser, events, api } = moveFixture();
   const c = tab(3);
