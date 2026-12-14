@@ -874,12 +874,24 @@ const until = async (predicate, label) => {
               return null;
             },error=>error.message);
             check(reason==="RESOURCE_CONFLICT",order+" "+phase+" rejects "+id);
+            recovery();
+            const reserved=a.document.getElementById("floorp-feature-recovery-visibility-reserved");
+            const label=reserved?.getAttribute("label");
+            check(phase==="without preference" ? !reserved : reserved?.disabled && label &&
+              !label.includes("qa-visibility") && !label.includes(nonce) &&
+              !a.document.getElementById("floorp-feature-recovery-visibility-conflict"),
+              order+" "+phase+" distinguishes a reserved slot from no assignment");
+            recovery(b);
+            check(!b.document.getElementById("floorp-feature-recovery-visibility-reserved"),
+              order+" "+phase+" denial stays local");
           };
           const select = id=>{
             const updated = configure(a,candidates,id,revision);
             check(updated===revision+1,order+" revision "+updated+" selects "+(id ?? "neither"));
             revision = updated;
             recovery();
+            check(!a.document.getElementById("floorp-feature-recovery-visibility-reserved"),
+              order+" fresh decision clears previous denial");
             const notice = a.document.getElementById("floorp-feature-recovery-visibility-conflict");
             check(id===null ? notice?.disabled && !notice.getAttribute("label").includes("qa-visibility")
               : !notice,order+" local conflict notice matches the current assignment");

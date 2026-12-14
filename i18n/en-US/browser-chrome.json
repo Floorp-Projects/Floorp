@@ -63,6 +63,7 @@
     "close": "Close",
     "unavailable": "Status unavailable",
     "visibilityConflict": "Multiple features requested control of tab visibility. This window uses the default display.",
+    "visibilityReserved": "Floorp declined a request because tab visibility in this window is assigned to another feature.",
     "visibilityInterrupted": "Floorp stopped the current tab visibility rule because another feature requested control. This window uses the default display.",
     "visibilityCleanup": "Some tabs could not be shown. Feature control of tab visibility is paused for this window.",
     "updateDeferred": "The update was deferred while closing a window. It won’t retry automatically.",

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { assert, assertEquals, assertMatch } from "@std/assert";
+import { assert, assertEquals, assertMatch, assertThrows } from "@std/assert";
 import { TabVisibilityLease } from "../../browser-features/modules/modules/feature-host/TabVisibilityLease.ts";
 
 class MenuItem extends EventTarget {
@@ -532,6 +532,33 @@ async function exercise(
       assert(label !== text);
       registry.configure(ids, owner.featureId, registry.revision);
       assert(!notice());
+      const reservation = () => {
+        render();
+        return popup.children.find((item) =>
+          item.id.endsWith("-visibility-reserved")
+        );
+      };
+      assert(!reservation());
+      assertThrows(
+        () => registry.claim(peer, () => {}),
+        Error,
+        "RESOURCE_CONFLICT",
+      );
+      const declined = reservation();
+      assert(declined && declined.hasAttribute("disabled"));
+      const message = declined.attrs.get("label") ?? "";
+      assert(
+        !message.includes("fixture") && message !== label && message !== text,
+      );
+      assertMatch(message, locale.startsWith("ja") ? /割り当て/ : /assigned/i);
+      const selected = registry.claim(owner, () => {});
+      assert(
+        selected.acquire() && reservation() && !notice() && selected.current,
+      );
+      selected.release();
+      assert(reservation() && !notice());
+      registry.configure(ids, peer.featureId, registry.revision);
+      assert(!reservation() && !notice());
       assertEquals(pb.tools.children.length, 0);
       assertEquals(writes, 0);
       return;

@@ -647,10 +647,15 @@ function attach(win: RecoveryWindow) {
     }
     const cleanupFailed = TabVisibilityLease.cleanupFailed(doc);
     const conflict = TabVisibilityLease.conflictReason(doc);
-    if (cleanupFailed || conflict) {
+    const reserved = TabVisibilityLease.deniedByAssignment(doc);
+    if (cleanupFailed || conflict || reserved) {
       const notice = doc.createXULElement("menuitem");
       notice.id = MENU_ID +
-        (cleanupFailed ? "-visibility-cleanup" : "-visibility-conflict");
+        (cleanupFailed
+          ? "-visibility-cleanup"
+          : conflict
+          ? "-visibility-conflict"
+          : "-visibility-reserved");
       notice.setAttribute("disabled", "true");
       notice.setAttribute(
         "label",
@@ -658,7 +663,9 @@ function attach(win: RecoveryWindow) {
           ? strings.visibilityCleanup
           : conflict === "interrupted"
           ? strings.visibilityInterrupted
-          : strings.visibilityConflict,
+          : conflict
+          ? strings.visibilityConflict
+          : strings.visibilityReserved,
       );
       popup.appendChild(notice);
     }

@@ -6,6 +6,49 @@ import { TabVisibilityLease } from "../../browser-features/modules/modules/featu
 const workspace = { featureId: "workspaces", epoch: "host", generation: 1 };
 const other = { ...workspace, featureId: "other" };
 
+Deno.test("UV-16: denial is local to the assigned revision and never changes ownership", () => {
+  const doc = {}, peer = {};
+  const registry = TabVisibilityLease.forDocument(doc);
+  const ids = [workspace.featureId, other.featureId];
+  let revokes = 0;
+  const revision = registry.configure(ids, workspace.featureId, 0);
+  assertThrows(() => registry.claim(other, () => {}, 0), Error, "STALE");
+  assert(!TabVisibilityLease.deniedByAssignment(doc));
+  const active = registry.claim(workspace, () => revokes++);
+  assert(active.acquire());
+  assertThrows(
+    () => registry.claim(other, () => {}, revision),
+    Error,
+    "RESOURCE_CONFLICT",
+  );
+  assert(active.current && TabVisibilityLease.deniedByAssignment(doc));
+  assert(
+    !TabVisibilityLease.conflicted(doc) &&
+      !TabVisibilityLease.deniedByAssignment(peer),
+  );
+  assertThrows(() => registry.configure(ids, null, 0), Error, "STALE");
+  assert(TabVisibilityLease.deniedByAssignment(doc) && active.current);
+  assertEquals(revokes, 0);
+  const suspended = registry.configure([], null, revision);
+  assert(!TabVisibilityLease.deniedByAssignment(doc) && !active.current);
+  assertEquals(revokes, 1);
+  assertThrows(
+    () => registry.claim(other, () => {}),
+    Error,
+    "RESOURCE_CONFLICT",
+  );
+  assert(!TabVisibilityLease.deniedByAssignment(doc));
+  registry.configure(ids, other.featureId, suspended);
+  assertThrows(
+    () => registry.claim(workspace, () => {}),
+    Error,
+    "RESOURCE_CONFLICT",
+  );
+  assert(TabVisibilityLease.deniedByAssignment(doc));
+  registry.close();
+  assert(!TabVisibilityLease.deniedByAssignment(doc));
+});
+
 Deno.test("UV-16: a rejected contender cannot erase the interrupted owner's conflict", () => {
   for (const [a, b] of [[workspace, other], [other, workspace]]) {
     const doc = {}, peer = {};

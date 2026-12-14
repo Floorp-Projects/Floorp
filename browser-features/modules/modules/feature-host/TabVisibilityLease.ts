@@ -47,6 +47,13 @@ export class TabVisibilityLease {
     return !!registry && registry.#cleanupFailed;
   }
 
+  // A rejected request does not invalidate an explicit assignment. Retain
+  // only the decision for this revision, never the rejected caller's ID.
+  static deniedByAssignment(doc: object): boolean {
+    const registry = this.#documents.get(doc);
+    return !!registry && !registry.#closed && registry.#denied;
+  }
+
   // Only Core can withdraw a live policy. A stale menu command must
   // never revoke a replacement, even when its public identity is reused.
   static suspendAction(doc: object) {
@@ -62,6 +69,7 @@ export class TabVisibilityLease {
   }
 
   #cleanupFailed = false;
+  #denied = false;
   #conflict: "unassigned" | "interrupted" | null = null;
   readonly #candidates = new Map<string, TabVisibilityOwner>();
   #active: {
@@ -122,6 +130,7 @@ export class TabVisibilityLease {
       : null;
     this.#assigned = preferred ??
       (declared.size === 1 ? [...declared][0] : null);
+    this.#denied = false;
     this.#revision++;
     this.#candidates.clear();
     this.#revoke();
@@ -145,6 +154,7 @@ export class TabVisibilityLease {
     ) throw new Error("invalid visibility owner");
     if (expectedRevision !== this.#revision) throw new Error("STALE");
     if (this.#revision && this.#assigned !== featureId) {
+      if (this.#assigned !== null) this.#denied = true;
       throw new Error("RESOURCE_CONFLICT");
     }
     if (this.#candidates.has(featureId)) {
