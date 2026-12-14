@@ -236,8 +236,14 @@ export class M3cSignedJournalStore implements M0RecordStoreAdapter {
     }, this.#featureId);
     const bytes = serializeM3cSignedJournal(journal);
     return {
-      commit: async () => {
-        await this.#replace(bytes, journal, candidateHighWater, false);
+      commit: async (beforeSubmit) => {
+        await this.#replace(
+          bytes,
+          journal,
+          candidateHighWater,
+          false,
+          beforeSubmit,
+        );
       },
     };
   }
@@ -247,6 +253,7 @@ export class M3cSignedJournalStore implements M0RecordStoreAdapter {
     journal: M3cSignedJournal,
     candidateHighWater: M3cHighWater | null,
     initial: boolean,
+    beforeSubmit?: () => void,
   ): Promise<void> {
     try {
       this.#assertLayout(!initial);
@@ -259,17 +266,22 @@ export class M3cSignedJournalStore implements M0RecordStoreAdapter {
       if (!isRegularFile(temp)) {
         throw new M0RecordCommitFailure(false);
       }
+      beforeSubmit?.();
       try {
         await IOUtils.remove(temp.path);
       } catch {
         throw new M0RecordCommitFailure(false);
       }
     }
+    beforeSubmit?.();
     try {
       await IOUtils.write(temp.path, bytes, { mode: "create", flush: true });
     } catch {
       throw new M0RecordCommitFailure(false);
     }
+    // The temporary file is not a receipt. After expiry leave it for
+    // the next owner instead of starting a new replacement.
+    beforeSubmit?.();
     try {
       await IOUtils.move(temp.path, record.path, { noOverwrite: false });
     } catch {

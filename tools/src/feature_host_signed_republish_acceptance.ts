@@ -8,6 +8,8 @@
 // Add --stalled-read or --rejected-read to delay signed recovery until after
 // its deadline, then finish the original journal read with bytes or an error.
 // --stalled-package / --rejected-package do the same during cache verification.
+// --stalled-temp, --stalled-move and --stalled-final hold a recovery write
+// before replacement, after submission, or after actual window publication.
 // Add --stalled-disable or --queued-disable to bound just the caller's wait
 // during a durable stop or behind an earlier transaction, respectively.
 import { assert, assertEquals } from "@std/assert";
@@ -231,6 +233,78 @@ function check(ok, label) {
       await new Promise(() => {});
     },
   });
+  async function stallWrite() {
+    const final = boot === "stalled-final", moving = boot === "stalled-move";
+    const originalBytes = await IOUtils.readUTF8(file);
+    const io = Components.utils.getGlobalForObject(open).IOUtils;
+    const write = Object.getOwnPropertyDescriptor(io,"write");
+    const move = Object.getOwnPropertyDescriptor(io,"move");
+    const gate = Promise.withResolvers(), settled = Promise.withResolvers();
+    let temps = 0, moves = 0, held = false, timer, child;
+    const refuse = async () => {
+      try { await startHost(); } catch (error) { return error.code; }
+      throw new Error("unexpected success while signed write held");
+    };
+    try {
+      Object.defineProperty(io,"write",{...write,value:async function(path) {
+        const receipt = await write.value.apply(io,arguments);
+        if (path === file+".tmp" && ++temps === (final ? 3 : 1) && !moving) {
+          if (final) {
+            child = await verifyProcess("v2");
+            check(observed(null,"browser-default"),"placement live at the final write");
+          }
+          held = true;
+          await gate.promise;
+          settled.resolve();
+        }
+        return receipt;
+      }});
+      Object.defineProperty(io,"move",{...move,value:async function(from,to) {
+        if (from === file+".tmp" && to === file && ++moves === 1 && moving) {
+          held = true;
+          await gate.promise;
+          const receipt = await move.value.apply(io,arguments);
+          settled.resolve();
+          return receipt;
+        }
+        return move.value.apply(io,arguments);
+      }});
+      const started = ChromeUtils.now();
+      const watchdog = new Promise((_, reject) => {
+        timer = win.setTimeout(() => reject(new Error("signed write pending after 38 s, temps="+temps+" moves="+moves)),38000);
+      });
+      const code = await Promise.race([refuse(),watchdog]);
+      const elapsed = ChromeUtils.now()-started;
+      check(held && code === "recovery-deadline" && Math.ceil(elapsed) >= 30000 && elapsed < 38000,
+        "signed "+boot+" expired after "+Math.round(elapsed)+" ms ("+code+")");
+      if (final) await exited(child);
+      const saved = await IOUtils.readUTF8(file);
+      const candidate = await IOUtils.readUTF8(file+".tmp");
+      const pending = JSON.parse(candidate).lifecycle;
+      check(final ? pending.lastOutcome.status === "succeeded" && !pending.pending &&
+        JSON.parse(saved).lifecycle.pending.phase === "CANDIDATE_READY" && observed(null,"browser-default",null) :
+        pending.pending.phase === "OLD_STOPPED" && saved === originalBytes && observed(null),
+        "only the previous signed state is durable, no placement remains");
+      const idle = () => !live().length && writes === (final ? 2 : 0) && temps === writes + 1 &&
+        moves === writes + Number(moving) && evaluations() === Number(final);
+      check(await refuse() === "owner-active" && idle() && await IOUtils.readUTF8(file) === saved,
+        "writer has exclusive ownership without a live child or compensation");
+      gate.resolve();
+      await settled.promise;
+      await new Promise(resolve => Services.tm.dispatchToMainThread(resolve));
+      const after = await IOUtils.readUTF8(file);
+      check(idle() && after === (moving ? candidate : saved) &&
+        (final ? observed(null,"browser-default",null) : observed(null)),
+        "only a move already submitted can land after expiry");
+      return result(JSON.parse(after).lifecycle);
+    } finally {
+      gate.resolve();
+      win.clearTimeout(timer);
+      Object.defineProperty(io,"move",move);
+      Object.defineProperty(io,"write",write);
+    }
+  }
+  if (["stalled-temp","stalled-final","stalled-move"].includes(boot)) return await stallWrite();
   async function stallRead() {
     const before = await IOUtils.readUTF8(file);
     const packageRead = readFault.endsWith("-package");
@@ -517,6 +591,9 @@ if (import.meta.main) {
   const stalledClose = Deno.args.includes("--stalled-close");
   const stalledDisable = Deno.args.includes("--stalled-disable");
   const queuedDisable = Deno.args.includes("--queued-disable");
+  const writeFaults = ["stalled-temp", "stalled-move", "stalled-final"].filter(
+    (flag) => Deno.args.includes("--" + flag),
+  );
   const readFaults = [
     "stalled-read",
     "rejected-read",
@@ -531,6 +608,7 @@ if (import.meta.main) {
       stalledDisable,
       queuedDisable,
       ...readFaults,
+      ...writeFaults,
     ]
       .filter(Boolean).length <= 1,
     "choose one interruption matrix",
@@ -555,7 +633,13 @@ if (import.meta.main) {
     assertEquals(policy.runtimeBuildId, trace.runtimeExpectedBuildId);
     const trialInputs = await signedTrialInputs(policy, v1.bytes, v2.bytes);
     let launchId = 0;
-    const sequences = readFaults.length
+    const sequences = writeFaults.length
+      ? [
+        writeFaults[0] === "stalled-temp"
+          ? ["commit", "stalled-temp", "publish", "disabled"]
+          : ["commit", writeFaults[0], "quarantine", "blocked"],
+      ]
+      : readFaults.length
       ? [["commit", "publish", "disabled"]]
       : queuedDisable
       ? [["queued-disable"]]
@@ -801,6 +885,31 @@ if (import.meta.main) {
                 entry.txId === "queued-stop"
               ),
             );
+          } else if (writeFaults.includes(boot)) {
+            assert(previous);
+            const prior =
+              JSON.parse(new TextDecoder().decode(previous)).lifecycle;
+            const isFinal = boot === "stalled-final";
+            assertEquals(value.evaluations, Number(isFinal));
+            assertEquals(state.lastOutcome, prior.lastOutcome);
+            assertEquals(state.lastOutcome.request, original);
+            assertEquals(state.lastOutcome.status, "committed_pending_publish");
+            assertEquals(state.attempt, prior.attempt);
+            if (boot === "stalled-temp") {
+              assertEquals(before, previous);
+            } else {
+              assertEquals(
+                state.stateRevision,
+                prior.stateRevision + (isFinal ? 2 : 1),
+              );
+              assertEquals(
+                state.pending.phase,
+                isFinal ? "CANDIDATE_READY" : "OLD_STOPPED",
+              );
+              assertEquals(state.pending.txId, prior.lastOutcome.txId);
+              assertEquals(state.pending.targetDigest, digest);
+              assertEquals(state.pending.request, original);
+            }
           } else {
             assertEquals(
               value.evaluations,

@@ -25,7 +25,7 @@ export interface M0PackageProvider {
 }
 
 export interface M0PreparedRecordWrite {
-  commit(): Promise<void>;
+  commit(beforeSubmit?: () => void): Promise<void>;
 }
 
 export interface M0RecordStoreAdapter {

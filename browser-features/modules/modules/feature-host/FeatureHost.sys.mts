@@ -1716,8 +1716,7 @@ export class M0FeatureHost {
       try {
         // The journal and initial package are part of opening, too. A
         // slow read or write must not grant another full recovery budget.
-        const deadline = host.#now() + RECOVERY_BUDGET_MS;
-        host.#recoveryDeadline = deadline;
+        host.#recoveryDeadline = host.#now() + RECOVERY_BUDGET_MS;
         if (
           testRoot && !reopenTestRoot &&
           await host.#duringOpen(() => IOUtils.exists(root))
@@ -1768,15 +1767,7 @@ export class M0FeatureHost {
           const { version } = definition.initialState;
           const store = host.#store;
           const initialFixture = store instanceof PackageStore
-            ? await host.#duringOpen(() =>
-              store.ensure(version, () => {
-                // The underlying request can settle after #open's finally
-                // clears #recoveryDeadline. Keep this attempt's deadline.
-                if (host.#closed || !(host.#now() < deadline)) {
-                  throw new M0RecoveryDeadline();
-                }
-              })
-            )
+            ? await host.#duringOpen((check) => store.ensure(version, check))
             : await store.ensure(version);
           await host.#write({
             ...host.#record,
@@ -1836,16 +1827,22 @@ export class M0FeatureHost {
   // outlives the deadline, retain it until the root can be opened again.
   // In particular, never race a late write with a reconciliation read.
   async #duringOpen<T>(
-    start: () => Promise<T>,
+    start: (check: () => void) => Promise<T>,
     quarantine = false,
   ): Promise<T> {
-    if (this.#recoveryDeadline === null) return start();
+    if (this.#recoveryDeadline === null) return start(() => {});
     if (this.#openingIO) throw new StorageFailure(false);
     const deadline = this.#recoveryDeadline +
       (quarantine ? RECOVERY_QUARANTINE_WRITE_MS : 0);
     const remaining = deadline - this.#now();
     if (!(remaining > 0)) throw new M0RecoveryDeadline();
-    const operation = start();
+    // Submitted I/O may resolve after open clears #recoveryDeadline.
+    // Keep this attempt's own limit for every subsequent submission.
+    const operation = start(() => {
+      if (this.#closed || !(this.#now() < deadline)) {
+        throw new M0RecoveryDeadline();
+      }
+    });
     this.#openingIO = operation;
     try {
       const result = await withM0Deadline(
@@ -1863,14 +1860,8 @@ export class M0FeatureHost {
   }
 
   #loadPackage(digest: string, version: string) {
-    const deadline = this.#recoveryDeadline;
-    return this.#duringOpen(() =>
-      this.#store.load(digest, version, () => {
-        // Verification can outlive the opening that requested the bytes.
-        if (deadline !== null && (this.#closed || !(this.#now() < deadline))) {
-          throw new M0RecoveryDeadline();
-        }
-      })
+    return this.#duringOpen((check) =>
+      this.#store.load(digest, version, check)
     );
   }
 
@@ -2921,7 +2912,15 @@ export class M0FeatureHost {
     }
     if (fault === "before_replace") throw new StorageFailure(false);
     try {
-      await prepared.commit();
+      if (this.#signedExecution && this.#recoveryDeadline !== null) {
+        // Signed journal replacement has multiple submissions. Track
+        // the whole attempt and check again before each irreversible step.
+        await this.#duringOpen(
+          (check) => prepared.commit(check),
+          committed.blockedReason === "recovery-deadline" &&
+            committed.lastOutcome?.status === "failed_quarantined",
+        );
+      } else await prepared.commit();
     } catch (error) {
       if (isRecoveryDeadline(error)) throw error;
       if (error instanceof M0RecordCommitFailure) {
