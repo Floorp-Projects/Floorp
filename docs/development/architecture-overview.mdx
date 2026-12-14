@@ -1,7 +1,7 @@
 ---
 title: "Architecture Overview"
 sidebar_label: "Architecture"
-floorp_commit: "1af755c84963a9d2e2b35e7d5ad4930e38e24967"
+floorp_commit: "2304a12ce3cc82fe7bd211b32ebbea00e0b1799d"
 generated: true
 ---
 # Architecture Overview
@@ -30,7 +30,7 @@ The loader development server is configured by `bridge/loader-features/vite.conf
 
 ## Privileged Modules And Window Actors
 
-Window Actors are registered from `browser-features/modules/modules/BrowserGlue.sys.mts:583`. The current inventory lists 25 actors:
+Window Actors are registered from `browser-features/modules/modules/BrowserGlue.sys.mts:599`. The current inventory lists 26 actors:
 
 - `NRAboutPreferences`
 - `NRAppConstants`
@@ -53,6 +53,7 @@ Window Actors are registered from `browser-features/modules/modules/BrowserGlue.
 - `NRStartPage`
 - `NRSyncManager`
 - `NRTabManager`
+- `NRTemporaryWebPanel`
 - `NRWebPanelClipboard`
 - `NRWebScraper`
 - `NRWelcomePage`
