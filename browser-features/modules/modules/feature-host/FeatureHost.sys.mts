@@ -864,6 +864,17 @@ function validateRecord(
     (record.lastOutcome?.status === "failed_quarantined" &&
       record.blockedReason === null)
   ) throw new Error("invalid M0 state record");
+  // Selecting another version while stopped archives the disable receipt
+  // without changing intent. Only use retained evidence. A later enable
+  // has its own receipt and may itself have recovered to another version.
+  if (record.desiredEnabled && record.lastOutcome) {
+    const intent = [...record.recentOutcomes, record.lastOutcome].findLast(
+      ({ request }) => request.op !== "update" && request.op !== "rollback",
+    );
+    if (intent?.request.op === "disable" && intent.status === "succeeded") {
+      throw new Error("invalid M0 state record");
+    }
+  }
   const pending = record.pending;
   if (pending?.op === "disable") {
     // A disable persists the existing selection and its fallback unchanged.

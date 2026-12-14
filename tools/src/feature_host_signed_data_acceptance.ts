@@ -159,6 +159,46 @@ async function until(condition, label) {
   const previousRevision = boot === "retained" ? (await IOUtils.readJSON(journal)).lifecycle.stateRevision : null;
   const durableBlock = quarantined ? await IOUtils.readUTF8(journal) : null;
   const stoppedBytes = retry ? await IOUtils.read(journal) : null;
+  if (retry) {
+    // Fault injection on a separate copy, including both verified packages.
+    // The original journal below is the control for replay and explicit enable.
+    const trial = Services.uuid.generateUUID().toString().slice(1,-1);
+    const states = PathUtils.join(profile,"floorp-hotfix-signed-tests-v1");
+    const caches = PathUtils.join(profile,"floorp-signed-package-cache-v1","tests");
+    for (const dir of [states,caches]) {
+      await IOUtils.copy(PathUtils.join(dir,nonce),PathUtils.join(dir,trial),
+        {recursive:true,noOverwrite:true});
+    }
+    const path = PathUtils.join(states,trial,policy.featureId,"state.json");
+    const corrupted = await IOUtils.readJSON(path);
+    const lifecycle = corrupted.lifecycle;
+    check(lifecycle.desiredEnabled===false && !lifecycle.pending &&
+      lifecycle.lastOutcome.txId===inactiveTx && lifecycle.lastOutcome.status==="failed_restored" &&
+      lifecycle.recentOutcomes.at(-1).request.op==="disable" &&
+      lifecycle.recentOutcomes.at(-1).status==="succeeded",
+      "the failed inactive rollback archived a confirmed stop");
+    lifecycle.desiredEnabled=true;
+    await IOUtils.writeJSON(path,corrupted,{flush:true});
+    const before = await IOUtils.readUTF8(path);
+    let rejection, unexpected, writes=0, probes=0;
+    try {
+      unexpected=await open(trial,policy.featureId,true,{trustKind:"core-system-principal",policy},{
+        isolatedWindowPolicyForTests:true,
+        async readFindbarDataForTests(){ probes++; return await read(); },
+        async afterDurableWriteForTests(){ writes++; },
+      });
+    } catch (error) {
+      rejection=error.code;
+    }
+    if (unexpected) await unexpected.close();
+    check(!unexpected && rejection==="operation-failed" && !writes && !probes &&
+      !evaluations() && !live().length && observed(null),
+      "corrupt enabled bit after stop must not activate: rejection="+rejection+
+        " writes="+writes+" probes="+probes+" evaluations="+evaluations());
+    check(await IOUtils.readUTF8(path)===before && await same(current),
+      "rejection preserves the corrupted journal and current feature data");
+    await unchanged("contradictory stop");
+  }
   let beforeInactiveReads, editedAt;
   let inaccessible = false, failedReads = 0, writes = 0, cleanups = 0;
   let stagedChild, stagedReplacement;

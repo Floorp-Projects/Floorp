@@ -2207,7 +2207,13 @@ async function testInconsistentJournal(
 }
 
 async function testDisableReceiptVersion(
-  scenario: "missing" | "different" | "archived",
+  scenario:
+    | "missing"
+    | "different"
+    | "archived"
+    | "archived-enabled"
+    | "archived-rollback-enabled"
+    | "archived-reenabled",
 ): Promise<void> {
   const options = { excludeWindowsForTests: true };
   const first = await createM0FeatureHostForTests(
@@ -2226,19 +2232,44 @@ async function testDisableReceiptVersion(
     const result = await host.disable("stop", revision());
     assertEquals(result.status, "succeeded", "confirmed stop");
     assertEquals(result.selectedVersion, "v1", "stopped v1");
-    if (scenario === "archived") {
+    const archived = scenario.startsWith("archived");
+    const resume = scenario === "archived-reenabled";
+    if (archived) {
       const change = await host.update("offline-update", revision(), "v2");
       assertEquals(change.status, "succeeded", "update while disabled");
+      assertEquals(host.diagnostics.desiredEnabled, false, "update kept stop");
+      if (resume) {
+        const enabled = await host.enable("explicit-restart", revision());
+        assertEquals(enabled.status, "succeeded", "user enabled v2");
+      }
+      if (resume || scenario === "archived-rollback-enabled") {
+        const rollback = await host.rollback("restore-v1", revision());
+        assertEquals(rollback.status, "succeeded", "restore v1");
+        assertEquals(rollback.selectedVersion, "v1", "restored selection");
+      }
+      assertEquals(host.diagnostics.desiredEnabled, resume, "user intent");
+      const prior = host.queryOutcome("stop");
+      assert(prior !== "outcome_unknown_or_expired", "stop still recorded");
+      assertEquals(prior.status, "succeeded", "confirmed stop retained");
     }
     await first.shutdownForRestartForTests();
     const path = PathUtils.join(root, "state.json");
-    if (scenario !== "archived") {
+    if (!archived) {
       const record = await IOUtils.readJSON(path) as JsonRecord;
       const receipt = record.lastOutcome as JsonRecord;
       assertEquals(receipt.txId, "stop", "terminal stop");
       assertEquals(record.selectedVersion, "v1", "selection unchanged");
       receipt.selectedVersion = scenario === "missing" ? null : "v2";
       await seedRecord(root, record);
+    } else if (
+      scenario === "archived-enabled" ||
+      scenario === "archived-rollback-enabled"
+    ) {
+      // Only the intent bit changes. Neither selection supersedes the stop.
+      const record = await IOUtils.readJSON(path) as JsonRecord;
+      assertEquals(record.desiredEnabled, false, "durably stopped");
+      assertEquals(record.pending, null, "completed transaction");
+      await seedRecord(root, { ...record, desiredEnabled: true });
     }
     const original = await IOUtils.readUTF8(path);
     const evaluations = m0PayloadEvaluationsForTests();
@@ -2260,6 +2291,24 @@ async function testDisableReceiptVersion(
       );
     } catch (error) {
       rejected = errorMessage(error) === "invalid M0 state record";
+    }
+    if (resume) {
+      assert(reopened, "explicit restart supersedes the stop");
+      assertEquals(reopened.host.recoveryStatus, "active", "running again");
+      assertEquals(
+        reopened.host.diagnostics.selectedVersion,
+        "v1",
+        "rolled back",
+      );
+      const enabled = reopened.host.queryOutcome("explicit-restart");
+      assert(enabled !== "outcome_unknown_or_expired", "restart retained");
+      assertEquals(enabled.status, "succeeded", "restart still confirmed");
+      assertEquals(
+        m0PayloadEvaluationsForTests(),
+        evaluations + 1,
+        "one startup",
+      );
+      return;
     }
     if (scenario === "archived") {
       assert(reopened, "a previous stop is not a constraint on a later update");
@@ -4243,7 +4292,9 @@ async function testTerminalWriteUncertainty(): Promise<void> {
   }
 }
 
-async function testDurableDisableAndBuildMismatch(): Promise<void> {
+async function testDurableDisableAndBuildMismatch(
+  reenable: boolean,
+): Promise<void> {
   let first: M0TestHostHandle | null = null;
   let reopened: M0TestHostHandle | null = null;
   try {
@@ -4270,10 +4321,19 @@ async function testDurableDisableAndBuildMismatch(): Promise<void> {
       false,
       "durable disable remains authoritative",
     );
+    if (reenable) {
+      // Exercise the build proof independently, with a real enable receipt.
+      const resumed = await reopened.host.enable(
+        "disable-restart-resume",
+        reopened.host.diagnostics.stateRevision,
+      );
+      assertEquals(resumed.status, "succeeded", "explicitly enabled again");
+      assertEquals(reopened.host.diagnostics.desiredEnabled, true, "enabled");
+    }
     await reopened.shutdownForRestartForTests();
 
     const state = recordCopy(reopened);
-    state.desiredEnabled = true;
+    if (!reenable) state.desiredEnabled = true;
     state.selectedVersion = "v1";
     state.selectedDigest = M0_FIXTURES.v1.digest;
     state.selectedHealth = "unverified";
@@ -4310,6 +4370,44 @@ async function testDurableDisableAndBuildMismatch(): Promise<void> {
     };
     state.stateRevision = Number(state.stateRevision) + 1;
     await seedRecord(root, state);
+    const path = PathUtils.join(root, "state.json");
+    if (!reenable) {
+      // The original fixture also flipped the stopped bit and put the
+      // invented enabled state in pending.before. Preserve this case: it
+      // must be rejected even before build proofs can trigger a write.
+      const original = await IOUtils.readUTF8(path);
+      const evaluations = m0PayloadEvaluationsForTests();
+      let rejected = false, writes = 0;
+      try {
+        reopened = await createM0FeatureHostForTests(
+          true,
+          root,
+          true,
+          undefined,
+          {
+            afterDurableWriteForTests() {
+              writes++;
+              return Promise.resolve();
+            },
+          },
+        );
+      } catch (error) {
+        rejected = errorMessage(error) === "invalid M0 state record";
+      }
+      assert(rejected, "an interrupted update cannot undo the prior stop");
+      assertEquals(
+        m0PayloadEvaluationsForTests(),
+        evaluations,
+        "no evaluation",
+      );
+      assertEquals(writes, 0, "no repair writes");
+      assertEquals(
+        await IOUtils.readUTF8(path),
+        original,
+        "kept original bytes",
+      );
+      return;
+    }
     reopened = await createM0FeatureHostForTests(true, root, true);
     assertEquals(
       reopened.host.evaluationCountForTests,
@@ -4325,6 +4423,13 @@ async function testDurableDisableAndBuildMismatch(): Promise<void> {
       true,
       "quarantine keeps desired-enabled for diagnosis",
     );
+    const durable = await IOUtils.readJSON(path) as JsonRecord;
+    assertEquals(
+      durable.blockedReason,
+      reopened.host.diagnostics.blockedReason,
+      "build mismatch persisted",
+    );
+    assertEquals(durable.desiredEnabled, true, "durable quarantine intent");
   } finally {
     await finishTestHosts(first, reopened);
   }
@@ -5457,7 +5562,11 @@ export async function runAllTests(): Promise<void> {
     },
     {
       name: "durable disable intent and current-build proof gate recovery",
-      fn: testDurableDisableAndBuildMismatch,
+      fn: () => testDurableDisableAndBuildMismatch(true),
+    },
+    {
+      name: "an interrupted update cannot supersede a confirmed disable",
+      fn: () => testDurableDisableAndBuildMismatch(false),
     },
     {
       name: "terminal write uncertainty preserves durable success",
@@ -5519,7 +5628,14 @@ export async function runAllTests(): Promise<void> {
         name: "reject impossible journal " + conflict,
         fn: () => testInconsistentJournal(conflict),
       })),
-    ...(["missing", "different", "archived"] as const).map((scenario) => ({
+    ...([
+      "missing",
+      "different",
+      "archived",
+      "archived-enabled",
+      "archived-rollback-enabled",
+      "archived-reenabled",
+    ] as const).map((scenario) => ({
       name: "disable receipt version " + scenario,
       fn: () => testDisableReceiptVersion(scenario),
     })),
