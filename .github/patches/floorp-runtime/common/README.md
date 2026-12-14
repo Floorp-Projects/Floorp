@@ -70,6 +70,17 @@ Packaging checks for an exact reverse-applicable patch before applying it, so
 JavaScript already included by the source build is not patched twice. Missing
 or partially applied patches still fail the build.
 
+`session-docshell-capabilities.patch` declares the optional `disallow` string
+that SessionStore writes for open and closed tabs. Firefox 162 rejects the
+field during a session save even though its own tab serializer produces it.
+The pattern follows both native `CollectDocShellCapabilities` implementations,
+including an empty reset. Unknown tab keys remain invalid. Apply the same
+schema change to extracted builds via
+`tools/patches/browser-modules-sessionstore-session-capabilities.schema.patch`.
+The patch is independent of the Floorp tab fields above. Check the emitted
+names in `SessionStoreListener.cpp` and `SessionStoreUtils.cpp` when updating
+the Runtime and run `tools/src/session_schema_patch.test.ts`.
+
 `crashed-tab-session-history.patch` collects a tab's session history from the
 parent when its content process crashes, before SessionStore starts ignoring the
 crashed browser. Otherwise a navigation made less than

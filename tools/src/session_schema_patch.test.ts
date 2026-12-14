@@ -59,3 +59,59 @@ Deno.test("Firefox 162 session schema accepts Floorp tab state keys", async () =
     "production and extracted-build schema patches must stay identical",
   );
 });
+
+Deno.test("SessionStore can save a closed tab's disabled capabilities", async () => {
+  const source = await Deno.readTextFile(
+    ".github/patches/floorp-runtime/common/session-docshell-capabilities.patch",
+  );
+  const packed = await Deno.readTextFile(
+    "tools/patches/browser-modules-sessionstore-session-capabilities.schema.patch",
+  );
+  const patch = extractPatchPart(source, SOURCE_SCHEMA_PATH);
+  assertEquals(
+    packed.replaceAll("\r\n", "\n"),
+    patch.replaceAll(SOURCE_SCHEMA_PATH, PACKED_SCHEMA_PATH),
+  );
+
+  // Only extend definitions.tab.properties. Keep rejecting unknown keys.
+  const lines = patch.split("\n").slice(4);
+  assert(!lines.some((line) => line.startsWith("-")));
+  const added = lines.filter((line) => line.startsWith("+"))
+    .map((line) => line.slice(1)).join("\n");
+  const properties = JSON.parse(`{${added.trimEnd().replace(/,$/, "")}}`);
+  assertEquals(Object.keys(properties), ["disallow"]);
+  assertEquals(properties.disallow.type, "string");
+  const format = new RegExp(properties.disallow.pattern);
+
+  // Both native CollectDocShellCapabilities implementations use this order.
+  // An empty list clears a previous restriction. JavaScript is not serialized.
+  const names = [
+    "MetaRedirects",
+    "Subframes",
+    "Images",
+    "Media",
+    "DNSPrefetch",
+    "WindowControl",
+    "Auth",
+    "ContentRetargeting",
+    "ContentRetargetingOnChildren",
+  ];
+  for (let mask = 0; mask < 2 ** names.length; mask++) {
+    const emitted = names.filter((_, i) => mask & (1 << i)).join(",");
+    assert(format.test(emitted), `expected native disallow value: ${emitted}`);
+  }
+  for (
+    const invalid of [
+      "Javascript",
+      "unknown",
+      "Images,",
+      ",Images",
+      "Images,,Media",
+      "Images Media",
+      "Images,Javascript",
+      "Images\n",
+    ]
+  ) {
+    assert(!format.test(invalid), `unexpected disallow value: ${invalid}`);
+  }
+});
