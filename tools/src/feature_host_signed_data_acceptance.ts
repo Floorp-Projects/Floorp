@@ -57,6 +57,7 @@ async function until(condition, label) {
     Array.from(Services.wm.getEnumerator("navigator:browser")).length === 1, "one restored normal window");
   const browser = win.gBrowser;
   const seed = boot === "upgrade", rollback = boot === "rollback";
+  const preflight = boot === "preflight-fault", preflightTx = "preflight-update";
   const fault = boot === "read-fault", restored = boot === "restored";
   const uri = i => "about:robots#signed-data-" + nonce + "-" + i;
   const options = { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() };
@@ -151,10 +152,12 @@ async function until(condition, label) {
   }
   check(observed(null) && !live().length, "no inherited child or placement");
   const open = seed ? signed.createSignedFeatureHostForTests : signed.reopenSignedFeatureHostForTests;
-  let inaccessible = false, failedReads = 0;
+  const previousRevision = boot === "retained" ? (await IOUtils.readJSON(journal)).lifecycle.stateRevision : null;
+  let inaccessible = false, failedReads = 0, writes = 0, cleanups = 0;
   const host = await open(nonce, policy.featureId, true, {trustKind:"core-system-principal",policy}, {
     isolatedWindowPolicyForTests:true,
     async afterDurableWriteForTests({ pending, attempt }) {
+      writes++;
       if (!fault || inaccessible || pending?.txId !== "interrupted" ||
           pending.phase !== "OLD_STOPPED") return;
       check(!attempt.attemptedDigests.length && pending.targetDigest === v1.packageSha256 &&
@@ -179,7 +182,7 @@ async function until(condition, label) {
       state.selectedHealth === "verified" && state.rollback?.packageSha256 === other.packageSha256 &&
       host.windowIdsForTests().length === 1, item.version + " selected with verified health and exact rollback");
   };
-  let owner;
+  let owner, preflightJournal;
   if (seed) {
     const stage = async item => {
       const meta = await host.stage(Uint8Array.from(packages[item.version]));
@@ -257,6 +260,42 @@ async function until(condition, label) {
       const outcome = host.queryOutcome("compatible");
       check(outcome.status === "succeeded" && outcome.selectedVersion === v1.packageSha256,
         "same successful code rollback on restart");
+      const before = await IOUtils.readUTF8(journal);
+      const expected = revision(), beforeWrites = writes, beforeReads = reads.length;
+      const update = rev => host.update(preflightTx,rev,v2.packageSha256).then(() => null, e => e.code);
+      if (preflight) {
+        preflightJournal = before;
+        await host.registerWindowCleanupForTests(host.windowIdsForTests()[0], () => { cleanups++; });
+        inaccessible = true;
+        const error = await update(expected);
+        const state = host.diagnostics();
+        check(error === "provider-unexpected" && failedReads === 1 &&
+          state.blocked && state.blockCategory === "unexpected" && state.desiredEnabled &&
+          state.selectedPackageSha256 === v1.packageSha256 && state.rollback?.packageSha256 === v2.packageSha256,
+          "preflight failure blocks this host without changing the desired v1 selection");
+        // Observe revocation before close() can mask an abandoned owner.
+        const { evidence } = host.cleanupDiagnosticsForTests();
+        check(observed(null,"top",null) && !host.windowIdsForTests().length && cleanups === 1 &&
+          !["runtime-still-owned","window-admission-pending","window-detach-pending","signed-window-cleanup-pending"]
+            .some(code => evidence.includes(code)), "preflight failure releases publication and window resources before close");
+        await exited(owner);
+        check(!live().length, "preflight failure retires the only child before close");
+      } else {
+        check(boot === "retained" && Number.isSafeInteger(previousRevision) && expected > previousRevision &&
+          host.diagnostics().blockCategory === null && host.queryOutcome(preflightTx) === "outcome_unknown_or_expired",
+          "restart recovers the prior v1 selection without replaying the unprepared update");
+        check(await update(previousRevision) === "stale_revision" && !failedReads && observed(null,"top"),
+          "a retry using the preflight revision cannot replace the recovered v1");
+        selected(v1,v2);
+        const sameOwner = await verifyChild("v1");
+        check(sameOwner.pid === owner.pid && sameOwner.childID === owner.childID,
+          "the recovered v1 child survives stale retry");
+      }
+      check(reads.length === beforeReads && evaluations() === 1 && writes === beforeWrites && revision() === expected &&
+        host.queryOutcome(preflightTx) === "outcome_unknown_or_expired" &&
+        await IOUtils.readUTF8(journal) === before && await same(current),
+        "no candidate evaluation, journal write, receipt or data change for unprepared update");
+      await unchanged(preflight ? "blocked preflight before close" : "stale preflight retry");
     }
   }
   await host.close();
@@ -264,8 +303,10 @@ async function until(condition, label) {
   off();
   check(host.cleanupDiagnosticsForTests().proven && !live().length && values.at(-1) === null &&
     await same(edit ?? current), "verified cleanup does not rewind the latest edit");
+  if (preflight) check(await IOUtils.readUTF8(journal) === preflightJournal,
+    "closing the blocked host preserves the preflight journal for the next startup");
   await unchanged("host cleanup");
-  return {session, evaluations:evaluations(), runtime:Services.appinfo.version,
+  return {session, evaluations:evaluations(), failedReads, cleanups, runtime:Services.appinfo.version,
     journal:await IOUtils.readJSON(journal)};
 })().then(value => finish({nonce, boot, checks, reads, values, children, ...value}),
   error => finish({nonce, boot, checks, reads, values, children, error:String(error)}));
@@ -330,6 +371,7 @@ user_pref("browser.tabs.warnOnClose", false);
       const [index, step] of [
         { boot: "upgrade", current: initial, edit: newer },
         { boot: "rollback", current: newer, edit: compatible },
+        { boot: "preflight-fault", current: compatible, edit: null },
         { boot: "retained", current: compatible, edit: null },
         { boot: "read-fault", current: compatible, edit: finalEdit },
         { boot: "restored", current: finalEdit, edit: null },
@@ -406,6 +448,11 @@ user_pref("browser.tabs.warnOnClose", false);
             : [null, "top", null],
         );
         assertEquals(value.evaluations, edit ? 2 : 1);
+        assertEquals(
+          value.failedReads,
+          boot === "preflight-fault" || fault ? 1 : 0,
+        );
+        assertEquals(value.cleanups, boot === "preflight-fault" ? 1 : 0);
         assertEquals(value.session.length, 2);
         if (seed) expectedSession = value.session;
         else assertEquals(value.session, expectedSession);
