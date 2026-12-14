@@ -977,12 +977,46 @@ async function runScenario(markStage) {
     );
     await api.select(privateDeletion, true);
     const privateController = Object.create(WorkspacesSyncController.prototype);
+    privateController.window = win;
     privateController.api = api;
     privateController.privateWindow = true;
     await privateController.deleteWorkspace(privateDeletion);
     assert(
       api.isRetired(privateDeletion) && !api.isSelected(privateDeletion),
       "profile-wide deletion from a private controller sends only the workspace tombstone",
+    );
+    markStage("retired-provider");
+    assert(
+      controller.tabIds(moveDestination).includes(newMoveID),
+      "active destination ID",
+    );
+    dispose();
+    dispose = () => {};
+    for (
+      const read of [
+        () => controller.tabIds(moveDestination),
+        () => controller.containerTabIds([0]),
+        () => controller.capture(moveDestination, new Set()),
+      ]
+    ) {
+      let reason;
+      try {
+        read();
+      } catch (error) {
+        reason = error.message;
+      }
+      assert(
+        reason === "Workspace window is shutting down",
+        "retired observation rejected",
+      );
+    }
+    assert(
+      await controller.deleteWorkspace(moveDestination).then(
+        () => false,
+        () => true,
+      ) &&
+        api.isSelected(moveDestination) && !api.isRetired(newMoveID),
+      "retired provider cannot forward a deletion",
     );
     return {
       passed: true,
@@ -999,6 +1033,7 @@ async function runScenario(markStage) {
         "return to a public page retains its stable ID",
         "source-first workspace move replaces a retired ID",
         "private-window profile-wide metadata deletion",
+        "retired provider refuses ID and container reads, capture, and deletion",
         "slow existing-tab remote navigation preserves URL and title before commit",
         "native Back and explicit same-original-URL navigation clear remote intent",
         "HTTP 204 without commit rejects instead of claiming applied",
