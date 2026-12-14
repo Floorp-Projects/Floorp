@@ -260,6 +260,7 @@ function createIdentity(
 }
 
 const trial = "nora.dev.tab_session_identity";
+const MAX_LIVE_TABS = 4096;
 const mode = "nora.startup.mode";
 let installed = false;
 let trialLookup: ReturnType<typeof createIdentity>["lookup"] | undefined;
@@ -321,6 +322,7 @@ export function installTabSessionIdentityTrial(): void {
   const controllers = new Set<AbortController>();
   const detach: (() => void)[] = [];
   let stopped = false, queued = false, revision = 0;
+  let overLimit = false;
   let scanning: number | undefined;
   function stop() {
     if (stopped) return;
@@ -431,6 +433,11 @@ export function installTabSessionIdentityTrial(): void {
       waiting.delete(doc);
     });
   }
+  function capacityChanged() {
+    // A normal close needs no new assignment. Resume a deferred pass on
+    // the first close that can bring all windows back under the limit.
+    if (overLimit) schedule();
+  }
   function attach(win: Window) {
     const doc = win.document;
     const owner = watches.get(doc);
@@ -449,6 +456,10 @@ export function installTabSessionIdentityTrial(): void {
     try {
       win.addEventListener("unload", retire, { once: true, signal });
       identity.watchCopies(win, () => [win], signal);
+      win.addEventListener("TabClose", capacityChanged, {
+        capture: true,
+        signal,
+      });
       for (
         const type of [
           "TabOpen",
@@ -481,10 +492,21 @@ export function installTabSessionIdentityTrial(): void {
         attach(win);
         if (!ready.has(win.document) || !isTabRestoreReady(win)) {
           complete = false;
-        } else if ((count += win.gBrowser.tabs.length) > 4096) return;
+        } else {
+          // Gecko dispatches TabClose before teardown. An animated tab can
+          // remain in allTabs after its final removal has been committed.
+          for (const tab of win.gBrowser.tabs) {
+            if ((tab as XULElement & { closing?: boolean }).closing) continue;
+            if (++count > MAX_LIVE_TABS) {
+              overLimit = true;
+              return;
+            }
+          }
+        }
         ordered.push(win);
       }
       if (!complete || !ordered.length) return;
+      overLimit = false;
       scanning = revision;
       identity.reconcile(ordered);
     } catch {

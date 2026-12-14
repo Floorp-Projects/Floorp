@@ -249,6 +249,38 @@ Deno.test("trial waits for all normal restores, coalesces bursts and never reads
   assertEquals(f.writes.length, 3);
 });
 
+Deno.test("tab identity resumes at the live limit after a close in either window", async () => {
+  for (const animated of [false, true]) {
+    using f = await fixture();
+    const [a, b] = f.windows;
+    const first = f.tab(a);
+    for (let i = 0; i < 4094; i++) f.tab(a);
+    const last = f.tab(b);
+    const closing = f.tab(animated ? a : b);
+    f.start();
+    f.restored.resolve();
+    await f.drain();
+    assertEquals(f.reads.length, 0);
+    assertEquals(f.writes.length, 0);
+    const win = animated ? a : b;
+    Object.assign(closing, { closing: true });
+    win.dispatchEvent(new Event("TabClose"));
+    // The element can remain in allTabs until the close animation ends.
+    if (!animated) {
+      win.gBrowser.tabs.pop();
+      closing.isConnected = false;
+    }
+    await f.drain();
+    assertEquals(f.writes.length, 4096);
+    assert(first.values[key] && last.values[key]);
+    assert(!f.reads.includes(closing) && !Object.hasOwn(closing.values, key));
+    assertEquals(new Set(f.writes.map((tab) => tab.values[key])).size, 4096);
+    // A later close below capacity should not schedule another full scan.
+    b.dispatchEvent(new Event("TabClose"));
+    assertEquals(f.queued.length, 0);
+  }
+});
+
 Deno.test("an admitted Core reader compares records locally and expires with the trial", async () => {
   using f = await fixture();
   const [a, , pb] = f.windows;
