@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // @colocated-env browser
 
+import { createRoot } from "solid-js";
 import { WorkspacesSyncController } from "../workspacesSync.ts";
 import { WorkspacesTabManager } from "../workspacesTabManager.tsx";
 import { getWorkspaceContainerBindings } from "../workspace-container-ui.ts";
@@ -271,6 +272,103 @@ async function testPendingContainersNeverOpenOrOverwrite(): Promise<void> {
   }
 }
 
+async function testRetiredReopenRecovery() {
+  // Use actual browser tabs and the real controller lifetime. Hold only the
+  // local provider's readiness. Do not connect a Sync account or send data.
+  const uuid = () => Services.uuid.generateUUID().toString().slice(1, -1);
+  const { SessionStore: store } = ChromeUtils.importESModule(
+    "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
+  ) as { SessionStore: SyncSessionStore };
+  await store.promiseAllWindowsRestored;
+  const keys = ["reopen-source", "reopen-target", "id", "owner"]
+    .map((name) => "floorp-workspace-sync-" + name);
+  const selected = gBrowser.selectedTab;
+  const added: XULElement[] = [];
+  const gate = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const events: string[] = [];
+  let stop: (() => void) | undefined;
+  try {
+    const marker = JSON.stringify({
+      token: uuid(),
+      workspaceId: uuid(),
+      tabId: uuid(),
+    });
+    for (const key of keys.slice(0, 2)) {
+      const tab = gBrowser.addTab("about:blank", {
+        inBackground: true,
+        userContextId: 0,
+        triggeringPrincipal: Services.scriptSecurityManager
+          .getSystemPrincipal(),
+      });
+      added.push(tab);
+      store.setCustomTabValue(tab, key, marker);
+    }
+    const values = () =>
+      JSON.stringify(
+        added.map((tab) =>
+          keys.map((key) => store.getCustomTabValue(tab, key))
+        ),
+      );
+    const before = values();
+    const order = [...gBrowser.tabs];
+    createRoot((dispose) => {
+      stop = dispose;
+      const controller = new WorkspacesSyncController({} as WorkspacesService);
+      // initialize first awaits SessionStore, so no profile provider is
+      // touched before this per-instance substitute is installed.
+      Object.assign(controller, {
+        api: {
+          ready() {
+            entered.resolve();
+            return gate.promise;
+          },
+          isRetired: () => false,
+          finishContainerReopen() {
+            events.push("finish");
+            return Promise.resolve();
+          },
+          register() {
+            events.push("register");
+            return Promise.resolve(() => {});
+          },
+        },
+      });
+    });
+    await entered.promise;
+    stop!();
+    stop = undefined;
+    gate.resolve();
+    await new Promise<void>((resolve) =>
+      Services.tm.dispatchToMainThread(resolve)
+    );
+    assert(
+      gBrowser.selectedTab === selected &&
+        order.length === gBrowser.tabs.length &&
+        order.every((tab, i) => gBrowser.tabs[i] === tab),
+      "late provider readiness must not close a restored tab",
+    );
+    assertEquals(
+      values(),
+      before,
+      "both sides retain their original reopen markers and IDs",
+    );
+    assertEquals(
+      events.length,
+      0,
+      "no registration or transaction completion after stop",
+    );
+  } finally {
+    stop?.();
+    gate.resolve();
+    for (const tab of added) {
+      if (![...gBrowser.tabs].includes(tab)) continue;
+      for (const key of keys) store.setCustomTabValue(tab, key, "");
+      gBrowser.removeTab(tab, { animate: false });
+    }
+  }
+}
+
 async function testRestoredReplacementSourceKeepsItsNewIdentity(): Promise<
   void
 > {
@@ -311,8 +409,8 @@ async function testRestoredReplacementSourceKeepsItsNewIdentity(): Promise<
           },
         },
       },
-    ) as { recoverContainerReopens(): Promise<void> };
-    await controller.recoverContainerReopens();
+    ) as { recoverContainerReopens(current: () => boolean): Promise<void> };
+    await controller.recoverContainerReopens(() => !window.closed);
     assertEquals(
       sessionStore.getCustomTabValue(source, "floorp-workspace-sync-id"),
       restoredId,
@@ -338,7 +436,7 @@ async function testRestoredReplacementSourceKeepsItsNewIdentity(): Promise<
       "floorp-workspace-sync-reopen-source",
       JSON.stringify(transaction),
     );
-    await controller.recoverContainerReopens();
+    await controller.recoverContainerReopens(() => !window.closed);
     assertEquals(
       sessionStore.getCustomTabValue(source, "floorp-workspace-sync-id"),
       previousId,
@@ -430,6 +528,11 @@ async function testExplicitPendingTabMoveClosesOriginalIdentity(): Promise<
 
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceContainerAdapter.test.ts", [
+    {
+      name:
+        "a retired provider preserves both restored tabs after delayed readiness",
+      fn: testRetiredReopenRecovery,
+    },
     {
       name:
         "moving a pending tab before provider readiness removes its old workspace identity once",

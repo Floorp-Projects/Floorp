@@ -268,19 +268,26 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     Services.prefs.addObserver(WORKSPACE_SYNC_ENGINE_PREF, onSyncChange);
 
     const registration = new AbortController();
+    const browser = gBrowser;
+    const document = this.window.document;
+    const current = () =>
+      !this.stopped && !this.window.closed &&
+      this.window.document === document && gBrowser === browser;
     let unregister: (() => void) | undefined;
     let retryDelay = 1000;
     let retryTimer: number | undefined;
     const initialize = async () => {
       try {
         await this.sessionStore.promiseAllWindowsRestored;
-        if (this.stopped) return;
+        if (!current()) return;
         await this.api.ready();
-        await this.recoverContainerReopens();
-        if (this.stopped) return;
-        unregister = await this.api.register(this, registration.signal);
-        if (this.stopped) unregister();
+        if (!current()) return;
+        await this.recoverContainerReopens(current);
+        if (!current()) return;
+        const release = await this.api.register(this, registration.signal);
+        if (!current()) release();
         else {
+          unregister = release;
           this.active = true;
           onSyncChange();
           this.window.dispatchEvent(
@@ -288,7 +295,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
           );
         }
       } catch (error) {
-        if (this.stopped) return;
+        if (!current()) return;
         console.error(
           "[WorkspacesSync] Initialization failed; retrying",
           error,
@@ -708,11 +715,24 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     }
   }
 
-  private async recoverContainerReopens(): Promise<void> {
+  private async recoverContainerReopens(current: () => boolean): Promise<void> {
+    // Readiness and finishContainerReopen can settle after this window's
+    // provider has been disposed. Leave unfinished transfers to its successor.
+    const restoreIdentity = (
+      source: XULElement,
+      { tabId, workspaceId }: WorkspaceContainerReopenState,
+    ) => {
+      if (!current()) return;
+      this.sessionStore.setCustomTabValue(source, TAB_ID_KEY, tabId);
+      if (!current()) return;
+      this.sessionStore.setCustomTabValue(source, TAB_OWNER_KEY, workspaceId);
+    };
     const handled = new Set<string>();
     for (const target of [...gBrowser.tabs]) {
+      if (!current()) return;
       const transaction = this.reopenState(target, TAB_REOPEN_TARGET_KEY);
       if (!transaction) continue;
+      if (!gBrowser.tabs.includes(target)) continue;
       const source = this.allBrowserTabs().find((tab) =>
         tab !== target && (
           this.reopenState(tab, TAB_REOPEN_SOURCE_KEY)?.token ===
@@ -732,21 +752,15 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         this.sessionStore.getCustomTabValue(target, TAB_ID_KEY) ===
           transaction.tabId;
       if (source) {
-        this.sessionStore.setCustomTabValue(
-          source,
-          TAB_ID_KEY,
-          transaction.tabId,
-        );
-        this.sessionStore.setCustomTabValue(
-          source,
-          TAB_OWNER_KEY,
-          transaction.workspaceId,
-        );
+        restoreIdentity(source, transaction);
+        if (!current()) return;
         this.sessionStore.setCustomTabValue(source, TAB_REOPEN_SOURCE_KEY, "");
       }
+      if (!current() || !gBrowser.tabs.includes(target)) return;
       if (committed) {
         this.sessionStore.setCustomTabValue(target, TAB_REOPEN_TARGET_KEY, "");
       } else this.removeProgrammaticTab(target, false, true);
+      if (!current()) return;
       handled.add(transaction.token);
       try {
         await this.api.finishContainerReopen(transaction.token, committed);
@@ -757,9 +771,12 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         );
       }
     }
+    if (!current()) return;
     for (const source of [...gBrowser.tabs]) {
+      if (!current()) return;
       const transaction = this.reopenState(source, TAB_REOPEN_SOURCE_KEY);
       if (!transaction || handled.has(transaction.token)) continue;
+      if (!gBrowser.tabs.includes(source)) continue;
       const currentId = this.sessionStore.getCustomTabValue(source, TAB_ID_KEY);
       const ownedElsewhere = this.allBrowserTabs().some((tab) =>
         tab !== source &&
@@ -770,18 +787,11 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         !ownedElsewhere && !this.api.isRetired(transaction.tabId) &&
         (!isWorkspaceSyncId(currentId) || currentId === transaction.tabId)
       ) {
-        this.sessionStore.setCustomTabValue(
-          source,
-          TAB_ID_KEY,
-          transaction.tabId,
-        );
-        this.sessionStore.setCustomTabValue(
-          source,
-          TAB_OWNER_KEY,
-          transaction.workspaceId,
-        );
+        restoreIdentity(source, transaction);
       }
+      if (!current()) return;
       this.sessionStore.setCustomTabValue(source, TAB_REOPEN_SOURCE_KEY, "");
+      if (!current()) return;
       try {
         await this.api.finishContainerReopen(transaction.token, false);
       } catch (error) {

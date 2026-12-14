@@ -135,3 +135,200 @@ Deno.test("confirmed deletion and legacy private-window requests still retire th
     );
   }
 });
+
+// Exercise the actual constructor and its cleanup while Sync is starting.
+// Keep the window alive across component replacement, just as on hot reload.
+const { startAdapter } = await import(
+  "data:application/typescript," + encodeURIComponent(`
+export function startAdapter(window, SessionStore, FloorpWorkspacesSync) {
+  const gBrowser = window.gBrowser, Ci = {nsIDocShell: {}};
+  const cleanups = [], onCleanup = fn => cleanups.push(fn);
+  const createSignal = () => [() => 0, () => {}];
+  const WORKSPACE_SYNC_CHANGED = "changed", WORKSPACE_SYNC_ENGINE_PREF = "engine";
+  const WORKSPACE_TAB_MOVED_EVENT = "move", WORKSPACE_DATA_PREF_NAME = "data";
+  const WORKSPACE_TAB_ATTRIBUTION_ID = "floorpWorkspaceId";
+  const WORKSPACE_CONTAINER_BINDINGS_CHANGED = "bindings";
+  const isWorkspaceSyncId = id => !!id;
+  const observers = {addObserver() {}, removeObserver() {}};
+  const Services = {prefs: observers, obs: observers, wm: {getEnumerator: () => [window]}};
+  const ChromeUtils = {importESModule: () => ({
+    PrivateBrowsingUtils: {isWindowPrivate: () => false}, SessionStore, FloorpWorkspacesSync,
+  })};
+  class MutationObserver {observe() {} disconnect() {}}
+  ${sources[0]}
+  new WorkspacesSyncController({});
+  return () => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); };
+}
+`)
+);
+
+// Drain all continuations of the released barrier before asserting absence
+// of side effects. The constructor does not return an initialization promise.
+function nextTurn() {
+  const { port1, port2 } = new MessageChannel();
+  return new Promise<void>((resolve) => {
+    port1.onmessage = () => {
+      port1.close();
+      port2.close();
+      resolve();
+    };
+    port2.postMessage(null);
+  });
+}
+
+const sourceKey = "floorp-workspace-sync-reopen-source";
+const targetKey = "floorp-workspace-sync-reopen-target";
+const syncId = "floorp-workspace-sync-id";
+const ownerKey = "floorp-workspace-sync-owner";
+
+function interruptedTransfers() {
+  const operations = Array.from({ length: 3 }, () => ({
+    workspaceId: id,
+    tabId: crypto.randomUUID(),
+    token: crypto.randomUUID(),
+  }));
+  const tab = (name: string, data: Record<string, string>) => ({
+    name,
+    history: ["about:blank", "about:robots#" + name],
+    data,
+  });
+  type Tab = ReturnType<typeof tab>;
+  // Two interrupted replacements and a final orphaned source exercise
+  // both the target loop and the subsequent scan for remaining sources.
+  const sources = operations.map((op, i) =>
+    tab("source" + i, { [sourceKey]: JSON.stringify(op) })
+  );
+  const targets = operations.slice(0, 2).map((op, i) =>
+    tab("target" + i, {
+      [targetKey]: JSON.stringify(op),
+      [syncId]: op.tabId,
+      [ownerKey]: id,
+    })
+  );
+  const tabs = [sources[0], targets[0], sources[1], targets[1], sources[2]];
+  const actions: string[] = [];
+  const ready = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const gBrowser = {
+    tabs,
+    selectedTab: targets[1],
+    tabContainer: new EventTarget(),
+    addTabsProgressListener() {},
+    removeTabsProgressListener() {},
+    removeTab(tab: Tab, options: { skipSessionStore: boolean }) {
+      actions.push("close " + tab.name + " skip=" + options.skipSessionStore);
+      tabs.splice(tabs.indexOf(tab), 1);
+      if (this.selectedTab === tab) this.selectedTab = tabs[0];
+    },
+  };
+  const window = Object.assign(new EventTarget(), {
+    gBrowser,
+    document: {},
+    closed: false,
+    clearTimeout() {},
+    setTimeout() {
+      actions.push("retry");
+    },
+  });
+  const stop = startAdapter(window, {
+    promiseAllWindowsRestored: Promise.resolve(),
+    getCustomTabValue: (tab: Tab, key: string) => tab.data[key] ?? "",
+    setCustomTabValue(tab: Tab, key: string, value: string) {
+      tab.data[key] = value;
+    },
+  }, {
+    ready() {
+      actions.push("ready");
+      return ready.promise;
+    },
+    isRetired: () => false,
+    finishContainerReopen(token: string, committed: boolean) {
+      const index = operations.findIndex((op) => op.token === token);
+      actions.push("finish " + index + " " + committed);
+      return finish.promise;
+    },
+    register() {
+      actions.push("register");
+      return Promise.resolve(() => actions.push("unregister"));
+    },
+  });
+  return { ready, finish, stop, actions, operations, gBrowser, window };
+}
+
+for (const cause of ["closed", "new document"]) {
+  Deno.test(
+    "a late Sync initialization cannot follow its window when " + cause,
+    async () => {
+      const s = interruptedTransfers();
+      try {
+        await nextTurn();
+        assertEquals(s.actions, ["ready"]);
+        const before = structuredClone(s.gBrowser.tabs);
+        const selected = s.gBrowser.selectedTab;
+        if (cause === "closed") s.window.closed = true;
+        else s.window.document = {};
+        s.ready.resolve();
+        s.finish.resolve();
+        await nextTurn();
+        assertEquals(s.gBrowser.tabs, before);
+        assert(s.gBrowser.selectedTab === selected);
+        assertEquals(s.actions, ["ready"]);
+      } finally {
+        s.stop();
+      }
+    },
+  );
+}
+
+for (const stopAt of ["ready", "first finish", "after registration"]) {
+  Deno.test("restored workspace transfers with stop at " + stopAt, async () => {
+    const s = interruptedTransfers();
+    await nextTurn();
+    assertEquals(s.actions, ["ready"]);
+    if (stopAt !== "ready") {
+      s.ready.resolve();
+      await nextTurn();
+      assertEquals(s.actions, [
+        "ready",
+        "close target0 skip=true",
+        "finish 0 false",
+      ]);
+    }
+    const before = structuredClone({
+      tabs: s.gBrowser.tabs,
+      actions: s.actions,
+    });
+    const selected = s.gBrowser.selectedTab;
+    if (stopAt !== "after registration") s.stop();
+    s.ready.resolve();
+    s.finish.resolve();
+    await nextTurn();
+    if (stopAt !== "after registration") {
+      assertEquals(s.gBrowser.tabs, before.tabs);
+      assert(s.gBrowser.selectedTab === selected);
+      assertEquals(s.actions, before.actions);
+      return;
+    }
+    s.stop();
+    assertEquals(s.actions, [
+      "ready",
+      "close target0 skip=true",
+      "finish 0 false",
+      "close target1 skip=true",
+      "finish 1 false",
+      "finish 2 false",
+      "register",
+      "unregister",
+    ]);
+    assertEquals(s.gBrowser.tabs.map((tab) => tab.name), [
+      "source0",
+      "source1",
+      "source2",
+    ]);
+    for (const [i, tab] of s.gBrowser.tabs.entries()) {
+      assertEquals(tab.data[syncId], s.operations[i].tabId);
+      assertEquals(tab.data[ownerKey], id);
+      assertEquals(tab.data[sourceKey], "");
+    }
+  });
+}
