@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assertEquals, assertStrictEquals } from "@std/assert";
+import { workspaceVisibility } from "../../browser-features/chrome/common/workspaces/utils/workspace-visibility.ts";
 
 const root = new URL(
   "../../browser-features/chrome/common/workspaces/",
@@ -13,6 +14,7 @@ const sources = await Promise.all([
   "utils/workspace-log.ts",
   "workspacesDataManagerBase.tsx",
   "utils/workspace-snapshot.ts",
+  "utils/workspace-visibility.ts",
   "utils/tab-replacement-lifecycle.ts",
   "workspacesTabManager.tsx",
 ].map(async (path) =>
@@ -193,6 +195,69 @@ Deno.test("container and close failures with browsing data stay local to the ope
     ["error", "[WorkspacesTabManager] Failed to inspect tab origin attributes"],
     ["error", "Error removing tab"],
   ]);
+});
+
+Deno.test("workspace visibility needs no tab identity and never conceals the selection", () => {
+  for (const selected of [false, true]) {
+    for (const hidden of [false, true]) {
+      for (const hiddenByOwner of [false, true]) {
+        const state = Object.freeze({ selected, hidden, hiddenByOwner });
+        assertEquals(
+          workspaceVisibility("current", state),
+          hidden ? "show" : "keep",
+        );
+        assertEquals(
+          workspaceVisibility("other", state),
+          selected ? "keep" : "hide",
+        );
+        assertEquals(
+          workspaceVisibility("unavailable", state),
+          hiddenByOwner ? "show" : "keep",
+        );
+      }
+    }
+  }
+});
+
+Deno.test("managed visibility applies only eligible references against the offered cursor", () => {
+  const tabs = Object.freeze([
+    { membership: b, selected: true },
+    { membership: a, hidden: true },
+    { membership: b },
+    { membership: missing, hidden: true },
+    { membership: null, hidden: true },
+    { membership: missing, hidden: true, hiddenByOwner: true },
+    { membership: b, hidden: true },
+    { membership: a },
+    { membership: "{" + a + "}", hidden: true },
+    { membership: "{" + b + "}" },
+    { membership: a, hidden: true, mutable: false },
+    { membership: b, mutable: false },
+    { membership: missing, hidden: true, hiddenByOwner: true, mutable: false },
+  ].map((row, i) =>
+    Object.freeze({
+      mutable: true,
+      selected: false,
+      hidden: false,
+      hiddenByOwner: false,
+      ref: "ref" + i,
+      ...row,
+    })
+  ));
+  const calls: unknown[][] = [];
+  const { manager, logs } = fixture([b], {
+    current: true,
+    observe: () => Object.freeze({ cursor: "original", tabs }),
+    apply: (...args: unknown[]) => calls.push(args),
+    close: fail,
+  });
+  manager.updateTabsVisibility();
+  assertEquals(calls, [["original", ["ref2", "ref6", "ref9"], [
+    "ref1",
+    "ref5",
+    "ref8",
+  ]]]);
+  assertEquals(logs, []);
 });
 
 const unreadable = Object.defineProperty({}, "message", { get: fail });

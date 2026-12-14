@@ -14,6 +14,7 @@ const [logSource, archiveSource, ...sources] = await Promise.all([
   "utils/workspaces-archive-service.ts",
   "utils/tab-replacement-lifecycle.ts",
   "utils/workspace-snapshot.ts",
+  "utils/workspace-visibility.ts",
   "workspacesTabManager.tsx",
   "workspacesService.ts",
 ].map(async (path) =>

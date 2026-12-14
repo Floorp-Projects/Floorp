@@ -16,6 +16,7 @@ import type {
 } from "./utils/type.ts";
 import { zWorkspaceID } from "./utils/type.ts";
 import { workspaceTabs } from "./utils/workspace-snapshot.ts";
+import { workspaceVisibility } from "./utils/workspace-visibility.ts";
 import {
   WORKSPACE_LAST_SHOW_ID,
   WORKSPACE_PENDING_EXIT_PREF_NAME,
@@ -534,15 +535,19 @@ export class WorkspacesTabManager {
         for (const row of view.tabs) {
           if (!row.mutable || !row.membership) continue;
           const id = row.membership.replace(/[{}]/g, "");
-          if (!this.dataManagerCtx.isWorkspaceID(id)) {
-            // A valid external replacement can remove just one workspace.
-            // Release our hide without assigning the tab to a new workspace.
-            if (row.hiddenByOwner) show.push(row.ref);
-            continue;
-          }
-          if (id === currentWorkspaceId) {
-            if (row.hidden) show.push(row.ref);
-          } else if (!row.selected) hide.push(row.ref);
+          const membership = !this.dataManagerCtx.isWorkspaceID(id)
+            ? "unavailable"
+            : id === currentWorkspaceId
+            ? "current"
+            : "other";
+          const { selected, hidden, hiddenByOwner } = row;
+          const action = workspaceVisibility(membership, {
+            selected,
+            hidden,
+            hiddenByOwner,
+          });
+          if (action === "show") show.push(row.ref);
+          if (action === "hide") hide.push(row.ref);
         }
         this.session.apply(view.cursor, hide, show);
       } catch (error) {
