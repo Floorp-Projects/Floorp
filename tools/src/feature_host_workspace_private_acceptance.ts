@@ -2,6 +2,7 @@
 
 // Linux dev or bundled test build. The ordinary window is the positive control.
 // --live-update runs a separate UV-24 pair with a dedicated Findbar child.
+// --process-loss also interrupts that child after rollback, then restarts.
 import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 
 export const workspacePrivateScript = String.raw`
@@ -41,6 +42,7 @@ export const workspacePrivateScript = String.raw`
   // Only the additional pair opts into this host. Workspaces and Split View
   // are the stateful peers, not the feature being replaced.
   const samples = [];
+  let quarantineDigest;
   async function exerciseFindbar(inspect) {
     const id = "findbar-placement";
     const recovery = featureRecovery;
@@ -50,8 +52,10 @@ export const workspacePrivateScript = String.raw`
       prefs.getBoolPref("nora.dev.findbar_placement_process") && !recovery.blocked &&
       recovery.snapshot().every(r => r.id === id || r.status === "disabled"),
       "only dedicated Findbar opted in alongside managed workspaces");
-    await until(() => state()?.status === "active" && row()?.resources === 1, "automatic Findbar startup");
-    const {M0FeatureHost} = ChromeUtils.importESModule(base+"feature-host/FeatureHost.sys.mjs");
+    const quarantined = params.processLoss && params.restart;
+    await until(() => quarantined ? state()?.status === "quarantined" :
+      state()?.status === "active" && row()?.resources === 1, "automatic Findbar startup");
+    const {M0FeatureHost,m0PayloadEvaluationsForTests} = ChromeUtils.importESModule(base+"feature-host/FeatureHost.sys.mjs");
     const host = await M0FeatureHost.openFindbarPlacement();
     const {observeFindbarPlacement, FINDBAR_PLACEMENT_DEFINITION:{fixtures}} =
       ChromeUtils.importESModule(base+"feature-host/FindbarPlacement.sys.mjs");
@@ -61,7 +65,39 @@ export const workspacePrivateScript = String.raw`
     const publications = [], expected = [];
     const stop = observeFindbarPlacement(first, value => publications.push(value));
     let owner;
+    async function checkQuarantine(op) {
+      await until(() => state()?.status === "quarantined" && !live().length &&
+        row()?.resources === 0 && row().childScopes === 0 && row().pendingTasks === 0 &&
+        row().operation === null && host.diagnostics.blockedReason, op+" process quarantine");
+      const record = await IOUtils.readUTF8(path);
+      const journal = JSON.parse(record);
+      check(record === JSON.stringify(host.diagnostics) && journal.featureId === id &&
+        journal.selectedVersion === "v1" && journal.selectedDigest === fixtures.v1.digest &&
+        journal.desiredEnabled && !journal.pending && !journal.attempt &&
+        journal.lastOutcome?.request.op === "rollback" && journal.lastOutcome.status === "succeeded" &&
+        /^findbar-process-unavailable(:cleanup-failure)?$/.test(journal.blockedReason) &&
+        state().version === "v1" && state().phase === null &&
+        state().reason === (journal.blockedReason === "findbar-process-unavailable" ? "process" : "cleanup") &&
+        clean(record) && clean(report()), op+" durable quarantine distinct from confirmed rollback");
+      quarantineDigest = Array.from(new Uint8Array(await first.crypto.subtle.digest(
+        "SHA-256", new TextEncoder().encode(record)))).join("-");
+      const lifecycle = host.windowLifecycleDiagnosticsForTests;
+      check(!host.windowIdsForTests.length && !host.windowIdForTests(first) &&
+        !lifecycle.observers && !lifecycle.pendingStartup && !lifecycle.readyWaiters &&
+        !lifecycle.tracked && !lifecycle.pendingDetaches && !lifecycle.admissionTasks &&
+        !lifecycle.cleanupFailures && !recovery.windowPolicies(first).length &&
+        !recovery.updateAction(first,id) && !recovery.enableAction(first,id) && !recovery.rollbackAction(first,id) &&
+        JSON.stringify(publications) === JSON.stringify([...expected,null]),
+        op+" no child, registration, retained window or stale action");
+      samples.push({op,version:journal.selectedVersion,revision:journal.stateRevision,
+        resources:row().resources,reason:state().reason});
+    }
     try {
+      if (quarantined) {
+        await checkQuarantine("reopen");
+        check(m0PayloadEvaluationsForTests()===0,"no Findbar source evaluated after quarantine");
+        return;
+      }
       const steps = [["startup_recovery","v1"]];
       if (inspect) steps.push(["update","v2"],["disable","v2"],["enable","v2"],["rollback","v1"]);
       for (const [op,version] of steps) {
@@ -116,6 +152,40 @@ export const workspacePrivateScript = String.raw`
         samples.push(sample);
         if (inspect) await inspect(op, host, id, observeFindbarPlacement);
       }
+      if (params.processLoss) {
+        const last = samples.at(-1);
+        const {nsIProcessToolsService,nsIPropertyBag2} = Components.interfaces;
+        const tools = Components.classes["@mozilla.org/processtools-service;1"].getService(nsIProcessToolsService);
+        let abnormal = false;
+        const shutdown = subject => {
+          const bag = subject.QueryInterface(nsIPropertyBag2);
+          if (bag.get("childID") === last.childID) abnormal = bag.get("abnormal") === true;
+        };
+        Services.obs.addObserver(shutdown,"ipc:content-shutdown");
+        try {
+          // Only the dedicated, windowless child of this harness-owned browser.
+          // Reconfirm its identity after the inspection's asynchronous writes.
+          const tree = await ChromeUtils.requestProcInfo();
+          const child = tree.children.find(c => c.pid === last.pid);
+          const current = live();
+          check(tree.pid === pid && last.op === "rollback" && last.pid > 0 && last.pid !== pid &&
+            child?.childID === last.childID && child.type === "webIsolated" && !child.windows.length &&
+            current.length === 1 && current[0] === owner && owner.canSend &&
+            owner.osPid === last.pid && owner.childID === last.childID &&
+            "webIsolated="+child.origin === owner.remoteType && state().status === "active" &&
+            row().resources === 1,"dedicated rollback child still owned immediately before interruption");
+          tools.kill(last.pid);
+          await until(async () => abnormal && !owner.canSend &&
+            !(await ChromeUtils.requestProcInfo()).children.some(c =>
+              c.pid === last.pid || c.childID === last.childID), "abnormal exit of the exact child");
+          check(abnormal, "Gecko reported abnormal child shutdown");
+        } finally {
+          Services.obs.removeObserver(shutdown,"ipc:content-shutdown");
+        }
+        await checkQuarantine("loss");
+        check(samples.at(-1).revision > last.revision, "loss recorded after the rollback");
+        await inspect("loss", host, id, observeFindbarPlacement);
+      }
     } finally {
       stop();
     }
@@ -129,6 +199,10 @@ export const workspacePrivateScript = String.raw`
   if(params.restart){
     if (params.liveUpdate) await exerciseFindbar();
     const record = JSON.parse(ss.getCustomWindowValue(first,nonce));
+    if (params.processLoss) {
+      check(quarantineDigest && record.quarantineDigest === quarantineDigest,
+        "quarantine journal unchanged across archiving, shutdown and restart");
+    }
     if (params.liveUpdate) {
       check(noIdentity([await persistedBytes(),report(),snapshot()].join(" ")),
         "archive, preferences and diagnostics exclude Core IDs on reopen");
@@ -360,14 +434,16 @@ export const workspacePrivateScript = String.raw`
   const exported = [data, snapshot(), ss.getBrowserState(),report()].join(" ");
   check(markers.length === 2 && markers.every(marker => !exported.includes(marker)),
     "no Private history in ordinary archive, preferences or session");
-  ss.setCustomWindowValue(first,nonce,JSON.stringify({id:saved}));
+  ss.setCustomWindowValue(first,nonce,JSON.stringify({id:saved,quarantineDigest}));
   if (params.liveUpdate) return {checks, runtime:Services.appinfo.version, samples};
 `;
 
 export function workspacePrivatePlan(nonce: string, args: readonly string[]) {
-  const liveUpdate = args.length === 1 && args[0] === "--live-update";
+  const processLoss = args.length === 1 && args[0] === "--process-loss";
+  const liveUpdate = processLoss ||
+    (args.length === 1 && args[0] === "--live-update");
   if (args.length && !liveUpdate) {
-    throw new Error("Expected no arguments or --live-update");
+    throw new Error("Expected no arguments, --live-update or --process-loss");
   }
   const modes = liveUpdate ? [true] : [false, true];
   return modes.flatMap((managed) =>
@@ -375,7 +451,9 @@ export function workspacePrivatePlan(nonce: string, args: readonly string[]) {
       [false, true].map((restart) => ({
         boot: [
           managed ? "managed" : "legacy",
-          liveUpdate
+          processLoss
+            ? "loss"
+            : liveUpdate
             ? "update"
             : workspaceFirst
             ? "workspace-first"
@@ -383,7 +461,12 @@ export function workspacePrivatePlan(nonce: string, args: readonly string[]) {
           restart ? "reopen" : "live",
         ].join("-"),
         restartPrevious: restart,
-        params: { managed, restart, ...(liveUpdate ? { liveUpdate } : {}) },
+        params: {
+          managed,
+          restart,
+          ...(liveUpdate ? { liveUpdate } : {}),
+          ...(processLoss ? { processLoss } : {}),
+        },
         prefs: {
           ...(liveUpdate
             ? {

@@ -11,7 +11,7 @@ const feature = "nora.dev.findbar_placement_feature";
 const process = "nora.dev.findbar_placement_process";
 
 Deno.test("bundled and HTTP variants require exactly the same Private scenarios", () => {
-  for (const flags of [[], ["--live-update"]]) {
+  for (const flags of [[], ["--live-update"], ["--process-loss"]]) {
     const dev = nativeQAArguments(flags);
     assertEquals(dev, { args: flags, assembly: undefined });
     for (
@@ -92,12 +92,31 @@ Deno.test("the mixed live update is a separate managed pair reusing the exact pr
   );
 });
 
+Deno.test("an explicit process loss repeats every update check then reopens the quarantined profile", () => {
+  const normal = workspacePrivatePlan("test", ["--live-update"]);
+  const loss = workspacePrivatePlan("test", ["--process-loss"]);
+  assertEquals(
+    loss,
+    normal.map((stage) => ({
+      ...stage,
+      boot: stage.boot.replace("update", "loss"),
+      params: { ...stage.params, processLoss: true },
+    })),
+  );
+});
+
 Deno.test("a typo or repeated flag cannot silently substitute a different Private test matrix", () => {
   for (
-    const args of [["--update"], ["--live-update", "--live-update"], [
-      "--live-update",
-      "--all",
-    ]]
+    const args of [
+      ["--update"],
+      ["--live-update", "--live-update"],
+      ["--process-loss", "--process-loss"],
+      ["--live-update", "--process-loss"],
+      [
+        "--live-update",
+        "--all",
+      ],
+    ]
   ) {
     assertThrows(
       () => workspacePrivatePlan("test", args),
