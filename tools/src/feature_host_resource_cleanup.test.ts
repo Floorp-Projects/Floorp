@@ -31,6 +31,7 @@ async function loadModule() {
 }
 const {
   M0ModuleHost,
+  M0RecoveryDeadline,
   ResourceScope,
   activeM0DeadlineTimersForTests,
   isLifecycleDeadline,
@@ -38,17 +39,28 @@ const {
 } = await loadModule();
 
 Deno.test("an interrupted startup read has its own deadline and never reports a lifecycle failure", async () => {
-  for (const outcome of ["late", "late-error", "success", "failure"]) {
+  for (
+    const outcome of [
+      "late",
+      "late-error",
+      "success",
+      "failure",
+      "same-message",
+    ]
+  ) {
     const gate = Promise.withResolvers<string>();
     const result = withM0Deadline(gate.promise, 5, "recovery");
     assertEquals(activeM0DeadlineTimersForTests(), 1);
     if (outcome === "success") {
       gate.resolve("journal");
       assertEquals(await result, "journal");
-    } else if (outcome === "failure") {
-      const fault = new Error("io");
+    } else if (outcome === "failure" || outcome === "same-message") {
+      const fault = new Error(
+        outcome === "failure" ? "io" : "recovery-deadline",
+      );
       gate.reject(fault);
       assertEquals(await assertRejects(() => result), fault);
+      assert(!(fault instanceof M0RecoveryDeadline));
     } else {
       const error = await assertRejects(
         () => result,
@@ -56,6 +68,7 @@ Deno.test("an interrupted startup read has its own deadline and never reports a 
         "recovery-deadline",
       );
       assert(!isLifecycleDeadline(error));
+      assert(error instanceof M0RecoveryDeadline);
       if (outcome === "late") gate.resolve("late journal");
       else gate.reject(new Error("late io"));
       assertEquals(await assertRejects(() => result), error);

@@ -630,6 +630,14 @@ export function isLifecycleDeadline(error: unknown): boolean {
     lifecycleDeadlines.has(error);
 }
 
+// Recovery must not reject a package just because its bytes arrived
+// too late. Distinguish the timer from errors returned by a provider.
+export class M0RecoveryDeadline extends Error {
+  constructor() {
+    super("recovery-deadline");
+  }
+}
+
 export function withM0Deadline<T>(
   promise: Promise<T>,
   timeoutMs: number,
@@ -639,7 +647,7 @@ export function withM0Deadline<T>(
   const timeout = new Promise<T>((_, reject) => {
     timer = startDeadline(() => {
       if (phase === "recovery") {
-        reject(new Error("recovery-deadline"));
+        reject(new M0RecoveryDeadline());
         return;
       }
       const error = new Error("lifecycle deadline");

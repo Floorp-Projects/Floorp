@@ -87,6 +87,7 @@ import {
   isLifecycleDeadline,
   type M0Lifecycle,
   M0ModuleHost,
+  M0RecoveryDeadline,
   withM0Deadline,
 } from "./M0ModuleHost.sys.mts";
 
@@ -1298,6 +1299,7 @@ export class M0FeatureHost {
   #lastActivationFailure: ActivationFailure | null = null;
   readonly #now: () => number;
   #recoveryDeadline: number | null = null;
+  #openingIO: Promise<unknown> | undefined;
   #revocationEpoch = 0;
   #activeToken: string | null = null;
   #queue: Promise<void> = Promise.resolve();
@@ -1686,38 +1688,19 @@ export class M0FeatureHost {
     }
     owners.set(root, host);
     signedOptions?.onEngineCreated?.(host);
-    let openingIO: Promise<unknown> | undefined;
     const openingPromise = (async () => {
       try {
         // The journal and initial package are part of opening, too. A
         // slow read or write must not grant another full recovery budget.
         const deadline = host.#now() + RECOVERY_BUDGET_MS;
         host.#recoveryDeadline = deadline;
-        // Bound each file operation before the first journal mutation.
-        // Only this caller may continue to the next step. In particular
-        // a delayed mkdir cannot install observers after host shutdown.
-        const duringOpen = async <T,>(start: () => Promise<T>): Promise<T> => {
-          if (!(host.#recordStore instanceof FileM0RecordStore)) return start();
-          const remaining = deadline - host.#now();
-          if (!(remaining > 0)) throw new Error("recovery-deadline");
-          const operation = start();
-          openingIO = operation;
-          const result = await withM0Deadline(
-            operation,
-            Math.ceil(remaining),
-            "recovery",
-          );
-          openingIO = undefined;
-          if (host.#recoveryExpired()) throw new Error("recovery-deadline");
-          return result;
-        };
         if (
           testRoot && !reopenTestRoot &&
-          await duringOpen(() => IOUtils.exists(root))
+          await host.#duringOpen(() => IOUtils.exists(root))
         ) {
           throw new Error("test root must be newly created");
         }
-        await duringOpen(() =>
+        await host.#duringOpen(() =>
           IOUtils.makeDirectory(root, {
             createAncestors: true,
             ignoreExisting: true,
@@ -1725,7 +1708,9 @@ export class M0FeatureHost {
           })
         );
         host.#installWindowObservers();
-        const storedRecord = await duringOpen(() => host.#recordStore.read());
+        const storedRecord = await host.#duringOpen(() =>
+          host.#recordStore.read()
+        );
         if (storedRecord !== null) {
           host.#record = validateRecord(
             storedRecord,
@@ -1759,12 +1744,12 @@ export class M0FeatureHost {
           const { version } = definition.initialState;
           const store = host.#store;
           const initialFixture = store instanceof PackageStore
-            ? await duringOpen(() =>
+            ? await host.#duringOpen(() =>
               store.ensure(version, () => {
                 // The underlying request can settle after #open's finally
                 // clears #recoveryDeadline. Keep this attempt's deadline.
                 if (host.#closed || !(host.#now() < deadline)) {
-                  throw new Error("recovery-deadline");
+                  throw new M0RecoveryDeadline();
                 }
               })
             )
@@ -1814,9 +1799,37 @@ export class M0FeatureHost {
       };
       // IOUtils cannot cancel submitted I/O. Keep its failed opening
       // shared until it settles so repeated opens cannot pile up more I/O.
-      if (openingIO) void openingIO.then(forget, forget);
+      const pending = host.#openingIO;
+      host.#openingIO = undefined;
+      if (pending) void pending.then(forget, forget);
       else forget();
     }
+  }
+
+  // Only the awaiting code may advance the recovery journal. Never race
+  // a commit or a signed provider against this timer. A late read cannot
+  // authorize activation or count as evidence against the package.
+  async #duringOpen<T>(start: () => Promise<T>): Promise<T> {
+    if (
+      this.#recoveryDeadline === null ||
+      !(this.#recordStore instanceof FileM0RecordStore)
+    ) return start();
+    const remaining = this.#recoveryDeadline - this.#now();
+    if (!(remaining > 0)) throw new M0RecoveryDeadline();
+    const operation = start();
+    this.#openingIO = operation;
+    const result = await withM0Deadline(
+      operation,
+      Math.ceil(remaining),
+      "recovery",
+    );
+    this.#openingIO = undefined;
+    if (this.#recoveryExpired()) throw new M0RecoveryDeadline();
+    return result;
+  }
+
+  #loadPackage(digest: string, version: string) {
+    return this.#duringOpen(() => this.#store.load(digest, version));
   }
 
   #recoveryExpired(): boolean {
@@ -1825,6 +1838,7 @@ export class M0FeatureHost {
   }
 
   #blockOnRecoveryReadFailure(error: unknown): boolean {
+    if (error instanceof M0RecoveryDeadline) throw error;
     if (error instanceof M0ProviderInfrastructureFailure) {
       this.#blockOnProviderFailure(error);
       throw error;
@@ -1983,7 +1997,7 @@ export class M0FeatureHost {
       }
       let fixture: M0FixtureValue;
       try {
-        fixture = await this.#store.load(targetDigest, targetVersion);
+        fixture = await this.#loadPackage(targetDigest, targetVersion);
       } catch (error) {
         if (this.#blockOnRecoveryReadFailure(error)) return;
         await this.#rejectRecoveryCandidate(
@@ -2051,7 +2065,7 @@ export class M0FeatureHost {
     }
     let fixture: M0FixtureValue;
     try {
-      fixture = await this.#store.load(
+      fixture = await this.#loadPackage(
         startupDigest,
         startupVersion,
       );
@@ -2123,8 +2137,9 @@ export class M0FeatureHost {
       !(op === "update" && target === selectedVersion)
     ) return null;
     try {
-      return await this.#store.load(selectedDigest, selectedVersion);
+      return await this.#loadPackage(selectedDigest, selectedVersion);
     } catch (error) {
+      if (error instanceof M0RecoveryDeadline) throw error;
       if (error instanceof M0ProviderInfrastructureFailure) {
         this.#blockOnProviderFailure(error);
         throw error;
@@ -2227,7 +2242,7 @@ export class M0FeatureHost {
     }
     let fixture: M0FixtureValue;
     try {
-      fixture = await this.#store.load(fallbackDigest, fallbackVersion);
+      fixture = await this.#loadPackage(fallbackDigest, fallbackVersion);
     } catch (error) {
       if (this.#blockOnRecoveryReadFailure(error)) return;
       const attempt = record.attempt!;
@@ -3817,8 +3832,9 @@ export class M0FeatureHost {
         )!;
         let fallback: M0FixtureValue;
         try {
-          fallback = await this.#store.load(fallbackDigest, fallbackVersion);
+          fallback = await this.#loadPackage(fallbackDigest, fallbackVersion);
         } catch (fallbackError) {
+          if (fallbackError instanceof M0RecoveryDeadline) throw fallbackError;
           if (fallbackError instanceof M0ProviderInfrastructureFailure) {
             this.#blockOnProviderFailure(fallbackError);
             if (this.#signedExecution) throw fallbackError;
