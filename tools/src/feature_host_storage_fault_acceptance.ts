@@ -2,6 +2,7 @@
 
 // UV-15/20. Linux test build, deno run -A tools/src/feature_host_storage_fault_acceptance.ts
 // Optional --stalled-candidate: stop unpublished Findbar v2 during CANDIDATE_READY.
+// Optional --stalled-queue: fill Findbar's normal queue behind a PREPARED update.
 // Optional --stalled-disable: hold Findbar's first PREPARED write across Core's stop deadline.
 // Optional --stalled-read: hold only the first journal read on a Forward test root.
 // Optional --stalled-directory: delay root setup before any journal read.
@@ -94,6 +95,8 @@ async function refusal(promise) {
   const g = win.gBrowser, ss = win.SessionStore;
   await ss.promiseInitialized;
   await ss.promiseAllWindowsRestored;
+  const queueFault = boot === "stalled-queue";
+  const stopDuringWrite = queueFault || boot === "stalled-disable";
   const directoryFault = boot === "stalled-directory";
   const cacheFault = boot === "stalled-cache";
   const loadFault = boot === "stalled-load";
@@ -103,7 +106,7 @@ async function refusal(promise) {
   const finalFault = commitFault || receiptFault;
   const writeFault = prepareFault || finalFault;
   const openingFault = finalFault || reservationFault || cacheFault || directoryFault || boot === "stalled-read";
-  if (boot === "prepare" || boot === "stalled-disable" || openingFault) {
+  if (boot === "prepare" || stopDuringWrite || openingFault) {
     const a = g.selectedTab;
     const principal = Services.scriptSecurityManager.getSystemPrincipal();
     const uri = "about:robots#uv15-" + nonce;
@@ -117,7 +120,7 @@ async function refusal(promise) {
     const { TabStateFlusher } = ChromeUtils.importESModule(
       "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
     await TabStateFlusher.flushWindow(win);
-    if (boot === "stalled-disable" || openingFault) {
+    if (stopDuringWrite || openingFault) {
       await until(async () => {
         await TabStateFlusher.flushWindow(win);
         return [a,b].every((tab,i)=>{
@@ -466,7 +469,7 @@ async function refusal(promise) {
             unsubscribe();
           }
         }
-        if (boot === "stalled-disable") {
+        if (stopDuringWrite) {
           check(prefs.getBoolPref("nora.dev.findbar_placement_process") &&
             !prefs.getBoolPref("nora.dev.back_button_visibility_process",false), "only Findbar uses a dedicated child");
           const processes = () => ChromeUtils.getAllDOMProcesses().filter(p =>
@@ -490,13 +493,17 @@ async function refusal(promise) {
           const disable = host.disable;
           const entered = Promise.withResolvers(), gate = Promise.withResolvers();
           const calls = [];
+          const updateTx = "uv15-queue-"+nonce;
+          const queued = [], rejectedIds = [];
+          let settled = 0;
+          const track = work => refusal(work).finally(()=>settled++);
           let pending, writes = 0, expired;
           // Only delay the first matching write in this newly created profile.
           // Forward all writes and disable calls, including any unexpected retry.
           function intercept(path, bytes, options) {
             if (path === file && ++writes === 1) {
               const record = JSON.parse(new TextDecoder().decode(bytes));
-              if (record.featureId === find && record.pending?.op === "disable" &&
+              if (record.featureId === find && record.pending?.op === (queueFault ? "update" : "disable") &&
                   record.pending.phase === "PREPARED" && options.tmpPath === file+".tmp" && options.flush) {
                 pending = record;
                 entered.resolve();
@@ -535,7 +542,12 @@ async function refusal(promise) {
             const current = host.diagnostics;
             check(calls.length === 1 && writes === 1 &&
               current.lastOutcome?.txId !== txId && !current.recentOutcomes.some(row=>row.txId===txId),
-              label+" one stop request and one PREPARED write, no terminal receipt");
+              label+" one Core stop request and one PREPARED write, no terminal receipt");
+            if(queueFault){
+              check([...rejectedIds,calls[0].args[0]].every(id=>
+                host.queryOutcome(id)==="outcome_unknown_or_expired"),
+                label+" no receipt for a queued or refused operation");
+            }
             if (prepared) {
               check(outcome.status==="pending" && outcome.txId===txId && outcome.selectedVersion==="v1" &&
                 JSON.stringify(outcome.request)===JSON.stringify(pending.pending.request) &&
@@ -553,7 +565,7 @@ async function refusal(promise) {
           try {
             Object.defineProperty(host,"disable",{configurable:true,value:function(...args) {
               const result = disable.apply(this,args);
-              calls.push({args,done:result.then(value => value.status,() => "rejected")});
+              calls.push({args,done:queueFault ? track(result) : result.then(value => value.status,() => "rejected")});
               return result;
             }});
             const started = ChromeUtils.now();
@@ -561,13 +573,39 @@ async function refusal(promise) {
               expired = win.setTimeout(() => reject(new Error("stalled disable exceeded 20 s")),20000);
             });
             const bounded = promise => Promise.race([promise,deadline]);
+            if(queueFault){
+              queued.push(track(host.update(updateTx,state.stateRevision,"v2")));
+              await bounded(entered.promise);
+              check(pending.pending.txId===updateTx && pending.pending.targetVersion==="v2" &&
+                pending.desiredEnabled===true && pending.attempt===null && status(find)==="active" && prior.current() &&
+                await io.exists("/proc/"+row.pid),"published v1 owns the window while the update waits at PREPARED");
+              for(let i=1;i<=15;i++){
+                const tx=updateTx+"-"+i;
+                rejectedIds.push(tx);
+                queued.push(track(host.update(tx,state.stateRevision,"v2")));
+              }
+              rejectedIds.push(updateTx+"-overflow");
+              check(await bounded(refusal(host.update(updateTx+"-overflow",state.stateRevision,"v2")))==="busy" &&
+                !settled && writes===1,"16 normal operations held, 17th rejected before persistence");
+            }
             const response = refusal(core.disable(find));
             await bounded(entered.promise);
+            if(queueFault){
+              // Call the original method for manual requests. The observer
+              // counts only Core's independent stop, in the first reserved slot.
+              rejectedIds.push(updateTx+"-stop",updateTx+"-stop-overflow");
+              queued.push(track(disable.call(host,updateTx+"-stop",state.stateRevision)));
+              check(await bounded(refusal(disable.call(host,updateTx+"-stop-overflow",state.stateRevision)))==="busy" &&
+                !settled && calls.length===1 && calls[0].args[0]!==updateTx,
+                "Core and one manual stop admitted separately, third stop rejected");
+            }else{
+              check(calls.length===1 && calls[0].args[0]===pending.pending.txId && pending.desiredEnabled===false,
+                "Core disable is the interrupted operation");
+            }
             check(status(find) === "stopping" && calls.length === 1 &&
-              calls[0].args[0] === pending.pending.txId && calls[0].args[1] === state.stateRevision &&
-              pending.stateRevision === state.stateRevision+1 && pending.desiredEnabled === false &&
+              calls[0].args[1] === state.stateRevision && pending.stateRevision === state.stateRevision+1 &&
               pending.pending.before.desiredEnabled && pending.pending.before.selectedDigest === state.selectedDigest &&
-              await io.readUTF8(file) === before, "disable blocked before replacing active v1 journal");
+              await io.readUTF8(file) === before, "stop pending before replacing active v1 journal");
             independent("during write");
             check(await bounded(response) === "Feature disable not confirmed",
               "Core returns unconfirmed disable while the write is still held");
@@ -580,13 +618,26 @@ async function refusal(promise) {
               .children.some(p => p.pid === row.pid || p.childID === row.childID)) {
               await bounded(new Promise(resolve => win.setTimeout(resolve,25)));
             }
+            if(queueFault){
+              await bounded(until(async()=>!await io.exists("/proc/"+row.pid),"Findbar child PID exited"));
+              check(await bounded(M0FeatureHost.openFindbarPlacement())===host && !settled &&
+                !host.runningLifecycleForTests,"queue held by the original owner after child exit");
+            }
             retired("before release",false);
             independent("before release");
             check(await io.readUTF8(file) === before, "no journal replacement before release");
             gate.resolve();
             const terminal = await bounded(calls[0].done);
+            if(queueFault){
+              const [writer,...waiting]=await bounded(Promise.all(queued));
+              const report=await bounded(host.shutdown());
+              check(writer==="host shutdown" && waiting.length===16 &&
+                waiting.every(reason=>reason==="M0 host closed") && terminal==="M0 host closed" &&
+                settled===18 && !report.timedOut && !report.errors.length,
+                "writer interrupted and all queued updates and both stops rejected without restart");
+            }
             check(terminal !== "succeeded" && await io.readUTF8(file) === JSON.stringify(pending),
-              "late write leaves only the exact interrupted disable for the next startup");
+              "late write leaves only the exact interrupted operation for the next startup");
             await bounded(new Promise(resolve => Services.tm.dispatchToMainThread(resolve)));
             retired("after late write",true);
             independent("after late write");
@@ -597,8 +648,9 @@ async function refusal(promise) {
             gate.resolve();
           }
         }
-        if (boot === "stalled-candidate" || boot === "candidate-recovered" || boot === "candidate-retained") {
-          const tx = "uv15-candidate-"+nonce;
+        if (boot === "stalled-candidate" || boot === "candidate-recovered" || boot === "candidate-retained" ||
+            boot === "queue-recovered") {
+          const tx = (boot==="queue-recovered"?"uv15-queue-":"uv15-candidate-")+nonce;
           const file = PathUtils.join(profile,"floorp-feature-"+find,"state.json");
           const io = Components.utils.getGlobalForObject(M0FeatureHost).IOUtils;
           const policy = id => core.windowPolicies(win).find(item=>item.id===id)?.lease;
@@ -642,7 +694,7 @@ async function refusal(promise) {
           if(boot!=="stalled-candidate"){
             const outcome=host.queryOutcome(tx);
             const saved=await io.readUTF8(file);
-            if(boot==="candidate-recovered"){
+            if(boot==="candidate-recovered" || boot==="queue-recovered"){
               check(state.lastOutcome.txId===tx,"interrupted update is the current receipt");
             }else{
               check(state.lastOutcome.request.op==="startup_recovery" && state.lastOutcome.status==="succeeded" &&
@@ -653,6 +705,10 @@ async function refusal(promise) {
               outcome.txId===tx && outcome.status==="failed_restored" &&
               outcome.selectedVersion==="v1" && outcome.request.op==="update" &&
               outcome.request.target==="v2","original interrupted update restored v1 once");
+            if(boot==="queue-recovered"){
+              check(state.desiredEnabled && !state.recentOutcomes.some(item=>item.request.op==="disable" ||
+                item.txId.startsWith("uv15-queue-")),"no queued request or unconfirmed disable became durable");
+            }
             const replay=await host.update(tx,outcome.request.expectedRevision,"v2");
             check(JSON.stringify(replay)===JSON.stringify(outcome) && await io.readUTF8(file)===saved &&
               count()===2 && JSON.stringify(values)==='["top"]' && prior.current() &&
@@ -819,6 +875,8 @@ async function refusal(promise) {
 
 async function run() {
   assertProcessRecoveryPlatform(Deno.build.os);
+  const queueFault = Deno.args.length === 1 &&
+    Deno.args[0] === "--stalled-queue";
   const candidateFault = Deno.args.length === 1 &&
     Deno.args[0] === "--stalled-candidate";
   const stalled = Deno.args.length === 1 &&
@@ -841,6 +899,8 @@ async function run() {
     ? "stalled"
     : candidateFault
     ? "candidate"
+    : queueFault
+    ? "queue"
     : storageMode(Deno.args);
   const enospc = mode === "volume";
   const fullDevice = mode === "device";
@@ -864,7 +924,7 @@ async function run() {
     prefs.join("\n") + `
 user_pref("nora.dev.findbar_placement_feature",true);
 ${
-      stalled || candidateFault
+      stalled || candidateFault || queueFault
         ? 'user_pref("nora.dev.findbar_placement_process",true);'
         : ""
     }
@@ -913,6 +973,8 @@ user_pref("browser.tabs.warnOnClose",false);
         ? ["stalled-disable", "disable-recovered", "disable-retained"]
         : candidateFault
         ? ["stalled-candidate", "candidate-recovered", "candidate-retained"]
+        : queueFault
+        ? ["stalled-queue", "queue-recovered"]
         : [
           "write",
           "blocked",
@@ -1095,24 +1157,37 @@ user_pref("browser.tabs.warnOnClose",false);
       for (const { id, file, marker } of journals) {
         assertEquals(await Deno.realPath(file), file);
         const bytes = await Deno.readFile(file);
-        if (candidateFault) {
+        if (candidateFault || queueFault) {
           const state = JSON.parse(new TextDecoder().decode(bytes));
           assertEquals(state.featureId, id);
           assertEquals(state.selectedVersion, "v1");
           assertEquals(state.desiredEnabled, true);
           assertEquals(state.blockedReason, null);
-          if (id === "findbar-placement" && boot === "stalled-candidate") {
+          if (
+            id === "findbar-placement" &&
+            (boot === "stalled-candidate" || boot === "stalled-queue")
+          ) {
             assertEquals(state.pending.op, "update");
-            assertEquals(state.pending.phase, "CANDIDATE_READY");
-            assertEquals(state.pending.txId, "uv15-candidate-" + nonce);
+            assertEquals(
+              state.pending.phase,
+              queueFault ? "PREPARED" : "CANDIDATE_READY",
+            );
+            assertEquals(
+              state.pending.txId,
+              (queueFault ? "uv15-queue-" : "uv15-candidate-") + nonce,
+            );
             assertEquals(
               state.pending.before.selectedDigest,
               state.selectedDigest,
             );
             assertEquals(state.pending.targetVersion, "v2");
-            assertEquals(state.attempt.attemptedDigests, [
-              state.pending.targetDigest,
-            ]);
+            if (queueFault) {
+              assertEquals(state.attempt, null);
+            } else {
+              assertEquals(state.attempt.attemptedDigests, [
+                state.pending.targetDigest,
+              ]);
+            }
             assert(state.lastOutcome.txId !== state.pending.txId);
             interrupted = {
               txId: state.pending.txId,
@@ -1124,7 +1199,9 @@ user_pref("browser.tabs.warnOnClose",false);
             assertEquals(state.attempt, null);
             if (id === "findbar-placement") {
               assert(interrupted);
-              if (boot === "candidate-recovered") {
+              if (
+                boot === "candidate-recovered" || boot === "queue-recovered"
+              ) {
                 assertEquals(state.lastOutcome.txId, interrupted.txId);
                 assertEquals(state.lastOutcome.status, "failed_restored");
               } else {
@@ -1263,6 +1340,8 @@ user_pref("browser.tabs.warnOnClose",false);
           ? "exact Findbar disable journal and independently active Back after orderly exit"
           : candidateFault
           ? "unpublished Findbar candidate and Back journal after orderly exit"
+          : queueFault
+          ? "original v1 and only the admitted update journal after queue saturation"
           : "journal and original package bytes after orderly exit",
         detail: boot,
         passed: true,
