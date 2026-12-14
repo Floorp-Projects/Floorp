@@ -419,6 +419,21 @@ const exercise = `
       check(source.hidden && source.getAttribute(memberKey)===nonce &&
         a.gBrowser.selectedTab===selectedBefore && raw(source)===replacement,
         "a Core command cannot follow a changed tab ID on the same element");
+      // Neither replacement has been published by the identity scan.
+      // They must not compare equal just because both lookups lack a token.
+      const unresolved = reveal();
+      const current = "v1:"+Services.uuid.generateUUID().toString().slice(1,-1);
+      ss.setCustomTabValue(source,key,current);
+      unresolved.doCommand();
+      check(source.hidden && a.gBrowser.selectedTab===selectedBefore &&
+        raw(source)===current && source.getAttribute(memberKey)===nonce,
+        "two unassigned replacement IDs cannot authorize the same recovery command");
+      reveal().doCommand();
+      check(!source.hidden && raw(source)===current && source.getAttribute(memberKey)===nonce &&
+        a.gBrowser.selectedTab===selectedBefore,
+        "Core can still reveal the current record explicitly without publishing or rewriting its ID");
+      a.gBrowser.hideTab(source,undefined,{floorpSingleTab:true});
+      check(source.hidden,"hide again to test replacement during the final ownership check");
       ss.setCustomTabValue(source,key,sourceID);
       const raced = reveal();
       replaceDuringOwnerRead(2, () => raced.doCommand());

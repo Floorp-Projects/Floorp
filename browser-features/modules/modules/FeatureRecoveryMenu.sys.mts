@@ -49,6 +49,12 @@ function recoveryIdentity(tab: XULElement) {
       .createTabIdentityReader();
     if (!lookup) return;
     const expected = lookup(tab);
+    // A replaced record may still be awaiting Core's next assignment.
+    // Do not equate two unrelated records that both lack a reader token.
+    if (expected === null) {
+      const matches = lookup.captureRecovery(tab);
+      if (matches) return matches;
+    }
     return (current: XULElement, unclaimed = false) =>
       lookup(current, unclaimed) === expected;
   } catch {
@@ -165,7 +171,9 @@ function splitRecovery(win: RecoveryWindow) {
               !!browser.selectedTab &&
               browser.selectedTab === selected.deref() &&
               (!sameSelection || sameSelection(browser.selectedTab)) &&
-              pair.panes.every((pane, i) => identities[i]?.(pane) ?? true) &&
+              pair.panes.every((pane, i) =>
+                identities[i]?.(pane, true) ?? true
+              ) &&
               current()
             );
           }

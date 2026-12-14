@@ -595,6 +595,45 @@ Deno.test("an admitted Core reader compares records locally and expires with the
   assertEquals(f.reads.length, count);
 });
 
+Deno.test("a Core recovery command can compare an unassigned record without granting Workspaces access", async () => {
+  using f = await fixture();
+  const [a, b, pb] = f.windows;
+  const member = f.tab(a), other = f.tab(b);
+  const excluded = f.tab(pb), noHistory = f.tab(a, ["floorp-disablehistory"]);
+  f.start();
+  f.restored.resolve();
+  await f.drain();
+  const reader = f.reader();
+  const original = member.values[key];
+  member.values[key] = "v1:" + crypto.randomUUID();
+  other.values[key] = member.values[key];
+  assertEquals(reader(member), null);
+  const old = reader.captureRecovery(member);
+  assert(old && old(member) && !old(other));
+  const second = "v1:" + crypto.randomUUID();
+  member.values[key] = second;
+  assert(!old(member));
+  assertEquals(reader(member), null);
+  const fresh = reader.captureRecovery(member);
+  assert(fresh && fresh(member, true));
+  member.values.hiddenBy = "other";
+  assert(!fresh(member, true));
+  delete member.values.hiddenBy;
+  assert(fresh(member, true));
+  assert(
+    !reader.captureRecovery(excluded) && !reader.captureRecovery(noHistory),
+  );
+  assert(!f.reads.includes(excluded) && !f.reads.includes(noHistory));
+  assertEquals(f.writes, [member, other]);
+  assertEquals(member.values[key], second);
+  member.values[key] = original;
+  assert(!fresh(member));
+  assert(reader(member));
+  member.values[key] = second;
+  f.revoke();
+  assert(!fresh(member) && !reader.captureRecovery(member));
+});
+
 Deno.test("a Core hide remains bound to one record even across a rejected observation", async () => {
   using f = await fixture();
   const [a] = f.windows;

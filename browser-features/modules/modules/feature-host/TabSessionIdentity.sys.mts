@@ -62,16 +62,16 @@ function createIdentity(
       if (!values || typeof values !== "object" || Array.isArray(values)) {
         return undefined;
       }
-      if (!Object.hasOwn(values, key)) return null;
       // For the final comparison, sample both fields from the same native
       // custom-values record. A second SessionStore call could itself finish
       // a restore. Do not invoke accessors or infer ownership on malformed data.
+      if (
+        unclaimed && "hiddenBy" in values &&
+        Object.getOwnPropertyDescriptor(values, "hiddenBy")?.value !== ""
+      ) return undefined;
+      if (!Object.hasOwn(values, key)) return null;
       let raw: unknown;
       if (unclaimed) {
-        if (
-          "hiddenBy" in values &&
-          Object.getOwnPropertyDescriptor(values, "hiddenBy")?.value !== ""
-        ) return undefined;
         raw = Object.getOwnPropertyDescriptor(values, key)?.value;
       } else {
         raw = SessionStore.getCustomTabValue(tab, key);
@@ -290,9 +290,9 @@ function createIdentity(
   }
   return Object.freeze({
     reconcile,
-    lookup: Object.assign(lookup, {
-      assigned: (tab: XULElement) => assigned.has(tab),
-    }),
+    lookup,
+    read,
+    assigned: (tab: XULElement) => assigned.has(tab),
     watchCopies,
     reconcileSteps,
   });
@@ -305,19 +305,19 @@ const MAX_LIVE_TABS = 4096;
 const MAX_STEPS_PER_TURN = 32;
 const mode = "nora.startup.mode";
 let installed = false;
-let trialLookup: ReturnType<typeof createIdentity>["lookup"] | undefined;
+let trialIdentity: ReturnType<typeof createIdentity> | undefined;
 
 // For a single Core admission only. Compare the installed trial's records
 // without handing a stable cross-session or cross-window key to its caller.
 export function createTabIdentityReader() {
-  const lookup = trialLookup;
-  if (!lookup) return;
+  const identity = trialIdentity;
+  if (!identity) return;
   const known = new WeakMap<XULElement, { id: string; token: string }>();
   let sequence = 0;
   const read = (tab: XULElement, unclaimed = false): string | null => {
-    if (lookup !== trialLookup) return null;
-    const id = lookup(tab, unclaimed);
-    if (!id || lookup !== trialLookup) {
+    if (identity !== trialIdentity) return null;
+    const id = identity.lookup(tab, unclaimed);
+    if (!id || identity !== trialIdentity) {
       known.delete(tab);
       return null;
     }
@@ -331,7 +331,20 @@ export function createTabIdentityReader() {
     // Absence of a token can also mean the published record no longer
     // matches. Distinguish this locally without another SessionStore read.
     assigned: (tab: XULElement) =>
-      lookup === trialLookup && lookup.assigned(tab),
+      identity === trialIdentity && identity.assigned(tab),
+    // A local user command may reveal an unclaimed hidden tab while a
+    // replacement record is awaiting reconciliation. Compare that exact
+    // record and element without publishing an assignment or a handle.
+    captureRecovery(tab: XULElement) {
+      if (identity !== trialIdentity) return;
+      const expected = identity.read(tab);
+      if (expected === undefined || identity !== trialIdentity) return;
+      const original = new WeakRef(tab);
+      return (current: XULElement, unclaimed = false) =>
+        original.deref() === current && identity === trialIdentity &&
+        identity.read(current, unclaimed) === expected &&
+        identity === trialIdentity;
+    },
     // A failed read invalidates observation tokens. An already installed
     // hide can still be released if a fresh read proves the original record.
     // Only Core keeps this comparator, never the workspace controller.
@@ -340,7 +353,7 @@ export function createTabIdentityReader() {
       if (!entry || entry.token !== token) return () => false;
       return (current: string | null) => {
         const latest = known.get(tab);
-        return lookup === trialLookup && latest?.token === current &&
+        return identity === trialIdentity && latest?.token === current &&
           latest.id === entry.id;
       };
     },
@@ -389,7 +402,7 @@ export function installTabSessionIdentityTrial(): void {
     if (stopped) return;
     stopped = true;
     pending = undefined;
-    trialLookup = undefined;
+    trialIdentity = undefined;
     for (const controller of controllers) controller.abort();
     controllers.clear();
     for (const remove of detach.splice(0)) {
@@ -648,7 +661,7 @@ export function installTabSessionIdentityTrial(): void {
       Services.obs.addObserver(observer, topic);
     }
     requireAccess();
-    trialLookup = identity.lookup;
+    trialIdentity = identity;
     schedule();
   } catch (error) {
     stop();
