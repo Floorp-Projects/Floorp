@@ -931,6 +931,15 @@ export async function openTabSession(
           row.selected !== (browser.selectedTab === tab) ||
           tab.getAttribute("floorpWorkspaceId") !== row.membership
         ) throw new Error("STALE");
+        const token = row.persistentId;
+        const matches = !conceal || token === null
+          ? undefined
+          : admission.lookup?.captureHide?.(tab, token) ??
+            ((current: string | null) => current === token);
+        // The native attribute read or identity capture can stop this
+        // generation. Never insert a hide into an already drained ledger.
+        ensureCurrent();
+        if (revision !== expectedRevision) throw new Error("STALE");
         if (row.hidden !== conceal) {
           expected = { tab, type: conceal ? "TabHide" : "TabShow" };
           expectedRevision++;
@@ -939,11 +948,6 @@ export async function openTabSession(
           // A restored hidden tab joins the lease only on a verified
           // Workspaces hide request for its current, known membership.
           if (!row.membership) throw new Error("DENIED");
-          const token = row.persistentId;
-          const matches = token === null
-            ? undefined
-            : admission.lookup?.captureHide?.(tab, token) ??
-              ((current: string | null) => current === token);
           owned.set(tab, { membership: row.membership, matches });
           if (!row.hidden) {
             browser.hideTab(tab, undefined, { floorpSingleTab: true });
@@ -1007,7 +1011,11 @@ export async function openTabSession(
       browser.tabs.length === snapshot.length && row.hidden === !!tab.hidden &&
       selectedRef && refs.get(browser.selectedTab) === selectedRef &&
       tab.getAttribute("floorpWorkspaceId") === row.membership
-    ) return tab;
+    ) {
+      // A synchronous stop may already have cleared the snapshot.
+      verifyCursor(value);
+      if (!moved.has(index) && revision === baseline + moved.size) return tab;
+    }
   }
 
   function validDestination(to: string) {
@@ -1071,10 +1079,15 @@ export async function openTabSession(
     if (!validDestination(to)) return false;
     const tab = movable(value, index, ref, initial);
     if (!tab) return false;
-    const from = snapshot[index].membership;
+    const row = snapshot[index];
+    const from = row.membership;
     if (from?.replace(/[{}]/g, "") === to) return false;
-    const carryHide = from !== null && tab.hidden &&
-      ownedHide(tab, snapshot[index]);
+    const carryHide = from !== null && row.hidden && ownedHide(tab, row);
+    if (row.hidden) {
+      // A hide comparator is another call into the identity reader.
+      verifyCursor(value);
+      if (moved.has(index) || revision !== baseline + moved.size) return false;
+    }
     applying = true;
     try {
       // A synchronous stop during setAttribute must see the new membership

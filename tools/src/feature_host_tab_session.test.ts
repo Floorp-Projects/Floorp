@@ -2685,6 +2685,103 @@ for (const action of ["observe", "apply", "move", "assign"]) {
   );
 }
 
+for (const action of ["hide", "show", "offer", "move", "assign"]) {
+  Deno.test(
+    "a final membership read cannot authorize " + action + " after retirement",
+    async () => {
+      const t = await workspaceFixture();
+      t.complete();
+      const target = t.tabs[1];
+      if (action === "assign") unassign(target);
+      if (action === "show") target.hidden = true;
+      const previous = target.membership;
+      const session = await t.admit();
+      const { cursor, tabs } = session.observe();
+      const ref = tabs[1].ref;
+      const read = target.getAttribute.bind(target);
+      let reads = 0;
+      const stopAt = action === "hide" || action === "show" ? 3 : 2;
+      target.getAttribute = (key) => {
+        const result = read(key);
+        if (key === "floorpWorkspaceId" && ++reads === stopAt) {
+          t.controller.abort();
+        }
+        return result;
+      };
+      const request = () => {
+        switch (action) {
+          case "hide":
+            return session.apply(cursor, [ref]);
+          case "show":
+            return session.apply(cursor, [], [ref]);
+          case "offer":
+            return session.canMoveMember(cursor, 1, ref);
+          case "move":
+            return session.moveMember(cursor, 1, ref, crypto.randomUUID());
+          case "assign":
+            return session.assignMissingMember(
+              cursor,
+              1,
+              ref,
+              crypto.randomUUID(),
+            );
+        }
+      };
+      assertThrows(request, Error, "RETIRED");
+      assert(t.controller.signal.aborted && !session.current);
+      assertEquals(target.hidden, action === "show");
+      assertEquals(target.membership, previous);
+      t.assertDetached();
+    },
+  );
+}
+
+Deno.test("a hide comparison token captured during stop cannot strand a hidden tab", async () => {
+  const t = fixture();
+  t.complete();
+  const token = crypto.randomUUID();
+  const lookup = Object.assign(() => token, {
+    captureHide() {
+      t.controller.abort();
+      return () => true;
+    },
+  });
+  const session = await t.open(1, 10000, undefined, lookup);
+  const { cursor, tabs } = session.observe();
+  assertThrows(() => session.apply(cursor, [tabs[1].ref]), Error, "RETIRED");
+  assert(t.controller.signal.aborted && !session.current && !t.tabs[1].hidden);
+});
+
+Deno.test("stopping during a hide comparison cannot transfer the old membership", async () => {
+  let stop: (() => void) | undefined;
+  const lookup = Object.assign(() => "original", {
+    captureHide: () => (id: string | null) => {
+      const end = stop;
+      stop = undefined;
+      end?.();
+      return id === "original";
+    },
+  });
+  const t = await workspaceFixture(undefined, true, lookup);
+  t.complete();
+  const session = await t.admit();
+  const before = t.tabs[1].membership;
+  const initial = session.observe();
+  session.apply(initial.cursor, [initial.tabs[1].ref]);
+  const view = session.observe();
+  assert(t.tabs[1].hidden && view.tabs[1].hiddenByOwner);
+  stop = () => t.controller.abort();
+  assertThrows(
+    () =>
+      session.moveMember(view.cursor, 1, view.tabs[1].ref, crypto.randomUUID()),
+    Error,
+    "RETIRED",
+  );
+  assert(t.controller.signal.aborted && !session.current && !t.tabs[1].hidden);
+  assertEquals(t.tabs[1].membership, before);
+  t.assertDetached();
+});
+
 Deno.test("Workspaces current retires even when mode loss was not notified", async () => {
   const t = await workspaceFixture();
   t.complete();

@@ -264,6 +264,53 @@ const exercise = `
       raw(source)===sourceID && !source.hidden && source.getAttribute(memberKey)===previousMember,
       "registration cannot miss a parent abort or publish the cancelled Workspaces owner");
 
+    // Abort during the final native membership sample. A rejection after
+    // the fact is insufficient if a tab was hidden after Core already ran
+    // the retirement handler and emptied its ledger.
+    for (const action of ["hide","show","offer","move","assign"]) {
+      const lease = new a.AbortController();
+      const client = await admitWorkspaceTabs(a,lease.signal);
+      const index = tabs(a).indexOf(source);
+      const original = Object.getOwnPropertyDescriptor(source,"getAttribute");
+      const read = source.getAttribute;
+      const to = Services.uuid.generateUUID().toString().slice(1,-1);
+      const visibility = action==="hide" || action==="show";
+      try {
+        if (action==="assign") source.removeAttribute(memberKey);
+        else source.setAttribute(memberKey,nonce);
+        if (action==="show") a.gBrowser.hideTab(source);
+        const {cursor,tabs:rows} = client.observe();
+        const row = rows[index];
+        check(row.mutable && !row.selected && row.hidden===(action==="show") &&
+          row.membership===(action==="assign"?null:nonce),"current target before final "+action+" read");
+        let reads=0;
+        Object.defineProperty(source,"getAttribute",{configurable:true,value(name){
+          const value=read.call(this,name);
+          if(name===memberKey && ++reads===(visibility?3:2)) lease.abort();
+          return value;
+        }});
+        let error;
+        noTabNotification(()=>{
+          try {
+            if (action==="hide") client.apply(cursor,[row.ref]);
+            if (action==="show") client.apply(cursor,[],[row.ref]);
+            if (action==="offer") client.canMoveMember(cursor,index,row.ref);
+            if (action==="move") client.moveMember(cursor,index,row.ref,to);
+            if (action==="assign") client.assignMissingMember(cursor,index,row.ref,to);
+          } catch(e) { error=e.message; }
+        },"retirement during final "+action+" sample");
+        check(lease.signal.aborted && error==="RETIRED" && !client.current &&
+          source.hidden===row.hidden && read.call(source,memberKey)===row.membership && raw(source)===sourceID,
+          "aborted "+action+" cannot modify the tab or offer a stale move");
+      } finally {
+        if(original) Object.defineProperty(source,"getAttribute",original);
+        else delete source.getAttribute;
+        lease.abort();
+        if(source.hidden) a.gBrowser.showTab(source);
+        if(previousMember===null) source.removeAttribute(memberKey);
+        else source.setAttribute(memberKey,previousMember);
+      }
+    }
     const workspaces = await admitWorkspaceTabs(a,controller.signal);
     try {
       source.setAttribute(memberKey,nonce);
