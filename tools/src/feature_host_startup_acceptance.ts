@@ -42,6 +42,18 @@ export function startupTabMatches(
     tab.entries[0].url === previous && tab.entries[1].url === current;
 }
 
+export function findbarLayoutMatches(
+  above: boolean,
+  styles: number,
+  bar: { top: number; bottom: number },
+  content: { top: number; bottom: number },
+) {
+  return styles === Number(above) &&
+    [bar.top, bar.bottom, content.top, content.bottom].every(Number.isFinite) &&
+    bar.bottom > bar.top && content.bottom > content.top &&
+    (above ? bar.bottom <= content.top : bar.top >= content.bottom);
+}
+
 // A disabled host still watches the open windows for a later enable.
 // Only a full shutdown returns those observers to the process baseline.
 export function startupScopeMatches(
@@ -197,8 +209,9 @@ const exercise = String.raw`
     ["hub-panel-menu","menu-"],
   ];
   const regular = boot === "regular";
+  const rotating = boot === "live-update";
   const control = boot === "baseline";
-  const enabled = boot === "all" || regular ? specs : boot === "single" ? specs.slice(0,1) : [];
+  const enabled = boot === "all" || regular || rotating ? specs : boot === "single" ? specs.slice(0,1) : [];
   const status = id => core.snapshot().find(item=>item.id===id)?.status;
   const childList = () => ChromeUtils.getAllDOMProcesses().filter(p=>
     /^webIsolated=https:\/\/fh-(?:[a-z]+-)?[a-f0-9-]{36}\.invalid$/.test(p.remoteType));
@@ -264,7 +277,8 @@ const exercise = String.raw`
     }
     for (const [id,,name,value] of specs) {
       if (!name) continue;
-      const expected = children.has(id)?value:null;
+      const expected = !children.has(id)?null:
+        id==="findbar-placement" && children.get(id).version==="v2"?"browser-default":value;
       await until(()=>normal.every(w=>selection(w,name)===expected),phase+" "+id+" in both windows");
     }
     inspectSession(phase);
@@ -424,6 +438,81 @@ const exercise = String.raw`
     }
   }
   const shutdown = [];
+  const placements=[], rotations=[];
+  async function exerciseFindbar(){
+    const id="findbar-placement";
+    const host=await load("FeatureHost").M0FeatureHost.openFindbarPlacement();
+    const layoutMatches=${findbarLayoutMatches.toString()};
+    const bars=await Promise.all(normal.map(w=>w.gBrowser.getFindBar()));
+    const generations=new Set([children.get(id).proc.childID]);
+    async function layout(phase,above){
+      const owner=children.get(id);
+      const read=()=>({...host.runningScopeDiagnosticsForTests,...host.windowLifecycleDiagnosticsForTests,
+        windows:host.windowIdsForTests.length});
+      await until(()=>scopeMatches(read(),owner?"active":"disabled",normal.length,false),
+        phase+" Findbar ownership settled");
+      const row={phase,version:owner?.version??null,scope:read()};
+      if(owner){
+        const process=(await ChromeUtils.requestProcInfo()).children.find(p=>p.pid===owner.proc.osPid);
+        check(process && process.type==="webIsolated" && process.childID===owner.proc.childID &&
+          "webIsolated="+process.origin===owner.proc.remoteType && !process.windows.length && process.memory>0,
+          phase+" dedicated native Findbar child without tabs");
+        Object.assign(row,{pid:process.pid,childID:process.childID,bytes:process.memory});
+      }
+      rotations.push(row);
+      for (const [index,w] of normal.entries()) {
+        const gb=w.gBrowser, bar=bars[index];
+        const sample=()=>{
+          const {top,bottom}=bar.getBoundingClientRect();
+          const content=gb.selectedBrowser.getBoundingClientRect();
+          const styles=w.document.querySelectorAll("#floorp-searchbartop").length;
+          return {phase,index,styles,bar:{top,bottom},content:{top:content.top,bottom:content.bottom}};
+        };
+        const placed=s=>layoutMatches(above,s.styles,s.bar,s.content);
+        try {await until(()=>placed(sample()),phase+" Findbar layout "+index);}
+        catch (error){throw new Error(error+" "+JSON.stringify(sample()));}
+        const row=sample();
+        check(placed(row) && gb.getCachedFindBar()===bar && !bar.hidden && bar.isConnected &&
+          JSON.parse(prefs.getStringPref("floorp.design.configs")).uiCustomization.navbar.searchBarTop===true,
+          phase+" same open Findbar, placement and saved intent in window "+index);
+        placements.push(row);
+      }
+      inspectSession(phase);
+    }
+    for(const bar of bars)bar.open(bar.FIND_NORMAL);
+    try {
+      await layout("initial",true);
+      for(let step=0;step<4;step++){
+        const upgrade=step%2===0, version=upgrade?"v2":"v1", phase="live "+step+" "+version;
+        const old=children.get(id);
+        const oldPID=old.proc.osPid,oldChildID=old.proc.childID;
+        const revision=host.diagnostics.stateRevision;
+        const tx=nonce+"-"+step;
+        const change=upgrade?host.update(tx,revision,version):host.rollback(tx,revision);
+        const [result]=await Promise.all([change,wheelInput(phase,normal)]);
+        check(result.status==="succeeded" && host.diagnostics.stateRevision>revision &&
+          host.diagnostics.selectedVersion===version && host.evaluationCountForTests===step+2,
+          phase+" single change committed");
+        await until(async()=>!old.proc.canSend && !(await ChromeUtils.requestProcInfo()).children.some(p=>
+          p.pid===oldPID || p.childID===oldChildID),phase+" prior process exit");
+        let rejected=false;
+        try {await old.probe("Health");} catch {rejected=true;}
+        const candidates=childList().filter(p=>/^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/.test(p.remoteType));
+        const [proc]=candidates;
+        check(rejected && candidates.length===1 && proc.canSend && proc.osPid>0 && proc.osPid!==pid &&
+          proc.childID>0 && !generations.has(proc.childID),phase+" revoked actor and fresh child");
+        generations.add(proc.childID);
+        const actor=proc.getExistingActor(actorName);
+        children.set(id,{proc,actor,version,probe:actor.sendQuery.bind(actor)});
+        await peers(phase);
+        await layout(phase,!upgrade);
+      }
+      await stopHost(id);
+      await layout("disabled",false);
+    } finally {
+      for(const bar of bars)bar.close();
+    }
+  }
   async function stopHost(id) {
     const {proc,actor,probe} = children.get(id);
     const t = ChromeUtils.now();
@@ -472,8 +561,12 @@ const exercise = String.raw`
   }
   try {
     if (regular) await observeHosts();
+    if (rotating) await exerciseFindbar();
     if (regular || control) await changeWindows();
-    for (const [id] of enabled) await stopHost(id);
+    for (const [id] of enabled) {
+      if (rotating && id==="findbar-placement") continue;
+      await stopHost(id);
+    }
     if (regular) await releaseHosts();
   } finally {
     for (const restore of restoreQueries) restore();
@@ -491,7 +584,7 @@ const exercise = String.raw`
   }
   inspectSession("final",true);
   if (large) await restoreLazy("final", probes[2], true);
-  return {checks,samples,shutdown,tabsPerWindow,session,snapshots,ipc,wheel,runtime:Services.appinfo.version};
+  return {checks,samples,shutdown,tabsPerWindow,session,snapshots,ipc,wheel,placements,rotations,runtime:Services.appinfo.version};
 `;
 
 if (import.meta.main) {
@@ -543,6 +636,18 @@ if (import.meta.main) {
         copySessionFromFirst: true,
       },
       { boot: "all", prefs: { ...prefs, ...all }, copySessionFromFirst: true },
+      {
+        boot: "live-update",
+        prefs: {
+          ...prefs,
+          ...all,
+          "floorp.tabstrip.wheelguard": 3,
+          "floorp.design.configs": JSON.stringify({
+            uiCustomization: { navbar: { searchBarTop: true } },
+          }),
+        },
+        copySessionFromFirst: true,
+      },
       {
         boot: "regular",
         prefs: { ...prefs, ...all, "floorp.tabstrip.wheelguard": 3 },

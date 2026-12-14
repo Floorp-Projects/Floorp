@@ -2,10 +2,36 @@
 
 import { assert, assertEquals, assertThrows } from "@std/assert";
 import {
+  findbarLayoutMatches,
   startupPlan,
   startupScopeMatches,
   startupTabMatches,
 } from "./feature_host_startup_acceptance.ts";
+
+Deno.test("a live Findbar needs both its expected stylesheet and actual placement", () => {
+  const content = { top: 60, bottom: 720 };
+  const above = { top: 20, bottom: 60 };
+  const below = { top: 720, bottom: 760 };
+  for (const top of [true, false]) {
+    const style = Number(top);
+    const bar = top ? above : below;
+    assert(findbarLayoutMatches(top, style, bar, content));
+    assert(!findbarLayoutMatches(top, 2, bar, content));
+    assert(!findbarLayoutMatches(top, 1 - style, bar, content));
+    assert(!findbarLayoutMatches(top, style, top ? below : above, content));
+    for (
+      const wrong of [
+        { top: 0, bottom: 0 },
+        { top: 10, bottom: 9 },
+        { top: 32, bottom: 66 },
+        { top: 719, bottom: 744 },
+        { top: NaN, bottom: 10 },
+        { top: 720, bottom: Infinity },
+      ]
+    ) assert(!findbarLayoutMatches(top, style, wrong, content));
+    assert(!findbarLayoutMatches(top, style, bar, { top: 70, bottom: 70 }));
+  }
+});
 
 Deno.test("startup keeps both original tabs and probes distinct lazy tabs with holdouts", () => {
   assertEquals(startupPlan([]), { tabsPerWindow: 2, probes: [] });
