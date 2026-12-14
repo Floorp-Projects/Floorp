@@ -5054,7 +5054,11 @@ export class M0FeatureHost {
         lease(entry.closedByGecko ? entry.document : undefined);
       };
       scope.register(cleanup);
+      // A first subscriber can consume the rest of the opening budget.
+      // A completed activation is no longer governed by this deadline.
       const current = () =>
+        (this.#record.lastOutcome?.status !== "committed_pending_publish" ||
+          !this.#recoveryExpired()) &&
         !scope.revoked && this.#isCurrentGeneration(runtime, token) &&
         this.#publishedToken === token &&
         this.#windows.get(entry.id) === entry.window &&

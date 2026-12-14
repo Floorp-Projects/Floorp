@@ -788,16 +788,27 @@ async function testRecoveryPublicationDeadline(): Promise<void> {
     let now = 0;
     let elapsed = 0;
     let publications = 0;
+    let deliveries = 0;
+    const snapshots: (FindbarPlacement | null)[] = [];
     for (const win of windows) {
       unsubscribe.push(observeFindbarPlacement(win, (value) => {
         values.set(win, value);
         // Window order is immaterial. Expire inside the first real publication,
         // after both initial windows have attached to the dedicated child.
         if (value === null) return;
-        if (++publications === 1) now = elapsed;
+        if (++publications === 1) {
+          now = elapsed;
+          observeFindbarPlacement(
+            win,
+            (placement) => snapshots.push(placement),
+          )();
+        }
         for (const id of findbarChildren()) {
           if (!existing.has(id)) children.add(id);
         }
+      }));
+      unsubscribe.push(observeFindbarPlacement(win, (placement) => {
+        if (placement !== null) deliveries++;
       }));
     }
 
@@ -805,6 +816,8 @@ async function testRecoveryPublicationDeadline(): Promise<void> {
     for (elapsed of [20_000, 30_000]) {
       now = 0;
       publications = 0;
+      deliveries = 0;
+      snapshots.length = 0;
       existing = new Set(findbarChildren());
       children.clear();
       reopened = await createFeatureHostForTests(
@@ -826,6 +839,17 @@ async function testRecoveryPublicationDeadline(): Promise<void> {
         publications,
         expired ? 1 : 2,
         "no publication in another window after expiry",
+      );
+      assertEquals(
+        deliveries,
+        expired ? 0 : 2,
+        "no later listener in the same window after expiry",
+      );
+      assertEquals(snapshots.length, 1, "one nested subscription");
+      assertEquals(
+        snapshots[0],
+        expired ? null : "top",
+        "no expired placement in the nested snapshot",
       );
       assertEquals(host.evaluationCountForTests, 1, "no additional attempt");
       assertEquals(
