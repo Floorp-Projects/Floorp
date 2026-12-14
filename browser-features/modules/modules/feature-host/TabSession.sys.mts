@@ -69,18 +69,39 @@ export function installTabRestoreTracking() {
   const { isCandidateFeatureWindow } = ChromeUtils.importESModule(
     "resource://noraneko/modules/feature-host/WindowIdentity.sys.mjs",
   ) as typeof import("./WindowIdentity.sys.mts");
+  function reportUnavailable() {
+    try {
+      console.error("[FeatureHost] window restore tracking unavailable");
+    } catch {
+      // Diagnostics for one window cannot interrupt the remaining windows.
+    }
+  }
   const watch = (win: Window) => {
     try {
       if (isCandidateFeatureWindow(win)) trackTabRestore(win);
     } catch {
-      // Failure in one window must not prevent tracking its peers.
-      console.error("[FeatureHost] window restore tracking unavailable");
+      reportUnavailable();
     }
   };
   Services.obs.addObserver((subject) => {
     if (!subject) return;
     const win = subject as unknown as Window;
-    win.addEventListener("load", () => watch(win), { once: true });
+    let listening = true;
+    const loaded = () => {
+      if (listening) watch(win);
+    };
+    try {
+      if (win.closed) return;
+      win.addEventListener("load", loaded, { once: true });
+    } catch {
+      listening = false;
+      try {
+        win.removeEventListener("load", loaded);
+      } catch {
+        // A closing window may retain a partially registered listener.
+      }
+      reportUnavailable();
+    }
   }, "domwindowopened");
   Services.obs.addObserver((subject) => {
     if (subject) watch(subject as unknown as Window);

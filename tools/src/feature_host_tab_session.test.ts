@@ -2,14 +2,13 @@
 
 import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 
-const { openTabSession, trackTabRestore } = await import(
-  new URL(
-    "../../browser-features/modules/modules/feature-host/TabSession.sys.mts",
-    import.meta.url,
-  ).href
+const tabSession = new URL(
+  "../../browser-features/modules/modules/feature-host/TabSession.sys.mts",
+  import.meta.url,
 );
+const { openTabSession, trackTabRestore } = await import(tabSession.href);
 
-function fixture(tracking = true) {
+function fixture(tracking = true, openSession = openTabSession) {
   const ready = Promise.withResolvers<void>();
   const initialized = Promise.withResolvers<void>();
   const restored = Promise.withResolvers<void>();
@@ -74,7 +73,7 @@ function fixture(tracking = true) {
     initialVisibilityCandidates?: readonly string[],
     lookup?: (tab: typeof tabs[number]) => string | null,
   ) =>
-    openTabSession(win, {
+    openSession(win, {
       featureId: "workspaces",
       generation,
       epoch: crypto.randomUUID(),
@@ -124,6 +123,130 @@ Deno.test("untracked windows cannot reserve visibility or leave Workspaces obser
   session.close();
   t.win.dispatchEvent(new Event("unload"));
   t.assertDetached();
+});
+
+async function trackerStartup() {
+  // Run the shipped installer and admissions against the same document map.
+  const source = (await Deno.readTextFile(tabSession))
+    .replaceAll("import.meta.env.MODE", '"test"')
+    .replace(
+      /from "(\.\/[^"]+)"/g,
+      (_, path) => `from "${new URL(path, tabSession)}"`,
+    );
+  const module = await import(
+    "data:application/typescript," +
+      encodeURIComponent(
+        source +
+          "\nexport const ChromeUtils = {}, Services = {}, console = {};",
+      ) + "#" + crypto.randomUUID()
+  );
+  type Win = ReturnType<typeof fixture>["win"];
+  const observers = new Map<string, (win: Win) => void>();
+  const reports: unknown[][] = [];
+  const obs = {
+    addObserver(observer: (win: Win) => void, topic: string) {
+      observers.set(topic, observer);
+    },
+  };
+  module.ChromeUtils.importESModule = () => ({
+    isCandidateFeatureWindow: (win: Win) => !win.closed,
+  });
+  module.console.error = (...args: unknown[]) => {
+    reports.push(args);
+    throw new Error("diagnostic unavailable");
+  };
+  return {
+    obs,
+    reports,
+    window() {
+      const t = fixture(false, module.openTabSession);
+      t.complete();
+      return t;
+    },
+    install(...windows: Win[]) {
+      module.Services.obs = obs;
+      module.Services.wm = {
+        getEnumerator: () => ({
+          hasMoreElements: () => windows.length > 0,
+          getNext: () => windows.shift(),
+        }),
+      };
+      module.installTabRestoreTracking();
+    },
+    opened: (win: Win) => observers.get("domwindowopened")!(win),
+    delayed: (win: Win) =>
+      observers.get("browser-delayed-startup-finished")!(win),
+  };
+}
+
+Deno.test("a failed restore tracker and its diagnostic cannot interrupt window enumeration", async () => {
+  const core = await trackerStartup();
+  const first = core.window(), broken = core.window(), last = core.window();
+  broken.win.addEventListener = () => {
+    throw new Error("private detail");
+  };
+  core.install(first.win, broken.win, last.win);
+  core.delayed(broken.win);
+  await assertRejects(broken.open, Error, "NOT_READY");
+  assertEquals(core.reports, [[
+    "[FeatureHost] window restore tracking unavailable",
+  ]]);
+  const a = await first.open();
+  const b = await last.open();
+  assert(a.current && b.current);
+  a.close();
+  b.close();
+});
+
+for (const fault of ["closed", "partial"]) {
+  Deno.test(
+    "a failed load listener leaves later windows independent: " + fault,
+    async () => {
+      const core = await trackerStartup();
+      const broken = core.window(), next = core.window();
+      core.install();
+      const add = broken.win.addEventListener.bind(broken.win);
+      broken.win.addEventListener = (name, listener, options) => {
+        if (name === "load") {
+          if (fault === "closed") broken.win.closed = true;
+          else add(name, listener, options);
+          throw new Error("private detail");
+        }
+        add(name, listener, options);
+      };
+      broken.win.removeEventListener = () => {
+        throw new Error("removal failed");
+      };
+      core.opened(broken.win);
+      core.opened(next.win);
+      broken.win.dispatchEvent(new Event("load"));
+      next.win.dispatchEvent(new Event("load"));
+      next.win.dispatchEvent(new Event("SSWindowStateBusy"));
+      core.delayed(next.win);
+      await assertRejects(
+        broken.open,
+        Error,
+        fault === "closed" ? "UNAVAILABLE" : "NOT_READY",
+      );
+      assertEquals(core.reports, [[
+        "[FeatureHost] window restore tracking unavailable",
+      ]]);
+      await assertRejects(next.open, Error, "NOT_READY");
+      next.win.dispatchEvent(new Event("SSWindowStateReady"));
+      const session = await next.open();
+      assert(session.current);
+      session.close();
+    },
+  );
+}
+
+Deno.test("failure to register the Core restore observer remains visible", async () => {
+  const core = await trackerStartup();
+  core.obs.addObserver = () => {
+    throw new Error("observer service failed");
+  };
+  assertThrows(() => core.install(), Error, "observer service failed");
+  assertEquals(core.reports, []);
 });
 
 Deno.test("tracking reserves the document before registration but admits only after it", async () => {
