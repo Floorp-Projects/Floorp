@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: MPL-2.0
 
+const modules = import.meta.glob<{ overrides?: (() => unknown)[] }>(
+  "./modules/*/index.ts",
+);
+// Only the Vite catalog can define a common feature key. Never normalize
+// arbitrary preference strings into a different, enabled feature's path.
+const catalog = new Map(
+  Object.entries(modules).map(([path, load]) => [
+    path.replace("./modules/", "./"),
+    load,
+  ]),
+);
 
-const ovrride_modules = import.meta.glob("./modules/*/index.ts");
-const modules = {
-  override: {} as Record<string, () => Promise<unknown>>,
-};
-
-Object.entries(ovrride_modules).map((v) => {
-  modules.override[v[0].replace("./modules/", "").replace("/index.ts", "")] =
-    v[1] as () => Promise<unknown>;
-});
+function reportFailure() {
+  try {
+    console.error("[Overrides] Failed to apply a static override");
+  } catch {
+    // No exception or preference data belongs in diagnostics.
+  }
+}
 
 export class Overrides {
   private static instance: Overrides;
@@ -24,24 +33,42 @@ export class Overrides {
     this.loadOverrides();
   }
 
-  get loadedModules() {
-    return JSON.parse(
-      Services.prefs.getStringPref("noraneko.features.enabled", "{common: []}"),
-    ).common as string[];
+  get loadedModules(): string[] {
+    try {
+      const selected: { common?: unknown } | null = JSON.parse(
+        Services.prefs.getStringPref("noraneko.features.enabled", "{}"),
+      );
+      if (selected && Object.hasOwn(selected, "common")) {
+        const common = selected.common;
+        if (
+          Array.isArray(common) &&
+          common.every((key) => typeof key === "string")
+        ) {
+          return common;
+        }
+      }
+    } catch {
+      reportFailure();
+    }
+    return [];
   }
 
   private loadOverrides() {
-    for (const modulePath of this.loadedModules) {
-      const moduleName = modulePath.replace("./", "").replace("/index.ts", "");
-      if (modules.override[moduleName]) {
-        (async () => {
-          (
-            (await modules.override[moduleName]()) as {
-              overrides?: (typeof Function)[];
-            }
-          ).overrides?.forEach((override) => override());
-        })();
-      }
+    const target = document;
+    const current = () => !globalThis.closed && globalThis.document === target;
+    for (const key of new Set(this.loadedModules)) {
+      if (!current()) return;
+      const load = catalog.get(key);
+      if (!load) continue;
+      // Imports are independent. Don't hold a peer behind a pending import,
+      // or let a late callback patch a replacement browser document.
+      void (async () => {
+        const { overrides } = await load();
+        for (const apply of overrides ?? []) {
+          if (!current()) return;
+          await apply();
+        }
+      })().catch(reportFailure);
     }
   }
 }
