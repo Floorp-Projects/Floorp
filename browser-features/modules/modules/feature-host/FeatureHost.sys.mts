@@ -1670,38 +1670,46 @@ export class M0FeatureHost {
     }
     owners.set(root, host);
     signedOptions?.onEngineCreated?.(host);
-    let initialRead: Promise<unknown> | undefined;
+    let openingIO: Promise<unknown> | undefined;
     const openingPromise = (async () => {
       try {
         // The journal and initial package are part of opening, too. A
         // slow read or write must not grant another full recovery budget.
-        host.#recoveryDeadline = host.#now() + RECOVERY_BUDGET_MS;
-        if (testRoot && !reopenTestRoot && await IOUtils.exists(root)) {
-          throw new Error("test root must be newly created");
-        }
-        await IOUtils.makeDirectory(root, {
-          createAncestors: true,
-          ignoreExisting: true,
-          permissions: 0o700,
-        });
-        host.#installWindowObservers();
-        let storedRecord: unknown;
-        if (host.#recordStore instanceof FileM0RecordStore) {
-          // A late read is neither an empty profile nor permission to
-          // evaluate the selected package. Never race a journal write.
-          const remaining = host.#recoveryDeadline - host.#now();
+        const deadline = host.#now() + RECOVERY_BUDGET_MS;
+        host.#recoveryDeadline = deadline;
+        // Bound each file operation before the first journal mutation.
+        // Only this caller may continue to the next step. In particular
+        // a delayed mkdir cannot install observers after host shutdown.
+        const duringOpen = async <T,>(start: () => Promise<T>): Promise<T> => {
+          if (!(host.#recordStore instanceof FileM0RecordStore)) return start();
+          const remaining = deadline - host.#now();
           if (!(remaining > 0)) throw new Error("recovery-deadline");
-          initialRead = host.#recordStore.read();
-          storedRecord = await withM0Deadline(
-            initialRead,
-            remaining,
+          const operation = start();
+          openingIO = operation;
+          const result = await withM0Deadline(
+            operation,
+            Math.ceil(remaining),
             "recovery",
           );
-          initialRead = undefined;
+          openingIO = undefined;
           if (host.#recoveryExpired()) throw new Error("recovery-deadline");
-        } else {
-          storedRecord = await host.#recordStore.read();
+          return result;
+        };
+        if (
+          testRoot && !reopenTestRoot &&
+          await duringOpen(() => IOUtils.exists(root))
+        ) {
+          throw new Error("test root must be newly created");
         }
+        await duringOpen(() =>
+          IOUtils.makeDirectory(root, {
+            createAncestors: true,
+            ignoreExisting: true,
+            permissions: 0o700,
+          })
+        );
+        host.#installWindowObservers();
+        const storedRecord = await duringOpen(() => host.#recordStore.read());
         if (storedRecord !== null) {
           host.#record = validateRecord(
             storedRecord,
@@ -1778,9 +1786,9 @@ export class M0FeatureHost {
           openingDefinitions.delete(root);
         }
       };
-      // IOUtils cannot cancel a submitted read. Keep its failed opening
+      // IOUtils cannot cancel submitted I/O. Keep its failed opening
       // shared until it settles so repeated opens cannot pile up more I/O.
-      if (initialRead) void initialRead.then(forget, forget);
+      if (openingIO) void openingIO.then(forget, forget);
       else forget();
     }
   }
@@ -4922,7 +4930,10 @@ function createTestHostHandle(
     shutdown: () => host.shutdown(),
     shutdownForRestartForTests: async () => {
       const report = await host.shutdown();
-      if (report.errors.length === 0 && !report.timedOut) owners.delete(root);
+      if (
+        report.errors.length === 0 && !report.timedOut &&
+        owners.get(root) === host
+      ) owners.delete(root);
       return report;
     },
     committedPendingPublishRecordForTests: () =>
@@ -4945,7 +4956,7 @@ function createTestHostHandle(
         const report = await host.shutdown();
         if (
           createdRoot && report.errors.length === 0 && !report.timedOut &&
-          !owners.has(root)
+          !owners.has(root) && !openingHosts.has(root)
         ) {
           await IOUtils.remove(root, { recursive: true, ignoreAbsent: true });
         }

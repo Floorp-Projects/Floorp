@@ -3,6 +3,7 @@
 // UV-15/20. Linux test build, deno run -A tools/src/feature_host_storage_fault_acceptance.ts
 // Optional --stalled-disable: hold Findbar's first PREPARED write across Core's stop deadline.
 // Optional --stalled-read: hold only the first journal read on a Forward test root.
+// Optional --stalled-directory: delay root setup before any journal read.
 // Default: obstruct IOUtils' temporary file with a non-empty directory.
 // Optional --enospc: run unprivileged with /dev/fuse, mke2fs and fuse2fs
 // (e2fsprogs 1.47). Only two private 4 MiB journal images may be filled.
@@ -87,7 +88,9 @@ async function refusal(promise) {
   const g = win.gBrowser, ss = win.SessionStore;
   await ss.promiseInitialized;
   await ss.promiseAllWindowsRestored;
-  if (boot === "prepare" || boot === "stalled-disable" || boot === "stalled-read") {
+  const directoryFault = boot === "stalled-directory";
+  const openingFault = directoryFault || boot === "stalled-read";
+  if (boot === "prepare" || boot === "stalled-disable" || openingFault) {
     const a = g.selectedTab;
     const principal = Services.scriptSecurityManager.getSystemPrincipal();
     const uri = "about:robots#uv15-" + nonce;
@@ -101,14 +104,14 @@ async function refusal(promise) {
     const { TabStateFlusher } = ChromeUtils.importESModule(
       "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
     await TabStateFlusher.flushWindow(win);
-    if (boot === "stalled-disable" || boot === "stalled-read") {
+    if (boot === "stalled-disable" || openingFault) {
       await until(async () => {
         await TabStateFlusher.flushWindow(win);
         return [a,b].every((tab,i)=>{
           const saved = JSON.parse(ss.getTabState(tab));
           return saved.entries[(saved.index || saved.entries.length)-1]?.url === uri+(i ? "-b" : "-a");
         });
-      }, boot === "stalled-read" ? "synthetic histories committed before injecting read fault" : "synthetic histories committed before injecting write fault");
+      }, openingFault ? "synthetic histories committed before injecting opening fault" : "synthetic histories committed before injecting write fault");
     }
   }
   const tabs = ["a", "b"].map(tag => Array.from(g.tabs).find(t => ss.getCustomTabValue(t, nonce) === tag));
@@ -150,7 +153,7 @@ async function refusal(promise) {
         await until(() => values.at(-1) === "top" && visibility === "user-setting", "both policies registered");
         const state = host.diagnostics;
         check(count() === 2 && state.selectedVersion === "v1", "both enabled from original selection");
-        if (boot === "stalled-read") {
+        if (openingFault) {
           const { createFeatureHostForTests } = ChromeUtils.importESModule(hostURI);
           const { FORWARD_BUTTON_VISIBILITY_DEFINITION: definition, observeForwardButtonVisibility } =
             ChromeUtils.importESModule(base+"feature-host/ForwardButtonVisibility.sys.mjs");
@@ -166,13 +169,19 @@ async function refusal(promise) {
           const published = (...items) => JSON.stringify(notices) === JSON.stringify(items);
           const reopen = () => createFeatureHostForTests(definition,true,root,true);
           const read = Object.getOwnPropertyDescriptor(io,"read");
+          const mkdir = Object.getOwnPropertyDescriptor(io,"makeDirectory");
           const write = Object.getOwnPropertyDescriptor(io,"write");
           const entered = Promise.withResolvers(), gate = Promise.withResolvers();
-          let reads = 0, writes = 0, pending, expired, fresh;
-          // Hold exactly the first journal read on reopen. Do not delay any
-          // other read or any write. Observe every subsequent attempt.
+          let dirs = 0, reads = 0, writes = 0, pending, expired, fresh;
+          const expectedReads = directoryFault ? 0 : 1;
+          function setup(path) {
+            if (path !== root || ++dirs !== 1 || !directoryFault) return mkdir.value.apply(this,arguments);
+            pending = gate.promise.then(() => mkdir.value.apply(this,arguments));
+            entered.resolve();
+            return pending;
+          }
           function intercept(path) {
-            if (path !== file || ++reads !== 1) return read.value.apply(this,arguments);
+            if (path !== file || ++reads !== 1 || directoryFault) return read.value.apply(this,arguments);
             pending = gate.promise.then(() => read.value.apply(this,arguments));
             entered.resolve();
             return pending;
@@ -209,51 +218,60 @@ async function refusal(promise) {
               saved.desiredEnabled && saved.selectedHealth === "verified" && !saved.pending && !saved.attempt,
               "clean stop leaves a real enabled journal requiring recovery");
             Object.defineProperty(io,"read",{...read,value:intercept});
+            Object.defineProperty(io,"makeDirectory",{...mkdir,value:setup});
             Object.defineProperty(io,"write",{...write,value:monitor});
             const started = ChromeUtils.now();
             const deadline = new Promise((_,reject) => {
-              expired = win.setTimeout(() => reject(new Error("initial read test exceeded 60 s")),60000);
+              expired = win.setTimeout(() => reject(new Error("initial I/O test exceeded 60 s")),60000);
             });
             const bounded = promise => Promise.race([promise,deadline]);
             const first = refusal(reopen());
             await bounded(entered.promise);
             const concurrent = refusal(reopen());
-            independent("during initial read");
+            independent("during initial I/O");
             const results = await bounded(Promise.all([first,concurrent]));
             const elapsed = ChromeUtils.now()-started;
-            check(results.every(reason => reason === "recovery-deadline") && reads === 1 &&
+            check(results.every(reason => reason === "recovery-deadline") && dirs === 1 && reads === expectedReads &&
               Math.ceil(elapsed) >= 30000 && elapsed < 60000,
               "one 30 s recovery budget for both opens, observed "+Math.round(elapsed)+" ms");
             check(await bounded(refusal(reopen())) === "recovery-deadline" &&
-              reads === 1 && !writes && count() === 3 && published(null,"user-setting",null) &&
+              dirs === 1 && reads === expectedReads && !writes && count() === 3 && published(null,"user-setting",null) &&
               await io.readUTF8(file) === before,
-              "another open cannot start a second read while the expired read is pending");
+              "another open cannot start more I/O while the expired one is pending");
+            await bounded(seed.cleanup());
+            check(await io.readUTF8(file) === before,"an obsolete test handle cannot remove a root with I/O in progress");
             independent("after recovery deadline");
             gate.resolve();
             const bytes = await bounded(pending);
-            // Let the real read and its owner finalizers settle before the
+            // Let the real I/O and its owner finalizers settle before the
             // positive control. No retry loop or simulated recovery clock.
             await bounded(new Promise(resolve => Services.tm.dispatchToMainThread(resolve)));
-            check(new TextDecoder().decode(bytes) === before && await io.readUTF8(file) === before &&
-              reads === 1 && !writes && count() === 3 && published(null,"user-setting",null),
-              "late valid bytes cannot evaluate Forward, publish or write a recovery record");
+            check((directoryFault ? await io.exists(root) : new TextDecoder().decode(bytes) === before) &&
+              await io.readUTF8(file) === before && dirs === 1 && reads === expectedReads && !writes &&
+              count() === 3 && published(null,"user-setting",null),
+              "late completion cannot evaluate Forward, publish or write a recovery record");
             fresh = await bounded(reopen());
             const current = fresh.host.diagnostics;
             check(fresh.host !== seed.host && fresh.host.recoveryStatus === "active" &&
               current.desiredEnabled && current.selectedHealth === "verified" &&
               current.selectedDigest === saved.selectedDigest && !current.pending && !current.attempt &&
               current.lastOutcome.request.op === "startup_recovery" && current.lastOutcome.status === "succeeded" &&
-              reads === 2 && writes > 0 && current.stateRevision === saved.stateRevision+writes &&
+              dirs === 2 && reads === expectedReads+1 && writes > 0 && current.stateRevision === saved.stateRevision+writes &&
               await io.readUTF8(file) === JSON.stringify(current) && count() === 4 &&
               fresh.host.evaluationCountForTests === 1 && published(null,"user-setting",null,"user-setting"),
               "only a new open after settlement reads again and recovers v1 exactly once");
             independent("after fresh open");
+            await bounded(seed.shutdownForRestartForTests());
+            check((await bounded(reopen())).host === fresh.host && dirs === 2 && reads === expectedReads+1 &&
+              count() === 4 && published(null,"user-setting",null,"user-setting"),
+              "obsolete restart handle cannot displace the new owner");
             const closed = await bounded(fresh.shutdown());
             check(!closed.errors.length && !closed.timedOut && published(null,"user-setting",null,"user-setting",null),
               "fresh Forward host releases its publication");
           } finally {
             win.clearTimeout(expired);
             Object.defineProperty(io,"read",read);
+            Object.defineProperty(io,"makeDirectory",mkdir);
             Object.defineProperty(io,"write",write);
             gate.resolve();
             unsubscribe();
@@ -469,7 +487,8 @@ async function run() {
   assertProcessRecoveryPlatform(Deno.build.os);
   const stalled = Deno.args.length === 1 &&
     Deno.args[0] === "--stalled-disable";
-  const readFault = Deno.args.length === 1 && Deno.args[0] === "--stalled-read";
+  const readFault = Deno.args.length === 1 &&
+    ["--stalled-read", "--stalled-directory"].includes(Deno.args[0]);
   const mode = readFault
     ? "read"
     : stalled
@@ -537,7 +556,7 @@ user_pref("browser.tabs.warnOnClose",false);
     }
     for (
       const [index, boot] of (readFault
-        ? ["stalled-read"]
+        ? [Deno.args[0].slice(2)]
         : stalled
         ? ["stalled-disable", "disable-recovered", "disable-retained"]
         : [
