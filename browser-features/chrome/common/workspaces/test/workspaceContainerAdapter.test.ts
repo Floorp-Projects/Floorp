@@ -430,6 +430,161 @@ function testInterruptedRegistration() {
   }
 }
 
+async function testRetiredProviderRequests(
+  boundary: "before" | "read" | "write",
+) {
+  // Use an actual controller, native tab and SessionStore. Hold registration
+  // locally so neither this test nor a replay can reach a Sync account.
+  const { SessionStore: store } = ChromeUtils.importESModule(
+    "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
+  ) as { SessionStore: SyncSessionStore };
+  await store.promiseAllWindowsRestored;
+  const id = Services.uuid.generateUUID().toString().slice(
+    1,
+    -1,
+  ) as TWorkspaceID;
+  const tab = gBrowser.addTab("about:blank", {
+    inBackground: true,
+    userContextId: 0,
+    triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+  });
+  const keys = ["floorp-workspace-sync-id", "floorp-workspace-sync-owner"];
+  const values = () =>
+    keys.map((key) => store.getCustomTabValue(tab, key)).join("|");
+  const reset = () => {
+    for (const key of keys) store.setCustomTabValue(tab, key, "");
+  };
+  const calls: string[] = [];
+  const gate = Promise.withResolvers<void>();
+  let dispose: (() => void) | undefined;
+  let replay = false;
+  let committed = "";
+  function retire() {
+    const stop = dispose;
+    dispose = undefined;
+    stop?.();
+  }
+  try {
+    tab.setAttribute(WORKSPACE_TAB_ATTRIBUTION_ID, id);
+    reset();
+    const provider = createRoot((stop) => {
+      dispose = stop;
+      const controller = new WorkspacesSyncController({
+        getRawWorkspace() {
+          calls.push("workspace");
+          return null;
+        },
+      } as unknown as WorkspacesService);
+      Object.assign(controller, {
+        api: {
+          ready: () => gate.promise,
+          register() {
+            calls.push("register");
+            return Promise.resolve(() => {});
+          },
+          deleteWorkspace() {
+            calls.push("delete");
+            return Promise.resolve();
+          },
+        },
+        sessionStore: {
+          getCustomTabValue(target: XULElement, key: string) {
+            const result = store.getCustomTabValue(target, key);
+            if (
+              replay && boundary === "read" && target === tab && key === keys[1]
+            ) retire();
+            return result;
+          },
+          setCustomTabValue(target: XULElement, key: string, value: string) {
+            calls.push(key);
+            store.setCustomTabValue(target, key, value);
+            if (
+              replay && boundary === "write" && target === tab &&
+              key === keys[0]
+            ) {
+              committed = value;
+              retire();
+            }
+          },
+        },
+      });
+      return controller;
+    });
+    const assigned = provider.tabIds(id);
+    assert(
+      assigned.length === 1 && !!assigned[0] &&
+        values() === assigned[0] + "|" + id,
+      "current provider can assign the identity",
+    );
+    reset();
+    calls.length = 0;
+    replay = true;
+    if (boundary === "before") retire();
+    let rejected: unknown;
+    try {
+      provider.tabIds(id);
+    } catch (error) {
+      rejected = error;
+    }
+    assert(!dispose, "provider was retired at the requested boundary");
+    if (boundary === "write") {
+      assert(
+        !!committed && values() === committed + "|",
+        "a completed ID write survives without a late ownership write",
+      );
+      assertEquals(calls.join(), keys[0], "only the in-progress write ran");
+      calls.length = 0;
+    } else {
+      assert(
+        values() === "|",
+        "a retired provider cannot stamp the native tab",
+      );
+    }
+    assert(rejected instanceof Error, "retired identity request must throw");
+    assertEquals(
+      (rejected as Error).message,
+      "Workspace window is shutting down",
+      "identity refusal",
+    );
+    for (
+      const query of [
+        () => provider.capture(id, new Set()),
+        () => provider.containerTabIds([0]),
+      ]
+    ) {
+      assertEquals(
+        assertThrows(query, "retired provider read")?.message,
+        "Workspace window is shutting down",
+        "do not confuse refusal with an empty observation",
+      );
+    }
+    const deletion = await provider.deleteWorkspace(id).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    assert(
+      deletion instanceof Error &&
+        deletion.message === "Workspace window is shutting down",
+      "retired provider cannot forward deletion",
+    );
+    assertEquals(
+      calls.length,
+      0,
+      "no external requests or durable writes from the retired provider",
+    );
+    assert(
+      gBrowser.tabs.includes(tab) &&
+        tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) === id,
+      "tab and membership survive",
+    );
+  } finally {
+    retire();
+    gate.resolve();
+    reset();
+    gBrowser.removeTab(tab, { animate: false });
+  }
+}
+
 async function testRetiredReopenRecovery() {
   // Use actual browser tabs and the real controller lifetime. Hold only the
   // local provider's readiness. Do not connect a Sync account or send data.
@@ -724,6 +879,7 @@ async function testExplicitPendingTabMoveClosesOriginalIdentity(): Promise<
   const controller = Object.assign(
     Object.create(WorkspacesSyncController.prototype),
     {
+      window,
       active: false,
       privateWindow: false,
       stopped: false,
@@ -781,6 +937,10 @@ async function testExplicitPendingTabMoveClosesOriginalIdentity(): Promise<
 
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceContainerAdapter.test.ts", [
+    ...(["before", "read", "write"] as const).map((boundary) => ({
+      name: "refuse stale Sync operations at identity boundary " + boundary,
+      fn: () => testRetiredProviderRequests(boundary),
+    })),
     {
       name: "native TabClose cannot authorize deletion after a workspace move",
       fn: testMoveDuringIncomingClose,

@@ -59,7 +59,7 @@ export function create({load, events, privateWindow, console = globalThis.consol
   ${sources.join("\n")}
   const api = FloorpWorkspacesSync;
   const controller = Object.assign(
-    Object.create(WorkspacesSyncController.prototype), {api, privateWindow},
+    Object.create(WorkspacesSyncController.prototype), {api, privateWindow, window:{closed:false}},
   );
   return {controller, api, state: state(), mutate, get tail() { return mutationTail; },
     engine: () => new FloorpWorkspacesEngine()};

@@ -733,6 +733,11 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
   }
 
   async deleteWorkspace(id: TWorkspaceID, signal?: AbortSignal): Promise<void> {
+    // This explicit workspace command also serves legacy callers that
+    // never register a tab provider. Only a live controller may forward it.
+    if (this.stopped || this.window.closed) {
+      throw new Error("Workspace window is shutting down");
+    }
     await this.api.deleteWorkspace(id, signal);
   }
 
@@ -929,11 +934,14 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     ref: WorkspaceContainerRef,
     instanceId?: string,
   ): void {
+    const serialized = JSON.stringify(ref);
+    this.requireLiveProvider();
     this.sessionStore.setCustomTabValue(
       tab,
       TAB_CONTAINER_REF_KEY,
-      JSON.stringify(ref),
+      serialized,
     );
+    this.requireLiveProvider();
     this.sessionStore.setCustomTabValue(
       tab,
       TAB_CONTAINER_INSTANCE_KEY,
@@ -1096,7 +1104,18 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     }
   }
 
+  // Sync may retain a copied provider list across an await or a native
+  // callback. Unregistering blocks future lists, not requests on that copy.
+  // Registration itself can capture before active is set. A retired provider
+  // must reject the read rather than describe an empty workspace.
+  private requireLiveProvider(): void {
+    if (this.stopped || this.privateWindow || this.window.closed) {
+      throw new Error("Workspace window is shutting down");
+    }
+  }
+
   private tabId(tab: XULElement, seenIds?: Set<string>): string {
+    this.requireLiveProvider();
     const previous = this.sessionStore.getCustomTabValue(tab, TAB_ID_KEY);
     const owner = tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) ?? "";
     const previousOwner = this.sessionStore.getCustomTabValue(
@@ -1109,24 +1128,33 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         (!this.api.isRetired(previous) &&
           (!previousOwner || previousOwner === owner)))
     ) {
+      this.requireLiveProvider();
       if (seenIds) {
         this.sessionStore.setCustomTabValue(tab, TAB_OWNER_KEY, owner);
+        this.requireLiveProvider();
       }
       seenIds?.add(previous);
       return previous;
     }
     const id = Services.uuid.generateUUID().toString().replace(/[{}]/g, "");
+    this.requireLiveProvider();
     this.sessionStore.setCustomTabValue(tab, TAB_ID_KEY, id);
+    this.requireLiveProvider();
     this.sessionStore.setCustomTabValue(tab, TAB_OWNER_KEY, owner);
+    this.requireLiveProvider();
     seenIds?.add(id);
     return id;
   }
 
   tabIds(id: string): string[] {
-    return this.tabs(id).map((tab) => this.tabId(tab));
+    this.requireLiveProvider();
+    const ids = this.tabs(id).map((tab) => this.tabId(tab));
+    this.requireLiveProvider();
+    return ids;
   }
 
   containerTabIds(userContextIds: readonly number[]): Record<string, string[]> {
+    this.requireLiveProvider();
     const requested = new Set(userContextIds);
     const grouped: Record<string, string[]> = {};
     for (const tab of gBrowser.tabs) {
@@ -1139,6 +1167,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
       if (!isWorkspaceSyncId(id) || !isWorkspaceSyncId(owner)) continue;
       (grouped[owner] ??= []).push(id);
     }
+    this.requireLiveProvider();
     return grouped;
   }
 
@@ -1171,8 +1200,10 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
   }
 
   capture(id: string, seenIds: Set<string>): WorkspaceSyncSnapshot | null {
+    this.requireLiveProvider();
     assertWorkspaceDataReady();
     const workspace = this.ctx.getRawWorkspace(id as TWorkspaceID);
+    this.requireLiveProvider();
     if (!workspace) return null;
     const containersEnabled = this.api.isContainerSyncEnabled?.() ?? false;
     const bindings = containersEnabled ? getWorkspaceContainerBindings() : null;
@@ -1224,6 +1255,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         continue;
       }
       if (browser.currentURI?.spec === url) {
+        this.requireLiveProvider();
         this.sessionStore.setCustomTabValue(tab, TAB_PENDING_URL_KEY, "");
       }
       const container = bindings?.captureReference(
@@ -1271,6 +1303,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
           desiredDefault,
         ).ref;
     }
+    this.requireLiveProvider();
     return {
       ...(containersEnabled
         ? { version: 2, defaultContainer, protectedTabIds }
@@ -1294,9 +1327,9 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     const requireCurrent = () => {
       if (signal?.aborted) throw new Error("Workspace Sync account changed");
       if (
-        this.stopped || this.window.closed ||
         this.window.document !== browserWindow || gBrowser !== owner
       ) throw new Error("Workspace window is shutting down");
+      this.requireLiveProvider();
       assertWorkspaceDataReady();
     };
     // TabClose and other native operations can run observers synchronously.
