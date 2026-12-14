@@ -4,6 +4,53 @@ import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 import { smokeLimits } from "./feature_host_manual_input.ts";
 import * as qa from "./feature_host_process_limit_acceptance.ts";
 
+Deno.test("UV-18 concurrent registrations distinguish UTF-8, per-owner and global limits", () => {
+  const message = JSON.stringify({
+    type: "findbar-placement.register",
+    placement: "top",
+  });
+  const encoder = new TextEncoder();
+  function run(byteLimit: number, countLimit: number, receipt = '{"ok":true}') {
+    let calls = 0;
+    const result = qa.burstFindbarRegistration(message, (text) => {
+      if (++calls > countLimit) throw new Error("broker request limit");
+      if (encoder.encode(text).length > byteLimit) {
+        throw new Error("broker request too large");
+      }
+      if (text === message) {
+        assertEquals(calls, 128);
+        return receipt;
+      }
+      JSON.parse(text);
+      throw new Error("unsupported broker request");
+    });
+    assertEquals(calls, 129);
+    assertEquals(result.sample.syntheticCharged, 127);
+    assertEquals(result.sample.syntheticBytes, [8192, 8193]);
+    assertEquals(result.sample.registrationBytes, 55);
+  }
+  run(8192, 128);
+  for (
+    const [bytes, count] of [[8191, 128], [8193, 128], [8192, 127], [8192, 129]]
+  ) {
+    assertThrows(() => run(bytes, count));
+  }
+  assertThrows(() => run(8192, 128, "{}"), Error, "registration not accepted");
+  assertThrows(
+    () => qa.burstFindbarRegistration("{}", () => ""),
+    Error,
+    "unexpected registration",
+  );
+  assertThrows(
+    () =>
+      qa.burstFindbarRegistration(message, () => {
+        throw new Error("Core broker request limit");
+      }),
+    Error,
+    "expected unsupported broker request",
+  );
+});
+
 Deno.test("UV-18/25 Health load is opt-in and bounded before launch", () => {
   assertEquals(qa.ipcRounds([]), 0);
   assertEquals(qa.ipcRounds(["--ipc-rounds=1"]), 1);

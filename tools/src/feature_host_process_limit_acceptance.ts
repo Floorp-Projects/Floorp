@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // FH-R09 / UV-18, UV-25. Linux test assembly, one fresh normal profile, no Vite.
-// deno run -A tools/src/feature_host_process_limit_acceptance.ts [--ipc-rounds=128]
+// deno run -A tools/src/feature_host_process_limit_acceptance.ts [--ipc-rounds=128] [--concurrent-registrations]
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
 import { settleWithin } from "./async_utils.ts";
@@ -215,15 +215,68 @@ export function dispatchFindbarReply(
   return submit(message);
 }
 
+// The child can supply one fixed registration. The QA calls below go to
+// the same generation's Core broker, never through the actor. A well-formed
+// but unsupported request proves that exactly 8 KiB reached dispatch.
+export function burstFindbarRegistration(
+  message: string,
+  send: (message: string) => string,
+  encoder = new TextEncoder(),
+) {
+  if (
+    message !== JSON.stringify({
+      type: "findbar-placement.register",
+      placement: "top",
+    })
+  ) throw new Error("unexpected registration");
+  const json = JSON.stringify({ type: "qa", text: "あ".repeat(2700) });
+  const boundary = json + " ".repeat(8192 - encoder.encode(json).length);
+  const refused = (request: string, expected: string) => {
+    let reason;
+    try {
+      send(request);
+    } catch (error) {
+      reason = (error as Error)?.message;
+    }
+    if (reason !== expected) throw new Error("expected " + expected);
+    return reason;
+  };
+  const exact = refused(boundary, "unsupported broker request");
+  const over = refused(boundary + " ", "broker request too large");
+  for (let i = 0; i < 125; i++) refused("{}", "unsupported broker request");
+  const reply = send(message);
+  if (reply !== '{"ok":true}') throw new Error("registration not accepted");
+  const limit = refused("{}", "broker request limit");
+  return {
+    reply,
+    sample: {
+      exact,
+      over,
+      limit,
+      syntheticCharged: 127,
+      registrationBytes: encoder.encode(message).length,
+      syntheticBytes: [
+        encoder.encode(boundary).length,
+        encoder.encode(boundary + " ").length,
+      ],
+    },
+  };
+}
+
 const exercise = String.raw`
-const {pid, profile, nonce, buildID2, rounds} = arguments[0];
+const {pid, profile, nonce, buildID2, rounds, concurrent} = arguments[0];
 const dispatchFindbarReply = ${dispatchFindbarReply.toString()};
+const burstFindbarRegistration = ${burstFindbarRegistration.toString()};
 const measureHealth = ${measureHealth.toString()};
 const withAttachmentPressure = ${withAttachmentPressure.toString()};
 const limits = ${JSON.stringify(smokeLimits)};
 const finish = arguments[arguments.length - 1];
 const checks = [], children = [], samples = [], failures = [], pressure = [];
 const limit = 12; // Trial limit for this adapter, not a release budget.
+const burst = concurrent ? {
+  source:"One real Start registration per child. Synthetic broker calls injected in the parent.",
+  children:[], deliveries:0, peerCalls:0, values:[]
+} : undefined;
 const ipc = rounds ? {
   source:"Parent-initiated NRWindowPolicyProcess.Health liveness queries",
   rounds,deadlineMs:limits.healthMs,samples:[]
@@ -711,12 +764,130 @@ async function until(test, label) {
     check(m0PayloadEvaluationsForTests()===3 && recoveryAvailable() && !failures.length &&
       new Set(samples.map(sample=>sample.childID)).size===3,"three independent registration trials and Core recovery");
   }
+  async function concurrentRegistrations(actorProto) {
+    const {createFeatureHostForTests}=load("FeatureHost");
+    const {observeFindbarPlacement}=load("FindbarPlacement");
+    const prior=m0PayloadEvaluationsForTests();
+    check(prior===(ipc?3:0) && !processes().length && !activeM0DeadlineTimersForTests(),
+      "no previous child or lifecycle deadline before concurrent starts");
+    // Existing tests may have charged the same rolling Core window.
+    const last=ipc?now():previousBurstEnd;
+    await until(()=>now()-last>=1000,"previous broker charges expired");
+    const gate=Promise.withResolvers();
+    const byContext=new Map(), sessions=[];
+    const encoder=new win.TextEncoder();
+    const descriptor=Object.getOwnPropertyDescriptor(actorProto,"sendQuery");
+    const sendQuery=actorProto.sendQuery;
+    const proto=WindowPolicyProcess.prototype, activate=proto.activate;
+    const unsubscribe=observeFindbarPlacement(win,value=>burst.values.push(value));
+    const peer=new M0ModuleHost(nonce,++generation,"peer","",()=>{
+      burst.peerCalls++;
+      return "{}";
+    },now);
+    let probe, started, completed=false;
+    function observeStart(op,...args) {
+      const result=sendQuery.call(this,op,...args);
+      if(op!=="Start" || this.name!=="NRWindowPolicyProcess" ||
+        !/^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/.test(this.manager?.remoteType)) return result;
+      const context=args[0].context;
+      return result.then(async reply=>{
+        const proc=this.manager;
+        check(proc.canSend && proc.osPid===reply.pid && reply.pid!==pid &&
+          proc.childID>0 && reply.remoteType===proc.remoteType && reply.digest===find.fixtures.v1.digest &&
+          reply.health==="v1" && !byContext.has(context) && byContext.size<limit &&
+          !burst.children.some(c=>c.pid===reply.pid || c.childID===proc.childID),
+          "unique real Start reply "+byContext.size);
+        const child={pid:reply.pid,childID:proc.childID,
+          replyCloneBytes:new win.StructuredCloneHolder("FeatureHost QA",null,reply).dataSize};
+        burst.children.push(child);
+        byContext.set(context,child);
+        // Pause only delivery in the parent. Original lifecycle deadlines
+        // still apply to every generation, including the first to reply.
+        if (byContext.size===limit) {
+          check(!burst.deliveries,"all twelve replies outstanding before broker dispatch");
+          gate.resolve();
+        }
+        await gate.promise;
+        return reply;
+      });
+    }
+    try {
+      await peer.start([],{
+        activate(_,send){probe=()=>send("{}");},
+        attachWindow(){throw new Error("unexpected peer window");},
+        health(){return "peer";},deactivate(){},
+      });
+      Object.defineProperty(actorProto,"sendQuery",{configurable:true,writable:true,value:observeStart});
+      proto.activate=function(context,send) {
+        return activate.call(this,context,json=>{
+          const child=byContext.get(context);
+          if(!child || child.sample || byContext.size!==limit) throw new Error("unmatched registration");
+          started??=now();
+          const {reply,sample}=burstFindbarRegistration(json,send,encoder);
+          child.sample=sample;
+          if(++burst.deliveries===limit) {
+            try { probe(); } catch(error) { burst.peerRefusal=error.message; }
+            check(burst.peerRefusal==="Core broker request limit" && !burst.peerCalls,
+              "fresh peer refused after twelve real and 1524 synthetic charges");
+            exerciseCore();
+            burst.burstMs=now()-started;
+            check(burst.burstMs<1000,"Core usable inside the same rolling window");
+          }
+          return reply;
+        });
+      };
+      const results=await Promise.allSettled(Array.from({length:limit},async (_,i)=>{
+        // One host publishes. The others share the rate limit but cannot
+        // compete for the same presentation in the normal window.
+        sessions[i]=await createFeatureHostForTests(find,true,undefined,false,
+          i?{excludeWindowsForTests:true}:{onlyWindowsForTests:[win]});
+      }));
+      for(const result of results) if(result.status==="rejected") throw result.reason;
+      check(burst.deliveries===limit && m0PayloadEvaluationsForTests()===prior+limit &&
+        JSON.stringify(burst.values)==='[null,"top"]' &&
+        sessions.every(({host},i)=>host.recoveryStatus==="active" && host.evaluationCountForTests===1 &&
+          host.runningScopeDiagnosticsForTests.resources===Number(i===0) &&
+          host.runningScopeDiagnosticsForTests.childScopes===Number(i===0)),
+        "twelve independent activations and a single visible policy");
+      const live=processes(), info=await rows();
+      check(live.length===limit && info.length===limit,"twelve dedicated processes remain");
+      for(const child of burst.children) {
+        const proc=live.find(p=>p.childID===child.childID);
+        const row=info.find(p=>p.pid===child.pid);
+        check(proc?.canSend && proc.osPid===child.pid && row?.childID===child.childID &&
+          "webIsolated="+row.origin===proc.remoteType && !row.windows.length &&
+          await proc.getExistingActor("NRWindowPolicyProcess").sendQuery("Health")==="v1",
+          "headless child healthy after registration burst "+child.childID);
+      }
+      const stopping=now();
+      const outcomes=await Promise.all(sessions.map(({host},i)=>
+        host.disable("uv18-burst-"+i,host.diagnostics.stateRevision)));
+      burst.disableMs=now()-stopping;
+      check(outcomes.every(r=>r.status==="succeeded") &&
+        sessions.every(({host})=>host.recoveryStatus==="disabled" &&
+          !host.runningScopeDiagnosticsForTests.resources && !host.runningScopeDiagnosticsForTests.childScopes) &&
+        JSON.stringify(burst.values)==='[null,"top",null]',"all twelve hosts disabled without duplicate UI");
+      await until(async()=>!processes().length && !(await rows()).length,"concurrent child exits");
+      completed=true;
+    } finally {
+      gate.resolve();
+      proto.activate=activate;
+      if(descriptor) Object.defineProperty(actorProto,"sendQuery",descriptor);
+      else delete actorProto.sendQuery;
+      unsubscribe();
+      const reports=await Promise.all([peer.stop("peer cleanup"),...sessions.filter(Boolean).map(s=>s.cleanup())]);
+      if(completed) check(reports.every(r=>!r.errors.length && !r.timedOut && !r.pendingTasks && !r.pendingResources) &&
+        !activeM0DeadlineTimersForTests() && recoveryAvailable(),"concurrent starts return to Core baseline");
+    }
+  }
   Services.obs.addObserver(observe,"ipc:content-created");
   Services.obs.addObserver(observe,"process-type-set");
   try {
     await inspect("baseline",0);
     for (let i=0;i<limit;i++) await start(find);
     await inspect("full",limit);
+    const actorProto=concurrent?
+      Object.getPrototypeOf(active.keys().next().value.getExistingActor("NRWindowPolicyProcess")):null;
     if (ipc) await compareHealth();
     await refuse(back,"thirteenth across policies");
     const drainFirst = ()=>underPressure("initial",true,async()=>{
@@ -795,17 +966,19 @@ async function until(test, label) {
       await checkLiveScopes();
       await checkRegistrationPressure();
     }
+    if (concurrent) await concurrentRegistrations(actorProto);
   } finally {
     Services.obs.removeObserver(observe,"ipc:content-created");
     Services.obs.removeObserver(observe,"process-type-set");
     await Promise.allSettled(Array.from(owned,adapter=>adapter.deactivate()));
   }
-})().then(()=>finish({nonce,checks,children,samples,failures,pressure,...(ipc && {ipc})}),
-          error=>finish({nonce,checks,children,samples,failures,pressure,...(ipc && {ipc}),error:String(error)}));
+})().then(()=>finish({nonce,checks,children,samples,failures,pressure,...(ipc && {ipc}),...(burst && {burst})}),
+          error=>finish({nonce,checks,children,samples,failures,pressure,...(ipc && {ipc}),...(burst && {burst}),error:String(error)}));
 `;
 
 async function run() {
-  const rounds = ipcRounds(Deno.args);
+  const concurrent = Deno.args.at(-1) === "--concurrent-registrations";
+  const rounds = ipcRounds(concurrent ? Deno.args.slice(0, -1) : Deno.args);
   assertProcessRecoveryPlatform(Deno.build.os);
   const nonce = crypto.randomUUID();
   const dir = join(PROJECT_ROOT, "_dist", "feature-process-limit-" + nonce);
@@ -828,7 +1001,11 @@ async function run() {
     prefs.join("\n") + `
 user_pref("dom.ipc.processPrelaunch.enabled",false);
 user_pref("browser.tabs.warnOnClose",false);
-${rounds ? 'user_pref("nora.dev.findbar_placement_process",true);' : ""}
+${
+      rounds || concurrent
+        ? 'user_pref("nora.dev.findbar_placement_process",true);'
+        : ""
+    }
 `,
   );
   const trace = await buildTrace(nonce, port, server);
@@ -850,7 +1027,10 @@ ${rounds ? 'user_pref("nora.dev.findbar_placement_process",true);' : ""}
       await launch.client.send("WebDriver:SetTimeouts", { script: 70000 });
       const { value } = await launch.client.sendWithTimeout(
         "WebDriver:ExecuteAsyncScript",
-        { script: exercise, args: [{ pid, profile, nonce, buildID2, rounds }] },
+        {
+          script: exercise,
+          args: [{ pid, profile, nonce, buildID2, rounds, concurrent }],
+        },
         75000,
       );
       trace.scenarios.push({
@@ -943,6 +1123,42 @@ ${rounds ? 'user_pref("nora.dev.findbar_placement_process",true);' : ""}
         assertEquals(value.ipc.stops[1].pids, pids.slice(1));
       } else {
         assertEquals(value.ipc, undefined);
+      }
+      if (concurrent) {
+        const trial = value.burst;
+        assertEquals(trial.deliveries, 12);
+        assertEquals(trial.children.length, 12);
+        assertEquals(trial.peerRefusal, "Core broker request limit");
+        assertEquals(trial.peerCalls, 0);
+        assertEquals(trial.values, [null, "top", null]);
+        assert(trial.burstMs >= 0 && trial.burstMs < 1000);
+        assert(Number.isFinite(trial.disableMs) && trial.disableMs >= 0);
+        const pids = new Set<number>(), ids = new Set<number>();
+        const size = new TextEncoder().encode(JSON.stringify({
+          type: "findbar-placement.register",
+          placement: "top",
+        })).length;
+        for (const child of trial.children) {
+          assert(child.pid > 0 && child.pid !== pid && child.childID > 0);
+          pids.add(child.pid);
+          ids.add(child.childID);
+          assert(
+            Number.isSafeInteger(child.replyCloneBytes) &&
+              child.replyCloneBytes >= size,
+          );
+          assertEquals(child.sample, {
+            exact: "unsupported broker request",
+            over: "broker request too large",
+            limit: "broker request limit",
+            syntheticCharged: 127,
+            registrationBytes: size,
+            syntheticBytes: [8192, 8193],
+          });
+        }
+        assertEquals(pids.size, 12);
+        assertEquals(ids.size, 12);
+      } else {
+        assertEquals(value.burst, undefined);
       }
       assertEquals(value.pressure.length, 2);
       for (const [index, sample] of value.pressure.entries()) {
