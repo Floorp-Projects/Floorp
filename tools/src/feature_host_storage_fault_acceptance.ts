@@ -8,6 +8,8 @@
 // Optional --stalled-cache: delay the first lookup of the pinned Forward v1 package.
 // Optional --stalled-load: delay reading the selected Forward package after PREPARED.
 // Optional --stalled-prepare: hold the initial Forward startup reservation before replacement.
+// Optional --stalled-commit / --stalled-receipt: hold the Forward journal
+// replacement immediately before publication or after publication, respectively.
 // Default: obstruct IOUtils' temporary file with a non-empty directory.
 // Optional --enospc: run unprivileged with /dev/fuse, mke2fs and fuse2fs
 // (e2fsprogs 1.47). Only two private 4 MiB journal images may be filled.
@@ -97,7 +99,10 @@ async function refusal(promise) {
   const loadFault = boot === "stalled-load";
   const prepareFault = boot === "stalled-prepare";
   const reservationFault = prepareFault || loadFault;
-  const openingFault = reservationFault || cacheFault || directoryFault || boot === "stalled-read";
+  const commitFault = boot === "stalled-commit", receiptFault = boot === "stalled-receipt";
+  const finalFault = commitFault || receiptFault;
+  const writeFault = prepareFault || finalFault;
+  const openingFault = finalFault || reservationFault || cacheFault || directoryFault || boot === "stalled-read";
   if (boot === "prepare" || boot === "stalled-disable" || openingFault) {
     const a = g.selectedTab;
     const principal = Services.scriptSecurityManager.getSystemPrincipal();
@@ -178,7 +183,7 @@ async function refusal(promise) {
           const reopen = () => createFeatureHostForTests(definition,true,root,true);
           // Avoid the QA handle's own existence check when counting duplicate
           // admissions against the in-flight write.
-          const duplicate = () => prepareFault
+          const duplicate = () => writeFault
             ? M0FeatureHost.openForTests(root,true,true,undefined,undefined,definition) : reopen();
           const read = Object.getOwnPropertyDescriptor(io,"read");
           const mkdir = Object.getOwnPropertyDescriptor(io,"makeDirectory");
@@ -191,7 +196,7 @@ async function refusal(promise) {
           const exists = Object.getOwnPropertyDescriptor(io,"exists");
           const writeUTF8 = Object.getOwnPropertyDescriptor(io,"writeUTF8");
           let probes = 0, cacheWrites = 0, loads = 0;
-          let submitted, extraLookups = 0;
+          let submitted, resumed, extraLookups = 0;
           const stat = Object.getOwnPropertyDescriptor(io,"stat");
           function metadata(path) {
             if (submitted && path === file) extraLookups++;
@@ -217,18 +222,27 @@ async function refusal(promise) {
             return pending;
           }
           function intercept(path) {
-            const hold = path === file ? ++reads === 1 && expectedReads && !reservationFault
-              : reservationFault && path === cache && ++loads === 1 && loadFault;
+            const hold = path === file ? ++reads === 1 && expectedReads && !reservationFault && !finalFault
+              : (reservationFault || finalFault) && path === cache && ++loads === 1 && loadFault;
             if (!hold) return read.value.apply(this,arguments);
             pending = gate.promise.then(() => read.value.apply(this,arguments));
             entered.resolve();
             return pending;
           }
           function monitor(path,bytes,options) {
-            if (path === file && ++writes === 1 && prepareFault) {
-              const intent = JSON.parse(new TextDecoder().decode(bytes)).pending;
-              if (intent?.op === "startup_recovery" && intent.phase === "PREPARED" &&
-                  options.tmpPath === file+".tmp" && options.flush) {
+            if (path === file) writes++;
+            if (path === file && finalFault && submitted && !resumed) {
+              resumed = JSON.parse(new TextDecoder().decode(bytes));
+            }
+            if (path === file && writeFault && !submitted) {
+              const {pending:intent,lastOutcome} = JSON.parse(new TextDecoder().decode(bytes));
+              // PREPARED also carries the previous successful outcome. Hold
+              // only this startup's own commit or terminal receipt.
+              const match = prepareFault
+                ? writes === 1 && intent?.op === "startup_recovery" && intent.phase === "PREPARED"
+                : !intent && lastOutcome?.request.op === "startup_recovery" &&
+                  lastOutcome.status === (commitFault ? "committed_pending_publish" : "succeeded");
+              if (match && options.tmpPath === file+".tmp" && options.flush) {
                 submitted = Uint8Array.from(bytes);
                 pending = gate.promise.then(() => write.value.apply(this,arguments));
                 entered.resolve();
@@ -268,28 +282,36 @@ async function refusal(promise) {
           }
           try {
             const {seed,before,saved} = cacheFault ? {} : await seedJournal();
-            if (cacheFault || prepareFault) {
+            if (cacheFault || writeFault) {
               Object.defineProperty(io,"exists",{...exists,value:lookup});
               Object.defineProperty(io,"writeUTF8",{...writeUTF8,value:store});
             }
-            let reservedBytes, prepared;
+            let reservedBytes, prepared, delivery;
+            const inactive = receiptFault
+              ? [null,"user-setting",null,"user-setting",null] : [null,"user-setting",null];
             async function sameJournal() {
-              if (!reservationFault) return await io.readUTF8(file) === before;
+              if (!reservationFault && !finalFault) return await io.readUTF8(file) === before;
               // Inspect bytes independently of the host read counter.
               const bytes = await read.value.call(io,file);
               return bytes.length === reservedBytes.length && bytes.every((byte,i) => byte === reservedBytes[i]);
             }
-            async function unchanged() {
+            async function unchanged(held = false) {
+              if (finalFault) {
+                const expected = held && receiptFault ? inactive.slice(0,-1) : inactive;
+                let visible;
+                observeForwardButtonVisibility(win,value => visible = value)();
+                return !resumed && dirs === 1 && reads === 1 && probes === 1 && loads === 1 && !extraLookups && !cacheWrites &&
+                  writes === delivery.stateRevision-saved.stateRevision && count() === 4 &&
+                  published(...expected) && visible === expected.at(-1) && await sameJournal();
+              }
               if (dirs !== 1 || reads !== expectedReads || writes !== (reservationFault ? 1 : 0) ||
                 (loadFault && loads !== 1) || (prepareFault && (loads || probes || extraLookups || cacheWrites))) return false;
               if (cacheFault) return probes === 1 && !cacheWrites && count() === 2 && published(null) &&
                 !await io.exists(file) && !(await io.getChildren(PathUtils.parent(cache))).length;
               return count() === 3 && published(null,"user-setting",null) && await sameJournal();
             }
-            if (prepareFault) {
-              reservedBytes = await read.value.call(io,file);
-              Object.defineProperty(io,"stat",{...stat,value:metadata});
-            }
+            if (prepareFault) reservedBytes = await read.value.call(io,file);
+            if (writeFault) Object.defineProperty(io,"stat",{...stat,value:metadata});
             Object.defineProperty(io,"read",{...read,value:intercept});
             Object.defineProperty(io,"makeDirectory",{...mkdir,value:setup});
             Object.defineProperty(io,"write",{...write,value:monitor});
@@ -318,6 +340,29 @@ async function refusal(promise) {
                 !attempt.rejectedDigests.length && JSON.stringify(attempt.request) === JSON.stringify(prepared.request) &&
                 await unchanged(), "one PREPARED startup with neither attempted nor rejected digests before package delivery");
             }
+            if (finalFault) {
+              reservedBytes = await read.value.call(io,file);
+              const durable = JSON.parse(new TextDecoder().decode(reservedBytes));
+              delivery = JSON.parse(new TextDecoder().decode(submitted));
+              const attempt = durable.attempt, result = delivery.lastOutcome;
+              const prior = commitFault ? durable.pending : durable.lastOutcome;
+              check(durable.stateRevision+1 === delivery.stateRevision && durable.desiredEnabled &&
+                durable.selectedDigest === fixture.digest && !durable.blockedReason && !delivery.blockedReason &&
+                (commitFault ? prior.phase === "CANDIDATE_READY" && prior.targetDigest === fixture.digest
+                  : !durable.pending && prior.status === "committed_pending_publish") &&
+                attempt.originTxId === result.txId && attempt.targetDigest === fixture.digest &&
+                JSON.stringify(attempt.attemptedDigests) === JSON.stringify([fixture.digest]) &&
+                !attempt.rejectedDigests.length && prior.txId === result.txId && result.txId !== saved.lastOutcome.txId &&
+                result.request.recoveryEpoch === result.txId && JSON.stringify(prior.request) === JSON.stringify(result.request) &&
+                JSON.stringify(attempt.request) === JSON.stringify(result.request),
+                "the in-flight startup matches one durable v1 attempt and its original request");
+              check(!delivery.pending && delivery.desiredEnabled && delivery.selectedDigest === fixture.digest &&
+                delivery.selectedHealth === "verified" && result.selectedVersion === "v1" &&
+                (commitFault ? JSON.stringify(delivery.attempt) === JSON.stringify(attempt) : delivery.attempt === null) &&
+                JSON.stringify(delivery.recentOutcomes) === JSON.stringify([...saved.recentOutcomes,saved.lastOutcome]) &&
+                await unchanged(true), commitFault ? "commit held before any new publication" :
+                  "success receipt held with Forward already visible");
+            }
             const concurrent = refusal(duplicate());
             independent("during initial I/O");
             const results = await bounded(Promise.all([first,concurrent]));
@@ -325,6 +370,8 @@ async function refusal(promise) {
             check(results.every(reason => reason === "recovery-deadline") && dirs === 1 && reads === expectedReads &&
               Math.ceil(elapsed) >= 30000 && elapsed < 60000,
               "one 30 s recovery budget for both opens, observed "+Math.round(elapsed)+" ms");
+            if (finalFault) check(await unchanged(),
+              "deadline leaves no live Forward effect, reread or replacement while the final write is held");
             if (loadFault) check(await unchanged(), "deadline preserves the exact unattempted reservation");
             if (prepareFault) check(await unchanged(), "deadline leaves the original journal intact with one write held");
             check(await bounded(refusal(duplicate())) === "recovery-deadline" && await unchanged(),
@@ -342,6 +389,9 @@ async function refusal(promise) {
             if (cacheFault) {
               check(bytes === false && await unchanged(),
                 "late cache miss cannot write the package or journal, evaluate Forward or publish");
+            } else if (finalFault) {
+              reservedBytes = submitted;
+              check(await unchanged(), "only the late "+delivery.lastOutcome.status+" bytes land without reactivation");
             } else if (prepareFault) {
               reservedBytes = submitted;
               check(await unchanged(), "late write persists only the submitted PREPARED bytes without package I/O or activation");
@@ -355,8 +405,8 @@ async function refusal(promise) {
             fresh = await bounded(reopen());
             const current = fresh.host.diagnostics;
             const totalReads = cacheFault ? 0 : expectedReads+1;
-            const evaluations = cacheFault ? 3 : 4;
-            const active = cacheFault ? [null,"user-setting"] : [null,"user-setting",null,"user-setting"];
+            const evaluations = cacheFault ? 3 : finalFault ? 5 : 4;
+            const active = cacheFault ? [null,"user-setting"] : [...inactive,"user-setting"];
             check(fresh.host !== seed?.host && fresh.host.recoveryStatus === "active" &&
               current.desiredEnabled && current.selectedHealth === "verified" &&
               current.selectedDigest === (cacheFault ? fixture.digest : saved.selectedDigest) && !current.pending && !current.attempt &&
@@ -374,6 +424,24 @@ async function refusal(promise) {
                 JSON.stringify(current.recentOutcomes) === JSON.stringify([...saved.recentOutcomes,saved.lastOutcome]),
                 "fresh load completes the reserved request once and retains the earlier confirmed outcome");
             }
+            if (finalFault) {
+              // This built-in Forward fingerprint allows a single re-publication.
+              // A durable success instead belongs to history on the next startup.
+              const original = delivery.lastOutcome;
+              const recovered = fresh.host.queryOutcome(original.txId);
+              const history = receiptFault ? [...delivery.recentOutcomes,original] : delivery.recentOutcomes;
+              check(resumed.stateRevision === delivery.stateRevision+1 && resumed.pending.txId === current.lastOutcome.txId &&
+                resumed.pending.phase === (commitFault ? "OLD_STOPPED" : "PREPARED") &&
+                JSON.stringify(resumed.lastOutcome) === JSON.stringify(original) &&
+                loads === 2 && probes === 2 && !cacheWrites &&
+                JSON.stringify(current.recentOutcomes) === JSON.stringify(history) &&
+                recovered.status === "succeeded" && recovered.selectedVersion === "v1" &&
+                JSON.stringify(recovered.request) === JSON.stringify(original.request) &&
+                (commitFault ? current.lastOutcome.txId === original.txId :
+                  current.lastOutcome.txId !== original.txId && JSON.stringify(recovered) === JSON.stringify(original)),
+                commitFault ? "publication retry completes the original startup exactly once" :
+                  "fresh startup preserves the original successful receipt without retrying it");
+            }
             independent("after fresh open");
             if (!cacheFault) await bounded(seed.shutdownForRestartForTests());
             check((await bounded(reopen())).host === fresh.host && dirs === 2 && reads === totalReads &&
@@ -386,8 +454,8 @@ async function refusal(promise) {
               "fresh Forward host releases its publication");
           } finally {
             win.clearTimeout(expired);
-            if (prepareFault) Object.defineProperty(io,"stat",stat);
-            if (cacheFault || prepareFault) {
+            if (writeFault) Object.defineProperty(io,"stat",stat);
+            if (cacheFault || writeFault) {
               Object.defineProperty(io,"exists",exists);
               Object.defineProperty(io,"writeUTF8",writeUTF8);
             }
@@ -762,6 +830,8 @@ async function run() {
       "--stalled-cache",
       "--stalled-load",
       "--stalled-prepare",
+      "--stalled-commit",
+      "--stalled-receipt",
     ].includes(
       Deno.args[0],
     );
@@ -1160,7 +1230,8 @@ user_pref("browser.tabs.warnOnClose",false);
         assertEquals(state.featureId, "forward-button-visibility");
         if (
           boot === "stalled-cache" || boot === "stalled-load" ||
-          boot === "stalled-prepare"
+          boot === "stalled-prepare" || boot === "stalled-commit" ||
+          boot === "stalled-receipt"
         ) {
           const { FORWARD_BUTTON_VISIBILITY_DEFINITION } = await import(
             "../../browser-features/packages/forward-button-visibility/catalog.ts"
