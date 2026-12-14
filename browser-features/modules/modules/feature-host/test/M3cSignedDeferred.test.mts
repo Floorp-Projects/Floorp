@@ -62,17 +62,30 @@ async function child(version: string) {
 }
 
 export async function testSignedDeferred(): Promise<void> {
-  await exerciseDeferred(false);
+  await exerciseDeferred("update");
 }
 
 export async function testDeferredProviderFault(): Promise<void> {
-  await exerciseDeferred(true);
+  await exerciseDeferred("provider-fault");
 }
 
-async function exerciseDeferred(providerFault: boolean): Promise<void> {
+export async function testDeferredRollback(): Promise<void> {
+  await exerciseDeferred("rollback");
+}
+
+async function exerciseDeferred(
+  scenario: "update" | "provider-fault" | "rollback",
+): Promise<void> {
+  const providerFault = scenario === "provider-fault";
+  const rollback = scenario === "rollback";
   const { featureId, fixtures } = FINDBAR_PLACEMENT_DEFINITION;
   const main = currentNormalWindow();
-  const message = Services.locale.appLocaleAsBCP47.startsWith("ja")
+  const ja = Services.locale.appLocaleAsBCP47.startsWith("ja");
+  const message = rollback
+    ? ja
+      ? "閉じたウィンドウの処理中だったため、以前の版への復帰を見送りました。自動では再試行しません。"
+      : "The rollback was deferred while closing a window. It won’t retry automatically."
+    : ja
     ? "閉じたウィンドウの処理中だったため、更新を見送りました。自動では再試行しません。"
     : "The update was deferred while closing a window. It won’t retry automatically.";
   function checkNotice(expected: boolean, phase: string, win = main) {
@@ -82,7 +95,15 @@ async function exerciseDeferred(providerFault: boolean): Promise<void> {
     const view = win.document.defaultView;
     assert(popup && view, phase + ": Core recovery menu");
     popup.dispatchEvent(new view.Event("popupshowing", { bubbles: true }));
-    const prefix = "floorp-feature-recovery-update-deferred-";
+    const operation = rollback ? "rollback" : "update";
+    const prefix = "floorp-feature-recovery-" + operation + "-deferred-";
+    const other = rollback ? "update" : "rollback";
+    assert(
+      !popup.querySelector(
+        '[id^="floorp-feature-recovery-' + other + '-deferred-"]',
+      ),
+      phase + ": no deferral for the other operation",
+    );
     const notices = popup.querySelectorAll(`[id^="${prefix}"]`);
     assertEquals(notices.length, expected ? 1 : 0, phase);
     if (!expected) return;
@@ -99,6 +120,8 @@ async function exerciseDeferred(providerFault: boolean): Promise<void> {
   const authority = await createSigningAuthority();
   const auth = authorizationFor(authority, featureId);
   const id = testId();
+  const release = Promise.withResolvers<void>();
+  let expectDeferral = false;
   let writes = 0;
   let failRead = false;
   const host = await signedModule.createSignedFeatureHostForTests(
@@ -116,6 +139,9 @@ async function exerciseDeferred(providerFault: boolean): Promise<void> {
         : undefined,
       afterDurableWriteForTests: () => {
         writes++;
+        // If PREPARED unexpectedly reaches disk, let the disposal finish
+        // so that the test reports the premature write, not a stop timeout.
+        if (expectDeferral) release.resolve();
       },
     },
   );
@@ -134,7 +160,6 @@ async function exerciseDeferred(providerFault: boolean): Promise<void> {
     host.cleanupDiagnosticsForTests().evidence.includes(
       "window-detach-pending",
     );
-  const release = Promise.withResolvers<void>();
   const values: (string | null)[] = [];
   const stop = observeFindbarPlacement(main, (value) => values.push(value));
   let closing: Window | undefined;
@@ -162,11 +187,28 @@ async function exerciseDeferred(providerFault: boolean): Promise<void> {
       host.windowIdsForTests().includes(mainId),
       "surviving window admitted",
     );
-    const original = await child("v1");
+    const initial = await child("v1");
     const second = await stage("v2", 2);
+    if (rollback) {
+      assertEquals(
+        (await host.update("advance", revision(), second)).status,
+        "succeeded",
+        "advance to v2",
+      );
+      await until(() => !initial.proc.canSend, "first owner retired");
+      assertEquals(
+        (await readJournal(id, featureId)).lifecycle.rollbackDigest,
+        first,
+        "verified v1 rollback remains eligible",
+      );
+    }
+    const original = rollback ? await child("v2") : initial;
     const expected = revision();
-    const txId = "deferred-update";
-    const update = () => host.update(txId, expected, second);
+    const txId = rollback ? "deferred-rollback" : "deferred-update";
+    const request = () =>
+      rollback
+        ? host.rollback(txId, expected)
+        : host.update(txId, expected, second);
     const journal = journalFile(id, featureId).path;
     const saved = await IOUtils.read(journal);
     const before = writes;
@@ -181,7 +223,11 @@ async function exerciseDeferred(providerFault: boolean): Promise<void> {
     await until(() => disposing && detaching(), "real window disposer entered");
     try {
       checkNotice(false, "cleanup alone does not defer an update");
-      await assertFacadeRejects(update(), "update-deferred-window-cleanup");
+      expectDeferral = true;
+      const deferred = request();
+      await deferred.catch(() => {});
+      assertEquals(writes, before, "no PREPARED during window cleanup");
+      await assertFacadeRejects(deferred, "update-deferred-window-cleanup");
       checkNotice(true, "rejected update");
       checkNotice(true, "reopening the menu does not duplicate the notice");
       await assertFacadeRejects(
@@ -203,14 +249,14 @@ async function exerciseDeferred(providerFault: boolean): Promise<void> {
       assertEquals(revision(), expected, "unchanged revision");
       assertEquals(
         host.diagnostics().selectedPackageSha256,
-        first,
-        "v1 still selected",
+        rollback ? second : first,
+        "existing version still selected",
       );
-      const retained = await child("v1");
+      const retained = await child(rollback ? "v2" : "v1");
       assert(
         retained.proc === original.proc && retained.pid === original.pid &&
           retained.childID === original.childID,
-        "same healthy v1 owner",
+        "same healthy owner",
       );
       assert(
         host.windowIdsForTests().includes(mainId) &&
@@ -219,6 +265,7 @@ async function exerciseDeferred(providerFault: boolean): Promise<void> {
       );
       assert(detaching(), "deferral returned before cleanup or timeout");
     } finally {
+      expectDeferral = false;
       release.resolve();
     }
     await until(() => !detaching(), "closed window cleanup completed");
@@ -231,7 +278,7 @@ async function exerciseDeferred(providerFault: boolean): Promise<void> {
     );
     assertEquals(
       JSON.stringify(values),
-      '[null,"top"]',
+      rollback ? '[null,"top",null,"browser-default"]' : '[null,"top"]',
       "no transient release or replacement",
     );
     if (providerFault) {
@@ -259,7 +306,7 @@ async function exerciseDeferred(providerFault: boolean): Promise<void> {
           });
         }
         failRead = true;
-        await assertFacadeRejects(update(), "provider-unexpected");
+        await assertFacadeRejects(request(), "provider-unexpected");
         const state = host.diagnostics();
         assert(
           state.blocked && state.blockCategory === "unexpected" &&
@@ -296,26 +343,33 @@ async function exerciseDeferred(providerFault: boolean): Promise<void> {
       return;
     }
     assertEquals(
-      (await update()).status,
+      (await request()).status,
       "succeeded",
       "explicit retry accepted",
     );
     checkNotice(false, "successful retry clears the notice");
-    await until(() => !original.proc.canSend, "v1 process released");
-    const current = await child("v2");
+    await until(() => !original.proc.canSend, "previous process released");
+    const current = await child(rollback ? "v1" : "v2");
     assert(current.childID !== original.childID, "fresh generation");
-    assertEquals((await update()).status, "succeeded", "terminal replay");
+    assertEquals((await request()).status, "succeeded", "terminal replay");
     checkNotice(false, "terminal replay leaves the notice cleared");
-    assertEquals(count(), evaluations + 1, "one v2 evaluation");
+    assertEquals(count(), evaluations + 1, "one target evaluation");
+    assertEquals(
+      host.diagnostics().selectedPackageSha256,
+      rollback ? first : second,
+      "retry selects only the intended version",
+    );
     assertEquals(
       (await readJournal(id, featureId)).highWater?.packageSha256,
       second,
-      "new release floor",
+      "v2 release floor even on rollback",
     );
     assertEquals(
       JSON.stringify(values),
-      '[null,"top",null,"browser-default"]',
-      "one v2 publication",
+      rollback
+        ? '[null,"top",null,"browser-default",null,"top"]'
+        : '[null,"top",null,"browser-default"]',
+      "one target publication",
     );
   } finally {
     release.resolve();
@@ -330,6 +384,10 @@ export async function runAllTests(): Promise<void> {
   await runTests("M3cSignedDeferred.test.mts", [{
     name: "FH-R07 live update waits for explicit retry after window cleanup",
     fn: testSignedDeferred,
+  }, {
+    name:
+      "FH-R07 signed live rollback also waits for explicit retry after window cleanup",
+    fn: testDeferredRollback,
   }, {
     name:
       "FH-R06/07 a failed provider retry retires both windows and clears the deferral",

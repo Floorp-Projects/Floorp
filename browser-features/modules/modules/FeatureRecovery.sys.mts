@@ -140,7 +140,12 @@ const REPORT_IDS = [...trialPreferences.keys()];
 // Signed trials do not own the built-in control entries. Track only the
 // affected generation lifetimes, never a request, window or package.
 const deferredUpdates = new Map(
-  REPORT_IDS.map((id) => [id, new Set<AbortSignal>()] as const),
+  REPORT_IDS.map((id) =>
+    [id, {
+      update: new Set<AbortSignal>(),
+      rollback: new Set<AbortSignal>(),
+    }] as const
+  ),
 );
 const PHASES = ["PREPARED", "OLD_STOPPED", "CANDIDATE_READY"];
 const ACTIVATION_FAILURES = [
@@ -664,9 +669,13 @@ export const featureRecovery = Object.freeze({
     }));
   },
 
-  noteWindowCleanupDeferral(id: string, signal: AbortSignal) {
+  noteWindowCleanupDeferral(
+    id: string,
+    signal: AbortSignal,
+    operation: "update" | "rollback" = "update",
+  ) {
     try {
-      const owners = deferredUpdates.get(id);
+      const owners = deferredUpdates.get(id)?.[operation];
       if (
         !owners || blocked || !trialRuntime() || signal.aborted ||
         owners.has(signal)
@@ -680,10 +689,12 @@ export const featureRecovery = Object.freeze({
     }
   },
 
-  deferredWindowUpdates(): string[] {
+  deferredWindowUpdates(operation: "update" | "rollback" = "update"): string[] {
     try {
       if (!blocked && trialRuntime()) {
-        return REPORT_IDS.filter((id) => deferredUpdates.get(id)?.size);
+        return REPORT_IDS.filter((id) =>
+          deferredUpdates.get(id)?.[operation].size
+        );
       }
     } catch {
       // Leave all other recovery controls available.

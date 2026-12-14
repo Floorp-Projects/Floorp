@@ -3105,13 +3105,14 @@ export class M0FeatureHost {
     validateRecord(committed, this.#identityCatalog);
     const prepared = this.#recordStore.prepare(committed, this.#record);
     // Validate the descriptor and signed high-water rules first. If the
-    // active owner is still releasing a closed window, leave PREPARED,
-    // revision and selection untouched. An explicit retry must revalidate.
+    // active owner is still releasing a closed window, defer either live
+    // switch before PREPARED. An explicit retry must revalidate.
     // A failure after PREPARED still follows normal recovery/quarantine.
     if (
       this.#signedExecution && this.#publishedToken &&
       this.#record.desiredEnabled && !this.#record.pending &&
-      committed.pending?.op === "update" &&
+      (committed.pending?.op === "update" ||
+        committed.pending?.op === "rollback") &&
       committed.pending.phase === "PREPARED" &&
       this.#windowDetachments.get(this.#publishedToken)?.size
     ) {
@@ -3119,6 +3120,7 @@ export class M0FeatureHost {
         featureRecovery.noteWindowCleanupDeferral(
           this.#isolatedPolicy,
           this.#running.scope.signal,
+          committed.pending.op,
         );
       }
       throw new Error("update-deferred-window-cleanup");

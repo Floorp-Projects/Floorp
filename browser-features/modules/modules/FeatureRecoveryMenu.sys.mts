@@ -709,12 +709,14 @@ function attach(win: RecoveryWindow) {
       );
       popup.appendChild(notice);
     }
-    for (const id of featureRecovery.deferredWindowUpdates()) {
-      const notice = doc.createXULElement("menuitem");
-      notice.id = MENU_ID + "-update-deferred-" + id;
-      notice.setAttribute("disabled", "true");
-      notice.setAttribute("label", id + " — " + strings.updateDeferred);
-      popup.appendChild(notice);
+    for (const op of ["update", "rollback"] as const) {
+      for (const id of featureRecovery.deferredWindowUpdates(op)) {
+        const notice = doc.createXULElement("menuitem");
+        notice.id = MENU_ID + "-" + op + "-deferred-" + id;
+        notice.setAttribute("disabled", "true");
+        notice.setAttribute("label", id + " — " + strings[`${op}Deferred`]);
+        popup.appendChild(notice);
+      }
     }
     const preview = doc.createXULElement("menuitem");
     preview.id = MENU_ID + "-diagnostics";

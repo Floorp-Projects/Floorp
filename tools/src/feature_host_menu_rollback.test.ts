@@ -911,6 +911,45 @@ Deno.test("rollback checks terminal success and does not retry a revision confli
   assertEquals(new Set(calls.map(({ txId }) => txId)).size, calls.length);
 });
 
+for (const mode of ["test", "dev"]) {
+  Deno.test(
+    mode +
+      " deferred signed rollback is distinct from update and clears with its owner",
+    async () => {
+      using env = await setup(mode);
+      const { first, second, recovery, calls } = env;
+      const old = new AbortController(), peer = new AbortController();
+      const update = "update-deferred-" + findbar;
+      const rollback = "rollback-deferred-" + findbar;
+      recovery.noteWindowCleanupDeferral(findbar, old.signal, "rollback");
+      for (const win of [first, second]) {
+        win.render();
+        assert(!win.get(update));
+        const notice = win.get(rollback);
+        assert(notice && notice.hasAttribute("disabled"));
+        assertEquals(
+          notice.attrs.get("label"),
+          findbar + " — " +
+            (mode === "dev"
+              ? "閉じたウィンドウの処理中だったため、以前の版への復帰を見送りました。自動では再試行しません。"
+              : "The rollback was deferred while closing a window. It won’t retry automatically."),
+        );
+      }
+      recovery.noteWindowCleanupDeferral(findbar, old.signal, "rollback");
+      recovery.noteWindowCleanupDeferral(findbar, peer.signal, "update");
+      first.render();
+      assert(first.get(rollback) && first.get(update));
+      old.abort();
+      second.render();
+      assert(!second.get(rollback) && second.get(update));
+      peer.abort();
+      first.render();
+      assert(!first.get(rollback) && !first.get(update));
+      assertEquals(calls, []);
+    },
+  );
+}
+
 Deno.test("unreadable rollback eligibility leaves the separate disable command usable", async () => {
   using env = await setup();
   const { first, state, calls, stopped } = env;
