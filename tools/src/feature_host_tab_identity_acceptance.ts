@@ -329,6 +329,48 @@ const until = async (predicate, label) => {
             "fresh snapshot after lazy restore retains both windows and the other cursor");
         } finally { control.abort(); }
       }
+      // UV-04/05. The tab list may still be identical after a lazy
+      // restore or a second snapshot taken during the preflight pass.
+      for (const interrupt of ["restore","observe"]) {
+        const control = new a.AbortController();
+        const before = JSON.stringify(snapshot());
+        let armed = false, replacement, hides = 0;
+        const hidden = () => { hides++; };
+        target.addEventListener("TabHide",hidden);
+        try {
+          const session = await enter(a,"qa-visibility-a",control,1,tab=>{
+            const id = lookup(tab);
+            if (armed && tab===target) {
+              armed = false;
+              if (interrupt==="restore") {
+                a.dispatchEvent(new a.Event("SSWindowStateBusy"));
+                a.dispatchEvent(new a.Event("SSWindowStateReady"));
+              } else replacement = session.observe();
+            }
+            return id;
+          });
+          const view = session.observe();
+          const index = tabs(a).indexOf(target);
+          armed = true;
+          let reason;
+          try { session.apply(view.cursor,[view.tabs[index].ref]); }
+          catch(e) { reason=e.message; }
+          check(!armed && reason==="RESYNC_REQUIRED" && !hides && session.current &&
+            !target.hidden && JSON.stringify(snapshot())===before,
+            interrupt+" during preflight invalidates cursor before TabHide, reason="+reason+" hides="+hides);
+          const fresh = replacement ?? session.observe();
+          check(fresh.cursor!==view.cursor && fresh.tabs[index].persistentId===lookup(target) &&
+            session.changes(fresh.cursor).length===0 && other.current && other.changes(otherView.cursor).length===0,
+            interrupt+" retains fresh observation and peer window");
+          session.apply(fresh.cursor,[fresh.tabs[index].ref]);
+          check(target.hidden && hides===1,interrupt+" fresh cursor authorizes one hide");
+        } finally {
+          control.abort();
+          target.removeEventListener("TabHide",hidden);
+        }
+        check(!target.hidden && JSON.stringify(snapshot())===before,
+          interrupt+" cleanup restores both windows");
+      }
       // UV-05. Revoke inside the final identity read, after the topology
       // pass and before the old generation can issue a native hide.
       {

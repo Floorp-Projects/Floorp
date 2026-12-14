@@ -318,6 +318,48 @@ Deno.test("a lazy restore finishing inside observation cannot publish an invalid
   s.close();
 });
 
+for (const interrupt of ["restore", "observe"]) {
+  Deno.test(`a synchronous ${interrupt} during visibility preflight invalidates the old cursor before hiding`, async () => {
+    const t = fixture();
+    t.complete();
+    const session = await t.open();
+    const original = session.observe();
+    const read = t.win.SessionStore.getCustomTabValue;
+    let hides = 0;
+    let replacement: ReturnType<typeof session.observe> | undefined;
+    t.events.addEventListener("TabHide", () => hides++);
+    t.win.SessionStore.getCustomTabValue = (tab) => {
+      if (tab === t.tabs[1]) {
+        t.win.SessionStore.getCustomTabValue = read;
+        if (interrupt === "restore") {
+          t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+          t.win.dispatchEvent(new Event("SSWindowStateReady"));
+        } else {
+          replacement = session.observe();
+        }
+      }
+      return read(tab);
+    };
+    try {
+      const apply = () =>
+        session.apply(original.cursor, [original.tabs[1].ref]);
+      assertThrows(apply, Error, "RESYNC_REQUIRED");
+      assertEquals(hides, 0);
+      assert(session.current && !t.tabs[1].hidden);
+      assertThrows(apply, Error, "RESYNC_REQUIRED");
+      const fresh = replacement ?? session.observe();
+      assert(fresh.cursor !== original.cursor);
+      assertEquals(session.changes(fresh.cursor), []);
+      session.apply(fresh.cursor, [fresh.tabs[1].ref]);
+      assert(t.tabs[1].hidden);
+      assertEquals(hides, 1);
+    } finally {
+      session.close();
+    }
+    assert(!t.tabs[1].hidden);
+  });
+}
+
 Deno.test("a nested snapshot cannot advance the baseline of an unfinished read", async () => {
   const t = fixture();
   t.complete();

@@ -451,7 +451,9 @@ export async function openTabSession(
       targets.push({ tab, row, hide: conceal });
     }
     if (keys.size) throw new Error("DENIED");
-    ensureCurrent();
+    // Reading identity and SessionStore can finish a lazy restore or
+    // replace the observation without changing the tab order or revision.
+    verifyCursor(value);
     if (baseline !== revision) throw new Error("STALE");
     let expectedRevision = baseline;
     applying = true;
