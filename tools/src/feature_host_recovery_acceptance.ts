@@ -209,6 +209,25 @@ const lifecycle = String.raw`
     check(refused && !recovery.enableAction(later,id) && typeof recovery.enableAction(first,id)==="function" &&
       await read()===before && evaluations()===count, "closed document cannot enable or disturb other offers");
     idle();
+    // Gecko can restore windows closed in a series immediately before
+    // quit. Exercise actual continued work in each survivor, then check
+    // the saved session while both the host and the old offer are idle.
+    for (const [i,win] of normal.entries()) {
+      const g = win.gBrowser;
+      for (const tab of session[i]) {
+        g.selectedTab = tab;
+        check(g.selectedTab===tab && !tab.hidden && !placement(win),
+          "surviving tab selectable while disabled");
+      }
+      await TabStateFlusher.flushWindow(win);
+    }
+    await SessionSaver.run();
+    const disk = await IOUtils.readUTF8(SessionFile.Paths.recovery,{decompress:true});
+    const saved = JSON.parse(disk);
+    check(!disk.includes(marker) && saved.windows.length===2 &&
+      saved.windows.every(w=>!w.isPrivate && w.tabs.length===2 && w.selected===2),
+      "continued work saves just the two original windows before quit");
+    idle();
   }
   async function change(op,version) {
     if (op!=="disable") await withdrawPermission(op);
