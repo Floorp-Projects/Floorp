@@ -163,14 +163,35 @@ def positive(value):
     return type(value) is int and 0 < value < 2**53
 
 
+def verify_menu_receipts(rows, boot):
+    sequence = [(FIND, "update", "v2"), (FIND, "rollback", "v1"), (FIND, "disable", "v1"),
+                (FIND, "enable", "v1"), (FIND, "disable", "v1"), (BACK, "disable", "v1")]
+    if boot == "restart":
+        sequence = sequence[-2:]
+    check(isinstance(rows, list) and len(rows) == len(sequence), "menu-receipt")
+    revisions = {}
+    for row, action in zip(rows, sequence):
+        check(isinstance(row, dict) and set(row) == {"id", "op", "version", "before", "after"} and
+              (row["id"], row["op"], row["version"]) == action and
+              positive(row["before"]) and positive(row["after"]) and row["before"] < row["after"] and
+              revisions.get(row["id"], row["before"]) == row["before"], "menu-receipt")
+        revisions[row["id"]] = row["after"]
+
+
 def validate_result(result, boot, pid, *, tab_identity=False, workspace_moves=False, bundled_test=False,
                     live_workspaces=False, findbar_layout=False):
     check(not findbar_layout or bundled_test, "trial-configuration")
     check(not live_workspaces or (bundled_test and not workspace_moves), "trial-configuration")
-    check(boot in CHECKS and isinstance(result, dict) and set(result) == {
+    fields = {
         "status", "boot", "channel", "sandboxLevel", "checks", "children", "evaluations", "findbar", "back", "ownership"
-    } and result["status"] == "passed" and result["boot"] == boot and
+    }
+    if findbar_layout:
+        fields.add("receipts")
+    check(boot in CHECKS and isinstance(result, dict) and set(result) == fields and
+        result["status"] == "passed" and result["boot"] == boot and
         result["findbar"] == result["back"] == "disabled", "probe-failed")
+    if findbar_layout:
+        verify_menu_receipts(result["receipts"], boot)
     channel, level, checks = result["channel"], result["sandboxLevel"], result["checks"]
     check(isinstance(channel, str) and re.fullmatch("[a-zA-Z0-9._-]{1,64}", channel) and
           positive(level), "trial-configuration")
@@ -222,7 +243,8 @@ def validate_result(result, boot, pid, *, tab_identity=False, workspace_moves=Fa
         pids.add(row["pid"])
         ids.add(row["childID"])
     return dict(boot=boot, channel=channel, sandboxLevel=level, checkCount=len(checks), children=children,
-                ownership=ownership, evaluations=len(expected), findbar="disabled", back="disabled", ownedHostPid=pid)
+                ownership=ownership, evaluations=len(expected), findbar="disabled", back="disabled", ownedHostPid=pid,
+                **({"receipts": result["receipts"]} if findbar_layout else {}))
 
 
 def run_boot(helper, browser, binary, profile, scratch, script, report, boot):
@@ -410,6 +432,8 @@ def exercise(args, scratch, report):
             verify()
         if report["boots"]:
             check(all(report["boots"][0][k] == row[k] for k in ("channel", "sandboxLevel")), "changed-runtime")
+            if args.findbar_layout:
+                check(report["boots"][0]["receipts"][-2:] == row["receipts"], "changed-menu-receipts")
         report["boots"].append(row)
 
 
@@ -420,7 +444,7 @@ def main(argv=None):
     parser.add_argument("--bundled-test", action="store_true",
                         help="Require the offline test loader in every ordinary and Private window")
     parser.add_argument("--findbar-layout", action="store_true",
-                        help="Open the real Findbar and verify placement in normal and Private windows")
+                        help="Use recovery menu commands and verify saved outcomes and open Findbar placement")
     parser.add_argument("--tab-identity", action="store_true",
                         help="Check Core tab ID continuity and Private exclusion in the temporary trial profile")
     workspaces = parser.add_mutually_exclusive_group()

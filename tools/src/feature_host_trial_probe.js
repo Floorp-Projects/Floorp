@@ -221,9 +221,63 @@ export async function runTrialProbe(platform, expected) {
     }
     return {
       update: enabled("update-" + find),
+      rollback: enabled("rollback-" + find),
       stop: enabled(find),
+      stopBack: enabled(back),
       resume: enabled("enable-" + find),
     };
+  }
+  /** @type {{id:string,op:string,version:string,before:number,after:number}[]} */
+  const receipts = [];
+  /** @param {string} id @param {string} op @param {number} [revision] */
+  async function receipt(id, op, revision) {
+    const record = (id === find ? host : peer).diagnostics;
+    const saved = await platform.IOUtils.readUTF8(
+      PathUtils.join(expected.profile, "floorp-feature-" + id, "state.json"),
+      { decompress: false },
+    );
+    const outcome = record.lastOutcome;
+    const before = outcome?.request.expectedRevision;
+    if (
+      saved !== JSON.stringify(record) || record.featureId !== id ||
+      record.pending || record.attempt || record.blockedReason ||
+      record.selectedHealth !== "verified" ||
+      record.desiredEnabled !== (op !== "disable") ||
+      outcome?.request.op !== op ||
+      outcome.status !== "succeeded" ||
+      (revision !== undefined && revision !== before) ||
+      !Number.isSafeInteger(before) || !(record.stateRevision > before)
+    ) {
+      throw new Error("unconfirmed recovery command");
+    }
+    receipts.push({
+      id,
+      op,
+      version: record.selectedVersion,
+      before,
+      after: record.stateRevision,
+    });
+    return outcome;
+  }
+  /** @param {ReturnType<typeof win.document.getElementById>} item @param {string} id @param {string} op */
+  async function menuCommand(item, id, op) {
+    if (!item?.isConnected || item.hasAttribute("disabled")) {
+      throw new Error("missing menu action");
+    }
+    const owner = id === find ? host : peer;
+    const revision = owner.diagnostics.stateRevision;
+    item.doCommand();
+    if (!item.hasAttribute("disabled")) {
+      throw new Error("menu action still enabled");
+    }
+    await until(() => {
+      const state = owner.diagnostics;
+      return state.stateRevision > revision && !state.pending &&
+        !state.attempt &&
+        state.lastOutcome?.request.op === op &&
+        status(id) === (op === "disable" ? "disabled" : "active");
+    }, "menu action settlement");
+    return await receipt(id, op, revision);
   }
   const findbar = load("FindbarPlacement");
   const backButton = load("BackButtonVisibility");
@@ -761,7 +815,9 @@ export async function runTrialProbe(platform, expected) {
         "ordinary recovery menus offer Findbar update and stop",
       );
       const revision = host.diagnostics.stateRevision;
-      const result = await host.update("native-trial-update", revision, "v2");
+      const result = layout
+        ? await menuCommand(main.update, find, "update")
+        : await host.update("native-trial-update", revision, "v2");
       check(
         result.status === "succeeded" &&
           host.diagnostics.stateRevision > revision,
@@ -874,7 +930,13 @@ export async function runTrialProbe(platform, expected) {
       verifyWork();
       const rollback = featureRecovery.rollbackAction(win, find);
       check(typeof rollback === "function", "Core recovery offers rollback");
-      await rollback();
+      if (layout) {
+        await menuCommand(
+          (await recoveryItems(win)).rollback,
+          find,
+          "rollback",
+        );
+      } else await rollback();
       await gone(second);
       const restored = await admit(find, "v1");
       twoWindows("rollback");
@@ -933,7 +995,9 @@ export async function runTrialProbe(platform, expected) {
         selected && browser.selectedTab === latestWork,
         "surviving window can still select both tabs",
       );
-      await featureRecovery.disable(find);
+      if (layout) {
+        await menuCommand((await recoveryItems(win)).stop, find, "disable");
+      } else await featureRecovery.disable(find);
       await gone(restored);
       check(
         !live(find).length && status(find) === "disabled" &&
@@ -1005,7 +1069,9 @@ export async function runTrialProbe(platform, expected) {
       snapshot("closed-offer", find);
       snapshot("closed-offer", back);
       checkPrivate();
-      await resume();
+      if (layout) {
+        await menuCommand((await recoveryItems(win)).resume, find, "enable");
+      } else await resume();
       const resumed = await admit(find, "v1");
       check(
         host.windowIdForTests(win) && !host.windowIdForTests(other) &&
@@ -1026,7 +1092,8 @@ export async function runTrialProbe(platform, expected) {
       const stopping = await recoveryItems(win);
       const activeRevision = host.diagnostics.stateRevision;
       if (!stopping.stop) throw new Error("missing Findbar stop");
-      stopping.stop.doCommand();
+      if (layout) await menuCommand(stopping.stop, find, "disable");
+      else stopping.stop.doCommand();
       await until(() => status(find) === "disabled", "menu stop receipt");
       const stopped = host.diagnostics;
       check(
@@ -1049,7 +1116,9 @@ export async function runTrialProbe(platform, expected) {
       snapshot("retired-again", find);
       snapshot("retired-again", back);
       checkPrivate();
-      await featureRecovery.disable(back);
+      if (layout) {
+        await menuCommand((await recoveryItems(win)).stopBack, back, "disable");
+      } else await featureRecovery.disable(back);
       await gone(survivor);
       checkPrivate();
       const session = "moz-src:///browser/components/sessionstore/";
@@ -1218,6 +1287,10 @@ export async function runTrialProbe(platform, expected) {
     );
     snapshot("disabled", find);
     snapshot("disabled", back);
+    if (layout && boot === "restart") {
+      await receipt(find, "disable");
+      await receipt(back, "disable");
+    }
     return {
       status: "passed",
       boot,
@@ -1225,6 +1298,7 @@ export async function runTrialProbe(platform, expected) {
       sandboxLevel,
       checks,
       ownership,
+      ...(layout ? { receipts } : {}),
       children,
       evaluations,
       findbar: status(find),

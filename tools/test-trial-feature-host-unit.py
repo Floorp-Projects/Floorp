@@ -378,7 +378,7 @@ class TrialTests(unittest.TestCase):
                 labels.insert(labels.index("a new normal window offers resume without owning Findbar"),
                               "bundled chrome in late window")
 
-    def test_findbar_layout_needs_actual_placement_evidence_for_every_transition(self):
+    def setup_layout(self):
         self.setup_bundled()
         self.args.append("--findbar-layout")
         labels = self.first["checks"]
@@ -393,9 +393,22 @@ class TrialTests(unittest.TestCase):
             labels.insert(labels.index(point)+1,observation)
         self.second["checks"].insert(self.second["checks"].index("restart offers resume without evaluating Findbar")+1,
                                      "restarted Findbar remains below content")
+        self.first["receipts"] = [
+            dict(id=qa.FIND, op=op, version=version, before=2*i+1, after=2*i+3)
+            for i,(op,version) in enumerate([
+                ("update","v2"), ("rollback","v1"), ("disable","v1"), ("enable","v1"), ("disable","v1")
+            ])
+        ]
+        self.first["receipts"].append(dict(id=qa.BACK,op="disable",version="v1",before=3,after=8))
+        self.second["receipts"] = copy.deepcopy(self.first["receipts"][-2:])
+
+    def test_findbar_layout_needs_actual_placement_evidence_for_every_transition(self):
+        self.setup_layout()
         report = self.invoke(True)
         self.assertEqual(report["expected"],dict(BUILD,bundledTest=True,findbarLayout=True))
         self.assertEqual([b["checkCount"] for b in report["boots"]],[81,11])
+        self.assertEqual([b["receipts"] for b in report["boots"]],
+                         [self.first["receipts"], self.second["receipts"]])
         for text in self.prefs:
             self.assertIn("./ui-custom/index.ts",text)
             self.assertIn("searchBarTop",text)
@@ -405,6 +418,31 @@ class TrialTests(unittest.TestCase):
                 del short["checks"][i]
                 with self.assertRaisesRegex(qa.final.Rejected,"missing-checks"):
                     qa.validate_result(short,boot,pid,bundled_test=True,findbar_layout=True)
+
+    def test_layout_rejects_missing_replayed_or_unbounded_menu_evidence(self):
+        self.setup_layout()
+        for i in range(6):
+            for invalid in [dict(id="other"), dict(op="different"),dict(before=True),dict(after=0),
+                            dict(after=2**53),dict(note=PRIVATE),dict(version="v3")]:
+                result = copy.deepcopy(self.first)
+                result["receipts"][i].update(invalid)
+                with self.assertRaises(qa.final.Rejected):
+                    qa.validate_result(result,"exercise",11,bundled_test=True,findbar_layout=True)
+            for gap in [True,False]:
+                result = copy.deepcopy(self.first)
+                if gap:
+                    result["receipts"].pop(i)
+                else:
+                    result["receipts"].insert(i, result["receipts"][i])
+                with self.assertRaises(qa.final.Rejected):
+                    qa.validate_result(result,"exercise",11,bundled_test=True,findbar_layout=True)
+        self.first["receipts"][2]["before"] += 1
+        self.assertEqual(self.invoke(False)["failure"], "menu-receipt")
+
+    def test_layout_rechecks_same_disable_receipts_after_restart(self):
+        self.setup_layout()
+        self.second["receipts"][1]["after"] += 1
+        self.assertEqual(self.invoke(False)["failure"], "changed-menu-receipts")
 
     def test_findbar_layout_requires_a_bundled_adapter(self):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
