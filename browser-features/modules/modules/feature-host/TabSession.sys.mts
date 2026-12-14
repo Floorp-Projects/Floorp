@@ -446,6 +446,11 @@ export async function openTabSession(
         if (JSON.stringify(describe(tab)) !== JSON.stringify(row)) {
           throw new Error("STALE");
         }
+        // SessionStore and identity reads can synchronously retire this
+        // session or dispatch native events. A post-write check is too late:
+        // cleanup may already have run before this tab joins the lease.
+        ensureCurrent();
+        if (revision !== expectedRevision) throw new Error("STALE");
         if (row.hidden !== conceal) {
           expected = { tab, type: conceal ? "TabHide" : "TabShow" };
           expectedRevision++;

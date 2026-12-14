@@ -340,6 +340,52 @@ Deno.test("visibility commits require exactly one matching native notification p
   }
 });
 
+Deno.test("the last ownership read cannot authorize a retired visibility write", async () => {
+  for (const hide of [true, false]) {
+    const t = fixture();
+    t.complete();
+    const s = await t.open();
+    const target = t.tabs[1];
+    target.hidden = !hide;
+    const view = s.observe();
+    const selected = t.win.gBrowser.selectedTab;
+    let reads = 0, writes = 0;
+    for (const event of ["TabShow", "TabHide"]) {
+      t.events.addEventListener(event, () => writes++);
+    }
+    t.win.SessionStore.getCustomTabValue = (tab) => {
+      if (tab === target && ++reads === 2) t.controller.abort();
+      return tab.extension;
+    };
+    const keys = [view.tabs[1].ref];
+    assertThrows(
+      () => s.apply(view.cursor, hide ? keys : [], hide ? [] : keys),
+      Error,
+      "RETIRED",
+    );
+    assertEquals(reads, 2);
+    assertEquals(writes, 0);
+    assertEquals(target.hidden, !hide);
+    assert(!s.current && t.win.gBrowser.selectedTab === selected);
+  }
+});
+
+Deno.test("a change during the final ownership read prevents a stale action before TabHide", async () => {
+  const t = fixture();
+  t.complete();
+  const s = await t.open();
+  const view = s.observe();
+  let reads = 0, writes = 0;
+  t.events.addEventListener("TabHide", () => writes++);
+  t.win.SessionStore.getCustomTabValue = (tab) => {
+    if (tab === t.tabs[1] && ++reads === 2) t.emit("TabMove", t.tabs[0]);
+    return tab.extension;
+  };
+  assertThrows(() => s.apply(view.cursor, [view.tabs[1].ref]), Error, "STALE");
+  assertEquals(writes, 0);
+  assert(!t.tabs[1].hidden && !s.current);
+});
+
 Deno.test("a final native callback cannot silently change an earlier tab's state", async () => {
   const t = fixture();
   t.tabs.push(t.makeTab(crypto.randomUUID()));

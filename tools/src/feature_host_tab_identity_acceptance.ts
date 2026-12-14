@@ -215,10 +215,10 @@ const until = async (predicate, label) => {
     // UV-16. Real tabs, synthetic Core admissions. Neither order may make
     // a contested override stick. A separate window keeps its own lease.
     const uuid = ()=>Services.uuid.generateUUID().toString();
-    const enter = (w, id, control)=>openTabSession(w,
-      {featureId:id,epoch:uuid(),generation:1},
+    const enter = (w, id, control, generation=1, read=lookup)=>openTabSession(w,
+      {featureId:id,epoch:uuid(),generation},
       {eligible:()=>!PrivateBrowsingUtils.isWindowPrivate(w),uuid,
-        signal:control.signal,now:()=>w.performance.now(),lookup});
+        signal:control.signal,now:()=>w.performance.now(),lookup:read});
     const control = new b.AbortController();
     const other = await enter(b,"qa-visibility-a",control);
     const moving = tabs(a).find(t=>!t.selected && !t.hidden && !t.pinned &&
@@ -302,6 +302,64 @@ const until = async (predicate, label) => {
         return win.document.getElementById("floorp-feature-recovery-show-tab");
       };
       const otherView = other.observe();
+      // UV-05. Revoke inside the final identity read, after the topology
+      // pass and before the old generation can issue a native hide.
+      {
+        const abort = new a.AbortController();
+        const next = new a.AbortController();
+        const original = all();
+        const state = ()=>JSON.stringify([snapshot(),all().map(t=>{
+          const s = JSON.parse(ss.getTabState(t));
+          return [s.entries.map(entry=>entry.url),s.index || s.entries.length];
+        })]);
+        const initial = state();
+        const unchanged = ()=>state()===initial && all().every((t,i)=>t===original[i] && !t.hidden) &&
+          other.current && other.changes(otherView.cursor).length===0;
+        let armed = false, reads = 0, hides = 0;
+        const onHide = ()=>{ hides++; };
+        target.addEventListener("TabHide",onHide);
+        try {
+          const old = await enter(a,"qa-visibility-a",abort,1,tab=>{
+            const id = lookup(tab);
+            if (armed && tab===target && ++reads===2) abort.abort();
+            return id;
+          });
+          const view = old.observe();
+          const index = tabs(a).indexOf(target);
+          const row = view.tabs[index];
+          check(old.current && row.persistentId && row.persistentId===lookup(target) &&
+            row.mutable && row.membership===nonce && !row.selected && !row.hidden,
+            "late revocation starts with the current hideable tab");
+          const replay = ()=>{
+            try { old.apply(view.cursor,[row.ref]); } catch(e) { return e.message; }
+          };
+          armed = true;
+          const reason = replay();
+          armed = false;
+          check(reads===2 && abort.signal.aborted && !old.current && reason==="RETIRED",
+            "second target identity read retires the applying generation");
+          check(hides===0 && unchanged(),
+            "retired generation emits no TabHide and preserves both windows, identities and histories");
+
+          const successor = await enter(a,"qa-visibility-a",next,2);
+          const fresh = successor.observe();
+          const replacement = fresh.tabs[index];
+          check(replacement.persistentId===row.persistentId && replacement.ref!==row.ref,
+            "successor binds a fresh reference to the same tab");
+          successor.apply(fresh.cursor,[replacement.ref]);
+          check(hides===1 && target.hidden, "only the successor can hide the tab");
+          check(replay()==="RETIRED" && successor.current && target.hidden,
+            "a late request from the retired generation leaves the successor intact");
+          next.abort();
+          check(!successor.current && hides===1 && unchanged(),
+            "successor releases the tab with both histories and the other window stream intact");
+        } finally {
+          abort.abort();
+          next.abort();
+          target.removeEventListener("TabHide",onHide);
+        }
+      }
+
       function conflictNotice(expected, label) {
         recovery();
         const notice = a.document.getElementById("floorp-feature-recovery-visibility-conflict");
