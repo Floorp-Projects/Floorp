@@ -3,6 +3,8 @@
 // UV-09. Linux test assembly only, without Vite or a distribution server.
 // deno run -A tools/src/feature_host_signed_republish_acceptance.ts
 // UV-08. Add --update-phases for the signed pre-commit interruption matrix.
+// UV-09/13/22. Add --reenable-fallback to withdraw only v2's QA signer
+// after committing an enable and interrupt the resulting v1 reservation.
 // UV-13/15. Add --uncertain-disable to interrupt a signed disable after replacement.
 // UV-18. Add --stalled-close to close while a signed PREPARED disable is held.
 // Add --stalled-read or --rejected-read to delay signed recovery until after
@@ -16,11 +18,12 @@
 // --stalled-create-cleanup holds root removal after initial journal failure.
 // Add --stalled-disable or --queued-disable to bound just the caller's wait
 // during a durable stop or behind an earlier transaction, respectively.
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertRejects } from "@std/assert";
 import { encodeBase64Url } from "@std/encoding";
 import { join } from "@std/path";
 import { validateM3cSignedJournal } from "../../browser-features/modules/modules/feature-host/M3cSignedJournal.ts";
 import {
+  FeaturePackageError,
   signFeaturePackage,
   verifySignedFeaturePackage,
 } from "../../browser-features/modules/modules/feature-host/package/FeaturePackageVerifier.ts";
@@ -41,14 +44,22 @@ const { featureId, fixtures } = FINDBAR_PLACEMENT_DEFINITION;
 
 // Only the public key and signed pinned fixtures leave this function.
 export async function signedFindbarPackages() {
-  const keyId = "signed-findbar-republish";
-  const key = await crypto.subtle.generateKey("Ed25519", false, [
-    "sign",
-    "verify",
-  ]) as CryptoKeyPair;
-  const publicKey = encodeBase64Url(
-    await crypto.subtle.exportKey("raw", key.publicKey),
-  );
+  return await findbarFixtures(false);
+}
+
+async function findbarFixtures(separateSigners: boolean) {
+  async function signer(keyId: string) {
+    const key = await crypto.subtle.generateKey("Ed25519", false, [
+      "sign",
+      "verify",
+    ]) as CryptoKeyPair;
+    const publicKey = encodeBase64Url(
+      await crypto.subtle.exportKey("raw", key.publicKey),
+    );
+    return { trusted: { keyId, publicKey }, privateKey: key.privateKey };
+  }
+  const first = await signer("signed-findbar-republish");
+  const second = separateSigners ? await signer("signed-findbar-v2") : first;
   const { hostSchema, hostBuildId, runtimeBuildIds, capabilities } =
     fixtures.v1.compatibility;
   const policy = {
@@ -58,14 +69,17 @@ export async function signedFindbarPackages() {
     runtimeBuildId: runtimeBuildIds[0],
     allowedCapabilities: capabilities,
     minimumReleaseSequence: 1,
-    trustedKeys: [{ keyId, publicKey }],
+    trustedKeys: separateSigners
+      ? [first.trusted, second.trusted]
+      : [first.trusted],
   };
   async function sign(version: "v1" | "v2", releaseSequence: number) {
     const { source, digest, compatibility } = fixtures[version];
+    const key = version === "v1" ? first : second;
     const bytes = await signFeaturePackage(
       { featureId, version, releaseSequence, compatibility },
       source,
-      keyId,
+      key.trusted.keyId,
       key.privateKey,
     );
     const verified = await verifySignedFeaturePackage(bytes, policy);
@@ -89,6 +103,7 @@ const exercise = String.raw`
 const { boot, boundary, readFault, createFault, nonce, launchId, profile, pid, buildID2, policy, v1, v2, bytes, original } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const txId = boundary ? "uv08-signed-update" : "uv09-signed-update";
+const enableId = "uv09-signed-reenable";
 const checks = [], children = [], values = [];
 function check(ok, label) {
   if (!ok) throw new Error(label);
@@ -120,6 +135,8 @@ function check(ok, label) {
     "packaged catalog matches both signed sources");
   const commit = boot === "commit", interrupt = boot === "interrupt";
   const update = boot === "update", fallback = boot === "fallback";
+  const reenable = boot === "reenable", reserve = boot === "reserve";
+  const resumed = boot === "resume" || boot === "resumed";
   const stallClose = boot === "stalled-close";
   const stallDisable = boot === "stalled-disable";
   const queueDisable = boot === "queued-disable";
@@ -127,7 +144,7 @@ function check(ok, label) {
   const heldTx = queueDisable ? txId : holdStop ? "disable" : null;
   const entered = heldTx && Promise.withResolvers();
   const gate = heldTx && Promise.withResolvers();
-  const creating = commit || update || queueDisable;
+  const creating = commit || update || queueDisable || reenable;
   async function expectUnconfirmed(stopping, started) {
     let timer;
     try {
@@ -189,6 +206,28 @@ function check(ok, label) {
     } : undefined,
     async afterDurableWriteForTests(snapshot) {
       writes++;
+      if (reenable || reserve) {
+        const {lastOutcome:receipt,pending,attempt}=snapshot;
+        if (receipt?.txId!==enableId || receipt.status!=="committed_pending_publish") return;
+        check(snapshot.desiredEnabled && snapshot.selectedDigest===v2.packageSha256 &&
+          snapshot.rollbackDigest===v1.packageSha256 && receipt.request.op==="enable" &&
+          receipt.request.expectedRevision===expectedRevision && receipt.request.target===null &&
+          attempt.originTxId===enableId && attempt.attemptedDigests.join()===v2.packageSha256 &&
+          !attempt.rejectedDigests.length,"committed re-enable retains v2 and the original attempt");
+        if (reenable) {
+          const fresh=await verifyProcess("v2");
+          check(!pending && fresh.childID!==children[1].childID && evaluations()===3 &&
+            observed(null,"top",null,"browser-default",null),
+            "fresh v2 re-enable committed before its placement is published");
+        } else {
+          check(writes===1 && pending?.txId===enableId && pending.phase==="OLD_STOPPED" &&
+            pending.before.desiredEnabled && pending.targetDigest===v1.packageSha256 &&
+            attempt.targetDigest===v1.packageSha256 && !evaluations() && !live().length &&
+            observed(null),"v2 signer withdrawn, verified v1 reserved before any evaluation");
+        }
+        finish(result(snapshot));
+        await new Promise(() => {});
+      }
       if (heldTx && snapshot.pending?.txId === heldTx && snapshot.pending.phase === "PREPARED") {
         entered.resolve(snapshot);
         await gate.promise;
@@ -492,6 +531,20 @@ function check(ok, label) {
     check(evaluations() === 1 && observed(null,"top"), "staging did not activate v2");
     expectedRevision = revision();
     const updating = host.update(txId,expectedRevision,v2.packageSha256);
+    if (reenable) {
+      check((await updating).status==="succeeded" && evaluations()===2 &&
+        observed(null,"top",null,"browser-default"),"v2 published with the second signer");
+      await exited(children[0]);
+      const v2Owner=await verifyProcess("v2");
+      check((await host.disable("stop-before-enable",revision())).status==="succeeded" &&
+        !host.diagnostics().desiredEnabled && !host.windowIdsForTests().length &&
+        observed(null,"top",null,"browser-default",null),"disable retires the first v2 placement");
+      await exited(v2Owner);
+      check(!live().length && evaluations()===2,"no process before explicit enable");
+      expectedRevision=revision();
+      await host.enable(enableId,expectedRevision);
+      throw new Error("missed committed re-enable before publication");
+    }
     if (queueDisable) {
       // Use the current revision at submission. Only the preceding update
       // can make this command stale, after the caller has stopped waiting.
@@ -545,7 +598,25 @@ function check(ok, label) {
   }
   if (fallback) throw new Error("missed fallback CANDIDATE_READY");
   if (interrupt) throw new Error("missed v2 republication fence");
+  if (reserve) throw new Error("missed untried v1 reservation");
   const state = host.diagnostics();
+  if (resumed) {
+    const outcome=host.queryOutcome(enableId);
+    check(state.desiredEnabled && !state.blocked && state.selectedPackageSha256===v1.packageSha256 &&
+      state.selectedHealth==="verified" && state.rollback===null && host.windowIdsForTests().length===1 &&
+      outcome.txId===enableId && outcome.status==="failed_restored" && outcome.selectedVersion===v1.packageSha256 &&
+      evaluations()===1 && observed(null,"top"),"interrupted enable restores only signed v1 under the same request");
+    const owner=await verifyProcess("v1");
+    const before=await IOUtils.read(file);
+    const beforeWrites=writes;
+    const replay=await host.enable(enableId,expectedRevision);
+    const same=await verifyProcess("v1");
+    const after=await IOUtils.read(file);
+    check(writes===beforeWrites && before.length===after.length && before.every((b,i)=>b===after[i]) &&
+      same.pid===owner.pid && same.childID===owner.childID && evaluations()===1 && observed(null,"top") &&
+      JSON.stringify(outcome)===JSON.stringify(replay),"enable replay leaves the journal, child and publication unchanged");
+    return {...result((await IOUtils.readJSON(file)).lifecycle),outcome,replay};
+  }
   const outcome = host.queryOutcome(txId);
   if (boundary) {
     const recovered = boot === "restored" || boot === "stable";
@@ -693,6 +764,7 @@ function check(ok, label) {
 if (import.meta.main) {
   assertProcessRecoveryPlatform(Deno.build.os);
   const updatePhases = Deno.args.includes("--update-phases");
+  const reenableFallback = Deno.args.includes("--reenable-fallback");
   const uncertainDisable = Deno.args.includes("--uncertain-disable");
   const stalledClose = Deno.args.includes("--stalled-close");
   const stalledDisable = Deno.args.includes("--stalled-disable");
@@ -720,6 +792,7 @@ if (import.meta.main) {
   assert(
     [
       updatePhases,
+      reenableFallback,
       uncertainDisable,
       stalledClose,
       stalledDisable,
@@ -747,9 +820,21 @@ if (import.meta.main) {
     const buildID2 =
       (await Deno.readTextFile(join(PROJECT_ROOT, "_dist", "buildid2"))).trim();
     assert(buildID2);
-    const { policy, v1, v2 } = await signedFindbarPackages();
+    const { policy, v1, v2 } = await findbarFixtures(reenableFallback);
     assertEquals(policy.runtimeBuildId, trace.runtimeExpectedBuildId);
     const trialInputs = await signedTrialInputs(policy, v1.bytes, v2.bytes);
+    const onlyV1 = { ...policy, trustedKeys: [policy.trustedKeys[0]] };
+    if (reenableFallback) {
+      assertEquals(
+        (await verifySignedFeaturePackage(v1.bytes, onlyV1)).packageSha256,
+        v1.metadata.packageSha256,
+      );
+      const refusal = await assertRejects(
+        () => verifySignedFeaturePackage(v2.bytes, onlyV1),
+        FeaturePackageError,
+      );
+      assertEquals(refusal.code, "untrusted-key");
+    }
     let launchId = 0;
     const sequences = writeFaults.length
       ? [
@@ -759,6 +844,8 @@ if (import.meta.main) {
       ]
       : readFaults.length || createFaults.length
       ? [["commit", "publish", "disabled"]]
+      : reenableFallback
+      ? [["reenable", "reserve", "resume", "resumed"]]
       : queuedDisable
       ? [["queued-disable"]]
       : stalledDisable
@@ -798,6 +885,9 @@ if (import.meta.main) {
         const commit = boot === "commit";
         const interrupt = boot === "interrupt";
         const update = boot === "update";
+        const reenable = boot === "reenable";
+        const resume = boot === "resume" || boot === "resumed";
+        const currentPolicy = reenableFallback && !reenable ? onlyV1 : policy;
         const launch = await launchFeatureBrowser(
           trace,
           profile,
@@ -819,6 +909,11 @@ if (import.meta.main) {
           mode: "test",
         };
         trace.scenarios.push(scenario);
+        if (reenableFallback) {
+          scenario.trustedSignerIds = currentPolicy.trustedKeys.map((key) =>
+            key.keyId
+          );
+        }
         let before: Uint8Array;
         let live: number | undefined;
         try {
@@ -837,11 +932,11 @@ if (import.meta.main) {
                 pid,
                 profile,
                 buildID2,
-                policy,
+                policy: currentPolicy,
                 v1: v1.metadata,
                 v2: v2.metadata,
                 original: original ?? null,
-                bytes: commit || update || queuedDisable
+                bytes: commit || update || queuedDisable || reenable
                   ? { v1: [...v1.bytes], v2: [...v2.bytes] }
                   : null,
               }],
@@ -894,17 +989,96 @@ if (import.meta.main) {
             boot === "stalled-close" || boot === "stalled-disable";
           const disabled = boot === "publish" || boot === "disabled" ||
             disableFault || boot === "finish-disable";
-          assertEquals(state.selectedVersion, boundary ? lastGood : digest);
-          assertEquals(state.selectedDigest, boundary ? lastGood : digest);
+          assertEquals(
+            state.selectedVersion,
+            boundary || resume ? lastGood : digest,
+          );
+          assertEquals(
+            state.selectedDigest,
+            boundary || resume ? lastGood : digest,
+          );
           assertEquals(state.selectedHealth, "verified");
           assertEquals(
             state.selectedHealthBuild.runtimeBuildId,
             launch.buildId,
           );
-          assertEquals(state.rollbackVersion, boundary ? null : lastGood);
-          assertEquals(state.rollbackDigest, boundary ? null : lastGood);
+          assertEquals(
+            state.rollbackVersion,
+            boundary || resume ? null : lastGood,
+          );
+          assertEquals(
+            state.rollbackDigest,
+            boundary || resume ? null : lastGood,
+          );
           assertEquals(state.desiredEnabled, !disabled);
-          if (boundary) {
+          if (reenableFallback) {
+            const id = "uv09-signed-reenable";
+            const { lastOutcome, pending, attempt } = state;
+            assertEquals(state.blockedReason, null);
+            if (reenable) {
+              original = lastOutcome.request;
+              recoveryEpoch = attempt.recoveryEpoch;
+              assertEquals(lastOutcome.request.featureId, featureId);
+              assertEquals(lastOutcome.request.op, "enable");
+              assertEquals(lastOutcome.request.target, null);
+              const stopped = state.recentOutcomes.at(-1);
+              assertEquals(stopped.txId, "stop-before-enable");
+              assertEquals(stopped.request.op, "disable");
+              assertEquals(stopped.status, "succeeded");
+              assertEquals(pending, null);
+            } else if (boot === "reserve") {
+              assert(previous);
+              const prior =
+                JSON.parse(new TextDecoder().decode(previous)).lifecycle;
+              assertEquals(state.stateRevision, prior.stateRevision + 1);
+              assertEquals(lastOutcome, prior.lastOutcome);
+              assertEquals(pending.txId, id);
+              assertEquals(pending.request, original);
+              assertEquals(pending.phase, "OLD_STOPPED");
+              assertEquals(pending.targetDigest, lastGood);
+              assertEquals(pending.targetVersion, lastGood);
+              assertEquals(pending.before.selectedDigest, digest);
+              assertEquals(pending.before.rollbackDigest, lastGood);
+              assertEquals(pending.before.desiredEnabled, true);
+              assertEquals(value.children, []);
+            }
+            if (resume) {
+              assertEquals(pending, null);
+              assertEquals(attempt, null);
+              assertEquals(value.outcome.txId, id);
+              assertEquals(value.outcome.request, original);
+              assertEquals(value.outcome.status, "failed_restored");
+              assertEquals(value.outcome.selectedVersion, lastGood);
+              assertEquals(value.replay, value.outcome);
+              if (boot === "resume") assertEquals(lastOutcome, value.outcome);
+              else {
+                assertEquals(lastOutcome.request.op, "startup_recovery");
+                assertEquals(lastOutcome.status, "succeeded");
+                assertEquals(state.recentOutcomes.at(-1), value.outcome);
+              }
+            } else {
+              assertEquals(lastOutcome.txId, id);
+              assertEquals(lastOutcome.request, original);
+              assertEquals(lastOutcome.status, "committed_pending_publish");
+              assertEquals(lastOutcome.selectedVersion, digest);
+              assert(recoveryEpoch && attempt.recoveryEpoch === recoveryEpoch);
+              assertEquals(attempt.originTxId, id);
+              assertEquals(attempt.request, original);
+              assertEquals(attempt.targetDigest, reenable ? digest : lastGood);
+              assertEquals(attempt.attemptedDigests, [digest]);
+              assertEquals(attempt.rejectedDigests, []);
+            }
+            assertEquals(value.evaluations, reenable ? 3 : resume ? 1 : 0);
+            assertEquals(
+              value.values,
+              reenable
+                ? [null, "top", null, "browser-default", null]
+                : resume
+                ? [null, "top"]
+                : [null],
+            );
+            if (reenable || resume) live = value.children.at(-1).pid;
+          } else if (boundary) {
             const fallback = boot === "fallback";
             const recovered = boot === "restored" || boot === "stable";
             const blocked = boot === "exhausted" || boot === "blocked";
