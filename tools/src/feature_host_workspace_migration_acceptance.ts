@@ -2,6 +2,7 @@
 
 // Linux, dev assembly. Three starts for a valid import and two each for
 // truncated JSON and invalid UTF-8 in separate disposable profiles.
+// --mixed-context adds an unassigned window to an incompatible PF11 import.
 import { assert } from "@std/assert";
 import { join } from "@std/path";
 import { runNativeQA } from "./feature_host_native_qa.ts";
@@ -12,6 +13,7 @@ const exercise = `
     "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
   const seed = boot === "seed";
   const blocked = boot === "blocked";
+  const incompatible = boot === "incompatible";
   const store = "floorp.workspaces.v4.store";
   const key = "floorpWorkspaceId";
   const root = PathUtils.join(profile, "Workspaces");
@@ -55,9 +57,9 @@ const exercise = `
     await until(()=>first.workspacesFuncs?.ownsTabVisibility(),"initial managed window");
     first.OpenBrowserWindow();
   }
-  await until(()=>windows().length===2 && windows().every(w=>ready(w) &&
+  await until(()=>windows().length===(incompatible ? 3 : 2) && windows().every(w=>ready(w) &&
     w.document.getElementById("floorp-feature-recovery") &&
-    (blocked || w.workspacesFuncs?.ownsTabVisibility())), "two restored windows");
+    (blocked || incompatible || w.workspacesFuncs?.ownsTabVisibility())), "expected restored windows");
   await until(()=>Components.utils.isESModuleLoaded(base+"feature-host/WorkspaceTabSession.sys.mjs"),
     "managed startup reached the Core admission check");
   const normal = windows();
@@ -65,6 +67,33 @@ const exercise = `
   if (seed) normal.forEach((w,i)=>ss.setCustomWindowValue(w,nonce,String(i)));
   const rank = w=>ss.getCustomWindowValue(w,nonce);
   normal.sort((x,y)=>rank(x).localeCompare(rank(y)));
+  if (incompatible) {
+    const extra=normal.pop();
+    const tab=extra.gBrowser.selectedTab;
+    const path="about:robots#"+nonce+"-fresh";
+    const loaded=()=>tab.linkedBrowser.currentURI.spec===path && !tab.hidden;
+    await until(loaded,"unassigned window's history restored");
+    await TabStateFlusher.flushWindow(extra);
+    check(rank(extra)==="fresh" && extra.gBrowser.tabs.length===1 &&
+      ss.getCustomTabValue(tab,nonce)==="unassigned", "third ordinary window restored separately");
+    // Tabbrowser restores an unassigned ordinary tab using the exact
+    // defaultID from the empty v4 stub. A newly opened tab has no attribute.
+    const sentinel="00000000-0000-0000-0000-000000000000";
+    check(prefs.getStringPref(store)===params.empty && !extra.workspacesFuncs &&
+      tab.getAttribute(key)===sentinel &&
+      JSON.parse(ss.getTabState(tab)).floorpWorkspaceId===sentinel,
+      "a fresh window retains the exact empty default after incompatible import");
+    const fresh=extra.gBrowser.addTab("about:robots",{
+      triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal(),inBackground:true
+    });
+    await until(()=>fresh.linkedBrowser.currentURI.spec==="about:robots" &&
+      !fresh.linkedBrowser.webProgress.isLoadingDocument,"new tab after failed import");
+    await TabStateFlusher.flushWindow(extra);
+    check(prefs.getStringPref(store)===params.empty && !extra.workspacesFuncs &&
+      !fresh.hasAttribute(key) && extra.gBrowser.selectedTab===tab && tab.getAttribute(key)===sentinel,
+      "a new tab cannot initialize over another window's incompatible import");
+    extra.gBrowser.removeTab(fresh,{animate:false,skipSessionStore:true});
+  }
   check(normal.map(rank).join()==="0,1", "original two windows");
   if (blocked) {
     // BrowserGlue intentionally skipped the restore tracker. Even a test
@@ -117,7 +146,13 @@ const exercise = `
       "same tab identities, history, membership, order and selected tab "+i);
     members.add(a.getAttribute(key));
     members.add(b.getAttribute(key));
-    if (blocked) {
+    if (incompatible) {
+      check(!w.workspacesFuncs && !b.hidden && menu(w,"startup") &&
+        !menu(w,"startup").disabled, "incompatible data does not prevent Core recovery");
+      gb.selectedTab=b;
+      check(gb.selectedTab===b && !b.hidden,"retained member reachable after failed import");
+      gb.selectedTab=a;
+    } else if (blocked) {
       const reveal = menu(w,"show-tab");
       check(!w.workspacesFuncs && b.hidden && reveal && !reveal.disabled,"only Core manages visibility");
       reveal.doCommand();
@@ -136,16 +171,35 @@ const exercise = `
   const ids = Array.from(members);
   check(ids.length===3, "shared default and two secondary workspaces");
   const legacy = JSON.stringify({windows:{one:Object.fromEntries(ids.map((id,i)=>[id,{
-    id,name:"Legacy 仕事 📝 "+i,defaultWorkspace:i===0,tabs:[],icon:null
+    id,name:"Legacy 仕事 📝 "+i,defaultWorkspace:i===0,tabs:[],icon:null,
+    ...(params.mixed && i===1 ? {userContextId:-1} : {})
   }]))}});
   if (seed) {
     await IOUtils.makeDirectory(root,{ignoreExisting:true});
     await IOUtils.writeUTF8(source,legacy,{noOverwrite:true});
   }
-  if (seed || blocked) {
+  if (incompatible) {
+    check(await IOUtils.readUTF8(source)===legacy && prefs.getStringPref(store)===params.empty &&
+      windows().every(w=>!w.workspacesFuncs),"incompatible source retained, no default or partial v4 store");
+  } else if (seed || blocked) {
     check(await IOUtils.exists(source) && await IOUtils.readUTF8(source)===legacy,
       "PF11 source bytes retained");
     if (blocked) check(prefs.getStringPref(store)===params.empty,"empty migration destination unchanged");
+    if (blocked && params.mixed) {
+      const peer=first.OpenBrowserWindow();
+      await until(()=>ready(peer) && peer.SessionStore, "fresh window during blocked startup");
+      ss.setCustomWindowValue(peer,nonce,"fresh");
+      const tab=peer.gBrowser.selectedTab;
+      const path="about:robots#"+nonce+"-fresh";
+      ss.setCustomTabValue(tab,nonce,"unassigned");
+      tab.linkedBrowser.loadURI(Services.io.newURI(path),{triggeringPrincipal:principal});
+      await until(async()=>{
+        await TabStateFlusher.flushWindow(peer);
+        const state=JSON.parse(ss.getTabState(tab));
+        return state.entries[(state.index||state.entries.length)-1]?.url===path;
+      },"fresh history saved");
+      check(!peer.workspacesFuncs && !tab.hasAttribute(key),"new window has no prior membership");
+    }
     const button=menu(first,"startup");
     check(button && !button.disabled,"Core can change next startup");
     button.doCommand();
@@ -161,6 +215,8 @@ const exercise = `
 `;
 
 if (import.meta.main) {
+  const mixed = Deno.args[0] === "--mixed-context";
+  assert(Deno.args.length === (mixed ? 1 : 0));
   // user.js supplies exactly the initial destination on each start. The
   // blocked boot must prove it is unchanged before any subsequent restart.
   const empty = JSON.stringify({
@@ -204,17 +260,28 @@ if (import.meta.main) {
     "feature-ws-migration",
     exercise,
     () => [
-      ...["seed", "blocked", "resume"].map((boot) => ({
+      ...["seed", "blocked", mixed ? "incompatible" : "resume"].map((boot) => ({
         boot,
         restartPrevious: boot !== "seed",
         prefs: { ...prefs, "floorp.workspaces.v4.store": empty },
-        params: { empty },
+        params: { empty, mixed },
         verifyLog(output: string) {
           if (boot === "blocked") {
             assert(!output.includes("Workspaces migration: start"));
             return "no migration started during the entire blocked boot";
           }
           assert(output.includes("Workspaces migration: start"));
+          if (boot === "incompatible") {
+            assert(output.includes("Workspaces migration: migrated entries="));
+            assert(
+              output.split(
+                    "[Workspaces] Startup failed, preserving the session",
+                  )
+                    .length - 1 === 3,
+            );
+            assert(!output.includes("Workspaces migration: store updated"));
+            return "no first-run fallback on failure to publish the matched records";
+          }
           if (boot === "resume") {
             const lines = output.split("\n").filter((line) =>
               line.includes("Workspaces migration:")
@@ -226,7 +293,7 @@ if (import.meta.main) {
           return "normal startup entered the migration path";
         },
       })),
-      ...invalidSources.flatMap(({ label, bytes, reason }) =>
+      ...(mixed ? [] : invalidSources).flatMap(({ label, bytes, reason }) =>
         [false, true].map((restart) => ({
           boot: restart ? label + "-restart" : label,
           // No store override. Any unintended first-run creation survives.

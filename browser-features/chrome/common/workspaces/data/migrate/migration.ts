@@ -63,6 +63,7 @@ export function prepareWorkspaceMigration(
 
 export function migrateWorkspacesData(
   canInitialize: () => boolean,
+  hasObservedData: () => boolean = () => false,
 ): Promise<void> {
   const { SessionStore } = ChromeUtils.importESModule(
     "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
@@ -98,12 +99,21 @@ export function migrateWorkspacesData(
           const sourceUnchanged = () =>
             profDir.exists() && profDir.fileSize === fileSize &&
             profDir.lastModifiedTime === lastModifiedTime;
+          // A peer window may have completed the import and removed the
+          // file while this read was in flight. Only the live, validated
+          // nonempty store can make this window independent of the source.
+          const peerReady = () =>
+            canInitialize() && hasObservedData() && canInitialize();
           const fileURI = Services.io.newFileURI(profDir);
 
           NetUtil.asyncFetch(
             { uri: fileURI, loadUsingSystemPrincipal: true },
             (inputStream: unknown, status: unknown) => {
               try {
+                if (peerReady()) {
+                  resolve();
+                  return;
+                }
                 if (!Components.isSuccessCode(status as number)) {
                   console.error(
                     "Workspaces migration: failed to read file",
@@ -352,9 +362,15 @@ export function migrateWorkspacesData(
                     "Workspaces migration: default selected by fallback (first order)",
                   );
                 }
-                if (
-                  !sourceUnchanged() || !commit(defaultID, dataMap, orderList)
-                ) {
+                const unchanged = sourceUnchanged();
+                if (!unchanged || !commit(defaultID, dataMap, orderList)) {
+                  // Initial creation is a per-window decision. An unassigned
+                  // window must not create a default after a matched import
+                  // failed elsewhere, or while the source has changed.
+                  // Retain the existing first-run path for no matching tabs.
+                  if ((!unchanged || dataMap.size > 0) && !peerReady()) {
+                    throw new Error("PF11 import not committed");
+                  }
                   resolve();
                   return;
                 }

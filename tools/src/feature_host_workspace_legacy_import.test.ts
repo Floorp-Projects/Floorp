@@ -9,7 +9,10 @@ const modulePath = new URL(
   import.meta.url,
 );
 const { migrateWorkspacesData }: {
-  migrateWorkspacesData(canStart: () => boolean): Promise<void>;
+  migrateWorkspacesData(
+    canStart: () => boolean,
+    hasData?: () => boolean,
+  ): Promise<void>;
 } = await import(modulePath.href);
 
 // Exercise the import callback itself, using only synthetic profile data.
@@ -37,6 +40,11 @@ type Fault =
   | "none"
   | "encoding"
   | "short"
+  | "incompatible"
+  | "changed"
+  | "unmatched"
+  | "peer"
+  | "late-peer"
   | "log"
   | "unicode";
 function fixture(fault: Fault) {
@@ -48,6 +56,11 @@ function fixture(fault: Fault) {
   const raw = fault === "unicode"
     ? String.fromCharCode(
       ...new TextEncoder().encode(payload.replace("Legacy 0", "仕事 📝")),
+    )
+    : fault === "incompatible"
+    ? payload.replace(
+      '"name":"Legacy 0"',
+      '"name":"Legacy 0","userContextId":-1',
     )
     : fault === "encoding"
     ? payload.replace("L", "\xff")
@@ -65,9 +78,10 @@ function fixture(fault: Fault) {
       },
     })
     : payload;
+  let removed = false;
   const source = {
     append() {},
-    exists: () => true,
+    exists: () => !removed,
     fileSize: raw.length + Number(fault === "short"),
     lastModifiedTime: 1,
     remove() {
@@ -84,7 +98,12 @@ function fixture(fault: Fault) {
       if (index === 1 && fault === "window") fail();
       return {
         tabs: [{
-          getAttribute: () => index === 1 && fault === "tab" ? fail() : id,
+          getAttribute: () =>
+            fault === "unmatched"
+              ? ""
+              : index === 1 && fault === "tab"
+              ? fail()
+              : id,
         }],
       };
     },
@@ -94,9 +113,17 @@ function fixture(fault: Fault) {
       _options: unknown,
       callback: (input: unknown, status: number) => void,
     ) {
-      queueMicrotask(() =>
-        callback({ available: () => raw.length }, fault === "fetch" ? 1 : 0)
-      );
+      queueMicrotask(() => {
+        if (fault === "changed") source.lastModifiedTime++;
+        if (fault === "peer" || fault === "late-peer") {
+          removed = true;
+          value = "peer";
+        }
+        callback(
+          { available: () => raw.length },
+          fault === "fetch" || fault === "late-peer" ? 1 : 0,
+        );
+      });
     },
     readInputStreamToString: () => fault === "read" ? fail() : raw,
   };
@@ -174,6 +201,8 @@ for (
     "save",
     "encoding",
     "short",
+    "incompatible",
+    "changed",
   ] as const
 ) {
   Deno.test(
@@ -197,6 +226,44 @@ for (
     },
   );
 }
+for (const fault of ["peer", "late-peer"] as const) {
+  Deno.test("PF11 accepts a verified peer import during " + fault, async () => {
+    using state = fixture(fault);
+    await migrateWorkspacesData(() => true, () => state.read() === "peer");
+    assertEquals(state.read(), "peer");
+    assertEquals(state.counts, { writes: 0, saves: 0, removes: 0 });
+  });
+}
+Deno.test("PF11 cannot use an unobserved peer import as first run", async () => {
+  using state = fixture("peer");
+  await assertRejects(
+    () => migrateWorkspacesData(() => true, () => false),
+    Error,
+    "Workspaces migration unavailable",
+  );
+  assertEquals(state.counts, { writes: 0, saves: 0, removes: 0 });
+});
+Deno.test("PF11 peer readiness cannot outlive the observing window", async () => {
+  using state = fixture("peer");
+  let current = true;
+  await assertRejects(
+    () =>
+      migrateWorkspacesData(() => current, () => {
+        current = false;
+        return true;
+      }),
+    Error,
+    "Workspaces migration unavailable",
+  );
+  assertEquals(current, false);
+  assertEquals(state.counts, { writes: 0, saves: 0, removes: 0 });
+});
+Deno.test("PF11 with no matching tabs leaves the source and first-run decision intact", async () => {
+  using state = fixture("unmatched");
+  await migrateWorkspacesData(() => true);
+  assertEquals(state.read(), undefined);
+  assertEquals(state.counts, { writes: 0, saves: 0, removes: 0 });
+});
 Deno.test("PF11 import reads both windows before saving and retiring its source", async () => {
   using state = fixture("none");
   await migrateWorkspacesData(() => true);

@@ -15,7 +15,7 @@ import { WorkspacesToolbarButton } from "./toolbar/toolbar-element.tsx";
 import { WorkspacesPopupContextMenu } from "./contextMenu/popupSet.tsx";
 import { WorkspacesDataManager } from "./workspacesDataManagerBase.tsx";
 import { enabled, workspaceConfigReady } from "./data/config.ts";
-import { workspaceDataReady } from "./data/data.ts";
+import { workspaceDataReady, workspacesDataStore } from "./data/data.ts";
 import { WorkspacesTabContextMenu } from "./tabContextMenu.tsx";
 import { migrateWorkspacesData } from "./data/migrate/migration.ts";
 import { onCleanup } from "solid-js";
@@ -76,7 +76,12 @@ export default class Workspaces extends NoraComponentBase {
         }
         // The same check runs again at commit. The startup signal releases
         // an acquired session on interruption or failure to activate.
-        if (canStart()) await migrateWorkspacesData(canStart);
+        if (canStart()) {
+          await migrateWorkspacesData(
+            canStart,
+            () => workspacesDataStore.data.size > 0,
+          );
+        }
       },
       () => {
         const iconCtx = new WorkspaceIcons();
