@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { featureRecovery } from "../FeatureRecovery.sys.mts";
-import { isEligibleFeatureWindow } from "./WindowIdentity.sys.mts";
+import {
+  isCandidateFeatureWindow,
+  isEligibleFeatureWindow,
+} from "./WindowIdentity.sys.mts";
 import type {
   Listener,
   PlacementState,
@@ -23,13 +26,35 @@ function readExperimentEnabled(pref: string): boolean {
     Services.prefs.getBoolPref(pref, false);
 }
 
-function notify<P extends string>(entry: WindowPlacement<P>): unknown[] {
+// A chrome WindowProxy can outlive its document. Only withdrawal may
+// reach the same normal document after its toolbar has been hidden.
+function policyDocument(window: Window, withdrawing = false) {
+  try {
+    const document = window.document;
+    const eligible = withdrawing
+      ? isCandidateFeatureWindow(window)
+      : isEligibleFeatureWindow(window);
+    if (eligible && window.document === document) return document;
+  } catch {
+    // Closing windows can already have lost their document or docshell.
+  }
+}
+
+function notify<P extends string>(
+  state: PlacementState<P>,
+  window: Window,
+  entry: WindowPlacement<P>,
+): unknown[] {
   const errors: unknown[] = [];
   const placement = entry.value;
   for (const listener of Array.from(entry.listeners)) {
     // A preview listener may retire its own lease. The nested removal
     // has already notified every remaining listener in this window.
-    if (entry.value !== placement) break;
+    if (
+      policyDocument(window, placement === null || entry.muted) !==
+        entry.document ||
+      state.windows.get(window) !== entry || entry.value !== placement
+    ) break;
     if (!entry.listeners.has(listener)) continue;
     try {
       listener(entry.muted ? null : entry.value);
@@ -60,10 +85,14 @@ export function createWindowPlacementRegistry<const P extends string>(
   }
   const state = registryGlobal[stateKey]!;
 
-  function windowPlacement(window: Window): WindowPlacement<P> {
+  function windowPlacement(window: Window): WindowPlacement<P> | undefined {
+    const document = policyDocument(window);
+    if (!document) return;
     let entry = state.windows.get(window);
-    if (!entry) {
+    if (entry?.document !== document) {
+      entry?.listeners.clear();
       entry = {
+        document,
         value: null,
         muted: false,
         notifying: false,
@@ -81,21 +110,19 @@ export function createWindowPlacementRegistry<const P extends string>(
   // Explicit test hosts also use this registry. Opt-in is applied at startup
   // and by the chrome subscriber, independently of publication.
   function publish(window: Window, placement: P): WindowPolicyLease {
-    if (!isEligibleFeatureWindow(window)) {
-      throw new Error(`ineligible ${name} window`);
-    }
     if (!isPlacement(placement)) throw new Error(`invalid ${label}`);
     const entry = windowPlacement(window);
+    if (!entry) throw new Error(`ineligible ${name} window`);
     if (entry.value !== null || entry.notifying) {
       throw new Error(`${label} already owned`);
     }
     entry.notifying = true;
     entry.value = placement;
     try {
-      const errors = notify(entry);
+      const errors = notify(state, window, entry);
       if (errors.length) {
         entry.value = null;
-        errors.push(...notify(entry));
+        errors.push(...notify(state, window, entry));
         throw new AggregateError(
           errors,
           `${label} publication failed`,
@@ -113,7 +140,7 @@ export function createWindowPlacementRegistry<const P extends string>(
       entry.notifying = true;
       entry.value = null;
       try {
-        const errors = notify(entry);
+        const errors = notify(state, window, entry);
         if (errors.length) {
           throw new AggregateError(errors, `${label} removal failed`);
         }
@@ -124,14 +151,17 @@ export function createWindowPlacementRegistry<const P extends string>(
     };
     return Object.assign(release, {
       include(enabled: boolean) {
-        if (released || entry.notifying || !isEligibleFeatureWindow(window)) {
+        if (
+          entry.notifying || policyDocument(window) !== entry.document ||
+          state.windows.get(window) !== entry || released
+        ) {
           throw new Error("stale window policy");
         }
         if (entry.muted === !enabled) return;
         entry.notifying = true;
         entry.muted = !enabled;
         try {
-          const errors = notify(entry);
+          const errors = notify(state, window, entry);
           if (errors.length) {
             throw new AggregateError(errors, "policy preview failed");
           }
@@ -143,11 +173,11 @@ export function createWindowPlacementRegistry<const P extends string>(
   }
 
   function observe(window: Window, callback: Listener<P>): () => void {
-    if (!isEligibleFeatureWindow(window)) {
+    const entry = windowPlacement(window);
+    if (!entry) {
       callback(null);
       return () => {};
     }
-    const entry = windowPlacement(window);
     // Each subscription has its own release, including duplicate callbacks.
     if (entry.listeners.size >= MAX_LISTENERS_PER_WINDOW) {
       throw new Error("window policy listener limit");
@@ -167,8 +197,7 @@ export function createWindowPlacementRegistry<const P extends string>(
 
   return {
     experimentEnabled: () => state.enabled,
-    usesHosted: (window: Window) =>
-      state.enabled && isEligibleFeatureWindow(window),
+    usesHosted: (window: Window) => state.enabled && !!policyDocument(window),
     isPlacement,
     publish,
     observe,

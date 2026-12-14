@@ -123,7 +123,10 @@ async function fixture(
           throw new Error(phase + " cancellation failed");
         }
       },
-      PrivateBrowsingUtils: { isWindowPrivate: () => false },
+      PrivateBrowsingUtils: {
+        isWindowPrivate: (win: { isPrivate?: boolean }) =>
+          "isPrivate" in win ? win.isPrivate : false,
+      },
     }),
     registerProcessActor: () => {},
     unregisterProcessActor: () => {},
@@ -275,6 +278,153 @@ async function fixture(
 
 const windowContext = (id: number) =>
   JSON.stringify({ epoch: "qa", generation: 1, windowId: "w" + id });
+
+function browserDocument() {
+  return { documentElement: { getAttribute: () => "navigator:browser" } };
+}
+
+async function placementFixture(cleanup: DisposableStack) {
+  const t = await fixture();
+  cleanup.defer(t.close);
+  const path = new URL(
+    "../../browser-features/modules/modules/feature-host/FindbarPlacement.sys.mts",
+    import.meta.url,
+  );
+  const { publishFindbarPlacement: publish, observeFindbarPlacement: observe } =
+    await import(path.href);
+  const win = {
+    closed: false,
+    toolbar: { visible: true },
+    location: { href: "chrome://browser/content/browser.xhtml" },
+    isPrivate: false,
+    document: browserDocument(),
+  };
+  return { win, publish, observe };
+}
+
+Deno.test("window policies do not follow an outer window to its next document", async () => {
+  using cleanup = new DisposableStack();
+  const { win, publish, observe } = await placementFixture(cleanup);
+  const old = publish(win, "top");
+  cleanup.defer(old);
+  const calls: (string | null)[] = [];
+  const listener = (value: string | null) => calls.push(value);
+  const unsubscribe = observe(win, listener);
+  cleanup.defer(unsubscribe);
+  win.document = browserDocument();
+  cleanup.defer(observe(win, listener));
+  assertEquals(calls, ["top", null]);
+  const fresh = publish(win, "browser-default");
+  cleanup.defer(fresh);
+  assertThrows(() => old.include(false), Error, "stale window policy");
+  unsubscribe();
+  old();
+  fresh.include(false);
+  fresh.include(true);
+  fresh();
+  assertEquals(calls, [
+    "top",
+    null,
+    "browser-default",
+    null,
+    "browser-default",
+    null,
+  ]);
+});
+
+for (const fail of [false, true]) {
+  Deno.test(
+    "window policy stops delivery across replacement during " +
+      (fail ? "failed publication" : "publication"),
+    async () => {
+      using cleanup = new DisposableStack();
+      const { win, publish, observe } = await placementFixture(cleanup);
+      const calls: (string | null)[] = [];
+      cleanup.defer(observe(win, (value: string | null) => {
+        if (value !== "top") return;
+        win.document = browserDocument();
+        if (fail) throw new Error("interrupted");
+      }));
+      cleanup.defer(observe(win, (value: string | null) => calls.push(value)));
+      if (fail) {
+        assertThrows(
+          () => publish(win, "top"),
+          AggregateError,
+          "publication failed",
+        );
+      } else {
+        const old = publish(win, "top");
+        cleanup.defer(old);
+        assertThrows(() => old.include(false), Error, "stale window policy");
+        old();
+      }
+      assertEquals(calls, [null]);
+      cleanup.defer(observe(win, (value: string | null) => calls.push(value)));
+      cleanup.defer(publish(win, "browser-default"));
+      assertEquals(calls, [null, null, "browser-default"]);
+    },
+  );
+}
+
+Deno.test("same-document withdrawal survives a hidden toolbar", async () => {
+  using cleanup = new DisposableStack();
+  const { win, publish, observe } = await placementFixture(cleanup);
+  const lease = publish(win, "top");
+  cleanup.defer(lease);
+  const calls: (string | null)[] = [];
+  cleanup.defer(observe(win, (value: string | null) => calls.push(value)));
+  win.toolbar.visible = false;
+  assertThrows(() => lease.include(false), Error, "stale window policy");
+  lease();
+  assertEquals(calls, ["top", null]);
+});
+
+Deno.test("eligibility checks cannot release and then mute a replacement owner", async () => {
+  using cleanup = new DisposableStack();
+  const { win, publish, observe } = await placementFixture(cleanup);
+  const old = publish(win, "top");
+  cleanup.defer(old);
+  const calls: (string | null)[] = [];
+  cleanup.defer(observe(win, (value: string | null) => calls.push(value)));
+  let replace = true;
+  Object.defineProperty(win.toolbar, "visible", {
+    get() {
+      if (replace) {
+        replace = false;
+        old();
+        cleanup.defer(publish(win, "browser-default"));
+      }
+      return true;
+    },
+  });
+  assertThrows(() => old.include(false), Error, "stale window policy");
+  assertEquals(calls, ["top", null, "browser-default"]);
+});
+
+for (const reason of ["private", "closed", "discarded"] as const) {
+  Deno.test(
+    "window policy cleanup does not retarget a " + reason + " window",
+    async () => {
+      using cleanup = new DisposableStack();
+      const { win, publish, observe } = await placementFixture(cleanup);
+      const old = publish(win, "top");
+      cleanup.defer(old);
+      const calls: (string | null)[] = [];
+      cleanup.defer(observe(win, (value: string | null) => calls.push(value)));
+      if (reason === "private") win.isPrivate = true;
+      if (reason === "closed") win.closed = true;
+      if (reason === "discarded") {
+        Object.defineProperty(win, "document", {
+          get() {
+            throw new Error("discarded");
+          },
+        });
+      }
+      old();
+      assertEquals(calls, ["top"]);
+    },
+  );
+}
 
 Deno.test("window policy listener slots are per window and policy, including duplicate callbacks", async () => {
   using cleanup = new DisposableStack();

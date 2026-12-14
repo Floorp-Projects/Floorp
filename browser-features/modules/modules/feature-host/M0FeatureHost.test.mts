@@ -5192,6 +5192,56 @@ async function testPostcommitWindowFailureQuarantines(): Promise<void> {
   }
 }
 
+async function testWindowPolicyDocumentLifetime(): Promise<void> {
+  const { observeFindbarPlacement, publishFindbarPlacement } = ChromeUtils
+    .importESModule(
+      "resource://noraneko/modules/feature-host/FindbarPlacement.sys.mjs",
+    ) as typeof import("./FindbarPlacement.sys.mts");
+  const win = openTestBrowserWindow();
+  const releases: (() => void)[] = [];
+  try {
+    await waitForDelayedStartup(win);
+    const original = win.document;
+    const old = publishFindbarPlacement(win, "top");
+    releases.push(old);
+    const values: (string | null)[] = [];
+    const observer = (value: string | null) => values.push(value);
+    const unsubscribe = observeFindbarPlacement(win, observer);
+    releases.push(unsubscribe);
+    assertEquals(JSON.stringify(values), '["top"]', "original publication");
+    win.location.reload();
+    await waitForCondition(
+      () =>
+        !win.closed && win.document !== original &&
+        win.document.readyState === "complete",
+      "secondary browser document replacement",
+    );
+    await waitForDelayedStartup(win);
+    assertThrows(() => old.include(false), "preview belongs to old document");
+    releases.push(observeFindbarPlacement(win, observer));
+    assertEquals(
+      JSON.stringify(values),
+      '["top",null]',
+      "new observer starts empty",
+    );
+    const fresh = publishFindbarPlacement(win, "browser-default");
+    releases.push(fresh);
+    unsubscribe();
+    old();
+    fresh.include(false);
+    fresh.include(true);
+    fresh();
+    assertEquals(
+      JSON.stringify(values),
+      '["top",null,"browser-default",null,"browser-default",null]',
+      "old operations cannot retire the observer or affect the new owner",
+    );
+  } finally {
+    for (const release of releases.reverse()) release();
+    if (!win.closed) win.close();
+  }
+}
+
 async function testWindowBrokerLifetime(): Promise<void> {
   const forwarded: string[] = [];
   const runtime = new M0ModuleHost(
@@ -5693,6 +5743,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "native main-window admission and close detach",
       fn: testNativeWindowAdmissionAndClose,
+    },
+    {
+      name: "a window policy lease expires on browser document replacement",
+      fn: testWindowPolicyDocumentLifetime,
     },
     {
       name: "window broker callbacks expire synchronously on detach",
