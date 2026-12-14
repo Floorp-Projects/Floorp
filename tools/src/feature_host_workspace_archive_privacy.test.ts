@@ -24,10 +24,15 @@ const handlers = popup.slice(
 const { create } = await import(
   "data:application/typescript," + encodeURIComponent(`
 export function create({console, IOUtils, PathUtils, Services}) {
+  // Supply a window-local target for the real restore focus guard.
+  const tabContainer = new EventTarget();
+  const globalThis = {gBrowser: {selectedTab: {}, tabContainer}};
   ${services.join("\n")}
   const archive = new WorkspacesArchiveService();
   const service = Object.assign(Object.create(WorkspacesService.prototype), {
     archiveService: archive, workspaceActive: () => true,
+    archiveLifetime: new AbortController(),
+    getSelectedWorkspaceID: () => "workspace-canary",
   });
   function handlers(ctx, setRestoreError) {
     const props = {ctx}, texts = () => ({restoreError: "restore failed"});
@@ -133,6 +138,7 @@ Deno.test("failed archive deletion and missing snapshots never print the ID or e
   assertEquals(await service.deleteArchivedWorkspace(id), false);
   io.readJSON = () => Promise.resolve(null);
   assertEquals(await service.restoreArchivedWorkspace(id), null);
+  assertEquals(service.releaseRestoreFocus, undefined);
   assertEquals(logs, [
     ["error", "WorkspacesArchiveService: failed to remove file"],
     ["error", "WorkspacesService: failed to delete archived workspace"],
