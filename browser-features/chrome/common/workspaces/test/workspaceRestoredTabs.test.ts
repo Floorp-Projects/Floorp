@@ -200,14 +200,15 @@ async function managedStartup(
       );
     }
     prefs.setBoolPref(pending, true);
-    let live = true;
+    const lifetime = new AbortController();
     let busy = false;
     let selections = 0, applied = 0, published = 0, released = 0;
     const session: NonNullable<
       ConstructorParameters<typeof WorkspacesTabManager>[2]
     > = {
+      signal: lifetime.signal,
       get current() {
-        return live && !busy;
+        return !lifetime.signal.aborted && !busy;
       },
       restoreEpoch: 0,
       observe: () => ({ epoch: "test", cursor: "test", revision: 0, tabs: [] }),
@@ -229,7 +230,7 @@ async function managedStartup(
       revealSplit: () => false,
       changes: () => [],
       close() {
-        live = false;
+        lifetime.abort();
       },
     };
     const data = {
@@ -245,7 +246,10 @@ async function managedStartup(
         globalThis as unknown as WorkspaceStartupWindow,
         () => session.current,
         (_canStart, signal) => {
-          signal.addEventListener("abort", () => released++, { once: true });
+          signal.addEventListener("abort", () => {
+            session.close();
+            released++;
+          }, { once: true });
           return Promise.resolve();
         },
         () => {
@@ -278,11 +282,16 @@ async function managedStartup(
       assertEquals(selections, stage === "entry" ? 0 : 1, "no late selection");
       assertEquals(applied, stage === "apply" ? 1 : 0, "no late application");
       assertEquals(released, 1, "owner releases partial startup");
+      assert(
+        session.signal.aborted,
+        "an interrupted startup ends the tab session",
+      );
       assert(prefs.getBoolPref(pending), "keep pending exit on interruption");
       return;
     }
     assertEquals(reason, null, "healthy startup");
     assertEquals(published, 1, "publish after a successful update");
+    assert(!session.signal.aborted, "a published session remains live");
     assert(!prefs.getBoolPref(pending), "consume pending exit after startup");
     const ready = () =>
       globalThis.dispatchEvent(new Event("SSWindowStateReady"));
@@ -309,6 +318,7 @@ async function managedStartup(
     await Promise.resolve();
     assertEquals(applied, baseline + 2, "no refresh after disposal");
     assertEquals(released, 1, "owner released once");
+    assert(session.signal.aborted, "disposal ends the published session");
   } finally {
     dispose?.();
     if (prefs.getStringPref(WORKSPACE_DATA_PREF_NAME) !== original) {
