@@ -30,6 +30,31 @@ runTrialProbe({ ChromeUtils, Services, Components, IOUtils, PathUtils }, argumen
   .then(done, () => done({ status: "failed" }));"""
 SAMPLES = [("back-button-visibility", "v1"), ("findbar-placement", "v1"),
            ("findbar-placement", "v2"), ("findbar-placement", "v1")]
+BACK, FIND = SAMPLES[0][0], SAMPLES[1][0]
+
+# The record must include each observation, in order. Never copy arbitrary
+# labels or host diagnostics from the browser to the evidence file.
+START = ["trial identity", "trial configuration", "test module build", "automatic startup selections"]
+VERIFY = ["one live child", "dedicated process without tabs", "child, journal and registration agree"]
+ADMIT = [*VERIFY, "new process identity"]
+RETIRED = "old actor retired"
+INTACT = "tab identity, order and selection preserved"
+WORK = "both synthetic tabs, their order, URLs, markers and new selection survive"
+END = [WORK, "exact evaluation count", "durable stops without process or registration"]
+CHECKS = {
+    "exercise": [*START, "trial uses an eligible ordinary window", "No usable tab snapshot before window readiness",
+                 "no early observation during window restore", "bounded admission observes only after window readiness",
+                 "fresh post-restore observation", *ADMIT, *ADMIT, "update committed", RETIRED, *ADMIT, INTACT,
+                 WORK, "Core recovery offers rollback", RETIRED, *ADMIT, INTACT, WORK, RETIRED, *VERIFY,
+                 "Back survives Findbar retirement", RETIRED, INTACT, *END],
+    "restart": [*START, *END],
+}
+STOPPED = [("disabled", FIND, 0), ("disabled", BACK, 0)]
+OWNERSHIP = {
+    "exercise": [("startup", BACK, 1), ("startup", FIND, 1), ("update", FIND, 1), ("rollback", FIND, 1),
+                 ("peer-only", FIND, 0), ("peer-only", BACK, 1), *STOPPED],
+    "restart": STOPPED,
+}
 
 
 def preferences(port):
@@ -53,15 +78,21 @@ def positive(value):
 
 
 def validate_result(result, boot, pid):
-    check(isinstance(result, dict) and set(result) == {
-        "status", "boot", "channel", "sandboxLevel", "checks", "children", "evaluations", "findbar", "back"
+    check(boot in CHECKS and isinstance(result, dict) and set(result) == {
+        "status", "boot", "channel", "sandboxLevel", "checks", "children", "evaluations", "findbar", "back", "ownership"
     } and result["status"] == "passed" and result["boot"] == boot and
         result["findbar"] == result["back"] == "disabled", "probe-failed")
     channel, level, checks = result["channel"], result["sandboxLevel"], result["checks"]
     check(isinstance(channel, str) and re.fullmatch("[a-zA-Z0-9._-]{1,64}", channel) and
           positive(level), "trial-configuration")
-    check(isinstance(checks, list) and checks and all(isinstance(s, str) and s.strip() for s in checks),
-          "missing-checks")
+    check(checks == CHECKS[boot], "missing-checks")
+    ownership = result["ownership"]
+    check(isinstance(ownership, list) and len(ownership) == len(OWNERSHIP[boot]), "missing-ownership")
+    for sample, (phase, feature, n) in zip(ownership, OWNERSHIP[boot]):
+        settled = dict(phase=phase, id=feature, observers=bool(n), windows=n, tracked=n, resources=n, childScopes=n,
+                       pendingTasks=0, taskFailures=0, pendingStartup=0, readyWaiters=0, admissionTasks=0,
+                       pendingDetaches=0, cleanupFailures=0)
+        check(sample == settled and all(type(sample[k]) is type(v) for k, v in settled.items()), "unsettled-ownership")
     expected = SAMPLES if boot == "exercise" else []
     children = result["children"]
     check(isinstance(children, list) and len(children) == len(expected) and
@@ -74,7 +105,7 @@ def validate_result(result, boot, pid):
         pids.add(row["pid"])
         ids.add(row["childID"])
     return dict(boot=boot, channel=channel, sandboxLevel=level, checkCount=len(checks), children=children,
-                evaluations=len(expected), findbar="disabled", back="disabled", ownedHostPid=pid)
+                ownership=ownership, evaluations=len(expected), findbar="disabled", back="disabled", ownedHostPid=pid)
 
 
 def run_boot(helper, browser, binary, profile, scratch, script, report, boot):

@@ -56,3 +56,20 @@ export type TrialSample = {
   pid: number;
   childID: number;
 };
+
+export type TrialOwnership = {
+  phase: string;
+  id: string;
+  observers: boolean;
+  windows: number;
+  tracked: number;
+  resources: number;
+  childScopes: number;
+  pendingTasks: number;
+  taskFailures: number;
+  pendingStartup: number;
+  readyWaiters: number;
+  admissionTasks: number;
+  pendingDetaches: number;
+  cleanupFailures: number;
+};

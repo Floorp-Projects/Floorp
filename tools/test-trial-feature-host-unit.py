@@ -46,10 +46,21 @@ class TrialTests(unittest.TestCase):
                 ("back-button-visibility", "v1"), ("findbar-placement", "v1"),
                 ("findbar-placement", "v2"), ("findbar-placement", "v1")], 20)
         ]
+        def ownership(phase, feature, n):
+            return dict(phase=phase, id=feature, observers=bool(n), windows=n, tracked=n,
+                        resources=n, childScopes=n, pendingTasks=0, taskFailures=0,
+                        pendingStartup=0, readyWaiters=0, admissionTasks=0, pendingDetaches=0, cleanupFailures=0)
+
+        back, find = "back-button-visibility", "findbar-placement"
+        stopped = [ownership("disabled", find, 0), ownership("disabled", back, 0)]
         self.first = dict(status="passed", boot="exercise", channel="test-qa", sandboxLevel=4,
-                          checks=[PRIVATE, "child gone"], children=children, evaluations=4,
+                          checks=list(qa.CHECKS["exercise"]), children=children, evaluations=4,
+                          ownership=[ownership("startup", back, 1), ownership("startup", find, 1),
+                                     ownership("update", find, 1), ownership("rollback", find, 1),
+                                     ownership("peer-only", find, 0), ownership("peer-only", back, 1), *stopped],
                           findbar="disabled", back="disabled")
-        self.second = dict(self.first, boot="restart", children=[], evaluations=0)
+        self.second = dict(self.first, boot="restart", children=[], evaluations=0,
+                           checks=list(qa.CHECKS["restart"]), ownership=stopped)
         self.helper = Mock(IS_WINDOWS=False)
         self.helper.wait_for.side_effect = self.wait_for
         self.helper.unused_port.side_effect = [2828, 2829]
@@ -105,7 +116,9 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(report["expectedHead"], "a" * 40)
         self.assertEqual(report["probeSha256"], hashlib.sha256(self.script.encode()).hexdigest())
         self.assertEqual(report["executableSha256"], hashlib.sha256(self.browser.read_bytes()).hexdigest())
-        self.assertEqual([row["checkCount"] for row in report["boots"]], [2, 2])
+        self.assertEqual([row["checkCount"] for row in report["boots"]], [43, 7])
+        self.assertEqual([row["ownership"] for row in report["boots"]],
+                         [self.first["ownership"], self.second["ownership"]])
         self.assertEqual([row["hostExitCode"] for row in report["boots"]], [0, 0])
         self.assertEqual([row["children"] for row in report["boots"]], [self.first["children"], []])
         profile = self.helper.HostProcess.call_args.args[2]
@@ -191,6 +204,39 @@ class TrialTests(unittest.TestCase):
             rejects(result)
         rejects(dict(self.second, evaluations=False), "restart")
         rejects(dict(self.second, children=self.first["children"]), "restart")
+
+    def test_incomplete_probe_cannot_pass(self):
+        for sample in (self.first, self.second):
+            with self.subTest(boot=sample["boot"]):
+                with self.assertRaises(qa.final.Rejected):
+                    qa.validate_result(dict(sample, checks=sample["checks"][:-1]), sample["boot"], 11)
+                with self.assertRaises(qa.final.Rejected):
+                    qa.validate_result(dict(sample, checks=sample["checks"][::-1]), sample["boot"], 11)
+                with self.assertRaises(qa.final.Rejected):
+                    qa.validate_result({k: v for k, v in sample.items() if k != "ownership"}, sample["boot"], 11)
+
+    def test_no_arbitrary_check_in_evidence(self):
+        self.second["checks"][-1] = PRIVATE
+        self.invoke(False)
+
+    def test_wrong_phase_and_unreleased_ownership(self):
+        for sample in (self.first, self.second):
+            rows = sample["ownership"]
+            for altered in (rows[:-1], rows[::-1], rows + rows[-1:]):
+                with self.assertRaises(qa.final.Rejected):
+                    qa.validate_result(dict(sample, ownership=altered), sample["boot"], 11)
+            for i, row in enumerate(rows):
+                for field, value in row.items():
+                    wrong = int(value) if type(value) is bool else 1 - value if type(value) is int else PRIVATE
+                    for invalid in (wrong, bool(value) if type(value) is int else None):
+                        with self.subTest(boot=sample["boot"], index=i, field=field, invalid=invalid):
+                            altered = [*rows[:i], dict(row, **{field: invalid}), *rows[i+1:]]
+                            with self.assertRaises(qa.final.Rejected):
+                                qa.validate_result(dict(sample, ownership=altered), sample["boot"], 11)
+
+    def test_unknown_ownership_data_never_written(self):
+        self.first["ownership"][0]["details"] = PRIVATE
+        self.invoke(False)
 
     def test_session_mismatch_stops_before_chrome(self):
         self.hosts[0].verify_session.side_effect = RuntimeError(PRIVATE)

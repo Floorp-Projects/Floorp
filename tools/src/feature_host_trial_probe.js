@@ -108,6 +108,41 @@ export async function runTrialProbe(platform, expected) {
   );
   /** @type {import("./feature_host_trial_probe.types.ts").TrialSample[]} */
   const children = [];
+  /** @type {import("./feature_host_trial_probe.types.ts").TrialOwnership[]} */
+  const ownership = [];
+  // Snapshot only counters. The runner checks their values independently
+  // of process exit, actor retirement and the visible policy callbacks.
+  /** @param {string} phase @param {string} id */
+  function snapshot(phase, id) {
+    const target = id === find ? host : peer;
+    const { resources, childScopes, pendingTasks, taskFailures } =
+      target.runningScopeDiagnosticsForTests;
+    const {
+      observers,
+      tracked,
+      pendingStartup,
+      readyWaiters,
+      admissionTasks,
+      pendingDetaches,
+      cleanupFailures,
+    } = target.windowLifecycleDiagnosticsForTests;
+    ownership.push({
+      phase,
+      id,
+      observers,
+      windows: target.windowIdsForTests.length,
+      tracked,
+      resources,
+      childScopes,
+      pendingTasks,
+      taskFailures,
+      pendingStartup,
+      readyWaiters,
+      admissionTasks,
+      pendingDetaches,
+      cleanupFailures,
+    });
+  }
   /** @param {string} id */
   function live(id) {
     const type = id === back
@@ -292,6 +327,8 @@ export async function runTrialProbe(platform, expected) {
       };
       const survivor = await admit(back, "v1");
       const first = await admit(find, "v1");
+      snapshot("startup", back);
+      snapshot("startup", find);
       const revision = host.diagnostics.stateRevision;
       const result = await host.update("native-trial-update", revision, "v2");
       check(
@@ -301,6 +338,7 @@ export async function runTrialProbe(platform, expected) {
       );
       await gone(first);
       const second = await admit(find, "v2");
+      snapshot("update", find);
       intact(firstWork);
       // A code rollback must preserve work started after the update.
       const latestWork = browser.addTrustedTab(urls[1]);
@@ -317,6 +355,7 @@ export async function runTrialProbe(platform, expected) {
       await rollback();
       await gone(second);
       const restored = await admit(find, "v1");
+      snapshot("rollback", find);
       intact(latestWork);
       verifyWork();
       await featureRecovery.disable(find);
@@ -327,6 +366,8 @@ export async function runTrialProbe(platform, expected) {
           (await verify(back, "v1")).proc === survivor.proc,
         "Back survives Findbar retirement",
       );
+      snapshot("peer-only", find);
+      snapshot("peer-only", back);
       await featureRecovery.disable(back);
       await gone(survivor);
       intact(latestWork);
@@ -350,12 +391,15 @@ export async function runTrialProbe(platform, expected) {
         placement.at(-1) === null && visibility.at(-1) === null,
       "durable stops without process or registration",
     );
+    snapshot("disabled", find);
+    snapshot("disabled", back);
     return {
       status: "passed",
       boot,
       channel,
       sandboxLevel,
       checks,
+      ownership,
       children,
       evaluations,
       findbar: status(find),
