@@ -45,7 +45,7 @@ const exercise = `
   const enabled = JSON.parse(prefs.getStringPref("noraneko.features.enabled"));
   check(enabled.common.length===0 && enabled.static.length===0 &&
     !first.workspacesFuncs, "no legacy features selected");
-  const expected = boot==="active" || boot==="restored";
+  const expected = boot==="active" || boot==="restored" || boot==="series";
   check(prefs.prefHasUserValue(setting)===(boot!=="unset") &&
     prefs.getBoolPref(setting,false)===expected, "trial permission at startup: "+boot);
   const permit = value => {
@@ -68,7 +68,7 @@ const exercise = `
     return {checks,runtime:Services.appinfo.version};
   }
 
-  const count = boot==="active" ? 1 : 2;
+  const count = boot==="active" ? 1 : boot==="series" ? 3 : 2;
   await until(()=>windows().length===count && windows().every(w=>ready(w) && rank(w)),
     "expected session windows restored");
   const a = windows().find(w=>rank(w)==="a");
@@ -83,6 +83,42 @@ const exercise = `
   // A synthetic witness in the normal window, independent of the tab keys.
   // Never emit tab identifiers or histories to the QA trace.
   const save = () => ss.setCustomWindowValue(a,nonce+"-expected",snapshot());
+  const third = w => JSON.stringify({
+    selected:tabs(w).indexOf(w.gBrowser.selectedTab),
+    tabs:tabs(w).map(t=>[label(t), raw(t), recorded(t)]),
+  });
+
+  if (boot==="series") {
+    const c = windows().find(w=>rank(w)==="c");
+    check(b && c && windows().every(w=>!PrivateBrowsingUtils.isWindowPrivate(w)) &&
+      all().length===6 && snapshot()===ss.getCustomWindowValue(a,nonce+"-expected"),
+      "immediate quit preserves the original six identities, histories, order and selection");
+    check(ss.getClosedWindowCount()===0 && third(c)===ss.getCustomWindowValue(a,nonce+"-third") &&
+      tabs(c).some(t=>label(t)==="reload-replacement" && recorded(t)===page) &&
+      identities([...all(),...tabs(c)]),
+      "Gecko restores the whole closing series including the identified replacement in order");
+    const tabsBefore = third(c);
+    const control = add(c,"after-series");
+    await flushed(c,[control]);
+    await until(()=>valid(control),"assignment resumes on the restored third document");
+    check(identities([...all(),...tabs(c)]) &&
+      snapshot()===ss.getCustomWindowValue(a,nonce+"-expected"),
+      "restored third window assigns a distinct ID without changing either peer");
+    c.gBrowser.removeTab(control,{animate:false,skipSessionStore:true});
+    await until(()=>!control.isConnected,"series control retired");
+    const before = JSON.parse(tabsBefore), after = JSON.parse(third(c));
+    check(before.tabs.length===after.tabs.length, "series tab count after continued use");
+    check(before.selected===after.selected, "series selected index after continued use");
+    for (const [i,row] of before.tabs.entries()) {
+      check(row[0]===after.tabs[i][0],"series annotation and order at "+i);
+      check(row[1]===after.tabs[i][1],"series ID at "+i);
+      check(row[2]===after.tabs[i][2],"series history at "+i+
+        " before="+(row[2]===null?"empty":row[2]===page?"fixture":"native")+
+        " after="+(after.tabs[i][2]===null?"empty":after.tabs[i][2]===page?"fixture":"native"));
+    }
+    check(third(c)===tabsBefore,"restored third document remains usable");
+    return {checks,runtime:Services.appinfo.version};
+  }
 
   // A duplicate can inherit extData even when assignment is disabled. Observe
   // native restoration itself so later deletion cannot mask that exposure.
@@ -503,6 +539,12 @@ const exercise = `
       check(witnessed && detached && !lease.signal.aborted,
         "trusted chrome pagehide retires the client without cooperation");
       check(released,"Core verifies the stored identity and reveals the owned tab before unload");
+      if (params?.quitAfterReload) {
+        // A freshly created browser may have no history yet. Give the
+        // selected tab a real entry before comparing across restarts.
+        seedWindow(trialWindow,"c");
+        await flushed(trialWindow,[trialWindow.gBrowser.selectedTab]);
+      }
       const next = add(trialWindow,"reload-replacement");
       await flushed(trialWindow,[next]);
       await until(()=>tabs(trialWindow).every(valid),"replacement identity assignments");
@@ -516,6 +558,13 @@ const exercise = `
       check(!client.current && refuses(()=>client.changes(observed.cursor)) &&
         current.changes(view.cursor).length===0 && snapshot()===previousPair,
         "stale client cannot affect the replacement or either surviving window");
+      if (params?.quitAfterReload) {
+        check(tabs(trialWindow).length===2 &&
+          tabs(trialWindow).map(label).join()==="c0,reload-replacement" &&
+          tabs(trialWindow).every(t=>recorded(t)===page),
+          "both replacement tabs have native histories before immediate quit");
+        ss.setCustomWindowValue(a,nonce+"-third",third(trialWindow));
+      }
     } finally {
       lease.abort();
       trialWindow.close();
@@ -527,6 +576,12 @@ const exercise = `
         t.extData?.[key]===replacementID);
     check(savedReplacement(ss.getClosedWindowData()),
       "native closed record contains the identified replacement tab");
+    if (params?.quitAfterReload) {
+      check(snapshot()===previousPair && identities(all()),
+        "both survivors are intact before immediate quit");
+      save();
+      return {checks,runtime:Services.appinfo.version};
+    }
     // Gecko restores a series of windows closed immediately before quit.
     // Continue work in a surviving window and verify the recovery file
     // before exercising the original two-window restart.
@@ -591,13 +646,18 @@ if (import.meta.main) {
     "nora.dev.workspace_tab_session": true,
     "floorp.workspaces.enabled": true,
   };
+  const quitAfterReload = Deno.args.includes("--quit-after-reload");
+  const boots = quitAfterReload
+    ? ["unset", "active", "series"]
+    : ["unset", "active", "restored", "revoked"];
   await runNativeQA(
     "feature-tab-identity-trial",
     exercise,
     () =>
-      ["unset", "active", "restored", "revoked"].map((boot, i) => ({
+      boots.map((boot, i) => ({
         boot,
         prefs,
+        params: { quitAfterReload },
         restartPrevious: i > 0,
       })),
   );
