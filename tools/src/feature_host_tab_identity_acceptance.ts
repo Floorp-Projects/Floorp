@@ -338,6 +338,74 @@ const until = async (predicate, label) => {
         menu.querySelector("menupopup").dispatchEvent(new win.Event("popupshowing",{bubbles:true}));
         return win.document.getElementById("floorp-feature-recovery-show-tab");
       };
+      // UV-03/05/25. Keep an owned hide outstanding while a sibling's
+      // native events fill the queue. Only the age case substitutes the
+      // admission clock. The peer keeps its own unread events and clock.
+      for (const age of [false,true]) {
+        const phase = age ? "virtual oldest event age 30000 to 30001 ms" : "native queue 64 to 65 events";
+        const sibling = tabs(a).find(t=>t!==target && !t.selected && !t.pinned && !t.hidden);
+        const peer = tabs(b).find(t=>!t.selected && !t.pinned && !t.hidden);
+        const original = JSON.stringify(snapshot());
+        const controller = new a.AbortController();
+        const owner = {featureId:"qa-visibility-a",epoch:uuid(),generation:1};
+        const refusal = run=>{try {run();}catch(e){return e.message;}};
+        let now = 0;
+        try {
+          const session = await openTabSession(a,owner,{
+            eligible:()=>!PrivateBrowsingUtils.isWindowPrivate(a),uuid,lookup,
+            signal:controller.signal,now:()=>age ? now : a.performance.now(),
+          });
+          check(sibling && peer && !target.hidden,phase+" starts with three visible background tabs");
+          const witness = other.observe();
+          b.gBrowser.hideTab(peer);
+          b.gBrowser.showTab(peer);
+          const unread = other.changes(witness.cursor);
+          check(unread.length===2 && unread[0].event==="TabHide" && unread[1].event==="TabShow" &&
+            unread.every((e,i)=>e.origin==="core" && e.revision===witness.revision+i+1),
+            phase+" peer has two pending native events");
+          const view = session.observe();
+          const index = tabs(a).indexOf(target);
+          const ref = view.tabs[index].ref;
+          session.apply(view.cursor,[ref]);
+          // Newer events must not renew the oldest event's lifetime.
+          if (age) now = 30000;
+          const limit = age ? 3 : 64;
+          for (let i=1;i<limit;i++) {
+            if (i%2) a.gBrowser.hideTab(sibling);
+            else a.gBrowser.showTab(sibling);
+          }
+          const full = session.changes(view.cursor);
+          check(target.hidden && full.length===limit && full.every((e,i)=>
+            e.revision===view.revision+i+1 && e.origin===(i ? "core" : owner.featureId) &&
+            e.event===(!i || i%2 ? "TabHide" : "TabShow")),
+            phase+" inclusive boundary retains every revision and origin");
+          if (age) now++;
+          else a.gBrowser.showTab(sibling);
+          check(!sibling.hidden && refusal(()=>session.changes(view.cursor))==="RESYNC_REQUIRED" &&
+            refusal(()=>session.apply(view.cursor,[],[ref]))==="RESYNC_REQUIRED" &&
+            refusal(()=>session.canMoveMember(view.cursor,index,ref))==="RESYNC_REQUIRED" &&
+            session.current && target.hidden,phase+" fences reads, moves and writes without losing ownership");
+          const fresh = session.observe();
+          const member = fresh.tabs[index];
+          check(fresh.cursor!==view.cursor && fresh.epoch===view.epoch &&
+            fresh.revision===view.revision+(age ? 3 : 65) && fresh.tabs.length===tabs(a).length &&
+            fresh.tabs.every((row,i)=>row.persistentId===lookup(tabs(a)[i]) &&
+              row.ref!==view.tabs[i].ref && row.hidden===(i===index) &&
+              row.selected===(tabs(a)[i]===a.gBrowser.selectedTab)) &&
+            member.hiddenByOwner && member.membership===nonce &&
+            session.changes(fresh.cursor).length===0 &&
+            refusal(()=>session.changes(view.cursor))==="RESYNC_REQUIRED" &&
+            refusal(()=>session.apply(fresh.cursor,[],[ref]))==="DENIED" && target.hidden,
+            phase+" new snapshot preserves live ownership but rejects the previous handle");
+          session.apply(fresh.cursor,[],[member.ref]);
+          const resumed = session.changes(fresh.cursor);
+          check(resumed.length===1 && resumed[0].event==="TabShow" && resumed[0].origin===owner.featureId &&
+            resumed[0].revision===fresh.revision+1 && all().every(t=>!t.hidden && recorded(t)===samePage) &&
+            JSON.stringify(snapshot())===original && other.current &&
+            JSON.stringify(other.changes(witness.cursor))===JSON.stringify(unread),
+            phase+" resumes exactly once with histories, selections and peer events intact");
+        } finally { controller.abort(); }
+      }
       const otherView = other.observe();
       // A workspace attribute mutation does not itself emit a TabMove.
       // The final lookup must not publish an already obsolete first row.
