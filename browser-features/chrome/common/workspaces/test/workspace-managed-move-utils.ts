@@ -30,6 +30,7 @@ export async function exercise(
     | "alternate"
     | "claim"
     | "claim-member"
+    | "claim-reorder"
     | "claim-redirect"
     | "claim-owner"
     | "claim-restore"
@@ -243,6 +244,9 @@ export async function exercise(
         let selected = false;
         destination.addEventListener("TabSelect", () => {
           selected = true;
+          if (scenario === "claim-reorder") {
+            gb.moveTabTo(destination, { tabIndex: 0 });
+          }
           if (scenario === "claim-member") {
             destination.setAttribute(membership, a);
           }
@@ -257,6 +261,22 @@ export async function exercise(
         }, { once: true });
         api.changeWorkspace(b);
         const claimed = scenario === "claim";
+        if (scenario === "claim-reorder") {
+          assert(
+            selected && gb.selectedTab === destination &&
+              gb.tabs[0] === destination && gb.tabs[1] === fallback &&
+              gb.tabs[2] === moving && gb.tabs.length === 3,
+            "the selected, unattributed tab was moved to the front",
+          );
+          assert(
+            !destination.hasAttribute(membership) && !destination.hidden &&
+              ss.getCustomTabValue(destination, "hiddenBy") === "" &&
+              !moving.hidden && !fallback.hidden && ready.length === 0 &&
+              api.getSelectedWorkspaceID() === a && api.ownsTabVisibility(),
+            "no assignment or workspace change after reordering during selection",
+          );
+          return;
+        }
         assert(
           selected &&
             gb.selectedTab ===

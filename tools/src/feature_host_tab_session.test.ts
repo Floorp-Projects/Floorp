@@ -3502,6 +3502,71 @@ for (const fault of ["event", "new-owner", "stop", "stable"]) {
   );
 }
 
+for (
+  const record of [
+    "unassigned",
+    "assigned",
+    "empty",
+    "invalid",
+    "acquired",
+    "hidden",
+    "redirect",
+  ]
+) {
+  Deno.test(
+    "selection before initial assignment requires actual absence: " + record,
+    async () => {
+      const t = await workspaceFixture();
+      const [opener, target] = t.tabs;
+      const browser = t.win.gBrowser;
+      let raw = record === "assigned"
+        ? target.membership
+        : record === "empty"
+        ? ""
+        : record === "invalid"
+        ? "bad"
+        : null;
+      target.getAttribute = (name) => name === "floorpWorkspaceId" ? raw : null;
+      Object.assign(target, {
+        hasAttribute: (name: string) =>
+          name === "floorpWorkspaceId" && raw !== null,
+      });
+      if (record === "hidden") target.hidden = true;
+      t.complete();
+      const session = await t.admit();
+      const view = session.observe();
+      const ref = view.tabs[1].ref;
+      let selected = opener, writes = 0;
+      Object.defineProperty(browser, "selectedTab", {
+        get: () => selected,
+        set: (tab: typeof target) => {
+          writes++;
+          selected = tab;
+          t.emit("TabSelect", tab, true);
+          if (record === "redirect") raw = opener.membership;
+        },
+      });
+      if (raw === null) assert(!session.selectMember(view.cursor, 1, ref));
+      if (record === "acquired") raw = opener.membership;
+      const ask = () => session.selectMember(view.cursor, 1, ref, "unassigned");
+      if (record === "redirect") {
+        assertThrows(ask, Error, "WRITE_OUTCOME_UNKNOWN");
+      } else assertEquals(!!ask(), record === "unassigned");
+      assertEquals(
+        writes,
+        record === "unassigned" || record === "redirect" ? 1 : 0,
+      );
+      assert(selected === (writes ? target : opener));
+      if (record === "unassigned") assertEquals(raw, null);
+      if (record === "redirect" || record === "acquired") {
+        assertEquals(raw, opener.membership);
+      }
+      session.close();
+      t.assertDetached();
+    },
+  );
+}
+
 Deno.test("a multi-move keeps only untouched members and their original fallback", async () => {
   const t = await workspaceFixture();
   const from = t.tabs[1].membership, to = crypto.randomUUID();

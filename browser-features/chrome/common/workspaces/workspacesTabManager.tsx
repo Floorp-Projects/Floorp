@@ -1083,10 +1083,23 @@ export class WorkspacesTabManager {
     const session = this.session;
     try {
       const capture = session?.captureMove();
-      if (this.resolveSwitchTab(tab, inherited) !== tab || !current(opener)) {
-        return false;
+      if (session && tab !== opener) {
+        // The command can change both selection and membership. Keep the
+        // one-use capture for the independent post-TabSelect assignment.
+        if (
+          !this.selectObservedMember(
+            tab,
+            inherited,
+            () => session.observe(),
+            () => current(opener),
+          )
+        ) return false;
+      } else {
+        if (this.resolveSwitchTab(tab, inherited) !== tab || !current(opener)) {
+          return false;
+        }
+        if (!session) browser.selectedTab = tab;
       }
-      browser.selectedTab = tab;
       if (!current(tab)) return false;
       if (!session) {
         if (this.resolveSwitchTab(tab, inherited) !== tab || !current(tab)) {
@@ -1216,7 +1229,7 @@ export class WorkspacesTabManager {
   // the actual selection against a fresh observation.
   private selectObservedMember(
     tab: XULElement,
-    workspaceId: TWorkspaceID,
+    workspaceId: TWorkspaceID | null,
     offered: ReturnType<WorkspaceSession["captureMove"]> | undefined,
     current: () => boolean,
   ) {
@@ -1228,9 +1241,18 @@ export class WorkspacesTabManager {
       const index = browser.tabs.indexOf(tab);
       const row = view.tabs[index];
       return !!row?.mutable && !row.hidden &&
-        row.membership?.replace(/[{}]/g, "") === workspaceId &&
+        (workspaceId === null
+          ? row.membership === null &&
+            !tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)
+          : row.membership?.replace(/[{}]/g, "") === workspaceId &&
+            this.dataManagerCtx.isWorkspaceID(workspaceId)) &&
         current() && browser.tabs[index] === tab &&
-        !!session.selectMember(view.cursor, index, row.ref);
+        !!session.selectMember(
+          view.cursor,
+          index,
+          row.ref,
+          workspaceId === null ? "unassigned" : "member",
+        );
     } catch {
       // A refusal or an uncertain native effect cannot justify a second
       // selection, a new tab, or stopping the whole window.

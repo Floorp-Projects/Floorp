@@ -1474,6 +1474,64 @@ for (const inherited of [true, false]) {
   }
 }
 
+for (const inherited of [true, false]) {
+  for (const outcome of ["accept", "denied", "unknown", "redirect"]) {
+    Deno.test(
+      "empty workspace selects only through Core: " + inherited + " " + outcome,
+      () => {
+        const f = moveFixture();
+        const { browser, tabManager, tabs } = f;
+        const [opener, target] = tabs;
+        if (!inherited) target.removeAttribute(membership);
+        const session = tabManager.session;
+        tabManager.openWorkspaceTab = () => ({ tab: target, userContextId: 0 });
+        const calls: unknown[][] = [];
+        const writes: unknown[][] = [];
+        session.selectMember = (
+          cursor: string,
+          index: number,
+          ref: string,
+          kind = "member",
+        ) => {
+          calls.push([cursor, index, ref, kind]);
+          if (outcome === "denied") return false;
+          browser.selectedTab = target;
+          if (outcome === "unknown") throw new Error("WRITE_OUTCOME_UNKNOWN");
+          if (outcome === "redirect") browser.selectedTab = opener;
+          return { revision: 1, durability: "memory" };
+        };
+        const write = (...args: unknown[]) => {
+          writes.push(args);
+          target.setAttribute(membership, other);
+          return { revision: 2, durability: "memory" };
+        };
+        session.assignMissingMember = write;
+        session.moveMember = write;
+        const ok = tabManager.selectNewWorkspaceTab(other);
+        assertEquals(ok, outcome === "accept");
+        assertEquals(calls, [[
+          "move",
+          1,
+          "tab-1",
+          inherited ? "member" : "unassigned",
+        ]]);
+        assertEquals(
+          writes,
+          outcome === "accept" ? [["move", 1, "tab-1", other]] : [],
+        );
+        assertEquals(
+          target.getAttribute(membership),
+          ok ? other : inherited ? id : null,
+        );
+        assert(
+          browser.selectedTab ===
+            (ok || outcome === "unknown" ? target : opener),
+        );
+      },
+    );
+  }
+}
+
 Deno.test("managed moves cannot fall back to a direct attribute write on Core refusal", () => {
   for (const fault of ["deny", "retire", "control"]) {
     const { tabs, tabManager, events, browser } = moveFixture();

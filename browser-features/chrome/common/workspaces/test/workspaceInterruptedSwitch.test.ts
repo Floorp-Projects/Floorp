@@ -7,6 +7,10 @@ import { exercise } from "./workspace-managed-move-utils.ts";
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceInterruptedSwitch.test.ts", [
     {
+      name: "a moved tab stays unassigned when selection was interrupted",
+      fn: () => exercise("claim-reorder"),
+    },
+    {
       name:
         "managed deletion stops when the user moves the source during selection",
       fn: () => exercise("delete-reorder"),

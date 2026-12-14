@@ -1024,11 +1024,19 @@ export async function openTabSession(
   // Selecting a hidden tab in Gecko implicitly reveals it, including
   // siblings, and may remove another owner's hiddenBy annotation. Only an
   // already visible ordinary member may use this path. Reveal is separate.
-  function selectMember(value: string, index: number, ref: string) {
+  function selectMember(
+    value: string,
+    index: number,
+    ref: string,
+    kind: "member" | "unassigned" = "member",
+  ) {
     if (!workspaceMoves || applying || observing || selecting) return false;
+    // An empty workspace can select an unattributed tab before assigning
+    // it. The snapshot must prove absence, including at commit time.
+    if (kind !== "member" && kind !== "unassigned") return false;
     selecting = true;
     try {
-      const tab = movable(value, index, ref);
+      const tab = movable(value, index, ref, kind === "unassigned");
       if (!tab) return false;
       const row = snapshot[index];
       if (row.hidden || row.selected) return false;
