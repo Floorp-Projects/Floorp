@@ -273,6 +273,56 @@ const exercise = String.raw`
   if (large) await restoreLazy("healthy", probes[1]);
   const scopeMatches = ${startupScopeMatches.toString()};
   const hosts = new Map(), snapshots = [], ipc = [], restoreQueries = [];
+  const wheel = [], previousGuards = new WeakMap();
+  async function wheelInput(phase,wins) {
+    // A synthetic line event must pass through the live guard exactly once.
+    // Its counter distinguishes a real chrome subscription from the registry
+    // alone. Do not count this as physical input or time to paint.
+    const active=children.has("tab-strip-wheel-guard");
+    for (const [index,w] of wins.entries()) {
+      await until(()=>active?w.__floorpWheelGuard?.mode===3:!w.__floorpWheelGuard,
+        phase+" wheel subscription "+index);
+      const readout=w.__floorpWheelGuard;
+      const old=previousGuards.get(w);
+      if (active) {
+        check(!old || readout===old,phase+" wheel owner stable "+index);
+        previousGuards.set(w,readout);
+      }
+      const witness=readout??old;
+      check(witness,phase+" original wheel owner "+index);
+      const count=witness.ignored;
+      const selected=w.gBrowser.selectedTab;
+      const event=new w.WheelEvent("wheel",{
+        deltaY:1,deltaMode:1,cancelable:true,bubbles:true,
+      });
+      // Gecko marks chrome-created events trusted even before dispatch.
+      // This flag cannot identify hardware input. Prove synthetic
+      // origin by matching this exact instance on the real tab container.
+      const strip=w.gBrowser.tabContainer;
+      const createdTrusted=event.isTrusted;
+      let hits=0;
+      // As in the distribution trial, target the strip itself. Its scrollbox
+      // can consume bubbled line events from a tab when the strip overflows.
+      const observe=e=>{ if (e===event && e.target===strip) hits++; };
+      strip.addEventListener("wheel",observe,true);
+      const started=ChromeUtils.now();
+      try { strip.dispatchEvent(event); }
+      finally { strip.removeEventListener("wheel",observe,true); }
+      await new Promise(resolve=>Services.tm.dispatchToMainThread(resolve));
+      const ms=ChromeUtils.now()-started;
+      check(createdTrusted===true && event.isTrusted===true && hits===1 &&
+        event.deltaMode===1 && event.deltaY===1 && !event.defaultPrevented &&
+        witness.ignored===count+Number(active) &&
+        (!active || witness.lastDecision==="ignored-non-pixel") && w.gBrowser.selectedTab===selected &&
+        ms>=0 && ms<=1500,phase+" synthetic wheel response "+index+" "+JSON.stringify({
+          createdTrusted,trusted:event.isTrusted,hits,canceled:event.defaultPrevented,
+          active,before:count,after:witness.ignored,decision:witness.lastDecision,
+          same:w.gBrowser.selectedTab===selected,ms
+        }));
+      wheel.push({phase,index,active,ms,source:"synthetic-chrome",hits,
+        createdTrusted,dispatchedTrusted:event.isTrusted,before:count,after:witness.ignored});
+    }
+  }
   let pending = 0, failed = false;
   // Only the six already-running actors, from the first window change to
   // normal stop. QA health probes use the original bound method above.
@@ -346,6 +396,7 @@ const exercise = String.raw`
         phase+" exact window registrations "+id);
     }
     snapshots.push({phase,parentBytes:info.memory,memory,rows:read(),menu:registry.diagnosticsForTests});
+    await wheelInput(phase,wins);
     inspectSession(phase,true);
   }
   async function observeHosts() {
@@ -440,7 +491,7 @@ const exercise = String.raw`
   }
   inspectSession("final",true);
   if (large) await restoreLazy("final", probes[2], true);
-  return {checks,samples,shutdown,tabsPerWindow,session,snapshots,ipc,runtime:Services.appinfo.version};
+  return {checks,samples,shutdown,tabsPerWindow,session,snapshots,ipc,wheel,runtime:Services.appinfo.version};
 `;
 
 if (import.meta.main) {
@@ -494,12 +545,12 @@ if (import.meta.main) {
       { boot: "all", prefs: { ...prefs, ...all }, copySessionFromFirst: true },
       {
         boot: "regular",
-        prefs: { ...prefs, ...all },
+        prefs: { ...prefs, ...all, "floorp.tabstrip.wheelguard": 3 },
         copySessionFromFirst: true,
       },
       {
         boot: "disabled",
-        prefs: { ...prefs, ...all },
+        prefs: { ...prefs, ...all, "floorp.tabstrip.wheelguard": 3 },
         restartPrevious: true,
       },
       {
