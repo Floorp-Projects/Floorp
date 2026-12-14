@@ -534,8 +534,7 @@ export async function openTabSession(
       !tab.linkedBrowser?._sharingState?.webRTC?.sharing;
   }
 
-  function workspaceMembership(tab: Tab) {
-    const membership = tab.getAttribute("floorpWorkspaceId");
+  function workspaceMembership(membership: string | null) {
     return membership && membership.length <= 38 &&
         WORKSPACE_ID.test(membership.replace(/^\{(.+)\}$/, "$1"))
       ? membership
@@ -557,12 +556,16 @@ export async function openTabSession(
       identified.add(tab);
     }
     const mutable = canChange(tab, persistentId);
+    const raw = tab.getAttribute("floorpWorkspaceId");
     return {
       ref,
       selected: browser.selectedTab === tab,
       hidden: !!tab.hidden,
       mutable,
-      membership: workspaceMembership(tab),
+      membership: workspaceMembership(raw),
+      // Invalid and empty annotations are data. Only actual absence
+      // authorizes an initial assignment, never a normal move.
+      unassigned: raw === null,
       persistentId,
     };
   }
@@ -657,11 +660,13 @@ export async function openTabSession(
       !ordered.includes(selected) ||
       ordered.some((tab, i) => {
         const row = snapshot[i];
+        const raw = tab.getAttribute("floorpWorkspaceId");
         return current[i] !== tab || !tab.isConnected ||
           tab.ownerDocument !== doc || row.selected !== (tab === selected) ||
           row.hidden !== !!tab.hidden ||
           (tab.splitview ?? undefined) !== observedSplits.get(tab) ||
-          row.membership !== workspaceMembership(tab);
+          row.unassigned !== (raw === null) ||
+          row.membership !== workspaceMembership(raw);
       }) || lost || baseline !== revision
     ) {
       lost = true;
@@ -671,12 +676,12 @@ export async function openTabSession(
       epoch,
       cursor,
       revision,
-      tabs: snapshot.map((tab, i) => ({
+      tabs: snapshot.map(({ unassigned: _unassigned, ...tab }, i) => ({
         ...tab,
         // Only this lease's original membership can justify undoing a
         // hide when its workspace disappears from the current store.
         hiddenByOwner: tab.hidden && tab.mutable && tab.membership !== null &&
-          !!ownedHide(ordered[i], tab),
+          !!ownedHide(ordered[i], snapshot[i]),
       })),
     };
   }
@@ -858,7 +863,7 @@ export async function openTabSession(
     return { revision, durability: "memory" as const };
   }
 
-  function movable(value: string, index: number, ref: string) {
+  function movable(value: string, index: number, ref: string, initial = false) {
     verifyCursor(value);
     if (
       applying || observing || revision !== baseline + moved.size ||
@@ -869,7 +874,8 @@ export async function openTabSession(
     const row = snapshot[index];
     const tab = browser.tabs[index] as Tab;
     if (
-      !tab || !row.mutable || !row.membership || row.ref !== ref ||
+      !tab || !row.mutable || row.ref !== ref ||
+      (initial ? !row.unassigned : !row.membership) ||
       refs.get(tab) !== ref || !sameIdentity(tab, index) ||
       !canChange(tab, row.persistentId) ||
       !currentRecord(tab, row) ||
@@ -880,22 +886,30 @@ export async function openTabSession(
       !applying && !observing && !moved.has(index) &&
       revision === baseline + moved.size && browser.tabs[index] === tab &&
       browser.tabs.length === snapshot.length && row.hidden === !!tab.hidden &&
-      selectedRef && refs.get(browser.selectedTab) === selectedRef
+      selectedRef && refs.get(browser.selectedTab) === selectedRef &&
+      tab.getAttribute("floorpWorkspaceId") === row.membership
     ) return tab;
   }
 
   // This is the legacy membership attribute only. The controller decides
   // the destination. Core owns the write and any existing visibility lease.
-  function moveMember(value: string, index: number, ref: string, to: string) {
+  function writeMembership(
+    value: string,
+    index: number,
+    ref: string,
+    to: string,
+    initial: boolean,
+  ) {
     if (
       !workspaceMoves || typeof to !== "string" || to.length !== 36 ||
       !WORKSPACE_ID.test(to)
     ) return false;
-    const tab = movable(value, index, ref);
+    const tab = movable(value, index, ref, initial);
     if (!tab) return false;
     const from = snapshot[index].membership;
-    if (!from || from.replace(/[{}]/g, "") === to) return false;
-    const carryHide = tab.hidden && ownedHide(tab, snapshot[index]);
+    if (from?.replace(/[{}]/g, "") === to) return false;
+    const carryHide = from !== null && tab.hidden &&
+      ownedHide(tab, snapshot[index]);
     applying = true;
     try {
       // A synchronous stop during setAttribute must see the new membership
@@ -913,7 +927,7 @@ export async function openTabSession(
     } catch {
       lost = true;
       if (
-        carryHide && owned.get(tab) === carryHide &&
+        carryHide && from !== null && owned.get(tab) === carryHide &&
         tab.getAttribute("floorpWorkspaceId") === from
       ) carryHide.membership = from;
       // A write may have reached native state. Do not replay it or restore
@@ -960,7 +974,12 @@ export async function openTabSession(
     get restoreEpoch() {
       return restore.epoch;
     },
-    moveMember,
+    moveMember(value: string, index: number, ref: string, to: string) {
+      return writeMembership(value, index, ref, to, false);
+    },
+    assignMissingMember(value: string, index: number, ref: string, to: string) {
+      return writeMembership(value, index, ref, to, true);
+    },
     canMoveMember(value: string, index: number, ref: string) {
       return !!movable(value, index, ref);
     },

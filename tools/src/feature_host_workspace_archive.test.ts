@@ -1106,6 +1106,8 @@ for (
     "resumed",
     "assignment",
     "observe",
+    "refused",
+    "observe-again",
     "control",
   ]
 ) {
@@ -1127,10 +1129,9 @@ for (
         ) interrupt();
         return id;
       };
-      const read = tabManager.getWorkspaceIdFromAttribute.bind(tabManager);
-      tabManager.getWorkspaceIdFromAttribute = (tab: Tab) => {
-        if (tab === unassigned && interrupted === "assignment") interrupt();
-        return read(tab);
+      let assignments = 0, direct = 0;
+      tabManager.setWorkspaceIdToAttribute = () => {
+        direct++;
       };
       tabManager.session = {
         get restoreEpoch() {
@@ -1141,13 +1142,41 @@ for (
         },
         observe() {
           observed++;
-          if (interrupted === "observe") {
+          if (
+            interrupted === "observe" ||
+            (observed === 2 && interrupted === "observe-again")
+          ) {
             interrupt();
             throw new Error("NOT_READY");
           }
-          return { tabs: [] };
+          return {
+            cursor: "view-" + observed,
+            tabs: tabs.map((tab, index) => ({
+              ref: "tab-" + index,
+              mutable: true,
+              get membership() {
+                if (
+                  tab === unassigned && interrupted === "assignment"
+                ) interrupt();
+                return tab.getAttribute(membership);
+              },
+            })),
+          };
         },
-        apply() {
+        assignMissingMember(
+          cursor: string,
+          index: number,
+          ref: string,
+          to: string,
+        ) {
+          assignments++;
+          assertEquals([cursor, index, ref, to], ["view-1", 1, "tab-1", id]);
+          if (interrupted === "refused") return false;
+          unassigned.setAttribute(membership, to);
+          return { revision: 1, durability: "memory" };
+        },
+        apply(cursor: string) {
+          assertEquals(cursor, interrupted === "refused" ? "view-1" : "view-2");
           applied++;
         },
         close() {
@@ -1159,10 +1188,17 @@ for (
       if (interrupted === "selection" || interrupted === "resumed") {
         assert(!selected.hasAttribute(marker));
       }
-      const reached = interrupted === "observe" || interrupted === "control";
-      assertEquals(unassigned.getAttribute(membership), reached ? id : null);
-      assertEquals(observed, reached ? 1 : 0);
-      assertEquals(applied, interrupted === "control" ? 1 : 0);
+      const wrote = interrupted === "control" ||
+        interrupted === "observe-again";
+      const reached = interrupted !== "selection" && interrupted !== "resumed";
+      assertEquals(direct, 0);
+      assertEquals(assignments, wrote || interrupted === "refused" ? 1 : 0);
+      assertEquals(unassigned.getAttribute(membership), wrote ? id : null);
+      assertEquals(observed, wrote ? 2 : reached ? 1 : 0);
+      assertEquals(
+        applied,
+        interrupted === "control" || interrupted === "refused" ? 1 : 0,
+      );
       assertEquals(closed, 0, "Busy must not retire the live session");
     },
   );

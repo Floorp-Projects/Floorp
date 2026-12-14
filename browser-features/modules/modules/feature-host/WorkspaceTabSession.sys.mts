@@ -164,6 +164,12 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
         requireAccess();
         return session.moveMember(...args);
       },
+      assignMissingMember(
+        ...args: Parameters<typeof session.assignMissingMember>
+      ) {
+        requireAccess();
+        return session.assignMissingMember(...args);
+      },
       revealSplit(...args: Parameters<typeof session.revealSplit>) {
         requireAccess();
         return session.revealSplit(...args);

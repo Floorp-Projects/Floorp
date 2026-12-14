@@ -23,6 +23,7 @@ const otherOwner = "workspace-move-test@example.invalid";
 
 async function exercise(
   scenario:
+    | "fill"
     | "busy"
     | "busy-ready"
     | "move"
@@ -91,6 +92,58 @@ async function exercise(
         "the selection has exactly one possible fallback in A",
       );
       const ss = globalThis.SessionStore;
+      if (scenario === "fill") {
+        const ready = async () => {
+          win.dispatchEvent(new Event("SSWindowStateReady"));
+          await Promise.resolve();
+        };
+        fallback.removeAttribute(membership);
+        ss.setCustomTabValue(fallback, "hiddenBy", otherOwner);
+        try {
+          await ready();
+          assert(
+            !fallback.hasAttribute(membership) &&
+              ss.getCustomTabValue(fallback, "hiddenBy") === otherOwner &&
+              api.ownsTabVisibility(),
+            "refresh cannot assign a tab claimed by another owner",
+          );
+        } finally {
+          assert(
+            "deleteCustomTabValue" in ss &&
+              typeof ss.deleteCustomTabValue === "function",
+            "native SessionStore can release the missing member's claim",
+          );
+          ss.deleteCustomTabValue(fallback, "hiddenBy");
+        }
+        for (const raw of ["", "unreadable"]) {
+          fallback.setAttribute(membership, raw);
+          await ready();
+          assert(
+            fallback.hasAttribute(membership) &&
+              fallback.getAttribute(membership) === raw,
+            "present but unknown membership is not an absent annotation",
+          );
+        }
+        fallback.removeAttribute(membership);
+        await ready();
+        assert(
+          fallback.getAttribute(membership) === a && !fallback.hidden &&
+            moving.getAttribute(membership) === a &&
+            destination.getAttribute(membership) === b &&
+            gb.selectedTab === moving && !moving.hidden && destination.hidden &&
+            tabs.length === gb.tabs.length && tabs.every((tab, i) =>
+              gb.tabs[i] === tab
+            ),
+          "a fresh refresh can fill an unclaimed ordinary tab and keep the original selection",
+        );
+        api.changeWorkspace(b);
+        assert(
+          gb.selectedTab === destination && fallback.hidden && moving.hidden &&
+            !destination.hidden && api.getSelectedWorkspaceID() === b,
+          "the newly assigned member participates in the next workspace switch",
+        );
+        return;
+      }
       if (scenario === "busy" || scenario === "busy-ready") {
         // Interrupt a Ready refresh after the selection was read. No
         // membership or last-show decision may cross into the next restore.
@@ -636,6 +689,10 @@ async function exercise(
 
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceManagedMove.test.ts", [
+    {
+      name: "only Core can fill an ordinary tab with no existing annotation",
+      fn: () => exercise("fill"),
+    },
     ...(["busy", "busy-ready"] as const).map((scenario) => ({
       name: "managed refresh interrupted by " + scenario,
       fn: () => exercise(scenario),

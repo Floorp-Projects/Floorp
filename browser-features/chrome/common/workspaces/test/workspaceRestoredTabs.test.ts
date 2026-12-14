@@ -217,6 +217,7 @@ async function managedStartup(
       },
       canMoveMember: () => false,
       moveMember: () => false,
+      assignMissingMember: () => false,
       captureMove: () => {
         throw new Error("unexpected move during startup");
       },

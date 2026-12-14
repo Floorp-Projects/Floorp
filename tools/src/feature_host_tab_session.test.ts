@@ -2055,6 +2055,151 @@ for (const withIDs of [false, true]) {
   );
 }
 
+function unassign(tab: ReturnType<typeof fixture>["tabs"][number]) {
+  // A present but empty attribute is distinct from an absent one.
+  Reflect.set(tab, "membership", null);
+  tab.hasAttribute = (...keys: string[]) =>
+    keys[0] === "floorpWorkspaceId" && tab.membership !== null;
+}
+
+Deno.test("only the Workspaces admission can fill an observed missing membership", async () => {
+  const t = fixture();
+  t.complete();
+  unassign(t.tabs[1]);
+  const s = await t.open();
+  const v = s.observe();
+  assert(
+    !s.assignMissingMember(v.cursor, 1, v.tabs[1].ref, crypto.randomUUID()),
+  );
+  assertEquals(t.tabs[1].membership, null);
+  assertEquals(s.changes(v.cursor), []);
+  s.close();
+});
+
+Deno.test("a fresh assignment cannot act as a move or claim an unknown annotation", async () => {
+  const t = await workspaceFixture();
+  t.complete();
+  const member = t.tabs[1], to = crypto.randomUUID();
+  unassign(member);
+  const s = await t.admit();
+  for (const old of ["", "unreadable", "{" + to + "}", crypto.randomUUID()]) {
+    member.membership = old;
+    const v = s.observe();
+    const assign = () => s.assignMissingMember(v.cursor, 1, v.tabs[1].ref, to);
+    assert(!assign());
+    assertEquals(member.membership, old);
+    unassign(member);
+    assert(
+      !assign(),
+      "removing the earlier annotation needs a fresh observation",
+    );
+    assertEquals(member.membership, null);
+  }
+  const { cursor, tabs, revision } = s.observe();
+  const ref = tabs[1].ref;
+  assert(!s.canMoveMember(cursor, 1, ref));
+  assert(!s.moveMember(cursor, 1, ref, to));
+  assert(!s.assignMissingMember(cursor, 1, tabs[0].ref, to));
+  assert(!s.assignMissingMember(cursor, 0, ref, to));
+  for (
+    const invalid of ["", false, null, "{" + to + "}", "x".repeat(1024), {
+      toString() {
+        throw new Error("unexpected coercion");
+      },
+    }]
+  ) {
+    assert(!s.assignMissingMember(cursor, 1, ref, invalid));
+  }
+  assertEquals(member.membership, null);
+  assertEquals(s.assignMissingMember(cursor, 1, ref, to), {
+    revision: revision + 1,
+    durability: "memory",
+  });
+  assertEquals(member.membership, to);
+  assert(!s.assignMissingMember(cursor, 1, ref, crypto.randomUUID()));
+  assertThrows(() => s.changes(cursor), Error, "RESYNC_REQUIRED");
+  const fresh = s.observe();
+  assertEquals(fresh.tabs[1].membership, to);
+  assert(s.canMoveMember(fresh.cursor, 1, fresh.tabs[1].ref));
+  t.disable();
+  assertEquals(member.membership, to);
+  t.assertDetached();
+});
+
+for (
+  const fault of [
+    "membership",
+    "owner",
+    "identity",
+    "group",
+    "pinned",
+    "split",
+    "capture",
+    "history",
+    "moved",
+    "busy",
+    "stop",
+    "throw",
+    "control",
+  ]
+) {
+  Deno.test(
+    "a missing membership is bound to the observed record: " + fault,
+    async () => {
+      let identity = "before";
+      const t = await workspaceFixture(undefined, true, () => identity);
+      t.complete();
+      const member = t.tabs[1], to = crypto.randomUUID();
+      unassign(member);
+      const s = await t.admit();
+      const { cursor, tabs } = s.observe();
+      assert(tabs[1].mutable);
+      const other = crypto.randomUUID();
+      const write = member.setAttribute.bind(member);
+      let writes = 0;
+      member.setAttribute = (key, value) => {
+        writes++;
+        write(key, value);
+        if (fault === "throw") throw new Error("injected after mutation");
+      };
+      if (fault === "membership") member.membership = other;
+      if (fault === "owner") member.extension = "foreign";
+      if (fault === "identity") identity = "after";
+      if (fault === "group") Object.assign(member, { group: {} });
+      if (fault === "split") Object.assign(member, { splitview: {} });
+      if (fault === "pinned") Object.assign(member, { pinned: true });
+      if (fault === "capture") {
+        member.linkedBrowser._sharingState.webRTC.sharing = true;
+      }
+      if (fault === "history") {
+        member.hasAttribute = (...keys: string[]) =>
+          keys[0] === "floorp-disablehistory";
+      }
+      if (fault === "moved") t.tabs.reverse();
+      if (fault === "busy") {
+        t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+        t.win.dispatchEvent(new Event("SSWindowStateReady"));
+      }
+      if (fault === "stop") t.disable();
+      const assign = () => s.assignMissingMember(cursor, 1, tabs[1].ref, to);
+      if (fault === "stop") assertThrows(assign, Error, "RETIRED");
+      else if (fault === "busy") assertThrows(assign, Error, "RESYNC_REQUIRED");
+      else if (fault === "throw") {
+        assertThrows(assign, Error, "WRITE_OUTCOME_UNKNOWN");
+        assertThrows(assign, Error, "RESYNC_REQUIRED");
+      } else assertEquals(!!assign(), fault === "control");
+      const written = fault === "control" || fault === "throw";
+      assertEquals(writes, written ? 1 : 0);
+      assertEquals(
+        member.membership,
+        written ? to : fault === "membership" ? other : null,
+      );
+      s.close();
+      t.assertDetached();
+    },
+  );
+}
+
 Deno.test("only Workspaces can commit an observed move, with no generic write authority", async () => {
   const t = fixture();
   t.complete();

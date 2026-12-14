@@ -522,40 +522,39 @@ export class WorkspacesTabManager {
       selectedTab.setAttribute(WORKSPACE_LAST_SHOW_ID, currentWorkspaceId);
     }
 
-    // Check Tabs visibility
-    const tabs = globalThis.gBrowser.tabs as Array<
-      XULElement | undefined | null
-    >;
-    for (const [index, tab] of tabs.entries()) {
-      if (!tab) continue;
-      if (!this.session && !this.visibilityUnclaimed(tab)) continue;
-      // Missing membership can be assigned. Unknown membership is still
-      // user data and may become readable after repair or a later version.
-      const workspaceId = this.getWorkspaceIdFromAttribute(tab);
-      if (!workspaceId) {
-        if (!this.canRefresh(epoch)) return;
-        if (
-          !tab.isConnected || tab.ownerDocument !== document ||
-          tab.hasAttribute("closing") || globalThis.gBrowser.tabs[index] !== tab
-        ) continue;
-        if (tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)) continue;
-        this.setWorkspaceIdToAttribute(tab, currentWorkspaceId);
-      }
-
-      if (this.session) continue;
-      if (!workspaceId || workspaceId === currentWorkspaceId) {
-        globalThis.gBrowser.showTab(tab);
-      } else {
-        globalThis.gBrowser.hideTab(tab);
-      }
-    }
-
     if (this.session) {
       // This trial handles ordinary tabs only. Leave pinned, grouped, split
       // and externally hidden tabs to their respective native owners.
       try {
         if (!this.canRefresh(epoch)) return;
-        const view = this.session.observe();
+        let view = this.session.observe();
+        let assigned = false;
+        for (const [index, row] of view.tabs.entries()) {
+          if (!row.mutable || row.membership !== null) continue;
+          if (
+            this.dataManagerCtx.getSelectedWorkspaceID() !==
+              currentWorkspaceId ||
+            !this.dataManagerCtx.isWorkspaceID(currentWorkspaceId) ||
+            !this.canRefresh(epoch)
+          ) return;
+          // Core distinguishes absence from an unreadable attribute and
+          // rechecks the original record. Refusal is never a direct write.
+          if (
+            this.session.assignMissingMember(
+              view.cursor,
+              index,
+              row.ref,
+              currentWorkspaceId,
+            )
+          ) {
+            assigned = true;
+          }
+        }
+        if (assigned) {
+          if (!this.canRefresh(epoch)) return;
+          // The annotation advances the revision without a native tab event.
+          view = this.session.observe();
+        }
         const hide: string[] = [];
         const show: string[] = [];
         for (const row of view.tabs) {
@@ -610,6 +609,33 @@ export class WorkspacesTabManager {
         );
       }
       return;
+    }
+
+    // Check Tabs visibility
+    const tabs = globalThis.gBrowser.tabs as Array<
+      XULElement | undefined | null
+    >;
+    for (const [index, tab] of tabs.entries()) {
+      if (!tab) continue;
+      if (!this.visibilityUnclaimed(tab)) continue;
+      // Missing membership can be assigned. Unknown membership is still
+      // user data and may become readable after repair or a later version.
+      const workspaceId = this.getWorkspaceIdFromAttribute(tab);
+      if (!workspaceId) {
+        if (!this.canRefresh(epoch)) return;
+        if (
+          !tab.isConnected || tab.ownerDocument !== document ||
+          tab.hasAttribute("closing") || globalThis.gBrowser.tabs[index] !== tab
+        ) continue;
+        if (tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)) continue;
+        this.setWorkspaceIdToAttribute(tab, currentWorkspaceId);
+      }
+
+      if (!workspaceId || workspaceId === currentWorkspaceId) {
+        globalThis.gBrowser.showTab(tab);
+      } else {
+        globalThis.gBrowser.hideTab(tab);
+      }
     }
 
     // Do not hide a wrapper around a recovered orphan tab.
