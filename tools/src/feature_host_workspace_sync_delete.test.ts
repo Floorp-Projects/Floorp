@@ -247,7 +247,12 @@ Deno.test("confirmed deletion and legacy private-window requests still retire th
 const { startAdapter } = await import(
   "data:application/typescript," + encodeURIComponent(`
 export function startAdapter(window, SessionStore, FloorpWorkspacesSync, hooks = {}) {
-  const gBrowser = window.gBrowser, Ci = {nsIDocShell: {}};
+  const gBrowser = window.gBrowser, Ci = {
+    nsIDocShell: {LOAD_CMD_HISTORY: 2, LOAD_CMD_PUSHSTATE: 4},
+    nsIWebProgressListener: hooks.progress,
+    nsIWebNavigation: {STOP_ALL: 3},
+  };
+  const Components = { results: {NS_BINDING_ABORTED: 0x804b0002, NS_BINDING_CANCELLED_OLD_LOAD: 0x805d0027} };
   const cleanups = [], onCleanup = fn => cleanups.push(fn);
   const createSignal = () => [() => 0, () => {}];
   const WORKSPACE_SYNC_CHANGED = "changed", WORKSPACE_SYNC_ENGINE_PREF = "engine";
@@ -257,6 +262,8 @@ export function startAdapter(window, SessionStore, FloorpWorkspacesSync, hooks =
   const isWorkspaceSyncId = id => !!id;
   const observers = hooks.observers ?? {addObserver() {}, removeObserver() {}};
   const Services = {prefs: observers, obs: observers, wm: {getEnumerator: () => [...(hooks.otherWindows ?? []), window]}};
+  Services.io = {newURI: spec => ({spec})};
+  Services.scriptSecurityManager = {getSystemPrincipal: () => ({})};
   const ChromeUtils = {importESModule: () => ({
     PrivateBrowsingUtils: {isWindowPrivate: w => w === window ? false : w.isPrivate}, SessionStore, FloorpWorkspacesSync,
   })};
@@ -569,5 +576,179 @@ for (const stopAt of ["ready", "first finish", "after registration"]) {
       assertEquals(tab.data[ownerKey], id);
       assertEquals(tab.data[sourceKey], "");
     }
+  });
+}
+
+// A native STOP for the cancelled load can arrive one task before the
+// browser reports the superseding navigation. The incoming apply must
+// neither suppress the new navigation nor declare it a failed download.
+for (
+  const signal of [
+    "start",
+    "history",
+    "no-content",
+    "unconfirmed",
+    "replacement",
+    "blank",
+    "other-error",
+    "same-url-retry",
+  ]
+) {
+  Deno.test("workspace incoming STOP before " + signal, async () => {
+    const flags = {
+      STATE_START: 1,
+      STATE_STOP: 16,
+      STATE_IS_DOCUMENT: 0x20000,
+      STATE_IS_NETWORK: 0x40000,
+    };
+    const old = "https://example.invalid/original";
+    const incoming = "https://example.invalid/remote";
+    const tab = {};
+    const browser = {
+      currentURI: { spec: signal === "blank" ? "about:blank" : old },
+      isNavigating: ["start", "replacement", "blank", "other-error"].includes(
+        signal,
+      ),
+      loadURI() {},
+    };
+    type Listener = {
+      onStateChange(...args: unknown[]): void;
+      onLocationChange(...args: unknown[]): void;
+    };
+    let listener!: Listener;
+    const gBrowser = {
+      tabs: [tab],
+      tabContainer: new EventTarget(),
+      addTabsProgressListener(value: Listener) {
+        listener = value;
+      },
+      removeTabsProgressListener() {},
+      getBrowserForTab: () => browser,
+    };
+    const timers = new Map<number, { delay: number; run(): void }>();
+    let next = 1;
+    const win = Object.assign(new EventTarget(), {
+      document: {},
+      gBrowser,
+      setTimeout(run: () => void, delay: number) {
+        timers.set(++next, { run, delay });
+        return next;
+      },
+      clearTimeout(id: number) {
+        timers.delete(id);
+      },
+    });
+    const flush = (limit: number) => {
+      for (const [id, timer] of Array.from(timers)) {
+        if (timer.delay <= limit && timers.delete(id)) timer.run();
+      }
+    };
+    type Controller = {
+      navigateIncoming(
+        tab: object,
+        url: string,
+        title: string,
+      ): { promise: Promise<void> };
+      incomingNavigations: Map<object, unknown>;
+      replacementTabs: WeakSet<object>;
+    };
+    let controller!: Controller;
+    const stop = startAdapter(win, {
+      promiseAllWindowsRestored: Promise.resolve(),
+      getCustomTabValue: () => "",
+    }, {
+      ready: () => Promise.resolve(),
+      register(value: Controller) {
+        controller = value;
+        return () => {};
+      },
+    }, { progress: flags });
+    try {
+      await nextTurn();
+      if (signal === "replacement") controller.replacementTabs.add(tab);
+      const progress = {
+        isTopLevel: true,
+        isLoadingDocument: false,
+        loadType: 1,
+      };
+      const request = (spec: string) => ({
+        QueryInterface: () => ({ originalURI: { spec } }),
+      });
+      if (signal === "same-url-retry") {
+        browser.loadURI = () => {
+          browser.isNavigating = true;
+          listener.onStateChange(
+            browser,
+            progress,
+            request(incoming),
+            flags.STATE_STOP | flags.STATE_IS_NETWORK,
+            0x804b0002,
+          );
+          browser.isNavigating = false;
+        };
+      }
+      const navigation = controller.navigateIncoming(tab, incoming, "title");
+      const outcome = navigation.promise.then(
+        () => "resolved",
+        () => "rejected",
+      );
+      if (signal === "same-url-retry") {
+        flush(0);
+        assert(controller.incomingNavigations.get(tab) === navigation);
+        browser.currentURI.spec = incoming;
+        listener.onLocationChange(
+          browser,
+          progress,
+          request(incoming),
+          browser.currentURI,
+          0,
+        );
+        assertEquals(await outcome, "resolved");
+        assertEquals(controller.incomingNavigations.size, 0);
+        return;
+      }
+      listener.onStateChange(
+        browser,
+        progress,
+        request(incoming),
+        flags.STATE_STOP | flags.STATE_IS_NETWORK,
+        signal === "history"
+          ? 0x805d0027
+          : signal === "other-error"
+          ? 0x80004005
+          : signal === "unconfirmed"
+          ? 0
+          : 0x804b0002,
+      );
+      browser.isNavigating = false;
+      flush(0);
+      if (signal === "start") {
+        listener.onStateChange(
+          browser,
+          progress,
+          request(old),
+          flags.STATE_START | flags.STATE_IS_DOCUMENT,
+          0,
+        );
+      } else if (signal === "history") {
+        listener.onLocationChange(browser, { ...progress, loadType: 2 }, null, {
+          spec: old,
+        }, 0);
+      } else if (signal === "unconfirmed") {
+        flush(30_000);
+      }
+      assertEquals(controller.incomingNavigations.size, 0);
+      assertEquals(
+        await outcome,
+        signal === "start" || signal === "history" ? "resolved" : "rejected",
+      );
+      assertEquals(
+        browser.currentURI.spec,
+        signal === "blank" ? "about:blank" : old,
+      );
+    } finally {
+      stop();
+    }
+    assertEquals(timers.size, 0);
   });
 }

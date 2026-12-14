@@ -210,7 +210,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         }
         this.scheduleCapture();
       },
-      onStateChange: (browser, progress, request, flags, _status) => {
+      onStateChange: (browser, progress, request, flags, status) => {
         if (this.stopped || !progress.isTopLevel) return;
         const incoming = this.navigationFor(browser);
         const requested = this.requestURL(request);
@@ -253,7 +253,14 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
               PROGRESS_FLAGS.STATE_IS_DOCUMENT)) &&
           requested === incoming.url
         ) {
-          incoming.checkStopped(progress);
+          // Gecko can stop the old request before delivering START or a
+          // same-document Back. Like TabProgressListener, inspect isNavigating
+          // synchronously. An HTTP 204 also reports NS_BINDING_ABORTED.
+          const superseded =
+            status === Components.results.NS_BINDING_CANCELLED_OLD_LOAD ||
+            (status === Components.results.NS_BINDING_ABORTED &&
+              browser.isNavigating === true);
+          incoming.checkStopped(progress, superseded);
         }
       },
     };
@@ -950,6 +957,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     // A bounded apply may return before this navigation ends. Keep its eventual
     // failure handled even when no apply is currently waiting for it.
     void promise.catch(() => {});
+    let dispatching = true;
     let stoppedTimer: number | undefined;
     const abort = () =>
       incoming.cancel(new Error("Workspace Sync account changed"));
@@ -991,7 +999,22 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
           reportSyncFailure("Could not stop incoming load");
         }
       },
-      checkStopped: (progress) => {
+      checkStopped: (progress, superseded) => {
+        if (superseded) {
+          // A STOP emitted by our own loadURI may refer to a prior load of
+          // the same URL. A fresh tab or container transfer still needs its
+          // first commit; only an existing tab can abandon incoming intent.
+          if (dispatching) return;
+          const current = this.tabBrowser.getBrowserForTab(tab).currentURI
+            ?.spec;
+          if (
+            current && current !== "about:blank" &&
+            !this.replacementTabs.has(tab)
+          ) {
+            incoming.finish();
+            return;
+          }
+        }
         this.window.clearTimeout(stoppedTimer);
         stoppedTimer = this.window.setTimeout(() => {
           if (!progress.isLoadingDocument) {
@@ -1019,6 +1042,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         error instanceof Error ? error : new Error(String(error)),
       );
     }
+    dispatching = false;
     return incoming;
   }
 

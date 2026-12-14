@@ -18,10 +18,11 @@ export interface IncomingWorkspaceNavigation {
   promise: Promise<void>;
   finish(error?: Error): void;
   cancel(error: Error): void;
-  checkStopped(progress: WorkspaceSyncProgress): void;
+  checkStopped(progress: WorkspaceSyncProgress, superseded: boolean): void;
 }
 
 export interface WorkspaceSyncBrowser {
+  isNavigating?: boolean;
   currentURI?: { spec: string };
   browsingContext?: { originAttributes: { userContextId?: number } };
   stop(flags: number): void;
