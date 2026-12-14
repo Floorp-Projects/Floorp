@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// UV-12/13/15/22. Linux test build only. No Vite or distribution server.
+// UV-03/08/09/12/13/15/19/22. Linux test build only. No Vite or distribution server.
 // deno run -A tools/src/feature_host_signed_data_acceptance.ts
+// Add --interrupt-edit PHASE for a fresh four-boot rollback crash trial.
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
 import { validateM3cSignedJournal } from "../../browser-features/modules/modules/feature-host/M3cSignedJournal.ts";
@@ -19,8 +20,20 @@ import {
 } from "./hotfix_process_recovery.ts";
 import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 
+export function signedEditInterruption(args: readonly string[]) {
+  if (!args.length) return null;
+  const [option, phase] = args;
+  assert(
+    args.length === 2 && option === "--interrupt-edit" &&
+      (phase === "PREPARED" || phase === "OLD_STOPPED" ||
+        phase === "CANDIDATE_READY" || phase === "committed_pending_publish"),
+    "Expected --interrupt-edit with PREPARED, OLD_STOPPED, CANDIDATE_READY or committed_pending_publish",
+  );
+  return phase;
+}
+
 const exercise = String.raw`
-const { boot, nonce, profile, pid, buildID2, policy, v1, v2, packages, current, edit, maxBytes } = arguments[0];
+const { boot, nonce, profile, pid, buildID2, policy, v1, v2, packages, current, edit, maxBytes, boundary } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [], children = [], values = [], reads = [];
 function check(ok, label) {
@@ -57,6 +70,9 @@ async function until(condition, label) {
     Array.from(Services.wm.getEnumerator("navigator:browser")).length === 1, "one restored normal window");
   const browser = win.gBrowser;
   const seed = boot === "upgrade", rollback = boot === "rollback";
+  const interrupt = boot === "interrupt-edit", interruptedTx = "rollback-with-new-edit";
+  const recovery = boot === "recover-edit", stable = boot === "stable-edit";
+  const committed = boundary === "committed_pending_publish";
   const preflight = boot === "preflight-fault", preflightTx = "preflight-update";
   const fault = boot === "read-fault", restored = boot === "restored";
   const ready = boot === "candidate-ready", reopened = boot === "restored-v2";
@@ -99,6 +115,17 @@ async function until(condition, label) {
     await TabStateFlusher.flushWindow(win);
     check(refs.every((tab, i) => browser.tabs[i] === tab) &&
       JSON.stringify(session) === JSON.stringify(snapshot()), label + " preserves live tabs, history, order and selection");
+  }
+  if (interrupt) {
+    const {SessionSaver} = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionSaver.sys.mjs");
+    const {SessionFile} = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionFile.sys.mjs");
+    await SessionSaver.run();
+    const saved = JSON.parse(await IOUtils.readUTF8(SessionFile.Paths.recovery,{decompress:true}));
+    const row = saved.windows[0];
+    check(prefs.getBoolPref("browser.sessionstore.resume_from_crash") &&
+      saved.windows.length===1 && !row.isPrivate && row.selected===2 && row.tabs.length===2 &&
+      row.tabs.every((tab,i) => tab.extData?.[nonce]===String(i) && !tab.hidden &&
+        tab.entries[tab.index-1]?.url===uri(i)), "both tabs saved in Gecko crash recovery before rollback");
   }
 
   // Only the QA driver explicitly writes the fixed synthetic key. A new
@@ -206,6 +233,42 @@ async function until(condition, label) {
     isolatedWindowPolicyForTests:true,
     async afterDurableWriteForTests({ pending, attempt, lastOutcome, selectedDigest }) {
       writes++;
+      if (interrupt && (committed
+          ? lastOutcome?.txId===interruptedTx && lastOutcome.status===boundary
+          : pending?.txId===interruptedTx && pending.phase===boundary)) {
+        const prepared = boundary==="PREPARED", stopped = boundary==="OLD_STOPPED";
+        const request = committed ? lastOutcome.request : pending.request;
+        check(request.op==="rollback" && request.expectedRevision===crashRevision &&
+          selectedDigest===(committed ? v1 : v2).packageSha256 &&
+          (committed ? !pending : pending.targetDigest===v1.packageSha256 &&
+            pending.before.selectedDigest===v2.packageSha256 && pending.before.desiredEnabled),
+          "exact interrupted rollback selection and original request at "+boundary);
+        check((prepared ? !attempt : attempt.originTxId===interruptedTx &&
+          attempt.attemptedDigests.join()===(stopped ? "" : v1.packageSha256)) &&
+          evaluations()===(prepared || stopped ? 1 : 2) && reads.length>beforeCrashReads &&
+          reads.at(-1)===JSON.parse(current).revision &&
+          (prepared ? observed(null,"browser-default") : observed(null,"browser-default",null)),
+          "no v1 publication and no second evaluation before the edit");
+        let interruptedChild;
+        if (prepared) {
+          interruptedChild=await verifyChild("v2");
+          check(interruptedChild.childID===owner.childID && interruptedChild.pid===owner.pid,
+            "original v2 owner still alive at preparation");
+        } else if (stopped) {
+          await exited(owner);
+          check(!live().length, "no running child before the candidate");
+        } else {
+          interruptedChild=await verifyChild("v1",owner);
+        }
+        await applyEdit();
+        await unchanged("last edit before forced shutdown");
+        finish({nonce,boot,checks,reads,values,children,session,boundary,evaluations:evaluations(),
+          interruptedChild,failedReads,cleanups,runtime:Services.appinfo.version,
+          journal:await IOUtils.readJSON(journal)});
+        // Only the external driver ends this process. No host.close or
+        // lifecycle continuation may turn this into an orderly shutdown.
+        await new Promise(()=>{});
+      }
       if (inactive && pending?.txId===inactiveTx && pending.phase==="PREPARED") {
         check(!editedAt && !attempt && pending.op==="rollback" && pending.targetDigest===v1.packageSha256 &&
           selectedDigest===v2.packageSha256 && pending.before.desiredEnabled===false &&
@@ -295,7 +358,7 @@ async function until(condition, label) {
       tx + " leaves the current host and publication unchanged");
     await unchanged(tx);
   }
-  let owner, preflightJournal;
+  let owner, preflightJournal, crashRevision, beforeCrashReads;
   if (seed) {
     const stage = async item => {
       const meta = await host.stage(Uint8Array.from(packages[item.version]));
@@ -322,6 +385,31 @@ async function until(condition, label) {
     session = await saved();
     await applyEdit();
     await unchanged("post-update schema 2 edit");
+  } else if (recovery || stable) {
+    const state=host.diagnostics();
+    const receipt=host.queryOutcome(interruptedTx);
+    check(!state.blocked && state.desiredEnabled && state.selectedHealth==="verified" &&
+      state.selectedPackageSha256===v2.packageSha256 &&
+      (committed ? !state.rollback : state.rollback?.packageSha256===v1.packageSha256) &&
+      host.windowIdsForTests().length===1 && evaluations()===1 && observed(null,"browser-default") &&
+      reads.length && reads.every(r=>r===JSON.parse(current).revision),
+      "reopen only the compatible v2 with the post-interruption revision");
+    owner=await verifyChild("v2");
+    check(receipt.status==="failed_restored" && receipt.selectedVersion===v2.packageSha256 &&
+      receipt.request.op==="rollback" && Number.isSafeInteger(receipt.request.expectedRevision) &&
+      receipt.request.expectedRevision<revision(), "the restored receipt belongs to the abandoned rollback");
+    const saved = await IOUtils.readUTF8(journal);
+    const committedWrites = writes, readCount=reads.length;
+    const replay=await host.rollback(interruptedTx,receipt.request.expectedRevision);
+    check(JSON.stringify(replay)===JSON.stringify(receipt) && saved===await IOUtils.readUTF8(journal) &&
+      writes===committedWrites && reads.length===readCount && evaluations()===1 &&
+      observed(null,"browser-default") && await same(current),
+      "lost response replay cannot evaluate or rewrite the rollback or data");
+    await refuseLowerUpdate("lower-after-"+boot);
+    const active=await verifyChild("v2");
+    check(owner.pid===active.pid && owner.childID===active.childID,
+      "both retries retain the same compatible child");
+    await unchanged("interrupted rollback recovery");
   } else if (quarantined) {
     const outcome=host.queryOutcome("late-edit");
     check(host.diagnostics().blocked && outcome.status==="failed_quarantined" &&
@@ -356,14 +444,19 @@ async function until(condition, label) {
     owner=await verifyChild("v2");
     await unchanged("explicit re-enable");
   } else {
-    const item = rollback || restored || ready || reopened || inactive || late ? v2 : v1;
+    const item = rollback || restored || ready || reopened || inactive || late || interrupt ? v2 : v1;
     selected(item, item === v2 ? v1 : v2);
     check(reads.length && reads.every(r => r === JSON.parse(current).revision) &&
       evaluations() === 1 && observed(null,item === v2 ? "browser-default" : "top"),
       "startup revalidates exact current edit before a single activation");
     owner = await verifyChild(item.version);
     await unchanged("reopen");
-    if (rollback) {
+    if (interrupt) {
+      crashRevision=revision();
+      beforeCrashReads=reads.length;
+      await host.rollback(interruptedTx,crashRevision);
+      throw new Error("missed interruption at "+boundary);
+    } else if (rollback) {
       await refuseLowerUpdate("lower-active");
       selected(v2,v1);
       const retained = await verifyChild("v2");
@@ -520,6 +613,7 @@ function fixture(schemaVersion: number, value: boolean | string) {
 }
 
 if (import.meta.main) {
+  const boundary = signedEditInterruption(Deno.args);
   assertProcessRecoveryPlatform(Deno.build.os);
   const nonce = crypto.randomUUID();
   const dir = join(PROJECT_ROOT, "_dist", "feature-signed-data-" + nonce);
@@ -538,6 +632,7 @@ user_pref("browser.startup.page", 3);
 user_pref("browser.sessionstore.newTabOnRestore", false);
 user_pref("browser.warnOnQuit", false);
 user_pref("browser.tabs.warnOnClose", false);
+${boundary ? 'user_pref("browser.sessionstore.resume_from_crash", true);' : ""}
 `,
     { append: true },
   );
@@ -571,30 +666,40 @@ user_pref("browser.tabs.warnOnClose", false);
     const afterCommit = fixture(2, "top");
     await Deno.mkdir(namespace, { mode: 0o700 });
     await Deno.writeTextFile(data, initial, { createNew: true, mode: 0o600 });
-    let expectedSession: unknown;
+    let expectedSession: unknown, interruptedRequest: unknown;
     for (
-      const [index, step] of [
-        { boot: "upgrade", current: initial, edit: newer },
-        { boot: "rollback", current: newer, edit: compatible },
-        { boot: "preflight-fault", current: compatible, edit: null },
-        { boot: "retained", current: compatible, edit: null },
-        { boot: "read-fault", current: compatible, edit: finalEdit },
-        { boot: "restored", current: finalEdit, edit: null },
-        { boot: "candidate-ready", current: beforeReady, edit: afterReady },
-        { boot: "restored-v2", current: afterReady, edit: null },
-        {
-          boot: "inactive-rollback",
-          current: beforeInactive,
-          edit: afterInactive,
-        },
-        { boot: "inactive-retry", current: afterInactive, edit: null },
-        { boot: "post-commit", current: beforeCommit, edit: afterCommit },
-        { boot: "quarantined", current: afterCommit, edit: null },
-      ].entries()
+      const [index, step] of (boundary
+        ? [
+          { boot: "upgrade", current: initial, edit: newer },
+          { boot: "interrupt-edit", current: beforeReady, edit: afterReady },
+          { boot: "recover-edit", current: afterReady, edit: null },
+          { boot: "stable-edit", current: afterReady, edit: null },
+        ]
+        : [
+          { boot: "upgrade", current: initial, edit: newer },
+          { boot: "rollback", current: newer, edit: compatible },
+          { boot: "preflight-fault", current: compatible, edit: null },
+          { boot: "retained", current: compatible, edit: null },
+          { boot: "read-fault", current: compatible, edit: finalEdit },
+          { boot: "restored", current: finalEdit, edit: null },
+          { boot: "candidate-ready", current: beforeReady, edit: afterReady },
+          { boot: "restored-v2", current: afterReady, edit: null },
+          {
+            boot: "inactive-rollback",
+            current: beforeInactive,
+            edit: afterInactive,
+          },
+          { boot: "inactive-retry", current: afterInactive, edit: null },
+          { boot: "post-commit", current: beforeCommit, edit: afterCommit },
+          { boot: "quarantined", current: afterCommit, edit: null },
+        ]).entries()
     ) {
       const { boot, current, edit } = step;
       const launchId = index + 1;
       const seed = boot === "upgrade";
+      const interrupt = boot === "interrupt-edit";
+      const recovery = boot === "recover-edit", stable = boot === "stable-edit";
+      const committed = boundary === "committed_pending_publish";
       const fault = boot === "read-fault", restored = boot === "restored";
       const late = boot === "post-commit", quarantined = boot === "quarantined";
       const blocked = late || quarantined;
@@ -603,16 +708,22 @@ user_pref("browser.tabs.warnOnClose", false);
       const inactive = boot === "inactive-rollback",
         retry = boot === "inactive-retry";
       const latestV2 = seed || fault || restored || ready || reopened ||
-        inactive || retry;
+        inactive || retry || (interrupt && !committed) || recovery || stable;
       const selected = latestV2 ? v2.metadata : v1.metadata;
       const other = latestV2 ? v1.metadata : v2.metadata;
       assertEquals(await Deno.realPath(data), data);
-      if (ready || inactive || late) {
+      if (ready || inactive || late || interrupt) {
         // A new explicit QA edit permits staging v1. The browser writes
         // another revision at the designated durable boundary.
         assertEquals(
           await Deno.readTextFile(data),
-          ready ? finalEdit : inactive ? afterReady : afterInactive,
+          interrupt
+            ? newer
+            : ready
+            ? finalEdit
+            : inactive
+            ? afterReady
+            : afterInactive,
         );
         await Deno.writeTextFile(data, current, { create: false });
       }
@@ -628,6 +739,7 @@ user_pref("browser.tabs.warnOnClose", false);
       const pid = launch.root.pid;
       const scenario: Record<string, unknown> = {
         boot,
+        boundary,
         trialInputs,
         launchId,
         pid,
@@ -637,6 +749,8 @@ user_pref("browser.tabs.warnOnClose", false);
         profile,
       };
       trace.scenarios.push(scenario);
+      let interruptedPid: number | undefined;
+      let beforeKill: Uint8Array | undefined;
       try {
         await launch.client.send("WebDriver:SetTimeouts", { script: 70000 });
         const { value } = await launch.client.sendWithTimeout(
@@ -655,6 +769,7 @@ user_pref("browser.tabs.warnOnClose", false);
               packages: seed ? { v1: [...v1.bytes], v2: [...v2.bytes] } : null,
               current,
               edit,
+              boundary,
               maxBytes: 512,
             }],
           },
@@ -676,7 +791,10 @@ user_pref("browser.tabs.warnOnClose", false);
             ? [null]
             : ready
             ? [null, "browser-default", null, "browser-default", null]
-            : restored || reopened || inactive || retry || late
+            : interrupt && boundary === "PREPARED"
+            ? [null, "browser-default"]
+            : restored || reopened || inactive || retry || late || interrupt ||
+                recovery || stable
             ? [null, "browser-default", null]
             : edit
             ? [null, "browser-default", null, "top", null]
@@ -684,7 +802,17 @@ user_pref("browser.tabs.warnOnClose", false);
         );
         assertEquals(
           value.evaluations,
-          quarantined ? 0 : ready ? 3 : inactive ? 1 : edit ? 2 : 1,
+          interrupt && (boundary === "PREPARED" || boundary === "OLD_STOPPED")
+            ? 1
+            : quarantined
+            ? 0
+            : ready
+            ? 3
+            : inactive
+            ? 1
+            : edit
+            ? 2
+            : 1,
         );
         assertEquals(
           value.failedReads,
@@ -697,7 +825,10 @@ user_pref("browser.tabs.warnOnClose", false);
         const outcome = value.journal.lifecycle;
         assertEquals(outcome.selectedVersion, selected.packageSha256);
         assertEquals(outcome.selectedDigest, selected.packageSha256);
-        assertEquals(outcome.rollbackDigest, other.packageSha256);
+        assertEquals(
+          outcome.rollbackDigest,
+          committed && (recovery || stable) ? null : other.packageSha256,
+        );
         assertEquals(outcome.selectedHealth, "verified");
         assertEquals(
           outcome.selectedHealthBuild.runtimeBuildId,
@@ -709,7 +840,46 @@ user_pref("browser.tabs.warnOnClose", false);
           assertEquals(outcome.lastOutcome.txId, "enable-after-inactive");
         }
         if (ready) assertEquals(outcome.lastOutcome.txId, "ready-edit");
-        if (blocked) {
+        if (interrupt) {
+          assertEquals(value.boundary, boundary);
+          const tx = committed ? outcome.lastOutcome : outcome.pending;
+          assertEquals(tx.txId, "rollback-with-new-edit");
+          assertEquals(tx.request.op, "rollback");
+          interruptedRequest = tx.request;
+          if (committed) {
+            assertEquals(outcome.pending, null);
+          } else {
+            assertEquals(tx.phase, boundary);
+            assertEquals(tx.before.selectedDigest, v2.metadata.packageSha256);
+            assertEquals(tx.targetDigest, v1.metadata.packageSha256);
+          }
+          if (boundary === "PREPARED") assertEquals(outcome.attempt, null);
+          else {
+            assertEquals(outcome.attempt.request, interruptedRequest);
+            assertEquals(outcome.attempt.rejectedDigests, []);
+            assertEquals(
+              outcome.attempt.attemptedDigests,
+              boundary === "OLD_STOPPED" ? [] : [v1.metadata.packageSha256],
+            );
+          }
+          if (boundary === "OLD_STOPPED") {
+            assert(!value.interruptedChild);
+          } else {
+            const child = value.interruptedChild;
+            assertEquals(child.health, boundary === "PREPARED" ? "v2" : "v1");
+            assert(
+              Number.isSafeInteger(child.pid) && child.pid > 0 &&
+                child.pid !== pid,
+            );
+            interruptedPid = child.pid;
+          }
+          beforeKill = await Deno.readFile(journal);
+          assertEquals(
+            JSON.parse(new TextDecoder().decode(beforeKill)),
+            value.journal,
+          );
+          assertEquals(await Deno.readTextFile(data), edit);
+        } else if (blocked) {
           assertEquals(outcome.pending, null);
           assertEquals(outcome.attempt.attemptedDigests, [
             v1.metadata.packageSha256,
@@ -732,17 +902,32 @@ user_pref("browser.tabs.warnOnClose", false);
           outcome.blockedReason,
           blocked ? "post-commit-data-rejected" : null,
         );
+        if (recovery || stable) {
+          const receipt = recovery
+            ? outcome.lastOutcome
+            : outcome.recentOutcomes.find((row: { txId: string }) =>
+              row.txId === "rollback-with-new-edit"
+            );
+          assertEquals(receipt.txId, "rollback-with-new-edit");
+          assertEquals(receipt.request, interruptedRequest);
+          assertEquals(receipt.status, "failed_restored");
+          assertEquals(receipt.selectedVersion, v2.metadata.packageSha256);
+        }
         assertEquals(
           outcome.lastOutcome.status,
-          blocked
+          interrupt && committed
+            ? "committed_pending_publish"
+            : blocked
             ? "failed_quarantined"
-            : restored || ready || inactive
+            : restored || ready || inactive || recovery
             ? "failed_restored"
             : "succeeded",
         );
         assertEquals(
           outcome.lastOutcome.request.op,
-          restored || ready || inactive || blocked
+          interrupt && !committed
+            ? "startup_recovery"
+            : restored || ready || inactive || blocked || recovery
             ? "rollback"
             : retry
             ? "enable"
@@ -750,21 +935,40 @@ user_pref("browser.tabs.warnOnClose", false);
             ? boot === "upgrade" ? "update" : "rollback"
             : "startup_recovery",
         );
-        await launch.client.executeScript(
-          "Services.tm.dispatchToMainThread(() => Services.startup.quit(Components.interfaces.nsIAppStartup.eAttemptQuit)); return true;",
-        );
-        launch.client.abort();
-        assert(
-          await settleWithin(launch.child.status, 30000),
-          "orderly quit deadline",
-        );
-        assert((await launch.child.status).success, "orderly quit failed");
+        if (!interrupt) {
+          await launch.client.executeScript(
+            "Services.tm.dispatchToMainThread(() => Services.startup.quit(Components.interfaces.nsIAppStartup.eAttemptQuit)); return true;",
+          );
+          launch.client.abort();
+          assert(
+            await settleWithin(launch.child.status, 30000),
+            "orderly quit deadline",
+          );
+          assert((await launch.child.status).success, "orderly quit failed");
+        }
       } finally {
         const stopped = await killBrowser(launch);
         scenario.exit = stopped.exit;
         assert(stopped.portClosed);
+        if (interrupt) {
+          assertEquals(stopped.exit.signal, "SIGKILL");
+          if (interruptedPid !== undefined) {
+            assert(
+              stopped.processes.some((process) =>
+                process.pid === interruptedPid
+              ),
+              "forced shutdown included the exact dedicated child",
+            );
+          }
+        }
       }
-      const session = join(profile, "sessionstore.jsonlz4");
+      if (interrupt) {
+        assert(beforeKill);
+        assertEquals(await Deno.readFile(journal), beforeKill);
+      }
+      const session = interrupt
+        ? join(profile, "sessionstore-backups", "recovery.jsonlz4")
+        : join(profile, "sessionstore.jsonlz4");
       assertEquals(await Deno.realPath(session), session);
       assert((await Deno.stat(session)).size > 0);
       assertEquals(await Deno.realPath(journal), journal);
@@ -795,15 +999,16 @@ user_pref("browser.tabs.warnOnClose", false);
         new TextDecoder("utf-8", { fatal: true }).decode(bytes),
       );
       assertEquals(saved, {
-        schemaVersion: latestV2 || blocked ? 2 : 1,
+        schemaVersion: latestV2 || blocked || interrupt ? 2 : 1,
         revision: JSON.parse(latest).revision,
-        value: latestV2 || blocked ? "top" : true,
+        value: latestV2 || blocked || interrupt ? "top" : true,
       });
       assertEquals(selected.version, latestV2 ? "v2" : "v1");
       scenario.data = saved;
       trace.assertions.push({
-        id:
-          "orderly quit persisted session, exact synthetic revision, verified selection and v2 release floor",
+        id: interrupt
+          ? "confirmed SIGKILL preserved crash recovery, the exact journal, latest edit and v2 release floor"
+          : "orderly quit persisted session, exact synthetic revision, verified selection and v2 release floor",
         detail: boot,
         passed: true,
       });
