@@ -358,8 +358,117 @@ async function testFindbarDataRevocation() {
   }
 }
 
+// UV-05 / UV-18. Retired calls must not occupy a single one of the
+// four slots available to the newly published owner.
+async function testRetiredDataPressure() {
+  const win = await openTestWindow(false);
+  const values: unknown[] = [];
+  const off = observeFindbarPlacement(win, (value) => values.push(value));
+  let trial: Awaited<ReturnType<typeof openFindbarDataExperiment>> | undefined;
+  try {
+    trial = await openFindbarDataExperiment(win, true);
+    const { connect, diagnostics, dataPathForTests, changeCode } = trial;
+    const first = connect();
+    const revision = await first.compareAndSet(null, 1, true);
+    const { gBrowser } = win;
+    const selected = gBrowser.selectedTab;
+    const tabs = Array.from(gBrowser.tabs);
+    const dir = PathUtils.parent(dataPathForTests);
+    if (!dir) throw new Error("missing test directory");
+    const file = PathUtils.join(dir, "state.json");
+    const bytes = await IOUtils.readUTF8(dataPathForTests);
+    const retired = [first];
+    for (const op of ["update", "rollback"] as const) {
+      assertEquals(
+        (await changeCode(op, "uv05-pressure-" + op)).status,
+        "succeeded",
+        op + " published",
+      );
+      const current = connect();
+      const state = JSON.stringify(diagnostics());
+      const journal = await IOUtils.readUTF8(file);
+      const placements = values.slice();
+      const requests = Array.from({ length: 16 }, (_, index) => {
+        const stale = retired[index % retired.length];
+        return Math.floor(index / retired.length) % 2 === 0
+          ? stale.read()
+          : stale.compareAndSet(revision, 1, false);
+      });
+      const reads = Array.from({ length: 4 }, () => current.read());
+      const [denials, successes] = await Promise.all([
+        Promise.allSettled(requests),
+        Promise.allSettled(reads),
+        rejected(current.read(), "busy"),
+      ]);
+      assertEquals(
+        successes.filter((r) =>
+          r.status === "fulfilled" && r.value.status === "present" &&
+          r.value.revision === revision && r.value.value === true
+        ).length,
+        4,
+        op + " preserves the full active quota",
+      );
+      assertEquals(
+        denials.filter((r) =>
+          r.status === "rejected" && r.reason.message === "FEATURE_RETIRED"
+        ).length,
+        16,
+        op + " rejects every stale generation before queueing",
+      );
+      assertEquals(
+        JSON.stringify(diagnostics()),
+        state,
+        op + " keeps the selected generation",
+      );
+      assertEquals(
+        await IOUtils.readUTF8(dataPathForTests),
+        bytes,
+        op + " data unchanged",
+      );
+      assertEquals(
+        await IOUtils.readUTF8(file),
+        journal,
+        op + " journal unchanged",
+      );
+      assertEquals(
+        values.join(),
+        placements.join(),
+        op + " no placement notification",
+      );
+      assert(
+        gBrowser.selectedTab === selected &&
+          tabs.length === gBrowser.tabs.length && tabs.every((tab, i) =>
+            gBrowser.tabs[i] === tab
+          ),
+        op + " no tab mutation",
+      );
+      retired.push(current);
+    }
+    const live = connect();
+    const next = await live.compareAndSet(revision, 1, false);
+    const read = await live.read();
+    assert(
+      next !== revision && read.status === "present" &&
+        read.revision === next && read.value === false,
+      "current writer still commits",
+    );
+  } finally {
+    off();
+    try {
+      await trial?.close();
+    } finally {
+      win.close();
+    }
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("FindbarDataCompatibility.test.mts", [
+    {
+      name:
+        "Retired data clients cannot crowd out current work across update and rollback",
+      fn: testRetiredDataPressure,
+    },
     {
       name: "Findbar rollback checks current data and keeps new edits and tabs",
       fn: testFindbarDataCompatibility,

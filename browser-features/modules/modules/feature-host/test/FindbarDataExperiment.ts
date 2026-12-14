@@ -10,6 +10,7 @@ import {
   valid,
 } from "../FindbarTrialData.ts";
 import { M3cSerialQueue } from "../M3cSerialQueue.ts";
+import type { M3cPreparedOperation } from "../M3cSerialQueue.types.ts";
 import { isEligibleFeatureWindow } from "../WindowIdentity.sys.mts";
 import type { PlacementRead } from "./FindbarDataExperiment.types.ts";
 
@@ -113,11 +114,13 @@ export async function openFindbarDataExperiment(
   let writes = 0;
   let closed = false;
 
+  function currentGeneration(generation: number) {
+    return host.recoveryStatus === "active" &&
+      host.generationForTests === generation;
+  }
+
   function assertActive(generation: number) {
-    if (
-      closed || host.recoveryStatus !== "active" ||
-      host.generationForTests !== generation
-    ) {
+    if (closed || !currentGeneration(generation)) {
       throw new Error("FEATURE_RETIRED");
     }
     assertScope();
@@ -220,14 +223,22 @@ export async function openFindbarDataExperiment(
     const generation = host.generationForTests;
     const digest = host.diagnostics.selectedDigest;
     assertActive(generation);
+    function schedule<T>(prepare: () => M3cPreparedOperation<T>) {
+      // A retired generation must not consume the active owner's quota.
+      // Already queued work still checks authority at each I/O boundary.
+      if (!closed && !currentGeneration(generation)) {
+        return Promise.reject<T>(new Error("FEATURE_RETIRED"));
+      }
+      return queue.schedule(prepare);
+    }
     return Object.freeze({
-      read: () => queue.schedule(() => () => read(generation, digest)),
+      read: () => schedule(() => () => read(generation, digest)),
       compareAndSet(
         expected: string | null,
         schemaVersion: number,
         value: unknown,
       ) {
-        return queue.schedule(() => {
+        return schedule(() => {
           assertActive(generation);
           if (!supports(digest, schemaVersion)) {
             throw new Error("INCOMPATIBLE_SCHEMA");
