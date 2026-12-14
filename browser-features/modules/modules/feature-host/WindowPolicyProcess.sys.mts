@@ -366,43 +366,66 @@ export class WindowPolicyProcess implements M0Lifecycle {
     reservedProcesses--;
   }
 
+  async #stopActor(actor: JSProcessActorParent) {
+    const id = this.#identity;
+    if (!id?.proc.canSend) return;
+    try {
+      if (await within(actor.sendQuery("Stop"), 300) === true) return;
+    } catch {
+      if (!id.proc.canSend) return;
+    }
+    if (!await within(this.#dedicated(), 500) || !id.proc.canSend) {
+      throw new Error("Window policy process ownership unproven");
+    }
+    const classes = Components.classes as typeof Components.classes & {
+      "@mozilla.org/processtools-service;1": {
+        getService(
+          id: typeof Components.interfaces.nsIProcessToolsService,
+        ): nsIProcessToolsService;
+      };
+    };
+    const tools = classes["@mozilla.org/processtools-service;1"]
+      .getService(Components.interfaces.nsIProcessToolsService);
+    tools.kill(id.pid);
+    await within(this.#exit.promise, 900);
+  }
+
   async deactivate() {
     if (this.#retired) return;
     this.#retired = true;
-    if (this.#timer !== undefined) clearTimeout(this.#timer);
     const actor = this.#actor;
     this.#actor = undefined;
-    const id = this.#identity;
+    const timer = this.#timer;
+    this.#timer = undefined;
+    // A late heartbeat is already fenced. Even if its cancellation fails,
+    // still stop the child and attempt each independent release exactly once.
+    const errors: unknown[] = [];
     try {
-      if (!actor || !id?.proc.canSend) return;
-      try {
-        if (await within(actor.sendQuery("Stop"), 300) === true) return;
-      } catch {
-        if (!id.proc.canSend) return;
-      }
-      if (!await within(this.#dedicated(), 500) || !id.proc.canSend) {
-        throw new Error("Window policy process ownership unproven");
-      }
-      const classes = Components.classes as typeof Components.classes & {
-        "@mozilla.org/processtools-service;1": {
-          getService(
-            id: typeof Components.interfaces.nsIProcessToolsService,
-          ): nsIProcessToolsService;
-        };
-      };
-      const tools = classes["@mozilla.org/processtools-service;1"]
-        .getService(Components.interfaces.nsIProcessToolsService);
-      tools.kill(id.pid);
-      await within(this.#exit.promise, 900);
-    } finally {
-      try {
-        this.#stopWatching();
-      } finally {
-        this.#identity = undefined;
-        const keep = this.#keep;
-        this.#keep = undefined;
-        if (keep) this.#release(keep);
-      }
+      if (timer !== undefined) clearTimeout(timer);
+    } catch (error) {
+      errors.push(error);
+    }
+    try {
+      if (actor) await this.#stopActor(actor);
+    } catch (error) {
+      errors.push(error);
+    }
+    try {
+      this.#stopWatching();
+    } catch (error) {
+      errors.push(error);
+    }
+    this.#identity = undefined;
+    const keep = this.#keep;
+    this.#keep = undefined;
+    try {
+      if (keep) this.#release(keep);
+    } catch (error) {
+      errors.push(error);
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length) {
+      throw new AggregateError(errors, "Policy cleanup failed");
     }
   }
 }

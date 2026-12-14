@@ -21,6 +21,7 @@ async function fixture(
   let stopFails = false;
   let brokenObserver = false;
   let brokenRelease = false;
+  let failCancellation = false;
   let allocation: Promise<void> | undefined;
   let runtime = "test";
   const watchers = new Map<string, () => void>();
@@ -94,7 +95,13 @@ async function fixture(
   mock("ChromeUtils", {
     importESModule: () => ({
       setTimeout,
-      clearTimeout,
+      clearTimeout(id: number) {
+        clearTimeout(id);
+        if (failCancellation) {
+          failCancellation = false;
+          throw new Error("heartbeat cancellation failed");
+        }
+      },
       PrivateBrowsingUtils: { isWindowPrivate: () => false },
     }),
     registerProcessActor: () => {},
@@ -202,6 +209,9 @@ async function fixture(
     failCleanup: (kind: "observer" | "keep") => {
       brokenObserver = kind === "observer";
       brokenRelease = kind === "keep";
+    },
+    failNextCancellation() {
+      failCancellation = true;
     },
     existing: (type: string, differentActor = false) => {
       process.remoteType = type;
@@ -915,6 +925,48 @@ Deno.test("pending Gecko allocations count across policies until late keep-alive
   } finally {
     gate.resolve();
     await t.lifecycle.deactivate();
+    t.close();
+  }
+});
+
+Deno.test("heartbeat cancellation failure still stops the actor and releases its owners once", async () => {
+  const t = await fixture();
+  try {
+    await t.activate();
+    t.failNextCancellation();
+    await assertRejects(
+      () => t.lifecycle.deactivate(),
+      Error,
+      "heartbeat cancellation failed",
+    );
+    await t.lifecycle.deactivate();
+    assertEquals(t.events.slice(-2), ["Stop", "release"]);
+    assertEquals(t.events.filter((event) => event === "release").length, 1);
+    assertEquals(t.watchers.size, 0);
+    assertEquals(t.observers.size, 0);
+  } finally {
+    t.close();
+  }
+});
+
+Deno.test("heartbeat cancellation failure cannot hide an unconfirmed keep-alive release", async () => {
+  const t = await fixture();
+  try {
+    await t.activate();
+    t.failNextCancellation();
+    t.failCleanup("keep");
+    const error = await assertRejects(
+      () => t.lifecycle.deactivate(),
+      AggregateError,
+    );
+    assertEquals(error.errors.map((e) => e.message), [
+      "heartbeat cancellation failed",
+      "release failed",
+    ]);
+    assertEquals(t.events.slice(-2), ["Stop", "release"]);
+    assertEquals(t.watchers.size, 0);
+    assertEquals(t.observers.size, 0);
+  } finally {
     t.close();
   }
 });
