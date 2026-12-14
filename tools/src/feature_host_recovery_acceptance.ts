@@ -9,6 +9,9 @@
 // Each command must reject an offer if either trial opt-in was withdrawn.
 // --skip-failed uses a malformed Findbar journal and an active Back child.
 // A Core menu command opts out of just the failed host for the next start.
+// --skip-pending uses the same bytes but requires an isolated QA build in
+// which the body of M0FeatureHost.openFindbarPlacement() returns only
+// new Promise<never>(() => {}). Never change the installed browser here.
 // --missing-host requires a separate unpacked test build with just the
 // FeatureHost.sys.mjs entry point absent. Never modify the installation here.
 // --missing-host-identity repeats that path with the Core ID trial enabled.
@@ -272,7 +275,7 @@ const lifecycle = String.raw`
   return {checks,samples,publications,preloaded,status:status(),runtime:Services.appinfo.version};
 `;
 
-const skipFailedHost = String.raw`
+const skipTrialHost = String.raw`
   const findbar = "findbar-placement";
   const back = "back-button-visibility";
   const option = "nora.dev.findbar_placement_feature";
@@ -310,8 +313,30 @@ const skipFailedHost = String.raw`
     "Back responds and Findbar has not evaluated");
   const active = await read(back);
   const original = await read(findbar);
+  let observedWaitMs;
+  if (pendingOpening) {
+    const started = ChromeUtils.now();
+    check(normal.every(w=>!command(w)) && openingReason()===null,
+      "Core menus usable while opening, no early skip in either window");
+    for (const win of normal) {
+      const gb = win.gBrowser;
+      const selected = gb.selectedTab;
+      const other = Array.from(gb.tabs).find(t=>t!==selected);
+      gb.selectedTab = other;
+      check(other && gb.selectedTab===other && !other.hidden && status()==="starting",
+        "switch tabs while Findbar is still opening");
+      gb.selectedTab = selected;
+      check(gb.selectedTab===selected && !selected.hidden,"return to the original tab");
+    }
+    await until(()=>openingReason()==="startup_deadline","Core observed the opening deadline",32000);
+    observedWaitMs = Math.round(ChromeUtils.now()-started);
+    check(status()==="starting" && prefs.getBoolPref(option) && evaluations()===1 &&
+      !recovery.localDetails().some(r=>r.id===findbar && r.durationMs?.opening!==undefined),
+      "deadline does not settle the provider or change startup intent");
+    await preview(undefined,true);
+  }
   const controls = normal.map(command);
-  if (boot==="skip-failed") {
+  if (skipping) {
     check(controls.every(item=>item && !item.disabled) && prefs.getBoolPref(option),
       "failed host can be skipped from either normal window");
     controls[0].doCommand();
@@ -328,7 +353,7 @@ const skipFailedHost = String.raw`
   }
   check(normal.every(win=>!command(win)),"neither window offers the completed opt-out");
   const current = recovery.diagnostics().features.find(r=>r.id===findbar);
-  check(current?.status===expected && current.reason===(boot==="skipped"?null:"startup_failed") &&
+  check(current?.status===expected && current.reason===(pendingOpening?"startup_deadline":boot==="skipped"?null:"startup_failed") &&
     !recovery.blocked && !recovery.blockedOnStartup && !prefs.getBoolPref(option) &&
     ["findbar_placement_process","back_button_visibility_feature","back_button_visibility_process"]
       .every(name=>prefs.getBoolPref("nora.dev."+name)),
@@ -339,13 +364,13 @@ const skipFailedHost = String.raw`
     proc.getExistingActor("NRWindowPolicyProcess")===actor && await actor.sendQuery("Health")==="v1" &&
     normal.every(w=>applied(w)==="user-setting" && placement(w)===null),
     "same Back child and registrations, no Findbar evaluation");
-  return {checks,preloaded,status:status(),backPID:row.pid,backChildID:row.childID,runtime:Services.appinfo.version};
+  return {checks,preloaded,status:status(),observedWaitMs,backPID:row.pid,backChildID:row.childID,runtime:Services.appinfo.version};
 `;
 
 // Use synthetic SessionStore annotations to distinguish tabs even when
 // two windows contain the same URLs. Never report browsing data in the trace.
-const observe = `
-const { boot, nonce, pid, profile, buildID2, probeRuntime, probeFixture, failPolicy, missingHost, identityTrial, findbarLifecycle, skipFailed } = arguments[0];
+export const recoveryScript = `
+const { boot, nonce, pid, profile, buildID2, probeRuntime, probeFixture, failPolicy, missingHost, identityTrial, findbarLifecycle, skipTrial } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 const runtimeReentry = [];
@@ -353,8 +378,8 @@ function check(ok, label) {
   if (!ok) throw new Error(label);
   checks.push(label);
 }
-async function until(predicate, label) {
-  const deadline = Date.now() + 10000;
+async function until(predicate, label, limit = 10000) {
+  const deadline = Date.now() + limit;
   while (!await predicate()) {
     if (Date.now() >= deadline) throw new Error("timeout: " + label);
     await new Promise(resolve => setTimeout(resolve, 40));
@@ -422,9 +447,17 @@ async function until(predicate, label) {
     }
   }
   const status = () => recovery.snapshot().find(item => item.id === "findbar-placement")?.status;
-  await until(() => status() && status() !== "starting", "terminal Findbar status");
+  const pendingOpening = boot === "skip-pending";
+  const skipping = pendingOpening || boot === "skip-failed";
+  const openingReason = () => recovery.diagnostics().features.find(r=>r.id==="findbar-placement")?.reason;
+  if (pendingOpening) {
+    check(status()==="starting" && openingReason()===null &&
+      !recovery.skipStartupAction("findbar-placement"),"pending opening has no early skip");
+  } else {
+    await until(() => status() && status() !== "starting", "terminal Findbar status");
+  }
   const expected = blocked ? "stopped" : boot === "disabled" || boot === "skipped" ? "disabled" :
-    boot === "active" || boot === "resumed" ? "active" : "failed";
+    boot === "active" || boot === "resumed" ? "active" : pendingOpening ? "starting" : "failed";
   check(status() === expected, "Findbar " + expected);
   const { observeFindbarPlacement } = ChromeUtils.importESModule(base + "feature-host/FindbarPlacement.sys.mjs");
   const placement = win => {
@@ -445,7 +478,7 @@ async function until(predicate, label) {
   await ss.promiseInitialized;
   await ss.promiseAllWindowsRestored;
   const prepare = boot === "active";
-  const seedSession = prepare || seedWithoutHost || boot==="skip-failed";
+  const seedSession = prepare || seedWithoutHost || skipping;
   const menuId = "floorp-feature-recovery";
   const menu = win => win.document.getElementById(menuId);
   if (seedSession) {
@@ -764,7 +797,7 @@ async function until(predicate, label) {
         ss.getCustomTabValue(tab,nonce) === ids[j]) && gb.selectedTab === tabs[1],
         "window " + i + " Back and Forward preserve restored tabs and selection");
     }
-    if (!prepare && boot!=="skip-failed") {
+    if (!prepare && !skipping) {
       gb.selectedTab = tabs[1-selected];
       check(gb.selectedTab === tabs[1-selected] && !gb.selectedTab.hidden, "window " + i + " switch");
       if (findbarLifecycle) gb.selectedTab = tabs[selected];
@@ -810,13 +843,13 @@ async function until(predicate, label) {
         "window " + i + " hidden workspace fixture");
     }
   }
-  if (skipFailed) {
-    ${skipFailedHost}
+  if (skipTrial) {
+    ${skipTrialHost}
   }
   if (findbarLifecycle) {
     ${lifecycle}
   }
-  async function preview(probe) {
+  async function preview(probe, overdue=false) {
     toggle();
     const get = suffix => first.document.getElementById(menuId + "-" + suffix);
     check(!get("preview") && !get("report"), "no persistent diagnostic text");
@@ -831,7 +864,7 @@ async function until(predicate, label) {
         Object.keys(row).sort().join() === "id,phase,reason,status,version"), "only local diagnostic fields");
     const item = summary.features.find(row => row.id === "findbar-placement");
     check(item.status === expected && (prepare ? item.version === "v1" && item.phase === "succeeded" :
-      item.reason === (blocked ? "startup_blocked" : "startup_failed")), "verified phase or startup reason");
+      item.reason === (pendingOpening ? (overdue ? "startup_deadline" : null) : blocked ? "startup_blocked" : "startup_failed")), "verified phase or startup reason");
     check(!text.includes(profile) && !text.includes(nonce) && !text.includes("about:") &&
       !text.includes("://"), "no profile, private marker or URL");
     const copy = get("copy");
@@ -1318,20 +1351,54 @@ async function until(predicate, label) {
 })().then(finish, error => finish({checks, runtimeReentry, error: String(error)}));
 `;
 
-async function run() {
-  const failPolicy = Deno.args[0] === "--unavailable-policy";
-  const identityTrial = Deno.args[0] === "--missing-host-identity";
-  const missingHost = Deno.args[0] === "--missing-host" || identityTrial;
-  const findbarLifecycle = Deno.args[0] === "--findbar-lifecycle";
-  const skipFailed = Deno.args[0] === "--skip-failed";
+export function recoveryPlan(args: readonly string[]) {
+  const failPolicy = args[0] === "--unavailable-policy";
+  const identityTrial = args[0] === "--missing-host-identity";
+  const missingHost = args[0] === "--missing-host" || identityTrial;
+  const findbarLifecycle = args[0] === "--findbar-lifecycle";
+  const skipPending = args[0] === "--skip-pending";
+  const skipTrial = args[0] === "--skip-failed" || skipPending;
   if (
-    Deno.args.length !==
-      (failPolicy || missingHost || findbarLifecycle || skipFailed ? 1 : 0)
+    args.length !==
+      (failPolicy || missingHost || findbarLifecycle || skipTrial ? 1 : 0)
   ) {
     throw new Error(
-      "Expected no options, --unavailable-policy, --findbar-lifecycle, --skip-failed, --missing-host or --missing-host-identity",
+      "Expected no options, --unavailable-policy, --findbar-lifecycle, --skip-failed, --skip-pending, --missing-host or --missing-host-identity",
     );
   }
+  const boots = missingHost
+    ? ["seed-without-host", "all-failed", "blocked-after-failure"]
+    : findbarLifecycle
+    ? ["active", "disabled", "resumed"]
+    : skipTrial
+    ? [skipPending ? "skip-pending" : "skip-failed", "skipped"]
+    : [
+      "active",
+      "blocked",
+      "corrupt",
+      "hidden",
+      "all-failed",
+      "blocked-after-failure",
+    ];
+  return {
+    failPolicy,
+    identityTrial,
+    missingHost,
+    findbarLifecycle,
+    skipTrial,
+    boots,
+  };
+}
+
+async function run() {
+  const {
+    failPolicy,
+    identityTrial,
+    missingHost,
+    findbarLifecycle,
+    skipTrial,
+    boots,
+  } = recoveryPlan(Deno.args);
   assertProcessRecoveryPlatform(Deno.build.os);
   const nonce = crypto.randomUUID();
   const dir = join(PROJECT_ROOT, "_dist", "feature-recovery-" + nonce);
@@ -1350,7 +1417,7 @@ async function run() {
   // so a restart tests the actual preference saved by the recovery menu.
   const optIns = `user_pref("nora.dev.findbar_placement_feature", true);
 user_pref("nora.dev.back_button_visibility_feature", ${!findbarLifecycle});`;
-  if (skipFailed) {
+  if (skipTrial) {
     await Deno.writeTextFile(
       join(profile, "prefs.js"),
       `${optIns}
@@ -1363,7 +1430,7 @@ user_pref("nora.dev.back_button_visibility_process", true);
   await Deno.writeTextFile(
     join(profile, "user.js"),
     `
-${skipFailed ? "" : optIns}
+${skipTrial ? "" : optIns}
 ${identityTrial ? 'user_pref("nora.dev.tab_session_identity", true);' : ""}
 ${
       findbarLifecycle
@@ -1398,23 +1465,9 @@ user_pref("browser.tabs.warnOnClose", false);
     "tab-strip-wheel-guard",
   ].map((id) => join(profile, "floorp-feature-" + id));
   let expectedJournal: Uint8Array;
-  const boots = missingHost
-    ? ["seed-without-host", "all-failed", "blocked-after-failure"]
-    : findbarLifecycle
-    ? ["active", "disabled", "resumed"]
-    : skipFailed
-    ? ["skip-failed", "skipped"]
-    : [
-      "active",
-      "blocked",
-      "corrupt",
-      "hidden",
-      "all-failed",
-      "blocked-after-failure",
-    ];
   try {
     for (const [index, boot] of boots.entries()) {
-      if (boot === "skip-failed") {
+      if (boot === "skip-failed" || boot === "skip-pending") {
         expectedJournal = new TextEncoder().encode('{"schema":');
         await Deno.mkdir(journals[0], { mode: 0o700 });
         await Deno.writeFile(journal, expectedJournal, { createNew: true });
@@ -1474,7 +1527,7 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
         const { value } = await launch.client.sendWithTimeout(
           "WebDriver:ExecuteAsyncScript",
           {
-            script: observe,
+            script: recoveryScript,
             args: [{
               boot,
               nonce,
@@ -1485,7 +1538,7 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
               missingHost,
               identityTrial,
               findbarLifecycle,
-              skipFailed,
+              skipTrial,
               probeRuntime: Deno.execPath(),
               probeFixture:
                 new URL("./feature_host_process_fixture.ts", import.meta.url)
@@ -1502,7 +1555,8 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
           missingHost,
           identityTrial,
           findbarLifecycle,
-          skipFailed,
+          skipTrial,
+          skipFailed: Deno.args[0] === "--skip-failed",
           environment: Deno.build.target,
           mode: "test",
           externalProbePid: child?.pid,
@@ -1559,7 +1613,7 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
         // and terminate only this synthetic browser if a check failed.
         await Promise.all([child?.stop(), killBrowser(launch)]);
       }
-      if (skipFailed) {
+      if (skipTrial) {
         assertEquals(await Deno.readFile(journal), expectedJournal!);
         const back = JSON.parse(
           await Deno.readTextFile(join(journals[1], "state.json")),
@@ -1664,7 +1718,7 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
       await recordTrace(path, trace);
     }
     assertEquals(trace.scenarios.map((scenario) => scenario.boot), boots);
-    if (!missingHost && !findbarLifecycle && !skipFailed) {
+    if (!missingHost && !findbarLifecycle && !skipTrial) {
       const trials = trace.assertions.filter((a) =>
         a.id.startsWith("Tab visibility window ")
       );
