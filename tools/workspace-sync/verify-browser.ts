@@ -181,7 +181,9 @@ export function setWorkspacesDataStore(key,value){workspacesDataStore[key]=typeo
         JSON.stringify(adapterPath)
       }; export {createRoot} from 'solid-js'; export {workspacesDataStore as testingStore} from ${
         JSON.stringify(stub)
-      };`,
+      };
+      export {workspaceTabRecord, workspaceMetadataRecord}
+        from "./browser-features/modules/common/workspace-sync-record.ts";`,
       resolveDir: root,
     },
     bundle: true,

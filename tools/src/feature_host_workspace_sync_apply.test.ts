@@ -2,10 +2,16 @@
 
 import { assert, assertEquals } from "@std/assert";
 import {
+  isSyncableWorkspaceURL,
   isWorkspaceSyncId,
   liveWorkspaceSyncTabs,
   parseWorkspaceSyncDocument,
+  updateWorkspaceSyncDocument,
 } from "../../browser-features/modules/common/workspace-sync.ts";
+import {
+  workspaceMetadataRecord,
+  workspaceTabRecord,
+} from "../../browser-features/modules/common/workspace-sync-record.ts";
 
 // Keep apply, tab enumeration, identity lookup and removal on the actual
 // adapter. The test owns the windows, session state and asynchronous replies.
@@ -16,9 +22,12 @@ const file = new URL(
 const source = (await Deno.readTextFile(file))
   .replace(/^import [^;]+;$/gm, "")
   .replace(/^export /gm, "");
+const { extractUrlFromState } = await import(
+  new URL("./utils/workspace-snapshot.ts", file).href
+);
 const { create } = await import(
   "data:application/typescript," + encodeURIComponent(`
-export function create({window, id, events, bindings, isWorkspaceSyncId, liveWorkspaceSyncTabs}) {
+export function create({window, id, events, bindings, isWorkspaceSyncId, liveWorkspaceSyncTabs, isSyncableWorkspaceURL, extractUrlFromState}) {
   const Ci = {nsIDocShell: {}};
   let gBrowser = window.gBrowser;
   const Services = {io: {newURI: spec => ({spec})}};
@@ -102,6 +111,8 @@ function fixture(wait?: "container" | "navigation") {
     events,
     isWorkspaceSyncId,
     liveWorkspaceSyncTabs,
+    isSyncableWorkspaceURL,
+    extractUrlFromState,
     bindings: {
       async resolve() {
         events.push("resolve");
@@ -139,6 +150,7 @@ function fixture(wait?: "container" | "navigation") {
     });
   }
   return {
+    id,
     controller,
     account,
     gate,
@@ -151,6 +163,61 @@ function fixture(wait?: "container" | "navigation") {
       controller.apply(document, new Set(), account.signal),
   };
 }
+
+Deno.test("pending workspace Sync sends the focused URL without Core identity or other session values", () => {
+  const { id, controller, second, gBrowser } = fixture();
+  const url = second.history[1];
+  const core = uuid();
+  const annotation = uuid();
+  const ignoredURL = "https://example.invalid/other-history";
+  second.history[1] = "about:blank";
+  second.values["floorp-workspace-sync-url"] =
+    "https://example.invalid/fallback";
+  second.values["floorp-core-tab-id"] = "v1:" + core;
+  second.values["unknown-local-annotation"] = annotation;
+  gBrowser.tabs.splice(0, gBrowser.tabs.length, second);
+  controller.explicitlyOpened = new WeakSet();
+  controller.api.isPendingClose = () => false;
+  controller.api.getSyncedTab = () => undefined;
+  controller.ctx.getRawWorkspace = () => ({ name: "Synthetic", icon: null });
+  let reads = 0;
+  controller.sessionStore.getTabState = (tab: typeof second) => {
+    assert(tab === second);
+    reads++;
+    return JSON.stringify({
+      entries: [{ url }, { url: ignoredURL }],
+      index: 1,
+      extData: tab.values,
+    });
+  };
+  const snapshot = controller.capture(id, new Set());
+  assertEquals(reads, 1);
+  assertEquals(snapshot.tabs, [{
+    id: second.values[syncId],
+    url,
+    title: "",
+    pinned: false,
+  }]);
+  const document = updateWorkspaceSyncDocument(null, snapshot, uuid(), 1);
+  const metadata = workspaceMetadataRecord(document);
+  const record = workspaceTabRecord(id, document.tabs[0]);
+  assertEquals(metadata.name, "Synthetic");
+  assertEquals(record.tab.id, second.values[syncId]);
+  assertEquals(record.tab.url, url);
+  assertEquals(record.tab.pinned, false);
+  const serialized = JSON.stringify([snapshot, document, metadata, record]);
+  for (
+    const value of [
+      "extData",
+      "floorp-core-tab-id",
+      core,
+      "unknown-local-annotation",
+      annotation,
+      ignoredURL,
+      second.values["floorp-workspace-sync-url"],
+    ]
+  ) assert(!serialized.includes(value), "local state escaped Sync capture");
+});
 
 for (
   const change of [

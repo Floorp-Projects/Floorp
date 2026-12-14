@@ -6,13 +6,19 @@ async function runScenario(markStage) {
     !Services.prefs.getBoolPref("floorp.workspaces.sync.manual-test", false)
   ) throw new Error("Dedicated test profile required");
   const win = Services.wm.getMostRecentWindow("navigator:browser");
-  const { WorkspacesSyncController, createRoot, testingStore } = ChromeUtils
-    .importESModule(
-      "resource://floorp-workspace-sync-validation/adapter.sys.mjs",
-    );
-  const { FloorpWorkspacesSync: api } = ChromeUtils.importESModule(
-    "resource://floorp-workspace-sync-validation/engine.sys.mjs",
+  const {
+    WorkspacesSyncController,
+    createRoot,
+    testingStore,
+    workspaceTabRecord,
+    workspaceMetadataRecord,
+  } = ChromeUtils.importESModule(
+    "resource://floorp-workspace-sync-validation/adapter.sys.mjs",
   );
+  const { FloorpWorkspacesSync: api, FloorpWorkspaceRecord } = ChromeUtils
+    .importESModule(
+      "resource://floorp-workspace-sync-validation/engine.sys.mjs",
+    );
   const { SessionStore } = ChromeUtils.importESModule(
     "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
   );
@@ -583,6 +589,95 @@ async function runScenario(markStage) {
           "about:blank",
       "the new no-content tab has not committed a document",
     );
+    markStage("pending-session-privacy");
+    {
+      // Only the isolated adapter sees these synthetic annotations. Neither
+      // SessionStore nor a live Sync account receives the modified state.
+      const store = controller.sessionStore;
+      const core = uuid();
+      const local = uuid();
+      const focused = retryURL + "?focused";
+      let reads = 0;
+      let captured;
+      try {
+        controller.sessionStore = {
+          getCustomTabValue: store.getCustomTabValue.bind(store),
+          setCustomTabValue: store.setCustomTabValue.bind(store),
+          getTabState(tab) {
+            const raw = store.getTabState(tab);
+            if (tab !== retryTab) return raw;
+            const state = JSON.parse(raw);
+            reads++;
+            return JSON.stringify({
+              ...state,
+              index: 1,
+              entries: [{ url: focused }, { url: retryURL }],
+              extData: {
+                ...state.extData,
+                "floorp-core-tab-id": "v1:" + core,
+                "unknown-local-annotation": local,
+              },
+            });
+          },
+        };
+        captured = controller.capture(retryWorkspace, new Set());
+      } finally {
+        controller.sessionStore = store;
+      }
+      assert(
+        reads === 1 && captured.tabs.length === 1 &&
+          captured.tabs[0].id === retryID && captured.tabs[0].url === focused,
+        "pending tab contributes its focused history URL and Sync identity",
+      );
+      const { updateWorkspaceSyncDocument, WORKSPACE_SYNC_V2_COLLECTION } =
+        ChromeUtils.importESModule(
+          "resource://floorp-workspace-sync-validation/model.sys.mjs",
+        );
+      const doc = updateWorkspaceSyncDocument(null, captured, device, 100);
+      const outgoing = new FloorpWorkspaceRecord(
+        WORKSPACE_SYNC_V2_COLLECTION,
+        retryID,
+      );
+      outgoing.entity = workspaceTabRecord(retryWorkspace, doc.tabs[0]);
+      const metadata = workspaceMetadataRecord(doc);
+      const serialized = JSON.stringify([
+        captured,
+        doc,
+        metadata,
+        outgoing.cleartext,
+      ]);
+      assert(
+        [
+          "extData",
+          "floorp-core-tab-id",
+          core,
+          "unknown-local-annotation",
+          local,
+        ]
+          .every((value) => !serialized.includes(value)),
+        "no local tab keys or values in capture, model or outgoing records",
+      );
+      const { BulkKeyBundle } = ChromeUtils.importESModule(
+        "resource://services-sync/keys.sys.mjs",
+      );
+      const key = new BulkKeyBundle(WORKSPACE_SYNC_V2_COLLECTION);
+      await key.generateRandom();
+      const before = JSON.stringify(outgoing.cleartext);
+      await outgoing.encrypt(key);
+      assert(
+        outgoing.ciphertext && outgoing.cleartext === null,
+        "native Sync encryption",
+      );
+      await outgoing.decrypt(key);
+      assert(
+        JSON.stringify(outgoing.cleartext) === before &&
+          outgoing.entity.tab.id === retryID &&
+          outgoing.entity.tab.url === focused &&
+          outgoing.entity.tab.pinned === retryTab.hasAttribute("pinned") &&
+          metadata.workspaceId === retryWorkspace,
+        "native record round trip retains the public tab fields",
+      );
+    }
     markStage("retry-no-content");
     await mustReject(
       controller.apply(retryDocument, new Set()),
@@ -912,6 +1007,7 @@ async function runScenario(markStage) {
         "real user TabOpen remains explicit during a pending remote apply",
         "Sync wait expiry preserves live navigation; same-target retry and newer-target replacement respect intent",
         "HTTP 204 in one tab preserves a slow sibling through its eventual native commit",
+        "pending tab Sync records exclude Core identity and unknown session annotations",
         "new HTTP 204 tabs remain retryable until explicit internal navigation",
         "new incoming tabs interrupted before first commit recover in place on retry",
         "old-page same-document history activity preserves a still-pending incoming target",
