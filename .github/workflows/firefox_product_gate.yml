@@ -194,7 +194,8 @@ jobs:
       - name: Extract product and same-OBJDIR test packages
         run: |
           set -euo pipefail
-          mkdir product support
+          mkdir product support daily-control
+          tar -xJf runtime-support/floorp-linux-x86_64-moz-artifact.tar.xz -C daily-control
           tar -xJf product-package/floorp-*.tar.xz -C product
           for kind in common mochitest condprof; do
             tar --zstd -xf "runtime-support/$kind.tests.tar.zst" -C support
@@ -223,6 +224,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1600x1200x24" bash -c 'openbox & sleep 2; exec "$@"' _ \
             venv/bin/python -B floorp/tools/firefox-product-tests/run_product_cohort.py \
             --source runtime --support support --python venv/bin/python \
+            --daily-floorp daily-control/floorp/floorp \
             --floorp product/floorp/floorp --output "$EVIDENCE/cohort"
 
       - name: Preserve evidence

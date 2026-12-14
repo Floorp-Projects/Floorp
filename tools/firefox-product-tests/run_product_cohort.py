@@ -37,8 +37,23 @@ HTTP_204_ASSERTION = {
 HTTP_204_ASSERTION_COUNT = "Assertion count 1 is greater than expected range 0-0 assertions."
 
 
+STORAGE_TEST = "browser/components/sessionstore/test/browser_sessionStorage.js"
+# The stock browser-test.js reports excess assertions as a todo. Only accept
+# this signature when the unassembled Daily Runtime independently reproduces it.
+STORAGE_ASSERTION = {
+    "kind": "NS_ASSERTION",
+    "process_type": "Parent",
+    "file": "docshell/shistory/SessionHistoryEntry.cpp",
+    "lineno": 1244,
+    "message": "Adding a child where we already have a child? This may misbehave: "
+               "'aUseRemoteSubframes || NS_IsAboutBlank(oldChild->Info().GetURI())'",
+}
+STORAGE_COUNT = "Assertion count 2 is greater than expected range 0-0 assertions."
+
+
 def digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def product_processes(root: Path) -> list[int]:
@@ -65,6 +80,7 @@ def leak_failed(row: dict) -> bool:
 def read_raw(path: Path) -> dict:
     tests, unexpected, leaks, leak_warnings, crashes, suite_end = {}, [], [], [], [], False
     http_204_assertions, http_204_count_failures, known_assertions = [], [], []
+    storage_assertions, storage_counts = [], []
     leak_total_count = 0
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
@@ -90,6 +106,11 @@ def read_raw(path: Path) -> dict:
                 if (test == HTTP_204_TEST and assertion_failure and "expected" not in row
                         and row.get("subtest") is None and message == HTTP_204_ASSERTION_COUNT):
                     http_204_count_failures.append(failure)
+                if (test == STORAGE_TEST and assertion_failure and "expected" not in row
+                        and row.get("subtest") is None and message == STORAGE_COUNT):
+                    storage_counts.append(failure)
+        elif action == "assertion_failure" and test == STORAGE_TEST:
+            storage_assertions.append(row)
         elif action == "assertion_failure" and test == HTTP_204_TEST:
             http_204_assertions.append(row)
         elif action == "mozleak_total":
@@ -113,7 +134,15 @@ def read_raw(path: Path) -> dict:
         if all(assertion.get(key) == value for key, value in HTTP_204_ASSERTION.items()):
             unexpected.remove(http_204_count_failures[0])
             known_assertions.append(assertion)
+    # Keep the count failure in unexpected until both runs have been checked.
+    storage_candidate = (
+        len(storage_counts) == 1 and unexpected == storage_counts
+        and len(storage_assertions) == 2
+        and all(row.get(k) == v for row in storage_assertions for k, v in STORAGE_ASSERTION.items())
+        and tests.get(STORAGE_TEST) == {"started": 1, "ended": [{"status": "PASS", "expected": None}]}
+    )
     return {"tests": tests, "unexpected": unexpected, "leaks": leaks,
+            "storage_candidate": storage_assertions if storage_candidate else [],
             "known_assertions": known_assertions,
             "leak_warnings": leak_warnings, "crashes": crashes, "suite_end": suite_end,
             "leak_total_count": leak_total_count}
@@ -226,6 +255,8 @@ def run_job(job: dict, product_root: Path, timeout: int, env: dict) -> dict:
     out["crashes"] = raw["crashes"] if raw else []
     extra = sorted(set(raw["tests"]) - set(job["cases"])) if raw else []
     out["unplanned_tests"] = extra
+    if raw and raw["storage_candidate"]:
+        out["storage_candidate"] = raw["storage_candidate"]
     out["outcomes"] = classify(job, raw, out["exit"])
     return out
 
@@ -248,10 +279,51 @@ def verdict(results: list[dict], planned: int) -> dict:
             "recorded": len(outcomes), "counts": counts}
 
 
+def storage_match(result: dict) -> dict | None:
+    """Return a provisional verdict. Never change the original failing result."""
+    if not result.get("storage_candidate") or result.get("discovery") != "matched":
+        return None
+    checked = dict(result)
+    checked["known_assertions"] = [*result["known_assertions"], *checked.pop("storage_candidate")]
+    checked["unexpected"] = []
+    checked["outcomes"] = {**result["outcomes"], STORAGE_TEST: "pass"}
+    if verdict([checked], len(result["cases"]))["verdict"] == "PASS":
+        return checked
+    return None
+
+
+def compare_storage(result, args, cohorts):
+    product = storage_match(result)
+    if not product or not args.daily_floorp:
+        return result
+    daily = args.daily_floorp.resolve(strict=True)
+    root = daily.parent
+    if (root == args.floorp.resolve().parent or product_processes(root)
+            or digest(root / "libxul.so") != digest(args.floorp.resolve().parent / "libxul.so")):
+        raise SystemExit("Daily Debug control must be separate, idle and use the same libxul")
+    # Use the original preceding test as a companion. Single-test discovery
+    # can bypass manifest skip conditions. Keep all control logs separate.
+    session = next(c for c in cohorts if c["id"] == "sessionstore")
+    companion = "browser/components/sessionstore/test/browser_scrollPositionsReaderMode.js"
+    if companion not in session["tests"]:
+        raise SystemExit("Missing SessionStore control companion")
+    output = args.output / "daily-control"
+    output.mkdir()
+    control = {**session, "tests": [companion, STORAGE_TEST]}
+    job, = cohort.commands([control], args.support, args.python, daily, output, args.batch_size)
+    baseline = run_job(job, root, args.batch_timeout, dict(os.environ))
+    report = {"daily_sha256": digest(daily), "baseline": baseline,
+              "product_unexpected": result["unexpected"]}
+    matched = storage_match(baseline) is not None
+    print(f"SessionStore native assertion matched Daily control: {matched}", flush=True)
+    return {**(product if matched else result), "daily_control": report}
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for flag in ("source", "support", "python", "floorp", "output"):
         p.add_argument(f"--{flag}", type=Path, required=True)
+    p.add_argument("--daily-floorp", type=Path)
     p.add_argument("--batch-size", type=int, default=16)
     p.add_argument("--batch-timeout", type=int, default=5400)
     args = p.parse_args()
@@ -271,6 +343,8 @@ def main():
     summary_path = args.output / "summary.json"
     for job in jobs:
         result = run_job(job, product_root, args.batch_timeout, dict(os.environ))
+        if STORAGE_TEST in job["cases"]:
+            result = compare_storage(result, args, cohorts)
         results.append(result)
         summary = {"source_runtime": revision,
                    "floorp_sha256": digest(args.floorp.resolve()),

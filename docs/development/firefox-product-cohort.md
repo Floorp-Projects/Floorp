@@ -95,3 +95,22 @@ totals are kept in `summary.json` as warnings. Otherwise the job fails, and `sum
 lists every case as `pass`, `fail`, `crash`, `incomplete`, `unexecuted` or
 `preflight_rejected`. This lane is the compiled product only; DEV
 (`feles-build dev`) and STG (`feles-build stage`) are not exercised here.
+
+## Session history assertion control
+
+The Debug browser harness marks excess assertion counts as a known failure
+in `browser-test.js`. The Floorp runner treats them as unexpected by default.
+For `browser_sessionStorage.js`, two parent assertions at
+`SessionHistoryEntry.cpp:1244` about replacing a child history entry also
+occur in the unassembled Daily Debug Runtime.
+
+When this exact signature is the only unexpected result in a clean product
+batch, CI runs the original test and its preceding companion with the same
+harness on the unassembled Runtime from the same download. The runner checks
+the library hashes and requires two identical assertions, the same count
+message, a passing test end and clean teardown on each side. A missing or
+different control leaves the product failure in place. The product report
+retains the original count failure under `daily_control.product_unexpected`
+and both native records under `known_assertions` on a match. Control logs
+are in `daily-control/` alongside the product evidence. The control does
+not count toward the 289 product cases.

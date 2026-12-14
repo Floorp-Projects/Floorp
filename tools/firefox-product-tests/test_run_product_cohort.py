@@ -157,6 +157,68 @@ class TestRunner(TestCase):
         record = raw([start, assertion, count, {**end, "status": "FAIL", "expected": "OK"}])
         self.assertEqual(runner.classify(job, record, 0), {case: "fail"})
 
+    def test_storage_requires_two_exact_native_assertions_and_a_passing_end(self):
+        case = runner.STORAGE_TEST
+        start, end = ran(case, "PASS")
+        assertion = {"action": "assertion_failure", "test": case, **runner.STORAGE_ASSERTION}
+        count = {"action": "test_status", "test": case, "status": "FAIL",
+                 "subtest": None, "message": runner.STORAGE_COUNT}
+        record = raw([start, assertion, assertion, count, end])
+        self.assertEqual(record["storage_candidate"], [assertion, assertion])
+        self.assertEqual(runner.classify({"cases": [case]}, record, 0)[case], "fail")
+        for changes in (
+            [assertion, count], [assertion, assertion, assertion, count],
+            [assertion, assertion, count, count], [assertion, assertion],
+            [assertion, assertion, {**count, "expected": "PASS"}],
+            [assertion, assertion, {**count, "message": "Assertion count 3"}],
+            [assertion, assertion, {**count, "subtest": "functional failure"}],
+            [assertion, assertion, count, {**count, "expected": "PASS"}],
+            *([assertion, {**assertion, key: "changed"}, count] for key in runner.STORAGE_ASSERTION),
+        ):
+            with self.subTest(changes=changes):
+                self.assertFalse(raw([start, *changes, end])["storage_candidate"])
+        self.assertFalse(raw([start, assertion, assertion, count,
+                              {**end, "status": "FAIL"}])["storage_candidate"])
+
+    def test_storage_control_must_be_independent_and_clean(self):
+        case = runner.STORAGE_TEST
+        companion = "browser/components/sessionstore/test/browser_scrollPositionsReaderMode.js"
+        cases = [companion, case]
+        result = self.batch(raw([]), cases=cases, discovery="matched", known_assertions=[],
+                            storage_candidate=[runner.STORAGE_ASSERTION] * 2,
+                            outcomes={companion: "pass", case: "fail"},
+                            unexpected=[{"test": case, "subtest": runner.STORAGE_COUNT}])
+        for change in ({"exit": 1}, {"suite_end": False}, {"crashes": [{}]},
+                       {"leaks": [{}]}, {"leak_total_count": 0}, {"teardown_survivors": [42]},
+                       {"outcomes": dict.fromkeys(cases, "fail")}, {"storage_candidate": []}):
+            self.assertIsNone(runner.storage_match({**result, **change}))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("daily", "product"):
+                (root / name).mkdir()
+                (root / name / "floorp").touch()
+                (root / name / "libxul.so").write_bytes(b"same build")
+            args = runner.argparse.Namespace(
+                daily_floorp=root / "daily/floorp", floorp=root / "product/floorp",
+                support=root, python=Path(sys.executable), batch_size=16,
+                batch_timeout=20, output=root,
+            )
+            cohorts = [{"id": "sessionstore", "tests": cases}]
+            with (patch.object(runner.cohort, "commands", return_value=[{}]),
+                  patch.object(runner, "run_job", return_value=result) as control):
+                accepted = runner.compare_storage(result, args, cohorts)
+                self.assertEqual(accepted["outcomes"][case], "pass")
+                self.assertEqual(len(accepted["known_assertions"]), 2)
+                self.assertEqual(result["outcomes"][case], "fail")
+                args.output = root / "other"
+                args.output.mkdir()
+                control.return_value = {**result, "exit": 1}
+                rejected = runner.compare_storage(result, args, cohorts)
+                self.assertEqual(rejected["outcomes"][case], "fail")
+                (root / "daily/libxul.so").write_bytes(b"other build")
+                with self.assertRaises(SystemExit):
+                    runner.compare_storage(result, args, cohorts)
+
     def test_batch_level_evidence_gaps_fail_closed(self):
         record = raw([*ran(JOB["cases"][0]), *ran(JOB["cases"][1])])
         for overrides in ({"exit": 1}, {"exit": "timeout"}, {"suite_end": False},
