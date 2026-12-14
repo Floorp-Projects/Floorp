@@ -624,6 +624,22 @@ if (!featureRecovery.blocked) {
         "resource://noraneko/modules/feature-host/TabSession.sys.mjs",
       ) as typeof import("./feature-host/TabSession.sys.mts");
       tabs.installTabRestoreTracking();
+      if (import.meta.env.MODE === "dev" || import.meta.env.MODE === "test") {
+        try {
+          const optIn = "nora.dev.tab_session_identity";
+          if (
+            Services.prefs.prefHasUserValue(optIn) === true &&
+            Services.prefs.getBoolPref(optIn, false) === true
+          ) {
+            const identities = ChromeUtils.importESModule(
+              FEATURE_MODULES + "TabSessionIdentity.sys.mjs",
+            ) as typeof import("./feature-host/TabSessionIdentity.sys.mts");
+            identities.installTabSessionIdentityTrial();
+          }
+        } catch {
+          reportUnavailable("tab identity trial");
+        }
+      }
     } catch {
       reportUnavailable("tab restore tracking");
     }

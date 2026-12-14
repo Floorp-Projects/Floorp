@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: MPL-2.0
+
+import { assert, assertEquals } from "@std/assert";
+import { setImmediate } from "node:timers/promises";
+
+const source = await Deno.readTextFile(
+  new URL(
+    "../../browser-features/modules/modules/feature-host/TabSessionIdentity.sys.mts",
+    import.meta.url,
+  ),
+);
+const pref = "nora.dev.tab_session_identity";
+const key = "floorp-core-tab-id";
+
+async function fixture(build = "test", explicit = true) {
+  const module = await import(
+    "data:application/typescript," +
+      encodeURIComponent(
+        source.replaceAll("import.meta.env.MODE", JSON.stringify(build)),
+      ) +
+      "#" + crypto.randomUUID()
+  );
+  const original = ["ChromeUtils", "Services"].map((name) =>
+    [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  );
+  const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  const observers = {
+    addObserver(...args: unknown[]) {
+      const name = args.find((x) => typeof x === "string") as string;
+      if (!listeners.has(name)) listeners.set(name, new Set());
+      listeners.get(name)!.add(
+        args.find((x) => typeof x === "function") as (
+          ...args: unknown[]
+        ) => void,
+      );
+    },
+    removeObserver(...args: unknown[]) {
+      const name = args.find((x) => typeof x === "string") as string;
+      listeners.get(name)?.delete(
+        args.find((x) => typeof x === "function") as (
+          ...args: unknown[]
+        ) => void,
+      );
+    },
+  };
+  const restored = Promise.withResolvers<void>();
+  const store = {
+    promiseInitialized: Promise.resolve(),
+    promiseAllWindowsRestored: restored.promise,
+    getInternalObjectState(t: Tab) {
+      reads.push(t);
+      duringRead?.();
+      return t.values;
+    },
+    getCustomTabValue: (t: Tab, name: string) => t.values[name] ?? "",
+    setCustomTabValue(t: Tab, name: string, value: string) {
+      assertEquals(name, key);
+      writes.push(t);
+      t.values[name] = value;
+    },
+  };
+  const window = (isPrivate = false) => {
+    const doc = { defaultView: null as unknown };
+    const w = Object.assign(new EventTarget(), {
+      document: doc,
+      isPrivate,
+      closed: false,
+      ready: true,
+      eligible: true,
+      delayedStartupPromise: Promise.resolve(),
+      SessionStore: store,
+      gBrowserInit: { delayedStartupFinished: true },
+      gBrowser: { tabs: [] as Tab[] },
+    });
+    doc.defaultView = w;
+    return w;
+  };
+  type Win = ReturnType<typeof window>;
+  type Tab = {
+    ownerDocument: Win["document"];
+    isConnected: boolean;
+    userContextId: number;
+    values: Record<string, string>;
+    hasAttribute: (n: string) => boolean;
+  };
+  const windows = [window(), window(), window(true)];
+  const tab = (w: Win, flags: string[] = [], userContextId = 0) => {
+    const t = {
+      ownerDocument: w.document,
+      isConnected: true,
+      userContextId,
+      values: {} as Record<string, string>,
+      hasAttribute: (n: string) => flags.includes(n),
+    };
+    w.gBrowser.tabs.push(t);
+    return t;
+  };
+  const reads: Tab[] = [], writes: Tab[] = [];
+  let duringRead: (() => void) | undefined;
+  let generated = false;
+  let classify: (() => void) | undefined;
+  let enabled = true;
+  let failed = false;
+  const queued: (() => void)[] = [];
+  const fire = (name: string, w?: Win) => {
+    for (const cb of listeners.get(name) ?? []) cb(w, name);
+  };
+  const mocks = {
+    Services: {
+      prefs: {
+        ...observers,
+        prefHasUserValue: (n: string) => explicit && n === pref,
+        getStringPref: () => "test",
+        getBoolPref: (n: string) => n === pref && enabled,
+      },
+      obs: observers,
+      uuid: {
+        generateUUID() {
+          generated = true;
+          return "{" + crypto.randomUUID() + "}";
+        },
+      },
+      tm: { dispatchToMainThread: (fn: () => void) => queued.push(fn) },
+      wm: {
+        getEnumerator() {
+          const list = [...windows];
+          return {
+            hasMoreElements: () => list.length > 0,
+            getNext() {
+              if (failed && list.length === 2) throw new Error("partial scan");
+              return list.shift();
+            },
+          };
+        },
+      },
+    },
+    ChromeUtils: {
+      importESModule: () => ({
+        SessionStore: store,
+        PrivateBrowsingUtils: { isWindowPrivate: (w: Win) => w.isPrivate },
+        featureRecovery: { blocked: false },
+        isEligibleFeatureWindow: (w: Win) =>
+          w.eligible && !w.closed && !w.isPrivate,
+        isCandidateFeatureWindow: (w: Win) =>
+          w.eligible && !w.closed && !w.isPrivate,
+        isTabRestoreReady: (w: Win) => w.ready,
+        ContextualIdentityService: {
+          getPublicIdentityFromId(id: number) {
+            const callback = classify;
+            classify = undefined;
+            callback?.();
+            return id === 9 ? undefined : { floorpPrivateContainer: id === 8 };
+          },
+        },
+      }),
+    },
+  };
+  for (const [name, value] of Object.entries(mocks)) {
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+  }
+  return {
+    windows,
+    tab,
+    reads,
+    writes,
+    queued,
+    fire,
+    restored,
+    start: () => module.installTabSessionIdentityTrial(),
+    failScan: (v: boolean) => failed = v,
+    intercept: (cb: () => void) => duringRead = cb,
+    onFinalClassification(cb: () => void) {
+      // The proposed UUID is followed by the last SessionStore read.
+      // Interrupt its container check, regardless of earlier lookup counts.
+      duringRead = () => {
+        if (!generated) return;
+        duringRead = undefined;
+        classify = cb;
+      };
+    },
+    revoke() {
+      enabled = false;
+      fire(pref);
+      enabled = true;
+      fire(pref);
+    },
+    async drain() {
+      await setImmediate();
+      for (let i = 0; i < 8 && queued.length; i++) {
+        queued.shift()!();
+        await setImmediate();
+      }
+      assertEquals(queued.length, 0);
+    },
+    [Symbol.dispose]() {
+      fire("quit-application-granted");
+      for (const [name, old] of original) {
+        if (old) Object.defineProperty(globalThis, name, old);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    },
+  };
+}
+
+Deno.test("trial waits for all normal restores, coalesces bursts and never reads excluded tabs", async () => {
+  using f = await fixture();
+  const [a, b, pb] = f.windows;
+  b.ready = false;
+  const first = f.tab(a), second = f.tab(b, [], 1);
+  f.tab(pb);
+  f.tab(a, ["floorp-disablehistory"]);
+  f.tab(b, ["historydisabled"]);
+  f.tab(b, [], 8);
+  f.tab(a, [], 9);
+  const incompatible = f.tab(a);
+  incompatible.values[key] = "v2:future";
+  f.start();
+  await f.drain();
+  assertEquals(f.reads, []);
+  f.restored.resolve();
+  await f.drain();
+  assertEquals(f.reads, []);
+  b.ready = true;
+  for (let i = 0; i < 100; i++) {
+    b.dispatchEvent(new Event("SSWindowStateReady"));
+  }
+  assertEquals(f.queued.length, 1);
+  await f.drain();
+  assertEquals(f.writes, [first, second]);
+  assert(first.values[key] !== second.values[key]);
+  assertEquals(incompatible.values[key], "v2:future");
+  assert(
+    f.reads.every((t) => t === first || t === second || t === incompatible),
+  );
+  f.failScan(true);
+  const late = f.tab(a);
+  a.dispatchEvent(new Event("TabOpen"));
+  await f.drain();
+  assert(!Object.hasOwn(late.values, key));
+  f.failScan(false);
+  a.dispatchEvent(new Event("SSWindowStateReady"));
+  await f.drain();
+  assertEquals(f.writes, [first, second, late]);
+  f.revoke();
+  f.tab(b);
+  b.dispatchEvent(new Event("TabOpen"));
+  await f.drain();
+  assertEquals(f.writes.length, 3);
+});
+
+Deno.test("a revoked generation cannot write through a reentrant SessionStore read", async () => {
+  using f = await fixture();
+  f.tab(f.windows[0]);
+  f.start();
+  f.intercept(() => f.revoke());
+  f.restored.resolve();
+  await f.drain();
+  assertEquals(f.reads.length, 1);
+  assertEquals(f.writes, []);
+});
+
+for (
+  const change of ["no history", "document replacement", "tab removal"] as const
+) {
+  Deno.test(
+    "trial cancels an ID write on " + change +
+      " during final container classification",
+    async () => {
+      using f = await fixture();
+      const [w] = f.windows;
+      const flags: string[] = [];
+      const tab = f.tab(w, flags, 1);
+      tab.values.unrelated = "keep";
+      let interrupted = false;
+      f.onFinalClassification(() => {
+        interrupted = true;
+        if (change === "no history") flags.push("floorp-disablehistory");
+        if (change === "document replacement") w.document = { defaultView: w };
+        if (change === "tab removal") tab.isConnected = false;
+      });
+      f.start();
+      f.restored.resolve();
+      await f.drain();
+      assert(interrupted, "the container service ran after the final read");
+      assertEquals(f.writes.length, 0);
+      assertEquals(tab.values, { unrelated: "keep" });
+    },
+  );
+}
+
+Deno.test("a delayed SessionStore in one window resumes the complete trial scan", async () => {
+  using f = await fixture();
+  const [a, b] = f.windows;
+  const first = f.tab(a), second = f.tab(b);
+  const store = b.SessionStore;
+  Reflect.deleteProperty(b, "SessionStore");
+  f.start();
+  f.restored.resolve();
+  await f.drain();
+  assertEquals(f.reads.length, 0);
+  assertEquals(f.writes.length, 0);
+  b.SessionStore = store;
+  f.fire("browser-delayed-startup-finished", b);
+  await f.drain();
+  assertEquals(f.writes.length, 2);
+  assertEquals(f.writes, [first, second]);
+  assert(
+    first.values[key] && second.values[key] &&
+      first.values[key] !== second.values[key],
+  );
+  f.fire("browser-delayed-startup-finished", b);
+  await f.drain();
+  assertEquals(f.writes.length, 2);
+});
+
+for (
+  const [build, explicit] of [["test", false], ["stage", true], [
+    "production",
+    true,
+  ]] as const
+) {
+  Deno.test(
+    "trial rejects direct installation without both gates " + build,
+    async () => {
+      using f = await fixture(build, explicit);
+      f.tab(f.windows[0]);
+      f.start();
+      f.restored.resolve();
+      await f.drain();
+      assertEquals(f.reads, []);
+      assertEquals(f.writes, []);
+    },
+  );
+}

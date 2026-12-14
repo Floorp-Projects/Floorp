@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// SessionStore experiment only. No startup hook or Feature access.
+// Synthetic QA and the explicitly enabled trial never share storage keys.
 export const TAB_SESSION_IDENTITY_TEST_KEY = "floorp-qa-core-tab-id";
 const uuid =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -21,13 +21,24 @@ function assertSyntheticProfile(nonce: string): void {
 
 export function createTabSessionIdentityForTests(nonce: string) {
   assertSyntheticProfile(nonce);
+  return createIdentity(
+    TAB_SESSION_IDENTITY_TEST_KEY,
+    () => assertSyntheticProfile(nonce),
+  );
+}
+
+function createIdentity(
+  key: string,
+  requireAccess: () => void,
+  permitted?: (tab: XULElement) => boolean,
+  scheduleCopy?: () => void,
+) {
   const { SessionStore } = ChromeUtils.importESModule(
     "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
   );
   const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
     "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   );
-  const key = TAB_SESSION_IDENTITY_TEST_KEY;
   let assigned = new WeakMap<XULElement, string>();
   // A duplication notification is one-shot. If the metadata cannot be
   // read or the new ID cannot be written, retry even after the source closes.
@@ -41,10 +52,10 @@ export function createTabSessionIdentityForTests(nonce: string) {
     try {
       // A retained reader must obey the same trial gate as reconciliation.
       // Either SessionStore getter can synchronously retire the document.
-      assertSyntheticProfile(nonce);
+      requireAccess();
       if (!eligible(tab)) return undefined;
       const values: unknown = SessionStore.getInternalObjectState(tab);
-      assertSyntheticProfile(nonce);
+      requireAccess();
       if (!eligible(tab)) return undefined;
       if (values === undefined) return null;
       if (!values || typeof values !== "object" || Array.isArray(values)) {
@@ -52,7 +63,7 @@ export function createTabSessionIdentityForTests(nonce: string) {
       }
       if (!Object.hasOwn(values, key)) return null;
       const raw: unknown = SessionStore.getCustomTabValue(tab, key);
-      assertSyntheticProfile(nonce);
+      requireAccess();
       if (!eligible(tab)) return undefined;
       if (
         typeof raw === "string" && raw.startsWith("v1:") &&
@@ -77,7 +88,8 @@ export function createTabSessionIdentityForTests(nonce: string) {
     const win = tab.ownerDocument?.defaultView;
     return !!win && ordinaryWindow(win) && tab.isConnected &&
       !(tab as XULElement & { closing?: boolean }).closing &&
-      !tab.hasAttribute("floorp-disablehistory");
+      !tab.hasAttribute("floorp-disablehistory") &&
+      (!permitted || permitted(tab));
   }
 
   function lookup(tab: XULElement): string | null {
@@ -92,7 +104,7 @@ export function createTabSessionIdentityForTests(nonce: string) {
     windows: () => readonly Window[],
     signal: AbortSignal,
   ): void {
-    assertSyntheticProfile(nonce);
+    requireAccess();
     if (signal.aborted || !ordinaryWindow(win)) return;
     const doc = win.document;
     const pending = new WeakSet<XULElement>();
@@ -106,7 +118,7 @@ export function createTabSessionIdentityForTests(nonce: string) {
         if ((event as CustomEvent).detail?.floorpSessionDuplicate !== true) {
           return;
         }
-        assertSyntheticProfile(nonce);
+        requireAccess();
         if (!accepts(tab) || assigned.has(tab)) return;
         pending.add(tab);
         awaitingCopy.add(tab);
@@ -118,7 +130,14 @@ export function createTabSessionIdentityForTests(nonce: string) {
       const tab = event.target as XULElement;
       if (!pending.delete(tab)) return;
       try {
-        assertSyntheticProfile(nonce);
+        requireAccess();
+        if (scheduleCopy) {
+          if (!accepts(tab)) return;
+          awaitingCopy.delete(tab);
+          needsRekey.set(tab, null);
+          scheduleCopy();
+          return;
+        }
         const ordered = windows();
         if (!accepts(tab) || !ordered.includes(win)) return;
         awaitingCopy.delete(tab);
@@ -147,7 +166,7 @@ export function createTabSessionIdentityForTests(nonce: string) {
     orderedWindows: readonly Window[],
     copies: readonly XULElement[] = [],
   ): void {
-    assertSyntheticProfile(nonce);
+    requireAccess();
     // A SessionStore callback can finish another restore synchronously.
     // Each completed pass replaces the entire map, so its identity fences
     // both later writes and the final publication of this older snapshot.
@@ -219,6 +238,7 @@ export function createTabSessionIdentityForTests(nonce: string) {
           !uuid.test(id) || prior === id || owners.has(id) ||
           current !== prior
         ) continue;
+        requireAccess();
         SessionStore.setCustomTabValue(tab, key, "v1:" + id);
         if (assigned !== initial) return;
         const confirmed = read(tab);
@@ -237,4 +257,247 @@ export function createTabSessionIdentityForTests(nonce: string) {
     if (assigned === initial) assigned = next;
   }
   return Object.freeze({ reconcile, lookup, watchCopies });
+}
+
+const trial = "nora.dev.tab_session_identity";
+const mode = "nora.startup.mode";
+let installed = false;
+
+// Only BrowserGlue starts this Core-owned trial. No Feature receives an ID,
+// a tab object, a storage key, or a way to request writes.
+export function installTabSessionIdentityTrial(): void {
+  if (
+    installed ||
+    (import.meta.env.MODE !== "dev" && import.meta.env.MODE !== "test")
+  ) return;
+  function allowed() {
+    try {
+      const runtime = Services.prefs.getStringPref(mode, "");
+      return (runtime === "dev" || runtime === "test") &&
+        Services.prefs.prefHasUserValue(trial) === true &&
+        Services.prefs.getBoolPref(trial, false) === true;
+    } catch {
+      return false;
+    }
+  }
+  if (!allowed()) return;
+  const { featureRecovery } = ChromeUtils.importESModule(
+    "resource://noraneko/modules/FeatureRecovery.sys.mjs",
+  ) as typeof import("../FeatureRecovery.sys.mts");
+  if (featureRecovery.blocked) return;
+  installed = true;
+  const { isEligibleFeatureWindow } = ChromeUtils.importESModule(
+    "resource://noraneko/modules/feature-host/WindowIdentity.sys.mjs",
+  ) as typeof import("./WindowIdentity.sys.mts");
+  const { isTabRestoreReady } = ChromeUtils.importESModule(
+    "resource://noraneko/modules/feature-host/TabSession.sys.mjs",
+  ) as typeof import("./TabSession.sys.mts");
+  const watches = new WeakMap<Document, AbortController>();
+  const waiting = new WeakSet<Document>();
+  const ready = new WeakSet<Document>();
+  const controllers = new Set<AbortController>();
+  const detach: (() => void)[] = [];
+  let stopped = false, queued = false, revision = 0;
+  let scanning: number | undefined;
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    for (const controller of controllers) controller.abort();
+    controllers.clear();
+    for (const remove of detach.splice(0)) {
+      try {
+        remove();
+      } catch { /* Retained callbacks are inert. */ }
+    }
+  }
+  function changed() {
+    if (!allowed()) stop();
+  }
+  function requireAccess() {
+    if (!stopped) changed();
+    if (stopped || (scanning !== undefined && scanning !== revision)) {
+      throw new Error("tab identity unavailable");
+    }
+  }
+  function permitted(tab: XULElement) {
+    const doc = tab.ownerDocument;
+    const win = doc.defaultView;
+    if (
+      !win || win.document !== tab.ownerDocument ||
+      !isEligibleFeatureWindow(win) ||
+      tab.hasAttribute("historydisabled")
+    ) return false;
+    const candidate = tab as XULElement & {
+      userContextId: number;
+      linkedBrowser?: XULElement;
+      closing?: boolean;
+    };
+    const { userContextId, linkedBrowser } = candidate;
+    if (
+      linkedBrowser?.hasAttribute("disablehistory") ||
+      linkedBrowser?.hasAttribute("disableglobalhistory")
+    ) return false;
+    if (userContextId !== 0) {
+      // Container tabs can precede the legacy TabOpen listener that sets
+      // floorp-disablehistory. Never create a container just to classify one.
+      if (!Number.isSafeInteger(userContextId) || userContextId < 0) {
+        return false;
+      }
+      const { ContextualIdentityService } = ChromeUtils.importESModule(
+        "moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs",
+      );
+      const identity = ContextualIdentityService.getPublicIdentityFromId(
+        userContextId,
+      );
+      if (!identity || identity.floorpPrivateContainer) return false;
+    }
+    requireAccess();
+    // Looking up a container can synchronously load its identities and
+    // notify observers. Do not rely on the earlier classification afterwards.
+    return isEligibleFeatureWindow(win) && win.document === doc &&
+      tab.ownerDocument === doc && tab.isConnected && !candidate.closing &&
+      candidate.userContextId === userContextId &&
+      candidate.linkedBrowser === linkedBrowser &&
+      !linkedBrowser?.hasAttribute("disablehistory") &&
+      !linkedBrowser?.hasAttribute("disableglobalhistory") &&
+      !tab.hasAttribute("historydisabled") &&
+      !tab.hasAttribute("floorp-disablehistory");
+  }
+  const identity = createIdentity(
+    "floorp-core-tab-id",
+    requireAccess,
+    permitted,
+    schedule,
+  );
+
+  // Wait for native state transitions, including the rest of the TabOpen
+  // dispatch. Coalesce a burst into a single complete pass over all windows.
+  function schedule() {
+    if (stopped) return;
+    revision++;
+    if (queued) return;
+    queued = true;
+    try {
+      Services.tm.dispatchToMainThread(scan);
+    } catch {
+      queued = false;
+    }
+  }
+  function connectRestore(win: Window, signal: AbortSignal) {
+    const doc = win.document;
+    if (signal.aborted || waiting.has(doc)) return;
+    // A window may already expose its tabs while SessionStore is still
+    // unavailable. Keep its copy listeners and try on the next native event.
+    const milestones = [
+      win.delayedStartupPromise,
+      win.SessionStore?.promiseInitialized,
+      win.SessionStore?.promiseAllWindowsRestored,
+    ];
+    if (milestones.some((p) => typeof p?.then !== "function")) return;
+    waiting.add(doc);
+    void Promise.all(milestones).then(() => {
+      if (stopped || signal.aborted || win.closed || win.document !== doc) {
+        return;
+      }
+      ready.add(doc);
+      schedule();
+    }, () => {
+      // No writes while the restore failed. A subsequent notification may
+      // provide a replacement promise, without spinning on this one.
+      waiting.delete(doc);
+    });
+  }
+  function attach(win: Window) {
+    const doc = win.document;
+    const owner = watches.get(doc);
+    if (owner) return connectRestore(win, owner.signal);
+    const controller = new AbortController();
+    const signal = controller.signal;
+    watches.set(doc, controller);
+    controllers.add(controller);
+    const retire = () => {
+      if (watches.get(doc) !== controller) return;
+      watches.delete(doc);
+      controllers.delete(controller);
+      controller.abort();
+      schedule();
+    };
+    try {
+      win.addEventListener("unload", retire, { once: true, signal });
+      identity.watchCopies(win, () => [win], signal);
+      for (
+        const type of [
+          "TabOpen",
+          "SSTabRestoring",
+          "SSWindowStateBusy",
+          "SSWindowStateReady",
+        ]
+      ) {
+        win.addEventListener(type, schedule, { capture: true, signal });
+      }
+    } catch (error) {
+      controllers.delete(controller);
+      controller.abort();
+      // Do not treat a failed registration as a document with no copies.
+      throw error;
+    }
+    connectRestore(win, signal);
+  }
+  function scan() {
+    queued = false;
+    if (stopped) return;
+    try {
+      requireAccess();
+      const windows = Services.wm.getEnumerator("navigator:browser");
+      const ordered: Window[] = [];
+      let complete = true, count = 0;
+      while (windows.hasMoreElements()) {
+        const win = windows.getNext() as unknown as Window;
+        if (!isEligibleFeatureWindow(win)) continue;
+        attach(win);
+        if (!ready.has(win.document) || !isTabRestoreReady(win)) {
+          complete = false;
+        } else if ((count += win.gBrowser.tabs.length) > 4096) return;
+        ordered.push(win);
+      }
+      if (!complete || !ordered.length) return;
+      scanning = revision;
+      identity.reconcile(ordered);
+    } catch {
+      // An incomplete enumeration must not reassign an existing owner's ID.
+    } finally {
+      scanning = undefined;
+    }
+  }
+  function opened(subject: unknown) {
+    if (stopped || !subject) return;
+    const win = subject as Window;
+    try {
+      win.addEventListener("load", schedule, { once: true });
+    } catch {
+      /* The delayed startup notification can still schedule a scan. */
+    }
+  }
+  try {
+    for (const key of [trial, mode]) {
+      detach.push(() => Services.prefs.removeObserver(key, changed));
+      Services.prefs.addObserver(key, changed);
+    }
+    for (
+      const [topic, observer] of [
+        ["domwindowopened", opened],
+        ["browser-delayed-startup-finished", schedule],
+        ["domwindowclosed", schedule],
+        ["quit-application-granted", stop],
+      ] as const
+    ) {
+      detach.push(() => Services.obs.removeObserver(observer, topic));
+      Services.obs.addObserver(observer, topic);
+    }
+    requireAccess();
+    schedule();
+  } catch (error) {
+    stop();
+    throw error;
+  }
 }

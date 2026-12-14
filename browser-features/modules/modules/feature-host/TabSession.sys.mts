@@ -19,6 +19,11 @@ const restores = new WeakMap<
   { registered: boolean; busy: boolean }
 >();
 
+export function isTabRestoreReady(win: Window): boolean {
+  const state = restores.get(win.document);
+  return state?.registered === true && !state.busy;
+}
+
 export function trackTabRestore(win: Window) {
   const doc = win.document;
   if (restores.has(doc)) return;

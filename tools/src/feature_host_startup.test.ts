@@ -3,6 +3,7 @@
 import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 
 let boot = 0;
+const identityPref = "nora.dev.tab_session_identity";
 
 // Load the actual Core entry with a fresh module graph per simulated startup.
 // Only the Gecko services and hosted modules are substituted.
@@ -14,10 +15,18 @@ async function startup(options: {
   cleanupFailure?: boolean;
   actorsFail?: boolean;
   menuFail?: boolean;
+  identity?: {
+    build?: string;
+    mode?: string;
+    user: unknown;
+    value: unknown;
+    fault?: "restore" | "presence" | "value" | "import" | "install";
+  };
   disabling?: Promise<{ status: string }>;
   shuttingDown?: Promise<{ errors: string[]; timedOut: boolean }>;
 } = {}) {
   const events: string[] = [];
+  const trial = options.identity;
   let blocked = !!options.blocked;
   let active = true;
   const root = "../../browser-features/modules/modules/";
@@ -33,14 +42,27 @@ async function startup(options: {
     value: {
       appinfo: { inSafeMode: !!options.safe },
       prefs: {
-        getStringPref: () => "test",
-        getBoolPref: (key: string) =>
-          key === "nora.featureHost.disableOnStartup" && blocked,
+        getStringPref: () => trial?.mode ?? "test",
+        getBoolPref(key: string, fallback?: boolean) {
+          if (key === identityPref) {
+            events.push(
+              fallback === false ? "identity-value" : "unexpected fallback",
+            );
+            if (trial?.fault === "value") throw new Error("private detail");
+            return trial?.value;
+          }
+          return key === "nora.featureHost.disableOnStartup" && blocked;
+        },
         setBoolPref: (key: string, value: boolean) => {
           assertEquals(key, "nora.featureHost.disableOnStartup");
           blocked = value;
         },
-        prefHasUserValue: () => options.blocked !== undefined,
+        prefHasUserValue(key: string) {
+          if (key !== identityPref) return options.blocked !== undefined;
+          events.push("identity-presence");
+          if (trial?.fault === "presence") throw new Error("private detail");
+          return trial?.user;
+        },
         clearUserPref: () => {
           blocked = false;
         },
@@ -81,6 +103,32 @@ async function startup(options: {
           events.push(name);
           if (options.missing) throw new Error("missing optional module");
           switch (name) {
+            case "TabSession":
+              if (!trial) throw new Error("missing tracker");
+              return {
+                installTabRestoreTracking() {
+                  events.push("restore");
+                  if (trial.fault === "restore") {
+                    throw new Error("private detail");
+                  }
+                },
+              };
+            case "TabSessionIdentity":
+              if (
+                uri !==
+                  "resource://noraneko/modules/feature-host/TabSessionIdentity.sys.mjs"
+              ) {
+                throw new Error("unexpected identity module");
+              }
+              if (trial?.fault === "import") throw new Error("private detail");
+              return {
+                installTabSessionIdentityTrial() {
+                  events.push("identity-install");
+                  if (trial?.fault === "install") {
+                    throw new Error("private detail");
+                  }
+                },
+              };
             case "HubPageDiscovery":
               throw new Error("missing discovery");
             case "HubPanelMenuBootstrap":
@@ -151,7 +199,20 @@ async function startup(options: {
         },
       },
     });
-    const glue = await load("BrowserGlue");
+    // Supply the same compile-time build constant as the module bundler.
+    const source = await Deno.readTextFile(
+      new URL(root + "BrowserGlue.sys.mts", import.meta.url),
+    );
+    const glue = await import(
+      "data:application/typescript," +
+        encodeURIComponent(
+          source.replaceAll(
+            "import.meta.env.MODE",
+            JSON.stringify(trial?.build ?? "test"),
+          ),
+        ) +
+        "#boot=" + ++boot
+    );
     return { events, recovery: glue.featureRecovery, close };
   } catch (error) {
     close();
@@ -292,6 +353,123 @@ Deno.test("recovery startup bypasses all optional imports and freezes the boot d
     }
   }
 });
+
+const optedIn = { user: true, value: true };
+
+Deno.test("explicit identity opt-in starts once after restore tracking in dev and test", async () => {
+  for (const build of ["dev", "test"]) {
+    for (const mode of ["dev", "test"]) {
+      const { events, close } = await startup({
+        identity: { ...optedIn, build, mode },
+      });
+      try {
+        assertEquals(events.slice(0, 2), ["actors", "menu"]);
+        assertEquals(
+          events.filter((event) =>
+            event.startsWith("identity-") ||
+            ["TabSession", "restore", "TabSessionIdentity"].includes(event)
+          ),
+          [
+            "TabSession",
+            "restore",
+            "identity-presence",
+            "identity-value",
+            "TabSessionIdentity",
+            "identity-install",
+          ],
+        );
+      } finally {
+        close();
+      }
+    }
+  }
+});
+
+Deno.test("a default, malformed or disabled identity pref cannot start identity tracking", async () => {
+  for (
+    const identity of [
+      { user: false, value: true },
+      { user: true, value: false },
+      { user: 1, value: true },
+      { user: true, value: "true" },
+    ]
+  ) {
+    const { events, close } = await startup({ identity });
+    try {
+      assert(events.includes("restore"));
+      assert(!events.includes("TabSessionIdentity"));
+      assert(!events.includes("identity-install"));
+    } finally {
+      close();
+    }
+  }
+});
+
+Deno.test("a startup bypass, release build or runtime outside the trial cannot import tab identity", async () => {
+  for (
+    const options of [
+      { identity: optedIn, blocked: true },
+      { identity: optedIn, safe: true },
+      { identity: { ...optedIn, build: "production" } },
+      { identity: { ...optedIn, build: "stage" } },
+      { identity: { ...optedIn, mode: "production" } },
+      { identity: { ...optedIn, mode: "stage" } },
+      { identity: { ...optedIn, mode: "" } },
+    ]
+  ) {
+    const { events, close } = await startup(options);
+    try {
+      assert(!events.includes("TabSessionIdentity"));
+      assert(!events.includes("identity-install"));
+    } finally {
+      close();
+    }
+  }
+});
+
+for (
+  const fault of ["restore", "presence", "value", "import", "install"] as const
+) {
+  Deno.test(`tab identity ${fault} failure leaves Core recovery and other hosts usable`, async () => {
+    const error = console.error;
+    const reports: unknown[][] = [];
+    try {
+      console.error = (...args: unknown[]) => {
+        reports.push(args);
+        throw new Error("diagnostic unavailable");
+      };
+      const { events, recovery, close } = await startup({
+        identity: { ...optedIn, fault },
+      });
+      try {
+        assert(events.includes("restore"));
+        if (fault === "presence" || fault === "value") {
+          assert(events.includes("identity-" + fault));
+        }
+        assertEquals(
+          events.includes("TabSessionIdentity"),
+          fault === "import" || fault === "install",
+        );
+        assertEquals(events.includes("identity-install"), fault === "install");
+        assert(events.includes("HubPageDiscovery"));
+        assertEquals(events.slice(0, 2), ["actors", "menu"]);
+        const id = "back-button-visibility";
+        const status = () =>
+          recovery.snapshot().find((row: { id: string }) => row.id === id)
+            .status;
+        assertEquals(status(), "active");
+        await recovery.disable(id);
+        assertEquals(status(), "disabled");
+        assert(reports.flat().every((item) => typeof item === "string"));
+        assert(!JSON.stringify(reports).includes("private detail"));
+      } finally {
+        close();
+      }
+    } finally {
+      console.error = error;
+    }
+  });
+}
 
 Deno.test("storage errors are visible and trigger local shutdown, never durable success", async () => {
   const { events, recovery, close } = await startup({ writeFailure: true });
