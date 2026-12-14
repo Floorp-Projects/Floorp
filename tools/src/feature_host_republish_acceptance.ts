@@ -219,7 +219,8 @@ function check(ok, label) {
     }
     // Distinguish an unsuccessful publication from failure of its
     // compensating removal. The latter has no lease to return to the host.
-    for (const incomplete of [false,true]) {
+    for (const fault of ["none","throw","async"]) {
+      const incomplete=fault!=="none";
       const testWindow=win.OpenBrowserWindow();
       let owner, off;
       try {
@@ -238,7 +239,8 @@ function check(ok, label) {
             undoing=true;
             throw new Error("private publication details "+nonce);
           }
-          if (undoing && incomplete) throw new Error("private cleanup details "+nonce);
+          if (undoing && fault==="async") return Promise.reject(new Error("private late cleanup details "+nonce));
+          if (undoing && fault==="throw") throw new Error("private cleanup details "+nonce);
         });
         const result=await engine.update("uv11-publish-undo",engine.diagnostics.stateRevision,"v2");
         const reason=engine.diagnostics.blockedReason;
@@ -253,7 +255,7 @@ function check(ok, label) {
         check(reason===(incomplete?"post-commit-hub-publication-cleanup-failure":"post-commit-hub-publication-failure") &&
           (category==="cleanup")===incomplete && !closed.timedOut && !!closed.errors.length===incomplete &&
           evidence.proven===!incomplete && !JSON.stringify([evidence,closed]).includes(nonce),
-          "Core distinguishes "+(incomplete?"unproven":"confirmed")+" publication cleanup, observed "+
+          "Core distinguishes "+(incomplete?"unproven":"confirmed")+" publication cleanup ("+fault+"), observed "+
           [reason,category,closed.errors.length,evidence.proven].join("/"));
         check(tab===win.gBrowser.selectedTab && tabs.every((t,i)=>t===win.gBrowser.tabs[i]) &&
           win.gBrowser.tabs.length===tabs.length,"primary tab order and selection survive partial publication");

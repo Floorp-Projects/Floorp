@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+// Chrome must apply and remove the effect before returning. A Promise
+// cannot prove that a later generation can safely use the same document.
 export type Listener<P extends string> = (value: P | null) => void;
 
 export interface WindowPlacement<P extends string> {
@@ -7,6 +9,7 @@ export interface WindowPlacement<P extends string> {
   value: P | null;
   muted: boolean;
   notifying: boolean;
+  asyncNotification: boolean;
   listeners: Set<Listener<P>>;
 }
 

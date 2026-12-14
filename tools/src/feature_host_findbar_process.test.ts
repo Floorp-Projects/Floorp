@@ -378,6 +378,93 @@ for (const fail of [false, true]) {
   );
 }
 
+for (const phase of ["publication", "undo", "stop", "preview", "observe"]) {
+  Deno.test(
+    "window policy never treats asynchronous " + phase + " as proven removal",
+    async () => {
+      using cleanup = new DisposableStack();
+      const { win, publish, observe } = await placementFixture(cleanup);
+      const calls: (string | null)[] = [];
+      cleanup.defer(observe(win, (value: string | null) => calls.push(value)));
+      const gate = Promise.withResolvers<void>();
+      let armed = false, reports = 0, asyncCalls = 0;
+      const listen = (value: string | null) => {
+        if (!armed) return;
+        if (value === "top" && phase === "undo") throw new Error("refused");
+        if (
+          asyncCalls || (value === "top") !==
+            (phase === "publication" || phase === "observe")
+        ) return;
+        asyncCalls++;
+        return gate.promise;
+      };
+      if (phase !== "observe") cleanup.defer(observe(win, listen));
+      armed = true;
+      if (phase === "publication" || phase === "undo") {
+        assertThrows(
+          () => publish(win, "top", () => reports++),
+          AggregateError,
+          "publication failed",
+        );
+        assertEquals(reports, 1);
+      } else {
+        const old = publish(win, "top");
+        if (phase === "preview") {
+          assertThrows(
+            () => old.include(false),
+            AggregateError,
+            "preview failed",
+          );
+        }
+        if (phase === "observe") {
+          assertThrows(() => observe(win, listen), Error, "synchronous");
+        }
+        assertThrows(() => old(), AggregateError, "removal failed");
+        old();
+      }
+      assertEquals(asyncCalls, 1);
+      assertEquals(
+        calls,
+        phase === "preview" ? [null, "top", null, null] : [null, "top", null],
+      );
+      assertThrows(() => publish(win, "top"), Error, "cleanup unconfirmed");
+      gate.reject(new Error("late listener detail"));
+      await Promise.resolve();
+      assertThrows(
+        () => publish(win, "browser-default"),
+        Error,
+        "cleanup unconfirmed",
+      );
+      const fresh = { ...win, document: browserDocument() };
+      publish(fresh, "browser-default")();
+    },
+  );
+}
+
+Deno.test("window policy refuses a thenable initial notification without installing the observer", async () => {
+  using cleanup = new DisposableStack();
+  const { win, publish, observe } = await placementFixture(cleanup);
+  let calls = 0;
+  assertThrows(
+    () =>
+      observe(win, () => {
+        calls++;
+        return {
+          then() {
+            throw new Error("late thenable");
+          },
+        };
+      }),
+    Error,
+    "synchronous",
+  );
+  assertEquals(calls, 1);
+  assertThrows(() => publish(win, "top"), Error, "cleanup unconfirmed");
+  win.document = browserDocument();
+  publish(win, "browser-default")();
+  assertEquals(calls, 1);
+});
+
 for (const stage of ["stop", "undo", "recovered"]) {
   Deno.test(
     "window policy cleanup must be proven before another publication: " + stage,

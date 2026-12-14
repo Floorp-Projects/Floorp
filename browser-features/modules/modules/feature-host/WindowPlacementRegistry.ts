@@ -41,6 +41,30 @@ function policyDocument(window: Window, withdrawing = false) {
   }
 }
 
+function deliver<P extends string>(
+  state: PlacementState<P>,
+  entry: WindowPlacement<P> | undefined,
+  listener: Listener<P>,
+) {
+  // TypeScript permits async callbacks for void listeners. Even a
+  // successful withdrawal cannot undo an effect that may run after it.
+  const result: unknown = listener(entry && !entry.muted ? entry.value : null);
+  if (
+    !result || (typeof result !== "object" && typeof result !== "function")
+  ) return;
+  try {
+    if (!("then" in result)) return;
+    void Promise.resolve(result).catch(() => {});
+  } catch {
+    // A return value we cannot inspect cannot prove completion either.
+  }
+  if (entry) {
+    entry.asyncNotification = true;
+    state.unconfirmed.add(entry.document);
+  }
+  throw new Error("window policy notifications must be synchronous");
+}
+
 function notify<P extends string>(
   state: PlacementState<P>,
   window: Window,
@@ -68,13 +92,18 @@ function notify<P extends string>(
     }
     if (!entry.listeners.has(listener)) continue;
     try {
-      listener(entry.muted ? null : entry.value);
+      deliver(state, entry, listener);
     } catch (error) {
       // Publication may still be compensated, and muting for a preview
       // is reversible. Only a failed removal fences the next owner.
       if (placement === null) state.unconfirmed.add(entry.document);
       errors.push(error);
     }
+  }
+  // A previous preview or initial subscription might have returned
+  // before its effect completed. Still withdraw every other listener.
+  if (entry.asyncNotification && !errors.length) {
+    errors.push(new Error("window policy cleanup unconfirmed"));
   }
   return errors;
 }
@@ -114,6 +143,7 @@ export function createWindowPlacementRegistry<const P extends string>(
         value: null,
         muted: false,
         notifying: false,
+        asyncNotification: false,
         listeners: new Set(),
       };
       state.windows.set(window, entry);
@@ -180,7 +210,8 @@ export function createWindowPlacementRegistry<const P extends string>(
     return Object.assign(release, {
       include(enabled: boolean) {
         if (
-          entry.notifying || policyDocument(window) !== entry.document ||
+          entry.notifying || entry.asyncNotification ||
+          policyDocument(window) !== entry.document ||
           state.windows.get(window) !== entry || released
         ) {
           throw new Error("stale window policy");
@@ -203,7 +234,7 @@ export function createWindowPlacementRegistry<const P extends string>(
   function observe(window: Window, callback: Listener<P>): () => void {
     const entry = windowPlacement(window);
     if (!entry) {
-      callback(null);
+      deliver(state, entry, callback);
       return () => {};
     }
     // Each subscription has its own release, including duplicate callbacks.
@@ -213,7 +244,7 @@ export function createWindowPlacementRegistry<const P extends string>(
     const listener: Listener<P> = (value) => callback(value);
     entry.listeners.add(listener);
     try {
-      listener(entry.muted ? null : entry.value);
+      deliver(state, entry, listener);
     } catch (error) {
       entry.listeners.delete(listener);
       throw error;
