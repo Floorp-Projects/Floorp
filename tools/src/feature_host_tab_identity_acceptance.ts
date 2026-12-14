@@ -1213,6 +1213,34 @@ const until = async (predicate, label) => {
         check(!targets[i].hidden && !session.current && JSON.stringify(snapshot())===stable &&
           all().every(t=>recorded(t)===samePage) && targets.every(t=>t.getAttribute("floorpWorkspaceId")===nonce),
           chosen+" cleanup restores reachability and preserves both sessions");
+        // UV-04/05. This object is a Core input, not a Feature handle.
+        // Reusing it for the next admission must not change an earlier
+        // request, its authority or the origin of subsequent events.
+        const plan={featureId:denied,epoch:uuid(),generation:1};
+        const ask=()=>openTabSession(w,plan,{eligible:()=>!PrivateBrowsingUtils.isWindowPrivate(w),
+          uuid,signal:controls[i].signal,now:()=>w.performance.now(),lookup});
+        const deniedPending=ask();
+        plan.featureId=chosen;
+        const wrong=await deniedPending.then(s=>{s.close();return "admitted";},e=>e.message);
+        check(wrong==="RESOURCE_CONFLICT" && !targets[i].hidden &&
+          JSON.stringify(snapshot())===stable,chosen+" Ready cannot transfer the original request: "+wrong);
+        plan.epoch=uuid();
+        plan.generation++;
+        const allowed=await ask();
+        try{
+          const start=allowed.observe(), item=start.tabs.find(r=>r.membership===nonce);
+          plan.featureId=denied;
+          plan.epoch=uuid();
+          plan.generation++;
+          allowed.apply(start.cursor,[item.ref]);
+          const changes=allowed.changes(start.cursor);
+          check(allowed.current && changes.length===1 && changes[0].event==="TabHide" &&
+            changes[0].origin===chosen && changes[0].revision===start.revision+1 && targets[i].hidden,
+            chosen+" current admission preserves its original event origin");
+        }finally{allowed.close();}
+        check(!targets[i].hidden && !conflict(w) && JSON.stringify(snapshot())===stable &&
+          targets.every(t=>t.getAttribute("floorpWorkspaceId")===nonce) &&
+          all().every(t=>recorded(t)===samePage),chosen+" reusing a Core input leaves both sessions intact");
       }
     }finally{
       for(const c of controls)c.abort();

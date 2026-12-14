@@ -162,10 +162,11 @@ interface Change {
 // capability exported to a feature process. The bridge carries opaque refs.
 export async function openTabSession(
   win: Window,
-  owner: TabVisibilityOwner,
+  requested: TabVisibilityOwner,
   admission: Admission,
 ) {
   const doc = win.document;
+  const owner = TabVisibilityLease.snapshotOwner(requested);
   const { signal, deadline = 10000 } = admission;
   const budget = Math.min(deadline, 15000);
   const started = admission.now();

@@ -3226,7 +3226,10 @@ for (const operation of ["observe", "move", "hide", "show"]) {
   });
 }
 
-async function restoredSplitFixture(lookup?: (tab: object) => string | null) {
+async function restoredSplitFixture(
+  lookup?: (tab: object) => string | null,
+  owner?: { featureId: string; epoch: string; generation: number },
+) {
   const t = await workspaceFixture();
   const left = t.tabs[1], right = t.makeTab(left.membership);
   t.tabs.push(right);
@@ -3262,7 +3265,9 @@ async function restoredSplitFixture(lookup?: (tab: object) => string | null) {
     },
   });
   t.complete();
-  const session = lookup
+  const session = owner
+    ? await openNamed(t, owner)
+    : lookup
     ? await t.open(1, 10000, undefined, lookup)
     : await t.admit();
   const reveal = () => {
@@ -3525,3 +3530,105 @@ for (const before of ["first pane", "second pane", "wrapper"] as const) {
     },
   );
 }
+
+function openNamed(
+  t: ReturnType<typeof fixture>,
+  owner: { featureId: string; epoch: string; generation: number },
+  initial?: string[],
+) {
+  return openTabSession(t.win, owner, {
+    eligible: () => true,
+    uuid: () => crypto.randomUUID(),
+    now: () => 0,
+    signal: t.controller.signal,
+    initialVisibilityCandidates: initial,
+  });
+}
+Deno.test("a different identity during Ready cannot inherit the initial visibility choice", async () => {
+  const t = fixture();
+  const owner = { featureId: "other", epoch: "owner", generation: 1 };
+  const pending = openNamed(t, owner, ["workspaces"]);
+  owner.featureId = "workspaces";
+  t.complete();
+  try {
+    await assertRejects(() => pending, Error, "RESOURCE_CONFLICT");
+    const normal = await t.open(2);
+    assert(normal.current);
+    normal.close();
+  } finally {
+    t.controller.abort();
+  }
+});
+Deno.test("the approved identity and event origin are sampled once, before waiting for Ready", async () => {
+  const t = fixture();
+  let reads = 0;
+  const owner = {
+    get featureId() {
+      reads++;
+      return "workspaces";
+    },
+    epoch: "first",
+    generation: 1,
+  };
+  const pending = openNamed(t, owner, ["workspaces"]);
+  t.complete();
+  try {
+    const session = await pending;
+    Object.defineProperty(owner, "featureId", { value: "other" });
+    const v = session.observe();
+    session.apply(v.cursor, [v.tabs[1].ref]);
+    assertEquals(session.changes(v.cursor), [{
+      event: "TabHide",
+      origin: "workspaces",
+      revision: v.revision + 1,
+    }]);
+    assertEquals(reads, 1);
+    session.close();
+    assert(!t.tabs[1].hidden);
+  } finally {
+    t.controller.abort();
+  }
+});
+Deno.test("a split-only reveal stays bound to its original admitted policy", async () => {
+  const owner = { featureId: "other", epoch: "first", generation: 1 };
+  const t = await restoredSplitFixture(undefined, owner);
+  try {
+    owner.featureId = "workspaces";
+    assert(!t.reveal());
+    assertEquals(t.shown, []);
+    assert(t.left.hidden && t.right.hidden && t.wrapper.hidden);
+  } finally {
+    t.session.close();
+  }
+});
+Deno.test("an invalid generation cannot withdraw an automatic hide before rejection", async () => {
+  for (
+    const invalid of [{ generation: 0 }, { epoch: "" }, { featureId: "" }, {
+      featureId: "x".repeat(129),
+    }]
+  ) {
+    const t = fixture();
+    t.complete();
+    const current = await t.open(1, 10000, ["workspaces"]);
+    try {
+      const v = current.observe();
+      current.apply(v.cursor, [v.tabs[1].ref]);
+      const owner = {
+        featureId: "other",
+        epoch: "other",
+        generation: 1,
+        ...invalid,
+      };
+      await assertRejects(
+        () => openNamed(t, owner, ["other"]),
+        Error,
+        "invalid visibility owner",
+      );
+      assert(current.current && t.tabs[1].hidden);
+      current.close();
+      assert(!t.tabs[1].hidden);
+    } finally {
+      t.controller.abort();
+    }
+  }
+});

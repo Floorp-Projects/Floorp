@@ -166,8 +166,21 @@ export class TabVisibilityLease {
     return this.#revision;
   }
 
-  claim(
+  // The Core caller can reuse its plan across asynchronous admissions.
+  // Validate and detach all identity fields before any startup effects.
+  static snapshotOwner(
     { featureId, epoch, generation }: TabVisibilityOwner,
+  ): TabVisibilityOwner {
+    if (
+      typeof featureId !== "string" || !featureId || featureId.length > 128 ||
+      typeof epoch !== "string" || !epoch || epoch.length > 128 ||
+      !Number.isSafeInteger(generation) || generation < 1
+    ) throw new Error("invalid visibility owner");
+    return { featureId, epoch, generation };
+  }
+
+  claim(
+    requested: TabVisibilityOwner,
     onRevoke: () => void,
     expectedRevision = this.#revision,
     hidden?: Pick<ReadonlyMap<object, unknown>, "has" | "size">,
@@ -175,12 +188,14 @@ export class TabVisibilityLease {
     if (this.#closed || this.#revoking) {
       throw new Error("visibility unavailable");
     }
-    if (
-      typeof featureId !== "string" || !featureId || featureId.length > 128 ||
-      typeof epoch !== "string" || !epoch || epoch.length > 128 ||
-      !Number.isSafeInteger(generation) || generation < 1 ||
-      typeof onRevoke !== "function"
-    ) throw new Error("invalid visibility owner");
+    const owner = TabVisibilityLease.snapshotOwner(requested);
+    const { featureId } = owner;
+    if (this.#closed || this.#revoking) {
+      throw new Error("visibility unavailable");
+    }
+    if (typeof onRevoke !== "function") {
+      throw new Error("invalid visibility owner");
+    }
     if (expectedRevision !== this.#revision) {
       if (
         this.#automatic && this.#conflict === "unassigned" &&
@@ -202,7 +217,6 @@ export class TabVisibilityLease {
     }
 
     // Compare this admission by identity, even when a host reuses its ID.
-    const owner = { featureId, epoch, generation };
     this.#candidates.set(featureId, owner);
     if (this.#candidates.size > 1) {
       // The denied session releases its claim before the menu can open.
