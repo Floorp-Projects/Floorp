@@ -2206,6 +2206,86 @@ async function testInconsistentJournal(
   }
 }
 
+async function testDisableReceiptVersion(
+  scenario: "missing" | "different" | "archived",
+): Promise<void> {
+  const options = { excludeWindowsForTests: true };
+  const first = await createM0FeatureHostForTests(
+    true,
+    undefined,
+    false,
+    undefined,
+    options,
+  );
+  let reopened: M0TestHostHandle | null = null;
+  try {
+    const { host, root } = first;
+    const revision = () => host.diagnostics.stateRevision;
+    await host.install("install", 0, "v1");
+    await host.enable("enable", revision());
+    const result = await host.disable("stop", revision());
+    assertEquals(result.status, "succeeded", "confirmed stop");
+    assertEquals(result.selectedVersion, "v1", "stopped v1");
+    if (scenario === "archived") {
+      const change = await host.update("offline-update", revision(), "v2");
+      assertEquals(change.status, "succeeded", "update while disabled");
+    }
+    await first.shutdownForRestartForTests();
+    const path = PathUtils.join(root, "state.json");
+    if (scenario !== "archived") {
+      const record = await IOUtils.readJSON(path) as JsonRecord;
+      const receipt = record.lastOutcome as JsonRecord;
+      assertEquals(receipt.txId, "stop", "terminal stop");
+      assertEquals(record.selectedVersion, "v1", "selection unchanged");
+      receipt.selectedVersion = scenario === "missing" ? null : "v2";
+      await seedRecord(root, record);
+    }
+    const original = await IOUtils.readUTF8(path);
+    const evaluations = m0PayloadEvaluationsForTests();
+    let writes = 0;
+    let rejected = false;
+    try {
+      reopened = await createM0FeatureHostForTests(
+        true,
+        root,
+        true,
+        undefined,
+        {
+          ...options,
+          afterDurableWriteForTests() {
+            writes++;
+            return Promise.resolve();
+          },
+        },
+      );
+    } catch (error) {
+      rejected = errorMessage(error) === "invalid M0 state record";
+    }
+    if (scenario === "archived") {
+      assert(reopened, "a previous stop is not a constraint on a later update");
+      assertEquals(
+        reopened.host.diagnostics.selectedVersion,
+        "v2",
+        "updated selection",
+      );
+      const prior = reopened.host.queryOutcome("stop");
+      assert(prior !== "outcome_unknown_or_expired", "stop retained");
+      assertEquals(
+        prior.selectedVersion,
+        "v1",
+        "history names the older version",
+      );
+    } else {
+      assert(rejected, "rejected contradictory terminal stop " + scenario);
+    }
+    assertEquals(m0PayloadEvaluationsForTests(), evaluations, "no evaluation");
+    assertEquals(writes, 0, "no recovery writes");
+    assertEquals(await IOUtils.readUTF8(path), original, "journal preserved");
+  } finally {
+    await finishTestHosts(first, reopened);
+  }
+}
+
 async function testJournalReadBoundary(
   kind: "oversized" | "null",
 ): Promise<void> {
@@ -5439,6 +5519,10 @@ export async function runAllTests(): Promise<void> {
         name: "reject impossible journal " + conflict,
         fn: () => testInconsistentJournal(conflict),
       })),
+    ...(["missing", "different", "archived"] as const).map((scenario) => ({
+      name: "disable receipt version " + scenario,
+      fn: () => testDisableReceiptVersion(scenario),
+    })),
     {
       name: "fresh sandbox lifecycle across enable/update/rollback",
       fn: testFreshGenerationLifecycle,

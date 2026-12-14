@@ -812,13 +812,15 @@ function validateRecord(
         catalog.digestForVersion(record.rollbackVersion)) ||
     (record.desiredEnabled && record.selectedVersion === null) ||
     // Disable saves false atomically with PREPARED. An enabled bit here
-    // would turn a stop into a recovery activation. A later transaction
-    // can retain the previous stop receipt until its own selection commits.
-    (record.desiredEnabled &&
-      (record.pending?.op === "disable" ||
-        (record.pending === null &&
-          record.lastOutcome?.request.op === "disable" &&
-          record.lastOutcome.status === "succeeded"))) ||
+    // would turn a stop into a recovery activation.
+    (record.desiredEnabled && record.pending?.op === "disable") ||
+    // Stopping preserves the selection. Only compare the terminal stop:
+    // an inactive update may later archive it and select a different build.
+    (record.pending === null &&
+      record.lastOutcome?.request.op === "disable" &&
+      record.lastOutcome.status === "succeeded" &&
+      (record.desiredEnabled || record.selectedVersion === null ||
+        record.lastOutcome.selectedVersion !== record.selectedVersion)) ||
     (record.pending !== null &&
       (invalidRevision(record.pending.request) ||
         record.pending.txId === "" ||

@@ -1334,6 +1334,7 @@ user_pref("browser.tabs.warnOnClose",false);
             ? [
               "invalid-stop-revision",
               "invalid-stop-receipt-revision",
+              "invalid-stop-receipt-version",
               "invalid-stop-prepared",
               "invalid-stop-completed",
               "invalid-stop-before",
@@ -1370,7 +1371,7 @@ user_pref("browser.tabs.warnOnClose",false);
           expected.get("findbar-placement"),
         );
         const source = boot === "invalid-stop-completed" ||
-            boot === "invalid-stop-receipt-revision"
+            boot.startsWith("invalid-stop-receipt-")
           ? "disable-recovered"
           : "stalled-disable";
         const state = JSON.parse(
@@ -1403,6 +1404,14 @@ user_pref("browser.tabs.warnOnClose",false);
           } else {
             state.selectedHealthBuild.runtimeBuildId = "previous-qa-runtime";
           }
+        } else if (boot === "invalid-stop-receipt-version") {
+          assertEquals(state.selectedVersion, "v1");
+          assertEquals(
+            state.lastOutcome.selectedVersion,
+            state.selectedVersion,
+          );
+          assertEquals(state.lastOutcome.status, "succeeded");
+          state.lastOutcome.selectedVersion = "v2";
         } else if (
           boot === "invalid-stop-revision" ||
           boot === "invalid-stop-receipt-revision"
