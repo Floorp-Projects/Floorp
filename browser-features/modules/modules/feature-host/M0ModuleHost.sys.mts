@@ -164,6 +164,12 @@ class TrialRequestWindow {
 
   constructor(readonly capacity: number) {}
 
+  validTime(now: number): boolean {
+    const latest =
+      this.#times[(this.#next + this.capacity - 1) % this.capacity];
+    return Number.isFinite(now) && (latest === undefined || now >= latest);
+  }
+
   retryAfterMs(now: number): number {
     const oldest = this.#times[this.#next];
     if (oldest === undefined) return 0;
@@ -232,8 +238,25 @@ class TrialGenerationLimits {
   }
 
   admitRequest(): void {
-    const now = this.now();
-    const sharedNow = coreClock.now();
+    let now: number, sharedNow: number;
+    try {
+      now = this.now();
+      sharedNow = coreClock.now();
+    } catch {
+      now = sharedNow = NaN;
+    }
+    // A NaN in either window defeats the combined limit. Never charge a
+    // bad timestamp or promise a delay that cannot be measured.
+    if (!this.#requests.validTime(now) || !coreRequests.validTime(sharedNow)) {
+      if (this.#rateLimited < 0x7fff_ffff) this.#rateLimited++;
+      throw Object.assign(
+        new Error("broker clock unavailable"),
+        {
+          code: "RATE_LIMITED",
+          retryable: false,
+        } as const,
+      );
+    }
     const local = this.#requests.retryAfterMs(now);
     const retryAfterMs = Math.max(local, coreRequests.retryAfterMs(sharedNow));
     if (retryAfterMs > 0) {

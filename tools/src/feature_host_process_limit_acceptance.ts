@@ -671,7 +671,8 @@ async function until(test, label) {
           sample.admitted++;
           return "{}";
         };
-        unit.host = new M0ModuleHost(epoch,1,"pressure-fixture","",broker,now);
+        unit.clock=now;
+        unit.host = new M0ModuleHost(epoch,1,"pressure-fixture","",broker,()=>unit.clock());
         units.push(unit);
         await unit.host.start([],{
           activate(_context,send) { unit.send=send; },
@@ -711,6 +712,23 @@ async function until(test, label) {
         held.size===capacity && !peer.calls && !peer.host.scope.resourceCount &&
         full.every(u=>u.calls===batch && u.host.scope.resourceCount===batch),
         label+" one synchronous 12 x 128 burst and four distinct refusals");
+      // Test a full generation and an idle peer. Only one synthetic
+      // caller's local clock changes. All twelve policy children stay live.
+      sample.clockRefusals=[];
+      for (const caller of [full[0],peer]) {
+        for (const timing of [()=>NaN,()=>Infinity,()=>{throw new Error("private trial clock");}]) {
+          caller.clock=timing;
+          let refusal;
+          try { caller.send("{}"); } catch(error) {
+            refusal={code:error.code,retryable:error.retryable,delay:"retryAfterMs" in error};
+            check(error.message==="broker clock unavailable" && refusal.code==="RATE_LIMITED" &&
+              refusal.retryable===false && !refusal.delay,label+" invalid timing yields only a bounded refusal");
+          } finally { caller.clock=now; }
+          check(refusal && !peer.calls && full[0].calls===batch && sample.admitted===capacity &&
+            processes().length===limit,label+" invalid local timing cannot spend a shared request");
+          sample.clockRefusals.push(refusal);
+        }
+      }
       const coreStart=now();
       exerciseCore();
       sample.coreMs=now()-coreStart;
@@ -1507,6 +1525,14 @@ ${
           "Core resource limit",
           "resource scope revoked",
         ]);
+        assertEquals(
+          sample.clockRefusals,
+          Array(6).fill({
+            code: "RATE_LIMITED",
+            retryable: false,
+            delay: false,
+          }),
+        );
         assertEquals(sample.quota.length, 4);
         for (const [i, fields] of sample.quota.entries()) {
           assertEquals(fields, quotaDetails(fields, sample.refusals[i]));

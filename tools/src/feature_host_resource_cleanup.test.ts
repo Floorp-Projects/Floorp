@@ -777,6 +777,72 @@ function checkLimit(error: Error, delay?: number) {
   }
 }
 
+for (const fault of ["local", "Core"]) {
+  Deno.test(
+    "an unreadable or regressing " + fault +
+      " clock cannot reset the request window",
+    async () => {
+      let local = 10, core = 10, calls = 0;
+      const read = (value: number) => {
+        if (value === -Infinity) throw new Error("private clock detail");
+        return value;
+      };
+      const env = await loadModule(
+        { setTimeout, clearTimeout },
+        () => read(core),
+      );
+      const host = new env.M0ModuleHost("epoch", 1, "digest", "", () => {
+        calls++;
+        return "{}";
+      }, () => read(local));
+      let send!: (json: string) => string;
+      await host.start([], {
+        activate(_: string, request: typeof send) {
+          send = request;
+        },
+        health: () => "ok",
+        attachWindow() {},
+        deactivate() {},
+      });
+      const invalid = (time: number) => {
+        if (fault === "local") local = time;
+        else core = time;
+        const e = assertThrows(
+          () => send("{}"),
+          Error,
+          "broker clock unavailable",
+        );
+        assert(!e.message.includes("private"));
+        assertEquals({ ...e }, { code: "RATE_LIMITED", retryable: false });
+      };
+      try {
+        invalid(NaN);
+        core = local = 10;
+        for (let i = 0; i < 128; i++) send("{}");
+        assertEquals(calls, 128);
+        for (const time of [NaN, Infinity, -Infinity, 9]) invalid(time);
+        assertEquals(calls, 128);
+        assertEquals(host.scope.brokerRefusalsForTests, {
+          rateLimited: 5,
+          quotaExceeded: 0,
+        });
+        core = local = 1009;
+        checkLimit(
+          assertThrows(() => send("{}"), Error, "broker request limit"),
+          1,
+        );
+        core = local = 1010;
+        assertEquals(send("{}"), "{}");
+        assertEquals(calls, 129);
+      } finally {
+        core = local = 2000;
+        await host.stop("test");
+      }
+      assertEquals(env.activeM0DeadlineTimersForTests(), 0);
+    },
+  );
+}
+
 Deno.test("trial refusal describes when the next call can be made without requeuing it", async () => {
   let now = 1;
   let count = 0;
