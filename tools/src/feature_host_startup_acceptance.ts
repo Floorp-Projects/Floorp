@@ -515,6 +515,8 @@ const exercise = String.raw`
       check(JSON.parse(journal).featureId===id && !journal.includes(privateTag),
         phase+" normal journal excludes private marker for "+id);
       check(!journal.includes("activationMs"),phase+" journal excludes activation times for "+id);
+      check(!journal.includes("rateLimited") && !journal.includes("brokerRefusals"),
+        phase+" journal excludes broker counts for "+id);
     }
     if(!privateWindows.length)check(!ss.getBrowserState().includes(privateTag),
       phase+" normal SessionStore excludes private markers");
@@ -525,6 +527,60 @@ const exercise = String.raw`
     const layoutMatches=${findbarLayoutMatches.toString()};
     const bars=await Promise.all(normal.map(w=>w.gBrowser.getFindBar()));
     const generations=new Set([children.get(id).proc.childID]);
+    // One real registration. Additional unsupported requests exercise the
+    // parent callback synchronously and do not come from the child.
+    async function underPressure(run) {
+      const proto=load("WindowPolicyProcess").WindowPolicyProcess.prototype;
+      const activate=proto.activate, digest=load("FindbarPlacement").FINDBAR_PLACEMENT_DEFINITION.fixtures.v2.digest;
+      let replies=0, refused=0;
+      try {
+        proto.activate=function(context,send){
+          if(this.digest!==digest)return activate.call(this,context,send);
+          return activate.call(this,context,json=>{
+            replies++;
+            const reply=send(json);
+            for(let i=0;i<129;i++){
+              let reason;
+              try{send("{}");}catch(e){reason=e;}
+              if(i<127 && reason?.message==="unsupported broker request")continue;
+              if(i>=127 && reason?.code==="RATE_LIMITED" && reason.retryable===true){
+                refused++;
+                continue;
+              }
+              throw new Error("unexpected Findbar broker capacity");
+            }
+            return reply;
+          });
+        };
+        const outcome=await run();
+        check(replies===1 && refused===2,"one real registration and two refused parent calls");
+        return outcome;
+      } finally {proto.activate=activate;}
+    }
+    async function inspectRefusals(expected){
+      const rows=core.localDetails().filter(row=>row.brokerRefusals);
+      check(rows.length===Number(expected) && (!expected || (rows[0].id===id &&
+        rows[0].brokerRefusals.rateLimited===2 && rows[0].brokerRefusals.quotaExceeded===0)),
+        "only the charged Findbar generation exposes local refusal counts");
+      const get=suffix=>first.document.getElementById("floorp-feature-recovery-"+suffix);
+      openRecovery("diagnostics").doCommand();
+      const text=get("history-refusals"), report=get("report").textContent;
+      try {
+        check(!text.textContent && !report.includes("brokerRefusals") && !report.includes("rateLimited"),
+          "refusals absent before expansion and omitted from export");
+        const history=get("history");
+        history.querySelector("summary").click();
+        await until(()=>history.open && get("history-list").textContent,"local refusal history opened");
+        const ja=Services.locale.appLocaleAsBCP47.startsWith("ja");
+        const line=[id,(ja?"頻度制限":"Rate limit")+" 2",(ja?"資源上限":"Resource quota")+" 0"].join(" · ");
+        check(expected ? text.textContent.split("\n").slice(1).join("\n")===line : !text.textContent,
+          "current refusal summary after update or rollback");
+      } finally {
+        get("close").click();
+        await until(()=>!get("preview"),"local refusal history closed");
+      }
+      check(!text.textContent,"closing the preview clears refusal counts");
+    }
     // Sample the gap before each successor publishes. Two successive
     // generations can legitimately measure the same rounded durations.
     const releases=[];
@@ -582,7 +638,8 @@ const exercise = String.raw`
         const oldPID=old.proc.osPid,oldChildID=old.proc.childID;
         const revision=host.diagnostics.stateRevision;
         const tx=nonce+"-"+step;
-        const change=upgrade?host.update(tx,revision,version):host.rollback(tx,revision);
+        const run=()=>upgrade?host.update(tx,revision,version):host.rollback(tx,revision);
+        const change=mixed && step===0?underPressure(run):run();
         const [result]=await Promise.all([change,wheelInput(phase,normal)]);
         check(result.status==="succeeded" && host.diagnostics.stateRevision>revision &&
           host.diagnostics.selectedVersion===version && host.evaluationCountForTests===step+2,
@@ -600,6 +657,7 @@ const exercise = String.raw`
         children.set(id,{proc,actor,version,probe:actor.sendQuery.bind(actor)});
         await peers(phase);
         await layout(phase,!upgrade);
+        if(mixed && step<=1)await inspectRefusals(step===0);
       }
       await stopHost(id);
       await layout("disabled",false);
