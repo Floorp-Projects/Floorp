@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // UV-23. Linux test assembly, openssl and certutil. No Vite or remote origin.
-// deno run -A tools/src/feature_host_offline_acceptance.ts [--isolated] [--bundled-baseline] [--catalog-limit] [--bundled-test]
+// deno run -A tools/src/feature_host_offline_acceptance.ts [--isolated] [--bundled-baseline] [--catalog-limit] [--bundled-test] [--wheel-input]
 // --catalog-limit checks inactive and active selections in isolated mode.
-// --bundled-test requires a bundled test build without legacy chrome features.
+// --bundled-test requires a bundled test build.
+// --wheel-input selects only the real wheel listener and observes the
+// automatic pinned owner before a manual hand-off to the signed test.
 // --bundled-baseline requires a disposable unpacked test assembly.
 // --isolated also probes UV-25 process turnover and parent responsiveness.
-// Neither mode runs the chrome wheel listener or measures physical input.
+// Wheel input is synthetic. The default trial runs without a chrome listener.
 // The baseline is locally signed QA input to the existing test facade. This
 // exercises Core fallback without implying an official baseline is shipped.
 import { assert, assertEquals } from "@std/assert";
@@ -35,7 +37,7 @@ import { startM3dPackageHttpsFixture } from "./m3d_package_https_fixture.ts";
 
 const exercise = String.raw`
 const { boot, offline, nonce, profile, pid, buildID2, policy, origin, distributionPublicKey,
-  baseline, update, rejected, isolated, bundle, catalog, bundled } = arguments[0];
+  baseline, update, rejected, isolated, bundle, catalog, bundled, wheelInput } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 function check(ok, label) {
@@ -78,9 +80,9 @@ async function until(condition, label) {
     await until(()=>win.performance.getEntriesByName("floorp-test-bundled-chrome-ready","mark").length===1,
       "bundled code ready in this document");
     const enabled=JSON.parse(prefs.getStringPref("noraneko.features.enabled"));
-    check(Array.isArray(enabled.common) && !enabled.common.length &&
+    check(Array.isArray(enabled.common) && JSON.stringify(enabled.common)===JSON.stringify(wheelInput?["./tab-strip-wheel-guard/index.ts"]:[]) &&
       Array.isArray(enabled.static) && !enabled.static.length,
-      "window-local completion with empty legacy feature selection");
+      "window-local completion with the exact chrome selection");
   }
   const ss = win.SessionStore;
   await ss.promiseInitialized;
@@ -118,10 +120,37 @@ async function until(condition, label) {
   };
   verifyCore("startup");
   const load = name => ChromeUtils.importESModule(base + "feature-host/" + name + ".sys.mjs");
-  const { m0PayloadEvaluationsForTests: evaluations } = load("FeatureHost");
+  const { M0FeatureHost, m0PayloadEvaluationsForTests: evaluations } = load("FeatureHost");
   const signed = load("M3cSignedExecution");
-  const policies = [];
-  const off = load("TabStripWheelGuard").observeTabStripWheelGuard(win, p => policies.push(p));
+  // Use the actual legacy chrome listener. A line event is deliberately
+  // ignored by both policies. Its counter proves which subscription ran.
+  const wheel=[];
+  const guards=[];
+  function probeWheel(mode,label,fresh=false) {
+    if (!wheelInput) return;
+    const guard=win.__floorpWheelGuard;
+    check(mode ? guard?.mode===mode : !guard, label+" real chrome mode "+mode);
+    if (guard) {
+      check(fresh ? !guards.includes(guard) : guards.at(-1)===guard,
+        label+" correct listener identity");
+      if(fresh) guards.push(guard);
+    }
+    const before=guards.map(g=>g.ignored);
+    const tab=browser.selectedTab;
+    const strip=browser.tabContainer;
+    const event=new win.WheelEvent("wheel",{bubbles:true,cancelable:true,deltaMode:1,deltaY:1});
+    let hits=0;
+    const observe=e=>{if (e===event && e.target===strip) hits++;};
+    strip.addEventListener("wheel",observe,true);
+    const t=ChromeUtils.now();
+    try {strip.dispatchEvent(event);} finally {strip.removeEventListener("wheel",observe,true);}
+    const ms=ChromeUtils.now()-t;
+    check(ms>=0 && ms<=1500 && hits===1 && !event.defaultPrevented &&
+      tab===browser.selectedTab && guards.every((g,i)=>g.ignored===before[i]+Number(guard===g)) &&
+      (!guard || guard.lastDecision==="ignored-non-pixel"),label+" only the current chrome listener observes the synthetic wheel");
+    wheel.push({label,mode,hits,ms,source:"synthetic-chrome",listeners:guards.length,
+      before,after:guards.map(g=>g.ignored)});
+  }
   const children = [];
   const processes = () => ChromeUtils.getAllDOMProcesses().filter(proc =>
     /^webIsolated=https:\/\/fh-wheel-[a-f0-9-]{36}\.invalid$/.test(proc.remoteType));
@@ -152,6 +181,7 @@ async function until(condition, label) {
     check(reply.value === version && reply.healthMs <= 1500 && turnMs <= 1500 && row.memory > 0 &&
       (!children.length || row.memory <= children[0].memoryBytes + 64 * 1024 * 1024),
       label + " pinned version and smoke limits for IPC, parent turn and memory");
+    probeWheel(version==="v1"?3:1,label,true);
     children.push({label, version, pid:osPid, childID, healthMs:reply.healthMs, turnMs, memoryBytes:row.memory});
     return {proc, actor, osPid, childID, version};
   }
@@ -164,10 +194,26 @@ async function until(condition, label) {
     try { await child.actor.sendQuery("Health"); } catch { refused = true; }
     check(refused, label + " retired actor rejects requests");
   }
+  // Like the distribution trial, first observe the existing built-in
+  // owner, then relinquish it explicitly for this separate signed test.
+  // Count that evaluation and child independently on every boot.
+  if (wheelInput) {
+    const pinned=await M0FeatureHost.openTabStripWheelGuard();
+    check(pinned.recoveryStatus==="active" && evaluations()===1,
+      "built-in policy ran exactly once before handing off to the signed test host");
+    const child=await allocated("v1","built-in control");
+    const report=await pinned.shutdown();
+    check(!report.errors.length && !report.timedOut,"pinned host released before signed test");
+    await retired(child,"built-in control");
+    probeWheel(0,"before signed open");
+  }
+  const builtin=wheelInput?1:0;
+  const policies = [];
+  const off = load("TabStripWheelGuard").observeTabStripWheelGuard(win, p => policies.push(p));
   const open = seed ? signed.createSignedFeatureHostForTests : signed.reopenSignedFeatureHostForTests;
   const auth = {trustKind:"core-system-principal", policy};
   const hooks = isolated ? {isolatedWindowPolicyForTests:true} : undefined;
-  if (isolated) check(!processes().length && evaluations() === 0, "no child before signed open");
+  if (isolated) check(!processes().length && evaluations() === builtin, "no child before signed open");
   if (isolated && boot === "stopped") {
     // Interrupt host open after recovery, while distribution is unavailable.
     // This exercises cleanup of a published generation, not a browser crash.
@@ -184,10 +230,11 @@ async function until(condition, label) {
       });
       await unexpected.close();
     } catch (error) { code = error.code; }
-    check(code === "signed-test-recovery-completed" && interrupted && evaluations() === 1 &&
+    check(code === "signed-test-recovery-completed" && interrupted && evaluations() === builtin+1 &&
       policies.at(-1) === null, "interrupted open releases published policy");
     await retired(interrupted, "interrupted recovery");
     check(!processes().length, "no wheel child before retry");
+    probeWheel(0,"interrupted recovery");
     verifyCore("interrupted recovery");
   }
   const start = evaluations();
@@ -198,9 +245,11 @@ async function until(condition, label) {
     const list = processes();
     const windows = host.windowIdsForTests();
     if (!live) {
+      probeWheel(0,label);
       check(!list.length && !windows.length && policies.at(-1) === null, label + " no assignment");
       return;
     }
+    probeWheel(live.version==="v1"?3:1,label);
     check(list.length === 1 && list[0] === live.proc && live.proc.canSend &&
       windows.length === 1 && windows[0] === live.windowId &&
       await live.actor.sendQuery("Health") === live.version, label + " same sole child and window");
@@ -312,7 +361,7 @@ async function until(condition, label) {
         check(selected.packageSha256===catalog[i].hash && selected.releaseSequence===catalog[i].release &&
           selected.sourceSha256===catalog[i].sourceHash && receipt.status==="succeeded" &&
           current.selectedPackageSha256===selected.packageSha256 && !current.desiredEnabled &&
-          !current.blocked && !evaluations() && !processes().length,
+          !current.blocked && evaluations()===builtin && !processes().length,
           "disabled signed selection "+(i+1)+" without evaluation");
       }
       const saved=await IOUtils.readUTF8(journal);
@@ -336,13 +385,13 @@ async function until(condition, label) {
         check(JSON.stringify(replay)===JSON.stringify(install) && same.packageSha256===catalog[31].hash &&
           JSON.stringify([inactive.diagnostics(),inactive.metadata(),policies])===before &&
           await IOUtils.readUTF8(journal)===saved && await entries()===files &&
-          !evaluations() && !processes().length, "intact original receipt, selection, journal, cache and zero evaluations");
+          evaluations()===builtin && !processes().length, "intact original receipt, selection, journal, cache and zero signed evaluations");
         await preview("stage","prepared");
       }
     } finally {
       await inactive.close();
     }
-    check(!preparations().length && !host.metadata().length && !revision() && !evaluations() &&
+    check(!preparations().length && !host.metadata().length && !revision() && evaluations()===builtin &&
       policies.length===1 && policies[0]===null,"no pressure, data or effects transferred to the baseline host");
   }
   // Admission pressure must not displace the active owner or prevent
@@ -428,7 +477,7 @@ async function until(condition, label) {
   }
   try {
     if (seed) {
-      check(start === 0 && evaluations() === start && revision() === 0 &&
+      check(start === builtin && evaluations() === start && revision() === 0 &&
         !host.metadata().length && policies.length === 1 && policies[0] === null,
         "first boot has no selected or evaluated package");
       if (catalog) await catalogPressure();
@@ -509,11 +558,12 @@ async function until(condition, label) {
     const expected = seed ? (catalog ? ["user-setting","user-setting"] : ["user-setting"]) : boot === "online" ? ["user-setting","axis-only"] :
       boot === "stopped" ? ["axis-only","axis-only"] : [];
     check(!processes().length && !host.windowIdsForTests().length &&
-      children.length === expected.length && evaluations() === expected.length &&
+      children.length === builtin+expected.length && evaluations() === builtin+expected.length &&
       JSON.stringify(policies) === JSON.stringify([null,...expected.flatMap(p => [p,null])]),
       "one publish and release per generation, no duplicate evaluation or residual owner");
+    probeWheel(0,"after child exit");
     verifyCore("after child exit");
-    return {checks, runtime: Services.appinfo.version, isolated, children};
+    return {checks, runtime: Services.appinfo.version, isolated, children, ...(wheelInput && {wheel,builtinEvaluations:builtin,signedEvaluations:evaluations()-builtin})};
   }
   return {checks, runtime: Services.appinfo.version};
 })().then(finish, error => finish({checks, error: String(error)}));
@@ -541,8 +591,12 @@ if (import.meta.main) {
   assertProcessRecoveryPlatform(Deno.build.os);
   const { args, assembly } = nativeQAArguments(Deno.args);
   const bundled = assembly === "bundled-test";
+  const wheelInput = args.includes("--wheel-input");
+  if (wheelInput && !bundled) {
+    throw new Error("--wheel-input requires --bundled-test");
+  }
   const catalogLimit = args.includes("--catalog-limit");
-  const isolated = catalogLimit || args.includes("--isolated");
+  const isolated = wheelInput || catalogLimit || args.includes("--isolated");
   const nonce = crypto.randomUUID();
   const dir = join(PROJECT_ROOT, "_dist", "feature-offline-" + nonce);
   const profile = join(dir, "profile");
@@ -553,10 +607,24 @@ if (import.meta.main) {
   await Deno.mkdir(dir, { mode: 0o700 });
   await writePrivateProfile(profile, port, server, assembly);
   if (bundled) {
-    const enabled = JSON.stringify({ common: [], static: [] });
+    const enabled = JSON.stringify({
+      common: wheelInput ? ["./tab-strip-wheel-guard/index.ts"] : [],
+      static: [],
+    });
     await Deno.writeTextFile(
       join(profile, "user.js"),
       `user_pref("noraneko.features.enabled", ${JSON.stringify(enabled)});\n`,
+      { append: true },
+    );
+  }
+  if (wheelInput) {
+    await Deno.writeTextFile(
+      join(profile, "user.js"),
+      `
+user_pref("floorp.tabstrip.wheelguard", 3);
+user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
+user_pref("nora.dev.tab_strip_wheel_guard_process", true);
+`,
       { append: true },
     );
   }
@@ -641,6 +709,7 @@ user_pref("browser.tabs.warnOnClose", false);
             args: [{
               boot,
               bundled,
+              wheelInput,
               offline,
               isolated,
               nonce,
