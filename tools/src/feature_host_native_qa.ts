@@ -64,6 +64,7 @@ export async function runNativeQA(
     prefs: Record<string, string | boolean | number>;
     params?: Record<string, unknown>;
     restartPrevious?: boolean;
+    runInRestoredWindow?: string;
     copySessionFromFirst?: boolean;
     copySessionFromPrevious?: boolean;
     seedProfile?: (profile: string) => Promise<void>;
@@ -162,13 +163,54 @@ export async function runNativeQA(
       const pid = launch.root.pid;
       try {
         await launch.client.send("WebDriver:SetTimeouts", { script: 70000 });
+        const args = [{ boot, nonce, profile, pid, buildID2, params }];
+        // Closing the chrome window hosting an async Marionette command
+        // unloads the command's document. Pick the surviving window by
+        // its test marker, never by OS focus or handle order.
+        if (test.runInRestoredWindow) {
+          const marker = test.runInRestoredWindow;
+          const { value: count } = await launch.client.sendWithTimeout(
+            "WebDriver:ExecuteAsyncScript",
+            {
+              script: preamble + `
+                return windows().filter(w=>ss.getCustomWindowValue(w,nonce)===arguments[1]).length;
+              })().then(finish, error=>finish(String(error)));`,
+              args: [...args, marker],
+            },
+            75000,
+          );
+          assertEquals(count, 1, "unique restored test window");
+          const result = await launch.client.send(
+            "WebDriver:GetWindowHandles",
+            {},
+          );
+          const handles = result?.value ?? result;
+          assert(Array.isArray(handles));
+          let found = false;
+          for (const handle of handles) {
+            await launch.client.send("WebDriver:SwitchToWindow", {
+              handle,
+              focus: false,
+            });
+            if (
+              await launch.client.executeScript(
+                "return window.SessionStore?.getCustomWindowValue(window, arguments[0]) === arguments[1];",
+                [nonce, marker],
+              )
+            ) {
+              found = true;
+              break;
+            }
+          }
+          assert(found, "Marionette is in the surviving window");
+        }
         const { value } = await launch.client.sendWithTimeout(
           "WebDriver:ExecuteAsyncScript",
           {
             script: preamble + script + `
             return {checks, runtime: Services.appinfo.version};
           })().then(finish, error => finish({checks, error: String(error)}));`,
-            args: [{ boot, nonce, profile, pid, buildID2, params }],
+            args,
           },
           75000,
         );

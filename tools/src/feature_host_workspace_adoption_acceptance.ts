@@ -4,6 +4,8 @@
 // Only the live destination controller may choose a new membership. The
 // driver never sets membership. It changes one Core ID only in the final
 // stale-command test, after verifying the entire four-boot handoff.
+// --closed-receiver also runs the handoff with the destination closed
+// across the switch to Core-only startup. No driver writes session files.
 import { runNativeQA } from "./feature_host_native_qa.ts";
 
 const exercise = `
@@ -37,6 +39,14 @@ const exercise = `
   }
   const seed = boot==="adopt";
   const blocked = boot==="core";
+  const closedReceiver = params?.closedReceiver;
+  const receiverSaved = closed => {
+    const w = closed[0];
+    return closed.length===1 && w.extData?.[nonce]==="b" && w.selected===1 &&
+      w.tabs.length===3 && w.tabs.map(t=>t.extData?.[nonce]).join()==="b,destination,moving" &&
+      w.tabs.every((t,i)=>!!t.hidden===(i!==0) && valid.test(t.extData?.[key]) &&
+        t.floorpWorkspaceId===(i===0 ? nonce : JSON.parse(prefs.getStringPref(store)).order.find(id=>id!==nonce)));
+  };
   const { featureRecovery } = ChromeUtils.importESModule(base+"BrowserGlue.sys.mjs");
   const action = (w,key) => {
     const id="floorp-feature-recovery";
@@ -62,6 +72,15 @@ const exercise = `
     const receiver=first.OpenBrowserWindow();
     await until(()=>live(receiver),"second managed window");
     ss.setCustomWindowValue(receiver,nonce,"b");
+  }
+  if(blocked && closedReceiver){
+    check(windows().length===1 && rank(first)==="a" && !first.workspacesFuncs &&
+      receiverSaved(ss.getClosedWindowData()),"only the donor started, with the receiver still in closed windows");
+    const reopened=ss.undoCloseWindow(0);
+    await until(()=>ready(reopened) && rank(reopened)==="b" && tabs(reopened).length===3 &&
+      ss.getClosedWindowCount()===0,"Core-only undo of the previous session's receiver");
+    check(reopened!==first && !reopened.workspacesFuncs &&
+      first.gBrowser.selectedTab===tabs(first)[0],"native undo needs no Workspaces controller");
   }
   await until(()=>windows().length===2 && windows().every(w=>ready(w) &&
     !PrivateBrowsingUtils.isWindowPrivate(w) && rank(w) &&
@@ -226,6 +245,28 @@ const exercise = `
       "transferred tab is hidden before disabling");
     ss.setCustomWindowValue(a,nonce+"-witness",await digest());
     await toggle(b);
+    if(closedReceiver) {
+      const {SessionSaver}=ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionSaver.sys.mjs");
+      const {SessionFile}=ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionFile.sys.mjs");
+      check(ss.getClosedWindowCount()===0,"no previous closed receiver");
+      check(window.document===a.document,"exercise runs in the surviving donor");
+      b.close();
+      await until(()=>b.closed && windows().length===1 && ss.getClosedWindowCount()===1,
+        "native window close completed");
+      check(receiverSaved(ss.getClosedWindowData()),"closed receiver includes both hidden destination tabs");
+      // Gecko restores a series of windows closed before quit. Let the user
+      // continue work in the donor and verify the real recovery file first.
+      const extra=a.gBrowser.addTab(page,{triggeringPrincipal:principal,inBackground:true});
+      await until(()=>valid.test(read(extra)) && extra.linkedBrowser.currentURI.spec===page,
+        "continued work in the surviving donor");
+      a.gBrowser.removeTab(extra,{animate:false,skipSessionStore:true});
+      await until(()=>!extra.isConnected && tabs(a).length===1,"temporary donor tab closed");
+      await TabStateFlusher.flushWindow(a);
+      await SessionSaver.run();
+      const disk=JSON.parse(await IOUtils.readUTF8(SessionFile.Paths.recovery,{decompress:true}));
+      check(live(a) && disk.windows.length===1 && disk.windows[0].extData?.[nonce]==="a" &&
+        receiverSaved(disk._closedWindows),"recovery file separates the donor and closed receiver");
+    }
   }
 `;
 
@@ -240,11 +281,11 @@ if (import.meta.main) {
       "nora.dev.workspace_tab_session": true,
       "nora.dev.tab_session_identity": true,
     };
-    return [
+    const cases = [
       {
         boot: "adopt",
         prefs,
-        seedProfile: async (profile) => {
+        seedProfile: async (profile: string) => {
           const value = JSON.stringify({
             defaultID: nonce,
             data: [[nonce, { name: "Original", userContextId: 0 }]],
@@ -263,5 +304,15 @@ if (import.meta.main) {
       { boot: "core", prefs, restartPrevious: true },
       { boot: "resume", prefs, restartPrevious: true },
     ];
+    return Deno.args.includes("--closed-receiver")
+      ? [
+        ...cases,
+        ...cases.map((test) => ({
+          ...test,
+          params: { closedReceiver: true },
+          runInRestoredWindow: test.boot === "restore" ? "a" : undefined,
+        })),
+      ]
+      : cases;
   });
 }
