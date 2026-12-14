@@ -22,17 +22,22 @@ class Summary(unittest.TestCase):
         ])
 
     def test_published_package_is_never_described_as_a_candidate_approval(self):
-        self.plan.update(mode="release-trial", workflow_head="c" * 40)
+        self.plan.update(mode="release-trial", workflow_head="c" * 40,
+                         manual_not_run=[dict(key="workspaces.upgrade-workspace-backup", required=True,
+                                              targets=sorted(self.receipts))])
         for build in self.plan["candidates"].values():
             build["asset"] = build.pop("artifact")
         write_summary(self.plan, self.report, self.receipts)
         text = self.path.read_text()
         self.assertIn("Unaudited trial of published Stable packages", text)
+        self.assertIn("Required manual case not run", text)
+        self.assertIn("workspaces.upgrade-workspace-backup", text)
+        self.assertIn(", ".join(sorted(self.receipts)), text)
         self.assertIn(f"Tested build `{HEAD}`", text)
         self.assertIn(f"Previous Stable `{BASE}`", text)
         self.assertIn("Trial implementation `" + "c" * 40 + "`", text)
         self.assertEqual(text.count("Release asset "), 5)
-        self.assertEqual(text.count("| 1 / 1 | 17 |"), 5)
+        self.assertEqual(text.count("| 1 / 2 | 17 |"), 5)
         self.assertIn("do not authorize", text)
 
     def test_manual_and_optional_rows_never_inflate_automatic_passes(self):

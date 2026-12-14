@@ -27,6 +27,9 @@ content, screenshots and other observations.
    evidence on interruption and clean up owned processes and profiles.
    For restart or upgrade, match the clean session digest to the consumed
    file. Observe the restored tab selection and layout before changing them.
+   For a manual backup, compare the live page, current entry and Back entry
+   in the displayed file. Do not force a history update after following the
+   link or delay saving to avoid a stale entry.
 4. Mark product regressions as failures, unavailable environments as blocked
    and human judgments as manual-required. Refer ambiguous evidence to a
    maintainer. Never infer success from silence, missing results or an agent

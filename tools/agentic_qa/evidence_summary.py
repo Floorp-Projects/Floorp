@@ -35,13 +35,18 @@ def write_summary(plan, report, receipts):
                   f"({comparison['paths']} paths, {comparison['excerpts']} patch excerpts)", file=out)
         print(f"- [Run {run}, attempt {plan['attempt']}]({runs}/{run}/attempts/{plan['attempt']})", file=out)
         print(f"- Plan SHA-256 `{digest(plan)}`", file=out)
+        unrun = plan.get("manual_not_run", []) if plan["mode"] in ("pr-trial", "release-trial") else []
+        for case in unrun:
+            label = "Required" if case["required"] else "Optional"
+            print(f"- **{label} manual case not run** `{case['key']}` on {', '.join(case['targets'])}", file=out)
         print(f"- Separate manual confirmations {len(report['manual'])}", file=out)
         print(f"- Optional results to investigate {len(report['investigate'])}\n", file=out)
-        print("| Target | Package | BuildID | Automatic passes / all rows | Passed case time (ms) | Evidence ZIP |",
+        print("| Target | Package | BuildID | Automatic passes / all cases | Passed case time (ms) | Evidence ZIP |",
               file=out)
         print("| --- | --- | --- | ---: | ---: | --- |", file=out)
         for target, build in sorted(plan["candidates"].items()):
             rows = [r for r in report["results"] if r["target"] == target]
+            total = len(rows) + sum(target in case["targets"] for case in unrun)
             passed = [r for r in rows if r["status"] == "pass"]
             elapsed = sum(r["duration_ms"] for r in passed)
             if "artifact" in build:
@@ -49,7 +54,7 @@ def write_summary(plan, report, receipts):
             else:
                 package = f"Release asset {build['asset']}"
             archive = receipts[target]["artifact"]
-            print(f"| {target} | {package} | {build['build_id']} | {len(passed)} / {len(rows)} | "
+            print(f"| {target} | {package} | {build['build_id']} | {len(passed)} / {total} | "
                   f"{elapsed} | [{archive}]({runs}/{run}/artifacts/{archive}) |", file=out)
         print("\n<details>\n<summary>Evidence SHA-256</summary>\n", file=out)
         for target, receipt in sorted(receipts.items()):

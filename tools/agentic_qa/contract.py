@@ -8,6 +8,7 @@ import re
 import struct
 import zlib
 
+from backup import CLICK_WINDOW_MS, EXPECTED_HISTORY
 from cases import COMMON, OPERATIONS, PR, STABLE, require
 from pwa import STORE_DIGEST
 
@@ -220,7 +221,7 @@ def check_proof(row, item, root, used, builds, identity):
         return actual["build_id2"]
 
     first = boot(build["previous"] if "update" in item["steps"] else build)
-    expected_screens, saved = 1, None
+    expected_screens, saved, backup = 1, None, None
     for step in item["steps"]:
         if step in ("restart", "update"):
             require(canonical(next(events, None)) == b'{"exit":0}', "Missing clean shutdown")
@@ -238,10 +239,24 @@ def check_proof(row, item, root, used, builds, identity):
                     and len(set(pictures.values())) == 2, "Missing navigation or distinct Web Apps prompt")
             expected.update(navigation=actual["navigation"], viewport_css_px=actual["viewport_css_px"], prompt=prompt)
             expected_screens += 1
+        if step == "recent-backup":
+            page, backup = actual.get("page"), actual.get("backup_sha256", "")
+            require(actual.get("navigation") in ("menu", "sidebar") and positive(actual.get("viewport_css_px"))
+                    and isinstance(page, str) and page.endswith("-page.png") and page in pictures
+                    and positive(actual.get("backup_click_ms"))
+                    and actual["backup_click_ms"] <= min(CLICK_WINDOW_MS, row["duration_ms"])
+                    and len(set(pictures.values())) == 2 and re.fullmatch("[0-9a-f]{64}", backup),
+                    "Missing manual backup, current page or Settings record")
+            expected.update(navigation=actual["navigation"], viewport_css_px=actual["viewport_css_px"],
+                            page=page, backup_sha256=backup, history=EXPECTED_HISTORY,
+                            backup_click_ms=actual["backup_click_ms"])
+            expected_screens += 1
         require(canonical(actual) == canonical(expected), "Missing or failed operation")
     tail = [{"exit": 0}]
     if "pwa-cancel" in item["steps"]:
         tail.append({"pwa_store_sha256": STORE_DIGEST})
+    if backup:
+        tail.append({"persisted_backup_sha256": backup})
     if saved:
         tail.append({"consumed_sha256": saved})
     require(len(pictures) == expected_screens and canonical(list(events)) == canonical(tail),

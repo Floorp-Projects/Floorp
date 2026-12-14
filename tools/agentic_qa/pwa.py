@@ -2,7 +2,8 @@
 """Exercise only the cancellation path in the installed Floorp Settings UI."""
 import hashlib
 import json
-import time
+
+from settings_ui import ControlUnavailable, Mismatch, controls
 
 
 URL = "https://example.invalid/floorp-qa"
@@ -19,14 +20,6 @@ STORE = json.dumps({
 STORE_DIGEST = hashlib.sha256(STORE).hexdigest()
 
 
-class Mismatch(Exception):
-    """A missing or unexpected visible state during normal Settings use."""
-
-
-class ControlUnavailable(RuntimeError):
-    """A fixed action label, without the browser's exception text."""
-
-
 def check_store(path):
     if (path.parent.is_symlink() or path.is_symlink() or not path.is_file()
             or path.stat().st_size != len(STORE) or path.read_bytes() != STORE):
@@ -35,24 +28,7 @@ def check_store(path):
 
 
 def cancel(client, on_prompt):
-    def see(expression):
-        return client.script(f"return Boolean({expression})") is True
-
-    def wait(label, expression):
-        end = time.monotonic() + 15
-        while time.monotonic() < end:
-            if see(expression):
-                return True
-            time.sleep(0.15)
-        raise Mismatch(label)
-
-    def click(label, xpath):
-        try:
-            element = client.command("WebDriver:FindElement", {"using": "xpath", "value": xpath})["value"]
-            client.command("WebDriver:ElementClick", {"id": element["element-6066-11e4-a52e-4f735466cecf"]})
-        except RuntimeError:
-            raise ControlUnavailable(label) from None
-
+    see, wait, click, open_page = controls(client)
     if not see('!Services.prefs.getBoolPref("floorp.browser.ssb.enabled")'):
         raise Mismatch("unexpected-launcher-management")
     listed = """location.hash === '#/features/webapps' &&
@@ -61,21 +37,7 @@ def cancel(client, on_prompt):
         !document.querySelector('dialog[open], [role=dialog]')"""
     try:
         client.context("content")
-        client.navigate("about:hub")
-        # Settings keeps the links in a closed dialog on narrow windows.
-        # Follow the rendered UI without resizing or jumping to the route.
-        link = """document.querySelector('a[href="/features/webapps"]')"""
-        visible = f"{link}?.getClientRects().length"
-        wait("missing-web-apps-link", link)
-        layout = "sidebar"
-        if not see(visible):
-            layout = "menu"
-            wait("missing-settings-menu", f"""{link}?.closest('dialog:not([open])') &&
-                document.querySelector('button[aria-label="Open navigation"][aria-expanded="false"]')
-                    ?.getClientRects().length""")
-            click("open-settings-menu", '//button[@aria-label="Open navigation" and @aria-expanded="false"]')
-            wait("settings-menu-did-not-open", f"{link}?.closest('dialog[open]') && {visible}")
-        click("open-web-apps", '//a[@href="/features/webapps"]')
+        layout = open_page("webapps")
         both = wait("missing-apps", listed)
         click("open-removal-prompt", '//p[normalize-space(.)="QA Blue App"]/ancestor::div'
               '[.//button[normalize-space(.)="Uninstall App"]][1]//button[normalize-space(.)="Uninstall App"]')

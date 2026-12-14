@@ -74,6 +74,12 @@ def simulated_case(root, item, build, index, plan):
             evidence.append(f"{index}-prompt.png")
             (root / evidence[-1]).write_bytes(screenshot(index * 10 + offset + 1))
             events[-1].update(navigation="menu", viewport_css_px=1024, prompt=evidence[-1])
+        if step == "recent-backup":
+            evidence.append(f"{index}-page.png")
+            (root / evidence[-1]).write_bytes(screenshot(index * 10 + offset + 1))
+            events[-1].update(navigation="menu", viewport_css_px=1024, page=evidence[-1],
+                              backup_sha256=digest([index, offset]), backup_click_ms=123,
+                              history=dict(matches=1, url="last", entries=["first", "last"], index=2))
         if offset == len(steps) or steps[offset] in ("restart", "update"):
             evidence.append(f"{index}-{offset}.png")
             (root / evidence[-1]).write_bytes(screenshot(index * 10 + offset))

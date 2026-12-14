@@ -56,6 +56,40 @@ first clean file. The same checks apply to `common.session` and the
 previous-Stable profile in `common.upgrade`. Preserve both launch records
 and screenshots. Never upload the profile.
 
+### Back up immediately after navigation
+
+In [H-24](../../browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts),
+the current URL could already show **Last** while the stored history still
+pointed to **First**. Reopening that backup loaded the previous page. Run
+`deno task test --near browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts`
+to check the saved file, the reopened page and its Back entry. H-25 verifies
+that a cancelled history flush aborts capture. Keep the separate 500-tab
+performance and privacy checks.
+
+The [PR case](../../browser-features/chrome/common/workspaces/_qa/cases.yaml)
+uses **Settings → Backup → Back up now** with Workspaces off. It primes
+only the first history entry, follows a real link, and saves immediately.
+Allow at most five seconds between the two clicks, well within the usual
+15-second SessionStore update interval. A longer delay leaves the case
+blocked even if the history happens to match. Check the page and Settings
+screenshots, the elapsed time, both ordered entries in the displayed file
+and the current index of 2. Compare the file's SHA-256 before and after a
+clean quit. The log uses synthetic position labels only.
+
+For `workspaces.upgrade-workspace-backup`, run
+`python3 -B tools/agentic_qa/local_pages.py` from the trusted checkout on
+the tester's machine. Open the two printed loopback addresses in different
+workspaces of a disposable previous-Stable profile. Keep the server running
+across upgrades and restarts. Follow the matrix to check **Reopen tabs** in
+the signed candidate after disabling Workspaces. The operator must confirm
+readable labels and the selected page through Back and Forward. Save the
+required observation and screenshot, then stop the server with Ctrl+C.
+The published v12.21.5 Linux x64 build reopened the earlier page in a
+separate immediate-save reproduction. Record this as a regression when
+reviewing Stable changes. A signed candidate can also exercise
+`recent-backup` as an audited automatic delta on fresh profiles. Only the
+manual case covers the upgraded, two-workspace profile and visual checks.
+
 ### Check cancellation in Web Apps
 
 `pwa.cancel-removal` starts the installed browser with launcher management
@@ -105,7 +139,10 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
    An Ubuntu job freezes one matrix per trial. A separate Ubuntu job rebuilds
    it and checks all returned observations and archive hashes. These jobs run
    unprivileged on the PR with no audit credentials. They exercise the same
-   artifact handoff as the gate. They only cover automated cases.
+   artifact handoff as the gate. They only cover automated cases. Inspect
+   `manual_not_run` in the trial plan and the unexecuted cases in the
+   Actions summary. The denominator includes these cases. Required manual
+   cases remain pending in the real gate.
 2. Before shadowing, protect main and restrict the GitHub Environment
    `agentic-qa-controller` to the selected branch `main`. Store
    `WINDSURF_API_KEY` only there. Use a dedicated service user with

@@ -35,9 +35,13 @@ def trial(kind, run, attempt):
         mode = "pr"
     else:
         raise ValueError("Unknown trial")
+    selected = [case for case in cases.local() if mode in case["modes"]]
     return dict(mode=kind, run=run, attempt=attempt, workflow_head=pr["head"]["sha"],
                 head=builds["linux-x64"]["head"], candidates=builds,
-                cases=[c for c in cases.local() if mode in c["modes"] and c["automation"] == "auto"])
+                cases=[c for c in selected if c["automation"] == "auto"],
+                manual_not_run=[dict(key=c["key"], targets=[t for t in c["targets"] if t in builds],
+                                     required=c["required"], case=digest(c))
+                                for c in selected if c["automation"] == "manual"])
 
 
 def main():

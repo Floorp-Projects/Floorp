@@ -4,7 +4,6 @@
 import base64
 from contextlib import contextmanager
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
 import os
@@ -16,10 +15,12 @@ import secrets
 import subprocess
 import tarfile
 import tempfile
-import threading
 import time
 
+import backup
+import local_pages
 import pwa
+from settings_ui import ControlUnavailable, Mismatch
 
 
 HERE = Path(__file__).resolve().parent
@@ -151,38 +152,15 @@ def _browser(binary, profile, port, expected, events):
 
 def _navigate(client):
     """Exercise a real link with WebDriver and confirm the independent HTTP receipt."""
-    visited = []
-    nonce = secrets.token_hex(12)
-
-    class Page(BaseHTTPRequestHandler):
-        def do_GET(self):
-            if self.path in ("/" + nonce, "/next-" + nonce):
-                visited.append(self.path)
-            body = (f'<!DOCTYPE html><title>Floorp navigation</title><a href="/next-{nonce}">'
-                    'Open next page</a>').encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, *_):
-            pass
-
-    with ThreadingHTTPServer(("127.0.0.1", 0), Page) as server:
-        worker = threading.Thread(target=server.serve_forever, daemon=True)
-        worker.start()
+    with local_pages.serve() as pages:
         try:
-            base = f"http://127.0.0.1:{server.server_port}"
             client.context("content")
-            client.navigate(base + "/" + nonce)
+            client.navigate(pages.first)
             link = client.command("WebDriver:FindElement", {"using": "css selector", "value": "a"})["value"]
             client.command("WebDriver:ElementClick", {"id": link["element-6066-11e4-a52e-4f735466cecf"]})
             actual = client.command("WebDriver:GetCurrentURL")["value"]
-            return {"loaded": actual == base + "/next-" + nonce and visited == ["/" + nonce, "/next-" + nonce]}
+            return {"loaded": actual == pages.last and pages.visits == [pages.first, pages.last]}
         finally:
-            server.shutdown()
-            worker.join()
             client.context("chrome")
 
 
@@ -246,6 +224,9 @@ def _case(index, case, candidate, binary, previous, output, proof):
     def capture_prompt(layout, width):
         events[-1].update(navigation=layout, viewport_css_px=width, prompt=capture("prompt"))
 
+    def capture_page(layout, width):
+        events[-1].update(navigation=layout, viewport_css_px=width, page=capture("page"))
+
     steps = case["steps"]
     marker = "about:robots#agentic-" + secrets.token_hex(12)
     with tempfile.TemporaryDirectory() as directory:
@@ -266,6 +247,10 @@ def _case(index, case, candidate, binary, previous, output, proof):
             store = profile / "ssb" / "ssb.json"
             store.parent.mkdir()
             store.write_bytes(pwa.STORE)
+        if "recent-backup" in steps:
+            if steps != ["startup", "recent-backup"] or case["fixture"] != "fresh":
+                raise ValueError("Backup settings need a separate profile")
+            prefs.update(backup.PREFS)
         (profile / "user.js").write_text("".join(
             f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()
         ), encoding="utf-8")
@@ -300,6 +285,14 @@ def _case(index, case, candidate, binary, previous, output, proof):
                             values = {"updated": events[0]["boot"]["build_id2"] != identity["build_id2"]}
                         elif step == "pwa-cancel":
                             values = pwa.cancel(client, capture_prompt)
+                        elif step == "recent-backup":
+                            with local_pages.serve() as pages:
+                                record, delay_ms = backup.save(client, pages, capture_page)
+                            data, file_digest = backup.read_manual(profile, record, _session_bytes, session.decode)
+                            history = backup.history(data, pages.first, pages.last)
+                            events[-1].update(backup_sha256=file_digest, history=history, backup_click_ms=delay_ms)
+                            values = dict(first_page_saved=True, followed_link=True, manual_backup=True,
+                                          current_history=history == backup.EXPECTED_HISTORY)
                         else:
                             values = _act(client, step, marker)
                         observed.update(values)
@@ -312,6 +305,13 @@ def _case(index, case, candidate, binary, previous, output, proof):
                     raise Regression("unexpected-observation")
                 if "pwa-cancel" in steps:
                     events.append({"pwa_store_sha256": pwa.check_store(store)})
+                if "recent-backup" in steps:
+                    _, persisted = backup.read_manual(profile, record, _session_bytes, session.decode)
+                    if persisted != file_digest:
+                        raise Regression("backup-changed-on-quit")
+                    events.append({"persisted_backup_sha256": persisted})
+                    if delay_ms > backup.CLICK_WINDOW_MS:
+                        raise ControlUnavailable("missed-immediate-backup-window")
                 if "prefs" in steps[:offset]:
                     data = _session_bytes(profile / "sessionstore.jsonlz4")
                     if not _open_tabs_saved(session.decode(data), marker):
@@ -327,10 +327,10 @@ def _case(index, case, candidate, binary, previous, output, proof):
                             raise Regression("different-session-consumed")
                         events.append({"consumed_sha256": consumed})
             row["status"] = "pass" if observed == case["expect"] else "fail"
-        except (Regression, pwa.Mismatch) as exc:
+        except (Regression, Mismatch) as exc:
             events.append({"failure": str(exc)})
             row["status"] = "fail"
-        except pwa.ControlUnavailable as exc:
+        except ControlUnavailable as exc:
             events.append({"blocked": str(exc)})
         except Exception as exc:
             # A transport, test setup or identity error is not product acceptance.

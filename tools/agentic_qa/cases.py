@@ -16,6 +16,7 @@ OPERATIONS = {
     "windows": ["window_roundtrip"],
     "sidebar": ["sidebar_toggled"],
     "pwa-cancel": ["apps_listed", "app_selected", "removal_cancelled", "apps_reloaded"],
+    "recent-backup": ["first_page_saved", "followed_link", "manual_backup", "current_history"],
     "prefs": ["pref_changed", "tabs_seeded"],
     "restart": ["clean_restart"],
     "update": ["updated"],
@@ -45,7 +46,9 @@ If testing persistence, end with prefs, restart, restore. To check a restored
 vertical layout, include sidebar before prefs and append restored-sidebar.
 Use pwa-cancel only as startup, pwa-cancel in a fresh profile to check
 that cancelling removal preserves two synthetic web apps. It does not
-confirm removal or exercise native registration. Use the fixture
+confirm removal or exercise native registration. Use recent-backup only
+as startup, recent-backup in a fresh profile to verify the current history
+and Back entry in a manual backup with Workspaces disabled. Use the fixture
 "previous-stable" only with startup, prefs, update, restore. Set expect to
 the union of the operation fields, each true. For effects outside this
 vocabulary use automation "manual", plain language steps and a single
@@ -140,6 +143,9 @@ def _check(item: dict, paths: set[str]) -> None:
     if "pwa-cancel" in operations:
         require(fixture == "fresh" and steps == ["startup", "pwa-cancel"],
                 "PWA settings need a separate profile")
+    if "recent-backup" in operations:
+        require(fixture == "fresh" and steps == ["startup", "recent-backup"],
+                "Backup settings need a separate profile")
     if fixture == "previous-stable":
         require(steps == COMMON["common.upgrade"][1], "Use the previous Stable profile sequence")
     else:

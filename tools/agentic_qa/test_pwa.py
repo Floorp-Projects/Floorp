@@ -69,8 +69,8 @@ class WebApps(unittest.TestCase):
             client.script.side_effect = lambda js: (
                 "getClientRects" not in js or ("Open navigation" in js and has_trigger)
             )
-            with self.subTest(trigger=has_trigger), patch("pwa.time.sleep"), \
-                    patch("pwa.time.monotonic", side_effect=range(100)), self.assertRaises(pwa.Mismatch):
+            with self.subTest(trigger=has_trigger), patch("settings_ui.time.sleep"), \
+                    patch("settings_ui.time.monotonic", side_effect=range(100)), self.assertRaises(pwa.Mismatch):
                 pwa.cancel(client, capture)
             client.navigate.assert_called_once_with("about:hub")
             self.assertEqual(client.command.call_count, 2 if has_trigger else 0)
@@ -84,7 +84,7 @@ class WebApps(unittest.TestCase):
             pwa.cancel(client, Mock())
         client.navigate.assert_not_called()
         client.script.return_value = True
-        with patch("pwa.time.monotonic", side_effect=[0, 16]), self.assertRaises(pwa.Mismatch):
+        with patch("settings_ui.time.monotonic", side_effect=[0, 16]), self.assertRaises(pwa.Mismatch):
             pwa.cancel(client, Mock())
         client.command.assert_not_called()
         client.context.assert_called_with("chrome")
@@ -101,7 +101,7 @@ class WebApps(unittest.TestCase):
         client, capture = Mock(), Mock()
         client.script.side_effect = lambda js: "getAnimations" not in js
         client.command.return_value = {"value": {"element-6066-11e4-a52e-4f735466cecf": "button"}}
-        with patch("pwa.time.sleep"), patch("pwa.time.monotonic", side_effect=range(100)), \
+        with patch("settings_ui.time.sleep"), patch("settings_ui.time.monotonic", side_effect=range(100)), \
                 self.assertRaisesRegex(pwa.Mismatch, "wrong-app"):
             pwa.cancel(client, capture)
         self.assertEqual(client.command.call_count, 4)
