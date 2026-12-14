@@ -83,6 +83,7 @@ export async function runNativeQA(
     params?: Record<string, unknown>;
     restartPrevious?: boolean;
     crashAfter?: string;
+    afterCrash?: (profile: string) => Promise<void>;
     runInRestoredWindow?: string;
     copySessionFromFirst?: boolean;
     copySessionFromPrevious?: boolean;
@@ -120,6 +121,9 @@ export async function runNativeQA(
     const plan = cases(nonce);
     for (const [index, test] of plan.entries()) {
       const { boot, params } = test;
+      if (test.afterCrash) {
+        assert(test.crashAfter, "fixture requires a confirmed crash");
+      }
       if (test.crashAfter !== undefined) {
         assert(
           test.crashAfter &&
@@ -286,6 +290,10 @@ export async function runNativeQA(
           scenario.portClosed = killed.portClosed;
           assertEquals(killed.exit.signal, "SIGKILL");
           assert(killed.portClosed);
+          if (test.afterCrash) {
+            assertEquals(await Deno.realPath(profile), profile);
+            await test.afterCrash(profile);
+          }
         } else {
           await launch.client.executeScript(
             "Services.tm.dispatchToMainThread(() => Services.startup.quit(Components.interfaces.nsIAppStartup.eAttemptQuit)); return true;",

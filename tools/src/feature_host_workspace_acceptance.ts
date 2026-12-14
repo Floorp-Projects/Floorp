@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Linux. deno task dev-tool rebuild && deno run -A tools/src/feature_host_workspace_acceptance.ts
+// --interrupted [absent|disabled|corrupt|incompatible|orphan] repeats each
+// case from its own saved session after a forced exit. Use --bundled-test
+// with the local feature-host-test build to exercise mounted scripts.
 import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 
-const exercise = `
+export const workspaceScript = `
   const { TabStateFlusher } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
   const store = "floorp.workspaces.v4.store";
   const config = "floorp.workspaces.v4.config";
@@ -28,7 +31,7 @@ const exercise = `
     const second = first.OpenBrowserWindow();
     await until(() => ready(second) && owns(second), "legacy controller on second window");
   }
-  await until(() => windows().length === 2 && windows().every(w => ready(w) &&
+  await until(() => windows().length === 2 && windows().every(w => ready(w) && (!bundled || bundledReady(w)) &&
     w.document.getElementById("floorp-feature-recovery") && (!service || owns(w))), "two eligible windows");
   const normal = windows();
   check(normal.every(w => !PrivateBrowsingUtils.isWindowPrivate(w)), "normal windows");
@@ -67,6 +70,17 @@ const exercise = `
     prefs.setStringPref(store, params.corrupt);
   }
   const seen = new Set();
+  const idKey = "floorp-core-tab-id";
+  const identities = new Set();
+  const digest = async state => {
+    const value = [state.selected,state.tabs.map(t=>[
+      t.extData?.[nonce], t.extData?.[idKey], t.floorpWorkspaceId,
+      t.entries[(t.index||t.entries.length)-1]?.url, !!t.hidden
+    ])];
+    const bytes = await first.crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(value)));
+    return Array.from(new Uint8Array(bytes)).join("-");
+  };
+  const digestKey = nonce+"-checkpoint";
   for (const [i, win] of normal.entries()) {
     const gb = win.gBrowser;
     const principal = Services.scriptSecurityManager.getSystemPrincipal();
@@ -100,18 +114,43 @@ const exercise = `
       t.getAttribute(membership) && t.getAttribute(membership) === ss.getCustomTabValue(t, nonce + "-membership")),
       "window " + i + " exact URLs and membership");
     check(gb.selectedTab === tabs[0] && !tabs[0].hidden && tabs[1].hidden, "selection and hidden state restored");
+    const coreId = t => ss.getCustomTabValue(t,idKey);
+    if (params.interrupted) {
+      await until(() => tabs.every(t=>coreId(t).startsWith("v1:")), "window identities reconciled");
+      for (const t of tabs) {
+        check(!identities.has(coreId(t)), "Core identity unique across both windows");
+        identities.add(coreId(t));
+      }
+      const live = ss.getWindowState(win).windows[0];
+      check(live.tabs.length===2 && live.tabs.every((t,index)=>t.extData?.[idKey]===coreId(tabs[index])),
+        "session sees current Core identities");
+      const value = await digest(live);
+      if (seed) ss.setCustomWindowValue(win,digestKey,value);
+      else check(value===ss.getCustomWindowValue(win,digestKey), "this window matches its pre-crash checkpoint");
+    }
     const show = command(win);
     if (seed || managed) {
       check(show.disabled && win.workspacesFuncs, "no competing visibility command while healthy");
     } else {
       check(Boolean(win.workspacesFuncs) === live, "controller matches recovery scenario");
       check(!show.disabled, "hidden tab reachable from Core");
+      const other = normal.find(w => w !== win);
+      const before = params.interrupted && await digest(ss.getWindowState(other).windows[0]);
+      const original = params.interrupted && tabs.map(coreId);
       show.doCommand();
       check(!tabs[1].hidden && gb.selectedTab === tabs[0] &&
         tabs[1].getAttribute(membership) === ss.getCustomTabValue(tabs[1], nonce + "-membership"),
         "only visibility changed");
       gb.selectedTab = tabs[1];
       check(gb.selectedTab === tabs[1] && !gb.selectedTab.hidden, "recovered tab selectable");
+      if (params.interrupted) {
+        await until(() => tabs[1].linkedBrowser.currentURI?.spec===url(1), "recovered document loaded");
+        check(gb.tabs.length===2 && tabs.every((t,j)=>gb.tabs[j]===t && coreId(t)===original[j] &&
+          recordedURL(t)===url(j) && t.getAttribute(membership)===ss.getCustomTabValue(t,nonce+"-membership")),
+          "reveal and selection preserve every original tab");
+        check(before===await digest(ss.getWindowState(other).windows[0]),
+          "recovery in one window leaves the other untouched");
+      }
     }
   }
   if (boot === "managed-lost") {
@@ -211,73 +250,147 @@ const exercise = `
   if (params.corrupt) check(prefs.getStringPref(store) === params.corrupt, "unreadable store unchanged");
   if (params.incompatible) check(prefs.getStringPref(config) === params.incompatible, "incompatible config unchanged");
   if (seed) check(JSON.parse(prefs.getStringPref(store)).data.length === 3, "legacy v4 and new workspaces coexist");
+  if (params.interrupted && seed) {
+    const {SessionSaver} = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionSaver.sys.mjs");
+    const {SessionFile} = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionFile.sys.mjs");
+    prefs.savePrefFile(null);
+    for (const w of normal) await TabStateFlusher.flushWindow(w);
+    await SessionSaver.run();
+    const recovery = JSON.parse(await IOUtils.readUTF8(SessionFile.Paths.recovery,{decompress:true}));
+    const expected = new Set(normal.map(w=>ss.getCustomWindowValue(w,digestKey)));
+    check(expected.size===2 && recovery.windows.length===2 && identities.size===4, "two independent checkpoints");
+    for (const w of recovery.windows) {
+      const value = await digest(w);
+      check(!w.isPrivate && w.extData?.[digestKey]===value && expected.delete(value),
+        "exact ordinary checkpoint in recovery file");
+    }
+    return {checks,runtime:Services.appinfo.version,target:params.target,crashCheckpoint:"saved-workspaces"};
+  }
 `;
+
+type WorkspaceStages = ReturnType<Parameters<typeof runNativeQA>[2]>;
+
+export function workspacePlan(
+  nonce: string,
+  args: readonly string[],
+): WorkspaceStages {
+  const corrupt = '{"data":';
+  const orphan = JSON.stringify({
+    defaultID: "00000000-0000-0000-0000-000000000000",
+    data: [],
+    order: [],
+  });
+  const incompatible = '{"manageOnBms":{"unsupported":true}}';
+  const enabled = (load: boolean) =>
+    JSON.stringify({
+      common: load ? ["./workspaces/index.ts"] : [],
+      static: [],
+    });
+  const cases = [
+    "managed-lost",
+    "managed",
+    "managed-corrupt",
+    "managed-stop",
+    "live",
+    "disabled",
+    "corrupt",
+    "incompatible",
+    "orphan",
+    "absent",
+  ];
+  const interrupted = args[0] === "--interrupted";
+  const eligible = interrupted
+    ? ["absent", "disabled", "corrupt", "incompatible", "orphan"]
+    : cases;
+  const requested = interrupted ? args.slice(1) : args;
+  if (requested.some((name) => !eligible.includes(name))) {
+    throw new Error("Unknown workspace acceptance case");
+  }
+  const stages: WorkspaceStages = [
+    "seed",
+    ...(requested.length ? requested : eligible),
+  ]
+    .map((boot) => ({
+      boot,
+      copySessionFromFirst: boot !== "seed",
+      params: {
+        corrupt: ["corrupt", "live", "managed-corrupt"].includes(boot)
+          ? corrupt
+          : null,
+        orphan: boot === "orphan" ? orphan : null,
+        incompatible: boot === "incompatible" ? incompatible : null,
+      },
+      prefs: {
+        "noraneko.features.enabled": enabled(boot !== "absent"),
+        "floorp.workspaces.enabled": boot !== "disabled",
+        "nora.dev.workspace_tab_session": boot.startsWith("managed"),
+        ...(boot === "seed"
+          ? {
+            "floorp.workspaces.v4.store": JSON.stringify({
+              defaultID: nonce,
+              data: [[nonce, { name: "Old v4", userContextId: 0 }]],
+              order: [nonce],
+            }),
+          }
+          : {}),
+        ...(boot === "corrupt"
+          ? { "floorp.workspaces.v4.store": corrupt }
+          : {}),
+        ...(boot === "orphan" ? { "floorp.workspaces.v4.store": orphan } : {}),
+        ...(boot === "incompatible"
+          ? { "floorp.workspaces.v4.config": incompatible }
+          : {}),
+      },
+    }));
+  if (!interrupted) return stages;
+  const [seed, ...rest] = stages;
+  const settings = (stage: WorkspaceStages[number]) =>
+    Object.entries(stage.prefs)
+      .filter(([key]) => !key.startsWith("nora.dev."))
+      .map(([key, value]) =>
+        "user_pref(" + JSON.stringify(key) + ", " + JSON.stringify(value) +
+        ");\n"
+      )
+      .join("");
+  const prefs = {
+    "browser.sessionstore.resume_from_crash": true,
+    "nora.dev.workspace_tab_session": true,
+    "nora.dev.tab_session_identity": true,
+  };
+  return rest.flatMap((stage) => [
+    {
+      boot: seed.boot,
+      prefs,
+      params: { ...seed.params, interrupted: true, target: stage.boot },
+      crashAfter: "saved-workspaces",
+      seedProfile: (profile) =>
+        Deno.writeTextFile(profile + "/prefs.js", settings(seed), {
+          createNew: true,
+          mode: 0o600,
+        }),
+      // Change only the synthetic next-start feature configuration after
+      // confirmed OS exit. Leave session files and the saved prefs intact.
+      afterCrash: (profile) =>
+        Deno.writeTextFile(profile + "/user.js", settings(stage), {
+          create: false,
+          append: true,
+        }),
+    },
+    {
+      boot: stage.boot,
+      prefs,
+      params: { ...stage.params, interrupted: true },
+      restartPrevious: true,
+    },
+  ]);
+}
 
 if (import.meta.main) {
   const { args, assembly } = nativeQAArguments(Deno.args);
-  await runNativeQA("feature-workspaces", exercise, (nonce) => {
-    const corrupt = '{"data":';
-    const orphan = JSON.stringify({
-      defaultID: "00000000-0000-0000-0000-000000000000",
-      data: [],
-      order: [],
-    });
-    const incompatible = '{"manageOnBms":{"unsupported":true}}';
-    const enabled = (load: boolean) =>
-      JSON.stringify({
-        common: load ? ["./workspaces/index.ts"] : [],
-        static: [],
-      });
-    const cases = [
-      "managed-lost",
-      "managed",
-      "managed-corrupt",
-      "managed-stop",
-      "live",
-      "disabled",
-      "corrupt",
-      "incompatible",
-      "orphan",
-      "absent",
-    ];
-    const requested = args.length ? args : cases;
-    if (requested.some((name) => !cases.includes(name))) {
-      throw new Error("Unknown workspace acceptance case");
-    }
-    return ["seed", ...requested]
-      .map((boot) => ({
-        boot,
-        copySessionFromFirst: boot !== "seed",
-        params: {
-          corrupt: ["corrupt", "live", "managed-corrupt"].includes(boot)
-            ? corrupt
-            : null,
-          orphan: boot === "orphan" ? orphan : null,
-          incompatible: boot === "incompatible" ? incompatible : null,
-        },
-        prefs: {
-          "noraneko.features.enabled": enabled(boot !== "absent"),
-          "floorp.workspaces.enabled": boot !== "disabled",
-          "nora.dev.workspace_tab_session": boot.startsWith("managed"),
-          ...(boot === "seed"
-            ? {
-              "floorp.workspaces.v4.store": JSON.stringify({
-                defaultID: nonce,
-                data: [[nonce, { name: "Old v4", userContextId: 0 }]],
-                order: [nonce],
-              }),
-            }
-            : {}),
-          ...(boot === "corrupt"
-            ? { "floorp.workspaces.v4.store": corrupt }
-            : {}),
-          ...(boot === "orphan"
-            ? { "floorp.workspaces.v4.store": orphan }
-            : {}),
-          ...(boot === "incompatible"
-            ? { "floorp.workspaces.v4.config": incompatible }
-            : {}),
-        },
-      }));
-  }, assembly);
+  await runNativeQA(
+    "feature-workspaces",
+    workspaceScript,
+    (nonce) => workspacePlan(nonce, args),
+    assembly,
+  );
 }

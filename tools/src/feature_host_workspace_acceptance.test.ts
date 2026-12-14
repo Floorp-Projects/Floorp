@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MPL-2.0
+
+import { assert, assertEquals, assertThrows } from "@std/assert";
+import {
+  workspacePlan,
+  workspaceScript,
+} from "./feature_host_workspace_acceptance.ts";
+
+Deno.test("default workspace matrix keeps all graceful session copies", () => {
+  const [seed, ...runs] = workspacePlan("nonce", []);
+  assertEquals(seed.boot, "seed");
+  assert(!seed.crashAfter);
+  assertEquals(runs.map((r) => r.boot), [
+    "managed-lost",
+    "managed",
+    "managed-corrupt",
+    "managed-stop",
+    "live",
+    "disabled",
+    "corrupt",
+    "incompatible",
+    "orphan",
+    "absent",
+  ]);
+  for (const r of runs) {
+    assert(r.copySessionFromFirst && !r.restartPrevious && !r.crashAfter);
+  }
+  assert(new Function("return async function(){" + workspaceScript + "}")());
+});
+
+Deno.test("interrupted recovery pairs one fresh managed checkpoint with exactly one restart", async () => {
+  const names = ["absent", "disabled", "corrupt", "incompatible", "orphan"];
+  const plan = workspacePlan("nonce", ["--interrupted"]);
+  assertEquals(plan.length, names.length * 2);
+  for (const [i, name] of names.entries()) {
+    const [before, after] = plan.slice(2 * i, 2 * i + 2);
+    assertEquals([before.boot, after.boot], ["seed", name]);
+    assertEquals(before.crashAfter, "saved-workspaces");
+    assert(!before.restartPrevious && !before.copySessionFromFirst);
+    assert(
+      after.restartPrevious && !after.copySessionFromFirst && !after.crashAfter,
+    );
+    assertEquals(before.prefs, after.prefs);
+    for (
+      const key of [
+        "browser.sessionstore.resume_from_crash",
+        "nora.dev.workspace_tab_session",
+        "nora.dev.tab_session_identity",
+      ]
+    ) {
+      assertEquals(before.prefs[key], true);
+    }
+    const dir = await Deno.makeTempDir();
+    try {
+      assert(before.seedProfile && before.afterCrash);
+      await before.seedProfile(dir);
+      const seed = await Deno.readTextFile(dir + "/prefs.js");
+      const original = "existing fixture\n";
+      await Deno.writeTextFile(dir + "/user.js", original);
+      await before.afterCrash(dir);
+      assertEquals(await Deno.readTextFile(dir + "/prefs.js"), seed);
+      const commands = await Deno.readTextFile(dir + "/user.js");
+      const baseline = workspacePlan("nonce", [name])[1];
+      assertEquals(
+        commands,
+        original +
+          Object.entries(baseline.prefs).filter(([key]) =>
+            !key.startsWith("nora.dev.")
+          )
+            .map(([key, value]) =>
+              "user_pref(" + JSON.stringify(key) + ", " +
+              JSON.stringify(value) +
+              ");\n"
+            ).join(""),
+      );
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  }
+});
+
+Deno.test("only requested crash cases run and unsupported combinations fail closed", () => {
+  const only = workspacePlan("nonce", ["--interrupted", "absent"]);
+  assertEquals(only.map((s) => s.boot), ["seed", "absent"]);
+  for (
+    const input of [["--interrupt"], ["--interrupted", "live"], [
+      "--interrupted",
+      "--interrupted",
+    ], ["--interrupted", "unknown"]]
+  ) {
+    assertThrows(() => workspacePlan("nonce", input));
+  }
+});
