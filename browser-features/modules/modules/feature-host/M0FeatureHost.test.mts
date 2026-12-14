@@ -3092,7 +3092,7 @@ export async function testCommittedWindowPolicyPublication(): Promise<void> {
 }
 
 async function testReservedFallbackBuildProof(
-  origin: "committed" | "startup",
+  origin: "committed" | "startup" | "reenabled",
 ): Promise<void> {
   const first = await createM0FeatureHostForTests(true);
   let reopened: M0TestHostHandle | null = null;
@@ -3102,9 +3102,23 @@ async function testReservedFallbackBuildProof(
     await host.install("proof-install", 0, "v1");
     await host.enable("proof-enable", host.diagnostics.stateRevision);
     await host.update("proof-update", host.diagnostics.stateRevision, "v2");
+    if (origin === "reenabled") {
+      assertEquals(
+        (await host.disable("proof-stop", host.diagnostics.stateRevision))
+          .status,
+        "succeeded",
+        "stop v2 before re-enabling",
+      );
+      assertEquals(
+        (await host.enable("proof-resume", host.diagnostics.stateRevision))
+          .status,
+        "succeeded",
+        "v2 enabled again",
+      );
+    }
     const committed = first.committedPendingPublishRecordForTests();
     await first.shutdownForRestartForTests();
-    if (origin === "committed") {
+    if (origin !== "startup") {
       assert(committed, "captured the v2 commit before publication");
       await seedRecord(root, committed);
     } else {
@@ -3122,7 +3136,7 @@ async function testReservedFallbackBuildProof(
       ...options,
       afterDurableWriteForTests(record) {
         const pending = record.pending as JsonRecord | null;
-        if (!reservations.length && pending?.targetDigest === fallback) {
+        if (pending?.targetDigest === fallback) {
           reservations.push(record);
         }
         return Promise.resolve();
@@ -3143,20 +3157,24 @@ async function testReservedFallbackBuildProof(
       "active",
       "current proof accepted",
     );
+    const uninterrupted = reopened.host.diagnostics;
     await reopened.shutdownForRestartForTests();
 
     // Replay the first real durable reservation, before its attempt mark.
-    // Only the build proof changes, including its copy in pending.before.
     const [record] = reservations;
     assert(record, "captured a fallback reservation");
     const pending = record.pending as JsonRecord;
     const before = pending.before as JsonRecord;
     const proof = record.rollbackHealthBuild as JsonRecord;
     const attempt = record.attempt as JsonRecord;
+    const operation = {
+      committed: "update",
+      startup: "startup_recovery",
+      reenabled: "enable",
+    }[origin];
     assert(
       pending.phase === "OLD_STOPPED" &&
-        pending.op ===
-          (origin === "committed" ? "update" : "startup_recovery") &&
+        pending.op === operation &&
         record.rollbackDigest === fallback &&
         before.rollbackDigest === fallback &&
         proof &&
@@ -3166,6 +3184,100 @@ async function testReservedFallbackBuildProof(
       "reservation is untried and refers to the verified fallback",
     );
     const path = PathUtils.join(root, "state.json");
+    const open = () =>
+      createM0FeatureHostForTests(true, root, true, undefined, options);
+    if (origin === "reenabled") {
+      assertEquals(pending.txId, "proof-resume", "original enable transaction");
+      assertEquals(
+        before.desiredEnabled,
+        true,
+        "fallback follows committed enable",
+      );
+      assertEquals(record.desiredEnabled, true, "new enabled intent durable");
+      assertEquals(
+        uninterrupted.desiredEnabled,
+        true,
+        "uninterrupted fallback stays enabled",
+      );
+      assertEquals(
+        uninterrupted.lastOutcome?.status,
+        "failed_restored",
+        "uninterrupted restoration",
+      );
+
+      // A current stop always wins over the old enabled snapshot.
+      await seedRecord(root, { ...record, desiredEnabled: false });
+      reopened = await open();
+      assertEquals(
+        reopened.host.diagnostics.desiredEnabled,
+        false,
+        "honor current stop",
+      );
+      assertEquals(
+        reopened.host.evaluationCountForTests,
+        0,
+        "no disabled fallback",
+      );
+      await reopened.shutdownForRestartForTests();
+
+      await seedRecord(root, record);
+      reopened = await open();
+      const resumed = reopened.host.diagnostics;
+      assertEquals(
+        resumed.desiredEnabled,
+        true,
+        "interruption cannot undo committed enable",
+      );
+      assertEquals(
+        resumed.selectedDigest,
+        uninterrupted.selectedDigest,
+        "same fallback",
+      );
+      assertEquals(
+        resumed.rollbackDigest,
+        null,
+        "abandoned v2 not retained as LKG",
+      );
+      assertEquals(resumed.lastOutcome?.txId, pending.txId, "same transaction");
+      assertEquals(
+        resumed.lastOutcome?.status,
+        "failed_restored",
+        "same receipt",
+      );
+      assertEquals(
+        reopened.host.evaluationCountForTests,
+        1,
+        "one resumed fallback",
+      );
+      assertEquals(reopened.host.recoveryStatus, "active", "v1 is active");
+      await reopened.shutdownForRestartForTests();
+
+      const spent = reservations.find(({ attempt }) =>
+        (attempt as { attemptedDigests: string[] }).attemptedDigests.includes(
+          fallback,
+        )
+      );
+      assert(spent, "fallback attempt was consumed");
+      await seedRecord(root, spent);
+      reopened = await open();
+      assertEquals(
+        reopened.host.recoveryStatus,
+        "quarantined",
+        "spent fallback remains blocked",
+      );
+      assertEquals(
+        reopened.host.diagnostics.desiredEnabled,
+        true,
+        "no fabricated user stop",
+      );
+      assertEquals(
+        reopened.host.evaluationCountForTests,
+        0,
+        "no second attempt",
+      );
+      await reopened.shutdownForRestartForTests();
+    }
+    // Only the build proof changes, including its copy in pending.before.
     const evaluations = m0PayloadEvaluationsForTests();
     for (const field of ["hostBuildId", "runtimeBuildId"]) {
       const stale = { ...proof, [field]: "previous-build" };
@@ -3177,8 +3289,6 @@ async function testReservedFallbackBuildProof(
           before: { ...before, rollbackHealthBuild: stale },
         },
       });
-      const open = () =>
-        createM0FeatureHostForTests(true, root, true, undefined, options);
       reopened = await open();
       const state = reopened.host.diagnostics;
       assertEquals(
@@ -5142,6 +5252,11 @@ export async function runAllTests(): Promise<void> {
     {
       name: "resuming a committed fallback requires current build proof",
       fn: () => testReservedFallbackBuildProof("committed"),
+    },
+    {
+      name:
+        "UV-08/09/13 fallback after a committed re-enable preserves current intent and attempt limits",
+      fn: () => testReservedFallbackBuildProof("reenabled"),
     },
     {
       name: "resuming a startup fallback requires current build proof",

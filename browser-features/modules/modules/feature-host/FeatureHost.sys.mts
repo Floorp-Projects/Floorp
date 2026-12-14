@@ -2006,8 +2006,12 @@ export class M0FeatureHost {
       );
       return;
     }
+    // After a committed enable, Core can reserve the verified fallback
+    // under the original request. Resume that reservation with the same
+    // attempt budget. An uncommitted enable never authorizes activation.
     if (
-      pending && (pending.op === "install" || pending.op === "enable" ||
+      pending && (pending.op === "install" ||
+        (pending.op === "enable" && !committedRecovery) ||
         !pending.before.desiredEnabled)
     ) {
       await this.#terminal(pending.txId, pending.request, "failed_restored", {
