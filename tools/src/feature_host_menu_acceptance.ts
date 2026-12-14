@@ -263,6 +263,104 @@ const exercise = String.raw`
     await IOUtils.writeJSON(probe,{txId:pending.pending.txId, pid});
     return {checks, children, runtime:Services.appinfo.version};
   }
+  // Exercise the actual adapter, including the Core-only command that
+  // stays available while the crashed policy remains quarantined.
+  async function replaceDocument(hosted) {
+    const label = hosted ? "hosted" : "fallback";
+    const before = JSON.stringify(await read());
+    const evaluations = host.evaluationCountForTests;
+    const primary = host.windowIdForTests(first);
+    const w = first.OpenBrowserWindow();
+    const buttonIn = d => d.querySelectorAll("#appMenu-floorp-hub-button");
+    const show = async phase => {
+      await until(() => ready(w) && registry.hasAdapter(w) &&
+        w.document.getElementById("floorp-feature-recovery") &&
+        (!hosted || host.windowIdsForTests.includes(host.windowIdForTests(w))),
+        label+" "+phase+" chrome and window admission");
+      await w.PanelUI.show();
+      await until(() => w.PanelUI.panel.state === "open" && buttonIn(w.document).length,
+        label+" "+phase+" HUB item");
+      const nodes = buttonIn(w.document);
+      const node = nodes[0];
+      check(nodes.length === 1 && !node.disabled && node.getClientRects().length &&
+        node.previousElementSibling === w.document.getElementById("appMenu-settings-button") &&
+        (hosted ? !node.hasAttribute("data-floorp-feature-host-fallback") :
+          node.getAttribute("data-floorp-feature-host-fallback") === "recovery-unavailable"),
+        label+" "+phase+" one appropriate item");
+      return node;
+    };
+    try {
+      const stale = await show("old");
+      const previous = w.document, oldId = host.windowIdForTests(w);
+      w.PanelUI.hide();
+      await until(() => w.PanelUI.panel.state === "closed", label+" old menu closed");
+      w.location.reload();
+      await until(() => w.document !== previous && ready(w), label+" new browser document");
+      const current = await show("new");
+      const freshId = host.windowIdForTests(w);
+      check(current !== stale && host.windowIdForTests(first) === primary &&
+        (!hosted || (oldId && freshId && oldId !== freshId && !host.windowIdsForTests.includes(oldId))) &&
+        registry.diagnosticsForTests.connections === 2 &&
+        !registry.diagnosticsForTests.pendingAcknowledgements, label+" document ownership replaced locally");
+      const browser = w.gBrowser, selected = browser.selectedTab, baseline = [...browser.tabs];
+      let count = 0;
+      const onOpen = () => count++;
+      browser.tabContainer.addEventListener("TabOpen", onOpen);
+      try {
+        const discarded = Components.utils.isDeadWrapper(stale);
+        if (!discarded) {
+          stale.dispatchEvent(new first.Event("command", {bubbles:true}));
+        }
+        check(!count && browser.selectedTab === selected && browser.tabs.length === baseline.length &&
+          baseline.every((t,i) => t === browser.tabs[i]) && w.PanelUI.panel.state === "open",
+          label+(discarded ? " retired wrapper destroyed" : " retired chrome command inert after dispatch"));
+        current.doCommand();
+        const tab = browser.selectedTab;
+        check(count === 1 && !baseline.includes(tab) && browser.tabs.length === baseline.length+1,
+          label+" new button opens one selected tab");
+        await until(() => tab.linkedBrowser.currentURI.spec.split("#")[0] === "about:hub" &&
+          !tab.linkedBrowser.webProgress.isLoadingDocument && w.PanelUI.panel.state === "closed",
+          label+" new button opens Core HUB");
+        browser.removeTab(tab, {animate:false});
+      } finally {
+        browser.tabContainer.removeEventListener("TabOpen", onOpen);
+      }
+    } finally {
+      if (!w.closed) w.close();
+      first.focus();
+    }
+    await until(() => w.closed && registry.diagnosticsForTests.connections === 1 &&
+      (!hosted || host.windowIdsForTests.length === 1), label+" secondary document detached");
+    check(!registry.diagnosticsForTests.pendingAcknowledgements &&
+      JSON.stringify(await read()) === before && host.evaluationCountForTests === evaluations &&
+      (hosted ? processes().length === 1 && processes()[0] === live.proc &&
+        await live.actor.sendQuery("Health") === v1 : !processes().length),
+      label+" no transaction, evaluation or child replacement");
+    core(label+" primary still usable after reload", hosted);
+  }
+  async function mixedReload(hosted) {
+    const label = hosted ? "hosted" : "fallback";
+    const pb = first.OpenBrowserWindow({private:true});
+    try {
+      await until(() => ready(pb), label+" private peer ready");
+      const baseline = [...pb.gBrowser.tabs], selected = pb.gBrowser.selectedTab;
+      const privateIsolated = () => PrivateBrowsingUtils.isWindowPrivate(pb) &&
+        !menu.usesExperimentalHubPanelMenu(pb) && !registry.hasAdapter(pb) &&
+        !host.windowIdForTests(pb) && !pb.document.getElementById("floorp-feature-recovery") &&
+        registry.diagnosticsForTests.connections === 1;
+      check(privateIsolated(), label+" no normal registration on private peer");
+      await replaceDocument(hosted);
+      check(privateIsolated() && pb.gBrowser.selectedTab === selected &&
+        pb.gBrowser.tabs.length === baseline.length &&
+        baseline.every((tab, i) => tab === pb.gBrowser.tabs[i]),
+        label+" private peer keeps its tabs and remains excluded after normal reload");
+    } finally {
+      if (!pb.closed) pb.close();
+      first.focus();
+    }
+  }
+  await mixedReload(true);
+
   // UV-05. Hold the real update between existing Core callbacks. Neither
   // staging nor the durable decision to publish grants command authority.
   const key = "fh-menu-"+nonce;
@@ -451,6 +549,7 @@ const exercise = String.raw`
   g.removeTab(opened, {animate:false});
   g.selectedTab = original;
   core("after child loss", false);
+  await mixedReload(false);
   check(JSON.stringify(diagnostic()) === JSON.stringify(loss) &&
     JSON.stringify(history()) === JSON.stringify(priorHistory) &&
     JSON.stringify(await read()) === JSON.stringify(lost),
