@@ -27,7 +27,9 @@ export function TemporaryPanelSidebarButton(props: {
   const [faviconURL] = createResource(
     panel,
     async (current) =>
-      current.icon || await getFaviconURLForPanel(current),
+      current.icon || await getFaviconURLForPanel(current, {
+        allowNetworkFallback: false,
+      }),
   );
 
   const handleContextMenu = (event: MouseEvent) => {

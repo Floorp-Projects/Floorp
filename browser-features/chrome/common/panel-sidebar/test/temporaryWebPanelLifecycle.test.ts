@@ -384,6 +384,43 @@ async function testConfiguredIconIsUsed(): Promise<void> {
   }
 }
 
+async function testTemporaryFaviconDoesNotUseNetworkFallback(): Promise<void> {
+  const controller = PanelNavigator.gPanelSidebar;
+  assert(controller, "panel sidebar must be initialized");
+  try {
+    assertEquals(
+      controller.openTemporaryPanelFromUrl(
+        "https://temporary-favicon-privacy.invalid/search?q=secret",
+        "link",
+        0,
+      ),
+      true,
+      "temporary panel should open for favicon fallback verification",
+    );
+    await waitFor(
+      () =>
+        !!document.querySelector<HTMLImageElement>(
+          ".panel-sidebar-panel.temporary img",
+        )?.getAttribute("src"),
+      "temporary favicon image",
+    );
+    const src = document.querySelector<HTMLImageElement>(
+      ".panel-sidebar-panel.temporary img",
+    )?.getAttribute("src") ?? "";
+    assert(
+      !src.includes("google.com/s2/favicons"),
+      "temporary panel favicon must not send the transient URL to Google",
+    );
+    assertEquals(
+      src,
+      "chrome://devtools/skin/images/globe.svg",
+      "temporary panel without a local favicon should use the local fallback",
+    );
+  } finally {
+    controller.destroyTemporaryPanel();
+  }
+}
+
 function startWindowCloseServer(): {
   port: number;
   close: () => void;
@@ -1194,6 +1231,10 @@ export async function runAllTests(): Promise<void> {
       {
         name: "configured icon is used",
         fn: testConfiguredIconIsUsed,
+      },
+      {
+        name: "temporary favicon does not use the network fallback",
+        fn: testTemporaryFaviconDoesNotUseNetworkFallback,
       },
       {
         name: "window.close destroys temporary panel",
