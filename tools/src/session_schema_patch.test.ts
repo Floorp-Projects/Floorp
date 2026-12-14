@@ -99,7 +99,19 @@ Deno.test("closed tab IDs are available while window restoration is pending", as
     { closedId: 2, sourceWindowId: "window1" },
     { closedId: 11, sourceWindowId: 5 },
   ]);
+  const snapshot = {
+    entries: [{ url: "about:robots" }],
+    selected: 1,
+    index: 1,
+  };
+  const win = { selected: 2, _closedTabs: [{ state: snapshot }] };
+  queue.enqueue({ id: "window2" }, { windows: [win] }, "pending3");
+  assertEquals(win.selected, 2);
+  assertEquals<unknown>(snapshot, {
+    entries: [{ url: "about:robots" }],
+    index: 1,
+  });
   const pending = {};
   queue.enqueue({}, { windows: [{ _closedTabs: [pending] }] }, "pending2");
-  assertEquals(pending, { closedId: 12, sourceWindowId: "pending2" });
+  assertEquals(pending, { closedId: 13, sourceWindowId: "pending2" });
 });
