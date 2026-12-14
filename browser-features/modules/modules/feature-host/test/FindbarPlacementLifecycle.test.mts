@@ -781,6 +781,106 @@ async function testRecoveryEvidence(): Promise<void> {
         attemptedDigests: [FINDBAR_PLACEMENT_DEFINITION.fixtures.v2.digest],
       },
     }, "attempt for another version cannot account for this candidate");
+    const prepared = writes[0];
+    const pending = prepared.pending as Record<string, unknown>;
+    const before = pending.before as Record<string, unknown>;
+    const withBefore = (fields: Record<string, unknown>) => ({
+      ...prepared,
+      pending: { ...pending, before: { ...before, ...fields } },
+    });
+    assertEquals(pending.phase, "PREPARED", "stop saved before shutdown");
+    assertEquals(before.desiredEnabled, true, "previously enabled");
+    await reject(
+      withBefore({
+        selectedVersion: prepared.rollbackVersion,
+        selectedDigest: prepared.rollbackDigest,
+        rollbackVersion: prepared.selectedVersion,
+        rollbackDigest: prepared.selectedDigest,
+      }),
+      "a stop cannot swap the selection and rollback package",
+    );
+    await reject(withBefore({ desiredEnabled: false }), "already disabled");
+    await reject({
+      ...prepared,
+      pending: {
+        ...pending,
+        targetVersion: prepared.rollbackVersion,
+        targetDigest: prepared.rollbackDigest,
+      },
+    }, "a stop cannot target the rollback package");
+    const stopAttempt = {
+      ...attempt,
+      request: pending.request,
+      originTxId: pending.txId,
+      targetDigest: pending.targetDigest,
+      attemptedDigests: [pending.targetDigest],
+      rejectedDigests: [],
+    };
+    for (const phase of ["PREPARED", "OLD_STOPPED", "CANDIDATE_READY"]) {
+      await reject({
+        ...prepared,
+        pending: { ...pending, phase },
+        attempt: stopAttempt,
+      }, "a stop never reserves an activation at " + phase);
+    }
+    const proof = before.selectedHealthBuild as Record<string, string>;
+    const otherBuild = { ...proof, runtimeBuildId: "older-runtime" };
+    await reject(
+      withBefore({ selectedHealthBuild: otherBuild }),
+      "wrong selected build",
+    );
+    await reject(
+      withBefore({ rollbackHealthBuild: otherBuild }),
+      "wrong rollback build",
+    );
+    const unverified = {
+      selectedHealth: "unverified",
+      selectedHealthBuild: null,
+    };
+    await reject(withBefore(unverified), "missing previous health");
+    await reject(
+      { ...prepared, ...unverified },
+      "same revision cannot downgrade health",
+    );
+    // Older hosts could persist the loss of health after a build change
+    // and stop again before completing the pending disable.
+    const old = {
+      ...withBefore({ selectedHealthBuild: otherBuild }),
+      selectedHealthBuild: otherBuild,
+    };
+    const interrupted = {
+      ...old,
+      ...unverified,
+      stateRevision: Number(prepared.stateRevision) + 1,
+    };
+    for (const state of [old, interrupted, { ...interrupted, pending }]) {
+      await IOUtils.writeJSON(journal, state);
+      reopened = await open();
+      const result = reopened.host.diagnostics;
+      assertEquals(
+        result.selectedVersion,
+        "v2",
+        "preserve the stopped package",
+      );
+      assertEquals(result.rollbackVersion, "v1", "preserve fallback");
+      assertEquals(
+        result.selectedHealth,
+        "unverified",
+        "never promote old health",
+      );
+      assertEquals(result.selectedHealthBuild, null, "no obsolete proof");
+      assertEquals(result.desiredEnabled, false, "stay disabled");
+      assertEquals(result.pending, null, "complete the stop");
+      assertEquals(result.lastOutcome?.txId, "disable", "same transaction");
+      assertEquals(result.lastOutcome?.status, "succeeded", "stop persisted");
+      assertEquals(m0PayloadEvaluationsForTests(), evaluations, "no retry");
+      assertEquals(values.length, publications, "no placement");
+      const report = await reopened.shutdownForRestartForTests();
+      assert(
+        !report.timedOut && !report.errors.length,
+        "stopped after build change",
+      );
+    }
     for (const record of writes) {
       const phase = record.pending ? "prepared" : "completed";
       assertEquals(

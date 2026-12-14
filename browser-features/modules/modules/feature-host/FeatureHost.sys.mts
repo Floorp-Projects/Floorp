@@ -597,6 +597,14 @@ function isHealthBuild(
     build.runtimeBuildId.length > 0 && build.runtimeBuildId.length <= 128;
 }
 
+function sameHealthBuild(
+  a: M0Record["selectedHealthBuild"],
+  b: M0Record["selectedHealthBuild"],
+): boolean {
+  return a === b || (a !== null && b !== null &&
+    a.hostBuildId === b.hostBuildId && a.runtimeBuildId === b.runtimeBuildId);
+}
+
 function isSnapshot(
   value: unknown,
   catalog: M0IdentityCatalog,
@@ -843,6 +851,38 @@ function validateRecord(
     (record.lastOutcome?.status === "failed_quarantined" &&
       record.blockedReason === null)
   ) throw new Error("invalid M0 state record");
+  const pending = record.pending;
+  if (pending?.op === "disable") {
+    // A disable persists the existing selection and its fallback unchanged.
+    // Unlike an activation, it never reserves an attempt or advances phases.
+    const { before, request } = pending;
+    // Older hosts could stop after downgrading the root health on a new
+    // build, one revision after PREPARED. Only the root proof is retained.
+    const interruptedDowngrade = request.expectedRevision !== null &&
+      record.stateRevision === request.expectedRevision + 2 &&
+      before.selectedHealth === "verified" &&
+      record.selectedHealth === "unverified";
+    if (
+      !before.desiredEnabled || pending.phase !== "PREPARED" ||
+      record.attempt !== null ||
+      pending.targetVersion !== record.selectedVersion ||
+      pending.targetDigest !== record.selectedDigest ||
+      before.selectedVersion !== record.selectedVersion ||
+      before.selectedDigest !== record.selectedDigest ||
+      before.rollbackVersion !== record.rollbackVersion ||
+      before.rollbackDigest !== record.rollbackDigest ||
+      !sameHealthBuild(
+        before.rollbackHealthBuild,
+        record.rollbackHealthBuild,
+      ) ||
+      (!interruptedDowngrade &&
+        (before.selectedHealth !== record.selectedHealth ||
+          !sameHealthBuild(
+            before.selectedHealthBuild,
+            record.selectedHealthBuild,
+          )))
+    ) throw new Error("invalid M0 state record");
+  }
   // Replay must resolve to one transaction, independent of lookup order.
   // Recovery can retain committed_pending_publish alongside the same
   // pending request. The attempt and both requests were matched above.
@@ -1796,10 +1836,17 @@ export class M0FeatureHost {
             host.#record.selectedHealth === "verified" &&
             !host.#selectedEligible(host.#record)
           ) {
-            await host.#write({
-              ...host.#record,
+            const pending = host.#record.pending;
+            const unverified = {
               selectedHealth: "unverified",
               selectedHealthBuild: null,
+            } as const;
+            await host.#write({
+              ...host.#record,
+              ...unverified,
+              pending: pending?.op === "disable"
+                ? { ...pending, before: { ...pending.before, ...unverified } }
+                : pending,
             });
           }
         } else if (definition.initialState) {
@@ -1933,7 +1980,11 @@ export class M0FeatureHost {
     if (!record.desiredEnabled) {
       if (!record.pending) return;
       const pending = record.pending;
-      const disabledBefore = withSnapshot(record, pending.before);
+      // The stop did not replace the selection. An older snapshot may
+      // still carry a proof invalidated on a previous host or runtime.
+      const disabledBefore = pending.op === "disable"
+        ? record
+        : withSnapshot(record, pending.before);
       const status = pending.op === "disable" ? "succeeded" : "failed_restored";
       await this.#terminal(pending.txId, pending.request, status, {
         ...disabledBefore,
