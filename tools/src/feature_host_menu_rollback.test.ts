@@ -72,8 +72,12 @@ async function setup(mode = "test", runtime = mode) {
   );
   const first = browser(), second = browser(), pb = browser(true);
   const windows = [first, second, pb];
+  const prefs = new Map<string, boolean>();
+  const writes: [string, boolean][] = [];
   const state = {
     runtime,
+    saveError: false,
+    saves: 0,
     clock: () => performance.now(),
     revision: 37,
     generation: 2,
@@ -102,7 +106,17 @@ async function setup(mode = "test", runtime = mode) {
       value: {
         appinfo: {},
         prefs: {
-          getBoolPref: () => false,
+          prefIsLocked: () => false,
+          prefHasUserValue: (name: string) => prefs.has(name),
+          getBoolPref: (name: string) => prefs.get(name) ?? false,
+          setBoolPref(name: string, value: boolean) {
+            writes.push([name, value]);
+            prefs.set(name, value);
+          },
+          savePrefFile() {
+            state.saves++;
+            if (state.saveError) throw new Error("private-save-detail");
+          },
           getStringPref: (name: string) =>
             name === "nora.startup.mode" ? state.runtime : "",
         },
@@ -234,6 +248,8 @@ async function setup(mode = "test", runtime = mode) {
       first,
       second,
       pb,
+      prefs,
+      writes,
       recovery,
       calls,
       changes,
@@ -250,6 +266,121 @@ async function setup(mode = "test", runtime = mode) {
 }
 
 const row = "rollback-" + findbar;
+
+const skipFindbar = "skip-" + findbar;
+const findbarPref = "nora.dev.findbar_placement_feature";
+const backPref = "nora.dev.back_button_visibility_feature";
+
+Deno.test("only an opted-in failed trial gets a separate startup control in a normal window", async () => {
+  for (const mode of ["dev", "test"]) {
+    using env = await setup(mode);
+    const { first, pb, prefs, state, writes } = env;
+    assertEquals(pb.tools.children.length, 0);
+    state.status = "failed";
+    first.render();
+    assert(!first.get(skipFindbar));
+    prefs.set(findbarPref, true);
+    for (const status of ["failed", "quarantined", "stopped"]) {
+      state.status = status;
+      first.render();
+      assert(first.get(findbar)?.hasAttribute("disabled"));
+      assert(!first.get("skip-" + policies[1]));
+      assertEquals(
+        first.enabled(skipFindbar).attrs.get("label"),
+        findbar + " — " +
+          (mode === "dev"
+            ? "次回からこの試験を起動しない"
+            : "Skip this trial on future startups"),
+      );
+    }
+    for (
+      const status of ["active", "starting", "disabled", "manual", "stopping"]
+    ) {
+      state.status = status;
+      first.render();
+      assert(!first.get(skipFindbar), status);
+    }
+    state.status = "failed";
+    state.runtime = "production";
+    first.render();
+    first.enabled("startup");
+    assert(!first.get(skipFindbar));
+    assertEquals(writes, []);
+  }
+});
+
+Deno.test("skipping a broken trial retires stale menu items without stopping its peers", async () => {
+  using env = await setup();
+  const { first, second, prefs, state, writes, alerts, stopped, recovery } =
+    env;
+  state.status = "quarantined";
+  prefs.set(findbarPref, true);
+  prefs.set(backPref, true);
+  first.render();
+  const old = first.enabled(skipFindbar);
+  first.render();
+  old.command();
+  second.render();
+  const peer = second.enabled(skipFindbar);
+  const item = first.enabled(skipFindbar);
+  first.isPrivate = true;
+  item.command();
+  first.isPrivate = false;
+  first.closed = true;
+  item.command();
+  first.closed = false;
+  assertEquals(writes, []);
+  item.command();
+  item.command();
+  peer.command();
+  assert(item.hasAttribute("disabled"));
+  assertEquals(writes, [[findbarPref, false]]);
+  assertEquals(state.saves, 1);
+  assertEquals([stopped, alerts], [[], []]);
+  assertEquals(recovery.blockedOnStartup, false);
+  for (const win of [first, second]) {
+    win.render();
+    assert(!win.get(skipFindbar));
+    win.enabled("skip-" + policies[1]);
+    win.enabled("startup");
+    win.enabled("diagnostics");
+  }
+});
+
+Deno.test("failed startup preference save keeps other controls and allows a fresh retry", async () => {
+  for (const mode of ["dev", "test"]) {
+    using env = await setup(mode);
+    const { first, prefs, state, alerts } = env;
+    state.status = "failed";
+    state.saveError = true;
+    prefs.set(findbarPref, true);
+    prefs.set(backPref, true);
+    first.render();
+    const action = first.enabled(skipFindbar);
+    action.command();
+    action.command();
+    assertEquals(state.saves, 1);
+    assertEquals(prefs.get(findbarPref), true);
+    assertEquals(alerts.length, 1);
+    assert(!alerts[0].includes("private-save-detail"));
+    assert(
+      alerts[0].includes(
+        mode === "dev"
+          ? "この試験の起動設定を確認できませんでした"
+          : "could not confirm the startup setting for this trial",
+      ),
+    );
+    first.enabled("startup");
+    first.enabled("diagnostics");
+    first.enabled("skip-" + policies[1]);
+    state.saveError = false;
+    first.render();
+    first.enabled(skipFindbar).command();
+    assertEquals(prefs.get(findbarPref), false);
+    assertEquals(prefs.get(backPref), true);
+    assertEquals(state.saves, 2);
+  }
+});
 
 for (const operation of ["update", "enable"] as const) {
   const updating = operation === "update";

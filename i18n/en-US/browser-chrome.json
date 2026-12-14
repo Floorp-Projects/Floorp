@@ -69,6 +69,8 @@
     "showSplit": "Show one hidden workspace split view",
     "suspendVisibility": "Stop feature control of tab visibility in this window",
     "skip": "Skip all hosted features on startup",
+    "skipTrial": "Skip this trial on future startups",
+    "skipTrialError": "Floorp could not confirm the startup setting for this trial. Reopen the recovery menu to check the current status.",
     "active": "Active · Disable",
     "manual": "Manual host",
     "disabled": "Disabled",

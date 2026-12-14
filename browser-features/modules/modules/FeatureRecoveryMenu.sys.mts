@@ -701,6 +701,34 @@ function attach(win: RecoveryWindow) {
         item.setAttribute("disabled", "true");
       }
       popup.appendChild(item);
+      if (
+        status === "failed" || status === "quarantined" || status === "stopped"
+      ) {
+        const skip = featureRecovery.skipStartupAction(id);
+        if (!current(item)) return;
+        if (!skip) continue;
+        const command = doc.createXULElement("menuitem");
+        command.id = MENU_ID + "-skip-" + id;
+        command.setAttribute("label", id + " — " + strings.skipTrial);
+        command.addEventListener("command", () => {
+          if (!current(command) || command.hasAttribute("disabled")) return;
+          command.setAttribute("disabled", "true");
+          // This changes only future startup. Keep any live comparison.
+          try {
+            skip();
+          } catch {
+            if (current(command)) {
+              Services.prompt.alert(
+                win as unknown as mozIDOMWindowProxy,
+                strings.title,
+                strings.skipTrialError,
+              );
+            }
+          }
+        });
+        popup.appendChild(command);
+        continue;
+      }
       for (const op of ["enable", "update", "rollback"] as const) {
         if (status !== (op === "enable" ? "disabled" : "active")) continue;
         const action = featureRecovery[`${op}Action`](win, id);
