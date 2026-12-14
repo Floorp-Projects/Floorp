@@ -45,7 +45,21 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
 +      ) {
          return false;
        }
-@@ -7865,5 +7872,85 @@ export class Tabbrowser {
+@@ -6835,5 +6842,12 @@ export class Tabbrowser {
+         // inside a group that is being closed we want to avoid creating the
+         // new tab inside that group.
+-        tabIndex: 0,
++        // Keep a partially revealed split in place. In this case the
++        // ordinary replacement can take the closing tab's own position.
++        tabIndex:
++          !aTab.group &&
++          !aTab.splitview &&
++          this.tabs.some(tab => tab.floorpPendingSplitReveal)
++            ? aTab.index
++            : 0,
+       });
+     } else {
+@@ -7865,5 +7879,85 @@ export class Tabbrowser {
 -  showTab(aTab) {
 +  // Older Runtimes ignore extra arguments to showTab and hideTab.
 +  get floorpSingleTabVisibility() {
@@ -132,7 +146,7 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
        return;
      }
      aTab.removeAttribute("hidden");
-@@ -7877,4 +7964,8 @@ export class Tabbrowser {
+@@ -7877,4 +7971,8 @@ export class Tabbrowser {
      let event = this.document.createEvent("Events");
      event.initEvent("TabShow", true, false);
      aTab.dispatchEvent(event);
@@ -141,14 +155,14 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
 +      return;
 +    }
      lazy.SessionStore.deleteCustomTabValue(aTab, "hiddenBy");
-@@ -7889,5 +7980,5 @@ export class Tabbrowser {
+@@ -7889,5 +7987,5 @@ export class Tabbrowser {
          }
        }
 -      aTab.splitview.toggleAttribute("hidden", false);
 +      this.#showSplitWrapper(aTab.splitview);
      }
    }
-@@ -7895,6 +7986,10 @@ export class Tabbrowser {
+@@ -7895,6 +7993,10 @@ export class Tabbrowser {
 -  hideTab(aTab, aSource) {
 +  hideTab(aTab, aSource, aOptions = undefined) {
 +    const singleTab = aOptions?.floorpSingleTab === true;
@@ -160,7 +174,7 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
        aTab.pinned ||
        aTab.selected ||
        aTab.closing ||
-@@ -7919,6 +8014,10 @@ export class Tabbrowser {
+@@ -7919,6 +8021,10 @@ export class Tabbrowser {
      let event = this.document.createEvent("Events");
      event.initEvent("TabHide", true, false);
      aTab.dispatchEvent(event);
