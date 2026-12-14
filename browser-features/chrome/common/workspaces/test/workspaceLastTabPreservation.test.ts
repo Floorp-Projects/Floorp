@@ -64,7 +64,14 @@ async function withContainer(
 
 const trial = "nora.dev.workspace_tab_session";
 const owner = "replacement-owner@example.invalid";
-const interruptions = ["claim", "hide", "select-claim", "restore"] as const;
+const interruptions = [
+  "claim",
+  "hide",
+  "select-claim",
+  "restore",
+  "navigate-native",
+  "navigate-selected",
+] as const;
 
 async function protectCorrection(
   managed: boolean,
@@ -109,7 +116,22 @@ async function protectCorrection(
           native.push(tab);
         } else if (native.length) {
           corrected.push(tab);
-          if (action === "restore") {
+          if (action === "navigate-native" || action === "navigate-selected") {
+            const navigate = (target: XULElement) => {
+              gb.getBrowserForTab(target).loadURI(
+                Services.io.newURI("about:robots#keep"),
+                {
+                  triggeringPrincipal: Services.scriptSecurityManager
+                    .getSystemPrincipal(),
+                },
+              );
+              interrupted = true;
+            };
+            if (action === "navigate-native") navigate(native[0]);
+            else {tab.addEventListener("TabSelect", () => navigate(tab), {
+                once: true,
+              });}
+          } else if (action === "restore") {
             win.dispatchEvent(new Event("SSWindowStateBusy"));
             win.dispatchEvent(new Event("SSWindowStateReady"));
             interrupted = true;
@@ -157,6 +179,25 @@ async function protectCorrection(
           globalThis.SessionStore.getCustomTabValue(tab, "hiddenBy"),
           owner,
           "independent visibility owner preserved",
+        );
+      } else if (
+        action === "navigate-native" || action === "navigate-selected"
+      ) {
+        const target = action === "navigate-native" ? native[0] : tab;
+        assert(
+          gb.tabs.includes(target),
+          "the new navigation still has its tab",
+        );
+        await waitFor(
+          () =>
+            gb.getBrowserForTab(target).currentURI?.spec ===
+              "about:robots#keep",
+          "the requested page loaded in the same tab",
+        );
+        assertEquals(
+          tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID),
+          current,
+          "correction keeps its membership",
         );
       } else if (action !== "restore") {
         assertEquals(

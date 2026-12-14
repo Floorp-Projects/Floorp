@@ -761,13 +761,19 @@ export class WorkspacesTabManager {
     const epoch = this.session?.restoreEpoch;
     const browser = globalThis.gBrowser;
     const opener = browser.selectedTab;
+    // Opening the correction may synchronously navigate the native tab.
+    // Its URL and userTypedValue need not reflect that request yet.
+    const nativeLoad = replacement && browser.floorpTabLoadToken?.(replacement);
+    const nativeCurrent = () =>
+      !replacement || (nativeLoad !== null &&
+        browser.floorpTabLoadToken?.(replacement) === nativeLoad);
     const container = () =>
       this.dataManagerCtx.getRawWorkspace(workspaceId)?.userContextId ?? 0;
     const expected = container();
     const current = () =>
       this.dataManagerCtx.getSelectedWorkspaceID() === workspaceId &&
       container() === expected && this.canRefresh(epoch);
-    if (!current()) return null;
+    if (!current() || !nativeCurrent()) return null;
     // Only the TabOpen listener may assign the original membership. Opening
     // in the background prevents Gecko selecting an independently claimed
     // tab on the way back from TabOpen.
@@ -775,10 +781,17 @@ export class WorkspacesTabManager {
       replacement && this.tabHasOriginUserContextId(replacement, expected)
         ? replacement
         : this.openWorkspaceTab(workspaceId, undefined, opener).tab;
+    const initialLoad = browser.floorpTabLoadToken?.(workspaceTab);
+    const sameLoad = () =>
+      initialLoad !== null &&
+      browser.floorpTabLoadToken?.(workspaceTab) === initialLoad;
     const usable = () =>
       this.unclaimedReplacement(workspaceTab, workspaceId) &&
-      this.tabHasOriginUserContextId(workspaceTab, expected) && current();
-    if (!usable() || browser.selectedTab !== opener) return null;
+      this.tabHasOriginUserContextId(workspaceTab, expected) && current() &&
+      sameLoad();
+    if (!usable() || !nativeCurrent() || browser.selectedTab !== opener) {
+      return null;
+    }
     if (select) {
       if (
         !this.selectForEmptyWorkspace(
@@ -800,10 +813,16 @@ export class WorkspacesTabManager {
       this.unclaimedReplacement(replacement, workspaceId);
     const valid = () =>
       usable() && (!select || browser.selectedTab === workspaceTab);
-    if (!valid()) return null;
-    if (!discard) {
-      return workspaceTab;
-    }
+    if (!valid() || !nativeCurrent()) return null;
+    // The final read of the corrected tab may itself have allowed an
+    // independent owner to pin, hide or reassign the native one.
+    const stillDisposable = discard &&
+      this.unclaimedReplacement(replacement, workspaceId);
+    if (
+      !this.canRefresh(epoch) || !sameLoad() || !nativeCurrent() ||
+      (select && browser.selectedTab !== workspaceTab)
+    ) return null;
+    if (!stillDisposable) return workspaceTab;
 
     const wasSuppressingTabClose = this.suppressTabCloseHandling;
     this.suppressTabCloseHandling = true;

@@ -1242,8 +1242,16 @@ for (const select of [true, false]) {
       "pinned",
       "container",
       "native-claimed",
+      "native-load",
+      "late-native-pin",
       ...(select
-        ? ["identity", "selection", "select-restore", "select-claim"]
+        ? [
+          "identity",
+          "selection",
+          "select-restore",
+          "select-claim",
+          "select-load",
+        ]
         : []),
     ]
   ) {
@@ -1252,6 +1260,25 @@ for (const select of [true, false]) {
       () => {
         const { tabManager, browser, tabs, fixed, api } = moveFixture();
         const [native, correction] = tabs;
+        const tokens = new Map([[native, {}], [correction, {}]]);
+        Object.assign(browser, {
+          floorpTabLoadToken: (tab: typeof native) => tokens.get(tab),
+        });
+        if (interruption === "late-native-pin") {
+          const unclaimed = tabManager.unclaimedReplacement.bind(tabManager);
+          let readNative = false;
+          tabManager.unclaimedReplacement = (
+            tab: typeof native,
+            workspace: string,
+          ) => {
+            const result = unclaimed(tab, workspace);
+            if (tab === native) readNative = true;
+            if (tab === correction && readNative) {
+              native.setAttribute("pinned", "true");
+            }
+            return result;
+          };
+        }
         const session = tabManager.session;
         session.restoreEpoch = 4;
         native.linkedBrowser.browsingContext.originAttributes.userContextId = 2;
@@ -1285,6 +1312,9 @@ for (const select of [true, false]) {
             case "native-claimed":
               native.setAttribute(membership, other);
               break;
+            case "native-load":
+              tokens.set(native, {});
+              break;
           }
           return { tab: correction, userContextId: 0 };
         };
@@ -1292,6 +1322,7 @@ for (const select of [true, false]) {
         session.captureMove = () => () => {
           if (interruption === "identity") throw new Error("STALE");
           if (interruption === "selection") browser.selectedTab = native;
+          if (interruption === "select-load") tokens.set(correction, {});
           if (interruption === "select-claim") {
             correction.setAttribute(membership, other);
           }
@@ -1307,7 +1338,14 @@ for (const select of [true, false]) {
         );
         assertEquals(writes, 0, "an earlier TabOpen is never retried");
         const success = interruption === "none" ||
-          interruption === "native-claimed";
+          interruption === "native-claimed" ||
+          interruption === "late-native-pin";
+        if (interruption === "late-native-pin") {
+          assert(
+            native.hasAttribute("pinned"),
+            "the native tab was pinned during revalidation",
+          );
+        }
         assert(result === (success ? correction : null), "correction verified");
         assertEquals(tabs.includes(native), interruption !== "none");
         assert(tabs.includes(correction));
