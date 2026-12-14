@@ -290,17 +290,23 @@ export async function openTabSession(
       ref = admission.uuid();
       refs.set(tab, ref);
     }
+    // Identity lookup can install a foreign hiddenBy claim. Both that
+    // lookup and the SessionStore ownership read can change workspace
+    // membership without a tab event. Sample native state after them.
+    const persistentId = admission.lookup?.(tab) ?? null;
+    if (retired || signal.aborted) throw new Error("RETIRED");
+    const mutable = canChange(tab);
     const membership = tab.getAttribute("floorpWorkspaceId");
     return {
       ref,
       selected: browser.selectedTab === tab,
       hidden: !!tab.hidden,
-      mutable: canChange(tab),
+      mutable,
       membership: membership && membership.length <= 38 &&
           WORKSPACE_ID.test(membership.replace(/^\{(.+)\}$/, "$1"))
         ? membership
         : null,
-      persistentId: admission.lookup?.(tab) ?? null,
+      persistentId,
     };
   }
   let snapshot: ReturnType<typeof describe>[] = [];
@@ -467,7 +473,10 @@ export async function openTabSession(
         // session or dispatch native events. A post-write check is too late:
         // cleanup may already have run before this tab joins the lease.
         ensureCurrent();
-        if (revision !== expectedRevision) throw new Error("STALE");
+        if (
+          revision !== expectedRevision ||
+          tab.getAttribute("floorpWorkspaceId") !== row.membership
+        ) throw new Error("STALE");
         if (row.hidden !== conceal) {
           expected = { tab, type: conceal ? "TabHide" : "TabShow" };
           expectedRevision++;
@@ -477,11 +486,11 @@ export async function openTabSession(
           // Workspaces hide request for its current, known membership.
           if (!row.membership) throw new Error("DENIED");
           owned.set(tab, row.membership);
-          if (!tab.hidden) {
+          if (!row.hidden) {
             browser.hideTab(tab, undefined, { floorpSingleTab: true });
             if (!tab.hidden) owned.delete(tab);
           }
-        } else if (tab.hidden) {
+        } else if (row.hidden) {
           browser.showTab(tab, { floorpSingleTab: true });
           owned.delete(tab);
         }

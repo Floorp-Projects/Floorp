@@ -427,6 +427,54 @@ const until = async (predicate, label) => {
           next.abort();
           target.removeEventListener("TabHide",onHide);
         }
+        // UV-03/05/16. Attribute and SessionStore changes need not emit a
+        // tab event. Keep the epoch live until the final target lookup.
+        for (const change of ["membership before hide","membership before show","foreign hide"]) {
+          const hide = change==="membership before hide";
+          const foreign = change==="foreign hide";
+          const membership = foreign ? nonce : uuid();
+          const owner = new a.AbortController();
+          const selected = a.gBrowser.selectedTab;
+          let armed = false, reads = 0, writes = 0;
+          const count = ()=>{ writes++; };
+          if (!hide) a.gBrowser.hideTab(target);
+          target.addEventListener("TabHide",count);
+          target.addEventListener("TabShow",count);
+          try {
+            const session = await enter(a,"qa-visibility-a",owner,3,tab=>{
+              const id = lookup(tab);
+              if (armed && tab===target && ++reads===2) {
+                if (foreign) ss.setCustomTabValue(target,"hiddenBy",nonce);
+                else target.setAttribute("floorpWorkspaceId",membership);
+              }
+              return id;
+            });
+            const view = session.observe();
+            const row = view.tabs[tabs(a).indexOf(target)];
+            check(session.current && row.mutable && row.hidden===!hide && row.membership===nonce &&
+              !row.selected && row.persistentId===lookup(target),change+" starts on the original tab");
+            let reason;
+            armed = true;
+            try { session.apply(view.cursor,hide?[row.ref]:[],hide?[]:[row.ref]); }
+            catch(e) { reason=e.message; }
+            check(reason==="STALE" && writes===0 && reads===2 && !session.current &&
+              target.hidden===!hide && target.getAttribute("floorpWorkspaceId")===membership &&
+              ss.getCustomTabValue(target,"hiddenBy")===(foreign?nonce:""),
+              change+" rejects the old action before any visibility event, reason="+reason+" writes="+writes);
+            check(a.gBrowser.selectedTab===selected && state()===initial && other.current &&
+              other.changes(otherView.cursor).length===0,change+" retains selection, histories and peer cursor");
+          } finally {
+            owner.abort();
+            target.removeEventListener("TabHide",count);
+            target.removeEventListener("TabShow",count);
+            if (foreign && ss.getCustomTabValue(target,"hiddenBy")===nonce) {
+              ss.deleteCustomTabValue(target,"hiddenBy");
+            }
+            target.setAttribute("floorpWorkspaceId",nonce);
+            if (target.hidden && !ss.getCustomTabValue(target,"hiddenBy")) a.gBrowser.showTab(target);
+          }
+          check(unchanged(),change+" restores the fixture for the next epoch");
+        }
       }
 
       function conflictNotice(expected, label) {

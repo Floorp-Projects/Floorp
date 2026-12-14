@@ -70,6 +70,7 @@ function fixture() {
     generation = 1,
     deadline = 10000,
     initialVisibilityCandidates?: readonly string[],
+    lookup?: (tab: typeof tabs[number]) => string | null,
   ) =>
     openTabSession(win, {
       featureId: "workspaces",
@@ -82,6 +83,7 @@ function fixture() {
       signal: controller.signal,
       deadline,
       initialVisibilityCandidates,
+      lookup,
     });
   return {
     win,
@@ -469,6 +471,53 @@ Deno.test("a change during the final ownership read prevents a stale action befo
   assertEquals(writes, 0);
   assert(!t.tabs[1].hidden && !s.current);
 });
+
+for (
+  const change of [
+    "membership before hide",
+    "membership before show",
+    "foreign hide",
+  ]
+) {
+  Deno.test(`the final read cannot override a silent ${change}`, async () => {
+    const t = fixture();
+    t.complete();
+    const target = t.tabs[1];
+    const selected = t.win.gBrowser.selectedTab;
+    const hide = change === "membership before hide";
+    const foreign = change === "foreign hide";
+    const next = foreign ? target.membership : crypto.randomUUID();
+    target.hidden = !hide;
+    let armed = false, reads = 0, writes = 0;
+    const session = await t.open(1, 10000, undefined, (tab) => {
+      if (armed && foreign && tab === target && ++reads === 2) {
+        target.extension = "other";
+      }
+      return null;
+    });
+    const view = session.observe();
+    t.win.SessionStore.getCustomTabValue = (tab) => {
+      if (!foreign && tab === target && ++reads === 2) target.membership = next;
+      return tab.extension;
+    };
+    for (const event of ["TabShow", "TabHide"]) {
+      t.events.addEventListener(event, () => writes++);
+    }
+    const keys = [view.tabs[1].ref];
+    armed = true;
+    assertThrows(
+      () => session.apply(view.cursor, hide ? keys : [], hide ? [] : keys),
+      Error,
+      "STALE",
+    );
+    assertEquals(writes, 0);
+    assertEquals(reads, 2);
+    assertEquals(target.membership, next);
+    assertEquals(target.extension, foreign ? "other" : "");
+    assertEquals(target.hidden, !hide);
+    assert(!session.current && t.win.gBrowser.selectedTab === selected);
+  });
+}
 
 Deno.test("a final native callback cannot silently change an earlier tab's state", async () => {
   const t = fixture();
