@@ -355,6 +355,83 @@ Deno.test("UV-05 registration rejects a duplicate owner and a cancelled request 
   }
 });
 
+for (const fault of ["attach", "detach", "closed", "capture"] as const) {
+  Deno.test(
+    "UV-05/06 interrupted Workspace registration cleans up on " + fault,
+    async () => {
+      const loaded = Promise.withResolvers<void>();
+      const { api, state } = create({
+        events: [],
+        liveWorkspaceSyncTabs,
+        load: () => loaded.promise,
+        console: { error() {} },
+      });
+      const cancel = new AbortController();
+      const signal: EventTarget = cancel.signal;
+      const attach = signal.addEventListener.bind(signal);
+      const detach = signal.removeEventListener.bind(signal);
+      let listeners = 0;
+      signal.addEventListener = (...args) => {
+        attach(...args);
+        listeners++;
+        if (fault === "attach") throw new Error("listener setup");
+      };
+      signal.removeEventListener = (...args) => {
+        detach(...args);
+        listeners--;
+        if (fault === "detach") throw new Error("listener cleanup");
+      };
+      let reads = 0;
+      const provider = {
+        window: { closed: false },
+        capture() {
+          reads++;
+          if (fault === "capture" && reads === 1) cancel.abort();
+          return null;
+        },
+      };
+      // Use the real mutation queue and the callback whose cleanup is at
+      // issue. Keep the runtime functions for the abort signal itself.
+      if (fault === "capture") state.selected.push(id);
+      const pending = api.register(provider, signal);
+      if (fault === "closed") provider.window.closed = true;
+      loaded.resolve();
+      const result = await pending.then(
+        (release: () => void) => release,
+        (error: unknown) => error,
+      );
+      if (fault === "detach") {
+        assert(typeof result === "function");
+        assertThrows(() => result(), Error, "listener cleanup");
+      } else {
+        assert(
+          result instanceof Error,
+          "no successful publication after interruption",
+        );
+      }
+      provider.window.closed = false;
+      if (!state.selected.includes(id)) state.selected.push(id);
+      await api.capture();
+      assertEquals(
+        reads,
+        fault === "capture" ? 1 : 0,
+        "no calls after interrupted registration",
+      );
+      assertEquals(listeners, 0, "removed the abort listener");
+      const replacement = await api.register(provider);
+      const baseline = reads;
+      cancel.abort();
+      await api.capture();
+      assertEquals(
+        reads,
+        baseline + 1,
+        "late cancellation cannot detach a replacement",
+      );
+      replacement();
+    },
+  );
+}
+
 function fixture(load = () => Promise.resolve(), privateWindow = false) {
   const events: string[][] = [];
   const sync = create({ load, events, privateWindow });

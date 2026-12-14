@@ -677,6 +677,26 @@ async function runScenario() {
         return Promise.resolve();
       },
     };
+    const cancel = new win.AbortController();
+    let captures = 0;
+    const interrupted = await api.register({
+      ...peer,
+      capture() {
+        captures++;
+        cancel.abort();
+        return null;
+      },
+    }, cancel.signal).then(
+      () => false,
+      (error) => error.message === "Workspace window registration cancelled",
+    );
+    assert(
+      interrupted && captures === 1 && !second.closed,
+      "cancellation while collecting a snapshot must not publish a registration",
+    );
+    completed.push(
+      "interrupted capture cancels registration before publication",
+    );
     releaseSecond = await api.register(peer);
     const entered = Promise.withResolvers();
     const resume = Promise.withResolvers();

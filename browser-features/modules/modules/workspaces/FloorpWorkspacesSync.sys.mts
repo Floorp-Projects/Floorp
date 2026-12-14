@@ -1337,39 +1337,52 @@ export const FloorpWorkspacesSync = {
       throw new Error("Workspace window already registered");
     }
     let registered = true;
+    const requireRegistration = () => {
+      if (provider.window.closed || signal?.aborted || !registered) {
+        throw new Error("Workspace window registration cancelled");
+      }
+    };
     const unregister = () => {
       if (!registered) return;
+      // Remove authority first. A native listener operation can throw or
+      // synchronously let the same provider acquire another registration.
       registered = false;
       providers.delete(provider);
       providerRevision++;
-      registrationChanged();
+      try {
+        signal?.removeEventListener("abort", unregister);
+      } finally {
+        registrationChanged();
+      }
     };
     providers.add(provider);
     providerRevision++;
-    signal?.addEventListener("abort", unregister, { once: true });
-    registrationChanged();
     try {
+      signal?.addEventListener("abort", unregister, { once: true });
+      requireRegistration();
+      registrationChanged();
       await ready();
+      requireRegistration();
       await waitForProviders(signal);
       await mutate(async () => {
         const expected = accountEpoch;
-        if (signal?.aborted) {
-          throw new Error("Workspace window registration cancelled");
-        }
+        requireRegistration();
         captureNow();
         for (const id of state().selected) {
+          requireRegistration();
           if (state().records[id] && !captureErrors.has(id)) {
             await applySelected(state().records[id], expected);
           }
         }
       });
-      return () => {
-        signal?.removeEventListener("abort", unregister);
-        unregister();
-      };
+      requireRegistration();
+      return unregister;
     } catch (error) {
-      signal?.removeEventListener("abort", unregister);
-      unregister();
+      try {
+        unregister();
+      } catch {
+        reportCoordinatorFailure("Window registration cleanup failed");
+      }
       throw error;
     }
   },
