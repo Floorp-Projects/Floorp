@@ -23,32 +23,49 @@ export const RECOVERY_BUDGET_MS = 30_000;
 // without allowing the next queued command to overtake its writes.
 export const DISABLE_WAIT_MS = 10_000;
 
+// A missing timer cannot extend a Core budget indefinitely. Fence the
+// callback before cancellation, which can fail or deliver it reentrantly.
+export function armRecoveryDeadline(ms: number, expire: () => void) {
+  let pending: (() => void) | undefined = expire;
+  function fire() {
+    const callback = pending;
+    pending = undefined;
+    callback?.();
+  }
+  try {
+    const timers = typeof globalThis.setTimeout === "function"
+      ? globalThis
+      : ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs", {
+        global: "contextual",
+      });
+    const timer = timers.setTimeout(fire, ms);
+    let cancelled = false;
+    return () => {
+      if (cancelled) return;
+      cancelled = true;
+      pending = undefined;
+      try {
+        timers.clearTimeout(timer);
+      } catch {
+        // A late timer cannot change the result or invalidate a receipt.
+      }
+    };
+  } catch {
+    fire();
+    return () => {};
+  }
+}
+
 export async function waitForCommand<T>(work: Promise<T>, ms: number) {
   let cancel: (() => void) | undefined;
   const deadline = new Promise<undefined>((resolve) => {
-    try {
-      const timers = typeof globalThis.setTimeout === "function"
-        ? globalThis
-        : ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs", {
-          global: "contextual",
-        });
-      const timer = timers.setTimeout(() => resolve(undefined), ms);
-      cancel = () => timers.clearTimeout(timer);
-    } catch {
-      // The command was already submitted. Without a timer Core must
-      // follow its timeout path, including revocation when required.
-      resolve(undefined);
-    }
+    cancel = armRecoveryDeadline(ms, () => resolve(undefined));
   });
   try {
     // Prefer an unavailable deadline even over an already settled command.
     // The race still observes a late rejection of the submitted work.
     return await Promise.race([deadline, work]);
   } finally {
-    try {
-      cancel?.();
-    } catch {
-      // A late timer cannot change the result or invalidate a receipt.
-    }
+    cancel?.();
   }
 }

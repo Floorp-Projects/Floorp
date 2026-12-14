@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import {
+  armRecoveryDeadline,
   DISABLE_WAIT_MS,
   isRecoveryDeadline,
   RECOVERY_BUDGET_MS,
@@ -990,19 +991,14 @@ function createFacade(
       // live child indefinitely. shutdown() shares its original result with
       // the drain above. Cache and owner release still require both drains.
       if (!acquisitions.signal.aborted) {
+        acquisitions.abort();
         if (queue.pendingCount) {
-          const timers = ChromeUtils.importESModule(
-            "resource://gre/modules/Timer.sys.mjs",
-          );
-          const timer = timers.setTimeout(() => {
-            cancelCloseDeadline = undefined;
+          cancelCloseDeadline = armRecoveryDeadline(CLOSE_GRACE_MS, () => {
             void engine.shutdown().catch(() => {
               // The shared shutdown rejection is reported by close.
             });
-          }, CLOSE_GRACE_MS);
-          cancelCloseDeadline = () => timers.clearTimeout(timer);
+          });
         }
-        acquisitions.abort();
       }
       return closing;
     },
