@@ -30,6 +30,10 @@ async function testSelection(
     | "stop-unload"
     | "stop-transfer"
     | "stop-finish"
+    | "foreground"
+    | "foreground-input"
+    | "foreground-owner"
+    | "foreground-replacement"
     | "unchanged",
 ) {
   // Refuse to run against a build without the instance-local prompt seam.
@@ -218,6 +222,90 @@ async function testSelection(
         },
       },
     });
+    if (action.startsWith("foreground")) {
+      gBrowser.selectedTab = source;
+      let observed = 0;
+      const selectedTarget = (event: Event) => {
+        if (!created.length || event.target !== created[0]) return;
+        observed++;
+        if (action === "foreground-input") browser.userTypedValue = input;
+        if (
+          action === "foreground-owner" || action === "foreground-replacement"
+        ) {
+          const changed = action === "foreground-owner" ? source : created[0];
+          manager.setWorkspaceIdToAttribute(changed, destination);
+          store.setCustomTabValue(changed, idKey, newId);
+          store.setCustomTabValue(changed, ownerKey, destination);
+          if (changed !== source) {
+            store.setCustomTabValue(changed, targetKey, "");
+          }
+        }
+      };
+      gBrowser.tabContainer.addEventListener("TabSelect", selectedTarget);
+      try {
+        await controller.reopenContainerTab(id);
+      } finally {
+        gBrowser.tabContainer.removeEventListener("TabSelect", selectedTarget);
+      }
+      assertEquals(confirmations, 1, "foreground reopen confirmed once");
+      assertEquals(unloads, 1, "foreground source checked before transfer");
+      assertEquals(observed, 1, "the target became selected during transfer");
+      const target = created[0];
+      if (action === "foreground") {
+        assert(
+          closed.length === 1 && closed[0] === source &&
+            !gBrowser.tabs.includes(source) &&
+            gBrowser.selectedTab === target &&
+            store.getCustomTabValue(target, idKey) === oldId &&
+            store.getCustomTabValue(target, ownerKey) === id &&
+            !store.getCustomTabValue(target, targetKey),
+          "unchanged foreground transfer completes",
+        );
+      } else {
+        assert(
+          gBrowser.tabs.includes(source) && !source.hasAttribute("closing"),
+          "a change during native selection keeps the source open",
+        );
+        const reassigned = action === "foreground-owner";
+        assert(
+          store.getCustomTabValue(source, idKey) ===
+              (reassigned ? newId : oldId) &&
+            store.getCustomTabValue(source, ownerKey) ===
+              (reassigned ? destination : id) &&
+            source.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) ===
+              (reassigned ? destination : id) &&
+            !store.getCustomTabValue(source, sourceKey),
+          "the latest source owner survives",
+        );
+        if (action === "foreground-input") {
+          assert(
+            browser.userTypedValue === input,
+            "the new input is preserved",
+          );
+        }
+        if (action === "foreground-replacement") {
+          assert(
+            !closed.length && gBrowser.selectedTab === target &&
+              store.getCustomTabValue(target, idKey) === newId &&
+              store.getCustomTabValue(target, ownerKey) === destination &&
+              !store.getCustomTabValue(target, targetKey),
+            "a replacement with a new owner survives",
+          );
+        } else {
+          assert(
+            closed.length === 1 && closed[0] === target &&
+              !gBrowser.tabs.includes(target),
+            "only the unused target is released",
+          );
+        }
+      }
+      assertEquals(
+        finishes.join(),
+        `${token}/${action === "foreground"}`,
+        "a changed transfer settles exactly once as unsuccessful",
+      );
+      return;
+    }
     await controller.reopenContainerTab(id);
     if (action.startsWith("stop-")) {
       assert(stopped, "the requested stop occurred");
@@ -358,6 +446,9 @@ async function testSelection(
     bindings.isReady = isReady;
     bindings.resolve = resolve;
     bindings.lookup = lookup;
+    if (action.startsWith("foreground") && gBrowser.tabs.includes(selected)) {
+      gBrowser.selectedTab = selected;
+    }
     for (const tab of [source, ...created]) {
       if (gBrowser.tabs.includes(tab)) {
         gBrowser.removeTab(tab, { animate: false });
@@ -368,6 +459,15 @@ async function testSelection(
 
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceReopenSelection.test.ts", [
+    ...([
+      "foreground",
+      "foreground-input",
+      "foreground-owner",
+      "foreground-replacement",
+    ] as const).map((action) => ({
+      name: `revalidate source and target on TabSelect for ${action}`,
+      fn: () => testSelection(action),
+    })),
     ...([
       "stop-select",
       "stop-open",

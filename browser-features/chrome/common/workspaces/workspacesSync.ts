@@ -539,13 +539,18 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     // A prompt, Sync call or native unload check can yield to a move,
     // an identity transfer or an address edit without changing the URI.
     // Never allocate a fresh ID to check an earlier selection.
-    const stillSelected = () =>
+    const stillSelected = (transfer?: string) =>
       !this.stopped && this.isContainerAvailable() &&
       this.api.isSelected(id) && bindings.isCurrentEpoch(epoch) &&
       !this.api.isRetired(tabId) && this.containerPendingTabs.has(tabId) &&
       gBrowser.tabs.includes(source) && !source.hasAttribute("closing") &&
       source.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) === id &&
-      this.sessionStore.getCustomTabValue(source, TAB_ID_KEY) === tabId &&
+      (transfer
+        ? this.sessionStore.getCustomTabValue(source, TAB_REOPEN_SOURCE_KEY) ===
+            transfer &&
+          !this.sessionStore.getCustomTabValue(source, TAB_ID_KEY) &&
+          !this.sessionStore.getCustomTabValue(source, TAB_OWNER_KEY)
+        : this.sessionStore.getCustomTabValue(source, TAB_ID_KEY) === tabId) &&
       gBrowser.getBrowserForTab(source) === browser &&
       browser.currentURI?.spec === originalURL &&
       browser.userTypedValue === originalInput &&
@@ -695,12 +700,18 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
       );
       requireLiveTransfer();
       if (gBrowser.selectedTab === source) gBrowser.selectedTab = replacement;
+      // TabSelect can change either participant. The source no longer
+      // carries its former ID, so require the exact pending transfer now.
       if (
         abort.signal.aborted || this.stopped || !ownsReplacement(replacement) ||
         this.sessionStore.getCustomTabValue(replacement, TAB_ID_KEY) !==
           tabId ||
-        this.sessionStore.getCustomTabValue(replacement, TAB_OWNER_KEY) !== id
-      ) throw new Error("Workspace transfer lost its target");
+        this.sessionStore.getCustomTabValue(replacement, TAB_OWNER_KEY) !==
+          id ||
+        replacement.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) !== id ||
+        !stillSelected(transaction)
+      ) throw new Error("Workspace transfer lost a participant");
+      requireLiveTransfer();
       this.removeProgrammaticTab(source, true, true);
       if ([...gBrowser.tabs].includes(source)) {
         throw new Error("The original tab was not closed");
@@ -721,9 +732,30 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
           this.sessionStore.setCustomTabValue(replacement, TAB_ID_KEY, "");
           this.sessionStore.setCustomTabValue(replacement, TAB_OWNER_KEY, "");
         }
-        this.sessionStore.setCustomTabValue(source, TAB_ID_KEY, tabId);
-        this.sessionStore.setCustomTabValue(source, TAB_OWNER_KEY, id);
-        this.sessionStore.setCustomTabValue(source, TAB_REOPEN_SOURCE_KEY, "");
+        if (
+          this.sessionStore.getCustomTabValue(source, TAB_REOPEN_SOURCE_KEY) ===
+            transaction
+        ) {
+          // Undo only our own handoff. A synchronous callback may have
+          // already given this live source a different identity.
+          const current = this.sessionStore.getCustomTabValue(
+            source,
+            TAB_ID_KEY,
+          );
+          const owner = this.sessionStore.getCustomTabValue(
+            source,
+            TAB_OWNER_KEY,
+          );
+          if ((!current || current === tabId) && (!owner || owner === id)) {
+            this.sessionStore.setCustomTabValue(source, TAB_ID_KEY, tabId);
+            this.sessionStore.setCustomTabValue(source, TAB_OWNER_KEY, id);
+          }
+          this.sessionStore.setCustomTabValue(
+            source,
+            TAB_REOPEN_SOURCE_KEY,
+            "",
+          );
+        }
       }
       if (
         replacement && !succeeded && !sourceClosed &&
