@@ -2,6 +2,8 @@
 
 // Linux dev or bundled test build. The ordinary window is the positive control.
 // --live-update runs a separate UV-24 pair with a dedicated Findbar child.
+// --host-group adds the other five dedicated hosts and their chrome
+// consumers to the same update, archive and restart checks.
 // --process-loss also interrupts that child after rollback, then restarts.
 // --browser-loss interrupts the owned browser after a saved disable and
 // recovers the two ordinary tabs with both Private windows open at exit.
@@ -55,15 +57,87 @@ export const workspacePrivateScript = String.raw`
     w.tabs.map(t => [t.extData?.[tabKey], t.floorpWorkspaceId, currentURL(t), !!t.hidden])]));
   const findbarJournal = () => IOUtils.readUTF8(PathUtils.join(profile,"floorp-feature-findbar-placement","state.json"));
   let quarantineDigest;
+  // This variant keeps Workspaces and both Private splits in use while
+  // a real policy changes. Compare process identities, not just aggregate
+  // counts: an unrelated restart must not look like a healthy neighbour.
+  async function watchPeers() {
+    const load = name => ChromeUtils.importESModule(base+"feature-host/"+name+".sys.mjs");
+    const host = load("FeatureHost").M0FeatureHost;
+    const specs = [
+      ["back-button-visibility","back","BackButtonVisibility"],
+      ["forward-button-visibility","forward","ForwardButtonVisibility"],
+      ["multirow-newtab-placement","multirow","MultirowNewtabPlacement"],
+      ["tab-strip-wheel-guard","wheel","TabStripWheelGuard"],
+      ["hub-panel-menu","menu",null],
+    ];
+    await until(()=>featureRecovery.snapshot().length===6 &&
+      featureRecovery.snapshot().every(r=>r.status==="active"),"all six dedicated hosts active");
+    const peers=[];
+    for (const [id,prefix,name] of specs) {
+      const instance = name ? await host["open"+name]() : await host.openHubPanelMenu(true);
+      const candidates=ChromeUtils.getAllDOMProcesses().filter(p=>
+        p.remoteType?.startsWith("webIsolated=https://fh-"+prefix+"-") && p.canSend);
+      const [proc]=candidates;
+      check(candidates.length===1 && proc.osPid>0 && proc.osPid!==pid && proc.childID>0 &&
+        peers.every(p=>p.pid!==proc.osPid && p.childID!==proc.childID),id+" has its own child");
+      const actor=proc.getExistingActor("NRWindowPolicyProcess");
+      const read=()=>IOUtils.readUTF8(PathUtils.join(profile,"floorp-feature-"+id,"state.json"));
+      const record=await read();
+      const journal=JSON.parse(record);
+      const version=name?"v1":"hub-menu-v1";
+      check(journal.featureId===id && journal.desiredEnabled && !journal.attempt &&
+        !journal.pending && !journal.blockedReason && journal.selectedHealth==="verified" &&
+        journal.selectedVersion===version,id+" settled default selection");
+      peers.push({id,name,instance,proc,actor,version,read,record,pid:proc.osPid,childID:proc.childID});
+    }
+    return async (op,active) => {
+      const all=ChromeUtils.getAllDOMProcesses().filter(p=>
+        /^webIsolated=https:\/\/fh-(?:[a-z]+-)?[a-f0-9-]{36}\.invalid$/.test(p.remoteType));
+      const pb=windows().filter(w=>PrivateBrowsingUtils.isWindowPrivate(w));
+      const tree=await ChromeUtils.requestProcInfo();
+      check(tree.pid===pid && pb.length===(params.restart?0:2) && all.length===5+Number(active) &&
+        load("AppMenuRegistry").getSharedAppMenuRegistry().diagnosticsForTests.connections===1,
+        op+" exact child count and one ordinary HUB connection");
+      const result=[];
+      for(const {id,name,instance,proc,actor,read,record,version,pid:childPid,childID} of peers) {
+        const live=tree.children.find(p=>p.pid===childPid);
+        check(all.includes(proc) && proc.canSend && proc.osPid===childPid && proc.childID===childID &&
+          live?.childID===childID && live.type==="webIsolated" && !live.windows.length &&
+          "webIsolated="+live.origin===proc.remoteType && proc.getExistingActor("NRWindowPolicyProcess")===actor &&
+          await actor.sendQuery("Health")===version, op+" unchanged windowless process "+id);
+        check(instance.recoveryStatus==="active" && instance.evaluationCountForTests===1 &&
+          instance.windowIdsForTests.length===1 && instance.windowIdsForTests[0]===instance.windowIdForTests(first) &&
+          pb.every(w=>instance.windowIdForTests(w)===null && !featureRecovery.updateAction(w,id) &&
+            !featureRecovery.enableAction(w,id) && !featureRecovery.rollbackAction(w,id)) &&
+          clean(record) && noIdentity(record) && await read()===record,
+          op+" ordinary owner and unchanged journal without Private data "+id);
+        if(name) {
+          const module=load(name);
+          const selection=w=>{
+            let value;
+            module["observe"+name](w,v=>value=v)();
+            return value;
+          };
+          check(selection(first)==="user-setting" && pb.every(w=>
+            !module["usesHosted"+name](w) && selection(w)===null),
+            op+" no Private publication "+id);
+        }
+        result.push({id,pid:childPid,childID,version});
+      }
+      return result;
+    };
+  }
   async function exerciseFindbar(inspect) {
     const id = "findbar-placement";
     const recovery = featureRecovery;
     const row = () => recovery.localDetails().find(r => r.id === id);
     const state = () => recovery.diagnostics().features.find(r => r.id === id);
+    const verifyPeers=params.hostGroup?await watchPeers():null;
     check(params.managed && prefs.getBoolPref("nora.dev.findbar_placement_feature") &&
       prefs.getBoolPref("nora.dev.findbar_placement_process") && !recovery.blocked &&
-      recovery.snapshot().every(r => r.id === id || r.status === "disabled"),
-      "only dedicated Findbar opted in alongside managed workspaces");
+      recovery.snapshot().every(r => r.id === id || r.status === (params.hostGroup?"active":"disabled")),
+      params.hostGroup?"all six hosted features alongside managed workspaces":
+        "only dedicated Findbar opted in alongside managed workspaces");
     const quarantined = params.processLoss && params.restart;
     await until(() => quarantined ? state()?.status === "quarantined" :
       state()?.status === "active" && row()?.resources === 1, "automatic Findbar startup");
@@ -147,7 +221,8 @@ export const workspacePrivateScript = String.raw`
           state().version === version && state().phase === "succeeded" && clean(record) && clean(report()),
           op+" exact durable choice and local diagnostics exclude both Private histories");
         check(host.windowIdsForTests.length === count && !!host.windowIdForTests(first) === active &&
-          recovery.windowPolicies(first).length === count && JSON.stringify(publications) === JSON.stringify(expected),
+          recovery.windowPolicies(first).length === count+(params.hostGroup?4:0) &&
+          recovery.windowPolicies(first).filter(p=>p.id===id).length===count && JSON.stringify(publications) === JSON.stringify(expected),
           op+" exact ordinary registration and publication sequence");
         const sample = {op,version,revision:journal.stateRevision,resources:row().resources};
         const children = live();
@@ -165,6 +240,7 @@ export const workspacePrivateScript = String.raw`
         }
         samples.push(sample);
         if (inspect) await inspect(op, host, id, observeFindbarPlacement);
+        if (verifyPeers) sample.peers=await verifyPeers(op,active);
       }
       if (params.processLoss) {
         const last = samples.at(-1);
@@ -534,11 +610,12 @@ export const workspacePrivateScript = String.raw`
 export function workspacePrivatePlan(nonce: string, args: readonly string[]) {
   const browserLoss = args.length === 1 && args[0] === "--browser-loss";
   const processLoss = args.length === 1 && args[0] === "--process-loss";
-  const liveUpdate = browserLoss || processLoss ||
+  const hostGroup = args.length === 1 && args[0] === "--host-group";
+  const liveUpdate = hostGroup || browserLoss || processLoss ||
     (args.length === 1 && args[0] === "--live-update");
   if (args.length && !liveUpdate) {
     throw new Error(
-      "Expected no arguments, --live-update, --process-loss or --browser-loss",
+      "Expected no arguments, --live-update, --host-group, --process-loss or --browser-loss",
     );
   }
   const initial = JSON.stringify({
@@ -552,7 +629,9 @@ export function workspacePrivatePlan(nonce: string, args: readonly string[]) {
       [false, true].map((restart) => ({
         boot: [
           managed ? "managed" : "legacy",
-          browserLoss
+          hostGroup
+            ? "group"
+            : browserLoss
             ? "crash"
             : processLoss
             ? "loss"
@@ -582,6 +661,7 @@ export function workspacePrivatePlan(nonce: string, args: readonly string[]) {
           managed,
           restart,
           ...(liveUpdate ? { liveUpdate } : {}),
+          ...(hostGroup ? { hostGroup } : {}),
           ...(processLoss ? { processLoss } : {}),
           ...(browserLoss ? { browserLoss } : {}),
         },
@@ -593,9 +673,31 @@ export function workspacePrivatePlan(nonce: string, args: readonly string[]) {
               "nora.dev.tab_session_identity": true,
             }
             : {}),
+          ...(hostGroup
+            ? {
+              "nora.dev.forward_button_visibility_feature": true,
+              "nora.dev.forward_button_visibility_process": true,
+              "nora.dev.back_button_visibility_feature": true,
+              "nora.dev.back_button_visibility_process": true,
+              "nora.dev.tab_strip_wheel_guard_feature": true,
+              "nora.dev.tab_strip_wheel_guard_process": true,
+              "nora.dev.multirow_newtab_feature": true,
+              "nora.dev.multirow_newtab_process": true,
+              "nora.dev.hub_menu_feature": true,
+              "nora.dev.hub_panel_menu_process": true,
+            }
+            : {}),
           "browser.tabs.splitView.enabled": true,
           "noraneko.features.enabled": JSON.stringify({
-            common: workspaceFirst
+            common: hostGroup
+              ? [
+                "./workspaces/index.ts",
+                "./split-view/index.ts",
+                "./ui-custom/index.ts",
+                "./tab-strip-wheel-guard/index.ts",
+                "./hub-panel-menu/index.ts",
+              ]
+              : workspaceFirst
               ? ["./workspaces/index.ts", "./split-view/index.ts"]
               : ["./split-view/index.ts", "./workspaces/index.ts"],
             static: [],

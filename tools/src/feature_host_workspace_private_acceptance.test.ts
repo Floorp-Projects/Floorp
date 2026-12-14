@@ -12,9 +12,15 @@ const process = "nora.dev.findbar_placement_process";
 
 Deno.test("bundled and HTTP variants require exactly the same Private scenarios", () => {
   for (
-    const flags of [[], ["--live-update"], ["--process-loss"], [
-      "--browser-loss",
-    ]]
+    const flags of [
+      [],
+      ["--host-group"],
+      ["--live-update"],
+      ["--process-loss"],
+      [
+        "--browser-loss",
+      ],
+    ]
   ) {
     const dev = nativeQAArguments(flags);
     assertEquals(dev, { args: flags, assembly: undefined });
@@ -186,5 +192,63 @@ Deno.test("a typo or repeated flag cannot silently substitute a different Privat
       Error,
       "--live-update",
     );
+  }
+});
+
+Deno.test("all six trial hosts share the Private matrix only by explicit selection", () => {
+  const stages = workspacePrivatePlan("test", ["--host-group"]);
+  assertEquals(stages.map((s) => s.boot), [
+    "managed-group-live",
+    "managed-group-reopen",
+  ]);
+  const single = workspacePrivatePlan("test", ["--live-update"])[0];
+  for (const [i, s] of stages.entries()) {
+    assertEquals(s.restartPrevious, i === 1);
+    assertEquals(s.params, {
+      managed: true,
+      restart: i === 1,
+      liveUpdate: true,
+      hostGroup: true,
+    });
+    const prefs: Record<string, unknown> = s.prefs;
+    for (
+      const name of [
+        "findbar_placement",
+        "forward_button_visibility",
+        "back_button_visibility",
+        "tab_strip_wheel_guard",
+        "multirow_newtab",
+        "hub_menu",
+      ]
+    ) {
+      assertEquals(prefs["nora.dev." + name + "_feature"], true);
+      const process = "nora.dev." +
+        (name === "hub_menu" ? "hub_panel_menu" : name) + "_process";
+      assertEquals(prefs[process], true);
+      if (name !== "findbar_placement") assert(!(process in single.prefs));
+    }
+    assertEquals(prefs["nora.dev.tab_session_identity"], true);
+    assertEquals(prefs["nora.dev.workspace_tab_session"], true);
+    assertEquals(JSON.parse(s.prefs["noraneko.features.enabled"]), {
+      common: [
+        "workspaces",
+        "split-view",
+        "ui-custom",
+        "tab-strip-wheel-guard",
+        "hub-panel-menu",
+      ].map((name) => "./" + name + "/index.ts"),
+      static: [],
+    });
+    assertEquals(s.prefs, stages[0].prefs);
+  }
+  for (
+    const other of [
+      "--live-update",
+      "--process-loss",
+      "--browser-loss",
+      "--host-group",
+    ]
+  ) {
+    assertThrows(() => workspacePrivatePlan("test", ["--host-group", other]));
   }
 });
