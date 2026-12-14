@@ -46,12 +46,23 @@ type Resource = {
 
 let activeDeadlineTimers = 0;
 
+function cleanupNow(): number {
+  try {
+    return coreClock.now();
+  } catch {
+    // Revocation and cleanup must still run if the clock is unavailable.
+    return NaN;
+  }
+}
+
 class CleanupDeadline {
   readonly promise: Promise<void>;
+  readonly #expiresAt: number;
   #timer?: { cancel(): void };
   #expired = false;
 
   constructor(timeoutMs: number) {
+    this.#expiresAt = cleanupNow() + timeoutMs;
     this.promise = new Promise((resolve) => {
       const expire = () => {
         this.#expired = true;
@@ -68,16 +79,26 @@ class CleanupDeadline {
     return this.#expired;
   }
 
-  finish(report: DisposeReport): DisposeReport {
-    if (!this.#timer) {
+  finish(report: DisposeReport, ownsTimer = true): DisposeReport {
+    if (!this.#timer && ownsTimer) {
       report.timedOut = true;
       report.errors.push("cleanup timer unavailable");
-    } else {
+    } else if (this.#timer && ownsTimer) {
       try {
         this.#timer.cancel();
       } catch {
         report.errors.push("cleanup timer cancellation failed");
       }
+    }
+    // A synchronous hook and the microtasks that release its resources
+    // can run past the deadline before Gecko dispatches the timer task.
+    // A child sharing the timer reports its own drain without cancelling
+    // the parent's remaining budget. Keep the actual pending counts.
+    const now = cleanupNow();
+    if (!Number.isFinite(now) || !Number.isFinite(this.#expiresAt)) {
+      report.errors.push("cleanup clock unavailable");
+    } else if (now >= this.#expiresAt) {
+      report.timedOut = true;
     }
     return report;
   }
@@ -375,10 +396,10 @@ export class ResourceScope {
   disposeChild(windowId: string, timeoutMs = 2_000): Promise<DisposeReport> {
     const child = this.#children.get(windowId);
     if (!child) return Promise.resolve({ errors: [], timedOut: false });
-    child.revoke();
+    // Install the deadline and shared disposal promise before revocation.
+    const disposal = child.disposeAll(timeoutMs);
     // An abort listener can detach this child and recreate the same ID.
     if (this.#children.get(windowId) === child) this.#children.delete(windowId);
-    const disposal = child.disposeAll(timeoutMs);
     return this.#trackChildDisposal(child, disposal);
   }
 
@@ -607,7 +628,7 @@ export class ResourceScope {
     let resolve!: (report: DisposeReport) => void;
     this.#disposing = new Promise((done) => resolve = done);
     const finish = (report: DisposeReport) =>
-      resolve(ownsDeadline ? deadline.finish(report) : report);
+      resolve(deadline.finish(report, ownsDeadline));
     try {
       this.revoke();
     } catch (error) {

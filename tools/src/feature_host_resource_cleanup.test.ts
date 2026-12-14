@@ -5,12 +5,12 @@ import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 // Exercise Core's resource ledger with the Gecko clock and timers substituted.
 // No sandbox, native browser or child process is involved.
 let coreNow = 0;
-async function loadModule(timers?: object) {
+async function loadModule(timers?: object, now = () => coreNow) {
   const saved = Object.getOwnPropertyDescriptor(globalThis, "ChromeUtils");
   Object.defineProperty(globalThis, "ChromeUtils", {
     configurable: true,
     value: {
-      now: () => coreNow,
+      now,
       importESModule(uri: string) {
         assertEquals(uri, "resource://gre/modules/Timer.sys.mjs");
         return timers ?? { setTimeout, clearTimeout };
@@ -187,6 +187,140 @@ Deno.test("failed deactivation and resource cleanup cannot erase other cleanup e
   assert(!JSON.stringify(report).includes("getter executed"));
   assert(report.errors.length >= 2);
   assertEquals(activeM0DeadlineTimersForTests(), 0);
+});
+
+// The timer task cannot run during synchronous cleanup or while its
+// promise reactions drain. Advance the Core clock independently.
+for (const phase of ["abort", "deactivate", "resource", "cancel"]) {
+  Deno.test("shared stop budget includes synchronous " + phase, async () => {
+    for (const elapsed of [1_999, 2_000, 2_001]) {
+      let now = 17;
+      let timers = 0;
+      let stopping = false;
+      const calls: string[] = [];
+      const step = (name: string) => {
+        calls.push(name);
+        if (phase === name) now += elapsed;
+      };
+      const fixture = await loadModule({
+        setTimeout() {
+          timers++;
+          return timers;
+        },
+        clearTimeout() {
+          timers--;
+          if (stopping) step("cancel");
+        },
+      }, () => now);
+      const host = new fixture.M0ModuleHost(
+        "epoch",
+        1,
+        "digest",
+        "",
+        () => "{}",
+      );
+      const child = host.scope.child("closing");
+      child.signal.addEventListener("abort", () => step("abort"));
+      child.register(() => step("resource"));
+      host.scope.register(() => step("sibling"));
+      await host.start([], {
+        activate() {},
+        health: () => "ok",
+        attachWindow() {},
+        deactivate: () => step("deactivate"),
+      });
+      stopping = true;
+      const stop = host.stop("disable");
+      assert(host.scope.revoked && child.revoked);
+      assert(host.stop("again") === stop);
+      const report = await stop;
+      assertEquals(calls.sort(), [
+        "abort",
+        "cancel",
+        "deactivate",
+        "resource",
+        "sibling",
+      ]);
+      assertEquals(host.lifecycleForTests, null);
+      assertEquals(host.scope.resourceCount, 0);
+      assertEquals(host.scope.childCount, 0);
+      assertEquals(report.pendingResources, 0);
+      assertEquals(timers, 0);
+      assertEquals(fixture.activeM0DeadlineTimersForTests(), 0);
+      assertEquals(report.timedOut, elapsed >= 2_000, phase + " at " + elapsed);
+      if (elapsed < 2_000) assertEquals(report.errors, []);
+    }
+  });
+}
+
+Deno.test("detaching starts the shared cleanup budget before abort listeners run", async () => {
+  const parent = new ResourceScope();
+  const child = parent.child("closing");
+  let nested: Promise<unknown> | undefined;
+  const calls: string[] = [];
+  child.signal.addEventListener("abort", () => {
+    coreNow += 40;
+    nested = parent.disposeChild("closing");
+    parent.child("closing").register(() => calls.push("replacement"));
+  });
+  child.register(() => {
+    coreNow += 10;
+    calls.push("original");
+  });
+  const disposal = parent.disposeChild("closing", 50);
+  assert(disposal === nested);
+  const report = await disposal;
+  assertEquals(calls, ["original"]);
+  assertEquals(parent.childCount, 1);
+  const final = await parent.disposeAll(100);
+  assertEquals(calls, ["original", "replacement"]);
+  assertEquals(activeM0DeadlineTimersForTests(), 0);
+  assert(report.timedOut);
+  assert(final.timedOut);
+});
+
+Deno.test("an existing child disposal reports the same elapsed parent budget", async () => {
+  const parent = new ResourceScope();
+  const child = parent.child("closing");
+  child.register(() => {
+    coreNow += 50;
+  });
+  const root = parent.disposeAll(50);
+  // A second caller sees the work already started under the root's budget.
+  const closing = child.disposeAll(2_000);
+  assertEquals(activeM0DeadlineTimersForTests(), 1);
+  const [outer, inner] = await Promise.all([root, closing]);
+  assertEquals(activeM0DeadlineTimersForTests(), 0);
+  assertEquals(outer.pendingResources, 0);
+  assertEquals(inner.pendingResources, 0);
+  assert(outer.timedOut);
+  assert(inner.timedOut);
+});
+
+Deno.test("an unreadable cleanup clock cannot strand or confirm disposal", async () => {
+  for (const when of ["start", "finish"]) {
+    let first = true;
+    const fixture = await loadModule({ setTimeout, clearTimeout }, () => {
+      const initial = first;
+      first = false;
+      if (initial === (when === "start")) {
+        throw new Error("private clock detail");
+      }
+      return 0;
+    });
+    const scope = new fixture.ResourceScope();
+    let releases = 0;
+    scope.register(() => {
+      releases++;
+    });
+    const report = await scope.disposeAll(50);
+    assert(scope.revoked);
+    assertEquals(releases, 1);
+    assertEquals(fixture.activeM0DeadlineTimersForTests(), 0);
+    assert(!JSON.stringify(report).includes("private clock detail"));
+    assertEquals(report.timedOut, false);
+    assertEquals(report.errors, ["cleanup clock unavailable"]);
+  }
 });
 
 async function faultyDeadline() {
