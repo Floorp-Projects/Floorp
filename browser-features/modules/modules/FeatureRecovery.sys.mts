@@ -99,6 +99,7 @@ interface Entry {
   openingDeadline?: boolean;
   host?: ManagedHost;
   selection?: symbol;
+  lastSkip?: symbol;
   unconfirmed?: Selection;
   disableFailure?: {
     phase: "storage_failed" | "failed_quarantined";
@@ -126,14 +127,15 @@ function statusOf(entry: Entry): Status | "unavailable" {
 
 // Only these Core-managed, pinned features are included in the local report.
 // Never serialize a host record, error, arbitrary ID or free-form reason.
-const REPORT_IDS = [
-  "hub-panel-menu",
-  "findbar-placement",
-  "multirow-newtab-placement",
-  "forward-button-visibility",
-  "back-button-visibility",
-  "tab-strip-wheel-guard",
-];
+const trialPreferences = new Map([
+  ["hub-panel-menu", "nora.dev.hub_menu_feature"],
+  ["findbar-placement", "nora.dev.findbar_placement_feature"],
+  ["multirow-newtab-placement", "nora.dev.multirow_newtab_feature"],
+  ["forward-button-visibility", "nora.dev.forward_button_visibility_feature"],
+  ["back-button-visibility", "nora.dev.back_button_visibility_feature"],
+  ["tab-strip-wheel-guard", "nora.dev.tab_strip_wheel_guard_feature"],
+]);
+const REPORT_IDS = [...trialPreferences.keys()];
 // Signed trials do not own the built-in control entries. Track only the
 // affected generation lifetimes, never a request, window or package.
 const deferredUpdates = new Map(
@@ -456,6 +458,31 @@ function diagnostic(id: string, entry: Entry) {
   }
 }
 
+function saveStartupChoice(key: string, value: boolean) {
+  const prefs = Services.prefs;
+  const previous = prefs.prefHasUserValue(key)
+    ? prefs.getBoolPref(key)
+    : undefined;
+  try {
+    prefs.setBoolPref(key, value);
+    if (prefs.getBoolPref(key) !== value) {
+      throw new Error("FeatureHost startup preference unavailable");
+    }
+    prefs.savePrefFile(null as unknown as nsIFile);
+    if (prefs.getBoolPref(key) !== value) {
+      throw new Error("FeatureHost startup preference changed during save");
+    }
+  } catch (error) {
+    // The menu reads the live pref. Do not report a failed save
+    // as successful or overwrite an intervening change.
+    if (prefs.getBoolPref(key) === value) {
+      if (previous === undefined) prefs.clearUserPref(key);
+      else prefs.setBoolPref(key, previous);
+    }
+    throw error;
+  }
+}
+
 // Each menu item refers to a single window publication (or an explicit
 // disabled selection). Stop remains independent and can retire an in-flight
 // request. Never look up a replacement host to complete an old command.
@@ -550,25 +577,40 @@ export const featureRecovery = Object.freeze({
     return readBlocked();
   },
   setBlockedOnStartup(value: boolean) {
-    const prefs = Services.prefs;
-    const previous = prefs.prefHasUserValue(BLOCK_PREF)
-      ? prefs.getBoolPref(BLOCK_PREF)
-      : undefined;
-    prefs.setBoolPref(BLOCK_PREF, value);
+    saveStartupChoice(BLOCK_PREF, value);
+  },
+
+  // Withdraw only an explicit trial opt-in. This does not confirm a
+  // disable transaction, open a broken journal, or change the current host.
+  skipStartupAction(id: string) {
+    const entry = entries.get(id);
+    const key = trialPreferences.get(id);
+    if (!entry || !key || blocked) return;
+    const current = () => {
+      const status = statusOf(entry);
+      const prefs = Services.prefs;
+      return (status === "failed" || status === "quarantined" ||
+        status === "stopped") &&
+        trialRuntime() && !prefs.prefIsLocked(key) &&
+        prefs.prefHasUserValue(key) && prefs.getBoolPref(key, false) &&
+        (id !== "hub-panel-menu" ||
+          !prefs.getBoolPref("nora.dev.hub_menu_manual_host", false));
+    };
     try {
-      if (prefs.getBoolPref(BLOCK_PREF) !== value) {
-        throw new Error("FeatureHost startup preference unavailable");
-      }
-      prefs.savePrefFile(null as unknown as nsIFile);
-    } catch (error) {
-      // The checkbox reads the live pref. Do not report a failed save
-      // as successful or overwrite an intervening change.
-      if (prefs.getBoolPref(BLOCK_PREF) === value) {
-        if (previous === undefined) prefs.clearUserPref(BLOCK_PREF);
-        else prefs.setBoolPref(BLOCK_PREF, previous);
-      }
-      throw error;
+      if (!current()) return;
+    } catch {
+      // A preference service failure must leave the other controls usable.
+      return;
     }
+    const previous = entry.lastSkip;
+    return () => {
+      // An earlier command in a different window may already have saved
+      // the change. Do not undo a subsequent explicit opt-in.
+      if (entry.lastSkip !== previous) return;
+      if (!current()) throw new Error("Trial startup choice unavailable");
+      saveStartupChoice(key, false);
+      entry.lastSkip = Symbol();
+    };
   },
 
   start(id: string, open: () => Promise<ManagedHost> | "manual" | null) {
