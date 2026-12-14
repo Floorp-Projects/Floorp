@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // UV-23. Linux test assembly, openssl and certutil. No Vite or remote origin.
-// deno run -A tools/src/feature_host_offline_acceptance.ts [--isolated] [--bundled-baseline] [--catalog-limit]
-// --catalog-limit uses isolated policies and inactive and active selections.
+// deno run -A tools/src/feature_host_offline_acceptance.ts [--isolated] [--bundled-baseline] [--catalog-limit] [--bundled-test]
+// --catalog-limit checks inactive and active selections in isolated mode.
+// --bundled-test requires a bundled test build without legacy chrome features.
 // --bundled-baseline requires a disposable unpacked test assembly.
 // --isolated also probes UV-25 process turnover and parent responsiveness.
 // Neither mode runs the chrome wheel listener or measures physical input.
@@ -18,6 +19,7 @@ import {
   installOfflineTrialBundle,
   offlinePackages,
 } from "./feature_host_offline_fixture.ts";
+import { nativeQAArguments } from "./feature_host_native_qa.ts";
 import { signedTrialInputs } from "./feature_host_trial_inputs.ts";
 import {
   assertProcessRecoveryPlatform,
@@ -33,7 +35,7 @@ import { startM3dPackageHttpsFixture } from "./m3d_package_https_fixture.ts";
 
 const exercise = String.raw`
 const { boot, offline, nonce, profile, pid, buildID2, policy, origin, distributionPublicKey,
-  baseline, update, rejected, isolated, bundle, catalog } = arguments[0];
+  baseline, update, rejected, isolated, bundle, catalog, bundled } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 function check(ok, label) {
@@ -65,6 +67,21 @@ async function until(condition, label) {
   const win = Services.wm.getMostRecentWindow("navigator:browser");
   const menu = () => win.document.getElementById("floorp-feature-recovery");
   await until(() => win.gBrowserInit?.delayedStartupFinished && win.SessionStore && menu(), "Core window");
+  if (bundled) {
+    const prefs=Services.prefs;
+    await until(()=>prefs.getStringPref("nora.startup.loader","")==="bundled","packaged loader selected");
+    check(!prefs.getStringPref("nora.startup.error","") &&
+      prefs.getIntPref("security.sandbox.content.level",0)>0 &&
+      !prefs.prefHasUserValue("security.allow_parent_unrestricted_js_loads") &&
+      !prefs.prefHasUserValue("security.disallow_privileged_https_script_loads"),
+      "assembly startup with sandbox enabled and no profile script-policy overrides");
+    await until(()=>win.performance.getEntriesByName("floorp-test-bundled-chrome-ready","mark").length===1,
+      "bundled code ready in this document");
+    const enabled=JSON.parse(prefs.getStringPref("noraneko.features.enabled"));
+    check(Array.isArray(enabled.common) && !enabled.common.length &&
+      Array.isArray(enabled.static) && !enabled.static.length,
+      "window-local completion with empty legacy feature selection");
+  }
   const ss = win.SessionStore;
   await ss.promiseInitialized;
   await ss.promiseAllWindowsRestored;
@@ -522,8 +539,10 @@ async function launch(
 
 if (import.meta.main) {
   assertProcessRecoveryPlatform(Deno.build.os);
-  const catalogLimit = Deno.args.includes("--catalog-limit");
-  const isolated = catalogLimit || Deno.args.includes("--isolated");
+  const { args, assembly } = nativeQAArguments(Deno.args);
+  const bundled = assembly === "bundled-test";
+  const catalogLimit = args.includes("--catalog-limit");
+  const isolated = catalogLimit || args.includes("--isolated");
   const nonce = crypto.randomUUID();
   const dir = join(PROJECT_ROOT, "_dist", "feature-offline-" + nonce);
   const profile = join(dir, "profile");
@@ -532,7 +551,15 @@ if (import.meta.main) {
   let server = reservePort();
   while (server === port) server = reservePort();
   await Deno.mkdir(dir, { mode: 0o700 });
-  await writePrivateProfile(profile, port, server);
+  await writePrivateProfile(profile, port, server, assembly);
+  if (bundled) {
+    const enabled = JSON.stringify({ common: [], static: [] });
+    await Deno.writeTextFile(
+      join(profile, "user.js"),
+      `user_pref("noraneko.features.enabled", ${JSON.stringify(enabled)});\n`,
+      { append: true },
+    );
+  }
   await Deno.writeTextFile(
     join(profile, "user.js"),
     `
@@ -551,7 +578,7 @@ user_pref("browser.tabs.warnOnClose", false);
     (await Deno.readTextFile(join(PROJECT_ROOT, "_dist", "buildid2"))).trim();
   const data = await offlinePackages({ catalogLimit });
   const { baseline, update, distributionPublicKey } = data;
-  await using bundle = Deno.args.includes("--bundled-baseline")
+  await using bundle = args.includes("--bundled-baseline")
     ? await installOfflineTrialBundle(
       join(
         PROJECT_ROOT,
@@ -613,6 +640,7 @@ user_pref("browser.tabs.warnOnClose", false);
             script: exercise,
             args: [{
               boot,
+              bundled,
               offline,
               isolated,
               nonce,
@@ -651,6 +679,7 @@ user_pref("browser.tabs.warnOnClose", false);
           pid,
           buildID2,
           offline,
+          profileMode: bundled ? "bundled-test" : "test",
           baselineSource: bundle
             ? "unpacked test resource"
             : "Marionette fixture",
