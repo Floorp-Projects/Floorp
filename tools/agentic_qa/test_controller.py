@@ -61,12 +61,15 @@ class Controller(unittest.TestCase):
         self.pr.setUp()
         self.pr.pr["changed_files"] = 1
         self.pr.pr["base"]["sha"] = MAIN
+        self.main = {"name": "main", "commit": {"sha": MAIN}}
         self.enterContext(patch("stable.subprocess", SimpleNamespace(check_output=None)))
         self.release = test_stable.Stable()
         self.addCleanup(self.release.doCleanups)
         self.release.setUp()
 
     def get(self, endpoint):
+        if endpoint == "branches/main":
+            return self.main
         if endpoint == f"git/trees/{HEAD}?recursive=1":
             nodes = [dict(path=p, mode="100644", type="blob") for p in PATHS]
             nodes.extend(dict(path=p, mode="100644", type="blob", size=len(raw.encode()), sha=digest(p))
@@ -138,6 +141,27 @@ class Controller(unittest.TestCase):
         ):
             with self.subTest(change=change), patch.dict(source, change), self.assertRaises(ValueError):
                 ci.recheck(plan)
+
+    def test_stale_pr_metadata_cannot_authorize_a_plan_or_exemption(self):
+        # The PR and its candidate run can both retain the previous base SHA.
+        for branch in ({"name": "main", "commit": {"sha": "d" * 40}},
+                       {"name": "other", "commit": {"sha": MAIN}},
+                       {"name": "main", "commit": None}, {}, None):
+            self.main = branch
+            for changes in (self.changes, [PROSE]):
+                with self.subTest(branch=branch, changes=changes), patch.object(self, "changes", changes):
+                    with self.assertRaisesRegex(ValueError, "main branch"):
+                        self.pr_input()
+        self.review.assert_not_called()
+        self.ask.assert_not_called()
+
+    def test_recheck_rejects_main_advancing_without_a_pr_update(self):
+        plan = self.pr_plan()
+        ci.recheck(plan)
+        self.main["commit"]["sha"] = "d" * 40
+        self.assertEqual(self.pr.pr["base"]["sha"], plan["base"])
+        with self.assertRaisesRegex(ValueError, "main branch"):
+            ci.recheck(plan)
 
     def test_executor_cannot_drop_repeat_or_invent_work(self):
         data = self.pr_input()

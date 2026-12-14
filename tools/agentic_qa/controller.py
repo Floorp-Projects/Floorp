@@ -81,6 +81,15 @@ def brief(changes, items):
     return {"diff": diff, "cases": items, "operations": cases.OPERATIONS}
 
 
+def require_current_main(expected):
+    # The PR and the workflow run can both report an older base after main advances.
+    branch = github_api("branches/main")
+    require(isinstance(branch, dict) and branch.get("name") == "main"
+            and isinstance(branch.get("commit"), dict)
+            and branch["commit"].get("sha") == expected,
+            "Cannot confirm the current main branch for this PR candidate")
+
+
 def prepare(run, attempt, sha, source_run, bundle):
     require(bool(source_run) != bool(bundle), "Select exactly one source")
     if source_run:
@@ -91,6 +100,7 @@ def prepare(run, attempt, sha, source_run, bundle):
         head = pr["head"]["sha"]
         require(re.fullmatch("[0-9a-f]{40}", head) and head == source["head_sha"]
                 and pr["state"] == "open" and pr["base"]["sha"] == sha, "PR moved")
+        require_current_main(sha)
         items = inventory(head)
         changes = pr_changes(number, pr)
         needed, reason = scope.assess(changes, items, cases.local())
@@ -217,6 +227,7 @@ def recheck(plan):
         require(pr["state"] == "open" and pr["head"]["sha"] == plan["head"]
                 and pr["user"]["id"] == plan["pr_author"]
                 and pr["base"]["sha"] == plan["base"], "PR head or base changed")
+        require_current_main(plan["base"])
     else:
         stable.verify_artifacts(plan["bundle"], plan["head"], plan["run"], plan["attempt"], plan["candidates"])
         require(stable.previous() == {k: c["previous"] for k, c in plan["candidates"].items()},
