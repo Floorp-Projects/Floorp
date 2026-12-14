@@ -338,7 +338,12 @@ export async function openTabSession(
     // returns. Attribute only the first matching notification to this owner.
     const own = expected?.tab === event.target && expected?.type === event.type;
     if (own) expected = undefined;
-    if (event.type === "TabClose" || event.type === "TabShow") {
+    // A failed show can return silently or notify without revealing the
+    // tab. Keep the previous hide for Core cleanup until it is released.
+    if (
+      event.type === "TabClose" ||
+      (event.type === "TabShow" && !(event.target as Tab).hidden)
+    ) {
       owned.delete(event.target as Tab);
     }
     revision++;
@@ -664,7 +669,6 @@ export async function openTabSession(
           }
         } else if (row.hidden) {
           browser.showTab(tab, { floorpSingleTab: true });
-          owned.delete(tab);
         }
         ensureCurrent();
         if (expected || revision !== expectedRevision) throw new Error("STALE");

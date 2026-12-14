@@ -681,6 +681,34 @@ const until = async (predicate, label) => {
             "only the intervening choice owns visibility while the neighboring stream stays unchanged");
         } finally { selectedControl.abort(); }
         check(!target.hidden && JSON.stringify(snapshot())===before,"nested choice releases without losing work");
+        // A native show that returns without revealing the tab must not
+        // discard the previous hide before Core cleans up the failed owner.
+        const failedControl = new a.AbortController();
+        const originalShow = a.gBrowser.showTab;
+        const selectedBefore = a.gBrowser.selectedTab;
+        try {
+          const failed = await admitWorkspaceTabs(a,failedControl.signal);
+          const view = failed.observe();
+          failed.apply(view.cursor,[view.tabs.find(row=>row.membership===nonce).ref]);
+          const hidden = failed.observe();
+          const row = hidden.tabs.find(row=>row.membership===nonce);
+          check(row.hiddenByOwner && target.hidden,"real Workspaces hide before interrupted show");
+          let calls = 0, reason;
+          a.gBrowser.showTab = function(tab,...args) {
+            if (tab===target && ++calls===1) return;
+            return originalShow.call(this,tab,...args);
+          };
+          try { failed.apply(hidden.cursor,[],[row.ref]); } catch(error) { reason=error.message; }
+          check(reason==="STALE" && !failed.current && calls===2 && !target.hidden &&
+            a.gBrowser.selectedTab===selectedBefore && target.getAttribute("floorpWorkspaceId")===nonce,
+            "Core retires the failed show and reveals the original tab without a Feature close");
+          check(other.current && other.changes(otherView.cursor).length===0 &&
+            all().every(tab=>recorded(tab)===samePage) && JSON.stringify(snapshot())===before,
+            "failed show preserves both histories and the peer lease");
+        } finally {
+          a.gBrowser.showTab = originalShow;
+          failedControl.abort();
+        }
         for (const candidates of [["workspaces","qa-visibility-b"],["qa-visibility-b","workspaces"]]) {
           const [next,chosen] = candidates;
           const order = candidates.join(" then ");

@@ -1273,6 +1273,58 @@ Deno.test("Core retirement releases Workspaces observers without a feature close
   }
 });
 
+for (const fault of ["no effect", "false show", "persistent failure"]) {
+  Deno.test(
+    "Workspaces keeps the owned hide through a failed show: " + fault,
+    async () => {
+      const t = await workspaceFixture();
+      t.complete();
+      const session = await t.admit();
+      const target = t.tabs[1];
+      const original = target.membership;
+      const initial = session.observe();
+      session.apply(initial.cursor, [initial.tabs[1].ref]);
+      const view = session.observe();
+      assert(target.hidden && view.tabs[1].hiddenByOwner);
+      const show = t.win.gBrowser.showTab;
+      let calls = 0;
+      t.win.gBrowser.showTab = (tab) => {
+        assert(tab === target && tab.hidden);
+        if (++calls === 1) {
+          if (fault === "false show") t.emit("TabShow", tab, true);
+        } else if (fault !== "persistent failure") {
+          show(tab);
+        }
+      };
+      const apply = () => session.apply(view.cursor, [], [view.tabs[1].ref]);
+      const failed = fault === "persistent failure";
+      assertThrows(
+        apply,
+        Error,
+        failed
+          ? "VISIBILITY_CLEANUP_FAILED"
+          : fault === "false show"
+          ? "APPLY_FAILED"
+          : "STALE",
+      );
+      assert(!session.current && t.win.gBrowser.selectedTab === t.tabs[0]);
+      assertEquals(calls, 2, "one request and one bounded Core cleanup");
+      assertEquals(target.hidden, failed);
+      assertEquals(target.membership, original);
+      t.assertDetached();
+      assertThrows(apply, Error, "RETIRED");
+      if (failed) {
+        await assertRejects(t.admit, Error, "visibility unavailable");
+      } else {
+        const next = await t.admit();
+        assert(next.current && !next.observe().tabs[1].hiddenByOwner);
+        next.close();
+      }
+      t.assertDetached();
+    },
+  );
+}
+
 Deno.test("one detached Workspaces listener cannot interrupt remaining cleanup", async () => {
   for (const type of ["abort", "TabHide", "nora.dev.workspace_tab_session"]) {
     const t = await workspaceFixture("remove " + type);
