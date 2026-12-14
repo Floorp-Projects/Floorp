@@ -534,3 +534,46 @@ for (const stage of ["broadcast", "setup", "reply"] as const) {
     },
   );
 }
+
+for (const action of ["abort", "supersede", "expire"] as const) {
+  Deno.test(
+    "HUB rechecks " + action + " during acknowledgement teardown",
+    async () => {
+      using t = fixture(true);
+      const { doc, available, closed } = page();
+      let elapsed = 0;
+      clock = () => elapsed;
+      try {
+        const listen = doc.onClosed;
+        doc.onClosed = (callback) => {
+          const unbind = listen(callback);
+          return () => {
+            unbind();
+            if (action === "abort") {
+              t.controller.abort(new Error("window retired"));
+            }
+            if (action === "supersede") t.lease.dispose();
+            if (action === "expire") elapsed = 2000;
+          };
+        };
+        const pending = t.publish(doc);
+        doc.isLive = () => false;
+        for (const close of closed) close();
+        await assertRejects(
+          () => pending,
+          Error,
+          action === "abort"
+            ? "window retired"
+            : action === "supersede"
+            ? "publication superseded"
+            : "publication acknowledgement timed out",
+        );
+        assertEquals(available.size, 0);
+        assertEquals(closed.size, 0);
+        t.drained();
+      } finally {
+        clock = () => performance.now();
+      }
+    },
+  );
+}

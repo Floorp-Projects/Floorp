@@ -664,10 +664,6 @@ export class HubRegistry {
         timeout,
         aborted,
       ]);
-      if (signal.aborted) throw this.#abortReason(signal);
-      this.#assertWaitCurrent(owner, claim, absentFeatureId);
-      remainingTime(deadline);
-      return snapshot;
     } finally {
       finished = true;
       if (timerActive) {
@@ -680,6 +676,12 @@ export class HubRegistry {
       );
       for (const wait of waits) wait.dispose();
     }
+    // Removing listeners can itself retire the document or generation.
+    // Acknowledgement is only final after that last callback returns.
+    if (signal.aborted) throw this.#abortReason(signal);
+    this.#assertWaitCurrent(owner, claim, absentFeatureId);
+    remainingTime(deadline);
+    return snapshot;
   }
 
   #registerDescriptor(lease: HubGenerationLease, json: string): void {
