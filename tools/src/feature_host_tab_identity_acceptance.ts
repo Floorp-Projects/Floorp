@@ -561,8 +561,22 @@ const until = async (predicate, label) => {
             try { replay(); } catch(e) { retired=e.message; }
             check(!first.current && retired==="RETIRED" && !target.hidden,
               order+" reassignment fences the old request");
-            const second = await request(next);
+            let second;
+            if (next==="workspaces") {
+              const [owner,duplicate] = await Promise.allSettled([request(next), request(next)]);
+              check(owner.status==="fulfilled" && owner.value.current &&
+                duplicate.status==="rejected" && duplicate.reason.message==="Workspaces already admitted" &&
+                other.current && other.changes(otherView.cursor).length===0 && !target.hidden,
+                "duplicate Workspaces startup preserves the first owner and adjacent window, "+
+                owner.status+"/"+duplicate.status);
+              second = owner.value;
+            } else second = await request(next);
             hide(second);
+            if (next==="workspaces") {
+              const reason = await request(next).then(()=>null,error=>error.message);
+              check(reason==="Workspaces already admitted" && second.current && target.hidden,
+                "duplicate active Workspaces startup cannot displace a live hide");
+            }
             first.close();
             check(second.current && target.hidden,order+" delayed close leaves new owner intact");
             second.close();

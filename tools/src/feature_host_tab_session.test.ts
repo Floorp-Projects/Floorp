@@ -509,7 +509,7 @@ Deno.test("WebRTC sharing tabs cannot be hidden before or after observation", as
 
 // Keep the real Core session and adapter, substituting Gecko globals and
 // admission predicates in a fixture-local scope.
-async function workspaceFixture(fault?: string) {
+async function workspaceBinding() {
   const source = await Deno.readTextFile(
     new URL(
       "../../browser-features/modules/modules/feature-host/WorkspaceTabSession.sys.mts",
@@ -530,6 +530,11 @@ async function workspaceFixture(fault?: string) {
       }`,
       )
   );
+  return bind;
+}
+
+async function workspaceFixture(fault?: string) {
+  const bind = await workspaceBinding();
   const t = fixture();
   const win = Object.assign(t.win, { performance, private: false });
   function fail(name: string) {
@@ -613,6 +618,77 @@ async function workspaceFixture(fault?: string) {
     },
   };
 }
+
+Deno.test("duplicate Workspaces admission cannot invalidate a pending owner or another window", async () => {
+  const bind = await workspaceBinding();
+  // Unlike the single-session fault fixture, Gecko allows several different
+  // observers for a pref. Use one broker and one pref service for both windows.
+  const observers = new Map<string, Set<() => void>>();
+  let registrations = 0;
+  const admit = bind(
+    {
+      uuid: { generateUUID: () => crypto.randomUUID() },
+      prefs: {
+        getStringPref: () => "test",
+        getBoolPref: () => true,
+        addObserver(name: string, callback: () => void) {
+          registrations++;
+          if (!observers.has(name)) observers.set(name, new Set());
+          const set = observers.get(name)!;
+          assert(!set.has(callback));
+          set.add(callback);
+        },
+        removeObserver(name: string, callback: () => void) {
+          const set = observers.get(name)!;
+          assert(set.delete(callback));
+          if (!set.size) observers.delete(name);
+        },
+      },
+    },
+    openTabSession,
+    () => true,
+  );
+  const a = fixture(), b = fixture();
+  const request = (t: typeof a, controller = t.controller) =>
+    admit(Object.assign(t.win, { performance }), controller.signal);
+  const duplicate = new AbortController();
+  const pending = Promise.allSettled([
+    request(a),
+    request(a, duplicate),
+    request(b),
+  ]);
+  b.complete();
+  a.complete();
+  const [first, denied, other] = await pending;
+  assert(first.status === "fulfilled", "first request survives the duplicate");
+  assert(denied.status === "rejected");
+  assert(other.status === "fulfilled");
+  assertEquals(registrations, 6, "duplicates register no pref observers");
+  assertEquals([...observers.values()].map((set) => set.size), [2, 2, 2]);
+  const session = first.value, peer = other.value;
+  const view = session.observe(), adjacent = peer.observe();
+  session.apply(view.cursor, [view.tabs[1].ref]);
+  peer.apply(adjacent.cursor, [adjacent.tabs[1].ref]);
+  duplicate.abort();
+  await assertRejects(() => request(a, new AbortController()));
+  assert(
+    session.current && peer.current && a.tabs[1].hidden && b.tabs[1].hidden,
+  );
+  session.close();
+  assert(!a.tabs[1].hidden && b.tabs[1].hidden && peer.current);
+  assertEquals([...observers.values()].map((set) => set.size), [1, 1, 1]);
+  const replacement = await request(a);
+  const next = replacement.observe();
+  replacement.apply(next.cursor, [next.tabs[1].ref]);
+  session.close();
+  assertThrows(() => session.apply(view.cursor, []), Error, "RETIRED");
+  b.controller.abort();
+  assert(!peer.current && !b.tabs[1].hidden);
+  assert(replacement.current && a.tabs[1].hidden);
+  replacement.close();
+  assert(!a.tabs[1].hidden);
+  assertEquals(observers.size, 0);
+});
 
 for (
   const fault of [

@@ -8,7 +8,10 @@ const TRIAL = "nora.dev.workspace_tab_session";
 const ENABLED = "floorp.workspaces.enabled";
 const MODE = "nora.startup.mode";
 const uuid = () => Services.uuid.generateUUID().toString();
-const generations = new WeakMap<Document, number>();
+const admissions = new WeakMap<
+  Document,
+  { generation: number; active: boolean }
+>();
 
 // Temporary adapter for the legacy controller. Core constructs the authority
 // and owns the pref observers, so a hung or discarded feature need not stop
@@ -32,9 +35,14 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
   const doc = win.document;
   const clock = win.performance;
   if (!clock) throw new Error("Missing workspace clock");
-  const generation = (generations.get(doc) ?? 0) + 1;
-  generations.set(doc, generation);
+  // Reserve this document before installing observers or awaiting Ready.
+  // A duplicate must not advance the generation of the pending owner.
+  const previous = admissions.get(doc);
+  if (previous?.active) throw new Error("Workspaces already admitted");
+  const generation = (previous?.generation ?? 0) + 1;
   const controller = new AbortController();
+  const admission = { generation, active: true };
+  admissions.set(doc, admission);
   const detach: Array<() => void> = [];
   function stop() {
     if (controller.signal.aborted) return;
@@ -48,6 +56,7 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
           // A failed registration may have no corresponding observer.
         }
       }
+      admission.active = false;
     }
   }
   function changed() {
@@ -83,7 +92,7 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
       onClose: stop,
     });
     requireAccess();
-    if (!session.current || generations.get(doc) !== generation) {
+    if (!session.current || admissions.get(doc) !== admission) {
       throw new Error("stale Workspaces tab session");
     }
     return Object.freeze({
