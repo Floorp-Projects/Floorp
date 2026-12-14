@@ -78,7 +78,7 @@ export default function Page() {
     setSaveError(false);
     saveQueueRef.current = saveQueueRef.current.then(async () => {
       try {
-        const result = await saveWorkspaceSettings(snapshot);
+        const result = await saveWorkspaceSettings(snapshot, savedRef.current);
         if (result === null) throw new Error("Settings unavailable");
         savedRef.current = snapshot;
         if (mountedRef.current) setSaveError(false);

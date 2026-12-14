@@ -59,79 +59,89 @@ export async function initializeWorkspaces(reason?: string): Promise<boolean> {
   return false;
 }
 
-export async function saveWorkspaceSettings(
-  settings: WorkspacesFormData,
-): Promise<null | void> {
-  if (Object.keys(settings).length === 0) {
-    return;
+const CONFIG = "floorp.workspaces.v4.config";
+const ENABLED = "floorp.workspaces.enabled";
+const defaults: Omit<WorkspacesFormData, "enabled"> = {
+  manageOnBms: false,
+  showWorkspaceNameOnToolbar: false,
+  closePopupAfterClick: true,
+  exitOnLastTabClose: false,
+};
+const fields = Object.keys(defaults) as (keyof typeof defaults)[];
+
+async function readConfig() {
+  const { value: raw, typeMismatch } = await rpc.getStringPrefState(CONFIG);
+  if (typeMismatch) return null;
+  // Only an absent pref can start from defaults. As in chrome, omitted
+  // legacy fields are valid, but an incompatible known value blocks writes.
+  const stored: unknown = raw === null ? {} : JSON.parse(raw);
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) {
+    return null;
   }
-
-  const oldConfig = await getWorkspacesConfigsExcludeEnabled();
-
-  const newConfigs = {
-    ...oldConfig,
-    manageOnBms: settings.manageOnBms,
-    showWorkspaceNameOnToolbar: settings.showWorkspaceNameOnToolbar,
-    closePopupAfterClick: settings.closePopupAfterClick,
-    exitOnLastTabClose: settings.exitOnLastTabClose,
-  };
-
-  // Finish each write before reporting success or failure to the save queue.
-  await rpc.setStringPref(
-    "floorp.workspaces.v4.config",
-    JSON.stringify(newConfigs),
-  );
-  await rpc.setBoolPref("floorp.workspaces.enabled", Boolean(settings.enabled));
+  const values = { ...defaults, ...stored };
+  if (fields.some((field) => typeof values[field] !== "boolean")) return null;
+  return { raw, stored, values };
 }
 
 export async function getWorkspaceSettings(): Promise<
   WorkspacesFormData | null
 > {
-  const [enabled, configs] = await Promise.all([
-    getWorkspacesEnabled(),
-    getWorkspacesConfigsExcludeEnabled(),
-  ]);
-
-  if (enabled === null || configs === null) {
+  try {
+    const [enabled, config] = await Promise.all([
+      rpc.getBoolPref(ENABLED),
+      readConfig(),
+    ]);
+    if (enabled === null || !config) return null;
+    // Unexposed properties stay on disk. An extra "enabled" key cannot
+    // override the separate enable preference or enter the form.
+    const form = { enabled, ...defaults };
+    for (const field of fields) form[field] = config.values[field];
+    return form;
+  } catch {
+    // Neither parser errors nor RPC exceptions belong in page diagnostics.
     return null;
   }
-
-  return {
-    enabled,
-    ...configs,
-  };
 }
 
-async function getWorkspacesEnabled(): Promise<boolean | null> {
-  return await rpc.getBoolPref("floorp.workspaces.enabled");
-}
-
-async function getWorkspacesConfigsExcludeEnabled(): Promise<
-  Omit<
-    WorkspacesFormData,
-    "enabled"
-  > | null
-> {
-  const defaultConfigs = {
-    manageOnBms: false,
-    showWorkspaceNameOnToolbar: false,
-    closePopupAfterClick: true,
-    exitOnLastTabClose: false,
-  };
-
-  const result = await rpc.getStringPref("floorp.workspaces.v4.config");
-  if (!result) {
-    return defaultConfigs;
+export async function saveWorkspaceSettings(
+  settings: WorkspacesFormData,
+  previous: WorkspacesFormData | null,
+): Promise<null | void> {
+  if (
+    !previous || typeof settings.enabled !== "boolean" ||
+    fields.some((field) => typeof settings[field] !== "boolean")
+  ) {
+    return null;
   }
-
   try {
-    const userConfigs = JSON.parse(result);
-    return { ...defaultConfigs, ...userConfigs };
-  } catch (e) {
-    console.error(
-      "Failed to parse workspace configuration, falling back to defaults:",
-      e,
-    );
-    return defaultConfigs;
+    // The queued form can outlive the bytes it was created from. Apply
+    // only local edits to the latest validated object, preserving unknown
+    // fields and other windows' choices. Do not retry a failed comparison.
+    const current = await readConfig();
+    if (!current) return null;
+    const changes: Partial<typeof defaults> = {};
+    for (const field of fields) {
+      if (settings[field] !== previous[field]) changes[field] = settings[field];
+    }
+    if (Object.keys(changes).length) {
+      const result = await rpc.compareAndSetStringPref(
+        CONFIG,
+        current.raw,
+        JSON.stringify({ ...current.stored, ...changes }),
+      );
+      if (!result.updated) return null;
+    }
+    if (settings.enabled !== previous.enabled) {
+      const result = await rpc.compareAndSetBoolPref(
+        ENABLED,
+        previous.enabled,
+        settings.enabled,
+      );
+      if (!result.updated && result.currentValue !== settings.enabled) {
+        return null;
+      }
+    }
+  } catch {
+    return null;
   }
 }
