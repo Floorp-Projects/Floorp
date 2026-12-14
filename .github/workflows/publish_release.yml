@@ -22,10 +22,13 @@ on:
         default: false
     secrets:
       UPDATES_ACTIONS_TOKEN:
-        description: "Token scoped only to dispatching and reading Floorp-Updates Actions"
+        description: "Token for dispatching and reading Floorp-Updates Actions"
         required: true
       PORTABLE_ACTIONS_TOKEN:
-        description: "Token scoped only to dispatching and reading Floorp-Portable-v2 Actions"
+        description: "Token for dispatching and reading Floorp-Portable-v2 Actions"
+        required: true
+      NIX_ACTIONS_TOKEN:
+        description: "Token for dispatching and reading Floorp-Nix Actions"
         required: true
       KEYMASK:
         required: false
@@ -1007,6 +1010,62 @@ jobs:
               await new Promise((resolve) => setTimeout(resolve, 10000));
             }
             throw new Error("Timed out waiting for the exact Portable build run");
+
+  trigger_nix:
+    name: Build the exact public Floorp Nix release
+    needs: [prepare_release, publish_updates]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Dispatch and wait for only the returned Nix run
+        uses: actions/github-script@v7
+        env:
+          FLOORP_VERSION: ${{ needs.prepare_release.outputs.floorp_version }}
+        with:
+          github-token: ${{ secrets.NIX_ACTIONS_TOKEN }}
+          script: |
+            const owner = "Floorp-Projects";
+            const repo = "Floorp-Nix";
+            const response = await github.request(
+              "POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches",
+              {
+                owner,
+                repo,
+                workflow_id: "build.yml",
+                ref: "main",
+                return_run_details: true,
+                inputs: {version: process.env.FLOORP_VERSION},
+                headers: {"X-GitHub-Api-Version": "2026-03-10"},
+              },
+            );
+            const runId = response.data?.workflow_run_id;
+            if (response.status !== 200 || !Number.isSafeInteger(runId) || runId < 1) {
+              throw new Error("Nix dispatch did not return a positive workflow_run_id");
+            }
+            for (let attempt = 1; attempt <= 360; attempt += 1) {
+              const {data: run} = await github.rest.actions.getWorkflowRun({
+                owner,
+                repo,
+                run_id: runId,
+              });
+              if (
+                run.id !== runId || run.event !== "workflow_dispatch" ||
+                run.head_branch !== "main" || run.path !== ".github/workflows/build.yml"
+              ) {
+                throw new Error("Returned Nix run does not match the dispatched workflow");
+              }
+              if (run.status === "completed") {
+                if (run.conclusion !== "success") {
+                  throw new Error(`Nix build concluded ${run.conclusion}`);
+                }
+                return;
+              }
+              await new Promise((resolve) => setTimeout(resolve, 10000));
+            }
+            throw new Error("Timed out waiting for the exact Nix build run");
 
   publish_ppa:
     name: Publish the exact source-run DEB to PPA
