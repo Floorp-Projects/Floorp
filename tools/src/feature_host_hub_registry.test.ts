@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { assert, assertEquals, assertRejects } from "@std/assert";
+import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 import type {
   HubClientConnection,
   HubLiveDocument,
@@ -59,6 +59,7 @@ function fixture(withEntry = false) {
   }
   return {
     registry,
+    claim,
     lease,
     controller,
     publish,
@@ -374,4 +375,110 @@ Deno.test("failure from an older HUB send cannot erase a newer delivery", async 
   assertEquals(ack(1), false);
   assertEquals(ack(2), true);
   t.drained();
+});
+
+for (const action of ["publication", "removal", "existing"] as const) {
+  Deno.test(
+    "HUB rejects oversized " + action + " before changing the visible revision",
+    async () => {
+      using t = fixture(true);
+      if (action !== "publication") await t.publish();
+      const before = t.registry.getSnapshotForTests();
+      let subscribed = 0;
+      const docs = Array.from({ length: 129 }, (_, index) => {
+        const { doc } = page("hub-" + index);
+        doc.onParentClientAvailable = () => {
+          subscribed++;
+          return () => {};
+        };
+        return doc;
+      });
+      const { signal } = t.controller;
+      const op = action === "publication"
+        ? t.publish(...docs)
+        : action === "removal"
+        ? t.registry.publishRemoval(t.claim, docs, signal)
+        : t.registry.waitForCurrentSnapshot(t.lease.owner, docs, signal);
+      try {
+        assertEquals(subscribed, 0);
+        assertEquals(t.registry.getSnapshotForTests(), before);
+        await assertRejects(
+          () => op,
+          HubRegistryError,
+          "HUB publication wait limit",
+        );
+        t.drained();
+      } finally {
+        t.controller.abort();
+        await Promise.allSettled([op]);
+      }
+    },
+  );
+}
+
+Deno.test("HUB reserves removal slots before callbacks and returns them after abort", async () => {
+  using t = fixture(true);
+  const { signal } = t.controller;
+  const first = page(), second = page("second");
+  const batch = Array.from({ length: 128 }, (_, i) => page("m" + i).doc);
+  let nested: Promise<unknown> | undefined;
+  first.doc.onParentClientAvailable = () => {
+    nested = t.registry.publishRemoval(t.claim, [second.doc], signal);
+    return () => {};
+  };
+  batch[0] = first.doc;
+  const removal = t.registry.publishRemoval(t.claim, batch, signal);
+  try {
+    assert(nested);
+    assertEquals(t.registry.diagnosticsForTests.pendingAcknowledgements, 128);
+    assertEquals(second.available.size, 0);
+    await assertRejects(
+      () => nested!,
+      HubRegistryError,
+      "HUB publication wait limit",
+    );
+    assertEquals(t.registry.diagnosticsForTests.hubRevision, 1);
+  } finally {
+    t.controller.abort(new Error("test completed"));
+    await Promise.allSettled([removal, nested]);
+  }
+  t.drained();
+  const again = t.registry.publishRemoval(
+    t.claim,
+    [second.doc],
+    new AbortController().signal,
+  );
+  assertEquals(second.available.size, 1);
+  second.doc.isLive = () => false;
+  for (const close of second.closed) close();
+  await again;
+  t.drained();
+});
+
+Deno.test("an oversized HUB discovery cannot subscribe even the first document", () => {
+  let connections = 0;
+  const pages = Array.from({ length: 129 }, (_, index) => {
+    const { doc, client } = page("test" + index);
+    doc.ensureParentClient = () => {
+      connections++;
+      return client;
+    };
+    return doc;
+  });
+  const registry = new HubRegistry({
+    epoch: "pressure",
+    discovery: { discoverLiveHubDocuments: () => pages },
+  });
+  assertThrows(
+    () => registry.captureW0(["primary"]),
+    HubRegistryError,
+    "HUB publication wait limit",
+  );
+  assertEquals(connections, 0);
+  assertEquals(registry.diagnosticsForTests.clients, 0);
+  assertEquals(registry.diagnosticsForTests.hubRevision, 0);
+  pages.pop();
+  assertEquals(registry.captureW0(["primary"]).length, 128);
+  assertEquals(connections, 128);
+  assertEquals(registry.diagnosticsForTests.clients, 128);
 });

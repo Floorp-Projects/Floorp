@@ -25,6 +25,10 @@ const { setTimeout, clearTimeout } = ChromeUtils.importESModule(
 const MAX_SNAPSHOT_BYTES = 131_072;
 const MAX_ENTRIES = 32;
 const MAX_ENTRIES_PER_OWNER = 16;
+// Trial budgets, matching the 128 window scopes and twelve concurrent
+// generations. One additional full batch is reserved for removal.
+const MAX_PUBLICATION_DOCUMENTS = 128;
+const MAX_WAITING_DOCUMENTS = 12 * MAX_PUBLICATION_DOCUMENTS;
 const DEFAULT_PUBLICATION_TIMEOUT_MS = 2_000;
 const forbiddenKeys = new Set(["__proto__", "prototype", "constructor"]);
 const hostClaims = new Map<
@@ -168,6 +172,7 @@ export class HubRegistry {
   readonly #waiters = new Set<AckWaiter>();
   #revision = 0;
   #pendingPublicationTimers = 0;
+  readonly #reserved = { publication: 0, removal: 0 };
   #configurationLocked = false;
 
   constructor(options: HubRegistryOptions = {}) {
@@ -302,6 +307,11 @@ export class HubRegistry {
     ) throw new HubRegistryError("invalid W0 window set");
     this.#configurationLocked = true;
     const documents = this.#discovery.discoverLiveHubDocuments([...windowIds]);
+    // A partial W0 would let publication complete without all live pages.
+    // Reject the batch before registering any of its parent clients.
+    if (documents.length > MAX_PUBLICATION_DOCUMENTS) {
+      throw new HubRegistryError("HUB publication wait limit");
+    }
     for (const document of documents) {
       if (
         !document.documentId || document.documentId.length > 128 ||
@@ -416,6 +426,30 @@ export class HubRegistry {
     return true;
   }
 
+  // Reserve the full batch before changing a revision or calling any
+  // client. Reentrant publication and late windows share this allowance.
+  // Release only after the last acknowledgement listener has been removed.
+  async #withWaitBudget(
+    kind: "publication" | "removal",
+    documents: readonly HubLiveDocument[],
+    publish: (batch: readonly HubLiveDocument[]) => Promise<HubSnapshot>,
+  ): Promise<HubSnapshot> {
+    const capacity = kind === "removal"
+      ? MAX_PUBLICATION_DOCUMENTS
+      : MAX_WAITING_DOCUMENTS;
+    const count = documents.length;
+    if (
+      count > MAX_PUBLICATION_DOCUMENTS ||
+      count > capacity - this.#reserved[kind]
+    ) throw new HubRegistryError("HUB publication wait limit");
+    this.#reserved[kind] += count;
+    try {
+      return await publish([...new Set(documents)]);
+    } finally {
+      this.#reserved[kind] -= count;
+    }
+  }
+
   async publishGeneration(
     lease: HubGenerationLease,
     w0: readonly HubLiveDocument[],
@@ -423,6 +457,20 @@ export class HubRegistry {
     timeoutMs = DEFAULT_PUBLICATION_TIMEOUT_MS,
   ): Promise<HubSnapshot> {
     const deadline = this.#preparePublication(signal, timeoutMs);
+    return await this.#withWaitBudget(
+      "publication",
+      w0,
+      (documents) =>
+        this.#publishGeneration(lease, documents, signal, deadline),
+    );
+  }
+
+  #publishGeneration(
+    lease: HubGenerationLease,
+    documents: readonly HubLiveDocument[],
+    signal: AbortSignal,
+    deadline: number,
+  ): Promise<HubSnapshot> {
     const state = this.#leases.get(lease);
     if (!state || state.disposed || !state.sealed) {
       throw new HubRegistryError("hub generation is not ready to publish");
@@ -472,9 +520,9 @@ export class HubRegistry {
       throw new HubRegistryError("hub snapshot too large");
     }
     this.#broadcastSnapshot(snapshot, json);
-    return await this.#awaitSnapshot(
+    return this.#awaitSnapshot(
       snapshot,
-      [...new Set(w0)],
+      documents,
       state.owner,
       null,
       signal,
@@ -489,6 +537,19 @@ export class HubRegistry {
     timeoutMs = DEFAULT_PUBLICATION_TIMEOUT_MS,
   ): Promise<HubSnapshot> {
     const deadline = this.#preparePublication(signal, timeoutMs);
+    return await this.#withWaitBudget(
+      "removal",
+      w0,
+      (documents) => this.#publishRemoval(claim, documents, signal, deadline),
+    );
+  }
+
+  #publishRemoval(
+    claim: HubHostClaim,
+    documents: readonly HubLiveDocument[],
+    signal: AbortSignal,
+    deadline: number,
+  ): Promise<HubSnapshot> {
     if (this.#claims.get(claim.featureId) !== claim) {
       throw new HubRegistryError("hub host claim revoked");
     }
@@ -505,9 +566,9 @@ export class HubRegistry {
     this.#revision += 1;
     const snapshot = this.#snapshot();
     this.#broadcastSnapshot(snapshot);
-    return await this.#awaitSnapshot(
+    return this.#awaitSnapshot(
       snapshot,
-      [...new Set(w0)],
+      documents,
       null,
       claim,
       signal,
@@ -528,13 +589,18 @@ export class HubRegistry {
       !claim || claim.hostEpoch !== owner.hostEpoch ||
       !this.#isOwnerCurrent(owner)
     ) throw new HubRegistryError("hub generation is no longer current");
-    return await this.#awaitSnapshot(
-      this.#snapshot(),
-      [...new Set(documents)],
-      owner,
-      claim,
-      signal,
-      deadline,
+    return await this.#withWaitBudget(
+      "publication",
+      documents,
+      (batch) =>
+        this.#awaitSnapshot(
+          this.#snapshot(),
+          batch,
+          owner,
+          claim,
+          signal,
+          deadline,
+        ),
     );
   }
 

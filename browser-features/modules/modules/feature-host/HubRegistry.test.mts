@@ -1234,8 +1234,100 @@ async function testAbortAfterAckBeforeWaitContinuationIsRejected(): Promise<
   }
 }
 
+async function testBoundedPublicationWaits(): Promise<void> {
+  const registry = new HubRegistry();
+  const claim = registry.claimHost("hub-pressure", "owner");
+  const lease = registry.beginGeneration({
+    featureId: claim.featureId,
+    hostEpoch: claim.hostEpoch,
+    generation: 1,
+  });
+  const controller = new AbortController();
+  const pending: Promise<unknown>[] = [];
+  // Hold real registry waits without creating 1,536 physical documents.
+  // The only publication here is a single ordinary HUB descriptor.
+  const pages = Array.from(
+    { length: 128 },
+    (_, i) => new FakeDocument(null, "pending-" + i),
+  );
+  try {
+    lease.registerDescriptor(descriptor(claim.featureId));
+    registry.sealGeneration(lease);
+    await registry.publishGeneration(lease, [], controller.signal);
+    const wait = (documents: FakeDocument[]) =>
+      registry.waitForCurrentSnapshot(
+        lease.owner,
+        documents,
+        controller.signal,
+        10_000,
+      );
+    for (let i = 0; i < 12; i++) pending.push(wait(pages));
+    const before = registry.diagnosticsForTests;
+    assertEquals(before.pendingAcknowledgements, 1536);
+    assertEquals(before.pendingTimers, 12);
+    const excess = wait([new FakeDocument(null, "excess")]);
+    pending.push(excess);
+    assertEquals(
+      registry.diagnosticsForTests.pendingAcknowledgements,
+      1536,
+      "reject excess work before installing listeners",
+    );
+    assertEquals(registry.diagnosticsForTests.pendingTimers, 12);
+    const error = await rejectionOf(excess);
+    assert(
+      error instanceof HubRegistryError &&
+        error.code === "HUB publication wait limit",
+      "refusal is distinct from a readiness timeout",
+    );
+    // Administrative removal uses an independent bounded allowance.
+    const last = new FakeDocument(null, "removal");
+    const released = Promise.allSettled(pending.slice(0, 12));
+    const removal = registry.publishRemoval(claim, [last], controller.signal);
+    pending.push(removal);
+    assertEquals(registry.diagnosticsForTests.pendingAcknowledgements, 1537);
+    assertEquals(registry.diagnosticsForTests.publishedEntries, 0);
+    last.closeDocument();
+    await removal;
+    const results = await released;
+    assert(
+      results.every((result) =>
+        result.status === "rejected" &&
+        errorMessage(result.reason) === "publication superseded"
+      ),
+    );
+    assertEquals(registry.diagnosticsForTests.pendingAcknowledgements, 0);
+    assertEquals(registry.diagnosticsForTests.pendingTimers, 0);
+    // Reopen with a fresh owner and consume every slot again.
+    const replacement = registry.beginGeneration({
+      ...lease.owner,
+      generation: 2,
+    });
+    registry.sealGeneration(replacement);
+    await registry.publishGeneration(replacement, [], controller.signal);
+    for (let i = 0; i < 12; i++) {
+      pending.push(registry.waitForCurrentSnapshot(
+        replacement.owner,
+        pages,
+        controller.signal,
+        10_000,
+      ));
+    }
+    assertEquals(registry.diagnosticsForTests.pendingAcknowledgements, 1536);
+  } finally {
+    controller.abort(new Error("test completed"));
+    await Promise.allSettled(pending);
+    claim.release();
+    assertEquals(registry.diagnosticsForTests.pendingAcknowledgements, 0);
+    assertEquals(registry.diagnosticsForTests.pendingTimers, 0);
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   const tests: TestCase[] = [
+    {
+      name: "HUB bounds acknowledgement waits and reserves removal capacity",
+      fn: testBoundedPublicationWaits,
+    },
     {
       name:
         "HUB discovery and reserved-route configuration is idempotent and locked after use",
