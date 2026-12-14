@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 // Run only in the final-package runner's fresh, owned chrome session.
-const done = arguments[arguments.length - 1];
-const origin = arguments[0];
-(async () => {
+/**
+ * @param {import("./feature_host_final_probe.types.ts").ProbePlatform} platform
+ * @param {string} origin
+ * @param {typeof import("./feature_host_window_policy_gates.js").checkBuiltinGates} gate
+ */
+export async function runFinalProbe(platform, origin, gate) {
+  const { Services, Components, ChromeUtils } = platform;
+  /** @type {string[]} */
   const checks = [];
+  /** @param {unknown} ok @param {string} label */
   function check(ok, label) {
     if (!ok) throw new Error(label);
     checks.push(label);
@@ -29,9 +35,8 @@ const origin = arguments[0];
       "default",
     ),
   };
-  const args = [identity.startupMode === "production", verifyAcquisition];
   check(
-    args[0] && !identity.httpLoaderAllowed &&
+    identity.startupMode === "production" && !identity.httpLoaderAllowed &&
       identity.sandboxLevel > 0 &&
       Components.utils.isESModuleLoaded(base + "BrowserGlue.sys.mjs"),
     "shipped startup without an HTTP loader",
@@ -41,11 +46,14 @@ const origin = arguments[0];
     "local test listener",
   );
   const win = Services.wm.getMostRecentWindow("navigator:browser");
+  /** @param {string} label @param {()=>unknown} predicate */
   async function wait(label, predicate) {
     const end = Date.now() + 12000;
     while (!predicate()) {
       if (Date.now() >= end) throw new Error(label);
-      await new Promise((resolve) => win.setTimeout(resolve, 40));
+      await new Promise((resolve) =>
+        win.setTimeout(() => resolve(undefined), 40)
+      );
     }
   }
   await wait(
@@ -61,7 +69,9 @@ const origin = arguments[0];
   );
   const { hostSchema, hostBuildId, runtimeBuildId } =
     m0SignedPolicyBindingForTests();
+  /** @type {(import("./feature_host_final_probe.types.ts").GateCounts & {mode:string,acquisitionDenials:number})[]} */
   const modeResults = [];
+  /** @param {string} mode @param {import("./feature_host_final_probe.types.ts").GateCounts} counters */
   async function verifyAcquisition(mode, counters) {
     let code;
     let read = false;
@@ -89,7 +99,9 @@ const origin = arguments[0];
         },
       });
     } catch (error) {
-      code = error?.code;
+      code = error && typeof error === "object" && "code" in error
+        ? error.code
+        : null;
     }
     check(
       !read && code === "invalid-policy",
@@ -104,7 +116,16 @@ const origin = arguments[0];
     modeResults.push({ mode, ...counters, acquisitionDenials: 1 });
   }
   try {
-    /* BUILTIN_GATE_PROBE */
+    await gate({
+      ...platform,
+      production: true,
+      checkAcquisition: verifyAcquisition,
+      root,
+      win,
+      check,
+      wait,
+      m0PayloadEvaluationsForTests,
+    });
   } finally {
     prefs.setStringPref(modePref, identity.startupMode);
   }
@@ -117,8 +138,8 @@ const origin = arguments[0];
     modes,
     modeResults,
     evaluations: m0PayloadEvaluationsForTests(),
-    launches: modeResults.at(-1).launches,
-    publications: modeResults.at(-1).publications,
+    launches: modeResults[modeResults.length - 1].launches,
+    publications: modeResults[modeResults.length - 1].publications,
     acquisitionDenials: modeResults.length,
   };
-})().then(done, () => done({ status: "failed" }));
+}

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { checkBuiltinGates } from "./feature_host_window_policy_gates.js";
+
 import { assert, assertEquals } from "@std/assert";
 import { encodeBase64Url, encodeHex } from "@std/encoding";
 import { join } from "@std/path";
@@ -261,9 +263,10 @@ async function checkWindowPolicyBuildGates(
 ) {
   await browser(
     client,
-    await Deno.readTextFile(
-      new URL("./feature_host_window_policy_gates.js", import.meta.url),
-    ),
+    `await (${checkBuiltinGates.toString()})({
+      ChromeUtils, Services, Components, IOUtils, PathUtils, root, win,
+      check, wait, m0PayloadEvaluationsForTests, production: args[0],
+    });`,
     production,
   );
   console.log(

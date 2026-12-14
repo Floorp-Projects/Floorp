@@ -49,8 +49,10 @@ class FinalFeatureHostTests(unittest.TestCase):
         self.result = dict(status="passed", identity=identity, checks=["no children", PRIVATE], modes=MODES,
                            modeResults=[dict(totals, mode=mode, acquisitionDenials=1) for mode in MODES], **totals)
         self.probe = self.root / "feature_host_final_probe.js"
-        self.probe.write_text("before\n/* BUILTIN_GATE_PROBE */\nafter", encoding="utf-8")
-        (self.root / "feature_host_window_policy_gates.js").write_text("checkGates()", encoding="utf-8")
+        self.gates = self.root / "feature_host_window_policy_gates.js"
+        self.probe.write_text("export async function runFinalProbe() {}", encoding="utf-8")
+        self.gates.write_text("export async function checkBuiltinGates() {}", encoding="utf-8")
+        self.script = "async function checkBuiltinGates() {}\nasync function runFinalProbe() {}\n" + qa.INVOKE
         self.helper = Mock()
         self.helper.unused_port.return_value = 2828
         self.helper.wait_for.side_effect = lambda label, callback, timeout: callback()
@@ -74,7 +76,7 @@ class FinalFeatureHostTests(unittest.TestCase):
         if name == "WebDriver:SetTimeouts":
             return {}
         self.assertEqual(name, "WebDriver:ExecuteAsyncScript")
-        self.assertEqual(params["script"], "before\ncheckGates()\nafter")
+        self.assertEqual(params["script"], self.script)
         origin, = params["args"]
         self.assertRegex(origin, r"^https://127\.0\.0\.1:[0-9]+$")
         profile = self.helper.HostProcess.call_args.args[2]
@@ -99,7 +101,7 @@ class FinalFeatureHostTests(unittest.TestCase):
     def test_owned_probe_and_profile(self):
         report = self.invoke(True)
         self.assertEqual(report["commit"], self.args[9])
-        self.assertEqual(report["probeSha256"], hashlib.sha256(b"before\ncheckGates()\nafter").hexdigest())
+        self.assertEqual(report["probeSha256"], hashlib.sha256(self.script.encode()).hexdigest())
         self.assertEqual(report["executableSha256"], hashlib.sha256(self.browser.read_bytes()).hexdigest())
         self.assertEqual(report["modeResults"], self.result["modeResults"])
         self.assertEqual(report["identity"], self.result["identity"])
@@ -152,9 +154,12 @@ class FinalFeatureHostTests(unittest.TestCase):
     def test_sandbox_and_missing_or_repeated_probe_block_launch(self):
         with patch.dict(qa.os.environ, {"MOZ_DISABLE_CONTENT_SANDBOX": "1"}):
             self.invoke(False)
-        for count in (0, 2):
-            self.probe.write_text("/* BUILTIN_GATE_PROBE */" * count, encoding="utf-8")
-            self.invoke(False)
+        for path in (self.probe, self.gates):
+            original = path.read_text(encoding="utf-8")
+            for count in (0, 2):
+                path.write_text(original * count, encoding="utf-8")
+                self.invoke(False)
+            path.write_text(original, encoding="utf-8")
         self.helper.HostProcess.assert_not_called()
 
     def test_native_v2_objects_are_closed_before_launch(self):

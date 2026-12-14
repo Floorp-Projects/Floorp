@@ -1,8 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 // Chrome-context Marionette fragment shared by the distribution and
 // unmodified final-package checks. Both supply the browser helpers.
-await (async () => {
-  const [production, checkAcquisition] = args;
+/** @param {import("./feature_host_final_probe.types.ts").GateContext} context */
+export async function checkBuiltinGates(context) {
+  const {
+    production,
+    checkAcquisition,
+    Services,
+    Components,
+    ChromeUtils,
+    root,
+    check,
+    wait,
+    win,
+    m0PayloadEvaluationsForTests,
+    IOUtils,
+    PathUtils,
+  } = context;
   const { M0FeatureHost } = ChromeUtils.importESModule(
     root + "FeatureHost.sys.mjs",
   );
@@ -27,6 +41,7 @@ await (async () => {
     root + "BackButtonVisibility.sys.mjs",
   );
   const adapter = root + "WindowPolicyProcess.sys.mjs";
+  /** @type {import("./feature_host_final_probe.types.ts").GatePolicy[]} */
   const policies = [{
     id: "findbar-placement",
     expected: "top",
@@ -109,11 +124,15 @@ await (async () => {
       denial: "M0 host is dev/test opt-in only",
     });
   }
+  /** @returns {{id:string,status:string}[]} */
+  const snapshot = () => featureRecovery.snapshot();
+  /** @param {import("./feature_host_final_probe.types.ts").GatePolicy} policy */
   const status = (policy) =>
-    featureRecovery.snapshot().find((row) => row.id === policy.id)?.status;
+    snapshot().find((row) => row.id === policy.id)?.status;
   await wait("built-in startup settled", () =>
     policies.every(status) &&
-    !featureRecovery.snapshot().some((row) => row.status === "starting"));
+    !snapshot().some((row) => row.status === "starting"));
+  /** @param {{remoteType:string}} proc */
   const isolated = (proc) =>
     policies.some((policy) => policy.isolated.test(proc.remoteType));
   const children = () => ChromeUtils.getAllDOMProcesses().filter(isolated);
@@ -123,12 +142,14 @@ await (async () => {
     placements.length === (production ? 5 : 2),
     "every placement has an observer",
   );
-  const releases = placements.map((policy) =>
-    policy.observe(win, (value) => {
+  const releases = placements.map((policy) => {
+    if (!policy.observe) throw new Error("missing placement observer");
+    return policy.observe(win, (value) => {
       policy.value = value;
       if (value !== null) publications++;
-    })
-  );
+    });
+  });
+  /** @param {import("./feature_host_final_probe.types.ts").GatePolicy} policy */
   async function active(policy) {
     const host = await policy.open();
     const live = children().filter((proc) =>
@@ -157,6 +178,7 @@ await (async () => {
     );
     return live[0];
   }
+  /** @type {import("./feature_host_final_probe.types.ts").ProcessObserver} */
   const created = (subject) => {
     if (
       isolated(
@@ -213,11 +235,11 @@ await (async () => {
       const { getSharedAppMenuRegistry } = ChromeUtils.importESModule(
         root + "AppMenuRegistry.sys.mjs",
       );
+      const menu = policies.find((p) => p.id === "hub-panel-menu");
+      if (!menu) throw new Error("missing HUB policy");
       const r = getSharedAppMenuRegistry().diagnosticsForTests;
       return !r.staged && !r.enabled && !r.published && !r.connections &&
-        !r.pendingAcknowledgements && !policies.find((p) =>
-          p.id === "hub-panel-menu"
-        ).hosted(win);
+        !r.pendingAcknowledgements && !menu.hosted(win);
     };
     check(
       unpublished() && !children().length,
@@ -235,7 +257,9 @@ await (async () => {
         try {
           await policy.open();
         } catch (error) {
-          normalError = error.message;
+          normalError = error && typeof error === "object" && "message" in error
+            ? error.message
+            : null;
         }
         check(
           normalError ===
@@ -258,14 +282,17 @@ await (async () => {
             },
           );
         } catch (error) {
-          directError = error.message;
+          directError = error && typeof error === "object" && "message" in error
+            ? error.message
+            : null;
         } finally {
           await direct.deactivate();
         }
         check(
-          directError === (production
-            ? "Window policy process unavailable in this build"
-            : "invalid window policy generation"),
+          directError ===
+            (production
+              ? "Window policy process unavailable in this build"
+              : "invalid window policy generation"),
           "direct " + policy.id + " gate for " + value + " got " + directError,
         );
         check(
@@ -300,12 +327,16 @@ await (async () => {
         try {
           await admitWorkspaceTabs(win, new win.AbortController().signal);
         } catch (error) {
-          session = error.message;
+          session = error && typeof error === "object" && "message" in error
+            ? error.message
+            : null;
         }
         try {
           configureTabVisibilityForTests(win, ["workspaces"], "workspaces", 0);
         } catch (error) {
-          assignment = error.message;
+          assignment = error && typeof error === "object" && "message" in error
+            ? error.message
+            : null;
         }
         check(
           session === "Workspaces tab session unavailable" &&
@@ -343,4 +374,4 @@ await (async () => {
     Services.obs.removeObserver(created, "process-type-set");
     for (const release of releases) release();
   }
-})();
+}

@@ -3,29 +3,26 @@
 import { assert, assertEquals } from "@std/assert";
 import { FeaturePackageDownloader } from "../../browser-features/modules/modules/feature-host/package/FeaturePackageDownloader.ts";
 
-const read = (name: string) =>
-  Deno.readTextFile(new URL("./feature_host_" + name + ".js", import.meta.url));
+import { runFinalProbe } from "./feature_host_final_probe.js";
+import { checkBuiltinGates } from "./feature_host_window_policy_gates.js";
 
-const marker = "/* BUILTIN_GATE_PROBE */";
-
-Deno.test("shipped and development probes execute the same built-in gate script", async () => {
-  const body = await read("final_probe");
-  const policy = await read("window_policy_gates");
-  assertEquals(body.split(marker).length, 2);
-  new Function(body.replace(marker, () => policy));
-  new Function("return (async()=>{" + policy + "})();");
+Deno.test("shipped and development probes execute the same built-in gate script", () => {
+  const gate = checkBuiltinGates.toString();
+  const body = runFinalProbe.toString();
+  assert(gate.includes("M0FeatureHost") && body.includes("verifyAcquisition"));
+  new Function("return (" + body + ")(platform,origin," + gate + ");");
+  new Function("return (" + gate + ")(context);");
 });
 
 async function exercise(fault = "") {
-  const probe = (await read("final_probe")).replace(
-    marker,
-    `
-    for (const value of ["production","dev","test"]) {
-      Services.prefs.setStringPref("nora.startup.mode",value);
-      await verifyAcquisition(value,{evaluations:0,launches:0,publications:0});
-    }
-  `,
-  );
+  const probe =
+    `(${runFinalProbe.toString()})({ChromeUtils,Services,Components},origin,
+    async ({checkAcquisition}) => {
+      for (const value of ["production","dev","test"]) {
+        Services.prefs.setStringPref("nora.startup.mode",value);
+        await checkAcquisition(value,{evaluations:0,launches:0,publications:0});
+      }
+    }).then(doneCallback,()=>doneCallback({status:"failed"}));`;
   let startupMode = fault === "startup" ? "dev" : "production";
   const calls: string[] = [];
   let request: unknown;

@@ -20,7 +20,9 @@ import threading
 
 SOURCE = Path(__file__).parent / "src"
 MODES = ["production", "dev", "test"]
-MARKER = "/* BUILTIN_GATE_PROBE */"
+INVOKE = """const done = arguments[arguments.length - 1];
+runFinalProbe({ ChromeUtils, Services, Components, IOUtils, PathUtils }, arguments[0], checkBuiltinGates)
+  .then(done, () => done({ status: "failed" }));"""
 
 
 class Rejected(ValueError):
@@ -201,11 +203,18 @@ def exercise(args, scratch, report):
     report.update(validate_result(result, record, args.expected_floorp_version))
 
 
+def browser_function(filename, name):
+    # Marionette executes a script, not an ES module. Both source files
+    # contain a single self-contained function checked by Deno.
+    text = (SOURCE / filename).read_text(encoding="utf-8")
+    marker = f"export async function {name}("
+    check(text.count(marker) == 1, "gate-probe")
+    return text.replace(marker, marker.removeprefix("export "))
+
+
 def run_probe(browser, binary, scratch, report):
-    template = (SOURCE / "feature_host_final_probe.js").read_text(encoding="utf-8")
-    gates = (SOURCE / "feature_host_window_policy_gates.js").read_text(encoding="utf-8")
-    check(template.count(MARKER) == 1 and gates.strip() and MARKER not in gates, "gate-probe")
-    probe = template.replace(MARKER, gates)
+    probe = "\n".join((browser_function("feature_host_window_policy_gates.js", "checkBuiltinGates"),
+                       browser_function("feature_host_final_probe.js", "runFinalProbe"), INVOKE))
     report.update(executableSha256=executable_hash(binary),
                   probeSha256=hashlib.sha256(probe.encode()).hexdigest())
     helper = runtime_helpers()
