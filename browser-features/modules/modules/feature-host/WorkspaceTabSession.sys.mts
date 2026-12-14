@@ -2,7 +2,7 @@
 
 import { featureRecovery } from "../FeatureRecovery.sys.mts";
 import { isEligibleFeatureWindow } from "./WindowIdentity.sys.mts";
-import { openTabSession } from "./TabSession.sys.mts";
+import { detachTabListeners, openTabSession } from "./TabSession.sys.mts";
 
 const TRIAL = "nora.dev.workspace_tab_session";
 const ENABLED = "floorp.workspaces.enabled";
@@ -46,13 +46,7 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
   const detach: Array<() => void> = [];
   let registering = true;
   function release() {
-    for (const remove of detach.splice(0)) {
-      try {
-        remove();
-      } catch {
-        // A failed registration may have no corresponding observer.
-      }
-    }
+    detachTabListeners(detach.splice(0));
     admission.active = false;
   }
   function stop() {

@@ -6,7 +6,12 @@ const tabSession = new URL(
   "../../browser-features/modules/modules/feature-host/TabSession.sys.mts",
   import.meta.url,
 );
-const { openTabSession, trackTabRestore, isTabRestoreReady } = await import(
+const {
+  detachTabListeners,
+  openTabSession,
+  trackTabRestore,
+  isTabRestoreReady,
+} = await import(
   tabSession.href
 );
 const { watchTabRestore } = await import(
@@ -1981,7 +1986,7 @@ async function workspaceBinding() {
   const { bind } = await import(
     "data:application/typescript," +
       encodeURIComponent(
-        `export function bind(Services, openTabSession, isEligibleFeatureWindow, lookup) {
+        `export function bind(detachTabListeners, Services, openTabSession, isEligibleFeatureWindow, lookup) {
         const featureRecovery = { blocked: false };
         const Components = { utils: { isESModuleLoaded: () => !!lookup } };
         const ChromeUtils = { importESModule: () => ({createTabIdentityReader:()=>lookup}) };
@@ -1994,7 +1999,7 @@ async function workspaceBinding() {
       }`,
       )
   );
-  return bind;
+  return bind.bind(undefined, detachTabListeners);
 }
 
 async function workspaceFixture(
@@ -2026,6 +2031,7 @@ async function workspaceFixture(
         fail(name);
       };
       target.removeEventListener = (name, fn, options) => {
+        fail("before remove " + name);
         remove(name, fn, options);
         entries.get(name)?.delete(fn);
         fail("remove " + name);
@@ -2076,6 +2082,7 @@ async function workspaceFixture(
           if (observers.get(name) !== changed) {
             throw new Error("not registered");
           }
+          fail("before remove " + name);
           observers.delete(name);
           fail("remove " + name);
         },
@@ -2391,6 +2398,37 @@ for (const fault of ["no effect", "false show", "persistent failure"]) {
         assert(next.current && !next.observe().tabs[1].hiddenByOwner);
         next.close();
       }
+      t.assertDetached();
+    },
+  );
+}
+
+for (
+  const type of [
+    "abort",
+    "TabHide",
+    "SSWindowStateReady",
+    "nora.startup.mode",
+    "nora.dev.workspace_tab_session",
+    "floorp.workspaces.enabled",
+  ]
+) {
+  Deno.test(
+    "a transient failure before removing " + type +
+      " leaves no Workspaces listener",
+    async () => {
+      const t = await workspaceFixture("before remove " + type);
+      t.complete();
+      const session = await t.admit();
+      const view = session.observe();
+      session.apply(view.cursor, [view.tabs[1].ref]);
+      assert(t.tabs[1].hidden);
+      session.close();
+      assert(!session.current && !t.tabs[1].hidden);
+      t.assertDetached();
+      const replacement = await t.admit();
+      assert(replacement.current);
+      replacement.close();
       t.assertDetached();
     },
   );

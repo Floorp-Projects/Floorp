@@ -146,7 +146,7 @@ async function testDocumentReplacement() {
   }
 }
 
-async function testRetirementInsideRegistration() {
+async function testListenerRetirement(duringRegistration: boolean) {
   const win = await openTestWindow(false);
   try {
     await win.delayedStartupPromise;
@@ -156,7 +156,7 @@ async function testRetirementInsideRegistration() {
     const descriptors = Object.getOwnPropertyDescriptors(container);
     const controller = new AbortController();
     let interrupted: EventListener | undefined;
-    let attached = false, closed = 0;
+    let attached = false, closed = 0, attempts = 0;
     try {
       Object.defineProperty(container, "addEventListener", {
         configurable: true,
@@ -167,7 +167,7 @@ async function testRetirementInsideRegistration() {
         ) {
           if (type === "TabMove" && !interrupted) {
             interrupted = fn;
-            controller.abort();
+            if (duringRegistration) controller.abort();
           }
           add(type, fn, options);
           if (type === "TabMove" && interrupted === fn) attached = true;
@@ -176,6 +176,12 @@ async function testRetirementInsideRegistration() {
       Object.defineProperty(container, "removeEventListener", {
         configurable: true,
         value(type: string, fn: EventListener, options?: EventListenerOptions) {
+          if (
+            type === "TabMove" && interrupted === fn && ++attempts === 1 &&
+            !duringRegistration
+          ) {
+            throw new Error("temporary removal failure");
+          }
           remove(type, fn, options);
           if (type === "TabMove" && interrupted === fn) attached = false;
         },
@@ -189,10 +195,15 @@ async function testRetirementInsideRegistration() {
       );
       assertEquals(
         result,
-        "RETIRED",
-        "abort terminates an incomplete admission",
+        duringRegistration ? "RETIRED" : "admitted",
+        "only a completed registration delivers a session",
       );
-      assert(interrupted && closed === 1, "one retirement inside registration");
+      assert(interrupted && closed === 1, "one retirement");
+      assertEquals(
+        attempts,
+        duringRegistration ? 1 : 2,
+        "only a failed removal gets a second attempt",
+      );
       assert(
         !attached,
         "retired TabMove listener was removed after its registration returned",
@@ -223,7 +234,11 @@ export async function runAllTests(): Promise<void> {
   await runTests("TabSessionDocument.test.mts", [{
     name:
       "Core retires a listener even if it was registered after synchronous cancellation",
-    fn: testRetirementInsideRegistration,
+    fn: () => testListenerRetirement(true),
+  }, {
+    name:
+      "Core retries a failed native listener removal once before the next admission",
+    fn: () => testListenerRetirement(false),
   }, {
     name: "only the departing browser document loses tab access at pagehide",
     fn: testDocumentReplacement,

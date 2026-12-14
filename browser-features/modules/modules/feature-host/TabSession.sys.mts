@@ -234,6 +234,35 @@ interface Change {
   time: number;
 }
 
+// Only for idempotent removal of exact callbacks. A failed removal must
+// not hold up the other listeners or the return of hidden tabs. Never
+// replay the visibility operation, even if it throws.
+export function detachTabListeners(
+  removals: Array<() => void>,
+  release?: () => void,
+): void {
+  const retry: Array<() => void> = [];
+  for (const remove of removals) {
+    try {
+      remove();
+    } catch {
+      retry.push(remove);
+    }
+  }
+  try {
+    release?.();
+  } finally {
+    for (const remove of retry) {
+      try {
+        remove();
+      } catch {
+        // The target can be gone or the registration may never have
+        // completed. Its callback has already lost authority.
+      }
+    }
+  }
+}
+
 // Core constructs Admission. Neither the window nor this factory is a
 // capability exported to a feature process. The bridge carries opaque refs.
 export async function openTabSession(
@@ -325,13 +354,8 @@ export async function openTabSession(
     } finally {
       // A synchronous abort can drain the other listeners before this
       // registration takes effect. This also covers a throw after adding.
-      if (retired) {
-        try {
-          remove();
-        } catch {
-          // Cleanup of the other registrations has already completed.
-        }
-      } else detach.push(remove);
+      if (retired) detachTabListeners([remove]);
+      else detach.push(remove);
     }
   }
 
@@ -340,20 +364,15 @@ export async function openTabSession(
     opening = undefined;
     retired = true;
     waiting?.resolve();
-    for (const remove of detach.splice(0)) {
-      try {
-        remove();
-      } catch {
-        // A detached target cannot prevent releasing the remaining resources.
-      }
-    }
     startupReady.reject(new Error("RETIRED"));
     try {
-      if (claim) {
-        changes.length = 0;
-        snapshot = [];
-        claim.release();
-      }
+      detachTabListeners(detach.splice(0), () => {
+        if (claim) {
+          changes.length = 0;
+          snapshot = [];
+          claim.release();
+        }
+      });
     } finally {
       admission.onClose?.();
     }
