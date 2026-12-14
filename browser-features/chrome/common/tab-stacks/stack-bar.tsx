@@ -136,12 +136,19 @@ export const getGroupDisplayTitle = (group: StackGroup): string => {
   return label.length > 60 ? `${label.slice(0, 60)}…` : label;
 };
 
+// A native group's tabs include hidden members and may still include a
+// closing tab. Neither is reachable through a stack action or close fallback.
+export function isReachableMember(group: StackGroup, tab: StackTab): boolean {
+  return tab.group === group && tab.isConnected !== false &&
+    !tab.hidden && !tab.closing;
+}
+
 export const activateGroup = (group: StackGroup) => {
   const gb = getGBrowser();
   if (!gb) return;
   const remembered = lastSelectedInGroup.get(group);
   const usable = (t: StackTab | undefined): t is StackTab =>
-    !!t && t.isConnected !== false && t.group === group && !t.hidden;
+    !!t && isReachableMember(group, t);
   // Never select a workspace-hidden member — that yanks the session into
   // another workspace's state. First reachable tab is the fallback.
   const target = usable(remembered)
@@ -185,11 +192,18 @@ const scrollPositions = new WeakMap<StackGroup, number>();
 /** Pixels per wheel/arrow notch for the overflow scroller. */
 const SCROLL_STEP_PX = 48;
 
-function StackTabProxy(props: { tab: StackTab }) {
+function StackTabProxy(props: { group: StackGroup; tab: StackTab }) {
+  // Recheck the native tab even before TabHide reaches the window listener.
+  // A detached proxy must not regain authority when the tab is shown again.
+  const canAct = (event: Event) =>
+    (event.currentTarget as Element).isConnected &&
+    props.tab.ownerDocument === document &&
+    props.group.style.display !== "none" &&
+    isReachableMember(props.group, props.tab);
   const split = createMemo(() => {
     version();
     const panes = props.tab.splitview?.tabs.filter((tab) =>
-      tab.group === props.tab.group && !tab.closing
+      isReachableMember(props.group, tab)
     ) ?? [];
     const index = panes.indexOf(props.tab);
     if (panes.length < 2 || index < 0) {
@@ -231,6 +245,10 @@ function StackTabProxy(props: { tab: StackTab }) {
       context="tabContextMenu"
       draggable="true"
       onDragStart={(event: DragEvent) => {
+        if (!canAct(event)) {
+          event.preventDefault();
+          return;
+        }
         // Use the same native entry point as the all-tabs list. Native tab
         // data MUST be the first flavor for cross-window drops and detach.
         const gb = getGBrowser();
@@ -272,7 +290,7 @@ function StackTabProxy(props: { tab: StackTab }) {
         proxyDragLifecycle.end(props.tab, event);
       }}
       onClick={(event: MouseEvent) => {
-        if (event.button !== 0) return;
+        if (event.button !== 0 || !canAct(event)) return;
         const gb = getGBrowser();
         if (gb) {
           gb.selectedTab = props.tab;
@@ -282,6 +300,7 @@ function StackTabProxy(props: { tab: StackTab }) {
         if (event.button !== 1) return;
         event.preventDefault();
         event.stopPropagation();
+        if (!canAct(event)) return;
         getGBrowser()?.removeTab(props.tab, { animate: false, byMouse: true });
       }}
     >
@@ -292,7 +311,7 @@ function StackTabProxy(props: { tab: StackTab }) {
           tooltiptext="Close tab"
           onClick={(event: MouseEvent) => {
             event.stopPropagation();
-            if (event.button !== 0) return;
+            if (event.button !== 0 || !canAct(event)) return;
             getGBrowser()?.removeTab(props.tab, { animate: false });
           }}
         />
@@ -310,7 +329,7 @@ function StackTabProxy(props: { tab: StackTab }) {
         }}
         onClick={(event: MouseEvent) => {
           event.stopPropagation();
-          if (event.button !== 0) return;
+          if (event.button !== 0 || !canAct(event)) return;
           getGBrowser()?.reloadTab?.(props.tab);
         }}
       />
@@ -321,7 +340,9 @@ function StackTabProxy(props: { tab: StackTab }) {
 function StackRow(props: { group: StackGroup }) {
   const tabs = createMemo(() => {
     version();
-    return [...props.group.tabs];
+    return props.group.tabs.filter((tab) =>
+      isReachableMember(props.group, tab)
+    );
   });
 
   const addTabToActiveGroup = () => {
@@ -403,7 +424,9 @@ function StackRow(props: { group: StackGroup }) {
       />
       <xul:hbox id="floorp-stack-scroller">
         <xul:hbox id="floorp-stack-items" align="center">
-          <For each={tabs()}>{(tab) => <StackTabProxy tab={tab} />}</For>
+          <For each={tabs()}>
+            {(tab) => <StackTabProxy group={props.group} tab={tab} />}
+          </For>
         </xul:hbox>
       </xul:hbox>
       <xul:toolbarbutton

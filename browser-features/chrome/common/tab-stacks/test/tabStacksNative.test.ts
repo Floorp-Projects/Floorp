@@ -104,6 +104,52 @@ async function testNativeStackSplitLifecycle(): Promise<void> {
         () => proxies().length === tabs.length,
         "Stack bar contains every member",
       );
+      // A proxy can outlive its permission to act. Selecting a hidden native
+      // tab would show it and erase the owner's SessionStore marker.
+      const stale = proxies()[1];
+      const close = stale.querySelector(".floorp-stack-tab-close")!;
+      const owner = "stack-test@example.invalid";
+      globalThis.gBrowser.hideTab(tabs[1], owner);
+      const claimed = () =>
+        tabs[1].hidden &&
+        globalThis.SessionStore.getCustomTabValue(tabs[1], "hiddenBy") ===
+          owner;
+      assert(claimed(), "Another owner hid the second member");
+      stale.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      assert(
+        gb.selectedTab === tabs[0] && claimed(),
+        "A stale proxy cannot select a hidden tab or clear its owner",
+      );
+      stale.dispatchEvent(
+        new MouseEvent("auxclick", { button: 1, bubbles: true }),
+      );
+      close.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      assert(
+        tabs[1].isConnected && !tabs[1].closing && claimed(),
+        "A stale proxy cannot close a hidden tab",
+      );
+      assert(
+        proxies().length === tabs.length - 1 && !stale.isConnected,
+        "TabHide removes only the hidden proxy",
+      );
+      gb.selectedTab = tabs[2];
+      gb.selectedTab = tabs[0];
+      assertEquals(
+        gb.getSuccessor(tabs[0]),
+        tabs[2],
+        "A later selection cannot reattach a hidden close successor",
+      );
+      globalThis.gBrowser.showTab(tabs[1]);
+      assertEquals(
+        proxies().length,
+        tabs.length,
+        "TabShow restores the visible member",
+      );
+      assertEquals(
+        gb.getSuccessor(tabs[0]),
+        tabs[1],
+        "TabShow restores the immediate visible neighbour",
+      );
       const chip = group.querySelector(".tab-group-label-container")!;
       const initialHeight = chip.getBoundingClientRect().height;
       assert(

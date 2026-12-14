@@ -19,6 +19,7 @@ export type NativeStackBrowser = TabBrowser & {
   tabContainer: XULElement & { verticalMode: boolean };
   addTabGroup(tabs: StackTab[], options: { label: string }): StackGroup;
   addToMultiSelectedTabs(tab: StackTab): void;
+  getSuccessor(tab: StackTab): StackTab | null;
   addTabSplitView(
     tabs: StackTab[],
     options: { insertBefore: StackTab },

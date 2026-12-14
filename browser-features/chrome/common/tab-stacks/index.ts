@@ -17,6 +17,7 @@ import {
   getDraggedTab,
   getGBrowser,
   getGroupDisplayTitle,
+  isReachableMember,
   isVerticalTabMode,
   PROXY_DRAG_TYPE,
   rememberSelection,
@@ -118,6 +119,8 @@ export const TAB_EVENTS = [
   "TabSelect",
   "TabClose",
   "TabMove",
+  "TabHide",
+  "TabShow",
   "TabAttrModified",
   "TabGrouped",
   "TabUngrouped",
@@ -1269,15 +1272,14 @@ export default class TabStacks extends NoraComponentBase {
     tabsContainer: Element,
   ): () => void {
     const floorpSuccessors = new WeakSet<Element>();
-    const refreshCloseSuccessor = () => {
+    const refreshCloseSuccessor = (event?: Event) => {
       try {
-        const tab = gb.selectedTab as
-          | (Element & {
-            closing?: boolean;
-            group?: (Element & { tabs: Element[] }) | null;
-          })
-          | null;
+        const tab = gb.selectedTab;
         if (!tab || tab.closing) return;
+        if (
+          (event?.type === "TabHide" || event?.type === "TabShow") &&
+          (!tab.group || (event.target as StackTab).group !== tab.group)
+        ) return;
         const setSucc = (gb as unknown as {
           setSuccessor?: (a: Element, b: Element | null) => void;
         }).setSuccessor;
@@ -1293,10 +1295,11 @@ export default class TabStacks extends NoraComponentBase {
           }
           return;
         }
-        const members = ([...group.tabs] as (Element & { closing?: boolean })[])
-          .filter((t) => !t.closing);
+        const members = group.tabs.filter((t) => isReachableMember(group, t));
         const idx = members.indexOf(tab);
-        const pick = members[idx + 1] ?? members[idx - 1] ?? null;
+        const pick = idx < 0
+          ? null
+          : members[idx + 1] ?? members[idx - 1] ?? null;
         if (pick && pick !== tab) {
           boundSetSucc(tab, pick);
           floorpSuccessors.add(tab);
@@ -1314,6 +1317,8 @@ export default class TabStacks extends NoraComponentBase {
     const SUCCESSOR_EVENTS = [
       "TabSelect",
       "TabMove",
+      "TabHide",
+      "TabShow",
       "TabGrouped",
       "TabUngrouped",
       "TabClose",

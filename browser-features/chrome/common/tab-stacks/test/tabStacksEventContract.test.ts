@@ -141,8 +141,8 @@ function withFakeBrowser<T>(
 function testExactRebuildEventContract(): void {
   assertEquals(
     [...TAB_EVENTS].join(","),
-    "TabSelect,TabClose,TabMove,TabAttrModified,TabGrouped,TabUngrouped,TabGroupCreate,TabGroupRemoved,TabGroupCollapse,TabGroupExpand,SplitViewCreated,SplitViewRemoved,SplitViewTabChange,TabSplitViewActivate,TabSplitViewDeactivate",
-    "TAB_EVENTS must exactly cover selection, membership, order, label and close changes",
+    "TabSelect,TabClose,TabMove,TabHide,TabShow,TabAttrModified,TabGrouped,TabUngrouped,TabGroupCreate,TabGroupRemoved,TabGroupCollapse,TabGroupExpand,SplitViewCreated,SplitViewRemoved,SplitViewTabChange,TabSplitViewActivate,TabSplitViewDeactivate",
+    "TAB_EVENTS must exactly cover selection, membership, visibility, order, label and close changes",
   );
 }
 
