@@ -591,10 +591,8 @@ Services.obs.addObserver((subject) => {
           operation.userContextIds,
         ),
       );
-      const actual = [...providers].filter((provider) =>
-        !provider.window.closed
-      )
-        .map((provider) =>
+      const actual = providerSnapshot()
+        .read((provider) =>
           provider.containerTabIds?.(operation.userContextIds) ?? {}
         );
       for (const id of state().selected) {
@@ -702,6 +700,32 @@ function markPendingContainerAssociations(): boolean {
   return marked;
 }
 
+// A single observation may visit several windows and await native work.
+// Detect removal and re-registration even for the same provider object.
+let providerRevision = 0;
+function providerSnapshot() {
+  const revision = providerRevision;
+  const targets = [...providers].filter((provider) => !provider.window.closed);
+  const requireCurrent = (target?: WorkspaceSyncProvider) => {
+    if (target?.window.closed || revision !== providerRevision) {
+      throw new Error("Workspace window registration changed");
+    }
+  };
+  requireCurrent();
+  return {
+    targets,
+    requireCurrent,
+    read<T>(observe: (provider: WorkspaceSyncProvider) => T): T[] {
+      return targets.map((target) => {
+        requireCurrent(target);
+        const value = observe(target);
+        requireCurrent(target);
+        return value;
+      });
+    },
+  };
+}
+
 async function apply(
   document: WorkspaceSyncDocument,
   expected = accountEpoch,
@@ -709,46 +733,51 @@ async function apply(
   assertAccountEpoch(expected);
   assertWorkspacesEnabled();
   const signal = providerAbort.signal;
-  const targets = [...providers].filter((provider) => !provider.window.closed);
-  if (!targets.length) throw new Error("No workspace window is available");
-  const known = new Set(
-    targets.flatMap((provider) => provider.tabIds(document.workspaceId)),
-  );
+  const windows = providerSnapshot();
+  if (!windows.targets.length) {
+    throw new Error("No workspace window is available");
+  }
+  const check = (target?: WorkspaceSyncProvider) => {
+    assertAccountEpoch(expected);
+    assertWorkspacesEnabled();
+    if (signal.aborted) throw new Error("Workspace Sync apply cancelled");
+    windows.requireCurrent(target);
+  };
+  const id = document.workspaceId;
+  const known = new Set(windows.read((target) => target.tabIds(id)).flat());
   const missing = new Set(
     liveWorkspaceSyncTabs(document).map((tab) => tab.id).filter((id) =>
       !known.has(id)
     ),
   );
-  let applied = false;
   const pendingTabs = new Set<string>();
   let pendingDefault = false;
-  for (let index = 0; index < targets.length; index++) {
-    if (!targets[index].window.closed) {
-      assertAccountEpoch(expected);
-      assertWorkspacesEnabled();
-      const result = await targets[index].apply(
-        document,
-        !applied ? missing : new Set(),
-        signal,
-      );
-      for (const id of result?.pendingContainerTabIds ?? []) {
-        pendingTabs.add(id);
-      }
-      pendingDefault ||= result?.pendingDefaultContainer ?? false;
-      assertAccountEpoch(expected);
-      assertWorkspacesEnabled();
-      applied = true;
+  for (const [index, target] of windows.targets.entries()) {
+    check(target);
+    const result = await target.apply(
+      document,
+      index === 0 ? missing : new Set(),
+      signal,
+    );
+    check(target);
+    for (const id of result?.pendingContainerTabIds ?? []) {
+      pendingTabs.add(id);
     }
+    pendingDefault ||= result?.pendingDefaultContainer ?? false;
   }
-  if (!applied) throw new Error("No workspace window is available");
-  const id = document.workspaceId;
+  // Do not advance the protection records on a partial observation.
+  check();
+  const materialized = new Set(
+    windows.read((target) => target.tabIds(id)).flat(),
+  );
+  await WorkspaceContainerBindings.flush();
+  check();
   if (pendingTabs.size || pendingDefault) {
     state().containerPending[id] = {
       tabs: [...pendingTabs],
       defaultContainer: pendingDefault,
     };
   } else delete state().containerPending[id];
-  const materialized = new Set(targets.flatMap((target) => target.tabIds(id)));
   const live = new Set(
     document.tabs.filter((tab) => !tab.deleted).map((tab) => tab.id),
   );
@@ -757,15 +786,15 @@ async function apply(
   );
   if (stillProtected.length) state().protectedTabs[id] = stillProtected;
   else delete state().protectedTabs[id];
-  await WorkspaceContainerBindings.flush();
   await persistState();
+  check();
 }
 function captureSnapshot(
   id: string,
   seenIds = new Set<string>(Object.keys(state().records)),
 ): WorkspaceSyncSnapshot | null {
-  const snapshots = [...providers].filter((provider) => !provider.window.closed)
-    .map((provider) => provider.capture(id, seenIds))
+  const snapshots = providerSnapshot()
+    .read((provider) => provider.capture(id, seenIds))
     .filter((value): value is WorkspaceSyncSnapshot => value !== null);
   if (!snapshots.length) return null;
   const document = state().records[id];
@@ -1301,11 +1330,22 @@ export const FloorpWorkspacesSync = {
     provider: WorkspaceSyncProvider,
     signal?: AbortSignal,
   ): Promise<() => void> {
+    if (signal?.aborted || provider.window.closed) {
+      throw new Error("Workspace window registration cancelled");
+    }
+    if (providers.has(provider)) {
+      throw new Error("Workspace window already registered");
+    }
+    let registered = true;
     const unregister = () => {
+      if (!registered) return;
+      registered = false;
       providers.delete(provider);
+      providerRevision++;
       registrationChanged();
     };
     providers.add(provider);
+    providerRevision++;
     signal?.addEventListener("abort", unregister, { once: true });
     registrationChanged();
     try {

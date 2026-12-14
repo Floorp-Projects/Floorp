@@ -648,6 +648,76 @@ async function runScenario() {
     "re-enable resumes desired UI state and clears replay failures",
   );
   completed.push("disable aborts pending UI work and resumes after re-enable");
+  // UV-05/06. A real second window stays open while the primary provider
+  // pauses. Only the second registration is retired and then acquired again.
+  const second = win.OpenBrowserWindow();
+  let releaseSecond;
+  try {
+    await new Promise((resolve) => {
+      const topic = "browser-delayed-startup-finished";
+      const ready = (target) => {
+        if (target !== second) return;
+        Services.obs.removeObserver(ready, topic);
+        resolve();
+      };
+      Services.obs.addObserver(ready, topic);
+      if (second.gBrowserInit?.delayedStartupFinished) ready(second);
+    });
+    const targetId = uuid();
+    const visits = [];
+    const peer = {
+      window: second,
+      capture: () => null,
+      tabIds(id) {
+        if (id === targetId) visits.push("observe");
+        return [];
+      },
+      apply(document) {
+        if (document.workspaceId === targetId) visits.push("apply");
+        return Promise.resolve();
+      },
+    };
+    releaseSecond = await api.register(peer);
+    const entered = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    nextApplyGate = { entered: entered.resolve, release: resume.promise };
+    const records = [record(targetId, metaEntity(targetId))];
+    const running = engine._applyRecords(records, incomingTelemetry);
+    await entered.promise;
+    const oldRelease = releaseSecond;
+    oldRelease();
+    resume.resolve();
+    const failed = await running;
+    assert(
+      failed.includes(targetId) &&
+        cache.data.pendingApplies.includes(targetId) &&
+        visits.join() === "observe" && !second.closed,
+      "a removed window receives no late call and native retry remains pending",
+    );
+    releaseSecond = await api.register(peer);
+    assert(
+      visits.includes("apply") && !cache.data.pendingApplies.includes(targetId),
+      "registration retries the original pending UI apply",
+    );
+    oldRelease();
+    visits.length = 0;
+    const child = uuid();
+    const replay = await engine._applyRecords(
+      [...records, record(child, tabEntity(child, targetId))],
+      incomingTelemetry,
+    );
+    assert(
+      !replay.length && visits.join() === "observe,apply,observe" &&
+        snapshots.get(targetId)?.tabs.some((tab) => tab.id === child),
+      "late disposal cannot revoke the replacement provider",
+    );
+    completed.push(
+      "retired secondary registration skipped and pending apply retried",
+    );
+  } finally {
+    releaseSecond?.();
+    second.close();
+  }
   await api.select(workspace, true);
   const bad = uuid();
   snapshots.set(bad, { ...makeSnapshot(bad, []), name: "x".repeat(257) });

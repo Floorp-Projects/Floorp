@@ -37,12 +37,15 @@ export function create({load, events, privateWindow, console = globalThis.consol
     prefs: {addObserver() {}, getStringPref: () => "device", getBoolPref: () => true},
     wm: {getEnumerator: () => []},
   };
+  let durable;
+  const IOUtils = {readJSON: () => structuredClone(durable)};
   const ChromeUtils = {
     importESModule: () => ({
       JSONFile: class {
         data = emptyState();
         load = load;
         saveSoon() { events.push(["save"]); }
+        _save() { durable = structuredClone(this.data); }
       },
       WorkspaceContainerBindings: {ready() {}, flush() {}},
       SyncEngine: class {
@@ -158,6 +161,199 @@ for (const throwing of [false, true]) {
     );
   }
 }
+
+// UV-05/06. The coordinator keeps a copy of the providers while it awaits
+// native work in each window. A replacement must never inherit that copy.
+for (
+  const boundary of ["live", "enumerate", "await", "reply", "confirm"] as const
+) {
+  Deno.test(
+    "workspace Sync rechecks registered windows before " + boundary,
+    async () => {
+      const calls: string[] = [];
+      const events: string[][] = [];
+      const { api, engine, state } = create({
+        events,
+        liveWorkspaceSyncTabs,
+        load: () => Promise.resolve(),
+        console: { error: (msg: string) => calls.push(msg) },
+      });
+      const gate = Promise.withResolvers<void>();
+      const entered = Promise.withResolvers<void>();
+      let reads = 0;
+      const primary = {
+        window: { closed: false },
+        capture: () => null,
+        tabIds() {
+          calls.push("primary-ids");
+          reads++;
+          if (
+            boundary === "enumerate" && reads === 1 ||
+            boundary === "confirm" && reads === 2
+          ) releasePeer();
+          return [];
+        },
+        async apply() {
+          calls.push("primary-apply");
+          entered.resolve();
+          if (boundary === "await") await gate.promise;
+          if (boundary === "reply") releasePeer();
+          return {
+            pendingContainerTabIds: [tabId],
+            pendingDefaultContainer: true,
+          };
+        },
+      };
+      const release = await api.register(primary);
+      const releasePeer = await api.register({
+        window: { closed: false },
+        capture: () => null,
+        tabIds() {
+          calls.push("peer-ids");
+          return [];
+        },
+        apply() {
+          calls.push("peer-apply");
+          return Promise.resolve();
+        },
+      });
+      state.selected.push(id);
+      state.records[id] = { workspaceId: id, tabs: [] };
+      const requests = engine()._applyRecords(
+        [{ id: tabId, entity: { kind: "tab", workspaceId: id } }],
+        { addIncomingFailedReason: (reason: string) => calls.push(reason) },
+      );
+      if (boundary === "await") {
+        await entered.promise;
+        releasePeer();
+        gate.resolve();
+      }
+      const failed = await requests;
+      const live = boundary === "live";
+      const beforeApply = boundary === "enumerate";
+      assertEquals(
+        calls.filter((v) => v === "peer-ids").length,
+        live ? 2 : beforeApply ? 0 : 1,
+      );
+      assertEquals(calls.includes("primary-apply"), !beforeApply);
+      assertEquals(
+        calls.includes("peer-apply"),
+        live || boundary === "confirm",
+      );
+      assertEquals(failed, live ? [] : [tabId]);
+      assertEquals(state.incomingFailures, failed);
+      assertEquals(state.pendingApplies, live ? [] : [id]);
+      assertEquals(
+        state.containerPending,
+        live ? { [id]: { tabs: [tabId], defaultContainer: true } } : {},
+      );
+      assertEquals(calls.includes("Workspace UI apply failed"), !live);
+      releasePeer();
+      release();
+    },
+  );
+}
+
+Deno.test("UV-05 releasing a retired registration twice cannot detach its successor", async () => {
+  const { api, state } = create({
+    events: [],
+    liveWorkspaceSyncTabs,
+    load: () => Promise.resolve(),
+  });
+  const reads: string[] = [];
+  const provider = {
+    window: { closed: false },
+    capture(workspace: string) {
+      reads.push(workspace);
+      return null;
+    },
+  };
+  const first = await api.register(provider);
+  first();
+  const second = await api.register(provider);
+  try {
+    first();
+    state.selected.push(id);
+    await api.capture();
+    assertEquals(reads, [id]);
+    second();
+    await api.capture();
+    assertEquals(reads, [id]);
+  } finally {
+    second();
+  }
+});
+
+Deno.test("UV-05 stale capture never describes the result of a partial window list", async () => {
+  const seen: string[] = [];
+  const { api, state } = create({
+    events: [],
+    liveWorkspaceSyncTabs,
+    load: () => Promise.resolve(),
+    console: { error: () => {} },
+  });
+  const first = await api.register({
+    window: { closed: false },
+    capture() {
+      seen.push("first");
+      stop();
+      return null;
+    },
+  });
+  const stop = await api.register({
+    window: { closed: false },
+    capture() {
+      seen.push("retired");
+      return null;
+    },
+  });
+  state.selected.push(id);
+  const previous = { workspaceId: id, tabs: [] };
+  state.records[id] = previous;
+  await api.capture();
+  assertEquals(seen, ["first"]);
+  assertEquals(api.errorFor(id), "invalid-workspace");
+  assertEquals(state.records[id], previous);
+  first();
+});
+
+Deno.test("UV-05 registration rejects a duplicate owner and a cancelled request before publication", async () => {
+  const { api, state } = create({
+    events: [],
+    liveWorkspaceSyncTabs,
+    load: () => Promise.resolve(),
+  });
+  const reads: string[] = [];
+  const provider = {
+    window: { closed: false },
+    capture(workspace: string) {
+      reads.push(workspace);
+      return null;
+    },
+  };
+  const release = await api.register(provider);
+  try {
+    const duplicate = await api.register(provider).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    assert(
+      duplicate instanceof Error &&
+        duplicate.message === "Workspace window already registered",
+    );
+    const cancelled = await api.register({ ...provider }, AbortSignal.abort())
+      .then(() => null, (e: unknown) => e);
+    assert(
+      cancelled instanceof Error &&
+        cancelled.message === "Workspace window registration cancelled",
+    );
+    state.selected.push(id);
+    await api.capture();
+    assertEquals(reads, [id]);
+  } finally {
+    release();
+  }
+});
 
 function fixture(load = () => Promise.resolve(), privateWindow = false) {
   const events: string[][] = [];
