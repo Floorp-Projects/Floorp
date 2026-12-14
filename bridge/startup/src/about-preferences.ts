@@ -188,6 +188,7 @@ let i18nUtilsInstance:
   | {
     getPrimaryBrowserLocaleMapped(): string;
     addLocaleChangeListener(callback: (locale: string) => void): void;
+    removeLocaleChangeListener(callback: (locale: string) => void): void;
   }
   | null
   | undefined;
@@ -617,12 +618,16 @@ function bindLocaleObserverForWarning(): void {
   }
 
   try {
-    utils.addLocaleChangeListener(() => {
+    const onLocaleChange = () => {
       logFloorpHub(
         "Locale change detected via I18nUtils; updating warning texts.",
       );
       applyFloorpHubWarningTexts();
-    });
+    };
+    utils.addLocaleChangeListener(onLocaleChange);
+    doc.defaultView?.addEventListener("unload", () => {
+      utils.removeLocaleChangeListener(onLocaleChange);
+    }, { once: true });
     localeObserverBound = true;
     logFloorpHub("Bound locale change observer for warning banner.");
   } catch (error) {
@@ -890,6 +895,7 @@ function applyFloorpStartWarningTexts(): void {
 function getI18nUtils(): {
   getPrimaryBrowserLocaleMapped(): string;
   addLocaleChangeListener(callback: (locale: string) => void): void;
+  removeLocaleChangeListener(callback: (locale: string) => void): void;
   // Optional translation provider APIs added to I18nUtils
   getTranslationProvider?: () => {
     t?: (key: string, opts?: Record<string, unknown>) => string | string[];
@@ -913,6 +919,7 @@ function getI18nUtils(): {
       I18nUtils: {
         getPrimaryBrowserLocaleMapped(): string;
         addLocaleChangeListener(callback: (locale: string) => void): void;
+        removeLocaleChangeListener(callback: (locale: string) => void): void;
       };
     };
     i18nUtilsInstance = module.I18nUtils;
