@@ -890,6 +890,7 @@ async function until(predicate, label, limit = 10000) {
     const durations = get("history-durations");
     const activation = get("history-activation");
     const scopes = get("history-scopes");
+    const identity=get("history-build");
     if (probe) {
       const {copies, canaries, historyMarker} = probe;
       const dialog = get("preview");
@@ -907,8 +908,19 @@ async function until(predicate, label, limit = 10000) {
       check(durations && !durations.textContent, "local times absent before explicit expansion");
       check(activation && !activation.textContent,"activation times absent before explicit expansion");
       check(scopes && !scopes.textContent, "scope counts absent before explicit expansion");
+      check(identity && !identity.textContent && !text.includes(buildID2) && !text.includes("m0-schema-2"),"build details absent from closed history and shareable report");
+      const loadedBefore=Components.utils.isESModuleLoaded(hostURI);
       disclosure.click();
       await until(() => history.open && historyList.textContent, "local history opened");
+      const buildText=identity.textContent;
+      check(buildText.includes("Floorp "+NoranekoConstants.version2) && buildText.includes("Core "+buildID2) &&
+        buildText.includes("FeatureHost m0-schema-2") && buildText.length<=160 &&
+        Components.utils.isESModuleLoaded(hostURI)===loadedBefore,"local build and host contract require no host initialization");
+      if(loadedBefore){
+        const binding=ChromeUtils.importESModule(hostURI).m0SignedPolicyBindingForTests();
+        check(binding.hostSchema===2 && binding.hostBuildId==="m0-schema-2" &&
+          buildText.includes(binding.hostBuildId),"shown contract agrees with actual signature admission");
+      }
       const rows = JSON.parse(historyList.textContent);
       const times = durations.textContent;
       const measured = recovery.localDetails().filter(row => row.durationMs);
@@ -984,6 +996,7 @@ async function until(predicate, label, limit = 10000) {
       durations.textContent += historyMarker;
       activation.textContent += historyMarker;
       scopes.textContent += historyMarker;
+      identity.textContent += historyMarker;
       report.textContent = text + " ";
       copy.click();
       check(copies.length === 0, "changed preview cannot be copied");
@@ -998,12 +1011,14 @@ async function until(predicate, label, limit = 10000) {
       check(!durations.textContent, "collapsed local times cleared");
       check(!activation.textContent,"collapsed activation times cleared");
       check(!scopes.textContent, "collapsed scope counts cleared");
+      check(!identity.textContent,"collapsed build details cleared");
       disclosure.click();
       await until(() => history.open && historyList.textContent, "reopened local history");
       check(!historyList.textContent.includes(historyMarker), "reopening creates a fresh local history");
       check(durations.textContent === times, "reopening restores only measured times");
       check(activation.textContent===phases,"reopening restores only actual activation times");
       check(scopes.textContent === scopeText, "reopening restores only actual scope counts");
+      check(identity.textContent===buildText,"reopening restores original build details");
       check(!details.textContent.includes(historyMarker) &&
         details.querySelectorAll("tbody tr").length === current.length, "reopening refreshes the current details");
     }
@@ -1017,6 +1032,7 @@ async function until(predicate, label, limit = 10000) {
       check(!durations.textContent && !get("history-durations"), "closing preview discards local times");
       check(!activation.textContent && !get("history-activation"), "closing preview discards activation times");
       check(!scopes.textContent && !get("history-scopes"), "closing preview discards scope counts");
+      check(!identity.textContent && !get("history-build"),"closing preview discards build details");
       check(probe.copies.length === 1, "detached button cannot export a discarded snapshot");
     }
   }

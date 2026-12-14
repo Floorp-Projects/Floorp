@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { featureRecovery } from "./FeatureRecovery.sys.mts";
+import {
+  HOST_BUILD_ID,
+  HOST_SCHEMA,
+  localBuildIdentity,
+} from "./feature-host/FeatureHostBuild.ts";
 import { TabVisibilityLease } from "./feature-host/TabVisibilityLease.ts";
 import { workspaceSplit } from "./feature-host/WorkspaceSplit.ts";
 import en from "../../../i18n/en-US/browser-chrome.json" with { type: "json" };
@@ -338,6 +343,9 @@ function previewDiagnostics(
   history.id = MENU_ID + "-history";
   const summary = doc.createElementNS(html, "summary");
   summary.textContent = strings.localHistory;
+  const identity = doc.createElementNS(html, "div");
+  identity.id = MENU_ID + "-history-build";
+  identity.style.cssText = "white-space: pre-line; overflow-wrap: anywhere";
   const details = doc.createElementNS(html, "table");
   details.id = MENU_ID + "-history-details";
   details.style.cssText =
@@ -367,6 +375,7 @@ function previewDiagnostics(
     "max-height: 20vh; overflow: auto; white-space: pre-wrap";
   history.append(
     summary,
+    identity,
     details,
     failures,
     scopes,
@@ -377,6 +386,7 @@ function previewDiagnostics(
     list,
   );
   function clearHistory() {
+    identity.textContent = "";
     list.textContent = "";
     details.replaceChildren();
     durations.textContent = "";
@@ -393,6 +403,15 @@ function previewDiagnostics(
       win.document !== doc || !normalWindow(win)
     ) return;
     list.textContent = JSON.stringify(featureRecovery.localHistory(), null, 2);
+    const build = localBuildIdentity(
+      import.meta.env.__VERSION2__,
+      import.meta.env.__BUILDID2__,
+    );
+    identity.textContent = [
+      "Floorp " + (build.version ?? "—") + " · Core " + (build.core ?? "—"),
+      "FeatureHost " + HOST_BUILD_ID + " · " + strings.details.hostSchema +
+      " " + HOST_SCHEMA,
+    ].join("\n");
     const labels = strings.details.preparation;
     const rows = featureRecovery.localPreparations().map(
       ({ id, operation, result, elapsedMs }) =>

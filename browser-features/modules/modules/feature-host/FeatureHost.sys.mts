@@ -93,10 +93,10 @@ import {
   withM0Deadline,
 } from "./M0ModuleHost.sys.mts";
 
+import { HOST_BUILD_ID, HOST_SCHEMA } from "./FeatureHostBuild.ts";
 import type { WindowPolicyLease } from "./WindowPlacementRegistry.types.ts";
 
 const M0_FEATURE_ID = "experimental-local-sample";
-const HOST_BUILD_ID = "m0-schema-2";
 
 function windowPlacementCapability<P extends string>(
   name: string,
@@ -980,7 +980,7 @@ function snapshotFeatureDefinition(input: unknown): FeatureDefinition {
     const runtimeBuildIds = compatibility.runtimeBuildIds;
     const capabilities = compatibility.capabilities;
     if (
-      compatibility.hostSchema !== 2 ||
+      compatibility.hostSchema !== HOST_SCHEMA ||
       compatibility.hostBuildId !== HOST_BUILD_ID ||
       !Array.isArray(runtimeBuildIds) || runtimeBuildIds.length === 0 ||
       runtimeBuildIds.length > 16 ||
@@ -1147,7 +1147,7 @@ function isFixtureCompatible(
 ): boolean {
   const compatibility = catalog.compatibilityForVersion(version);
   if (!compatibility) return false;
-  return compatibility.hostSchema === 2 &&
+  return compatibility.hostSchema === HOST_SCHEMA &&
     compatibility.hostBuildId === HOST_BUILD_ID &&
     hostBuildId === HOST_BUILD_ID &&
     compatibility.runtimeBuildIds.includes(runtimeBuildId) &&
@@ -5451,13 +5451,13 @@ export function createM0EmptyRecordForSignedTests(featureId: string): unknown {
 }
 
 export function m0SignedPolicyBindingForTests(): Readonly<{
-  hostSchema: 2;
+  hostSchema: typeof HOST_SCHEMA;
   hostBuildId: string;
   runtimeBuildId: string;
   capabilities: readonly string[];
 }> {
   return Object.freeze({
-    hostSchema: 2,
+    hostSchema: HOST_SCHEMA,
     hostBuildId: HOST_BUILD_ID,
     runtimeBuildId: Services.appinfo.appBuildID,
     capabilities: Object.freeze([...HOST_CAPABILITIES]),
