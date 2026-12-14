@@ -14,26 +14,50 @@ const MAX_TABS = 4096;
 // SessionStore's startup promises stay resolved across later restores. A
 // session opened by a Busy listener has already missed that notification.
 // Core records only readiness, never a serialized window or its tab data.
-const busy = new WeakMap<Document, boolean>();
+const restores = new WeakMap<
+  Document,
+  { registered: boolean; busy: boolean }
+>();
 
 export function trackTabRestore(win: Window) {
   const doc = win.document;
-  if (busy.has(doc)) return;
+  if (restores.has(doc)) return;
+  // Window registration can re-enter through another startup notification.
+  // Reserve the document first, without granting observation or visibility.
+  const state = { registered: false, busy: false };
+  restores.set(doc, state);
+  let detached = false;
   const update = (event: Event) => {
-    if (event.target === win && win.document === doc) {
-      busy.set(doc, event.type === "SSWindowStateBusy");
+    if (!detached && event.target === win && win.document === doc) {
+      state.busy = event.type === "SSWindowStateBusy";
     }
   };
   const detach = () => {
-    win.removeEventListener("SSWindowStateBusy", update, true);
-    win.removeEventListener("SSWindowStateReady", update, true);
-    busy.delete(doc);
+    if (detached) return;
+    detached = true;
+    state.registered = false;
+    // A failed registration may have missed Busy or left a listener behind.
+    // Keep this document unavailable. A replacement gets its own tracker.
+    for (
+      const remove of [
+        () => win.removeEventListener("SSWindowStateBusy", update, true),
+        () => win.removeEventListener("SSWindowStateReady", update, true),
+        () => win.removeEventListener("unload", detach),
+      ]
+    ) {
+      try {
+        remove();
+      } catch {
+        // Invalidate before removal so even a surviving Ready is inert.
+      }
+    }
   };
   try {
     win.addEventListener("SSWindowStateBusy", update, true);
     win.addEventListener("SSWindowStateReady", update, true);
     win.addEventListener("unload", detach, { once: true });
-    busy.set(doc, false);
+    if (win.closed || win.document !== doc) detach();
+    if (!detached) state.registered = true;
   } catch (error) {
     detach();
     throw error;
@@ -46,7 +70,12 @@ export function installTabRestoreTracking() {
     "resource://noraneko/modules/feature-host/WindowIdentity.sys.mjs",
   ) as typeof import("./WindowIdentity.sys.mts");
   const watch = (win: Window) => {
-    if (isCandidateFeatureWindow(win)) trackTabRestore(win);
+    try {
+      if (isCandidateFeatureWindow(win)) trackTabRestore(win);
+    } catch {
+      // Failure in one window must not prevent tracking its peers.
+      console.error("[FeatureHost] window restore tracking unavailable");
+    }
   };
   Services.obs.addObserver((subject) => {
     if (!subject) return;
@@ -168,7 +197,12 @@ export async function openTabSession(
 
   // Fence a request made before a new allocation even if delayed startup
   // finishes only after the change.
-  if (busy.get(doc) && !admission.waitForRestore) throw new Error("NOT_READY");
+  const restore = restores.get(doc);
+  if (!restore?.registered || (restore.busy && !admission.waitForRestore)) {
+    throw new Error("NOT_READY");
+  }
+  const restoreReady = () =>
+    restore.registered && !restore.busy && !restoringTab;
   const registry = TabVisibilityLease.forDocument(doc);
   if (!registry.revision && admission.initialVisibilityCandidates) {
     registry.configure(admission.initialVisibilityCandidates, null, 0);
@@ -275,7 +309,8 @@ export async function openTabSession(
     // revision and cancellation listeners. Ready may be followed immediately
     // by another Busy, before the resumed task can acquire a lease.
     while (
-      !retired && admission.waitForRestore && (restoringTab || busy.get(doc))
+      !retired && admission.waitForRestore && restore.registered &&
+      !restoreReady()
     ) {
       remaining();
       waiting = Promise.withResolvers<void>();
@@ -284,7 +319,7 @@ export async function openTabSession(
     }
     if (retired) throw new Error("RETIRED");
     if (
-      !eligible() || busy.get(doc) || !win.gBrowser?.selectedTab ||
+      !eligible() || !restoreReady() || !win.gBrowser?.selectedTab ||
       !win.gBrowser.tabs.includes(win.gBrowser.selectedTab)
     ) throw new Error("NOT_READY");
   } catch (error) {
@@ -382,7 +417,7 @@ export async function openTabSession(
       close();
       throw new Error("RETIRED");
     }
-    if (restoringTab || busy.get(doc)) throw new Error("NOT_READY");
+    if (!restoreReady()) throw new Error("NOT_READY");
     if (!claim?.current) throw new Error("RESOURCE_CONFLICT");
   }
 
@@ -655,6 +690,7 @@ export async function openTabSession(
 
   try {
     remaining();
+    if (!restoreReady()) throw new Error("NOT_READY");
     claim = registry.claim(
       owner,
       () => {
@@ -683,7 +719,7 @@ export async function openTabSession(
     apply,
     close,
     get current() {
-      return !retired && !restoringTab && !busy.get(doc) &&
+      return !retired && restoreReady() &&
         claim?.current === true &&
         eligible() &&
         win.gBrowser === browser;

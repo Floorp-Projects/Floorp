@@ -38,6 +38,25 @@ const exercise = `
   const rank = w=>ss.getCustomWindowValue(w,nonce);
   normal.sort((x,y)=>rank(x).localeCompare(rank(y)));
   check(normal.map(rank).join()==="0,1", "original two windows");
+  if (blocked) {
+    // BrowserGlue intentionally skipped the restore tracker. Even a test
+    // caller with resolved startup promises cannot acquire a visibility lease.
+    const {openTabSession}=ChromeUtils.importESModule(base+"feature-host/TabSession.sys.mjs");
+    for (const w of normal) {
+      const control = new w.AbortController();
+      const uuid = ()=>Services.uuid.generateUUID().toString();
+      let reason;
+      try {
+        const session=await openTabSession(w,{featureId:"workspaces",epoch:uuid(),generation:1},{
+          eligible:()=>!PrivateBrowsingUtils.isWindowPrivate(w),
+          signal:control.signal,uuid,now:()=>w.performance.now(),waitForRestore:true,
+        });
+        session.close();
+      } catch(error) { reason=error.message; }
+      finally { control.abort(); }
+      check(reason==="NOT_READY", "untracked window refuses visibility before allocation, "+reason);
+    }
+  }
   const members = new Set();
   const principal = Services.scriptSecurityManager.getSystemPrincipal();
   for (const [i,w] of normal.entries()) {

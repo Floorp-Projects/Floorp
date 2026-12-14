@@ -9,7 +9,7 @@ const { openTabSession, trackTabRestore } = await import(
   ).href
 );
 
-function fixture() {
+function fixture(tracking = true) {
   const ready = Promise.withResolvers<void>();
   const initialized = Promise.withResolvers<void>();
   const restored = Promise.withResolvers<void>();
@@ -64,6 +64,7 @@ function fixture() {
     setTimeout,
     clearTimeout,
   });
+  if (tracking) trackTabRestore(win);
   const controller = new AbortController();
   let eligible = true;
   let now = 0;
@@ -110,6 +111,121 @@ function fixture() {
     },
   };
 }
+
+Deno.test("untracked windows cannot reserve visibility or leave Workspaces observers", async () => {
+  const t = await workspaceFixture(undefined, false);
+  t.complete();
+  await assertRejects(() => t.open(1, 10000, ["peer"]), Error, "NOT_READY");
+  await assertRejects(t.admit, Error, "NOT_READY");
+  t.assertDetached();
+  trackTabRestore(t.win);
+  const session = await t.admit();
+  assert(session.current);
+  session.close();
+  t.win.dispatchEvent(new Event("unload"));
+  t.assertDetached();
+});
+
+Deno.test("tracking reserves the document before registration but admits only after it", async () => {
+  const t = fixture(false);
+  t.complete();
+  const add = t.win.addEventListener.bind(t.win);
+  const calls: string[] = [];
+  let opening: Promise<unknown> | undefined;
+  t.win.addEventListener = (name, listener, options) => {
+    calls.push(name);
+    add(name, listener, options);
+    if (calls.length === 1) {
+      trackTabRestore(t.win);
+      opening = t.open();
+    }
+  };
+  trackTabRestore(t.win);
+  assert(opening);
+  await assertRejects(() => opening!, Error, "NOT_READY");
+  assertEquals(calls, ["SSWindowStateBusy", "SSWindowStateReady", "unload"]);
+  const session = await t.open();
+  assert(session.current);
+  session.close();
+});
+
+Deno.test("a Busy captured during tracker setup survives until a real Ready", async () => {
+  for (const stage of ["SSWindowStateBusy", "SSWindowStateReady", "unload"]) {
+    const t = fixture(false);
+    t.complete();
+    const add = t.win.addEventListener.bind(t.win);
+    t.win.addEventListener = (name, listener, options) => {
+      add(name, listener, options);
+      if (name === stage) t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+    };
+    trackTabRestore(t.win);
+    t.win.addEventListener = add;
+    await assertRejects(t.open, Error, "NOT_READY");
+    t.win.dispatchEvent(new Event("SSWindowStateReady"));
+    const session = await t.open();
+    assert(session.current);
+    session.close();
+  }
+});
+
+Deno.test("failed tracking revokes partial listeners even when one removal fails", async () => {
+  const t = fixture(false);
+  t.complete();
+  const add = t.win.addEventListener.bind(t.win);
+  const remove = t.win.removeEventListener.bind(t.win);
+  const installed: string[] = [];
+  const removals: string[] = [];
+  t.win.addEventListener = (name, listener, options) => {
+    installed.push(name);
+    add(name, listener, options);
+    if (name === "unload") throw new Error("tracker registration");
+  };
+  t.win.removeEventListener = (name, listener, options) => {
+    removals.push(name);
+    if (name === "SSWindowStateReady") throw new Error("tracker removal");
+    remove(name, listener, options);
+  };
+  assertThrows(() => trackTabRestore(t.win), Error, "tracker registration");
+  assertEquals(removals.sort(), [
+    "SSWindowStateBusy",
+    "SSWindowStateReady",
+    "unload",
+  ]);
+  // The stale Ready listener is still attached. Neither it nor the later
+  // delayed-startup hook can account for a Busy missed in the meantime.
+  t.win.dispatchEvent(new Event("SSWindowStateReady"));
+  trackTabRestore(t.win);
+  assertEquals(installed.length, 3);
+  await assertRejects(t.open, Error, "NOT_READY");
+  const peer = fixture();
+  peer.complete();
+  const session = await peer.open();
+  assert(session.current);
+  session.close();
+});
+
+Deno.test("unload during tracker registration cannot revive a retired document", async () => {
+  const t = fixture(false);
+  t.complete();
+  const add = t.win.addEventListener.bind(t.win);
+  let installed = 0;
+  t.win.addEventListener = (name, listener, options) => {
+    installed++;
+    add(name, listener, options);
+    if (name === "unload") t.win.dispatchEvent(new Event("unload"));
+  };
+  trackTabRestore(t.win);
+  trackTabRestore(t.win);
+  assertEquals(installed, 3);
+  t.win.addEventListener = add;
+  await assertRejects(t.open, Error, "NOT_READY");
+  t.win.document = {};
+  for (const tab of t.tabs) tab.ownerDocument = t.win.document;
+  trackTabRestore(t.win);
+  const session = await t.open();
+  assert(session.current);
+  session.close();
+});
 
 Deno.test("an admission after Busy cannot read the window until its own Ready", async () => {
   const t = fixture(), peer = fixture();
@@ -844,11 +960,10 @@ async function workspaceBinding() {
   return bind;
 }
 
-async function workspaceFixture(fault?: string, tracking = false) {
+async function workspaceFixture(fault?: string, tracking = true) {
   const bind = await workspaceBinding();
-  const t = fixture();
+  const t = fixture(tracking);
   const win = Object.assign(t.win, { performance, private: false });
-  if (tracking) trackTabRestore(win);
   function fail(name: string) {
     if (name !== fault) return;
     fault = undefined;
