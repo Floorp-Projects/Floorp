@@ -2,6 +2,7 @@
 
 import { ContextMenuUtils } from "#features-chrome/utils/context-menu.tsx";
 import type { CPanelSidebar } from "../components/panel-sidebar.tsx";
+import { isPanelSidebarEnabled } from "../data/data.ts";
 import { temporaryWebPanelConfig } from "./config.ts";
 import { isHttpOrHttpsURLSpec } from "./input.ts";
 
@@ -76,7 +77,7 @@ function searchSelection(ctx: CPanelSidebar): void {
 }
 
 function updateVisibility(): void {
-  const enabled = temporaryWebPanelConfig().enabled;
+  const enabled = temporaryWebPanelConfig().enabled && isPanelSidebarEnabled();
   const onPlainTextLink = !!contentContextMenu()?.onPlainTextLink;
   const openLinkInTab = nativeItem("context-openlinkintab");
   const openLinkInContainerTab = nativeItem("context-openlinkincontainertab");

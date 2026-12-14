@@ -643,6 +643,21 @@ async function testLauncherAndContentMenuEntries(): Promise<void> {
       "temporary link item should use the visible open-in-tab item",
     );
 
+    setIsPanelSidebarEnabled(false);
+    await flushContextMenuVisibility();
+    assertEquals(
+      temporaryLink!.hidden,
+      true,
+      "temporary link item should hide while the panel sidebar is disabled",
+    );
+    setIsPanelSidebarEnabled(true);
+    await flushContextMenuVisibility();
+    assertEquals(
+      temporaryLink!.hidden,
+      false,
+      "temporary link item should return after the panel sidebar is re-enabled",
+    );
+
     openLinkInTab!.hidden = true;
     openLinkInContainerTab!.hidden = true;
     await flushContextMenuVisibility();
