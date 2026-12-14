@@ -244,13 +244,13 @@ export class WorkspacesTabManager {
         // Check if exitOnLastTabClose is enabled - if not, just create a new tab
         // and switch to another workspace instead of closing the window.
         if (!exitOnLastTabClose) {
-          if (replacementTab) {
-            this.reuseOrReplaceTrackedReplacement(
+          if (
+            replacementTab && !this.reuseOrReplaceTrackedReplacement(
               replacementTab,
               closingWorkspaceId,
               false,
-            );
-          }
+            )
+          ) return;
 
           // Find the first workspace with tabs and switch to it
           const firstOtherTab = otherWorkspaceTabs[0];
@@ -271,6 +271,7 @@ export class WorkspacesTabManager {
           true,
         );
 
+        if (!replacement) return;
         replacement.setAttribute(WORKSPACE_LAST_SHOW_ID, closingWorkspaceId);
         this.dataManagerCtx.setCurrentWorkspaceID(closingWorkspaceId);
         this.updateTabsVisibility();
@@ -286,11 +287,13 @@ export class WorkspacesTabManager {
         // Check if exitOnLastTabClose is enabled - if not, create a new tab
         // instead of closing the window.
         if (!exitOnLastTabClose) {
-          this.reuseOrReplaceTrackedReplacement(
-            replacementTab,
-            closingWorkspaceId,
-            true,
-          );
+          if (
+            !this.reuseOrReplaceTrackedReplacement(
+              replacementTab,
+              closingWorkspaceId,
+              true,
+            )
+          ) return;
           this.updateTabsVisibility();
           return;
         }
@@ -306,18 +309,19 @@ export class WorkspacesTabManager {
               true,
             )
             : null;
+          if (replacementTab && !replacement) return;
           this.deferExit(tab, closingWorkspaceId, replacement, []);
         } else {
           // Remaining user tabs exist (e.g., user just opened a new tab).
           // Keep any tracked native replacement only after validating its
           // origin context, then assign the first user tab to the workspace.
-          if (replacementTab) {
-            this.reuseOrReplaceTrackedReplacement(
+          if (
+            replacementTab && !this.reuseOrReplaceTrackedReplacement(
               replacementTab,
               closingWorkspaceId,
               false,
-            );
-          }
+            )
+          ) return;
           const newTab = remainingUserTabs[0];
           this.setWorkspaceIdToAttribute(newTab, closingWorkspaceId);
           globalThis.gBrowser.selectedTab = newTab;
@@ -328,11 +332,13 @@ export class WorkspacesTabManager {
       // A Firefox replacement should normally imply the current workspace is
       // becoming empty. If visibility or attribution state says otherwise,
       // still fail closed rather than leaving an unvalidated native tab alive.
-      this.reuseOrReplaceTrackedReplacement(
-        replacementTab,
-        closingWorkspaceId,
-        false,
-      );
+      if (
+        !this.reuseOrReplaceTrackedReplacement(
+          replacementTab,
+          closingWorkspaceId,
+          false,
+        )
+      ) return;
       this.updateTabsVisibility();
     }
   };
@@ -732,33 +738,51 @@ export class WorkspacesTabManager {
     replacement: XULElement | null,
     workspaceId: TWorkspaceID,
     select: boolean,
-  ): XULElement {
-    const expectedUserContextId = this.dataManagerCtx.getRawWorkspace(
-      workspaceId,
-    )?.userContextId ?? 0;
-
-    if (
-      replacement &&
-      this.tabHasOriginUserContextId(replacement, expectedUserContextId)
+  ): XULElement | null {
+    const epoch = this.session?.restoreEpoch;
+    const browser = globalThis.gBrowser;
+    const opener = browser.selectedTab;
+    const container = () =>
+      this.dataManagerCtx.getRawWorkspace(workspaceId)?.userContextId ?? 0;
+    const expected = container();
+    const current = () =>
+      this.dataManagerCtx.getSelectedWorkspaceID() === workspaceId &&
+      container() === expected && this.canRefresh(epoch);
+    if (!current()) return null;
+    // Only the TabOpen listener may assign the original membership. Opening
+    // in the background prevents Gecko selecting an independently claimed
+    // tab on the way back from TabOpen.
+    const workspaceTab =
+      replacement && this.tabHasOriginUserContextId(replacement, expected)
+        ? replacement
+        : this.openWorkspaceTab(workspaceId, undefined, opener).tab;
+    const usable = () =>
+      this.unclaimedReplacement(workspaceTab, workspaceId) &&
+      this.tabHasOriginUserContextId(workspaceTab, expected) && current();
+    if (!usable() || browser.selectedTab !== opener) return null;
+    if (select) {
+      if (
+        !this.selectForEmptyWorkspace(
+          workspaceTab,
+          opener,
+          workspaceId,
+          workspaceId,
+          workspaceId,
+          epoch,
+        )
+      ) return null;
+    } else if (
+      this.resolveSwitchTab(workspaceTab, workspaceId) !== workspaceTab
     ) {
-      this.setWorkspaceIdToAttribute(replacement, workspaceId);
-      if (select) {
-        globalThis.gBrowser.selectedTab = replacement;
-      }
-      return replacement;
+      return null;
     }
-
-    const workspaceTab = this.createTabForWorkspace(workspaceId, select);
-    if (!this.tabHasOriginUserContextId(workspaceTab, expectedUserContextId)) {
-      logWorkspace(
-        "error",
-        "[WorkspacesTabManager] Failed to create a tab in the workspace container",
-      );
-      throw new Error("Workspace tab browsing context mismatch");
-    }
-    // Creating the corrected tab dispatches TabOpen and possibly TabSelect.
-    // The original may have become user work during either event.
-    if (!replacement || !this.unclaimedReplacement(replacement, workspaceId)) {
+    // Recheck both sides after selection and any intervening ownership reads.
+    const discard = replacement && replacement !== workspaceTab &&
+      this.unclaimedReplacement(replacement, workspaceId);
+    const valid = () =>
+      usable() && (!select || browser.selectedTab === workspaceTab);
+    if (!valid()) return null;
+    if (!discard) {
       return workspaceTab;
     }
 
@@ -769,7 +793,7 @@ export class WorkspacesTabManager {
     } finally {
       this.suppressTabCloseHandling = wasSuppressingTabClose;
     }
-    return workspaceTab;
+    return valid() ? workspaceTab : null;
   }
 
   private tabHasOriginUserContextId(
@@ -1037,7 +1061,7 @@ export class WorkspacesTabManager {
         if (this.resolveSwitchTab(tab, inherited) !== tab || !current(tab)) {
           return false;
         }
-        this.setWorkspaceIdToAttribute(tab, to);
+        if (inherited !== to) this.setWorkspaceIdToAttribute(tab, to);
         return true;
       }
       if (!capture) return false;

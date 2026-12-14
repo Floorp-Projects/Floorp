@@ -1230,6 +1230,116 @@ function moveFixture() {
   return { ...f, fixed };
 }
 
+for (const select of [true, false]) {
+  for (
+    const interruption of [
+      "none",
+      "denied",
+      "unassigned",
+      "restored",
+      "retired",
+      "reassigned",
+      "pinned",
+      "container",
+      "native-claimed",
+      ...(select
+        ? ["identity", "selection", "select-restore", "select-claim"]
+        : []),
+    ]
+  ) {
+    Deno.test(
+      "container correction select=" + select + " with " + interruption,
+      () => {
+        const { tabManager, browser, tabs, fixed, api } = moveFixture();
+        const [native, correction] = tabs;
+        const session = tabManager.session;
+        session.restoreEpoch = 4;
+        native.linkedBrowser.browsingContext.originAttributes.userContextId = 2;
+        let writes = 0;
+        tabManager.setWorkspaceIdToAttribute = () => {
+          writes++;
+        };
+        tabManager.openWorkspaceTab = () => {
+          switch (interruption) {
+            case "denied":
+              fixed.add(correction);
+              break;
+            case "unassigned":
+              correction.removeAttribute(membership);
+              break;
+            case "restored":
+              session.restoreEpoch++;
+              break;
+            case "retired":
+              api.active = false;
+              break;
+            case "reassigned":
+              correction.setAttribute(membership, other);
+              break;
+            case "pinned":
+              correction.setAttribute("pinned", "true");
+              break;
+            case "container":
+              tabManager.dataManagerCtx.getRawWorkspace(id).userContextId = 3;
+              break;
+            case "native-claimed":
+              native.setAttribute(membership, other);
+              break;
+          }
+          return { tab: correction, userContextId: 0 };
+        };
+        const observe = session.observe;
+        session.captureMove = () => () => {
+          if (interruption === "identity") throw new Error("STALE");
+          if (interruption === "selection") browser.selectedTab = native;
+          if (interruption === "select-claim") {
+            correction.setAttribute(membership, other);
+          }
+          if (interruption === "select-restore") {
+            session.restoreEpoch++;
+          }
+          return observe();
+        };
+        const result = tabManager.reuseOrReplaceTrackedReplacement(
+          native,
+          id,
+          select,
+        );
+        assertEquals(writes, 0, "an earlier TabOpen is never retried");
+        const success = interruption === "none" ||
+          interruption === "native-claimed";
+        assert(result === (success ? correction : null), "correction verified");
+        assertEquals(tabs.includes(native), interruption !== "none");
+        assert(tabs.includes(correction));
+        assertEquals(
+          correction.getAttribute(membership),
+          interruption === "unassigned"
+            ? null
+            : interruption === "reassigned" || interruption === "select-claim"
+            ? other
+            : id,
+        );
+        if (select && success) assert(browser.selectedTab === correction);
+        if (
+          !select ||
+          [
+            "denied",
+            "reassigned",
+            "unassigned",
+            "restored",
+            "pinned",
+            "retired",
+            "container",
+            "selection",
+          ].includes(interruption)
+        ) {
+          assert(browser.selectedTab === native);
+        }
+      },
+    );
+  }
+}
+
 for (const inherited of [true, false]) {
   for (
     const outcome of [
