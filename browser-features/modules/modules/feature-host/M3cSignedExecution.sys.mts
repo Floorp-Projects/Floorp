@@ -24,7 +24,11 @@ import {
 import { FINDBAR_PLACEMENT_FEATURE_ID } from "../../../packages/findbar-placement/identity.ts";
 import { decode as decodeFindbarTrialData } from "./FindbarTrialData.ts";
 import type { M0PackageProvider } from "./M0FeatureHostAdapters.types.ts";
-import { M3cIdentityCatalog, M3cJournalError } from "./M3cSignedJournal.ts";
+import {
+  M3C_SIGNED_PACKAGE_LIMIT,
+  M3cIdentityCatalog,
+  M3cJournalError,
+} from "./M3cSignedJournal.ts";
 import type { M3cPackageMetadata } from "./M3cSignedJournal.types.ts";
 import { classifyM3cProviderFailure } from "./M3cProviderTaxonomy.ts";
 import {
@@ -746,14 +750,20 @@ function createFacade(
   ): Promise<M3cPackageMetadata> {
     let verified: VerifiedFeaturePackage;
     try {
-      // Reject non-catalog releases before cache admission or eviction.
-      // The cache still authenticates its own copy, including on reopen.
-      if (isolated) {
-        requireIsolatedPin(await verifySignedFeaturePackage(bytes, policy));
-      }
       const retained = catalog.values().map(({ packageSha256 }) =>
         packageSha256
       );
+      // A missing file can leave free space even when every identity
+      // is retained. Never change the cache for an inadmissible identity.
+      // The cache still verifies its own copy, including on restage.
+      const full = retained.length >= M3C_SIGNED_PACKAGE_LIMIT;
+      if (isolated || full) {
+        const candidate = await verifySignedFeaturePackage(bytes, policy);
+        if (isolated) requireIsolatedPin(candidate);
+        if (full && !catalog.hasDigest(candidate.packageSha256)) {
+          throw new M3cJournalError("catalog-full");
+        }
+      }
       verified = await cache.put(bytes, policy, retained, signal);
     } catch (error) {
       if (

@@ -494,6 +494,203 @@ async function testReopenReclaimsOnlyUnreferencedPackages(): Promise<void> {
   }
 }
 
+async function testFullInactiveCatalog(missing: boolean): Promise<void> {
+  const id = testId();
+  const featureId = "m3c-signed-test";
+  const authority = await createSigningAuthority();
+  const authorization = authorizationFor(authority, featureId);
+  const hooks = { excludeWindowsForTests: true };
+  const evaluations = hostModule.m0PayloadEvaluationsForTests();
+  const make = async (releaseSequence: number) =>
+    (await signedPackage({ authority, releaseSequence })).bytes;
+  let host: Host | null = null;
+  try {
+    host = await signedModule.createSignedFeatureHostForTests(
+      id,
+      featureId,
+      true,
+      authorization,
+      hooks,
+    );
+    const first = await host.stage(await make(1));
+    const installed = await host.install("inactive-1", 0, first.packageSha256);
+    assertEquals(installed.status, "succeeded", "inactive install");
+    const current = await make(32);
+    let selected = first;
+    for (let release = 2; release <= 32; release++) {
+      const revision = host.diagnostics().revision;
+      assert(typeof revision === "number", "revision available");
+      selected = await host.stage(
+        release === 32 ? current : await make(release),
+      );
+      const updated = await host.update(
+        "inactive-" + release,
+        revision,
+        selected.packageSha256,
+      );
+      assertEquals(updated.status, "succeeded", "inactive update " + release);
+    }
+    const full = await readJournal(id, featureId);
+    assertEquals(
+      full.highWater?.releaseSequence,
+      32,
+      "floor follows selection",
+    );
+    assertEquals(full.packages.length, 32, "every package is still referenced");
+    // A missing envelope frees disk space, not an identity. Refusing a
+    // new version must not leave its unrelated bytes in the cache.
+    const cache = featureRoot("floorp-signed-package-cache-v1", id, featureId);
+    if (missing) {
+      await IOUtils.remove(PathUtils.join(cache.path, first.packageSha256));
+    }
+    const entries = async () =>
+      (await IOUtils.getChildren(cache.path)).sort().join();
+    const before = await entries();
+    const next = await make(33);
+    for (const reopen of [false, true]) {
+      if (reopen) {
+        await host.close();
+        host = await signedModule.reopenSignedFeatureHostForTests(
+          id,
+          featureId,
+          true,
+          authorization,
+          hooks,
+        );
+      }
+      assertEquals(host.metadata().length, 32, "no free identity");
+      await assertFacadeRejects(
+        host.stage(Uint8Array.of(1)),
+        "package-unavailable",
+      );
+      await assertFacadeRejects(host.stage(next), "catalog-full");
+      assertEquals(await entries(), before, "refusal leaves the cache intact");
+      assertEquals(
+        (await host.stage(current)).packageSha256,
+        selected.packageSha256,
+        "same package still stages without a new slot",
+      );
+      const replay = await host.install("inactive-1", 0, first.packageSha256);
+      assertEquals(
+        JSON.stringify(replay),
+        JSON.stringify(installed),
+        "old receipt replays",
+      );
+      const state = host.diagnostics();
+      assertEquals(state.desiredEnabled, false, "update does not enable");
+      assertEquals(state.blocked, false, "capacity is not a provider outage");
+      assertEquals(
+        state.selectedPackageSha256,
+        selected.packageSha256,
+        "selection retained",
+      );
+      assertEquals(
+        JSON.stringify(await readJournal(id, featureId)),
+        JSON.stringify(full),
+        "no admission or receipt changed",
+      );
+      assertEquals(
+        hostModule.m0PayloadEvaluationsForTests(),
+        evaluations,
+        "no source evaluation from pressure or replay",
+      );
+    }
+
+    // Explicit, independently requested selections exercise both sides of
+    // receipt expiry. A failed stage must never perform them on its own.
+    for (const txId of ["select-a", "select-b"]) {
+      const revision = host.diagnostics().revision;
+      assert(typeof revision === "number", "selection revision");
+      const result = await host.update(txId, revision, selected.packageSha256);
+      assertEquals(result.status, "succeeded", "select the admitted package");
+      assertEquals(
+        JSON.stringify(host.queryOutcome("inactive-1")),
+        JSON.stringify(
+          txId === "select-a" ? installed : "outcome_unknown_or_expired",
+        ),
+        "only the normal receipt horizon expires the oldest outcome",
+      );
+    }
+    await assertFacadeRejects(
+      host.install("inactive-1", 0, first.packageSha256),
+      "stale_revision",
+    );
+    const second = host.queryOutcome("inactive-2");
+    assert(second !== "outcome_unknown_or_expired", "second receipt retained");
+    await host.close();
+    host = await signedModule.reopenSignedFeatureHostForTests(
+      id,
+      featureId,
+      true,
+      authorization,
+      hooks,
+    );
+    assertEquals(
+      host.metadata().length,
+      31,
+      "one identity no longer referenced",
+    );
+    const revision = host.diagnostics().revision;
+    assert(typeof revision === "number", "reopened revision");
+    await assertFacadeRejects(
+      host.install("inactive-1", 0, first.packageSha256),
+      "invalid transaction descriptor",
+    );
+    assertEquals(
+      host.queryOutcome("inactive-1"),
+      "outcome_unknown_or_expired",
+      "an expired request is not repeated",
+    );
+    assert(
+      second.request.target && second.request.expectedRevision !== null,
+      "original request",
+    );
+    const replay = await host.update(
+      "inactive-2",
+      second.request.expectedRevision,
+      second.request.target,
+    );
+    assertEquals(
+      JSON.stringify(replay),
+      JSON.stringify(second),
+      "oldest retained update replays",
+    );
+    const admitted = await host.stage(next);
+    const result = await host.update(
+      "inactive-33",
+      revision,
+      admitted.packageSha256,
+    );
+    assertEquals(result.status, "succeeded", "update after receipt expiry");
+    assertEquals(
+      host.queryOutcome("inactive-2"),
+      "outcome_unknown_or_expired",
+      "next natural expiry",
+    );
+    const final = await readJournal(id, featureId);
+    assertEquals(final.highWater?.releaseSequence, 33, "new sequence floor");
+    assertEquals(
+      final.highWater?.packageSha256,
+      admitted.packageSha256,
+      "floor identity",
+    );
+    assertEquals(host.diagnostics().desiredEnabled, false, "remains disabled");
+    assertEquals(
+      hostModule.m0PayloadEvaluationsForTests(),
+      evaluations,
+      "inactive throughout",
+    );
+    assertEquals(
+      (await IOUtils.getChildren(cache.path)).length,
+      32,
+      "cache bound",
+    );
+  } finally {
+    if (host) await host.close();
+    await removeTestRoots(id);
+  }
+}
+
 async function testOnlyReferencedPackagesSurviveWrite(
   operation: "disable" | "update",
 ): Promise<void> {
@@ -1979,6 +2176,16 @@ const tests: TestCase[] = [
   {
     name: "signed reopen reclaims a cache entry and keeps rollback usable",
     fn: testReopenReclaimsOnlyUnreferencedPackages,
+  },
+  {
+    name:
+      "signed inactive updates report capacity without dropping receipts or enabling",
+    fn: () => testFullInactiveCatalog(false),
+  },
+  {
+    name:
+      "a missing historical envelope does not make room for another identity",
+    fn: () => testFullInactiveCatalog(true),
   },
   ...(["disable", "update"] as const).map((operation) => ({
     name: "signed " + operation +
