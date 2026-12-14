@@ -139,6 +139,8 @@ export async function openTabSession(
 ) {
   const doc = win.document;
   const { signal, deadline = 10000 } = admission;
+  const budget = Math.min(deadline, 15000);
+  const started = admission.now();
   const epoch = admission.uuid();
   let retired = false;
   let restoringTab = false;
@@ -159,7 +161,7 @@ export async function openTabSession(
     win.document === doc && !win.closed && admission.eligible();
   if (
     !eligible() || signal.aborted || !Number.isSafeInteger(deadline) ||
-    deadline <= 0
+    deadline <= 0 || !Number.isFinite(started)
   ) {
     throw new Error("UNAVAILABLE");
   }
@@ -243,6 +245,15 @@ export async function openTabSession(
   }
 
   // Install cancellation before reading the sticky native milestones.
+  // Promise continuations can run before an overdue timer. In particular,
+  // even a losing claim could synchronously revoke a healthy visibility owner.
+  function remaining() {
+    const elapsed = admission.now() - started;
+    if (
+      retired || signal.aborted || !(elapsed >= 0 && elapsed < budget)
+    ) throw new Error("RETIRED");
+    return Math.ceil(budget - elapsed);
+  }
   let timer: number | undefined;
   try {
     listen(win, "unload", close, { once: true });
@@ -250,7 +261,7 @@ export async function openTabSession(
     listen(win, "SSWindowStateBusy", pause);
     listen(win, "SSWindowStateReady", resume);
     listen(signal, "abort", close, { once: true });
-    timer = win.setTimeout(close, Math.min(deadline, 15000));
+    timer = win.setTimeout(close, remaining());
     const milestones = [
       win.delayedStartupPromise,
       win.SessionStore.promiseInitialized,
@@ -266,6 +277,7 @@ export async function openTabSession(
     while (
       !retired && admission.waitForRestore && (restoringTab || busy.get(doc))
     ) {
+      remaining();
       waiting = Promise.withResolvers<void>();
       await waiting.promise;
       waiting = undefined;
@@ -621,6 +633,7 @@ export async function openTabSession(
   }
 
   try {
+    remaining();
     claim = registry.claim(
       owner,
       () => {
@@ -637,6 +650,7 @@ export async function openTabSession(
     for (const name of EVENTS) {
       listen(browser.tabContainer, name, onEvent);
     }
+    remaining();
     ensureCurrent();
   } catch (error) {
     close();

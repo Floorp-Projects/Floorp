@@ -210,6 +210,67 @@ Deno.test("window close, restore replacement, private and bounded readiness reje
   }
 });
 
+Deno.test("an expired admission cannot contend for visibility before timer delivery", async () => {
+  for (const deadline of [1, 60000]) {
+    const t = fixture();
+    t.complete();
+    const live = await t.open();
+    const view = live.observe();
+    live.apply(view.cursor, [view.tabs[1].ref]);
+    let clock = 42, ended = 0;
+    const contender = openTabSession(t.win, {
+      featureId: "late",
+      epoch: crypto.randomUUID(),
+      generation: 1,
+    }, {
+      uuid: crypto.randomUUID.bind(crypto),
+      eligible: () => true,
+      now: () => clock,
+      onClose: () => ended++,
+      signal: t.controller.signal,
+      deadline,
+    });
+    clock += Math.min(deadline, 15000);
+    await assertRejects(() => contender, Error, "RETIRED");
+    assertEquals(ended, 1);
+    assert(live.current && t.tabs[1].hidden);
+    live.close();
+    assert(!t.tabs[1].hidden);
+  }
+});
+
+Deno.test("a Ready before timer delivery cannot extend the wait or grant a lease with an invalid clock", async () => {
+  for (const elapsed of [9999, 10000, NaN, Infinity, -1]) {
+    const t = fixture();
+    trackTabRestore(t.win);
+    t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+    t.complete();
+    let clock = 123;
+    const waiting = openTabSession(t.win, {
+      featureId: "workspaces",
+      epoch: crypto.randomUUID(),
+      generation: 1,
+    }, {
+      uuid: () => crypto.randomUUID(),
+      eligible: () => true,
+      now: () => clock,
+      waitForRestore: true,
+      signal: t.controller.signal,
+    });
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    clock += elapsed;
+    t.win.dispatchEvent(new Event("SSWindowStateReady"));
+    if (elapsed === 9999) {
+      const lease = await waiting;
+      assert(lease.current);
+      lease.close();
+    } else await assertRejects(() => waiting, Error, "RETIRED");
+    const next = await t.open(2);
+    assert(next.current);
+    next.close();
+  }
+});
+
 Deno.test("membership, window and generation fence all visibility writes and cleanup", async () => {
   const t = fixture();
   t.complete();

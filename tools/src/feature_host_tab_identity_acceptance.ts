@@ -221,6 +221,24 @@ const until = async (predicate, label) => {
         signal:control.signal,now:()=>w.performance.now(),lookup:read});
     const control = new b.AbortController();
     const other = await enter(b,"qa-visibility-a",control);
+    // A delayed timer must not allow an expired contender to revoke
+    // the live policy. Advance only the trial admission clock, before
+    // Gecko runs a new task. Exercise both the requested and Core limits.
+    for (const [deadline,elapsed] of [[1000,1000],[60000,15000]]) {
+      const peer = new b.AbortController();
+      const view=other.observe(), before=JSON.stringify(snapshot());
+      let now=0, reason, ended=0;
+      const opening = openTabSession(b,{featureId:"qa-late",epoch:uuid(),generation:1},{
+        eligible:()=>!PrivateBrowsingUtils.isWindowPrivate(b),uuid,
+        signal:peer.signal,now:()=>now,lookup,deadline,waitForRestore:true,onClose:()=>ended++,
+      });
+      now=elapsed;
+      try { (await opening).close(); } catch(error) { reason=error.message; }
+      finally { peer.abort(); }
+      check(reason==="RETIRED" && ended===1 && other.current &&
+        other.changes(view.cursor).length===0 && JSON.stringify(snapshot())===before,
+        "expired contender cannot retire another lease before timer delivery, "+elapsed+" ms ("+reason+")");
+    }
     const moving = tabs(a).find(t=>!t.selected && !t.hidden && !t.pinned &&
       t.linkedPanel && !t.hasAttribute("pending") && ["a0","a1"].includes(label(t)));
     const target = tabs(a).find(t=>t!==moving && !t.selected && !t.hidden && !t.pinned);
