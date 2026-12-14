@@ -577,3 +577,40 @@ Deno.test("a failing fallback renderer emits a fixed operation without its excep
   assertEquals(records, [["[AppMenuRegistry] HUB fallback rendering failed"]]);
   assertEquals(t.registry.diagnosticsForTests.connections, 0);
 });
+
+for (const timing of ["before", "during"] as const) {
+  Deno.test(
+    "aborting " + timing + " menu readiness ignores the supplied reason",
+    async () => {
+      using t = await fixture();
+      const lease = t.registry.beginGeneration(
+        { featureId: "hub-panel-menu", hostEpoch: "test", generation: 1 },
+        () => {},
+        () => true,
+      );
+      t.registry.stageDescriptor(lease, { command: "open-hub" });
+      const controller = new AbortController();
+      let reads = 0;
+      const reason = {
+        get message() {
+          reads++;
+          return "https://private.invalid/tab";
+        },
+      };
+      if (timing === "before") controller.abort(reason);
+      const pending = t.registry.stageAndWait(
+        lease,
+        [t.win],
+        controller.signal,
+      );
+      if (timing === "during") {
+        assertEquals(t.registry.diagnosticsForTests.pendingAcknowledgements, 1);
+        controller.abort(reason);
+      }
+      await assertRejects(() => pending, Error, "app-menu wait aborted");
+      assertEquals(reads, 0);
+      assertEquals(t.registry.diagnosticsForTests.pendingAcknowledgements, 0);
+      assertEquals(t.registry.revoke(lease), []);
+    },
+  );
+}

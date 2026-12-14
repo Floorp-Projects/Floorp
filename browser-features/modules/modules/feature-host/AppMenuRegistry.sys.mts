@@ -626,7 +626,7 @@ export class AppMenuRegistry {
   ): Promise<void> {
     const state = this.#state(lease);
     if (signal.aborted) {
-      throw signal.reason ?? new Error("app-menu wait aborted");
+      throw new Error("app-menu wait aborted");
     }
     const targets = [...new Set(windows)].filter((window) =>
       !window.closed && isEligibleFeatureWindow(window)
@@ -641,7 +641,7 @@ export class AppMenuRegistry {
     } catch (error) {
       this.#rejectWaiters(
         state,
-        error instanceof Error ? error : new Error(String(error)),
+        Error.isError(error) ? error : new Error("app-menu readiness failed"),
       );
       throw error;
     }
@@ -662,7 +662,7 @@ export class AppMenuRegistry {
     }
     if (signal.aborted) {
       return Promise.reject(
-        signal.reason ?? new Error("app-menu wait aborted"),
+        new Error("app-menu wait aborted"),
       );
     }
     const existing = this.#windowWaiter(state, lease, window, phase);
@@ -678,7 +678,7 @@ export class AppMenuRegistry {
       rejectPromise = reject;
     });
     let timer: number | null = null;
-    function settle(ok: boolean, reason?: unknown): void {
+    function settle(ok: boolean, reason?: Error): void {
       if (waiter.settled) return;
       waiter.settled = true;
       const waiters = state.waiters.get(window);
@@ -706,28 +706,12 @@ export class AppMenuRegistry {
         return;
       }
       if (ok) resolvePromise();
-      else {
-        if (reason instanceof Error) {
-          rejectPromise(reason);
-          return;
-        }
-        let message: unknown;
-        if (typeof reason === "object" && reason !== null) {
-          try {
-            message = Reflect.get(reason, "message");
-          } catch {
-            message = undefined;
-          }
-        }
-        rejectPromise(
-          new Error(
-            typeof message === "string" ? message : "app-menu wait aborted",
-          ),
-        );
-      }
+      else rejectPromise(reason ?? new Error("app-menu wait aborted"));
     }
     const onUnload: EventListener = () => settle(true);
-    const onAbort = () => settle(false, signal.reason);
+    // The caller's reason may belong to a closed window. Never inspect
+    // or retain it after clearing the waiter's deadline.
+    const onAbort = () => settle(false);
     const waiter: WindowWaiter = {
       lease,
       phase,
@@ -890,7 +874,7 @@ export class AppMenuRegistry {
         lease,
         window,
         connectionId,
-        error instanceof Error ? error : new Error(String(error)),
+        Error.isError(error) ? error : new Error("app-menu readiness failed"),
         // Only the registry's own expired waiter establishes a timeout.
         waiter?.timedOut && !state.waitCleanupFailed
           ? "readiness-timeout"
