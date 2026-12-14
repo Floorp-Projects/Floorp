@@ -1359,7 +1359,7 @@ async function testSignedRuntimeInterruption(
 }
 
 async function testSignedSelectionInterrupted(
-  operation: "install" | "update" | "rollback" | "enable",
+  operation: "install" | "update" | "rollback" | "enable" | "reopen",
   point: "cache" | "preflight" | "prepared" | "selection",
   live = false,
 ) {
@@ -1387,36 +1387,84 @@ async function testSignedSelectionInterrupted(
       else Services.prefs.clearUserPref(pref);
     }
   }
-  const host = await signedModule.createSignedFeatureHostForTests(
+  const authorization = {
+    ...auth,
+    policy: { ...auth.policy, allowedCapabilities: [featureId] },
+  };
+  const hooks: Hooks = {
+    isolatedWindowPolicyForTests: true,
+    excludeWindowsForTests: true,
+    readFindbarDataForTests() {
+      dataReads++;
+      if (armed && revoked) readsAfterLoss++;
+      interrupt(prepared ? "selection" : "preflight");
+      return Promise.resolve(null);
+    },
+    afterDurableWriteForTests(snapshot) {
+      if (armed) {
+        writes++;
+        if (snapshot.blockedReason === "findbar-process-unavailable") {
+          quarantine.resolve(true);
+        }
+      }
+      const pending = snapshot.pending as Record<string, unknown> | null;
+      if (pending?.txId !== "interrupted" || pending.phase !== "PREPARED") {
+        return;
+      }
+      prepared = true;
+      interrupt("prepared");
+    },
+  };
+  let host = await signedModule.createSignedFeatureHostForTests(
     id,
     featureId,
     true,
-    { ...auth, policy: { ...auth.policy, allowedCapabilities: [featureId] } },
-    {
-      isolatedWindowPolicyForTests: true,
-      excludeWindowsForTests: true,
-      readFindbarDataForTests() {
-        dataReads++;
-        if (armed && revoked) readsAfterLoss++;
-        interrupt(prepared ? "selection" : "preflight");
-        return Promise.resolve(null);
-      },
-      afterDurableWriteForTests(snapshot) {
-        if (armed) {
-          writes++;
-          if (snapshot.blockedReason === "findbar-process-unavailable") {
-            quarantine.resolve(true);
-          }
-        }
-        const pending = snapshot.pending as Record<string, unknown> | null;
-        if (pending?.txId !== "interrupted" || pending.phase !== "PREPARED") {
-          return;
-        }
-        prepared = true;
-        interrupt("prepared");
-      },
-    },
+    authorization,
+    hooks,
   );
+  async function interruptAtCacheRead(
+    target: string,
+    run: () => Promise<unknown>,
+  ) {
+    // The package bytes are ready but the provider has not yet read
+    // current data. Revoke this command's grant in that interval.
+    const file = featureRoot(
+      "floorp-signed-package-cache-v1",
+      id,
+      featureId,
+    );
+    file.append(target);
+    const io: typeof IOUtils = Components.utils.getGlobalForObject(
+      signedModule.createSignedFeatureHostForTests,
+    ).IOUtils;
+    const read = Object.getOwnPropertyDescriptor(io, "read");
+    assert(
+      read && typeof read.value === "function",
+      "cache reader available",
+    );
+    let intercepted = 0;
+    try {
+      Object.defineProperty(io, "read", {
+        ...read,
+        value(...args: Parameters<typeof IOUtils.read>) {
+          const result: Promise<Uint8Array> = read.value.apply(io, args);
+          if (
+            args[0] !== file.path ||
+            args[1]?.maxBytes !== FEATURE_PACKAGE_MAX_BYTES + 1
+          ) return result;
+          return result.then((bytes) => {
+            intercepted++;
+            interrupt("cache");
+            return bytes;
+          });
+        },
+      });
+      await run();
+    } finally {
+      Object.defineProperty(io, "read", read);
+    }
+    assertEquals(intercepted, 1, "only the requested envelope read once");
+  }
   async function stage(version: "v1" | "v2") {
     const { compatibility, source } = fixtures[version];
     const bytes = await signFeaturePackage(
@@ -1442,6 +1490,87 @@ async function testSignedSelectionInterrupted(
         "succeeded",
         "install v1",
       );
+    }
+    if (operation === "reopen") {
+      assertEquals(
+        (await host.enable("verify", revision())).status,
+        "succeeded",
+        "verified v1 fallback",
+      );
+      assertEquals(
+        (await host.update("upgrade", revision(), second)).status,
+        "succeeded",
+        "v2 active before close",
+      );
+      await host.close();
+      const reopen = async () => {
+        host = await signedModule.reopenSignedFeatureHostForTests(
+          id,
+          featureId,
+          true,
+          authorization,
+          hooks,
+        );
+      };
+      const count = hostModule.m0PayloadEvaluationsForTests;
+      const evaluations = count();
+      const consulted = dataReads;
+      armed = true;
+      await interruptAtCacheRead(
+        second,
+        () => assertFacadeRejects(reopen(), "dev-test-only"),
+      );
+      armed = false;
+      assert(revoked, "opening grant lost during verification");
+      assertEquals(dataReads, consulted, "revoked recovery cannot read data");
+      assertEquals(count(), evaluations, "neither package evaluated");
+      // Startup reserves its transaction before consulting the package.
+      // Losing the grant says nothing about either package's eligibility.
+      assertEquals(writes, 1, "only the original startup reservation written");
+      const { lifecycle, highWater } = await readJournal(id, featureId);
+      const pending = lifecycle.pending as Record<string, unknown>;
+      const attempt = lifecycle.attempt as Record<string, unknown>;
+      assertEquals(pending.op, "startup_recovery", "ordinary startup");
+      assertEquals(pending.phase, "PREPARED", "reservation retained");
+      assertEquals(pending.targetDigest, second, "same target");
+      assert(typeof pending.txId === "string", "reserved transaction ID");
+      assertEquals(attempt.originTxId, pending.txId, "same attempt");
+      assertEquals(
+        JSON.stringify(attempt.attemptedDigests),
+        "[]",
+        "no attempt consumed",
+      );
+      assertEquals(
+        JSON.stringify(attempt.rejectedDigests),
+        "[]",
+        "no package rejected",
+      );
+      assertEquals(lifecycle.blockedReason, null, "no quarantine");
+      assertEquals(lifecycle.desiredEnabled, true, "enabled intent preserved");
+      assertEquals(lifecycle.selectedDigest, second, "still selected v2");
+      assertEquals(lifecycle.rollbackDigest, first, "v1 still eligible");
+      assertEquals(highWater?.packageSha256, second, "release floor retained");
+      await reopen();
+      const result = host.queryOutcome(pending.txId);
+      assert(
+        result !== "outcome_unknown_or_expired",
+        "original transaction resumed",
+      );
+      assertEquals(result.status, "succeeded", "recovery complete");
+      assertEquals(result.selectedVersion, second, "same v2 restored");
+      assert(dataReads > consulted, "new grant can consult current data");
+      assertEquals(count(), evaluations + 1, "v2 evaluated exactly once");
+      assertEquals(
+        host.diagnostics().blocked,
+        false,
+        "available after restart",
+      );
+      assertEquals(
+        (await host.disable("final-stop", revision())).status,
+        "succeeded",
+        "Core can stop the restored owner",
+      );
+      return;
     }
     if (operation === "rollback") {
       assertEquals(
@@ -1520,44 +1649,10 @@ async function testSignedSelectionInterrupted(
     }
     if (point === "preflight" || point === "cache") {
       if (point === "cache") {
-        // The package bytes are ready but the provider has not yet read
-        // current data. Revoke this command's grant in that interval.
-        const file = featureRoot(
-          "floorp-signed-package-cache-v1",
-          id,
-          featureId,
+        await interruptAtCacheRead(
+          target,
+          () => assertFacadeRejects(request("interrupted"), "invalid-policy"),
         );
-        file.append(target);
-        const io: typeof IOUtils = Components.utils.getGlobalForObject(
-          signedModule.createSignedFeatureHostForTests,
-        ).IOUtils;
-        const read = Object.getOwnPropertyDescriptor(io, "read");
-        assert(
-          read && typeof read.value === "function",
-          "cache reader available",
-        );
-        let intercepted = 0;
-        try {
-          Object.defineProperty(io, "read", {
-            ...read,
-            value(...args: Parameters<typeof IOUtils.read>) {
-              const result: Promise<Uint8Array> = read.value.apply(io, args);
-              if (
-                args[0] !== file.path ||
-                args[1]?.maxBytes !== FEATURE_PACKAGE_MAX_BYTES + 1
-              ) return result;
-              return result.then((bytes) => {
-                intercepted++;
-                interrupt("cache");
-                return bytes;
-              });
-            },
-          });
-          await assertFacadeRejects(request("interrupted"), "invalid-policy");
-        } finally {
-          Object.defineProperty(io, "read", read);
-        }
-        assertEquals(intercepted, 1, "only the requested envelope read once");
         assertEquals(
           dataReads,
           previousReads,
@@ -2270,6 +2365,11 @@ const tests: TestCase[] = [
     name:
       "durable enable cannot reach evaluation after losing its runtime permission",
     fn: testSignedActivationInterruptedAfterWrite,
+  },
+  {
+    name:
+      "UV-05/08/22/26 lost opening grant preserves the signed startup reservation",
+    fn: () => testSignedSelectionInterrupted("reopen", "cache"),
   },
   ...([
     ["install", "cache"],

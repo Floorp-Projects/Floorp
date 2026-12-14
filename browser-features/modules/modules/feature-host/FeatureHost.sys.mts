@@ -422,6 +422,10 @@ export type M0ProviderBlockReason =
   | "unsupported-crypto"
   | "unexpected";
 
+// Losing the trial grant during recovery says nothing about the eligibility
+// of the selected package or its fallback. Leave the reservation resumable.
+export class M0RecoveryPermissionLost extends Error {}
+
 export class M0ProviderInfrastructureFailure extends Error {
   constructor(readonly reason: M0ProviderBlockReason) {
     super("provider_blocked");
@@ -1954,9 +1958,17 @@ export class M0FeatureHost {
   }
 
   #loadPackage(digest: string, version: string) {
-    return this.#duringOpen((check) =>
-      this.#store.load(digest, version, check)
-    );
+    const opening = this.#recoveryDeadline !== null;
+    return this.#duringOpen((check) => {
+      const beforeRead = () => {
+        check();
+        if (opening && this.#activationAllowed && !this.#activationAllowed()) {
+          throw new M0RecoveryPermissionLost();
+        }
+      };
+      beforeRead();
+      return this.#store.load(digest, version, beforeRead);
+    });
   }
 
   #recoveryExpired(): boolean {
@@ -1965,6 +1977,7 @@ export class M0FeatureHost {
   }
 
   #blockOnRecoveryReadFailure(error: unknown): boolean {
+    if (error instanceof M0RecoveryPermissionLost) throw error;
     if (isRecoveryDeadline(error)) throw error;
     if (error instanceof M0ProviderInfrastructureFailure) {
       this.#blockOnProviderFailure(error);
@@ -2271,6 +2284,7 @@ export class M0FeatureHost {
     try {
       return await this.#loadPackage(selectedDigest, selectedVersion);
     } catch (error) {
+      if (error instanceof M0RecoveryPermissionLost) throw error;
       if (isRecoveryDeadline(error)) throw error;
       if (error instanceof M0ProviderInfrastructureFailure) {
         this.#blockOnProviderFailure(error);
@@ -4243,6 +4257,9 @@ export class M0FeatureHost {
         try {
           fallback = await this.#loadPackage(fallbackDigest, fallbackVersion);
         } catch (fallbackError) {
+          if (fallbackError instanceof M0RecoveryPermissionLost) {
+            throw fallbackError;
+          }
           if (isRecoveryDeadline(fallbackError)) throw fallbackError;
           if (fallbackError instanceof M0ProviderInfrastructureFailure) {
             this.#blockOnProviderFailure(fallbackError);

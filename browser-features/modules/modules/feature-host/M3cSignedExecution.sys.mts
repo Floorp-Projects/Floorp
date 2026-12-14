@@ -16,6 +16,7 @@ import {
   type M0FeatureHostTestOptions,
   m0IsolatedPolicyForTests,
   M0ProviderInfrastructureFailure,
+  M0RecoveryPermissionLost,
   m0SignedCapabilitiesAllowedForTests,
   type M0SignedHostOpenOptions,
   m0SignedPolicyBindingForTests,
@@ -550,6 +551,9 @@ function safeError(error: unknown): M3cSignedFacadeError {
     return new M3cSignedFacadeError("recovery-deadline");
   }
   try {
+    if (error instanceof M0RecoveryPermissionLost) {
+      return new M3cSignedFacadeError("dev-test-only");
+    }
     if (error instanceof M3cSignedFacadeError) {
       const code = error.code;
       return new M3cSignedFacadeError(
