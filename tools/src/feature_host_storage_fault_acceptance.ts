@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // UV-15/20. Linux test build, deno run -A tools/src/feature_host_storage_fault_acceptance.ts
+// Optional --stalled-candidate: stop unpublished Findbar v2 during CANDIDATE_READY.
 // Optional --stalled-disable: hold Findbar's first PREPARED write across Core's stop deadline.
 // Optional --stalled-read: hold only the first journal read on a Forward test root.
 // Optional --stalled-directory: delay root setup before any journal read.
@@ -408,6 +409,144 @@ async function refusal(promise) {
             gate.resolve();
           }
         }
+        if (boot === "stalled-candidate" || boot === "candidate-recovered") {
+          const tx = "uv15-candidate-"+nonce;
+          const file = PathUtils.join(profile,"floorp-feature-"+find,"state.json");
+          const io = Components.utils.getGlobalForObject(M0FeatureHost).IOUtils;
+          const policy = id => core.windowPolicies(win).find(item=>item.id===id)?.lease;
+          const prior = policy(find), peer = policy(back);
+          const children = () => ChromeUtils.getAllDOMProcesses().filter(p =>
+            p.remoteType?.startsWith("webIsolated=https://fh-"));
+          async function dedicated(version) {
+            const [proc] = children();
+            const row = (await ChromeUtils.requestProcInfo()).children.find(p=>p.pid===proc?.osPid);
+            check(children().length===1 && proc.canSend && row?.pid>0 && row.pid!==pid &&
+              row.childID===proc.childID && row.type==="webIsolated" && !row.windows.length &&
+              "webIsolated="+row.origin===proc.remoteType && await io.exists("/proc/"+row.pid) &&
+              await proc.getExistingActor("NRWindowPolicyProcess").sendQuery("Health")===version,
+              "one healthy, windowless Findbar "+version+" child");
+            return {proc,pid:row.pid,childID:row.childID};
+          }
+          async function exited(child) {
+            return !child.proc.canSend && !(await ChromeUtils.requestProcInfo()).children.some(p=>
+              p.childID===child.childID || p.pid===child.pid) && !await io.exists("/proc/"+child.pid);
+          }
+          function independent(label) {
+            check(peer.current() && status(back)==="active" && visibility==="user-setting",
+              label+" Back remains independently owned");
+            peer.include(false);
+            check(visibility===null,label+" Back excluded");
+            peer.include(true);
+            check(visibility==="user-setting",label+" Back restored");
+            for(const [i,tab] of tabs.entries()) {
+              g.selectedTab=tab;
+              const saved=JSON.parse(ss.getTabState(tab));
+              check(g.tabs.length===2 && g.tabs[i]===tab && !tab.hidden && g.selectedTab===tab &&
+                saved.entries[(saved.index||saved.entries.length)-1]?.url===
+                "about:robots#uv15-"+nonce+"-"+(i?"b":"a"),label+" original history and selection "+i);
+            }
+          }
+          check(prefs.getBoolPref("nora.dev.findbar_placement_process") &&
+            !prefs.getBoolPref("nora.dev.back_button_visibility_process",false) &&
+            prior?.current() && peer?.current() && host.windowIdsForTests.length===1,
+            "one isolated policy with an independent Back peer");
+          const old=await dedicated("v1");
+          if(boot==="candidate-recovered"){
+            const outcome=host.queryOutcome(tx);
+            const saved=await io.readUTF8(file);
+            check(!state.pending && !state.attempt && !state.blockedReason &&
+              state.lastOutcome.txId===tx && outcome.status==="failed_restored" &&
+              outcome.selectedVersion==="v1" && outcome.request.op==="update" &&
+              outcome.request.target==="v2","original interrupted update restored v1 once");
+            const replay=await host.update(tx,outcome.request.expectedRevision,"v2");
+            check(JSON.stringify(replay)===JSON.stringify(outcome) && await io.readUTF8(file)===saved &&
+              count()===2 && JSON.stringify(values)==='["top"]' && prior.current() &&
+              (await dedicated("v1")).childID===old.childID,"retry keeps the restored child and receipt");
+            independent("after restart");
+          }else{
+            const { TabStateFlusher } = ChromeUtils.importESModule(
+              "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
+            await until(async()=>{
+              await TabStateFlusher.flushWindow(win);
+              return tabs.every((tab,i)=>{
+                const saved=JSON.parse(ss.getTabState(tab));
+                return saved.entries[(saved.index||saved.entries.length)-1]?.url===
+                  "about:robots#uv15-"+nonce+"-"+(i?"b":"a");
+              });
+            },"histories committed before stalling the candidate");
+            const original=Object.getOwnPropertyDescriptor(io,"write");
+            check(typeof original?.value==="function","scoped journal hook available");
+            const entered=Promise.withResolvers(), gate=Promise.withResolvers();
+            let candidate, writes=0, stopped=false, completed=false;
+            // Forward all I/O, holding just this update's CANDIDATE_READY
+            // write before the temporary file or the journal can change.
+            function intercept(path,bytes,options){
+              if(path===file){
+                writes++;
+                const record=JSON.parse(new TextDecoder().decode(bytes));
+                if(!candidate && record.pending?.txId===tx && record.pending.phase==="CANDIDATE_READY" &&
+                  options.tmpPath===file+".tmp" && options.flush){
+                  candidate=record;
+                  entered.resolve();
+                  return gate.promise.then(()=>original.value.call(io,path,bytes,options));
+                }
+              }
+              return original.value.apply(this,arguments);
+            }
+            function retired(label){
+              let rejected=false;
+              try{ prior.include(true); }catch{ rejected=true; }
+              const scope=host.runningScopeDiagnosticsForTests;
+              check(rejected && prior.signal.aborted && !prior.current() && !policy(find) &&
+                status(find)==="stopped" && !host.runningLifecycleForTests && !host.windowIdsForTests.length &&
+                !scope.childScopes && !scope.resources && !scope.pendingTasks && !children().length &&
+                count()===3 && JSON.stringify(values)==='["top",null]',
+                label+" both children and prior policy retired without v2 publication or fallback");
+            }
+            Object.defineProperty(io,"write",{...original,value:intercept});
+            try{
+              const updating=refusal(host.update(tx,state.stateRevision,"v2")).finally(()=>completed=true);
+              await Promise.race([entered.promise,updating]);
+              check(candidate && !completed,"update reached CANDIDATE_READY before settling");
+              const before=await io.readUTF8(file);
+              const pending=JSON.parse(before);
+              check(writes===4 && pending.pending?.txId===tx && pending.pending.phase==="OLD_STOPPED" &&
+                candidate.pending.op==="update" && candidate.pending.targetVersion==="v2" &&
+                candidate.pending.before.selectedDigest===state.selectedDigest &&
+                candidate.stateRevision===pending.stateRevision+1 &&
+                JSON.stringify(pending.attempt.attemptedDigests)===JSON.stringify([candidate.pending.targetDigest]) &&
+                JSON.stringify(host.diagnostics)===before && host.queryOutcome(tx).status==="pending",
+                "only v2 attempt is durable while CANDIDATE_READY is pending");
+              await until(()=>exited(old),"old Findbar PID exited");
+              const next=await dedicated("v2");
+              check(next.childID!==old.childID && next.pid!==old.pid && count()===3 &&
+                prior.signal.aborted && !prior.current() && !policy(find) && host.runningLifecycleForTests &&
+                JSON.stringify(values)==='["top",null]',"v2 runs unpublished after v1 retirement");
+              const shutdown=host.shutdown();
+              shutdown.then(()=>stopped=true,()=>stopped=true);
+              check(shutdown===host.shutdown(),"repeat shutdown joins the original stop");
+              await until(async()=>await exited(next) && !children().length && !host.runningLifecycleForTests,
+                "unpublished v2 child exit before releasing journal");
+              retired("before release");
+              independent("before release");
+              check(await M0FeatureHost.openFindbarPlacement()===host &&
+                await refusal(host.disable("uv15-no-overlap",pending.stateRevision))==="M0 host closed" &&
+                !stopped && !completed && writes===4 && await io.readUTF8(file)===before &&
+                host.queryOutcome(tx).status==="pending","root fenced and no stop or update receipt while held");
+              gate.resolve();
+              const [result,report]=await Promise.all([updating,shutdown]);
+              check(result==="host shutdown" && !report.errors.length && !report.timedOut && stopped &&
+                writes===4 && await io.readUTF8(file)===JSON.stringify(candidate) &&
+                host.queryOutcome(tx).status==="pending" && host.retryExisting(tx).status==="pending",
+                "late CANDIDATE_READY persists exactly once without a terminal receipt");
+              retired("after release");
+              independent("after release");
+            }finally{
+              Object.defineProperty(io,"write",original);
+              gate.resolve();
+            }
+          }
+        }
         if (boot === "write" || boot === "repaired") {
           const tx = "uv15-" + boot;
           const history = () => core.localHistory().find(item => item.id === find)?.results;
@@ -485,6 +624,8 @@ async function refusal(promise) {
 
 async function run() {
   assertProcessRecoveryPlatform(Deno.build.os);
+  const candidateFault = Deno.args.length === 1 &&
+    Deno.args[0] === "--stalled-candidate";
   const stalled = Deno.args.length === 1 &&
     Deno.args[0] === "--stalled-disable";
   const readFault = Deno.args.length === 1 &&
@@ -493,6 +634,8 @@ async function run() {
     ? "read"
     : stalled
     ? "stalled"
+    : candidateFault
+    ? "candidate"
     : storageMode(Deno.args);
   const enospc = mode === "volume";
   const fullDevice = mode === "device";
@@ -515,7 +658,11 @@ async function run() {
     userJS,
     prefs.join("\n") + `
 user_pref("nora.dev.findbar_placement_feature",true);
-${stalled ? 'user_pref("nora.dev.findbar_placement_process",true);' : ""}
+${
+      stalled || candidateFault
+        ? 'user_pref("nora.dev.findbar_placement_process",true);'
+        : ""
+    }
 user_pref("nora.dev.back_button_visibility_feature",true);
 user_pref("browser.startup.page",3);
 user_pref("browser.sessionstore.newTabOnRestore",false);
@@ -559,6 +706,8 @@ user_pref("browser.tabs.warnOnClose",false);
         ? [Deno.args[0].slice(2)]
         : stalled
         ? ["stalled-disable", "disable-recovered", "disable-retained"]
+        : candidateFault
+        ? ["stalled-candidate", "candidate-recovered"]
         : [
           "write",
           "blocked",
@@ -722,6 +871,9 @@ user_pref("browser.tabs.warnOnClose",false);
             });
           }
         }
+        if (boot === "stalled-candidate") {
+          await exercise("prepare");
+        }
         await exercise(boot);
         await launch.client.executeScript(
           "Services.tm.dispatchToMainThread(() => Services.startup.quit(Components.interfaces.nsIAppStartup.eAttemptQuit)); return true;",
@@ -738,6 +890,45 @@ user_pref("browser.tabs.warnOnClose",false);
       for (const { id, file, marker } of journals) {
         assertEquals(await Deno.realPath(file), file);
         const bytes = await Deno.readFile(file);
+        if (candidateFault) {
+          const state = JSON.parse(new TextDecoder().decode(bytes));
+          assertEquals(state.featureId, id);
+          assertEquals(state.selectedVersion, "v1");
+          assertEquals(state.desiredEnabled, true);
+          assertEquals(state.blockedReason, null);
+          if (id === "findbar-placement" && boot === "stalled-candidate") {
+            assertEquals(state.pending.op, "update");
+            assertEquals(state.pending.phase, "CANDIDATE_READY");
+            assertEquals(state.pending.txId, "uv15-candidate-" + nonce);
+            assertEquals(
+              state.pending.before.selectedDigest,
+              state.selectedDigest,
+            );
+            assertEquals(state.pending.targetVersion, "v2");
+            assertEquals(state.attempt.attemptedDigests, [
+              state.pending.targetDigest,
+            ]);
+            assert(state.lastOutcome.txId !== state.pending.txId);
+            interrupted = {
+              txId: state.pending.txId,
+              revision: state.stateRevision,
+              digest: state.selectedDigest,
+            };
+          } else {
+            assertEquals(state.pending, null);
+            assertEquals(state.attempt, null);
+            if (id === "findbar-placement") {
+              assert(interrupted);
+              assertEquals(state.lastOutcome.txId, interrupted.txId);
+              assertEquals(state.lastOutcome.status, "failed_restored");
+              assertEquals(state.selectedDigest, interrupted.digest);
+              assert(state.stateRevision > interrupted.revision);
+            } else {
+              assertEquals(state.lastOutcome.status, "succeeded");
+            }
+          }
+          continue;
+        }
         if (readFault) {
           const active = JSON.parse(new TextDecoder().decode(bytes));
           assertEquals(active.featureId, id);
@@ -840,6 +1031,8 @@ user_pref("browser.tabs.warnOnClose",false);
           ? "Forward recovered only on fresh open and both peers stayed enabled"
           : stalled
           ? "exact Findbar disable journal and independently active Back after orderly exit"
+          : candidateFault
+          ? "unpublished Findbar candidate and Back journal after orderly exit"
           : "journal and original package bytes after orderly exit",
         detail: boot,
         passed: true,
