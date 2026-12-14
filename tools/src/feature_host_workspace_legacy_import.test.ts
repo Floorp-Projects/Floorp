@@ -25,17 +25,36 @@ const payload = JSON.stringify({
     }])),
   },
 });
-type Fault = "window" | "tab" | "fetch" | "read" | "json" | "save" | "none";
+type Fault =
+  | "window"
+  | "tab"
+  | "fetch"
+  | "read"
+  | "json"
+  | "save"
+  | "none"
+  | "encoding"
+  | "short"
+  | "unicode";
 function fixture(fault: Fault) {
   const counts = { writes: 0, saves: 0, removes: 0 };
   let value: string | undefined;
   const fail = (): never => {
     throw new Error("legacy read failed");
   };
+  const raw = fault === "unicode"
+    ? String.fromCharCode(
+      ...new TextEncoder().encode(payload.replace("Legacy 0", "仕事 📝")),
+    )
+    : fault === "encoding"
+    ? payload.replace("L", "\xff")
+    : fault === "json"
+    ? "{"
+    : payload;
   const source = {
     append() {},
     exists: () => true,
-    fileSize: payload.length,
+    fileSize: raw.length + Number(fault === "short"),
     lastModifiedTime: 1,
     remove() {
       counts.removes++;
@@ -57,11 +76,10 @@ function fixture(fault: Fault) {
       callback: (input: unknown, status: number) => void,
     ) {
       queueMicrotask(() =>
-        callback({ available: () => payload.length }, fault === "fetch" ? 1 : 0)
+        callback({ available: () => raw.length }, fault === "fetch" ? 1 : 0)
       );
     },
-    readInputStreamToString: () =>
-      fault === "read" ? fail() : fault === "json" ? "{" : payload,
+    readInputStreamToString: () => fault === "read" ? fail() : raw,
   };
   const globals = {
     Services: {
@@ -94,7 +112,8 @@ function fixture(fault: Fault) {
       classes: {
         "@mozilla.org/intl/scriptableunicodeconverter": {
           createInstance: () => ({
-            ConvertToUnicode: (s: string) => s,
+            ConvertToUnicode: (s: string) =>
+              fault === "encoding" || fault === "unicode" ? fail() : s,
             Finish: () => "",
           }),
         },
@@ -118,7 +137,16 @@ function fixture(fault: Fault) {
 }
 
 for (
-  const fault of ["window", "tab", "fetch", "read", "json", "save"] as const
+  const fault of [
+    "window",
+    "tab",
+    "fetch",
+    "read",
+    "json",
+    "save",
+    "encoding",
+    "short",
+  ] as const
 ) {
   Deno.test(
     "PF11 import preserves the source after a failed " + fault,
@@ -147,4 +175,11 @@ Deno.test("PF11 import reads both windows before saving and retiring its source"
   const data = JSON.parse(state.read()!);
   assertEquals(data.defaultID, ids[0]);
   assertEquals(data.order, ids);
+});
+
+Deno.test("PF11 names survive without the legacy unicode converter", async () => {
+  using state = fixture("unicode");
+  await migrateWorkspacesData(() => true);
+  assertEquals(JSON.parse(state.read()!).data[0][1].name, "仕事 📝");
+  assertEquals(state.counts, { writes: 1, saves: 1, removes: 1 });
 });

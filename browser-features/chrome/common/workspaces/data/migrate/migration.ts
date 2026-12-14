@@ -111,7 +111,7 @@ export function migrateWorkspacesData(
                   reject(new Error("PF11 read failed"));
                   return;
                 }
-                const raw = NetUtil.readInputStreamToString(
+                const raw: string = NetUtil.readInputStreamToString(
                   inputStream as unknown as object,
                   (inputStream as { available: () => number }).available(),
                 );
@@ -119,31 +119,27 @@ export function migrateWorkspacesData(
                   "Workspaces migration: file read OK, bytes=",
                   raw.length,
                 );
-                let text: string = raw;
+                // NetUtil returns a byte string. Parsing it directly when
+                // conversion fails can publish mojibake and retire the only
+                // copy of the original names. Reject short reads as well,
+                // even when a prefix happens to be valid JSON.
+                if (raw.length !== fileSize) {
+                  reject(new Error("Incomplete PF11 data"));
+                  return;
+                }
+                let text: string;
                 try {
-                  type MinimalUnicodeConverter = {
-                    ConvertToUnicode: (s: string) => string;
-                    Finish: () => string;
-                    charset: string;
-                  };
-                  const converterFactory = (
-                    Components.classes as unknown as Record<
-                      string,
-                      { createInstance: (iface: unknown) => unknown }
-                    >
-                  )["@mozilla.org/intl/scriptableunicodeconverter"];
-                  const converter = converterFactory.createInstance(
-                    Ci.nsIScriptableUnicodeConverter,
-                  ) as MinimalUnicodeConverter;
-                  converter.charset = "UTF-8";
-                  text = converter.ConvertToUnicode(raw);
-                  text += converter.Finish();
-                  console.debug("Workspaces migration: unicode conversion OK");
-                } catch (e: unknown) {
-                  console.warn(
-                    "Workspaces migration: unicode conversion failed",
-                    e,
+                  const bytes = new Uint8Array(raw.length);
+                  for (let i = 0; i < bytes.length; i++) {
+                    bytes[i] = raw.charCodeAt(i);
+                  }
+                  text = new TextDecoder("utf-8", { fatal: true }).decode(
+                    bytes,
                   );
+                } catch {
+                  console.error("Workspaces migration: invalid UTF-8");
+                  reject(new Error("Invalid PF11 data"));
+                  return;
                 }
                 const normalizeLegacyPayload = (payload: unknown): unknown => {
                   if (
