@@ -927,6 +927,7 @@ for (const interrupt of ["restore", "observe"]) {
 
 for (
   const change of [
+    "identity",
     "membership",
     "selection",
     "order",
@@ -945,11 +946,15 @@ for (
       const t = fixture();
       t.complete();
       const [first, last] = t.tabs;
+      let id = change === "identity" ? crypto.randomUUID() : null;
       let armed = false;
       const session = await t.open(1, 10000, undefined, (tab) => {
         if (armed && tab === last) {
           armed = false;
           switch (change) {
+            case "identity":
+              id = crypto.randomUUID();
+              break;
             case "membership":
               first.membership = crypto.randomUUID();
               break;
@@ -980,7 +985,7 @@ for (
               break;
           }
         }
-        return null;
+        return tab === first ? id : null;
       });
       try {
         const before = session.observe();
@@ -994,6 +999,7 @@ for (
         );
         const fresh = session.observe();
         assertEquals(fresh.tabs.length, t.tabs.length);
+        if (change === "identity") assertEquals(fresh.tabs[0].persistentId, id);
         if (["extension", "sharing", "pinned", "split"].includes(change)) {
           assertEquals(fresh.tabs[0].mutable, false);
         }
@@ -1794,7 +1800,46 @@ Deno.test("a workspace move rechecks one live member without replacing its obser
   assertThrows(check, Error, "RETIRED");
 });
 
-async function restoredSplitFixture() {
+for (const operation of ["move", "hide"]) {
+  Deno.test(`a replaced tab ID invalidates a pending ${operation} on the same DOM node`, async () => {
+    const t = fixture();
+    t.complete();
+    const member = t.tabs[1];
+    let id = crypto.randomUUID(), hides = 0;
+    t.events.addEventListener("TabHide", () => hides++);
+    const session = await t.open(
+      1,
+      10000,
+      undefined,
+      (tab) => tab === member ? id : null,
+    );
+    try {
+      const { cursor, tabs } = session.observe();
+      assert(session.canMoveMember(cursor, 1, tabs[1].ref));
+      id = crypto.randomUUID();
+      if (operation === "move") {
+        assert(!session.canMoveMember(cursor, 1, tabs[1].ref));
+      } else {
+        assertThrows(
+          () => session.apply(cursor, [tabs[1].ref]),
+          Error,
+          "STALE",
+        );
+      }
+      assertEquals(hides, 0);
+      assert(!member.hidden);
+      const fresh = session.observe();
+      assertEquals(fresh.tabs[1].persistentId, id);
+      assert(session.canMoveMember(fresh.cursor, 1, fresh.tabs[1].ref));
+      session.apply(fresh.cursor, [fresh.tabs[1].ref]);
+      assert(member.hidden && hides === 1);
+    } finally {
+      session.close();
+    }
+  });
+}
+
+async function restoredSplitFixture(lookup?: (tab: object) => string | null) {
   const t = await workspaceFixture();
   const left = t.tabs[1], right = t.makeTab(left.membership);
   t.tabs.push(right);
@@ -1830,13 +1875,33 @@ async function restoredSplitFixture() {
     },
   });
   t.complete();
-  const session = await t.admit();
+  const session = lookup
+    ? await t.open(1, 10000, undefined, lookup)
+    : await t.admit();
   const reveal = () => {
     const view = session.observe();
     return session.revealSplit(view.cursor, 1, view.tabs[1].ref);
   };
   return { ...t, session, browser, reveal, left, right, wrapper, shown };
 }
+
+Deno.test("changing only the second pane ID prevents either split pane being shown", async () => {
+  const ids = new WeakMap<object, string>();
+  const { session, left, right, wrapper, shown, reveal } =
+    await restoredSplitFixture((tab) => ids.get(tab) ?? null);
+  try {
+    ids.set(right, crypto.randomUUID());
+    const { cursor, tabs } = session.observe();
+    ids.set(right, crypto.randomUUID());
+    assert(!session.revealSplit(cursor, 1, tabs[1].ref));
+    assertEquals(shown, []);
+    assert(left.hidden && right.hidden && wrapper.hidden);
+    assert(reveal());
+    assertEquals(shown, [0, 1]);
+  } finally {
+    session.close();
+  }
+});
 
 Deno.test("a split-only switch can reveal the original pair without granting ordinary visibility or moves", async () => {
   const { session, browser, reveal, left, right, wrapper, shown } =

@@ -511,6 +511,12 @@ export async function openTabSession(
     };
   }
   let snapshot: ReturnType<typeof describe>[] = [];
+  // Restore can replace SessionStore data without replacing the DOM node
+  // or sending a tab event. A TabRef alone cannot fence such a change.
+  function sameIdentity(tab: Tab, index: number) {
+    return !admission.lookup ||
+      admission.lookup(tab) === snapshot[index].persistentId;
+  }
   let baseline = 0;
   function verifyCursor(value: string) {
     ensureCurrent();
@@ -548,6 +554,11 @@ export async function openTabSession(
       if (tab.splitview) observedSplits.set(tab, tab.splitview);
     }
     snapshot = ordered.map(describe);
+    ensureCurrent();
+    if (admission.lookup && ordered.some((tab, i) => !sameIdentity(tab, i))) {
+      lost = true;
+      throw new Error("RESYNC_REQUIRED");
+    }
     ensureCurrent();
     // A later identity or ownership read can change an earlier tab without
     // an event. Finish all SessionStore reads before the final DOM check.
@@ -626,6 +637,14 @@ export async function openTabSession(
     try {
       return target.reveal(() => {
         verifyCursor(value);
+        if (admission.lookup) {
+          const current = sameIdentity(browser.selectedTab, selected) &&
+            target.panes.every((pane, i) =>
+              sameIdentity(pane, target.start + i)
+            );
+          verifyCursor(value);
+          if (!current) return false;
+        }
         return browser.tabs.length === snapshot.length && !expected &&
           revision === expectedRevision;
       }, (pane) => {
@@ -789,7 +808,7 @@ export async function openTabSession(
       const tab = browser.tabs[index] as Tab;
       if (
         !tab || !row.mutable || !row.membership || row.ref !== ref ||
-        refs.get(tab) !== ref || !canChange(tab) ||
+        refs.get(tab) !== ref || !sameIdentity(tab, index) || !canChange(tab) ||
         tab.getAttribute("floorpWorkspaceId") !== row.membership
       ) return false;
       verifyCursor(value);
