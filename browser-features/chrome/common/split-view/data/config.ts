@@ -20,6 +20,19 @@ import {
   type SplitViewPaneSizes,
 } from "./types.js";
 
+// The chrome loader instantiates this module separately in each window.
+// Failure to identify the window must never grant profile access.
+export const splitViewWindowOnly = (() => {
+  try {
+    const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
+      "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+    );
+    return PrivateBrowsingUtils.isWindowPrivate(window) !== false;
+  } catch {
+    return true;
+  }
+})();
+
 function deepEquals(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
@@ -72,6 +85,9 @@ function createPreference<T extends object>(
   initial: T,
   decode: (value: Partial<T>) => T,
 ): [Accessor<T>, Setter<T>] {
+  if (splitViewWindowOnly) {
+    return createSignal<T>(initial, { equals: deepEquals });
+  }
   const prefs = Services.prefs;
   const currentBytes = () =>
     prefs.getPrefType(key) === prefs.PREF_INVALID

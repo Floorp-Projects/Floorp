@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// FH-R02, FH-R11 / UV-03. Linux, dev assembly, owned synthetic profiles.
+// FH-R02, FH-R11, FH-R12 / UV-03 and private storage isolation from UV-24. Linux, dev assembly, owned synthetic profiles.
 // deno task dev-tool rebuild && deno run -A tools/src/feature_host_split_view_acceptance.ts
 // Optionally append case names to rerun a subset after a fresh seed.
 // "duplicate" exercises native retry handling without the legacy chrome manager.
@@ -122,6 +122,7 @@ const exercise = `
     retryPair(win, pair, id, "ordinary");
   }
   const seen = new Set();
+  const verifyNormal = [];
   for (const [index, win] of normal.entries()) {
     const gb = win.gBrowser;
     // One genuine Gecko split, one older session with Floorp annotations
@@ -180,6 +181,7 @@ const exercise = `
       }
     }
     verify("restored");
+    verifyNormal.push(verify);
     if (native && boot === "duplicate") {
       await duplicateRequests(win, tabs, group(0));
       verify("after duplicate requests");
@@ -199,10 +201,91 @@ const exercise = `
     }
   }
   verifySettings("after tab operations");
+  if (boot === "private") {
+    const marker = "private-split-" + nonce;
+    const changes = new Set();
+    const watch = {
+      observe(_subject, _topic, key) {
+        if (Object.hasOwn(params.expected, key)) changes.add(key);
+      }
+    };
+    // Also catch writes subsequently undone on close.
+    prefs.addObserver("floorp.splitView.", watch);
+    let pb, secondPrivate, groupId, privateAnnotations;
+    try {
+      pb = first.OpenBrowserWindow({private:true});
+      await until(() => ready(pb) && initialized(pb), "private Split View manager");
+      await pb.delayedStartupPromise;
+      check(PrivateBrowsingUtils.isWindowPrivate(pb) && windows().length === 3,
+        "two normal windows and one private window");
+      const gb = pb.gBrowser;
+      const principal = Services.scriptSecurityManager.getSystemPrincipal();
+      const tabs = [0,1].map(i => gb.addTab(url(marker + i), {
+        inBackground:true, triggeringPrincipal:principal
+      }));
+      gb.selectedTab = tabs[0];
+      const split = gb.addTabSplitView(tabs, {insertBefore:tabs[0]});
+      await until(() => split && gb.activeSplitView === split && tabs.every((t,i) =>
+        t.splitview === split && !t.hidden && t.linkedBrowser.currentURI.spec === url(marker + i)),
+        "two live private panes");
+      groupId = ss.getCustomTabValue(tabs[0], groupKey);
+      const popup = pb.document.getElementById("split-view-menu");
+      popup.dispatchEvent(new pb.Event("popupshowing", {bubbles:true}));
+      const item = popup.querySelector('[data-floorp-context-menu-key="floorp.split-view.layout.vertical"]');
+      check(item && !item.disabled && item.getAttribute("checked") !== "true",
+        "private layout picker offers a different layout");
+      item.doCommand();
+      await until(() => gb.tabpanels.getAttribute("split-view-layout") === "vertical",
+        "private split responded to the layout command");
+      gb.selectedTab = tabs[1];
+      check(gb.selectedTab === tabs[1] && tabs.every((t,i) =>
+        t.splitview === split && t.linkedBrowser.currentURI.spec === url(marker + i)),
+        "private panes remain usable");
+      privateAnnotations = tabs.some(t => ss.getCustomTabValue(t, groupKey) ||
+        ss.getCustomTabValue(t, paneKey) || t.hasAttribute("floorpSplitViewGroupId") ||
+        t.hasAttribute("floorpSplitViewPaneIndex"));
+
+      secondPrivate = first.OpenBrowserWindow({private:true});
+      await until(() => ready(secondPrivate) && initialized(secondPrivate), "another private Split View manager");
+      await secondPrivate.delayedStartupPromise;
+      check(PrivateBrowsingUtils.isWindowPrivate(secondPrivate) && windows().length === 4,
+        "two distinct private windows alongside both normal windows");
+      const other = secondPrivate.gBrowser;
+      const pair = [other.selectedTab, other.addTab("about:blank", {inBackground:true, triggeringPrincipal:principal})];
+      const secondSplit = other.addTabSplitView(pair, {insertBefore:pair[0]});
+      await until(() => secondSplit && other.activeSplitView === secondSplit &&
+        pair.every(t => t.splitview === secondSplit), "second private split active");
+      check(!other.tabpanels.hasAttribute("split-view-layout") &&
+        gb.tabpanels.getAttribute("split-view-layout") === "vertical",
+        "private layout is confined to its originating window");
+    } finally {
+      try {
+        if (secondPrivate && !secondPrivate.closed) secondPrivate.close();
+        if (pb && !pb.closed) pb.close();
+        await until(() => windows().length === 2 && (!pb || pb.closed), "private window closed");
+      } finally {
+        prefs.removeObserver("floorp.splitView.", watch);
+      }
+    }
+    for (const verify of verifyNormal) verify("after private close");
+    const session = ss.getBrowserState();
+    check(!session.includes(marker) && (!groupId || !session.includes(groupId)),
+      "private URLs and split identifier absent from normal session");
+    check(!changes.size, "private actions must not change normal preferences " + Array.from(changes).join(", "));
+    verifySettings("after private close");
+    check(!privateAnnotations, "no session-persisted Split View tab fields in private browsing");
+  }
 `;
 
 if (import.meta.main) {
-  const cases = ["absent", "disabled", "legacy", "incompatible", "duplicate"];
+  const cases = [
+    "absent",
+    "disabled",
+    "legacy",
+    "incompatible",
+    "duplicate",
+    "private",
+  ];
   const requested = Deno.args.length ? Deno.args : cases;
   for (const name of requested) {
     if (!cases.includes(name)) throw new Error("Unknown case " + name);

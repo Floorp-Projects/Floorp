@@ -8,7 +8,11 @@ import {
   sameTabWorkspace,
   WORKSPACE_TAB_ATTRIBUTION_ID,
 } from "#features-chrome/utils/tab-workspace.ts";
-import { splitViewConfig, splitViewPaneSizes } from "../data/config.js";
+import {
+  splitViewConfig,
+  splitViewPaneSizes,
+  splitViewWindowOnly,
+} from "../data/config.js";
 import {
   getGBrowser,
   PREF_SPLIT_VIEW_SESSION_STATE,
@@ -41,7 +45,13 @@ type SessionStoreWin = {
   deleteCustomTabValue?(tab: XULElement, key: string): void;
 };
 
+// Private layouts belong to the current chrome window. Native wrappers
+// provide their in-memory identity without writing tab attributes or extData.
+let windowLayouts: GroupLayoutStore = { groups: [] };
+let privateIds: WeakMap<XULElement, string> | undefined;
+
 function getSessionStore(): SessionStoreWin | null {
+  if (splitViewWindowOnly) return null;
   const g = globalThis as typeof globalThis & {
     SessionStore?: SessionStoreWin;
   };
@@ -81,6 +91,28 @@ export function getSplitViewGroupIdForTab(
   tab: SplitViewTab,
   ss: SessionStoreWin | null = getSessionStore(),
 ): string | null {
+  if (splitViewWindowOnly) {
+    const wrapper = tab.splitview;
+    if (
+      !privateIds || !wrapper || globalThis.closed ||
+      tabEl(tab).ownerDocument !== document
+    ) {
+      return null;
+    }
+    let id = privateIds.get(wrapper);
+    if (!id) {
+      id = newGroupId();
+      privateIds.set(wrapper, id);
+      // The picker updates the default for future splits. Capture it once
+      // like normal activation, including before the first pane resize.
+      windowLayouts.groups.push({
+        groupId: id,
+        layout: splitViewConfig().layout,
+        paneSizes: splitViewPaneSizes(),
+      });
+    }
+    return id;
+  }
   try {
     return readGroupId(tab, ss);
   } catch {
@@ -215,6 +247,7 @@ function isEligibleRestoreTab(tab: SplitViewTab): boolean {
 }
 
 function readGroupLayoutStore() {
+  if (splitViewWindowOnly) return windowLayouts;
   try {
     return parseGroupLayoutStore(
       Services.prefs.getStringPref(PREF_SPLIT_VIEW_SESSION_STATE, "{}"),
@@ -240,6 +273,10 @@ export function getPersistedGroupPaneSizes(
 function updateGroupLayoutStore(
   update: (current: GroupLayoutStore) => GroupLayoutStore,
 ): void {
+  if (splitViewWindowOnly) {
+    if (privateIds && !globalThis.closed) windowLayouts = update(windowLayouts);
+    return;
+  }
   const prefs = Services.prefs;
   const key = PREF_SPLIT_VIEW_SESSION_STATE;
   try {
@@ -549,6 +586,17 @@ function restoreSplitViewFromSession(
 export function initSessionRestore(logger: ConsoleInstance): void {
   activeRestore?.dispose();
   if (globalThis.closed) return;
+  if (splitViewWindowOnly) {
+    const owner = new WeakMap<XULElement, string>();
+    privateIds = owner;
+    windowLayouts = { groups: [] };
+    onCleanup(() => {
+      if (privateIds !== owner) return;
+      windowLayouts = { groups: [] };
+      privateIds = undefined;
+    });
+    return;
+  }
   const browser = getGBrowser();
   const tabContainer = browser?.tabContainer;
   if (!tabContainer) {

@@ -11,27 +11,32 @@ const file = new URL(
   import.meta.url,
 );
 const types = new URL("../data/types.ts", file);
-const config = "data:application/typescript," + encodeURIComponent(`
+const config = (windowOnly: boolean) =>
+  "data:application/typescript," + encodeURIComponent(`
   import { DEFAULT_CONFIG, DEFAULT_PANE_SIZES } from "${types}";
-  export const splitViewConfig = () => DEFAULT_CONFIG;
+  export const splitViewWindowOnly = ${windowOnly};
+  export const defaults = { ...DEFAULT_CONFIG };
+  export const splitViewConfig = () => defaults;
   export const splitViewPaneSizes = () => DEFAULT_PANE_SIZES;
 `);
-const source = (await Deno.readTextFile(file))
-  .replace('"solid-js"', JSON.stringify(import.meta.resolve("solid-js")))
-  .replace('"../data/config.js"', JSON.stringify(config))
-  .replace(
-    /"(\.\.\/[^"]+)\.js"/g,
-    (_, path) => JSON.stringify(new URL(path + ".ts", file)),
-  );
+const adapter = await Deno.readTextFile(file);
+const source = (settings: string) =>
+  adapter
+    .replace('"solid-js"', JSON.stringify(import.meta.resolve("solid-js")))
+    .replace('"../data/config.js"', JSON.stringify(settings))
+    .replace(
+      /"(\.\.\/[^"]+)\.js"/g,
+      (_, path) => JSON.stringify(new URL(path + ".ts", file)),
+    );
 
 const activate = "TabSplitViewActivate";
 const deactivate = "TabSplitViewDeactivate";
 const restoredTopic = "sessionstore-windows-restored";
 
-async function fixture(fault?: string) {
+async function fixture(fault?: string, windowOnly = false) {
+  const settings = config(windowOnly) + "#" + crypto.randomUUID();
   const session = await import(
-    "data:application/typescript," + encodeURIComponent(source) + "#" +
-      crypto.randomUUID()
+    "data:application/typescript," + encodeURIComponent(source(settings))
   );
   const listeners = new Map<string, Set<(event: Event) => void>>();
   const observers = new Set<{ observe(): void }>();
@@ -157,6 +162,8 @@ async function fixture(fault?: string) {
   const event = new CustomEvent(activate, { detail: { tabs } });
   return {
     prepare,
+    session,
+    settings: await import(settings),
     inject: (step: string) => fault = step,
     mock,
     groups,
@@ -205,6 +212,47 @@ const customGroup = {
   },
 };
 const otherGroup = { groupId: "other", layout: "horizontal" };
+
+Deno.test("Private Split View keeps layout and pane sizes local to each wrapper", async () => {
+  using t = await fixture(undefined, true);
+  const doc = {};
+  t.mock("document", doc);
+  const old = t.prepare().start();
+  const stop = t.prepare().start();
+  const makeSplit = () => {
+    const splitview = {};
+    return [0, 1].map(() => ({ splitview, ownerDocument: doc }));
+  };
+  const a = makeSplit(), b = makeSplit();
+  const session = t.session;
+  assertEquals(session.resolveLayoutForSplitTabs(a), "horizontal");
+  // The picker changes both the current group and the window default.
+  session.setPersistedGroupLayout(
+    session.getSplitViewGroupIdForTabs(b),
+    "vertical",
+  );
+  t.settings.defaults.layout = "vertical";
+  assertEquals(session.resolveLayoutForSplitTabs(b), "vertical");
+  assertEquals(session.resolveLayoutForSplitTabs(a), "horizontal");
+
+  const c = makeSplit();
+  assertEquals(session.resolveLayoutForSplitTabs(c), "vertical");
+  const id = session.getSplitViewGroupIdForTabs(c);
+  session.setPersistedGroupPaneSizes(id, customGroup.paneSizes);
+  assertEquals(session.resolveLayoutForSplitTabs(c), "vertical");
+  assertEquals(session.resolvePaneSizesForSplitTabs(c), customGroup.paneSizes);
+  assertEquals(session.resolvePaneSizesForSplitTabs(b).gridColRatio, 0.5);
+  old();
+  assertEquals(session.getPersistedGroupLayout(id), "vertical");
+  stop();
+  session.setPersistedGroupLayout(id, "vertical");
+  assertEquals(session.getSplitViewGroupIdForTabs(c), null);
+  assertEquals(session.getPersistedGroupLayout(id), null);
+  assertEquals(t.writes, []);
+  assertEquals(t.layout.reads, 0);
+  assertEquals(t.persistence, []);
+  t.detached();
+});
 
 // The former activation path read layout and ratios separately (first and
 // third read). Exercise both faults across repeated native and panel calls.
