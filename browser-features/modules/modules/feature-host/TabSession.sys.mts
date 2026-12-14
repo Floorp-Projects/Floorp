@@ -204,6 +204,7 @@ interface Admission {
   deadline?: number;
   lookup?: {
     (tab: XULElement, unclaimed?: boolean): string | null;
+    assigned?(tab: XULElement): boolean;
     captureHide?(
       tab: XULElement,
       token: string,
@@ -542,7 +543,9 @@ export async function openTabSession(
     // membership without a tab event. Sample native state after them.
     const persistentId = admission.lookup?.(tab) ?? null;
     if (retired || signal.aborted) throw new Error("RETIRED");
-    if (persistentId !== null) identified.add(tab);
+    if (persistentId !== null || admission.lookup?.assigned?.(tab)) {
+      identified.add(tab);
+    }
     const mutable = canChange(tab, persistentId);
     return {
       ref,

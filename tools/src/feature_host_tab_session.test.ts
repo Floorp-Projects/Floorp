@@ -2282,6 +2282,40 @@ Deno.test("a workspace move rechecks one live member without replacing its obser
   assertThrows(check, Error, "RETIRED");
 });
 
+Deno.test("an earlier Core assignment fences the very first read without blocking new tabs", async () => {
+  const assigned = new WeakSet<object>();
+  const readable = new WeakMap<object, string>();
+  const lookup = Object.assign((tab: object) => readable.get(tab) ?? null, {
+    assigned: (tab: object) => assigned.has(tab),
+  });
+  const t = await workspaceFixture(undefined, true, lookup);
+  const target = t.tabs[1], newTab = t.makeTab(target.membership);
+  t.tabs.push(newTab);
+  assigned.add(target);
+  t.complete();
+  const session = await t.admit();
+  try {
+    const first = session.observe();
+    assert(!first.tabs[1].mutable && first.tabs[2].mutable);
+    assert(!session.canMoveMember(first.cursor, 1, first.tabs[1].ref));
+    assert(session.canMoveMember(first.cursor, 2, first.tabs[2].ref));
+    assertThrows(
+      () => session.apply(first.cursor, [first.tabs[1].ref]),
+      Error,
+      "DENIED",
+    );
+    assert(!target.hidden);
+    readable.set(target, crypto.randomUUID());
+    const fresh = session.observe();
+    assert(session.canMoveMember(fresh.cursor, 1, fresh.tabs[1].ref));
+    session.apply(fresh.cursor, [fresh.tabs[1].ref]);
+    assert(target.hidden);
+  } finally {
+    session.close();
+  }
+  assert(!target.hidden);
+});
+
 for (const reacquire of [false, true]) {
   Deno.test(
     "losing a known identity cannot restore write access on a fresh observation, new admission " +

@@ -541,6 +541,30 @@ for (const interrupt of ["revoke", "restore", "close"]) {
   );
 }
 
+Deno.test("Core distinguishes an unresolved assignment from a never-assigned tab before the first read", async () => {
+  using f = await fixture();
+  const [a, , pb] = f.windows;
+  const active = f.tab(a), excluded = f.tab(pb);
+  f.start();
+  f.restored.resolve();
+  await f.drain();
+  const fresh = f.tab(a);
+  const saved = active.values[key];
+  active.values[key] = "v1:" + crypto.randomUUID();
+  const reader = f.reader();
+  assertEquals(reader(active), null);
+  assertEquals(reader(fresh), null);
+  const before = f.reads.length;
+  assert(reader.assigned(active));
+  assert(!reader.assigned(excluded) && !reader.assigned(fresh));
+  assertEquals(f.reads.length, before);
+  active.values[key] = saved;
+  assert(reader(active) && reader.assigned(active));
+  f.revoke();
+  assert(!reader.assigned(active));
+  assertEquals(f.writes, [active]);
+});
+
 Deno.test("an admitted Core reader compares records locally and expires with the trial", async () => {
   using f = await fixture();
   const [a, , pb] = f.windows;

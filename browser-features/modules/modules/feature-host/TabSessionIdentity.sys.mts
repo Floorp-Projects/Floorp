@@ -288,7 +288,14 @@ function createIdentity(
     }
     if (assigned === initial) assigned = next;
   }
-  return Object.freeze({ reconcile, lookup, watchCopies, reconcileSteps });
+  return Object.freeze({
+    reconcile,
+    lookup: Object.assign(lookup, {
+      assigned: (tab: XULElement) => assigned.has(tab),
+    }),
+    watchCopies,
+    reconcileSteps,
+  });
 }
 
 const trial = "nora.dev.tab_session_identity";
@@ -321,6 +328,10 @@ export function createTabIdentityReader() {
     return token;
   };
   return Object.assign(read, {
+    // Absence of a token can also mean the published record no longer
+    // matches. Distinguish this locally without another SessionStore read.
+    assigned: (tab: XULElement) =>
+      lookup === trialLookup && lookup.assigned(tab),
     // A failed read invalidates observation tokens. An already installed
     // hide can still be released if a fresh read proves the original record.
     // Only Core keeps this comparator, never the workspace controller.

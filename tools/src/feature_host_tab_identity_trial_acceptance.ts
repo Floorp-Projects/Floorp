@@ -218,6 +218,23 @@ const exercise = `
     try {
       source.setAttribute(memberKey,nonce);
       const index = tabs(a).indexOf(source);
+      const unseen = "v1:"+Services.uuid.generateUUID().toString().slice(1,-1);
+      ss.setCustomTabValue(source,key,unseen);
+      try {
+        const early = workspaces.observe();
+        const row = early.tabs[index];
+        check(!row.mutable && row.persistentId===null &&
+          !workspaces.canMoveMember(early.cursor,index,row.ref),
+          "the first Workspaces observation cannot claim an ID changed after Core assignment");
+        let denied = false;
+        try { workspaces.apply(early.cursor,[row.ref]); }
+        catch (error) { denied = error.message==="DENIED"; }
+        check(denied && !source.hidden && raw(source)===unseen &&
+          source.getAttribute(memberKey)===nonce && workspaces.current,
+          "unresolved first observation leaves the new bytes, membership and visibility alone");
+      } finally {
+        ss.setCustomTabValue(source,key,sourceID);
+      }
       const view = workspaces.observe();
       const member = view.tabs[index];
       check(member.mutable && member.membership===nonce &&
