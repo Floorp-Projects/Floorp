@@ -86,3 +86,8 @@ Deno.test("local Daylight rejects mixed provenance and changed Runtime bytes", (
   }
   assertThrows(() => verify({}, source, "b".repeat(64)));
 });
+Deno.test("Daylight keeps the INI version separate from the beta CLI version", () => {
+  const result = verify();
+  assertEquals(result.geckoVersion, "163.0");
+  assertEquals(result.displayVersion, "163.0b5");
+});

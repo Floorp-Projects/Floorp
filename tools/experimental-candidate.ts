@@ -79,7 +79,7 @@ async function checked(
 
 type ProductPin =
   & Pick<PrivateCandidatePin, "buildId" | "buildId2" | "geckoVersion">
-  & { flavor: "daylight" | "starlight" };
+  & ({ flavor: "daylight"; displayVersion: string } | { flavor: "starlight" });
 
 function requireIniIdentity(
   applicationIni: string,
@@ -256,11 +256,15 @@ async function provePrivateBuild(
     },
   };
   const version = await checked(binary, ["--full-version"], options);
+  // Firefox Beta reports the display version on the CLI and the base in application.ini.
+  const cliVersion = pin.flavor === "daylight"
+    ? pin.displayVersion
+    : pin.geckoVersion;
   const words = version.trim().split(/\s+/);
   if (
     (version.match(/(?<![0-9])[0-9]{14}(?![0-9])/g) ?? []).length !== 2 ||
     words.slice(-3).join(" ") !==
-      `${pin.geckoVersion} ${pin.buildId} ${pin.buildId}`
+      `${cliVersion} ${pin.buildId} ${pin.buildId}`
   ) {
     throw new Error(
       "Assembled preview has a different Gecko version or BuildID pair",

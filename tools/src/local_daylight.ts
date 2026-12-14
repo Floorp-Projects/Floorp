@@ -91,6 +91,7 @@ export function validateLocalDaylight(
     buildId,
     buildId2,
     geckoVersion,
+    displayVersion: display,
     pin: p,
   };
 }
