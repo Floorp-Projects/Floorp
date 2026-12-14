@@ -100,7 +100,7 @@ function fixture(
   const tabs = ids.map((id) => ({
     ownerDocument: document,
     isConnected: true,
-    hasAttribute: (name: string) => name === membership,
+    hasAttribute: (name: string): boolean => name === membership,
     getAttribute: (name: string) => name === membership ? id : null,
   }));
   const opened: string[] = [];
@@ -206,6 +206,121 @@ for (const change of ["none", "reassign", "close", "select", "restore"]) {
       manager.handleTabClose({ target: closing });
       assertEquals(switched, change === "none" ? [b] : []);
       assertStrictEquals(gBrowser.selectedTab, closing);
+    },
+  );
+}
+
+for (
+  const at of [
+    "destination",
+    "marker",
+    "lookup",
+    "resolved",
+    "revealed",
+    "commit",
+  ]
+) {
+  for (const change of ["select", "restore", "retire"]) {
+    Deno.test("managed switch stops on " + change + " during " + at, () => {
+      const session = { current: true, restoreEpoch: 0, close: fail };
+      const { manager, gBrowser, selected, opened } = fixture(
+        [a, b, a],
+        session,
+      );
+      const [source, target, latest] = gBrowser.tabs;
+      let changed = false;
+      const interrupt = (stage: string) => {
+        if (changed || stage !== at) return;
+        changed = true;
+        if (change === "select") gBrowser.selectedTab = latest;
+        if (change === "restore") session.restoreEpoch++;
+        if (change === "retire") session.current = false;
+      };
+      let stage = "destination", reveals = 0, applied = 0;
+      manager.dataManagerCtx.getRawWorkspace = () => {
+        interrupt(stage);
+        return { userContextId: 0 };
+      };
+      const readSource = source.getAttribute;
+      source.getAttribute = (key) => {
+        if (key === membership) interrupt("marker");
+        return readSource(key);
+      };
+      const readTarget = target.getAttribute;
+      target.getAttribute = (key) => {
+        if (key === "floorpWorkspaceLastShowId") interrupt("lookup");
+        return readTarget(key);
+      };
+      manager.resolveSwitchTab = () => {
+        interrupt("resolved");
+        return target;
+      };
+      manager.revealBeforeSelection = () => {
+        reveals++;
+        stage = "revealed";
+        return true;
+      };
+      manager.visibilityUnclaimed = () => {
+        stage = "commit";
+        return true;
+      };
+      manager.updateTabsVisibility = () => applied++;
+      manager.changeWorkspace(b);
+      assertEquals(changed, true);
+      assertEquals(selected(), a);
+      assertEquals(applied, 0);
+      assertEquals(opened, []);
+      assertStrictEquals(
+        gBrowser.selectedTab,
+        change === "select" ? latest : at === "commit" ? target : source,
+      );
+      assertEquals(reveals, ["revealed", "commit"].includes(at) ? 1 : 0);
+    });
+  }
+}
+
+for (
+  const fault of [
+    "none",
+    "already-loaded",
+    "still-pending",
+    "twice",
+    "retired",
+    "redirect",
+  ]
+) {
+  Deno.test(
+    "a native lazy selection needs its own completed restore: " + fault,
+    () => {
+      const session = { current: true, restoreEpoch: 0, close: fail };
+      const { manager, gBrowser, selected, opened } = fixture(
+        [a, b, a],
+        session,
+      );
+      const [source, target, latest] = gBrowser.tabs;
+      let pending = fault !== "already-loaded", active = source, selections = 0;
+      const has = target.hasAttribute;
+      target.hasAttribute = (name) => name === "pending" ? pending : has(name);
+      Object.defineProperty(gBrowser, "selectedTab", {
+        get: () => active,
+        set: (tab: typeof source) => {
+          selections++;
+          active = fault === "redirect" ? latest : tab;
+          session.restoreEpoch += fault === "twice" ? 2 : 1;
+          if (fault === "retired") session.current = false;
+          pending = fault === "still-pending";
+        },
+      });
+      manager.resolveSwitchTab = () => target;
+      manager.visibilityUnclaimed = () => true;
+      let applied = 0;
+      manager.updateTabsVisibility = () => applied++;
+      manager.changeWorkspace(b);
+      assertEquals(selections, 1);
+      assertEquals(opened, []);
+      assertStrictEquals(active, fault === "redirect" ? latest : target);
+      assertEquals(selected(), fault === "none" ? b : a);
+      assertEquals(applied, fault === "none" ? 1 : 0);
     },
   );
 }

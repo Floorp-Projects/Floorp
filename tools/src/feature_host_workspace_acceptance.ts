@@ -59,6 +59,42 @@ export const workspaceScript = `
       ss.deleteCustomTabValue(b, "hiddenBy");
       first.removeEventListener("floorp-workspace-container-ready", count);
     }
+    if (boot === "managed") {
+      const api = first.workspacesFuncs;
+      const c = gb.addTrustedTab("about:blank", {inBackground:true});
+      await until(() => c.getAttribute(membership) === nonce && !c.hidden &&
+        gb.selectedTab === a, "ordinary alternate in the original workspace");
+      const original = Object.getOwnPropertyDescriptor(b, "getAttribute");
+      const read = b.getAttribute;
+      let redirected = false;
+      first.addEventListener("floorp-workspace-container-ready", count);
+      try {
+        Object.defineProperty(b, "getAttribute", {
+          configurable:true,
+          value(name) {
+            const result = read.call(this,name);
+            if (!redirected && name === "floorpWorkspaceLastShowId") {
+              redirected = true;
+              gb.selectedTab = c;
+            }
+            return result;
+          }
+        });
+        api.changeWorkspace(b.getAttribute(membership));
+        check(redirected, "a new selection occurred during last-show lookup");
+        check(gb.selectedTab === c, "the newer selection survives the older switch");
+        check(!c.hidden && !a.hidden && b.hidden && gb.tabs.length === 3,
+          "the older switch stops before reveal or tab creation");
+        check(notifications === 0 && api.getSelectedWorkspaceID() === nonce &&
+          api.ownsTabVisibility(), "the original workspace remains active without a switch notification");
+      } finally {
+        if (original) Object.defineProperty(b, "getAttribute", original);
+        else delete b.getAttribute;
+        first.removeEventListener("floorp-workspace-container-ready", count);
+        gb.selectedTab = a;
+        gb.removeTab(c,{animate:false,skipSessionStore:true});
+      }
+    }
     first.workspacesFuncs.changeWorkspace(b.getAttribute(membership));
     check(gb.selectedTab === b && a.hidden && !b.hidden, "Core applied a window policy");
     check(otherSelected === second.gBrowser.selectedTab && !otherSelected.hidden, "other window unchanged");

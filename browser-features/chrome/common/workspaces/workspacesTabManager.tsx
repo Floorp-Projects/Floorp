@@ -1189,19 +1189,29 @@ export class WorkspacesTabManager {
   public get selectHiddenTab() {
     if (!this.session) return undefined;
     return (tab: XULElement) => {
+      const original = globalThis.gBrowser.selectedTab;
+      const epoch = this.session?.restoreEpoch;
       if (!tab.hidden || !this.ownsTabVisibility(tab)) return;
       const workspaceId = this.getWorkspaceIdFromAttribute(tab);
-      if (!workspaceId || this.resolveSwitchTab(tab, workspaceId) !== tab) {
-        return;
-      }
+      if (
+        !workspaceId || this.resolveSwitchTab(tab, workspaceId) !== tab ||
+        !this.canRefresh(epoch) || globalThis.gBrowser.selectedTab !== original
+      ) return;
       this.changeWorkspace(workspaceId, tab);
     };
   }
 
   public changeWorkspace(workspaceId: TWorkspaceID, exactTab?: XULElement) {
-    const current = () =>
+    // Even reading a destination or resolving the last-show marker can
+    // dispatch another command. Only our own selection may advance this
+    // switch, and it must not cross a SessionStore restore.
+    const browser = globalThis.gBrowser;
+    const original = browser.selectedTab;
+    let epoch = this.session?.restoreEpoch;
+    const current = (expected = original) =>
       this.ownsTabVisibility() &&
-      !!this.dataManagerCtx.getRawWorkspace(workspaceId);
+      !!this.dataManagerCtx.getRawWorkspace(workspaceId) &&
+      this.canRefresh(epoch) && browser.selectedTab === expected;
     if (!current()) return;
     if (
       configStore.closePopupAfterClick &&
@@ -1248,7 +1258,22 @@ export class WorkspacesTabManager {
       );
     }
 
-    const original = globalThis.gBrowser.selectedTab;
+    if (!current()) return;
+    let expected = original;
+    const select = (tab: XULElement) => {
+      const lazy = this.session && tab.hasAttribute("pending");
+      if (!current()) return false;
+      expected = tab;
+      browser.selectedTab = tab;
+      // Gecko inserts a lazy browser synchronously between TabShow and
+      // TabSelect. Accept one completed Busy/Ready only across that setter.
+      // A full window restore retires the session independently.
+      if (
+        lazy && epoch !== undefined &&
+        this.session?.restoreEpoch === epoch + 1 && !tab.hasAttribute("pending")
+      ) epoch++;
+      return current(tab);
+    };
     try {
       // Priority 1: If the currently selected tab already belongs to the
       // target workspace, keep it.  This preserves SessionStore's correct
@@ -1264,11 +1289,8 @@ export class WorkspacesTabManager {
         if (
           !this.session || !current() || !exactTab.hidden ||
           this.resolveSwitchTab(exactTab, workspaceId) !== exactTab ||
-          !this.revealBeforeSelection(exactTab, workspaceId) || !current()
-        ) return;
-        globalThis.gBrowser.selectedTab = exactTab;
-        if (
-          !current() || globalThis.gBrowser.selectedTab !== exactTab ||
+          !current() || !this.revealBeforeSelection(exactTab, workspaceId) ||
+          !select(exactTab) ||
           this.resolveSwitchTab(exactTab, workspaceId) !== exactTab
         ) return;
       } else if (currentTabInTargetWorkspace) {
@@ -1292,28 +1314,26 @@ export class WorkspacesTabManager {
         );
         // Priority 3: Fall back to the first tab in this workspace.
         const candidate = remembered ?? members[0];
+        if (!current()) return;
         if (candidate) {
           const next = this.resolveSwitchTab(candidate, workspaceId, "switch");
           if (
-            !next || !this.revealBeforeSelection(next, workspaceId) ||
-            !current()
-          ) return;
-          globalThis.gBrowser.selectedTab = next;
-          if (
-            !current() || globalThis.gBrowser.selectedTab !== next ||
+            !next || !current() ||
+            !this.revealBeforeSelection(next, workspaceId) ||
+            !select(next) ||
             this.getWorkspaceIdFromAttribute(next) !== workspaceId ||
             !this.visibilityUnclaimed(next)
           ) return;
         } else {
           // Priority 4: Claim an unattributed tab or create a new one.
-          const epoch = this.session?.restoreEpoch;
           const nonWorkspaceTab = this.isThereNoWorkspaceTabs();
+          if (!current()) return;
           if (nonWorkspaceTab !== true) {
             const tab = nonWorkspaceTab as XULElement;
             const from = this.dataManagerCtx.getSelectedWorkspaceID();
             if (
               !currentTab || this.resolveSwitchTab(tab, null) !== tab ||
-              !this.revealBeforeSelection(tab, null) || !current()
+              !current() || !this.revealBeforeSelection(tab, null) || !current()
             ) return;
             if (
               !this.selectForEmptyWorkspace(
@@ -1325,10 +1345,14 @@ export class WorkspacesTabManager {
                 epoch,
               )
             ) return;
-          } else if (!this.selectNewWorkspaceTab(workspaceId)) return;
+            expected = tab;
+          } else {
+            if (!this.selectNewWorkspaceTab(workspaceId)) return;
+            expected = browser.selectedTab;
+          }
         }
       }
-      if (!current()) return;
+      if (!current(expected)) return;
       this.dataManagerCtx.setCurrentWorkspaceID(workspaceId);
       this.updateTabsVisibility();
     } catch {
@@ -1346,22 +1370,19 @@ export class WorkspacesTabManager {
       // A fallback is still a new-tab request. TabOpen and TabSelect may
       // give it another owner, hide it or focus a different tab. Do not
       // retry a refusal as an exception or assign membership unconditionally.
-      const canRetry = () =>
-        current() &&
-        globalThis.gBrowser.selectedTab === original;
       let fallback: TWorkspaceID | undefined;
       try {
-        if (!canRetry()) return;
+        if (!current()) return;
         fallback = this.dataManagerCtx.getDefaultWorkspaceID();
-        if (!canRetry() || !this.selectNewWorkspaceTab(fallback)) return;
+        if (!current() || !this.selectNewWorkspaceTab(fallback)) return;
       } catch {
         logWorkspace("error", "Critical error handling workspace change");
         try {
-          if (!canRetry()) return;
+          if (!current()) return;
           logWorkspace("debug", "gBrowser.addTab called in changeWorkspace");
           fallback ??= this.dataManagerCtx.getSelectedWorkspaceID();
           if (
-            !canRetry() || !this.selectNewWorkspaceTab(fallback, "about:newtab")
+            !current() || !this.selectNewWorkspaceTab(fallback, "about:newtab")
           ) return;
         } catch {
           logWorkspace("error", "Fatal error creating new tab");
