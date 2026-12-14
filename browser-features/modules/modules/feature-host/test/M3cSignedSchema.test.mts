@@ -55,6 +55,7 @@ export async function testSignedSchema(
     | "upgrade"
     | "unreadable"
     | "revoked-fallback"
+    | "revoked-publication"
     | "ready"
     | "committed"
     | "close-ready"
@@ -294,6 +295,87 @@ export async function testSignedSchema(
     assertEquals(values.at(-1), "top", "v1 active");
     data = setting(1, false);
     const second = await stage("v2", currentKey);
+    if (lateEdit === "revoked-publication") {
+      const target = win;
+      const before = data.slice();
+      const tabs = Array.from(browser.tabs);
+      const mode = "nora.startup.mode";
+      const saved = Services.prefs.prefHasUserValue(mode)
+        ? Services.prefs.getStringPref(mode)
+        : undefined;
+      const peerValues: (string | null)[] = [];
+      const snapshots: (string | null)[] = [];
+      const off = observeFindbarPlacement(target, (value) => {
+        if (value !== "browser-default") return;
+        try {
+          Services.prefs.setStringPref(mode, "release");
+        } finally {
+          if (saved === undefined) Services.prefs.clearUserPref(mode);
+          else Services.prefs.setStringPref(mode, saved);
+        }
+        // Restoring the pref does not authorize the interrupted operation.
+        observeFindbarPlacement(target, (next) => snapshots.push(next))();
+      });
+      const offPeer = observeFindbarPlacement(
+        target,
+        (value) => peerValues.push(value),
+      );
+      try {
+        const result = await host.update(
+          "expire-on-publication",
+          revision(),
+          second,
+        );
+        assertEquals(
+          result.status,
+          "failed_quarantined",
+          "interrupted signed publication fails",
+        );
+        await waitForChildren(0);
+        assertEquals(
+          host.windowIdsForTests().length,
+          0,
+          "the rejected owner released every window",
+        );
+        assertEquals(
+          JSON.stringify(values.slice(-3)),
+          JSON.stringify([null, "browser-default", null]),
+          "the first observer interrupted v2 during publication",
+        );
+        const journal = await readJournal(id, featureId);
+        assertEquals(
+          journal.highWater?.packageSha256,
+          second,
+          "the committed release floor is preserved",
+        );
+        assertEquals(
+          journal.lifecycle.selectedDigest,
+          second,
+          "no unrequested downgrade",
+        );
+        assert(
+          bytesEqual(data, before) && browser.selectedTab === original &&
+            browser.tabs.length === tabs.length && tabs.every((tab, index) =>
+              browser.tabs[index] === tab
+            ),
+          "current data and tabs are unchanged",
+        );
+        assertEquals(
+          JSON.stringify(snapshots),
+          "[null]",
+          "a restored Runtime does not reauthorize a pending signed update",
+        );
+        assertEquals(
+          JSON.stringify(peerValues),
+          JSON.stringify(["top", null, null]),
+          "the later observer receives only the two withdrawals after v1",
+        );
+      } finally {
+        offPeer();
+        off();
+      }
+      return;
+    }
     assertEquals(
       (await host.update("upgrade", revision(), second)).status,
       "succeeded",
@@ -858,6 +940,10 @@ export async function runAllTests(): Promise<void> {
       name:
         "UV-05/12/22/26 losing the fallback grant after OLD_STOPPED preserves v2",
       fn: () => testSignedSchema("revoked-fallback"),
+    },
+    {
+      name: "UV-05/07/26 interrupt signed delivery on transient Runtime loss",
+      fn: () => testSignedSchema("revoked-publication"),
     },
     {
       name: "UV-12/22 restore v2 after a schema edit at CANDIDATE_READY",
