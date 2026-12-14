@@ -67,6 +67,43 @@ const exercise = `
       "reopening and completing Settings mounts one enabled owned button");
     check(!registry.revoke(lease).length && !button.isConnected && !buttons().length &&
       !diagnostics().pendingAcknowledgements && !failures.length, "revocation collects the delivery");
+    // The adapter and its anchor are ready. A zero budget expires before
+    // any new synchronous ACK, irrespective of the native timer queue.
+    for (const generation of [2, 3, 4]) {
+      lease = registry.beginGeneration({featureId, hostEpoch:nonce, generation},
+        failure => failures.push(failure), () => true);
+      registry.stageDescriptor(lease, {command:"open-hub"});
+      const stage = generation === 2;
+      if (!stage) await registry.stageAndWait(lease, [first], signal);
+      if (generation === 4) {
+        await registry.publishAndWait(lease, [first], signal);
+        registry.prepareEnable(lease);
+        registry.enable(lease);
+        check(ready() && buttons().length === 1 && !buttons()[0].disabled &&
+          buttons()[0].previousElementSibling === anchor,
+          "a fresh generation on the same connection can publish normally");
+      } else {
+        const phase = stage ? "stage" : "publish";
+        let rejection;
+        try {
+          if (stage) await registry.stageAndWait(lease, [first], signal, 0);
+          else await registry.publishAndWait(lease, [first], signal, 0);
+        } catch (error) {
+          rejection = error.message;
+        }
+        check(rejection === "app-menu adapter readiness timed out",
+          phase + " cannot acknowledge an elapsed budget");
+        await new Promise(resolve => Services.tm.dispatchToMainThread(resolve));
+        let refused = false;
+        try { registry.enable(lease); } catch { refused = true; }
+        check(refused && !diagnostics().enabled && !diagnostics().pendingAcknowledgements &&
+          !Array.from(buttons()).some(node => !node.disabled) && !failures.length,
+          phase + " leaves no invokable button or outstanding acknowledgement");
+      }
+      check(!registry.revoke(lease).length && !buttons().length &&
+        !diagnostics().staged && !diagnostics().published && !failures.length,
+        "revocation collects generation " + generation);
+    }
   } finally {
     if (lease) registry.revoke(lease);
     claim.release();
