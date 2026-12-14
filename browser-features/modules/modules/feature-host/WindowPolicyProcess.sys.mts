@@ -80,6 +80,15 @@ let reservedProcesses = 0;
 const ATTACH_LIMIT = 128;
 let pendingAttachments = 0;
 
+// The child accepts at most 512 UTF-16 code units of context. Bound the
+// structured clone on the sending side too, before reserving any slots.
+// Pinned versions are short labels and SHA-256 is 64 hex characters.
+function limitField(value: unknown, units: number) {
+  if (typeof value !== "string" || value.length > units) {
+    throw new Error("Window policy message limit");
+  }
+}
+
 // One headless process per generation. Only the pinned, built-in
 // policies can use it. No source, browser objects or tab data cross IPC.
 export class WindowPolicyProcess implements M0Lifecycle {
@@ -254,6 +263,10 @@ export class WindowPolicyProcess implements M0Lifecycle {
       this.#isMenu &&
       !Services.prefs.getBoolPref(MENU_OPT_IN, false)
     ) throw new Error("AppMenu process requires opt-in");
+    const { version, digest } = this;
+    limitField(context, 512);
+    limitField(version, 64);
+    limitField(digest, 64);
     if (reservedProcesses >= PROCESS_LIMIT) {
       this.#activationStep = "process-limit";
       throw new Error("Window policy process limit");
@@ -317,8 +330,8 @@ export class WindowPolicyProcess implements M0Lifecycle {
     const actor = this.#actor = proc.getActor(ACTOR);
     const reply: unknown = await actor.sendQuery("Start", {
       context,
-      version: this.version,
-      digest: this.digest,
+      version,
+      digest,
     });
     if (
       !reply || typeof reply !== "object" || Object.keys(reply).length !== 5 ||
@@ -353,6 +366,7 @@ export class WindowPolicyProcess implements M0Lifecycle {
     if (!actor) {
       throw new Error("window policy attachment rejected");
     }
+    limitField(context, 512);
     if (this.#pendingAttachments >= ATTACH_LIMIT) {
       throw new Error("Window policy attachment limit");
     }

@@ -705,6 +705,64 @@ Deno.test("an Attach reply cannot revive a disconnected actor before the shutdow
   }
 });
 
+Deno.test("isolated policy limits the opening envelope before allocating or registering a child", async () => {
+  const t = await fixture();
+  const context = JSON.stringify({ epoch: "qa", generation: 1 });
+  try {
+    for (const value of [context.padEnd(513), null, ["wrong shape"]]) {
+      await assertRejects(
+        () => t.lifecycle.activate(value, () => "{}"),
+        Error,
+        "policy message limit",
+      );
+    }
+    for (const key of ["version", "digest"]) {
+      const peer = t.peer();
+      peer[key] = "a".repeat(65);
+      await assertRejects(
+        () => peer.activate(context, () => "{}"),
+        Error,
+        "policy message limit",
+      );
+    }
+    assertEquals(t.events, []);
+    assertEquals(t.watchers.size, 0);
+    assertEquals(t.observers.size, 0);
+    await t.lifecycle.activate(context.padEnd(512), () => "{}");
+    assertEquals(t.lifecycle.health(), "v1");
+    assertEquals(t.events, ["allocate", "Start"]);
+  } finally {
+    await t.lifecycle.deactivate();
+    t.close();
+  }
+});
+
+Deno.test("an oversized Attach never reaches sendQuery or a pending attachment slot", async () => {
+  const t = await fixture();
+  try {
+    await t.activate();
+    const before = [...t.events];
+    for (
+      const value of [windowContext(1).padEnd(513), null, {
+        windowId: "window",
+      }]
+    ) {
+      await assertRejects(
+        () => t.lifecycle.attachWindow(value),
+        Error,
+        "policy message limit",
+      );
+    }
+    assertEquals(t.events, before);
+    await t.lifecycle.attachWindow(windowContext(1).padEnd(512));
+    assertEquals(t.events, [...before, "Attach"]);
+    assertEquals(t.lifecycle.health(), "v1");
+  } finally {
+    await t.lifecycle.deactivate();
+    t.close();
+  }
+});
+
 Deno.test("isolated Attach bounds outstanding sends before reentry and never blocks Stop", async () => {
   const t = await fixture();
   const gates: PromiseWithResolvers<boolean>[] = [];
