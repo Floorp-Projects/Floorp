@@ -4051,8 +4051,18 @@ export class M0FeatureHost {
       }
       let outcome: Outcome;
       this.#publishedToken = token;
-      for (const entry of windows) this.#publishWindowEffects(entry, token);
-      if (appMenuLease) this.#appMenuRegistry.enable(appMenuLease);
+      // Publication synchronously notifies chrome. A previous window may
+      // have exhausted the recovery budget or revoked this generation.
+      for (const entry of windows) {
+        this.#assertGenerationCurrent(operationEpoch, runtime, token);
+        assertNoActivationFailure();
+        this.#publishWindowEffects(entry, token);
+      }
+      if (appMenuLease) {
+        this.#assertGenerationCurrent(operationEpoch, runtime, token);
+        assertNoActivationFailure();
+        this.#appMenuRegistry.enable(appMenuLease);
+      }
       assertNoActivationFailure();
       try {
         outcome = await this.#terminal(

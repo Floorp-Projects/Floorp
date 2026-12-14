@@ -505,6 +505,136 @@ async function testPartialWindowPublication(): Promise<void> {
   }
 }
 
+async function testRecoveryPublicationDeadline(): Promise<void> {
+  const windows: Window[] = [];
+  const unsubscribe: (() => void)[] = [];
+  const pref = "nora.dev.findbar_placement_process";
+  const saved = Services.prefs.prefHasUserValue(pref)
+    ? Services.prefs.getBoolPref(pref)
+    : undefined;
+  const session = await createFeatureHostForTests(
+    FINDBAR_PLACEMENT_DEFINITION,
+    true,
+    undefined,
+    false,
+    { excludeWindowsForTests: true },
+  );
+  let reopened: typeof session | undefined;
+  try {
+    const stopped = await session.shutdownForRestartForTests();
+    assert(!stopped.timedOut && !stopped.errors.length, "clean recovery seed");
+    windows.push(await openWindow(false));
+    windows.push(await openWindow(false));
+    Services.prefs.setBoolPref(pref, true);
+    const values = new Map<Window, FindbarPlacement | null>();
+    // A preallocated child can become a new Findbar process without
+    // changing its child ID. Exclude only existing Findbar owners.
+    const findbarChildren = () =>
+      ChromeUtils.getAllDOMProcesses()
+        .filter((proc) =>
+          proc.canSend && proc.osPid > 0 &&
+          proc.osPid !== Services.appinfo.processID &&
+          /^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/.test(
+            proc.remoteType,
+          )
+        ).map((proc) => proc.childID);
+    let existing = new Set<number>();
+    const children = new Set<number>();
+    let now = 0;
+    let elapsed = 0;
+    let publications = 0;
+    for (const win of windows) {
+      unsubscribe.push(observeFindbarPlacement(win, (value) => {
+        values.set(win, value);
+        // Window order is immaterial. Expire inside the first real publication,
+        // after both initial windows have attached to the dedicated child.
+        if (value === null) return;
+        if (++publications === 1) now = elapsed;
+        for (const id of findbarChildren()) {
+          if (!existing.has(id)) children.add(id);
+        }
+      }));
+    }
+
+    // Leave the control ample time for the terminal journal write.
+    for (elapsed of [20_000, 30_000]) {
+      now = 0;
+      publications = 0;
+      existing = new Set(findbarChildren());
+      children.clear();
+      reopened = await createFeatureHostForTests(
+        FINDBAR_PLACEMENT_DEFINITION,
+        true,
+        session.root,
+        true,
+        { onlyWindowsForTests: windows, recoveryNowForTests: () => now },
+      );
+      const { host } = reopened;
+      const expired = elapsed === 30_000;
+      assertEquals(
+        now,
+        elapsed,
+        "first publication advanced the recovery clock",
+      );
+      assertEquals(children.size, 1, "a new dedicated Findbar child published");
+      assertEquals(
+        publications,
+        expired ? 1 : 2,
+        "no publication in another window after expiry",
+      );
+      assertEquals(host.evaluationCountForTests, 1, "no additional attempt");
+      assertEquals(
+        host.recoveryStatus,
+        expired ? "quarantined" : "active",
+        "recovery result",
+      );
+      assertEquals(host.diagnostics.pending, null, "terminal transaction");
+      assertEquals(
+        host.diagnostics.lastOutcome?.status,
+        expired ? "failed_quarantined" : "succeeded",
+        "durable outcome",
+      );
+      assertEquals(
+        host.diagnostics.blockedReason,
+        expired ? "recovery-deadline" : null,
+        "durable deadline reason",
+      );
+      assertEquals(
+        host.runningScopeDiagnosticsForTests.resources,
+        expired ? 0 : 2,
+        "registration count",
+      );
+      assertEquals(
+        host.runningScopeDiagnosticsForTests.childScopes,
+        expired ? 0 : 2,
+        "window scopes",
+      );
+      for (const win of windows) {
+        assertEquals(
+          values.get(win),
+          expired ? null : "top",
+          "final placement in each window",
+        );
+      }
+      const report = await reopened.shutdownForRestartForTests();
+      assert(!report.timedOut && !report.errors.length, "clean restart");
+      for (const win of windows) {
+        assertEquals(values.get(win), null, "placement released");
+      }
+    }
+  } finally {
+    try {
+      await reopened?.cleanup();
+      await session.cleanup();
+    } finally {
+      for (const stop of unsubscribe) stop();
+      for (const win of windows) win.close();
+      if (saved === undefined) Services.prefs.clearUserPref(pref);
+      else Services.prefs.setBoolPref(pref, saved);
+    }
+  }
+}
+
 async function testExhaustedPlacementBudget(): Promise<void> {
   const win = await openWindow(false);
   const values: (FindbarPlacement | null)[] = [];
@@ -1132,6 +1262,11 @@ await runTests("FindbarPlacementLifecycle.test.mts", [
     name:
       "partial findbar publication releases both windows and quarantines the failing update",
     fn: testPartialWindowPublication,
+  },
+  {
+    name:
+      "recovery must still be within budget before publishing to each Findbar window",
+    fn: testRecoveryPublicationDeadline,
   },
   {
     name: "findbar publication requires room for its cleanup before notifying",
