@@ -195,8 +195,29 @@ export async function withAttachmentPressure(
   }
 }
 
+// A pinned Findbar child supplies exactly one registration in Start's reply.
+// Charge the other slots through independent test hosts just before the real
+// callback. Never synthesize or repeat a message on the child's channel.
+export function dispatchFindbarReply(
+  lanes: readonly (() => void)[],
+  message: string,
+  submit: (message: string) => string,
+  spare: boolean,
+) {
+  const expected = JSON.stringify({
+    type: "findbar-placement.register",
+    placement: "top",
+  });
+  if (message !== expected || lanes.length !== 12) {
+    throw new Error("invalid Findbar reply trial");
+  }
+  for (let i = 0; i < 1536 - Number(spare); i++) lanes[Math.floor(i / 128)]();
+  return submit(message);
+}
+
 const exercise = String.raw`
 const {pid, profile, nonce, buildID2, rounds} = arguments[0];
+const dispatchFindbarReply = ${dispatchFindbarReply.toString()};
 const measureHealth = ${measureHealth.toString()};
 const withAttachmentPressure = ${withAttachmentPressure.toString()};
 const limits = ${JSON.stringify(smokeLimits)};
@@ -568,6 +589,115 @@ async function until(test, label) {
       owned.delete(policy);
     }
   }
+  // The real test host uses its catalog, journal, process, broker, window
+  // registry and disable path. Only the competing traffic is synthetic.
+  async function checkRegistrationPressure() {
+    const {createFeatureHostForTests}=load("FeatureHost");
+    const {observeFindbarPlacement}=load("FindbarPlacement");
+    const proto=WindowPolicyProcess.prototype, activate=proto.activate;
+    const samples=ipc.registrations=[];
+    ipc.registrationSource="Findbar Start reply, one per dedicated child. Other slots held by Core test hosts.";
+    let last=now();
+    check(idle() && !processes().length && prefs.getBoolPref("nora.dev.findbar_placement_process") &&
+      !prefs.getBoolPref("nora.dev.findbar_placement_feature",false),"isolated Findbar test roots only");
+    for (const spare of [false,true]) {
+      const units=[], values=[];
+      const sample={spare,replies:0,syntheticRequests:0,syntheticResources:capacity-Number(spare),
+        released:0,refusal:null,values};
+      samples.push(sample);
+      const unsubscribe=observeFindbarPlacement(win,value=>values.push(value));
+      let session,proc,completed=false;
+      const held=()=>units.reduce((n,u)=>n+u.host.scope.resourceCount,0);
+      const refused=(fn,reason)=>{
+        let rejection;
+        try { fn(); } catch(error) { rejection=error.message; }
+        check(rejection===reason,"independent peer refused at "+reason);
+      };
+      try {
+        for(let i=0;i<=hostCount;i++) {
+          const unit={};
+          unit.host=new M0ModuleHost(nonce,++generation,"competing-fixture","",()=>{
+            sample.syntheticRequests++;
+            return "{}";
+          },now);
+          units.push(unit);
+          await unit.host.start([],{
+            activate(_,send){ unit.charge=()=>send("{}"); },
+            attachWindow(){ throw new Error("unexpected synthetic window"); },
+            health(){return "fixture";},deactivate(){},
+          });
+          for(let j=0;j<batch && i*batch+j<sample.syntheticResources;j++){
+            unit.host.scope.register(()=>sample.released++);
+          }
+        }
+        const lanes=units.slice(0,hostCount).map(u=>u.charge),peer=units[hostCount];
+        // Prior attempts keep their charges for a real rolling second.
+        await until(()=>now()-last>=1000,"earlier registration charges expired");
+        proto.activate=function(context,send) {
+          return activate.call(this,context,json=>{
+            if (++sample.replies!==1) throw new Error("duplicate Start registration");
+            const live=processes();
+            proc=live[0];
+            check(live.length===1 && proc.canSend && proc.osPid>0 && proc.osPid!==pid &&
+              proc.childID>0 && this.digest===find.fixtures.v1.digest &&
+              proc.getExistingActor("NRWindowPolicyProcess"),"verified Findbar reply from dedicated child");
+            sample.pid=proc.osPid;
+            sample.childID=proc.childID;
+            const start=now();
+            try { return dispatchFindbarReply(lanes,json,send,spare); }
+            catch(error){ sample.refusal=error.message; throw error; }
+            finally { last=now(); sample.burstMs=last-start; }
+          });
+        };
+        session=await createFeatureHostForTests(find,true,undefined,false,{onlyWindowsForTests:[win]});
+        proto.activate=activate;
+        const host=session.host;
+        sample.state=host.recoveryStatus;
+        const initial=host.runningScopeDiagnosticsForTests;
+        check(sample.replies===1 && sample.syntheticRequests===capacity-Number(spare) &&
+          sample.burstMs<1000 && held()===sample.syntheticResources && host.evaluationCountForTests===1 &&
+          initial.resources===Number(spare) && initial.childScopes===Number(spare) &&
+          !initial.pendingTasks && !initial.taskFailures,"one Findbar reply at the exact shared ceiling");
+        if (spare) {
+          check(sample.state==="active" && !sample.refusal && host.windowIdForTests(win) &&
+            JSON.stringify(values)==='[null,"top"]' &&
+            await proc.getExistingActor("NRWindowPolicyProcess").sendQuery("Health")==="v1",
+            "last broker and cleanup slots publish one real Findbar placement");
+        } else {
+          check(sample.state==="quarantined" && sample.refusal==="Core broker request limit" &&
+            host.lastActivationFailureForTests==="registration" && !host.runningLifecycleForTests &&
+            JSON.stringify(values)==='[null]',"saturated broker quarantines before publication");
+        }
+        refused(peer.charge,"Core broker request limit");
+        refused(()=>peer.host.scope.register(()=>{}),"Core resource limit");
+        exerciseCore();
+        if (spare) {
+          const result=await host.disable("uv18-disable",host.diagnostics.stateRevision);
+          check(result.status==="succeeded" && host.recoveryStatus==="disabled" &&
+            JSON.stringify(values)==='[null,"top",null]',"disable retires Findbar while both limits are full");
+          peer.host.scope.register(()=>sample.released++);
+          refused(()=>peer.host.scope.register(()=>{}),"Core resource limit");
+        }
+        sample.retiredMs=now()-last;
+        refused(peer.charge,"Core broker request limit");
+        check(held()===capacity && sample.released===0 && !host.runningLifecycleForTests &&
+          !host.runningScopeDiagnosticsForTests.resources && !host.runningScopeDiagnosticsForTests.childScopes &&
+          !activeM0DeadlineTimersForTests(),"retirement releases exactly the real owner's slots before rate refill");
+        await until(async()=>!proc.canSend && !processes().length && !(await rows()).length,"registration child exit");
+        completed=true;
+      } finally {
+        proto.activate=activate;
+        unsubscribe();
+        const reports=await Promise.all([...units.map(u=>u.host.stop("registration-cleanup")),
+          ...(session?[session.cleanup()]:[])]);
+        if(completed) check(reports.every(r=>!r.timedOut && !r.errors.length && !r.pendingTasks && !r.pendingResources) &&
+          !held() && sample.released===capacity && !activeM0DeadlineTimersForTests(),
+          "shared scope registrations cleaned up exactly once");
+      }
+    }
+    check(m0PayloadEvaluationsForTests()===2 && recoveryAvailable() && !failures.length &&
+      samples[0].childID!==samples[1].childID,"two independent registration trials and Core recovery");
+  }
   Services.obs.addObserver(observe,"ipc:content-created");
   Services.obs.addObserver(observe,"process-type-set");
   try {
@@ -648,7 +778,10 @@ async function until(test, label) {
       await until(async()=>!processes().length && !(await rows()).length,"retired process exited");
       check(idle() && revoked===1,"Core remains available after losing the runtime, live="+live);
     }
-    if (ipc) await checkLiveScopes();
+    if (ipc) {
+      await checkLiveScopes();
+      await checkRegistrationPressure();
+    }
   } finally {
     Services.obs.removeObserver(observe,"ipc:content-created");
     Services.obs.removeObserver(observe,"process-type-set");
@@ -682,6 +815,7 @@ async function run() {
     prefs.join("\n") + `
 user_pref("dom.ipc.processPrelaunch.enabled",false);
 user_pref("browser.tabs.warnOnClose",false);
+${rounds ? 'user_pref("nora.dev.findbar_placement_process",true);' : ""}
 `,
   );
   const trace = await buildTrace(nonce, port, server);
@@ -730,6 +864,25 @@ user_pref("browser.tabs.warnOnClose",false);
           refused: 2,
           stale: 128,
         });
+        const registrations = value.ipc.registrations;
+        assertEquals(registrations.length, 2);
+        for (const [index, sample] of registrations.entries()) {
+          assert(sample.pid > 0 && sample.pid !== pid && sample.childID > 0);
+          assertEquals(sample.replies, 1);
+          assertEquals(sample.spare, index === 1);
+          assertEquals(sample.syntheticRequests, 1536 - index);
+          assertEquals(sample.syntheticResources, 1536 - index);
+          assertEquals(sample.released, 1536);
+          assertEquals(sample.state, index ? "active" : "quarantined");
+          assertEquals(
+            sample.refusal,
+            index ? null : "Core broker request limit",
+          );
+          assertEquals(sample.values, index ? [null, "top", null] : [null]);
+          assert(
+            sample.burstMs >= 0 && sample.burstMs + sample.retiredMs < 1000,
+          );
+        }
         const scopes = value.ipc.scopes;
         assert(scopes.syntheticIds && scopes.pid > 0 && scopes.pid !== pid);
         assertEquals(

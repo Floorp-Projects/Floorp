@@ -166,3 +166,41 @@ Deno.test("UV-18 Attach pressure proves both refusal before IPC and rejection af
     assertEquals(actor.sendQuery, original);
   }
 });
+
+Deno.test("UV-18 the pressure fixture forwards one pinned Findbar reply with zero or one Core slot left", () => {
+  const registration = JSON.stringify({
+    type: "findbar-placement.register",
+    placement: "top",
+  });
+  for (const spare of [false, true]) {
+    const lanes = Array<number>(12).fill(0);
+    let attempts = 0;
+    const submit = (message: string) => {
+      assertEquals(message, registration);
+      attempts++;
+      const synthetic = lanes.reduce((a, b) => a + b, 0);
+      assertEquals(synthetic, spare ? 1535 : 1536);
+      if (synthetic === 1536) throw new Error("Core broker request limit");
+      return "accepted";
+    };
+    const run = (message: string) =>
+      qa.dispatchFindbarReply(
+        lanes.map((_, i) => () => {
+          lanes[i]++;
+        }),
+        message,
+        submit,
+        spare,
+      );
+    assertThrows(() => run("{}"), Error, "Findbar reply");
+    assertEquals(attempts, 0);
+    if (spare) assertEquals(run(registration), "accepted");
+    else {assertThrows(
+        () => run(registration),
+        Error,
+        "Core broker request limit",
+      );}
+    assertEquals(attempts, 1);
+    assertEquals(lanes, [...Array(11).fill(128), spare ? 127 : 128]);
+  }
+});
