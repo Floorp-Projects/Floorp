@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Linux dev build, synthetic session. The normal loader is the positive control.
+// --live-update runs a separate UV-24 pair with a dedicated Findbar child.
 import { runNativeQA } from "./feature_host_native_qa.ts";
 
-const exercise = `
+export const workspacePrivateScript = String.raw`
   const { TabStateFlusher } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
   const store = "floorp.workspaces.v4.store";
   const config = "floorp.workspaces.v4.config";
@@ -32,7 +33,93 @@ const exercise = `
   const report = () => JSON.stringify([featureRecovery.diagnostics(),featureRecovery.localDetails(),
     featureRecovery.localHistory()]);
   const keyFor = i => "pb-audit-" + nonce + "-" + i;
+  const tabKey = "floorp-core-tab-id";
+  const idOf = t => ss.getCustomTabValue(t,tabKey);
+  const noIdentity = text => !text.includes(tabKey) &&
+    !/v1:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/i.test(text);
   const clean = text => [1,2].every(i => !text.includes(keyFor(i)));
+  // Only the additional pair opts into this host. Workspaces and Split View
+  // are the stateful peers, not the feature being replaced.
+  const samples = [];
+  async function exerciseFindbar(inspect) {
+    const id = "findbar-placement";
+    const recovery = featureRecovery;
+    const row = () => recovery.localDetails().find(r => r.id === id);
+    const state = () => recovery.diagnostics().features.find(r => r.id === id);
+    check(params.managed && prefs.getBoolPref("nora.dev.findbar_placement_feature") &&
+      prefs.getBoolPref("nora.dev.findbar_placement_process") && !recovery.blocked &&
+      recovery.snapshot().every(r => r.id === id || r.status === "disabled"),
+      "only dedicated Findbar opted in alongside managed workspaces");
+    await until(() => state()?.status === "active" && row()?.resources === 1, "automatic Findbar startup");
+    const {M0FeatureHost} = ChromeUtils.importESModule(base+"feature-host/FeatureHost.sys.mjs");
+    const host = await M0FeatureHost.openFindbarPlacement();
+    const {observeFindbarPlacement, FINDBAR_PLACEMENT_DEFINITION:{fixtures}} =
+      ChromeUtils.importESModule(base+"feature-host/FindbarPlacement.sys.mjs");
+    const path = PathUtils.join(profile,"floorp-feature-"+id,"state.json");
+    const live = () => ChromeUtils.getAllDOMProcesses().filter(p =>
+      /^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/.test(p.remoteType));
+    const publications = [], expected = [];
+    const stop = observeFindbarPlacement(first, value => publications.push(value));
+    let owner;
+    try {
+      const steps = [["startup_recovery","v1"]];
+      if (inspect) steps.push(["update","v2"],["disable","v2"],["enable","v2"],["rollback","v1"]);
+      for (const [op,version] of steps) {
+        const active = op !== "disable";
+        const count = Number(active);
+        const previous = samples.at(-1);
+        if (previous) {
+          if (active) {
+            const run = recovery[op+"Action"](first,id);
+            check(typeof run === "function", op+" offered in the ordinary window");
+            await run();
+          } else await recovery.disable(id);
+        }
+        if (owner) {
+          await until(async () => !owner.canSend &&
+            !(await ChromeUtils.requestProcInfo()).children.some(p =>
+              p.pid === previous.pid || p.childID === previous.childID), op+" previous child exited");
+          expected.push(null);
+          owner = undefined;
+        }
+        if (active) expected.push(version === "v1" ? "top" : "browser-default");
+        await until(() => state()?.status === (active ? "active" : "disabled") &&
+          row()?.resources === count && row().childScopes === count &&
+          row().pendingTasks === 0 && row().operation === null, op+" Findbar settled");
+        const record = await IOUtils.readUTF8(path);
+        const journal = JSON.parse(record);
+        check(journal.featureId === id && journal.selectedVersion === version &&
+          journal.selectedDigest === fixtures[version].digest && journal.selectedHealth === "verified" &&
+          journal.desiredEnabled === active && !journal.pending && !journal.attempt && !journal.blockedReason &&
+          journal.lastOutcome?.request.op === op && journal.lastOutcome.status === "succeeded" &&
+          (!previous || (journal.lastOutcome.request.expectedRevision === previous.revision &&
+            journal.stateRevision > previous.revision)) &&
+          state().version === version && state().phase === "succeeded" && clean(record) && clean(report()),
+          op+" exact durable choice and local diagnostics exclude both Private histories");
+        check(host.windowIdsForTests.length === count && !!host.windowIdForTests(first) === active &&
+          recovery.windowPolicies(first).length === count && JSON.stringify(publications) === JSON.stringify(expected),
+          op+" exact ordinary registration and publication sequence");
+        const sample = {op,version,revision:journal.stateRevision,resources:row().resources};
+        const children = live();
+        check(children.length === count, op+" exact number of Findbar children");
+        if (active) {
+          owner = children[0];
+          const child = (await ChromeUtils.requestProcInfo()).children.find(p => p.pid === owner.osPid);
+          check(owner.canSend && owner.osPid > 0 && owner.osPid !== pid && owner.childID > 0 &&
+            child?.childID === owner.childID && child.type === "webIsolated" && !child.windows.length &&
+            "webIsolated="+child.origin === owner.remoteType && samples.every(s => s.childID !== owner.childID) &&
+            await owner.getExistingActor("NRWindowPolicyProcess").sendQuery("Health") === version,
+            op+" fresh healthy dedicated child without browsing windows");
+          sample.pid = owner.osPid;
+          sample.childID = owner.childID;
+        }
+        samples.push(sample);
+        if (inspect) await inspect(op, host, id, observeFindbarPlacement);
+      }
+    } finally {
+      stop();
+    }
+  }
   const archive = PathUtils.join(profile,"workspaces","archive");
   const persistedBytes = async () => {
     const files = await IOUtils.getChildren(archive);
@@ -40,7 +127,12 @@ const exercise = `
     return await IOUtils.readUTF8(files[0]);
   };
   if(params.restart){
+    if (params.liveUpdate) await exerciseFindbar();
     const record = JSON.parse(ss.getCustomWindowValue(first,nonce));
+    if (params.liveUpdate) {
+      check(noIdentity([await persistedBytes(),report(),snapshot()].join(" ")),
+        "archive, preferences and diagnostics exclude Core IDs on reopen");
+    }
     check(windows().length===1 && first.gBrowser.tabs.length===1 && normal.getSelectedWorkspaceID()===nonce,
       "only the normal window and workspace restored");
     check((await normal.listArchivedWorkspaces()).some(x=>x.archiveId===record.id && x.tabCount===1),
@@ -48,10 +140,15 @@ const exercise = `
     const disk = await IOUtils.readUTF8(PathUtils.join(profile,"prefs.js"));
     check(clean([await persistedBytes(),disk,snapshot(),ss.getBrowserState(),report()].join(" ")),
       "synthetic Private history absent after relaunch");
-    return {checks, runtime:Services.appinfo.version};
+    return {checks, runtime:Services.appinfo.version, ...(params.liveUpdate ? {samples} : {})};
   }
   const markers = [], privateTabs = [];
   const checkPrivate = (w, phase) => {
+    if (params.liveUpdate) {
+      check(w.gBrowser.tabs.every(t => idOf(t)==="" &&
+        !Object.hasOwn(ss.getInternalObjectState(t)??{},tabKey)),
+        phase + " Private tabs have no Core identity");
+    }
     check(PrivateBrowsingUtils.isWindowPrivate(w) && !w.workspacesFuncs &&
       !w.document.getElementById("floorp-feature-recovery"), phase + " Private window has no ordinary commands");
     check(!w.document.getElementById(buttonId) && !w.document.getElementById(panelId),
@@ -150,6 +247,89 @@ const exercise = `
     checkPrivate(w,"while normal data changed");
     check(w.gBrowser.selectedTab === tab && link.currentURI.spec === uri, "normal edits cannot switch Private tabs");
   }
+  if (params.liveUpdate) {
+    const {SessionSaver} = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionSaver.sys.mjs");
+    const {SessionFile} = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionFile.sys.mjs");
+    const pairs = privateTabs.map(({w}) => {
+      const wrapper = w.gBrowser.activeSplitView;
+      return {wrapper, panes:[...wrapper.tabs]};
+    });
+    const ordinary = [...first.gBrowser.tabs];
+    await until(()=>ordinary.every(t=>idOf(t).startsWith("v1:")),"both ordinary Core IDs");
+    const identities = ordinary.map(idOf);
+    check(new Set(identities).size===2,"normal ID trial active beside Private windows");
+    const selected = ordinary.indexOf(normalTab)+1;
+    // A newly opened workspace tab can still have no history. SessionSaver
+    // filters those tabs even though getBrowserState includes them. Require
+    // an actual selected document before exercising the first transition.
+    const page = "about:robots#ordinary-audit-"+nonce;
+    const recorded = t => t.entries[(t.index || t.entries.length)-1]?.url === page;
+    normalTab.linkedBrowser.loadURI(Services.io.newURI(page), {
+      triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()
+    });
+    await until(() => normalTab.linkedBrowser.currentURI?.spec === page && !normalTab.hasAttribute("busy"),
+      "selected ordinary document loaded");
+    await TabStateFlusher.flush(normalTab.linkedBrowser);
+    await until(() => recorded(JSON.parse(ss.getTabState(normalTab))), "selected ordinary history recorded");
+    const verifyOrdinary = (w,label) => {
+      check(w.tabs.length === ordinary.length,label+" both ordinary tabs retained");
+      check(w.tabs.every((t,i)=>t.extData?.[tabKey]===identities[i]),
+        label+" retains the exact ordinary IDs");
+      check(w.selected === selected,label+" ordinary selection retained");
+      check(recorded(w.tabs[selected-1]),label+" selected ordinary document retained");
+      check(w.tabs.every((t,i) => t.floorpWorkspaceId === ordinary[i].getAttribute(membership)),
+        label+" ordinary workspace membership and order retained");
+      check(w.tabs.every((t,i) => !!t.hidden === (ordinary[i] === original)),
+        label+" only the original tab hidden");
+    };
+    await exerciseFindbar(async (op, host, id, observePlacement) => {
+      check(windows().length === 3 && owned(first) && normal.getSelectedWorkspaceID() === x &&
+        snapshot() === afterCreate && first.gBrowser.selectedTab === normalTab && !normalTab.hidden &&
+        original.hidden && original.getAttribute(membership) === nonce && normalTab.getAttribute(membership) === x &&
+        ordinary.length === 2 && first.gBrowser.tabs.length === 2 && ordinary.every((t,i) => first.gBrowser.tabs[i] === t),
+        op+" ordinary workspace ownership, selection, tabs and settings preserved");
+      for (const [i,{w,tab,link,uri}] of privateTabs.entries()) {
+        const {wrapper,panes} = pairs[i], gb = w.gBrowser;
+        checkPrivate(w,op);
+        let placement;
+        observePlacement(w,value => { placement = value; })();
+        check(placement === null && !host.windowIdForTests(w) && !featureRecovery.windowPolicies(w).length &&
+          !featureRecovery.updateAction(w,id) && !featureRecovery.enableAction(w,id) &&
+          !featureRecovery.rollbackAction(w,id), op+" Private window excluded from all ordinary actions");
+        check(gb.selectedTab === tab && tab.linkedBrowser === link && link.currentURI.spec === uri &&
+          gb.activeSplitView === wrapper && panes.length === 2 && wrapper.tabs.length === 2 &&
+          panes.every((t,j) => wrapper.tabs[j] === t && t.splitview === wrapper &&
+            !ss.getCustomTabValue(t,"floorp.splitViewGroupId") && !ss.getCustomTabValue(t,"floorp.splitViewPaneIndex")) &&
+          (w === left ? gb.tabpanels.getAttribute("split-view-layout") === "vertical" :
+            !gb.tabpanels.hasAttribute("split-view-layout")), op+" Private selection, panes and layout unchanged");
+      }
+      // Live SessionStore includes Private windows. Require their real markers
+      // there before checking the filtered file written for this specific step.
+      const step = nonce+"-"+op;
+      ss.setCustomWindowValue(first,"qa-step",step);
+      await TabStateFlusher.flushWindow(first);
+      const live = JSON.parse(ss.getBrowserState());
+      const privateRows = live.windows.filter(w => w.isPrivate);
+      const normalRows = live.windows.filter(w => !w.isPrivate);
+      check(noIdentity(JSON.stringify(privateRows)) && noIdentity(report()) &&
+        ordinary.every((t,i)=>idOf(t)===identities[i]),
+        op+" Core IDs confined to the normal session");
+      check(privateRows.length === 2 && markers.every(marker =>
+        privateRows.filter(w => JSON.stringify(w).includes(marker)).length === 1) &&
+        privateRows.every(w => markers.some(marker => JSON.stringify(w).includes(marker))),
+        op+" both real Private histories confined to separate live windows");
+      check(normalRows.length === 1 && clean(JSON.stringify({...live, windows:normalRows})),
+        op+" ordinary live session excludes both Private histories");
+      verifyOrdinary(normalRows[0],op+" live");
+      await SessionSaver.run();
+      const disk = await IOUtils.readUTF8(SessionFile.Paths.recovery,{decompress:true});
+      const saved = JSON.parse(disk);
+      check(clean(disk),op+" recovery file excludes both Private markers");
+      check(saved.windows.length === 1 && !saved.windows[0].isPrivate,op+" recovery has one ordinary window only");
+      check(saved.windows[0].extData?.["qa-step"] === step,op+" fresh recovery file for this operation");
+      verifyOrdinary(saved.windows[0],op+" recovery");
+    });
+  }
   left.close();
   await until(() => left.closed && windows().length === 2, "first Private closed");
   checkPrivate(right,"surviving");
@@ -173,45 +353,67 @@ const exercise = `
   const persisted = await IOUtils.getChildren(path);
   check(persisted.length===1 && persisted[0]===files[0].filePath,"only the deliberate ordinary archive exists");
   const data = await IOUtils.readUTF8(persisted[0]);
+  if (params.liveUpdate) check(noIdentity(data) && noIdentity(snapshot()) && noIdentity(report()),
+    "normal archive, preferences and diagnostics do not copy session IDs");
   const exported = [data, snapshot(), ss.getBrowserState(),report()].join(" ");
   check(markers.length === 2 && markers.every(marker => !exported.includes(marker)),
     "no Private history in ordinary archive, preferences or session");
   ss.setCustomWindowValue(first,nonce,JSON.stringify({id:saved}));
+  if (params.liveUpdate) return {checks, runtime:Services.appinfo.version, samples};
 `;
+
+export function workspacePrivatePlan(nonce: string, args: readonly string[]) {
+  const liveUpdate = args.length === 1 && args[0] === "--live-update";
+  if (args.length && !liveUpdate) {
+    throw new Error("Expected no arguments or --live-update");
+  }
+  const modes = liveUpdate ? [true] : [false, true];
+  return modes.flatMap((managed) =>
+    modes.flatMap((workspaceFirst) =>
+      [false, true].map((restart) => ({
+        boot: [
+          managed ? "managed" : "legacy",
+          liveUpdate
+            ? "update"
+            : workspaceFirst
+            ? "workspace-first"
+            : "split-first",
+          restart ? "reopen" : "live",
+        ].join("-"),
+        restartPrevious: restart,
+        params: { managed, restart, ...(liveUpdate ? { liveUpdate } : {}) },
+        prefs: {
+          ...(liveUpdate
+            ? {
+              "nora.dev.findbar_placement_feature": true,
+              "nora.dev.findbar_placement_process": true,
+              "nora.dev.tab_session_identity": true,
+            }
+            : {}),
+          "browser.tabs.splitView.enabled": true,
+          "noraneko.features.enabled": JSON.stringify({
+            common: workspaceFirst
+              ? ["./workspaces/index.ts", "./split-view/index.ts"]
+              : ["./split-view/index.ts", "./workspaces/index.ts"],
+            static: [],
+          }),
+          "floorp.workspaces.enabled": true,
+          "nora.dev.workspace_tab_session": managed,
+          "floorp.workspaces.v4.store": JSON.stringify({
+            defaultID: nonce,
+            data: [[nonce, { name: "Initial", userContextId: 0 }]],
+            order: [nonce],
+          }),
+        },
+      }))
+    )
+  );
+}
 
 if (import.meta.main) {
   await runNativeQA(
     "workspace-private",
-    exercise,
-    (nonce) =>
-      [false, true].flatMap((managed) =>
-        [false, true].flatMap((workspaceFirst) =>
-          [false, true].map((restart) => ({
-            boot: [
-              managed ? "managed" : "legacy",
-              workspaceFirst ? "workspace-first" : "split-first",
-              restart ? "reopen" : "live",
-            ].join("-"),
-            restartPrevious: restart,
-            params: { managed, restart },
-            prefs: {
-              "browser.tabs.splitView.enabled": true,
-              "noraneko.features.enabled": JSON.stringify({
-                common: workspaceFirst
-                  ? ["./workspaces/index.ts", "./split-view/index.ts"]
-                  : ["./split-view/index.ts", "./workspaces/index.ts"],
-                static: [],
-              }),
-              "floorp.workspaces.enabled": true,
-              "nora.dev.workspace_tab_session": managed,
-              "floorp.workspaces.v4.store": JSON.stringify({
-                defaultID: nonce,
-                data: [[nonce, { name: "Initial", userContextId: 0 }]],
-                order: [nonce],
-              }),
-            },
-          }))
-        )
-      ),
+    workspacePrivateScript,
+    (nonce) => workspacePrivatePlan(nonce, Deno.args),
   );
 }
