@@ -103,6 +103,8 @@ def validate_result(result, record, version):
     checks = result.get("checks")
     check(isinstance(checks, list) and checks and all(isinstance(s, str) and s.strip() for s in checks),
           "missing-checks")
+    for mode in MODES:
+        check(checks.count("no Core tab identity after TabOpen and flush for " + mode) == 1, "tab-identity")
     rows = result.get("modeResults")
     check(isinstance(rows, list) and len(rows) == len(MODES), "missing-modes")
     counts = dict(evaluations=0, launches=0, publications=0, acquisitionDenials=1)
@@ -110,7 +112,8 @@ def validate_result(result, record, version):
         check(row == dict(counts, mode=mode) and all(type(row[k]) is int for k in counts), "mode-result")
     totals = {k: sum(row[k] for row in rows) for k in counts}
     check(all(type(result.get(k)) is int and result[k] == n for k, n in totals.items()), "probe-counts")
-    return dict(identity=identity, modes=MODES, modeResults=rows, checkCount=len(checks), **totals)
+    return dict(identity=identity, modes=MODES, modeResults=rows, checkCount=len(checks),
+                tabIdentityDenials=len(MODES), **totals)
 
 
 @contextmanager
@@ -171,6 +174,7 @@ def preferences(port):
         "floorp.workspaces.enabled": True, "floorp.tabstrip.wheelguard": 3,
         "nora.dev.hub_menu_feature": True, "nora.dev.hub_menu_manual_host": True,
         "nora.dev.hub_panel_menu_process": True, "nora.dev.workspace_tab_session": True,
+        "nora.dev.tab_session_identity": True,
     }
     for feature in ("findbar_placement", "back_button_visibility", "forward_button_visibility",
                     "multirow_newtab", "tab_strip_wheel_guard"):

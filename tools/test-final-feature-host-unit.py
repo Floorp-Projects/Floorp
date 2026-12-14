@@ -46,7 +46,9 @@ class FinalFeatureHostTests(unittest.TestCase):
                         buildID2=self.record["build_id2"], startupMode="production", channel="custom-qa",
                         httpLoaderAllowed=False, sandboxLevel=4)
         totals = dict(evaluations=0, launches=0, publications=0, acquisitionDenials=3)
-        self.result = dict(status="passed", identity=identity, checks=["no children", PRIVATE], modes=MODES,
+        checks = ["no children", PRIVATE] + ["no Core tab identity after TabOpen and flush for " + mode
+                                            for mode in MODES]
+        self.result = dict(status="passed", identity=identity, checks=checks, modes=MODES,
                            modeResults=[dict(totals, mode=mode, acquisitionDenials=1) for mode in MODES], **totals)
         self.probe = self.root / "feature_host_final_probe.js"
         self.gates = self.root / "feature_host_window_policy_gates.js"
@@ -105,6 +107,7 @@ class FinalFeatureHostTests(unittest.TestCase):
         self.assertEqual(report["executableSha256"], hashlib.sha256(self.browser.read_bytes()).hexdigest())
         self.assertEqual(report["modeResults"], self.result["modeResults"])
         self.assertEqual(report["identity"], self.result["identity"])
+        self.assertEqual(report["tabIdentityDenials"], 3)
         self.assertEqual(report["listenerControl"], 1)
         self.assertEqual(report["connections"], 0)
         self.host.verify_session.assert_called_once_with(self.client.session)
@@ -114,7 +117,8 @@ class FinalFeatureHostTests(unittest.TestCase):
                         "multirow_newtab", "tab_strip_wheel_guard"):
             for kind in ("feature", "process"):
                 self.assertIn(f'user_pref("nora.dev.{feature}_{kind}", true);', self.prefs)
-        for key in ("hub_panel_menu_process", "hub_menu_feature", "hub_menu_manual_host", "workspace_tab_session"):
+        for key in ("hub_panel_menu_process", "hub_menu_feature", "hub_menu_manual_host", "workspace_tab_session",
+                    "tab_session_identity"):
             self.assertIn(f'user_pref("nora.dev.{key}", true);', self.prefs)
         self.assertIn('user_pref("floorp.workspaces.enabled", true);', self.prefs)
         self.assertIn('user_pref("dom.ipc.processPrelaunch.enabled", false);', self.prefs)
@@ -211,6 +215,17 @@ class FinalFeatureHostTests(unittest.TestCase):
             result = copy.deepcopy(self.result)
             result["modeResults"][1][key] = True
             rejects(result)
+
+    def test_complete_tab_identity_denials_required(self):
+        for mode in MODES:
+            marker = "no Core tab identity after TabOpen and flush for " + mode
+            for copies in (0, 2):
+                with self.subTest(mode=mode, copies=copies):
+                    checks = self.result["checks"].copy()
+                    checks.remove(marker)
+                    checks.extend([marker] * copies)
+                    with self.assertRaisesRegex(qa.Rejected, "tab-identity"):
+                        qa.validate_result(dict(self.result, checks=checks), self.record, "13.1.0")
 
     def test_error_does_not_escape_and_owned_host_is_closed(self):
         self.client.command.side_effect = RuntimeError(PRIVATE)

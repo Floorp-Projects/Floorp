@@ -19,6 +19,37 @@ export interface ProbeWindow {
   setTimeout(callback: () => void, ms: number): unknown;
 }
 
+export interface GateTab {
+  readonly isConnected: boolean;
+  readonly closing?: boolean;
+  readonly ownerDocument: ProbeWindow["document"];
+  readonly userContextId: number;
+  hasAttribute(name: string): boolean;
+  readonly linkedBrowser: {
+    readonly currentURI: { spec: string };
+    readonly frameLoader: unknown;
+    readonly webProgress: { isLoadingDocument: boolean };
+    hasAttribute(name: string): boolean;
+  };
+}
+
+export interface GateWindow extends ProbeWindow {
+  delayedStartupPromise: Promise<void>;
+  gBrowser: {
+    tabs: readonly GateTab[];
+    tabContainer: EventTarget;
+    addTrustedTab(url: string, options: { inBackground: boolean }): GateTab;
+    removeTab(tab: GateTab, options: { animate: boolean }): void;
+  };
+  SessionStore: {
+    promiseInitialized: Promise<void>;
+    promiseAllWindowsRestored: Promise<void>;
+    getInternalObjectState(tab: GateTab): unknown;
+    getCustomTabValue(tab: GateTab, key: string): string;
+    getTabState(tab: GateTab): string;
+  };
+}
+
 export interface ProbePlatform {
   ChromeUtils: {
     // Like Gecko's dynamic importESModule, the exports depend on the URI.
@@ -33,8 +64,16 @@ export interface ProbePlatform {
       platformBuildID: string;
       processID: number;
     };
-    wm: { getMostRecentWindow(type: string): ProbeWindow };
+    wm: {
+      getMostRecentWindow(type: string): ProbeWindow;
+      getEnumerator(type: string): {
+        hasMoreElements(): boolean;
+        getNext(): ProbeWindow;
+      };
+    };
+    tm: { dispatchToMainThread(callback: () => void): void };
     prefs: {
+      prefHasUserValue(name: string): boolean;
       getStringPref(name: string, fallback?: string): string;
       setStringPref(name: string, value: string): void;
       getBoolPref(name: string, fallback?: boolean): boolean;

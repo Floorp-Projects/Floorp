@@ -271,7 +271,7 @@ async function checkWindowPolicyBuildGates(
   );
   console.log(
     production
-      ? "PASS production denied all six automatic, normal and direct isolated policies and trial Workspaces visibility across runtime settings"
+      ? "PASS production denied all six automatic, normal and direct isolated policies, trial Workspaces visibility and Core tab identity writes across runtime settings"
       : "PASS Findbar and Back ran in separate dev processes and denied normal and direct activation in production runtime mode",
   );
 }
@@ -675,6 +675,7 @@ async function main(): Promise<void> {
           "nora.dev.tab_strip_wheel_guard_process",
           "nora.dev.hub_panel_menu_process",
           "nora.dev.workspace_tab_session",
+          "nora.dev.tab_session_identity",
           "floorp.workspaces.enabled",
         ].flatMap((name) => ["--pref", name + "=true"])
         : []),

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertRejects } from "@std/assert";
 import { FeaturePackageDownloader } from "../../browser-features/modules/modules/feature-host/package/FeaturePackageDownloader.ts";
 
 import { runFinalProbe } from "./feature_host_final_probe.js";
@@ -137,5 +137,238 @@ Deno.test("a missing build gate cannot pass on endpoint rejection or changed sta
     assertEquals(startupMode, fault === "startup" ? "dev" : "production");
     if (["startup", "http"].includes(fault)) assertEquals(calls, []);
     assert(!JSON.stringify(response).includes("127.0.0.1"));
+  }
+});
+
+// Exercise the shared Marionette function, including its real denial loop.
+// Simulate a write that only becomes visible after TabOpen and the flush.
+async function identityGate(fault = "") {
+  const modes: string[] = [], opened: string[] = [], checks: string[] = [];
+  let mode = "production", ready = false, flushed = false;
+  const key = "floorp-core-tab-id";
+  const document = { querySelector: () => null };
+  const tabContainer = new EventTarget();
+  const makeTab = (spec: string) => ({
+    isConnected: true,
+    ownerDocument: document,
+    userContextId: 0,
+    hasAttribute: () => false,
+    linkedBrowser: {
+      currentURI: { spec },
+      frameLoader: {},
+      webProgress: { isLoadingDocument: false },
+      hasAttribute: () => false,
+    },
+  });
+  const tabs = [makeTab("about:blank")];
+  const win = {
+    document,
+    delayedStartupPromise: Promise.resolve(),
+    AbortController,
+    gBrowser: {
+      tabs,
+      tabContainer,
+      addTrustedTab(spec: string) {
+        flushed = false;
+        const tab = makeTab(spec);
+        tabs.push(tab);
+        opened.push(mode);
+        const event = new Event("TabOpen");
+        Object.defineProperty(event, "target", { value: tab });
+        if (fault !== "event") tabContainer.dispatchEvent(event);
+        return tab;
+      },
+      removeTab(tab: typeof tabs[number]) {
+        assertEquals(tabs.pop(), tab);
+      },
+    },
+    SessionStore: {
+      promiseInitialized: Promise.resolve(),
+      promiseAllWindowsRestored: Promise.resolve(),
+      getInternalObjectState: () =>
+        fault === "empty" ? { [key]: "" } : undefined,
+      getCustomTabValue: () =>
+        fault === "live" && flushed && mode === "dev" ? "unexpected" : "",
+      getTabState: (tab: typeof tabs[number]) =>
+        JSON.stringify({
+          entries: [{ url: tab.linkedBrowser.currentURI.spec }],
+          index: 1,
+          extData: fault === "serialized" && flushed && mode === "test"
+            ? { [key]: "" }
+            : {},
+        }),
+    },
+  };
+  const ids = ["hub-panel-menu"];
+  const deny = (message: string) => () => {
+    throw new Error(message);
+  };
+  const host: Record<string, unknown> = {
+    openHubPanelMenu: deny("M0 host is dev/test opt-in only"),
+  };
+  const modules: Record<string, unknown> = {
+    FeatureHost: { M0FeatureHost: host, m0IsolatedPolicyForTests: () => null },
+    BrowserGlue: {
+      featureRecovery: {
+        blocked: false,
+        snapshot: () => ids.map((id) => ({ id, status: "disabled" })),
+      },
+    },
+    HubPanelMenuFixtures: {
+      HUB_PANEL_MENU_DEFINITION: {
+        featureId: ids[0],
+        fixtures: { "hub-menu-v1": { digest: "test" } },
+      },
+    },
+    HubPanelMenuBootstrap: { usesExperimentalHubPanelMenu: () => false },
+    AppMenuRegistry: {
+      getSharedAppMenuRegistry: () => ({ diagnosticsForTests: {} }),
+    },
+    WindowPolicyProcess: {
+      WindowPolicyProcess: class {
+        activate = deny("Window policy process unavailable in this build");
+        deactivate() {}
+      },
+    },
+    WorkspaceTabSession: {
+      admitWorkspaceTabs: deny("Workspaces tab session unavailable"),
+    },
+    TabSession: {
+      configureTabVisibilityForTests: deny("UNAVAILABLE"),
+      trackTabRestore: () => {
+        ready = fault !== "restore";
+      },
+      isTabRestoreReady: () => ready,
+    },
+    WindowIdentity: { isEligibleFeatureWindow: () => true },
+    TabSessionIdentity: {
+      installTabSessionIdentityTrial() {
+        assert(ready);
+        modes.push(mode);
+      },
+    },
+    TabStateFlusher: {
+      TabStateFlusher: {
+        flush: () => {
+          flushed = true;
+        },
+      },
+    },
+  };
+  for (
+    const [name, id] of [
+      ["FindbarPlacement", "findbar-placement"],
+      ["BackButtonVisibility", "back-button-visibility"],
+      ["ForwardButtonVisibility", "forward-button-visibility"],
+      ["MultirowNewtabPlacement", "multirow-newtab-placement"],
+      ["TabStripWheelGuard", "tab-strip-wheel-guard"],
+    ]
+  ) {
+    ids.push(id);
+    host["open" + name] = deny(
+      id.replaceAll("-", " ") + " requires dev/test opt-in",
+    );
+    const prefix = id.replace("-placement", "").replaceAll("-", "_")
+      .toUpperCase();
+    modules[name] = {
+      [
+        (name === "FindbarPlacement" ? "FINDBAR_PLACEMENT" : prefix) +
+        "_DEFINITION"
+      ]: { featureId: id, fixtures: { v1: { digest: "test" } } },
+      ["observe" + name]: (_win: unknown, callback: (v: null) => void) => {
+        callback(null);
+        return () => {};
+      },
+      ["usesHosted" + name]: () => false,
+    };
+  }
+  const run = new Function(
+    "context",
+    "return (" + checkBuiltinGates.toString() + ")(context);",
+  );
+  try {
+    await run({
+      production: true,
+      win,
+      root: "resource://noraneko/modules/feature-host/",
+      ChromeUtils: {
+        getAllDOMProcesses: () => [],
+        importESModule: (url: string) =>
+          modules[url.split("/").at(-1)!.split(".")[0]],
+      },
+      Components: {
+        utils: {
+          isESModuleLoaded: (url: string) =>
+            fault === "startup" && url.endsWith("TabSessionIdentity.sys.mjs"),
+        },
+      },
+      Services: {
+        prefs: {
+          getStringPref: () => mode,
+          setStringPref: (_: string, v: string) => {
+            mode = v;
+          },
+          getBoolPref: (name: string) =>
+            name !== "nora.dev.tab_session_identity" || fault !== "off",
+          prefHasUserValue: (name: string) =>
+            name === "nora.dev.tab_session_identity" && fault !== "default",
+        },
+        obs: { addObserver() {}, removeObserver() {} },
+        tm: { dispatchToMainThread: queueMicrotask },
+        wm: {
+          getEnumerator: () => {
+            const pending = [win];
+            return {
+              hasMoreElements: () => !!pending.length,
+              getNext: () => pending.shift(),
+            };
+          },
+        },
+      },
+      IOUtils: { exists: () => false },
+      PathUtils: { join: () => "" },
+      m0PayloadEvaluationsForTests: () => 0,
+      check(value: unknown, label: string) {
+        assert(value, label);
+        checks.push(label);
+      },
+      wait(label: string, ready: () => unknown) {
+        assert(ready(), label);
+      },
+    });
+    return { modes, opened, checks };
+  } finally {
+    assertEquals(tabs.length, 1);
+    assertEquals(mode, "production");
+  }
+}
+
+Deno.test("each denied mode exercises identity installation and an ordinary tab", async () => {
+  const { modes, opened, checks } = await identityGate();
+  assertEquals(modes, ["production", "dev", "test"]);
+  assertEquals(opened, modes);
+  for (const mode of modes) {
+    assert(
+      checks.includes(
+        "no Core tab identity after TabOpen and flush for " + mode,
+      ),
+    );
+  }
+});
+
+Deno.test("missing prerequisites or a Core tab key cannot satisfy identity denial", async () => {
+  for (
+    const fault of [
+      "startup",
+      "default",
+      "off",
+      "restore",
+      "event",
+      "empty",
+      "live",
+      "serialized",
+    ]
+  ) {
+    await assertRejects(() => identityGate(fault), Error, "identity");
   }
 });

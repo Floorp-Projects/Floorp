@@ -41,6 +41,120 @@ export async function checkBuiltinGates(context) {
     root + "BackButtonVisibility.sys.mjs",
   );
   const adapter = root + "WindowPolicyProcess.sys.mjs";
+  const identityModule = root + "TabSessionIdentity.sys.mjs";
+  /** @param {string} value */
+  async function checkTabIdentity(value) {
+    const pref = "nora.dev.tab_session_identity";
+    const key = "floorp-core-tab-id";
+    const normal =
+      /** @type {import("./feature_host_final_probe.types.ts").GateWindow} */ (win);
+    const { SessionStore: store, gBrowser: browser } = normal;
+    const { trackTabRestore, isTabRestoreReady } = ChromeUtils.importESModule(
+      root + "TabSession.sys.mjs",
+    );
+    const { isEligibleFeatureWindow } = ChromeUtils.importESModule(
+      root + "WindowIdentity.sys.mjs",
+    );
+    const { TabStateFlusher } = ChromeUtils.importESModule(
+      "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs",
+    );
+    const milestones = [
+      normal.delayedStartupPromise,
+      store.promiseInitialized,
+      store.promiseAllWindowsRestored,
+    ];
+    check(
+      milestones.every((p) => typeof p?.then === "function"),
+      "identity restore milestones",
+    );
+    await Promise.all(milestones);
+    // An unavailable tracker would also suppress writes in a development
+    // build. Give the installer a ready, ordinary window in this owned profile.
+    const windows = Services.wm.getEnumerator("navigator:browser");
+    const eligible = [];
+    while (windows.hasMoreElements()) {
+      const candidate = windows.getNext();
+      if (isEligibleFeatureWindow(candidate)) eligible.push(candidate);
+    }
+    trackTabRestore(normal);
+    check(
+      eligible.length === 1 && eligible[0] === normal &&
+        isTabRestoreReady(normal) &&
+        featureRecovery.blocked === false &&
+        prefs.getStringPref(mode) === value &&
+        prefs.prefHasUserValue(pref) === true &&
+        prefs.getBoolPref(pref, false) === true,
+      "identity trial prerequisites for " + value,
+    );
+    /** @param {import("./feature_host_final_probe.types.ts").GateTab} tab */
+    function absent(tab) {
+      const raw = store.getInternalObjectState(tab);
+      return (raw === undefined || (raw !== null && typeof raw === "object" &&
+        !Array.isArray(raw) && !Object.hasOwn(raw, key))) &&
+        store.getCustomTabValue(tab, key) === "";
+    }
+    check(
+      browser.tabs.length > 0 && browser.tabs.every(absent),
+      "identity absent before direct installation",
+    );
+    const { installTabSessionIdentityTrial } = ChromeUtils.importESModule(
+      identityModule,
+    );
+    installTabSessionIdentityTrial();
+    const turn = () =>
+      new Promise((resolve) =>
+        Services.tm.dispatchToMainThread(() => resolve(undefined))
+      );
+    // Let startup enumerate windows and handle the resolved restoration
+    // promises before challenging the TabOpen path.
+    await turn();
+    await turn();
+    const page = "about:robots#identity-" + value;
+    const opened = new Set();
+    /** @param {Event} event */
+    const observe = (event) => opened.add(event.target);
+    browser.tabContainer.addEventListener("TabOpen", observe, true);
+    let tab;
+    try {
+      tab = browser.addTrustedTab(page, { inBackground: true });
+    } finally {
+      browser.tabContainer.removeEventListener("TabOpen", observe, true);
+    }
+    try {
+      check(
+        opened.has(tab) && absent(tab),
+        "identity absent on native TabOpen",
+      );
+      const target = tab.linkedBrowser;
+      await wait(
+        "identity tab document",
+        () =>
+          target.currentURI.spec === page &&
+          !target.webProgress.isLoadingDocument,
+      );
+      await TabStateFlusher.flush(target);
+      await turn();
+      const state = JSON.parse(store.getTabState(tab));
+      check(
+        isTabRestoreReady(normal) && tab.isConnected && !tab.closing &&
+          tab.ownerDocument === normal.document && browser.tabs.includes(tab) &&
+          tab.userContextId === 0 && tab.linkedBrowser === target &&
+          target.frameLoader &&
+          !tab.hasAttribute("floorp-disablehistory") &&
+          !tab.hasAttribute("historydisabled") &&
+          !target.hasAttribute("disablehistory") &&
+          !target.hasAttribute("disableglobalhistory") &&
+          state.entries[state.index - 1]?.url === page,
+        "ordinary identity tab recorded for " + value,
+      );
+      check(
+        browser.tabs.every(absent) && !Object.hasOwn(state.extData ?? {}, key),
+        "no Core tab identity after TabOpen and flush for " + value,
+      );
+    } finally {
+      browser.removeTab(tab, { animate: false });
+    }
+  }
   /** @type {import("./feature_host_final_probe.types.ts").GatePolicy[]} */
   const policies = [{
     id: "findbar-placement",
@@ -190,6 +304,10 @@ export async function checkBuiltinGates(context) {
   Services.obs.addObserver(created, "process-type-set");
   try {
     if (production) {
+      check(
+        !Components.utils.isESModuleLoaded(identityModule),
+        "identity trial not loaded at startup",
+      );
       for (const policy of policies) {
         check(
           status(policy) === "disabled" && !policy.hosted(win) &&
@@ -343,6 +461,7 @@ export async function checkBuiltinGates(context) {
             assignment === "UNAVAILABLE",
           "production refuses Workspaces admission and assignment for " + value,
         );
+        await checkTabIdentity(value);
         if (checkAcquisition) {
           await checkAcquisition(value, {
             evaluations: m0PayloadEvaluationsForTests(),
