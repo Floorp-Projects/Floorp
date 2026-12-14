@@ -239,6 +239,9 @@ const LATE_WINDOW_HOST_LIMIT = 2 * LATE_WINDOW_LIMIT;
 // monotonic clock covers preflight and any fallback in this process. The
 // durable attempt limit still applies across crashes.
 const RECOVERY_BUDGET_MS = 30_000;
+// No activation or retry is admitted during this final cleanup window.
+// Only an already exhausted recovery can persist its quarantine receipt.
+const RECOVERY_QUARANTINE_WRITE_MS = 2_000;
 
 type QueueCommand =
   | { kind: "normal" | "disable"; txId: string; request: Descriptor }
@@ -1200,7 +1203,13 @@ const M0_RECORD_MAX_BYTES = 256 * 1024;
 class FileM0RecordStore implements M0RecordStoreAdapter {
   readonly #recordPath: string;
 
-  constructor(recordPath: string) {
+  constructor(
+    recordPath: string,
+    private readonly submit: <T>(
+      start: () => Promise<T>,
+      quarantine?: boolean,
+    ) => Promise<T>,
+  ) {
     this.#recordPath = recordPath;
   }
 
@@ -1237,13 +1246,22 @@ class FileM0RecordStore implements M0RecordStoreAdapter {
           previous.desiredEnabled && !previous.pending &&
           next.pending?.phase === "PREPARED"
         ) {
-          const file = await IOUtils.stat(this.#recordPath).catch(() => null);
+          const file = await this.submit(() =>
+            IOUtils.stat(this.#recordPath).catch(() => null)
+          );
           if (file?.type !== "regular") throw new M0RecordCommitFailure(false);
         }
-        await IOUtils.write(this.#recordPath, bytes, {
-          tmpPath: this.#recordPath + ".tmp",
-          flush: true,
-        });
+        // A late stat must not start a write. Once submitted, only a
+        // fresh read after the write settles can resolve an unknown result.
+        await this.submit(
+          () =>
+            IOUtils.write(this.#recordPath, bytes, {
+              tmpPath: this.#recordPath + ".tmp",
+              flush: true,
+            }),
+          next.blockedReason === "recovery-deadline" &&
+            next.lastOutcome?.status === "failed_quarantined",
+        );
       },
     };
   }
@@ -1430,7 +1448,10 @@ export class M0FeatureHost {
     this.#store = adapters?.packageProvider ??
       new PackageStore(root, definition);
     this.#recordStore = adapters?.recordStore ??
-      new FileM0RecordStore(this.#recordPath);
+      new FileM0RecordStore(
+        this.#recordPath,
+        (start, quarantine) => this.#duringOpen(start, quarantine),
+      );
   }
 
   static async open(
@@ -1806,26 +1827,37 @@ export class M0FeatureHost {
     }
   }
 
-  // Only the awaiting code may advance the recovery journal. Never race
-  // a commit or a signed provider against this timer. A late read cannot
-  // authorize activation or count as evidence against the package.
-  async #duringOpen<T>(start: () => Promise<T>): Promise<T> {
+  // Only this caller may advance recovery. If a submitted operation
+  // outlives the deadline, retain it until the root can be opened again.
+  // In particular, never race a late write with a reconciliation read.
+  async #duringOpen<T>(
+    start: () => Promise<T>,
+    quarantine = false,
+  ): Promise<T> {
     if (
       this.#recoveryDeadline === null ||
       !(this.#recordStore instanceof FileM0RecordStore)
     ) return start();
-    const remaining = this.#recoveryDeadline - this.#now();
+    if (this.#openingIO) throw new StorageFailure(false);
+    const deadline = this.#recoveryDeadline +
+      (quarantine ? RECOVERY_QUARANTINE_WRITE_MS : 0);
+    const remaining = deadline - this.#now();
     if (!(remaining > 0)) throw new M0RecoveryDeadline();
     const operation = start();
     this.#openingIO = operation;
-    const result = await withM0Deadline(
-      operation,
-      Math.ceil(remaining),
-      "recovery",
-    );
-    this.#openingIO = undefined;
-    if (this.#recoveryExpired()) throw new M0RecoveryDeadline();
-    return result;
+    try {
+      const result = await withM0Deadline(
+        operation,
+        Math.ceil(remaining),
+        "recovery",
+      );
+      this.#openingIO = undefined;
+      if (!(this.#now() < deadline)) throw new M0RecoveryDeadline();
+      return result;
+    } catch (error) {
+      if (!(error instanceof M0RecoveryDeadline)) this.#openingIO = undefined;
+      throw error;
+    }
   }
 
   #loadPackage(digest: string, version: string) {
@@ -2871,6 +2903,7 @@ export class M0FeatureHost {
     try {
       await prepared.commit();
     } catch (error) {
+      if (error instanceof M0RecoveryDeadline) throw error;
       if (error instanceof M0RecordCommitFailure) {
         throw new StorageFailure(error.uncertain);
       }
@@ -3291,6 +3324,7 @@ export class M0FeatureHost {
         await this.#write({ ...before, pending, attempt: null });
         this.#assertOperationCurrent(operationEpoch);
       } catch (error) {
+        if (error instanceof M0RecoveryDeadline) throw error;
         if (
           (!(error instanceof StorageFailure) || !error.uncertain) &&
           !this.#closed && this.#revocationEpoch === operationEpoch &&
@@ -3625,7 +3659,8 @@ export class M0FeatureHost {
             selectedVersion: fixture.version,
           },
         });
-      } catch {
+      } catch (error) {
+        if (error instanceof M0RecoveryDeadline) throw error;
         return await this.#finalizationStorageFailure(
           txId,
           request,
@@ -3691,7 +3726,7 @@ export class M0FeatureHost {
         terminalOutcome = outcome;
         assertNoActivationFailure();
       } catch (error) {
-        if (terminalOutcome) throw error;
+        if (terminalOutcome || error instanceof M0RecoveryDeadline) throw error;
         return await this.#finalizationStorageFailure(
           txId,
           request,
@@ -3732,6 +3767,7 @@ export class M0FeatureHost {
         this.#markers.clear();
         if (this.#publishedToken === token) this.#publishedToken = null;
       }
+      if (error instanceof M0RecoveryDeadline) throw error;
       if (terminalOutcome) {
         // A child can lose authority while the successful receipt is being
         // flushed. Restore Core access without changing that receipt.
@@ -3744,6 +3780,7 @@ export class M0FeatureHost {
             blockedReason: "post-terminal-failure",
           });
         } catch (error) {
+          if (error instanceof M0RecoveryDeadline) throw error;
           if (error instanceof StorageFailure) this.#storageQuarantine = true;
           this.#volatileBlocked = true;
         }
@@ -3964,7 +4001,7 @@ export class M0FeatureHost {
     let selectedVersion = this.#record.selectedVersion;
     try {
       const durable = validateRecord(
-        await this.#recordStore.read(),
+        await this.#duringOpen(() => this.#recordStore.read()),
         this.#identityCatalog,
       );
       this.#record = durable;
@@ -3982,7 +4019,8 @@ export class M0FeatureHost {
           blockedReason: "finalization_storage_failure",
         });
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof M0RecoveryDeadline) throw error;
       return { txId, request, status: "storage_failed", selectedVersion };
     }
     return { txId, request, status: "storage_failed", selectedVersion };
@@ -4870,7 +4908,8 @@ export class M0FeatureHost {
         ...base,
         blockedReason: reason,
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof M0RecoveryDeadline) throw error;
       return { ...entry, status: "storage_failed" };
     }
   }
