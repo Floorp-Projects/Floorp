@@ -544,6 +544,17 @@ function testIsValidXulShortcutMatchesFirefoxCaptureRules(): void {
     true,
     "the F10 exception does not apply on macOS",
   );
+  const meta = makeModifiers(false, false, true, false);
+  assertEquals(
+    isValidXulShortcut(meta, { key: "A" }, false, true),
+    false,
+    "Meta is invalid on Windows",
+  );
+  assertEquals(
+    isValidXulShortcut(meta, { key: "A" }, false, false),
+    true,
+    "Meta remains valid on non-Windows platforms",
+  );
 }
 
 function testFormatXulComboTextPerPlatform(): void {

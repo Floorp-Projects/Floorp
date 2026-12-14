@@ -471,6 +471,9 @@ export class KeySyncService {
       // The window may already be gone.
     }
     this.#windowStates.delete(win);
+    // Entries contributed only by the closed window must not remain visible
+    // until an unrelated mutation. Re-scan the remaining windows immediately.
+    this.#refreshAll();
   }
 
   /**

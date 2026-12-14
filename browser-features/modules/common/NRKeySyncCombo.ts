@@ -305,16 +305,23 @@ export function recordingEventToXulKey(
 /**
  * Whether a proposed Firefox shortcut passes the same validity rules as
  * about:keyboard's capture UI. Printable keys need a non-Shift modifier;
- * Backspace is reserved, bare Enter is rejected, and off macOS bare or
- * Ctrl-only F10 is rejected. Other keycode-backed keys may be bare.
+ * Backspace is reserved, bare Enter is rejected, off macOS bare or
+ * Ctrl-only F10 is rejected, and Windows Meta is unsupported on Windows.
+ * Other keycode-backed keys may be bare.
  */
 export function isValidXulShortcut(
   modifiers: Modifiers,
   definition: XulKeyDefinition,
   isMac: boolean,
+  isWindows = false,
 ): boolean {
   const modifierCount = Number(modifiers.alt) + Number(modifiers.ctrl) +
     Number(modifiers.meta) + Number(modifiers.shift);
+
+  // Firefox's capture UI cannot support the Windows key on Windows.
+  if (isWindows && modifiers.meta) {
+    return false;
+  }
 
   if ("key" in definition) {
     return definition.key.length > 0 && modifierCount > 0 &&

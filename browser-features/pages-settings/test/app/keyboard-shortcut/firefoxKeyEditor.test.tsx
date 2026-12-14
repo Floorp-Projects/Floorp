@@ -367,6 +367,27 @@ async function testSystemAssignedKeyCannotBeSaved(): Promise<void> {
   }
 }
 
+async function testUnchangedSaveDoesNotCustomizeKey(): Promise<void> {
+  const calls: Array<{ id: string; combo: XulCombo }> = [];
+  const restoreKeySync = patchKeySync(calls);
+  let closeCount = 0;
+  const rendered = await renderEditor(() => {
+    closeCount += 1;
+  });
+  try {
+    const save = findSaveButton(queryModalScope());
+    await act(async () => {
+      save.click();
+      await nextPaint();
+    });
+    assertEquals(calls.length, 0, "an unchanged save must not reach changeKey");
+    assertEquals(closeCount, 1, "an unchanged save closes the editor");
+  } finally {
+    rendered.cleanup();
+    restoreKeySync();
+  }
+}
+
 async function testDismissedEditorDoesNotCloseAgainAfterSave(): Promise<void> {
   const calls: Array<{ id: string; combo: XulCombo }> = [];
   const saveResolvers: Array<(result: KeySyncChangeResult) => void> = [];
@@ -384,6 +405,7 @@ async function testDismissedEditorDoesNotCloseAgainAfterSave(): Promise<void> {
   });
   try {
     const scope = queryModalScope();
+    await recordCharacter(findKeyInput(scope), "x");
     const save = findSaveButton(scope);
     await act(async () => {
       save.click();
@@ -433,6 +455,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "system-assigned key cannot be saved",
       fn: testSystemAssignedKeyCannotBeSaved,
+    },
+    {
+      name: "unchanged save does not customize the key",
+      fn: testUnchangedSaveDoesNotCustomizeKey,
     },
     {
       name: "dismissed editor does not close again after save",

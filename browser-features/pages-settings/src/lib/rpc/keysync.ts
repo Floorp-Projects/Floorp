@@ -22,6 +22,7 @@ export interface KeySyncClient {
 /** Structural type of the key sync module loaded via resource URI. */
 interface KeySyncServiceModule {
   keySyncService: {
+    init(): void;
     getKeys(): FirefoxKeyEntry[];
     isWriteEnabled(): boolean;
     changeKey(id: string, combo: XulCombo): KeySyncChangeResult;
@@ -235,6 +236,11 @@ function createDirectKeySyncClient(): KeySyncClient {
   }
   if (!service) {
     return createUnavailableKeySyncClient();
+  }
+  try {
+    service.init();
+  } catch (error) {
+    console.error("[NRKeySync] keySyncService.init failed", error);
   }
   return {
     getKeys: () => Promise.resolve(service.getKeys()),

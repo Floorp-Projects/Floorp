@@ -30,6 +30,7 @@ import {
   formatModifierLabel,
   formatModifierSymbol,
   isMac,
+  isWindows,
 } from "../platform.ts";
 import {
   isLayoutDependentConflictCandidate,
@@ -54,6 +55,24 @@ function lookupForEntry(entry: FirefoxKeyEntry): XulKeyDefinition | null {
   if (entry.key) return { key: entry.key };
   if (entry.keycode) return { keycode: entry.keycode };
   return null;
+}
+
+function sameModifiers(a: Modifiers, b: Modifiers): boolean {
+  return a.alt === b.alt && a.ctrl === b.ctrl && a.meta === b.meta &&
+    a.shift === b.shift;
+}
+
+function xulKeyMatchesEntry(
+  definition: XulKeyDefinition,
+  entry: FirefoxKeyEntry,
+): boolean {
+  if (entry.key) {
+    return "key" in definition && definition.key === entry.key;
+  }
+  if (entry.keycode) {
+    return "keycode" in definition && definition.keycode === entry.keycode;
+  }
+  return false;
 }
 
 function canonicalXulKeyForDefinition(
@@ -129,7 +148,7 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
   const { config } = useKeyboardShortcutConfig();
 
   const invalidCombo = xulKey !== null &&
-    !isValidXulShortcut(modifiers, xulKey, isMac());
+    !isValidXulShortcut(modifiers, xulKey, isMac(), isWindows());
 
   const editorSessionActiveRef = useRef(true);
 
@@ -278,6 +297,14 @@ export const FirefoxKeyEditor = ({ entry, onClose }: FirefoxKeyEditorProps) => {
 
   const handleSave = async (): Promise<void> => {
     if (saving || !xulKey || invalidCombo || entry.systemAssigned) return;
+    const initialModifiers = xulStringToModifiers(entry.modifiers, isMac());
+    if (
+      sameModifiers(modifiers, initialModifiers) &&
+      xulKeyMatchesEntry(xulKey, entry)
+    ) {
+      onClose();
+      return;
+    }
     setSaving(true);
     setSaveError(null);
     try {
