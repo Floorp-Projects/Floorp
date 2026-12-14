@@ -31,6 +31,9 @@ const source = (settings: string) =>
 
 const activate = "TabSplitViewActivate";
 const deactivate = "TabSplitViewDeactivate";
+const restoring = "SSWindowRestoring";
+const busy = "SSWindowStateBusy";
+const ready = "SSWindowStateReady";
 const restoredTopic = "sessionstore-windows-restored";
 
 async function fixture(fault?: string, windowOnly = false) {
@@ -41,7 +44,11 @@ async function fixture(fault?: string, windowOnly = false) {
   const listeners = new Map<string, Set<(event: Event) => void>>();
   const observers = new Set<{ observe(): void }>();
   const writes: string[] = [];
-  const layout = { raw: undefined as string | undefined, reads: 0 };
+  const layout = {
+    raw: undefined as string | undefined,
+    reads: 0,
+    onRead: undefined as (() => void) | undefined,
+  };
   const persistence: string[] = [];
   const groups: unknown[] = [];
   const logger = { debug() {}, warn() {}, error() {} };
@@ -109,6 +116,7 @@ async function fixture(fault?: string, windowOnly = false) {
       getPrefType: () => layout.raw === undefined ? 0 : 32,
       getStringPref(key: string, fallback?: string) {
         assertEquals(key, "floorp.splitView.sessionState");
+        layout.onRead?.();
         fail("layout read " + ++layout.reads);
         return layout.raw ?? fallback;
       },
@@ -174,6 +182,11 @@ async function fixture(fault?: string, windowOnly = false) {
     event,
     marker: () =>
       session.applySplitViewSessionMarkersForTabs(logger, tabs, "test"),
+    signal(name: string, target: object = globalThis) {
+      const event = new Event(name);
+      Object.defineProperty(event, "target", { value: target });
+      for (const deliver of listeners.get(name) ?? []) deliver(event);
+    },
     callback(name: string) {
       const callbacks = [...(listeners.get(name) ?? [])];
       assertEquals(callbacks.length, 1, name);
@@ -342,7 +355,141 @@ Deno.test("Split View fills missing group settings without changing existing val
   }
 });
 
-for (const step of [activate, deactivate, "observer"]) {
+Deno.test("Split View defers startup through replacement, then ignores subsequent lazy restores", async () => {
+  using t = await fixture();
+  const s = t.prepare();
+  const dispose = s.start();
+  t.signal(restoring);
+  await s.ready();
+  const blocked = () => {
+    t.callback(activate)(t.event);
+    t.callback(deactivate)(t.event);
+    t.marker();
+    assertEquals(t.writes, []);
+  };
+  blocked();
+  t.signal(ready);
+  t.signal(busy);
+  t.signal(ready, {});
+  blocked();
+  assertEquals(t.groups, []);
+  t.signal(ready);
+  assertEquals(t.groups.length, 1);
+  t.signal(ready);
+  t.signal(busy);
+  t.signal(restoring);
+  blocked();
+  t.signal(ready);
+  assertEquals(t.groups.length, 1);
+  t.callback(activate)(t.event);
+  t.callback(deactivate)(t.event);
+  for (const key of ["set", "delete"]) {
+    assertEquals(t.writes.filter((k) => k === key).length, 4);
+  }
+  dispose();
+  t.detached();
+});
+
+Deno.test("Split View reinitialization on the same document does not forget Busy", async () => {
+  using t = await fixture();
+  const s = t.prepare();
+  const old = s.start();
+  await s.ready();
+  t.signal(busy);
+  const next = s.start();
+  old();
+  await s.ready();
+  t.marker();
+  assertEquals(t.groups.length, 1);
+  assertEquals(t.writes, []);
+  t.signal(ready);
+  assertEquals(t.groups.length, 2);
+  t.marker();
+  assertEquals(t.writes.filter((k) => k === "set").length, 4);
+  next();
+  t.detached();
+});
+
+Deno.test("Split View never starts from Ready alone or a replacement document", async () => {
+  using t = await fixture();
+  const s = t.prepare();
+  s.start();
+  t.signal(busy);
+  t.signal(ready);
+  t.marker();
+  assertEquals(t.groups, []);
+  assertEquals(t.writes, []);
+  await s.ready();
+  assertEquals(t.groups.length, 1);
+  t.mock("document", {});
+  t.marker();
+  assertEquals(t.writes, []);
+  t.detached();
+});
+
+for (const step of ["read", "attr", "remove", "pref", "restore"]) {
+  Deno.test(
+    "Split View cannot resume an old operation after Busy and Ready during " +
+      step,
+    async () => {
+      using t = await fixture();
+      const s = t.prepare();
+      s.start();
+      let hits = 0;
+      const replace = () => {
+        if (hits++ > 0) return;
+        t.signal(busy);
+        t.signal(ready);
+      };
+      const tab = t.event.detail.tabs[0];
+      if (step === "restore") {
+        tab.getAttribute = () => {
+          replace();
+          return null;
+        };
+      }
+      await s.ready();
+      assertEquals(t.groups.length, step === "restore" ? 0 : 1);
+      if (step === "read") {
+        tab.getAttribute = () => {
+          replace();
+          return null;
+        };
+      }
+      if (step === "pref") {
+        t.layout.raw = JSON.stringify({ groups: [otherGroup] });
+        t.layout.onRead = replace;
+      }
+      if (step === "remove" || step === "attr") {
+        const name = step === "remove" ? "removeAttribute" : "setAttribute";
+        const original = tab[name];
+        tab[name] = (key) => {
+          const result = original(key);
+          replace();
+          return result;
+        };
+      }
+      if (step !== "restore") {
+        t.callback(step === "remove" ? deactivate : activate)(t.event);
+      }
+      assert(hits > 0);
+      if (step === "pref") {
+        assertEquals(t.layout.raw, JSON.stringify({ groups: [otherGroup] }));
+        assertEquals(t.writes.filter((k) => k === "set").length, 4);
+      } else {
+        assertEquals(
+          t.writes.length,
+          ["remove", "attr"].includes(step) ? 1 : 0,
+        );
+      }
+      t.writes.length = 0;
+      t.marker();
+      assertEquals(t.writes.filter((k) => k === "set").length, 4);
+    },
+  );
+}
+
+for (const step of [activate, deactivate, busy, restoring, ready, "observer"]) {
   Deno.test("Split View reverses partial registration at " + step, async () => {
     using t = await fixture("add " + step);
     const s = t.prepare(true);

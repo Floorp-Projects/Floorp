@@ -5,6 +5,10 @@
 
 import { onCleanup } from "solid-js";
 import {
+  advanceTabRestore,
+  type TabRestorePhase,
+} from "#modules/common/tab-restore-phase.ts";
+import {
   sameTabWorkspace,
   WORKSPACE_TAB_ATTRIBUTION_ID,
 } from "#features-chrome/utils/tab-workspace.ts";
@@ -147,20 +151,51 @@ function readGroupId(tab: SplitViewTab, ss: SessionStoreWin | null) {
     ss?.getCustomTabValue?.(el, SPLIT_VIEW_GROUP_SESSION_KEY) || null;
 }
 
-function setSplitViewGroupOnTab(
+// A synchronous attribute change can itself start and finish a new restore.
+// Check the operation's original epoch before each end of the mirrored write.
+function writeMarker(
   tab: SplitViewTab,
-  groupId: string,
   ss: SessionStoreWin | null,
+  attribute: string,
+  key: string,
+  value: string | null,
+  current: () => boolean,
 ): void {
+  if (!current()) return;
   const el = tabEl(tab);
-  el.setAttribute(SPLIT_VIEW_GROUP_ATTRIBUTE, groupId);
-  if (ss && typeof ss.setCustomTabValue === "function") {
-    try {
-      ss.setCustomTabValue(el, SPLIT_VIEW_GROUP_SESSION_KEY, groupId);
-    } catch (e) {
-      console.warn("[session-restore] setCustomTabValue failed", e);
-    }
+  if (value === null) el.removeAttribute(attribute);
+  else el.setAttribute(attribute, value);
+  if (!current()) return;
+  try {
+    if (value === null) ss?.deleteCustomTabValue?.(el, key);
+    else ss?.setCustomTabValue?.(el, key, value);
+  } catch {
+    console.warn("[session-restore] Cannot update session marker");
   }
+}
+
+function writeSplitMarkers(
+  tab: SplitViewTab,
+  ss: SessionStoreWin | null,
+  current: () => boolean,
+  pair: { groupId: string; index: number } | null,
+): void {
+  writeMarker(
+    tab,
+    ss,
+    SPLIT_VIEW_GROUP_ATTRIBUTE,
+    SPLIT_VIEW_GROUP_SESSION_KEY,
+    pair?.groupId ?? null,
+    current,
+  );
+  writeMarker(
+    tab,
+    ss,
+    SPLIT_VIEW_PANE_INDEX_ATTRIBUTE,
+    SPLIT_VIEW_PANE_INDEX_SESSION_KEY,
+    pair ? String(pair.index) : null,
+    current,
+  );
 }
 
 function getPaneIndexForTab(
@@ -185,57 +220,6 @@ function getPaneIndexForTab(
     }
   }
   return null;
-}
-
-function setPaneIndexOnTab(
-  tab: SplitViewTab,
-  index: number,
-  ss: SessionStoreWin | null,
-): void {
-  const el = tabEl(tab);
-  el.setAttribute(SPLIT_VIEW_PANE_INDEX_ATTRIBUTE, String(index));
-  if (ss && typeof ss.setCustomTabValue === "function") {
-    try {
-      ss.setCustomTabValue(
-        el,
-        SPLIT_VIEW_PANE_INDEX_SESSION_KEY,
-        String(index),
-      );
-    } catch (e) {
-      console.warn("[session-restore] setCustomTabValue pane index failed", e);
-    }
-  }
-}
-
-function clearPaneIndexOnTab(
-  tab: SplitViewTab,
-  ss: SessionStoreWin | null,
-): void {
-  const el = tabEl(tab);
-  el.removeAttribute(SPLIT_VIEW_PANE_INDEX_ATTRIBUTE);
-  if (ss && typeof ss.deleteCustomTabValue === "function") {
-    try {
-      ss.deleteCustomTabValue(el, SPLIT_VIEW_PANE_INDEX_SESSION_KEY);
-    } catch {
-      // ignore
-    }
-  }
-}
-
-function clearSplitViewGroupOnTab(
-  tab: SplitViewTab,
-  ss: SessionStoreWin | null,
-): void {
-  const el = tabEl(tab);
-  el.removeAttribute(SPLIT_VIEW_GROUP_ATTRIBUTE);
-  if (ss && typeof ss.deleteCustomTabValue === "function") {
-    try {
-      ss.deleteCustomTabValue(el, SPLIT_VIEW_GROUP_SESSION_KEY);
-    } catch {
-      // ignore
-    }
-  }
-  clearPaneIndexOnTab(tab, ss);
 }
 
 function newGroupId(): string {
@@ -294,6 +278,7 @@ export function getPersistedGroupPaneSizes(
 
 function updateGroupLayoutStore(
   update: (current: GroupLayoutStore) => GroupLayoutStore,
+  allowed?: () => boolean,
 ): void {
   if (splitViewWindowOnly) return;
   const prefs = Services.prefs;
@@ -306,7 +291,9 @@ function updateGroupLayoutStore(
     const updated = update(current);
     if (updated === current) return;
     const next = JSON.stringify(updated);
-    if (next !== JSON.stringify(current)) prefs.setStringPref(key, next);
+    if (next !== JSON.stringify(current) && (!allowed || allowed())) {
+      prefs.setStringPref(key, next);
+    }
   } catch {
     console.error("[session-restore] Cannot update group layouts");
   }
@@ -433,7 +420,13 @@ export function persistPaneSizesForPanelIds(
 // Gecko can activate a native wrapper while SessionStore is still copying
 // extData onto its tabs. At that point missing markers are not evidence of a
 // new group. Gate both the patched panel setter and activation events.
-let activeRestore: { ready(): boolean; dispose(): void } | undefined;
+let activeRestore: {
+  doc: Document;
+  browser: ReturnType<typeof getGBrowser>;
+  restore: TabRestorePhase;
+  capture(): () => boolean;
+  dispose(): void;
+} | undefined;
 
 type TabSplitViewActivateDetail = { tabs?: SplitViewTab[] };
 
@@ -448,7 +441,9 @@ export function applySplitViewSessionMarkersForTabs(
   source: string,
 ): void {
   const owner = activeRestore;
-  if (!owner?.ready()) return;
+  if (!owner) return;
+  const current = owner.capture();
+  if (!current()) return;
   if (!Array.isArray(tabs) || tabs.length < 2) {
     return;
   }
@@ -458,10 +453,12 @@ export function applySplitViewSessionMarkersForTabs(
   try {
     // A read failure on any member must not be treated as an empty group.
     for (const tab of tabs) {
+      if (!current()) return;
       const existing = readGroupId(tab, ss);
       if (!savedGroupId) savedGroupId = existing;
     }
   } catch {
+    if (!current()) return;
     owner.dispose();
     logger.error("[session-restore] Cannot read group markers");
     return;
@@ -469,13 +466,12 @@ export function applySplitViewSessionMarkersForTabs(
   const groupId = savedGroupId || newGroupId();
 
   for (let i = 0; i < tabs.length; i++) {
-    if (!owner.ready()) return;
+    if (!current()) return;
     const tab = tabs[i]!;
-    setSplitViewGroupOnTab(tab, groupId, ss);
-    setPaneIndexOnTab(tab, i, ss);
+    writeSplitMarkers(tab, ss, current, { groupId, index: i });
   }
 
-  if (!owner.ready()) return;
+  if (!current()) return;
   // Derive missing values from one validated read. A display fallback
   // after a failed read must never overwrite a saved layout or ratio.
   let layout: SplitViewLayout | undefined;
@@ -491,7 +487,7 @@ export function applySplitViewSessionMarkersForTabs(
       groupId,
       splitViewPaneSizes(),
     );
-  });
+  }, current);
 
   logger.debug(
     `[session-restore:markers] source=${source}, tabs=${tabs.length}, layout=${
@@ -500,7 +496,11 @@ export function applySplitViewSessionMarkersForTabs(
   );
 }
 
-function onTabSplitViewActivate(logger: ConsoleInstance, e: Event): void {
+function onTabSplitViewActivate(
+  logger: ConsoleInstance,
+  e: Event,
+  current: () => boolean,
+): void {
   const detail = (e as CustomEvent).detail as
     | TabSplitViewActivateDetail
     | undefined;
@@ -508,10 +508,12 @@ function onTabSplitViewActivate(logger: ConsoleInstance, e: Event): void {
   if (!Array.isArray(tabs) || tabs.length < 2) {
     return;
   }
-  applySplitViewSessionMarkersForTabs(logger, tabs, "TabSplitViewActivate");
+  if (current()) {
+    applySplitViewSessionMarkersForTabs(logger, tabs, "TabSplitViewActivate");
+  }
 }
 
-function onTabSplitViewDeactivate(e: Event): void {
+function onTabSplitViewDeactivate(e: Event, current: () => boolean): void {
   // Deactivation also fires on a simple selection change. Only tabs detached
   // from this wrapper can have their annotations removed.
   const tabs =
@@ -520,8 +522,9 @@ function onTabSplitViewDeactivate(e: Event): void {
   if (!browser || !Array.isArray(tabs)) return;
   const ss = getSessionStore();
   for (const tab of tabs) {
+    if (!current()) return;
     if (!tab.splitview && browser.tabs.includes(tab)) {
-      clearSplitViewGroupOnTab(tab, ss);
+      writeSplitMarkers(tab, ss, current, null);
     }
   }
 }
@@ -613,7 +616,8 @@ function restoreSplitViewFromSession(
 }
 
 export function initSessionRestore(logger: ConsoleInstance): void {
-  activeRestore?.dispose();
+  const previous = activeRestore;
+  previous?.dispose();
   if (globalThis.closed) return;
   if (splitViewWindowOnly) {
     const owner = new WeakMap<XULElement, GroupLayoutEntry>();
@@ -640,15 +644,47 @@ export function initSessionRestore(logger: ConsoleInstance): void {
   }
   // The same browser can be initialized twice (including during HMR).
   // Nothing from an earlier owner may clear the new owner's readiness.
-  let ready = false;
+  const doc = globalThis.document;
+  // On immediate replacement keep the pending Busy/Ready pair, never the
+  // prior owner's ability to apply an operation or its startup result.
+  const restore: TabRestorePhase =
+    previous?.doc === doc && previous?.browser === browser
+      ? previous.restore
+      : { phase: "ready", epoch: 0 };
+  let startupComplete = false;
+  let started = false;
   const detach: Array<() => void> = [];
-  const owner = { ready: () => current() && ready, dispose };
+  const owner = { doc, browser, restore, capture, dispose };
+  function capture() {
+    const epoch = restore.epoch;
+    return () =>
+      current() && started && restore.phase === "ready" &&
+      restore.epoch === epoch;
+  }
+  function startWhenReady() {
+    if (
+      !startupComplete || started || !current() || restore.phase !== "ready"
+    ) return;
+    started = true;
+    try {
+      restoreSplitViewFromSession(logger, capture());
+    } catch {
+      failed();
+    }
+  }
+  function onRestore(event: Event) {
+    if (event.target !== globalThis || !current()) return;
+    advanceTabRestore(restore, event.type);
+    if (event.type === "SSWindowStateReady") startWhenReady();
+  }
   function current(): boolean {
     if (activeRestore !== owner) return false;
     try {
       if (
-        !globalThis.closed && getGBrowser() === browser &&
-        browser?.tabContainer === tabContainer && getSessionStore() === ss
+        !globalThis.closed && globalThis.document === doc &&
+        getGBrowser() === browser &&
+        browser?.tabContainer === tabContainer && getSessionStore() === ss &&
+        activeRestore === owner
       ) return true;
     } catch {
       // The window may already be unavailable.
@@ -674,10 +710,12 @@ export function initSessionRestore(logger: ConsoleInstance): void {
     logger.error("[session-restore] Session restore failed");
   }
   const onActivate = (e: Event) => {
-    if (owner.ready()) onTabSplitViewActivate(logger, e);
+    const valid = capture();
+    if (valid()) onTabSplitViewActivate(logger, e, valid);
   };
   const onDeactivate = (e: Event) => {
-    if (owner.ready()) onTabSplitViewDeactivate(e);
+    const valid = capture();
+    if (valid()) onTabSplitViewDeactivate(e, valid);
   };
 
   activeRestore = owner;
@@ -685,6 +723,16 @@ export function initSessionRestore(logger: ConsoleInstance): void {
   try {
     detach.push(() => globalThis.removeEventListener("unload", dispose));
     globalThis.addEventListener("unload", dispose);
+    for (
+      const type of [
+        "SSWindowStateBusy",
+        "SSWindowRestoring",
+        "SSWindowStateReady",
+      ]
+    ) {
+      detach.push(() => globalThis.removeEventListener(type, onRestore, true));
+      globalThis.addEventListener(type, onRestore, true);
+    }
     detach.push(() =>
       tabContainer.removeEventListener("TabSplitViewActivate", onActivate)
     );
@@ -729,8 +777,8 @@ export function initSessionRestore(logger: ConsoleInstance): void {
     });
     void Promise.all([initialized, restored]).then(() => {
       if (!current()) return;
-      ready = true;
-      restoreSplitViewFromSession(logger, current);
+      startupComplete = true;
+      startWhenReady();
     }).catch(failed);
   } catch (error) {
     dispose();

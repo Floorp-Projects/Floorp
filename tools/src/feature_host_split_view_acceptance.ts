@@ -184,7 +184,7 @@ const exercise = `
         label + "unrelated Workspace annotations");
       check(tabs.every((t,i) => ss.getCustomTabValue(t, groupKey) === group(i) &&
         ss.getCustomTabValue(t, paneKey) === pane(i)), label + "exact group and pane annotations including partial group");
-      if (native || boot === "legacy" || boot === "invalid-static") {
+      if (native || boot === "legacy" || boot === "invalid-static" || boot === "restore") {
         const split = tabs[0].splitview;
         check(split && split.tabs.length === 2 && split.tabs[0] === tabs[0] &&
           split.tabs[1] === tabs[1] && Number.isSafeInteger(split.splitViewId),
@@ -193,6 +193,59 @@ const exercise = `
     }
     verify("restored");
     verifyNormal.push(verify);
+    if (boot==="restore") {
+      // Gecko supplies Busy/Ready for a real restore. Deliver the legacy
+      // callbacks inside it, as if a prior wrapper had just detached.
+      const add = () => gb.addTab("about:blank", {
+        inBackground:true, triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()
+      });
+      const pair = [add(),add()];
+      const resume = add();
+      const saved = nonce+"-partial";
+      const active = gb.activeSplitView;
+      const original = () => pair.every((tab,i)=>ss.getCustomTabValue(tab,groupKey)===saved &&
+        ss.getCustomTabValue(tab,paneKey)===String(i));
+      const deliver = (type, members) => gb.tabContainer.dispatchEvent(new win.CustomEvent(type,{
+        // Only exercise the legacy container listeners. Gecko keeps its
+        // native active wrapper on separate, window-level notifications.
+        detail:{tabs:members},bubbles:false
+      }));
+      let busy=0, complete=0, cleared=false, changed=false;
+      const during=()=>{
+        busy++;
+        deliver("TabSplitViewDeactivate",pair);
+        cleared ||= !original();
+        deliver("TabSplitViewActivate", [...pair].reverse());
+        changed ||= !original();
+      };
+      const readyAgain=()=>complete++;
+      try {
+        for(const [i,tab] of pair.entries()){
+          ss.setCustomTabValue(tab,groupKey,saved);
+          ss.setCustomTabValue(tab,paneKey,String(i));
+        }
+        check(original(),key+" pending annotations present before native restore");
+        win.addEventListener("SSWindowStateBusy",during);
+        win.addEventListener("SSWindowStateReady",readyAgain);
+        ss.setTabState(resume,JSON.stringify({entries:[{url:"about:blank#split-restore"}],index:1}));
+        await until(()=>busy>0 && complete===busy,"native window ready again");
+        check(!cleared,key+" early deactivation preserves both pending annotations");
+        check(!changed && original(),key+" early activation cannot change group or pane order");
+        verifySettings(key+" pending restore");
+        deliver("TabSplitViewActivate",[...pair].reverse());
+        check(pair.every((tab,i)=>ss.getCustomTabValue(tab,groupKey)===saved &&
+          ss.getCustomTabValue(tab,paneKey)===String(1-i)),key+" current activation records pane order after Ready");
+        deliver("TabSplitViewDeactivate",pair);
+        check(pair.every(tab=>!ss.getCustomTabValue(tab,groupKey) && !ss.getCustomTabValue(tab,paneKey)),
+          key+" current deactivation can clear detached annotations after Ready");
+      } finally {
+        win.removeEventListener("SSWindowStateBusy",during);
+        win.removeEventListener("SSWindowStateReady",readyAgain);
+        for(const tab of [...pair,resume])gb.removeTab(tab,{animate:false});
+      }
+      check(gb.activeSplitView===active,key+" original active split retained");
+      verify("after native restore");
+    }
     if (native && boot === "duplicate") {
       await duplicateRequests(win, tabs, group(0));
       verify("after duplicate requests");
@@ -279,6 +332,12 @@ const exercise = `
         gb.splitViews.includes(split) && gb.splitViews.includes(temporary) &&
         gb.tabpanels.getAttribute("split-view-layout") === "vertical",
         "another split inherits the private window default");
+      check(more.every(t=>!t.hidden && !ss.getCustomTabValue(t,groupKey) && !ss.getCustomTabValue(t,paneKey) &&
+        !t.hasAttribute("floorpSplitViewGroupId") && !t.hasAttribute("floorpSplitViewPaneIndex")),
+        "second private pair unannotated on activation");
+      await until(() => more.every((t,i) => t.splitview===temporary && !t.hidden &&
+        t.linkedBrowser.currentURI.spec === url(marker+(i+2))),
+        "second private pair reached both requested pages");
       popup.dispatchEvent(new pb.Event("popupshowing", {bubbles:true}));
       const horizontal = popup.querySelector('[data-floorp-context-menu-key="floorp.split-view.layout.horizontal"]');
       check(horizontal && !horizontal.disabled && horizontal.getAttribute("checked") !== "true",
@@ -305,7 +364,10 @@ const exercise = `
         t.linkedBrowser.currentURI.spec === url(marker + i) &&
         !ss.getCustomTabValue(t, groupKey) && !ss.getCustomTabValue(t, paneKey) &&
         !t.hasAttribute("floorpSplitViewGroupId") && !t.hasAttribute("floorpSplitViewPaneIndex")),
-        "all four private tabs stay usable and unannotated");
+        "all four private tabs stay usable and unannotated. Flags for visibility, navigation, group, pane and attributes " +
+        [...tabs,...more].map((t,i) => [!t.hidden,t.linkedBrowser.currentURI.spec === url(marker+i),
+          !ss.getCustomTabValue(t,groupKey),!ss.getCustomTabValue(t,paneKey),
+          !t.hasAttribute("floorpSplitViewGroupId"),!t.hasAttribute("floorpSplitViewPaneIndex")].map(Number).join("")).join(","));
     } finally {
       try {
         if (secondPrivate && !secondPrivate.closed) secondPrivate.close();
@@ -331,6 +393,7 @@ if (import.meta.main) {
     "absent",
     "disabled",
     "legacy",
+    "restore",
     "incompatible",
     "duplicate",
     "private",

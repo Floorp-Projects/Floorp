@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import {
+  advanceTabRestore,
+  type TabRestorePhase,
+} from "../../common/tab-restore-phase.ts";
+
 // SessionStore's startup promises stay resolved across later restores. A
 // session opened by a Busy listener has already missed that notification.
 // Core records only readiness, never a serialized window or its tab data.
-interface RestoreState {
+interface RestoreState extends TabRestorePhase {
   registered: boolean;
-  phase: "ready" | "restoring" | "busy";
-  epoch: number;
   signal: AbortSignal;
 }
 const restores = new WeakMap<Document, RestoreState>();
@@ -31,21 +34,7 @@ export function watchTabRestore(win: Window): Readonly<RestoreState> {
   let watchingHide = false;
   const update = (event: Event) => {
     if (detached || event.target !== win || win.document !== doc) return;
-    if (event.type === "SSWindowRestoring") {
-      // Gecko announces a full replacement before Busy. Close admission
-      // in capture, before an earlier listener can reuse the old cursor.
-      // Nested work within Busy gets no second Busy, only the outer Ready.
-      if (state.phase === "ready") {
-        state.phase = "restoring";
-        state.epoch++;
-      }
-    } else if (event.type === "SSWindowStateBusy") {
-      // A lazy tab may send Busy directly. Count a full restore only once.
-      if (state.phase !== "restoring") state.epoch++;
-      state.phase = "busy";
-    } else if (state.phase === "busy") {
-      state.phase = "ready";
-    }
+    advanceTabRestore(state, event.type);
   };
   const onHide = (event: Event) => {
     // The same outer window can host a replacement chrome document.
