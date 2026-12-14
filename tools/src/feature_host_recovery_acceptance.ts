@@ -11,6 +11,7 @@
 // A Core menu command opts out of just the failed host for the next start.
 // --missing-host requires a separate unpacked test build with just the
 // FeatureHost.sys.mjs entry point absent. Never modify the installation here.
+// --missing-host-identity repeats that path with the Core ID trial enabled.
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { join } from "@std/path";
 import { settleWithin } from "./async_utils.ts";
@@ -344,7 +345,7 @@ const skipFailedHost = String.raw`
 // Use synthetic SessionStore annotations to distinguish tabs even when
 // two windows contain the same URLs. Never report browsing data in the trace.
 const observe = `
-const { boot, nonce, pid, profile, buildID2, probeRuntime, probeFixture, failPolicy, missingHost, findbarLifecycle, skipFailed } = arguments[0];
+const { boot, nonce, pid, profile, buildID2, probeRuntime, probeFixture, failPolicy, missingHost, identityTrial, findbarLifecycle, skipFailed } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 const runtimeReentry = [];
@@ -385,6 +386,9 @@ async function until(predicate, label) {
     const resolved = Services.io.newURI(handler.resolveURI(Services.io.newURI(hostURI)));
     check(resolved.schemeIs("file") && !await IOUtils.exists(resolved.QueryInterface(Ci.nsIFileURL).file.path),
       "host entry point absent in the unpacked test build");
+    check(prefs.getBoolPref("nora.dev.tab_session_identity",false) === identityTrial &&
+      Components.utils.isESModuleLoaded(base+"feature-host/TabSessionIdentity.sys.mjs") ===
+        (identityTrial && !blocked), "Core identity follows explicit trial and startup recovery");
   }
   if (allFailed || afterFailure) {
     check(["findbar_placement","back_button_visibility","hub_menu","multirow_newtab",
@@ -436,6 +440,7 @@ async function until(predicate, label) {
   const first = windows()[0];
   await until(() => ready(first) && first.SessionStore, "first browser window");
   const ss = first.SessionStore;
+  const coreId = tab => ss.getCustomTabValue(tab,"floorp-core-tab-id");
   check(ss.promiseInitialized && ss.promiseAllWindowsRestored, "native restore signals available");
   await ss.promiseInitialized;
   await ss.promiseAllWindowsRestored;
@@ -452,6 +457,10 @@ async function until(predicate, label) {
       "no normal recovery menu or Findbar placement in Private Browsing");
     ss.setCustomTabValue(pb.gBrowser.selectedTab, nonce, "private-" + nonce);
     await preview();
+    if (identityTrial) {
+      await TabStateFlusher.flushWindow(pb);
+      check(!coreId(pb.gBrowser.selectedTab), "no Core identity assigned to the private tab");
+    }
     pb.close();
     await until(() => pb.closed && windows().length === 2, "private window close");
   }
@@ -460,6 +469,7 @@ async function until(predicate, label) {
     "two normal windows");
   check(!ss.getBrowserState().includes("private-" + nonce), "private marker absent from normal session");
   const seen = new Set();
+  const seenCoreIds = new Set();
   const uri = i => "about:robots#fh-" + nonce + "-" + i;
   function recordedURL(tab) {
     const data = JSON.parse(ss.getTabState(tab));
@@ -494,6 +504,27 @@ async function until(predicate, label) {
     check(tabs.length === 2 && ["0","1"].includes(key) && !seen.has(key) &&
       ids.join() === key + "-a," + key + "-b", "window " + i + " tab identity and order");
     seen.add(key);
+    const coreIds = () => tabs.map(coreId);
+    let identities;
+    if (identityTrial) {
+      const valid = /^v1:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+      if (seedWithoutHost) {
+        await until(() => coreIds().every(id=>valid.test(id)), "Core assigns IDs without host");
+      }
+      identities = coreIds();
+      for (const id of identities) {
+        check(valid.test(id) && !seenCoreIds.has(id), "window " + i + " distinct Core tab ID");
+        seenCoreIds.add(id);
+      }
+      // Keep the original witness only in this synthetic profile. Do not
+      // allow a restart to repair a missing witness or expose IDs in logs.
+      const witness = nonce+"-identity-witness";
+      const bytes = new first.TextEncoder().encode(JSON.stringify([nonce,key,identities]));
+      const hash = await first.crypto.subtle.digest("SHA-256",bytes);
+      const digest = Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,"0")).join("");
+      if (seedWithoutHost) ss.setCustomWindowValue(win,witness,digest);
+      check(ss.getCustomWindowValue(win,witness)===digest, "window " + i + " original ordered Core IDs");
+    }
     if (boot === "hidden") {
       const target = tabs[0];
       check(target.hidden && target.getAttribute("floorpWorkspaceId") === nonce,
@@ -752,6 +783,24 @@ async function until(predicate, label) {
         return entries[index-2]?.url === uri(1) && entries[index-1]?.url === destination;
       }, "SessionStore persisted work during failure");
       check(gb.selectedTab === tabs[1], "window " + i + " work continued with all hosts unavailable");
+    }
+    if (identityTrial) {
+      if (afterFailure) {
+        const extra = gb.addTab("about:robots", {
+          triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal(),inBackground:true
+        });
+        try {
+          await until(() => extra.linkedBrowser.currentURI.spec==="about:robots" &&
+            !extra.linkedBrowser.webProgress.isLoadingDocument, "new tab after startup block");
+          await TabStateFlusher.flushWindow(win);
+          check(!coreId(extra), "window " + i + " blocked start does not mint IDs");
+        } finally {
+          gb.removeTab(extra,{animate:false});
+        }
+      }
+      check(gb.tabs.length===tabs.length && tabs.every((t,j) => gb.tabs[j]===t &&
+        coreId(t)===identities[j]) && gb.selectedTab===tabs[1-selected],
+        "window " + i + " original Core IDs and selection survive browser actions");
     }
     if (boot === "corrupt") {
       tabs[0].setAttribute("floorpWorkspaceId", nonce);
@@ -1271,7 +1320,8 @@ async function until(predicate, label) {
 
 async function run() {
   const failPolicy = Deno.args[0] === "--unavailable-policy";
-  const missingHost = Deno.args[0] === "--missing-host";
+  const identityTrial = Deno.args[0] === "--missing-host-identity";
+  const missingHost = Deno.args[0] === "--missing-host" || identityTrial;
   const findbarLifecycle = Deno.args[0] === "--findbar-lifecycle";
   const skipFailed = Deno.args[0] === "--skip-failed";
   if (
@@ -1279,7 +1329,7 @@ async function run() {
       (failPolicy || missingHost || findbarLifecycle || skipFailed ? 1 : 0)
   ) {
     throw new Error(
-      "Expected no options, --unavailable-policy, --findbar-lifecycle, --skip-failed or --missing-host",
+      "Expected no options, --unavailable-policy, --findbar-lifecycle, --skip-failed, --missing-host or --missing-host-identity",
     );
   }
   assertProcessRecoveryPlatform(Deno.build.os);
@@ -1314,6 +1364,7 @@ user_pref("nora.dev.back_button_visibility_process", true);
     join(profile, "user.js"),
     `
 ${skipFailed ? "" : optIns}
+${identityTrial ? 'user_pref("nora.dev.tab_session_identity", true);' : ""}
 ${
       findbarLifecycle
         ? 'user_pref("nora.dev.findbar_placement_process", true);'
@@ -1432,6 +1483,7 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
               buildID2,
               failPolicy,
               missingHost,
+              identityTrial,
               findbarLifecycle,
               skipFailed,
               probeRuntime: Deno.execPath(),
@@ -1448,6 +1500,7 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
           buildID2,
           failPolicy,
           missingHost,
+          identityTrial,
           findbarLifecycle,
           skipFailed,
           environment: Deno.build.target,
