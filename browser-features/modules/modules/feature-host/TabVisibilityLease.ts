@@ -75,7 +75,7 @@ export class TabVisibilityLease {
   #active: {
     owner: TabVisibilityOwner;
     revoke: () => void;
-    hidden?: ReadonlyMap<object, string>;
+    hidden?: Pick<ReadonlyMap<object, unknown>, "has" | "size">;
   } | null = null;
   #closed = false;
   #revoking = false;
@@ -141,7 +141,7 @@ export class TabVisibilityLease {
     { featureId, epoch, generation }: TabVisibilityOwner,
     onRevoke: () => void,
     expectedRevision = this.#revision,
-    hidden?: ReadonlyMap<object, string>,
+    hidden?: Pick<ReadonlyMap<object, unknown>, "has" | "size">,
   ): TabVisibilityClaim {
     if (this.#closed || this.#revoking) {
       throw new Error("visibility unavailable");

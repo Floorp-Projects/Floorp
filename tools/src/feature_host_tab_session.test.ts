@@ -838,6 +838,71 @@ Deno.test("visibility observations distinguish owned effects from unrelated hidd
   assert(tab.hidden, "no reveal after transfer");
 });
 
+for (const stage of ["observed", "stop", "owner read", "pause", "after move"]) {
+  Deno.test(
+    "a hide does not follow a replacement tab record at " + stage,
+    async () => {
+      const ids = new WeakMap<object, string>();
+      const t = await workspaceFixture(
+        undefined,
+        true,
+        (tab) => ids.get(tab) ?? null,
+      );
+      const member = t.tabs[1];
+      ids.set(member, crypto.randomUUID());
+      const peer = t.makeTab(member.membership);
+      t.tabs.push(peer);
+      ids.set(peer, crypto.randomUUID());
+      t.complete();
+      const s = await t.admit();
+      const first = s.observe();
+      s.apply(
+        first.cursor,
+        first.tabs.slice(1).map((row: { ref: string }) => row.ref),
+      );
+      const view = s.observe();
+      assert(view.tabs[1].hiddenByOwner && view.tabs[2].hiddenByOwner);
+      if (stage === "after move") {
+        assert(
+          s.moveMember(view.cursor, 1, view.tabs[1].ref, crypto.randomUUID()),
+        );
+      }
+      const retained = member.membership;
+      if (stage === "owner read") {
+        const read = t.win.SessionStore.getCustomTabValue;
+        t.win.SessionStore.getCustomTabValue = (tab) => {
+          const value = read(tab);
+          if (tab === member) {
+            ids.set(tab, crypto.randomUUID());
+          }
+          return value;
+        };
+      } else {
+        ids.set(member, crypto.randomUUID());
+      }
+      if (stage === "observed") {
+        const after = s.observe();
+        assert(!after.tabs[1].hiddenByOwner && after.tabs[2].hiddenByOwner);
+      }
+      if (stage === "pause") {
+        t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+      }
+      t.disable();
+      assert(
+        !s.current && !peer.hidden,
+        "the other owned hide is still released",
+      );
+      assert(
+        member.hidden,
+        "the previous owner cannot release a replacement record",
+      );
+      assertEquals(member.membership, retained);
+      assertEquals(t.win.gBrowser.selectedTab, t.tabs[0]);
+      t.assertDetached();
+    },
+  );
+}
+
 Deno.test("never expose malformed workspace annotations to an observation", async () => {
   const t = fixture();
   t.tabs[1].membership = "https://example.invalid/";

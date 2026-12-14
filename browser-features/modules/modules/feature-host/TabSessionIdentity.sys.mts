@@ -307,7 +307,7 @@ export function createTabIdentityReader() {
   if (!lookup) return;
   const known = new WeakMap<XULElement, { id: string; token: string }>();
   let sequence = 0;
-  return (tab: XULElement, unclaimed = false): string | null => {
+  const read = (tab: XULElement, unclaimed = false): string | null => {
     if (lookup !== trialLookup) return null;
     const id = lookup(tab, unclaimed);
     if (!id || lookup !== trialLookup) {
@@ -320,6 +320,20 @@ export function createTabIdentityReader() {
     known.set(tab, { id, token });
     return token;
   };
+  return Object.assign(read, {
+    // A failed read invalidates observation tokens. An already installed
+    // hide can still be released if a fresh read proves the original record.
+    // Only Core keeps this comparator, never the workspace controller.
+    captureHide(tab: XULElement, token: string) {
+      const entry = known.get(tab);
+      if (!entry || entry.token !== token) return () => false;
+      return (current: string | null) => {
+        const latest = known.get(tab);
+        return lookup === trialLookup && latest?.token === current &&
+          latest.id === entry.id;
+      };
+    },
+  });
 }
 
 // Only BrowserGlue starts this Core-owned trial. No Feature receives an ID,

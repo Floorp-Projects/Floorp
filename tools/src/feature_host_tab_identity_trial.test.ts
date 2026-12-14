@@ -438,6 +438,35 @@ Deno.test("an admitted Core reader compares records locally and expires with the
   assertEquals(f.reads.length, count);
 });
 
+Deno.test("a Core hide remains bound to one record even across a rejected observation", async () => {
+  using f = await fixture();
+  const [a] = f.windows;
+  const member = f.tab(a), peer = f.tab(a);
+  f.start();
+  f.restored.resolve();
+  await f.drain();
+  const read = f.reader();
+  const original = member.values[key], token = read(member);
+  const same = read.captureHide(member, token);
+  assert(same(token) && !same(read(peer)));
+  assert(!read.captureHide(member, read(peer))(token));
+  member.values[key] = "v1:" + crypto.randomUUID();
+  assert(!same(read(member, true)));
+  member.values[key] = original;
+  const renewed = read(member, true);
+  assert(renewed && renewed !== token && same(renewed) && !same(token));
+  member.values[key] = "v1:" + crypto.randomUUID();
+  a.dispatchEvent(new Event("SSWindowStateReady"));
+  await f.drain();
+  const replacement = read(member, true);
+  assert(replacement && !same(replacement));
+  const other = read.captureHide(member, replacement);
+  assert(other(replacement));
+  f.revoke();
+  assert(!other(replacement));
+  assertEquals(f.writes, [member, peer]);
+});
+
 Deno.test("a final identity check needs the same unclaimed record", async () => {
   using f = await fixture();
   const member = f.tab(f.windows[0]);

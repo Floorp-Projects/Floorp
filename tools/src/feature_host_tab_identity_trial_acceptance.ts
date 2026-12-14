@@ -281,6 +281,26 @@ const exercise = `
       return item;
     };
     const selectedBefore = a.gBrowser.selectedTab;
+    const retiredHide = new a.AbortController();
+    const oldLease = await admitWorkspaceTabs(a,retiredHide.signal);
+    try {
+      source.setAttribute(memberKey,nonce);
+      const first = oldLease.observe();
+      const ref = first.tabs[tabs(a).indexOf(source)].ref;
+      oldLease.apply(first.cursor,[ref]);
+      check(source.hidden && oldLease.current,"old owner acquired its hide");
+      replaceDuringOwnerRead(1,()=>retiredHide.abort());
+      check(source.hidden && !oldLease.current && raw(source)===sourceID &&
+        a.gBrowser.selectedTab===selectedBefore && source.getAttribute(memberKey)===nonce,
+        "cleanup cannot reveal a different record at the last ownership read");
+      reveal().doCommand();
+      check(!source.hidden && a.gBrowser.selectedTab===selectedBefore && raw(source)===sourceID,
+        "a new Core recovery command remains available after the owner retires");
+    } finally {
+      retiredHide.abort();
+      if (previousMember===null) source.removeAttribute(memberKey);
+      else source.setAttribute(memberKey,previousMember);
+    }
     try {
       source.setAttribute(memberKey,nonce);
       a.gBrowser.hideTab(source,undefined,{floorpSingleTab:true});

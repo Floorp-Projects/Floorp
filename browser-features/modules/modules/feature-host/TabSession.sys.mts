@@ -176,7 +176,13 @@ interface Admission {
   allowWorkspaceMoves?: boolean;
   waitForRestore?: boolean;
   deadline?: number;
-  lookup?(tab: XULElement, unclaimed?: boolean): string | null;
+  lookup?: {
+    (tab: XULElement, unclaimed?: boolean): string | null;
+    captureHide?(
+      tab: XULElement,
+      token: string,
+    ): (current: string | null) => boolean;
+  };
 }
 
 interface Change {
@@ -203,7 +209,10 @@ export async function openTabSession(
   let retired = false;
   let restoringTab = false;
   let claim: TabVisibilityClaim | undefined;
-  const owned = new Map<Tab, string>();
+  const owned = new Map<Tab, {
+    membership: string;
+    matches?: (current: string | null) => boolean;
+  }>();
   let cleanupFailed = false;
   const changes: Change[] = [];
   let revision = 0;
@@ -444,13 +453,16 @@ export async function openTabSession(
 
   function releaseEffects() {
     // A second pass over an emptied map cannot prove a failed reveal.
-    for (const [tab, membership] of owned) {
+    for (const [tab, hide] of owned) {
       try {
         if (
           eligible() && win.gBrowser === browser && tab.hidden &&
           mutable(tab) && eligible() && win.gBrowser === browser &&
-          tab.hidden &&
-          tab.getAttribute("floorpWorkspaceId") === membership
+          (!hide.matches ||
+            (hide.matches(admission.lookup?.(tab, true) ?? null) &&
+              ordinary(tab) && eligible() && win.gBrowser === browser)) &&
+          tab.hidden && owned.get(tab) === hide &&
+          tab.getAttribute("floorpWorkspaceId") === hide.membership
         ) {
           if (!releaseHide(tab)) cleanupFailed = true;
         }
@@ -514,6 +526,13 @@ export async function openTabSession(
     };
   }
   let snapshot: ReturnType<typeof describe>[] = [];
+  function ownedHide(tab: Tab, row: typeof snapshot[number]) {
+    const hide = owned.get(tab);
+    return hide && hide.membership === row.membership &&
+        (!hide.matches || hide.matches(row.persistentId))
+      ? hide
+      : undefined;
+  }
   // Restore can replace SessionStore data without replacing the DOM node
   // or sending a tab event. A TabRef alone cannot fence such a change.
   function sameIdentity(tab: Tab, index: number) {
@@ -615,7 +634,7 @@ export async function openTabSession(
         // Only this lease's original membership can justify undoing a
         // hide when its workspace disappears from the current store.
         hiddenByOwner: tab.hidden && tab.mutable && tab.membership !== null &&
-          owned.get(ordered[i]) === tab.membership,
+          !!ownedHide(ordered[i], tab),
       })),
     };
   }
@@ -749,7 +768,12 @@ export async function openTabSession(
           // A restored hidden tab joins the lease only on a verified
           // Workspaces hide request for its current, known membership.
           if (!row.membership) throw new Error("DENIED");
-          owned.set(tab, row.membership);
+          const token = row.persistentId;
+          const matches = token === null
+            ? undefined
+            : admission.lookup?.captureHide?.(tab, token) ??
+              ((current: string | null) => current === token);
+          owned.set(tab, { membership: row.membership, matches });
           if (!row.hidden) {
             browser.hideTab(tab, undefined, { floorpSingleTab: true });
             if (!tab.hidden) owned.delete(tab);
@@ -823,12 +847,12 @@ export async function openTabSession(
     if (!tab) return false;
     const from = snapshot[index].membership;
     if (!from || from.replace(/[{}]/g, "") === to) return false;
-    const carryHide = tab.hidden && owned.get(tab) === from;
+    const carryHide = tab.hidden && ownedHide(tab, snapshot[index]);
     applying = true;
     try {
       // A synchronous stop during setAttribute must see the new membership
       // when it releases a hide. Never adopt an unowned, already hidden tab.
-      if (carryHide) owned.set(tab, to);
+      if (carryHide) carryHide.membership = to;
       tab.setAttribute("floorpWorkspaceId", to);
       verifyCursor(value);
       if (
@@ -841,9 +865,9 @@ export async function openTabSession(
     } catch {
       lost = true;
       if (
-        carryHide && owned.get(tab) === to &&
+        carryHide && owned.get(tab) === carryHide &&
         tab.getAttribute("floorpWorkspaceId") === from
-      ) owned.set(tab, from);
+      ) carryHide.membership = from;
       // A write may have reached native state. Do not replay it or restore
       // a previous attribute over a later user action.
       throw new Error("WRITE_OUTCOME_UNKNOWN");
