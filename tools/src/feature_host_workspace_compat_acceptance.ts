@@ -11,6 +11,7 @@
 // Use --interrupted-restart to quit while a different owner still holds a pane.
 // Use --interrupted-close to exercise native close actions, Ctrl+Tab and All Tabs.
 // Use --revoked-split to retire the trial during each final ownership read.
+// Use --claimed-split for an external claim just before each native reveal.
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
 import { PROJECT_ROOT } from "./defines.ts";
@@ -372,6 +373,18 @@ export function revokedSplitPlan(nonce: string) {
   ];
 }
 
+export function claimedSplitPlan(nonce: string) {
+  const [seed, absent] = hiddenCorePlan(nonce);
+  return [
+    seed,
+    ...["claim-first", "claim-second", "claim-wrapper"].map((boot) => ({
+      ...absent,
+      boot,
+      prefs: { ...absent.prefs, "nora.dev.tab_session_identity": true },
+    })),
+  ];
+}
+
 export function interruptedClosePlan(nonce: string) {
   const [seed, absent] = hiddenCorePlan(nonce);
   // Enable Gecko's MRU listener before restore so it observes every TabShow.
@@ -418,9 +431,10 @@ export const hiddenCoreScript = `
     };
     const late=boot==="last-show" || boot==="last-reopened";
     const savedHidden=tab=>JSON.parse(ss.getTabState(tab)).hidden;
-    if (boot.startsWith("revoke-")) {
+    const claim = boot.startsWith("claim-");
+    if (boot.startsWith("revoke-") || claim) {
       const key="nora.dev.workspace_tab_session";
-      const boundary=["revoke-first","revoke-second","revoke-wrapper"].indexOf(boot);
+      const boundary=["first","second","wrapper"].indexOf(boot.split("-")[1]);
       check(boundary>=0 && !prefs.getBoolPref(key) && pair.every(t=>t.hidden) &&
         wrapper.hidden && gb.selectedTab===original && !original.hidden &&
         !gb.activeSplitView && command(),"hidden legacy pair available for "+boot);
@@ -429,8 +443,16 @@ export const hiddenCoreScript = `
       const onShow=e=>shown.push(pair.indexOf(e.target));
       const prop=Object.getOwnPropertyDescriptor(ss,"getCustomTabValue");
       const get=ss.getCustomTabValue;
-      let reads=0, retired=false, reason, session;
+      const peer = boundary===0 ? right : left;
+      const record = tab=>ss.getCustomTabValue(tab,"floorp-core-tab-id");
+      let reads=0, retired=false, reason, session, result, owner, records;
       try {
+        if (claim) {
+          await until(()=>tabs.every(t=>record(t).startsWith("v1:")),"IDs for the ordinary restored tabs");
+          records=tabs.map(record);
+          check(new Set(records).size===3 && prefs.getBoolPref("nora.dev.tab_session_identity"),
+            "three distinct IDs before the competing claim");
+        }
         prefs.setBoolPref(key,true);
         session=await admitWorkspaceTabs(first,control.signal);
         const view=session.observe();
@@ -439,30 +461,48 @@ export const hiddenCoreScript = `
         gb.tabContainer.addEventListener("TabShow",onShow);
         Object.defineProperty(ss,"getCustomTabValue",{configurable:true,value:function(tab,name){
           const value=get.apply(this,arguments);
-          // First bind the pair. Revoke only on the last ownership read
+          // First bind the pair. Change ownership only on the last read
           // before the indicated native operation.
           if (name==="hiddenBy" && tab===right && ++reads>1 &&
-              !retired && shown.length===boundary) {
-            retired=true;
-            control.abort();
+              !retired && !owner && shown.length===boundary) {
+            if (claim) {
+              owner="qa-split-"+nonce;
+              ss.setCustomTabValue(peer,"hiddenBy",owner);
+            } else {
+              retired=true;
+              control.abort();
+            }
           }
           return value;
         }});
-        try { session.revealSplit(view.cursor,0,view.tabs[0].ref); }
+        try { result=session.revealSplit(view.cursor,0,view.tabs[0].ref); }
         catch(e) { reason=e.message; }
+        if (claim) {
+          check(owner && session.current && !reason && result===false &&
+            ss.getCustomTabValue(peer,"hiddenBy")===owner && tabs.every((t,i)=>record(t)===records[i]) &&
+            shown.join()===[0,1].slice(0,boundary).join() && pair.every((t,i)=>t.hidden===(i>=boundary)) &&
+            wrapper.hidden && !gb.activeSplitView && gb.selectedTab===original && !original.hidden,
+            "the whole pair respects the new claim before "+boot+" shown="+shown);
+          control.abort();
+        }
       } finally {
         if (prop) Object.defineProperty(ss,"getCustomTabValue",prop);
         else delete ss.getCustomTabValue;
         gb.tabContainer.removeEventListener("TabShow",onShow);
         prefs.setBoolPref(key,false);
       }
-      check(retired && reason==="RETIRED" && !session.current &&
+      if (!claim) check(retired && reason==="RETIRED" && !session.current &&
         shown.join()===[0,1].slice(0,boundary).join() && pair.every((t,i)=>t.hidden===(i>=boundary)) &&
         wrapper.hidden && !gb.activeSplitView && gb.selectedTab===original && !original.hidden,
         "no native reveal after "+boot+" reads="+reads+" shown="+shown+" wrapperHidden="+wrapper.hidden+" reason="+reason);
       check(pair.every(savedHidden) && !savedHidden(original) && gb.visibleTabs.length===1 &&
         gb.visibleTabs[0]===original, "no partial reveal reaches saved visibility or navigation");
       intact("after retirement");
+      if (claim) {
+        check(!session.current && !command() && ss.getCustomTabValue(peer,"hiddenBy")===owner,
+          "Core recovery also respects the new claim");
+        ss.deleteCustomTabValue(peer,"hiddenBy");
+      }
       command().doCommand();
       check(!wrapper.hidden && pair.every(t=>!t.hidden && gb.visibleTabs.includes(t)) &&
         tabs.every(t=>savedHidden(t)===false) && gb.selectedTab===original && !gb.activeSplitView &&
@@ -618,15 +658,23 @@ if (import.meta.main) {
   const restart = Deno.args[0] === "--interrupted-restart";
   const close = Deno.args[0] === "--interrupted-close";
   const revoke = Deno.args[0] === "--revoked-split";
+  const claim = Deno.args[0] === "--claimed-split";
   if (
-    Deno.args.length !== (hidden || core || restart || close || revoke ? 1 : 0)
+    Deno.args.length !==
+      (hidden || core || restart || close || revoke || claim ? 1 : 0)
   ) {
     throw new Error(
-      "Expected no options, --hidden-split, --hidden-split-core, --interrupted-restart, --interrupted-close or --revoked-split",
+      "Expected no options, --hidden-split, --hidden-split-core, --interrupted-restart, --interrupted-close, --claimed-split or --revoked-split",
     );
   }
   await verifyLegacyFixture(prior, requireLegacyWorkspace);
-  if (revoke) {
+  if (claim) {
+    await runNativeQA(
+      "feature-workspace-split-claim",
+      hiddenCoreScript,
+      claimedSplitPlan,
+    );
+  } else if (revoke) {
     await runNativeQA(
       "feature-workspace-split-revoke",
       hiddenCoreScript,

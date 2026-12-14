@@ -571,10 +571,10 @@ export async function openTabSession(
   }
   // Restore can replace SessionStore data without replacing the DOM node
   // or sending a tab event. A TabRef alone cannot fence such a change.
-  function sameIdentity(tab: Tab, index: number) {
+  function sameIdentity(tab: Tab, index: number, unclaimed = false) {
     const expected = snapshot[index].persistentId;
     return !admission.lookup ||
-      admission.lookup(tab) === expected;
+      admission.lookup(tab, unclaimed) === expected;
   }
   // An ownership read can finish restoring the record under this node.
   // For tracked, mutable rows, compare the ID and owner in one record
@@ -719,9 +719,12 @@ export async function openTabSession(
       return target.reveal(() => {
         verifyCursor(value);
         if (admission.lookup) {
+          // A native pane operation checks its own target only. Compare
+          // the identity and hiddenBy of both records together before
+          // revealing either sibling or the wrapper.
           const current = sameIdentity(browser.selectedTab, selected) &&
             target.panes.every((pane, i) =>
-              sameIdentity(pane, target.start + i)
+              sameIdentity(pane, target.start + i, true)
             );
           verifyCursor(value);
           if (!current) return false;

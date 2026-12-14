@@ -2738,6 +2738,61 @@ Deno.test("TabShow cannot transfer a split reveal to a new owner, order, wrapper
 
 for (const before of ["first pane", "second pane", "wrapper"] as const) {
   Deno.test(
+    "a split claim during the last owner read prevents the " + before,
+    async () => {
+      const tokens = new WeakMap<object, string>();
+      const claimed = new WeakSet<object>();
+      const t = await restoredSplitFixture((tab, unclaimed = false) =>
+        unclaimed && claimed.has(tab) ? null : tokens.get(tab) ?? null
+      );
+      const { session, browser, left, right, wrapper, shown } = t;
+      try {
+        for (const tab of t.tabs) tokens.set(tab, crypto.randomUUID());
+        const { cursor, tabs } = session.observe();
+        const expected = before === "first pane"
+          ? []
+          : before === "second pane"
+          ? [0]
+          : [0, 1];
+        const store = t.win.SessionStore;
+        const read = store.getCustomTabValue;
+        let rightReads = 0, wrapperCalls = 0;
+        const revealWrapper = browser.floorpRevealSplitWrapper;
+        browser.floorpRevealSplitWrapper = (split) => {
+          wrapperCalls++;
+          revealWrapper(split);
+        };
+        const peer = expected.length === 0 ? right : left;
+        store.getCustomTabValue = (tab) => {
+          const result = read(tab);
+          if (
+            tab === right && ++rightReads > 1 &&
+            shown.length === expected.length
+          ) {
+            store.getCustomTabValue = read;
+            claimed.add(peer);
+            peer.extension = "other";
+          }
+          return result;
+        };
+        assert(!session.revealSplit(cursor, 1, tabs[1].ref));
+        assert(claimed.has(peer) && session.current && wrapper.hidden);
+        assertEquals(shown, expected);
+        assertEquals(wrapperCalls, 0);
+        assertEquals(peer.extension, "other");
+        assertEquals(browser.selectedTab, t.tabs[0]);
+        claimed.delete(peer);
+        peer.extension = "";
+        assert(t.reveal());
+        assertEquals(shown, [0, 1]);
+        assertEquals(wrapperCalls, 1);
+      } finally {
+        session.close();
+      }
+    },
+  );
+
+  Deno.test(
     "a final split ownership read can retire Workspaces before the " + before,
     async () => {
       const t = await restoredSplitFixture();

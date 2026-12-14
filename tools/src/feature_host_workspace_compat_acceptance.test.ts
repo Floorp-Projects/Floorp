@@ -6,6 +6,7 @@ import {
   assertRejects,
 } from "@std/assert";
 import {
+  claimedSplitPlan,
   compatPlan,
   compatScript,
   digestEntries,
@@ -102,6 +103,19 @@ Deno.test("each split retirement starts from the same hidden legacy pair", () =>
       ...absent,
       boot,
       copySessionFromFirst: true,
+    })),
+  ]);
+});
+
+Deno.test("split ownership changes only enable ID comparison in the three restored test profiles", () => {
+  const [seed, absent] = hiddenCorePlan("abc");
+  assertEquals(claimedSplitPlan("abc"), [
+    seed,
+    ...["claim-first", "claim-second", "claim-wrapper"].map((boot) => ({
+      ...absent,
+      boot,
+      copySessionFromFirst: true,
+      prefs: { ...absent.prefs, "nora.dev.tab_session_identity": true },
     })),
   ]);
 });
