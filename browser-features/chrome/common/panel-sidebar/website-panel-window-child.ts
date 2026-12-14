@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { onCleanup } from "solid-js";
 import type { Panels } from "./utils/type.ts";
 import { observeWindowPreference } from "../../utils/window-preference.ts";
 import {
@@ -56,8 +57,75 @@ export function prepareWebPanelTab(
   return tabBrowser.selectedBrowser;
 }
 
+// A web-panel child skips normal browser delayed startup. The tabbrowser
+// is installed during DOMContentLoaded and can acquire its selection later.
+export function watchWebPanelStartup(
+  owner: EventTarget & {
+    readonly document: Document;
+    readonly closed: boolean;
+    readonly gBrowser?: { readonly selectedBrowser?: unknown };
+  },
+  mount: () => void | (() => void),
+): () => void {
+  if (owner.closed) return () => {};
+  const doc = owner.document;
+  const events = ["DOMContentLoaded", "TabBrowserInserted", "TabSelect"];
+  const observer = new MutationObserver(check);
+  let waiting = true;
+  let disposed = false;
+  let release: (() => void) | void;
+
+  function unwatch() {
+    waiting = false;
+    observer.disconnect();
+    for (const event of events) doc.removeEventListener(event, check, true);
+    owner.removeEventListener("load", check);
+  }
+  function stop() {
+    if (disposed) return;
+    disposed = true;
+    unwatch();
+    owner.removeEventListener("unload", unload);
+    release?.();
+  }
+  function unload(event: Event) {
+    if (event.target === doc || event.target === owner) stop();
+  }
+  function check() {
+    if (!waiting) return;
+    if (owner.closed || owner.document !== doc) return stop();
+    if (
+      doc.readyState === "loading" || !doc.getElementById("main-window") ||
+      !doc.getElementById("browser") || !owner.gBrowser?.selectedBrowser
+    ) return;
+    // A selectedBrowser getter can dispatch TabSelect and finish mounting.
+    if (!waiting) return;
+    if (owner.closed || owner.document !== doc) return stop();
+    unwatch();
+    try {
+      release = mount();
+      if (disposed) release?.();
+    } catch (error) {
+      stop();
+      console.error("[WebsitePanelWindowChild] Failed to initialize:", error);
+    }
+  }
+
+  try {
+    owner.addEventListener("unload", unload);
+    owner.addEventListener("load", check);
+    for (const event of events) doc.addEventListener(event, check, true);
+    observer.observe(doc, { childList: true, subtree: true });
+    check();
+  } catch (error) {
+    stop();
+    throw error;
+  }
+  return stop;
+}
+
 export class WebsitePanelWindowChild {
-  private static instance: WebsitePanelWindowChild;
+  private static instance: WebsitePanelWindowChild | undefined;
   static getInstance() {
     if (!WebsitePanelWindowChild.instance) {
       WebsitePanelWindowChild.instance = new WebsitePanelWindowChild();
@@ -122,44 +190,16 @@ export class WebsitePanelWindowChild {
     globalThis.floorpWebPanelWindow = true;
     document?.documentElement?.setAttribute("taskbartab", this.webpanelId);
 
-    void this.initWhenReady();
-  }
-
-  private async initWhenReady(): Promise<void> {
-    try {
-      await this.waitForDocumentReady();
-      await this.waitForRequiredElements();
-      this.createWebpanelWindow();
-    } catch (error) {
-      console.error("[WebsitePanelWindowChild] Failed to initialize:", error);
-    }
-  }
-
-  private waitForDocumentReady(): Promise<void> {
-    if (document.readyState !== "loading") {
-      return Promise.resolve();
-    }
-
-    return new Promise((resolve) => {
-      document.addEventListener("DOMContentLoaded", () => resolve(), {
-        once: true,
-      });
-    });
-  }
-
-  private async waitForRequiredElements(): Promise<void> {
-    for (let attempt = 0; attempt < 100; attempt++) {
-      if (
-        document.getElementById("main-window") &&
-        document.getElementById("browser") &&
-        globalThis.gBrowser?.selectedBrowser
-      ) {
-        return;
+    const stop = watchWebPanelStartup(
+      window,
+      () => this.createWebpanelWindow(),
+    );
+    onCleanup(() => {
+      if (WebsitePanelWindowChild.instance === this) {
+        WebsitePanelWindowChild.instance = undefined;
       }
-      await new Promise((resolve) => globalThis.setTimeout(resolve, 50));
-    }
-
-    throw new Error("The web panel tabbrowser was not initialized");
+      stop();
+    });
   }
 
   private hideChromeUi(): void {
@@ -255,16 +295,34 @@ export class WebsitePanelWindowChild {
 
     const browser = this.getContentBrowser();
 
-    globalThis.requestAnimationFrame(() => {
-      loadUriInWebPanelBrowser(browser, loadURL);
-      this.setZoomLevel(browser);
-    });
-
-    observeWindowPreference(
+    const doc = document;
+    const stopZoom = observeWindowPreference(
       window,
       Services.prefs,
       PANEL_SIDEBAR_DATA_PREF_NAME,
       () => this.setZoomLevel(browser),
     );
+    let active = true;
+    let frame: number;
+    try {
+      frame = globalThis.requestAnimationFrame(() => {
+        if (!active || window.closed || window.document !== doc) return;
+        loadUriInWebPanelBrowser(browser, loadURL);
+        if (active && !window.closed && window.document === doc) {
+          this.setZoomLevel(browser);
+        }
+      });
+    } catch (error) {
+      stopZoom();
+      throw error;
+    }
+    return () => {
+      active = false;
+      try {
+        globalThis.cancelAnimationFrame(frame);
+      } finally {
+        stopZoom();
+      }
+    };
   }
 }
