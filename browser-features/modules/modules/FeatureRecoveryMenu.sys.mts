@@ -42,7 +42,8 @@ function recoverableTab(win: RecoveryWindow) {
   try {
     const { document: doc, SessionStore: store, gBrowser: browser } = win;
     if (!normalWindow(win) || !store || !browser) return;
-    const eligible = (tab: XULElement) => {
+    const controller = win.workspacesFuncs;
+    const current = (tab: XULElement, index: number) => {
       const state = tab as XULElement & {
         closing?: boolean;
         group?: unknown;
@@ -53,24 +54,30 @@ function recoverableTab(win: RecoveryWindow) {
         !state.group && !state.splitview &&
         !tab.hasAttribute("floorp-disablehistory") &&
         tab !== win.FirefoxViewHandler?.tab &&
-        !store.getCustomTabValue(tab, "hiddenBy") &&
+        win.workspacesFuncs === controller && win.document === doc &&
+        win.SessionStore === store && win.gBrowser === browser &&
+        browser.tabs[index] === tab && normalWindow(win) &&
         !TabVisibilityLease.protects(doc, tab);
     };
-    for (const tab of browser.tabs) {
+    // Check the same tab and window on both sides of each ownership read.
+    // Neither a replacement controller nor an adopted tab inherits a result.
+    const unclaimed = (tab: XULElement, index: number) =>
+      current(tab, index) && store.getCustomTabValue(tab, "hiddenBy") === "" &&
+      current(tab, index);
+    // Reentrant code may add tabs. Only consider the original range.
+    const tabs = browser.tabs;
+    const count = tabs.length;
+    for (let index = 0; index < count; index++) {
       try {
-        if (!eligible(tab)) continue;
-        const controller = win.workspacesFuncs;
-        // Legacy calls can re-enter chrome. An older controller without
-        // an ownership signal retains its claim. Recheck native state
-        // after the call, including a new hiddenBy or window transfer.
-        if (controller && controller.ownsTabVisibility?.(tab) !== false) {
-          continue;
-        }
+        const tab = tabs[index];
+        if (!tab || !unclaimed(tab, index)) continue;
+        if (!controller) return tab;
+        // A legacy controller without an ownership signal retains its claim.
         if (
-          win.workspacesFuncs === controller && win.document === doc &&
-          win.SessionStore === store && win.gBrowser === browser &&
-          normalWindow(win) && browser.tabs.includes(tab) && eligible(tab)
-        ) return tab;
+          controller.ownsTabVisibility?.(tab) === false && unclaimed(tab, index)
+        ) {
+          return tab;
+        }
       } catch {
         // Unknown ownership protects this tab. Other tabs can still
         // independently qualify for recovery in the same window.

@@ -269,6 +269,17 @@ function exerciseSplit(
   unchanged();
 }
 
+const tabTransitions = [
+  "adopt before controller lookup",
+  "append another hidden tab",
+  "join a group",
+  "become a split pane",
+  "replace the browser",
+  "replace SessionStore",
+  "replace Workspaces",
+  "move to a different window",
+] as const;
+
 async function exercise(
   mode: string,
   locale: string,
@@ -277,6 +288,7 @@ async function exercise(
     | "comparison"
     | "visibility"
     | "tabs"
+    | { change: typeof tabTransitions[number] }
     | "two-windows"
     | "window-read"
     | "window-register"
@@ -555,6 +567,80 @@ async function exercise(
       }
       return;
     }
+    if (typeof scenario === "object") {
+      const { change } = scenario;
+      const tab = {
+        ownerDocument: regular.document,
+        hidden: true,
+        isConnected: true,
+        group: null as object | null,
+        splitview: null as object | null,
+        getAttribute: () => "workspace",
+        hasAttribute: () => false,
+      };
+      let shows = 0, inspections = 0, reads = 0;
+      let armed = false;
+      const browser = { tabs: [tab], showTab: () => shows++ };
+      const controller = {
+        ownsTabVisibility() {
+          if (armed) inspections++;
+          if (armed && change === "append another hidden tab") {
+            if (inspections === 1) browser.tabs.push({ ...tab });
+            return true;
+          }
+          return false;
+        },
+      };
+      // Simulate a synchronous handoff on either side of the legacy
+      // controller call. No replacement inherits the previous decision.
+      const store = {
+        getCustomTabValue(): string {
+          if (!armed) return "";
+          reads++;
+          if (change === "adopt before controller lookup") {
+            tab.ownerDocument = second.document;
+          } else if (inspections) {
+            if (change === "join a group") tab.group = {};
+            if (change === "become a split pane") tab.splitview = {};
+            if (change === "replace the browser") win.gBrowser = { ...browser };
+            if (change === "replace SessionStore") {
+              win.SessionStore = { ...store };
+            }
+            if (change === "replace Workspaces") {
+              win.workspacesFuncs = { ownsTabVisibility: () => true };
+            }
+            if (change === "move to a different window") {
+              tab.ownerDocument = second.document;
+            }
+          }
+          return "";
+        },
+      };
+      const win = Object.assign(regular, {
+        gBrowser: browser,
+        SessionStore: store,
+        workspacesFuncs: controller,
+      });
+      render();
+      const item = popup.children.find((child) =>
+        child.id === "floorp-feature-recovery-show-tab"
+      );
+      assert(item && !item.hasAttribute("disabled"));
+      armed = true;
+      item.dispatchEvent(new Event("command"));
+      const adopted = change === "adopt before controller lookup";
+      assertEquals(
+        inspections,
+        adopted ? 0 : 1,
+        "no foreign tab passed to Workspaces",
+      );
+      assertEquals(
+        reads,
+        adopted || change === "append another hidden tab" ? 1 : 2,
+      );
+      assertEquals(shows, 0);
+      return;
+    }
     if (scenario === "tabs") {
       const tabs = Array.from({ length: 5 }, () => ({
         ownerDocument: regular.document,
@@ -820,6 +906,13 @@ Deno.test("two visible startup actions cannot undo the same recovery choice", ()
 
 Deno.test("Core can reveal another tab when a SessionStore or Workspaces ownership lookup fails", () =>
   exercise("test", "en-US", "tabs"));
+
+for (const change of tabTransitions) {
+  Deno.test(
+    "Core checks tab recovery across ownership reads: " + change,
+    () => exercise("test", "en-US", { change }),
+  );
+}
 
 Deno.test("ending the comparison inside a placement notification restores the effect", () =>
   exercise("test", "en-US", "nested-end"));
