@@ -411,8 +411,6 @@ function policyComparison(
     }
     notifying = false;
   }
-  win.addEventListener("unload", end, { once: true });
-
   function row(id: string, label: string, action?: () => void) {
     const item = doc.createXULElement("menuitem");
     item.id = MENU_ID + "-trial-" + id;
@@ -522,7 +520,6 @@ function attach(win: RecoveryWindow) {
   menu.setAttribute("label", strings.title);
   const popup = doc.createXULElement("menupopup");
   menu.appendChild(popup);
-  tools.appendChild(menu);
   const comparison = policyComparison(win, popup, strings);
 
   // Read the Core snapshot on each open. No wait for UI extensions, settings
@@ -700,18 +697,43 @@ function attach(win: RecoveryWindow) {
     }
     comparison.render();
   });
+
+  // An incomplete menu would suppress a later readiness notification.
+  // Publish only after both handlers are installed and undo only our node.
+  try {
+    win.addEventListener("unload", comparison.end, { once: true });
+    tools.appendChild(menu);
+  } catch (error) {
+    try {
+      if (menu.parentNode === tools) menu.remove();
+    } finally {
+      win.removeEventListener("unload", comparison.end);
+    }
+    throw error;
+  }
 }
 
 export function installFeatureRecoveryMenu() {
   if (import.meta.env.MODE !== "dev" && import.meta.env.MODE !== "test") return;
+  function register(
+    win: Window & {
+      gBrowserInit?: { delayedStartupFinished?: boolean };
+    },
+    notified: boolean,
+  ) {
+    try {
+      if (notified || win.gBrowserInit?.delayedStartupFinished) attach(win);
+    } catch {
+      // A closing document must not skip its already-ready peers. They
+      // won't receive a second delayed startup notification.
+      console.error("[FeatureHost] recovery menu unavailable");
+    }
+  }
   Services.obs.addObserver((subject) => {
-    if (subject) attach(subject as unknown as Window);
+    if (subject) register(subject as unknown as Window, true);
   }, "browser-delayed-startup-finished");
   const windows = Services.wm.getEnumerator("navigator:browser");
   while (windows.hasMoreElements()) {
-    const win = windows.getNext() as unknown as Window & {
-      gBrowserInit?: { delayedStartupFinished?: boolean };
-    };
-    if (win.gBrowserInit?.delayedStartupFinished) attach(win);
+    register(windows.getNext() as unknown as Window, false);
   }
 }

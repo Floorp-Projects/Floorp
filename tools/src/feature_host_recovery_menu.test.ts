@@ -18,6 +18,13 @@ class MenuItem extends EventTarget {
     child.parentNode = this;
     this.children.push(child);
   }
+  remove() {
+    const parent = this.parentNode;
+    if (!parent) return;
+    parent.children.splice(parent.children.indexOf(this), 1);
+    this.isConnected = false;
+    this.parentNode = null;
+  }
   replaceChildren() {
     for (const item of this.children) {
       item.isConnected = false;
@@ -37,7 +44,10 @@ function windowMock(isPrivate: boolean) {
     gBrowserInit: { delayedStartupFinished: true },
     document: {
       documentElement: { getAttribute: () => "navigator:browser" },
-      getElementById: (id: string) => id === "menu_ToolsPopup" ? tools : null,
+      getElementById: (id: string) =>
+        id === "menu_ToolsPopup"
+          ? tools
+          : tools.children.find((item) => item.id === id) ?? null,
       createXULElement: () => new MenuItem(),
     },
   });
@@ -266,6 +276,10 @@ async function exercise(
     | "comparison"
     | "tabs"
     | "two-windows"
+    | "window-read"
+    | "window-register"
+    | "window-notify"
+    | "window-append"
     | "nested-end"
     | "nested-retirement" = "comparison",
 ) {
@@ -278,6 +292,26 @@ async function exercise(
   const windows = scenario === "two-windows"
     ? [regular, pb, second]
     : [regular, pb];
+  type Win = ReturnType<typeof windowMock>;
+  let ready: ((win: Win) => void) | undefined;
+  if (scenario === "window-read" || scenario === "window-register") {
+    windows.unshift(second);
+  }
+  const unavailable = () => {
+    throw new Error("synthetic document unavailable");
+  };
+  if (scenario === "window-read") {
+    Object.defineProperty(second, "gBrowserInit", { get: unavailable });
+  }
+  if (scenario === "window-register" || scenario === "window-notify") {
+    second.addEventListener = unavailable;
+  }
+  if (scenario === "window-append") {
+    second.tools.appendChild = (child) => {
+      MenuItem.prototype.appendChild.call(second.tools, child);
+      unavailable();
+    };
+  }
   let blocked = false;
   let writes = 0;
   Object.defineProperty(globalThis, "Services", {
@@ -295,7 +329,11 @@ async function exercise(
         savePrefFile() {},
       },
       locale: { appLocaleAsBCP47: locale },
-      obs: { addObserver() {} },
+      obs: {
+        addObserver(callback: (win: Win) => void, topic: string) {
+          if (topic === "browser-delayed-startup-finished") ready = callback;
+        },
+      },
       wm: {
         getEnumerator: () => ({
           hasMoreElements: () => windows.length > 0,
@@ -362,6 +400,81 @@ async function exercise(
     const menu = await import(
       "data:application/typescript," + encodeURIComponent(source)
     );
+    if (
+      scenario === "window-read" || scenario === "window-register" ||
+      scenario === "window-notify" || scenario === "window-append"
+    ) {
+      const messages: unknown[][] = [];
+      const log = console.error;
+      try {
+        console.error = (...args) => messages.push(args);
+        menu.installFeatureRecoveryMenu();
+        assert(ready);
+        if (scenario === "window-notify" || scenario === "window-append") {
+          ready(second);
+        }
+      } finally {
+        console.error = log;
+      }
+      assertEquals(messages, [["[FeatureHost] recovery menu unavailable"]]);
+      assertEquals(
+        second.tools.children.length,
+        0,
+        "no inert menu left after failure",
+      );
+      assertEquals(
+        regular.tools.children.length,
+        1,
+        "already ready window retained",
+      );
+      const late = windowMock(false);
+      ready(late);
+      ready(pb);
+      assertEquals(pb.tools.children.length, 0);
+      if (scenario === "window-append") {
+        second.tools.appendChild = MenuItem.prototype.appendChild;
+        ready(second);
+        assertEquals(
+          second.tools.children.length,
+          1,
+          "fresh registration after failure",
+        );
+      }
+      for (const win of [regular, late]) {
+        ready(win);
+        assertEquals(win.tools.children.length, 1, "duplicate ready event");
+        const tab = {
+          ownerDocument: win.document,
+          hidden: true,
+          isConnected: true,
+          getAttribute: () => "workspace",
+          hasAttribute: () => false,
+        };
+        Object.assign(win, {
+          gBrowser: {
+            tabs: [tab],
+            showTab(target: typeof tab) {
+              assert(target === tab);
+              target.hidden = false;
+            },
+          },
+          SessionStore: { getCustomTabValue: () => "" },
+        });
+        const popup = win.tools.children[0].children[0];
+        popup.dispatchEvent(new Event("popupshowing"));
+        const command = (name: string) =>
+          popup.children.find((item) =>
+            item.id === "floorp-feature-recovery-" + name
+          );
+        assert(command("startup") && command("diagnostics"));
+        const reveal = command("show-tab");
+        assert(reveal && !reveal.hasAttribute("disabled"));
+        reveal.dispatchEvent(new Event("command"));
+        assert(!tab.hidden, "reveal in this window");
+      }
+      assertEquals(writes, 0);
+      return;
+    }
     menu.installFeatureRecoveryMenu();
     assertEquals(pb.tools.children.length, 0);
     if (mode === "production") {
@@ -643,6 +756,18 @@ Deno.test("comparison explains interaction and conflict only during the normal-w
 
 Deno.test("production never attaches a comparison menu", () =>
   exercise("production", "en-US"));
+
+Deno.test("a closing window cannot interrupt registration on ready peers", () =>
+  exercise("dev", "en-US", "window-read"));
+
+Deno.test("failed recovery registration leaves no inert menu and preserves ready peers", () =>
+  exercise("test", "ja", "window-register"));
+
+Deno.test("failed delayed startup registration preserves the next recovery window", () =>
+  exercise("test", "en-US", "window-notify"));
+
+Deno.test("failed menu insertion removes only the new menu and permits a retry", () =>
+  exercise("test", "en-US", "window-append"));
 
 Deno.test("two visible startup actions cannot undo the same recovery choice", () =>
   exercise("test", "en-US", "two-windows"));
