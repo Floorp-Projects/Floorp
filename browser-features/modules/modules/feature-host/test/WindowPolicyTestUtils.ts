@@ -275,3 +275,52 @@ export async function exerciseSignedWindowPolicy<P extends string>(
     }
   }
 }
+
+export function findbarChildren() {
+  return ChromeUtils.getAllDOMProcesses().filter((proc) =>
+    proc.canSend &&
+    /^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/.test(proc.remoteType)
+  );
+}
+
+export async function liveFindbarChild(version: string) {
+  const children = findbarChildren();
+  assertEquals(children.length, 1, "exactly one Findbar child");
+  const [proc] = children;
+  const { osPid: pid, childID } = proc;
+  const row = (await ChromeUtils.requestProcInfo()).children?.find((child) =>
+    child.pid === pid
+  );
+  assert(
+    pid > 0 && pid !== Services.appinfo.processID && childID > 0 &&
+      row?.type === "webIsolated" && row.childID === childID &&
+      proc.remoteType === "webIsolated=" + row.origin &&
+      row.windows?.length === 0,
+    "dedicated policy process with no tab windows",
+  );
+  const actor = proc.getActor("NRWindowPolicyProcess");
+  assertEquals(
+    await actor.sendQuery("Health"),
+    version,
+    "child reports pinned policy version",
+  );
+  return { proc, pid, childID };
+}
+
+export async function waitForFindbarExit(
+  old: Awaited<ReturnType<typeof liveFindbarChild>>,
+) {
+  // Gecko releases the keepalive asynchronously. Require the actual process
+  // to disappear, not just removal of the placement in the parent.
+  const deadline = Date.now() + 8000;
+  while (
+    old.proc.canSend || (await ChromeUtils.requestProcInfo()).children?.some(
+      (child) => child.pid === old.pid || child.childID === old.childID,
+    )
+  ) {
+    if (Date.now() >= deadline) {
+      throw new Error("retired Findbar child did not exit");
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 25));
+  }
+}

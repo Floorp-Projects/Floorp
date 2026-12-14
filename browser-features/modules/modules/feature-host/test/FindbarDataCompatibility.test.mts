@@ -6,7 +6,12 @@ import {
   assertEquals,
   runTests,
 } from "../../../../chrome/test/utils/test_harness.ts";
-import { openTestWindow } from "./WindowPolicyTestUtils.ts";
+import {
+  findbarChildren,
+  liveFindbarChild,
+  openTestWindow,
+  waitForFindbarExit,
+} from "./WindowPolicyTestUtils.ts";
 import { openFindbarDataExperiment } from "./FindbarDataExperiment.ts";
 
 const { m0PayloadEvaluationsForTests } = ChromeUtils.importESModule(
@@ -360,7 +365,22 @@ async function testFindbarDataRevocation() {
 
 // UV-05 / UV-18. Retired calls must not occupy a single one of the
 // four slots available to the newly published owner.
-async function testRetiredDataPressure() {
+async function testRetiredDataPressure(isolated: boolean) {
+  const pref = "nora.dev.findbar_placement_process";
+  const previous = Services.prefs.prefHasUserValue(pref)
+    ? Services.prefs.getBoolPref(pref)
+    : undefined;
+  assertEquals(findbarChildren().length, 0, "no existing Findbar child");
+  try {
+    Services.prefs.setBoolPref(pref, isolated);
+    await exerciseRetiredDataPressure(isolated);
+  } finally {
+    if (previous === undefined) Services.prefs.clearUserPref(pref);
+    else Services.prefs.setBoolPref(pref, previous);
+  }
+}
+
+async function exerciseRetiredDataPressure(isolated: boolean) {
   const win = await openTestWindow(false);
   const values: unknown[] = [];
   const off = observeFindbarPlacement(win, (value) => values.push(value));
@@ -371,11 +391,43 @@ async function testRetiredDataPressure() {
       await inspect?.();
     });
     const { connect, diagnostics, dataPathForTests, changeCode } = trial;
+    if (!isolated) {
+      assertEquals(
+        findbarChildren().length,
+        0,
+        "in-process control has no dedicated child",
+      );
+    }
+    let owner = isolated ? await liveFindbarChild("v1") : undefined;
     const first = connect();
     const revision = await first.compareAndSet(null, 1, true);
     const { gBrowser } = win;
-    const selected = gBrowser.selectedTab;
-    const tabs = Array.from(gBrowser.tabs);
+    const original = gBrowser.selectedTab;
+    const selected = gBrowser.addTab("about:blank", {
+      triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+    });
+    gBrowser.selectedTab = selected;
+    assert(
+      original !== selected && gBrowser.selectedTab === selected,
+      "two distinct live tabs before update",
+    );
+    const tabs = [original, selected];
+    assert(
+      gBrowser.tabs.length === 2 &&
+        tabs.every((tab, i) => gBrowser.tabs[i] === tab && tab.linkedBrowser),
+      "both tabs connected in order",
+    );
+    const tabStates = tabs.map((tab) => ({
+      linkedBrowser: tab.linkedBrowser,
+      hidden: tab.hidden,
+      pinned: tab.pinned,
+    }));
+    const tabStateIntact = () =>
+      tabs.every((tab, i) =>
+        tab.linkedBrowser === tabStates[i].linkedBrowser &&
+        tab.hidden === tabStates[i].hidden && tab.pinned === tabStates[i].pinned
+      );
+    assertEquals(values.join(), ",top", "only v1 published before pressure");
     const dir = PathUtils.parent(dataPathForTests);
     if (!dir) throw new Error("missing test directory");
     const file = PathUtils.join(dir, "state.json");
@@ -383,6 +435,7 @@ async function testRetiredDataPressure() {
     const retired = [first];
     for (const op of ["update", "rollback"] as const) {
       const phases: string[] = [];
+      let stagedID: number | undefined;
       // Pause the real transaction after its journal writes, without
       // advancing the queue holding this very update.
       inspect = async () => {
@@ -392,6 +445,30 @@ async function testRetiredDataPressure() {
           phase !== "OLD_STOPPED" && phase !== "CANDIDATE_READY" &&
           phase !== "committed_pending_publish"
         ) return;
+        if (owner) {
+          if (phase === "OLD_STOPPED") {
+            await waitForFindbarExit(owner);
+            assertEquals(
+              findbarChildren().length,
+              0,
+              "no policy child before launch",
+            );
+          } else {
+            const child = await liveFindbarChild(op === "update" ? "v2" : "v1");
+            assert(
+              !owner.proc.canSend && child.childID !== owner.childID &&
+                child.pid !== owner.pid,
+              phase + " new, unpublished child separate from the retired child",
+            );
+            if (phase === "CANDIDATE_READY") stagedID = child.childID;
+            else {assertEquals(
+                child.childID,
+                stagedID,
+                "same candidate through commit",
+              );}
+          }
+          assertEquals(values.at(-1), null, phase + " no active placement");
+        }
         const journal = await IOUtils.readUTF8(file);
         const placements = values.slice();
         const stale = retired[retired.length - 1];
@@ -432,9 +509,8 @@ async function testRetiredDataPressure() {
         );
         assert(
           gBrowser.selectedTab === selected &&
-            tabs.length === gBrowser.tabs.length && tabs.every((tab, i) =>
-              gBrowser.tabs[i] === tab
-            ),
+            tabStateIntact() && tabs.length === gBrowser.tabs.length &&
+            tabs.every((tab, i) => gBrowser.tabs[i] === tab),
           phase + " tabs unchanged",
         );
         // The first stop record precedes the write reserving an attempt.
@@ -468,6 +544,23 @@ async function testRetiredDataPressure() {
         phases.join(),
         "OLD_STOPPED-0,OLD_STOPPED-1,CANDIDATE_READY-1,committed_pending_publish-1",
         op + " all unpublished boundaries",
+      );
+      if (owner) {
+        await waitForFindbarExit(owner);
+        const nextOwner = await liveFindbarChild(op === "update" ? "v2" : "v1");
+        assert(
+          nextOwner.childID !== owner.childID && nextOwner.pid !== owner.pid &&
+            nextOwner.childID === stagedID,
+          op + " publishes only the verified candidate",
+        );
+        owner = nextOwner;
+      }
+      assertEquals(
+        values.join(),
+        op === "update"
+          ? ",top,,browser-default"
+          : ",top,,browser-default,,top",
+        op + " publishes exactly one placement after retiring its predecessor",
       );
       const current = connect();
       const state = JSON.stringify(diagnostics());
@@ -522,11 +615,18 @@ async function testRetiredDataPressure() {
       );
       assert(
         gBrowser.selectedTab === selected &&
-          tabs.length === gBrowser.tabs.length && tabs.every((tab, i) =>
-            gBrowser.tabs[i] === tab
-          ),
+          tabStateIntact() && tabs.length === gBrowser.tabs.length &&
+          tabs.every((tab, i) => gBrowser.tabs[i] === tab),
         op + " no tab mutation",
       );
+      if (owner) {
+        const after = await liveFindbarChild(op === "update" ? "v2" : "v1");
+        assert(
+          after.proc === owner.proc && after.childID === owner.childID &&
+            after.pid === owner.pid,
+          op + " stale pressure preserves the published owner",
+        );
+      }
       retired.push(current);
     }
     const live = connect();
@@ -537,6 +637,20 @@ async function testRetiredDataPressure() {
         read.revision === next && read.value === false,
       "current writer still commits",
     );
+    if (owner) {
+      await trial.close();
+      assertEquals(
+        values.join(),
+        ",top,,browser-default,,top,",
+        "final registration withdrawn exactly once",
+      );
+      await waitForFindbarExit(owner);
+      assertEquals(
+        findbarChildren().length,
+        0,
+        "final child released after real active edit",
+      );
+    }
   } finally {
     off();
     try {
@@ -552,7 +666,12 @@ export async function runAllTests(): Promise<void> {
     {
       name:
         "Retired data clients cannot crowd out current work across update and rollback",
-      fn: testRetiredDataPressure,
+      fn: () => testRetiredDataPressure(false),
+    },
+    {
+      name:
+        "Unpublished Findbar processes and retired clients cannot change tabs, registration or current data",
+      fn: () => testRetiredDataPressure(true),
     },
     {
       name: "Findbar rollback checks current data and keeps new edits and tabs",
