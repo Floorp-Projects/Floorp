@@ -6,6 +6,8 @@
 // UV-09/13/22. Add --reenable-fallback to withdraw only v2's QA signer
 // after committing an enable and interrupt the resulting v1 reservation.
 // UV-13/15. Add --uncertain-disable to interrupt a signed disable after replacement.
+// UV-15/18. --create-collision races actual exclusive creates with synthetic
+// prefixes during v2 staging and PREPARED while the v1 child is still active.
 // UV-18. Add --stalled-close to close while a signed PREPARED disable is held.
 // Add --stalled-read or --rejected-read to delay signed recovery until after
 // its deadline, then finish the original journal read with bytes or an error.
@@ -100,7 +102,7 @@ async function findbarFixtures(separateSigners: boolean) {
 // Interruption hooks stay suspended until SIGKILL. The close test releases
 // its disable hook only after checking the child. Reopens receive no bytes.
 const exercise = String.raw`
-const { boot, boundary, readFault, createFault, nonce, launchId, profile, pid, buildID2, policy, v1, v2, bytes, original } = arguments[0];
+const { boot, boundary, readFault, createFault, createCollision, nonce, launchId, profile, pid, buildID2, policy, v1, v2, bytes, original } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const txId = boundary ? "uv08-signed-update" : "uv09-signed-update";
 const enableId = "uv09-signed-reenable";
@@ -519,6 +521,67 @@ function check(ok, label) {
     const entry = await host.stage(Uint8Array.from(bytes[item.version]));
     check(Object.keys(item).every(key => item[key] === entry[key]), "exact signed "+item.version+" metadata");
   };
+  async function collideWithCreate(staging) {
+    // Only these two fresh QA files can be touched. Win the exclusive create
+    // with a short prefix, then let Gecko try the full unmodified request.
+    // This is a real create failure, not a short write by the OS.
+    const cache = PathUtils.join(profile,"floorp-signed-package-cache-v1","tests",nonce,policy.featureId);
+    const target = staging ? PathUtils.join(cache,"candidate.tmp") : file+".tmp";
+    const label = staging ? "cache" : "PREPARED";
+    const saved = await IOUtils.readUTF8(file);
+    const startRevision = revision(), savedWrites = writes;
+    const tabs = Array.from(win.gBrowser.tabs), selected = win.gBrowser.selectedTab;
+    const matches = async (path,expected) => {
+      const actual = await IOUtils.read(path);
+      return actual.length === expected.length && actual.every((b,i) => b === expected[i]);
+    };
+    const candidate = PathUtils.join(cache,v2.packageSha256);
+    check(!await IOUtils.exists(target) && tabs.length > 0 &&
+      (staging ? !await IOUtils.exists(candidate) : await matches(candidate,bytes.v2)),
+      label+" starts with no temporary file and expected candidate state");
+    const io = Components.utils.getGlobalForObject(open).IOUtils;
+    const write = Object.getOwnPropertyDescriptor(io,"write");
+    let attempts = 0, prefix, fault, outcome;
+    Object.defineProperty(io,"write",{...write,value:async function(path,data,options) {
+      if (path !== target || ++attempts !== 1) return write.value.apply(io,arguments);
+      const pending = staging ? null : JSON.parse(new win.TextDecoder().decode(data)).lifecycle.pending;
+      check(options.mode === "create" && options.flush && data.length > 31 && (staging ?
+        data.length === bytes.v2.length && data.every((b,i)=>b===bytes.v2[i]) :
+        pending?.txId === txId && pending.phase === "PREPARED" && pending.targetDigest === v2.packageSha256),
+        label+" verified the exact write before injection");
+      prefix = data.slice(0,31);
+      await write.value.call(io,target,prefix,{mode:"create",flush:true});
+      try { return await write.value.apply(io,arguments); }
+      catch (error) { fault = error.name; throw error; }
+    }});
+    try {
+      outcome = staging ? await host.stage(Uint8Array.from(bytes.v2)).then(
+        () => "unexpected success", error => error.code
+      ) : (await host.update(txId,startRevision,v2.packageSha256)).status;
+    } finally {
+      Object.defineProperty(io,"write",write);
+    }
+    check(attempts === 1 && fault === "NoModificationAllowedError" && await matches(target,prefix),
+      label+" native create refused once, short prefix intact ("+fault+")");
+    check(outcome === (staging ? "provider-cache-io" : "storage_failed") &&
+      host.queryOutcome(txId) === "outcome_unknown_or_expired" &&
+      revision() === startRevision && savedWrites === writes && saved === await IOUtils.readUTF8(file),
+      label+" reports failure without a transaction, replacement or high-water advance ("+outcome+")");
+    const catalogEntries = host.metadata(), expected = staging ? [v1] : [v1,v2];
+    check(catalogEntries.length === expected.length && expected.every(item =>
+      catalogEntries.some(entry => entry.packageSha256 === item.packageSha256 &&
+        entry.sourceSha256 === item.sourceSha256 && entry.releaseSequence === item.releaseSequence &&
+        entry.version === item.version)),label+" preserves exactly "+expected.length+" signed package identities");
+    const active = await verifyProcess("v1"), state = host.diagnostics();
+    check(active.pid === children[0].pid && active.childID === children[0].childID &&
+      evaluations() === 1 && observed(null,"top") && !state.blocked && state.desiredEnabled &&
+      state.selectedPackageSha256 === v1.packageSha256 && state.selectedHealth === "verified" &&
+      await matches(PathUtils.join(cache,v1.packageSha256),bytes.v1) &&
+      (staging ? !await IOUtils.exists(candidate) : await matches(candidate,bytes.v2)),
+      label+" preserves the verified v1 child, placement and cached packages");
+    check(tabs.length === win.gBrowser.tabs.length && tabs.every((tab,i) => win.gBrowser.tabs[i] === tab) &&
+      win.gBrowser.selectedTab === selected && !selected.hidden,label+" preserves tabs, order and selection");
+  }
   if (creating) {
     await stage(v1);
     check((await host.install("install",revision(),v1.packageSha256)).status === "succeeded" &&
@@ -527,7 +590,9 @@ function check(ok, label) {
       host.diagnostics().selectedPackageSha256 === v1.packageSha256 &&
       host.diagnostics().selectedHealth === "verified" && observed(null,"top"), "verified v1 active");
     await verifyProcess("v1");
+    if (createCollision) await collideWithCreate(true);
     await stage(v2);
+    if (createCollision) await collideWithCreate(false);
     check(evaluations() === 1 && observed(null,"top"), "staging did not activate v2");
     expectedRevision = revision();
     const updating = host.update(txId,expectedRevision,v2.packageSha256);
@@ -766,6 +831,7 @@ if (import.meta.main) {
   const updatePhases = Deno.args.includes("--update-phases");
   const reenableFallback = Deno.args.includes("--reenable-fallback");
   const uncertainDisable = Deno.args.includes("--uncertain-disable");
+  const createCollision = Deno.args.includes("--create-collision");
   const stalledClose = Deno.args.includes("--stalled-close");
   const stalledDisable = Deno.args.includes("--stalled-disable");
   const queuedDisable = Deno.args.includes("--queued-disable");
@@ -794,6 +860,7 @@ if (import.meta.main) {
       updatePhases,
       reenableFallback,
       uncertainDisable,
+      createCollision,
       stalledClose,
       stalledDisable,
       queuedDisable,
@@ -842,7 +909,7 @@ if (import.meta.main) {
           ? ["commit", "stalled-temp", "publish", "disabled"]
           : ["commit", writeFaults[0], "quarantine", "blocked"],
       ]
-      : readFaults.length || createFaults.length
+      : readFaults.length || createFaults.length || createCollision
       ? [["commit", "publish", "disabled"]]
       : reenableFallback
       ? [["reenable", "reserve", "resume", "resumed"]]
@@ -900,6 +967,7 @@ if (import.meta.main) {
         const scenario: Record<string, unknown> = {
           boot,
           trialInputs,
+          createCollision,
           boundary,
           launchId,
           pid,
@@ -926,6 +994,7 @@ if (import.meta.main) {
                 boot,
                 readFault: readFaults[0] ?? null,
                 createFault: createFaults[0] ?? null,
+                createCollision,
                 boundary,
                 nonce,
                 launchId,
@@ -981,6 +1050,18 @@ if (import.meta.main) {
             );
             assertEquals(await Deno.realPath(cached), cached);
             assertEquals(await Deno.readFile(cached), bytes);
+          }
+          if (createCollision) {
+            const cache = join(
+              profile,
+              "floorp-signed-package-cache-v1",
+              "tests",
+              nonce,
+              featureId,
+            );
+            for (const temp of [file + ".tmp", join(cache, "candidate.tmp")]) {
+              await assertRejects(() => Deno.lstat(temp), Deno.errors.NotFound);
+            }
           }
           const state = value.snapshot;
           const digest = v2.metadata.packageSha256;
