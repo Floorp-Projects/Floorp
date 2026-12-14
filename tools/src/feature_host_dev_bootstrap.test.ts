@@ -18,6 +18,8 @@ async function boot(
     testChild?: boolean;
     testOwner?: boolean;
     bundle?: boolean;
+    closeOnLoad?: boolean;
+    replaceOnLoad?: boolean;
   } = {},
 ) {
   const entry = new URL(
@@ -55,8 +57,13 @@ async function boot(
   const events: string[] = [];
   const markers = new Map<string, string>();
   const doc = { readyState: "complete" };
+  const marks: string[] = [];
   const env = {
-    globalThis: { closed: false, document: doc },
+    globalThis: {
+      closed: false,
+      document: doc,
+      performance: { mark: (name: string) => marks.push(name) },
+    },
     document: doc,
     ChromeUtils: {
       importESModule(uri: string) {
@@ -86,6 +93,8 @@ async function boot(
       default() {
         events.push("packaged");
         initialize();
+        if (options.closeOnLoad) env.globalThis.closed = true;
+        if (options.replaceOnLoad) env.globalThis.document = { ...doc };
       },
     },
   };
@@ -97,8 +106,30 @@ async function boot(
     "resource://noraneko/modules/BrowserGlue.sys.mjs",
     bundled ? "packaged" : "loader",
   ]);
-  return { markers, error };
+  return { markers, error, marks };
 }
+
+Deno.test("each live bundled window reports its own completion even if the owner's prefs exist", async () => {
+  for (const owner of [true, false]) {
+    const options = { bundle: true, testOwner: owner, testChild: !owner };
+    for (const abandon of [{ closeOnLoad: true }, { replaceOnLoad: true }]) {
+      const result = await boot(() => {}, { ...options, ...abandon });
+      assertEquals(result.marks, []);
+      assertEquals(
+        result.markers.get("nora.startup.loader"),
+        owner ? "" : undefined,
+      );
+    }
+    const failed = await boot(() => {
+      throw new Error("failed");
+    }, options);
+    assertEquals(failed.marks, []);
+    const result = await boot(() => {}, options);
+    assertEquals(result.marks, ["floorp-test-bundled-chrome-ready"]);
+  }
+  const dev = await boot(() => {});
+  assertEquals(dev.marks, []);
+});
 
 Deno.test("the explicit test bundle uses packaged chrome in every window without the HTTP loader", async () => {
   const result = await boot(() => {}, { bundle: true, testOwner: true });

@@ -91,8 +91,11 @@ if (bundledTrial) {
     const loader = await import("chrome://noraneko/content/core.js");
     if (current()) {
       await loader.default();
-      if (isTestOwner && current()) {
-        setStartupMarker("nora.startup.loader", "bundled");
+      if (current()) {
+        // Only the owner writes shared prefs. Each test window also needs
+        // a fresh, document-local signal, including Private windows.
+        globalThis.performance.mark("floorp-test-bundled-chrome-ready");
+        if (isTestOwner) setStartupMarker("nora.startup.loader", "bundled");
       }
     }
   } catch (error) {

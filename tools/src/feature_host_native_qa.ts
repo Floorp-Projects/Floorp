@@ -39,6 +39,8 @@ const until = async (predicate, label) => {
   const { PrivateBrowsingUtils } = ChromeUtils.importESModule("resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
   const windows = () => Array.from(Services.wm.getEnumerator("navigator:browser"));
   const ready = w => !w.closed && w.gBrowserInit?.delayedStartupFinished && w.gBrowser;
+  const bundledReady = w => ready(w) &&
+    w.performance.getEntriesByName("floorp-test-bundled-chrome-ready", "mark").length === 1;
   check(Services.appinfo.processID === pid &&
     Services.dirsvc.get("ProfD", Components.interfaces.nsIFile).path === profile, "owned profile and PID");
   await until(() => {
@@ -56,10 +58,21 @@ const until = async (predicate, label) => {
     "current packaged Core was preloaded");
   const first = windows()[0];
   await until(() => ready(first) && first.SessionStore, "first window");
+  if (bundled) {
+    await until(() => bundledReady(first), "bundled chrome in this document");
+    check(bundledReady(first), "fresh window-local completion");
+  }
   const ss = first.SessionStore;
   await ss.promiseInitialized;
   await ss.promiseAllWindowsRestored;
 `;
+
+export function nativeQAArguments(input: readonly string[]) {
+  const args = input.filter((arg) => arg !== "--bundled-test");
+  const count = input.length - args.length;
+  if (count > 1) throw new Error("Repeated --bundled-test");
+  return { args, assembly: count === 1 ? "bundled-test" as const : undefined };
+}
 
 export async function runNativeQA(
   name: string,

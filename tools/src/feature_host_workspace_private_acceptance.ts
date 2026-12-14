@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// Linux dev build, synthetic session. The normal loader is the positive control.
+// Linux dev or bundled test build. The ordinary window is the positive control.
 // --live-update runs a separate UV-24 pair with a dedicated Findbar child.
-import { runNativeQA } from "./feature_host_native_qa.ts";
+import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 
 export const workspacePrivateScript = String.raw`
   const { TabStateFlusher } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
@@ -164,12 +164,14 @@ export const workspacePrivateScript = String.raw`
       if (value === "") started = true;
       if (started && value === "loaded") completed = true;
     };
-    prefs.addObserver(key, changed);
+    if (!bundled) prefs.addObserver(key, changed);
     let w;
     try {
       w = first.OpenBrowserWindow({private:true});
-      await until(() => completed && ready(w), "Private window completed its dev loader and delayed startup");
-    } finally { prefs.removeObserver(key, changed); }
+      await until(() => bundled ? bundledReady(w) : completed && ready(w),
+        "Private window completed its loader and delayed startup");
+      if (bundled) check(bundledReady(w), "fresh Private window-local completion");
+    } finally { if (!bundled) prefs.removeObserver(key, changed); }
     check(!prefs.getStringPref("nora.startup.error",""), "Private loader completed without error");
     checkPrivate(w, "opened");
     const marker = keyFor(index);
@@ -411,9 +413,11 @@ export function workspacePrivatePlan(nonce: string, args: readonly string[]) {
 }
 
 if (import.meta.main) {
+  const { args, assembly } = nativeQAArguments(Deno.args);
   await runNativeQA(
     "workspace-private",
     workspacePrivateScript,
-    (nonce) => workspacePrivatePlan(nonce, Deno.args),
+    (nonce) => workspacePrivatePlan(nonce, args),
+    assembly,
   );
 }

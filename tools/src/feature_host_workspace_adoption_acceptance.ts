@@ -8,7 +8,7 @@
 // stale-command test, after verifying the entire four-boot handoff.
 // --closed-receiver also runs the handoff with the destination closed
 // across the switch to Core-only startup. No driver writes session files.
-import { runNativeQA } from "./feature_host_native_qa.ts";
+import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 
 const exercise = `
   const { TabStateFlusher } = ChromeUtils.importESModule(
@@ -273,6 +273,10 @@ const exercise = `
 `;
 
 if (import.meta.main) {
+  const { args, assembly } = nativeQAArguments(Deno.args);
+  if (args.length && (args.length !== 1 || args[0] !== "--closed-receiver")) {
+    throw new Error("Expected no arguments or --closed-receiver");
+  }
   await runNativeQA("feature-workspace-adoption", exercise, (nonce) => {
     const prefs = {
       "noraneko.features.enabled": JSON.stringify({
@@ -306,7 +310,7 @@ if (import.meta.main) {
       { boot: "core", prefs, restartPrevious: true },
       { boot: "resume", prefs, restartPrevious: true },
     ];
-    return Deno.args.includes("--closed-receiver")
+    return args.includes("--closed-receiver")
       ? [
         ...cases,
         ...cases.map((test) => ({
@@ -316,5 +320,5 @@ if (import.meta.main) {
         })),
       ]
       : cases;
-  }, Deno.args.includes("--bundled-test") ? "bundled-test" : undefined);
+  }, assembly);
 }

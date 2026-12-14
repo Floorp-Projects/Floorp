@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assert, assertEquals, assertThrows } from "@std/assert";
+import { nativeQAArguments } from "./feature_host_native_qa.ts";
 import {
   workspacePrivatePlan,
   workspacePrivateScript,
@@ -8,6 +9,33 @@ import {
 
 const feature = "nora.dev.findbar_placement_feature";
 const process = "nora.dev.findbar_placement_process";
+
+Deno.test("bundled and HTTP variants require exactly the same Private scenarios", () => {
+  for (const flags of [[], ["--live-update"]]) {
+    const dev = nativeQAArguments(flags);
+    assertEquals(dev, { args: flags, assembly: undefined });
+    for (
+      const source of [["--bundled-test", ...flags], [
+        ...flags,
+        "--bundled-test",
+      ]]
+    ) {
+      const selected = nativeQAArguments(source);
+      assertEquals(selected.assembly, "bundled-test");
+      assertEquals(
+        workspacePrivatePlan("same", selected.args),
+        workspacePrivatePlan("same", flags),
+      );
+    }
+  }
+  assertThrows(() => nativeQAArguments(["--bundled-test", "--bundled-test"]));
+  assertThrows(() =>
+    workspacePrivatePlan(
+      "same",
+      nativeQAArguments(["--bundled-test", "--update"]).args,
+    )
+  );
+});
 
 Deno.test("ordinary Private coverage keeps all eight boots without a Findbar opt-in", () => {
   const stages = workspacePrivatePlan("test", []);
