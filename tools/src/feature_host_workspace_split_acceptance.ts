@@ -1,12 +1,66 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// FH-R02/R03/R08. Linux dev assembly, synthetic windows and legacy features.
+// FH-R02/R03/R08. Linux dev or bundled test assembly, synthetic windows and legacy features.
 // deno task dev-tool rebuild && deno run -A tools/src/feature_host_workspace_split_acceptance.ts
 // Split View owns native panes. Only Workspaces claims the ordinary-tab lease.
 // This complements the competing admissions in feature_host_tab_identity_acceptance.ts.
 import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
+import { SourceMap } from "node:module";
+import { join } from "@std/path";
+import { PROJECT_ROOT } from "./defines.ts";
+
+// Vite's local build assigns chunk names at build time. Match the exact
+// generated source line, not every reader in the same chunk or window.
+export async function bundledStartupReads(dir: string) {
+  const targets = {
+    workspaces: "/common/workspaces/utils/workspace-startup.ts",
+    split: "/common/split-view/patches/session-restore.ts",
+  };
+  const reads: Record<string, string> = {};
+  for await (const file of Deno.readDir(dir)) {
+    if (!file.isFile || !file.name.endsWith(".js")) continue;
+    const path = join(dir, file.name);
+    const text = await Deno.readTextFile(path);
+    if (!text.includes("delayedStartupPromise")) continue;
+    const data = JSON.parse(await Deno.readTextFile(path + ".map"));
+    if (data.file !== file.name) throw new Error("Wrong chunk map");
+    const map = new SourceMap(data);
+    for (const [index, line] of text.split("\n").entries()) {
+      const column = line.indexOf("delayedStartupPromise");
+      if (column < 0) continue;
+      const point = map.findEntry(index, column);
+      if (!("originalSource" in point)) continue;
+      for (const [key, suffix] of Object.entries(targets)) {
+        if (!point.originalSource.endsWith(suffix)) continue;
+        // A truthiness check or a Promise.all argument is not a property read.
+        const source =
+          data.sourcesContent[data.sources.indexOf(point.originalSource)];
+        const original = source.split("\n")[point.originalLine];
+        if (
+          !/\.delayedStartupPromise\b|\{\s*delayedStartupPromise\s*\}/.test(
+            original,
+          )
+        ) continue;
+        if (reads[key]) throw new Error("Ambiguous startup read for " + key);
+        reads[key] = "chrome://noraneko/content/assets/js/" + file.name + ":" +
+          (index + 1) + ":";
+      }
+    }
+  }
+  if (!reads.workspaces || !reads.split) {
+    throw new Error("Missing startup read");
+  }
+  return reads;
+}
+
+// A cached chrome script may be attributed to its srcScript loader. Keep
+// the immediate caller's generated line, never the loader's or an ancestor's.
+export function bundledCaller(filename: string, line: number) {
+  return filename.replace(/ line [0-9]+ > srcScript$/, "") + ":" + line + ":";
+}
 
 const exercise = `
+  const callerKey = ${bundledCaller.toString()};
   const { TabStateFlusher } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
   const attr = "floorpWorkspaceId";
   const groupKey = "floorp.splitViewGroupId";
@@ -41,9 +95,10 @@ const exercise = `
   const children = [];
   async function prepare(order) {
     const workspaces = Promise.withResolvers(), split = Promise.withResolvers();
-    let native, child;
+    const url = i => "about:robots#mixed-" + nonce + "-" + order + "-" + i;
+    let native, child, reads = 0, assigned = 0;
     const waiting = new Set();
-    // Only intercept the two dev modules' reads, before window scripts run.
+    // Only intercept the two target modules' reads, before window scripts run.
     // Gecko and all other callers keep their original sticky readiness signal.
     function intercept(doc) {
       if (child || doc.documentURI !== "chrome://browser/content/browser.xhtml") return;
@@ -52,26 +107,41 @@ const exercise = `
       Object.defineProperty(child, "delayedStartupPromise", {
         configurable:true,
         get() {
-          const stack = String(new Error().stack);
-          if (stack.includes("/workspaces/utils/workspace-startup.ts")) {
+          reads++;
+          const frame = bundled && Components.stack.caller;
+          const key = frame ? callerKey(frame.filename || "", frame.lineNumber) : "";
+          const stack = bundled ? "" : String(new Error().stack);
+          if (bundled ? key === params.reads.workspaces : stack.includes("/workspaces/utils/workspace-startup.ts")) {
             waiting.add("workspaces");
             return workspaces.promise;
           }
-          if (stack.includes("/split-view/patches/session-restore.ts")) {
+          if (bundled ? key === params.reads.split : stack.includes("/split-view/patches/session-restore.ts")) {
             waiting.add("split");
             return split.promise;
           }
           return native;
         },
-        set(value) { native = value; }
+        set(value) { assigned++; native = value; }
       });
     }
     Services.obs.addObserver(intercept, "document-element-inserted");
     let w;
     try {
-      w = first.OpenBrowserWindow();
+      // A new window can still navigate to its home page after delayed
+      // startup. Give Gecko the first URL directly so it cannot overtake
+      // our first tab's navigation while the two feature reads are held.
+      const args = Cc["@mozilla.org/supports-string;1"].createInstance(Ci.nsISupportsString);
+      args.data = url(0);
+      w = first.OpenBrowserWindow({args});
       children.push({w, workspaces, split});
-      await until(() => child === w && ready(w) && waiting.size === 2, order + " both module reads intercepted");
+      try {
+        await until(() => child === w && ready(w) && waiting.size === 2, order + " both module reads intercepted");
+      } catch {
+        const installed = !!Object.getOwnPropertyDescriptor(w, "delayedStartupPromise")?.get;
+        throw new Error(order + " intercept failed, target=" + (child === w) + " ready=" + !!ready(w) +
+          " installed=" + installed + " reads=" + reads + " writes=" + assigned +
+          " held=" + [...waiting].join(",") + " workspaces=" + !!w.workspacesFuncs + " split=" + splitLoaded(w));
+      }
       check(!PrivateBrowsingUtils.isWindowPrivate(w) && !w.workspacesFuncs && splitLoaded(w),
         order + " normal window with both operations pending");
     } finally {
@@ -86,14 +156,13 @@ const exercise = `
     const gb = w.gBrowser;
     check(gb.tabs.length === 1, order + " clean startup");
     const principal = Services.scriptSecurityManager.getSystemPrincipal();
-    const url = i => "about:robots#mixed-" + nonce + "-" + order + "-" + i;
     const group = nonce + "-" + order;
     const conflict = group+"-conflict";
     const member = i => i === 3 || i === 5 ? b : a;
     const tabs = [gb.selectedTab];
     for (let i=1; i<(mixed ? 6 : 4); ++i) tabs.push(gb.addTab("about:blank",{triggeringPrincipal:principal,inBackground:true}));
     for (const [i,t] of tabs.entries()) {
-      t.linkedBrowser.loadURI(Services.io.newURI(url(i)), {triggeringPrincipal:principal});
+      if (i) t.linkedBrowser.loadURI(Services.io.newURI(url(i)), {triggeringPrincipal:principal});
       t.setAttribute(attr, member(i));
       if (i === 1 || i === 2) {
         ss.setCustomTabValue(t, groupKey, group);
@@ -107,10 +176,22 @@ const exercise = `
       const state = JSON.parse(ss.getTabState(t));
       return state.entries[(state.index || state.entries.length)-1]?.url === url(i);
     };
-    await until(async () => {
-      await TabStateFlusher.flushWindow(w);
-      return tabs.every(recorded);
-    }, order + " real tabs recorded");
+    try {
+      await until(async () => {
+        await TabStateFlusher.flushWindow(w);
+        return tabs.every(recorded);
+      }, order + " real tabs recorded");
+    } catch {
+      const states = tabs.map((t,i) => {
+        if (!gb.tabs.includes(t)) return "gone";
+        if (recorded(t,i)) return "recorded";
+        const current = t.linkedBrowser.currentURI?.spec;
+        return current===url(i) ? "not saved" :
+          current==="about:blank" ? "blank" :
+          current===w.BROWSER_NEW_TAB_URL ? "new tab" : "other";
+      });
+      throw new Error(order+" session records: "+states.join(","));
+    }
     // Both feature restore operations are still held here. Core must be
     // able to identify the panes before either feature is allowed to run.
     await remember(tabs,order);
@@ -223,12 +304,17 @@ const exercise = `
 if (import.meta.main) {
   const { args, assembly } = nativeQAArguments(Deno.args);
   if (args.length) throw new Error("Expected no arguments or --bundled-test");
+  const reads = assembly
+    ? await bundledStartupReads(
+      join(PROJECT_ROOT, "bridge/loader-features/_dist/assets/js"),
+    )
+    : undefined;
   await runNativeQA("feature-workspace-split", exercise, (nonce) => {
     const order = [nonce, crypto.randomUUID()];
     return [false, true].flatMap((identity) =>
       ["both-orders", "mixed-membership"].map((boot) => ({
         boot: identity ? boot + "-identity" : boot,
-        params: { identity, mixed: boot === "mixed-membership" },
+        params: { identity, mixed: boot === "mixed-membership", reads },
         prefs: {
           ...(identity ? { "nora.dev.tab_session_identity": true } : {}),
           "noraneko.features.enabled": JSON.stringify({
