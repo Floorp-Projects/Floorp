@@ -2,6 +2,7 @@
 export interface ViteBuildConfig {
   base?: string;
   configFile?: string;
+  mode?: "test";
   build: { watch: null };
 }
 export type ViteBuildArgs = { kind: "help" } | {

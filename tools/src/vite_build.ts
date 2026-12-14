@@ -12,15 +12,19 @@ export function parseViteBuildArgs(args: readonly string[]): ViteBuildArgs {
   for (let i = 0; i < args.length; i += 2) {
     const flag = args[i], value = args[i + 1];
     if (
-      (flag !== "--base" && flag !== "--config") || seen.has(flag) ||
+      (flag !== "--base" && flag !== "--config" && flag !== "--mode") ||
+      seen.has(flag) ||
       typeof value !== "string" || value.length === 0 || value.startsWith("--")
     ) {
       throw new Error(
-        "Expected unique --base/--config values; watch and other Vite commands are not supported",
+        "Expected unique --base, --config or --mode test arguments. Watch is not supported.",
       );
     }
     seen.add(flag);
-    if (flag === "--base") config.base = value;
+    if (flag === "--mode") {
+      if (value !== "test") throw new Error("Only --mode test is supported.");
+      config.mode = value;
+    } else if (flag === "--base") config.base = value;
     else config.configFile = value;
   }
   return { kind: "build", config };
@@ -34,7 +38,7 @@ export async function runViteBuildCommand(
     const parsed = parseViteBuildArgs(args);
     if (parsed.kind === "help") {
       dependencies.info(
-        "Build Vite once: [--base <base>] [--config <file>]. Watch is not supported.",
+        "Build Vite once: [--base <base>] [--config <file>] [--mode test]. Watch is not supported.",
       );
       return 0;
     }

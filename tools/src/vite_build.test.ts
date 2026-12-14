@@ -28,8 +28,33 @@ Deno.test("Vite build preserves base and config options", () => {
 Deno.test("Vite build help is explicit", () => {
   assertEquals(parseViteBuildArgs(["--help"]), { kind: "help" });
 });
+Deno.test("the local trial compiles its chrome in test mode with watch disabled", async () => {
+  const configs: unknown[] = [];
+  const errors: unknown[] = [];
+  const status = await runViteBuildCommand(
+    ["--mode", "test", "--base", "chrome://noraneko/content"],
+    {
+      loadBuild: () =>
+        Promise.resolve((config) => Promise.resolve(configs.push(config))),
+      info: () => {},
+      error: (e) => errors.push(e),
+    },
+  );
+  assertEquals(status, 0);
+  assertEquals(errors, []);
+  assertEquals(configs, [{
+    mode: "test",
+    base: "chrome://noraneko/content",
+    build: { watch: null },
+  }]);
+});
 for (
   const args of [
+    ["--mode"],
+    ["--mode", "test", "--mode", "test"],
+    ["--mode", "production"],
+    ["--mode", "test-packaged"],
+    ["--mode", "test", "--watch"],
     ["--watch"],
     ["--base"],
     ["--config", ""],
