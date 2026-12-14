@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: MPL-2.0
+
+// Linux dev assembly. Only the browser's own startup may install the trial.
+// Never import the identity module, request a scan or supply the copy to Core.
+import { runNativeQA } from "./feature_host_native_qa.ts";
+
+const exercise = `
+  const { TabStateFlusher } = ChromeUtils.importESModule(
+    "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
+  const setting = "nora.dev.tab_session_identity";
+  const key = "floorp-core-tab-id";
+  const qa = "floorp-qa-core-tab-id";
+  const version = /^v1:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  const page = "about:robots#trial-" + nonce;
+  const principal = Services.scriptSecurityManager.getSystemPrincipal();
+  const tabs = w => Array.from(w.gBrowser.tabs);
+  const raw = tab => ss.getCustomTabValue(tab,key);
+  const absent = (tab,name = key) =>
+    !Object.hasOwn(ss.getInternalObjectState(tab) ?? {},name) &&
+    ss.getCustomTabValue(tab,name) === "";
+  const valid = tab => version.test(raw(tab));
+  const label = tab => ss.getCustomTabValue(tab,nonce);
+  const rank = win => ss.getCustomWindowValue(win,nonce);
+  const recorded = tab => {
+    const state = JSON.parse(ss.getTabState(tab));
+    return state.entries[(state.index || state.entries.length)-1]?.url;
+  };
+  const add = (win,name) => {
+    const tab = win.gBrowser.addTab(page,{triggeringPrincipal:principal,inBackground:true});
+    ss.setCustomTabValue(tab,nonce,name);
+    return tab;
+  };
+  const seedWindow = (win,name) => {
+    ss.setCustomWindowValue(win,nonce,name);
+    const tab = win.gBrowser.selectedTab;
+    ss.setCustomTabValue(tab,nonce,name+"0");
+    tab.linkedBrowser.loadURI(Services.io.newURI(page),{triggeringPrincipal:principal});
+  };
+  const flushed = async (win,items) => {
+    await until(async () => {
+      await TabStateFlusher.flushWindow(win);
+      return items.every(t=>recorded(t)===page);
+    }, "native session histories");
+  };
+  const enabled = JSON.parse(prefs.getStringPref("noraneko.features.enabled"));
+  check(enabled.common.length===0 && enabled.static.length===0 &&
+    !first.workspacesFuncs, "no legacy features selected");
+  const expected = boot==="active" || boot==="restored";
+  check(prefs.prefHasUserValue(setting)===(boot!=="unset") &&
+    prefs.getBoolPref(setting,false)===expected, "trial permission at startup: "+boot);
+  const permit = value => {
+    prefs.setBoolPref(setting,value);
+    prefs.savePrefFile(null);
+    check(prefs.prefHasUserValue(setting) && prefs.getBoolPref(setting)===value,
+      value ? "explicit user opt-in" : "explicit user revocation");
+  };
+
+  if (boot==="unset") {
+    seedWindow(first,"a");
+    await flushed(first,tabs(first));
+    check(tabs(first).length===1 && absent(first.gBrowser.selectedTab),
+      "no startup assignment without opt-in");
+    permit(true);
+    add(first,"a1");
+    await flushed(first,tabs(first));
+    check(tabs(first).length===2 && tabs(first).every(t=>absent(t) && absent(t,qa)),
+      "late opt-in waits for the next startup even on new tabs");
+    return {checks,runtime:Services.appinfo.version};
+  }
+
+  const count = boot==="active" ? 1 : 2;
+  await until(()=>windows().length===count && windows().every(w=>ready(w) && rank(w)),
+    "expected session windows restored");
+  const a = windows().find(w=>rank(w)==="a");
+  check(a && !PrivateBrowsingUtils.isWindowPrivate(a), "original ordinary window");
+  let b = windows().find(w=>rank(w)==="b");
+  const all = () => [...tabs(a),...tabs(b)];
+  const identities = items => items.every(valid) && new Set(items.map(raw)).size===items.length;
+  const snapshot = () => JSON.stringify([a,b].map(w=>({
+    selected:label(w.gBrowser.selectedTab),
+    tabs:tabs(w).map(t=>[label(t),raw(t),recorded(t)])
+  })));
+  // A synthetic witness in the normal window, independent of the tab keys.
+  // Never emit tab identifiers or histories to the QA trace.
+  const save = () => ss.setCustomWindowValue(a,nonce+"-expected",snapshot());
+
+  // A duplicate can inherit extData even when assignment is disabled. Observe
+  // native restoration itself so later deletion cannot mask that exposure.
+  const excludedCopy = async (win,source,kind) => {
+    const original = raw(source);
+    const annotation = label(source);
+    const noHistory = kind==="no-history";
+    check(version.test(original) && annotation==="source" &&
+      PrivateBrowsingUtils.isWindowPrivate(win)===(kind==="private"),
+      kind+" duplicate has an identified ordinary source and the intended destination");
+    const container = win.gBrowser.tabContainer;
+    const mark = e => e.target.setAttribute("floorp-disablehistory","true");
+    let copy;
+    let during, after;
+    const intact = () => absent(copy) && absent(copy,qa) && label(copy)===annotation &&
+      raw(source)===original && label(source)===annotation &&
+      (!noHistory || copy.getAttribute("floorp-disablehistory")==="true");
+    const restoring = () => {
+      during = intact();
+      Services.tm.dispatchToMainThread(()=>{ after = intact(); });
+    };
+    try {
+      if (noHistory) container.addEventListener("TabOpen",mark,{once:true});
+      copy = ss.duplicateTab(win,source,0,true,{inBackground:true});
+      check(copy && copy!==source && copy.ownerDocument===win.document &&
+        (!noHistory || copy.getAttribute("floorp-disablehistory")==="true"),
+        kind+" duplicate opened in the intended scope");
+      // SessionStore returns the new tab before the asynchronous source flush.
+      copy.addEventListener("SSTabRestoring",restoring,{once:true});
+      await until(()=>after!==undefined,kind+" native duplicate restoration");
+      check(during,kind+" duplicate excludes only the Core ID at SSTabRestoring");
+      check(after && intact(),kind+" duplicate still has its annotation but no ID after restore");
+    } finally {
+      container.removeEventListener("TabOpen",mark);
+      if (copy && copy!==source && tabs(win).includes(copy)) {
+        copy.removeEventListener("SSTabRestoring",restoring);
+        win.gBrowser.removeTab(copy,{animate:false,skipSessionStore:true});
+        await until(()=>!copy.isConnected,kind+" duplicate closed");
+      }
+    }
+    check(source.isConnected && raw(source)===original && label(source)===annotation,
+      kind+" duplicate cleanup preserves the source ID and annotation");
+  };
+
+  if (boot==="active") {
+    check(tabs(a).map(label).join()==="a0,a1" && label(a.gBrowser.selectedTab)==="a0" &&
+      tabs(a).every(t=>recorded(t)===page), "late opt-in retained order, selection and history");
+    await until(()=>tabs(a).every(valid),"Core automatically identified both restored tabs");
+    check(identities(tabs(a)),"two identical URLs get distinct versioned UUIDs");
+    const original = tabs(a).map(raw);
+    b = a.OpenBrowserWindow();
+    await until(()=>ready(b) && b.SessionStore,"second ordinary window");
+    seedWindow(b,"b");
+    const source = add(a,"source");
+    await flushed(a,[source]);
+    await flushed(b,tabs(b));
+    await until(()=>all().every(valid),"new tab and new ordinary window identified");
+    check(!PrivateBrowsingUtils.isWindowPrivate(b) && all().length===4 && identities(all()) &&
+      all().every(t=>absent(t,qa)), "new tabs are distinct from the QA experiment");
+    const sourceID = raw(source);
+    const secondID = raw(b.gBrowser.selectedTab);
+    const pb = a.OpenBrowserWindow({private:true});
+    await until(()=>ready(pb) && pb.SessionStore,"private window ready");
+    check(PrivateBrowsingUtils.isWindowPrivate(pb),"private control is genuinely private");
+    const privateExtra = pb.gBrowser.addTab(page,{triggeringPrincipal:principal,inBackground:true});
+    await until(()=>privateExtra.linkedBrowser?.currentURI?.spec===page &&
+      !privateExtra.hasAttribute("busy"),"private tab fully loaded");
+    // Mirror the timing of the Floorp Private Container TabOpen listener.
+    let marked;
+    let alreadyAssigned;
+    const mark = e => {
+      marked = e.target;
+      alreadyAssigned = !absent(marked);
+      marked.setAttribute("floorp-disablehistory","true");
+    };
+    a.gBrowser.tabContainer.addEventListener("TabOpen",mark,{once:true});
+    const excluded = a.gBrowser.addTab(page,{triggeringPrincipal:principal,inBackground:true});
+    check(marked===excluded && !alreadyAssigned,"no ID before the tab's no-history marker");
+    const control = add(b,"b1");
+    await flushed(b,[control]);
+    await until(()=>valid(control),"ordinary positive control during private browsing");
+    check(tabs(pb).length===2 && tabs(pb).every(t=>absent(t) && absent(t,qa)) &&
+      absent(excluded) && absent(excluded,qa), "private and no-history tabs stay outside the ID store");
+    await excludedCopy(b,source,"no-history");
+    await excludedCopy(pb,source,"private");
+    a.gBrowser.removeTab(excluded,{animate:false,skipSessionStore:true});
+    pb.close();
+    await until(()=>pb.closed && windows().length===2 && !excluded.isConnected,
+      "excluded fixtures closed");
+
+    const before = ss.getClosedTabCountForWindow(a);
+    const copy = ss.duplicateTab(b,source,0,true,{inBackground:true});
+    a.gBrowser.removeTab(source,{animate:false});
+    await until(()=>ss.getClosedTabCountForWindow(a)>before && label(copy)==="source" &&
+      valid(copy) && raw(copy)!==sourceID,"native duplicate rekeyed after immediate source close");
+    const copyID = raw(copy);
+    check(recorded(copy)===page && !source.isConnected,"copy retains native history");
+    ss.setCustomTabValue(copy,nonce,"copy");
+    const undo = ss.undoCloseTab(a,0,a);
+    await until(()=>label(undo)==="source" && raw(undo)===sourceID,"undo restores original identity");
+    await flushed(a,tabs(a));
+    await flushed(b,tabs(b));
+    check(raw(copy)===copyID && raw(undo)!==copyID && all().length===6 && identities(all()),
+      "undo and live duplicate remain separate");
+    check(raw(tabs(a)[0])===original[0] && raw(tabs(a)[1])===original[1] &&
+      raw(b.gBrowser.selectedTab)===secondID && all().every(t=>absent(t,qa)),
+      "other tabs and the peer window keep their identities");
+    save();
+  } else {
+    check(b && !PrivateBrowsingUtils.isWindowPrivate(b) &&
+      all().length===(boot==="restored" ? 6 : 7) &&
+      snapshot()===ss.getCustomWindowValue(a,nonce+"-expected"),
+      "restart preserves exact IDs, histories, order, selection and window membership");
+    if (boot==="restored") {
+      check(identities(all()),"all six identities survive the enabled restart");
+      const positive = add(b,"before-revoke");
+      await flushed(b,[positive]);
+      await until(()=>valid(positive),"assignment active immediately before revocation");
+      b.gBrowser.removeTab(positive,{animate:false,skipSessionStore:true});
+      await until(()=>!positive.isConnected,"positive control retired");
+      permit(false);
+    }
+    const prior = snapshot();
+    await excludedCopy(b,tabs(a).find(t=>label(t)==="source"),"disabled-"+boot);
+    const extra = add(a,"after-"+boot);
+    await flushed(a,[extra]);
+    check(absent(extra) && absent(extra,qa),"revocation prevents new writes: "+boot);
+    if (boot==="restored") {
+      a.gBrowser.removeTab(extra,{animate:false,skipSessionStore:true});
+      await until(()=>!extra.isConnected,"temporary control closed");
+      check(snapshot()===prior,"revocation does not mutate existing ID bytes");
+      const retained = add(b,"without-id");
+      await flushed(b,[retained]);
+      check(absent(retained),"the second window observes the same revocation");
+      save();
+    } else {
+      check(all().filter(valid).length===6 &&
+        all().every(t=>absent(t,qa) && (valid(t) || absent(t))),
+        "revoked restart leaves six original records and both new tabs unassigned");
+    }
+  }
+`;
+
+if (import.meta.main) {
+  const prefs = {
+    "noraneko.features.enabled": JSON.stringify({ common: [], static: [] }),
+  };
+  await runNativeQA(
+    "feature-tab-identity-trial",
+    exercise,
+    () =>
+      ["unset", "active", "restored", "revoked"].map((boot, i) => ({
+        boot,
+        prefs,
+        restartPrevious: i > 0,
+      })),
+  );
+}
