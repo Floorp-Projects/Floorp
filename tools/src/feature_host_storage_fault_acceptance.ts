@@ -6,6 +6,8 @@
 // Optional --stalled-queue: fill Findbar's normal queue behind a PREPARED update.
 // Optional --stalled-rollback: hold a Core Findbar rollback across its deadline and restart.
 // Optional --stalled-disable: hold Findbar's first PREPARED write across Core's stop deadline.
+// Then replay the actual interrupted and successful stop with a contradictory
+// enabled flag, keeping the original bytes outside the disposable profile.
 // Optional --stalled-disable-detach: also lose one isolated Findbar observer before shutdown.
 // Optional --stalled-read: hold only the first journal read on a Forward test root.
 // Optional --stalled-directory: delay root setup before any journal read.
@@ -85,12 +87,16 @@ async function refusal(promise) {
   const blocked = boot === "blocked";
   const failed = boot === "unwritable" || boot === "corrupt";
   const recovered = boot === "disable-recovered" || boot === "disable-retained";
+  const inconsistent = boot==="invalid-stop-prepared" || boot==="invalid-stop-completed";
   const updateReceipt = boot === "stalled-update-receipt";
   const receiptRetained = boot === "receipt-retained";
   const expected = blocked ? "stopped" : failed ? "failed" : "active";
   if (receiptRetained) {
     check(!core.blocked && status(find)==="quarantined" && status(back)==="active",
       "restart preserves the failed publication quarantine and active Back");
+  } else if (inconsistent) {
+    check(!core.blocked && status(find)==="failed" && status(back)==="active",
+      "contradictory stop prevents only Findbar startup");
   } else if (recovered) {
     check(!core.blocked && status(find)==="disabled" && status(back)==="active",
       "restart replays only the interrupted disable and leaves Back active");
@@ -159,6 +165,17 @@ async function refusal(promise) {
         return t===g.tabs[i] && saved.entries[(saved.index||saved.entries.length)-1]?.url===
           "about:robots#uv15-"+nonce+"-"+(i ? "b" : "a");
       }), "both histories retain their order after publication failure");
+    } else if (inconsistent) {
+      check(count()===1 && await refusal(M0FeatureHost.openFindbarPlacement())==="invalid M0 state record" &&
+        count()===1 && !ChromeUtils.getAllDOMProcesses().some(p=>p.remoteType?.startsWith("webIsolated=https://fh-")) &&
+        !core.windowPolicies(win).some(item=>item.id===find) &&
+        core.windowPolicies(win).some(item=>item.id===back && item.lease.current()),
+        "explicit reopen rejects the journal before creating a child, evaluation or publication");
+      check(g.tabs.length===2 && tabs.every((t,i)=>{
+        const saved=JSON.parse(ss.getTabState(t));
+        return t===g.tabs[i] && saved.entries[(saved.index||saved.entries.length)-1]?.url===
+          "about:robots#uv15-"+nonce+"-"+(i ? "b" : "a");
+      }), "both histories and their order survive a contradictory stop");
     } else if (recovered) {
       const host = await M0FeatureHost.openFindbarPlacement();
       const state = host.diagnostics;
@@ -1304,10 +1321,15 @@ user_pref("browser.tabs.warnOnClose",false);
       }
     }
     for (
-      const [index, boot] of (readFault
-        ? [Deno.args[0].slice(2)]
-        : stalled
-        ? [Deno.args[0].slice(2), "disable-recovered", "disable-retained"]
+      const [index, boot] of (readFault ? [Deno.args[0].slice(2)] : stalled
+        ? [
+          Deno.args[0].slice(2),
+          "disable-recovered",
+          "disable-retained",
+          ...(Deno.args[0] === "--stalled-disable"
+            ? ["invalid-stop-prepared", "invalid-stop-completed"]
+            : []),
+        ]
         : rollbackFault
         ? ["stalled-rollback", "rollback-recovered"]
         : candidateFault
@@ -1324,6 +1346,38 @@ user_pref("browser.tabs.warnOnClose",false);
           "repaired",
         ]).entries()
     ) {
+      let inconsistentStop: Uint8Array | undefined;
+      if (
+        boot === "invalid-stop-prepared" || boot === "invalid-stop-completed"
+      ) {
+        const { file } = journals[0];
+        assertEquals(await Deno.realPath(file), file);
+        assertEquals(
+          await Deno.readFile(file),
+          expected.get("findbar-placement"),
+        );
+        const source = boot === "invalid-stop-prepared"
+          ? "stalled-disable"
+          : "disable-recovered";
+        const state = JSON.parse(
+          await Deno.readTextFile(join(dir, source + ".json")),
+        );
+        assertEquals(state.desiredEnabled, false);
+        assertEquals(
+          (state.pending ?? state.lastOutcome).request.op,
+          "disable",
+        );
+        assertEquals(!!state.pending, source === "stalled-disable");
+        inconsistentStop = new TextEncoder().encode(
+          JSON.stringify({ ...state, desiredEnabled: true }),
+        );
+        await Deno.rename(file, join(dir, boot + "-previous.json"));
+        await Deno.writeFile(file, inconsistentStop, {
+          createNew: true,
+          mode: 0o600,
+        });
+        expected.set("findbar-placement", inconsistentStop);
+      }
       // Only move files created by this run. Keep all original and corrupt
       // journal bytes as evidence. The application performs no repair here.
       if (boot === "corrupt" || boot === "repaired") {
@@ -1617,8 +1671,7 @@ user_pref("browser.tabs.warnOnClose",false);
                 assertEquals(state.lastOutcome.status, "succeeded");
                 const txId = interrupted.txId;
                 const receipts = state.recentOutcomes.filter(
-                  (item: { txId: string }) =>
-                    item.txId === txId,
+                  (item: { txId: string }) => item.txId === txId,
                 );
                 assertEquals(receipts.length, 1);
                 assertEquals(receipts[0].status, "failed_restored");
@@ -1643,7 +1696,23 @@ user_pref("browser.tabs.warnOnClose",false);
           const find = id === "findbar-placement";
           assertEquals(state.featureId, id);
           assertEquals(state.selectedVersion, "v1");
+          if (find && inconsistentStop) {
+            assertEquals(
+              bytes,
+              inconsistentStop,
+              "startup and explicit open left the contradictory stop untouched",
+            );
+            continue;
+          }
           assertEquals(state.desiredEnabled, !find);
+          if (
+            find && (boot === "stalled-disable" || boot === "disable-recovered")
+          ) {
+            await Deno.writeFile(join(dir, boot + ".json"), bytes, {
+              createNew: true,
+              mode: 0o600,
+            });
+          }
           if (find && boot === Deno.args[0].slice(2)) {
             assertEquals(state.pending.op, "disable");
             assertEquals(state.pending.phase, "PREPARED");
@@ -1743,6 +1812,8 @@ user_pref("browser.tabs.warnOnClose",false);
       trace.assertions.push({
         id: readFault
           ? "Forward recovered only on fresh open and both peers stayed enabled"
+          : inconsistentStop
+          ? "contradictory Findbar stop intact and Back independently active after orderly exit"
           : stalled
           ? "exact Findbar disable journal and independently active Back after orderly exit"
           : rollbackFault
