@@ -144,6 +144,11 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
 
 ## Evidence, failures and recovery
 
+- Open the Actions summary for the trial verifier or the collection step.
+  Match the candidate SHA, plan digest, per-target package, BuildID and
+  evidence ZIP. Times sum successful automatic cases in milliseconds.
+  Manual confirmations and unresolved optional rows are separate. A trial
+  or a collection summary by itself never grants approval.
 - Keep the run URL, source SHA, build run and attempt, artifact IDs, hashes,
   actual version, BuildID and BuildID2. Inspect `qa-plan-*`, `qa-results-*`
   and `qa-verdict-*`. Missing, stale, duplicate, altered, blocked, cancelled

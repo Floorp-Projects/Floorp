@@ -6,6 +6,7 @@ import sys
 
 import cases
 from contract import aggregate, batch, binding, canonical, check_plan, digest, read_json, record, require
+from evidence_summary import write_summary
 import pr_build
 import stable
 from transport import fetch_package, fetch_results, PACKAGES, verify_package, unpack, LIMIT
@@ -62,6 +63,7 @@ def main():
             roots, receipts = fetch_results(plan, WORK / "results")
             report = aggregate(plan, roots)
             require(all(row["status"] == "pass" for row in report["results"]), "Incomplete trial")
+            write_summary(plan, report, receipts)
             print("Unaudited trial only.", digest(plan), len(report["results"]), "observations")
             for target, receipt in receipts.items():
                 print(target, receipt["artifact"], receipt["digest"])

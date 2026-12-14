@@ -14,6 +14,7 @@ from cases import require
 from contract import (RUNNERS, MissingConfirmation, binding, canonical, check_plan, digest,
                       inspect_results, manual_confirmations, positive, read_json)
 import devin
+from evidence_summary import write_summary
 import pr_build
 from pr_build import github_api
 import scope
@@ -344,7 +345,9 @@ def main():
             approvals = github_api(f"actions/runs/{run}/approvals")
             confirm_pr(plan, verdict, os.environ["QA_FINGERPRINT"], approvals, int(os.environ["GITHUB_ACTOR_ID"]))
         elif command == "collect":
-            summary.write_bytes(canonical(check_results(plan)))
+            verified = check_results(plan)
+            summary.write_bytes(canonical(verified))
+            write_summary(plan, verified, verified["receipts"])
         elif command == "observe":
             observation.write_bytes(canonical(observe(plan, read_json(summary, REPORT_LIMIT))))
         else:

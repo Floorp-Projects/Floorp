@@ -411,8 +411,16 @@ class Controller(unittest.TestCase):
         command("plan")
         plan = read_json(ci.ARTIFACT / "plan.json")
         os.environ["QA_PLAN_SHA"] = digest(plan)
-        self.evidence(plan)
+        archives = self.evidence(plan)
         command("collect")
+        summary = (self.work / "summary.md").read_text()
+        self.assertIn("PR observations before final review", summary)
+        self.assertIn(digest(plan), summary)
+        for build in plan["candidates"].values():
+            self.assertIn(f"/runs/{build['run']}/artifacts/{build['artifact']}", summary)
+        for archive in archives:
+            self.assertIn(f"/runs/{RUN}/artifacts/{archive['id']}", summary)
+            self.assertIn(archive["digest"], summary)
         self.ask.return_value = "observer", {"findings": []}
         command("observe")
         command("final")
