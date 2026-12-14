@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// Linux dev assembly. Only the browser's own startup may install the trial.
+// Linux dev or bundled test assembly. Only the browser's own startup may install the trial.
 // Never import the identity module, request a scan or supply the copy to Core.
-import { runNativeQA } from "./feature_host_native_qa.ts";
+import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 
 const exercise = `
   const { TabStateFlusher } = ChromeUtils.importESModule(
@@ -723,12 +723,16 @@ const exercise = `
 `;
 
 if (import.meta.main) {
+  const { args, assembly } = nativeQAArguments(Deno.args);
+  if (args.length && (args.length !== 1 || args[0] !== "--quit-after-reload")) {
+    throw new Error("Expected no arguments or --quit-after-reload");
+  }
   const prefs = {
     "noraneko.features.enabled": JSON.stringify({ common: [], static: [] }),
     "nora.dev.workspace_tab_session": true,
     "floorp.workspaces.enabled": true,
   };
-  const quitAfterReload = Deno.args.includes("--quit-after-reload");
+  const quitAfterReload = args.includes("--quit-after-reload");
   const boots = quitAfterReload
     ? ["unset", "active", "series"]
     : ["unset", "active", "restored", "revoked"];
@@ -742,5 +746,6 @@ if (import.meta.main) {
         params: { quitAfterReload },
         restartPrevious: i > 0,
       })),
+    assembly,
   );
 }

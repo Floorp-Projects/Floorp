@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// Linux dev assembly, default Vite ports free.
+// Linux, --bundled-test or dev with the default Vite ports free.
 // deno run -A tools/src/feature_host_menu_acceptance.ts
 import { HUB_PANEL_MENU_FIXTURES } from "../../browser-features/packages/hub-panel-menu/catalog.ts";
-import { runNativeQA } from "./feature_host_native_qa.ts";
+import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 
 const exercise = String.raw`
   const id = "hub-panel-menu";
@@ -617,6 +617,8 @@ const exercise = String.raw`
 `;
 
 if (import.meta.main) {
+  const { args, assembly } = nativeQAArguments(Deno.args);
+  if (args.length) throw new Error("Expected no arguments or --bundled-test");
   await runNativeQA(
     "feature-menu",
     exercise,
@@ -649,5 +651,6 @@ if (import.meta.main) {
           ),
         },
       })),
+    assembly,
   );
 }

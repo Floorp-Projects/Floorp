@@ -4,7 +4,7 @@
 // deno task dev-tool rebuild && deno run -A tools/src/feature_host_split_view_acceptance.ts
 // Optionally append case names to rerun a subset after a fresh seed.
 // "duplicate" exercises native retry handling without the legacy chrome manager.
-import { runNativeQA } from "./feature_host_native_qa.ts";
+import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 
 export function verifySplitLog(output: string, nonce: string) {
   const lines = output.split("\n").filter((line) =>
@@ -326,6 +326,7 @@ const exercise = `
 `;
 
 if (import.meta.main) {
+  const { args, assembly } = nativeQAArguments(Deno.args);
   const cases = [
     "absent",
     "disabled",
@@ -337,7 +338,7 @@ if (import.meta.main) {
     "invalid-common",
     "invalid-static",
   ];
-  const requested = Deno.args.length ? Deno.args : cases;
+  const requested = args.length ? args : cases;
   for (const name of requested) {
     if (!cases.includes(name)) throw new Error("Unknown case " + name);
   }
@@ -401,5 +402,5 @@ if (import.meta.main) {
         },
       };
     });
-  });
+  }, assembly);
 }

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// Linux, dev assembly. Three starts for a valid import and two each for
+// Linux, dev or bundled test assembly. Three starts for a valid import and two each for
 // truncated JSON and invalid UTF-8 in separate disposable profiles.
 // --mixed-context adds an unassigned window to an incompatible PF11 import.
 import { assert } from "@std/assert";
 import { join } from "@std/path";
-import { runNativeQA } from "./feature_host_native_qa.ts";
+import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 
 const exercise = `
   const {featureRecovery} = ChromeUtils.importESModule(base+"BrowserGlue.sys.mjs");
@@ -215,8 +215,9 @@ const exercise = `
 `;
 
 if (import.meta.main) {
-  const mixed = Deno.args[0] === "--mixed-context";
-  assert(Deno.args.length === (mixed ? 1 : 0));
+  const { args, assembly } = nativeQAArguments(Deno.args);
+  const mixed = args[0] === "--mixed-context";
+  assert(args.length === (mixed ? 1 : 0));
   // user.js supplies exactly the initial destination on each start. The
   // blocked boot must prove it is unchanged before any subsequent restart.
   const empty = JSON.stringify({
@@ -323,5 +324,6 @@ if (import.meta.main) {
         }))
       ),
     ],
+    assembly,
   );
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Linux. deno task dev-tool rebuild && deno run -A tools/src/feature_host_workspace_acceptance.ts
-import { runNativeQA } from "./feature_host_native_qa.ts";
+import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 
 const exercise = `
   const { TabStateFlusher } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
@@ -214,6 +214,7 @@ const exercise = `
 `;
 
 if (import.meta.main) {
+  const { args, assembly } = nativeQAArguments(Deno.args);
   await runNativeQA("feature-workspaces", exercise, (nonce) => {
     const corrupt = '{"data":';
     const orphan = JSON.stringify({
@@ -239,7 +240,7 @@ if (import.meta.main) {
       "orphan",
       "absent",
     ];
-    const requested = Deno.args.length ? Deno.args : cases;
+    const requested = args.length ? args : cases;
     if (requested.some((name) => !cases.includes(name))) {
       throw new Error("Unknown workspace acceptance case");
     }
@@ -278,5 +279,5 @@ if (import.meta.main) {
             : {}),
         },
       }));
-  });
+  }, assembly);
 }

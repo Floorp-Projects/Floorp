@@ -3,7 +3,7 @@
 // FH-R02/R03/R09, UV-03/04/18. Explicit Linux dev opt-in, synthetic lazy
 // SessionStore restore. No Feature is needed to resume after a native close.
 // deno run -A tools/src/feature_host_tab_identity_capacity_acceptance.ts
-import { runNativeQA } from "./feature_host_native_qa.ts";
+import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 
 const exercise = `
   const limit = 4096;
@@ -101,6 +101,8 @@ const exercise = `
 `;
 
 if (import.meta.main) {
+  const { args, assembly } = nativeQAArguments(Deno.args);
+  if (args.length) throw new Error("Expected no arguments or --bundled-test");
   const prefs = {
     "noraneko.features.enabled": JSON.stringify({ common: [], static: [] }),
     "nora.dev.tab_session_identity": true,
@@ -109,5 +111,5 @@ if (import.meta.main) {
   await runNativeQA("feature-tab-capacity", exercise, () => [
     { boot: "overflow", prefs },
     { boot: "restored", restartPrevious: true, prefs },
-  ]);
+  ], assembly);
 }

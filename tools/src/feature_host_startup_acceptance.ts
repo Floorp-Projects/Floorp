@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// Linux dev QA. Run with default Vite ports free, after dev-tool rebuild.
+// Linux. Use --bundled-test after feles-build feature-host-test, or rebuild dev with free Vite ports.
 // Compare the same two-window restore with no hosts, one, all six or bypass.
 // deno run -A tools/src/feature_host_startup_acceptance.ts [--tabs-per-window=32]
 import { assert } from "@std/assert";
-import { runNativeQA } from "./feature_host_native_qa.ts";
+import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 
 export function startupPlan(args: readonly string[]) {
   const n = args.length
@@ -754,7 +754,8 @@ const exercise = String.raw`
 `;
 
 if (import.meta.main) {
-  const params = startupPlan(Deno.args);
+  const { args, assembly } = nativeQAArguments(Deno.args);
+  const params = startupPlan(args);
   await runNativeQA("feature-startup", exercise, () => {
     const prefs: Record<string, string | boolean> = {
       "noraneko.features.enabled": JSON.stringify({
@@ -829,5 +830,5 @@ if (import.meta.main) {
         copySessionFromFirst: true,
       },
     ].map((test) => ({ ...test, params }));
-  });
+  }, assembly);
 }

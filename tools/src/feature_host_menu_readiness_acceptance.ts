@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// Linux dev assembly. Exercise the actual chrome adapter and shared registry
+// Linux dev or bundled test assembly. Exercise the actual chrome adapter and shared registry
 // with a manual owner, without loading a Feature package.
 // deno run -A tools/src/feature_host_menu_readiness_acceptance.ts
-import { runNativeQA } from "./feature_host_native_qa.ts";
+import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 
 const exercise = `
   const load = name => ChromeUtils.importESModule(base+"feature-host/"+name+".sys.mjs");
@@ -113,6 +113,8 @@ const exercise = `
 `;
 
 if (import.meta.main) {
+  const { args, assembly } = nativeQAArguments(Deno.args);
+  if (args.length) throw new Error("Expected no arguments or --bundled-test");
   await runNativeQA("feature-menu-readiness", exercise, () => [{
     boot: "close-before-settings",
     prefs: {
@@ -123,5 +125,5 @@ if (import.meta.main) {
         static: [],
       }),
     },
-  }]);
+  }], assembly);
 }

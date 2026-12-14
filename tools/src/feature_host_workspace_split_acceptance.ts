@@ -4,7 +4,7 @@
 // deno task dev-tool rebuild && deno run -A tools/src/feature_host_workspace_split_acceptance.ts
 // Split View owns native panes. Only Workspaces claims the ordinary-tab lease.
 // This complements the competing admissions in feature_host_tab_identity_acceptance.ts.
-import { runNativeQA } from "./feature_host_native_qa.ts";
+import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 
 const exercise = `
   const { TabStateFlusher } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
@@ -221,6 +221,8 @@ const exercise = `
 `;
 
 if (import.meta.main) {
+  const { args, assembly } = nativeQAArguments(Deno.args);
+  if (args.length) throw new Error("Expected no arguments or --bundled-test");
   await runNativeQA("feature-workspace-split", exercise, (nonce) => {
     const order = [nonce, crypto.randomUUID()];
     return [false, true].flatMap((identity) =>
@@ -247,5 +249,5 @@ if (import.meta.main) {
         },
       }))
     );
-  });
+  }, assembly);
 }
