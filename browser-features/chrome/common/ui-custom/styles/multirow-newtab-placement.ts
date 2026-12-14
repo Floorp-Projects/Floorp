@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { createEffect, onCleanup } from "solid-js";
+import { createEffect } from "solid-js";
 import type { MultirowNewtabPlacement } from "../../../../modules/modules/feature-host/MultirowNewtabPlacement.sys.mts";
 import insideCSS from "./css/options/multirowtab-show-newtab-button-in-tabbar.css?inline";
 import endCSS from "./css/options/multirowtab-show-newtab-button-at-end.css?inline";
 import { followWindowPolicy } from "./window-policy.ts";
-import { acquireWindowStyle } from "./window-style.ts";
+import { installWindowStyle } from "./window-style.ts";
 
 function hostedObserver(window: Window | null) {
   if (!window) return;
@@ -32,18 +32,12 @@ export function followMultirowNewtabSetting(
     const policy = placement.value();
     if (!isMultirow() || !policy) return;
     const inside = policy === "user-setting" && insideEnabled();
-    onCleanup(
+    installWindowStyle(
+      doc,
       inside
-        ? acquireWindowStyle(
-          doc,
-          "floorp-newtabbuttoninmultirowtabbbar",
-          insideCSS,
-        )
-        : acquireWindowStyle(
-          doc,
-          "floorp-newtabbuttonatendofmultirowtabbar",
-          endCSS,
-        ),
+        ? "floorp-newtabbuttoninmultirowtabbbar"
+        : "floorp-newtabbuttonatendofmultirowtabbar",
+      inside ? insideCSS : endCSS,
     );
   });
 }

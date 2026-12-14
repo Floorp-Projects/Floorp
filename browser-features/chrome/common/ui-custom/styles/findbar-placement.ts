@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { createEffect, onCleanup } from "solid-js";
+import { createEffect } from "solid-js";
 import type {
   FindbarPlacement,
   FindbarPlacementListener,
 } from "../../../../modules/modules/feature-host/FindbarPlacement.sys.mts";
 import topFindbarCSS from "./css/options/move_page_inside_searchbar.css?inline";
 import { followWindowPolicy } from "./window-policy.ts";
-import { acquireWindowStyle } from "./window-style.ts";
+import { acquireWindowStyle, installWindowStyle } from "./window-style.ts";
+
+const TOP_STYLE = "floorp-searchbartop";
 
 function hostedObserver(window: Window | null) {
   if (!window) return;
@@ -31,12 +33,12 @@ export function followFindbarPlacementSetting(
   );
   createEffect(() => {
     if (placement.value() === "top" && enabled()) {
-      onCleanup(acquireTopFindbarPlacement(doc));
+      installWindowStyle(doc, TOP_STYLE, topFindbarCSS);
     }
   });
 }
 
 /** Keep the findbar above page content in this document until released. */
 export function acquireTopFindbarPlacement(doc: Document): () => void {
-  return acquireWindowStyle(doc, "floorp-searchbartop", topFindbarCSS);
+  return acquireWindowStyle(doc, TOP_STYLE, topFindbarCSS);
 }
