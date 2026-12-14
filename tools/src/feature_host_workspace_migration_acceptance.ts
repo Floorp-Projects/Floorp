@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// Linux, dev assembly. Three starts of the same disposable profile.
+// Linux, dev assembly. Three starts for a valid import and two for a
+// truncated legacy file in a separate disposable profile.
 import { assert } from "@std/assert";
+import { join } from "@std/path";
 import { runNativeQA } from "./feature_host_native_qa.ts";
 
 const exercise = `
@@ -14,6 +16,30 @@ const exercise = `
   const key = "floorpWorkspaceId";
   const root = PathUtils.join(profile, "Workspaces");
   const source = PathUtils.join(root, "Workspaces.json");
+  if (boot==="invalid" || boot==="invalid-restart") {
+    const gb=first.gBrowser;
+    const url="about:robots#"+nonce;
+    const pending=boot==="invalid";
+    await until(()=>Components.utils.isESModuleLoaded(base+"feature-host/WorkspaceTabSession.sys.mjs") &&
+      first.document.getElementById("floorp-feature-recovery"),"Core available during failed migration");
+    if (pending) {
+      const tab=gb.addTab(url,{triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});
+      gb.selectedTab=tab;
+      ss.setCustomTabValue(tab,nonce,"added");
+    }
+    await until(async()=>{
+      await TabStateFlusher.flushWindow(first);
+      const tab=gb.selectedTab;
+      const s=JSON.parse(ss.getTabState(tab));
+      return ss.getCustomTabValue(tab,nonce)==="added" && !tab.hidden &&
+        s.entries[(s.index||s.entries.length)-1]?.url===url;
+    },"ordinary browsing and selected tab across failed import");
+    check(!first.workspacesFuncs && prefs.getStringPref(store)===params.empty,
+      "an unreadable PF11 source cannot authorize first-run creation");
+    check(await IOUtils.readUTF8(source)===params.invalid && windows().length===1,
+      "truncated source bytes intact and one ordinary window");
+    return {checks,runtime:Services.appinfo.version};
+  }
   const menu = (w, name) => {
     const id = "floorp-feature-recovery";
     const popup = w.document.getElementById(id).querySelector("menupopup");
@@ -147,16 +173,16 @@ if (import.meta.main) {
     }),
     "floorp.workspaces.enabled": true,
     "nora.dev.workspace_tab_session": true,
-    "floorp.workspaces.v4.store": empty,
   };
+  const invalid = '{"windows":{"one":';
   await runNativeQA(
     "feature-ws-migration",
     exercise,
-    () =>
-      ["seed", "blocked", "resume"].map((boot) => ({
+    () => [
+      ...["seed", "blocked", "resume"].map((boot) => ({
         boot,
         restartPrevious: boot !== "seed",
-        prefs,
+        prefs: { ...prefs, "floorp.workspaces.v4.store": empty },
         params: { empty },
         verifyLog(output: string) {
           if (boot === "blocked") {
@@ -167,5 +193,33 @@ if (import.meta.main) {
           return "normal startup entered the migration path";
         },
       })),
+      ...["invalid", "invalid-restart"].map((boot) => ({
+        boot,
+        // No store override. Any unintended first-run creation survives.
+        prefs,
+        params: { empty, invalid },
+        restartPrevious: boot === "invalid-restart",
+        seedProfile: boot === "invalid"
+          ? async (profile: string) => {
+            const root = join(profile, "Workspaces");
+            await Deno.mkdir(root, { mode: 0o700 });
+            await Deno.writeTextFile(join(root, "Workspaces.json"), invalid, {
+              createNew: true,
+              mode: 0o600,
+            });
+          }
+          : undefined,
+        verifyLog(output: string) {
+          assert(output.includes("Workspaces migration: invalid schema"));
+          assert(
+            output.includes(
+              "[Workspaces] Startup failed, preserving the session",
+            ),
+          );
+          assert(!output.includes("Workspaces migration: store updated"));
+          return "failed import ended without publishing workspace data";
+        },
+      })),
+    ],
   );
 }

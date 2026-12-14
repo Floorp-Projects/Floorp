@@ -66,6 +66,7 @@ export async function runNativeQA(
     restartPrevious?: boolean;
     copySessionFromFirst?: boolean;
     copySessionFromPrevious?: boolean;
+    seedProfile?: (profile: string) => Promise<void>;
     verifyLog?: (output: string) => string;
   }[],
 ) {
@@ -94,6 +95,12 @@ export async function runNativeQA(
     } | undefined;
     for (const [index, test] of cases(nonce).entries()) {
       const { boot, params } = test;
+      if (test.seedProfile) {
+        assert(
+          !test.restartPrevious && !test.copySessionFromFirst &&
+            !test.copySessionFromPrevious,
+        );
+      }
       let profile: string;
       if (test.restartPrevious) {
         assert(
@@ -106,6 +113,7 @@ export async function runNativeQA(
       } else {
         profile = join(dir, "profile-" + index);
         await writePrivateProfile(profile, port, server);
+        await test.seedProfile?.(profile);
       }
       if (test.copySessionFromFirst || test.copySessionFromPrevious) {
         assert(

@@ -74,10 +74,17 @@ export function migrateWorkspacesData(
     .then(() => {
       return new Promise<void>((resolve, reject) => {
         try {
+          // An existing v4 store does not depend on access to PF11. Once
+          // an import is needed, only a missing file means first run.
+          console.debug("Workspaces migration: start");
+          const commit = prepareWorkspaceMigration(canInitialize);
+          if (!commit) {
+            resolve();
+            return;
+          }
           const profDir = Services.dirsvc.get("ProfD", Ci.nsIFile);
           profDir.append("Workspaces");
           profDir.append("Workspaces.json");
-          console.debug("Workspaces migration: start");
           if (!profDir.exists()) {
             console.debug(
               "Workspaces migration: Workspaces.json not found, skipping migration",
@@ -86,11 +93,6 @@ export function migrateWorkspacesData(
             return;
           }
 
-          const commit = prepareWorkspaceMigration(canInitialize);
-          if (!commit) {
-            resolve();
-            return;
-          }
           const { fileSize, lastModifiedTime } = profDir;
           const sourceUnchanged = () =>
             profDir.exists() && profDir.fileSize === fileSize &&
@@ -106,7 +108,7 @@ export function migrateWorkspacesData(
                     "Workspaces migration: failed to read file",
                     status,
                   );
-                  resolve();
+                  reject(new Error("PF11 read failed"));
                   return;
                 }
                 const raw = NetUtil.readInputStreamToString(
@@ -217,9 +219,10 @@ export function migrateWorkspacesData(
                     "Workspaces migration: schema parsed OK, windows=",
                     Object.keys(oldData.windows ?? {}).length,
                   );
-                } catch (e) {
-                  console.error("Workspaces migration: invalid schema", e);
-                  resolve();
+                } catch {
+                  // A parse exception can contain fragments of the input.
+                  console.error("Workspaces migration: invalid schema");
+                  reject(new Error("Invalid PF11 data"));
                   return;
                 }
 
@@ -390,21 +393,18 @@ export function migrateWorkspacesData(
                 }
                 resolve();
               } catch (e: unknown) {
-                console.error(
-                  "Workspaces migration: unexpected error in asyncFetch callback",
-                  e,
-                );
-                resolve();
+                reject(e);
               }
             },
           );
         } catch (e: unknown) {
-          console.error("Workspaces migration: unexpected error", e);
           reject(e);
         }
       });
     })
-    .catch((e: unknown) => {
-      console.error("Workspaces migration promise rejected", e);
+    .catch(() => {
+      // Startup releases the document lease on rejection. Resolving here
+      // would let the empty destination create a default over a failed read.
+      throw new Error("Workspaces migration unavailable");
     });
 }
