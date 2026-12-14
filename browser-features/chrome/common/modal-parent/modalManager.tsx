@@ -39,7 +39,9 @@ type TimerHandle = number | ReturnType<typeof globalThis.setTimeout>;
 
 export interface ModalManagerEnvironment {
   getContainer(): FocusableElement | null;
-  getActor(): ModalActorLike | null;
+  getActor(
+    signal: AbortSignal,
+  ): ModalActorLike | null | Promise<ModalActorLike | null>;
   getSize(): ModalSize;
   setVisible(visible: boolean): void;
   setSize(size: ModalSize): void;
@@ -190,7 +192,8 @@ export function probeModalChildAlive(
 }
 
 interface PendingModal extends ModalRequestIdentity {
-  actor: ModalActorLike;
+  actor: ModalActorLike | null;
+  startup: AbortController;
   resolve(result: TFormResult | null): void;
   settled: boolean;
   watchdog: TimerHandle | null;
@@ -237,35 +240,27 @@ export class ModalManager {
       return Promise.resolve(null);
     }
 
+    // Reserve the epoch before cancellation. An abort listener or form
+    // serializer may immediately issue a newer request or dispose the owner.
+    const epoch = ++this.epoch;
     const replaced = this.pending;
     if (replaced) {
       this.settleOnce(replaced, "replacement", null, true, false);
     }
 
-    const epoch = ++this.epoch;
+    if (this.disposed || this.epoch !== epoch) return Promise.resolve(null);
     let requestId: string;
     try {
       requestId = this.environment.createRequestId(epoch);
     } catch {
-      this.hideOverlay();
+      if (this.epoch === epoch) this.hideOverlay();
       return Promise.resolve(null);
     }
     const identity: ModalRequestIdentity = { requestId, epoch };
 
     const container = this.environment.getContainer();
     if (!container) {
-      this.hideOverlay();
-      return Promise.resolve(null);
-    }
-
-    let actor: ModalActorLike | null;
-    try {
-      actor = this.environment.getActor();
-    } catch {
-      actor = null;
-    }
-    if (!actor) {
-      this.hideOverlay();
+      if (this.epoch === epoch) this.hideOverlay();
       return Promise.resolve(null);
     }
 
@@ -273,76 +268,109 @@ export class ModalManager {
     try {
       safeForm = JSON.parse(JSON.stringify(form)) as TForm;
     } catch {
-      this.hideOverlay();
+      if (this.epoch === epoch) this.hideOverlay();
       return Promise.resolve(null);
     }
 
-    this.environment.setVisible(true);
-    this.environment.setSize({
-      width: options.width,
-      height: options.height,
-    });
-    container.focus();
-
+    if (this.disposed || this.epoch !== epoch) return Promise.resolve(null);
     return new Promise((resolve) => {
       const pending: PendingModal = {
         ...identity,
-        actor,
+        actor: null,
+        startup: new AbortController(),
         resolve,
         settled: false,
         watchdog: null,
       };
-
-      // Ownership is established before the actor query or any asynchronous work.
+      // Lookup can start a browser, reenter show(), or never complete.
       this.pending = pending;
-
-      pending.watchdog = this.environment.setTimer(() => {
-        void probeModalChildAlive(
-          actor,
-          identity,
-          this.pingTimeoutMs,
-          this.environment,
-        ).then((probeResult) => {
-          if (probeResult === "alive") {
-            return;
-          }
-          const reason: ModalTerminalReason = probeResult === "actor-error"
-            ? "actor-error"
-            : probeResult === "timeout"
-            ? "timeout"
-            : "dead";
-          this.settleOnce(pending, reason, null, true, true);
-        });
-      }, this.watchdogDelayMs);
-
-      const request: ModalShowRequest = {
-        ...identity,
-        form: safeForm,
-      };
-
-      try {
-        actor.sendQuery("NRChromeModal:show", request).then(
-          (response: unknown) => {
-            if (!isResultEnvelope(identity, response)) {
-              this.settleOnce(pending, "dead", null, true, true);
-              return;
-            }
-            this.settleOnce(
-              pending,
-              response.reason,
-              response.result,
-              response.reason !== "submit",
-              true,
-            );
-          },
-          () => {
-            this.settleOnce(pending, "actor-error", null, true, true);
-          },
-        );
-      } catch {
+      const failed = () => {
         this.settleOnce(pending, "actor-error", null, true, true);
+      };
+      const ready = (actor: ModalActorLike | null) => {
+        if (this.pending !== pending) return;
+        if (!actor) return failed();
+        if (pending.watchdog !== null) {
+          this.environment.clearTimer(pending.watchdog);
+          pending.watchdog = null;
+        }
+        try {
+          this.environment.setSize({
+            width: options.width,
+            height: options.height,
+          });
+          if (this.pending !== pending) return;
+          this.environment.setVisible(true);
+          if (this.pending !== pending) return;
+          container.focus();
+          if (this.pending !== pending) return;
+          this.deliver(pending, actor, { ...identity, form: safeForm });
+        } catch {
+          failed();
+        }
+      };
+      try {
+        const lookup = this.environment.getActor(pending.startup.signal);
+        if (lookup && "then" in lookup) {
+          if (this.pending === pending) {
+            pending.watchdog = this.environment.setTimer(() => {
+              if (!pending.actor) {
+                this.settleOnce(pending, "timeout", null, false, true);
+              }
+            }, this.watchdogDelayMs);
+          }
+          lookup.then(ready, failed);
+        } else {
+          ready(lookup);
+        }
+      } catch {
+        failed();
       }
     });
+  }
+
+  private deliver(
+    pending: PendingModal,
+    actor: ModalActorLike,
+    request: ModalShowRequest,
+  ): void {
+    const identity = { requestId: pending.requestId, epoch: pending.epoch };
+    pending.actor = actor;
+    pending.watchdog = this.environment.setTimer(() => {
+      if (this.pending !== pending) return;
+      void probeModalChildAlive(
+        actor,
+        identity,
+        this.pingTimeoutMs,
+        this.environment,
+      ).then((probeResult) => {
+        if (probeResult === "alive") return;
+        const reason: ModalTerminalReason = probeResult === "actor-error"
+          ? "actor-error"
+          : probeResult === "timeout"
+          ? "timeout"
+          : "dead";
+        this.settleOnce(pending, reason, null, true, true);
+      });
+    }, this.watchdogDelayMs);
+    actor.sendQuery("NRChromeModal:show", request).then(
+      (response: unknown) => {
+        if (!isResultEnvelope(identity, response)) {
+          this.settleOnce(pending, "dead", null, true, true);
+          return;
+        }
+        this.settleOnce(
+          pending,
+          response.reason,
+          response.result,
+          response.reason !== "submit",
+          true,
+        );
+      },
+      () => {
+        this.settleOnce(pending, "actor-error", null, true, true);
+      },
+    );
   }
 
   public hide(reason: ModalTerminalReason = "hide"): void {
@@ -400,6 +428,7 @@ export class ModalManager {
 
     request.settled = true;
     this.pending = null;
+    request.startup.abort();
     if (request.watchdog !== null) {
       this.environment.clearTimer(request.watchdog);
       request.watchdog = null;
@@ -408,7 +437,7 @@ export class ModalManager {
     if (cancelActor) {
       this.cancelActor(request, reason);
     }
-    if (hideOverlay) {
+    if (hideOverlay && !this.pending) {
       this.hideOverlay();
     }
     request.resolve(result);
@@ -425,7 +454,7 @@ export class ModalManager {
       reason,
     };
     try {
-      request.actor.sendQuery("NRChromeModal:cancel", cancel).catch(() => {});
+      request.actor?.sendQuery("NRChromeModal:cancel", cancel).catch(() => {});
     } catch {
       // The actor may already be dead. Cancellation never owns another request.
     }

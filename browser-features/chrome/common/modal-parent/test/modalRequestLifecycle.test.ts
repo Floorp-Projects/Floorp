@@ -128,7 +128,12 @@ type ManagerHarness = {
   keydown: ((event: KeyboardEvent) => void) | null;
 };
 
-function createHarness(actor = new FakeActor()): ManagerHarness {
+function createHarness(
+  actor = new FakeActor(),
+  getActor: (
+    signal: AbortSignal,
+  ) => ModalActorLike | Promise<ModalActorLike | null> = () => actor,
+): ManagerHarness {
   const clock = new FakeClock();
   const state: ManagerHarness = {
     actor,
@@ -140,7 +145,7 @@ function createHarness(actor = new FakeActor()): ManagerHarness {
   };
   const environment: Partial<ModalManagerEnvironment> = {
     getContainer: () => ({ focus: () => {} }),
-    getActor: () => actor,
+    getActor,
     setVisible: (visible) => {
       state.visible = visible;
       if (!visible) {
@@ -338,6 +343,65 @@ async function testDeadSilentAndActorErrorsSettleOnce(): Promise<void> {
 
 const tests: TestCase[] = [
   {
+    name: "a queued startup deadline cannot hide an active form",
+    async fn() {
+      const actor = new FakeActor();
+      const h = createHarness(actor, () => Promise.resolve(actor));
+      try {
+        const result = h.manager.show(form, size);
+        const handle = h.clock.firstHandle();
+        await flushPromises();
+        const active = h.manager.getActiveRequestIdentity();
+        assert(active !== null && h.visible, "ready form");
+        h.clock.runEvenIfCleared(handle);
+        assertEquals(
+          h.manager.getActiveRequestIdentity()?.epoch,
+          active!.epoch,
+          "start already complete",
+        );
+        actor.finish(active!, "submit", { accepted: 3 });
+        assertEquals((await result)?.accepted, 3, "late timeout ignored");
+      } finally {
+        h.manager.dispose();
+      }
+    },
+  },
+  {
+    name:
+      "abort handlers opening a third request supersede an interrupted replacement",
+    async fn() {
+      const actor = new FakeActor();
+      let latest: Promise<TFormResult | null> | undefined;
+      let first = true;
+      const h = createHarness(actor, (signal) => {
+        if (!first) return actor;
+        first = false;
+        signal.addEventListener("abort", () => {
+          latest = h.manager.show(form, size);
+        }, { once: true });
+        return new Promise<null>(() => {});
+      });
+      try {
+        const a = h.manager.show(form, size);
+        const b = h.manager.show(form, size);
+        const active = h.manager.getActiveRequestIdentity();
+        assertEquals(
+          actor.shows.size,
+          1,
+          "only the newest request may deliver",
+        );
+        assertEquals(active?.epoch, 3, "newest request owns the dialog");
+        actor.finish(active!, "submit", { accepted: 4 });
+        assertEquals(await a, null, "cancelled startup");
+        assertEquals(await b, null, "cancelled replacement");
+        assertEquals((await latest)?.accepted, 4, "last request completes");
+        assertEquals(h.hiddenCount, 1, "single close");
+      } finally {
+        h.manager.dispose();
+      }
+    },
+  },
+  {
     name: "request is registered before actor continuation",
     fn: testRegistersBeforeActorContinuation,
   },
@@ -356,6 +420,116 @@ const tests: TestCase[] = [
   {
     name: "dead silent and actor errors settle once",
     fn: testDeadSilentAndActorErrorsSettleOnce,
+  },
+  {
+    name: "a delayed actor belongs only to the still-active dialog request",
+    async fn() {
+      const a = Promise.withResolvers<ModalActorLike | null>();
+      const b = Promise.withResolvers<ModalActorLike | null>();
+      const signals: AbortSignal[] = [];
+      const h = createHarness(new FakeActor(), (signal) => {
+        signals.push(signal);
+        return signals.length === 1 ? a.promise : b.promise;
+      });
+      try {
+        const first = h.manager.show(form, size);
+        assert(
+          h.manager.getActiveRequestIdentity() !== null,
+          "identity before startup",
+        );
+        assertEquals(h.visible, false, "no empty overlay");
+        const next = h.manager.show(form, size);
+        const current = h.manager.getActiveRequestIdentity();
+        assert(current !== null, "replacement has an identity");
+        assertEquals(await first, null, "pending replacement cancelled");
+        assert(
+          signals[0]?.aborted && !signals[1]?.aborted,
+          "only old startup aborted",
+        );
+        a.resolve(h.actor);
+        await flushPromises();
+        assertEquals(
+          h.actor.sent.length,
+          0,
+          "no stale form or cancellation reached the new actor",
+        );
+        b.resolve(h.actor);
+        await flushPromises();
+        assertEquals(
+          h.actor.sent.length,
+          1,
+          "current form delivered exactly once",
+        );
+        assertEquals(h.visible, true, "current overlay ready");
+        h.actor.finish(current!, "submit", { accepted: 1 });
+        assertEquals((await next)?.accepted, 1, "new response preserved");
+        assertEquals(h.hiddenCount, 1, "hidden exactly once");
+      } finally {
+        h.manager.dispose();
+      }
+    },
+  },
+  {
+    name:
+      "timeout, Escape and owner disposal interrupt actor startup without delivery",
+    async fn() {
+      for (const reason of ["timeout", "escape", "dispose"]) {
+        const opening = Promise.withResolvers<ModalActorLike | null>();
+        const signals: AbortSignal[] = [];
+        const h = createHarness(new FakeActor(), (signal) => {
+          signals.push(signal);
+          return opening.promise;
+        });
+        const result = h.manager.show(form, size);
+        assertEquals(h.visible, false, "no form before readiness");
+        if (reason === "timeout") h.clock.runNext();
+        else if (reason === "escape") {
+          h.keydown?.(new KeyboardEvent("keydown", { key: "Escape" }));
+        } else h.manager.dispose();
+        assert(signals[0]?.aborted, reason + " cancels startup");
+        assertEquals(await result, null, reason + " returns null");
+        opening.resolve(h.actor);
+        await flushPromises();
+        assertEquals(
+          h.actor.sent.length,
+          0,
+          reason + " rejects late readiness",
+        );
+        assertEquals(h.hiddenCount, 1, reason + " hides once");
+        h.manager.dispose();
+      }
+    },
+  },
+  {
+    name:
+      "a reentrant dialog command during actor lookup supersedes the old request",
+    async fn() {
+      const actor = new FakeActor();
+      let replacement: Promise<TFormResult | null> | undefined;
+      let nested = false;
+      const h = createHarness(actor, () => {
+        if (!nested) {
+          nested = true;
+          replacement = h.manager.show(form, size);
+        }
+        return actor;
+      });
+      const first = h.manager.show(form, size);
+      try {
+        const active = h.manager.getActiveRequestIdentity();
+        assertEquals(
+          active?.epoch,
+          2,
+          "old actor lookup cannot replace the current owner",
+        );
+        assertEquals(actor.shows.size, 1, "never send the superseded form");
+        actor.finish(active!, "submit", { accepted: 2 });
+        assertEquals(await first, null, "old request settled");
+        assertEquals((await replacement)?.accepted, 2, "new request resolved");
+      } finally {
+        h.manager.dispose();
+      }
+    },
   },
 ];
 
