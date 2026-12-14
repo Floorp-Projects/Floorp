@@ -549,6 +549,7 @@ jobs:
     secrets:
       UPDATES_ACTIONS_TOKEN: ${{ secrets.UPDATE_SERVER_TOKEN }}
       PORTABLE_ACTIONS_TOKEN: ${{ secrets.UPDATE_SERVER_TOKEN }}
+      NIX_ACTIONS_TOKEN: ${{ secrets.NIX_ACTIONS_TOKEN }}
       KEYMASK: ${{ secrets.KEYMASK }}
       GPG_SEC: ${{ secrets.GPG_SEC }}
       GPG_SSB: ${{ secrets.GPG_SSB }}
