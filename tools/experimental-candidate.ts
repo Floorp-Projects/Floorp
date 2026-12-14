@@ -13,6 +13,7 @@ import {
   privateCandidateVersion,
   verifyPrivateRuntime,
 } from "./src/experimental_candidate.ts";
+import { validateLocalDaylight } from "./src/local_daylight.ts";
 import * as Injector from "./src/injector.ts";
 import {
   assertSafeFilesystemTree,
@@ -76,9 +77,13 @@ async function checked(
   return new TextDecoder().decode(result.stdout);
 }
 
+type ProductPin =
+  & Pick<PrivateCandidatePin, "buildId" | "buildId2" | "geckoVersion">
+  & { flavor: "daylight" | "starlight" };
+
 function requireIniIdentity(
   applicationIni: string,
-  pin: PrivateCandidatePin,
+  pin: ProductPin,
 ): void {
   const section = /(?:^|\n)\[App\]\r?\n((?:(?!\r?\n\[).)*)/s.exec(
     applicationIni,
@@ -89,8 +94,10 @@ function requireIniIdentity(
     const [name, value] of Object.entries({
       Name: "Floorp",
       Vendor: "Ablaze",
-      Profile: "Floorp-Starlight",
-      RemotingName: "floorp-starlight",
+      Profile: pin.flavor === "daylight"
+        ? "Floorp-Daylight"
+        : "Floorp-Starlight",
+      RemotingName: `floorp-${pin.flavor}`,
       BuildID: pin.buildId,
       Version: pin.geckoVersion,
     })
@@ -173,7 +180,7 @@ async function unpackApprovedRuntime(
   const packedIni = await Deno.readTextFile(
     path.join(floorp, "application.ini"),
   );
-  requireIniIdentity(packedIni, pin);
+  requireIniIdentity(packedIni, { ...pin, flavor: "starlight" });
   if (
     packedIni !==
       await Deno.readTextFile(path.join(primaryRoot, "floorp-application.ini"))
@@ -187,7 +194,7 @@ async function unpackApprovedRuntime(
 
 async function applyFloorpProduct(
   floorp: string,
-  pin: PrivateCandidatePin,
+  pin: ProductPin,
   machineVersion: string,
 ) {
   Symlinker.run();
@@ -229,7 +236,7 @@ async function applyFloorpProduct(
 
 async function provePrivateBuild(
   floorp: string,
-  pin: PrivateCandidatePin,
+  pin: ProductPin,
   machineVersion: string,
   workspace: string,
 ) {
@@ -271,8 +278,8 @@ async function provePrivateBuild(
     observed.length !== 1 ||
     JSON.stringify(JSON.parse(observed[0].slice("FLOORP_PREVIEW ".length))) !==
       JSON.stringify([
-        "starlight",
-        "starlight",
+        pin.flavor,
+        pin.flavor,
         machineVersion,
         pin.buildId2,
       ])
@@ -283,15 +290,71 @@ async function provePrivateBuild(
   }
 }
 
+async function localDaylight(input: string, output: string, checkout: string) {
+  const archive = path.join(input, "runtime.tar.xz");
+  const hash = await sha256File(archive);
+  const receipt = validateLocalDaylight(
+    await readJson(path.join(input, "pin.json")),
+    await readJson(path.join(input, "runtime-source-provenance.json")),
+    checkout,
+    (await Deno.readTextFile(path.join(input, "runtime-tree.txt"))).trim(),
+    hash.sha256,
+    Builder.packageVersion(),
+  );
+  const product = { ...receipt, flavor: "daylight" as const };
+  const workspace = await Deno.makeTempDir({
+    prefix: "floorp-local-daylight-",
+  });
+  try {
+    const appRoot = path.join(workspace, "app");
+    await Deno.mkdir(appRoot);
+    const copy = path.join(workspace, "runtime.tar.xz");
+    await Deno.copyFile(archive, copy);
+    if ((await sha256File(copy)).sha256 !== hash.sha256) {
+      throw new Error("Runtime changed during staging");
+    }
+    await extractTarXzSafely(copy, appRoot, "floorp");
+    const app = path.join(appRoot, "floorp");
+    requireIniIdentity(
+      await Deno.readTextFile(path.join(app, "application.ini")),
+      product,
+    );
+    await applyFloorpProduct(app, product, receipt.version.machineVersion);
+    await provePrivateBuild(
+      app,
+      product,
+      receipt.version.machineVersion,
+      workspace,
+    );
+    const filename = "floorp-daylight-linux-x86_64-private.tar.xz";
+    const packaged = path.join(workspace, filename);
+    await checked("tar", ["-cJf", packaged, "-C", appRoot, "floorp"]);
+    const result = {
+      ...receipt,
+      archive: { filename, ...await sha256File(packaged) },
+    };
+    await Deno.mkdir(output);
+    await Deno.copyFile(packaged, path.join(output, filename));
+    await Deno.writeTextFile(
+      path.join(output, "local-daylight.json"),
+      JSON.stringify(result, null, 2) + "\n",
+      { createNew: true },
+    );
+  } finally {
+    await Deno.remove(workspace, { recursive: true });
+  }
+}
+
 if (import.meta.main) {
   const [mode, inputPath, outputPath, approvedFloorpSha] = Deno.args;
   try {
     if (
-      (mode !== "inspect" && mode !== "package") || !inputPath || !outputPath ||
+      (mode !== "inspect" && mode !== "package" && mode !== "local-daylight") ||
+      !inputPath || !outputPath ||
       !approvedFloorpSha || Deno.args.length !== 4
     ) {
       throw new Error(
-        "Usage: experimental-candidate.ts inspect|package <input-dir> <new-output-dir> <approved Floorp SHA>",
+        "Usage: experimental-candidate.ts inspect|package|local-daylight <input-dir> <new-output-dir> <approved Floorp SHA>",
       );
     }
     if (Deno.build.os !== "linux" || Deno.build.arch !== "x86_64") {
@@ -303,7 +366,7 @@ if (import.meta.main) {
     if (checkout !== approvedFloorpSha) {
       throw new Error("Candidate checkout differs from approved Floorp SHA");
     }
-    if (mode === "package") {
+    if (mode !== "inspect") {
       const status = await checked("git", [
         "status",
         "--porcelain",
@@ -319,6 +382,10 @@ if (import.meta.main) {
     }
     const input = path.resolve(inputPath);
     const output = path.resolve(outputPath);
+    if (mode === "local-daylight") {
+      await localDaylight(input, output, checkout);
+      Deno.exit(0);
+    }
     const pin = parsePrivateCandidatePin(
       await readJson(path.join(input, "pin.json")),
       checkout,
@@ -343,8 +410,14 @@ if (import.meta.main) {
           ),
         );
       } else {
-        await applyFloorpProduct(floorp, pin, version.machineVersion);
-        await provePrivateBuild(floorp, pin, version.machineVersion, workspace);
+        const product = { ...pin, flavor: "starlight" as const };
+        await applyFloorpProduct(floorp, product, version.machineVersion);
+        await provePrivateBuild(
+          floorp,
+          product,
+          version.machineVersion,
+          workspace,
+        );
         const packageFile = path.join(workspace, PREVIEW_PACKAGE);
         await checked("tar", ["-cJf", packageFile, "-C", appRoot, "floorp"]);
         const archive = {
