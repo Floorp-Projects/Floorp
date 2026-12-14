@@ -288,9 +288,20 @@ export async function runTrialProbe(platform, expected) {
       stop.abort();
     }
   }
+  /** @type {Array<()=>void>} */
+  const disconnect = [];
   try {
     const browser = win.gBrowser;
     const marker = "floorp-trial-" + expected.buildID2;
+    const privateMark = "private-" + expected.buildID2;
+    const clean = () =>
+      !JSON.stringify([
+        featureRecovery.diagnostics(),
+        featureRecovery.localHistory(),
+        featureRecovery.localDetails(),
+        host.diagnostics,
+        peer.diagnostics,
+      ]).includes(privateMark);
     const urls = ["about:blank#before-update", "about:blank#after-update"];
     const verifyWork = () => {
       const marked = Array.from(browser.tabs).filter((tab) =>
@@ -329,6 +340,95 @@ export async function runTrialProbe(platform, expected) {
       const first = await admit(find, "v1");
       snapshot("startup", back);
       snapshot("startup", find);
+      // UV-06/24. Observe both normal windows and the excluded window
+      // throughout replacement, including transient policy publications.
+      const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
+        "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+      );
+      const other = win.OpenBrowserWindow();
+      const pb = win.OpenBrowserWindow({ private: true });
+      disconnect.push(() => {
+        if (!other.closed) other.close();
+      });
+      disconnect.push(() => {
+        if (!pb.closed) pb.close();
+      });
+      await until(
+        () =>
+          [other, pb].every((w) =>
+            w.gBrowserInit?.delayedStartupFinished && w.gBrowser
+          ),
+        "ordinary and private startup",
+      );
+      const policies = [host, peer];
+      const ids = policies.map((h) => h.windowIdForTests(win));
+      /** @type {unknown[]} */
+      const placements = [];
+      /** @type {unknown[]} */
+      const visibilities = [];
+      /** @type {unknown[]} */
+      const excluded = [];
+      disconnect.push(
+        findbar.observeFindbarPlacement(
+          other,
+          /** @param {unknown} v */ (v) => placements.push(v),
+        ),
+      );
+      disconnect.push(
+        backButton.observeBackButtonVisibility(
+          other,
+          /** @param {unknown} v */ (v) => visibilities.push(v),
+        ),
+      );
+      /** @param {unknown} v */
+      const record = (v) => excluded.push(v);
+      disconnect.push(findbar.observeFindbarPlacement(pb, record));
+      disconnect.push(backButton.observeBackButtonVisibility(pb, record));
+      const privateTab = pb.gBrowser.selectedTab;
+      const store = win.SessionStore;
+      store.setCustomTabValue(privateTab, marker, privateMark);
+      const checkPrivate = () => {
+        check(
+          PrivateBrowsingUtils.isWindowPrivate(pb) &&
+            excluded.length >= 2 && excluded.every((v) => v === null) &&
+            policies.every((h) => !h.windowIdForTests(pb)) &&
+            !pb.document.querySelector("#floorp-feature-recovery") &&
+            !featureRecovery.windowPolicies(pb).length &&
+            store.getCustomTabValue(privateTab, marker) === privateMark &&
+            clean(),
+          "private window excluded from both policies",
+        );
+      };
+      await until(
+        () =>
+          placements.at(-1) === "top" &&
+          visibilities.at(-1) === "user-setting" &&
+          policies.every((h) =>
+            !h.windowLifecycleDiagnosticsForTests.admissionTasks
+          ),
+        "both hosts admitted the second window",
+      );
+      const otherIds = policies.map((h) => h.windowIdForTests(other));
+      /** @param {string} phase */
+      const twoWindows = (phase) => {
+        check(
+          policies.every((h, i) =>
+            ids[i] && otherIds[i] && ids[i] !== otherIds[i] &&
+            h.windowIdForTests(win) === ids[i] &&
+            h.windowIdForTests(other) === otherIds[i] &&
+            h.windowIdsForTests.includes(ids[i]) &&
+            h.windowIdsForTests.includes(otherIds[i])
+          ) &&
+            placements.at(-1) === placement.at(-1) &&
+            visibilities.at(-1) === "user-setting" &&
+            visibility.at(-1) === "user-setting",
+          "two ordinary policy windows",
+        );
+        snapshot(phase, find);
+        snapshot(phase, back);
+        checkPrivate();
+      };
+      twoWindows("two-windows");
       const revision = host.diagnostics.stateRevision;
       const result = await host.update("native-trial-update", revision, "v2");
       check(
@@ -338,7 +438,7 @@ export async function runTrialProbe(platform, expected) {
       );
       await gone(first);
       const second = await admit(find, "v2");
-      snapshot("update", find);
+      twoWindows("update");
       intact(firstWork);
       // A code rollback must preserve work started after the update.
       const latestWork = browser.addTrustedTab(urls[1]);
@@ -355,9 +455,34 @@ export async function runTrialProbe(platform, expected) {
       await rollback();
       await gone(second);
       const restored = await admit(find, "v1");
-      snapshot("rollback", find);
+      twoWindows("rollback");
       intact(latestWork);
       verifyWork();
+      other.close();
+      await until(() =>
+        other.closed && placements.at(-1) === null &&
+        visibilities.at(-1) === null &&
+        policies.every((h) =>
+          !h.windowLifecycleDiagnosticsForTests.pendingDetaches
+        ), "second window detached");
+      check(
+        policies.every((h, i) =>
+          !h.windowIdForTests(other) && h.windowIdsForTests[0] === ids[i]
+        ) &&
+          placement.at(-1) === "top" && visibility.at(-1) === "user-setting" &&
+          await restored.actor.sendQuery("Health") === "v1" &&
+          await survivor.actor.sendQuery("Health") === "v1",
+        "only the second window detached",
+      );
+      snapshot("after-close", find);
+      snapshot("after-close", back);
+      browser.selectedTab = firstWork;
+      const selected = browser.selectedTab === firstWork;
+      browser.selectedTab = latestWork;
+      check(
+        selected && browser.selectedTab === latestWork,
+        "surviving window can still select both tabs",
+      );
       await featureRecovery.disable(find);
       await gone(restored);
       check(
@@ -368,10 +493,39 @@ export async function runTrialProbe(platform, expected) {
       );
       snapshot("peer-only", find);
       snapshot("peer-only", back);
+      checkPrivate();
       await featureRecovery.disable(back);
       await gone(survivor);
+      checkPrivate();
+      const session = "moz-src:///browser/components/sessionstore/";
+      const { SessionSaver } = ChromeUtils.importESModule(
+        session + "SessionSaver.sys.mjs",
+      );
+      const { SessionFile } = ChromeUtils.importESModule(
+        session + "SessionFile.sys.mjs",
+      );
+      await SessionSaver.run();
+      const disk = await platform.IOUtils.readUTF8(SessionFile.Paths.recovery, {
+        decompress: true,
+      });
+      check(
+        store.getBrowserState().includes(privateMark) &&
+          !disk.includes(privateMark) && disk.includes(marker) &&
+          urls.every((u) => disk.includes(u)) &&
+          JSON.parse(disk).windows.length === 1,
+        "private marker excluded from saved work",
+      );
+      pb.close();
+      await until(
+        () => pb.closed && !store.getBrowserState().includes(privateMark),
+        "private window detached",
+      );
       intact(latestWork);
     }
+    check(
+      clean() && !win.SessionStore.getBrowserState().includes(privateMark),
+      "no private marker in normal session or diagnostics",
+    );
     verifyWork();
     const evaluations = m0PayloadEvaluationsForTests();
     check(
@@ -406,6 +560,7 @@ export async function runTrialProbe(platform, expected) {
       back: status(back),
     };
   } finally {
+    for (const dispose of disconnect.reverse()) dispose();
     release();
     off();
   }

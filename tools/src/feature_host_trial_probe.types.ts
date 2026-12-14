@@ -16,6 +16,9 @@ export interface TrialRequest {
 }
 
 export type TrialPlatform = ProbePlatform & {
+  IOUtils: {
+    readUTF8(path: string, options: { decompress: boolean }): Promise<string>;
+  };
   ChromeUtils: {
     requestProcInfo(): Promise<{
       pid: number;
@@ -36,6 +39,9 @@ type TrialTab = {
 };
 
 export type TrialWindow = ProbeWindow & EventTarget & {
+  OpenBrowserWindow(options?: { private: boolean }): TrialWindow;
+  closed: boolean;
+  close(): void;
   performance: { now(): number };
   gBrowser: {
     tabs: ArrayLike<TrialTab>;
@@ -44,6 +50,7 @@ export type TrialWindow = ProbeWindow & EventTarget & {
   };
   SessionStore: {
     promiseAllWindowsRestored: Promise<void>;
+    getBrowserState(): string;
     setWindowState(win: TrialWindow, state: string, overwrite: boolean): void;
     setCustomTabValue(tab: TrialTab, key: string, value: string): void;
     getCustomTabValue(tab: TrialTab, key: string): string;

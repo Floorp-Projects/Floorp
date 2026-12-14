@@ -56,7 +56,10 @@ class TrialTests(unittest.TestCase):
         self.first = dict(status="passed", boot="exercise", channel="test-qa", sandboxLevel=4,
                           checks=list(qa.CHECKS["exercise"]), children=children, evaluations=4,
                           ownership=[ownership("startup", back, 1), ownership("startup", find, 1),
-                                     ownership("update", find, 1), ownership("rollback", find, 1),
+                                     ownership("two-windows", find, 2), ownership("two-windows", back, 2),
+                                     ownership("update", find, 2), ownership("update", back, 2),
+                                     ownership("rollback", find, 2), ownership("rollback", back, 2),
+                                     ownership("after-close", find, 1), ownership("after-close", back, 1),
                                      ownership("peer-only", find, 0), ownership("peer-only", back, 1), *stopped],
                           findbar="disabled", back="disabled")
         self.second = dict(self.first, boot="restart", children=[], evaluations=0,
@@ -116,7 +119,7 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(report["expectedHead"], "a" * 40)
         self.assertEqual(report["probeSha256"], hashlib.sha256(self.script.encode()).hexdigest())
         self.assertEqual(report["executableSha256"], hashlib.sha256(self.browser.read_bytes()).hexdigest())
-        self.assertEqual([row["checkCount"] for row in report["boots"]], [43, 7])
+        self.assertEqual([row["checkCount"] for row in report["boots"]], [55, 8])
         self.assertEqual([row["ownership"] for row in report["boots"]],
                          [self.first["ownership"], self.second["ownership"]])
         self.assertEqual([row["hostExitCode"] for row in report["boots"]], [0, 0])
@@ -236,6 +239,14 @@ class TrialTests(unittest.TestCase):
 
     def test_unknown_ownership_data_never_written(self):
         self.first["ownership"][0]["details"] = PRIVATE
+        self.invoke(False)
+
+    def test_missing_mixed_window_checks(self):
+        for result, expected in [(self.first, 5), (self.second, 0)]:
+            self.assertEqual(result["checks"].count("private window excluded from both policies"), expected)
+            self.assertIn("no private marker in normal session or diagnostics", result["checks"])
+        checks = self.first["checks"]
+        checks[checks.index("private window excluded from both policies")] = "two ordinary policy windows"
         self.invoke(False)
 
     def test_session_mismatch_stops_before_chrome(self):

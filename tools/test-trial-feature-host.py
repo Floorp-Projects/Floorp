@@ -40,18 +40,27 @@ ADMIT = [*VERIFY, "new process identity"]
 RETIRED = "old actor retired"
 INTACT = "tab identity, order and selection preserved"
 WORK = "both synthetic tabs, their order, URLs, markers and new selection survive"
-END = [WORK, "exact evaluation count", "durable stops without process or registration"]
+TWO = "two ordinary policy windows"
+PRIVATE = "private window excluded from both policies"
+END = ["no private marker in normal session or diagnostics", WORK, "exact evaluation count",
+       "durable stops without process or registration"]
 CHECKS = {
     "exercise": [*START, "trial uses an eligible ordinary window", "No usable tab snapshot before window readiness",
                  "no early observation during window restore", "bounded admission observes only after window readiness",
-                 "fresh post-restore observation", *ADMIT, *ADMIT, "update committed", RETIRED, *ADMIT, INTACT,
-                 WORK, "Core recovery offers rollback", RETIRED, *ADMIT, INTACT, WORK, RETIRED, *VERIFY,
-                 "Back survives Findbar retirement", RETIRED, INTACT, *END],
+                 "fresh post-restore observation", *ADMIT, *ADMIT, TWO, PRIVATE,
+                 "update committed", RETIRED, *ADMIT, TWO, PRIVATE, INTACT,
+                 WORK, "Core recovery offers rollback", RETIRED, *ADMIT, TWO, PRIVATE, INTACT, WORK,
+                 "only the second window detached", "surviving window can still select both tabs",
+                 RETIRED, *VERIFY, "Back survives Findbar retirement", PRIVATE, RETIRED, PRIVATE,
+                 "private marker excluded from saved work", INTACT, *END],
     "restart": [*START, *END],
 }
 STOPPED = [("disabled", FIND, 0), ("disabled", BACK, 0)]
 OWNERSHIP = {
-    "exercise": [("startup", BACK, 1), ("startup", FIND, 1), ("update", FIND, 1), ("rollback", FIND, 1),
+    "exercise": [("startup", BACK, 1), ("startup", FIND, 1),
+                 ("two-windows", FIND, 2), ("two-windows", BACK, 2),
+                 ("update", FIND, 2), ("update", BACK, 2), ("rollback", FIND, 2), ("rollback", BACK, 2),
+                 ("after-close", FIND, 1), ("after-close", BACK, 1),
                  ("peer-only", FIND, 0), ("peer-only", BACK, 1), *STOPPED],
     "restart": STOPPED,
 }
