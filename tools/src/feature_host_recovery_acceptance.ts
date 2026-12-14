@@ -693,6 +693,7 @@ async function until(predicate, label) {
       const prototype = M0FeatureHost.prototype;
       const original = prototype.windowPolicyTrial;
       let faults = 0;
+      let staleAnswer;
       // Only the comparison query fails. Both published effects stay live.
       try {
         prototype.windowPolicyTrial = function(win) {
@@ -716,9 +717,27 @@ async function until(predicate, label) {
         check(result?.includes("findbar-placement v1") && !result.includes(forwardId) &&
           !result.includes(backId), "observation lists only included participants");
         trialCommand("end");
+        trialCommand("start");
+        trialCommand("findbar-placement");
+        trialCommand(backId);
+        toggle();
+        staleAnswer = first.document.getElementById(menuId + "-trial-yes");
+        check(staleAnswer && !staleAnswer.disabled && !placement(first) && !backPolicy(first) &&
+          forwardPolicy(first)==="user-setting", "only the unlisted Forward effect remains");
       } finally {
         prototype.windowPolicyTrial = original;
       }
+      // The comparison set has changed since this menu was rendered. Do
+      // not render again before exercising the original command.
+      staleAnswer.doCommand();
+      check(placement(first)==="top" && backPolicy(first)==="user-setting" &&
+        placement(other)==="top" && backPolicy(other)==="user-setting",
+        "newly available Forward interrupts stale answer and restores both effects immediately");
+      toggle();
+      check(first.document.getElementById(menuId+"-trial-interrupted")?.disabled &&
+        !first.document.getElementById(menuId+"-trial-result-0") &&
+        !first.document.getElementById(menuId+"-trial-end"),
+        "stale answer was not recorded as a comparison without effects");
       check(recovery.windowPolicies(first).some(p => p.id === forwardId) &&
         normal.every(w => forwardPolicy(w) === "user-setting" && backPolicy(w) === "user-setting") &&
         JSON.stringify(recovery.diagnostics()) === beforeTrial, "healthy comparison restored without durable change");
