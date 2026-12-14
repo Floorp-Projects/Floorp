@@ -102,7 +102,9 @@ if (
     } catch (error) {
       if (!current()) return;
       if (import.meta.env.MODE === "dev") {
-        setStartupMarker("nora.startup.error", String(error).slice(0, 300));
+        // The marker persists in the profile. Never copy loader text or
+        // invoke a failed loader's coercion hooks while reporting its failure.
+        setStartupMarker("nora.startup.error", "dev-loader-failed");
       }
       throw error;
     }
