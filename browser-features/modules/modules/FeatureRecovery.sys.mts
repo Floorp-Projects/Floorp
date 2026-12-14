@@ -63,6 +63,10 @@ interface ManagedHost {
     readonly start: number;
     readonly windows: number;
   } | null;
+  readonly brokerRefusalsForTests?: {
+    readonly rateLimited: number;
+    readonly quotaExceeded: number;
+  } | null;
   windowPolicyTrial?(window: Window): {
     readonly version: string;
     readonly signal: AbortSignal;
@@ -322,6 +326,21 @@ function hostDetails(id: string, host: ManagedHost) {
   } catch {
     // Missing timings must not suppress status or the rest of the history.
   }
+  let brokerRefusals: ManagedHost["brokerRefusalsForTests"];
+  try {
+    // Counts survive a stop until the next generation.
+    const counts = activity && host.brokerRefusalsForTests;
+    if (counts && typeof counts === "object" && !Array.isArray(counts)) {
+      const rateLimited = boundedCount(counts.rateLimited, 2147483647);
+      const quotaExceeded = boundedCount(counts.quotaExceeded, 2147483647);
+      if (
+        rateLimited !== null && quotaExceeded !== null &&
+        (rateLimited > 0 || quotaExceeded > 0)
+      ) brokerRefusals = { rateLimited, quotaExceeded };
+    }
+  } catch {
+    // Unavailable counters must not suppress other local diagnostics.
+  }
   let selectedHealth: "verified" | "unverified" | null = null;
   let operation: typeof OPERATIONS[number] | null = null;
   let attempts: number | null = null;
@@ -367,6 +386,7 @@ function hostDetails(id: string, host: ManagedHost) {
     resources: count("resources"),
     ...activity,
     ...(activationMs && { activationMs }),
+    ...(brokerRefusals && { brokerRefusals }),
     ...(activationFailure && { activationFailure }),
   };
 }

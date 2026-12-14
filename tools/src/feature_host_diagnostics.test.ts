@@ -721,6 +721,121 @@ Deno.test("only active trials expose current generation timings in local details
   }
 });
 
+Deno.test("broker refusals are a bounded pair for the latest generation in expanded trial details only", async () => {
+  const runtime = { build: "test", mode: "dev", now: () => 1 };
+  let reads = 0;
+  const latest = {
+    rateLimited: 0,
+    quotaExceeded: 2147483647,
+    arguments: privateData,
+    toJSON: () => privateData,
+  };
+  let counts: unknown = latest;
+  const host = {
+    recoveryStatus: "active",
+    diagnostics: { stateRevision: 1 },
+    activationDurationForTests: { start: 9, windows: 5 },
+    get brokerRefusalsForTests() {
+      reads++;
+      if (counts === undefined) throw new Error(privateData);
+      return counts;
+    },
+  };
+  await withRecovery(
+    async (recovery) => {
+      recovery.start(findbar, () => Promise.resolve(host));
+      recovery.start(privateData, () => Promise.resolve(host));
+      await Promise.resolve();
+      const report = recovery.diagnostics();
+      const history = recovery.localHistory();
+      assertEquals(reads, 0);
+      const details = () => recovery.localDetails()[0];
+      const first = details();
+      assertEquals(reads, 1);
+      assertEquals(first.brokerRefusals, {
+        rateLimited: 0,
+        quotaExceeded: 2147483647,
+      });
+      assert(!JSON.stringify(first).includes(privateData));
+      latest.rateLimited = 3;
+      latest.quotaExceeded = 0;
+      assertEquals(details().brokerRefusals, {
+        rateLimited: 3,
+        quotaExceeded: 0,
+      });
+      assertEquals(first.brokerRefusals, {
+        rateLimited: 0,
+        quotaExceeded: 2147483647,
+      });
+      host.recoveryStatus = "disabled";
+      assertEquals(details().brokerRefusals, {
+        rateLimited: 3,
+        quotaExceeded: 0,
+      });
+      host.recoveryStatus = "active";
+      for (
+        const bad of [
+          undefined,
+          -1,
+          1.5,
+          NaN,
+          Infinity,
+          2147483648,
+          "1",
+          privateData,
+        ]
+      ) {
+        for (
+          counts of [{ rateLimited: bad, quotaExceeded: 1 }, {
+            rateLimited: 1,
+            quotaExceeded: bad,
+          }]
+        ) {
+          assert(!("brokerRefusals" in details()));
+        }
+      }
+      for (
+        counts of [
+          null,
+          undefined,
+          { rateLimited: 0, quotaExceeded: 0 },
+          Object.assign([], { rateLimited: 1, quotaExceeded: 2 }),
+          {
+            rateLimited: 1,
+            get quotaExceeded(): never {
+              throw new Error(privateData);
+            },
+          },
+        ]
+      ) {
+        const row = details();
+        assert(!("brokerRefusals" in row));
+        assertEquals(row.activationMs, host.activationDurationForTests);
+      }
+      counts = latest;
+      const before = reads;
+      assertEquals(recovery.localHistory(), history);
+      assertEquals(recovery.diagnostics(), report);
+      runtime.mode = "production";
+      assert(!("brokerRefusals" in details()));
+      assertEquals(reads, before);
+    },
+    undefined,
+    runtime,
+  );
+  await withRecovery(
+    async (recovery) => {
+      const before = reads;
+      recovery.start(findbar, () => Promise.resolve(host));
+      await Promise.resolve();
+      assert(!("brokerRefusals" in recovery.localDetails()[0]));
+      assertEquals(reads, before);
+    },
+    undefined,
+    { ...runtime, build: "production", mode: "test" },
+  );
+});
+
 Deno.test("scope and pending task counts are fresh, bounded and local to the expanded trial view", async () => {
   const runtime = { build: "test", mode: "dev", now: () => 1 };
   await withRecovery(

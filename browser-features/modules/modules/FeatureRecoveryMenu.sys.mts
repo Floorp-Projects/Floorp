@@ -135,6 +135,7 @@ function showLocalDetails(
   table: Element,
   durations: Element,
   activation: Element,
+  refusals: Element,
   failures: Element,
   scopes: Element,
   labels: typeof en.featureRecovery.details,
@@ -142,6 +143,7 @@ function showLocalDetails(
   const details = featureRecovery.localDetails();
   const timings: string[] = [];
   const activations: string[] = [];
+  const refused: string[] = [];
   for (const row of details) {
     const { id, durationMs } = row;
     if ("activationMs" in row && row.activationMs) {
@@ -149,6 +151,13 @@ function showLocalDetails(
         id,
         labels.runtimeStart + " " + row.activationMs.start,
         labels.initialWindows + " " + row.activationMs.windows,
+      ].join(" · "));
+    }
+    if ("brokerRefusals" in row && row.brokerRefusals) {
+      refused.push([
+        id,
+        labels.rateLimited + " " + row.brokerRefusals.rateLimited,
+        labels.quotaExceeded + " " + row.brokerRefusals.quotaExceeded,
       ].join(" · "));
     }
     if (!durationMs) continue;
@@ -164,6 +173,9 @@ function showLocalDetails(
   }
   if (activations.length) {
     activation.textContent = [labels.activation, ...activations].join("\n");
+  }
+  if (refused.length) {
+    refusals.textContent = [labels.refusals, ...refused].join("\n");
   }
   const rows = details.filter((row) => "resources" in row);
   if (!rows.length) return;
@@ -266,6 +278,9 @@ function previewDiagnostics(
   const activation = doc.createElementNS(html, "div");
   activation.id = MENU_ID + "-history-activation";
   activation.style.whiteSpace = "pre-line";
+  const refusals = doc.createElementNS(html, "div");
+  refusals.id = MENU_ID + "-history-refusals";
+  refusals.style.whiteSpace = "pre-line";
   const failures = doc.createElementNS(html, "div");
   failures.id = MENU_ID + "-history-failures";
   failures.style.whiteSpace = "pre-line";
@@ -284,6 +299,7 @@ function previewDiagnostics(
     scopes,
     durations,
     activation,
+    refusals,
     list,
   );
   function clearHistory() {
@@ -291,6 +307,7 @@ function previewDiagnostics(
     details.replaceChildren();
     durations.textContent = "";
     activation.textContent = "";
+    refusals.textContent = "";
     failures.textContent = "";
     scopes.textContent = "";
   }
@@ -305,6 +322,7 @@ function previewDiagnostics(
       details,
       durations,
       activation,
+      refusals,
       failures,
       scopes,
       strings.details,
