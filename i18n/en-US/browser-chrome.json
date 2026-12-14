@@ -25,6 +25,7 @@
         "heading": "Last failed activation per feature this session (excluded from copy)",
         "lifecycle-deadline": "Lifecycle operation timed out",
         "process-limit": "Process limit reached",
+        "resource-limit": "Resource limit reached",
         "process-allocation": "Child process allocation",
         "process-identity": "Dedicated process verification",
         "process-reply": "Child process response",

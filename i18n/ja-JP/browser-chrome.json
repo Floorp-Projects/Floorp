@@ -25,6 +25,7 @@
         "heading": "今回の起動中に各機能が最後に有効化に失敗した段階（コピー対象外）",
         "lifecycle-deadline": "起動処理の時間超過",
         "process-limit": "プロセス数の上限",
+        "resource-limit": "管理できる資源数の上限",
         "process-allocation": "子プロセスの確保",
         "process-identity": "専用プロセスの確認",
         "process-reply": "子プロセスからの応答",
