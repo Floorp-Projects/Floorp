@@ -473,6 +473,37 @@ for (const operation of ["update", "enable"] as const) {
   });
 }
 
+Deno.test("restoring a comparison cannot submit a stop from a retired menu", async () => {
+  for (const retire of ["redraw", "close"]) {
+    using env = await setup();
+    const { first, second, trial, stopped, alerts } = env;
+    trial.included.set(findbar, true);
+    trial.included.set(policies[1], true);
+    first.render();
+    first.enabled("trial-start").command();
+    first.render();
+    first.enabled("trial-" + findbar).command();
+    const stop = first.enabled(findbar);
+    trial.included.set = (id, on) => {
+      Map.prototype.set.call(trial.included, id, on);
+      if (id === findbar && on) {
+        if (retire === "redraw") first.render();
+        else first.closed = true;
+      }
+      return trial.included;
+    };
+    stop.command();
+    assert(retire === "redraw" ? !stop.isConnected : first.closed);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    assertEquals(stopped, []);
+    second.render();
+    second.enabled(findbar).command();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    assertEquals(stopped, [findbar]);
+    assertEquals(alerts, []);
+  }
+});
+
 Deno.test("restoring a comparison can retire the update item before command admission", async () => {
   using env = await setup();
   const { first, changes, state, trial } = env;

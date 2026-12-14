@@ -676,6 +676,9 @@ function attach(win: RecoveryWindow) {
           if (!current(item) || item.hasAttribute("disabled")) return;
           item.setAttribute("disabled", "true");
           comparison.end();
+          // Returning from a comparison can retire the invoking window or
+          // rebuild this menu before the stop was submitted.
+          if (!current(item)) return;
           void featureRecovery.disable(id).catch(() => {
             if (win.closed) return;
             // Another window may have acted on the same active row. Only
