@@ -55,18 +55,22 @@ export default class Workspaces extends NoraComponentBase {
         enabled() && workspaceDataReady() && workspaceConfigReady() &&
         (!session || session.current),
       async (canStart, signal) => {
-        await migrateWorkspacesData(canStart);
+        // Importing PF11 publishes data and can remove the source file.
+        // A managed startup must own a live session before even opening it.
         if (
-          !canStart() ||
-          !Services.prefs.getBoolPref("nora.dev.workspace_tab_session", false)
-        ) return;
-        const mode = Services.prefs.getStringPref("nora.startup.mode", "");
-        if (mode !== "dev" && mode !== "test") return;
-        const broker = ChromeUtils.importESModule(
-          "resource://noraneko/modules/feature-host/WorkspaceTabSession.sys.mjs",
-        ) as SessionModule;
-        session = await broker.admitWorkspaceTabs(window, signal);
-        if (!canStart()) session.close();
+          Services.prefs.getBoolPref("nora.dev.workspace_tab_session", false)
+        ) {
+          const mode = Services.prefs.getStringPref("nora.startup.mode", "");
+          if (mode === "dev" || mode === "test") {
+            const broker = ChromeUtils.importESModule(
+              "resource://noraneko/modules/feature-host/WorkspaceTabSession.sys.mjs",
+            ) as SessionModule;
+            session = await broker.admitWorkspaceTabs(window, signal);
+          }
+        }
+        // The same check runs again at commit. The startup signal releases
+        // an acquired session on interruption or failure to activate.
+        if (canStart()) await migrateWorkspacesData(canStart);
       },
       () => {
         const iconCtx = new WorkspaceIcons();
