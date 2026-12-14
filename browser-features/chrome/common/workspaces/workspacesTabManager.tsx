@@ -1034,15 +1034,18 @@ export class WorkspacesTabManager {
           // Priority 4: Claim an unattributed tab or create a new one.
           const nonWorkspaceTab = this.isThereNoWorkspaceTabs();
           if (nonWorkspaceTab !== true) {
+            const tab = nonWorkspaceTab as XULElement;
+            if (this.resolveSwitchTab(tab, null) !== tab) return;
+            globalThis.gBrowser.selectedTab = tab;
+            // Native selection dispatches synchronous listeners. The tab
+            // may now be assigned, protected or no longer the user's choice.
             if (
-              !this.resolveSwitchTab(nonWorkspaceTab as XULElement, null)
+              this.resolveSwitchTab(tab, null) !== tab || !current() ||
+              globalThis.gBrowser.selectedTab !== tab ||
+              !globalThis.gBrowser.tabs.includes(tab) ||
+              tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)
             ) return;
-            globalThis.gBrowser.selectedTab = nonWorkspaceTab as XULElement;
-            if (!current()) return;
-            this.setWorkspaceIdToAttribute(
-              nonWorkspaceTab as XULElement,
-              workspaceId,
-            );
+            this.setWorkspaceIdToAttribute(tab, workspaceId);
           } else {
             this.createTabForWorkspace(workspaceId, true);
           }

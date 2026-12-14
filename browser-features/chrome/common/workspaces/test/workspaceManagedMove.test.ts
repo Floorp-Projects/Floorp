@@ -29,6 +29,10 @@ async function exercise(
     | "retargeted"
     | "refresh"
     | "alternate"
+    | "claim"
+    | "claim-member"
+    | "claim-redirect"
+    | "claim-owner"
     | "braced"
     | "stale-last-show"
     | "delete-alternate"
@@ -79,6 +83,53 @@ async function exercise(
         "the selection has exactly one possible fallback in A",
       );
       const ss = globalThis.SessionStore;
+      if (scenario.startsWith("claim")) {
+        // B has no members. During native selection another handler may
+        // acquire the only unattributed tab or choose a different one.
+        destination.removeAttribute(membership);
+        const ready: Event[] = [];
+        win.addEventListener(
+          "floorp-workspace-container-ready",
+          (event) => ready.push(event),
+        );
+        let selected = false;
+        destination.addEventListener("TabSelect", () => {
+          selected = true;
+          if (scenario === "claim-member") {
+            destination.setAttribute(membership, a);
+          }
+          if (scenario === "claim-redirect") gb.selectedTab = fallback;
+          if (scenario === "claim-owner") {
+            ss.setCustomTabValue(destination, "hiddenBy", otherOwner);
+          }
+        }, { once: true });
+        api.changeWorkspace(b);
+        const claimed = scenario === "claim";
+        assert(
+          selected &&
+            gb.selectedTab ===
+              (scenario === "claim-redirect" ? fallback : destination),
+          scenario + " respects the last native selection",
+        );
+        assertEquals(
+          destination.getAttribute(membership),
+          claimed ? b : scenario === "claim-member" ? a : null,
+          scenario + " never overwrites an intervening owner",
+        );
+        assertEquals(
+          ss.getCustomTabValue(destination, "hiddenBy"),
+          scenario === "claim-owner" ? otherOwner : "",
+          scenario + " preserves visibility ownership",
+        );
+        assert(
+          api.getSelectedWorkspaceID() === (claimed ? b : a) &&
+            ready.length === (claimed ? 1 : 0) && moving.hidden === claimed &&
+            fallback.hidden === claimed && gb.tabs.length === tabs.length &&
+            tabs.every((tab, i) => gb.tabs[i] === tab),
+          scenario + " switches and hides A only after a successful claim",
+        );
+        return;
+      }
       if (scenario === "braced" || scenario === "stale-last-show") {
         api.changeWorkspace(b);
         assert(
@@ -422,6 +473,15 @@ async function exercise(
 
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceManagedMove.test.ts", [
+    ...[true, false].flatMap((managed) =>
+      (["claim", "claim-member", "claim-redirect", "claim-owner"] as const).map(
+        (scenario) => ({
+          name: (managed ? "managed" : "legacy") + " empty workspace " +
+            scenario,
+          fn: () => exercise(scenario, managed),
+        }),
+      )
+    ),
     { name: "managed native move to B", fn: () => exercise("move") },
     {
       name: "refuse a move with no safe fallback",
