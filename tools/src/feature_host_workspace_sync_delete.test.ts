@@ -6,6 +6,7 @@ import {
   assertNotStrictEquals,
   assertThrows,
 } from "@std/assert";
+import { liveWorkspaceSyncTabs } from "../../browser-features/modules/common/workspace-sync.ts";
 
 // Run the real window adapter, readiness barrier, mutation queue and Sync
 // deletion together. Only the Gecko bindings and profile storage are local.
@@ -20,9 +21,10 @@ const sources = await Promise.all([
 }));
 const { create } = await import(
   "data:application/typescript," + encodeURIComponent(`
-export function create({load, events, privateWindow}) {
+export function create({load, events, privateWindow, console = globalThis.console, liveWorkspaceSyncTabs}) {
   const Ci = {nsIDocShell: {}}, PathUtils = {join: () => "memory"};
   const WORKSPACE_SYNC_CHANGED = "sync-changed";
+  const WORKSPACE_SYNC_COLLECTION = "workspaces";
   const WORKSPACE_CONTAINER_BINDINGS_CHANGED = "bindings";
   const WORKSPACE_CONTAINER_ASSOCIATION_CHANGED = "association";
   const isWorkspaceSyncId = id => !!id;
@@ -31,7 +33,8 @@ export function create({load, events, privateWindow}) {
       addObserver() {},
       notifyObservers(_, topic, id) { events.push([topic, id]); },
     },
-    prefs: {addObserver() {}, getStringPref: () => "device"},
+    prefs: {addObserver() {}, getStringPref: () => "device", getBoolPref: () => true},
+    wm: {getEnumerator: () => []},
   };
   const ChromeUtils = {
     importESModule: () => ({
@@ -40,8 +43,15 @@ export function create({load, events, privateWindow}) {
         load = load;
         saveSoon() { events.push(["save"]); }
       },
-      WorkspaceContainerBindings: {ready() {}},
-      SyncEngine: class {}, Store: class {}, LegacyTracker: class {},
+      WorkspaceContainerBindings: {ready() {}, flush() {}},
+      SyncEngine: class {
+        // Gecko accepted these records. Their window updates are still pending.
+        _applyRecords(records) {
+          for (const record of records) this.incomingWorkspaces.add(record.entity.workspaceId);
+          return [];
+        }
+      },
+      Store: class {}, LegacyTracker: class {},
       CryptoWrapper: class {}, Utils: {deferGetSet() {}},
     }),
   };
@@ -50,13 +60,103 @@ export function create({load, events, privateWindow}) {
   const controller = Object.assign(
     Object.create(WorkspacesSyncController.prototype), {api, privateWindow},
   );
-  return {controller, api, state: state(), mutate, get tail() { return mutationTail; }};
+  return {controller, api, state: state(), mutate, get tail() { return mutationTail; },
+    engine: () => new FloorpWorkspacesEngine()};
 }
 `)
 );
 
 const id = crypto.randomUUID();
 const tabId = crypto.randomUUID();
+
+// Exercise the coordinator's local diagnostics without replacing the process
+// console. The synthetic provider fails after registration, as it can on sync.
+for (const throwing of [false, true]) {
+  const sink = throwing ? "throwing console" : "recording console";
+  const diagnostics = () => {
+    const events: string[][] = [];
+    const calls: unknown[][] = [];
+    const sync = create({
+      load: () => Promise.resolve(),
+      events,
+      liveWorkspaceSyncTabs,
+      console: {
+        error(...args: unknown[]) {
+          calls.push(args);
+          if (throwing) throw new Error("console unavailable");
+        },
+      },
+    });
+    const fault = new Error("https://example.invalid/?form=synthetic title");
+    return { ...sync, events, calls, fault };
+  };
+
+  Deno.test(
+    "UV-20 capture preserves retry state and visits the next workspace with a " +
+      sink,
+    async () => {
+      const { api, state, calls, events, fault } = diagnostics();
+      const peer = crypto.randomUUID();
+      const visited: string[] = [];
+      await api.register({
+        window: { closed: false },
+        capture(workspace: string) {
+          visited.push(workspace);
+          if (workspace === id) throw fault;
+          return null;
+        },
+      });
+      state.selected.push(id, peer);
+      await api.capture();
+      assertEquals(visited, [id, peer]);
+      assertEquals(api.errorFor(id), "invalid-workspace");
+      assertEquals(api.errorFor(peer), null);
+      assertEquals(events, [["save"], ["sync-changed", id]]);
+      assertEquals(calls, [["[WorkspacesSync] Could not capture workspace"]]);
+    },
+  );
+
+  for (const rejectReason of [false, true]) {
+    Deno.test(
+      "UV-20 deferred apply retains the failed record with a " + sink +
+        (rejectReason ? " and failed reason reporting" : ""),
+      async () => {
+        const { api, state, calls, engine, fault } = diagnostics();
+        let attempts = 0;
+        await api.register({
+          window: { closed: false },
+          capture: () => null,
+          tabIds: () => [],
+          apply() {
+            attempts++;
+            return Promise.reject(fault);
+          },
+        });
+        state.selected.push(id);
+        state.records[id] = { workspaceId: id, tabs: [] };
+        const reasons: string[] = [];
+        const failed = await engine()._applyRecords(
+          [{ id: tabId, entity: { kind: "tab", workspaceId: id } }],
+          {
+            addIncomingFailedReason(reason: string) {
+              reasons.push(reason);
+              if (rejectReason) throw new Error("reporter unavailable");
+            },
+          },
+        );
+        assertEquals(attempts, 1);
+        assertEquals(failed, [tabId]);
+        assertEquals(state.incomingFailures, [tabId]);
+        assertEquals(state.pendingApplies, [id]);
+        assertEquals(api.errorFor(id), "incoming-failed");
+        assertEquals(reasons, ["Workspace UI apply failed"]);
+        assertEquals(calls, [[
+          "[WorkspacesSync] Deferred workspace apply failed",
+        ]]);
+      },
+    );
+  }
+}
 
 function fixture(load = () => Promise.resolve(), privateWindow = false) {
   const events: string[][] = [];

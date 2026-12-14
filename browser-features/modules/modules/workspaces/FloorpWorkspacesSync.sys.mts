@@ -65,6 +65,16 @@ const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
   "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
 );
 
+// Do not pass profile identifiers or provider exceptions to the console.
+// Reporting must not interrupt retry bookkeeping for this or later records.
+function reportCoordinatorFailure(operation: string): void {
+  try {
+    console.error("[WorkspacesSync] " + operation);
+  } catch {
+    // The profile can be active even when diagnostics are unavailable.
+  }
+}
+
 interface SyncState {
   version: 2;
   accountUid: string | null;
@@ -544,8 +554,8 @@ Services.prefs.addObserver("floorp.workspaces.enabled", () => {
     "0",
   );
   if (initialized) {
-    FloorpWorkspacesSync.capture().catch((error: unknown) =>
-      console.error("[WorkspacesSync] Could not resume pending work", error)
+    FloorpWorkspacesSync.capture().catch(() =>
+      reportCoordinatorFailure("Could not resume pending work")
     );
   }
 });
@@ -650,8 +660,8 @@ function scheduleBindingRetry(): void {
   setTimeout(() => {
     bindingRetryScheduled = false;
     if (activeContainerRemovals.size) return;
-    FloorpWorkspacesSync.capture().catch((error: unknown) =>
-      console.error("[WorkspacesSync] Could not retry container apply", error)
+    FloorpWorkspacesSync.capture().catch(() =>
+      reportCoordinatorFailure("Could not retry container apply")
     );
   }, 0);
 }
@@ -962,8 +972,8 @@ function captureNow(): void {
         );
         changed(id);
       }
-    } catch (error) {
-      console.error("[WorkspacesSync] Could not capture workspace", id, error);
+    } catch {
+      reportCoordinatorFailure("Could not capture workspace");
       captureErrors.set(id, "invalid-workspace");
       changed(id);
     }
@@ -1075,7 +1085,7 @@ function disarmAccount(): Promise<void> {
 let accountReset = Promise.resolve();
 Services.obs.addObserver(() => {
   accountReset = disarmAccount();
-  accountReset.catch(console.error);
+  accountReset.catch(() => reportCoordinatorFailure("Account reset failed"));
 }, "weave:service:start-over");
 
 /** Profile-scoped state; site data and local container numbers never enter transport. */
@@ -1729,7 +1739,9 @@ class FloorpWorkspaceTracker extends LegacyTracker {
       await this._saveChangedID(id, Date.now() / 1000);
       this.score += 10;
     });
-    trackedChanges.catch(console.error);
+    trackedChanges.catch(() =>
+      reportCoordinatorFailure("Change tracking failed")
+    );
   }
 }
 
@@ -1970,7 +1982,7 @@ export class FloorpWorkspacesEngine extends SyncEngine {
         ) continue;
         try {
           await applySelected(document, expected);
-        } catch (error) {
+        } catch {
           this.assertAccountSession(expected);
           // Base Store catches per-record failures, but deferred UI work runs
           // after it returns. Preserve native retry and our closure fence for
@@ -1983,13 +1995,13 @@ export class FloorpWorkspacesEngine extends SyncEngine {
               failed.push(record.id);
             }
           }
-          (telemetry as { addIncomingFailedReason(reason: string): void })
-            .addIncomingFailedReason("Workspace UI apply failed");
-          console.error(
-            "[WorkspacesSync] Deferred workspace apply failed",
-            id,
-            error,
-          );
+          try {
+            (telemetry as { addIncomingFailedReason(reason: string): void })
+              .addIncomingFailedReason("Workspace UI apply failed");
+          } catch {
+            // Persist incomingFailures below even if Firefox cannot report it.
+          }
+          reportCoordinatorFailure("Deferred workspace apply failed");
         }
       }
       const failures = new Set(state().incomingFailures);
