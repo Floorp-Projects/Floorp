@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assert, assertEquals, assertThrows } from "@std/assert";
+import { smokeLimits } from "./feature_host_manual_input.ts";
 import {
   findbarMemoryPlan,
   memoryComparison,
@@ -43,6 +44,79 @@ Deno.test("UV-25 adds an explicit unhosted control without dropping either hoste
   assertThrows(() => findbarMemoryPlan([steps, "--window-control=20"]));
 });
 
+Deno.test("UV-25 simultaneous replacement and window churn keeps both isolated controls", () => {
+  const base = ["--steps=64", "--natural-idle", "--window-control"];
+  const combined = findbarMemoryPlan([...base, "--combined"]);
+  assertEquals(combined, [
+    ...findbarMemoryPlan(base),
+    { mode: "combined", steps: 64, naturalIdle: true },
+  ]);
+  assertThrows(() => findbarMemoryPlan([...base, "--combined", "--combined"]));
+  assertThrows(() => findbarMemoryPlan([...base, "--combined=20"]));
+});
+
+Deno.test("UV-25 combined samples bind both generations, peer and switch to every step", () => {
+  const plan = findbarMemoryPlan(["--steps=20", "--combined", "--natural-idle"])
+    .at(-1)!;
+  const rows = ["baseline", ...Array<string>(20).fill("step"), "stopped"].map(
+    (phase, i) => {
+      const n = Math.min(i, 20);
+      const stopped = phase === "stopped";
+      return {
+        phase,
+        updates: n,
+        windowsOpened: n,
+        selections: n,
+        childPID: stopped ? null : 300 + n,
+        backPID: stopped ? null : 220,
+        childBytes: stopped ? null : 3000 + n,
+        peerBytes: stopped ? null : 2000 + n,
+        parentMemoryBytes: 5000 + n,
+        overlap: phase === "step"
+          ? { nextTurnMs: 17, peerHealthMs: 1, updateMs: 160 }
+          : null,
+      };
+    },
+  );
+  assertEquals(memoryComparison(plan, rows).workloadDeltaBytes, 20);
+  const change = (i: number, delta: Record<string, unknown>) =>
+    memoryComparison(
+      plan,
+      rows.with(i, { ...rows[i], ...delta }),
+    );
+  for (
+    const fault of [
+      { windowsOpened: 0 },
+      { updates: 0 },
+      { selections: 0 },
+      { childPID: 300 },
+      { backPID: 221 },
+      { childPID: 220 },
+      { childBytes: 3001 + smokeLimits.childGrowthBytes },
+      { peerBytes: 2001 + smokeLimits.childGrowthBytes },
+      { peerBytes: NaN },
+      { childBytes: 0 },
+      { overlap: null },
+    ]
+  ) assertThrows(() => change(1, fault));
+  for (
+    const delta of [
+      { nextTurnMs: smokeLimits.tabSwitchMs + 1 },
+      { peerHealthMs: smokeLimits.healthMs + 1 },
+      { nextTurnMs: NaN },
+      { peerHealthMs: -1 },
+      { updateMs: Infinity },
+    ]
+  ) {
+    assertThrows(() =>
+      change(1, { overlap: { ...rows[1].overlap, ...delta } })
+    );
+  }
+  assertThrows(() => change(0, { overlap: rows[1].overlap }));
+  assertThrows(() => change(21, { peerBytes: 123 }));
+  assertThrows(() => change(21, { childPID: 300 }));
+});
+
 Deno.test("UV-25 post-return reclamation is opt-in for every workload", () => {
   for (const flags of [[], ["--window-control"]]) {
     const args = ["--steps=64", ...flags];
@@ -81,7 +155,7 @@ function postReturn(
     pid?: number;
     child?: boolean;
     idleError?: boolean;
-    observe?: "windows" | "updates" | "unhosted";
+    observe?: ReturnType<typeof findbarMemoryPlan>[number]["mode"];
     naturalIdle?: boolean;
     fault?: "clock" | "window" | "task" | "parent" | "child";
   } = {},
@@ -290,7 +364,9 @@ Deno.test("UV-25 cannot apply pressure in another parent, with a live policy chi
 });
 
 Deno.test("UV-25 samples the same stopped owners at measured idle times before pressure", async () => {
-  for (const observe of ["windows", "updates", "unhosted"] as const) {
+  for (
+    const observe of ["windows", "updates", "unhosted", "combined"] as const
+  ) {
     const { result, order } = postReturn({ observe });
     const { samples, error } = await result;
     assertEquals(error, undefined);

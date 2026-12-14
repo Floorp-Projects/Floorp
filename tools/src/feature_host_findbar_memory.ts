@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // FH-R09 / UV-25 diagnostic only. Linux test assembly, no Vite or operator.
-// deno run -A tools/src/feature_host_findbar_memory.ts --steps=64 [--window-control] [--reclaim [--observe-idle] | --natural-idle]
+// deno run -A tools/src/feature_host_findbar_memory.ts --steps=64 [--window-control] [--combined] [--reclaim [--observe-idle] | --natural-idle]
+// --combined adds a replacement with two live windows at every step.
 // --natural-idle never requests GC, cycle collection or memory minimization.
 // Each workload gets a separate browser and fresh synthetic profile.
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
 import { settleWithin } from "./async_utils.ts";
 import { PROJECT_ROOT } from "./defines.ts";
+import { smokeLimits } from "./feature_host_manual_input.ts";
 import {
   assertProcessRecoveryPlatform,
   buildTrace,
@@ -19,7 +21,7 @@ import {
 import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 
 type Plan = {
-  mode: "updates" | "windows" | "unhosted";
+  mode: "updates" | "windows" | "unhosted" | "combined";
   steps: number;
   reclaim?: true;
   observeIdle?: true;
@@ -34,20 +36,21 @@ export function findbarMemoryPlan(args: readonly string[]): Plan[] {
   assert(
     flags.size === args.length - 1 &&
       [...flags].every((f) =>
-        f === "--window-control" || f === "--reclaim" ||
+        f === "--combined" || f === "--window-control" || f === "--reclaim" ||
         f === "--observe-idle" || f === "--natural-idle"
       ) &&
       !(flags.has("--natural-idle") && flags.has("--reclaim")) &&
       (!flags.has("--observe-idle") || flags.has("--reclaim")) &&
       args[0] === "--steps=" + steps &&
       Number.isInteger(steps) && steps >= 20 && steps <= 64,
-    "Specify --steps=N (20 through 64), optional --window-control and either --reclaim [--observe-idle] or --natural-idle",
+    "Specify --steps=N (20 through 64), optional --window-control, --combined and either --reclaim [--observe-idle] or --natural-idle",
   );
   const plans: Plan[] = [{ mode: "updates", steps }, {
     mode: "windows",
     steps,
   }];
   if (flags.has("--window-control")) plans.push({ mode: "unhosted", steps });
+  if (flags.has("--combined")) plans.push({ mode: "combined", steps });
   for (const plan of plans) {
     if (flags.has("--reclaim")) plan.reclaim = true;
     if (flags.has("--observe-idle")) plan.observeIdle = true;
@@ -72,8 +75,47 @@ export function memoryComparison(
     const completed = Math.min(steps, index);
     assertEquals(row.phase, phases[index]);
     assertEquals(row.selections, completed);
-    assertEquals(row.updates, mode === "updates" ? completed : 0);
+    assertEquals(
+      row.updates,
+      mode === "updates" || mode === "combined" ? completed : 0,
+    );
     assertEquals(row.windowsOpened, mode === "updates" ? 0 : completed);
+    if (mode === "combined") {
+      const stopped = row.phase === "stopped" || row.phase === "final";
+      if (stopped) {
+        for (const key of ["childPID", "backPID", "childBytes", "peerBytes"]) {
+          assertEquals(row[key], null);
+        }
+      } else {
+        assert(Number.isSafeInteger(row.childPID) && row.childPID > 0);
+        assert(Number.isSafeInteger(row.backPID) && row.backPID > 0);
+        assertEquals(row.backPID, rows[0].backPID);
+        assert(row.childPID !== row.backPID);
+        for (const key of ["childBytes", "peerBytes"]) {
+          assert(
+            Number.isSafeInteger(row[key]) && row[key] > 0 &&
+              row[key] <= rows[0][key] + smokeLimits.childGrowthBytes,
+          );
+        }
+      }
+      if (row.phase === "step") {
+        assert(row.childPID !== rows[index - 1].childPID);
+        const timing = row.overlap;
+        assert(
+          timing && Number.isFinite(timing.updateMs) && timing.updateMs >= 0,
+        );
+        assert(
+          Number.isFinite(timing.nextTurnMs) && timing.nextTurnMs >= 0 &&
+            timing.nextTurnMs <= smokeLimits.tabSwitchMs,
+        );
+        assert(
+          Number.isFinite(timing.peerHealthMs) && timing.peerHealthMs >= 0 &&
+            timing.peerHealthMs <= smokeLimits.healthMs,
+        );
+      } else {
+        assertEquals(row.overlap, null);
+      }
+    }
     if (mode === "unhosted") {
       for (const key of ["childPID", "backPID", "findbar", "back"]) {
         assertEquals(row[key], null);
@@ -195,7 +237,7 @@ async function until(test, label) {
       !scope.pendingTasks && !scope.taskFailures, h.diagnostics.featureId+" settled with "+expected+" windows");
     return {...life,...scope};
   }
-  async function sample(phase) {
+  async function sample(phase, overlap=null) {
     const stopped = phase==="stopped" || phase==="final";
     const n = stopped || !hosted ? 0 : 1;
     const info = await ChromeUtils.requestProcInfo();
@@ -225,7 +267,15 @@ async function until(test, label) {
         policy(observeFindbarPlacement,win)===(expected==="v1" ? "top" : "browser-default") &&
         policy(observeBackButtonVisibility,win)==="user-setting", phase+" original window and exact generations");
     }
+    const childBytes = proc => {
+      if (!proc) return null;
+      const row = info.children.find(r=>r.pid===proc.osPid && r.childID===proc.childID);
+      check(row?.type==="webIsolated" && !row.windows.length && "webIsolated="+row.origin===proc.remoteType &&
+        Number.isSafeInteger(row.memory) && row.memory>0, "memory from this exact policy process");
+      return row.memory;
+    };
     samples.push({phase, updates, windowsOpened:closed.length, selections,
+      ...(mode==="combined" && {childBytes:childBytes(children[0]),peerBytes:childBytes(peers[0]),overlap}),
       elapsedMs:ChromeUtils.now()-started, parentMemoryBytes:info.memory,
       heapAllocatedBytes:metric("heapAllocated"), jsHeapBytes:metric("JSMainRuntimeGCHeap"),
       systemRealms:metric("JSMainRuntimeRealmsSystem"), ghostWindows:metric("ghostWindows"),
@@ -258,9 +308,32 @@ async function until(test, label) {
     await exited(previous);
     generations.push(new WeakRef(host.runningLifecycleForTests));
     updates++;
+    return ChromeUtils.now()-start;
+  }
+  async function switchTabs() {
+    const start = ChromeUtils.now();
+    g.selectedTab = other;
+    await turn();
+    const delay = ChromeUtils.now()-start;
+    check(g.selectedTab===other && tabs.length===g.tabs.length &&
+      tabs.every((tab,index)=>g.tabs[index]===tab && !tab.hidden), "switch with original tabs intact");
+    g.selectedTab = original;
+    check(g.selectedTab===original, "original selection restored");
+    selections++;
+    return delay;
+  }
+  async function peerHealth() {
+    const child = backChildren()[0];
+    const start = ChromeUtils.now();
+    const reply = await actor(child).sendQuery("Health");
+    const elapsed = ChromeUtils.now()-start;
+    check(reply==="v1" && child.canSend && child.osPid===peerPID && child===backChildren()[0],
+      "unchanged peer responds alongside replacement");
+    return elapsed;
   }
   async function openAndClose() {
     const second = win.OpenBrowserWindow();
+    let overlap = null;
     try {
       if (hosted) {
         await until(() => ready(second) && host.windowIdForTests(second) && peer.windowIdForTests(second) &&
@@ -268,8 +341,21 @@ async function until(test, label) {
           !peer.windowLifecycleDiagnosticsForTests.admissionTasks, "second window admission");
         ledger(host,2);
         ledger(peer,2);
-        check(policy(observeFindbarPlacement,second)==="top" &&
+        check(policy(observeFindbarPlacement,second)===(updates%2?"browser-default":"top") &&
           policy(observeBackButtonVisibility,second)==="user-setting","both policies in second window");
+        if (mode==="combined") {
+          const id=host.windowIdForTests(second), peerID=peer.windowIdForTests(second);
+          // Start all three operations before yielding to the main thread.
+          const [updateMs,nextTurnMs,peerHealthMs] = await Promise.all([
+            replace(), switchTabs(), peerHealth(),
+          ]);
+          overlap={updateMs,nextTurnMs,peerHealthMs};
+          ledger(host,2);
+          ledger(peer,2);
+          check(host.windowIdForTests(second)===id && peer.windowIdForTests(second)===peerID &&
+            [win, second].every(w=>policy(observeFindbarPlacement,w)===(updates%2?"browser-default":"top") &&
+              policy(observeBackButtonVisibility,w)==="user-setting"), "same two windows after publication");
+        }
       } else {
         await until(() => ready(second),"second window ready");
         check(policy(observeFindbarPlacement,second)===null &&
@@ -282,6 +368,7 @@ async function until(test, label) {
     await until(() => second.closed && (!hosted || (!host.windowIdForTests(second) && !peer.windowIdForTests(second) &&
       !host.windowLifecycleDiagnosticsForTests.pendingDetaches &&
       !peer.windowLifecycleDiagnosticsForTests.pendingDetaches)),"window closed and hosts detached");
+    return overlap;
   }
   async function collect() {
     // Cross an event-loop boundary before collecting: deref keeps its target
@@ -307,14 +394,9 @@ async function until(test, label) {
   await sample("baseline");
   for (let i=0; i<steps; i++) {
     if (mode==="updates") await replace();
-    else await openAndClose();
-    g.selectedTab = other;
-    await turn();
-    check(g.selectedTab===other && tabs.length===g.tabs.length &&
-      tabs.every((tab,index)=>g.tabs[index]===tab && !tab.hidden), "switch with original tabs intact");
-    g.selectedTab = original;
-    selections++;
-    await sample("step");
+    const overlap = mode==="updates" ? null : await openAndClose();
+    if (mode!=="combined") await switchTabs();
+    await sample("step", overlap);
   }
   if (!naturalIdle) {
     await collect();
