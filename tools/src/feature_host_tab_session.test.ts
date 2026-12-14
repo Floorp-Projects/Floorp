@@ -533,6 +533,97 @@ for (const interrupt of ["restore", "observe"]) {
   });
 }
 
+for (
+  const change of [
+    "membership",
+    "selection",
+    "order",
+    "hidden",
+    "removed",
+    "split",
+    "extension",
+    "sharing",
+    "pinned",
+  ]
+) {
+  Deno.test(
+    "a later identity lookup changes an earlier tab without a tab event: " +
+      change,
+    async () => {
+      const t = fixture();
+      t.complete();
+      const [first, last] = t.tabs;
+      let armed = false;
+      const session = await t.open(1, 10000, undefined, (tab) => {
+        if (armed && tab === last) {
+          armed = false;
+          switch (change) {
+            case "membership":
+              first.membership = crypto.randomUUID();
+              break;
+            case "selection":
+              t.win.gBrowser.selectedTab = last;
+              break;
+            case "order":
+              t.tabs.reverse();
+              break;
+            case "hidden":
+              first.hidden = true;
+              break;
+            case "removed":
+              t.tabs.shift();
+              t.win.gBrowser.selectedTab = last;
+              break;
+            case "split":
+              Object.assign(first, { splitview: { tabs: [first, last] } });
+              break;
+            case "extension":
+              first.extension = "peer";
+              break;
+            case "sharing":
+              first.linkedBrowser._sharingState.webRTC.sharing = true;
+              break;
+            case "pinned":
+              Object.assign(first, { pinned: true });
+              break;
+          }
+        }
+        return null;
+      });
+      try {
+        const before = session.observe();
+        armed = true;
+        assertThrows(() => session.observe(), Error, "RESYNC_REQUIRED");
+        assert(!armed && session.current);
+        assertThrows(
+          () => session.changes(before.cursor),
+          Error,
+          "RESYNC_REQUIRED",
+        );
+        const fresh = session.observe();
+        assertEquals(fresh.tabs.length, t.tabs.length);
+        if (["extension", "sharing", "pinned", "split"].includes(change)) {
+          assertEquals(fresh.tabs[0].mutable, false);
+        }
+        assertEquals(
+          fresh.tabs.filter((row: { selected: boolean }) => row.selected)
+            .length,
+          1,
+        );
+        for (const [i, tab] of t.tabs.entries()) {
+          const row = fresh.tabs[i];
+          assertEquals(row.membership, tab.membership);
+          assertEquals(row.selected, tab === t.win.gBrowser.selectedTab);
+          assertEquals(row.hidden, tab.hidden);
+        }
+        assertEquals(session.changes(fresh.cursor), []);
+      } finally {
+        session.close();
+      }
+    },
+  );
+}
+
 Deno.test("a nested snapshot cannot advance the baseline of an unfinished read", async () => {
   const t = fixture();
   t.complete();

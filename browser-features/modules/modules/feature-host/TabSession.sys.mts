@@ -392,6 +392,14 @@ export async function openTabSession(
     return mutable(tab) && !tab.linkedBrowser?._sharingState?.webRTC?.sharing;
   }
 
+  function workspaceMembership(tab: Tab) {
+    const membership = tab.getAttribute("floorpWorkspaceId");
+    return membership && membership.length <= 38 &&
+        WORKSPACE_ID.test(membership.replace(/^\{(.+)\}$/, "$1"))
+      ? membership
+      : null;
+  }
+
   function describe(tab: Tab) {
     let ref = refs.get(tab);
     if (!ref) {
@@ -404,16 +412,12 @@ export async function openTabSession(
     const persistentId = admission.lookup?.(tab) ?? null;
     if (retired || signal.aborted) throw new Error("RETIRED");
     const mutable = canChange(tab);
-    const membership = tab.getAttribute("floorpWorkspaceId");
     return {
       ref,
       selected: browser.selectedTab === tab,
       hidden: !!tab.hidden,
       mutable,
-      membership: membership && membership.length <= 38 &&
-          WORKSPACE_ID.test(membership.replace(/^\{(.+)\}$/, "$1"))
-        ? membership
-        : null,
+      membership: workspaceMembership(tab),
       persistentId,
     };
   }
@@ -456,8 +460,25 @@ export async function openTabSession(
     }
     snapshot = ordered.map(describe);
     ensureCurrent();
+    // A later identity or ownership read can change an earlier tab without
+    // an event. Finish all SessionStore reads before the final DOM check.
+    const ownershipChanged = ordered.some((tab, i) =>
+      lost || retired || snapshot[i].mutable !== canChange(tab)
+    );
+    ensureCurrent();
+    const current = browser.tabs;
+    const selected = browser.selectedTab;
     if (
-      lost || baseline !== revision || !snapshot.some((tab) => tab.selected)
+      ownershipChanged || current.length !== ordered.length ||
+      !ordered.includes(selected) ||
+      ordered.some((tab, i) => {
+        const row = snapshot[i];
+        return current[i] !== tab || !tab.isConnected ||
+          tab.ownerDocument !== doc || row.selected !== (tab === selected) ||
+          row.hidden !== !!tab.hidden ||
+          (tab.splitview ?? undefined) !== observedSplits.get(tab) ||
+          row.membership !== workspaceMembership(tab);
+      }) || lost || baseline !== revision
     ) {
       lost = true;
       throw new Error("RESYNC_REQUIRED");

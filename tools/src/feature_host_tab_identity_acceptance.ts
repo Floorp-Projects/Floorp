@@ -320,6 +320,42 @@ const until = async (predicate, label) => {
         return win.document.getElementById("floorp-feature-recovery-show-tab");
       };
       const otherView = other.observe();
+      // A workspace attribute mutation does not itself emit a TabMove.
+      // The final lookup must not publish an already obsolete first row.
+      {
+        const control = new a.AbortController();
+        const first=tabs(a)[0], last=tabs(a).at(-1), attr="floorpWorkspaceId";
+        const saved=first.getAttribute(attr), next=uuid();
+        const before=JSON.stringify(snapshot());
+        let armed=false, reason;
+        try {
+          const session=await enter(a,"qa-visibility-a",control,1,tab=>{
+            if (armed && tab===last) {
+              armed=false;
+              first.setAttribute(attr,next);
+            }
+            return lookup(tab);
+          });
+          const previous=session.observe();
+          armed=true;
+          try { session.observe(); } catch(error) { reason=error.message; }
+          check(first!==last && !armed && reason==="RESYNC_REQUIRED" && session.current,
+            "reject mixed membership before publishing the cursor, "+reason);
+          let stale;
+          try { session.changes(previous.cursor); } catch(error) { stale=error.message; }
+          const current=session.observe();
+          check(stale==="RESYNC_REQUIRED" && current.tabs[0].membership===next &&
+            current.tabs[0].persistentId===lookup(first) &&
+            current.tabs.filter(row=>row.selected).length===1 &&
+            !session.changes(current.cursor).length && other.current && !other.changes(otherView.cursor).length,
+            "fresh observation sees the new membership and preserves the other window");
+        } finally {
+          control.abort();
+          if (saved===null) first.removeAttribute(attr);
+          else first.setAttribute(attr,saved);
+        }
+        check(JSON.stringify(snapshot())===before,"mixed read preserved both sessions");
+      }
       // UV-04. Complete a synthetic lazy restore during a real identity
       // lookup. A nested reader must not reset the interrupted baseline.
       {
