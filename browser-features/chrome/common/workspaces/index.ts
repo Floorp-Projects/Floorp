@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
+import { logWorkspace } from "./utils/workspace-log.ts";
 import {
   noraComponent,
   NoraComponentBase,
@@ -112,8 +113,8 @@ export default class Workspaces extends NoraComponentBase {
             }
             try {
               ctx.resetWorkspaces();
-            } catch (error) {
-              console.error("Workspaces: failed to reset workspaces", error);
+            } catch {
+              logWorkspace("error", "Workspaces: failed to reset workspaces");
             }
           },
         };
@@ -126,10 +127,10 @@ export default class Workspaces extends NoraComponentBase {
               observer,
               WORKSPACES_INIT_OBSERVER_TOPIC,
             );
-          } catch (error) {
-            console.debug(
+          } catch {
+            logWorkspace(
+              "debug",
               "Workspaces: failed to remove initialization observer",
-              error,
             );
           }
         });
@@ -141,7 +142,10 @@ export default class Workspaces extends NoraComponentBase {
         new WorkspacesLinkContextMenu(ctx);
       },
     ).catch(() => {
-      console.error("[Workspaces] Startup failed, preserving the session");
+      logWorkspace(
+        "error",
+        "[Workspaces] Startup failed, preserving the session",
+      );
     });
   }
 }

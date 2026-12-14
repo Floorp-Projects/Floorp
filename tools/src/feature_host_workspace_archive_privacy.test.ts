@@ -8,6 +8,7 @@ const root = new URL(
 );
 const read = (path: string) => Deno.readTextFile(new URL(path, root));
 const services = await Promise.all([
+  "utils/workspace-log.ts",
   "utils/workspaces-archive-service.ts",
   "workspacesService.ts",
 ].map(async (path) =>
@@ -51,7 +52,7 @@ const snapshot = {
 const failure = new Error(profile + "/" + id + ": " + url);
 const fail = () => Promise.reject(failure);
 
-function fixture() {
+function fixture(broken = false) {
   const logs: unknown[][] = [];
   const io = {
     exists: () => Promise.resolve(true),
@@ -70,7 +71,10 @@ function fixture() {
   };
   const api = create({
     console: {
-      error: (...args: unknown[]) => logs.push(["error", ...args]),
+      error: (...args: unknown[]) => {
+        logs.push(["error", ...args]);
+        if (broken) throw new Error("console unavailable");
+      },
       warn: (...args: unknown[]) => logs.push(["warn", ...args]),
     },
     IOUtils: io,
@@ -82,6 +86,17 @@ function fixture() {
   });
   return { ...api, io, logs };
 }
+
+Deno.test("a failed console cannot replace I/O errors or hide readable archives", async () => {
+  const { archive, service, logs } = fixture(true);
+  assertStrictEquals(
+    await assertRejects(() => archive.saveSnapshot(snapshot)),
+    failure,
+  );
+  assertEquals(await service.deleteArchivedWorkspace(id), false);
+  assertEquals((await archive.listSnapshots()).length, 1);
+  assertEquals(logs.length, 4);
+});
 
 Deno.test("archive I/O preserves errors for callers but logs only the failed operation", async () => {
   const { archive, io, logs } = fixture();

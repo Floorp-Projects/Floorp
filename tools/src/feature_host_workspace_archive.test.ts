@@ -9,7 +9,8 @@ const root = new URL(
   "../../browser-features/chrome/common/workspaces/",
   import.meta.url,
 );
-const [archiveSource, ...sources] = await Promise.all([
+const [logSource, archiveSource, ...sources] = await Promise.all([
+  "utils/workspace-log.ts",
   "utils/workspaces-archive-service.ts",
   "utils/tab-replacement-lifecycle.ts",
   "utils/workspace-snapshot.ts",
@@ -25,10 +26,12 @@ const { create, archiveWithIO } = await import(
 export function archiveWithIO(IOUtils) {
   const PathUtils = {profileDir: "profile", join: (...parts) => parts.join("/")};
   const Services = {uuid: {generateUUID: () => "{archive}"}};
+  ${logSource}
   ${archiveSource}
   return new WorkspacesArchiveService();
 }
 export function create(input) {
+  const console = input.console;
   const {globalThis, Services, document, ChromeUtils, workspacesDataStore, setWorkspacesDataStore} = input;
   const window = globalThis;
   const Ci = { nsIWebProgressListener: { LOCATION_CHANGE_ERROR_PAGE: 1 } };
@@ -40,6 +43,7 @@ export function create(input) {
   const applyWorkspaceModalResult = (latest, result) => ({ ...latest, ...result });
   const i18next = { t: () => "New workspace" };
   const applyWorkspaceSnapshotMetadata = (workspace) => workspace;
+  ${logSource}
   ${sources.join("\n")}
   return {WorkspacesService, WorkspacesTabManager};
 }
@@ -84,6 +88,11 @@ function siblingWindow() {
 }
 
 function fixture() {
+  const logs: unknown[][] = [];
+  const log = (...args: unknown[]) => {
+    logs.push(args);
+    if (api.brokenConsole) throw new Error("console unavailable");
+  };
   const explicit = new ExplicitTabUserContextOperations();
   const lifetime = new AbortController();
   const pending = new Set<ReturnType<typeof setTimeout>>();
@@ -98,6 +107,7 @@ function fixture() {
   );
   const api = {
     active: true,
+    brokenConsole: false,
     enumerationFailed: false,
     dataWrites: 0,
     navigation: "normal",
@@ -215,6 +225,7 @@ function fixture() {
   };
   for (const t of tabs) Object.assign(t, { ownerDocument: document });
   const { WorkspacesService, WorkspacesTabManager } = create({
+    console: { error: log, warn: log, info: log, debug: log },
     globalThis: owner,
     document,
     ChromeUtils: {
@@ -292,6 +303,7 @@ function fixture() {
   });
   return {
     owner,
+    logs,
     lifetime,
     pending,
     contexts,
@@ -1168,6 +1180,40 @@ function deletionFixture(managed: boolean) {
   f.session.getCustomTabValue = (tab, key) =>
     key === "hiddenBy" && f.fixed.has(tab) ? "extension" : "";
   return { ...f, fallback, current: () => current, initial: () => initial };
+}
+
+for (const broken of [false, true]) {
+  Deno.test(`workspace deletion and reset isolate diagnostic failures, broken console=${broken}`, async () => {
+    const failure = new Error(
+      "https://synthetic.invalid/?form=workspace-canary",
+    );
+    const f = deletionFixture(false);
+    f.api.brokenConsole = broken;
+    let reported: Promise<void> | undefined;
+    f.service.syncController.deleteWorkspace = () => ({
+      catch(handler: (reason: Error) => void) {
+        return reported = Promise.reject(failure).catch(handler);
+      },
+    });
+    f.service.deleteWorkspace(id);
+    assert(reported);
+    await reported;
+    assert(!f.data.has(id));
+    assertEquals(f.logs, [[
+      "[WorkspacesSync] Could not sync workspace deletion",
+    ]]);
+
+    const reset = deletionFixture(false);
+    reset.api.brokenConsole = broken;
+    reset.tabManager.setWorkspaceIdToAttribute = () => {
+      throw failure;
+    };
+    assertEquals(reset.service.resetWorkspaces(), id);
+    assertEquals(reset.logs, [
+      ["WorkspacesService: resetting workspace data to defaults"],
+      ["WorkspacesService: failed to reassign tabs on reset"],
+    ]);
+  });
 }
 
 Deno.test("cannot remove or archive the active workspace onto another owner's tab", async () => {

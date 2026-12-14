@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
+import { logWorkspace } from "./utils/workspace-log.ts";
 import { type TWorkspace, zWorkspaceID } from "./utils/type";
 import type { TWorkspacesStoreData } from "./utils/type";
 import {
@@ -30,11 +31,10 @@ export class WorkspacesDataManager implements WorkspacesDataManagerBase {
     excludeId: TWorkspaceID,
   ): TWorkspaceID | null {
     for (
-      const id
-        of (workspacesDataStore.data as unknown as Map<
-          TWorkspaceID,
-          TWorkspace
-        >).keys()
+      const id of (workspacesDataStore.data as unknown as Map<
+        TWorkspaceID,
+        TWorkspace
+      >).keys()
     ) {
       if (id !== excludeId) {
         return id;
@@ -117,7 +117,7 @@ export class WorkspacesDataManager implements WorkspacesDataManagerBase {
     // WorkspaceID の形式を検証
     const parseResult = zWorkspaceID.decode(id);
     if (!isRight(parseResult)) {
-      console.warn("WorkspacesDataManager: invalid WorkspaceID format:", id);
+      logWorkspace("warn", "WorkspacesDataManager: invalid WorkspaceID format");
       return false;
     }
     const parsedId = parseResult.right;
@@ -125,7 +125,7 @@ export class WorkspacesDataManager implements WorkspacesDataManagerBase {
       (workspacesDataStore.data as unknown as Map<TWorkspaceID, TWorkspace>)
         .has(parsedId);
     if (!exists) {
-      console.warn("WorkspacesDataManager: WorkspaceID not found:", parsedId);
+      logWorkspace("warn", "WorkspacesDataManager: WorkspaceID not found");
     }
     return exists;
   }
@@ -148,9 +148,9 @@ export class WorkspacesDataManager implements WorkspacesDataManagerBase {
     }
 
     // Selected ID is invalid: try to recover instead of throwing an exception
-    console.warn(
-      "WorkspacesDataManager: Not valid selected workspace ID, attempting recovery:",
-      selected,
+    logWorkspace(
+      "warn",
+      "WorkspacesDataManager: Not valid selected workspace ID, attempting recovery",
     );
 
     // 1) Try default workspace ID if valid
@@ -167,9 +167,9 @@ export class WorkspacesDataManager implements WorkspacesDataManagerBase {
         .keys().next();
     if (!firstEntry.done) {
       const anyID = firstEntry.value as TWorkspaceID;
-      console.info(
-        "WorkspacesDataManager: falling back to existing workspace ID:",
-        anyID,
+      logWorkspace(
+        "info",
+        "WorkspacesDataManager: falling back to existing workspace ID",
       );
       // Make this the new default & selected
       setWorkspacesDataStore("defaultID", anyID);
@@ -178,7 +178,8 @@ export class WorkspacesDataManager implements WorkspacesDataManagerBase {
     }
 
     // 3) No existing workspace found — create a new one and use it
-    console.info(
+    logWorkspace(
+      "info",
       "WorkspacesDataManager: no existing workspaces found, creating a new default workspace",
     );
     const newID = this.createWorkspace("Default Workspace");
@@ -199,9 +200,9 @@ export class WorkspacesDataManager implements WorkspacesDataManagerBase {
     //  1) reuse any existing workspace ID from the store,
     //  2) if none exist, create a new "Default Workspace" and persist it.
     // This keeps the app stable when stored IDs are stale or corrupted.
-    console.warn(
-      "WorkspacesDataManager: Not valid default workspace ID, attempting recovery:",
-      defaultID,
+    logWorkspace(
+      "warn",
+      "WorkspacesDataManager: Not valid default workspace ID, attempting recovery",
     );
 
     // Try to pick any existing workspace
@@ -210,16 +211,17 @@ export class WorkspacesDataManager implements WorkspacesDataManagerBase {
         .keys().next();
     if (!firstEntry.done) {
       const anyID = firstEntry.value as TWorkspaceID;
-      console.info(
-        "WorkspacesDataManager: using existing workspace ID as default:",
-        anyID,
+      logWorkspace(
+        "info",
+        "WorkspacesDataManager: using existing workspace ID as default",
       );
       setWorkspacesDataStore("defaultID", anyID);
       return anyID;
     }
 
     // No existing workspace — create one
-    console.info(
+    logWorkspace(
+      "info",
       "WorkspacesDataManager: creating a new default workspace because none exist",
     );
     const newID = this.createWorkspace("Default Workspace");

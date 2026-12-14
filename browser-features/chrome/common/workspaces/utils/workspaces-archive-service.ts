@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { logWorkspace } from "./workspace-log.ts";
 import type { TWorkspace, TWorkspaceSnapshot } from "./type.ts";
 import type {
   WorkspaceArchiveFile,
@@ -19,7 +20,10 @@ const ensureDirectory = async (path: string, canSave?: () => boolean) => {
     }
     return true;
   } catch (error) {
-    console.error("WorkspacesArchiveService: failed to ensure directory");
+    logWorkspace(
+      "error",
+      "WorkspacesArchiveService: failed to ensure directory",
+    );
     throw error;
   }
 };
@@ -90,7 +94,7 @@ const safeReadJSON = async <T>(path: string): Promise<T | null> => {
     const json = await IOUtils.readJSON(path);
     return json as T;
   } catch {
-    console.error("WorkspacesArchiveService: failed to read JSON");
+    logWorkspace("error", "WorkspacesArchiveService: failed to read JSON");
     return null;
   }
 };
@@ -99,7 +103,7 @@ const safeWriteJSON = async (path: string, data: unknown) => {
   try {
     await IOUtils.writeJSON(path, data);
   } catch (error) {
-    console.error("WorkspacesArchiveService: failed to write JSON");
+    logWorkspace("error", "WorkspacesArchiveService: failed to write JSON");
     throw error;
   }
 };
@@ -112,7 +116,7 @@ const safeRemoveFile = async (path: string, canRemove?: () => boolean) => {
     }
     return true;
   } catch (error) {
-    console.error("WorkspacesArchiveService: failed to remove file");
+    logWorkspace("error", "WorkspacesArchiveService: failed to remove file");
     throw error;
   }
 };
@@ -188,7 +192,10 @@ export class WorkspacesArchiveService {
     try {
       return decodeSnapshot(data);
     } catch {
-      console.error("WorkspacesArchiveService: failed to decode snapshot");
+      logWorkspace(
+        "error",
+        "WorkspacesArchiveService: failed to decode snapshot",
+      );
       return null;
     }
   }
@@ -222,7 +229,10 @@ export class WorkspacesArchiveService {
         const summary = buildSummary(archiveId, snapshot, child);
         summaries.push(summary);
       } catch {
-        console.error("WorkspacesArchiveService: skipping invalid archive");
+        logWorkspace(
+          "error",
+          "WorkspacesArchiveService: skipping invalid archive",
+        );
       }
     }
 

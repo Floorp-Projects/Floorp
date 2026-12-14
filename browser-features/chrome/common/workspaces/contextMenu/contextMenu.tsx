@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { logWorkspace } from "../utils/workspace-log.ts";
 import type { TWorkspaceID } from "../utils/type";
 import type { WorkspacesService } from "../workspacesService";
 import i18next from "i18next";
@@ -135,10 +136,10 @@ export function ContextMenu(props: {
             !controller.isSelected(props.contextWorkspaceId) ||
               !controller.isEnabled(),
           )
-            .catch((error: unknown) =>
-              console.error(
+            .catch(() =>
+              logWorkspace(
+                "error",
                 "[WorkspacesSync] Could not change sync selection",
-                error,
               )
             );
         }}
@@ -162,8 +163,8 @@ export function ContextMenu(props: {
         label={texts().containersReopen}
         onCommand={() =>
           props.ctx.syncController?.reopenContainerTab(props.contextWorkspaceId)
-            .catch((error: unknown) =>
-              console.error("[WorkspacesSync] Container reopen failed", error)
+            .catch(() =>
+              logWorkspace("error", "[WorkspacesSync] Container reopen failed")
             )}
       />
       <xul:menuseparator
@@ -179,7 +180,7 @@ export function ContextMenu(props: {
             await props.ctx.archiveWorkspace(props.contextWorkspaceId);
           } catch {
             // I/O exceptions can include the full profile path.
-            console.error("Workspaces: could not archive workspace");
+            logWorkspace("error", "Workspaces: could not archive workspace");
           }
         }}
       />

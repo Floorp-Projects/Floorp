@@ -10,6 +10,8 @@ const root = new URL(
 // window and console local to each test. No profile or process-wide hooks.
 const { zWorkspaceID } = await import(new URL("utils/type.ts", root).href);
 const sources = await Promise.all([
+  "utils/workspace-log.ts",
+  "workspacesDataManagerBase.tsx",
   "utils/workspace-snapshot.ts",
   "utils/tab-replacement-lifecycle.ts",
   "workspacesTabManager.tsx",
@@ -25,11 +27,15 @@ export function create({globalThis, document, Services, console, data, session, 
   const WORKSPACE_LAST_SHOW_ID = "floorpWorkspaceLastShowId";
   const WORKSPACE_PENDING_EXIT_PREF_NAME = "pending";
   const configStore = {closePopupAfterClick: false};
-  const workspacesDataStore = {data};
+  const workspacesDataStore = {data, defaultID: data.defaultID};
+  const selectedWorkspaceID = () => data.selected;
+  const setSelectedWorkspaceID = value => data.selected = value;
+  const setWorkspacesDataStore = (key, value) => workspacesDataStore[key] = value;
   const enabled = () => true, workspaceConfigReady = enabled, workspaceDataReady = enabled;
   const createEffect = () => {}, onCleanup = () => {};
   const isRight = result => result._tag === "Right";
   ${sources.join("\n")}
+  if (data instanceof Map) return {manager: new WorkspacesDataManager(), workspacesDataStore};
   return new WorkspacesTabManager({}, data, session);
 }
 `)
@@ -44,6 +50,38 @@ const failure = new Error("/synthetic/profile " + url);
 const fail = (): never => {
   throw failure;
 };
+
+for (const broken of [false, true]) {
+  Deno.test(`real workspace ID fallback keeps profile values private with broken console=${broken}`, () => {
+    const logs: unknown[][] = [];
+    function log(...args: unknown[]) {
+      logs.push(args);
+      if (broken) fail();
+    }
+    for (const method of ["getDefaultWorkspaceID", "getSelectedWorkspaceID"]) {
+      const data = Object.assign(new Map([[a, {}]]), {
+        defaultID: missing,
+        selected: url,
+      });
+      const { manager, workspacesDataStore } = create({
+        data,
+        zWorkspaceID,
+        console: { warn: log, info: log },
+      });
+      assertEquals(manager[method](), a);
+      assertEquals(workspacesDataStore.defaultID, a);
+      if (method === "getSelectedWorkspaceID") assertEquals(data.selected, a);
+    }
+    assertEquals(logs.length, 7);
+    for (const args of logs) {
+      assertEquals(args.length, 1);
+      assertEquals(typeof args[0], "string");
+      for (const value of [url, missing, a]) {
+        assertEquals(String(args[0]).includes(value), false);
+      }
+    }
+  });
+}
 
 function fixture(ids: string[], session?: object, brokenConsole = false) {
   const logs: unknown[][] = [];

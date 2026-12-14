@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
+import { logWorkspace } from "./utils/workspace-log.ts";
 import { onCleanup } from "solid-js";
 import { workspaceConfigReady } from "./data/config";
 import {
@@ -201,7 +202,10 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       );
       globalThis.SessionStore.persistTabAttribute?.(WORKSPACE_LAST_SHOW_ID);
     } catch {
-      console.error("[Workspaces] Could not register persisted tab attributes");
+      logWorkspace(
+        "error",
+        "[Workspaces] Could not register persisted tab attributes",
+      );
     }
 
     // Workspaces starts after session restore. Register and dispose against
@@ -331,10 +335,10 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     let committed = false;
     try {
       this.syncController?.deleteWorkspace(workspaceID, pending.signal).catch(
-        (error: unknown) => {
-          console.error(
+        () => {
+          logWorkspace(
+            "error",
             "[WorkspacesSync] Could not sync workspace deletion",
-            error,
           );
         },
       );
@@ -547,7 +551,8 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     }
 
     if (this.getWorkspaceCount() <= 1) {
-      console.warn(
+      logWorkspace(
+        "warn",
         "WorkspacesService: cannot archive the last remaining workspace",
       );
       return null;
@@ -594,7 +599,10 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
         () => this.workspaceActive(),
       );
     } catch {
-      console.error("WorkspacesService: failed to delete archived workspace");
+      logWorkspace(
+        "error",
+        "WorkspacesService: failed to delete archived workspace",
+      );
       return false;
     }
   }
@@ -604,7 +612,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     const snapshot = await this.archiveService.loadSnapshot(archiveId);
     if (!this.workspaceActive()) return null;
     if (!snapshot) {
-      console.warn("WorkspacesService: no snapshot found for archive");
+      logWorkspace("warn", "WorkspacesService: no snapshot found for archive");
       return null;
     }
     if (!canRestoreSnapshot(snapshot)) return null;
@@ -676,7 +684,10 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       }
     };
     requireWindow();
-    console.info("WorkspacesService: resetting workspace data to defaults");
+    logWorkspace(
+      "info",
+      "WorkspacesService: resetting workspace data to defaults",
+    );
 
     setWorkspacesDataStore(
       "data",
@@ -719,10 +730,10 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
         }
         this.tabManagerCtx.updateTabsVisibility();
       }
-    } catch (error) {
-      console.error(
+    } catch {
+      logWorkspace(
+        "error",
         "WorkspacesService: failed to reassign tabs on reset",
-        error,
       );
     }
 
@@ -928,12 +939,9 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
         10,
       );
       if (openedTabUserContextId !== explicitUserContextId) {
-        console.error(
+        logWorkspace(
+          "error",
           "WorkspacesService: Explicit tab container did not match TabOpen",
-          {
-            expectedUserContextId: explicitUserContextId,
-            openedTabUserContextId,
-          },
         );
       }
       return;

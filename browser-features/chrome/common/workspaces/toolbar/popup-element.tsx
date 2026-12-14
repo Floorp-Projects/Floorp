@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
+import { logWorkspace } from "../utils/workspace-log.ts";
 import { createSignal, For, Show } from "solid-js";
 import type { WorkspacesService } from "../workspacesService.ts";
 import { PopupToolbarElement } from "./popup-block-element.tsx";
@@ -121,7 +122,7 @@ export function PopupElement(props: { ctx: WorkspacesService }) {
       const list = await props.ctx.listArchivedWorkspaces();
       setArchivedWorkspaces(list);
     } catch {
-      console.error("WorkspacesPopup: failed to load archives");
+      logWorkspace("error", "WorkspacesPopup: failed to load archives");
       setRestoreError(texts().restoreError);
     } finally {
       setIsLoadingRestore(false);
@@ -150,7 +151,7 @@ export function PopupElement(props: { ctx: WorkspacesService }) {
         await loadArchivedWorkspaces();
       }
     } catch {
-      console.error("WorkspacesPopup: failed to restore workspace");
+      logWorkspace("error", "WorkspacesPopup: failed to restore workspace");
       await loadArchivedWorkspaces();
       setRestoreError(texts().restoreError);
     }
@@ -171,7 +172,7 @@ export function PopupElement(props: { ctx: WorkspacesService }) {
         setRestoreError(texts().restoreError);
       }
     } catch {
-      console.error("WorkspacesPopup: failed to delete archive");
+      logWorkspace("error", "WorkspacesPopup: failed to delete archive");
       setRestoreError(texts().restoreError);
     } finally {
       setIsLoadingRestore(false);

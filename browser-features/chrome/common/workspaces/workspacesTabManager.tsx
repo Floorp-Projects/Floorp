@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
+import { logWorkspace } from "./utils/workspace-log.ts";
 import { createEffect, onCleanup } from "solid-js";
 import {
   selectedWorkspaceID,
@@ -30,20 +31,6 @@ import {
   FirefoxTabReplacementTracker,
   hasOriginUserContextId,
 } from "./utils/tab-replacement-lifecycle.ts";
-
-// A logging failure must not interrupt restoration or native fallback.
-function logWorkspaceTab(
-  level: "warn" | "debug" | "error",
-  message: string,
-  reason?: string,
-) {
-  try {
-    if (reason === undefined) console[level](message);
-    else console[level](message, reason);
-  } catch {
-    // Restoration can run before a logging sink is available.
-  }
-}
 
 interface TabEvent extends Event {
   target: XULElement;
@@ -578,7 +565,7 @@ export class WorkspacesTabManager {
         } catch {
           // Keep the fixed category.
         }
-        logWorkspaceTab(
+        logWorkspace(
           "error",
           "[Workspaces] Visibility session unavailable",
           reason,
@@ -630,7 +617,7 @@ export class WorkspacesTabManager {
     const clean = raw.replace(/[{}]/g, "");
     const parseResult = zWorkspaceID.decode(clean);
     if (!isRight(parseResult)) {
-      logWorkspaceTab(
+      logWorkspace(
         "warn",
         "WorkspacesTabManager: invalid workspace id format",
       );
@@ -638,7 +625,7 @@ export class WorkspacesTabManager {
     }
     const wsId = parseResult.right;
     if (!this.dataManagerCtx.isWorkspaceID(wsId)) {
-      logWorkspaceTab(
+      logWorkspace(
         "warn",
         "WorkspacesTabManager: workspace id not found in store",
       );
@@ -684,7 +671,7 @@ export class WorkspacesTabManager {
 
     const workspaceTab = this.createTabForWorkspace(workspaceId, select);
     if (!this.tabHasOriginUserContextId(workspaceTab, expectedUserContextId)) {
-      logWorkspaceTab(
+      logWorkspace(
         "error",
         "[WorkspacesTabManager] Failed to create a tab in the workspace container",
       );
@@ -714,7 +701,7 @@ export class WorkspacesTabManager {
       const browser = globalThis.gBrowser.getBrowserForTab(tab);
       return hasOriginUserContextId(browser, expectedUserContextId);
     } catch {
-      logWorkspaceTab(
+      logWorkspace(
         "error",
         "[WorkspacesTabManager] Failed to inspect tab origin attributes",
       );
@@ -850,7 +837,7 @@ export class WorkspacesTabManager {
             globalThis.gBrowser.tabs.includes(tab)
           ) return false;
         } catch {
-          logWorkspaceTab("error", "Error removing tab");
+          logWorkspace("error", "Error removing tab");
           return false;
         }
       }
@@ -1091,7 +1078,7 @@ export class WorkspacesTabManager {
         );
       }
     } catch {
-      logWorkspaceTab(
+      logWorkspace(
         "debug",
         "WorkspacesTabManager: failed to persist previous workspace last-show",
       );
@@ -1180,14 +1167,14 @@ export class WorkspacesTabManager {
     } catch {
       if (this.session) {
         this.session.close();
-        logWorkspaceTab(
+        logWorkspace(
           "error",
           "[Workspaces] Could not apply workspace switch",
         );
         return;
       }
       if (!current()) return;
-      logWorkspaceTab("error", "Failed to change workspace");
+      logWorkspace("error", "Failed to change workspace");
 
       try {
         const defaultId = this.dataManagerCtx.getDefaultWorkspaceID();
@@ -1202,10 +1189,10 @@ export class WorkspacesTabManager {
           this.updateTabsVisibility();
         }
       } catch {
-        logWorkspaceTab("error", "Critical error handling workspace change");
+        logWorkspace("error", "Critical error handling workspace change");
 
         try {
-          logWorkspaceTab("debug", "gBrowser.addTab called in changeWorkspace");
+          logWorkspace("debug", "gBrowser.addTab called in changeWorkspace");
           const newTab = globalThis.gBrowser.addTab("about:newtab", {
             skipAnimation: true,
             triggeringPrincipal: Services.scriptSecurityManager
@@ -1213,7 +1200,7 @@ export class WorkspacesTabManager {
           });
           globalThis.gBrowser.selectedTab = newTab;
         } catch {
-          logWorkspaceTab("error", "Fatal error creating new tab");
+          logWorkspace("error", "Fatal error creating new tab");
         }
       }
     }
