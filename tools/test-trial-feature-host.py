@@ -62,6 +62,12 @@ CHECKS = {
                  "private marker excluded from saved work", INTACT, *END],
     "restart": [*START, "restart offers resume without evaluating Findbar", *END],
 }
+IDENTITY_AFTER = {
+    "automatic startup selections": "explicit Core ID trial",
+    PRIVATE: "private tab has no Core ID",
+    WORK: "work retains ordered Core IDs",
+    "private marker excluded from saved work": "saved tabs retain their Core IDs",
+}
 STOPPED = [("disabled", FIND, 0), ("disabled", BACK, 0)]
 OWNERSHIP = {
     "exercise": [("startup", BACK, 1), ("startup", FIND, 1),
@@ -77,7 +83,7 @@ OWNERSHIP = {
 }
 
 
-def preferences(port):
+def preferences(port, *, tab_identity=False):
     prefs = {
         "marionette.port": port, "browser.shell.checkDefaultBrowser": False,
         "browser.aboutwelcome.enabled": False, "browser.startup.page": 3,
@@ -90,6 +96,8 @@ def preferences(port):
     for feature in ("findbar_placement", "back_button_visibility"):
         for kind in ("feature", "process"):
             prefs[f"nora.dev.{feature}_{kind}"] = True
+    if tab_identity:
+        prefs["nora.dev.tab_session_identity"] = True
     return prefs
 
 
@@ -97,7 +105,7 @@ def positive(value):
     return type(value) is int and 0 < value < 2**53
 
 
-def validate_result(result, boot, pid):
+def validate_result(result, boot, pid, *, tab_identity=False):
     check(boot in CHECKS and isinstance(result, dict) and set(result) == {
         "status", "boot", "channel", "sandboxLevel", "checks", "children", "evaluations", "findbar", "back", "ownership"
     } and result["status"] == "passed" and result["boot"] == boot and
@@ -105,7 +113,12 @@ def validate_result(result, boot, pid):
     channel, level, checks = result["channel"], result["sandboxLevel"], result["checks"]
     check(isinstance(channel, str) and re.fullmatch("[a-zA-Z0-9._-]{1,64}", channel) and
           positive(level), "trial-configuration")
-    check(checks == CHECKS[boot], "missing-checks")
+    expected_checks = []
+    for label in CHECKS[boot]:
+        expected_checks.append(label)
+        if tab_identity and label in IDENTITY_AFTER:
+            expected_checks.append(IDENTITY_AFTER[label])
+    check(checks == expected_checks, "missing-checks")
     ownership = result["ownership"]
     check(isinstance(ownership, list) and len(ownership) == len(OWNERSHIP[boot]), "missing-ownership")
     for sample, (phase, feature, n) in zip(ownership, OWNERSHIP[boot]):
@@ -130,8 +143,10 @@ def validate_result(result, boot, pid):
 
 def run_boot(helper, browser, binary, profile, scratch, script, report, boot):
     port = helper.unused_port()
+    tab_identity = report["expected"].get("tabIdentity") is True
+    prefs = preferences(port, tab_identity=tab_identity)
     (profile / "user.js").write_text("".join(
-        f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in preferences(port).items()), encoding="utf-8")
+        f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()), encoding="utf-8")
     check(final.executable_hash(binary) == report["executableSha256"], "changed-browser")
     with ExitStack() as cleanup:
         with open(os.devnull, "w") as log:
@@ -160,7 +175,7 @@ def run_boot(helper, browser, binary, profile, scratch, script, report, boot):
         args = dict(report["expected"], boot=boot, pid=host.pid, profile=str(profile))
         result = client.command("WebDriver:ExecuteAsyncScript", {"script": script, "args": [args]})
         check(host.poll() is None and host._matching_identity(host.pid) == host.identity, "changed-owner")
-        row = validate_result(result.get("value", result), boot, host.pid)
+        row = validate_result(result.get("value", result), boot, host.pid, tab_identity=tab_identity)
         # Require OS exit while the owning browser is still alive. Never signal
         # a PID taken from a probe or store a process listing in the evidence.
         for child in row["children"]:
@@ -198,6 +213,8 @@ def exercise(args, scratch, report):
     script = final.browser_function("feature_host_trial_probe.js", "runTrialProbe") + "\n" + INVOKE
     expected = dict(buildID2=args.expected_build_id2, buildID=args.expected_runtime_build_id,
                     version=args.expected_firefox_version, floorpVersion=args.expected_floorp_version)
+    if args.tab_identity:
+        expected["tabIdentity"] = True
     report.update(expectedHead=args.expected_head, expected=expected, executableSha256=final.executable_hash(binary),
                   probeSha256=hashlib.sha256(script.encode()).hexdigest(), boots=[])
     helper = final.runtime_helpers()
@@ -211,7 +228,9 @@ def exercise(args, scratch, report):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--tab-identity", action="store_true",
+                        help="Check Core tab ID continuity and Private exclusion in the temporary trial profile")
     for option in ("browser", "output"):
         parser.add_argument("--" + option, type=Path, required=True)
     for option in ("head", "build-id2", "runtime-build-id", "firefox-version", "floorp-version"):

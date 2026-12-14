@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Test the two-boot trial runner without opening a browser."""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import copy
 import hashlib
 import importlib.util
@@ -120,6 +120,7 @@ class TrialTests(unittest.TestCase):
 
     def test_two_owned_boots(self):
         report = self.invoke(True)
+        self.assertEqual(report["expected"], BUILD)
         self.assertEqual(report["expectedHead"], "a" * 40)
         self.assertEqual(report["probeSha256"], hashlib.sha256(self.script.encode()).hexdigest())
         self.assertEqual(report["executableSha256"], hashlib.sha256(self.browser.read_bytes()).hexdigest())
@@ -156,6 +157,65 @@ class TrialTests(unittest.TestCase):
                 self.assertIn(f'user_pref("{key}", false);', prefs)
         for child in self.first["children"]:
             self.hosts[0]._process_rows.assert_any_call(child["pid"])
+
+    def setup_tab_identity(self):
+        self.args.append("--tab-identity")
+        after = {
+            "automatic startup selections": "explicit Core ID trial",
+            "private window excluded from both policies": "private tab has no Core ID",
+            "both synthetic tabs, their order, URLs, markers and new selection survive": "work retains ordered Core IDs",
+            "private marker excluded from saved work": "saved tabs retain their Core IDs",
+        }
+        for result in (self.first, self.second):
+            checks = []
+            for label in result["checks"]:
+                checks.append(label)
+                if label in after:
+                    checks.append(after[label])
+            result["checks"] = checks
+
+    def test_tab_identity_requires_explicit_opt_in_on_both_boots(self):
+        self.setup_tab_identity()
+        report = self.invoke(True)
+        self.assertEqual(report["expected"], dict(BUILD, tabIdentity=True))
+        self.assertEqual([row["checkCount"] for row in report["boots"]], [86, 11])
+        self.assertNotIn("Core ID", json.dumps(report))
+        for index, boot in enumerate(("exercise", "restart")):
+            sent = self.clients[index].command.call_args.args[1]["args"][0]
+            self.assertEqual(sent["boot"], boot)
+            self.assertIs(sent["tabIdentity"], True)
+            self.assertEqual([line for line in self.prefs[index].splitlines() if "tab_session_identity" in line],
+                             ['user_pref("nora.dev.tab_session_identity", true);'])
+
+    def test_abbreviated_flag_does_not_opt_in(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+            qa.main([*self.args, "--tab"])
+        self.assertEqual(error.exception.code, 2)
+        self.helper.HostProcess.assert_not_called()
+
+    def test_tab_identity_refuses_partial_or_misordered_evidence(self):
+        self.setup_tab_identity()
+        for result in (self.first, self.second):
+            boot, checks = result["boot"], result["checks"]
+            with self.assertRaises(qa.final.Rejected):
+                qa.validate_result(result, boot, 11)
+            for index, label in enumerate(checks):
+                if "Core ID" not in label:
+                    continue
+                swapped = checks.copy()
+                swapped[index - 1], swapped[index] = swapped[index], swapped[index - 1]
+                for altered in (checks[:index] + checks[index + 1:], swapped):
+                    with self.subTest(boot=boot, index=index), self.assertRaises(qa.final.Rejected):
+                        qa.validate_result(dict(result, checks=altered), boot, 11, tab_identity=True)
+
+    def test_tab_identity_rejects_default_restart_and_extra_fields(self):
+        original = self.second["checks"]
+        self.setup_tab_identity()
+        with self.assertRaises(qa.final.Rejected):
+            qa.validate_result(dict(self.second, checks=original), "restart", 12, tab_identity=True)
+        self.second["tabId"] = PRIVATE
+        report = self.invoke(False)
+        self.assertEqual([row["boot"] for row in report["boots"]], ["exercise"])
 
     def test_macos_bundle(self):
         app = self.root / "Floorp.app"

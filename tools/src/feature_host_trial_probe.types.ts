@@ -6,6 +6,7 @@ import type {
 } from "./feature_host_final_probe.types.ts";
 
 export interface TrialRequest {
+  tabIdentity?: boolean;
   boot: string;
   pid: number;
   profile: string;
@@ -66,6 +67,9 @@ export type TrialWindow = ProbeWindow & EventTarget & {
     setWindowState(win: TrialWindow, state: string, overwrite: boolean): void;
     setCustomTabValue(tab: TrialTab, key: string, value: string): void;
     getCustomTabValue(tab: TrialTab, key: string): string;
+    getInternalObjectState(tab: TrialTab): object | undefined;
+    setCustomWindowValue(win: TrialWindow, key: string, value: string): void;
+    getCustomWindowValue(win: TrialWindow, key: string): string;
   };
 };
 

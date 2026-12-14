@@ -15,6 +15,8 @@ export async function runTrialProbe(platform, expected) {
     base + "NoranekoConstants.sys.mjs",
   );
   const { boot, pid } = expected;
+  const identity = expected.tabIdentity === true;
+  const trial = "nora.dev.tab_session_identity";
   /** @type {string[]} */
   const checks = [];
   /** @param {unknown} ok @param {string} label */
@@ -42,6 +44,8 @@ export async function runTrialProbe(platform, expected) {
       prefs.getStringPref("nora.startup.mode", "") === "test" &&
       !prefs.getBoolPref("nora.dev.allow_http_loader", false) &&
       !prefs.getBoolPref("dom.ipc.processPrelaunch.enabled") &&
+      (!identity ||
+        (prefs.prefHasUserValue(trial) && prefs.getBoolPref(trial, false))) &&
       Components.utils.isESModuleLoaded(glue) &&
       ["findbar_placement", "back_button_visibility"].every((name) =>
         ["feature", "process"].every((key) =>
@@ -90,6 +94,14 @@ export async function runTrialProbe(platform, expected) {
     status(find) === initial && status(back) === initial,
     "automatic startup selections",
   );
+  if (identity) {
+    check(
+      Components.utils.isESModuleLoaded(
+        base + "feature-host/TabSessionIdentity.sys.mjs",
+      ),
+      "explicit Core ID trial",
+    );
+  }
   const host = await M0FeatureHost.openFindbarPlacement();
   const peer = await M0FeatureHost.openBackButtonVisibility();
   /** @param {typeof win} target */
@@ -328,6 +340,30 @@ export async function runTrialProbe(platform, expected) {
         peer.diagnostics,
       ]).includes(privateMark);
     const urls = ["about:blank#before-update", "about:blank#after-update"];
+    // The witness belongs only to this disposable profile. Never return
+    // identifiers to the driver or reconstruct them from the restored tabs.
+    const key = "floorp-core-tab-id";
+    const witness = marker + "-ordered-ids";
+    const valid =
+      /^v1:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    /** @param {typeof browser.selectedTab} tab */
+    const read = (tab) => win.SessionStore.getCustomTabValue(tab, key);
+    /** @type {string[]} */
+    const orderedIds = [];
+    /** @param {typeof browser.selectedTab} tab */
+    const remember = async (tab) => {
+      await until(() => valid.test(read(tab)), "ordinary tab ID");
+      orderedIds.push(read(tab));
+    };
+    if (identity && boot === "restart") {
+      const saved = JSON.parse(
+        win.SessionStore.getCustomWindowValue(win, witness),
+      );
+      if (!Array.isArray(saved) || saved.length !== 2) {
+        throw new Error("missing trial witness");
+      }
+      orderedIds.push(...saved);
+    }
     const verifyWork = () => {
       const marked = Array.from(browser.tabs).filter((tab) =>
         win.SessionStore.getCustomTabValue(tab, marker)
@@ -341,6 +377,17 @@ export async function runTrialProbe(platform, expected) {
           ),
         "both synthetic tabs, their order, URLs, markers and new selection survive",
       );
+      if (identity) {
+        check(
+          orderedIds.length === 2 && orderedIds[0] !== orderedIds[1] &&
+            marked.every((tab, i) =>
+              valid.test(orderedIds[i]) && read(tab) === orderedIds[i]
+            ) &&
+            win.SessionStore.getCustomWindowValue(win, witness) ===
+              JSON.stringify(orderedIds),
+          "work retains ordered Core IDs",
+        );
+      }
     };
     if (boot === "exercise") {
       await restoreAdmission();
@@ -351,6 +398,7 @@ export async function runTrialProbe(platform, expected) {
         () => firstWork.linkedBrowser.currentURI.spec === urls[0],
         "first trial tab",
       );
+      if (identity) await remember(firstWork);
       const tabs = Array.from(browser.tabs);
       /** @param {typeof firstWork} selected */
       const intact = (selected) => {
@@ -423,6 +471,16 @@ export async function runTrialProbe(platform, expected) {
             clean(),
           "private window excluded from both policies",
         );
+        if (identity) {
+          check(
+            read(privateTab) === "" &&
+              !Object.hasOwn(
+                store.getInternalObjectState(privateTab) ?? {},
+                key,
+              ),
+            "private tab has no Core ID",
+          );
+        }
       };
       await until(
         () =>
@@ -482,6 +540,14 @@ export async function runTrialProbe(platform, expected) {
         "second trial tab",
       );
       tabs.push(latestWork);
+      if (identity) {
+        await remember(latestWork);
+        win.SessionStore.setCustomWindowValue(
+          win,
+          witness,
+          JSON.stringify(orderedIds),
+        );
+      }
       verifyWork();
       const rollback = featureRecovery.rollbackAction(win, find);
       check(typeof rollback === "function", "Core recovery offers rollback");
@@ -664,6 +730,19 @@ export async function runTrialProbe(platform, expected) {
           JSON.parse(disk).windows.length === 1,
         "private marker excluded from saved work",
       );
+      if (identity) {
+        /** @type {{extData?: Record<string,string>}[]} */
+        const records = JSON.parse(disk).windows[0].tabs;
+        const work = records.filter((row) => row.extData?.[marker]);
+        check(
+          work.length === 2 &&
+            work.every((row, i) =>
+              row.extData?.[marker] === String(i + 1) &&
+              row.extData[key] === orderedIds[i]
+            ),
+          "saved tabs retain their Core IDs",
+        );
+      }
       pb.close();
       await until(
         () => pb.closed && !store.getBrowserState().includes(privateMark),

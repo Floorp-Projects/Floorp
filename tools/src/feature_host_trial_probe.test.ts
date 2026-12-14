@@ -39,6 +39,7 @@ function environment(mode = "test", http = false, level = 6, isolated = true) {
         platformBuildID: expected.buildID,
       },
       prefs: {
+        prefHasUserValue: () => false,
         getStringPref: () => mode,
         getBoolPref: (name: string) =>
           name.endsWith("allow_http_loader")
@@ -60,6 +61,24 @@ Deno.test("trial refuses a different native owner or version before accessing Fe
       Error,
       "trial identity",
     );
+  }
+});
+
+Deno.test("trial ID evidence requires an explicit user value on both starts", async () => {
+  for (const boot of ["exercise", "restart"]) {
+    for (const [explicit, value] of [[false, true], [true, false]]) {
+      const trial = environment();
+      const prefs = trial.Services.prefs;
+      const get = prefs.getBoolPref;
+      prefs.prefHasUserValue = () => explicit;
+      prefs.getBoolPref = (key) =>
+        key === "nora.dev.tab_session_identity" ? value : get(key);
+      await assertRejects(
+        () => runTrialProbe(trial, { ...expected, boot, tabIdentity: true }),
+        Error,
+        "trial configuration",
+      );
+    }
   }
 });
 
