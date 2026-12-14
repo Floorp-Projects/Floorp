@@ -107,7 +107,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     IncomingWorkspaceNavigation
   >();
 
-  constructor(private ctx: WorkspacesService) {
+  constructor(private ctx: WorkspacesService, lifetime?: AbortSignal) {
     const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
       "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
     );
@@ -118,6 +118,10 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
       "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
     ) as { SessionStore: SyncSessionStore }).SessionStore;
     this.privateWindow = PrivateBrowsingUtils.isWindowPrivate(window);
+    if (lifetime?.aborted) {
+      this.stopped = true;
+      return;
+    }
     if (this.privateWindow) return;
 
     const onChange = (event?: Event) => {
@@ -268,7 +272,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     const browser = gBrowser;
     const document = this.window.document;
     const current = () =>
-      !this.stopped && !this.window.closed &&
+      !this.stopped && !lifetime?.aborted && !this.window.closed &&
       this.window.document === document && gBrowser === browser;
     let unregister: (() => void) | undefined;
     let retryDelay = 1000;
@@ -374,6 +378,15 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         Services.prefs.removeObserver(WORKSPACE_SYNC_ENGINE_PREF, onSyncChange)
       );
       Services.prefs.addObserver(WORKSPACE_SYNC_ENGINE_PREF, onSyncChange);
+      if (lifetime) {
+        detach.push(() => lifetime.removeEventListener("abort", stop));
+        lifetime.addEventListener("abort", stop, { once: true });
+        // Registration above may have reentered Core and lost the lease.
+        if (lifetime.aborted) {
+          stop();
+          return;
+        }
+      }
       initialize();
     } catch (error) {
       stop();

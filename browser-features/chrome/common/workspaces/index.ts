@@ -114,7 +114,7 @@ export default class Workspaces extends NoraComponentBase {
             Workspaces.windowWorkspacesMap.delete(window);
           }
         });
-        ctx.syncController = new WorkspacesSyncController(ctx);
+        ctx.syncController = new WorkspacesSyncController(ctx, session?.signal);
 
         const observer = {
           observe: (_subject: unknown, topic: string) => {

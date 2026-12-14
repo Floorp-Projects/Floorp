@@ -2685,6 +2685,28 @@ for (const action of ["observe", "apply", "move", "assign"]) {
   );
 }
 
+Deno.test("the controller receives one retirement signal even without a cooperative stop", async () => {
+  const t = await workspaceFixture();
+  t.complete();
+  const session = await t.admit();
+  try {
+    let count = 0;
+    const signal = session.signal;
+    signal.addEventListener("abort", () => count++);
+    t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+    t.win.dispatchEvent(new Event("SSWindowStateReady"));
+    assert(!signal.aborted && session.current);
+    t.win.dispatchEvent(new Event("SSWindowRestoring"));
+    assert(signal.aborted && !session.current && !t.controller.signal.aborted);
+    session.close();
+    t.controller.abort();
+    assertEquals(count, 1);
+  } finally {
+    session.close();
+    t.assertDetached();
+  }
+});
+
 for (const action of ["hide", "show", "offer", "move", "assign"]) {
   Deno.test(
     "a final membership read cannot authorize " + action + " after retirement",

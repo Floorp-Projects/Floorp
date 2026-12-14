@@ -129,6 +129,9 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
       return view;
     };
     return Object.freeze({
+      // A window can stay open after Core revokes this admission. Local
+      // adapters must stop then, independently of the component lifetime.
+      signal: controller.signal,
       get current() {
         // A missed pref notification must release existing effects too.
         // Read Core's live claim after any synchronous cancellation.

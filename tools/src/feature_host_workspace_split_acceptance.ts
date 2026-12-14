@@ -99,6 +99,15 @@ const visibilityConflict = `
     split.resolve();
     await until(grouped,order+" native pair before visibility requests");
     check(!owns() && intact() && tabs.every(t=>!t.hidden),order+" original tabs before competing requests");
+    // Observe registration in this document only. The real coordinator
+    // retains its window barrier, cancellation and release behaviour.
+    const {FloorpWorkspacesSync:sync}=ChromeUtils.importESModule(base+"workspaces/FloorpWorkspacesSync.sys.mjs");
+    const register=Object.getOwnPropertyDescriptor(sync,"register");
+    const registrations=[];
+    Object.defineProperty(sync,"register",{...register,value:function(provider,signal){
+      if(provider.window===w)registrations.push(signal);
+      return register.value.apply(this,arguments);
+    }});
     for(const e of ["TabHide","TabShow","TabSelect"])gb.tabContainer.addEventListener(e,change,true);
     try{
       if(waiting){
@@ -123,6 +132,9 @@ const visibilityConflict = `
           if(ws){
             await until(()=>owns() && tabs[3].hidden,order+" initial Workspaces effect");
             firstAPI=w.workspacesFuncs;
+            await until(()=>registrations.length,order+" real Sync registration");
+            check(registrations.length===1 && registrations[0] && !registrations[0].aborted,
+              order+" one current window provider");
             check(intact(),order+" real Workspaces controller active before conflict");
           }else{
             active=(await pending).session;
@@ -147,6 +159,8 @@ const visibilityConflict = `
         check(reason==="RETIRED",order+" old peer no longer admitted");
       }
       if(firstAPI) firstAPI.changeWorkspace(b);
+      check(firstAPI ? registrations.length===1 && registrations[0].aborted : !registrations.length,
+        order+" no live Sync provider after the workspace session is retired");
       const message=warning()?.getAttribute("label");
       const expectedEvents=waiting?"":"TabHide.3,TabShow.3";
       check(message && !message.includes(peerId) && events.join()===expectedEvents &&
@@ -170,6 +184,7 @@ const visibilityConflict = `
         order+" only explicit owner changed and released visibility");
       return {message,verify:()=>intact() && tabs.every(t=>!t.hidden) && !owns() && !warning()};
     }finally{
+      Object.defineProperty(sync,"register",register);
       released=true;
       gate.resolve();
       if(waiting && !w.closed)Object.defineProperty(w,"delayedStartupPromise",{configurable:true,writable:true,value:native});

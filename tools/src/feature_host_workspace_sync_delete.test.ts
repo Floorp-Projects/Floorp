@@ -547,7 +547,7 @@ export function startAdapter(window, SessionStore, FloorpWorkspacesSync, hooks =
   ${sources[2]}
   ${sources[0]}
   const stop = () => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); };
-  try { new WorkspacesSyncController({}); } catch (error) {
+  try { new WorkspacesSyncController({}, hooks.lifetime); } catch (error) {
     stop();
     throw error;
   }
@@ -675,7 +675,10 @@ for (
   );
 }
 
-function interruptedTransfers(otherWindows: object[] = []) {
+function interruptedTransfers(
+  otherWindows: object[] = [],
+  lifetime?: AbortSignal,
+) {
   const operations = Array.from({ length: 3 }, () => ({
     workspaceId: id,
     tabId: crypto.randomUUID(),
@@ -745,7 +748,7 @@ function interruptedTransfers(otherWindows: object[] = []) {
       actions.push("register");
       return Promise.resolve(() => actions.push("unregister"));
     },
-  }, { otherWindows });
+  }, { otherWindows, lifetime });
   return { ready, finish, stop, actions, operations, gBrowser, window };
 }
 
@@ -792,6 +795,48 @@ for (const cause of ["closed", "new document"]) {
         assertEquals(s.gBrowser.tabs, before);
         assert(s.gBrowser.selectedTab === selected);
         assertEquals(s.actions, ["ready"]);
+      } finally {
+        s.stop();
+      }
+    },
+  );
+}
+
+for (const stage of ["before", "ready", "first finish", "after registration"]) {
+  Deno.test(
+    "a revoked workspace lease stops the Sync adapter without a component unload at " +
+      stage,
+    async () => {
+      const controller = new AbortController();
+      if (stage === "before") controller.abort();
+      const s = interruptedTransfers([], controller.signal);
+      try {
+        await nextTurn();
+        assertEquals(s.actions, stage === "before" ? [] : ["ready"]);
+        if (stage === "first finish" || stage === "after registration") {
+          s.ready.resolve();
+          await nextTurn();
+          assertEquals(s.actions.at(-1), "finish 0 false");
+        }
+        if (stage === "after registration") {
+          s.finish.resolve();
+          await nextTurn();
+          assertEquals(s.actions.at(-1), "register");
+        }
+        const members = structuredClone(s.gBrowser.tabs);
+        const selected = s.gBrowser.selectedTab;
+        const actions = [...s.actions];
+        if (stage === "after registration") actions.push("unregister");
+        controller.abort();
+        assertEquals(s.actions, actions);
+        s.ready.resolve();
+        s.finish.resolve();
+        await nextTurn();
+        assertEquals(s.gBrowser.tabs, members);
+        assert(s.gBrowser.selectedTab === selected);
+        assertEquals(s.actions, actions);
+        s.stop();
+        assertEquals(s.actions, actions);
       } finally {
         s.stop();
       }
