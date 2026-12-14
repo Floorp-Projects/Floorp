@@ -18,10 +18,28 @@ function localPathToResourceURI(path: string) {
   return resourceURI;
 }
 
-const STARTUP_MODE = Services.prefs.getStringPref("nora.startup.mode", "");
-const ALLOW_DEVELOPMENT_WEB_ACTORS =
-  (STARTUP_MODE === "dev" || STARTUP_MODE === "test") &&
-  Services.prefs.getBoolPref("nora.dev.allow_http_loader", false);
+function isDevelopmentStartup() {
+  try {
+    const mode = Services.prefs.getStringPref("nora.startup.mode", "");
+    return mode === "dev" || mode === "test";
+  } catch {
+    return false;
+  }
+}
+
+function allowsHttpLoader() {
+  try {
+    return Services.prefs.getBoolPref("nora.dev.allow_http_loader", false) ===
+      true;
+  } catch {
+    return false;
+  }
+}
+
+// Unknown preferences never grant development access. A failed HTTP opt-in
+// read must not suppress packaged recovery or restore tracking in dev/test.
+const DEVELOPMENT_STARTUP = isDevelopmentStartup();
+const ALLOW_DEVELOPMENT_WEB_ACTORS = DEVELOPMENT_STARTUP && allowsHttpLoader();
 const DEVELOPMENT_LOCALHOST_MATCHES = ALLOW_DEVELOPMENT_WEB_ACTORS
   ? ["*://localhost/*"]
   : [];
@@ -598,7 +616,7 @@ function reportUnavailable(component: string) {
   }
 }
 
-if (STARTUP_MODE === "dev" || STARTUP_MODE === "test") {
+if (DEVELOPMENT_STARTUP) {
   try {
     const menu = ChromeUtils.importESModule(
       "resource://noraneko/modules/FeatureRecoveryMenu.sys.mjs",
@@ -618,7 +636,7 @@ function host() {
 }
 
 if (!featureRecovery.blocked) {
-  if (STARTUP_MODE === "dev" || STARTUP_MODE === "test") {
+  if (DEVELOPMENT_STARTUP) {
     try {
       const tabs = ChromeUtils.importESModule(
         "resource://noraneko/modules/feature-host/TabSession.sys.mjs",

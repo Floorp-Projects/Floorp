@@ -4,6 +4,14 @@ import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 
 let boot = 0;
 const identityPref = "nora.dev.tab_session_identity";
+const modePref = "nora.startup.mode";
+const httpPref = "nora.dev.allow_http_loader";
+
+type ActorTable = Record<string, {
+  matches?: string[];
+  remoteTypes?: string[];
+  safeForUntrustedWebProcess?: boolean;
+}>;
 
 // Load the actual Core entry with a fresh module graph per simulated startup.
 // Only the Gecko services and hosted modules are substituted.
@@ -15,6 +23,8 @@ async function startup(options: {
   cleanupFailure?: boolean;
   actorsFail?: boolean;
   menuFail?: boolean;
+  httpAllowed?: boolean;
+  readFailure?: typeof modePref | typeof httpPref;
   identity?: {
     build?: string;
     mode?: string;
@@ -26,6 +36,7 @@ async function startup(options: {
   shuttingDown?: Promise<{ errors: string[]; timedOut: boolean }>;
 } = {}) {
   const events: string[] = [];
+  let registered: ActorTable = {};
   const trial = options.identity;
   let blocked = !!options.blocked;
   let active = true;
@@ -42,8 +53,13 @@ async function startup(options: {
     value: {
       appinfo: { inSafeMode: !!options.safe },
       prefs: {
-        getStringPref: () => trial?.mode ?? "test",
+        getStringPref(key: string) {
+          if (key === options.readFailure) throw new Error("private detail");
+          return trial?.mode ?? "test";
+        },
         getBoolPref(key: string, fallback?: boolean) {
+          if (key === options.readFailure) throw new Error("private detail");
+          if (key === httpPref) return options.httpAllowed ?? false;
           if (key === identityPref) {
             events.push(
               fallback === false ? "identity-value" : "unexpected fallback",
@@ -82,8 +98,9 @@ async function startup(options: {
           if (uri === "resource://gre/modules/ActorManagerParent.sys.mjs") {
             return {
               ActorManagerParent: {
-                addJSWindowActors(actors: Record<string, unknown>) {
+                addJSWindowActors(actors: ActorTable) {
                   assert("NRSettings" in actors);
+                  registered = actors;
                   events.push("actors");
                   if (options.actorsFail) throw new Error("Core failure");
                 },
@@ -213,7 +230,7 @@ async function startup(options: {
         ) +
         "#boot=" + ++boot
     );
-    return { events, recovery: glue.featureRecovery, close };
+    return { events, registered, recovery: glue.featureRecovery, close };
   } catch (error) {
     close();
     throw error;
@@ -225,6 +242,88 @@ async function startup(options: {
     }
   }
 }
+
+function checkDevelopmentActors(actors: ActorTable, allowed: boolean) {
+  const settings = actors.NRSettings;
+  assertEquals(settings.matches, [
+    ...(allowed ? ["*://localhost/*", "*://127.0.0.1/*"] : []),
+    "chrome://noraneko-settings/*",
+    "about:hub*",
+  ]);
+  assertEquals(settings.safeForUntrustedWebProcess, allowed ? true : undefined);
+  assertEquals(
+    settings.remoteTypes,
+    allowed
+      ? [
+        "web",
+        "webIsolated",
+        "webCOOP+COEP",
+        "file",
+        "privilegedabout",
+        "parent",
+      ]
+      : undefined,
+  );
+  if (!allowed) {
+    for (const actor of Object.values(actors)) {
+      assert(
+        !actor.matches?.some((pattern) =>
+          pattern.includes("localhost") || pattern.includes("127.0.0.1")
+        ),
+      );
+    }
+  }
+}
+
+for (const readFailure of [modePref, httpPref] as const) {
+  for (const blocked of [false, true]) {
+    Deno.test(`Core survives unreadable ${readFailure} (blocked=${blocked})`, async () => {
+      const { events, registered, recovery, close } = await startup({
+        blocked,
+        readFailure,
+        httpAllowed: true,
+        identity: { user: true, value: true },
+      });
+      try {
+        checkDevelopmentActors(registered, false);
+        const trial = readFailure !== modePref;
+        const core = trial ? ["actors", "menu"] : ["actors"];
+        assertEquals(events.slice(0, core.length), core);
+        assertEquals(events.includes("menu"), trial);
+        assertEquals(events.includes("restore"), trial && !blocked);
+        assertEquals(events.includes("identity-install"), trial && !blocked);
+        if (blocked) assertEquals(events, core);
+        assertEquals(recovery.snapshot().length, 6);
+        assertEquals(recovery.blocked, blocked);
+        recovery.setBlockedOnStartup(!blocked);
+        assertEquals(recovery.blockedOnStartup, !blocked);
+        assertEquals(recovery.blocked, blocked);
+      } finally {
+        close();
+      }
+    });
+  }
+}
+
+Deno.test("development actors still require a known trial mode and explicit HTTP opt-in", async () => {
+  for (const mode of ["dev", "test", "production", ""]) {
+    for (const httpAllowed of [false, true]) {
+      const { registered, close } = await startup({
+        blocked: true,
+        httpAllowed,
+        identity: { mode, user: false, value: false },
+      });
+      try {
+        checkDevelopmentActors(
+          registered,
+          httpAllowed && (mode === "dev" || mode === "test"),
+        );
+      } finally {
+        close();
+      }
+    }
+  }
+});
 
 Deno.test("Core registers actors and recovery before optional imports and never needs a hosted module", async () => {
   const { events, recovery, close } = await startup({ missing: true });
