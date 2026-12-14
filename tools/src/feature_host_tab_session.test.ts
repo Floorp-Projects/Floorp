@@ -2415,10 +2415,10 @@ for (
         if (target !== tab) unrelated++;
         return read(target);
       };
-      let handled: Event | undefined;
+      let assign: (() => unknown) | undefined;
       let result: unknown, second: unknown;
-      const handle = (event: Event) => {
-        handled = event;
+      const handle: EventListener = (event) => {
+        assign = () => session.assignOpenedMember(event, to);
         if (fault === "late") return;
         if (fault === "owner") tab.extension = "another";
         if (fault === "present") unassign(tab);
@@ -2435,7 +2435,7 @@ for (
         if (fault === "membership") tab.membership = "other";
         if (fault === "identity") token = "new";
         try {
-          result = session.assignOpenedMember(event, to);
+          result = assign();
           second = session.assignOpenedMember(event, crypto.randomUUID());
         } catch (error) {
           result = error;
@@ -2447,8 +2447,8 @@ for (
       } finally {
         t.events.removeEventListener("TabOpen", handle);
       }
-      assert(handled);
-      if (fault === "late") result = session.assignOpenedMember(handled, to);
+      assert(assign);
+      if (fault === "late") result = assign();
       if (fault === "retired") {
         assert(result instanceof Error && result.message === "RETIRED");
       } else if (fault === "write") {
