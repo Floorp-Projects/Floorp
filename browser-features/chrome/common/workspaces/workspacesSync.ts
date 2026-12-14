@@ -518,7 +518,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         i18next.t("workspaces.containers.reopen-select"),
         pending.map(({ tab }) => tab.getAttribute("label") ?? ""),
       );
-      if (index === null || !pending[index]) return;
+      if (this.stopped || index === null || !pending[index]) return;
       selection = pending[index];
       if (
         !prompt.confirm(
@@ -529,7 +529,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     } finally {
       bindings.releasePrompt(epoch);
     }
-    if (!selection) return;
+    if (this.stopped || !selection) return;
     const { tab: source, tabId } = selection;
     if (!gBrowser.tabs.includes(source)) return;
     const browser = gBrowser.getBrowserForTab(source);
@@ -568,6 +568,14 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     let succeeded = false;
     let sourceClosed = false;
     let transferring = false;
+    // TabOpen, pinning and ownership changes can run observers before
+    // returning. Only cleanup of an already owned transfer may outlive us.
+    const requireLiveTransfer = () => {
+      if (abort.signal.aborted) {
+        throw new Error("Workspace Sync account changed");
+      }
+      this.requireLiveProvider();
+    };
     // The original selection can remain valid while the temporary target
     // closes or acquires another owner during navigation or permitUnload.
     // In that case neither transfer the source identity nor close the target.
@@ -599,22 +607,26 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
               .getSystemPrincipal(),
           }),
       );
+      requireLiveTransfer();
       this.replacementTabs.add(replacement);
       this.sessionStore.setCustomTabValue(
         replacement,
         TAB_REOPEN_TARGET_KEY,
         transaction,
       );
+      requireLiveTransfer();
       this.rememberContainer(
         replacement,
         desired.container,
         resolution.instanceId,
       );
+      requireLiveTransfer();
       this.sessionStore.setCustomTabValue(
         replacement,
         TAB_PENDING_URL_KEY,
         desired.url,
       );
+      requireLiveTransfer();
       await this.waitForIncoming([
         this.navigateIncoming(
           replacement,
@@ -634,6 +646,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
       if (await this.tabBrowser.runBeforeUnloadForTabs([source])) {
         throw new Error("The original tab's unload was canceled");
       }
+      requireLiveTransfer();
       const latest = this.api.getSyncedTab(id, tabId);
       const current = bindings.lookup(desired.container);
       if (
@@ -647,6 +660,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         !ownsReplacement(replacement)
       ) throw new Error("Workspace container changed during tab replacement");
       if (desired.pinned) gBrowser.pinTab(replacement);
+      requireLiveTransfer();
       gBrowser.moveTabTo(replacement, {
         tabIndex: [...gBrowser.tabs].indexOf(source),
       });
@@ -663,16 +677,23 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         TAB_REOPEN_SOURCE_KEY,
         transaction,
       );
+      requireLiveTransfer();
       this.sessionStore.setCustomTabValue(source, TAB_ID_KEY, "");
+      requireLiveTransfer();
       this.sessionStore.setCustomTabValue(source, TAB_OWNER_KEY, "");
+      requireLiveTransfer();
       this.ctx.tabManagerCtx.setWorkspaceIdToAttribute(replacement, id);
+      requireLiveTransfer();
       this.sessionStore.setCustomTabValue(replacement, TAB_ID_KEY, tabId);
+      requireLiveTransfer();
       this.sessionStore.setCustomTabValue(replacement, TAB_OWNER_KEY, id);
+      requireLiveTransfer();
       this.rememberContainer(
         replacement,
         desired.container,
         resolution.instanceId,
       );
+      requireLiveTransfer();
       if (gBrowser.selectedTab === source) gBrowser.selectedTab = replacement;
       if (
         abort.signal.aborted || this.stopped || !ownsReplacement(replacement) ||
@@ -711,15 +732,20 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         this.removeProgrammaticTab(replacement, false, true);
       }
       reportSyncFailure("Could not reopen container tab");
-      prompt.alert(title, i18next.t("workspaces.containers.operation-failed"));
+      if (!this.stopped) {
+        prompt.alert(
+          title,
+          i18next.t("workspaces.containers.operation-failed"),
+        );
+      }
     } finally {
       if (replacement) this.replacementTabs.delete(replacement);
       Services.obs.removeObserver(cancel, "weave:service:start-over");
       this.applying = false;
       await this.api.finishContainerReopen(token, succeeded);
-      this.ctx.tabManagerCtx.updateTabsVisibility();
-      this.revision[1]((value) => value + 1);
-      this.scheduleCapture();
+      if (!this.stopped) this.ctx.tabManagerCtx.updateTabsVisibility();
+      if (!this.stopped) this.revision[1]((value) => value + 1);
+      if (!this.stopped) this.scheduleCapture();
     }
   }
 

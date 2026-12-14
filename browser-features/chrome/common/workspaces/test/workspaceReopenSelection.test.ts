@@ -25,6 +25,11 @@ async function testSelection(
     | "begin-reassign"
     | "target-closed"
     | "target-reassigned"
+    | "stop-select"
+    | "stop-open"
+    | "stop-unload"
+    | "stop-transfer"
+    | "stop-finish"
     | "unchanged",
 ) {
   // Refuse to run against a build without the instance-local prompt seam.
@@ -61,9 +66,15 @@ async function testSelection(
     container: { kind: "container", containerId: uuid() },
     pinned: false,
   };
+  const late: string[] = [];
+  let stopped = false;
   const manager = Object.assign(
     Object.create(WorkspacesTabManager.prototype),
-    { updateTabsVisibility() {} },
+    {
+      updateTabsVisibility() {
+        if (stopped) late.push("visibility");
+      },
+    },
   ) as WorkspacesTabManager;
   const selected = gBrowser.selectedTab;
   const source = gBrowser.addTab("about:blank", {
@@ -91,12 +102,18 @@ async function testSelection(
     };
     let confirmations = 0;
     const prompt: WorkspaceContainerPrompt = {
-      select: (_title, _message, items) => items.length === 1 ? 0 : null,
+      select: (_title, _message, items) => {
+        if (action === "stop-select") stop();
+        return items.length === 1 ? 0 : null;
+      },
       confirm() {
         confirmations++;
+        if (stopped) late.push("confirm");
         return true;
       },
-      alert() {},
+      alert() {
+        if (stopped) late.push("alert");
+      },
     };
     let begins = 0;
     let unloads = 0;
@@ -108,14 +125,27 @@ async function testSelection(
         window,
         active: true,
         stopped: false,
-        sessionStore: store,
-        revision: [() => 0, () => {}],
+        sessionStore: {
+          getCustomTabValue: store.getCustomTabValue.bind(store),
+          setCustomTabValue(
+            ...args: Parameters<SyncSessionStore["setCustomTabValue"]>
+          ) {
+            const [tab, key, value] = args;
+            if (stopped && tab !== source && value) late.push(key);
+            store.setCustomTabValue(...args);
+          },
+        },
+        revision: [() => 0, () => {
+          if (stopped) late.push("revision");
+        }],
         containerPendingTabs: new Set([oldId]),
         replacementTabs: new WeakSet(),
         programmaticClosures: new WeakSet(),
         incomingNavigations: new Map(),
         containerPrompt: () => prompt,
-        scheduleCapture() {},
+        scheduleCapture() {
+          if (stopped) late.push("capture");
+        },
         // Use native blank tabs and SessionStore, with no account, remote
         // request or change to a real container binding.
         navigateIncoming: () => ({ promise: Promise.resolve() }),
@@ -124,6 +154,7 @@ async function testSelection(
           withExplicitTabUserContext: (_id: number, open: () => XULElement) => {
             const tab = open();
             created.push(tab);
+            if (action === "stop-open") stop();
             return tab;
           },
         },
@@ -144,11 +175,22 @@ async function testSelection(
           },
           finishContainerReopen(value: string, success: boolean) {
             finishes.push(`${value}/${success}`);
+            if (action === "stop-finish") stop();
             return Promise.resolve();
           },
         },
       },
     ) as WorkspacesSyncController;
+    const stop = () => {
+      stopped = true;
+      Object.assign(controller, { active: false, stopped: true });
+    };
+    const assign = manager.setWorkspaceIdToAttribute.bind(manager);
+    manager.setWorkspaceIdToAttribute = (...args) => {
+      const result = assign(...args);
+      if (action === "stop-transfer" && args[0] === created[0]) stop();
+      return result;
+    };
     const native = gBrowser as unknown as WorkspaceSyncTabBrowser;
     Object.defineProperty(controller, "tabBrowser", {
       value: {
@@ -156,6 +198,7 @@ async function testSelection(
         async runBeforeUnloadForTabs(tabs: XULElement[]) {
           if (tabs.length === 1 && tabs[0] === source) unloads++;
           await Promise.resolve();
+          if (action === "stop-unload") stop();
           if (action === "type") browser.userTypedValue = input;
           if (action === "move") move();
           if (action === "target-closed") {
@@ -176,6 +219,63 @@ async function testSelection(
       },
     });
     await controller.reopenContainerTab(id);
+    if (action.startsWith("stop-")) {
+      assert(stopped, "the requested stop occurred");
+      assertEquals(late.join(), "", "no new effects after stop");
+      assertEquals(
+        confirmations,
+        action === "stop-select" ? 0 : 1,
+        "only current requests confirm",
+      );
+      assertEquals(
+        begins,
+        action === "stop-select" ? 0 : 1,
+        "no begin after stop",
+      );
+      assertEquals(
+        created.length,
+        begins,
+        "one new tab per started transaction",
+      );
+      assertEquals(
+        unloads,
+        action === "stop-open" ? 0 : begins,
+        "unload checks while live",
+      );
+      const committed = action === "stop-finish";
+      assertEquals(
+        finishes.join(),
+        begins ? `${token}/${committed}` : "",
+        "settle each started transaction exactly once",
+      );
+      const survivor = committed ? created[0] : source;
+      assert(
+        gBrowser.tabs.includes(survivor) && !survivor.hasAttribute("closing") &&
+          store.getCustomTabValue(survivor, idKey) === oldId &&
+          store.getCustomTabValue(survivor, ownerKey) === id &&
+          store.getCustomTabValue(survivor, sourceKey) === "" &&
+          store.getCustomTabValue(survivor, targetKey) === "",
+        "one clean owner survives stop",
+      );
+      assert(
+        gBrowser.selectedTab === selected,
+        "stopping keeps the current selection",
+      );
+      if (action === "stop-open") {
+        assert(
+          gBrowser.tabs.includes(created[0]) && closed.length === 0 &&
+            !store.getCustomTabValue(created[0], targetKey),
+          "an unclaimed tab stays untouched",
+        );
+      } else if (begins) {
+        assert(
+          closed.length === 1 &&
+            closed[0] === (committed ? source : created[0]),
+          "only the owned tab was closed",
+        );
+      }
+      return;
+    }
     assertEquals(confirmations, 1, "the original selection was confirmed");
     const early = action === "resolve-move" || action === "begin-reassign";
     assertEquals(begins, action === "resolve-move" ? 0 : 1, "begin count");
@@ -268,6 +368,16 @@ async function testSelection(
 
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceReopenSelection.test.ts", [
+    ...([
+      "stop-select",
+      "stop-open",
+      "stop-unload",
+      "stop-transfer",
+      "stop-finish",
+    ] as const).map((action) => ({
+      name: `reopen stops work and settles its token at ${action}`,
+      fn: () => testSelection(action),
+    })),
     {
       name: "typing a new address during unload keeps the original tab",
       fn: () => testSelection("type"),
