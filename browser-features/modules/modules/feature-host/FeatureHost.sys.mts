@@ -344,6 +344,7 @@ export interface M0SignedHostOpenOptions {
   readonly identityCatalog: M0IdentityCatalog;
   readonly packageProvider: M0PackageProvider;
   readonly recordStore: M0RecordStoreAdapter;
+  readonly initializeJournal?: (check: () => void) => Promise<void>;
   readonly testOptions?: M0FeatureHostTestOptions;
   readonly onEngineCreated?: (host: M0FeatureHost) => void;
   readonly onOpeningDrain?: (drain: Promise<void>) => void;
@@ -1717,6 +1718,11 @@ export class M0FeatureHost {
         // The journal and initial package are part of opening, too. A
         // slow read or write must not grant another full recovery budget.
         host.#recoveryDeadline = host.#now() + RECOVERY_BUDGET_MS;
+        // A new signed journal creates its own root. Reserve it under
+        // the same budget as the subsequent read and activation.
+        if (signedOptions?.initializeJournal) {
+          await host.#duringOpen(signedOptions.initializeJournal);
+        }
         if (
           testRoot && !reopenTestRoot &&
           await host.#duringOpen(() => IOUtils.exists(root))

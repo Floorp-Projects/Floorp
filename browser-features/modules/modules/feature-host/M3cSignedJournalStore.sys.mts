@@ -84,6 +84,7 @@ export class M3cSignedJournalStore implements M0RecordStoreAdapter {
   readonly #createdDirectories: nsIFile[] = [];
   #partialCreateCleanupSafe = true;
   #initialJournalUsable = false;
+  #initialTemp: Uint8Array | undefined;
 
   constructor(
     testId: string,
@@ -127,7 +128,8 @@ export class M3cSignedJournalStore implements M0RecordStoreAdapter {
 
   async createEmpty(
     lifecycle: unknown,
-    failAfterRootCreationForTests = false,
+    failAfterRootCreationForTests: boolean,
+    beforeSubmit: () => void,
   ): Promise<void> {
     this.#assertProfile();
     const onCreated = (directory: nsIFile) =>
@@ -148,7 +150,7 @@ export class M3cSignedJournalStore implements M0RecordStoreAdapter {
     }, this.#featureId);
     const bytes = serializeM3cSignedJournal(journal);
     try {
-      await this.#replace(bytes, journal, null, true);
+      await this.#replace(bytes, journal, null, true, beforeSubmit);
     } catch (error) {
       if (error instanceof M0RecordCommitFailure && error.uncertain) {
         this.#partialCreateCleanupSafe = false;
@@ -161,6 +163,22 @@ export class M3cSignedJournalStore implements M0RecordStoreAdapter {
   async cleanupPartialCreate(): Promise<boolean> {
     if (!this.#partialCreateCleanupSafe || this.#initialJournalUsable) {
       return false;
+    }
+    // A confirmed temporary write in the new, still empty test root may
+    // outlive its deadline. Never remove a journal or unknown contents.
+    const expected = this.#initialTemp;
+    if (expected) {
+      this.#assertLayout(false);
+      const actual = await IOUtils.read(this.#tempPath, {
+        maxBytes: expected.length + 1,
+      });
+      this.#assertLayout(false);
+      if (
+        child(this.#root, RECORD_NAME).exists() ||
+        actual.length !== expected.length ||
+        !actual.every((byte, index) => byte === expected[index])
+      ) return false;
+      await IOUtils.remove(this.#tempPath);
     }
     for (const directory of [...this.#createdDirectories].reverse()) {
       if (!directory.exists()) continue;
@@ -279,9 +297,11 @@ export class M3cSignedJournalStore implements M0RecordStoreAdapter {
     } catch {
       throw new M0RecordCommitFailure(false);
     }
-    // The temporary file is not a receipt. After expiry leave it for
-    // the next owner instead of starting a new replacement.
+    // Never begin replacement after expiry. Only first creation owns a
+    // fresh empty root. Existing journals keep their normal retry path.
+    if (initial) this.#initialTemp = bytes;
     beforeSubmit?.();
+    this.#initialTemp = undefined;
     try {
       await IOUtils.move(temp.path, record.path, { noOverwrite: false });
     } catch {

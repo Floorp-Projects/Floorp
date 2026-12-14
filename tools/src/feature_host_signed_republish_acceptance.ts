@@ -10,6 +10,8 @@
 // --stalled-package / --rejected-package do the same during cache verification.
 // --stalled-temp, --stalled-move and --stalled-final hold a recovery write
 // before replacement, after submission, or after actual window publication.
+// --stalled-create, --stalled-create-temp and --rejected-create delay initial
+// empty journal replacement, its temporary file, and a write failure.
 // Add --stalled-disable or --queued-disable to bound just the caller's wait
 // during a durable stop or behind an earlier transaction, respectively.
 import { assert, assertEquals } from "@std/assert";
@@ -82,7 +84,7 @@ export async function signedFindbarPackages() {
 // Interruption hooks stay suspended until SIGKILL. The close test releases
 // its disable hook only after checking the child. Reopens receive no bytes.
 const exercise = String.raw`
-const { boot, boundary, readFault, nonce, launchId, profile, pid, buildID2, policy, v1, v2, bytes, original } = arguments[0];
+const { boot, boundary, readFault, createFault, nonce, launchId, profile, pid, buildID2, policy, v1, v2, bytes, original } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const txId = boundary ? "uv08-signed-update" : "uv09-signed-update";
 const checks = [], children = [], values = [];
@@ -173,7 +175,7 @@ function check(ok, label) {
     nonce, launchId, checks, snapshot, writes, children, values,
     evaluations: evaluations(), runtime: Services.appinfo.version,
   });
-  const open = creating ? signed.createSignedFeatureHostForTests : signed.reopenSignedFeatureHostForTests;
+  let open = creating ? signed.createSignedFeatureHostForTests : signed.reopenSignedFeatureHostForTests;
   let expiredDataReads = 0, freshDataReads = 0;
   const startHost = (held = false) => open(nonce, policy.featureId, true, {trustKind:"core-system-principal",policy}, {
     isolatedWindowPolicyForTests: true,
@@ -351,10 +353,66 @@ function check(ok, label) {
       Object.defineProperty(io,"read",read);
     }
   }
+  async function delayCreate() {
+    const rejected = createFault === "rejected-create";
+    const lateTemp = createFault === "stalled-create-temp";
+    const io = Components.utils.getGlobalForObject(open).IOUtils;
+    const op = rejected || lateTemp ? "write" : "move";
+    const original = Object.getOwnPropertyDescriptor(io,op);
+    const gate = Promise.withResolvers();
+    let pending = 0, timer, released = false;
+    const refuse = async () => {
+      try { await startHost(); } catch (error) { return error.code; }
+      throw new Error("unexpected success while signed creation held");
+    };
+    try {
+      Object.defineProperty(io,op,{...original,value:async function(from,to) {
+        if (from === file+".tmp" && (op === "write" || to === file)) {
+          if (++pending !== 1) throw new Error("unexpected second initialization");
+          const written = lateTemp ? await original.value.apply(io,arguments) : null;
+          await gate.promise;
+          released = true;
+          if (rejected) throw new Error("late write rejection");
+          if (lateTemp) return written;
+        }
+        return original.value.apply(io,arguments);
+      }});
+      const started = ChromeUtils.now();
+      const watchdog = new Promise((_, reject) => {
+        timer = win.setTimeout(() => reject(new Error("signed creation pending after 38 s, submitted="+pending)),38000);
+      });
+      const code = await Promise.race([refuse(),watchdog]);
+      const elapsed = ChromeUtils.now()-started;
+      check(code === "recovery-deadline" && Math.ceil(elapsed) >= 30000 && elapsed < 38000 &&
+        !released && pending === 1,createFault+" expired after "+Math.round(elapsed)+" ms ("+code+")");
+      check(await refuse() === "owner-active" && !await IOUtils.exists(file) &&
+        await IOUtils.exists(file+".tmp") === !rejected && !writes && !evaluations() && !live().length && observed(null),
+        "no premature signed receipt or second creator");
+      open = signed.reopenSignedFeatureHostForTests;
+      check(await refuse() === "owner-active","no reopen during partial creation");
+    } finally {
+      win.clearTimeout(timer);
+      Object.defineProperty(io,op,original);
+      gate.resolve();
+    }
+    if (rejected || lateTemp) open = signed.createSignedFeatureHostForTests;
+    const host = await retryWhenDrained();
+    const journal = await IOUtils.readJSON(file);
+    const state = journal.lifecycle;
+    check(pending === 1 && released && state.stateRevision === 0 && !state.selectedVersion &&
+      !state.pending && !state.attempt && !state.desiredEnabled && !journal.highWater && !journal.packages.length &&
+      !await IOUtils.exists(file+".tmp") && !live().length && !evaluations() && !writes && observed(null),
+      rejected || lateTemp ? "recreated cleanly after failed first write" : "reopened only the original empty journal");
+    return host;
+  }
   async function recover() {
+    if (commit && createFault) return await delayCreate();
     if (boot !== "publish" || !readFault) return await startHost();
     await stallRead();
     if (!readFault.endsWith("-package")) return await startHost();
+    return await retryWhenDrained();
+  }
+  async function retryWhenDrained() {
     // A cache read also drains asynchronous verification before releasing the
     // owner. Observe refusal until then, without assuming a number of turns.
     const until = ChromeUtils.now()+4000;
@@ -591,6 +649,11 @@ if (import.meta.main) {
   const stalledClose = Deno.args.includes("--stalled-close");
   const stalledDisable = Deno.args.includes("--stalled-disable");
   const queuedDisable = Deno.args.includes("--queued-disable");
+  const createFaults = [
+    "stalled-create",
+    "stalled-create-temp",
+    "rejected-create",
+  ].filter((flag) => Deno.args.includes("--" + flag));
   const writeFaults = ["stalled-temp", "stalled-move", "stalled-final"].filter(
     (flag) => Deno.args.includes("--" + flag),
   );
@@ -609,6 +672,7 @@ if (import.meta.main) {
       queuedDisable,
       ...readFaults,
       ...writeFaults,
+      ...createFaults,
     ]
       .filter(Boolean).length <= 1,
     "choose one interruption matrix",
@@ -639,7 +703,7 @@ if (import.meta.main) {
           ? ["commit", "stalled-temp", "publish", "disabled"]
           : ["commit", writeFaults[0], "quarantine", "blocked"],
       ]
-      : readFaults.length
+      : readFaults.length || createFaults.length
       ? [["commit", "publish", "disabled"]]
       : queuedDisable
       ? [["queued-disable"]]
@@ -712,6 +776,7 @@ if (import.meta.main) {
               args: [{
                 boot,
                 readFault: readFaults[0] ?? null,
+                createFault: createFaults[0] ?? null,
                 boundary,
                 nonce,
                 launchId,

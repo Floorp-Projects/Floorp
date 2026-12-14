@@ -1048,6 +1048,7 @@ function openSigned(
     let engine: M0FeatureHost | null = null;
     let openingDrain: Promise<void> | undefined;
     let store: M3cSignedJournalStore | null = null;
+    let initialized = false;
     let clean = true;
     const createdCacheDirectories: nsIFile[] = [];
     let runtime: SignedRuntime | undefined;
@@ -1062,7 +1063,8 @@ function openSigned(
         throw new M3cSignedFacadeError("invalid-test-hook");
       }
       const catalog = new M3cIdentityCatalog(featureId);
-      store = new M3cSignedJournalStore(testId, featureId, catalog);
+      const journal = new M3cSignedJournalStore(testId, featureId, catalog);
+      store = journal;
       if (mode === "create") {
         if (store.rootExists()) throw new M3cSignedFacadeError("root-exists");
         assertCacheRootAbsent(testId, featureId);
@@ -1089,12 +1091,6 @@ function openSigned(
         testId,
         (directory) => createdCacheDirectories.push(directory),
       );
-      if (mode === "create") {
-        await store.createEmpty(
-          createM0EmptyRecordForSignedTests(featureId),
-          hooks.failInitialJournal,
-        );
-      }
       const packageProvider = new M3cSignedPackageProvider(
         cache,
         policy,
@@ -1112,6 +1108,16 @@ function openSigned(
         identityCatalog: catalog,
         packageProvider,
         recordStore: store,
+        initializeJournal: mode === "create"
+          ? async (check) => {
+            await journal.createEmpty(
+              createM0EmptyRecordForSignedTests(featureId),
+              hooks.failInitialJournal,
+              check,
+            );
+            initialized = true;
+          }
+          : undefined,
         testOptions,
         onEngineCreated: (created) => engine = created,
         onOpeningDrain: (pending) => openingDrain = pending,
@@ -1170,33 +1176,27 @@ function openSigned(
         innerOwnerRetired = retireM0FeatureHostOwnerAfterSignedTests(engine);
         clean &&= innerOwnerRetired;
       }
-      if (mode === "create" && engine === null && cacheClosed) {
-        try {
-          const journalClean = store
-            ? await store.cleanupPartialCreate()
-            : true;
-          if (journalClean) {
-            clean &&= await removeCreatedDirectories(
+      // Do not inspect a partial creation until any submitted move has
+      // settled. A late success permits only a fresh reopen of that journal.
+      const release = async () => {
+        if (mode === "create" && !initialized && cacheClosed && clean) {
+          try {
+            if (store && !await store.cleanupPartialCreate()) return;
+            clean = await removeCreatedDirectories(
               createdCacheDirectories,
               new Set([cacheRootPath(testId, featureId)]),
             );
-          } else {
-            clean = false;
+          } catch {
+            return;
           }
-        } catch {
-          clean = false;
         }
-      }
-      // A late read may still populate the abandoned catalog. Refuse retries
-      // before cache setup until both Core and the cache let go of the root.
-      const release = () => {
         if (clean && innerOwnerRetired && owners.get(ownerKey) === ownerToken) {
           owners.delete(ownerKey);
         }
       };
       if (openingDrain) {
         void Promise.all([openingDrain, cacheDrain]).then(release);
-      } else release();
+      } else await release();
       throw safeError(error);
     }
   })();
