@@ -357,6 +357,139 @@ Deno.test("a close during tab counting resumes without another notification", as
   assert(last.values[key] && !f.reads.includes(closing));
 });
 
+function hideDocument(
+  win: EventTarget & { document: object },
+  target = win.document,
+  trusted = true,
+) {
+  const event = new Event("pagehide");
+  Object.defineProperty(event, "target", { value: target });
+  if (trusted) Object.defineProperty(event, "isTrusted", { value: true });
+  win.dispatchEvent(event);
+}
+
+Deno.test("only the departing chrome document loses existing identity observations", async () => {
+  using f = await fixture();
+  const [a, b] = f.windows;
+  const member = f.tab(a), other = f.tab(b);
+  f.start();
+  f.restored.resolve();
+  await f.drain();
+  const read = f.reader();
+  const before = read(member), peer = read(other);
+  assert(before && peer && before !== peer);
+  hideDocument(a, {});
+  hideDocument(a, a.document, false);
+  assertEquals(read(member), before);
+  assertEquals(f.queued.length, 0);
+  hideDocument(a);
+  const reads = f.reads.length;
+  assertEquals(read(member), null);
+  assertEquals(f.reads.length, reads);
+  assertEquals(read(other), peer);
+  await f.drain();
+  a.dispatchEvent(new Event("TabOpen"));
+  assertEquals(f.queued.length, 0);
+  assertEquals(f.writes, [member, other]);
+});
+
+Deno.test("a retiring scan cannot prevent Core comparing its previous hide during the same pagehide", async () => {
+  using f = await fixture();
+  const [a, b] = f.windows;
+  const member = f.tab(a);
+  f.start();
+  f.restored.resolve();
+  await f.drain();
+  const read = f.reader();
+  const token = read(member);
+  const same = read.captureHide(member, token);
+  assert(token && same(token));
+  const pending = f.tab(b, [], 1);
+  let cleanup: boolean | undefined;
+  f.onFinalClassification(() => {
+    a.ready = false;
+    hideDocument(a);
+    cleanup = same(read(member, true));
+  });
+  b.dispatchEvent(new Event("TabOpen"));
+  await f.drain();
+  assertEquals(cleanup, true);
+  assertEquals(f.writes, [member]);
+  assert(!Object.hasOwn(pending.values, key));
+  assertEquals(read(member), null);
+  member.values.hiddenBy = "other";
+  assert(!same(read(member, true)));
+  delete member.values.hiddenBy;
+  member.values[key] = "v1:" + crypto.randomUUID();
+  assert(!same(read(member, true)));
+  f.revoke();
+  assert(!same(read(member, true)));
+});
+
+Deno.test("departing browser chrome cancels a sliced identity pass until the replacement is ready", async () => {
+  using f = await fixture();
+  const [win, peer] = f.windows;
+  const members = Array.from({ length: 128 }, () => f.tab(win));
+  f.start();
+  f.restored.resolve();
+  for (let i = 0; i < 32 && !f.writes.length; i++) {
+    await setImmediate();
+    assertEquals(f.queued.length, 1);
+    f.queued.shift()!();
+  }
+  const partial = f.writes.length;
+  assert(partial > 0 && partial <= 32);
+  const saved = members.map((t) => t.values[key]);
+  win.ready = false;
+  hideDocument(win);
+  f.queued.shift()!();
+  assertEquals(f.writes.length, partial);
+  const sibling = f.tab(peer);
+  // Late startup or Ready must not make the old members writable again.
+  win.ready = true;
+  win.dispatchEvent(new Event("SSWindowStateReady"));
+  f.fire("browser-delayed-startup-finished", win);
+  await f.drain();
+  assertEquals(f.writes.length, partial);
+  assert(!Object.hasOwn(sibling.values, key));
+  win.document = { defaultView: win };
+  win.gBrowser.tabs = [];
+  const replacement = f.tab(win);
+  f.fire("browser-delayed-startup-finished", win);
+  await f.drain();
+  assertEquals(f.writes.slice(partial), [replacement, sibling]);
+  assertEquals(members.map((t) => t.values[key]), saved);
+});
+
+for (const target of ["current", "peer"]) {
+  Deno.test(
+    "pagehide on the " + target +
+      " document during the last container check invalidates the entire order",
+    async () => {
+      using f = await fixture();
+      const [a, b] = f.windows;
+      const member = f.tab(a, [], 1);
+      const leaving = target === "current" ? a : b;
+      let called = false;
+      f.onFinalClassification(() => {
+        called = true;
+        leaving.ready = false;
+        hideDocument(leaving);
+      });
+      f.start();
+      f.restored.resolve();
+      await f.drain();
+      assert(called);
+      assertEquals(f.writes.length, 0);
+      assert(!Object.hasOwn(member.values, key));
+      leaving.closed = true;
+      f.fire("domwindowclosed", leaving);
+      await f.drain();
+      assertEquals(f.writes, target === "current" ? [] : [member]);
+    },
+  );
+}
+
 for (const interrupt of ["revoke", "restore", "close"]) {
   Deno.test(
     "a pending identity batch stops before further writes on " + interrupt,

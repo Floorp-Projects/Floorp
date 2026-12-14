@@ -457,6 +457,98 @@ const exercise = `
     } finally {
       owner.abort();
     }
+    // Reload a disposable third window. Leave the two restoration witnesses
+    // open and compare them before, during and after the document handoff.
+    const previousPair = snapshot();
+    const closedBeforeReload = ss.getClosedWindowCount();
+    const trialWindow = a.OpenBrowserWindow();
+    const lease = new a.AbortController();
+    let replacementID;
+    try {
+      await until(()=>ready(trialWindow) && trialWindow.SessionStore,"identity reload window");
+      const originalDoc = trialWindow.document;
+      const selected = trialWindow.gBrowser.selectedTab;
+      const member = add(trialWindow,"reload-control");
+      await flushed(trialWindow,[member]);
+      await until(()=>tabs(trialWindow).every(valid),"initial reload window IDs");
+      const stored = raw(member);
+      member.setAttribute(memberKey,nonce);
+      const client = await admitWorkspaceTabs(trialWindow,lease.signal);
+      const observed = client.observe();
+      const index = tabs(trialWindow).indexOf(member);
+      const row = observed.tabs[index];
+      check(identities([...all(),...tabs(trialWindow)]) && row.persistentId===null &&
+        client.canMoveMember(observed.cursor,index,row.ref) && row.membership===nonce,
+        "ordinary reload window has its own identified workspace member");
+      client.apply(observed.cursor,[row.ref]);
+      check(member.hidden && client.observe().tabs[index].hiddenByOwner,
+        "reload client owns a hide on an identified tab");
+      let witnessed = false, detached = false, released = false;
+      const leaving = event => {
+        if (!event.isTrusted || event.target!==originalDoc) return;
+        witnessed = true;
+        detached = !client.current && refuses(()=>client.observe()) &&
+          refuses(()=>client.apply(observed.cursor,[row.ref]));
+        released = member.isConnected && !member.hidden && raw(member)===stored &&
+          member.getAttribute(memberKey)===nonce && trialWindow.gBrowser.selectedTab===selected;
+      };
+      trialWindow.addEventListener("pagehide",leaving,true);
+      try {
+        trialWindow.location.reload();
+        await until(()=>trialWindow.document!==originalDoc && ready(trialWindow) &&
+          trialWindow.SessionStore,"replacement identity window");
+      } finally {
+        trialWindow.removeEventListener("pagehide",leaving,true);
+      }
+      check(witnessed && detached && !lease.signal.aborted,
+        "trusted chrome pagehide retires the client without cooperation");
+      check(released,"Core verifies the stored identity and reveals the owned tab before unload");
+      const next = add(trialWindow,"reload-replacement");
+      await flushed(trialWindow,[next]);
+      await until(()=>tabs(trialWindow).every(valid),"replacement identity assignments");
+      const current = await admitWorkspaceTabs(trialWindow,lease.signal);
+      const view = current.observe();
+      replacementID = raw(next);
+      check(current.current && view.cursor!==observed.cursor && raw(next)!==stored &&
+        view.tabs.every(item=>item.persistentId===null && observed.tabs.every(t=>t.ref!==item.ref)) &&
+        identities([...all(),...tabs(trialWindow)]),
+        "replacement document assigns fresh identities and workspace references");
+      check(!client.current && refuses(()=>client.changes(observed.cursor)) &&
+        current.changes(view.cursor).length===0 && snapshot()===previousPair,
+        "stale client cannot affect the replacement or either surviving window");
+    } finally {
+      lease.abort();
+      trialWindow.close();
+    }
+    await until(()=>trialWindow.closed && windows().length===2 &&
+      ss.getClosedWindowCount()===closedBeforeReload+1,"reload window closed");
+    const savedReplacement = closed => closed.length===closedBeforeReload+1 &&
+      closed[0].tabs.some(t=>t.extData?.[nonce]==="reload-replacement" &&
+        t.extData?.[key]===replacementID);
+    check(savedReplacement(ss.getClosedWindowData()),
+      "native closed record contains the identified replacement tab");
+    // Gecko restores a series of windows closed immediately before quit.
+    // Continue work in a surviving window and verify the recovery file
+    // before exercising the original two-window restart.
+    const witness = add(a,"continued-work");
+    await flushed(a,[witness]);
+    await until(()=>valid(witness),"surviving document remains writable");
+    check(raw(witness)!==replacementID && identities(all()),
+      "new assignment follows the closure without consuming its record");
+    a.gBrowser.removeTab(witness,{animate:false,skipSessionStore:true});
+    await until(()=>!witness.isConnected,"continued work complete");
+    await TabStateFlusher.flushWindow(a);
+    const { SessionSaver } = ChromeUtils.importESModule(
+      "moz-src:///browser/components/sessionstore/SessionSaver.sys.mjs");
+    const { SessionFile } = ChromeUtils.importESModule(
+      "moz-src:///browser/components/sessionstore/SessionFile.sys.mjs");
+    await SessionSaver.run();
+    const disk = JSON.parse(await IOUtils.readUTF8(SessionFile.Paths.recovery,{decompress:true}));
+    check(disk.windows.length===2 && disk.windows.map(w=>w.extData?.[nonce]).sort().join()==="a,b" &&
+      savedReplacement(disk._closedWindows),
+      "recovery file separates both survivors from the closed reload window");
+    check(snapshot()===previousPair && identities(all()),
+      "both original windows keep identity, history, membership, order and selection after reload");
     save();
   } else {
     check(b && !PrivateBrowsingUtils.isWindowPrivate(b) &&

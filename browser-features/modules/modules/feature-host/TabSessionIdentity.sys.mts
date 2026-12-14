@@ -30,8 +30,8 @@ export function createTabSessionIdentityForTests(nonce: string) {
 
 function createIdentity(
   key: string,
-  requireAccess: () => void,
-  permitted?: (tab: XULElement) => boolean,
+  requireAccess: (release?: XULElement) => void,
+  permitted?: (tab: XULElement, unclaimed: boolean) => boolean,
   scheduleCopy?: () => void,
 ) {
   const { SessionStore } = ChromeUtils.importESModule(
@@ -53,11 +53,11 @@ function createIdentity(
     try {
       // A retained reader must obey the same trial gate as reconciliation.
       // Either SessionStore getter can synchronously retire the document.
-      requireAccess();
-      if (!eligible(tab)) return undefined;
+      requireAccess(unclaimed ? tab : undefined);
+      if (!eligible(tab, unclaimed)) return undefined;
       const values: unknown = SessionStore.getInternalObjectState(tab);
-      requireAccess();
-      if (!eligible(tab)) return undefined;
+      requireAccess(unclaimed ? tab : undefined);
+      if (!eligible(tab, unclaimed)) return undefined;
       if (values === undefined) return null;
       if (!values || typeof values !== "object" || Array.isArray(values)) {
         return undefined;
@@ -97,12 +97,12 @@ function createIdentity(
     return !isPrivate;
   }
 
-  function eligible(tab: XULElement): boolean {
+  function eligible(tab: XULElement, unclaimed = false): boolean {
     const win = tab.ownerDocument?.defaultView;
     return !!win && ordinaryWindow(win) && tab.isConnected &&
       !(tab as XULElement & { closing?: boolean }).closing &&
       !tab.hasAttribute("floorp-disablehistory") &&
-      (!permitted || permitted(tab));
+      (!permitted || permitted(tab, unclaimed));
   }
 
   function lookup(tab: XULElement, unclaimed = false): string | null {
@@ -390,17 +390,27 @@ export function installTabSessionIdentityTrial(): void {
   function changed() {
     if (!allowed()) stop();
   }
-  function requireAccess() {
+  function requireAccess(release?: XULElement) {
     if (!stopped) changed();
-    if (stopped || (scanning !== undefined && scanning !== revision)) {
+    // A nested cleanup checks the previously published identity, not the
+    // interrupted scan. Never exempt reconciliation or a revoked trial.
+    if (
+      stopped || (scanning !== undefined && scanning !== revision &&
+        !(release && watches.get(release.ownerDocument)?.signal.aborted))
+    ) {
       throw new Error("tab identity unavailable");
     }
   }
-  function permitted(tab: XULElement) {
+  function permitted(tab: XULElement, unclaimed: boolean) {
     const doc = tab.ownerDocument;
     const win = doc.defaultView;
+    // The restore tracker can release a hide later in the very same
+    // pagehide dispatch. Only Core's final, read-only comparison of the
+    // unclaimed record is still needed in that order. Never assign an ID.
+    const watch = watches.get(doc);
     if (
-      !win || win.document !== tab.ownerDocument ||
+      !win || !watch || (watch.signal.aborted && !unclaimed) ||
+      win.document !== tab.ownerDocument ||
       !isEligibleFeatureWindow(win) ||
       tab.hasAttribute("historydisabled")
     ) return false;
@@ -428,7 +438,7 @@ export function installTabSessionIdentityTrial(): void {
       );
       if (!identity || identity.floorpPrivateContainer) return false;
     }
-    requireAccess();
+    requireAccess(unclaimed ? tab : undefined);
     // Looking up a container can synchronously load its identities and
     // notify observers. Do not rely on the earlier classification afterwards.
     return isEligibleFeatureWindow(win) && win.document === doc &&
@@ -438,7 +448,8 @@ export function installTabSessionIdentityTrial(): void {
       !linkedBrowser?.hasAttribute("disablehistory") &&
       !linkedBrowser?.hasAttribute("disableglobalhistory") &&
       !tab.hasAttribute("historydisabled") &&
-      !tab.hasAttribute("floorp-disablehistory");
+      !tab.hasAttribute("floorp-disablehistory") &&
+      (unclaimed || !watch.signal.aborted);
   }
   const identity = createIdentity(
     "floorp-core-tab-id",
@@ -505,14 +516,21 @@ export function installTabSessionIdentityTrial(): void {
     watches.set(doc, controller);
     controllers.add(controller);
     const retire = () => {
-      if (watches.get(doc) !== controller) return;
-      watches.delete(doc);
+      if (signal.aborted) return;
+      // Retain the aborted watch for this document. A late startup or
+      // Ready must not reattach it while it is still enumerated. A new
+      // document on the same window gets its own milestones and listeners.
+      ready.delete(doc);
+      waiting.delete(doc);
       controllers.delete(controller);
       controller.abort();
       schedule();
     };
     try {
       win.addEventListener("unload", retire, { once: true, signal });
+      win.addEventListener("pagehide", (event) => {
+        if (event.isTrusted && event.target === doc) retire();
+      }, { capture: true, signal });
       identity.watchCopies(win, () => [win], signal);
       win.addEventListener("TabClose", capacityChanged, {
         capture: true,
