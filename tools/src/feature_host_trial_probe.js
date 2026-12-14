@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: MPL-2.0
+
+// Chrome Marionette script for the packaged test build only. No Vite, local
+// package server, process signals, or platform-specific browser internals.
+/**
+ * @param {import("./feature_host_trial_probe.types.ts").TrialPlatform} platform
+ * @param {import("./feature_host_trial_probe.types.ts").TrialRequest} expected
+ */
+export async function runTrialProbe(platform, expected) {
+  const { Services, Components, ChromeUtils, PathUtils } = platform;
+  const { appinfo, prefs } = Services;
+  const base = "resource://noraneko/modules/";
+  const glue = base + "BrowserGlue.sys.mjs";
+  const { NoranekoConstants } = ChromeUtils.importESModule(
+    base + "NoranekoConstants.sys.mjs",
+  );
+  const { boot, pid } = expected;
+  /** @type {string[]} */
+  const checks = [];
+  /** @param {unknown} ok @param {string} label */
+  function check(ok, label) {
+    if (!ok) throw new Error(label);
+    checks.push(label);
+  }
+  check(
+    (boot === "exercise" || boot === "restart") &&
+      appinfo.processID === pid && PathUtils.profileDir === expected.profile &&
+      appinfo.appBuildID === expected.buildID &&
+      appinfo.platformBuildID === expected.buildID &&
+      appinfo.version === expected.version &&
+      NoranekoConstants.buildID2 === expected.buildID2 &&
+      NoranekoConstants.version2 === expected.floorpVersion,
+    "trial identity",
+  );
+  const sandboxLevel = prefs.getIntPref("security.sandbox.content.level");
+  const channel = prefs.getDefaultBranch("").getStringPref(
+    "app.update.channel",
+    "default",
+  );
+  check(
+    sandboxLevel > 0 &&
+      prefs.getStringPref("nora.startup.mode", "") === "test" &&
+      !prefs.getBoolPref("nora.dev.allow_http_loader", false) &&
+      !prefs.getBoolPref("dom.ipc.processPrelaunch.enabled") &&
+      Components.utils.isESModuleLoaded(glue) &&
+      ["findbar_placement", "back_button_visibility"].every((name) =>
+        ["feature", "process"].every((key) =>
+          prefs.getBoolPref("nora.dev." + name + "_" + key, false)
+        )
+      ),
+    "trial configuration",
+  );
+  const { featureRecovery } = ChromeUtils.importESModule(glue);
+  /** @param {string} name */
+  const load = (name) =>
+    ChromeUtils.importESModule(base + "feature-host/" + name + ".sys.mjs");
+  const {
+    M0FeatureHost,
+    FEATURE_HOST_TEST_BUILD,
+    m0PayloadEvaluationsForTests,
+  } = load("FeatureHost");
+  check(FEATURE_HOST_TEST_BUILD === true, "test module build");
+  const win = /** @type {import("./feature_host_trial_probe.types.ts").TrialWindow} */
+    (Services.wm.getMostRecentWindow("navigator:browser"));
+  /** @param {()=>unknown} predicate @param {string} label */
+  async function until(predicate, label) {
+    const end = Date.now() + 9000;
+    while (!await predicate()) {
+      if (Date.now() >= end) throw new Error(label);
+      await new Promise((resolve) =>
+        win.setTimeout(() => resolve(undefined), 25)
+      );
+    }
+  }
+  const find = "findbar-placement", back = "back-button-visibility";
+  /** @param {string} id */
+  const status = (id) =>
+    featureRecovery.snapshot().find(
+      /** @param {{id:string}} item */ (item) => item.id === id,
+    )?.status;
+  await until(
+    () =>
+      win.gBrowserInit?.delayedStartupFinished &&
+      [find, back].every((id) => status(id) && status(id) !== "starting"),
+    "startup",
+  );
+  await win.SessionStore.promiseAllWindowsRestored;
+  const initial = boot === "exercise" ? "active" : "disabled";
+  check(
+    status(find) === initial && status(back) === initial,
+    "automatic startup selections",
+  );
+  const host = await M0FeatureHost.openFindbarPlacement();
+  const peer = await M0FeatureHost.openBackButtonVisibility();
+  const findbar = load("FindbarPlacement");
+  const backButton = load("BackButtonVisibility");
+  /** @type {unknown[]} */
+  const placement = [];
+  /** @type {unknown[]} */
+  const visibility = [];
+  const off = findbar.observeFindbarPlacement(
+    win,
+    /** @param {unknown} v */ (v) => placement.push(v),
+  );
+  const release = backButton.observeBackButtonVisibility(
+    win,
+    /** @param {unknown} v */ (v) => visibility.push(v),
+  );
+  /** @type {import("./feature_host_trial_probe.types.ts").TrialSample[]} */
+  const children = [];
+  /** @param {string} id */
+  function live(id) {
+    const type = id === back
+      ? /^webIsolated=https:\/\/fh-back-[a-f0-9-]{36}\.invalid$/
+      : /^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/;
+    return ChromeUtils.getAllDOMProcesses().filter((p) =>
+      type.test(p.remoteType)
+    );
+  }
+  /** @param {string} id @param {string} version */
+  async function verify(id, version) {
+    const processes = live(id);
+    check(processes.length === 1 && processes[0].canSend, "one live child");
+    const proc = processes[0];
+    const info = await ChromeUtils.requestProcInfo();
+    const row = info.children.find((item) => item.pid === proc.osPid);
+    check(
+      info.pid === pid && proc.osPid > 0 && proc.osPid !== pid &&
+        proc.childID > 0 &&
+        row?.childID === proc.childID && row.type === "webIsolated" &&
+        proc.remoteType === "webIsolated=" + row.origin &&
+        row.windows.length === 0,
+      "dedicated process without tabs",
+    );
+    const actor = proc.getExistingActor("NRWindowPolicyProcess");
+    const state = (id === find ? host : peer).diagnostics;
+    const catalog = id === find
+      ? findbar.FINDBAR_PLACEMENT_DEFINITION
+      : backButton.BACK_BUTTON_VISIBILITY_DEFINITION;
+    check(
+      await actor.sendQuery("Health") === version && status(id) === "active" &&
+        state.selectedHealth === "verified" &&
+        state.selectedVersion === version &&
+        state.selectedDigest === catalog.fixtures[version].digest &&
+        (id === find
+          ? placement.at(-1) === (version === "v1" ? "top" : "browser-default")
+          : visibility.at(-1) === "user-setting"),
+      "child, journal and registration agree",
+    );
+    return { proc, actor };
+  }
+  /** @param {string} id @param {string} version */
+  async function admit(id, version) {
+    const current = await verify(id, version);
+    const { osPid, childID } = current.proc;
+    check(
+      children.every((s) => s.pid !== osPid && s.childID !== childID),
+      "new process identity",
+    );
+    children.push({ id, version, pid: osPid, childID });
+    return { ...current, osPid, childID };
+  }
+  /** @param {Awaited<ReturnType<typeof admit>>} owned */
+  async function gone({ proc, actor, osPid, childID }) {
+    await until(
+      async () =>
+        !proc.canSend && !(await ChromeUtils.requestProcInfo()).children
+          .some((row) => row.pid === osPid || row.childID === childID),
+      "previous child exit",
+    );
+    let rejected = false;
+    try {
+      await actor.sendQuery("Health");
+    } catch {
+      rejected = true;
+    }
+    check(rejected, "old actor retired");
+  }
+  try {
+    if (boot === "exercise") {
+      const browser = win.gBrowser;
+      const selected = browser.selectedTab;
+      const extra = browser.addTrustedTab("about:blank");
+      browser.selectedTab = extra;
+      const tabs = Array.from(browser.tabs);
+      const intact = () => {
+        check(
+          browser.selectedTab === extra &&
+            browser.tabs.length === tabs.length &&
+            tabs.every((tab, index) => tab === browser.tabs[index]),
+          "tab identity, order and selection preserved",
+        );
+      };
+      const survivor = await admit(back, "v1");
+      const first = await admit(find, "v1");
+      const revision = host.diagnostics.stateRevision;
+      const result = await host.update("native-trial-update", revision, "v2");
+      check(
+        result.status === "succeeded" &&
+          host.diagnostics.stateRevision > revision,
+        "update committed",
+      );
+      await gone(first);
+      const second = await admit(find, "v2");
+      intact();
+      const rollback = featureRecovery.rollbackAction(win, find);
+      check(typeof rollback === "function", "Core recovery offers rollback");
+      await rollback();
+      await gone(second);
+      const restored = await admit(find, "v1");
+      intact();
+      await featureRecovery.disable(find);
+      await gone(restored);
+      check(
+        !live(find).length && status(find) === "disabled" &&
+          placement.at(-1) === null &&
+          (await verify(back, "v1")).proc === survivor.proc,
+        "Back survives Findbar retirement",
+      );
+      await featureRecovery.disable(back);
+      await gone(survivor);
+      intact();
+      browser.selectedTab = selected;
+      browser.removeTab(extra, { animate: false });
+    }
+    const evaluations = m0PayloadEvaluationsForTests();
+    check(
+      evaluations === (boot === "exercise" ? 4 : 0),
+      "exact evaluation count",
+    );
+    check(
+      [host, peer].every((h) =>
+        !h.diagnostics.desiredEnabled && !h.diagnostics.pending &&
+        !h.diagnostics.attempt && !h.diagnostics.blockedReason &&
+        h.diagnostics.lastOutcome?.status === "succeeded" &&
+        h.diagnostics.lastOutcome.request.op === "disable"
+      ) &&
+        [find, back].every((id) =>
+          !live(id).length && status(id) === "disabled"
+        ) &&
+        placement.at(-1) === null && visibility.at(-1) === null,
+      "durable stops without process or registration",
+    );
+    return {
+      status: "passed",
+      boot,
+      channel,
+      sandboxLevel,
+      checks,
+      children,
+      evaluations,
+      findbar: status(find),
+      back: status(back),
+    };
+  } finally {
+    release();
+    off();
+  }
+}

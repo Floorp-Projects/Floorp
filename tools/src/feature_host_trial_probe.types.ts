@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: MPL-2.0
+
+import type {
+  ProbePlatform,
+  ProbeWindow,
+} from "./feature_host_final_probe.types.ts";
+
+export interface TrialRequest {
+  boot: string;
+  pid: number;
+  profile: string;
+  buildID2: string;
+  buildID: string;
+  version: string;
+  floorpVersion: string;
+}
+
+export type TrialPlatform = ProbePlatform & {
+  ChromeUtils: {
+    requestProcInfo(): Promise<{
+      pid: number;
+      children: {
+        childID: number;
+        pid: number;
+        type: string;
+        origin: string;
+        windows: unknown[];
+      }[];
+    }>;
+  };
+};
+
+export type TrialWindow = ProbeWindow & {
+  gBrowser: {
+    tabs: ArrayLike<object>;
+    selectedTab: object;
+    addTrustedTab(url: string): object;
+    removeTab(tab: object, options: { animate: boolean }): void;
+  };
+  SessionStore: { promiseAllWindowsRestored: Promise<void> };
+};
+
+export type TrialSample = {
+  id: string;
+  version: string;
+  pid: number;
+  childID: number;
+};
