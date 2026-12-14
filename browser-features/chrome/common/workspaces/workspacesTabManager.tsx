@@ -508,6 +508,48 @@ export class WorkspacesTabManager {
       this.visibilityUnclaimed(tab);
   }
 
+  // Preserve the archive's exact selected member. A pin may be selected
+  // only if already visible. Never substitute another tab on refusal.
+  public selectRestoredTab(
+    tab: XULElement,
+    workspaceId: TWorkspaceID,
+    pinned: boolean,
+    current: () => boolean,
+  ) {
+    const browser = globalThis.gBrowser;
+    if (!current()) return false;
+    const session = this.session;
+    if (!session) {
+      browser.selectedTab = tab;
+      return true;
+    }
+    const epoch = session.restoreEpoch;
+    const offered = session.captureMove();
+    if (
+      !current() || !this.canRefresh(epoch) ||
+      (!pinned && !this.revealBeforeSelection(tab, workspaceId))
+    ) return false;
+    const view = offered();
+    const index = browser.tabs.indexOf(tab);
+    const row = view.tabs[index];
+    const isPinned = () =>
+      tab.hasAttribute("pinned") || ("pinned" in tab && !!tab.pinned);
+    if (
+      !row || row.hidden || row.membership !== workspaceId ||
+      !this.canRestoreTab(tab, workspaceId) || !this.canRefresh(epoch) ||
+      !current() || browser.tabs[index] !== tab || isPinned() !== pinned ||
+      (pinned ? row.mutable : !row.mutable)
+    ) return false;
+    return !!session.selectMember(
+      view.cursor,
+      index,
+      row.ref,
+      pinned ? "restored-pin" : "member",
+    ) &&
+      browser.selectedTab === tab && isPinned() === pinned && !tab.hidden &&
+      this.canRestoreTab(tab, workspaceId);
+  }
+
   private canRefresh(epoch: number | undefined) {
     return this.ownsTabVisibility() && this.session?.restoreEpoch === epoch;
   }

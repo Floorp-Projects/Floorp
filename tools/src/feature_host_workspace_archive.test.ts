@@ -2032,6 +2032,87 @@ for (
   );
 }
 
+for (const pinned of [false, true]) {
+  for (
+    const interrupt of [
+      "none",
+      "refuse",
+      "unknown",
+      "identity",
+      "changed-pin",
+      "retire",
+      "redirect",
+    ]
+  ) {
+    Deno.test(
+      "managed archive selection checks Core pin=" + pinned + " " + interrupt,
+      async () => {
+        const f = moveFixture();
+        const { service, browser, tabs, api, events, tabManager } = f;
+        const source = browser.selectedTab;
+        const url = "about:robots#managed";
+        api.archive.tabs = [{
+          url,
+          state: { entries: [{ url }] },
+          pinned,
+          isSelected: true,
+        }];
+        const session = tabManager.session;
+        const observe = session.observe;
+        session.captureMove = () => () => {
+          if (interrupt === "identity") throw new Error("STALE");
+          const row = observe();
+          if (interrupt === "retire") api.active = false;
+          if (interrupt === "changed-pin") tabs.at(-1)!.pinned = !pinned;
+          return row;
+        };
+        const calls: string[] = [];
+        session.selectMember = (
+          value: string,
+          index: number,
+          ref: string,
+          kind: string,
+        ) => {
+          assertEquals(value, "move");
+          assertEquals(index, 2);
+          assertEquals(ref, "tab-2");
+          calls.push(kind);
+          if (interrupt === "refuse") return false;
+          browser.selectedTab = interrupt === "redirect" ? tabs[1] : tabs[2];
+          if (interrupt === "unknown") throw new Error("WRITE_OUTCOME_UNKNOWN");
+          return { revision: 1, durability: "memory" };
+        };
+        api.hook = (step) => {
+          if (step === "pin") f.fixed.add(tabs.at(-1)!);
+        };
+        const ok = interrupt === "none";
+        assertEquals(
+          await service.restoreArchivedWorkspace("archive"),
+          ok ? id : null,
+        );
+        assertEquals(events.includes("discard"), ok);
+        assertEquals(events.includes("select"), ok);
+        assertEquals(
+          calls,
+          ["identity", "retire", "changed-pin"].includes(interrupt)
+            ? []
+            : [pinned ? "restored-pin" : "member"],
+        );
+        assert(
+          browser.selectedTab ===
+            (ok || interrupt === "unknown"
+              ? tabs[2]
+              : interrupt === "redirect"
+              ? tabs[1]
+              : source),
+        );
+        assertEquals(tabs.length, 3);
+        assertEquals(tabs[2].getAttribute(membership), id);
+      },
+    );
+  }
+}
+
 Deno.test("restore preserves a visibility claim acquired during tab creation, pin or selection", async () => {
   for (const phase of ["open", "pin", "select", "control"]) {
     const f = fixture();

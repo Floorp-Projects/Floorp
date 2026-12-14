@@ -23,7 +23,7 @@ function history(tab: XULElement) {
   };
 }
 
-async function roundTrip() {
+async function roundTrip(managed = false) {
   const { ContextualIdentityService } = ChromeUtils.importESModule(
     "moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs",
   );
@@ -280,6 +280,53 @@ async function roundTrip() {
           "the original archive is retryable without losing its contents",
         );
 
+        if (managed) {
+          assert(
+            Components.utils.isESModuleLoaded(
+              "resource://noraneko/modules/feature-host/WorkspaceTabSession.sys.mjs",
+            ),
+            "managed workspace session loaded",
+          );
+          const moved: XULElement[] = [];
+          const reorder = (event: Event) => {
+            const tab = event.target as XULElement;
+            if (
+              globalThis.SessionStore.getCustomTabValue(tab, marker) !== "1"
+            ) return;
+            moved.push(tab);
+            browser.moveTabTo(tab, { tabIndex: 0 });
+          };
+          browser.tabContainer.addEventListener("TabSelect", reorder, true);
+          try {
+            const interrupted = await api.restoreArchivedWorkspace(id);
+            assertEquals(
+              moved.length,
+              1,
+              "one native selection before reordering",
+            );
+            assert(
+              browser.selectedTab === moved[0] &&
+                moved[0] === browser.tabs[0] && moved[0].isConnected,
+              "a reentrant move and selection are left in place",
+            );
+            assertEquals(
+              interrupted,
+              null,
+              "an uncertain selection cannot complete the archive",
+            );
+          } finally {
+            browser.tabContainer.removeEventListener(
+              "TabSelect",
+              reorder,
+              true,
+            );
+          }
+          assert(
+            await IOUtils.readUTF8(archive.filePath) === bytes,
+            "the interrupted archive can still be retried",
+          );
+          browser.selectedTab = fallback;
+        }
         const restored = await api.restoreArchivedWorkspace(id);
         assert(
           restored && restored !== workspace,
@@ -404,6 +451,37 @@ async function roundTrip() {
             "verified background copy completed",
           );
         }
+        if (managed) {
+          const pinned = structuredClone(saved.snapshot);
+          assert(
+            pinned.tabs[1].isSelected,
+            "test archive includes selected container",
+          );
+          pinned.tabs[1].pinned = true;
+          pinned.tabs[1].state.pinned = true;
+          const copy = await new WorkspacesArchiveService().saveSnapshot(
+            pinned,
+          );
+          const next = await api.restoreArchivedWorkspace(copy);
+          const active = browser.selectedTab;
+          assert(
+            next && api.getSelectedWorkspaceID() === next &&
+              active.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) === next &&
+              active.hasAttribute("pinned") && !active.hidden &&
+              globalThis.SessionStore.getCustomTabValue(active, marker) ===
+                "1" &&
+              hasOriginUserContextId(
+                browser.getBrowserForTab(active),
+                identity.userContextId,
+              ),
+            "saved pin is selected with the original container and custom data",
+          );
+          assertEquals(
+            (await ownedArchives()).length,
+            0,
+            "complete pinned copy released",
+          );
+        }
       } finally {
         // A failed post-save guard may leave a copy without returning its ID.
         for (const item of await ownedArchives()) {
@@ -423,6 +501,21 @@ export async function runAllTests(): Promise<void> {
   await runTests("workspaceArchiveRoundTrip.test.ts", [{
     name:
       "real workspace archive survives interrupted restoration and restores history on retry",
-    fn: roundTrip,
+    fn: () => roundTrip(),
+  }, {
+    name:
+      "managed restoration keeps the archive across a reentrant move and retries once",
+    fn: async () => {
+      const pref = "nora.dev.workspace_tab_session";
+      const had = Services.prefs.prefHasUserValue(pref);
+      const previous = Services.prefs.getBoolPref(pref, false);
+      try {
+        Services.prefs.setBoolPref(pref, true);
+        await roundTrip(true);
+      } finally {
+        if (had) Services.prefs.setBoolPref(pref, previous);
+        else Services.prefs.clearUserPref(pref);
+      }
+    },
   }]);
 }

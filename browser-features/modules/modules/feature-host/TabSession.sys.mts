@@ -552,11 +552,15 @@ export async function openTabSession(
     }
   }
 
-  function ordinary(tab: Tab) {
+  function standalone(tab: Tab, pinned: boolean) {
     return tab.isConnected && tab.ownerDocument === doc && !tab.closing &&
-      !tab.pinned && !tab.group && !tab.splitview &&
+      !!tab.pinned === pinned && !tab.group && !tab.splitview &&
       !tab.hasAttribute("floorp-disablehistory") &&
       tab !== win.FirefoxViewHandler?.tab;
+  }
+
+  function ordinary(tab: Tab) {
+    return standalone(tab, false);
   }
 
   function mutable(tab: Tab) {
@@ -674,6 +678,7 @@ export async function openTabSession(
       ref,
       selected: browser.selectedTab === tab,
       hidden: !!tab.hidden,
+      pinned: !!tab.pinned,
       mutable,
       membership: workspaceMembership(raw),
       // Invalid and empty annotations are data. Only actual absence
@@ -766,6 +771,7 @@ export async function openTabSession(
         return current[i] !== tab || !tab.isConnected ||
           tab.ownerDocument !== doc || row.selected !== (tab === selected) ||
           row.hidden !== !!tab.hidden ||
+          row.pinned !== !!tab.pinned ||
           (tab.splitview ?? undefined) !== observedSplits.get(tab) ||
           row.unassigned !== (raw === null) ||
           row.membership !== workspaceMembership(raw);
@@ -798,7 +804,10 @@ export async function openTabSession(
       epoch,
       cursor,
       revision,
-      tabs: snapshot.map(({ unassigned: _unassigned, ...tab }, i) => ({
+      tabs: snapshot.map((
+        { unassigned: _unassigned, pinned: _pinned, ...tab },
+        i,
+      ) => ({
         ...tab,
         // Only this lease's original membership can justify undoing a
         // hide when its workspace disappears from the current store.
@@ -1035,7 +1044,7 @@ export async function openTabSession(
     value: string,
     index: number,
     ref: string,
-    kind: "member" | "unassigned" | "split" = "member",
+    kind: "member" | "unassigned" | "split" | "restored-pin" = "member",
   ) {
     if (!workspaceMoves || applying || observing || selecting) return false;
     // An empty workspace can select an unattributed tab before assigning
@@ -1043,6 +1052,7 @@ export async function openTabSession(
     selecting = true;
     try {
       if (kind === "split") return selectSplit(value, index, ref);
+      if (kind === "restored-pin") return selectRestoredPin(value, index, ref);
       if (kind !== "member" && kind !== "unassigned") return false;
       const tab = movable(value, index, ref, kind === "unassigned");
       if (!tab) return false;
@@ -1077,6 +1087,51 @@ export async function openTabSession(
     } finally {
       selecting = false;
     }
+  }
+
+  // Archive activation can return to a visible pinned tab. This is never
+  // move, reveal or hide authority, even when the pin changes mid-read.
+  function selectRestoredPin(value: string, index: number, ref: string) {
+    verifyCursor(value);
+    const row = snapshot[index];
+    const tab = browser.tabs[index] as Tab;
+    if (
+      !Number.isSafeInteger(index) || !row?.membership || row.ref !== ref ||
+      !row.pinned || row.hidden || row.selected || !tab ||
+      moved.size || baseline !== revision
+    ) return false;
+    const version = revision;
+    const epoch = restoreEpoch();
+    const lazy = tab.hasAttribute("pending");
+    const eligible = () =>
+      browser.tabs.length === snapshot.length && browser.tabs[index] === tab &&
+      refs.get(tab) === ref && standalone(tab, true) && !tab.hidden &&
+      !tab.linkedBrowser?._sharingState?.webRTC?.sharing &&
+      tab.getAttribute("floorpWorkspaceId") === row.membership;
+    const stillPinned = () => {
+      const store = win.SessionStore;
+      if (
+        !eligible() || !comparable(tab, row.persistentId) ||
+        store.getCustomTabValue(tab, "hiddenBy") !== ""
+      ) return false;
+      ensureCurrent();
+      return sameIdentity(tab, index, true) && win.SessionStore === store &&
+        eligible();
+    };
+    if (!stillPinned() || refs.get(browser.selectedTab) !== selectedRef) {
+      return false;
+    }
+    verifyCursor(value);
+    if (epoch !== restoreEpoch() || version !== revision) return false;
+    return commitSelection(
+      tab,
+      epoch,
+      version,
+      (cycles) =>
+        (cycles === 0 ||
+          (lazy && cycles === 1 && !tab.hasAttribute("pending"))) &&
+        stillPinned(),
+    );
   }
 
   // Seeing a pair alone never grants permission to select it. The

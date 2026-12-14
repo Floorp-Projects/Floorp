@@ -3210,6 +3210,127 @@ Deno.test("move commits only its own annotation and preserves a hide for Core cl
   t.assertDetached();
 });
 
+for (
+  const fault of [
+    "control",
+    "unknown",
+    "unpin",
+    "pin",
+    "claimed",
+    "hidden",
+    "shared",
+    "group",
+    "split",
+    "identity",
+    "membership",
+    "during",
+    "retire",
+    "post-pin",
+    "post-owner",
+  ]
+) {
+  Deno.test(
+    "a restored pin is selectable without granting move or visibility: " +
+      fault,
+    async () => {
+      const ids = new WeakMap<object, string>();
+      const t = await workspaceFixture(
+        undefined,
+        true,
+        (tab) => ids.get(tab) ?? null,
+      );
+      t.complete();
+      const [source, target] = t.tabs;
+      ids.set(target, crypto.randomUUID());
+      Object.assign(target, { pinned: fault !== "pin" });
+      const browser = t.win.gBrowser;
+      const observer = await t.open();
+      const initial = observer.observe();
+      assert(
+        !observer.selectMember(
+          initial.cursor,
+          1,
+          initial.tabs[1].ref,
+          "restored-pin",
+        ),
+      );
+      observer.close();
+      const session = await t.admit();
+      let selected = source, writes = 0, injected = false;
+      try {
+        if (fault === "hidden") {
+          target.hidden = true;
+        }
+        if (fault === "unknown") target.membership = "unknown";
+        const view = session.observe();
+        const ref = view.tabs[1].ref;
+        if (fault !== "pin") {
+          assert(!view.tabs[1].mutable);
+          assert(!session.canMoveMember(view.cursor, 1, ref));
+          assert(!session.selectMember(view.cursor, 1, ref));
+        }
+        if (fault === "unpin") Object.assign(target, { pinned: false });
+        if (fault === "pin") Object.assign(target, { pinned: true });
+        if (fault === "claimed") target.extension = "peer";
+        if (fault === "shared") {
+          target.linkedBrowser._sharingState.webRTC.sharing = true;
+        }
+        if (fault === "group") Object.assign(target, { group: {} });
+        if (fault === "split") Object.assign(target, { splitview: {} });
+        if (fault === "identity") ids.set(target, crypto.randomUUID());
+        if (fault === "membership") target.membership = crypto.randomUUID();
+        if (fault === "during" || fault === "retire") {
+          t.win.SessionStore.getCustomTabValue = (tab) => {
+            if (tab === target && !injected) {
+              injected = true;
+              if (fault === "during") {
+                Object.assign(target, { pinned: false });
+              } else session.close();
+            }
+            return tab.extension;
+          };
+        }
+        Object.defineProperty(browser, "selectedTab", {
+          get: () => selected,
+          set: (tab: typeof target) => {
+            writes++;
+            selected = tab;
+            t.emit("TabSelect", tab, true);
+            if (fault === "post-pin") Object.assign(target, { pinned: false });
+            if (fault === "post-owner") target.extension = "peer";
+          },
+        });
+        const ask = () =>
+          session.selectMember(view.cursor, 1, ref, "restored-pin");
+        if (fault === "control") {
+          assertEquals(ask(), {
+            revision: view.revision + 1,
+            durability: "memory",
+          });
+          assert(selected === target);
+          const active = session.observe();
+          assert(!active.tabs[1].mutable && active.tabs[1].selected);
+        } else if (fault.startsWith("post-")) {
+          assertThrows(ask, Error, "WRITE_OUTCOME_UNKNOWN");
+          assert(selected === target);
+        } else {
+          if (fault === "retire") assertThrows(ask, Error, "RETIRED");
+          else assert(!ask());
+          assert(selected === source);
+          if (fault === "during" || fault === "retire") assert(injected);
+        }
+        assertEquals(
+          writes,
+          fault === "control" || fault.startsWith("post-") ? 1 : 0,
+        );
+      } finally {
+        session.close();
+        t.assertDetached();
+      }
+    },
+  );
+}
+
 Deno.test("only a managed Workspaces admission can select a current, visible ordinary member", async () => {
   const t = await workspaceFixture();
   t.complete();

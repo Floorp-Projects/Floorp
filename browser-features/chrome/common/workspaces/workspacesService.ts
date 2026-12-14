@@ -635,9 +635,9 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
         this.releaseRestoreFocus = undefined;
       }
     };
-    const current = () =>
+    const current = (tab = expected) =>
       this.workspaceActive() && source === this.getSelectedWorkspaceID() &&
-      browser === globalThis.gBrowser && browser.selectedTab === expected &&
+      browser === globalThis.gBrowser && browser.selectedTab === tab &&
       this.releaseRestoreFocus === release;
     this.releaseRestoreFocus = release;
     try {
@@ -645,11 +645,25 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
         capture: true,
         signal: this.archiveLifetime.signal,
       });
-      return await this.restoreArchive(archiveId, current, (tab) => {
-        if (!current()) return;
-        expected = tab;
-        browser.selectedTab = tab;
-      });
+      return await this.restoreArchive(
+        archiveId,
+        current,
+        (tab, workspaceId, pinned) => {
+          if (!current()) return;
+          const previous = expected;
+          expected = tab;
+          if (
+            !this.tabManagerCtx.selectRestoredTab(
+              tab,
+              workspaceId,
+              pinned,
+              () => current(previous),
+            )
+          ) {
+            throw new Error("Workspace restore selection unavailable");
+          }
+        },
+      );
     } finally {
       release();
     }
@@ -658,7 +672,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   private async restoreArchive(
     archiveId: string,
     current: () => boolean,
-    select: (tab: XULElement) => void,
+    select: (tab: XULElement, id: TWorkspaceID, pinned: boolean) => void,
   ) {
     if (!this.workspaceActive()) return null;
     const snapshot = await this.archiveService.loadSnapshot(archiveId);
@@ -847,13 +861,13 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   private async restoreTabsFromSnapshot(
     workspaceId: TWorkspaceID,
     tabs: TWorkspaceSnapshotTab[],
-    select: (tab: XULElement) => void,
+    select: (tab: XULElement, id: TWorkspaceID, pinned: boolean) => void,
   ) {
     const restored: XULElement[] = [];
     if (!tabs.length) return restored;
 
     const sessionStore = await ensureSessionStore();
-    let targetTab: XULElement | null = null;
+    let target: { tab: XULElement; pinned: boolean } | undefined;
     const requireTarget = (tab: XULElement) => {
       if (
         !this.workspaceActive() ||
@@ -941,14 +955,14 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
 
       restored.push(tab);
       if (tabSnapshot.isSelected) {
-        targetTab = tab;
+        target = { tab, pinned: !!tabSnapshot.pinned };
       }
     }
 
     if (!this.workspaceActive()) throw new Error("Workspace retired");
-    if (targetTab) {
-      requireTarget(targetTab);
-      select(targetTab);
+    if (target) {
+      requireTarget(target.tab);
+      select(target.tab, workspaceId, target.pinned);
     }
 
     this.tabManagerCtx.updateTabsVisibility();
