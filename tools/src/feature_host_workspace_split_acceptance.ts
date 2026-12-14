@@ -3,6 +3,7 @@
 // FH-R02/R03/R08. Linux dev or bundled test assembly, synthetic windows and legacy features.
 // deno task dev-tool rebuild && deno run -A tools/src/feature_host_workspace_split_acceptance.ts
 // Split View owns native panes. Only Workspaces claims the ordinary-tab lease.
+// Add --visibility-conflict to race the real Workspaces controller with a QA peer.
 // This complements the competing admissions in feature_host_tab_identity_acceptance.ts.
 import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 import { SourceMap } from "node:module";
@@ -59,7 +60,127 @@ export function bundledCaller(filename: string, line: number) {
   return filename.replace(/ line [0-9]+ > srcScript$/, "") + ":" + line + ":";
 }
 
-const exercise = `
+// A synthetic peer of the real Workspaces controller, never a second
+// visibility policy in Split View. Exercise both simultaneous readiness
+// and the withdrawal of an effect which was already active in the window.
+const visibilityConflict = `
+  async function contend(ctx, workspaceFirst) {
+    const {w,gb,tabs,workspaces,split,grouped,recorded,member,owns,order,native}=ctx;
+    const {openTabSession,configureTabVisibilityForTests:configure}=
+      ChromeUtils.importESModule(base+"feature-host/TabSession.sys.mjs");
+    const peerId="qa-visibility-b";
+    const controller=new w.AbortController();
+    const uuid=()=>Services.uuid.generateUUID().toString();
+    const admitPeer=()=>openTabSession(w,{featureId:peerId,epoch:uuid(),generation:1},{
+      signal:controller.signal,eligible:()=>!PrivateBrowsingUtils.isWindowPrivate(w),
+      now:()=>w.performance.now(),uuid,initialVisibilityCandidates:[peerId],
+    });
+    const warning=()=>{
+      const menu=w.document.getElementById("floorp-feature-recovery");
+      menu.querySelector("menupopup").dispatchEvent(new w.Event("popupshowing",{bubbles:true}));
+      return w.document.getElementById("floorp-feature-recovery-visibility-conflict");
+    };
+    const intact=()=>gb.selectedTab===tabs[0] && gb.tabs.length===tabs.length &&
+      tabs.every((t,i)=>gb.tabs[i]===t && t.isConnected && recorded(t,i) &&
+        t.getAttribute(attr)===member(i) && savedId(t)===observed.get(t) &&
+        !ss.getCustomTabValue(t,"hiddenBy")) && grouped() &&
+      prefs.getStringPref(workspaceStore)===initial;
+    const hide=session=>{
+      const view=session.observe(), row=view.tabs[3];
+      check(session.current && row.membership===b && row.mutable && !row.hidden,order+" peer target");
+      session.apply(view.cursor,[row.ref]);
+      check(tabs[3].hidden && intact(),order+" peer effect in this window only");
+    };
+    const events=[];
+    const change=e=>events.push(e.type+"."+tabs.indexOf(e.target));
+    const waiting=params.conflict==="pending";
+    const gate=Promise.withResolvers();
+    let entered=0, released=false, firstAPI, pending, active;
+    split.resolve();
+    await until(grouped,order+" native pair before visibility requests");
+    check(!owns() && intact() && tabs.every(t=>!t.hidden),order+" original tabs before competing requests");
+    for(const e of ["TabHide","TabShow","TabSelect"])gb.tabContainer.addEventListener(e,change,true);
+    try{
+      if(waiting){
+        // Hold the actual two Core readiness reads at one promise. Keep
+        // Gecko and every other caller on the original startup signal.
+        Object.defineProperty(w,"delayedStartupPromise",{configurable:true,get(){
+          const file=Components.stack.caller?.filename||"";
+          if(!file.includes("/TabSession.sys")) return native;
+          if(!released)entered++;
+          return gate.promise;
+        }});
+      }
+      for(const ws of [workspaceFirst,!workspaceFirst]){
+        if(ws)workspaces.resolve();
+        else pending=admitPeer().then(session=>({session}),error=>({reason:error.message}));
+        if(waiting){
+          const expected=ws===workspaceFirst?1:2;
+          await until(()=>entered>=expected,order+" admission "+expected+" entered");
+          check(entered===expected && !owns() && !events.length && intact(),
+            order+" no effect at pending admission "+expected);
+        } else if(ws===workspaceFirst){
+          if(ws){
+            await until(()=>owns() && tabs[3].hidden,order+" initial Workspaces effect");
+            firstAPI=w.workspacesFuncs;
+            check(intact(),order+" real Workspaces controller active before conflict");
+          }else{
+            active=(await pending).session;
+            hide(active);
+          }
+        }
+      }
+      if(waiting){
+        check(warning()?.disabled && tabs.every(t=>!t.hidden),
+          order+" simultaneous declarations conflict before either grant");
+        released=true;
+        gate.resolve();
+      }
+      const result=await pending;
+      await until(()=>!owns() && warning()?.disabled && tabs.every(t=>!t.hidden),
+        order+" conflict returned every tab");
+      check(active ? !active.current : !result.session && result.reason==="RESOURCE_CONFLICT",
+        order+" no peer holds the lease after competing requests");
+      if(active){
+        let reason;
+        try {active.observe();}catch(e){reason=e.message;}
+        check(reason==="RETIRED",order+" old peer no longer admitted");
+      }
+      if(firstAPI) firstAPI.changeWorkspace(b);
+      const message=warning()?.getAttribute("label");
+      const expectedEvents=waiting?"":"TabHide.3,TabShow.3";
+      check(message && !message.includes(peerId) && events.join()===expectedEvents &&
+        intact() && !owns() && tabs.every(t=>!t.hidden && gb.visibleTabs.includes(t)),
+        order+" conflict and stale commands leave both workspaces reachable; events="+events.join());
+      // A new automatic declaration cannot end the conflict. Only the QA
+      // Core input below represents an explicit choice for this document.
+      const retry=await admitPeer().then(s=>{s.close();return "admitted";},e=>e.message);
+      check(retry==="RESOURCE_CONFLICT" && warning()?.getAttribute("label")===message &&
+        events.join()===expectedEvents && intact(),order+" no automatic winner on retry");
+      check(configure(w,["workspaces",peerId],peerId,2)===3 && !warning(),
+        order+" explicit decision on the contested revision");
+      const chosen=await admitPeer();
+      try {
+        hide(chosen);
+        if(firstAPI)firstAPI.changeWorkspace(b);
+        check(chosen.current && tabs[3].hidden && intact() && !owns(),order+" previous controller stays retired");
+      }finally{ chosen.close(); }
+      check(intact() && tabs.every(t=>!t.hidden) && !warning() &&
+        events.join()===[expectedEvents,"TabHide.3,TabShow.3"].filter(Boolean).join(),
+        order+" only explicit owner changed and released visibility");
+      return {message,verify:()=>intact() && tabs.every(t=>!t.hidden) && !owns() && !warning()};
+    }finally{
+      released=true;
+      gate.resolve();
+      if(waiting && !w.closed)Object.defineProperty(w,"delayedStartupPromise",{configurable:true,writable:true,value:native});
+      for(const e of ["TabHide","TabShow","TabSelect"])gb.tabContainer.removeEventListener(e,change,true);
+      controller.abort();
+    }
+  }
+`;
+
+export const splitExercise = `
+  ${visibilityConflict}
   const callerKey = ${bundledCaller.toString()};
   const { TabStateFlusher } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
   const attr = "floorpWorkspaceId";
@@ -203,6 +324,9 @@ const exercise = `
     };
     const owns = () => w.workspacesFuncs?.ownsTabVisibility();
     check(!owns() && tabs.every(t => !t.splitview && !t.hidden), order + " no operation before release");
+    if (params.conflict) return contend(
+      {w,gb,tabs,workspaces,split,grouped,recorded,member,owns,order,native},
+      order === "workspace-first");
     if (order === "workspace-first") {
       workspaces.resolve();
       await until(() => owns() && tabs[3].hidden, "Workspaces running before Split View");
@@ -250,6 +374,16 @@ const exercise = `
     return {w, verify};
   }
   try {
+    if(params.conflict){
+      const left=await prepare("workspace-first");
+      const right=await prepare("peer-first");
+      check(left.message===right.message && left.verify() && right.verify(),
+        "opposite orders give the same local conflict without changing the other window");
+      check(first.gBrowser.selectedTab===original && !original.hidden &&
+        first.workspacesFuncs.ownsTabVisibility() && savedId(original)===observed.get(original),
+        "the first window retains the actual workspace controller and selection");
+      return {checks, runtime:Services.appinfo.version};
+    }
     const left = await prepare("workspace-first");
     const right = await prepare("split-first");
     for (const target of [left, right]) target.verify(0);
@@ -301,39 +435,63 @@ const exercise = `
   }
 `;
 
+export function splitPlan(
+  nonce: string,
+  other: string,
+  reads: Record<string, string> | undefined,
+  conflict: boolean,
+) {
+  const order = [nonce, other];
+  return [false, true].flatMap((identity) =>
+    (conflict ? ["live", "pending"] : ["both-orders", "mixed-membership"]).map((
+      boot,
+    ) => ({
+      boot: identity ? boot + "-identity" : boot,
+      params: {
+        identity,
+        mixed: boot === "mixed-membership",
+        reads,
+        ...(conflict ? { conflict: boot } : {}),
+      },
+      prefs: {
+        ...(identity ? { "nora.dev.tab_session_identity": true } : {}),
+        "noraneko.features.enabled": JSON.stringify({
+          common: ["./workspaces/index.ts", "./split-view/index.ts"],
+          static: [],
+        }),
+        "nora.dev.workspace_tab_session": true,
+        "floorp.workspaces.enabled": true,
+        "browser.tabs.splitView.enabled": true,
+        "floorp.workspaces.v4.store": JSON.stringify({
+          defaultID: nonce,
+          order,
+          data: order.map((
+            id,
+            i,
+          ) => [id, { name: "Workspace " + i, userContextId: 0 }]),
+        }),
+      },
+    }))
+  );
+}
+
 if (import.meta.main) {
   const { args, assembly } = nativeQAArguments(Deno.args);
-  if (args.length) throw new Error("Expected no arguments or --bundled-test");
+  const conflict = args[0] === "--visibility-conflict";
+  if (args.length !== (conflict ? 1 : 0)) {
+    throw new Error("Expected --visibility-conflict and/or --bundled-test");
+  }
   const reads = assembly
     ? await bundledStartupReads(
       join(PROJECT_ROOT, "bridge/loader-features/_dist/assets/js"),
     )
     : undefined;
-  await runNativeQA("feature-workspace-split", exercise, (nonce) => {
-    const order = [nonce, crypto.randomUUID()];
-    return [false, true].flatMap((identity) =>
-      ["both-orders", "mixed-membership"].map((boot) => ({
-        boot: identity ? boot + "-identity" : boot,
-        params: { identity, mixed: boot === "mixed-membership", reads },
-        prefs: {
-          ...(identity ? { "nora.dev.tab_session_identity": true } : {}),
-          "noraneko.features.enabled": JSON.stringify({
-            common: ["./workspaces/index.ts", "./split-view/index.ts"],
-            static: [],
-          }),
-          "nora.dev.workspace_tab_session": true,
-          "floorp.workspaces.enabled": true,
-          "browser.tabs.splitView.enabled": true,
-          "floorp.workspaces.v4.store": JSON.stringify({
-            defaultID: nonce,
-            order,
-            data: order.map((
-              id,
-              i,
-            ) => [id, { name: "Workspace " + i, userContextId: 0 }]),
-          }),
-        },
-      }))
-    );
-  }, assembly);
+  await runNativeQA(
+    conflict
+      ? "feature-workspace-visibility-conflict"
+      : "feature-workspace-split",
+    splitExercise,
+    (nonce) => splitPlan(nonce, crypto.randomUUID(), reads, conflict),
+    assembly,
+  );
 }

@@ -1,11 +1,52 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { assertEquals, assertRejects } from "@std/assert";
+import { assert, assertEquals, assertRejects } from "@std/assert";
 import { join } from "@std/path";
 import {
   bundledCaller,
   bundledStartupReads,
+  splitExercise,
+  splitPlan,
 } from "./feature_host_workspace_split_acceptance.ts";
+
+Deno.test("visibility conflict exercises the actual controller with held and live admissions", () => {
+  const reads = { workspaces: "ws", split: "sv" };
+  const normal = splitPlan("a", "b", reads, false);
+  const conflict = splitPlan("a", "b", reads, true);
+  assertEquals(normal.map((s) => s.boot), [
+    "both-orders",
+    "mixed-membership",
+    "both-orders-identity",
+    "mixed-membership-identity",
+  ]);
+  assertEquals(conflict.map((s) => s.boot), [
+    "live",
+    "pending",
+    "live-identity",
+    "pending-identity",
+  ]);
+  for (const [i, row] of conflict.entries()) {
+    assertEquals(row.prefs, normal[i].prefs);
+    assert(row.prefs["nora.dev.workspace_tab_session"]);
+    assertEquals("nora.dev.tab_session_identity" in row.prefs, i >= 2);
+    assertEquals(JSON.parse(row.prefs["noraneko.features.enabled"]).common, [
+      "./workspaces/index.ts",
+      "./split-view/index.ts",
+    ]);
+    assertEquals(row.params, {
+      identity: i >= 2,
+      mixed: false,
+      reads,
+      conflict: i % 2 === 0 ? "live" : "pending",
+    });
+    assertEquals(normal[i].params, {
+      identity: i >= 2,
+      mixed: i % 2 === 1,
+      reads,
+    });
+  }
+  assert(new Function("return async function(){" + splitExercise + "}")());
+});
 
 Deno.test("bundled barriers admit Gecko's srcScript attribution only for the exact asset and line", () => {
   const url = "chrome://noraneko/content/assets/js/index42.js";
