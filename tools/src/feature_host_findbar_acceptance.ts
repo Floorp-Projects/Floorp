@@ -204,8 +204,7 @@ function check(ok, label) {
   if (!ok) throw new Error(label);
   checks.push(label);
 }
-async function until(test, label) {
-  const deadline = Date.now() + 8000;
+async function until(test, label, deadline = Date.now() + 8000) {
   while (!await test()) {
     if (Date.now() >= deadline) throw new Error("timeout " + label);
     await new Promise(resolve => setTimeout(resolve, 25));
@@ -715,6 +714,30 @@ async function rejected(operation) {
     comparisonCommand(back).doCommand();
     check(placement==="top" && status(back)==="active" && visibility===null,
       "temporarily exclude Back while both policies are healthy");
+    // Hold only the quarantine write for the owned Findbar journal. The
+    // confirmed rollback remains history while Core reports the live loss.
+    const file = PathUtils.join(profile,"floorp-feature-"+find,"state.json");
+    const io = Components.utils.getGlobalForObject(M0FeatureHost).IOUtils;
+    const original = Object.getOwnPropertyDescriptor(io,"write");
+    const saved = await io.readUTF8(file);
+    const history = () => featureRecovery.localHistory().find(row=>row.id===find)?.results;
+    const prior = history();
+    check(typeof original?.value==="function" && saved===JSON.stringify(host.diagnostics) &&
+      !host.diagnostics.blockedReason && prior?.at(-1)?.operation==="rollback" &&
+      prior.at(-1).status==="succeeded","confirmed Findbar rollback before process loss");
+    const gate = Promise.withResolvers();
+    let held, writes=0;
+    function intercept(path,bytes,options) {
+      if (path===file && ++writes===1) {
+        const record = JSON.parse(new TextDecoder().decode(bytes));
+        if (record.featureId===find && reason.test(record.blockedReason) &&
+            options.tmpPath===file+".tmp" && options.flush) {
+          held=record;
+          return gate.promise.then(()=>original.value.call(io,path,bytes,options));
+        }
+      }
+      return original.value.apply(this,arguments);
+    }
     let abnormal=false;
     const onExit = subject=>{
       const bag=subject.QueryInterface(Ci.nsIPropertyBag2);
@@ -722,6 +745,7 @@ async function rejected(operation) {
     };
     Services.obs.addObserver(onExit,"ipc:content-shutdown");
     try {
+      Object.defineProperty(io,"write",{...original,value:intercept});
       const baseline = await summary(target);
       const stalled = rejected(()=>target.proc.getActor(fault).sendQuery("Stall"));
       await until(async()=> (await summary(target))?.cpuTime > baseline.cpuTime + 100000000, "child synchronous work");
@@ -733,7 +757,36 @@ async function rejected(operation) {
       check(stale && !stale.disabled && visibility===null && g.selectedTab===before &&
         !recoveryMenu.hidden && !win.document.getElementById("floorp-feature-recovery-startup").disabled &&
         target.proc.canSend && placement==="top","Core recovery available before stalled child termination");
-      await until(()=>reason.test(host.diagnostics.blockedReason),"durable process quarantine");
+      // Both observations share the original durable-quarantine deadline.
+      const deadline = Date.now()+8000;
+      await until(()=>held && !target.proc.canSend && !dedicated().length,"process quarantine write",deadline);
+      check(writes===1 && await io.readUTF8(file)===saved && JSON.stringify(host.diagnostics)===saved &&
+        JSON.stringify(history())===JSON.stringify(prior),"quarantine pending without changing confirmed history");
+      check(status(find)==="quarantined" && placement===null && status(back)==="active" &&
+        visibility==="user-setting","live quarantine restores Back before persistence");
+      // Use the already rendered command. Reopening the popup here would
+      // independently retire the comparison control tested below.
+      win.document.getElementById("floorp-feature-recovery-diagnostics").doCommand();
+      const preview = win.document.getElementById("floorp-feature-recovery-preview");
+      try {
+        const text = win.document.getElementById("floorp-feature-recovery-report")?.textContent;
+        check(preview?.open && text===JSON.stringify(featureRecovery.diagnostics(),null,2) &&
+          !text.includes(marker),"Core diagnostic preview while quarantine is pending");
+        const row = JSON.parse(text).features.find(item=>item.id===find);
+        const category = held.blockedReason==="findbar-process-unavailable" ? "process" : "cleanup";
+        check(row?.status==="quarantined" && row.version==="v1" && row.phase===null && row.reason===category,
+          "preview explains the live process loss without presenting the previous success as its outcome");
+      } finally {
+        preview?.close();
+      }
+      gate.resolve();
+      await until(()=>reason.test(host.diagnostics.blockedReason),"durable process quarantine",deadline);
+      check(writes===1 && await io.readUTF8(file)===JSON.stringify(held) &&
+        JSON.stringify(history())===JSON.stringify(prior),"one exact quarantine write preserves rollback history");
+      const persisted = featureRecovery.diagnostics().features.find(item=>item.id===find);
+      check(persisted?.phase===null && persisted.status==="quarantined" &&
+        persisted.reason===(held.blockedReason==="findbar-process-unavailable" ? "process" : "cleanup"),
+        "confirmed quarantine still distinguishes the earlier rollback from the loss");
       await gone(target);
       check(abnormal && await stalled && await pending,"abnormal exit rejects both pending queries");
       check(status(find)==="quarantined" && !dedicated().length && placement===null,"quarantine leaves no process or registration");
@@ -763,6 +816,8 @@ async function rejected(operation) {
       check(status(back)==="disabled" && visibility===null,"Core still controls Back after Findbar failure");
       return {stalledPid:target.pid,blockedReason:host.diagnostics.blockedReason,backPid:peer?.pid};
     } finally {
+      gate.resolve();
+      Object.defineProperty(io,"write",original);
       Services.obs.removeObserver(onExit,"ipc:content-shutdown");
     }
   } finally {

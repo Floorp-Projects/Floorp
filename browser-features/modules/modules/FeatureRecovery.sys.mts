@@ -35,6 +35,7 @@ interface RecordedOutcome {
 interface ManagedHost {
   readonly recoveryStatus: Status;
   readonly recoveryStorageFailure?: boolean;
+  readonly recoveryQuarantineReason?: string | null;
   readonly diagnostics: {
     readonly stateRevision: number;
     readonly selectedVersion?: string | null;
@@ -384,6 +385,10 @@ function diagnostic(id: string, entry: Entry) {
     const pending = record.pending;
     const storage = status === "quarantined" &&
       entry.host.recoveryStorageFailure === true;
+    const reason = reasonCategory(record.blockedReason) ??
+      (status === "quarantined"
+        ? reasonCategory(entry.host.recoveryQuarantineReason)
+        : null);
     const last = pending ? undefined : record.lastOutcome?.status;
     // Keep a known unfinished phase visible. Otherwise the previous
     // success is history, not the outcome of the operation that failed.
@@ -391,6 +396,8 @@ function diagnostic(id: string, entry: Entry) {
       ? pending.phase
       : storage && !record.blockedReason && last !== "committed_pending_publish"
       ? "storage_failed"
+      : status === "quarantined" && reason && last === "succeeded"
+      ? null
       : last;
     return {
       id,
@@ -398,8 +405,7 @@ function diagnostic(id: string, entry: Entry) {
       version: reportVersion(id, record.selectedVersion),
       phase: (pending ? PHASES : OUTCOMES).find((value) => value === phase) ??
         null,
-      reason: reasonCategory(record.blockedReason) ??
-        (storage ? "storage" : null),
+      reason: reason ?? (storage ? "storage" : null),
     };
   } catch {
     return { ...row, reason: "unavailable" };

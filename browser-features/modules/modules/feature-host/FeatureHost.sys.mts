@@ -1325,6 +1325,7 @@ export class M0FeatureHost {
   readonly #queued: { command: QueueCommand; run(): Promise<void> }[] = [];
   #closed = false;
   #volatileBlocked = false;
+  #activeQuarantineReason: string | null = null;
   #storageQuarantine = false;
   #providerBlockReason: M0ProviderBlockReason | null = null;
   #shutdownPromise: Promise<DisposeReport> | null = null;
@@ -2320,6 +2321,10 @@ export class M0FeatureHost {
   // operation just to explain this process's quarantine.
   get recoveryStorageFailure(): boolean {
     return this.#storageQuarantine;
+  }
+
+  get recoveryQuarantineReason(): string | null {
+    return this.#activeQuarantineReason;
   }
 
   // A Core-only, transient comparison of window effects. Never hand out a
@@ -4653,6 +4658,9 @@ export class M0FeatureHost {
     this.#activeToken = null;
     this.#publishedToken = null;
     this.#volatileBlocked = true;
+    // Keep the fixed Core reason visible even during a stalled stop or
+    // journal write. A successful earlier transaction remains history.
+    this.#activeQuarantineReason = reason;
     // A lost child has no pending facade command to refresh Core's menu.
     // Revoke first and notify even if cleanup or persistence then stalls.
     try {
@@ -4670,6 +4678,7 @@ export class M0FeatureHost {
         menuCleanupFailed
       ? `${reason}:cleanup-failure`
       : reason;
+    this.#activeQuarantineReason = durableReason;
     try {
       await this.#enqueue({ kind: "quarantine" }, async () => {
         const record = this.#record;

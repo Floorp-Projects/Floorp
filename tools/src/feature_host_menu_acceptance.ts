@@ -425,6 +425,7 @@ const exercise = String.raw`
   const loss = diagnostic();
   check(lost.blockedReason === "window-policy-process-unavailable" &&
     loss?.status === "quarantined" && loss.version === v1 && loss.reason === "process" &&
+    loss.phase === null &&
     !JSON.stringify(loss).includes("process-reply") &&
     JSON.stringify(history()) === JSON.stringify(priorHistory),
     "lost child is distinct from the earlier rejected candidate and adds no fictitious stop");
