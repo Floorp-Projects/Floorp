@@ -4,10 +4,10 @@ const identityKey = Symbol.for("floorp.featureHub.windowIdentityMap");
 type IdentityGlobal = typeof globalThis & { [key: symbol]: unknown };
 const identityGlobal = globalThis as IdentityGlobal;
 let identities = identityGlobal[identityKey] as
-  | WeakMap<Window, string>
+  | WeakMap<Document, string>
   | undefined;
 if (!identities) {
-  identities = new WeakMap<Window, string>();
+  identities = new WeakMap<Document, string>();
   Object.defineProperty(identityGlobal, identityKey, { value: identities });
 }
 
@@ -16,10 +16,13 @@ const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
 );
 
 export function getFeatureWindowIdentity(window: Window): string {
-  let identity = identities!.get(window);
+  // A browser chrome reload preserves the WindowProxy. The new UI must
+  // pass admission again before it can receive any per-window effect.
+  const document = window.document;
+  let identity = identities!.get(document);
   if (!identity) {
     identity = Services.uuid.generateUUID().toString();
-    identities!.set(window, identity);
+    identities!.set(document, identity);
   }
   return identity;
 }
@@ -35,18 +38,32 @@ function isWebPanelWindow(window: Window): boolean {
   }
 }
 
+function matchesBrowserWindow(
+  window: Window,
+  requireToolbar: boolean,
+): boolean {
+  try {
+    if (window.closed) return false;
+    const document = window.document;
+    return document?.documentElement?.getAttribute("windowtype") ===
+        "navigator:browser" &&
+      PrivateBrowsingUtils.isWindowPrivate(window) === false &&
+      !isWebPanelWindow(window) &&
+      (!requireToolbar || window.toolbar?.visible === true) &&
+      !window.closed && window.document === document;
+  } catch {
+    // A closing document may lose its docshell before domwindowclosed.
+    // Skip it without interrupting admission of the other windows.
+    return false;
+  }
+}
+
 export function isCandidateFeatureWindow(window: Window): boolean {
-  if (window.closed || !window.document?.documentElement) return false;
-  return window.document.documentElement.getAttribute("windowtype") ===
-      "navigator:browser" &&
-    !PrivateBrowsingUtils.isWindowPrivate(window) &&
-    !isWebPanelWindow(window);
+  return matchesBrowserWindow(window, false);
 }
 
 export function isEligibleFeatureWindow(window: Window): boolean {
-  return isCandidateFeatureWindow(window) && (window as Window & {
-        toolbar?: { visible?: boolean };
-      }).toolbar?.visible === true;
+  return matchesBrowserWindow(window, true);
 }
 
 export function isEligibleM0MainWindowForTests(

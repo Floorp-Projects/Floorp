@@ -316,8 +316,10 @@ interface AttemptEpisode {
 }
 
 interface WindowEntry {
-  id: string;
-  window: Window;
+  readonly id: string;
+  readonly window: Window;
+  readonly document: Document;
+  readonly onPageHide: EventListener;
 }
 
 interface WindowAttachGate {
@@ -1454,7 +1456,10 @@ export class M0FeatureHost {
   readonly #markers = new Map<string, () => void>();
   readonly #windowPlacements = new WeakMap<M0ModuleHost, {
     publish: (window: Window) => WindowPolicyLease;
-    published: WeakMap<Window, WindowPolicyLease>;
+    published: WeakMap<
+      Window,
+      { lease: WindowPolicyLease; signal: AbortSignal }
+    >;
   }>();
   readonly #testWritesEnabled: boolean;
   #windowObserverInstalled = false;
@@ -2463,21 +2468,22 @@ export class M0FeatureHost {
       )
     ) return;
     const placements = this.#windowPlacements.get(runtime)?.published;
-    const lease = placements?.get(window);
-    if (!lease) return;
+    const owner = placements?.get(window);
+    const entry = this.#windowEntries.get(window);
+    if (!owner || !entry) return;
     const current = () =>
-      this.#publishedToken === token && !runtime.scope.revoked &&
+      this.#publishedToken === token && !owner.signal.aborted &&
       this.#isCurrentGeneration(runtime, token) &&
-      placements?.get(window) === lease && this.recoveryStatus === "active" &&
-      isEligibleFeatureWindow(window);
+      placements?.get(window) === owner && this.recoveryStatus === "active" &&
+      this.#isCurrentWindowEntry(entry);
     if (!current()) return;
     return {
       version,
-      signal: runtime.scope.signal,
+      signal: owner.signal,
       current,
       include: (enabled: boolean) => {
         if (!current()) throw new Error("window policy changed");
-        lease.include(enabled);
+        owner.lease.include(enabled);
       },
     };
   }
@@ -3654,10 +3660,10 @@ export class M0FeatureHost {
           this.#publishedToken = previousPublishedToken;
           if (previousAdmission && previousPublishedToken) {
             for (const [id, window] of this.#windows) {
-              this.#publishWindowEffects(
-                { id, window },
-                previousPublishedToken,
-              );
+              const entry = this.#windowEntries.get(window);
+              if (entry?.id === id) {
+                this.#publishWindowEffects(entry, previousPublishedToken);
+              }
             }
             this.#scheduleWindowAdmissions();
           }
@@ -3985,7 +3991,8 @@ export class M0FeatureHost {
         await this.#withHubPublication((signal) =>
           this.#appMenuRegistry.stageAndWait(
             appMenuLease,
-            windows.map((entry) => entry.window),
+            windows.filter((entry) => this.#isCurrentWindowEntry(entry))
+              .map((entry) => entry.window),
             signal,
             this.#appMenuPublicationTimeoutMs,
           )
@@ -4083,7 +4090,8 @@ export class M0FeatureHost {
         await this.#withHubPublication((signal) =>
           this.#appMenuRegistry.publishAndWait(
             appMenuLease,
-            windows.map((entry) => entry.window),
+            windows.filter((entry) => this.#isCurrentWindowEntry(entry))
+              .map((entry) => entry.window),
             signal,
             this.#appMenuPublicationTimeoutMs,
           )
@@ -4495,8 +4503,9 @@ export class M0FeatureHost {
     for (const window of this.#closeWaiters.keys()) {
       this.#signalWindowClosed(window);
     }
-    for (const window of this.#windowEntries.keys()) {
-      this.#readyWindows.delete(window);
+    for (const entry of this.#windowEntries.values()) {
+      this.#removeDocumentListener(entry);
+      this.#readyWindows.delete(entry.window);
     }
     this.#windowEntries.clear();
     this.#testOnlyWindows = null;
@@ -4573,7 +4582,7 @@ export class M0FeatureHost {
     }
     this.#pendingStartupWindows.delete(window);
     if (!isEligibleM0Window(window)) {
-      this.#forgetWindow(window);
+      this.#retireWindow(window);
       return;
     }
     const entry = this.#ensureWindowEntry(window);
@@ -4587,13 +4596,37 @@ export class M0FeatureHost {
   #ensureWindowEntry(window: Window): WindowEntry | null {
     if (window.closed || !isM0WindowCandidate(window)) return null;
     const existing = this.#windowEntries.get(window);
-    if (existing) return existing;
-    const entry = {
+    if (existing) {
+      if (existing.document === window.document) return existing;
+      // A replacement may already be ready when the old document's
+      // pagehide was missed. Never revive its attached scope or ID.
+      this.#retireWindow(window);
+      if (this.#closed || !isM0WindowCandidate(window)) return null;
+      const replacement = this.#windowEntries.get(window);
+      if (replacement) return replacement;
+    }
+    const entry: WindowEntry = {
       id: getFeatureWindowIdentity(window),
       window,
+      document: window.document,
+      onPageHide: (event) => {
+        if (
+          event.isTrusted && event.target === entry.document &&
+          this.#windowEntries.get(window) === entry
+        ) this.#retireWindow(window);
+      },
     };
+    window.addEventListener("pagehide", entry.onPageHide, true);
     this.#windowEntries.set(window, entry);
     return entry;
+  }
+
+  #removeDocumentListener(entry: WindowEntry): void {
+    try {
+      entry.window.removeEventListener("pagehide", entry.onPageHide, true);
+    } catch {
+      this.#markCleanupUnproven("window-pagehide-listener-remove");
+    }
   }
 
   async #readyForAttach(entry: WindowEntry): Promise<boolean> {
@@ -4620,6 +4653,14 @@ export class M0FeatureHost {
 
   #onWindowClosed(window: Window): void {
     if (this.#testOnlyWindows && !this.#testOnlyWindows.has(window)) return;
+    if (this.#testOnlyWindowForTests === window) {
+      this.#testOnlyWindowForTests = null;
+      this.#testOnlyWindows = null;
+    }
+    this.#retireWindow(window);
+  }
+
+  #retireWindow(window: Window): void {
     const entry = this.#windowEntries.get(window) ?? null;
     const pending = entry && this.#attaching.get(entry.id);
     const wasAttached = entry !== null &&
@@ -4636,10 +4677,6 @@ export class M0FeatureHost {
         this.#markCleanupUnproven("app-menu-window-close");
         console.error("[FeatureHost] App menu window cleanup failed");
       }
-    }
-    if (this.#testOnlyWindowForTests === window) {
-      this.#testOnlyWindowForTests = null;
-      this.#testOnlyWindows = null;
     }
     this.#forgetWindow(window);
     if (!entry || !wasAttached) return;
@@ -4769,6 +4806,7 @@ export class M0FeatureHost {
       }
     }
     this.#windowEntries.delete(window);
+    this.#removeDocumentListener(entry);
     this.#attaching.delete(entry.id);
     this.#windows.delete(entry.id);
     for (const key of this.#markers.keys()) {
@@ -4806,8 +4844,9 @@ export class M0FeatureHost {
   #isCurrentWindowEntry(entry: WindowEntry): boolean {
     return !this.#closed && !this.#testExcludeWindows && !entry.window.closed &&
       (!this.#testOnlyWindows || this.#testOnlyWindows.has(entry.window)) &&
-      this.#windowEntries.get(entry.window) === entry &&
-      isEligibleM0Window(entry.window);
+      isEligibleM0Window(entry.window) &&
+      entry.window.document === entry.document &&
+      this.#windowEntries.get(entry.window) === entry;
   }
 
   #isCurrentWindowAttachment(
@@ -4925,7 +4964,8 @@ export class M0FeatureHost {
     if (
       !runtime || !this.#isCurrentGeneration(runtime, token) ||
       this.#publishedToken !== token ||
-      this.#windows.get(entry.id) !== entry.window || entry.window.closed
+      this.#windows.get(entry.id) !== entry.window ||
+      !this.#isCurrentWindowEntry(entry)
     ) {
       return;
     }
@@ -4941,7 +4981,7 @@ export class M0FeatureHost {
         if (!release) return;
         const lease = release;
         release = undefined;
-        if (placement.published.get(entry.window) === lease) {
+        if (placement.published.get(entry.window)?.lease === lease) {
           placement.published.delete(entry.window);
         }
         lease();
@@ -4952,12 +4992,16 @@ export class M0FeatureHost {
       if (
         scope.revoked || !this.#isCurrentGeneration(runtime, token) ||
         this.#publishedToken !== token ||
-        this.#windows.get(entry.id) !== entry.window || entry.window.closed
+        this.#windows.get(entry.id) !== entry.window ||
+        !this.#isCurrentWindowEntry(entry)
       ) {
         cleanup();
         return;
       }
-      placement.published.set(entry.window, release);
+      placement.published.set(entry.window, {
+        lease: release,
+        signal: scope.signal,
+      });
       return;
     }
     if (this.#definition.featureId !== M0_FEATURE_ID) return;
@@ -5273,8 +5317,10 @@ export class M0FeatureHost {
     const pending = this.#attaching.get(request.windowId);
     const window = this.#windows.get(request.windowId) ??
       (pending?.runtime === runtime ? pending.window : undefined);
+    const entry = window && this.#windowEntries.get(window);
     if (
-      !window || !isEligibleM0Window(window)
+      !window || !entry || entry.id !== request.windowId ||
+      !this.#isCurrentWindowEntry(entry)
     ) {
       throw new Error("ineligible window");
     }
@@ -5282,7 +5328,7 @@ export class M0FeatureHost {
     if (scope.revoked) throw new Error("window scope revoked");
     const markerKey = `${token}:${request.windowId}`;
     if (this.#markers.has(markerKey)) return JSON.stringify({ ok: true });
-    const root = window.document.documentElement;
+    const root = entry.document.documentElement;
     const attribute = "data-floorp-hotfix-m0";
     // A candidate owns a cleanup slot only. Even a temporary attribute is
     // observable by chrome. Capture the value to restore at publication time.
@@ -5290,7 +5336,7 @@ export class M0FeatureHost {
     let published = false;
     const publish = () => {
       if (
-        published || scope.revoked || !isEligibleM0Window(window) ||
+        published || scope.revoked || !this.#isCurrentWindowEntry(entry) ||
         root !== window.document.documentElement
       ) return;
       previous = root.getAttribute(attribute);

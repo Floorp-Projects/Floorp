@@ -35,7 +35,7 @@ const { BrowserWindowTracker } = ChromeUtils.importESModule(
 const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
   "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
 );
-const { setTimeout } = ChromeUtils.importESModule(
+const { clearTimeout, setTimeout } = ChromeUtils.importESModule(
   "resource://gre/modules/Timer.sys.mjs",
 );
 
@@ -413,6 +413,203 @@ async function testSignedPlacementLifecycle(): Promise<void> {
       unsubscribeLate?.();
       lateWindow?.close();
       unsubscribe?.();
+    }
+  }
+}
+
+async function reloadBrowserDocument(win: Window): Promise<void> {
+  const topic = "browser-delayed-startup-finished";
+  const original = win.document;
+  await new Promise<void>((resolve, reject) => {
+    const listener: nsIObserver = {
+      observe(subject: nsISupports | null) {
+        if (subject !== win || win.document === original) return;
+        finish();
+        resolve();
+      },
+    };
+    const finish = () => {
+      Services.obs.removeObserver(listener, topic);
+      clearTimeout(timer);
+    };
+    const timer = setTimeout(() => {
+      finish();
+      const replaced = win.document !== original;
+      const ready = (win as Window & {
+        gBrowserInit?: { delayedStartupFinished: boolean };
+      }).gBrowserInit?.delayedStartupFinished;
+      reject(
+        new Error(
+          `missing replacement browser startup (replaced=${replaced}, state=${win.document.readyState}, ready=${ready})`,
+        ),
+      );
+    }, 15_000);
+    Services.obs.addObserver(listener, topic);
+    try {
+      win.location.reload();
+    } catch (error) {
+      finish();
+      reject(error);
+    }
+  });
+}
+
+async function testDocumentReadmission(duringUpdate: boolean): Promise<void> {
+  const windows: Window[] = [];
+  const unsubscribe: (() => void)[] = [];
+  let session:
+    | Awaited<ReturnType<typeof createFeatureHostForTests>>
+    | undefined;
+  try {
+    const peer = await openWindow(false);
+    windows.push(peer);
+    // Keep the reload target above its peer. Firefox starts the delayed
+    // phase on MozAfterPaint, which may not arrive in an occluded window.
+    const win = await openWindow(false);
+    windows.push(win);
+    session = await createFeatureHostForTests(
+      FINDBAR_PLACEMENT_DEFINITION,
+      true,
+      undefined,
+      false,
+      { onlyWindowsForTests: windows },
+    );
+    const { host } = session;
+    const id = host.windowIdForTests(win);
+    const peerId = host.windowIdForTests(peer);
+    const old = host.windowPolicyTrial(win);
+    const other = host.windowPolicyTrial(peer);
+    assert(
+      id && peerId && old && other && old.current() && other.current(),
+      "both documents own their policies",
+    );
+    const previous: (FindbarPlacement | null)[] = [];
+    const next: (FindbarPlacement | null)[] = [];
+    unsubscribe.push(
+      observeFindbarPlacement(win, (value) => previous.push(value)),
+    );
+    let retired = 0;
+    const gate = duringUpdate
+      ? session.deferWindowAttachCompletionForTests(id)
+      : null;
+    const updating = gate
+      ? host.update(
+        "replace-document",
+        host.diagnostics.stateRevision,
+        "v2",
+      )
+      : null;
+    try {
+      if (gate && updating) {
+        const early = await Promise.race([gate.entered, updating]);
+        assert(!early, "candidate attachment is waiting for its completion");
+      }
+      session.registerWindowCleanupForTests(id, () => {
+        retired++;
+      });
+      // With the target occluded, readiness of the replacement must not
+      // be a prerequisite for retiring the old document's capabilities.
+      const cover = gate ? null : await openWindow(false);
+      const original = win.document;
+      let revokedBeforeStartup = false;
+      const observeHide = (event: Event) => {
+        if (!event.isTrusted || event.target !== original) return;
+        revokedBeforeStartup = !host.windowIdsForTests.includes(id) &&
+          host.windowIdForTests(win) === null && !old.current() &&
+          old.signal.aborted && !host.windowPolicyTrial(win);
+        cover?.close();
+      };
+      win.addEventListener("pagehide", observeHide, true);
+      try {
+        await reloadBrowserDocument(win);
+      } finally {
+        win.removeEventListener("pagehide", observeHide, true);
+        if (cover && !cover.closed) cover.close();
+      }
+      const replacement = host.windowIdForTests(win);
+      assert(replacement && replacement !== id, "a new document gets a new ID");
+      assert(
+        revokedBeforeStartup,
+        "old document retired synchronously at pagehide",
+      );
+      assertEquals(
+        retired,
+        1,
+        "previous document releases its scope exactly once",
+      );
+      assert(!old.current() && old.signal.aborted, "old trial is revoked");
+      assertThrows(
+        () => old.include(false),
+        "stale trial cannot mute the new window",
+      );
+      assertEquals(host.windowIdForTests(peer), peerId, "peer ID stays stable");
+      if (!gate) assert(other.current(), "unrelated trial remains active");
+      assert(
+        !host.windowIdsForTests.includes(id),
+        "retired ID is no longer attached",
+      );
+      unsubscribe.push(
+        observeFindbarPlacement(win, (value) => next.push(value)),
+      );
+    } finally {
+      gate?.release();
+    }
+    if (updating) {
+      assertEquals(
+        (await updating).status,
+        "succeeded",
+        "new generation commits with the surviving peer",
+      );
+    }
+    const expected = duringUpdate ? "browser-default" : "top";
+    const deadline = Date.now() + 10_000;
+    while (next.at(-1) !== expected) {
+      if (Date.now() >= deadline) {
+        throw new Error("new document never admitted");
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+    }
+    assertEquals(
+      retired,
+      1,
+      "late attachment did not retain a second resource",
+    );
+    assertEquals(
+      host.windowIdsForTests.length,
+      2,
+      "both current windows attached",
+    );
+    assertEquals(
+      host.runningScopeDiagnosticsForTests.childScopes,
+      2,
+      "no old scope",
+    );
+    const fresh = host.windowPolicyTrial(win);
+    assert(fresh && fresh.current(), "new trial ready");
+    fresh.include(false);
+    assertEquals(next.at(-1), null, "new trial can mute the new document");
+    fresh.include(true);
+    assertEquals(
+      next.at(-1),
+      expected,
+      "only the current version was restored",
+    );
+    assertEquals(
+      JSON.stringify(previous),
+      '["top",null]',
+      "old observer retired with its document",
+    );
+    assertEquals(
+      next.filter((value) => value && value !== expected).length,
+      0,
+      "old publication never reached new observer",
+    );
+  } finally {
+    try {
+      await session?.cleanup();
+    } finally {
+      for (const stop of unsubscribe) stop();
+      for (const win of windows) if (!win.closed) win.close();
     }
   }
 }
@@ -1303,6 +1500,16 @@ async function testWrongOwner(): Promise<void> {
 }
 
 await runTests("FindbarPlacementLifecycle.test.mts", [
+  {
+    name:
+      "a reloaded document detaches its scope and joins the active generation",
+    fn: () => testDocumentReadmission(false),
+  },
+  {
+    name:
+      "replacement during attach ignores its late completion and admits the current document",
+    fn: () => testDocumentReadmission(true),
+  },
   {
     name: "signed packages update and roll back live findbar placement",
     fn: testSignedPlacementLifecycle,
