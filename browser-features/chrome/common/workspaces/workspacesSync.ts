@@ -67,6 +67,16 @@ const PROGRESS_FLAGS = Ci
 const HISTORY_LOAD_COMMAND = Ci.nsIDocShell.LOAD_CMD_HISTORY as number;
 const PUSHSTATE_LOAD_COMMAND = Ci.nsIDocShell.LOAD_CMD_PUSHSTATE as number;
 
+// SessionStore and Sync errors may include browsing data. Log only the
+// operation, and never make recovery or cleanup depend on the console.
+function reportSyncFailure(operation: string): void {
+  try {
+    console.error("[WorkspacesSync] " + operation);
+  } catch {
+    // A missing console cannot prevent a retry or the next restored tab.
+  }
+}
+
 // An unreadable store must use Sync's failed capture / pending apply path.
 // Returning null would silently exclude this window from a merged snapshot.
 function assertWorkspaceDataReady(): void {
@@ -120,13 +130,8 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
           const tabId = this.sessionStore.getCustomTabValue(tab, TAB_ID_KEY);
           const workspaceId = tab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID);
           if (workspaceId && isWorkspaceSyncId(tabId)) {
-            this.api.noteTabClosed?.(workspaceId, tabId).catch((
-              error: unknown,
-            ) =>
-              console.error(
-                "[WorkspacesSync] Could not record explicit tab closure",
-                error,
-              )
+            this.api.noteTabClosed?.(workspaceId, tabId).catch(() =>
+              reportSyncFailure("Could not record explicit tab closure")
             );
           }
         }
@@ -278,12 +283,9 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
             new Event("floorp-workspace-container-ready"),
           );
         }
-      } catch (error) {
+      } catch {
         if (!current()) return;
-        console.error(
-          "[WorkspacesSync] Initialization failed; retrying",
-          error,
-        );
+        reportSyncFailure("Initialization failed, retrying");
         retryTimer = this.window.setTimeout(initialize, retryDelay);
         retryDelay = Math.min(retryDelay * 2, 30_000);
       }
@@ -313,7 +315,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
       if (unregister) attempt(unregister);
       attempt(() => this.window.clearTimeout(this.timer));
       for (const release of detach.splice(0).reverse()) attempt(release);
-      if (failed) console.error("[WorkspacesSync] Window cleanup incomplete");
+      if (failed) reportSyncFailure("Window cleanup incomplete");
     };
     onCleanup(stop);
     const container = browser.tabContainer;
@@ -457,8 +459,8 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         resolveLegacy: (target, scope) =>
           this.api.resolveLegacyContainers(id, target, scope),
       });
-    } catch (error) {
-      console.error("[WorkspacesSync] Container setup failed", error);
+    } catch {
+      reportSyncFailure("Container setup failed");
       nativeWorkspaceContainerPrompt().alert(
         i18next.t("workspaces.containers.title"),
         i18next.t("workspaces.containers.operation-failed"),
@@ -626,7 +628,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
       );
       this.containerPendingTabs.delete(tabId);
       succeeded = true;
-    } catch (error) {
+    } catch {
       abort.abort();
       if (transferring && [...gBrowser.tabs].includes(source)) {
         if (replacement) {
@@ -640,7 +642,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
       if (replacement && !succeeded && !sourceClosed) {
         this.removeProgrammaticTab(replacement, false, true);
       }
-      console.error("[WorkspacesSync] Could not reopen container tab", error);
+      reportSyncFailure("Could not reopen container tab");
       prompt.alert(title, i18next.t("workspaces.containers.operation-failed"));
     } finally {
       Services.obs.removeObserver(cancel, "weave:service:start-over");
@@ -656,11 +658,8 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     if (!this.active) return;
     try {
       await this.api.select(id, selected);
-    } catch (error) {
-      console.error(
-        "[WorkspacesSync] Could not change workspace selection",
-        error,
-      );
+    } catch {
+      reportSyncFailure("Could not change workspace selection");
       Services.prompt.alert(
         window as unknown as mozIDOMWindowProxy,
         i18next.t("workspaces.sync.error-title"),
@@ -685,9 +684,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     if (!this.active || this.applying || this.stopped) return;
     this.window.clearTimeout(this.timer);
     this.timer = this.window.setTimeout(() => {
-      this.api.capture().catch((error: unknown) =>
-        console.error("[WorkspacesSync] Capture failed", error)
-      );
+      this.api.capture().catch(() => reportSyncFailure("Capture failed"));
     }, 750);
   }
 
@@ -699,11 +696,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
     if (!isWorkspaceSyncId(tabId)) return;
     this.api.noteTabClosed(detail.fromWorkspaceId, tabId, "move").then(
       () => this.scheduleCapture(),
-      (error: unknown) =>
-        console.error(
-          "[WorkspacesSync] Could not record explicit tab move",
-          error,
-        ),
+      () => reportSyncFailure("Could not record explicit tab move"),
     );
   }
 
@@ -805,11 +798,8 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
       handled.add(transaction.token);
       try {
         await this.api.finishContainerReopen(transaction.token, committed);
-      } catch (error) {
-        console.error(
-          "[WorkspacesSync] Could not finish restored container operation",
-          error,
-        );
+      } catch {
+        reportSyncFailure("Could not finish restored container operation");
       }
     }
     if (!current()) return;
@@ -835,11 +825,8 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
       if (!current()) return;
       try {
         await this.api.finishContainerReopen(transaction.token, false);
-      } catch (error) {
-        console.error(
-          "[WorkspacesSync] Could not restore container source tab",
-          error,
-        );
+      } catch {
+        reportSyncFailure("Could not restore container source tab");
       }
     }
   }
@@ -964,8 +951,8 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
               this.tabBrowser.getBrowserForTab(tab).currentURI?.spec ===
                 "about:blank")
           ) this.sessionStore.setCustomTabValue(tab, TAB_PENDING_URL_KEY, "");
-        } catch (error) {
-          console.error("[WorkspacesSync] Could not clear pending URL", error);
+        } catch {
+          reportSyncFailure("Could not clear pending URL");
         }
         if (error) reject(error);
         else {
@@ -980,11 +967,8 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
           this.tabBrowser.getBrowserForTab(tab).stop(
             Ci.nsIWebNavigation.STOP_ALL as number,
           );
-        } catch (stopError) {
-          console.error(
-            "[WorkspacesSync] Could not stop incoming load",
-            stopError,
-          );
+        } catch {
+          reportSyncFailure("Could not stop incoming load");
         }
       },
       checkStopped: (progress) => {
@@ -1106,8 +1090,8 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
       ) as Record<string, unknown>;
       const restored = extractUrlFromState(state);
       if (isSyncableWorkspaceURL(restored)) return restored;
-    } catch (error) {
-      console.error("[WorkspacesSync] Could not read pending tab", error);
+    } catch {
+      reportSyncFailure("Could not read pending tab");
     }
     return isSyncableWorkspaceURL(pending) ? pending : undefined;
   }
