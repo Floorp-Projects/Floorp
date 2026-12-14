@@ -2,6 +2,8 @@
 
 // UV-09. Linux test assembly only, without Vite or a distribution server.
 // deno run -A tools/src/feature_host_signed_republish_acceptance.ts
+// UV-09/11. --publication-cleanup compares confirmed and failed withdrawal
+// after signed publication throws, including replay, close and two reopens.
 // UV-08. Add --update-phases for the signed pre-commit interruption matrix.
 // UV-09/13/22. Add --reenable-fallback to withdraw only v2's QA signer
 // after committing an enable and interrupt the resulting v1 reservation.
@@ -150,7 +152,8 @@ function check(ok, label) {
   const heldTx = queueDisable ? txId : holdStop ? "disable" : null;
   const entered = heldTx && Promise.withResolvers();
   const gate = heldTx && Promise.withResolvers();
-  const creating = commit || update || queueDisable || reenable;
+  const failedPublish = boot === "refuse-publish" || boot === "refuse-undo";
+  const creating = failedPublish || commit || update || queueDisable || reenable;
   async function expectUnconfirmed(stopping, started) {
     let timer;
     try {
@@ -171,7 +174,7 @@ function check(ok, label) {
     const until = Date.now() + 8000;
     while (live().some(p => p.childID === old.childID) ||
       (await ChromeUtils.requestProcInfo()).children.some(p => p.childID === old.childID || p.pid === old.pid) ||
-      (heldTx && await IOUtils.exists("/proc/"+old.pid))) {
+      ((heldTx || failedPublish) && await IOUtils.exists("/proc/"+old.pid))) {
       if (Date.now() >= until) throw new Error("retired signed child still present");
       await new Promise(resolve => setTimeout(resolve, 25));
     }
@@ -270,6 +273,14 @@ function check(ok, label) {
       }
       const outcome = snapshot.lastOutcome;
       if (outcome?.txId !== txId || outcome.status !== "committed_pending_publish") return;
+      if (failedPublish && !snapshot.pending) {
+        await exited(children[0]);
+        const candidate = await verifyProcess("v2");
+        check(candidate.pid !== children[0].pid && candidate.childID !== children[0].childID &&
+          snapshot.selectedDigest === v2.packageSha256 && observed(null,"top",null),
+          "committed signed v2 has its own healthy process before publication");
+        return;
+      }
       if (!(commit && snapshot.pending === null ||
           interrupt && snapshot.pending?.phase === "CANDIDATE_READY")) return;
       check(outcome.request.expectedRevision === expectedRevision && outcome.request.target === v2.packageSha256 &&
@@ -632,6 +643,66 @@ function check(ok, label) {
     if (createCollision || fullDevice) await failFirstWrite("update");
     check(evaluations() === 1 && observed(null,"top"), "staging did not activate v2");
     expectedRevision = revision();
+    if (failedPublish) {
+      const incomplete = boot === "refuse-undo";
+      const savedTabs = Array.from(win.gBrowser.tabs), selected = win.gBrowser.selectedTab;
+      let undoing = false;
+      const refuse = observeFindbarPlacement(win, value => {
+        if (value === "browser-default") {
+          undoing = true;
+          throw new Error("publication details "+nonce);
+        }
+        if (undoing && incomplete) throw new Error("withdrawal details "+nonce);
+      });
+      let outcome;
+      try {
+        outcome = await host.update(txId,expectedRevision,v2.packageSha256);
+      } finally {
+        refuse();
+      }
+      const reason = incomplete ? "post-commit-hub-publication-cleanup-failure" :
+        "post-commit-hub-publication-failure";
+      const saved = await IOUtils.readUTF8(file), snapshot = JSON.parse(saved).lifecycle;
+      const completedWrites = writes;
+      check(children.length === 2 && evaluations() === 2 && undoing &&
+        observed(null,"top",null,"browser-default",null) &&
+        !host.windowIdsForTests().length && host.diagnostics().blocked &&
+        outcome.status === "failed_quarantined" && snapshot.blockedReason === reason &&
+        !saved.includes(nonce),"quarantine after exactly one signed publication and withdrawal: "+snapshot.blockedReason);
+      await exited(children[1]);
+      const replay = await host.update(txId,expectedRevision,v2.packageSha256);
+      check(!live().length && evaluations() === 2 && observed(null,"top",null,"browser-default",null) &&
+        completedWrites === writes && saved === await IOUtils.readUTF8(file) &&
+        JSON.stringify(outcome) === JSON.stringify(replay) &&
+        JSON.stringify(outcome) === JSON.stringify(host.queryOutcome(txId)),
+        "signed replay preserves the receipt, journal and retired children");
+      const closed = await host.close().then(() => null,error => error.code);
+      const cleanup = host.cleanupDiagnosticsForTests();
+      check(closed === (incomplete ? "cleanup-unproven" : null) &&
+        cleanup.proven === !incomplete && cleanup.evidence.includes("window-policy-undo") === incomplete &&
+        !JSON.stringify(cleanup).includes(nonce),"close reports actual withdrawal evidence: "+closed);
+      open = signed.reopenSignedFeatureHostForTests;
+      if (incomplete) {
+        let code;
+        try { await startHost(); }
+        catch (error) { code = error.code; }
+        check(code === "owner-active","uncertain withdrawal retains exclusive signed ownership");
+      } else {
+        const next = await startHost();
+        check(next.diagnostics().blocked && next.queryOutcome(txId).status === "failed_quarantined" &&
+          !next.windowIdsForTests().length,"confirmed withdrawal permits a quarantined, idle reopen");
+        await next.close();
+        check(next.cleanupDiagnosticsForTests().proven,"replacement owner releases cleanly");
+      }
+      check(saved === await IOUtils.readUTF8(file) && completedWrites === writes && !live().length &&
+        evaluations() === 2 && observed(null,"top",null,"browser-default",null),
+        "same-process reopen cannot retry the failed signed publication");
+      check(savedTabs.length === win.gBrowser.tabs.length && win.gBrowser.selectedTab === selected &&
+        !selected.hidden && savedTabs.every((tab,i) => tab === win.gBrowser.tabs[i]),
+        "tabs, order and selection survive signed withdrawal");
+      off();
+      return {...result(snapshot),outcome,replay,cleanup,closed};
+    }
     const updating = host.update(txId,expectedRevision,v2.packageSha256);
     if (reenable) {
       check((await updating).status==="succeeded" && evaluations()===2 &&
@@ -869,6 +940,7 @@ function check(ok, label) {
 
 if (import.meta.main) {
   assertProcessRecoveryPlatform(Deno.build.os);
+  const publicationCleanup = Deno.args.includes("--publication-cleanup");
   const updatePhases = Deno.args.includes("--update-phases");
   const reenableFallback = Deno.args.includes("--reenable-fallback");
   const uncertainDisable = Deno.args.includes("--uncertain-disable");
@@ -903,6 +975,7 @@ if (import.meta.main) {
   ].filter((flag) => Deno.args.includes("--" + flag));
   assert(
     [
+      publicationCleanup,
       updatePhases,
       reenableFallback,
       uncertainDisable,
@@ -950,7 +1023,12 @@ if (import.meta.main) {
       assertEquals(refusal.code, "untrusted-key");
     }
     let launchId = 0;
-    const sequences = writeFaults.length
+    const sequences = publicationCleanup
+      ? [["refuse-publish", "closed-clean"], [
+        "refuse-undo",
+        "closed-uncertain",
+      ]]
+      : writeFaults.length
       ? [
         writeFaults[0] === "stalled-temp"
           ? ["commit", "stalled-temp", "publish", "disabled"]
@@ -997,6 +1075,8 @@ if (import.meta.main) {
       let original: unknown;
       let recoveryEpoch: string | undefined;
       for (const boot of steps) {
+        const failedPublish = boot === "refuse-publish" ||
+          boot === "refuse-undo";
         const commit = boot === "commit";
         const interrupt = boot === "interrupt";
         const update = boot === "update";
@@ -1055,9 +1135,10 @@ if (import.meta.main) {
                 v1: v1.metadata,
                 v2: v2.metadata,
                 original: original ?? null,
-                bytes: commit || update || queuedDisable || reenable
-                  ? { v1: [...v1.bytes], v2: [...v2.bytes] }
-                  : null,
+                bytes:
+                  failedPublish || commit || update || queuedDisable || reenable
+                    ? { v1: [...v1.bytes], v2: [...v2.bytes] }
+                    : null,
               }],
             },
             50000,
@@ -1143,7 +1224,40 @@ if (import.meta.main) {
             boundary || resume ? null : lastGood,
           );
           assertEquals(state.desiredEnabled, !disabled);
-          if (reenableFallback) {
+          if (publicationCleanup) {
+            const incomplete = boot === "refuse-undo" ||
+              boot === "closed-uncertain";
+            assertEquals(
+              state.blockedReason,
+              incomplete
+                ? "post-commit-hub-publication-cleanup-failure"
+                : "post-commit-hub-publication-failure",
+            );
+            assertEquals(state.pending, null);
+            assertEquals(state.lastOutcome, value.outcome);
+            assertEquals(state.lastOutcome.txId, "uv09-signed-update");
+            assertEquals(state.lastOutcome.status, "failed_quarantined");
+            assertEquals(state.lastOutcome.request.op, "update");
+            assertEquals(state.lastOutcome.request.target, digest);
+            assertEquals(state.lastOutcome.selectedVersion, digest);
+            if (failedPublish) {
+              assertEquals(value.evaluations, 2);
+              assertEquals(value.children.length, 2);
+              assertEquals(value.replay, state.lastOutcome);
+              assertEquals(value.cleanup.proven, !incomplete);
+              for (const child of value.children) {
+                await assertRejects(
+                  () => Deno.lstat("/proc/" + child.pid),
+                  Deno.errors.NotFound,
+                );
+              }
+            } else {
+              assert(previous);
+              assertEquals(before, previous);
+              assertEquals(value.evaluations, 0);
+              assertEquals(value.children, []);
+            }
+          } else if (reenableFallback) {
             const id = "uv09-signed-reenable";
             const { lastOutcome, pending, attempt } = state;
             assertEquals(state.blockedReason, null);
