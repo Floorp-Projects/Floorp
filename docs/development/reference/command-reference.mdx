@@ -1,7 +1,7 @@
 ---
 title: "Command Reference"
 sidebar_label: "Commands"
-floorp_commit: "b1806f0faecbf5029ca770964920f2471fb812d5"
+floorp_commit: "52cc8da3a5dbba2e464f1e25ae18609e510a8243"
 generated: true
 ---
 # Command Reference
@@ -378,7 +378,7 @@ Source: `deno.json:91`
 feles-build build --phase <before-mach|after-mach>
 ```
 
-Source: `tools/feles-build.ts:333`
+Source: `tools/feles-build.ts:364`
 
 ### `dev`
 
@@ -386,7 +386,15 @@ Source: `tools/feles-build.ts:333`
 feles-build dev [--port-offset <n|auto>]
 ```
 
-Source: `tools/feles-build.ts:289`
+Source: `tools/feles-build.ts:308`
+
+### `feature-host-test`
+
+```bash
+feles-build feature-host-test
+```
+
+Source: `tools/feles-build.ts:337`
 
 ### `misc`
 
@@ -394,7 +402,7 @@ Source: `tools/feles-build.ts:289`
 feles-build misc patch --action <apply|create|init>
 ```
 
-Source: `tools/feles-build.ts:345`
+Source: `tools/feles-build.ts:376`
 
 ### `stage`
 
@@ -402,7 +410,7 @@ Source: `tools/feles-build.ts:345`
 feles-build stage [--marionette] [--port-offset <n|auto>]
 ```
 
-Source: `tools/feles-build.ts:318`
+Source: `tools/feles-build.ts:349`
 
 ### `test`
 
@@ -410,4 +418,4 @@ Source: `tools/feles-build.ts:318`
 feles-build test [--own-native-session] [--port-offset <n|auto>]
 ```
 
-Source: `tools/feles-build.ts:300`
+Source: `tools/feles-build.ts:319`
