@@ -302,6 +302,33 @@ const until = async (predicate, label) => {
         return win.document.getElementById("floorp-feature-recovery-show-tab");
       };
       const otherView = other.observe();
+      // UV-04. Complete a synthetic lazy restore during a real identity
+      // lookup. A nested reader must not reset the interrupted baseline.
+      {
+        const control = new a.AbortController();
+        let armed = true, nested, outer;
+        try {
+          const observing = await enter(a,"qa-visibility-a",control,1,tab=>{
+            if (armed && tab===target) {
+              armed=false;
+              a.dispatchEvent(new a.Event("SSWindowStateBusy"));
+              a.dispatchEvent(new a.Event("SSWindowStateReady"));
+              try { observing.observe(); } catch(e) { nested=e.message; }
+            }
+            return lookup(tab);
+          });
+          const before = JSON.stringify(snapshot());
+          try { observing.observe(); } catch(e) { outer=e.message; }
+          check(!armed && nested==="BUSY" && outer==="RESYNC_REQUIRED",
+            "nested snapshot refused and interrupted observation discarded, nested="+nested+" outer="+outer);
+          const fresh = observing.observe();
+          check(observing.current && fresh.tabs.length===tabs(a).length &&
+            fresh.tabs.every((row,i)=>row.persistentId===lookup(tabs(a)[i])) &&
+            observing.changes(fresh.cursor).length===0 && JSON.stringify(snapshot())===before &&
+            other.current && other.changes(otherView.cursor).length===0,
+            "fresh snapshot after lazy restore retains both windows and the other cursor");
+        } finally { control.abort(); }
+      }
       // UV-05. Revoke inside the final identity read, after the topology
       // pass and before the old generation can issue a native hide.
       {

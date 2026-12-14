@@ -97,6 +97,7 @@ export async function openTabSession(
   let revision = 0;
   let lost = false;
   let applying = false;
+  let observing = false;
   let expected: { tab: Tab; type: "TabShow" | "TabHide" } | undefined;
   let cursor = "";
   let refs = new WeakMap<Tab, string>();
@@ -315,6 +316,18 @@ export async function openTabSession(
   }
 
   function observe() {
+    // A nested identity or SessionStore read cannot reset a pending
+    // observation's cursor, baseline, or loss signal.
+    if (observing) throw new Error("BUSY");
+    observing = true;
+    try {
+      return readSnapshot();
+    } finally {
+      observing = false;
+    }
+  }
+
+  function readSnapshot() {
     ensureCurrent();
     if (applying || browser.tabs.length > MAX_TABS) throw new Error("BUSY");
     refs = new WeakMap();
@@ -329,7 +342,9 @@ export async function openTabSession(
     }
     snapshot = ordered.map(describe);
     ensureCurrent();
-    if (baseline !== revision || !snapshot.some((tab) => tab.selected)) {
+    if (
+      lost || baseline !== revision || !snapshot.some((tab) => tab.selected)
+    ) {
       lost = true;
       throw new Error("RESYNC_REQUIRED");
     }

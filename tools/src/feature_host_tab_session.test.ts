@@ -300,6 +300,48 @@ Deno.test("a lazy tab restore invalidates the observation but only a whole windo
   assertThrows(() => s.apply(after.cursor, []));
 });
 
+Deno.test("a lazy restore finishing inside observation cannot publish an invalid cursor", async () => {
+  const t = fixture();
+  t.complete();
+  const s = await t.open();
+  const read = t.win.SessionStore.getCustomTabValue;
+  t.win.SessionStore.getCustomTabValue = (tab) => {
+    t.win.SessionStore.getCustomTabValue = read;
+    t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+    t.win.dispatchEvent(new Event("SSWindowStateReady"));
+    return read(tab);
+  };
+  assertThrows(() => s.observe(), Error, "RESYNC_REQUIRED");
+  const fresh = s.observe();
+  assertEquals(s.changes(fresh.cursor), []);
+  assert(s.current);
+  s.close();
+});
+
+Deno.test("a nested snapshot cannot advance the baseline of an unfinished read", async () => {
+  const t = fixture();
+  t.complete();
+  const s = await t.open();
+  const read = t.win.SessionStore.getCustomTabValue;
+  let rejection;
+  t.win.SessionStore.getCustomTabValue = (tab) => {
+    t.win.SessionStore.getCustomTabValue = read;
+    t.emit("TabMove", tab);
+    try {
+      s.observe();
+    } catch (error) {
+      rejection = (error as Error).message;
+    }
+    return read(tab);
+  };
+  assertThrows(() => s.observe(), Error, "RESYNC_REQUIRED");
+  assertEquals(rejection, "BUSY");
+  const fresh = s.observe();
+  assertEquals(fresh.revision, 1);
+  assertEquals(s.changes(fresh.cursor), []);
+  s.close();
+});
+
 Deno.test("visibility commits require exactly one matching native notification per mutation", async () => {
   for (const fault of ["missing", "target", "type", "duplicate", "move"]) {
     const t = fixture();
