@@ -15,7 +15,9 @@ contract only.
 1. Identify the exact head and comparison base. For Stable, compare with the
    previous published Stable. Read the user-facing specification, related
    tests, changed behavior, and consumers of shared state. Flag incomplete
-   diffs, missing specifications and unknown applicability.
+   diffs, missing specifications and unknown applicability. In a large
+   Stable comparison, account for paths without excerpts and both sides
+   of renames. State where the supplied material does not establish impact.
 2. Trace a normal user journey through the feature. Include interactions with
    existing tabs, windows, private browsing, containers and other relevant
    features. Check persistence, cancellation, failure recovery, restart,

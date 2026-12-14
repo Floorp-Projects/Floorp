@@ -19,6 +19,7 @@ import pr_build
 from pr_build import github_api
 import scope
 import stable
+import stable_diff
 from transport import fetch_results, receipts, result_artifacts
 
 WORK = Path("_dist/agentic-qa")
@@ -105,10 +106,15 @@ def prepare(run, attempt, sha, source_run, bundle):
         comparison = github_api(f"compare/{base}...{head}?per_page=1")
         changes = comparison["files"]
         require(comparison["status"] == "ahead" and comparison["base_commit"]["sha"] == base
-                and 0 < len(changes) < 300, "Incomplete Stable diff or wrong lineage")
+                and 0 < len(changes) <= stable_diff.API_LIMIT, "Incomplete Stable diff or wrong lineage")
         number, review, items, mode = None, None, cases.local(), "stable"
     context = brief(changes, [item for item in items if mode in item["modes"]])
     if mode == "stable":
+        context.update(base=base, head=head)
+        if len(changes) == stable_diff.API_LIMIT:
+            # GitHub paginates commits, not files. Replace the capped page
+            # with a complete comparison of the two trusted release trees.
+            context.update(stable_diff.complete(base, head, changes))
         # Read only tracked files of the trusted release revision.
         specs = {item["spec"] for item in items}
         context["specs"] = {path: Path(path).read_text(encoding="utf-8")[:6000] for path in specs}
@@ -132,6 +138,8 @@ def instructions(plan):
     items = context["cases"]
     audit = {"head": plan["head"], "candidates": digest(plan["candidates"])}
     if plan["mode"] == "stable":
+        if len(context["diff"]) >= stable_diff.API_LIMIT or "comparison" in context:
+            stable_diff.validate(context, plan["base"], plan["head"])
         author, proposal = role("create", cases.GENERATION_RULES +
             ' Return {"impact":"analysis", "additions":[...]}. Include migration risks.', context)
         require(isinstance(proposal["impact"], str) and 0 < len(proposal["impact"]) <= 4000,
@@ -139,11 +147,21 @@ def instructions(plan):
         paths = set(subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0"))
         items.extend(cases.validate_generated(proposal["additions"], paths))
         context["impact"] = proposal["impact"]
+        extra = ""
+        if "comparison" in context:
+            extra = (' For this large change, check the complete path list and the excerpt limits. '
+                     'If sufficient, also return "reviewed_diff" equal to comparison.digest. '
+                     'Otherwise reject with the missing context in findings.')
         reviewer, result = role("audit",
             'Return {"approved":boolean,"findings":[blocking finding strings]}. '
-            'Require differential coverage. Reject insufficient change or spec context.', context)
+            'Require differential coverage. Reject insufficient change or spec context.' + extra, context)
         require(author != reviewer and result["approved"] is True and result["findings"] == [],
                 "Independent Stable audit did not approve the cases")
+        if "comparison" in context:
+            require(result.get("reviewed_diff") == context["comparison"]["digest"],
+                    "Independent audit did not cover the full Stable comparison")
+            audit["comparison"] = context["comparison"]
+            audit["reviewed_diff"] = result["reviewed_diff"]
         audit.update(author=author, reviewer=reviewer, impact=proposal["impact"])
     else:
         require(positive(plan["review_id"]), "Missing dedicated PR audit")

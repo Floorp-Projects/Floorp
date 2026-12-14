@@ -205,7 +205,18 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
   for Stable, 135 seconds per turn, 256 KiB input and 2 MiB response stream.
   At most 48 planned cases and one optional exploration are dispatched per
   target. The Stable author may add twelve cases. Large or truncated diffs
-  need explicit review. The comparison stops at GitHub's 300-file boundary.
+  need explicit review.
+- [GitHub Compare](https://docs.github.com/en/rest/commits/commits#compare-two-commits)
+  caps the file list at 300. At that boundary, the Stable
+  controller compares both pinned Git trees in the protected checkout,
+  verifies ancestry and cross-checks the API page. It includes every changed
+  path and both sides of renames. Only Stable planning fetches history.
+  The controller prioritizes application code for up to 112 short patch
+  excerpts. A missing excerpt does not imply a file is irrelevant. The
+  independent reviewer must reject insufficient context or coverage, and
+  must identify the exact comparison digest when approving. Missing history,
+  a mismatch, more than 3,000 paths or an oversized prompt stops planning.
+  Investigate the range and gather sufficient context before another audit.
 - Record actual billed runner minutes by OS from Actions and service-user
   ACUs from Devin Costs. Track retries, confirmed defects, false alarms and
   missed regressions by head and case. Unknown charges remain unknown.

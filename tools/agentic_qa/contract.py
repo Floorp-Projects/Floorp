@@ -90,6 +90,14 @@ def check_plan(plan, expected, run, attempt):
     else:
         sessions = [audit["author"], audit["reviewer"], plan["executor"]]
         require(all(sessions) and len(set(sessions)) == len(sessions), "Independent sessions required")
+        if "comparison" in audit or "reviewed_diff" in audit:
+            info = audit.get("comparison", {})
+            require(info.get("base") == plan["base"] and info.get("head") == plan["head"]
+                    and positive(info.get("paths")) and type(info.get("excerpts")) is int
+                    and 0 <= info["excerpts"] <= info["paths"]
+                    and re.fullmatch("[a-f0-9]{64}", info.get("digest", ""))
+                    and info["digest"] == audit.get("reviewed_diff"),
+                    "Unverified Stable comparison")
 
 
 def binding(plan, target, item):

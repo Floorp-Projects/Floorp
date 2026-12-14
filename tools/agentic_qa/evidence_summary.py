@@ -29,6 +29,10 @@ def write_summary(plan, report, receipts):
         previous = plan["candidates"]["linux-x64"].get("previous")
         if previous:
             print(f"- Previous Stable `{previous['head']}`", file=out)
+        comparison = plan.get("audit", {}).get("comparison")
+        if comparison and plan["mode"] == "stable":
+            print(f"- Stable comparison `{comparison['digest']}` "
+                  f"({comparison['paths']} paths, {comparison['excerpts']} patch excerpts)", file=out)
         print(f"- [Run {run}, attempt {plan['attempt']}]({runs}/{run}/attempts/{plan['attempt']})", file=out)
         print(f"- Plan SHA-256 `{digest(plan)}`", file=out)
         print(f"- Separate manual confirmations {len(report['manual'])}", file=out)

@@ -48,3 +48,11 @@ class Summary(unittest.TestCase):
         self.assertIn("Optional results to investigate 1", text)
         self.assertEqual(text.count("| 1 / 3 | 17 |"), 1)
         self.assertNotIn("private", text)
+
+    def test_large_release_shows_coverage_without_printing_patch_content(self):
+        self.plan["audit"]["comparison"] = dict(paths=1441, excerpts=108, digest="b" * 64, limits="private")
+        write_summary(self.plan, self.report, self.receipts)
+        text = self.path.read_text()
+        self.assertIn("1441 paths, 108 patch excerpts", text)
+        self.assertIn("b" * 64, text)
+        self.assertNotIn("private", text)

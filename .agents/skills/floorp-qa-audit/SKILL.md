@@ -38,6 +38,11 @@ contract when invoked over ACP.
   steps, missing expectation and required correction. Keep cosmetic suggestions
   outside the blocking check.
 
+For a large Stable comparison, review every changed path, including removals
+and both sides of renames. Patches are excerpts. Reject any material gap in
+the source, specification or test context. When approving, bind the decision
+to the supplied comparison digest.
+
 For PRs use the dedicated Custom Reviewer and re-audit on every new head. For
 Stable use a separate session. Approve only the specific reviewed set after
 all blockers are resolved. Any change to that set requires a new audit.

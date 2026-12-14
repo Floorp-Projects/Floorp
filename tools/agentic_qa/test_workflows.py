@@ -19,6 +19,14 @@ def workflow(name):
 
 
 class Workflows(unittest.TestCase):
+    def test_only_stable_planning_needs_history(self):
+        jobs = workflow("agentic_qa")["jobs"]
+        checkout = jobs["plan"]["steps"][0]["with"]
+        self.assertEqual(checkout["ref"], "${{ github.sha }}")
+        self.assertEqual(checkout["fetch-depth"], "${{ inputs.bundle != '' && '0' || '1' }}")
+        self.assertEqual(checkout["persist-credentials"], "false")
+        self.assertNotIn("fetch-depth", jobs["gate"]["steps"][0]["with"])
+
     def test_products_cannot_use_controller_environment_or_mutate_status(self):
         product = workflow("agentic_qa_product")
         self.assertEqual(product["permissions"], {"actions": "read", "contents": "read"})

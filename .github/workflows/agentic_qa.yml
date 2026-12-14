@@ -43,6 +43,9 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           ref: ${{ github.sha }}
+          # Only Stable planning needs the previous release tree. Never
+          # check out a candidate PR in a controller job.
+          fetch-depth: ${{ inputs.bundle != '' && '0' || '1' }}
           persist-credentials: false
       - uses: denoland/setup-deno@667a34cdef165d8d2b2e98dde39547c9daac7282
         if: inputs.bundle != ''

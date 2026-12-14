@@ -172,6 +172,7 @@ class Controller(unittest.TestCase):
         data = self.stable_input()
         context = data["context"]
         self.assertTrue(context["specs"] and context["diff"])
+        self.assertEqual((context["base"], context["head"]), (data["base"], data["head"]))
         delta = dict(TRACKED["panel-sidebar.vertical-tabs"], key="delta.layout", modes=["stable"])
         delta.pop("source")
         order = [item["key"] for item in context["cases"]] + [delta["key"]]
@@ -196,6 +197,66 @@ class Controller(unittest.TestCase):
         self.release.release["assets"][0]["digest"] = "sha256:" + "e" * 64
         with self.assertRaisesRegex(ValueError, "Previous Stable changed"):
             ci.recheck(plan)
+
+    def large_stable_input(self):
+        self.changes = [dict(filename=f"docs/{i}.md", status="removed") for i in range(300)]
+        diff = [dict(path=row["filename"], status=row["status"]) for row in self.changes]
+        diff.append(dict(path="browser-features/chrome/common/panel-sidebar/index.ts",
+                         status="modified", patch="changed"))
+        comparison = dict(base="b" * 40, head=HEAD, paths=len(diff), excerpts=1,
+                          digest=ci.stable_diff.comparison_digest("b" * 40, HEAD, diff))
+        with patch("stable_diff.complete", return_value=dict(diff=diff, comparison=comparison)) as complete:
+            data = self.stable_input()
+            complete.assert_called_once_with("b" * 40, HEAD, self.changes)
+        return data
+
+    def test_large_release_requires_review_of_the_whole_comparison(self):
+        data = self.large_stable_input()
+        context = data["context"]
+        comparison = context["comparison"]
+        self.assertEqual(len(context["diff"]), 301)
+        self.ask.side_effect = [
+            ("author", {"impact": "Sidebar changes", "additions": []}),
+            ("auditor", {"approved": True, "findings": [], "reviewed_diff": comparison["digest"]}),
+            ("runner", {"order": [i["key"] for i in context["cases"]], "explore": []}),
+        ]
+        plan = ci.instructions(data)
+        self.assertEqual(plan["audit"]["comparison"], comparison)
+        for call in self.ask.call_args_list[:2]:
+            self.assertEqual(len(call.args[1]["diff"]), 301)
+        self.assertIn("reviewed_diff", self.ask.call_args_list[1].args[0])
+        execution = self.ask.call_args_list[2].args[1]
+        self.assertIn("panel-sidebar.vertical-tabs", execution["impacted"])
+        self.assertNotIn("diff", execution)
+        self.assertEqual(plan["audit"]["reviewed_diff"], comparison["digest"])
+        for field in ("reviewed_diff", "comparison"):
+            stale = deepcopy(plan)
+            del stale["audit"][field]
+            with self.assertRaisesRegex(ValueError, "Unverified Stable comparison"):
+                check_plan(stale, digest(stale), stale["run"], stale["attempt"])
+
+    def test_capped_page_without_complete_inventory_cannot_reach_acp(self):
+        self.changes *= 300
+        with patch("stable_diff.complete", side_effect=ValueError("Missing history")):
+            with self.assertRaisesRegex(ValueError, "Missing history"):
+                self.stable_input()
+        data = self.large_stable_input()
+        data["context"]["diff"].pop()
+        with self.assertRaisesRegex(ValueError, "changed Stable"):
+            ci.instructions(data)
+        self.ask.assert_not_called()
+
+    def test_missing_or_stale_large_release_review_stops_before_execution(self):
+        data = self.large_stable_input()
+        for receipt in ({}, {"reviewed_diff": "f" * 64}):
+            self.ask.reset_mock()
+            self.ask.side_effect = [
+                ("author", {"impact": "Sidebar changes", "additions": []}),
+                ("auditor", {"approved": True, "findings": [], **receipt}),
+            ]
+            with self.assertRaisesRegex(ValueError, "full Stable comparison"):
+                ci.instructions(deepcopy(data))
+            self.assertEqual(self.ask.call_count, 2)
 
     def test_stable_bad_generation_or_audit_stops_before_execution(self):
         data = self.stable_input()
