@@ -4014,8 +4014,13 @@ for (const operation of ["observe", "move", "hide", "show"]) {
 async function restoredSplitFixture(
   lookup?: (tab: object) => string | null,
   owner?: { featureId: string; epoch: string; generation: number },
+  managedLookup = false,
 ) {
-  const t = await workspaceFixture();
+  const t = await workspaceFixture(
+    undefined,
+    true,
+    managedLookup ? lookup : undefined,
+  );
   const left = t.tabs[1], right = t.makeTab(left.membership);
   t.tabs.push(right);
   const panes = [left, right];
@@ -4052,7 +4057,7 @@ async function restoredSplitFixture(
   t.complete();
   const session = owner
     ? await openNamed(t, owner)
-    : lookup
+    : lookup && !managedLookup
     ? await t.open(1, 10000, undefined, lookup)
     : await t.admit();
   const reveal = () => {
@@ -4105,6 +4110,165 @@ Deno.test("changing only the second pane ID prevents either split pane being sho
     session.close();
   }
 });
+
+for (
+  const fault of [
+    "ready",
+    "left-lazy",
+    "right-lazy",
+    "both-lazy",
+    "hidden",
+    "sibling-hidden",
+    "sibling-claim",
+    "sibling-id",
+    "source-id",
+    "ordinary",
+    "replaced",
+    "moved",
+    "extra",
+    "unfinished",
+    "wrong-selection",
+    "inactive",
+    "post-claim",
+    "post-id",
+    "post-replace",
+    "retire",
+    "redirect",
+    "restore",
+    "event",
+  ]
+) {
+  Deno.test(
+    "split selection is bound to the original pair: " + fault,
+    async () => {
+      const ids = new WeakMap<object, string>();
+      const t = await restoredSplitFixture(
+        (tab) => ids.get(tab) ?? null,
+        undefined,
+        true,
+      );
+      const { session, wrapper, left, right } = t;
+      const browser = Object.assign(t.browser, {
+        activeSplitView: null as typeof wrapper | null,
+      });
+      const original = browser.selectedTab;
+      for (const tab of t.tabs) ids.set(tab, crypto.randomUUID());
+      try {
+        if (fault !== "hidden") assert(t.reveal());
+        if (fault === "ordinary") {
+          const other = t.makeTab(left.membership);
+          ids.set(other, crypto.randomUUID());
+          t.tabs.push(other);
+        }
+        const lazy = new Set<typeof left>();
+        if (
+          ["left-lazy", "both-lazy", "extra", "unfinished"].includes(fault)
+        ) lazy.add(left);
+        if (
+          ["right-lazy", "both-lazy", "extra", "unfinished"].includes(fault)
+        ) lazy.add(right);
+        for (const pane of [left, right]) {
+          Object.assign(pane, {
+            hasAttribute: (key: string) => key === "pending" && lazy.has(pane),
+          });
+        }
+        const { cursor, tabs, revision } = session.observe();
+        const ask = () => session.selectMember(cursor, 2, tabs[2].ref, "split");
+        const replace = () => {
+          const newer = { ...wrapper };
+          for (const tab of [left, right]) {
+            Object.assign(tab, { splitview: newer });
+          }
+        };
+        if (fault === "sibling-hidden") left.hidden = true;
+        if (fault === "sibling-claim") left.extension = "other";
+        if (fault === "sibling-id") ids.set(left, crypto.randomUUID());
+        if (fault === "source-id") ids.set(original, crypto.randomUUID());
+        if (fault === "replaced") replace();
+        if (fault === "moved") t.emit("TabMove", left, true);
+        let selected = original, writes = 0;
+        const load = (tab: typeof left) => {
+          t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+          t.win.dispatchEvent(new Event("SSWindowStateReady"));
+          if (fault !== "unfinished" || tab !== left) lazy.delete(tab);
+        };
+        Object.defineProperty(browser, "selectedTab", {
+          get: () => selected,
+          set: (tab: typeof left) => {
+            writes++;
+            selected = tab;
+            if (lazy.has(right)) load(right);
+            browser.activeSplitView = fault === "inactive" ? null : wrapper;
+            t.emit("TabSelect", tab, true);
+            if (lazy.has(left)) load(left);
+            if (fault === "extra") load(right);
+            if (fault === "post-claim") left.extension = "other";
+            if (fault === "post-id") ids.set(left, crypto.randomUUID());
+            if (fault === "post-replace") replace();
+            if (fault === "wrong-selection") selected = left;
+            if (fault === "redirect") {
+              selected = original;
+              t.emit("TabSelect", original, true);
+            }
+            if (fault === "retire") session.close();
+            if (fault === "restore") {
+              t.win.dispatchEvent(new Event("SSWindowRestoring"));
+            }
+            if (fault === "event") t.emit("TabMove", original, true);
+          },
+        });
+        if (["ready", "left-lazy", "right-lazy", "both-lazy"].includes(fault)) {
+          assertEquals(ask(), { revision: revision + 1, durability: "memory" });
+          assert(session.current && selected === right && !lazy.size);
+          assertEquals(writes, 1);
+          if (fault === "ready") {
+            assertEquals(session.changes(cursor), [{
+              event: "TabSelect",
+              revision: revision + 1,
+              origin: "workspaces",
+            }]);
+          } else {assertThrows(
+              () => session.changes(cursor),
+              Error,
+              "RESYNC_REQUIRED",
+            );}
+          assert(session.observe().tabs[2].selected);
+        } else if (
+          [
+            "hidden",
+            "sibling-hidden",
+            "sibling-claim",
+            "sibling-id",
+            "source-id",
+            "ordinary",
+            "replaced",
+            "moved",
+          ].includes(fault)
+        ) {
+          assert(!ask());
+          assertEquals(writes, 0);
+          assert(selected === original);
+        } else {
+          assertThrows(ask, Error, "WRITE_OUTCOME_UNKNOWN");
+          assertEquals(writes, 1);
+          assert(
+            selected ===
+              (fault === "redirect"
+                ? original
+                : fault === "wrong-selection"
+                ? left
+                : right),
+          );
+          if (session.current) assertThrows(ask, Error, "RESYNC_REQUIRED");
+        }
+        assertEquals(t.shown, fault === "hidden" ? [] : [0, 1]);
+      } finally {
+        session.close();
+        t.assertDetached();
+      }
+    },
+  );
+}
 
 Deno.test("a split-only switch can reveal the original pair without granting ordinary visibility or moves", async () => {
   const { session, browser, reveal, left, right, wrapper, shown } =

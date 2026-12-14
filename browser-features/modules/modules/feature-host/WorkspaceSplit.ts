@@ -54,9 +54,9 @@ export function workspaceSplit(
   ) return;
 
   const hidden = panes.map((pane) => pane.hidden);
-  const current = () =>
+  const matches = (selection: XULElement) =>
     win.document === doc && win.gBrowser === browser &&
-    win.SessionStore === store && browser.selectedTab === selected &&
+    win.SessionStore === store && browser.selectedTab === selection &&
     wrapper.isConnected && wrapper.ownerDocument === doc &&
     wrapper.tabs.length === 2 && panes.every((pane, i) =>
       wrapper.tabs[i] === pane && pane.splitview === wrapper &&
@@ -69,6 +69,7 @@ export function workspaceSplit(
       !pane.linkedBrowser?._sharingState?.webRTC?.sharing &&
       store.getCustomTabValue(pane, "hiddenBy") === ""
     );
+  const current = () => matches(selected);
   if (!current()) return;
 
   return {
@@ -77,6 +78,9 @@ export function workspaceSplit(
     membership,
     start,
     current,
+    selected: () =>
+      !wrapper.hidden && "activeSplitView" in browser &&
+      browser.activeSplitView === wrapper && matches(tab),
     reveal(authorized: () => boolean, beforeShow?: (pane: Pane) => void) {
       // SessionStore reads in current() can synchronously retire the
       // caller. Fence each native reveal, including the wrapper itself.

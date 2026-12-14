@@ -811,7 +811,7 @@ export async function openTabSession(
   // Old Workspaces sessions can contain only a hidden native split in
   // the requested workspace. Reveal that existing pair on a switch only.
   // Never give either pane ordinary move, hide or close authority.
-  function revealSplit(value: string, index: number, ref: string) {
+  function observedPair(value: string, index: number, ref: string) {
     verifyCursor(value);
     const row = snapshot[index];
     const tab = browser.tabs[index] as Tab;
@@ -821,7 +821,7 @@ export async function openTabSession(
       !Number.isSafeInteger(index) ||
       !row?.membership || row.ref !== ref || refs.get(tab) !== ref ||
       !split || !browser.floorpShowSplitPane
-    ) return false;
+    ) return;
     const target = workspaceSplit(win, tab);
     if (
       !target || target.wrapper !== split ||
@@ -830,7 +830,7 @@ export async function openTabSession(
         other.mutable &&
         other.membership?.replace(/[{}]/g, "") === target.membership
       )
-    ) return false;
+    ) return;
     const selected = snapshot.findIndex((item) => item.selected);
     if (
       browser.tabs[selected] !== browser.selectedTab ||
@@ -843,8 +843,15 @@ export async function openTabSession(
           refs.get(pane) === saved.ref && pane.hidden === saved.hidden &&
           pane.getAttribute("floorpWorkspaceId") === saved.membership;
       })
-    ) return false;
+    ) return;
 
+    return { target, selected, tab };
+  }
+
+  function revealSplit(value: string, index: number, ref: string) {
+    const pair = observedPair(value, index, ref);
+    if (!pair) return false;
+    const { target, selected } = pair;
     let expectedRevision = baseline;
     applying = true;
     try {
@@ -1023,19 +1030,20 @@ export async function openTabSession(
 
   // Selecting a hidden tab in Gecko implicitly reveals it, including
   // siblings, and may remove another owner's hiddenBy annotation. Only an
-  // already visible ordinary member may use this path. Reveal is separate.
+  // already visible target may use this path. Reveal is separate.
   function selectMember(
     value: string,
     index: number,
     ref: string,
-    kind: "member" | "unassigned" = "member",
+    kind: "member" | "unassigned" | "split" = "member",
   ) {
     if (!workspaceMoves || applying || observing || selecting) return false;
     // An empty workspace can select an unattributed tab before assigning
     // it. The snapshot must prove absence, including at commit time.
-    if (kind !== "member" && kind !== "unassigned") return false;
     selecting = true;
     try {
+      if (kind === "split") return selectSplit(value, index, ref);
+      if (kind !== "member" && kind !== "unassigned") return false;
       const tab = movable(value, index, ref, kind === "unassigned");
       if (!tab) return false;
       const row = snapshot[index];
@@ -1053,43 +1061,87 @@ export async function openTabSession(
       verifyCursor(value);
       if (epoch !== restoreEpoch() || version !== revision) return false;
 
-      applying = "selection";
-      expected = { tab, type: "TabSelect" };
-      try {
-        browser.selectedTab = tab;
-        ensureCurrent();
-        // Busy/Ready can insert the selected lazy browser synchronously.
-        // It invalidates the cursor, even when the requested selection is
-        // confirmed. A whole window restore retires this session instead.
-        const completed = restoreEpoch();
-        if (
-          (completed !== epoch &&
-            (!lazy || completed !== epoch + 1 ||
-              tab.hasAttribute("pending"))) ||
-          !sameIdentity(tab, index) || !canChange(tab, row.persistentId) ||
-          !currentRecord(tab, row) ||
-          tab.getAttribute("floorpWorkspaceId") !== row.membership ||
-          tab.hidden || browser.tabs[index] !== tab ||
-          browser.tabs.length !== snapshot.length || browser.selectedTab !== tab
-        ) throw new Error("STALE");
-        ensureCurrent();
-        if (
-          expected || version + 1 !== revision ||
-          completed !== restoreEpoch() ||
-          (lost && completed === epoch)
-        ) throw new Error("STALE");
-        return { revision, durability: "memory" as const };
-      } catch {
-        // TabSelect can synchronously redirect, retire or restore. Never
-        // retry, or put the source tab back over a more recent selection.
-        lost = true;
-        throw new Error("WRITE_OUTCOME_UNKNOWN");
-      } finally {
-        expected = undefined;
-        applying = false;
-      }
+      return commitSelection(
+        tab,
+        epoch,
+        version,
+        (cycles) =>
+          (cycles === 0 ||
+            (lazy && cycles === 1 && !tab.hasAttribute("pending"))) &&
+          sameIdentity(tab, index) && canChange(tab, row.persistentId) &&
+          currentRecord(tab, row) &&
+          tab.getAttribute("floorpWorkspaceId") === row.membership &&
+          !tab.hidden && browser.tabs[index] === tab &&
+          browser.tabs.length === snapshot.length,
+      );
     } finally {
       selecting = false;
+    }
+  }
+
+  // Seeing a pair alone never grants permission to select it. The
+  // previous reveal must have completed, the original pair must be the
+  // only option, and both records must still belong to this observation.
+  function selectSplit(value: string, index: number, ref: string) {
+    const pair = observedPair(value, index, ref);
+    if (!pair || moved.size || revision !== baseline) return false;
+    const { target, tab, selected } = pair;
+    const original = browser.selectedTab;
+    const version = revision;
+    const epoch = restoreEpoch();
+    const lazy = target.panes.filter((pane) => pane.hasAttribute("pending"));
+    const records = () =>
+      browser.tabs.length === snapshot.length &&
+      browser.tabs[selected] === original &&
+      sameIdentity(original, selected) &&
+      target.panes.every((pane, i) =>
+        sameIdentity(pane, target.start + i, true)
+      );
+    if (
+      target.wrapper.hidden || target.panes.some((pane) => pane.hidden) ||
+      !target.current() || !records()
+    ) return false;
+    verifyCursor(value);
+    if (epoch !== restoreEpoch() || version !== revision) return false;
+    return commitSelection(tab, epoch, version, (cycles) =>
+      // Gecko can insert one lazy browser on each side of TabSelect.
+      // Count only the two panes of this wrapper, never a general grace
+      // window for a further restore.
+      cycles === lazy.length &&
+      target.panes.every((pane) => !pane.hasAttribute("pending")) &&
+      target.selected() && records());
+  }
+
+  function commitSelection(
+    tab: Tab,
+    epoch: number,
+    version: number,
+    confirmed: (cycles: number) => boolean,
+  ) {
+    applying = "selection";
+    expected = { tab, type: "TabSelect" };
+    try {
+      browser.selectedTab = tab;
+      ensureCurrent();
+      // Synchronous lazy insertion invalidates the cursor even if the
+      // selection succeeds. A full window restore retires this session.
+      const completed = restoreEpoch();
+      if (!confirmed(completed - epoch)) throw new Error("STALE");
+      ensureCurrent();
+      if (
+        expected || version + 1 !== revision ||
+        completed !== restoreEpoch() || browser.selectedTab !== tab ||
+        (lost && completed === epoch)
+      ) throw new Error("STALE");
+      return { revision, durability: "memory" as const };
+    } catch {
+      // TabSelect can synchronously redirect, retire or restore. Never
+      // retry, or put the source tab back over a more recent selection.
+      lost = true;
+      throw new Error("WRITE_OUTCOME_UNKNOWN");
+    } finally {
+      expected = undefined;
+      applying = false;
     }
   }
 

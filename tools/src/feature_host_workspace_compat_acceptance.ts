@@ -308,12 +308,29 @@ export const hiddenSplitScript = workspaceSetup + `
         ss.deleteCustomTabValue(pair[1],"hiddenBy");
       }
     }
-    api.changeWorkspace(a);
+    const progress=[];
+    const paneState=()=>pair.map(t=>t.hasAttribute("pending")?"p":t.linkedPanel?"l":"x").join("");
+    const inspect=e=>progress.push(e.type+"."+pair.indexOf(e.target)+":"+paneState());
+    const events=["SSWindowStateBusy","SSWindowStateReady","SSWindowRestoring",
+      "SSTabRestoring","SSTabRestored","TabSelect","TabShow","TabHide","TabMove"];
+    if(managed){
+      progress.push("before:"+paneState());
+      for(const e of events)first.addEventListener(e,inspect,true);
+    }
+    try { api.changeWorkspace(a); }
+    finally{
+      if(managed){
+        for(const e of events)first.removeEventListener(e,inspect,true);
+        progress.push("after:"+paneState());
+      }
+    }
     contents("after switch");
     check(api.getSelectedWorkspaceID()===a && pair.includes(gb.selectedTab) &&
       gb.activeSplitView===wrapper && !wrapper.hidden && first.getComputedStyle(wrapper).display!=="none" &&
       pair.every(t=>!t.hidden && gb.visibleTabs.includes(t)) && current.hidden,
-      "return to A reveals the native pair without a replacement"+state());
+      "return to A reveals the native pair without a replacement"+state()+" trace="+progress.slice(0,16).join());
+    if(managed) check(progress.filter(item=>item.startsWith("TabSelect.")).length===1,
+      "one user switch selects exactly one pane, including after a sibling claim");
     for(const [i,tab] of pair.entries()){
       gb.selectedTab=tab;
       await until(()=>gb.selectedTab===tab && !tab.hidden && !tab.hasAttribute("pending") &&

@@ -1232,6 +1232,7 @@ export class WorkspacesTabManager {
     workspaceId: TWorkspaceID | null,
     offered: ReturnType<WorkspaceSession["captureMove"]> | undefined,
     current: () => boolean,
+    split?: unknown,
   ) {
     const session = this.session;
     if (!session || !offered) return false;
@@ -1240,7 +1241,13 @@ export class WorkspacesTabManager {
       const browser = globalThis.gBrowser;
       const index = browser.tabs.indexOf(tab);
       const row = view.tabs[index];
-      return !!row?.mutable && !row.hidden &&
+      if (!row || row.hidden) return false;
+      if (split) {
+        if (!workspaceId || !("splitview" in tab) || tab.splitview !== split) {
+          return false;
+        }
+      } else if (!row.mutable) return false;
+      return (
         (workspaceId === null
           ? row.membership === null &&
             !tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)
@@ -1251,8 +1258,9 @@ export class WorkspacesTabManager {
           view.cursor,
           index,
           row.ref,
-          workspaceId === null ? "unassigned" : "member",
-        );
+          split ? "split" : workspaceId === null ? "unassigned" : "member",
+        )
+      );
     } catch {
       // A refusal or an uncertain native effect cannot justify a second
       // selection, a new tab, or stopping the whole window.
@@ -1342,24 +1350,23 @@ export class WorkspacesTabManager {
       const lazy = this.session && tab.hasAttribute("pending");
       if (!current()) return false;
       expected = tab;
-      if (session && !split) {
-        if (!this.selectObservedMember(tab, workspaceId, offered, current)) {
+      if (session) {
+        if (
+          !this.selectObservedMember(tab, workspaceId, offered, current, split)
+        ) {
           return false;
         }
+        // Core verified both panes, including any synchronous insertion
+        // of a lazy browser for each pane, against the same wrapper.
+        if (split) epoch = session.restoreEpoch;
       } else {
-        // Only the same already admitted split can use native selection
-        // in a managed window. An ordinary tab cannot become a bypass.
-        if (
-          session && (!("splitview" in tab) || tab.splitview !== split ||
-            tab.hidden || !this.visibilityUnclaimed(tab) || !current())
-        ) return false;
         browser.selectedTab = tab;
       }
       // Gecko inserts a lazy browser synchronously between TabShow and
       // TabSelect. Accept one completed Busy/Ready only across that setter.
       // A full window restore retires the session independently.
       if (
-        lazy && epoch !== undefined &&
+        !split && lazy && epoch !== undefined &&
         this.session?.restoreEpoch === epoch + 1 && !tab.hasAttribute("pending")
       ) epoch++;
       return current(tab);
