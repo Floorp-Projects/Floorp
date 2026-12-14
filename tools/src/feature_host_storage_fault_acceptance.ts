@@ -5,6 +5,7 @@
 // Optional --stalled-disable: hold Findbar's first PREPARED write across Core's stop deadline.
 // Optional --stalled-read: hold only the first journal read on a Forward test root.
 // Optional --stalled-directory: delay root setup before any journal read.
+// Optional --stalled-cache: delay the first lookup of the pinned Forward v1 package.
 // Default: obstruct IOUtils' temporary file with a non-empty directory.
 // Optional --enospc: run unprivileged with /dev/fuse, mke2fs and fuse2fs
 // (e2fsprogs 1.47). Only two private 4 MiB journal images may be filled.
@@ -90,7 +91,8 @@ async function refusal(promise) {
   await ss.promiseInitialized;
   await ss.promiseAllWindowsRestored;
   const directoryFault = boot === "stalled-directory";
-  const openingFault = directoryFault || boot === "stalled-read";
+  const cacheFault = boot === "stalled-cache";
+  const openingFault = cacheFault || directoryFault || boot === "stalled-read";
   if (boot === "prepare" || boot === "stalled-disable" || openingFault) {
     const a = g.selectedTab;
     const principal = Services.scriptSecurityManager.getSystemPrincipal();
@@ -174,7 +176,24 @@ async function refusal(promise) {
           const write = Object.getOwnPropertyDescriptor(io,"write");
           const entered = Promise.withResolvers(), gate = Promise.withResolvers();
           let dirs = 0, reads = 0, writes = 0, pending, expired, fresh;
-          const expectedReads = directoryFault ? 0 : 1;
+          const expectedReads = directoryFault || cacheFault ? 0 : 1;
+          const fixture = definition.fixtures.v1;
+          const cache = PathUtils.join(root,"packages",fixture.digest+".js");
+          const exists = Object.getOwnPropertyDescriptor(io,"exists");
+          const writeUTF8 = Object.getOwnPropertyDescriptor(io,"writeUTF8");
+          let probes = 0, cacheWrites = 0;
+          function lookup(path) {
+            if (path !== cache || ++probes !== 1) return exists.value.apply(this,arguments);
+            // The underlying lookup must return a real cache miss. Holding
+            // writeUTF8 itself would miss a stale decision to create the file.
+            pending = gate.promise.then(() => exists.value.apply(this,arguments));
+            entered.resolve();
+            return pending;
+          }
+          function store(path) {
+            if (path === cache) cacheWrites++;
+            return writeUTF8.value.apply(this,arguments);
+          }
           function setup(path) {
             if (path !== root || ++dirs !== 1 || !directoryFault) return mkdir.value.apply(this,arguments);
             pending = gate.promise.then(() => mkdir.value.apply(this,arguments));
@@ -182,7 +201,7 @@ async function refusal(promise) {
             return pending;
           }
           function intercept(path) {
-            if (path !== file || ++reads !== 1 || directoryFault) return read.value.apply(this,arguments);
+            if (path !== file || ++reads !== 1 || !expectedReads) return read.value.apply(this,arguments);
             pending = gate.promise.then(() => read.value.apply(this,arguments));
             entered.resolve();
             return pending;
@@ -207,7 +226,7 @@ async function refusal(promise) {
                   "about:robots#uv15-"+nonce+"-"+(i ? "b" : "a"), label+" tab "+i+" remains usable");
             }
           }
-          try {
+          async function seedJournal() {
             const seed = await createFeatureHostForTests(definition,true,root,false);
             check(seed.root === root && seed.host.recoveryStatus === "active" &&
               seed.host.diagnostics.selectedDigest === definition.fixtures.v1.digest &&
@@ -218,6 +237,20 @@ async function refusal(promise) {
             check(!stopped.errors.length && !stopped.timedOut && published(null,"user-setting",null) &&
               saved.desiredEnabled && saved.selectedHealth === "verified" && !saved.pending && !saved.attempt,
               "clean stop leaves a real enabled journal requiring recovery");
+            return {seed,before,saved};
+          }
+          try {
+            const {seed,before,saved} = cacheFault ? {} : await seedJournal();
+            if (cacheFault) {
+              Object.defineProperty(io,"exists",{...exists,value:lookup});
+              Object.defineProperty(io,"writeUTF8",{...writeUTF8,value:store});
+            }
+            async function unchanged() {
+              if (dirs !== 1 || reads !== expectedReads || writes) return false;
+              if (cacheFault) return probes === 1 && !cacheWrites && count() === 2 && published(null) &&
+                !await io.exists(file) && !(await io.getChildren(PathUtils.parent(cache))).length;
+              return count() === 3 && published(null,"user-setting",null) && await io.readUTF8(file) === before;
+            }
             Object.defineProperty(io,"read",{...read,value:intercept});
             Object.defineProperty(io,"makeDirectory",{...mkdir,value:setup});
             Object.defineProperty(io,"write",{...write,value:monitor});
@@ -226,7 +259,7 @@ async function refusal(promise) {
               expired = win.setTimeout(() => reject(new Error("initial I/O test exceeded 60 s")),60000);
             });
             const bounded = promise => Promise.race([promise,deadline]);
-            const first = refusal(reopen());
+            const first = refusal(createFeatureHostForTests(definition,true,root,!cacheFault));
             await bounded(entered.promise);
             const concurrent = refusal(reopen());
             independent("during initial I/O");
@@ -235,42 +268,55 @@ async function refusal(promise) {
             check(results.every(reason => reason === "recovery-deadline") && dirs === 1 && reads === expectedReads &&
               Math.ceil(elapsed) >= 30000 && elapsed < 60000,
               "one 30 s recovery budget for both opens, observed "+Math.round(elapsed)+" ms");
-            check(await bounded(refusal(reopen())) === "recovery-deadline" &&
-              dirs === 1 && reads === expectedReads && !writes && count() === 3 && published(null,"user-setting",null) &&
-              await io.readUTF8(file) === before,
+            check(await bounded(refusal(reopen())) === "recovery-deadline" && await unchanged(),
               "another open cannot start more I/O while the expired one is pending");
-            await bounded(seed.cleanup());
-            check(await io.readUTF8(file) === before,"an obsolete test handle cannot remove a root with I/O in progress");
+            if (!cacheFault) {
+              await bounded(seed.cleanup());
+              check(await io.readUTF8(file) === before,"an obsolete test handle cannot remove a root with I/O in progress");
+            }
             independent("after recovery deadline");
             gate.resolve();
             const bytes = await bounded(pending);
             // Let the real I/O and its owner finalizers settle before the
             // positive control. No retry loop or simulated recovery clock.
             await bounded(new Promise(resolve => Services.tm.dispatchToMainThread(resolve)));
-            check((directoryFault ? await io.exists(root) : new TextDecoder().decode(bytes) === before) &&
-              await io.readUTF8(file) === before && dirs === 1 && reads === expectedReads && !writes &&
-              count() === 3 && published(null,"user-setting",null),
-              "late completion cannot evaluate Forward, publish or write a recovery record");
+            if (cacheFault) {
+              check(bytes === false && await unchanged(),
+                "late cache miss cannot write the package or journal, evaluate Forward or publish");
+            } else {
+              check((directoryFault ? await io.exists(root) : new TextDecoder().decode(bytes) === before) &&
+                await unchanged(), "late completion cannot evaluate Forward, publish or write a recovery record");
+            }
             fresh = await bounded(reopen());
             const current = fresh.host.diagnostics;
-            check(fresh.host !== seed.host && fresh.host.recoveryStatus === "active" &&
+            const totalReads = cacheFault ? 0 : expectedReads+1;
+            const evaluations = cacheFault ? 3 : 4;
+            const active = cacheFault ? [null,"user-setting"] : [null,"user-setting",null,"user-setting"];
+            check(fresh.host !== seed?.host && fresh.host.recoveryStatus === "active" &&
               current.desiredEnabled && current.selectedHealth === "verified" &&
-              current.selectedDigest === saved.selectedDigest && !current.pending && !current.attempt &&
+              current.selectedDigest === (cacheFault ? fixture.digest : saved.selectedDigest) && !current.pending && !current.attempt &&
               current.lastOutcome.request.op === "startup_recovery" && current.lastOutcome.status === "succeeded" &&
-              dirs === 2 && reads === expectedReads+1 && writes > 0 && current.stateRevision === saved.stateRevision+writes &&
-              await io.readUTF8(file) === JSON.stringify(current) && count() === 4 &&
-              fresh.host.evaluationCountForTests === 1 && published(null,"user-setting",null,"user-setting"),
-              "only a new open after settlement reads again and recovers v1 exactly once");
+              dirs === 2 && reads === totalReads && writes > 0 &&
+              current.stateRevision === (cacheFault ? 0 : saved.stateRevision)+writes &&
+              await io.readUTF8(file) === JSON.stringify(current) && count() === evaluations &&
+              fresh.host.evaluationCountForTests === 1 && published(...active),
+              "only a new open after settlement activates v1 exactly once");
             independent("after fresh open");
-            await bounded(seed.shutdownForRestartForTests());
-            check((await bounded(reopen())).host === fresh.host && dirs === 2 && reads === expectedReads+1 &&
-              count() === 4 && published(null,"user-setting",null,"user-setting"),
-              "obsolete restart handle cannot displace the new owner");
+            if (!cacheFault) await bounded(seed.shutdownForRestartForTests());
+            check((await bounded(reopen())).host === fresh.host && dirs === 2 && reads === totalReads &&
+              count() === evaluations && published(...active),
+              cacheFault ? "reopen reuses the new owner" : "obsolete restart handle cannot displace the new owner");
             const closed = await bounded(fresh.shutdown());
-            check(!closed.errors.length && !closed.timedOut && published(null,"user-setting",null,"user-setting",null),
+            if (cacheFault) check(probes >= 2 && cacheWrites === 1 && await io.readUTF8(cache) === fixture.source,
+              "fresh open alone stores the exact pinned v1 package once");
+            check(!closed.errors.length && !closed.timedOut && published(...active,null),
               "fresh Forward host releases its publication");
           } finally {
             win.clearTimeout(expired);
+            if (cacheFault) {
+              Object.defineProperty(io,"exists",exists);
+              Object.defineProperty(io,"writeUTF8",writeUTF8);
+            }
             Object.defineProperty(io,"read",read);
             Object.defineProperty(io,"makeDirectory",mkdir);
             Object.defineProperty(io,"write",write);
@@ -636,7 +682,9 @@ async function run() {
   const stalled = Deno.args.length === 1 &&
     Deno.args[0] === "--stalled-disable";
   const readFault = Deno.args.length === 1 &&
-    ["--stalled-read", "--stalled-directory"].includes(Deno.args[0]);
+    ["--stalled-read", "--stalled-directory", "--stalled-cache"].includes(
+      Deno.args[0],
+    );
   const mode = readFault
     ? "read"
     : stalled
@@ -1021,15 +1069,23 @@ user_pref("browser.tabs.warnOnClose",false);
         }
       }
       if (readFault) {
-        const file = join(
+        const root = join(
           profile,
           "floorp-hotfix-m0-tests",
           "feature-" + nonce,
-          "state.json",
         );
+        const file = join(root, "state.json");
         assertEquals(await Deno.realPath(file), file);
         const state = JSON.parse(await Deno.readTextFile(file));
         assertEquals(state.featureId, "forward-button-visibility");
+        if (boot === "stalled-cache") {
+          const { FORWARD_BUTTON_VISIBILITY_DEFINITION } = await import(
+            "../../browser-features/packages/forward-button-visibility/catalog.ts"
+          );
+          const { digest } = FORWARD_BUTTON_VISIBILITY_DEFINITION.fixtures.v1;
+          assertEquals(state.selectedDigest, digest);
+          packages.set(join(root, "packages", digest + ".js"), digest);
+        }
         assertEquals(state.selectedVersion, "v1");
         assertEquals(state.desiredEnabled, true);
         assertEquals(state.pending, null);

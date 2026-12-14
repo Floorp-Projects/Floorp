@@ -1102,7 +1102,10 @@ class PackageStore implements M0PackageProvider {
     return source === fixture.source && await digest(source) === fixture.digest;
   }
 
-  async ensure(version: string): Promise<M0FixtureValue> {
+  async ensure(
+    version: string,
+    assertOpening?: () => void,
+  ): Promise<M0FixtureValue> {
     const fixture = this.#definition.fixtures[version];
     if (!fixture) throw new Error("unknown package version");
     if (
@@ -1117,6 +1120,7 @@ class PackageStore implements M0PackageProvider {
     if (await digest(fixture.source) !== fixture.digest) {
       throw new Error("pinned fixture digest mismatch");
     }
+    assertOpening?.();
     try {
       await IOUtils.makeDirectory(this.#directory, {
         createAncestors: true,
@@ -1126,6 +1130,7 @@ class PackageStore implements M0PackageProvider {
     } catch {
       throw new StorageFailure();
     }
+    assertOpening?.();
     const path = PathUtils.join(this.#directory, `${fixture.digest}.js`);
     let exists: boolean;
     try {
@@ -1133,6 +1138,8 @@ class PackageStore implements M0PackageProvider {
     } catch {
       throw new StorageFailure();
     }
+    // A delayed cache miss cannot authorize a write after open expired.
+    assertOpening?.();
     if (exists) {
       if (!await this.#matchesCache(path, fixture)) {
         throw new Error("content-addressed fixture cache is corrupt");
@@ -1749,9 +1756,19 @@ export class M0FeatureHost {
             });
           }
         } else if (definition.initialState) {
-          const initialFixture = await host.#store.ensure(
-            definition.initialState.version,
-          );
+          const { version } = definition.initialState;
+          const store = host.#store;
+          const initialFixture = store instanceof PackageStore
+            ? await duringOpen(() =>
+              store.ensure(version, () => {
+                // The underlying request can settle after #open's finally
+                // clears #recoveryDeadline. Keep this attempt's deadline.
+                if (host.#closed || !(host.#now() < deadline)) {
+                  throw new Error("recovery-deadline");
+                }
+              })
+            )
+            : await store.ensure(version);
           await host.#write({
             ...host.#record,
             desiredEnabled: definition.initialState.enabled,
