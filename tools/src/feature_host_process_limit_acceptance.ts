@@ -178,7 +178,14 @@ export async function withAttachmentPressure(
     expect(live, "probe retired");
     const result = attach(index).then(() => "accepted", (error: unknown) => {
       const text = (error as Error)?.message;
-      if (text === "Window policy attachment limit") return "limit";
+      if (text === "Window policy attachment limit") {
+        try {
+          quotaDetails(error, text);
+          return "limit";
+        } catch {
+          return "unexpected";
+        }
+      }
       return text === "window policy attachment rejected"
         ? "stale"
         : "unexpected";
@@ -268,15 +275,17 @@ export async function measureContextLimit(
   const boundary = json.padEnd(512);
   if (boundary.length !== 512) throw new Error("invalid context fixture");
   const over = boundary + " ";
-  let refused = false;
+  let refusal;
   try {
     await submit(over);
   } catch (error) {
-    refused = (error as Error)?.message === "Window policy message limit";
+    if ((error as Error)?.message === "Window policy message limit") {
+      refusal = quotaDetails(error, "Window policy message limit");
+    }
   }
-  if (!refused) throw new Error("expected a parent policy message limit");
+  if (!refusal) throw new Error("expected a parent policy message limit");
   await submit(boundary);
-  return { refusedUnits: over.length, acceptedUnits: boundary.length };
+  return { refusedUnits: over.length, acceptedUnits: boundary.length, refusal };
 }
 
 // Serialized into the parent and reused when checking the returned trace.
@@ -297,13 +306,21 @@ export function quotaDetails(error: unknown, expected: string) {
       ) {
         return { code, retryable, retryAfterMs };
       }
-    } else if (
-      (expected === "generation resource limit" ||
-        expected === "Core resource limit") &&
-      code === "QUOTA_EXCEEDED" && retryable === false &&
-      !("retryAfterMs" in error)
-    ) {
-      return { code, retryable };
+    } else if (retryable === false && !("retryAfterMs" in error)) {
+      if (
+        code === "QUOTA_EXCEEDED" && [
+          "generation resource limit",
+          "Core resource limit",
+          "broker request too large",
+          "Window policy message limit",
+          "Window policy process limit",
+        ].includes(expected)
+      ) return { code, retryable };
+      if (
+        code === "RATE_LIMITED" &&
+        (expected === "Window policy attachment limit" ||
+          expected === "Core attachment limit")
+      ) return { code, retryable };
     }
   }
   throw new Error("invalid quota refusal fields");
@@ -345,12 +362,21 @@ export function burstFindbarRegistration(
   ) throw new Error("unexpected registration");
   const json = JSON.stringify({ type: "qa", text: "あ".repeat(2700) });
   const boundary = json + " ".repeat(8192 - encoder.encode(json).length);
+  let byteRefusal, rateRefusal;
   const refused = (request: string, expected: string) => {
     let reason;
     try {
       send(request);
     } catch (error) {
       reason = (error as Error)?.message;
+      if (reason === expected) {
+        if (expected === "broker request too large") {
+          byteRefusal = quotaDetails(error, expected);
+        }
+        if (expected === "broker request limit") {
+          rateRefusal = quotaDetails(error, expected);
+        }
+      }
     }
     if (reason !== expected) throw new Error("expected " + expected);
     return reason;
@@ -367,6 +393,8 @@ export function burstFindbarRegistration(
       exact,
       over,
       limit,
+      byteRefusal,
+      rateRefusal,
       syntheticCharged: 127,
       registrationBytes: encoder.encode(message).length,
       syntheticBytes: [
@@ -492,7 +520,10 @@ async function until(test, label) {
   async function refuse(policy,label) {
     const {adapter,messages,activation} = begin(policy);
     let reason;
-    try { await activation; } catch (error) { reason=error.message; }
+    try { await activation; } catch (error) {
+      reason=error.message;
+      quotaDetails(error,"Window policy process limit");
+    }
     check(reason==="Window policy process limit" && messages.length===0,label+" refused without a request");
     await adapter.deactivate();
     owned.delete(adapter);
@@ -1331,7 +1362,11 @@ ${
         const pids = value.children.map((child: { pid: number }) => child.pid);
         assertEquals(value.ipc.rounds, rounds);
         for (const sample of [value.ipc.startSize, value.ipc.attachSize]) {
-          assertEquals(sample, { refusedUnits: 513, acceptedUnits: 512 });
+          assertEquals(sample, {
+            refusedUnits: 513,
+            acceptedUnits: 512,
+            refusal: { code: "QUOTA_EXCEEDED", retryable: false },
+          });
         }
         assertEquals(value.ipc.attach, {
           sent: 129,
@@ -1440,6 +1475,11 @@ ${
             exact: "unsupported broker request",
             over: "broker request too large",
             limit: "broker request limit",
+            byteRefusal: { code: "QUOTA_EXCEEDED", retryable: false },
+            rateRefusal: quotaDetails(
+              child.sample.rateRefusal,
+              "broker request limit",
+            ),
             syntheticCharged: 127,
             registrationBytes: size,
             syntheticBytes: [8192, 8193],

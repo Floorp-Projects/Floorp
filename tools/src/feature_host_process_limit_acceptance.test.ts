@@ -4,6 +4,35 @@ import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 import { smokeLimits } from "./feature_host_manual_input.ts";
 import * as qa from "./feature_host_process_limit_acceptance.ts";
 
+const capacity = { code: "QUOTA_EXCEEDED", retryable: false };
+const busy = { code: "RATE_LIMITED", retryable: false };
+const rate = { code: "RATE_LIMITED", retryable: true, retryAfterMs: 75 };
+
+Deno.test("UV-18 allocation and concurrent IPC refusals cannot promise a timer", () => {
+  for (
+    const [message, fields] of [
+      ["Window policy process limit", capacity],
+      ["Window policy message limit", capacity],
+      ["broker request too large", capacity],
+      ["Window policy attachment limit", busy],
+      ["Core attachment limit", busy],
+    ] as const
+  ) {
+    assertEquals(
+      qa.quotaDetails({ ...fields, payload: "never report" }, message),
+      fields,
+    );
+    for (
+      const wrong of [fields === capacity ? busy : capacity, rate, {
+        ...fields,
+        retryAfterMs: 2,
+      }, {}]
+    ) {
+      assertThrows(() => qa.quotaDetails(wrong, message));
+    }
+  }
+});
+
 Deno.test("UV-18 refusal evidence includes only verified retry and quota fields", () => {
   for (const message of ["broker request limit", "Core broker request limit"]) {
     const rate = { code: "RATE_LIMITED", retryable: true };
@@ -57,9 +86,11 @@ Deno.test("UV-18 concurrent registrations distinguish UTF-8, per-owner and globa
   function run(byteLimit: number, countLimit: number, receipt = '{"ok":true}') {
     let calls = 0;
     const result = qa.burstFindbarRegistration(message, (text) => {
-      if (++calls > countLimit) throw new Error("broker request limit");
+      if (++calls > countLimit) {
+        throw Object.assign(new Error("broker request limit"), rate);
+      }
       if (encoder.encode(text).length > byteLimit) {
-        throw new Error("broker request too large");
+        throw Object.assign(new Error("broker request too large"), capacity);
       }
       if (text === message) {
         assertEquals(calls, 128);
@@ -72,6 +103,8 @@ Deno.test("UV-18 concurrent registrations distinguish UTF-8, per-owner and globa
     assertEquals(result.sample.syntheticCharged, 127);
     assertEquals(result.sample.syntheticBytes, [8192, 8193]);
     assertEquals(result.sample.registrationBytes, 55);
+    assertEquals(result.sample.byteRefusal, capacity);
+    assertEquals(result.sample.rateRefusal, rate);
   }
   run(8192, 128);
   for (
@@ -305,22 +338,47 @@ Deno.test("UV-18 one oversized context cannot consume the following exact-limit 
         assertEquals(JSON.parse(context), value);
         lengths.push(context.length);
         if (context.length > 512) {
-          return Promise.reject(new Error("Window policy message limit"));
+          return Promise.reject(
+            Object.assign(new Error("Window policy message limit"), capacity),
+          );
         }
         return Promise.resolve();
       },
     );
     assertEquals(lengths, [513, 512]);
-    assertEquals(sample, { refusedUnits: 513, acceptedUnits: 512 });
+    assertEquals(sample, {
+      refusedUnits: 513,
+      acceptedUnits: 512,
+      refusal: capacity,
+    });
   }
-  for (const failure of ["accepted", "unavailable", "all"]) {
+  for (
+    const failure of [
+      "accepted",
+      "unavailable",
+      "all",
+      "text-only",
+      "time-based",
+    ]
+  ) {
     await assertRejects(() =>
-      qa.measureContextLimit("{}", () => {
+      qa.measureContextLimit("{}", (context: string) => {
         if (failure === "unavailable") {
           return Promise.reject(new Error("invalid policy context"));
         }
-        if (failure === "all") {
-          return Promise.reject(new Error("Window policy message limit"));
+        if (
+          failure === "all" || (failure !== "accepted" && context.length > 512)
+        ) {
+          return Promise.reject(
+            Object.assign(
+              new Error("Window policy message limit"),
+              failure === "all"
+                ? capacity
+                : failure === "time-based"
+                ? rate
+                : {},
+            ),
+          );
         }
         return Promise.resolve();
       })
@@ -330,7 +388,14 @@ Deno.test("UV-18 one oversized context cannot consume the following exact-limit 
 
 Deno.test("UV-18 Attach pressure proves both refusal before IPC and rejection after retirement", async () => {
   for (
-    const mode of ["bounded", "unbounded", "early", "stale", "child-refusal"]
+    const mode of [
+      "bounded",
+      "unbounded",
+      "early",
+      "stale",
+      "child-refusal",
+      "wrong-code",
+    ]
   ) {
     let sent = 0, probes = 0, retired = false, outstanding = 0;
     const actor = {
@@ -345,7 +410,12 @@ Deno.test("UV-18 Attach pressure proves both refusal before IPC and rejection af
         if (
           outstanding >=
             (mode === "early" ? 127 : mode === "unbounded" ? 129 : 128)
-        ) throw new Error("Window policy attachment limit");
+        ) {
+          throw Object.assign(
+            new Error("Window policy attachment limit"),
+            mode === "wrong-code" ? rate : busy,
+          );
+        }
         outstanding++;
         try {
           if (
