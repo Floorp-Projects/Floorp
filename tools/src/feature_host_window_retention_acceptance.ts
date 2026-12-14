@@ -10,6 +10,16 @@ const script = String.raw`
   const { I18nUtils: locale } = ChromeUtils.importESModule(base + "i18n/I18n-Utils.sys.mjs");
   const { featureRecovery } = ChromeUtils.importESModule(base + "BrowserGlue.sys.mjs");
   await until(() => locale.getTranslationProvider()?.t, "initial provider");
+  // Inspect only the number of callbacks in this synthetic profile. Never
+  // read records, fire a sync or touch the shared client's listener list.
+  const { RemoteSettings } = ChromeUtils.importESModule(
+    "resource://services-settings/remote-settings.sys.mjs");
+  const { BreachAlertsData } = ChromeUtils.importESModule(
+    "moz-src:///toolkit/components/passwordmgr/BreachAlertsData.sys.mjs");
+  const client = RemoteSettings(BreachAlertsData.REMOTE_SETTINGS_COLLECTION);
+  const subscriptions = () => client._listeners.get("sync").length;
+  await until(() => subscriptions() > 0, "first panel subscribed");
+  const initialSubscriptions = subscriptions();
   const original = locale.getTranslationProvider();
   const title = "featureRecovery.title";
   const translation = original.t(title);
@@ -52,7 +62,7 @@ const script = String.raw`
       phase + " original provider still translates");
     check(locale.listeners.length === initialListeners, phase + " original subscription count");
     samples.push({
-      phase, listeners:locale.listeners.length, bytes:info.memory,
+      phase, subscriptions:subscriptions(), listeners:locale.listeners.length, bytes:info.memory,
       liveWindows:live(weakWindows), liveDocs:live(weakDocs), liveNodes:live(weakNodes),
       realms:manager.JSMainRuntimeRealmsSystem, heap:manager.heapAllocated, ghost:manager.ghostWindows
     });
@@ -61,11 +71,14 @@ const script = String.raw`
     const owned = new Set();
     async function open(isPrivate) {
       const previous = locale.getTranslationProvider();
+      const before = subscriptions();
       const win = first.OpenBrowserWindow({private:isPrivate});
       owned.add(win);
       await until(() => bundledReady(win) && locale.getTranslationProvider()?.t &&
         locale.getTranslationProvider() !== previous, "secondary provider ready");
       check(ready(win) && PrivateBrowsingUtils.isWindowPrivate(win) === isPrivate, "window mode");
+      await until(() => subscriptions() > before, "secondary panel subscribed");
+      check(subscriptions() === before + 1, "one subscription per window");
       const provider = locale.getTranslationProvider();
       check(provider.t(title) === translation, "secondary translations");
       weakWindows.push(new WeakRef(win));
@@ -80,6 +93,7 @@ const script = String.raw`
       win.close();
       owned.delete(win);
       await until(() => win.closed && unloaded && windows().length === owned.size + 1, "closed secondary");
+      check(subscriptions() === initialSubscriptions + owned.size, "closed panel unsubscribed");
       check(locale.getTranslationProvider() === expected, "last live provider retained");
       check(expected.t(title) === translation, "live provider can still translate");
     }

@@ -1,0 +1,73 @@
+diff --git a/browser/chrome/browser/content/browser/browser-trustPanel.js b/browser/chrome/browser/content/browser/browser-trustPanel.js
+--- a/browser/chrome/browser/content/browser/browser-trustPanel.js
++++ b/browser/chrome/browser/content/browser/browser-trustPanel.js
+@@ -239,5 +239,12 @@
+   };
+-
+-  #breachAlertsData = new BreachAlertsData();
+-
++
++  #breachAlertsData;
++
++  constructor() {
++    // A panel may be used before delayed startup has installed its teardown.
++    const owner = new AbortController();
++    window.addEventListener("unload", () => owner.abort(), { once: true });
++    this.#breachAlertsData = new BreachAlertsData(owner.signal);
++  }
++
+   init() {
+diff --git a/moz-src/toolkit/components/passwordmgr/BreachAlertsData.sys.mjs b/moz-src/toolkit/components/passwordmgr/BreachAlertsData.sys.mjs
+--- a/moz-src/toolkit/components/passwordmgr/BreachAlertsData.sys.mjs
++++ b/moz-src/toolkit/components/passwordmgr/BreachAlertsData.sys.mjs
+@@ -25,4 +25,40 @@
+    */
+-  #breachClient = null;
+-
++  #breachClient = null;
++  #ownerSignal;
++
++  constructor(ownerSignal = null) {
++    this.#ownerSignal = ownerSignal;
++  }
++
++  #readInitialData() {
++    const signal = this.#ownerSignal;
++    if (signal?.aborted) {
++      return Promise.resolve([]);
++    }
++    const client = this.#breachClient;
++    const sync = event => {
++      if (!signal?.aborted) {
++        this.onRemoteSettingsSync(event);
++      }
++    };
++    client.on("sync", sync);
++    if (!signal) {
++      return client.get();
++    }
++
++    // The shared import may remain pending offline. Release only this
++    // panel's continuation and subscription, leaving other readers alone.
++    const result = Promise.withResolvers();
++    signal.addEventListener(
++      "abort",
++      () => {
++        result.resolve([]);
++        client.off("sync", sync);
++      },
++      { once: true }
++    );
++    client.get().then(result.resolve, result.reject);
++    return result.promise;
++  }
++
+   /**
+@@ -71,6 +107,3 @@
+         );
+-        this.#breachClient.on("sync", event =>
+-          this.onRemoteSettingsSync(event)
+-        );
+-        this.#breachData = await this.#breachClient.get();
++        this.#breachData = await this.#readInitialData();
+         lazy.log.debug(`Loaded ${this.#breachData.length} breach records`);
