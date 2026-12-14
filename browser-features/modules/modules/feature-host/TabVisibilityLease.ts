@@ -33,8 +33,7 @@ export class TabVisibilityLease {
 
   static conflicted(doc: object): boolean {
     const registry = this.#documents.get(doc);
-    return !!registry && !registry.#closed &&
-      (registry.#ambiguous || registry.#candidates.size > 1);
+    return !!registry && !registry.#closed && registry.#conflict;
   }
 
   static cleanupFailed(doc: object): boolean {
@@ -57,7 +56,7 @@ export class TabVisibilityLease {
   }
 
   #cleanupFailed = false;
-  #ambiguous = false;
+  #conflict = false;
   readonly #candidates = new Map<string, TabVisibilityOwner>();
   #active: {
     owner: TabVisibilityOwner;
@@ -101,7 +100,7 @@ export class TabVisibilityLease {
     }
     // Detach all old handles before entering any synchronous cleanup. A
     // failed cleanup closes this document's registry instead of handing off.
-    this.#ambiguous = preferred === null && declared.size > 1;
+    this.#conflict = preferred === null && declared.size > 1;
     this.#assigned = preferred ?? (declared.size === 1 ? candidates[0] : null);
     this.#revision++;
     this.#candidates.clear();
@@ -138,7 +137,13 @@ export class TabVisibilityLease {
     // Compare this admission by identity, even when a host reuses its ID.
     const owner = { featureId, epoch, generation };
     this.#candidates.set(featureId, owner);
-    if (this.#candidates.size > 1) this.#revoke();
+    if (this.#candidates.size > 1) {
+      // The denied session releases its claim before the menu can open.
+      // Its peer still receives RESOURCE_CONFLICT until a fresh grant,
+      // a new assignment, or the end of the interrupted session.
+      this.#conflict = true;
+      this.#revoke();
+    }
 
     const isCurrent = () => this.#active?.owner === owner;
     return Object.freeze({
@@ -150,12 +155,14 @@ export class TabVisibilityLease {
           this.#revoking || this.#candidates.size !== 1 ||
           this.#candidates.get(featureId) !== owner
         ) return false;
+        this.#conflict = false;
         if (!isCurrent()) this.#active = { owner, revoke: onRevoke, hidden };
         return true;
       },
       release: () => {
         if (this.#candidates.get(featureId) !== owner) return;
         this.#candidates.delete(featureId);
+        if (!this.#candidates.size) this.#conflict = false;
         if (isCurrent()) this.#revoke();
       },
     });

@@ -6,6 +6,37 @@ import { TabVisibilityLease } from "../../browser-features/modules/modules/featu
 const workspace = { featureId: "workspaces", epoch: "host", generation: 1 };
 const other = { ...workspace, featureId: "other" };
 
+Deno.test("UV-16: a rejected contender cannot erase the interrupted owner's conflict", () => {
+  for (const [a, b] of [[workspace, other], [other, workspace]]) {
+    const doc = {}, peer = {};
+    const registry = TabVisibilityLease.forDocument(doc);
+    const first = registry.claim(a, () => {});
+    assert(!TabVisibilityLease.conflicted(doc));
+    assert(first.acquire());
+    const contender = registry.claim(b, () => {});
+    assert(!contender.acquire());
+    contender.release();
+    assert(!first.current);
+    assert(
+      TabVisibilityLease.conflicted(doc),
+      "the first session still receives RESOURCE_CONFLICT",
+    );
+    assert(!TabVisibilityLease.conflicted(peer));
+    assert(first.acquire());
+    assert(!TabVisibilityLease.conflicted(doc));
+    const again = registry.claim(b, () => {});
+    again.release();
+    assert(TabVisibilityLease.conflicted(doc));
+    first.release();
+    assert(!TabVisibilityLease.conflicted(doc));
+    registry.configure([a.featureId, b.featureId], null, 0);
+    again.release();
+    assert(TabVisibilityLease.conflicted(doc));
+    registry.close();
+    assert(!TabVisibilityLease.conflicted(doc));
+  }
+});
+
 Deno.test("UV-16: two eligible visibility candidates leave the Core default in either order", () => {
   for (const [a, b] of [[workspace, other], [other, workspace]]) {
     const window = new TabVisibilityLease();

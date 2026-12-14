@@ -302,6 +302,15 @@ const until = async (predicate, label) => {
         return win.document.getElementById("floorp-feature-recovery-show-tab");
       };
       const otherView = other.observe();
+      function conflictNotice(expected, label) {
+        recovery();
+        const notice = a.document.getElementById("floorp-feature-recovery-visibility-conflict");
+        check(expected ? notice?.disabled && !notice.getAttribute("label").includes("qa-visibility") :
+          !notice,label+" conflict in the affected window");
+        recovery(b);
+        check(!b.document.getElementById("floorp-feature-recovery-visibility-conflict"),
+          label+" no conflict in the other window");
+      }
       for (const order of [["a","b"],["b","a"]]) {
         const owners = order.map(role=>"qa-visibility-"+role);
         const requests = new a.AbortController();
@@ -317,7 +326,9 @@ const until = async (predicate, label) => {
           }
         }
         check(conflicts===2 && !target.hidden, order.join("-")+" simultaneous claimants have no winner");
+        conflictNotice(true,order.join("-")+" rejected claimant already closed");
         requests.abort();
+        conflictNotice(false,order.join("-")+" both claimants gone");
 
         const pending = new a.AbortController();
         try {
@@ -346,9 +357,11 @@ const until = async (predicate, label) => {
           try { await enter(a,owners[1],pending); } catch(e) { reason=e.message; }
           check(reason==="RESOURCE_CONFLICT" && !first.current && !target.hidden,
             order.join("-")+" late conflict revokes the old override without granting a new one");
+          conflictNotice(true,order.join("-")+" late contender already gone");
           check(other.current && other.changes(otherView.cursor).length===0,
             order.join("-")+" other window retains its own lease and event stream");
         } finally { pending.abort(); }
+        conflictNotice(false,order.join("-")+" interrupted claimant closed");
       }
 
       // UV-16, predeclared candidates. Exercise the real Workspaces adapter
