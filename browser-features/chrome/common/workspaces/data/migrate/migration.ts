@@ -226,33 +226,23 @@ export function migrateWorkspacesData(
                   return;
                 }
 
+                // Only a complete scan can authorize discarding the source.
+                // Let a disappearing window or an unreadable tab abort this
+                // attempt, even if earlier windows supplied valid IDs.
                 const usedWorkspaceIDs = new Set<TWorkspaceID>();
                 for (
                   const win of Services.wm.getEnumerator(
                     "navigator:browser",
                   ) as unknown as Iterable<Window>
                 ) {
-                  try {
-                    const tabs = (
-                      win as unknown as { gBrowser: { tabs: unknown[] } }
-                    ).gBrowser.tabs as unknown[];
-                    for (const tab of tabs) {
-                      const tabEl = tab as {
-                        getAttribute(name: string): string | null;
-                      };
-                      const wsId: string =
-                        tabEl.getAttribute("floorpWorkspaceId") ?? "";
-                      const rawWsId = wsId.replace(/[{}]/g, "");
-                      const wsParse = zWorkspaceID.decode(rawWsId);
-                      if (isRight(wsParse)) {
-                        usedWorkspaceIDs.add(wsParse.right);
-                      }
-                    }
-                  } catch (e: unknown) {
-                    console.error(
-                      "Workspaces migration: error iterating windows",
-                      e,
+                  for (const tab of win.gBrowser.tabs) {
+                    const wsId = tab.getAttribute("floorpWorkspaceId") ?? "";
+                    const wsParse = zWorkspaceID.decode(
+                      wsId.replace(/[{}]/g, ""),
                     );
+                    if (isRight(wsParse)) {
+                      usedWorkspaceIDs.add(wsParse.right);
+                    }
                   }
                 }
                 console.debug(

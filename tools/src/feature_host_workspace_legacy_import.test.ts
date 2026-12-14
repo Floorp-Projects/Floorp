@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: MPL-2.0
+
+import { assertEquals, assertRejects } from "@std/assert";
+
+// Gecko globals are type checked in the chrome project. The tools runner
+// supplies only the bindings this import actually uses.
+const modulePath = new URL(
+  "../../browser-features/chrome/common/workspaces/data/migrate/migration.ts",
+  import.meta.url,
+);
+const { migrateWorkspacesData }: {
+  migrateWorkspacesData(canStart: () => boolean): Promise<void>;
+} = await import(modulePath.href);
+
+// Exercise the import callback itself, using only synthetic profile data.
+const ids = [crypto.randomUUID(), crypto.randomUUID()];
+const payload = JSON.stringify({
+  windows: {
+    one: Object.fromEntries(ids.map((id, i) => [id, {
+      id,
+      name: "Legacy " + i,
+      icon: null,
+      defaultWorkspace: i === 0,
+      tabs: [],
+    }])),
+  },
+});
+type Fault = "window" | "tab" | "fetch" | "read" | "json" | "save" | "none";
+function fixture(fault: Fault) {
+  const counts = { writes: 0, saves: 0, removes: 0 };
+  let value: string | undefined;
+  const fail = (): never => {
+    throw new Error("legacy read failed");
+  };
+  const source = {
+    append() {},
+    exists: () => true,
+    fileSize: payload.length,
+    lastModifiedTime: 1,
+    remove() {
+      counts.removes++;
+    },
+  };
+  const windows = ids.map((id, index) => ({
+    get gBrowser() {
+      if (index === 1 && fault === "window") fail();
+      return {
+        tabs: [{
+          getAttribute: () => index === 1 && fault === "tab" ? fail() : id,
+        }],
+      };
+    },
+  }));
+  const NetUtil = {
+    asyncFetch(
+      _options: unknown,
+      callback: (input: unknown, status: number) => void,
+    ) {
+      queueMicrotask(() =>
+        callback({ available: () => payload.length }, fault === "fetch" ? 1 : 0)
+      );
+    },
+    readInputStreamToString: () =>
+      fault === "read" ? fail() : fault === "json" ? "{" : payload,
+  };
+  const globals = {
+    Services: {
+      dirsvc: { get: () => source },
+      wm: { getEnumerator: () => windows },
+      io: { newFileURI: () => "test" },
+      prefs: {
+        PREF_INVALID: 0,
+        getPrefType: () => value === undefined ? 0 : 32,
+        getStringPref: () => value,
+        setStringPref(_key: string, bytes: string) {
+          value = bytes;
+          counts.writes++;
+        },
+        savePrefFile() {
+          counts.saves++;
+          if (fault === "save") fail();
+        },
+      },
+    },
+    Ci: {},
+    ChromeUtils: {
+      importESModule: () => ({
+        NetUtil,
+        SessionStore: { promiseInitialized: Promise.resolve() },
+      }),
+    },
+    Components: {
+      isSuccessCode: (status: number) => status === 0,
+      classes: {
+        "@mozilla.org/intl/scriptableunicodeconverter": {
+          createInstance: () => ({
+            ConvertToUnicode: (s: string) => s,
+            Finish: () => "",
+          }),
+        },
+      },
+    },
+  };
+  const previous = Object.keys(globals).map((k) =>
+    [k, Object.getOwnPropertyDescriptor(globalThis, k)] as const
+  );
+  Object.assign(globalThis, globals);
+  return {
+    counts,
+    read: () => value,
+    [Symbol.dispose]() {
+      for (const [key, descriptor] of previous) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else Reflect.deleteProperty(globalThis, key);
+      }
+    },
+  };
+}
+
+for (
+  const fault of ["window", "tab", "fetch", "read", "json", "save"] as const
+) {
+  Deno.test(
+    "PF11 import preserves the source after a failed " + fault,
+    async () => {
+      using state = fixture(fault);
+      await assertRejects(
+        () => migrateWorkspacesData(() => true),
+        Error,
+        "Workspaces migration unavailable",
+      );
+      const persisted = Number(fault === "save");
+      assertEquals(state.counts, {
+        writes: persisted,
+        saves: persisted,
+        removes: 0,
+      });
+      if (persisted) assertEquals(JSON.parse(state.read()!).order, ids);
+      else assertEquals(state.read(), undefined);
+    },
+  );
+}
+Deno.test("PF11 import reads both windows before saving and retiring its source", async () => {
+  using state = fixture("none");
+  await migrateWorkspacesData(() => true);
+  assertEquals(state.counts, { writes: 1, saves: 1, removes: 1 });
+  const data = JSON.parse(state.read()!);
+  assertEquals(data.defaultID, ids[0]);
+  assertEquals(data.order, ids);
+});
