@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // FH-R09 / UV-25 diagnostic only. Linux test assembly, no Vite or operator.
-// deno run -A tools/src/feature_host_findbar_memory.ts --steps=64 [--window-control] [--combined] [--reclaim [--observe-idle] | --natural-idle] [--fresh-driver]
+// deno run -A tools/src/feature_host_findbar_memory.ts --steps=64 [--window-control] [--combined] [--reclaim [--observe-idle] | --natural-idle] [--fresh-driver] [--dialogs]
+// --dialogs opens the local packaged sidebar form in each additional window.
 // --fresh-driver starts a new WebDriver session before the post-run samples.
 // --combined adds a replacement with two live windows at every step.
 // --natural-idle never requests GC, cycle collection or memory minimization.
@@ -28,6 +29,7 @@ type Plan = {
   observeIdle?: true;
   naturalIdle?: true;
   freshDriver?: true;
+  dialogs?: true;
 };
 
 const idleTimesMs = [30_000, 60_000, 120_000] as const;
@@ -40,7 +42,7 @@ export function findbarMemoryPlan(args: readonly string[]): Plan[] {
       [...flags].every((f) =>
         f === "--combined" || f === "--window-control" || f === "--reclaim" ||
         f === "--observe-idle" || f === "--natural-idle" ||
-        f === "--fresh-driver"
+        f === "--fresh-driver" || f === "--dialogs"
       ) &&
       (!flags.has("--fresh-driver") || flags.has("--reclaim") ||
         flags.has("--natural-idle")) &&
@@ -48,7 +50,7 @@ export function findbarMemoryPlan(args: readonly string[]): Plan[] {
       (!flags.has("--observe-idle") || flags.has("--reclaim")) &&
       args[0] === "--steps=" + steps &&
       Number.isInteger(steps) && steps >= 20 && steps <= 64,
-    "Specify --steps=N (20 through 64), optional --window-control, --combined and either --reclaim [--observe-idle] or --natural-idle with optional --fresh-driver",
+    "Specify --steps=N (20 through 64), optional --window-control, --combined and --dialogs, and either --reclaim [--observe-idle] or --natural-idle with optional --fresh-driver",
   );
   const plans: Plan[] = [{ mode: "updates", steps }, {
     mode: "windows",
@@ -61,6 +63,7 @@ export function findbarMemoryPlan(args: readonly string[]): Plan[] {
     if (flags.has("--observe-idle")) plan.observeIdle = true;
     if (flags.has("--natural-idle")) plan.naturalIdle = true;
     if (flags.has("--fresh-driver")) plan.freshDriver = true;
+    if (flags.has("--dialogs") && plan.mode !== "updates") plan.dialogs = true;
   }
   return plans;
 }
@@ -68,7 +71,7 @@ export function findbarMemoryPlan(args: readonly string[]): Plan[] {
 // Verify that the two runs are comparable before reporting raw deltas.
 // Memory trends have no automatic pass limit in this experiment.
 export function memoryComparison(
-  { mode, steps, naturalIdle }: Plan,
+  { mode, steps, naturalIdle, dialogs }: Plan,
   rows: unknown,
 ) {
   assert(Array.isArray(rows) && rows.length === steps + (naturalIdle ? 2 : 4));
@@ -86,6 +89,10 @@ export function memoryComparison(
       mode === "updates" || mode === "combined" ? completed : 0,
     );
     assertEquals(row.windowsOpened, mode === "updates" ? 0 : completed);
+    if (dialogs) {
+      assertEquals(row.dialogsOpened, 2 * completed);
+      assertEquals(row.dialogsCancelled, completed + Math.ceil(completed / 2));
+    }
     if (mode === "combined") {
       const stopped = row.phase === "stopped" || row.phase === "final";
       if (stopped) {
@@ -171,7 +178,7 @@ const memoryReporter = String.raw`
 `;
 
 export const memoryExercise = String.raw`
-const {mode, steps, pid, profile, buildID2, naturalIdle, reclaim, nonce} = arguments[0];
+const {mode, steps, pid, profile, buildID2, naturalIdle, reclaim, nonce, dialogs} = arguments[0];
 const finish = arguments[arguments.length-1];
 const samples = [];
 const checks = [];
@@ -282,6 +289,7 @@ async function until(test, label) {
       return row.memory;
     };
     samples.push({phase, updates, windowsOpened:closed.length, selections,
+      ...(dialogs && {dialogsOpened,dialogsCancelled}),
       ...(mode==="combined" && {childBytes:childBytes(children[0]),peerBytes:childBytes(peers[0]),overlap}),
       elapsedMs:ChromeUtils.now()-started, parentMemoryBytes:info.memory,
       heapAllocatedBytes:metric("heapAllocated"), jsHeapBytes:metric("JSMainRuntimeGCHeap"),
@@ -338,6 +346,31 @@ async function until(test, label) {
       "unchanged peer responds alongside replacement");
     return elapsed;
   }
+  let dialogsOpened=0, dialogsCancelled=0;
+  async function exerciseDialog(second) {
+    const element=id=>second.document.getElementById(id);
+    await until(()=>element("panel-sidebar-add")?.isConnected &&
+      element("modal-parent-container")?.isConnected, "sidebar command and dialog owner ready");
+    check(!element("modal-child-browser"), "no preloaded dialog document");
+    const visible=()=>element("modal-parent-container").getAttribute("data-visible")==="true";
+    const form=()=>element("modal-child-browser")?.contentDocument?.getElementById("dynamic-form");
+    const cancel=()=>form()?.querySelector('button[type="submit"] + button[type="button"]');
+    for (let i=0;i<2;i++) {
+      element("panel-sidebar-add").dispatchEvent(new second.Event("command",{bubbles:true}));
+      await until(()=>visible() && form()?.querySelector("h1")?.textContent.trim() && cancel(),
+        "actual packaged sidebar dialog rendered");
+      const child=element("modal-child-browser").browsingContext.currentWindowGlobal;
+      check(child.isInProcess && child.documentURI.spec==="chrome://noraneko-modal-child/content/index.html" &&
+        child.getExistingActor("NRChromeModal"), "local UI document for this control");
+      dialogsOpened++;
+      // Alternate cancellation before close and closing the window with
+      // the second form still visible. Never submit a change to the profile.
+      if (i===1 && closed.length%2===1) break;
+      cancel().click();
+      await until(()=>!visible() && !cancel(), "child cancelled and parent removed form");
+      dialogsCancelled++;
+    }
+  }
   async function openAndClose() {
     const second = win.OpenBrowserWindow();
     let overlap = null;
@@ -368,6 +401,7 @@ async function until(test, label) {
         check(policy(observeFindbarPlacement,second)===null &&
           policy(observeBackButtonVisibility,second)===null,"unhosted second window");
       }
+      if (dialogs) await exerciseDialog(second);
       closed.push(new win.WeakRef(second));
     } finally {
       second.close();

@@ -585,3 +585,49 @@ Deno.test("UV-25 fresh driver is an explicit control after a completed workload"
     assertThrows(() => findbarMemoryPlan(["--steps=20", ...flags]));
   }
 });
+
+Deno.test("UV-25 real dialog churn is recorded for every closed window and never assumed", () => {
+  const base = [
+    "--steps=20",
+    "--window-control",
+    "--combined",
+    "--natural-idle",
+  ];
+  const plans = findbarMemoryPlan([...base, "--dialogs"]);
+  assertEquals(
+    plans,
+    findbarMemoryPlan(base).map((p) =>
+      p.mode === "updates" ? p : { ...p, dialogs: true }
+    ),
+  );
+  assertThrows(() => findbarMemoryPlan([...base, "--dialogs", "--dialogs"]));
+  const plan = plans[1];
+  const rows: Record<string, unknown>[] = [
+    "baseline",
+    ...Array<string>(20).fill("step"),
+    "stopped",
+  ].map(
+    (phase, i) => {
+      const count = Math.min(i, 20);
+      return {
+        phase,
+        selections: count,
+        updates: 0,
+        windowsOpened: count,
+        dialogsOpened: count * 2,
+        dialogsCancelled: count + Math.ceil(count / 2),
+        parentMemoryBytes: 10000 + i,
+      };
+    },
+  );
+  assertEquals(memoryComparison(plan, rows).workloadDeltaBytes, 20);
+  for (
+    const change of [{ dialogsOpened: 1 }, { dialogsCancelled: 0 }, {
+      dialogsOpened: undefined,
+    }]
+  ) {
+    assertThrows(() =>
+      memoryComparison(plan, rows.with(1, { ...rows[1], ...change }))
+    );
+  }
+});
