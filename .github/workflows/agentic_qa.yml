@@ -12,6 +12,8 @@ on:
     outputs:
       pr:
         value: ${{ jobs.plan.outputs.pr }}
+      merge_binding:
+        value: ${{ jobs.plan.outputs.merge_binding }}
       plan_id:
         value: ${{ jobs.plan.outputs.plan_id }}
       plan_sha:
@@ -35,6 +37,7 @@ jobs:
     outputs:
       mode: ${{ steps.intake.outputs.mode }}
       pr: ${{ steps.intake.outputs.pr }}
+      merge_binding: ${{ steps.intake.outputs.merge_binding }}
       exempt: ${{ steps.intake.outputs.mode == 'exempt' && 'exempt' || '' }}
       plan_id: ${{ steps.upload.outputs.artifact-id }}
       plan_sha: ${{ steps.controller.outputs.plan_sha }}

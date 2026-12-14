@@ -31,6 +31,9 @@ class Candidates(unittest.TestCase):
             ],
         }
         self.parents = [{"sha": "c" * 40}, {"sha": HEAD}]
+        self.main = {"name": "main", "commit": {"sha": "c" * 40}}
+        self.comparison = {"status": "diverged", "base_commit": {"sha": "c" * 40},
+                           "merge_base_commit": {"sha": "d" * 40}, "behind_by": 1, "ahead_by": 2}
         self.artifacts = [
             {
                 "id": 100 + i, "name": f"noraneko-{platform}-installer-pr-42-2-unsigned",
@@ -58,6 +61,10 @@ class Candidates(unittest.TestCase):
         self.addCleanup(mock.stop)
 
     def get(self, endpoint):
+        if endpoint == "branches/main":
+            return self.main
+        if endpoint == f"compare/{'c' * 40}...{HEAD}?per_page=1":
+            return self.comparison
         if endpoint.startswith("contents/"):
             raw = (json.dumps(self.lock).encode() if endpoint == f"contents/floorp-runtime.lock.json?ref={HEAD}"
                    else self.sources[endpoint])
@@ -89,6 +96,37 @@ class Candidates(unittest.TestCase):
         self.reject(associated["base"], {"ref": "release", "repo": {"id": 3}, "sha": MERGE})
         self.reject(self.pr["base"], {"sha": MERGE})
         self.reject(self.parents[0], {"sha": MERGE})
+
+    def behind_main(self):
+        # GitHub can keep the common ancestor in both PR records even when
+        # the new candidate's merge commit is based on today's main.
+        self.pr["base"]["sha"] = "d" * 40
+        self.pr["merge_commit_sha"] = MERGE
+        self.pr["head"]["repo"] = self.pr["base"]["repo"]
+        self.run["head_repository"] = self.pr["head"]["repo"]
+        self.run["pull_requests"] = [copy.deepcopy(self.pr)]
+        self.run["referenced_workflows"][0]["ref"] = "refs/pull/9/merge"
+        for artifact in self.artifacts:
+            artifact["workflow_run"]["head_repository_id"] = 1
+
+    def test_behind_main_requires_the_current_merge_and_verified_common_ancestor(self):
+        self.behind_main()
+        self.assertEqual(build.resolve(9, 42)["linux-x64"]["head"], HEAD)
+        self.reject(self.run["referenced_workflows"][0], {"ref": "refs/pull/8/merge", "sha": HEAD})
+        self.reject(self.pr, {"merge_commit_sha": "f" * 40})
+        self.reject(self.parents[0], {"sha": self.pr["base"]["sha"]})
+        self.reject(self.parents[1], {"sha": "e" * 40})
+        self.reject(self.comparison, {"status": "ahead", "behind_by": 0, "ahead_by": 0,
+                                      "base_commit": {"sha": "f" * 40},
+                                      "merge_base_commit": {"sha": "c" * 40}})
+        self.reject(self.run["pull_requests"][0]["base"], {"sha": "c" * 40})
+        self.reject(self.main, {"name": "other", "commit": None})
+        self.reject(self.main["commit"], {"sha": "!"})
+
+    def test_old_merge_is_not_current_just_because_both_pr_records_still_match(self):
+        self.main["commit"]["sha"] = "e" * 40
+        with self.assertRaises(ValueError):
+            build.resolve(9, 42)
 
     def test_fork_without_links_requires_github_merge_of_current_base_and_head(self):
         self.assertEqual(build.associated_pr(self.run), 9)

@@ -83,31 +83,30 @@ def brief(changes, items):
 
 def require_current_main(expected):
     # The PR and the workflow run can both report an older base after main advances.
-    branch = github_api("branches/main")
-    require(isinstance(branch, dict) and branch.get("name") == "main"
-            and isinstance(branch.get("commit"), dict)
-            and branch["commit"].get("sha") == expected,
+    require(pr_build.current_main() == expected,
             "Cannot confirm the current main branch for this PR candidate")
 
 
 def prepare(run, attempt, sha, source_run, bundle):
     require(bool(source_run) != bool(bundle), "Select exactly one source")
+    merge = ""
     if source_run:
         require(positive(source_run), "Invalid PR build run")
         source = github_api(f"actions/runs/{source_run}")
         number = pr_build.associated_pr(source)
-        pr = github_api(f"pulls/{number}")
+        require_current_main(sha)
+        candidates, pr, merge = pr_build.resolve_for_base(number, source_run, sha)
         head = pr["head"]["sha"]
         require(re.fullmatch("[0-9a-f]{40}", head) and head == source["head_sha"]
-                and pr["state"] == "open" and pr["base"]["sha"] == sha, "PR moved")
-        require_current_main(sha)
+                and pr["state"] == "open", "PR moved")
         items = inventory(head)
         changes = pr_changes(number, pr)
         needed, reason = scope.assess(changes, items, cases.local())
-        candidates = pr_build.resolve(number, source_run)
         require(all(c["head"] == head for c in candidates.values()), "Head changed while planning")
+        # A prose-only exemption will not go through the later evidence recheck.
+        require_current_main(sha)
         if not needed:
-            return dict(mode="exempt", reason=reason, head=head, pr=number, base=sha)
+            return dict(mode="exempt", reason=reason, head=head, pr=number, base=sha, merge_binding=merge)
         review = devin.verify_review(number, head)
         base, mode = sha, "pr"
     else:
@@ -129,6 +128,7 @@ def prepare(run, attempt, sha, source_run, bundle):
         specs = {item["spec"] for item in items}
         context["specs"] = {path: Path(path).read_text(encoding="utf-8")[:6000] for path in specs}
     return dict(mode=mode, run=run, attempt=attempt, base=base, head=head, pr=number,
+                merge_binding=merge,
                 pr_author=pr["user"]["id"] if mode == "pr" else None,
                 source_run=source_run, bundle=bundle, review_id=review, candidates=candidates,
                 context=context)
@@ -219,14 +219,13 @@ If no impacted case supports an interaction, leave it empty.
 
 def recheck(plan):
     if plan["mode"] == "pr":
-        current = pr_build.resolve(plan["pr"], plan["source_run"])
+        current, pr, merge = pr_build.resolve_for_base(plan["pr"], plan["source_run"], plan["base"])
         require(current == plan["candidates"] and
                 devin.verify_review(plan["pr"], plan["head"]) == plan["audit"]["review_id"],
                 "The PR candidate or review changed")
-        pr = github_api(f"pulls/{plan['pr']}")
         require(pr["state"] == "open" and pr["head"]["sha"] == plan["head"]
                 and pr["user"]["id"] == plan["pr_author"]
-                and pr["base"]["sha"] == plan["base"], "PR head or base changed")
+                and merge == plan["merge_binding"], "PR head or base changed")
         require_current_main(plan["base"])
     else:
         stable.verify_artifacts(plan["bundle"], plan["head"], plan["run"], plan["attempt"], plan["candidates"])
@@ -352,7 +351,7 @@ def main():
             (ARTIFACT / "exempt.json").write_bytes(canonical(data))
         else:
             (WORK / "input.json").write_bytes(canonical(data))
-        emit(mode=data["mode"], pr=data["pr"] or "")
+        emit(mode=data["mode"], pr=data["pr"] or "", merge_binding=data.get("merge_binding", ""))
     elif command == "plan":
         plan = instructions(read_json(WORK / "input.json", 2 * 1024**2))
         (ARTIFACT / "plan.json").write_bytes(canonical(plan))

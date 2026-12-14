@@ -112,7 +112,41 @@ def associated_pr(run: dict) -> int:
         raise ValueError("Missing or malformed PR association") from error
 
 
-def _check_run(pr_number, run_id, pr, run):
+def current_main():
+    branch = github_api("branches/main")
+    if (not isinstance(branch, dict) or branch.get("name") != "main"
+            or not isinstance(branch.get("commit"), dict)
+            or not isinstance(branch["commit"].get("sha"), str)
+            or not re.fullmatch("[0-9a-f]{40}", branch["commit"]["sha"])):
+        raise ValueError("Cannot confirm the current main branch")
+    return branch["commit"]["sha"]
+
+
+def _merge_binding(pr, run, main, package):
+    # A linked PR and its run can both report the common ancestor as their
+    # base even when the package workflow used a new merge against live main.
+    head, revision = pr["head"]["sha"], package["sha"]
+    if run["pull_requests"] and revision != head:
+        commit = github_api(f"git/commits/{revision}")
+        if (commit["sha"] != revision or
+                [p["sha"] for p in commit["parents"]] != [main, head]):
+            raise ValueError("Package workflow revision is unrelated to the current PR base and head")
+    reported = pr["base"]["sha"]
+    if reported == main:
+        return ""
+    if (not run["pull_requests"] or pr["base"]["repo"]["id"] != pr["head"]["repo"]["id"]
+            or package.get("ref") != f"refs/pull/{pr['number']}/merge"
+            or revision == head or pr.get("merge_commit_sha") != revision):
+        raise ValueError("Missing current PR merge identity")
+    comparison = github_api(f"compare/{main}...{head}?per_page=1")
+    if (comparison["status"] != "diverged" or not _positive(comparison["behind_by"])
+            or not _positive(comparison["ahead_by"]) or comparison["base_commit"]["sha"] != main
+            or comparison["merge_base_commit"]["sha"] != reported):
+        raise ValueError("Unverified PR common ancestor")
+    return f"{main}:{reported}:{revision}"
+
+
+def _check_run(pr_number, run_id, pr, run, main):
     if (run["id"] != run_id or not _positive(run["run_attempt"])
             or run["status"] != "completed" or run["conclusion"] != "success"
             or _association(run, pr) != pr_number):
@@ -122,23 +156,21 @@ def _check_run(pr_number, run_id, pr, run):
     # GitHub also lists the reusable product runner when trial jobs exist.
     # Local uses: resolves all of these at the caller's merge revision.
     workflows = run["referenced_workflows"]
-    revision = _packaging(run)["sha"]
+    package = _packaging(run)
+    revision = package["sha"]
+    binding = _merge_binding(pr, run, main, package)
     trusted_paths = [WORKFLOW, PACKAGE]
     if len(workflows) != 1:
         trial = [entry for entry in workflows if entry["path"].startswith(f"{REPOSITORY}/{PRODUCT}@")]
         if len(workflows) != 2 or len(trial) != 1 or trial[0]["sha"] != revision:
             raise ValueError("Unexpected PR candidate workflow revision")
         trusted_paths.append(PRODUCT)
-    if run["pull_requests"] and revision != head["sha"]:
-        commit = github_api(f"git/commits/{revision}")
-        if (commit["sha"] != revision or
-                [p["sha"] for p in commit["parents"]] != [pr["base"]["sha"], head["sha"]]):
-            raise ValueError("Package workflow revision is unrelated to the current PR base and head")
     for path in trusted_paths:
         trusted = (ROOT / path).read_bytes()
         for ref in {revision, head["sha"]}:
             if _source(path, ref) != trusted:
                 raise ValueError("Candidate workflow differs from protected main")
+    return binding
 
 
 def _candidates(pr, run, page, lock, floorp_version):
@@ -182,17 +214,25 @@ def _candidates(pr, run, page, lock, floorp_version):
     return candidates
 
 
-def resolve(pr_number: int, run_id: int) -> dict:
-    """Resolve again just before the gate. Any change requires new evidence."""
-    if not _positive(pr_number) or not _positive(run_id):
-        raise ValueError("Expected positive PR and run IDs")
+def resolve_for_base(pr_number: int, run_id: int, main: str) -> tuple[dict, dict, str]:
+    """Use the same verified PR snapshot for the scope, author and build checks."""
+    if (not _positive(pr_number) or not _positive(run_id) or not isinstance(main, str)
+            or not re.fullmatch("[0-9a-f]{40}", main)):
+        raise ValueError("Expected positive PR and run IDs and a main SHA")
     try:
         run = github_api(f"actions/runs/{run_id}")
         pr = github_api(f"pulls/{pr_number}")
-        _check_run(pr_number, run_id, pr, run)
+        binding = _check_run(pr_number, run_id, pr, run, main)
         lock = json.loads(_source("floorp-runtime.lock.json", run["head_sha"]))
         page = github_api(f"actions/runs/{run_id}/artifacts?per_page=100")
         version = json.loads(_source("package.json", run["head_sha"]))["version"]
-        return _candidates(pr, run, page, lock, version)
+        return _candidates(pr, run, page, lock, version), pr, binding
     except (KeyError, IndexError, TypeError, AttributeError) as error:
         raise ValueError("Missing or malformed PR candidate metadata") from error
+
+
+def resolve(pr_number: int, run_id: int) -> dict:
+    """Resolve against the current branch even outside the workflow controller."""
+    if not _positive(pr_number) or not _positive(run_id):
+        raise ValueError("Expected positive PR and run IDs")
+    return resolve_for_base(pr_number, run_id, current_main())[0]

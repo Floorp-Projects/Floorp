@@ -61,15 +61,12 @@ class Controller(unittest.TestCase):
         self.pr.setUp()
         self.pr.pr["changed_files"] = 1
         self.pr.pr["base"]["sha"] = MAIN
-        self.main = {"name": "main", "commit": {"sha": MAIN}}
         self.enterContext(patch("stable.subprocess", SimpleNamespace(check_output=None)))
         self.release = test_stable.Stable()
         self.addCleanup(self.release.doCleanups)
         self.release.setUp()
 
     def get(self, endpoint):
-        if endpoint == "branches/main":
-            return self.main
         if endpoint == f"git/trees/{HEAD}?recursive=1":
             nodes = [dict(path=p, mode="100644", type="blob") for p in PATHS]
             nodes.extend(dict(path=p, mode="100644", type="blob", size=len(raw.encode()), sha=digest(p))
@@ -147,7 +144,7 @@ class Controller(unittest.TestCase):
         for branch in ({"name": "main", "commit": {"sha": "d" * 40}},
                        {"name": "other", "commit": {"sha": MAIN}},
                        {"name": "main", "commit": None}, {}, None):
-            self.main = branch
+            self.pr.main = branch
             for changes in (self.changes, [PROSE]):
                 with self.subTest(branch=branch, changes=changes), patch.object(self, "changes", changes):
                     with self.assertRaisesRegex(ValueError, "main branch"):
@@ -158,10 +155,34 @@ class Controller(unittest.TestCase):
     def test_recheck_rejects_main_advancing_without_a_pr_update(self):
         plan = self.pr_plan()
         ci.recheck(plan)
-        self.main["commit"]["sha"] = "d" * 40
+        self.pr.main["commit"]["sha"] = "d" * 40
         self.assertEqual(self.pr.pr["base"]["sha"], plan["base"])
         with self.assertRaisesRegex(ValueError, "main branch"):
             ci.recheck(plan)
+
+    def test_main_advancing_during_scope_assessment_blocks_even_an_exemption(self):
+        for changes in (self.changes, [PROSE]):
+            with self.subTest(changes=changes), patch.object(self, "changes", changes), patch(
+                    "pr_build.current_main", side_effect=[MAIN, "d" * 40]), self.assertRaisesRegex(ValueError, "main branch"):
+                self.pr_input()
+        self.ask.assert_not_called()
+
+    def test_verified_main_merge_is_bound_through_exemption_plan_and_recheck(self):
+        self.pr.behind_main()
+        binding = f"{MAIN}:{'d' * 40}:{test_pr_build.MERGE}"
+        with patch.object(self, "changes", [PROSE]):
+            exempt = self.pr_input()
+            self.assertEqual((exempt["mode"], exempt["base"], exempt["merge_binding"]),
+                             ("exempt", MAIN, binding))
+        plan = self.pr_plan()
+        self.assertEqual((plan["base"], plan["merge_binding"]), (MAIN, binding))
+        ci.recheck(plan)
+        with patch.dict(plan, merge_binding=""), self.assertRaises(ValueError):
+            ci.recheck(plan)
+        with patch.dict(self.pr.pr, merge_commit_sha="f" * 40), self.assertRaises(ValueError):
+            ci.recheck(plan)
+        with patch.dict(self.pr.parents[0], sha="d" * 40), self.assertRaises(ValueError):
+            self.pr_input()
 
     def test_executor_cannot_drop_repeat_or_invent_work(self):
         data = self.pr_input()

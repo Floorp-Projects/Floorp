@@ -79,6 +79,7 @@ jobs:
                 (needs.qa.outputs.verdict == 'pass' &&
                  (vars.AGENTIC_QA_PR == 'shadow' || needs.independent-review.result == 'success'))) }}
           PR_NUMBER: ${{ needs.qa.outputs.pr }}
+          MERGE_BINDING: ${{ needs.qa.outputs.merge_binding }}
           ROLLOUT: ${{ vars.AGENTIC_QA_PR }}
           VERDICT: ${{ needs.qa.outputs.verdict }}
         with:
@@ -100,9 +101,12 @@ jobs:
               core.setFailed("PR updated or closed");
               return;
             }
-            // A base update invalidates a prior success even on the same head.
-            const ok = pr.base.sha === context.sha &&
-              process.env.VERIFIED === "true" && source.conclusion === "success";
+            // A reported common ancestor needs the exact merge proven by intake.
+            const verified = process.env.VERIFIED === "true" && source.conclusion === "success";
+            const ok = pr.base.sha === context.sha
+              ? verified && !process.env.MERGE_BINDING
+              : verified && /^[0-9a-f]{40}$/.test(pr.merge_commit_sha) &&
+                process.env.MERGE_BINDING === [context.sha, pr.base.sha, pr.merge_commit_sha].join(":");
             await github.rest.repos.createCommitStatus({
               ...context.repo, sha: source.head_sha, context: process.env.ROLLOUT === "shadow" ?
                 "Floorp / Agentic QA (shadow)" : "Floorp / Agentic QA",

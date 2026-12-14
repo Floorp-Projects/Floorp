@@ -120,6 +120,44 @@ class Workflows(unittest.TestCase):
         download = trigger["jobs"]["independent-review"]["steps"][-2]
         self.assertEqual(download["with"]["artifact-ids"], "${{ needs.qa.outputs.verdict_id }}")
 
+    def test_status_uses_only_the_merge_binding_from_protected_intake(self):
+        qa = workflow("agentic_qa")
+        self.assertEqual(qa["jobs"]["plan"]["outputs"]["merge_binding"], "${{ steps.intake.outputs.merge_binding }}")
+        self.assertEqual(qa["on"]["workflow_call"]["outputs"]["merge_binding"]["value"],
+                         "${{ jobs.plan.outputs.merge_binding }}")
+        step = workflow("agentic_qa_pr")["jobs"]["status"]["steps"][0]
+        self.assertEqual(step["env"]["MERGE_BINDING"], "${{ needs.qa.outputs.merge_binding }}")
+        harness = """
+        const assert = require("node:assert/strict");
+        const main = "a".repeat(40), head = "b".repeat(40), old = "c".repeat(40), merge = "d".repeat(40);
+        const proof = [main, old, merge].join(":");
+        async function check(expected, base, binding, revision = merge, verified = "true", result = "success") {
+          const source = {event:"pull_request", pull_requests:[{number:9}], head_sha:head,
+                          head_repository:{id:1}, path:".github/workflows/pr_qa_candidate.yml", conclusion:result};
+          const context = {sha:main, repo:{}, payload:{workflow_run:source}};
+          const env = {VERIFIED:verified, MERGE_BINDING:binding, ROLLOUT:"shadow"};
+          const data = {state:"open", head:{sha:head, repo:{id:1}}, base:{ref:"main", sha:base},
+                        merge_commit_sha:revision};
+          const writes = [], errors = [];
+          const rest = {pulls:{get:async () => ({data})}, repos:{createCommitStatus:async x => writes.push(x)}};
+          await report(context, {rest}, {setFailed:e => errors.push(e)}, {env});
+          assert.deepEqual(writes.map(w => [w.sha, w.state]), [[head, expected]]);
+          assert.equal(errors.length, expected === "success" ? 0 : 1);
+        }
+        (async () => {
+          await check("success", main, "");
+          await check("success", old, proof);
+          await check("failure", old, "");
+          await check("failure", main, proof);
+          await check("failure", old, proof, "e".repeat(40));
+          await check("failure", old, proof, null);
+          await check("failure", old, proof, merge, "false");
+          await check("failure", old, proof, merge, "true", "failure");
+        })().catch(error => { console.error(error); process.exitCode = 1; });
+        """
+        script = "async function report(context, github, core, process) {\n" + step["with"]["script"] + "}"
+        subprocess.run(["node", "-e", script + harness], check=True, timeout=15)
+
     @patch.dict(os.environ, QA_MAINTAINERS="42,567,10,56")
     @patch("controller.recheck_evidence")
     def test_enforcement_requires_an_independent_exact_evidence_review(self, recheck):
