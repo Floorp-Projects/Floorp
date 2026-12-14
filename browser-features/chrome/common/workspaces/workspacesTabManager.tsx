@@ -950,6 +950,39 @@ export class WorkspacesTabManager {
     }
   }
 
+  // Native selection normally clears hiddenBy *after* TabShow returns.
+  // Reveal an admitted ordinary tab first so a listener's new claim can
+  // survive, then revalidate before moving selection. Split panes have a
+  // separate reveal contract, and older Runtimes lack the single-tab path.
+  private revealBeforeSelection(tab: XULElement, member: TWorkspaceID | null) {
+    const browser = globalThis.gBrowser;
+    if (
+      !tab.hidden || !browser.floorpSingleTabVisibility ||
+      ("group" in tab && tab.group) || ("splitview" in tab && tab.splitview)
+    ) return true;
+    const previous = browser.selectedTab;
+    try {
+      if (this.session && member) {
+        const index = browser.tabs.indexOf(tab);
+        const view = this.session.observe();
+        const row = view.tabs[index];
+        if (
+          !row?.mutable || !row.hidden || browser.tabs[index] !== tab ||
+          row.membership?.replace(/[{}]/g, "") !== member
+        ) return false;
+        this.session.apply(view.cursor, [], [row.ref]);
+      } else {
+        // An unassigned tab cannot participate in a workspace visibility
+        // batch. Only the Runtime's guarded, non-recursive reveal is needed.
+        browser.showTab(tab, { floorpSingleTab: true });
+      }
+      return !tab.hidden && this.resolveSwitchTab(tab, member) === tab &&
+        browser.selectedTab === previous;
+    } catch {
+      return false;
+    }
+  }
+
   // A hidden tab chosen by the user is an exact target. Never replace it
   // with a remembered member or a new tab, even if ownership has changed.
   public get selectHiddenTab() {
@@ -1028,7 +1061,8 @@ export class WorkspacesTabManager {
         // synchronously invalidated this document, tab or visibility lease.
         if (
           !this.session || !current() || !exactTab.hidden ||
-          this.resolveSwitchTab(exactTab, workspaceId) !== exactTab
+          this.resolveSwitchTab(exactTab, workspaceId) !== exactTab ||
+          !this.revealBeforeSelection(exactTab, workspaceId) || !current()
         ) return;
         globalThis.gBrowser.selectedTab = exactTab;
         if (
@@ -1058,21 +1092,25 @@ export class WorkspacesTabManager {
         const candidate = remembered ?? members[0];
         if (candidate) {
           const next = this.resolveSwitchTab(candidate, workspaceId, "switch");
-          if (!next) return;
+          if (
+            !next || !this.revealBeforeSelection(next, workspaceId) ||
+            !current()
+          ) return;
           globalThis.gBrowser.selectedTab = next;
           if (
-            this.session && (
-              !current() || globalThis.gBrowser.selectedTab !== next ||
-              this.getWorkspaceIdFromAttribute(next) !== workspaceId ||
-              !this.visibilityUnclaimed(next)
-            )
+            !current() || globalThis.gBrowser.selectedTab !== next ||
+            this.getWorkspaceIdFromAttribute(next) !== workspaceId ||
+            !this.visibilityUnclaimed(next)
           ) return;
         } else {
           // Priority 4: Claim an unattributed tab or create a new one.
           const nonWorkspaceTab = this.isThereNoWorkspaceTabs();
           if (nonWorkspaceTab !== true) {
             const tab = nonWorkspaceTab as XULElement;
-            if (this.resolveSwitchTab(tab, null) !== tab) return;
+            if (
+              this.resolveSwitchTab(tab, null) !== tab ||
+              !this.revealBeforeSelection(tab, null) || !current()
+            ) return;
             globalThis.gBrowser.selectedTab = tab;
             // Native selection dispatches synchronous listeners. The tab
             // may now be assigned, protected or no longer the user's choice.

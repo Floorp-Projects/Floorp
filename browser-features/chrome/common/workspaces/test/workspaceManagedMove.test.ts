@@ -33,6 +33,9 @@ async function exercise(
     | "claim-member"
     | "claim-redirect"
     | "claim-owner"
+    | "show-owner"
+    | "show-unassigned"
+    | "redirect-member"
     | "braced"
     | "stale-last-show"
     | "delete-alternate"
@@ -83,6 +86,40 @@ async function exercise(
         "the selection has exactly one possible fallback in A",
       );
       const ss = globalThis.SessionStore;
+      if (
+        scenario === "show-owner" || scenario === "show-unassigned" ||
+        scenario === "redirect-member"
+      ) {
+        const unassigned = scenario === "show-unassigned";
+        const redirect = scenario === "redirect-member";
+        if (unassigned) destination.removeAttribute(membership);
+        let events = 0, notices = 0;
+        win.addEventListener(
+          "floorp-workspace-container-ready",
+          () => notices++,
+        );
+        destination.addEventListener(redirect ? "TabSelect" : "TabShow", () => {
+          events++;
+          if (redirect) gb.selectedTab = fallback;
+          else ss.setCustomTabValue(destination, "hiddenBy", otherOwner);
+        }, { once: true });
+        api.changeWorkspace(b);
+        assertEquals(events, 1, "the competing handler ran");
+        assertEquals(
+          ss.getCustomTabValue(destination, "hiddenBy"),
+          redirect ? "" : otherOwner,
+          "revealing the tab must not erase a new visibility claim",
+        );
+        assert(
+          gb.selectedTab === (redirect ? fallback : moving) &&
+            api.getSelectedWorkspaceID() === a &&
+            !moving.hidden && !fallback.hidden && notices === 0 &&
+            gb.tabs.length === tabs.length &&
+            destination.getAttribute(membership) === (unassigned ? null : b),
+          "interrupted selection cannot commit the switch or reassign a tab",
+        );
+        return;
+      }
       if (scenario.startsWith("claim")) {
         // B has no members. During native selection another handler may
         // acquire the only unattributed tab or choose a different one.
@@ -473,6 +510,15 @@ async function exercise(
 
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceManagedMove.test.ts", [
+    ...[true, false].flatMap((managed) =>
+      (["show-owner", "show-unassigned", "redirect-member"] as const).map((
+        scenario,
+      ) => ({
+        name: (managed ? "managed" : "legacy") + " interrupted switch " +
+          scenario,
+        fn: () => exercise(scenario, managed),
+      }))
+    ),
     ...[true, false].flatMap((managed) =>
       (["claim", "claim-member", "claim-redirect", "claim-owner"] as const).map(
         (scenario) => ({
