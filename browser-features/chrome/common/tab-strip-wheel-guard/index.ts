@@ -42,6 +42,7 @@ export function installWheelGuard(
 
   let state = emptyWheelGuardState();
   let destroyed = false;
+  const { target, globalObject } = environment;
   const readout: WheelGuardReadout = {
     mode,
     unsupportedBits: prefValue & ~WHEEL_GUARD_SUPPORTED_MASK,
@@ -61,7 +62,7 @@ export function installWheelGuard(
   };
 
   const onWheel = (event: Event): void => {
-    if (!(event instanceof WheelEvent)) {
+    if (destroyed || !(event instanceof WheelEvent)) {
       return;
     }
     const classification = classifyWheelEvent(
@@ -77,6 +78,8 @@ export function installWheelGuard(
       },
       state,
     );
+    // A native read can retire the window during the current event.
+    if (destroyed) return;
     state = classification.state;
     readout.lastDecision = classification.decision;
 
@@ -98,31 +101,29 @@ export function installWheelGuard(
     event.preventDefault();
   };
 
-  environment.target.addEventListener(
-    "wheel",
-    onWheel,
-    WHEEL_LISTENER_OPTIONS,
-  );
-  environment.globalObject.__floorpWheelGuard = readout;
+  function destroy() {
+    if (destroyed) return;
+    // Revoke first. A failed native removal must still be reported to
+    // the owner, but a retained listener can no longer consume input.
+    destroyed = true;
+    state = emptyWheelGuardState();
+    try {
+      target.removeEventListener("wheel", onWheel, WHEEL_LISTENER_OPTIONS);
+    } finally {
+      if (globalObject.__floorpWheelGuard === readout) {
+        delete globalObject.__floorpWheelGuard;
+      }
+    }
+  }
 
-  return {
-    readout,
-    destroy: () => {
-      if (destroyed) {
-        return;
-      }
-      destroyed = true;
-      environment.target.removeEventListener(
-        "wheel",
-        onWheel,
-        WHEEL_LISTENER_OPTIONS,
-      );
-      if (environment.globalObject.__floorpWheelGuard === readout) {
-        delete environment.globalObject.__floorpWheelGuard;
-      }
-      state = emptyWheelGuardState();
-    },
-  };
+  try {
+    target.addEventListener("wheel", onWheel, WHEEL_LISTENER_OPTIONS);
+    globalObject.__floorpWheelGuard = readout;
+    return { readout, destroy };
+  } catch (error) {
+    destroy();
+    throw error;
+  }
 }
 
 @noraComponent(import.meta.hot)
@@ -174,8 +175,11 @@ export default class TabStripWheelGuard extends NoraComponentBase {
       installed = installWheelGuard(prefValue, environment);
     }
     onCleanup(() => {
-      unsubscribe?.();
-      installed?.destroy();
+      try {
+        unsubscribe?.();
+      } finally {
+        installed?.destroy();
+      }
     });
   }
 }
