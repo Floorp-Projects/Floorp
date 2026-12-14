@@ -102,6 +102,30 @@ Deno.test("UV-25 manual wheel mode requires both manual input and the isolated p
   ) assertThrows(() => findbarPlan(args), Error, "--manual-wheel");
 });
 
+Deno.test("UV-25 refuses misspelled flags instead of silently skipping requested input", () => {
+  for (
+    const args of [
+      ["--isolate-back", "--manual-inpt"],
+      ["--isolate-back", "--manual-input", "--manual-whel"],
+      ["--manual-input=true", "--isolate-back"],
+      ["--isolate-back=false"],
+      ["--pre-launch"],
+      ["--cycles=2", "manual"],
+    ]
+  ) assertThrows(() => findbarPlan(args));
+});
+
+Deno.test("UV-25 accepts each Findbar switch once in any order", () => {
+  const manual = ["--isolate-back", "--manual-input"];
+  const all = ["--manual-wheel", "--prelaunch", "--cycles=32", ...manual];
+  assertEquals(findbarPlan(manual), findbarPlan([]));
+  assertEquals(findbarPlan(all), findbarPlan(["--cycles=32"]));
+  assertEquals(findbarPlan(all.toReversed()), findbarPlan(all));
+  for (const flag of [...manual, "--prelaunch", "--manual-wheel"]) {
+    assertThrows(() => findbarPlan([...all, flag]));
+  }
+});
+
 Deno.test("UV-25 records synthetic distributions independently of the physical-input trial", () => {
   const plan = findbarPlan(["--cycles=10"]);
   const children = [

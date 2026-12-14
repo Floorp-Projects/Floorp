@@ -45,6 +45,19 @@ export function findbarPlan(args: readonly string[]) {
       Number.isInteger(count) && count >= 2 && count <= 32,
     "Expected at most one --cycles=N, with an integer from 2 through 32",
   );
+  // A typo in a manual flag must not silently select a synthetic run.
+  const allowed = [
+    "--isolate-back",
+    "--prelaunch",
+    "--manual-input",
+    "--manual-wheel",
+    ...options,
+  ];
+  assert(
+    new Set(args).size === args.length &&
+      args.every((arg) => allowed.includes(arg)),
+    "Unknown or duplicate Findbar trial argument",
+  );
   return {
     cycles: Array.from({ length: count }, (_, i) => ({
       suffix: i === 0 ? "" : i === 1 ? " repeat" : " " + (i + 1),
