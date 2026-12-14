@@ -176,6 +176,129 @@ for (const phase of ["activate", "attachWindow"] as const) {
   }
 }
 
+for (const phase of ["activate", "attachWindow"] as const) {
+  Deno.test(
+    "a failed " + phase + " callback reports revoked authority after stop",
+    async () => {
+      let calls = 0;
+      const host = new M0ModuleHost("epoch", 1, "digest", "", () => {
+        calls++;
+        return "{}";
+      });
+      let saved!: (json: string) => string;
+      const fail = (_: string, send: typeof saved) => {
+        saved = send;
+        throw new Error("rejected after registration");
+      };
+      const lifecycle = {
+        activate: phase === "activate" ? fail : () => {},
+        attachWindow: phase === "attachWindow" ? fail : () => {},
+        health: () => "v1",
+        deactivate() {},
+      };
+      if (phase === "activate") {
+        await assertRejects(() => host.start([], lifecycle));
+      } else {
+        await host.start([], lifecycle);
+        await assertRejects(() => host.attachWindow("one"));
+        assertThrows(() => saved("{}"), Error, "lifecycle step failed");
+      }
+      await host.stop("shutdown");
+      assertThrows(() => saved("{}"), Error, "resource scope revoked");
+      assertEquals(calls, 0);
+      assertEquals(activeM0DeadlineTimersForTests(), 0);
+    },
+  );
+
+  Deno.test(
+    phase + " cannot dispatch a request revoked by the final budget check",
+    async () => {
+      let calls = 0, interrupted = false;
+      let onClock: (() => void) | undefined;
+      const fixture = await loadModule({ setTimeout, clearTimeout }, () => {
+        const run = onClock;
+        onClock = undefined;
+        run?.();
+        return 100;
+      });
+      const host = new fixture.M0ModuleHost("epoch", 1, "digest", "", () => {
+        calls++;
+        return "{}";
+      });
+      const step = (_: string, send: (json: string) => string) => {
+        onClock = () => {
+          interrupted = true;
+          if (phase === "attachWindow") host.scope.child("one").revoke();
+          else host.scope.revoke();
+        };
+        send("{}");
+      };
+      const lifecycle = {
+        activate: phase === "activate" ? step : () => {},
+        attachWindow: phase === "attachWindow" ? step : () => {},
+        health: () => "v1",
+        deactivate() {},
+      };
+      try {
+        if (phase === "activate") {
+          await assertRejects(
+            () => host.start([], lifecycle),
+            Error,
+            "resource scope revoked",
+          );
+        } else {
+          await host.start([], lifecycle);
+          assertEquals(await host.attachWindow("one"), false);
+        }
+        assert(interrupted);
+        assertEquals(calls, 0);
+      } finally {
+        await host.stop("test");
+      }
+      assertEquals(fixture.activeM0DeadlineTimersForTests(), 0);
+    },
+  );
+}
+
+for (const phase of ["activate", "attachWindow"] as const) {
+  Deno.test(
+    phase + " cannot forward through a revoked trial clock",
+    async () => {
+      let calls = 0;
+      let revoke: (() => void) | undefined;
+      const runtime = new M0ModuleHost("epoch", 1, "digest", "", () => {
+        calls++;
+        return "{}";
+      }, () => {
+        const run = revoke;
+        revoke = undefined;
+        run?.();
+        return 1;
+      });
+      let saved!: (json: string) => string;
+      const save = (_: string, send: typeof saved) => {
+        saved = send;
+      };
+      try {
+        await runtime.start(["one"], {
+          activate: phase === "activate" ? save : () => {},
+          attachWindow: phase === "attachWindow" ? save : () => {},
+          health: () => "ok",
+          deactivate() {},
+        });
+        revoke = () =>
+          phase === "activate"
+            ? runtime.scope.revoke()
+            : runtime.scope.child("one").revoke();
+        assertThrows(() => saved("{}"), Error, "resource scope revoked");
+        assertEquals(calls, 0);
+      } finally {
+        await runtime.stop("test");
+      }
+    },
+  );
+}
+
 function opaqueFailure() {
   let reads = 0;
   const failure = {

@@ -817,6 +817,7 @@ export class M0ModuleHost {
   #digest: string | null;
   #source: string | null;
   #request: Broker | null;
+  readonly #limits?: TrialGenerationLimits;
 
   constructor(
     readonly epoch: string,
@@ -828,14 +829,34 @@ export class M0ModuleHost {
   ) {
     this.#digest = digest;
     this.#source = source;
-    const limits = trialClock && new TrialGenerationLimits(trialClock);
-    this.scope = new ResourceScope(null, limits);
-    this.#request = limits
-      ? (...args) => {
-        limits.admitRequest();
-        return request(...args);
-      }
-      : request;
+    this.#limits = trialClock && new TrialGenerationLimits(trialClock);
+    this.scope = new ResourceScope(null, this.#limits);
+    this.#request = request;
+  }
+
+  #currentBroker(scope: ResourceScope): Broker {
+    if (
+      scope.revoked || this.scope.revoked || this.#stopPromise || !this.#request
+    ) {
+      throw new Error("resource scope revoked");
+    }
+    return this.#request;
+  }
+
+  #submit(
+    scope: ResourceScope,
+    windowId: string | null,
+    check: () => void,
+    json: string,
+  ) {
+    // A failed step can also have been revoked. Check that first and
+    // recheck after the deadline and rate clocks, immediately before dispatch.
+    // A retained callback must not capture the broker past shutdown.
+    this.#currentBroker(scope);
+    check();
+    this.#limits?.admitRequest();
+    const broker = this.#currentBroker(scope);
+    return broker(this.epoch, this.generation, json, windowId);
   }
 
   get health(): string {
@@ -891,8 +912,7 @@ export class M0ModuleHost {
   ): Promise<void> {
     const digest = this.#digest;
     const source = this.#source;
-    const broker = this.#request;
-    if (digest === null || source === null || broker === null) {
+    if (digest === null || source === null || this.#request === null) {
       throw new Error("module host already stopped");
     }
     try {
@@ -902,22 +922,13 @@ export class M0ModuleHost {
         throw new Error("invalid fixture lifecycle ABI");
       }
       this.#lifecycle = exports;
-      const request = (json: string): string => {
-        if (this.scope.revoked || this.#stopPromise) {
-          throw new Error("resource scope revoked");
-        }
-        return broker(this.epoch, this.generation, json, null);
-      };
       await runLifecycleStep((check) =>
         exports.activate(
           JSON.stringify({
             epoch: this.epoch,
             generation: this.generation,
           }),
-          (json) => {
-            check();
-            return request(json);
-          },
+          (json) => this.#submit(this.scope, null, check, json),
         )
       );
       if (exports.health().length === 0) {
@@ -935,8 +946,9 @@ export class M0ModuleHost {
 
   async attachWindow(windowId: string): Promise<boolean> {
     const lifecycle = this.#lifecycle;
-    const broker = this.#request;
-    if (!lifecycle || !broker || this.#stopPromise || this.scope.revoked) {
+    if (
+      !lifecycle || !this.#request || this.#stopPromise || this.scope.revoked
+    ) {
       throw new Error("generation is not active");
     }
     const child = this.scope.child(windowId);
@@ -948,14 +960,8 @@ export class M0ModuleHost {
             generation: this.generation,
             windowId,
           }),
-          (json) => {
-            // Reattaching the same window ID must not revive this callback.
-            if (child.revoked || this.scope.revoked || this.#stopPromise) {
-              throw new Error("resource scope revoked");
-            }
-            check();
-            return broker(this.epoch, this.generation, json, windowId);
-          },
+          // Reattaching the same window ID cannot revive this child.
+          (json) => this.#submit(child, windowId, check, json),
         )
       );
       return !child.revoked && !this.scope.revoked && !this.#stopPromise;
