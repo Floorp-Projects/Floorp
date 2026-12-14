@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
+// Stacking our own patches can restore a retired callback on teardown.
+// Different browser windows and independent keys have separate owners.
+const owned = new WeakMap<object, Set<string>>();
+
 // Native methods can be inherited or can already be instance overrides.
 // Keep the complete descriptors so teardown cannot turn an inherited method
 // into a bound copy or clobber a later owner on the same window.
@@ -16,24 +20,39 @@ export class SplitViewOverrides {
     key: string,
     descriptor: PropertyDescriptor & ThisType<T>,
   ): void {
+    if (!this.#live) throw new Error("Split View overrides already released");
+    const slots = owned.get(target) ?? new Set<string>();
+    if (slots.has(key)) throw new Error("Split View override already owned");
     const original = Object.getOwnPropertyDescriptor(target, key);
     const next = {
       configurable: true,
       enumerable: original?.enumerable ?? false,
       ...descriptor,
     };
-    Object.defineProperty(target, key, next);
+    slots.add(key);
+    owned.set(target, slots);
+    try {
+      Object.defineProperty(target, key, next);
+    } catch (error) {
+      slots.delete(key);
+      throw error;
+    }
     this.#undo.push(() => {
-      const current = Object.getOwnPropertyDescriptor(target, key);
-      if (
-        !current || current.value !== next.value || current.set !== next.set ||
-        current.get !== next.get || current.writable !== next.writable ||
-        current.configurable !== next.configurable ||
-        current.enumerable !== next.enumerable
-      ) return false;
-      if (!original) return Reflect.deleteProperty(target, key);
-      Object.defineProperty(target, key, original);
-      return true;
+      try {
+        const current = Object.getOwnPropertyDescriptor(target, key);
+        if (
+          !current || current.value !== next.value ||
+          current.set !== next.set ||
+          current.get !== next.get || current.writable !== next.writable ||
+          current.configurable !== next.configurable ||
+          current.enumerable !== next.enumerable
+        ) return false;
+        if (!original) return Reflect.deleteProperty(target, key);
+        Object.defineProperty(target, key, original);
+        return true;
+      } finally {
+        slots.delete(key);
+      }
     });
   }
 

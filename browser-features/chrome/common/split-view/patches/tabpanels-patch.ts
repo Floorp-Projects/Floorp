@@ -115,6 +115,8 @@ function installTabpanels(
           logger.error(
             `[patch:splitViewPanels.set] original setter threw: ${e}`,
           );
+          state.lastPanelIds = null;
+          return;
         }
 
         if (!overrides.live) return;
@@ -197,43 +199,53 @@ function installTabpanels(
         }
 
         state.inSplitViewPanelsSet = true;
-        state.lastPanelIds = panelKey;
-
-        // Floorp enhancement: update handles and layout
-        if (newPanels.length >= 2) {
-          this.setAttribute("data-floorp-split", "true");
-          // Ensure multibar is set for Lepton theme compatibility
-          const tabsToolbar = document?.getElementById("TabsToolbar");
-          if (tabsToolbar) {
-            if (!tabsToolbar.hasAttribute("multibar")) {
-              tabsToolbar.setAttribute("multibar", "true");
-              state.multibarSetBySplitView = true;
-            }
-            tabsToolbar.setAttribute("splitview-multibar", "true");
-          }
-          const layout = resolveLayoutForPanelIds(newPanels);
-          onPanelsChanged(newPanels, layout);
-        } else {
-          // Split view panels cleared — clean up splitview-multibar
-          const tabsToolbar = document?.getElementById("TabsToolbar");
-          if (tabsToolbar) {
-            const hasSplitTabs = splitTabCount > 0;
-            if (hasSplitTabs) {
+        // Only a completed layout of the same native panes may suppress
+        // subsequent notifications. The layout callback can reenter or throw.
+        state.lastPanelIds = null;
+        try {
+          // Floorp enhancement: update handles and layout
+          if (newPanels.length >= 2) {
+            this.setAttribute("data-floorp-split", "true");
+            // Ensure multibar is set for Lepton theme compatibility
+            const tabsToolbar = document?.getElementById("TabsToolbar");
+            if (tabsToolbar) {
               if (!tabsToolbar.hasAttribute("multibar")) {
                 tabsToolbar.setAttribute("multibar", "true");
                 state.multibarSetBySplitView = true;
               }
               tabsToolbar.setAttribute("splitview-multibar", "true");
-            } else {
-              tabsToolbar.removeAttribute("splitview-multibar");
-              if (state.multibarSetBySplitView) {
-                tabsToolbar.removeAttribute("multibar");
-                state.multibarSetBySplitView = false;
+            }
+            const layout = resolveLayoutForPanelIds(newPanels);
+            onPanelsChanged(newPanels, layout);
+          } else {
+            // Split view panels cleared — clean up splitview-multibar
+            const tabsToolbar = document?.getElementById("TabsToolbar");
+            if (tabsToolbar) {
+              const hasSplitTabs = splitTabCount > 0;
+              if (hasSplitTabs) {
+                if (!tabsToolbar.hasAttribute("multibar")) {
+                  tabsToolbar.setAttribute("multibar", "true");
+                  state.multibarSetBySplitView = true;
+                }
+                tabsToolbar.setAttribute("splitview-multibar", "true");
+              } else {
+                tabsToolbar.removeAttribute("splitview-multibar");
+                if (state.multibarSetBySplitView) {
+                  tabsToolbar.removeAttribute("multibar");
+                  state.multibarSetBySplitView = false;
+                }
               }
             }
           }
+          if (
+            overrides.live && state.lastPanelIds === null &&
+            this.splitViewPanels.join(",") === panelKey
+          ) {
+            state.lastPanelIds = panelKey;
+          }
+        } finally {
+          state.inSplitViewPanelsSet = false;
         }
-        state.inSplitViewPanelsSet = false;
       },
       get() {
         return origPanelsDesc.get!.call(this);

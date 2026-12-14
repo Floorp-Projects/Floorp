@@ -14,11 +14,19 @@ async function fixture(fault?: string) {
   const cancelled: number[] = [];
   class Panels {
     children = [];
+    current: string[] = [];
     get splitViewPanels() {
-      return [];
+      return this.current;
     }
-    set splitViewPanels(_v: string[]) {
+    set splitViewPanels(ids: string[]) {
       effects.push("panels");
+      if (fault === "refuse-native-setter" && effects.length === 1) {
+        throw new Error("native setter");
+      }
+      this.current = ids;
+    }
+    setAttribute(key: string, _v: string) {
+      effects.push(key);
     }
     removeAttribute(key: string) {
       effects.push(key);
@@ -109,7 +117,8 @@ async function fixture(fault?: string) {
     panels,
     Wrapper,
     describe,
-    install: () => patchTabpanels(logger, {}, () => effects.push("paint")),
+    install: (paint: (ids: string[]) => void = () => effects.push("paint")) =>
+      patchTabpanels(logger, {}, paint),
     wrapper: () => patchSplitViewWrapper(logger),
   };
 }
@@ -245,4 +254,67 @@ Deno.test("panel presentation bounds redraws during repeated show and never sets
   const before = [...t.effects];
   t.frames[0]();
   assertEquals(t.effects, before);
+});
+
+for (const patch of ["install", "wrapper"] as const) {
+  Deno.test(
+    "a second owner cannot stack the same Split View override: " + patch,
+    async () => {
+      const t = await fixture();
+      const before = t.describe();
+      const first = t[patch]();
+      const installed = t.describe();
+      assertThrows(t[patch], Error, "already owned");
+      assertEquals(t.describe(), installed);
+      first.unpatch();
+      assertEquals(t.describe(), before);
+      const next = t[patch]();
+      first.unpatch();
+      next.unpatch();
+      assertEquals(t.describe(), before);
+    },
+  );
+}
+
+Deno.test("a rejected Split View layout does not suppress retry or the next split", async () => {
+  const t = await fixture();
+  const seen: string[][] = [];
+  const patch = t.install((ids) => {
+    seen.push([...ids]);
+    if (seen.length === 1) throw new Error("injected layout");
+  });
+  const set = (ids: string[]) => t.panels.splitViewPanels = ids;
+  assertThrows(() => set(["a", "b"]), Error, "injected layout");
+  set(["a", "b"]);
+  set(["a", "b"]);
+  set(["b", "a"]);
+  assertEquals(seen, [["a", "b"], ["a", "b"], ["b", "a"]]);
+  assertEquals(t.effects.filter((s) => s === "panels").length, 4);
+  patch.unpatch();
+});
+
+Deno.test("a refused native setter cannot publish the requested layout", async () => {
+  const t = await fixture("refuse-native-setter");
+  const patch = t.install();
+  t.panels.splitViewPanels = ["a", "b"];
+  assertEquals(t.effects, ["panels"]);
+  assertEquals(t.panels.splitViewPanels, []);
+  t.panels.splitViewPanels = ["a", "b"];
+  assertEquals(t.effects, ["panels", "panels", "data-floorp-split", "paint"]);
+  assertEquals(t.panels.splitViewPanels, ["a", "b"]);
+  patch.unpatch();
+});
+
+Deno.test("a reentrant change cannot leave the outer layout cached", async () => {
+  const t = await fixture();
+  const seen: string[][] = [];
+  const patch = t.install((ids) => {
+    seen.push([...ids]);
+    if (seen.length === 1) t.panels.splitViewPanels = ["c", "d"];
+  });
+  t.panels.splitViewPanels = ["a", "b"];
+  assertEquals(t.panels.splitViewPanels, ["c", "d"]);
+  t.panels.splitViewPanels = ["a", "b"];
+  assertEquals(seen, [["a", "b"], ["a", "b"]]);
+  patch.unpatch();
 });

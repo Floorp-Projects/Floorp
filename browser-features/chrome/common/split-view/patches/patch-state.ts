@@ -11,7 +11,8 @@
 export interface PatchState {
   inSplitViewPanelsSet: boolean;
   inShowSplitViewPanels: boolean;
-  lastPanelIds: string;
+  /** Null while an interrupted layout still needs applying. */
+  lastPanelIds: string | null;
   /** Whether split-view set the multibar attribute on #TabsToolbar.
    *  Used to avoid removing it if multirow tabs set it first. */
   multibarSetBySplitView: boolean;
