@@ -53,6 +53,7 @@ export type HubDomProbeCommand =
   | "BlockReactAcknowledgements"
   | "UnblockReactAcknowledgements"
   | "ReplaySavedReactAcknowledgement"
+  | "DuplicateReactAcknowledgement"
   | "CreateSameOriginFrame"
   | "RemoveSameOriginFrame"
   | "FaultInjectTransportDisconnect"

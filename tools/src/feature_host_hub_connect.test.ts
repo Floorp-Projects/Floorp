@@ -84,7 +84,28 @@ export function create({timers, receive}) {
       callback();
     }
   }
-  return { actor, send, calls, pending, tick };
+  function deliver(requestId: string, hubRevision: number) {
+    const connectionNonce = requestId + "-nonce", epoch = "epoch";
+    if (role === "Child") {
+      actor.receiveMessage({
+        name: "NRFeatureHub:Snapshot",
+        data: JSON.stringify({
+          type: "snapshot",
+          requestId,
+          connectionNonce,
+          snapshot: { epoch, hubRevision },
+        }),
+      });
+    }
+    return {
+      type: "snapshot-ack",
+      requestId,
+      connectionNonce,
+      epoch,
+      hubRevision,
+    };
+  }
+  return { actor, send, calls, pending, tick, deliver };
 };
 
 for (const role of actors) {
@@ -99,8 +120,9 @@ for (const role of actors) {
       assertEquals(calls, ["Connect old", "Disconnect old"]);
       assertEquals(pending.size, 1);
       neighbor.send("Connect", "peer");
-      neighbor.send("Acknowledge", "rendered");
-      assertEquals(neighbor.calls, ["Connect peer", "Acknowledge rendered"]);
+      const rendered = JSON.stringify(neighbor.deliver("peer", 1));
+      neighbor.send("Acknowledge", rendered);
+      assertEquals(neighbor.calls, ["Connect peer", "Acknowledge " + rendered]);
       tick();
       assertEquals(calls, ["Connect old", "Disconnect old", "Connect r2047"]);
       for (let i = 0; i < 256; i++) send("Connect", "r2047");
@@ -158,9 +180,11 @@ for (const role of actors) {
         JSON.stringify({ requestId: "old", connectionNonce: "wrong" }),
       );
       send("Connect", "replacement");
+      // The child knows that no snapshot issued this nonce. Independently
+      // test the parent's handling of the same input from an IPC sender.
       assertEquals(calls, [
         "Connect old",
-        "Disconnect old nonce=wrong",
+        ...(role === "Parent" ? ["Disconnect old nonce=wrong"] : []),
         "Disconnect old",
       ]);
       tick();
@@ -185,3 +209,67 @@ for (const role of actors) {
     },
   );
 }
+
+Deno.test("HUB only sends a single matching React ACK per delivered revision", async () => {
+  const { send, calls, deliver } = await fixture("Child");
+  send("Connect", "first");
+  const ack = deliver("first", 1);
+  const encoded = JSON.stringify(ack);
+  for (
+    const detail of [
+      "{",
+      JSON.stringify({ ...ack, epoch: "other" }),
+      JSON.stringify({ ...ack, connectionNonce: "other" }),
+      JSON.stringify({ ...ack, requestId: "other" }),
+      JSON.stringify({ ...ack, hubRevision: 2 }),
+      JSON.stringify({ ...ack, extra: true }),
+    ]
+  ) send("Acknowledge", detail);
+  assertEquals(calls, ["Connect first"]);
+  for (let i = 0; i < 2048; i++) send("Acknowledge", encoded);
+  assertEquals(calls, ["Connect first", "Acknowledge " + encoded]);
+  const update = JSON.stringify(deliver("first", 2));
+  send("Acknowledge", encoded);
+  send("Acknowledge", update);
+  assertEquals(calls, [
+    "Connect first",
+    "Acknowledge " + encoded,
+    "Acknowledge " + update,
+  ]);
+});
+
+Deno.test("HUB release is scoped to the current request, independent of ACK pressure", async () => {
+  const { actor, send, calls, deliver, tick } = await fixture("Child");
+  send("Connect", "first");
+  const ack = deliver("first", 7);
+  const data = JSON.stringify({
+    requestId: ack.requestId,
+    connectionNonce: ack.connectionNonce,
+  });
+  tick();
+  send(
+    "Disconnect",
+    JSON.stringify({ requestId: "first", connectionNonce: "foreign" }),
+  );
+  send(
+    "Disconnect",
+    JSON.stringify({ requestId: "other", connectionNonce: null }),
+  );
+  assertEquals(calls, ["Connect first"]);
+  for (let i = 0; i < 2048; i++) send("Disconnect", data);
+  send("Acknowledge", JSON.stringify(ack));
+  assertEquals(calls, ["Connect first", "Disconnect first nonce=first-nonce"]);
+  send("Connect", "replacement");
+  const after = deliver("replacement", 1);
+  actor.didDestroy();
+  send("Acknowledge", JSON.stringify(after));
+  send(
+    "Disconnect",
+    JSON.stringify({ requestId: after.requestId, connectionNonce: null }),
+  );
+  assertEquals(calls, [
+    "Connect first",
+    "Disconnect first nonce=first-nonce",
+    "Connect replacement",
+  ]);
+});

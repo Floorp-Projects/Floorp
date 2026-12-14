@@ -565,8 +565,13 @@ async function testActorAcknowledgementFencingAndReplay(): Promise<void> {
     const replayResult = await sendHubDomProbeCommand(
       tab,
       "ReplaySavedReactAcknowledgement",
+      "measure",
     );
-    assertEquals(replayResult, JSON.stringify({ ok: true }));
+    assertEquals(
+      replayResult,
+      JSON.stringify({ ok: true }),
+      "the saved React acknowledgement sends exactly one real IPC message",
+    );
     page = await waitForHubDomProbe(
       tab,
       (probe) =>
@@ -594,6 +599,40 @@ async function testActorAcknowledgementFencingAndReplay(): Promise<void> {
     await publication;
     controller = null;
     publication = null;
+    assertEquals(
+      registry.diagnosticsForTests.pendingAcknowledgements,
+      baseline.pendingAcknowledgements,
+    );
+    const duplicate = await sendHubDomProbeCommand(
+      tab,
+      "DuplicateReactAcknowledgement",
+    );
+    assertEquals(
+      duplicate,
+      JSON.stringify({ events: 64, sends: 0 }),
+      "64 duplicate DOM acknowledgements produce no additional child IPC",
+    );
+    const after = await readHubDomProbe(tab);
+    assertWindowGlobal(
+      tab,
+      windowGlobal,
+      "duplicates keep the original document",
+    );
+    assert(versionIsRendered(after, "m1-fencing-v2"));
+    assertEquals(after.protocol.blockedAckCount, page.protocol.blockedAckCount);
+    assertEquals(after.protocol.snapshotCount, page.protocol.snapshotCount);
+    assertEquals(
+      after.protocol.lastAcknowledgement.requestId,
+      resyncedRequestId,
+    );
+    assertEquals(
+      after.protocol.lastAcknowledgement.connectionNonce,
+      resyncedNonce,
+    );
+    assertEquals(after.protocol.lastAcknowledgement.epoch, epoch);
+    assertEquals(after.protocol.lastAcknowledgement.revision, revision);
+    assertEquals(w0[0].ensureParentClient(), activeConnection);
+    assertEquals(registry.diagnosticsForTests.clients, pendingClientCount);
     assertEquals(
       registry.diagnosticsForTests.pendingAcknowledgements,
       baseline.pendingAcknowledgements,

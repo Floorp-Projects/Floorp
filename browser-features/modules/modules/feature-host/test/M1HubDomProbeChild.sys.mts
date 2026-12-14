@@ -108,7 +108,7 @@ export class M1HubDomProbeChild extends JSWindowActorChild {
     }
     if (
       message.name === "M1HubDomProbe:ReplaySavedReactAcknowledgement" &&
-      message.data === undefined
+      (message.data === undefined || message.data === "measure")
     ) {
       const contentWindow = this.#listenerWindow ?? this.contentWindow;
       const acknowledgement = this.#savedAcknowledgement;
@@ -118,12 +118,42 @@ export class M1HubDomProbeChild extends JSWindowActorChild {
       this.#protocol.ackBlocked = false;
       this.#savedAcknowledgement = null;
       this.#protocol.savedAcknowledgementAvailable = false;
+      if (message.data === "measure") {
+        return JSON.stringify({
+          ok: this.#countAckSends(contentWindow, acknowledgement, 1) === 1,
+        });
+      }
       contentWindow.dispatchEvent(
         new contentWindow.CustomEvent("nora:feature-hub-ack", {
           detail: acknowledgement,
         }),
       );
       return JSON.stringify({ ok: true });
+    }
+    if (
+      message.name === "M1HubDomProbe:DuplicateReactAcknowledgement" &&
+      message.data === undefined
+    ) {
+      const contentWindow = this.#listenerWindow ?? this.contentWindow;
+      const { requestId, connectionNonce, epoch, revision } =
+        this.#protocol.lastAcknowledgement;
+      if (
+        !contentWindow || this.#protocol.ackBlocked || !requestId ||
+        !connectionNonce || !epoch || revision === null
+      ) return JSON.stringify({ ok: false });
+      const detail = JSON.stringify({
+        type: "snapshot-ack",
+        requestId,
+        connectionNonce,
+        epoch,
+        hubRevision: revision,
+      });
+      const before = this.#protocol.ackCount;
+      const sends = this.#countAckSends(contentWindow, detail, 64);
+      return JSON.stringify({
+        events: this.#protocol.ackCount - before,
+        sends,
+      });
     }
     if (
       message.name === "M1HubDomProbe:CreateSameOriginFrame" &&
@@ -286,6 +316,40 @@ export class M1HubDomProbeChild extends JSWindowActorChild {
       true,
     );
     this.#listenerWindow = null;
+  }
+
+  // Observe the real listener and forward every send. Scope the observer to
+  // this actor and one synchronous dispatch, never to a shared prototype.
+  #countAckSends(contentWindow: Window, detail: string, count: 1 | 64): number {
+    const actor = this.manager?.getExistingActor("NRFeatureHub");
+    if (!actor || actor.contentWindow !== contentWindow) {
+      throw new Error("the current HUB actor is unavailable");
+    }
+    const key = "sendAsyncMessage";
+    const descriptor = Object.getOwnPropertyDescriptor(actor, key);
+    const original = actor[key];
+    let sends = 0;
+    Object.defineProperty(actor, key, {
+      configurable: true,
+      value(this: JSWindowActorChild, ...args: Parameters<typeof original>) {
+        if (args[0] === "NRFeatureHub:Acknowledge") sends++;
+        return original.apply(this, args);
+      },
+    });
+    try {
+      for (let i = 0; i < count; i++) {
+        contentWindow.dispatchEvent(
+          new contentWindow.CustomEvent("nora:feature-hub-ack", { detail }),
+        );
+      }
+    } finally {
+      if (descriptor) Object.defineProperty(actor, key, descriptor);
+      else Reflect.deleteProperty(actor, key);
+    }
+    if (actor[key] !== original || Object.hasOwn(actor, key) !== !!descriptor) {
+      throw new Error("failed to restore the HUB actor");
+    }
+    return sends;
   }
 
   #read(): HubDomProbeRead | { error: string } {
