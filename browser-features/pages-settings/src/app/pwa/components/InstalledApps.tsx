@@ -11,12 +11,13 @@ import {
   CardTitle,
 } from "@/components/common/card.tsx";
 import { useTranslation } from "react-i18next";
-import { type ChangeEvent, useEffect, useState } from "react";
-import type { InstalledApp, TProgressiveWebAppObject } from "@/types/pref.ts";
+import { type ChangeEvent, useEffect, useRef, useState } from "react";
+import type { InstalledApp } from "@/types/pref.ts";
 import {
   type Container,
   getContainers,
   getInstalledApps,
+  hasPwaContainers,
   renamePwaApp,
   setSsbContainer,
   uninstallPwaApp,
@@ -25,9 +26,7 @@ import { LayoutGrid } from "lucide-react";
 
 export function InstalledApps() {
   const { t } = useTranslation();
-  const [installedApps, setInstalledApps] = useState<TProgressiveWebAppObject>(
-    {},
-  );
+  const [installedApps, setInstalledApps] = useState<InstalledApp[]>([]);
   const [containers, setContainers] = useState<Container[]>([]);
   const [selectedApp, setSelectedApp] = useState<InstalledApp | null>(null);
   const [newName, setNewName] = useState("");
@@ -35,16 +34,20 @@ export function InstalledApps() {
   const [error, setError] = useState<string>("");
   // Container features are gated behind the pwa_container_support experiment.
   // When NRGetContainers is not exported, the experiment is disabled.
-  const containerExperimentEnabled =
-    typeof globalThis.NRGetContainers === "function";
+  const containerExperimentEnabled = hasPwaContainers();
   const [activeDialog, setActiveDialog] = useState<AppDialog>(null);
 
+  const listRevision = useRef(0);
+
   const fetchApps = async () => {
+    const revision = listRevision.current;
     try {
       const apps = await getInstalledApps();
-      setInstalledApps(apps);
+      if (revision !== listRevision.current) return;
+      setInstalledApps(Object.values(apps));
       setError("");
     } catch (e) {
+      if (revision !== listRevision.current) return;
       setError(t("progressiveWebApp.errorFetchingApps"));
       console.error("Error fetching apps:", e);
     }
@@ -108,16 +111,26 @@ export function InstalledApps() {
     setActiveDialog("container");
   };
 
+  // A successful mutation is authoritative. A focus read started earlier
+  // may still return the previous name, container or a removed row.
+  const finishMutation = (id: string, patch: Partial<InstalledApp> | null) => {
+    listRevision.current++;
+    setInstalledApps((current) =>
+      patch === null
+        ? current.filter((app) => app.id !== id)
+        : current.map((app) => app.id === id ? { ...app, ...patch } : app)
+    );
+    setSelectedApp(null);
+    setActiveDialog(null);
+    setError("");
+  };
+
   const executeRename = async () => {
     if (!selectedApp || !newName) return;
 
     try {
       await renamePwaApp(selectedApp.id, newName);
-      setActiveDialog(null);
-      setError("");
-      setTimeout(() => {
-        fetchApps();
-      }, 1000);
+      finishMutation(selectedApp.id, { name: newName, short_name: newName });
     } catch (e) {
       setError(t("progressiveWebApp.errorRenaming"));
       console.error("Error renaming app:", e);
@@ -129,11 +142,7 @@ export function InstalledApps() {
 
     try {
       await uninstallPwaApp(selectedApp.id);
-      setActiveDialog(null);
-      setError("");
-      setTimeout(() => {
-        fetchApps();
-      }, 1000);
+      finishMutation(selectedApp.id, null);
     } catch (e) {
       setError(t("progressiveWebApp.errorUninstalling"));
       console.error("Error uninstalling app:", e);
@@ -145,11 +154,7 @@ export function InstalledApps() {
 
     try {
       await setSsbContainer(selectedApp.id, selectedContainerId);
-      setActiveDialog(null);
-      setError("");
-      setTimeout(() => {
-        fetchApps();
-      }, 1000);
+      finishMutation(selectedApp.id, { userContextId: selectedContainerId });
     } catch (e) {
       setError(
         t(
@@ -178,7 +183,7 @@ export function InstalledApps() {
         </CardHeader>
         <CardContent>
           {error && <p role="alert" className="text-error mb-4">{error}</p>}
-          {Object.keys(installedApps).length === 0
+          {installedApps.length === 0
             ? (
               <p className="text-base-content/70">
                 {t("progressiveWebApp.noInstalledApps")}
@@ -186,7 +191,7 @@ export function InstalledApps() {
             )
             : (
               <div className="space-y-4">
-                {(Object.values(installedApps) as InstalledApp[]).map((app) => {
+                {installedApps.map((app) => {
                   const containerColor = containerExperimentEnabled
                     ? getContainerColor(app.userContextId)
                     : null;
@@ -229,7 +234,9 @@ export function InstalledApps() {
                                   className="ml-1 text-xs underline"
                                   onClick={async () => {
                                     await setSsbContainer(app.id, 0);
-                                    fetchApps();
+                                    finishMutation(app.id, {
+                                      userContextId: 0,
+                                    });
                                   }}
                                 >
                                   {t("progressiveWebApp.resetContainer")}
