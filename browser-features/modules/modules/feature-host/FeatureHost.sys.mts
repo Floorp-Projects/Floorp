@@ -2447,6 +2447,20 @@ export class M0FeatureHost {
     };
   }
 
+  // Process placement stays pinned at startup. A menu command that would
+  // launch a new Findbar child needs both opt-ins in the original document
+  // at submission time, including when switching back to a verified build.
+  #findbarCommandPermission(window: Window) {
+    const entry = this.#windowEntries.get(window);
+    if (!entry) return () => false;
+    const document = window.document;
+    return () =>
+      this.#readyWindows.has(window) && this.#isCurrentWindowEntry(entry) &&
+      window.document === document &&
+      Services.prefs.getBoolPref(FINDBAR_POLICY.processPref, false) &&
+      Services.prefs.getBoolPref("nora.dev.findbar_placement_feature", false);
+  }
+
   // A Core menu item is a proposal for this exact publication. The regular
   // transaction still verifies the pinned bytes and the expected revision.
   // Never offer it for signed, stateful or inactive packages.
@@ -2456,13 +2470,17 @@ export class M0FeatureHost {
     }
     const policy = this.windowPolicyTrial(window);
     if (!policy) return;
+    const permitted = this.#isolatedPolicy === FINDBAR_PLACEMENT_FEATURE_ID
+      ? this.#findbarCommandPermission(window)
+      : undefined;
     const revision = this.#record.stateRevision;
     const current = () =>
       this.#admissionsOpen && this.#record.stateRevision === revision &&
       !this.#record.pending && !this.#record.attempt &&
       this.#record.selectedVersion === "v2" &&
       this.#record.rollbackVersion === "v1" &&
-      this.#rollbackEligible(this.#record) && policy.current();
+      this.#rollbackEligible(this.#record) && (!permitted || permitted()) &&
+      policy.current();
     if (current()) return { revision, current };
   }
 
@@ -2477,9 +2495,7 @@ export class M0FeatureHost {
       this.#definitionFingerprint !== FINDBAR_POLICY.fingerprint ||
       !FINDBAR_POLICY.experimentEnabled()
     ) return;
-    const entry = this.#windowEntries.get(window);
-    if (!entry) return;
-    const document = window.document;
+    const permitted = this.#findbarCommandPermission(window);
     const revision = this.#record.stateRevision;
     const policy = operation === "update"
       ? this.windowPolicyTrial(window)
@@ -2487,10 +2503,7 @@ export class M0FeatureHost {
     const current = () =>
       this.#record.stateRevision === revision && !this.#record.pending &&
       !this.#record.attempt && this.#selectedEligible(this.#record) &&
-      this.#readyWindows.has(window) && this.#isCurrentWindowEntry(entry) &&
-      window.document === document &&
-      Services.prefs.getBoolPref(FINDBAR_POLICY.processPref, false) &&
-      Services.prefs.getBoolPref("nora.dev.findbar_placement_feature", false) &&
+      permitted() &&
       (operation === "update"
         ? this.#admissionsOpen && policy?.version === "v1" && policy.current()
         : this.recoveryStatus === "disabled" && !this.#running &&

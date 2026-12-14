@@ -6,6 +6,7 @@
 // --unavailable-policy adds Forward and fails just its comparison query.
 // --findbar-lifecycle uses only Core menu commands to change an isolated
 // built-in Findbar, then verifies disabled and enabled intent after restarts.
+// Each command must reject an offer if either trial opt-in was withdrawn.
 // --skip-failed uses a malformed Findbar journal and an active Back child.
 // A Core menu command opts out of just the failed host for the next start.
 // --missing-host requires a separate unpacked test build with just the
@@ -151,7 +152,37 @@ const lifecycle = String.raw`
       saved.windows.every(w=>!w.isPrivate && w.tabs.length===2 && w.selected===2),
       op+" current recovery file contains both normal windows and no private marker");
   }
+  async function withdrawPermission(op) {
+    const before = await read();
+    const sample = samples.at(-1);
+    const offer = win => recovery[op+"Action"](win,id);
+    for (const pref of ["nora.dev.findbar_placement_feature","nora.dev.findbar_placement_process"]) {
+      const label = op+" without "+pref;
+      const prior = offer(other);
+      check(prefs.getBoolPref(pref) && typeof prior==="function",label+" initial offer");
+      try {
+        prefs.setBoolPref(pref,false);
+        let refused = false;
+        try {await prior();} catch (error) {refused=error.message.endsWith(" no longer available");}
+        check(refused,label+" captured offer retired");
+        for (const win of normal) {
+          const buttons = show(win);
+          check(!offer(win) && !buttons[op] && buttons.disable && buttons.disable.disabled===!owner,
+            label+" no new offer, stop availability unchanged");
+        }
+        // Startup choice is pinned. Refusal must neither replace nor retire it.
+        check(await read()===before && evaluations()===sample.evaluations &&
+          publications.every(log=>JSON.stringify(log)===JSON.stringify(sequence)) &&
+          (owner ? live().length===1 && live()[0]===owner.proc && await owner.probe("Health")===sample.version :
+            !live().length),label+" journal, evaluation count, placements and child unchanged");
+      } finally {
+        prefs.setBoolPref(pref,true);
+      }
+      check(typeof offer(first)==="function",label+" fresh offer after restoring opt-in");
+    }
+  }
   async function change(op,version) {
+    if (op!=="disable") await withdrawPermission(op);
     const saved = op!=="disable" && recovery[op+"Action"](other,id);
     const stale = show(other)[op];
     const command = show(first)[op];
