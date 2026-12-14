@@ -2534,8 +2534,17 @@ export class M0FeatureHost {
     this.#attaching.clear();
     this.#windows.clear();
     this.#markers.clear();
+    const retiring = this.#queued.length && this.#publishedToken
+      ? this.#running
+      : null;
     this.#publishedToken = null;
-    this.#shutdownPromise = (async () => {
+    this.#shutdownPromise = Promise.resolve().then(async () => {
+      // A writer may still own the journal indefinitely. Retire the
+      // published generation independently. Keep root ownership and the
+      // shutdown promise until the original writer has actually drained.
+      const retired = retiring
+        ? await this.#stopRuntime(retiring, "host-shutdown")
+        : null;
       await this.#queue;
       const admissions = await Promise.allSettled([
         ...this.#windowAdmissionTasks.values(),
@@ -2545,9 +2554,9 @@ export class M0FeatureHost {
       }
       this.#activeToken = null;
       this.#publishedToken = null;
-      const result = this.#running
+      const result = this.#running && this.#running !== retiring
         ? await this.#stopRuntime(this.#running, "host-shutdown")
-        : { errors: [], timedOut: false };
+        : retired ?? { errors: [], timedOut: false };
       this.#running = null;
       if (this.#signedExecution) await this.#awaitAllWindowDetachments();
       try {
@@ -2579,7 +2588,7 @@ export class M0FeatureHost {
       else this.#volatileBlocked = true;
       this.#shutdownCompleted = true;
       return result;
-    })();
+    });
     return this.#shutdownPromise;
   }
 
@@ -2974,6 +2983,7 @@ export class M0FeatureHost {
         }
         throw error;
       }
+      this.#assertOperationCurrent(operationEpoch);
       this.#abortHubWaits(new Error("feature disabled"));
       this.#admissionsOpen = false;
       const oldRuntime = this.#running;

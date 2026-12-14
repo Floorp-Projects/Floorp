@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // UV-15/20. Linux test build, deno run -A tools/src/feature_host_storage_fault_acceptance.ts
+// Optional --stalled-disable: hold Findbar's first PREPARED write across Core's stop deadline.
 // Default: obstruct IOUtils' temporary file with a non-empty directory.
 // Optional --enospc: run unprivileged with /dev/fuse, mke2fs and fuse2fs
 // (e2fsprogs 1.47). Only two private 4 MiB journal images may be filled.
@@ -39,7 +40,7 @@ function check(ok, label) {
 }
 async function until(test, label) {
   const deadline = Date.now() + 12000;
-  while (!test()) {
+  while (!await test()) {
     if (Date.now() >= deadline) throw new Error("timeout " + label);
     await new Promise(resolve => setTimeout(resolve, 25));
   }
@@ -79,7 +80,7 @@ async function refusal(promise) {
   const g = win.gBrowser, ss = win.SessionStore;
   await ss.promiseInitialized;
   await ss.promiseAllWindowsRestored;
-  if (boot === "prepare") {
+  if (boot === "prepare" || boot === "stalled-disable") {
     const a = g.selectedTab;
     const principal = Services.scriptSecurityManager.getSystemPrincipal();
     const uri = "about:robots#uv15-" + nonce;
@@ -93,6 +94,15 @@ async function refusal(promise) {
     const { TabStateFlusher } = ChromeUtils.importESModule(
       "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
     await TabStateFlusher.flushWindow(win);
+    if (boot === "stalled-disable") {
+      await until(async () => {
+        await TabStateFlusher.flushWindow(win);
+        return [a,b].every((tab,i)=>{
+          const saved = JSON.parse(ss.getTabState(tab));
+          return saved.entries[(saved.index || saved.entries.length)-1]?.url === uri+(i ? "-b" : "-a");
+        });
+      }, "synthetic histories committed before injecting write fault");
+    }
   }
   const tabs = ["a", "b"].map(tag => Array.from(g.tabs).find(t => ss.getCustomTabValue(t, nonce) === tag));
   check(tabs.every(t => t && !t.hidden) && g.selectedTab === tabs[1], "both tabs and post-edit selection available");
@@ -116,6 +126,124 @@ async function refusal(promise) {
         await until(() => values.at(-1) === "top" && visibility === "user-setting", "both policies registered");
         const state = host.diagnostics;
         check(count() === 2 && state.selectedVersion === "v1", "both enabled from original selection");
+        if (boot === "stalled-disable") {
+          check(prefs.getBoolPref("nora.dev.findbar_placement_process") &&
+            !prefs.getBoolPref("nora.dev.back_button_visibility_process",false), "only Findbar uses a dedicated child");
+          const processes = () => ChromeUtils.getAllDOMProcesses().filter(p =>
+            /^webIsolated=https:\\/\\/fh-[a-f0-9-]{36}\\.invalid$/.test(p.remoteType));
+          const [child] = processes();
+          const info = await ChromeUtils.requestProcInfo();
+          const row = info.children.find(p => p.pid === child?.osPid);
+          check(processes().length === 1 && child.canSend && child.osPid > 0 && child.osPid !== pid &&
+            row?.childID === child.childID && row.type === "webIsolated" && !row.windows.length &&
+            "webIsolated="+row.origin === child.remoteType &&
+            await child.getExistingActor("NRWindowPolicyProcess").sendQuery("Health") === "v1",
+            "one healthy Findbar v1 child without browser tabs");
+          const policy = id => core.windowPolicies(win).find(item => item.id === id)?.lease;
+          const prior = policy(find), peer = policy(back);
+          check(prior?.current() && peer?.current() && !prior.signal.aborted &&
+            host.windowIdsForTests.length === 1, "two live independent policy leases");
+          const file = PathUtils.join(profile,"floorp-feature-"+find,"state.json");
+          const io = Components.utils.getGlobalForObject(M0FeatureHost).IOUtils;
+          const before = await io.readUTF8(file);
+          const original = Object.getOwnPropertyDescriptor(io,"write");
+          const disable = host.disable;
+          const entered = Promise.withResolvers(), gate = Promise.withResolvers();
+          const calls = [];
+          let pending, writes = 0, expired;
+          // Only delay the first matching write in this newly created profile.
+          // Forward all writes and disable calls, including any unexpected retry.
+          function intercept(path, bytes, options) {
+            if (path === file && ++writes === 1) {
+              const record = JSON.parse(new TextDecoder().decode(bytes));
+              if (record.featureId === find && record.pending?.op === "disable" &&
+                  record.pending.phase === "PREPARED" && options.tmpPath === file+".tmp" && options.flush) {
+                pending = record;
+                entered.resolve();
+                return gate.promise.then(() => original.value.call(io,path,bytes,options));
+              }
+            }
+            return original.value.apply(this,arguments);
+          }
+          function independent(label) {
+            check(peer.current() && status(back) === "active" && visibility === "user-setting",
+              label+" Back stays active");
+            peer.include(false);
+            check(visibility === null,label+" Back can be excluded");
+            peer.include(true);
+            check(visibility === "user-setting",label+" Back can be restored");
+            for (const [i,tab] of tabs.entries()) {
+              g.selectedTab = tab;
+              const saved = JSON.parse(ss.getTabState(tab));
+              check(g.selectedTab === tab && !tab.hidden &&
+                saved.entries[(saved.index || saved.entries.length)-1].url ===
+                  "about:robots#uv15-"+nonce+"-"+(i ? "b" : "a"), label+" tab "+i+" remains usable");
+            }
+          }
+          function retired(label) {
+            const report = core.diagnostics().features.find(item => item.id === find);
+            let rejected = false;
+            try { prior.include(true); } catch { rejected = true; }
+            check(report?.reason === "disable_unconfirmed" && report.status === "quarantined" &&
+              !policy(find) && prior.signal.aborted && !prior.current() && rejected &&
+              !host.windowIdsForTests.length && !host.runningScopeDiagnosticsForTests.resources &&
+              !child.canSend && !processes().length &&
+              JSON.stringify(values) === JSON.stringify(["top",null]) && count() === 2,
+              label+" old authority, child and publication gone without fallback or confirmed disable");
+            check(calls.length === 1 && writes === 1 &&
+              host.queryOutcome(pending.pending.txId) === "outcome_unknown_or_expired",
+              label+" one stop request and one PREPARED write, no receipt");
+          }
+          check(typeof original?.value === "function" && !Object.hasOwn(host,"disable"),
+            "scoped test hooks available");
+          Object.defineProperty(io,"write",{...original,value:intercept});
+          try {
+            Object.defineProperty(host,"disable",{configurable:true,value:function(...args) {
+              const result = disable.apply(this,args);
+              calls.push({args,done:result.then(value => value.status,() => "rejected")});
+              return result;
+            }});
+            const started = ChromeUtils.now();
+            const deadline = new Promise((_,reject) => {
+              expired = win.setTimeout(() => reject(new Error("stalled disable exceeded 20 s")),20000);
+            });
+            const bounded = promise => Promise.race([promise,deadline]);
+            const response = refusal(core.disable(find));
+            await bounded(entered.promise);
+            check(status(find) === "stopping" && calls.length === 1 &&
+              calls[0].args[0] === pending.pending.txId && calls[0].args[1] === state.stateRevision &&
+              pending.stateRevision === state.stateRevision+1 && pending.desiredEnabled === false &&
+              pending.pending.before.desiredEnabled && pending.pending.before.selectedDigest === state.selectedDigest &&
+              await io.readUTF8(file) === before, "disable blocked before replacing active v1 journal");
+            independent("during write");
+            check(await bounded(response) === "Feature disable not confirmed",
+              "Core returns unconfirmed disable while the write is still held");
+            const elapsed = ChromeUtils.now()-started;
+            const duration = core.localDetails().find(item => item.id === find)?.durationMs;
+            check(Number.isSafeInteger(duration?.disable) && Number.isSafeInteger(duration.shutdown) &&
+              elapsed < 20000, "bounded Core operation "+duration?.disable+" ms, shutdown "+
+              duration?.shutdown+" ms, total "+Math.round(elapsed)+" ms");
+            while (child.canSend || processes().length || (await bounded(ChromeUtils.requestProcInfo()))
+              .children.some(p => p.pid === row.pid || p.childID === row.childID)) {
+              await bounded(new Promise(resolve => win.setTimeout(resolve,25)));
+            }
+            retired("before release");
+            independent("before release");
+            check(await io.readUTF8(file) === before, "no journal replacement before release");
+            gate.resolve();
+            const terminal = await bounded(calls[0].done);
+            check(terminal !== "succeeded" && await io.readUTF8(file) === JSON.stringify(pending),
+              "late write leaves only the exact interrupted disable for the next startup");
+            await bounded(new Promise(resolve => Services.tm.dispatchToMainThread(resolve)));
+            retired("after late write");
+            independent("after late write");
+          } finally {
+            win.clearTimeout(expired);
+            delete host.disable;
+            Object.defineProperty(io,"write",original);
+            gate.resolve();
+          }
+        }
         if (boot === "write" || boot === "repaired") {
           const tx = "uv15-" + boot;
           const history = () => core.localHistory().find(item => item.id === find)?.results;
@@ -193,7 +321,9 @@ async function refusal(promise) {
 
 async function run() {
   assertProcessRecoveryPlatform(Deno.build.os);
-  const mode = storageMode(Deno.args);
+  const stalled = Deno.args.length === 1 &&
+    Deno.args[0] === "--stalled-disable";
+  const mode = stalled ? "stalled" : storageMode(Deno.args);
   const enospc = mode === "volume";
   const fullDevice = mode === "device";
   if (fullDevice) await checkFullDevice();
@@ -215,6 +345,7 @@ async function run() {
     userJS,
     prefs.join("\n") + `
 user_pref("nora.dev.findbar_placement_feature",true);
+${stalled ? 'user_pref("nora.dev.findbar_placement_process",true);' : ""}
 user_pref("nora.dev.back_button_visibility_feature",true);
 user_pref("browser.startup.page",3);
 user_pref("browser.sessionstore.newTabOnRestore",false);
@@ -251,13 +382,13 @@ user_pref("browser.tabs.warnOnClose",false);
       }
     }
     for (
-      const [index, boot] of [
+      const [index, boot] of (stalled ? ["stalled-disable"] : [
         "write",
         "blocked",
         "unwritable",
         "corrupt",
         "repaired",
-      ].entries()
+      ]).entries()
     ) {
       // Only move files created by this run. Keep all original and corrupt
       // journal bytes as evidence. The application performs no repair here.
@@ -426,7 +557,23 @@ user_pref("browser.tabs.warnOnClose",false);
       for (const { id, file, marker } of journals) {
         assertEquals(await Deno.realPath(file), file);
         const bytes = await Deno.readFile(file);
-        if (boot !== "repaired") {
+        if (stalled) {
+          const state = JSON.parse(new TextDecoder().decode(bytes));
+          const find = id === "findbar-placement";
+          assertEquals(state.featureId, id);
+          assertEquals(state.selectedVersion, "v1");
+          assertEquals(state.desiredEnabled, !find);
+          if (find) {
+            assertEquals(state.pending.op, "disable");
+            assertEquals(state.pending.phase, "PREPARED");
+            assertEquals(state.pending.before.desiredEnabled, true);
+            assertEquals(
+              state.pending.before.selectedDigest,
+              state.selectedDigest,
+            );
+            assert(state.lastOutcome.txId !== state.pending.txId);
+          } else assertEquals(state.pending, null);
+        } else if (boot !== "repaired") {
           assertEquals(bytes, expected.get(id), "journal preserved");
           if (boot !== "corrupt") {
             const volume = volumes.get(id);
@@ -462,7 +609,9 @@ user_pref("browser.tabs.warnOnClose",false);
         );
       }
       trace.assertions.push({
-        id: "journal and original package bytes after orderly exit",
+        id: stalled
+          ? "one interrupted Findbar disable and independently active Back after orderly exit"
+          : "journal and original package bytes after orderly exit",
         detail: boot,
         passed: true,
       });
