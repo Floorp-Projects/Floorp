@@ -82,6 +82,8 @@ async function setup(mode = "test", runtime = mode) {
     unavailable: false,
     result: () => Promise.resolve({ status: "succeeded" }),
     disable: () => Promise.resolve({ status: "succeeded" }),
+    shutdown: () =>
+      Promise.resolve({ errors: [] as string[], timedOut: false }),
   };
   const calls: { id: string; txId: string; revision: number }[] = [];
   const stopped: string[] = [];
@@ -199,6 +201,7 @@ async function setup(mode = "test", runtime = mode) {
             calls.push({ id, txId, revision });
             return state.result();
           },
+          shutdown: () => state.shutdown(),
           async disable() {
             stopped.push(id);
             const outcome = await state.disable();
@@ -340,6 +343,86 @@ Deno.test("an outstanding rollback cannot be submitted twice across windows or b
   await pending.promise;
   assertEquals(calls.length, 1);
   assertEquals(stopped, [findbar]);
+});
+
+Deno.test("a stalled rollback cannot hold Core or undo a confirmed disable", async () => {
+  for (const disabled of [false, true]) {
+    using env = await setup();
+    const { first, second, calls, recovery, state } = env;
+    const rollback = Promise.withResolvers<{ status: string }>();
+    const shutdown = Promise.withResolvers<
+      { errors: string[]; timedOut: boolean }
+    >();
+    let shutdowns = 0;
+    state.result = () => rollback.promise;
+    state.shutdown = () => {
+      shutdowns++;
+      return shutdown.promise;
+    };
+    const original = { setTimeout, clearTimeout };
+    const timers = new Map<number, () => void>();
+    const flush = () =>
+      new Promise<void>((resolve) => original.setTimeout(resolve, 0));
+    const report = () =>
+      recovery.diagnostics().features.find(
+        (row: { id: string }) => row.id === findbar,
+      );
+    try {
+      Object.assign(globalThis, {
+        setTimeout(callback: () => void, ms: number) {
+          assert(!timers.has(ms));
+          timers.set(ms, callback);
+          return ms;
+        },
+        clearTimeout(timer: number) {
+          timers.delete(timer);
+        },
+      });
+      const action = recovery.rollbackAction(first, findbar);
+      assert(action);
+      const result = action().then(
+        () => "unexpected confirmation",
+        (error: Error) => error.message,
+      );
+      assertEquals([...timers.keys()], [30_000]);
+      assertEquals(recovery.rollbackAction(second, findbar), undefined);
+      if (disabled) {
+        await recovery.disable(findbar);
+      } else {
+        state.status = "starting";
+      }
+      timers.get(30_000)!();
+      await flush();
+      assertEquals(shutdowns, disabled ? 0 : 1);
+      if (!disabled) {
+        assertEquals([...timers.keys()], [3_000]);
+        assertEquals(report(), {
+          id: findbar,
+          status: "quarantined",
+          reason: "rollback_unconfirmed",
+          version: null,
+          phase: null,
+        });
+        timers.get(3_000)!();
+      }
+      assertEquals(await result, "Rollback not confirmed");
+      assertEquals(timers.size, 0);
+      rollback.resolve({ status: "succeeded" });
+      shutdown.resolve({ errors: [], timedOut: false });
+      await flush();
+      assertEquals(report().status, disabled ? "disabled" : "quarantined");
+      assertEquals(report().reason, disabled ? null : "rollback_unconfirmed");
+      assertEquals(recovery.rollbackAction(first, findbar), undefined);
+      assertEquals(calls.length, 1);
+      assertEquals(shutdowns, disabled ? 0 : 1);
+      second.render();
+      second.enabled("startup");
+    } finally {
+      Object.assign(globalThis, original);
+      rollback.resolve({ status: "storage_failed" });
+      shutdown.resolve({ errors: [], timedOut: true });
+    }
+  }
 });
 
 Deno.test("rollback checks terminal success and does not retry a revision conflict", async () => {

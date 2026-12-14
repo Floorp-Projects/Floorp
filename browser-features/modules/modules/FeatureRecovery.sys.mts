@@ -73,18 +73,20 @@ interface Entry {
   status: Status;
   host?: ManagedHost;
   rollingBack?: boolean;
+  rollbackUnconfirmed?: boolean;
   durationMs?: Partial<Record<CoreOperation, number>>;
 }
 
 const entries = new Map<string, Entry>();
 const blocked = Services.appinfo.inSafeMode || readBlocked();
 
-// Trial bounds for the Core stop command. A deadline does not cancel a
+// Trial bounds for Core recovery commands. A deadline does not cancel a
 // journal write or attest to cleanup. Only a new host can reconcile it.
+const ROLLBACK_WAIT_MS = 30_000;
 const DISABLE_WAIT_MS = 10_000;
 const SHUTDOWN_WAIT_MS = 3_000;
 
-async function waitForStop<T>(work: Promise<T>, ms: number) {
+async function waitForCommand<T>(work: Promise<T>, ms: number) {
   let cancel: (() => void) | undefined;
   const deadline = new Promise<undefined>((resolve) => {
     const timers = typeof globalThis.setTimeout === "function"
@@ -360,7 +362,12 @@ function diagnostic(id: string, entry: Entry) {
     if (blocked) return { ...row, reason: "startup_blocked" };
     if (status === "failed") return { ...row, reason: "startup_failed" };
     if (status === "quarantined" || status === "stopped") {
-      return { ...row, reason: "disable_unconfirmed" };
+      return {
+        ...row,
+        reason: entry.rollbackUnconfirmed
+          ? "rollback_unconfirmed"
+          : "disable_unconfirmed",
+      };
     }
     return { ...row, reason: null };
   }
@@ -592,17 +599,36 @@ export const featureRecovery = Object.freeze({
         }
         entry.rollingBack = true;
         const finishRollback = measure(id, entry, "rollback");
+        let result: { status: string } | undefined;
         try {
-          const result = await host.rollback(
-            Services.uuid.generateUUID().toString().slice(1, -1),
-            revision,
+          result = await waitForCommand(
+            host.rollback(
+              Services.uuid.generateUUID().toString().slice(1, -1),
+              revision,
+            ),
+            ROLLBACK_WAIT_MS,
           );
-          if (result.status !== "succeeded") {
-            throw new Error("Rollback not confirmed");
-          }
         } finally {
           entry.rollingBack = false;
           finishRollback?.();
+        }
+        // A concurrent stop takes ownership of the outcome. Never replace
+        // a confirmed disable or issue a second shutdown on its behalf.
+        if (!result && entry.host === host && statusOf(entry) !== "disabled") {
+          entry.host = undefined;
+          entry.status = "quarantined";
+          entry.rollbackUnconfirmed = true;
+          const finishShutdown = measure(id, entry, "shutdown");
+          try {
+            await waitForCommand(host.shutdown(), SHUTDOWN_WAIT_MS);
+          } catch {
+            // Retain the quarantine without exposing a host failure.
+          } finally {
+            finishShutdown?.();
+          }
+        }
+        if (result?.status !== "succeeded") {
+          throw new Error("Rollback not confirmed");
         }
       };
     } catch {
@@ -623,7 +649,7 @@ export const featureRecovery = Object.freeze({
     let quarantined = false;
     const finishDisable = measure(id, entry, "disable");
     try {
-      const result = await waitForStop(
+      const result = await waitForCommand(
         host.disable(
           Services.uuid.generateUUID().toString().slice(1, -1),
           host.diagnostics.stateRevision,
@@ -645,7 +671,7 @@ export const featureRecovery = Object.freeze({
     entry.status = "quarantined";
     const finishShutdown = measure(id, entry, "shutdown");
     try {
-      const report = await waitForStop(host.shutdown(), SHUTDOWN_WAIT_MS);
+      const report = await waitForCommand(host.shutdown(), SHUTDOWN_WAIT_MS);
       // Shutdown may have nothing left to dispose after a failed cleanup.
       if (
         report && !quarantined && host.recoveryStatus !== "quarantined" &&
