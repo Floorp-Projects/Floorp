@@ -579,11 +579,17 @@ const until = async (predicate, label) => {
         }
       }
 
+      let interruption;
       function conflictNotice(expected, label) {
         recovery();
         const notice = a.document.getElementById("floorp-feature-recovery-visibility-conflict");
         check(expected ? notice?.disabled && !notice.getAttribute("label").includes("qa-visibility") :
           !notice,label+" conflict in the affected window");
+        if (expected) {
+          const text=notice.getAttribute("label");
+          check(!!text && (!interruption || interruption===text),label+" stable notice for a revoked assignment");
+          interruption=text;
+        }
         recovery(b);
         check(!b.document.getElementById("floorp-feature-recovery-visibility-conflict"),
           label+" no conflict in the other window");
@@ -696,6 +702,8 @@ const until = async (predicate, label) => {
             const notice = a.document.getElementById("floorp-feature-recovery-visibility-conflict");
             check(id===null ? notice?.disabled && !notice.getAttribute("label").includes("qa-visibility")
               : !notice,order+" local conflict notice matches the current assignment");
+            if (id===null) check(interruption && notice.getAttribute("label") &&
+              notice.getAttribute("label")!==interruption,order+" distinguishes no assignment from an interrupted owner");
             recovery(b);
             check(!b.document.getElementById("floorp-feature-recovery-visibility-conflict"),
               "other window has no conflict notice");

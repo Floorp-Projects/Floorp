@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assert, assertEquals, assertMatch } from "@std/assert";
+import { TabVisibilityLease } from "../../browser-features/modules/modules/feature-host/TabVisibilityLease.ts";
 
 class MenuItem extends EventTarget {
   id = "";
@@ -274,6 +275,7 @@ async function exercise(
   scenario:
     | SplitScenario
     | "comparison"
+    | "visibility"
     | "tabs"
     | "two-windows"
     | "window-read"
@@ -483,6 +485,45 @@ async function exercise(
     }
     const popup = regular.tools.children[0].children[0];
     const render = () => popup.dispatchEvent(new Event("popupshowing"));
+    if (scenario === "visibility") {
+      const registry = TabVisibilityLease.forDocument(regular.document);
+      const owner = {
+        featureId: "fixture-owner",
+        epoch: "fixture-epoch",
+        generation: 1,
+      };
+      const peer = { ...owner, featureId: "fixture-peer" };
+      const notice = () => {
+        render();
+        return popup.children.find((item) =>
+          item.id.endsWith("-visibility-conflict")
+        );
+      };
+      const first = registry.claim(owner, () => {});
+      assert(first.acquire());
+      const contender = registry.claim(peer, () => {});
+      contender.release();
+      const interrupted = notice();
+      assert(interrupted && interrupted.hasAttribute("disabled"));
+      const text = interrupted.attrs.get("label") ?? "";
+      assert(!text.includes("fixture"));
+      assertMatch(text, locale.startsWith("ja") ? /停止/ : /stopped/i);
+      first.release();
+      assert(!notice());
+      const ids = [peer.featureId, owner.featureId];
+      registry.configure(ids, null, registry.revision);
+      const undecided = notice();
+      assert(undecided && undecided.hasAttribute("disabled"));
+      const label = undecided.attrs.get("label") ?? "";
+      assert(!label.includes("fixture"));
+      assertMatch(label, locale.startsWith("ja") ? /標準/ : /default/i);
+      assert(label !== text);
+      registry.configure(ids, owner.featureId, registry.revision);
+      assert(!notice());
+      assertEquals(pb.tools.children.length, 0);
+      assertEquals(writes, 0);
+      return;
+    }
     if (
       scenario === "split-owners" || scenario === "split-claim" ||
       scenario === "split-retarget" || scenario === "split-load" ||
@@ -748,6 +789,11 @@ async function exercise(
     }
   }
 }
+
+Deno.test("visibility recovery distinguishes an interrupted owner from an undecided assignment", async () => {
+  await exercise("test", "en-US", "visibility");
+  await exercise("dev", "ja-JP", "visibility");
+});
 
 Deno.test("comparison explains interaction and conflict only during the normal-window trial", async () => {
   await exercise("test", "en-US");

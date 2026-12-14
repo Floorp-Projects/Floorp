@@ -639,14 +639,19 @@ function attach(win: RecoveryWindow) {
       popup.appendChild(stop);
     }
     const cleanupFailed = TabVisibilityLease.cleanupFailed(doc);
-    if (cleanupFailed || TabVisibilityLease.conflicted(doc)) {
+    const conflict = TabVisibilityLease.conflictReason(doc);
+    if (cleanupFailed || conflict) {
       const notice = doc.createXULElement("menuitem");
       notice.id = MENU_ID +
         (cleanupFailed ? "-visibility-cleanup" : "-visibility-conflict");
       notice.setAttribute("disabled", "true");
       notice.setAttribute(
         "label",
-        cleanupFailed ? strings.visibilityCleanup : strings.visibilityConflict,
+        cleanupFailed
+          ? strings.visibilityCleanup
+          : conflict === "interrupted"
+          ? strings.visibilityInterrupted
+          : strings.visibilityConflict,
       );
       popup.appendChild(notice);
     }
