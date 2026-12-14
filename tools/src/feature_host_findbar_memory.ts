@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // FH-R09 / UV-25 diagnostic only. Linux test assembly, no Vite or operator.
-// deno run -A tools/src/feature_host_findbar_memory.ts --steps=64 [--window-control] [--combined] [--reclaim [--observe-idle] | --natural-idle]
+// deno run -A tools/src/feature_host_findbar_memory.ts --steps=64 [--window-control] [--combined] [--reclaim [--observe-idle] | --natural-idle] [--fresh-driver]
+// --fresh-driver starts a new WebDriver session before the post-run samples.
 // --combined adds a replacement with two live windows at every step.
 // --natural-idle never requests GC, cycle collection or memory minimization.
 // Each workload gets a separate browser and fresh synthetic profile.
@@ -26,6 +27,7 @@ type Plan = {
   reclaim?: true;
   observeIdle?: true;
   naturalIdle?: true;
+  freshDriver?: true;
 };
 
 const idleTimesMs = [30_000, 60_000, 120_000] as const;
@@ -37,13 +39,16 @@ export function findbarMemoryPlan(args: readonly string[]): Plan[] {
     flags.size === args.length - 1 &&
       [...flags].every((f) =>
         f === "--combined" || f === "--window-control" || f === "--reclaim" ||
-        f === "--observe-idle" || f === "--natural-idle"
+        f === "--observe-idle" || f === "--natural-idle" ||
+        f === "--fresh-driver"
       ) &&
+      (!flags.has("--fresh-driver") || flags.has("--reclaim") ||
+        flags.has("--natural-idle")) &&
       !(flags.has("--natural-idle") && flags.has("--reclaim")) &&
       (!flags.has("--observe-idle") || flags.has("--reclaim")) &&
       args[0] === "--steps=" + steps &&
       Number.isInteger(steps) && steps >= 20 && steps <= 64,
-    "Specify --steps=N (20 through 64), optional --window-control, --combined and either --reclaim [--observe-idle] or --natural-idle",
+    "Specify --steps=N (20 through 64), optional --window-control, --combined and either --reclaim [--observe-idle] or --natural-idle with optional --fresh-driver",
   );
   const plans: Plan[] = [{ mode: "updates", steps }, {
     mode: "windows",
@@ -55,6 +60,7 @@ export function findbarMemoryPlan(args: readonly string[]): Plan[] {
     if (flags.has("--reclaim")) plan.reclaim = true;
     if (flags.has("--observe-idle")) plan.observeIdle = true;
     if (flags.has("--natural-idle")) plan.naturalIdle = true;
+    if (flags.has("--fresh-driver")) plan.freshDriver = true;
   }
   return plans;
 }
@@ -595,6 +601,33 @@ user_pref("browser.tabs.warnOnClose",false);
         assert(!value.error, plan.mode + " " + value.error);
         scenario.memory = memoryComparison(plan, value.samples);
         if (plan.reclaim || plan.naturalIdle) {
+          if (plan.freshDriver) {
+            // Firefox's WebDriver WindowManager keeps a context-to-window
+            // map for a session. Drop that observer only in the control.
+            // Reuse the same QA connection, process and first window. The
+            // second command verifies the original weak samples before GC.
+            const begin = performance.now();
+            await launch.client.sendWithTimeout(
+              "WebDriver:DeleteSession",
+              {},
+              5_000,
+            );
+            const session = await launch.client.sendWithTimeout(
+              "WebDriver:NewSession",
+              {},
+              30_000,
+            );
+            assert(
+              typeof session?.sessionId === "string" &&
+                session.sessionId.length > 0 &&
+                session.capabilities &&
+                typeof session.capabilities === "object" &&
+                !Array.isArray(session.capabilities),
+              "replacement WebDriver session for this control",
+            );
+            await launch.client.setContext("chrome");
+            scenario.driverRestartMs = performance.now() - begin;
+          }
           const observeIdle = !!(plan.observeIdle || plan.naturalIdle);
           const targets = observeIdle ? idleTimesMs : [];
           const script = 120_000 + (targets.at(-1) ?? 0);

@@ -554,3 +554,34 @@ Deno.test("UV-25 tracks live weak targets through the command boundary and remov
     assert(!order.includes("minimized"), fault);
   }
 });
+
+Deno.test("UV-25 fresh driver is an explicit control after a completed workload", () => {
+  for (const observe of ["--natural-idle", "--reclaim"]) {
+    const prior = findbarMemoryPlan([
+      "--steps=20",
+      "--window-control",
+      "--combined",
+      observe,
+    ]);
+    const separate = findbarMemoryPlan([
+      "--steps=20",
+      "--window-control",
+      "--combined",
+      observe,
+      "--fresh-driver",
+    ]);
+    assertEquals(
+      separate,
+      prior.map((plan) => ({ ...plan, freshDriver: true })),
+    );
+  }
+  for (
+    const flags of [["--fresh-driver"], [
+      "--reclaim",
+      "--fresh-driver",
+      "--fresh-driver",
+    ], ["--natural-idle", "--fresh-driver", "--reclaim"]]
+  ) {
+    assertThrows(() => findbarMemoryPlan(["--steps=20", ...flags]));
+  }
+});
