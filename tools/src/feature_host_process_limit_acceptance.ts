@@ -259,6 +259,26 @@ export async function withAttachmentPressure(
   }
 }
 
+// Pad valid JSON with whitespace so that only the size changes. Reuse
+// the same adapter to prove the rejection has not consumed its startup.
+export async function measureContextLimit(
+  json: string,
+  submit: (context: string) => Promise<void>,
+) {
+  const boundary = json.padEnd(512);
+  if (boundary.length !== 512) throw new Error("invalid context fixture");
+  const over = boundary + " ";
+  let refused = false;
+  try {
+    await submit(over);
+  } catch (error) {
+    refused = (error as Error)?.message === "Window policy message limit";
+  }
+  if (!refused) throw new Error("expected a parent policy message limit");
+  await submit(boundary);
+  return { refusedUnits: over.length, acceptedUnits: boundary.length };
+}
+
 // Serialized into the parent and reused when checking the returned trace.
 // Never retain an exception, its stack, or arbitrary fields in evidence.
 export function quotaDetails(error: unknown, expected: string) {
@@ -364,6 +384,7 @@ const dispatchFindbarReply = ${dispatchFindbarReply.toString()};
 const burstFindbarRegistration = ${burstFindbarRegistration.toString()};
 const measureHealth = ${measureHealth.toString()};
 const withAttachmentPressure = ${withAttachmentPressure.toString()};
+const measureContextLimit = ${measureContextLimit.toString()};
 const limits = ${JSON.stringify(smokeLimits)};
 const finish = arguments[arguments.length - 1];
 const checks = [], children = [], samples = [], failures = [], pressure = [];
@@ -438,11 +459,15 @@ async function until(test, label) {
     owned.add(adapter);
     const messages = [];
     // Exercise the real pinned callback without publishing duplicate UI policies.
-    const activation = adapter.activate(JSON.stringify({epoch:nonce,generation:id}),message=>{
+    const context = JSON.stringify({epoch:nonce,generation:id});
+    const send = value=>adapter.activate(value,message=>{
       requests++;
       messages.push(message);
       return "{}";
     });
+    const activation = ipc && id===1
+      ? measureContextLimit(context,send).then(sample=>{ipc.startSize=sample;})
+      : send(context);
     return {id,adapter,messages,activation};
   }
   async function start(policy) {
@@ -1135,6 +1160,24 @@ async function until(test, label) {
       const first=active.keys().next().value;
       const {adapter,child}=active.get(first);
       const actor=first.getExistingActor("NRWindowPolicyProcess");
+      const original=actor.sendQuery;
+      const own=Object.getOwnPropertyDescriptor(actor,"sendQuery");
+      const sends=[];
+      try {
+        Object.defineProperty(actor,"sendQuery",{configurable:true,value:function(op,...args){
+          if(op==="Attach") sends.push(args[0].length);
+          return original.call(this,op,...args);
+        }});
+        ipc.attachSize=await measureContextLimit(JSON.stringify({
+          epoch:nonce,generation:child.generation,windowId:"size-control",
+        }),value=>adapter.attachWindow(value));
+        check(sends.length===1 && sends[0]===512 && first.canSend &&
+          await actor.sendQuery("Health")==="v1" && recoveryAvailable(),
+          "only the exact-limit Attach reaches the child at capacity");
+      } finally {
+        if(own) Object.defineProperty(actor,"sendQuery",own);
+        else delete actor.sendQuery;
+      }
       const attach = i=>adapter.attachWindow(JSON.stringify({
         epoch:nonce,generation:child.generation,windowId:"synthetic-"+i,
       }));
@@ -1287,6 +1330,9 @@ ${
       if (rounds) {
         const pids = value.children.map((child: { pid: number }) => child.pid);
         assertEquals(value.ipc.rounds, rounds);
+        for (const sample of [value.ipc.startSize, value.ipc.attachSize]) {
+          assertEquals(sample, { refusedUnits: 513, acceptedUnits: 512 });
+        }
         assertEquals(value.ipc.attach, {
           sent: 129,
           held: 128,

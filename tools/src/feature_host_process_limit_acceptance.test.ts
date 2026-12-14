@@ -295,6 +295,39 @@ Deno.test("UV-18 Health fails closed on stale, rejected, late or missing replies
   }
 });
 
+Deno.test("UV-18 one oversized context cannot consume the following exact-limit operation", async () => {
+  for (const fields of [{}, { windowId: "w" }]) {
+    const value = { epoch: "qa", generation: 1, ...fields };
+    const lengths: number[] = [];
+    const sample = await qa.measureContextLimit(
+      JSON.stringify(value),
+      (context: string) => {
+        assertEquals(JSON.parse(context), value);
+        lengths.push(context.length);
+        if (context.length > 512) {
+          return Promise.reject(new Error("Window policy message limit"));
+        }
+        return Promise.resolve();
+      },
+    );
+    assertEquals(lengths, [513, 512]);
+    assertEquals(sample, { refusedUnits: 513, acceptedUnits: 512 });
+  }
+  for (const failure of ["accepted", "unavailable", "all"]) {
+    await assertRejects(() =>
+      qa.measureContextLimit("{}", () => {
+        if (failure === "unavailable") {
+          return Promise.reject(new Error("invalid policy context"));
+        }
+        if (failure === "all") {
+          return Promise.reject(new Error("Window policy message limit"));
+        }
+        return Promise.resolve();
+      })
+    );
+  }
+});
+
 Deno.test("UV-18 Attach pressure proves both refusal before IPC and rejection after retirement", async () => {
   for (
     const mode of ["bounded", "unbounded", "early", "stale", "child-refusal"]
