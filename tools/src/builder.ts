@@ -77,13 +77,17 @@ interface BuildOptions {
 export function buildPlan(
   mode: string,
   buildid2: string,
-  options: BuildOptions = {},
+  options: BuildOptions & {
+    executable?: string;
+    packagedQaFlag?: string;
+    qaModules?: string;
+  } = {},
 ) {
   const buildMode = mode.trim().toLowerCase();
   const packagedQa = packagedQaEnabled(
     buildMode,
-    Deno.env.get("FLOORP_PACKAGED_QA"),
-    Deno.env.get("FLOORP_QA_TEST_MODULES"),
+    options.packagedQaFlag,
+    options.qaModules,
   );
   const usePackagedAssets = buildMode === "production" || buildMode === "stage";
   const bundled = options.bundledTrial === true;
@@ -102,7 +106,7 @@ export function buildPlan(
   }
 
   const version = packageVersion();
-  const deno = getDenoPath(); // Get the full path to deno executable
+  const deno = options.executable ?? Deno.execPath();
 
   const devCommands: CommandTuple[] = [
     [
@@ -298,10 +302,16 @@ export async function run(
   options: BuildOptions = {},
 ): Promise<void> {
   await Promise.resolve();
+  const executable = getDenoPath();
   const { commands, usePackagedAssets, packagedQa } = buildPlan(
     mode,
     buildid2,
-    options,
+    {
+      ...options,
+      executable,
+      packagedQaFlag: Deno.env.get("FLOORP_PACKAGED_QA"),
+      qaModules: Deno.env.get("FLOORP_QA_TEST_MODULES"),
+    },
   );
   logger.info(`Building features with mode=${mode}`);
 
@@ -319,7 +329,7 @@ export async function run(
       const loaderDirectory = path.join(PROJECT_ROOT, "bridge/loader-features");
       runInParallel([[
         [
-          getDenoPath(),
+          executable,
           "run",
           "-A",
           "vite",

@@ -4,6 +4,36 @@ import { assert, assertEquals, assertThrows } from "@std/assert";
 import { buildPlan, packageVersion } from "./builder.ts";
 import { basename } from "@std/path";
 
+Deno.test("packaged QA and bundled trial plans cannot be combined", () => {
+  const qa = {
+    executable: "explicit-deno",
+    packagedQaFlag: "1",
+    qaModules: JSON.stringify(["./fixture.test.ts"]),
+  };
+  assertThrows(
+    () => buildPlan("test", "local", { ...qa, bundledTrial: true }),
+    Error,
+    "Packaged QA requires",
+  );
+  assertThrows(
+    () => buildPlan("production", "local", { ...qa, bundledTrial: true }),
+    Error,
+    "requires test mode",
+  );
+  const plan = buildPlan("production", "local", qa);
+  assert(plan.packagedQa);
+  assert(plan.commands.every(([args]) => args[0] === qa.executable));
+  assertEquals(
+    plan.commands.find(([, dir]) => basename(dir) === "startup")?.[0],
+    [
+      qa.executable,
+      "task",
+      "build",
+      "--env.MODE=test-packaged",
+    ],
+  );
+});
+
 Deno.test("only an explicit test assembly enables the bundled startup loader", () => {
   for (const mode of ["production", "stage", "dev", "test-packaged"]) {
     assertThrows(() => buildPlan(mode, "local", { bundledTrial: true }));
