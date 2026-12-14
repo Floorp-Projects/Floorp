@@ -77,9 +77,10 @@ export class ManifestProcesser {
             return icon;
           }
 
-          const actor = browser.browsingContext.currentWindowGlobal.getActor(
+          const actor = browser.browsingContext?.currentWindowGlobal?.getActor(
             "NRProgressiveWebApp",
           );
+          if (!actor) return null;
           try {
             icon.src = await actor.sendQuery("LoadIcon", icon.src);
           } catch {
