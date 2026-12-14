@@ -120,6 +120,7 @@ export interface AppMenuAdapterConnection {
 
 interface AdapterEntry {
   readonly window: Window;
+  readonly document: Document;
   readonly adapter: AppMenuAdapter;
   readonly connection: AppMenuAdapterConnection;
   disposed: boolean;
@@ -144,7 +145,7 @@ interface WindowWaiter {
 
 interface LeaseState {
   readonly owner: AppMenuOwner;
-  readonly windows: Set<Window>;
+  readonly windows: Map<Window, Document>;
   readonly acknowledgements: Map<Window, AppMenuAdapterConnection>;
   readonly waiters: Map<Window, Set<WindowWaiter>>;
   readonly expired: WeakSet<Window>;
@@ -217,7 +218,7 @@ export class AppMenuRegistry {
   }
 
   #notifyFallback(entry: AdapterEntry): void {
-    if (entry.disposed || this.#connections.get(entry.window) !== entry) return;
+    if (!this.#currentAdapter(entry)) return;
     try {
       entry.adapter.setFallback?.(this.#fallbackReason);
     } catch {
@@ -226,7 +227,23 @@ export class AppMenuRegistry {
   }
 
   hasAdapter(window: Window): boolean {
-    return this.#connections.has(window);
+    const entry = this.#connections.get(window);
+    return !!entry && this.#currentAdapter(entry);
+  }
+
+  #currentAdapter(entry: AdapterEntry): boolean {
+    return !entry.disposed && isEligibleFeatureWindow(entry.window) &&
+      entry.window.document === entry.document &&
+      this.#connections.get(entry.window) === entry;
+  }
+
+  // A chrome reload can reuse the WindowProxy, but never the previous
+  // document's acknowledgement or an unfinished readiness wait.
+  #forgetReplacedDocuments(window: Window, document: Document): void {
+    for (const [lease, state] of this.#leases) {
+      const previous = state.windows.get(window);
+      if (previous && previous !== document) this.forgetWindow(lease, window);
+    }
   }
 
   claimHost(
@@ -287,7 +304,7 @@ export class AppMenuRegistry {
     });
     this.#leases.set(lease, {
       owner: stableOwner,
-      windows: new Set(),
+      windows: new Map(),
       acknowledgements: new Map(),
       waiters: new Map(),
       expired: new WeakSet(),
@@ -375,10 +392,15 @@ export class AppMenuRegistry {
       !state.descriptor
     ) throw new Error("app-menu generation is not published");
     if (state.failure) throw state.failure;
-    for (const window of state.windows) {
-      if (window.closed || !isEligibleFeatureWindow(window)) continue;
+    for (const [window, document] of state.windows) {
+      if (!isEligibleFeatureWindow(window) || window.document !== document) {
+        continue;
+      }
       const entry = this.#connections.get(window);
-      if (!entry || state.acknowledgements.get(window) !== entry.connection) {
+      if (
+        entry?.document !== document ||
+        state.acknowledgements.get(window) !== entry.connection
+      ) {
         throw new Error("app-menu adapter readiness was revoked");
       }
     }
@@ -393,10 +415,15 @@ export class AppMenuRegistry {
       !state.descriptor
     ) throw new Error("app-menu generation is not published");
     if (state.failure) throw state.failure;
-    for (const window of state.windows) {
-      if (window.closed || !isEligibleFeatureWindow(window)) continue;
+    for (const [window, document] of state.windows) {
+      if (!isEligibleFeatureWindow(window) || window.document !== document) {
+        continue;
+      }
       const entry = this.#connections.get(window);
-      if (!entry || state.acknowledgements.get(window) !== entry.connection) {
+      if (
+        entry?.document !== document ||
+        state.acknowledgements.get(window) !== entry.connection
+      ) {
         throw new Error("app-menu adapter readiness was revoked");
       }
       try {
@@ -422,7 +449,7 @@ export class AppMenuRegistry {
     this.#rejectWaiters(state, new Error("app-menu generation revoked"));
     const failures: { entry: AdapterEntry; window: Window; error: Error }[] =
       [];
-    for (const window of state.windows) {
+    for (const window of state.windows.keys()) {
       const entry = this.#connections.get(window);
       if (entry) {
         try {
@@ -465,12 +492,17 @@ export class AppMenuRegistry {
     if (window.closed || !isEligibleFeatureWindow(window)) {
       throw new Error("ineligible app-menu adapter window");
     }
+    const document = window.document;
+    this.#forgetReplacedDocuments(window, document);
     const previous = this.#connections.get(window);
     if (previous) previous.connection.dispose();
     // remove() can synchronously install a replacement. Never overwrite its
     // connection or hand that connection to a different adapter.
     if (this.#connections.has(window)) {
       throw new Error("app-menu adapter replaced during cleanup");
+    }
+    if (!isEligibleFeatureWindow(window) || window.document !== document) {
+      throw new Error("ineligible app-menu adapter window");
     }
     const entry = {} as AdapterEntry;
     const connection: AppMenuAdapterConnection = Object.freeze({
@@ -483,6 +515,7 @@ export class AppMenuRegistry {
     });
     Object.assign(entry, {
       window,
+      document,
       adapter,
       connection,
       disposed: false,
@@ -505,7 +538,7 @@ export class AppMenuRegistry {
       }
     }
     this.#notifyFallback(entry);
-    if (this.#connections.get(window) === entry && !entry.disposed) {
+    if (this.#currentAdapter(entry)) {
       this.#onAdapterReady?.(window);
     }
     return connection;
@@ -522,7 +555,12 @@ export class AppMenuRegistry {
     if (!isEligibleFeatureWindow(window)) {
       throw new Error("ineligible app-menu admission window");
     }
-    state.windows.add(window);
+    const document = window.document;
+    this.#forgetReplacedDocuments(window, document);
+    if (!isEligibleFeatureWindow(window) || window.document !== document) {
+      return;
+    }
+    state.windows.set(window, document);
     await this.#waitForWindow(
       lease,
       window,
@@ -637,9 +675,12 @@ export class AppMenuRegistry {
       throw new Error("app-menu wait aborted");
     }
     const targets = [...new Set(windows)].filter((window) =>
-      !window.closed && isEligibleFeatureWindow(window)
+      isEligibleFeatureWindow(window) &&
+      (phase === "staged" || state.windows.get(window) === window.document)
     );
-    for (const window of targets) state.windows.add(window);
+    if (phase === "staged") {
+      for (const window of targets) state.windows.set(window, window.document);
+    }
     try {
       await Promise.all(
         targets.map((window) =>
@@ -781,9 +822,10 @@ export class AppMenuRegistry {
   #deliver(entry: AdapterEntry, lease: AppMenuGenerationLease): void {
     const state = this.#leases.get(lease);
     if (
-      !state || state.revoked || state.waitCleanupFailed || entry.disposed ||
-      this.#connections.get(entry.window) !== entry || !state.descriptor ||
-      !state.windows.has(entry.window) || state.expired.has(entry.window) ||
+      !state || state.revoked || state.waitCleanupFailed || !state.descriptor ||
+      !this.#currentAdapter(entry) ||
+      state.windows.get(entry.window) !== entry.document ||
+      state.expired.has(entry.window) ||
       state.failure || entry.deliveryOwner
     ) return;
     const waiter = this.#windowWaiter(
@@ -813,8 +855,8 @@ export class AppMenuRegistry {
     }
     if (
       this.#leases.get(lease) !== state || state.revoked || state.failure ||
-      entry.disposed || this.#connections.get(entry.window) !== entry ||
-      !state.windows.has(entry.window) ||
+      !this.#currentAdapter(entry) ||
+      state.windows.get(entry.window) !== entry.document ||
       (this.#active !== lease && this.#staged !== lease)
     ) return;
     if (waiter?.expireIfLate()) return;
@@ -827,7 +869,7 @@ export class AppMenuRegistry {
       this.#markUnavailable(state, entry, lease);
       return;
     }
-    const trigger = entry.window.document.getElementById(
+    const trigger = entry.document.getElementById(
       HUB_PANEL_MENU_TRIGGER_ID,
     );
     if (!trigger) {
@@ -848,7 +890,10 @@ export class AppMenuRegistry {
       );
       return;
     }
-    if (this.#connections.get(entry.window) !== entry || entry.disposed) return;
+    if (
+      !this.#currentAdapter(entry) ||
+      state.windows.get(entry.window) !== entry.document
+    ) return;
     state.acknowledgements.set(entry.window, entry.connection);
     this.#settleWaiters(state, entry.window, lease, true);
   }
@@ -872,7 +917,7 @@ export class AppMenuRegistry {
       delete entry.disablingLease;
     }
     if (
-      entry.disposed || this.#connections.get(entry.window) !== entry ||
+      !this.#currentAdapter(entry) ||
       state.acknowledgements.get(entry.window) === entry.connection
     ) return;
     this.#startLateReadinessWait(lease, entry.window, entry.connection.id);
@@ -887,8 +932,9 @@ export class AppMenuRegistry {
     if (
       !state || state.revoked || state.waitCleanupFailed || state.failure ||
       this.#active !== lease ||
-      !state.published || !state.windows.has(window) ||
-      window.closed || state.expired.has(window) ||
+      !state.published || !isEligibleFeatureWindow(window) ||
+      state.windows.get(window) !== window.document ||
+      state.expired.has(window) ||
       this.#windowWaiter(state, lease, window, "published")
     ) return;
     const promise = this.#waitForWindow(
@@ -987,7 +1033,7 @@ export class AppMenuRegistry {
   }
 
   #notifyReady(entry: AdapterEntry): void {
-    if (entry.disposed || this.#connections.get(entry.window) !== entry) return;
+    if (!this.#currentAdapter(entry)) return;
     const lease = this.#leaseForWindow(entry.window);
     if (lease) this.#deliver(entry, lease);
   }
@@ -1003,16 +1049,13 @@ export class AppMenuRegistry {
     owner: AppMenuOwner,
     error: Error,
   ): boolean {
-    if (
-      entry.disposed || entry.window.closed ||
-      this.#connections.get(entry.window) !== entry
-    ) return false;
+    if (!this.#currentAdapter(entry)) return false;
     const lease = [this.#staged, this.#active].find((candidate) => {
       if (!candidate) return false;
       const state = this.#leases.get(candidate);
       if (
         !state || state.revoked || state.failure ||
-        !state.windows.has(entry.window) ||
+        state.windows.get(entry.window) !== entry.document ||
         owner.featureId !== state.owner.featureId ||
         owner.hostEpoch !== state.owner.hostEpoch ||
         owner.generation !== state.owner.generation
@@ -1049,12 +1092,13 @@ export class AppMenuRegistry {
       state.waiters.has(entry.window) || state.expired.has(entry.window) ||
       !state.isCurrent() ||
       state.acknowledgements.get(entry.window) !== entry.connection ||
-      entry.window.closed || !isEligibleFeatureWindow(entry.window) ||
       state.owner.featureId !== HUB_PANEL_MENU_FEATURE_ID ||
       owner.featureId !== state.owner.featureId ||
       owner.hostEpoch !== state.owner.hostEpoch ||
       owner.generation !== state.owner.generation ||
-      state.descriptor?.command !== HUB_PANEL_MENU_COMMAND
+      state.descriptor?.command !== HUB_PANEL_MENU_COMMAND ||
+      !this.#currentAdapter(entry) ||
+      state.windows.get(entry.window) !== entry.document
     ) return false;
     const browserWindow = entry.window as HubMenuWindow;
     openHubTab(browserWindow);
@@ -1073,6 +1117,7 @@ export class AppMenuRegistry {
     // disconnect or window close must not remove the same view twice.
     entry.deliveredLease = null;
     entry.deliveredOwner = null;
+    if (entry.window.document !== entry.document) return;
     entry.adapter.remove(this.#request(state, false), reason);
   }
 

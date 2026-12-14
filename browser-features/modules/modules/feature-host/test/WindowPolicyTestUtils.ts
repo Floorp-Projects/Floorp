@@ -21,6 +21,47 @@ const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
   "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
 );
 
+const { clearTimeout, setTimeout } = ChromeUtils.importESModule(
+  "resource://gre/modules/Timer.sys.mjs",
+);
+
+export async function reloadBrowserDocument(win: Window): Promise<void> {
+  const topic = "browser-delayed-startup-finished";
+  const original = win.document;
+  await new Promise<void>((resolve, reject) => {
+    const listener: nsIObserver = {
+      observe(subject: nsISupports | null) {
+        if (subject !== win || win.document === original) return;
+        finish();
+        resolve();
+      },
+    };
+    const finish = () => {
+      Services.obs.removeObserver(listener, topic);
+      clearTimeout(timer);
+    };
+    const timer = setTimeout(() => {
+      finish();
+      const replaced = win.document !== original;
+      const ready = (win as Window & {
+        gBrowserInit?: { delayedStartupFinished: boolean };
+      }).gBrowserInit?.delayedStartupFinished;
+      reject(
+        new Error(
+          `missing replacement browser startup (replaced=${replaced}, state=${win.document.readyState}, ready=${ready})`,
+        ),
+      );
+    }, 15_000);
+    Services.obs.addObserver(listener, topic);
+    try {
+      win.location.reload();
+    } catch (error) {
+      finish();
+      reject(error);
+    }
+  });
+}
+
 export function currentNormalWindow(): Window {
   const win = BrowserWindowTracker.getTopWindow({ private: false }) as
     | Window

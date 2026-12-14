@@ -682,6 +682,132 @@ Deno.test("closing a retired menu lease cannot disconnect the current generation
   assertEquals(registry.diagnosticsForTests.connections, 0);
 });
 
+Deno.test("a HUB adapter cannot use a grant belonging to a previous document", async () => {
+  using t = await fixture();
+  const { registry, win, adapter } = t;
+  const calls: string[] = [];
+  const old = registry.registerAdapter(win, {
+    ...adapter,
+    render() {
+      calls.push("render");
+      return "rendered";
+    },
+    setFallback() {
+      calls.push("fallback");
+    },
+  });
+  const peer = Object.assign(new EventTarget(), win, {
+    document: { ...win.document },
+  });
+  const other = registry.registerAdapter(peer, adapter);
+  const lease = await t.publish(1, undefined, [win, peer]);
+  const count = calls.length;
+  win.document = { ...win.document };
+  assertEquals(old.invoke(lease.owner), false);
+  assertEquals(t.opened, []);
+  assertEquals(registry.hasAdapter(win), false);
+  assertEquals(
+    old.reportFailure(lease.owner, new Error("retired adapter")),
+    false,
+  );
+  old.notifyReady();
+  registry.setFallback(Symbol(), "verification-failed");
+  assertEquals(calls.length, count);
+  assert(other.invoke(lease.owner));
+  assertEquals(t.opened, ["about:hub"]);
+  registry.closeWindow(lease, win);
+  registry.closeWindow(lease, peer);
+  registry.revoke(lease);
+});
+
+for (const unplug of [false, true]) {
+  Deno.test(
+    "a new HUB document must wait for its own admission, old adapter " +
+      (unplug ? "disconnected" : "still registered"),
+    async () => {
+      using t = await fixture();
+      const { registry, win, adapter } = t;
+      const old = registry.registerAdapter(win, adapter);
+      const lease = await t.publish();
+      if (unplug) old.dispose();
+      win.document = { ...win.document };
+      let renders = 0;
+      const fresh = registry.registerAdapter(win, {
+        ...adapter,
+        render() {
+          renders++;
+          return "rendered";
+        },
+      });
+      fresh.notifyReady();
+      assertEquals(renders, 0);
+      assertEquals(fresh.invoke(lease.owner), false);
+      await registry.admitWindow(lease, win, new AbortController().signal);
+      assertEquals(renders, 1);
+      old.dispose();
+      assertEquals(old.invoke(lease.owner), false);
+      assert(fresh.invoke(lease.owner));
+      registry.closeWindow(lease, win);
+      registry.revoke(lease);
+    },
+  );
+}
+
+Deno.test("old menu removal cannot register an adapter on a replacement document", async () => {
+  using t = await fixture();
+  const { registry, win, adapter } = t;
+  registry.registerAdapter(win, {
+    ...adapter,
+    remove() {
+      win.document = { ...win.document };
+    },
+  });
+  const lease = await t.publish();
+  assertThrows(
+    () => registry.registerAdapter(win, adapter),
+    Error,
+    "app-menu adapter window",
+  );
+  assertEquals(registry.hasAdapter(win), false);
+  assertEquals(registry.diagnosticsForTests.connections, 0);
+  registry.closeWindow(lease, win);
+  registry.revoke(lease);
+});
+
+Deno.test("HUB publication does not transfer a staged document's readiness to its replacement", async () => {
+  using t = await fixture();
+  const { registry, win, adapter } = t;
+  const lease = registry.beginGeneration(
+    { featureId: "hub-panel-menu", hostEpoch: "test", generation: 1 },
+    () => {
+      throw new Error("unexpected menu failure");
+    },
+    () => true,
+  );
+  registry.stageDescriptor(lease, { command: "open-hub" });
+  const { signal } = new AbortController();
+  registry.registerAdapter(win, adapter);
+  await registry.stageAndWait(lease, [win], signal);
+  win.document = { ...win.document };
+  let deliveries = 0;
+  const next = registry.registerAdapter(win, {
+    ...adapter,
+    render() {
+      deliveries++;
+      return "rendered";
+    },
+  });
+  await registry.publishAndWait(lease, [win], signal);
+  registry.prepareEnable(lease);
+  registry.enable(lease);
+  assertEquals(deliveries, 0);
+  assertEquals(next.invoke(lease.owner), false);
+  await registry.admitWindow(lease, win, signal);
+  assert(next.invoke(lease.owner));
+  registry.closeWindow(lease, win);
+  registry.revoke(lease);
+});
+
 Deno.test("a menu replaced while rendering cannot receive a stale fallback callback", async () => {
   using t = await fixture();
   const { registry, win, adapter } = t;

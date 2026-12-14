@@ -2,7 +2,11 @@
 // @colocated-env browser
 
 import { runTests } from "../../../../chrome/test/utils/test_harness.ts";
-import type { AppMenuOwner } from "../AppMenuRegistry.sys.mts";
+import type {
+  AppMenuAdapterConnection,
+  AppMenuOwner,
+} from "../AppMenuRegistry.sys.mts";
+import type { M3cSignedFeatureHost } from "../M3cSignedExecution.sys.mts";
 import {
   signFeaturePackage,
   verifySignedFeaturePackage,
@@ -22,7 +26,11 @@ import {
   testId,
 } from "./M3cSignedExecutionAcceptance.test.mts";
 import type { Hooks } from "./M3cSignedExecutionAcceptance.types.ts";
-import { currentNormalWindow } from "./WindowPolicyTestUtils.ts";
+import {
+  currentNormalWindow,
+  openTestWindow,
+  reloadBrowserDocument,
+} from "./WindowPolicyTestUtils.ts";
 
 const { HUB_PANEL_MENU_DEFINITION } = ChromeUtils.importESModule(
   "resource://noraneko/modules/feature-host/HubPanelMenuFixtures.sys.mjs",
@@ -34,6 +42,9 @@ const { getSharedAppMenuRegistry, HUB_PANEL_MENU_TRIGGER_ID } = ChromeUtils
 const { setTimeout } = ChromeUtils.importESModule(
   "resource://gre/modules/Timer.sys.mjs",
 );
+const { getFeatureWindowIdentity } = ChromeUtils.importESModule(
+  "resource://noraneko/modules/feature-host/WindowIdentity.sys.mjs",
+) as typeof import("../WindowIdentity.sys.mts");
 
 function menuChildren() {
   return ChromeUtils.getAllDOMProcesses().filter((proc) =>
@@ -118,6 +129,97 @@ async function menuPackages() {
     );
 
   return { featureId, first, second, broken, authorization, sign };
+}
+
+async function checkMenuDocumentReadmission(host: M3cSignedFeatureHost) {
+  const registry = getSharedAppMenuRegistry();
+  const primary = currentNormalWindow();
+  const primaryId = getFeatureWindowIdentity(primary);
+  const win = await openTestWindow(false);
+  const connections: AppMenuAdapterConnection[] = [];
+  const removals: string[] = [];
+  const attach = async (id: string) => {
+    let owner: AppMenuOwner | undefined;
+    const connection = registry.registerAdapter(win, {
+      render(request) {
+        if (request.enabled) owner = request.owner;
+        return "rendered";
+      },
+      setEnabled(request, enabled) {
+        if (enabled) owner = request;
+      },
+      remove() {
+        removals.push(id);
+      },
+    });
+    connections.push(connection);
+    const deadline = Date.now() + 8000;
+    while (!owner || !host.windowIdsForTests().includes(id)) {
+      if (Date.now() >= deadline) throw new Error("HUB menu admission missing");
+      await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    }
+    return { connection, owner };
+  };
+  try {
+    await win.delayedStartupPromise;
+    const original = getFeatureWindowIdentity(win);
+    const old = await attach(original);
+    await reloadBrowserDocument(win);
+    const replacement = getFeatureWindowIdentity(win);
+    assert(
+      replacement !== original,
+      "new chrome document receives its own window ID",
+    );
+    assertEquals(removals.join(","), original, "old menu removed once");
+    assert(!registry.hasAdapter(win), "new document awaits its own adapter");
+    assert(!host.windowIdsForTests().includes(original), "old ID detached");
+    const fresh = await attach(replacement);
+    const tabs = win.gBrowser.tabs.length;
+    old.connection.notifyReady();
+    old.connection.dispose();
+    assert(
+      !old.connection.invoke(fresh.owner),
+      "old connection cannot open HUB",
+    );
+    assert(
+      !old.connection.reportFailure(fresh.owner, new Error("old")),
+      "old report cannot retire the live generation",
+    );
+    assertEquals(
+      win.gBrowser.tabs.length,
+      tabs,
+      "late commands opened no tabs",
+    );
+    assert(fresh.connection.invoke(fresh.owner), "current menu can open HUB");
+    assertEquals(
+      win.gBrowser.tabs.length,
+      tabs + 1,
+      "new command opens one tab",
+    );
+    assert(
+      host.windowIdsForTests().includes(primaryId),
+      "primary window retained",
+    );
+    assertEquals(
+      registry.diagnosticsForTests.pendingAcknowledgements,
+      0,
+      "no dangling readiness wait",
+    );
+    win.close();
+    const deadline = Date.now() + 8000;
+    while (host.windowIdsForTests().includes(replacement)) {
+      if (Date.now() >= deadline) throw new Error("HUB menu detach missing");
+      await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    }
+    assertEquals(
+      removals.join(","),
+      [original, replacement].join(","),
+      "each document removed once",
+    );
+  } finally {
+    for (const connection of connections) connection.dispose();
+    if (!win.closed) win.close();
+  }
 }
 
 export async function testSignedIsolatedMenu(): Promise<void> {
@@ -301,6 +403,13 @@ export async function testSignedIsolatedMenu(): Promise<void> {
       const initial = await active(first.version, v1, 1);
       assertEquals(fallbacks.at(-1), null, "enabled menu replaces fallback");
       const before = await IOUtils.read(path);
+      await checkMenuDocumentReadmission(host);
+      assert(
+        bytesEqual(before, await IOUtils.read(path)) &&
+          (await liveMenu(first.version)).proc === initial.proc &&
+          count() === start + 1,
+        "document replacement leaves the signed journal, evaluation and dedicated child intact",
+      );
       for (
         const bytes of [
           await sign(second, first.source),
