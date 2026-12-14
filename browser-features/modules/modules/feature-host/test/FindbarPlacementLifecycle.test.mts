@@ -682,6 +682,8 @@ async function testShutdownDuringPublication(): Promise<void> {
       const unsubscribe: (() => void)[] = [];
       const values = new Map<Window, FindbarPlacement | null>();
       let publications = 0;
+      let peers = 0;
+      const snapshots: (FindbarPlacement | null)[] = [];
       try {
         for (const win of windows) {
           unsubscribe.push(observeFindbarPlacement(win, (value) => {
@@ -690,7 +692,16 @@ async function testShutdownDuringPublication(): Promise<void> {
             // to trigger another generation check before the receipt.
             if (value === "browser-default" && ++publications === stopAt) {
               void session.shutdown();
+              // A new subscriber in the same turn must not pick up the
+              // retired value while the asynchronous teardown is queued.
+              observeFindbarPlacement(
+                win,
+                (placement) => snapshots.push(placement),
+              )();
             }
+          }));
+          unsubscribe.push(observeFindbarPlacement(win, (value) => {
+            if (value === "browser-default") peers++;
           }));
           assertEquals(values.get(win), "top", "v1 owns the window");
         }
@@ -703,6 +714,13 @@ async function testShutdownDuringPublication(): Promise<void> {
         const stopped = await session.shutdownForRestartForTests();
         assert(!stopped.timedOut && !stopped.errors.length, "shutdown drains");
         assertEquals(publications, stopAt, "no publication after shutdown");
+        assertEquals(
+          peers,
+          stopAt - 1,
+          "no later subscriber sees the revoked generation",
+        );
+        assertEquals(snapshots.length, 1, "one late initial snapshot");
+        assertEquals(snapshots[0], null, "a late subscriber sees no placement");
         for (const win of windows) {
           assertEquals(values.get(win), null, "shutdown removes each owner");
           const release = publishFindbarPlacement(win, "top");

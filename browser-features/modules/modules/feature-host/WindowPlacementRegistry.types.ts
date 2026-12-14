@@ -7,6 +7,7 @@ export type Listener<P extends string> = (value: P | null) => void;
 export interface WindowPlacement<P extends string> {
   readonly document: Document;
   value: P | null;
+  current?: () => boolean;
   muted: boolean;
   notifying: boolean;
   asyncNotification: boolean;

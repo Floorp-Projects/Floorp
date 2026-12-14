@@ -314,6 +314,97 @@ async function placementFixture(cleanup: DisposableStack) {
   return { win, publish, observe };
 }
 
+for (const phase of ["publication", "mute", "resume", "subscription"]) {
+  Deno.test(
+    "generation retirement interrupts policy delivery during " + phase,
+    async () => {
+      using cleanup = new DisposableStack();
+      const { win, publish, observe } = await placementFixture(cleanup);
+      let live = true;
+      const later: (string | null)[] = [];
+      const initial: (string | null)[] = [];
+      let armed = false;
+      cleanup.defer(observe(win, () => {
+        if (!armed) return;
+        armed = false;
+        live = false;
+        observe(win, (value: string | null) => initial.push(value))();
+      }));
+      cleanup.defer(observe(win, (value: string | null) => later.push(value)));
+      armed = phase === "publication";
+      const release = publish(win, "top", undefined, () => live);
+      cleanup.defer(release);
+      if (phase === "resume") release.include(false);
+      if (phase === "mute" || phase === "resume") {
+        armed = true;
+        release.include(phase === "resume");
+      }
+      if (phase === "subscription") {
+        live = false;
+        observe(win, (value: string | null) => initial.push(value))();
+      }
+      assertEquals(
+        initial,
+        [null],
+        "an initial snapshot must follow immediate revocation",
+      );
+      const expected = phase === "publication"
+        ? [null]
+        : phase === "resume"
+        ? [null, "top", null]
+        : [null, "top"];
+      assertEquals(
+        later,
+        expected,
+        "the rest of an interrupted delivery must wait for release",
+      );
+      assertThrows(() => release.include(true), Error, "stale window policy");
+      assertThrows(
+        () => publish(win, "browser-default"),
+        Error,
+        "already owned",
+      );
+      release();
+      assertEquals(
+        later,
+        [...expected, null],
+        "the cleanup still reaches every subscriber",
+      );
+      const fresh = publish(win, "browser-default");
+      cleanup.defer(fresh);
+      release();
+      assertEquals(
+        later.at(-1),
+        "browser-default",
+        "late cleanup cannot remove a replacement",
+      );
+    },
+  );
+}
+
+Deno.test("failed owner validation cannot leave a reserved window policy", async () => {
+  using cleanup = new DisposableStack();
+  const { win, publish, observe } = await placementFixture(cleanup);
+  const seen: (string | null)[] = [];
+  cleanup.defer(observe(win, (value: string | null) => seen.push(value)));
+  assertThrows(
+    () =>
+      publish(win, "top", undefined, () => {
+        throw new Error("unreadable owner");
+      }),
+    AggregateError,
+    "publication failed",
+  );
+  assertEquals(
+    seen,
+    [null, null],
+    "an unreadable owner produces only a withdrawal",
+  );
+  const next = publish(win, "browser-default");
+  cleanup.defer(next);
+  assertEquals(seen.at(-1), "browser-default");
+});
+
 Deno.test("window policies do not follow an outer window to its next document", async () => {
   using cleanup = new DisposableStack();
   const { win, publish, observe } = await placementFixture(cleanup);

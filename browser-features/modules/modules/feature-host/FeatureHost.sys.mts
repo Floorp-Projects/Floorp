@@ -106,6 +106,7 @@ function windowPlacementCapability<P extends string>(
     window: Window,
     placement: P,
     onFailedUndo: () => void,
+    current: () => boolean,
   ) => WindowPolicyLease,
   field: "placement" | "visibility" | "mode" = "placement",
 ) {
@@ -116,8 +117,11 @@ function windowPlacementCapability<P extends string>(
       if (!isPlacement(value)) {
         throw new Error(`invalid ${name} ${field} registration`);
       }
-      return (window: Window, onFailedUndo: () => void) =>
-        publish(window, value, onFailedUndo);
+      return (
+        window: Window,
+        onFailedUndo: () => void,
+        current: () => boolean,
+      ) => publish(window, value, onFailedUndo, current);
     },
   };
 }
@@ -1463,7 +1467,11 @@ export class M0FeatureHost {
   readonly #hubWaitControllers = new Set<AbortController>();
   readonly #markers = new Map<string, () => void>();
   readonly #windowPlacements = new WeakMap<M0ModuleHost, {
-    publish: (window: Window, onFailedUndo: () => void) => WindowPolicyLease;
+    publish: (
+      window: Window,
+      onFailedUndo: () => void,
+      current: () => boolean,
+    ) => WindowPolicyLease;
     published: WeakMap<
       Window,
       { lease: WindowPolicyLease; signal: AbortSignal }
@@ -5046,18 +5054,20 @@ export class M0FeatureHost {
         lease(entry.closedByGecko ? entry.document : undefined);
       };
       scope.register(cleanup);
+      const current = () =>
+        !scope.revoked && this.#isCurrentGeneration(runtime, token) &&
+        this.#publishedToken === token &&
+        this.#windows.get(entry.id) === entry.window &&
+        this.#windowEntries.get(entry.window) === entry;
       release = placement.publish(entry.window, () => {
         // The scope can be revoked inside a publication callback. Preserve
         // the host evidence even if its registered cleanup has already run.
         undoFailed = true;
         this.#markCleanupUnproven("window-policy-undo");
-      });
+      }, current);
       // An observer can close the window or retire this generation.
       if (
-        scope.revoked || !this.#isCurrentGeneration(runtime, token) ||
-        this.#publishedToken !== token ||
-        this.#windows.get(entry.id) !== entry.window ||
-        !this.#isCurrentWindowEntry(entry)
+        !this.#isCurrentWindowEntry(entry) || !current()
       ) {
         cleanup();
         return;
