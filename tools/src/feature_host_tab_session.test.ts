@@ -23,6 +23,10 @@ function fixture(tracking = true, openSession = openTabSession) {
     getAttribute(key: string) {
       return key === "floorpWorkspaceId" ? this.membership : null;
     },
+    setAttribute(key: string, value: string) {
+      assertEquals(key, "floorpWorkspaceId");
+      this.membership = value;
+    },
     hasAttribute: () => false,
     get url(): never {
       throw new Error("must not inspect URLs");
@@ -1823,6 +1827,222 @@ for (const withIDs of [false, true]) {
     },
   );
 }
+
+Deno.test("only Workspaces can commit an observed move, with no generic write authority", async () => {
+  const t = fixture();
+  t.complete();
+  const s = await t.open();
+  const { cursor, tabs } = s.observe();
+  const member = t.tabs[1];
+  const destination = crypto.randomUUID();
+  assert(!s.moveMember(cursor, 1, tabs[1].ref, destination));
+  assertEquals(member.membership, tabs[1].membership);
+  assertEquals(s.changes(cursor), []);
+  s.close();
+});
+
+Deno.test("move commits only its own annotation and preserves a hide for Core cleanup", async () => {
+  const t = await workspaceFixture();
+  t.complete();
+  const s = await t.admit();
+  const first = s.observe();
+  const member = t.tabs[1], selected = t.tabs[0];
+  s.apply(first.cursor, [first.tabs[1].ref]);
+  assert(member.hidden);
+  const { cursor, tabs, revision } = s.observe();
+  const original = member.membership, to = crypto.randomUUID();
+  assert(tabs[1].hiddenByOwner);
+  for (
+    const bad of [null, false, "", "x".repeat(512), "{" + to + "}", original, {
+      toString() {
+        throw new Error("coercion");
+      },
+    }]
+  ) {
+    assert(!s.moveMember(cursor, 1, tabs[1].ref, bad));
+  }
+  assert(!s.moveMember(cursor, 0, tabs[1].ref, to));
+  assertEquals(member.membership, original);
+  assertEquals(s.changes(cursor), []);
+  assertEquals(s.moveMember(cursor, 1, tabs[1].ref, to), {
+    revision: revision + 1,
+    durability: "memory",
+  });
+  assertEquals(member.membership, to);
+  assert(member.hidden && t.win.gBrowser.selectedTab === selected);
+  assertThrows(() => s.changes(cursor), Error, "RESYNC_REQUIRED");
+  const fresh = s.observe();
+  assert(fresh.tabs[1].hiddenByOwner && fresh.tabs[1].membership === to);
+  assertEquals(fresh.revision, revision + 1);
+  t.disable();
+  assert(
+    !member.hidden,
+    "a verified move carries the existing hide, not the old membership",
+  );
+  assertEquals(member.membership, to);
+  assertThrows(
+    () => s.moveMember(fresh.cursor, 1, fresh.tabs[1].ref, original),
+    Error,
+    "RETIRED",
+  );
+  assertEquals(member.membership, to);
+  t.assertDetached();
+});
+
+Deno.test("a multi-move keeps only untouched members and their original fallback", async () => {
+  const t = await workspaceFixture();
+  const from = t.tabs[1].membership, to = crypto.randomUUID();
+  t.tabs[0].membership = from;
+  for (let i = 0; i < 66; i++) t.tabs.push(t.makeTab(from));
+  t.complete();
+  const s = await t.admit();
+  const { cursor, tabs, revision } = s.observe();
+  for (let i = 1; i < tabs.length; i++) {
+    assertEquals(s.moveMember(cursor, i, tabs[i].ref, to), {
+      revision: revision + i,
+      durability: "memory",
+    });
+    assert(!s.canMoveMember(cursor, i, tabs[i].ref));
+  }
+  assert(s.canMoveMember(cursor, 0, tabs[0].ref));
+  assertEquals(t.tabs[0].membership, from);
+  assert(t.tabs.slice(1).every((tab) => tab.membership === to));
+  t.tabs[1].membership = from;
+  assert(
+    !s.moveMember(cursor, 1, tabs[1].ref, to),
+    "an old ref cannot be replayed after an external reversal",
+  );
+  t.emit("TabSelect", t.tabs[0]);
+  assert(!s.moveMember(cursor, 0, tabs[0].ref, to));
+  assertThrows(() => s.changes(cursor), Error, "RESYNC_REQUIRED");
+  const fresh = s.observe();
+  assertEquals(fresh.revision, revision + tabs.length);
+  assertEquals(fresh.tabs[1].membership, from);
+  s.close();
+});
+
+for (
+  const fault of [
+    "identity",
+    "claim",
+    "closing",
+    "pinned",
+    "sharing",
+    "membership",
+    "refresh",
+  ]
+) {
+  Deno.test(
+    "a prior move check cannot bypass " + fault + " at commit",
+    async () => {
+      const tokens = new WeakMap<object, string>();
+      const t = await workspaceFixture(
+        undefined,
+        true,
+        (tab) => tokens.get(tab) ?? null,
+      );
+      const target = t.tabs[1], to = crypto.randomUUID();
+      tokens.set(target, crypto.randomUUID());
+      t.complete();
+      const s = await t.admit();
+      const { cursor, tabs } = s.observe();
+      const ref = tabs[1].ref;
+      assert(s.canMoveMember(cursor, 1, ref));
+      if (fault === "identity") {
+        tokens.set(target, crypto.randomUUID());
+      }
+      if (fault === "claim") target.extension = "other";
+      if (fault === "closing") Object.assign(target, { closing: true });
+      if (fault === "pinned") Object.assign(target, { pinned: true });
+      if (fault === "sharing") {
+        target.linkedBrowser._sharingState.webRTC.sharing = true;
+      }
+      if (fault === "membership") target.membership = crypto.randomUUID();
+      const prior = target.membership;
+      if (fault === "refresh") {
+        s.observe();
+        assertThrows(
+          () => s.moveMember(cursor, 1, ref, to),
+          Error,
+          "RESYNC_REQUIRED",
+        );
+      } else assert(!s.moveMember(cursor, 1, ref, to));
+      assertEquals(target.membership, prior);
+      assert(!target.hidden);
+      s.close();
+    },
+  );
+}
+
+Deno.test("a membership write failure neither retries nor abandons Core cleanup", async () => {
+  for (const fault of ["before", "after", "retired"]) {
+    const t = await workspaceFixture();
+    t.complete();
+    const s = await t.admit();
+    const first = s.observe();
+    const member = t.tabs[1],
+      from = member.membership,
+      to = crypto.randomUUID();
+    s.apply(first.cursor, [first.tabs[1].ref]);
+    const { cursor, tabs } = s.observe();
+    const original = member.setAttribute.bind(member);
+    let writes = 0;
+    member.setAttribute = (key, value) => {
+      writes++;
+      if (fault !== "before") original(key, value);
+      if (fault === "retired") t.disable();
+      else throw new Error("failed membership write");
+    };
+    const commit = () => s.moveMember(cursor, 1, tabs[1].ref, to);
+    assertThrows(commit, Error, "WRITE_OUTCOME_UNKNOWN");
+    assertThrows(
+      commit,
+      Error,
+      fault === "retired" ? "RETIRED" : "RESYNC_REQUIRED",
+    );
+    s.close();
+    assertEquals(writes, 1);
+    assertEquals(member.membership, fault === "before" ? from : to);
+    assert(
+      !member.hidden,
+      "Core recovers the tab without rewriting membership",
+    );
+    t.assertDetached();
+  }
+});
+
+Deno.test("a move cannot claim another hide or change a silently replaced selection", async () => {
+  for (
+    const fault of ["foreign", "selected", "other selection", "hidden", "after"]
+  ) {
+    const t = await workspaceFixture();
+    t.complete();
+    const s = await t.admit();
+    const member = t.tabs[1],
+      from = member.membership,
+      to = crypto.randomUUID();
+    const peer = t.makeTab(from);
+    t.tabs.push(peer);
+    if (fault === "foreign") member.hidden = true;
+    if (fault === "after") {
+      const first = s.observe();
+      s.apply(first.cursor, [first.tabs[1].ref]);
+    }
+    const { cursor, tabs } = s.observe();
+    if (fault === "hidden") member.hidden = true;
+    if (fault === "selected") t.win.gBrowser.selectedTab = member;
+    if (fault === "other selection") t.win.gBrowser.selectedTab = peer;
+    const ok = fault === "foreign" || fault === "after";
+    assertEquals(!!s.moveMember(cursor, 1, tabs[1].ref, to), ok, fault);
+    if (fault === "after") member.extension = "extension";
+    s.close();
+    assertEquals(member.membership, ok ? to : from);
+    assertEquals(
+      member.hidden,
+      fault !== "selected" && fault !== "other selection",
+    );
+  }
+});
 
 Deno.test("a workspace move rechecks one live member without replacing its observation", async () => {
   const t = await workspaceFixture();

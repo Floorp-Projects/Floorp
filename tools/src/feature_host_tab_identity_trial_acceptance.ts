@@ -232,6 +232,46 @@ const exercise = `
     }
     check(!workspaces.current && raw(source)===sourceID && !source.hidden,
       "adapter retirement leaves the tab and its identity in Core");
+    const moveOwner = new a.AbortController();
+    const placement = await admitWorkspaceTabs(a,moveOwner.signal);
+    const destination = Services.uuid.generateUUID().toString().slice(1,-1);
+    try {
+      source.setAttribute(memberKey,nonce);
+      const index=tabs(a).indexOf(source);
+      const first=placement.observe();
+      placement.apply(first.cursor,[first.tabs[index].ref]);
+      const hidden=placement.observe();
+      check(source.hidden && hidden.tabs[index].hiddenByOwner,
+        "Core holds the hide before changing membership");
+      const denied=replaceDuringOwnerRead(1,()=>placement.moveMember(
+        hidden.cursor,index,hidden.tabs[index].ref,destination));
+      check(denied===false && source.getAttribute(memberKey)===nonce &&
+        source.hidden && !placement.changes(hidden.cursor).length,
+        "ownership alone cannot commit a move after identity replacement");
+      const clean=placement.observe();
+      const ref=clean.tabs[index].ref;
+      const receipt=placement.moveMember(clean.cursor,index,ref,destination);
+      check(receipt.durability==="memory" && receipt.revision===clean.revision+1 &&
+        source.getAttribute(memberKey)===destination && raw(source)===sourceID &&
+        !placement.canMoveMember(clean.cursor,index,ref) && source.hidden,
+        "only the originally observed membership changes, with no persisted claim");
+      let resync;
+      try { placement.changes(clean.cursor); } catch(error) { resync=error.message; }
+      check(resync==="RESYNC_REQUIRED","a move never looks like an empty delta");
+      const after=placement.observe();
+      check(after.tabs[index].hiddenByOwner && after.tabs[index].membership===destination &&
+        after.tabs[index].persistentId===null && after.revision===receipt.revision,
+        "a fresh observation proves membership and the original hide lease");
+      moveOwner.abort();
+      check(!source.hidden && !placement.current && raw(source)===sourceID &&
+        source.getAttribute(memberKey)===destination &&
+        JSON.parse(ss.getTabState(source)).floorpWorkspaceId===destination,
+        "Core releases its hide without reverting the latest native membership");
+    } finally {
+      moveOwner.abort();
+      if(previousMember===null)source.removeAttribute(memberKey);
+      else source.setAttribute(memberKey,previousMember);
+    }
     const reveal = () => {
       const id = "floorp-feature-recovery";
       const popup = a.document.getElementById(id).querySelector("menupopup");

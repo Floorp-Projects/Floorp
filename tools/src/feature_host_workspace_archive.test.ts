@@ -1111,6 +1111,11 @@ function moveFixture() {
     },
     canMoveMember: (_cursor: string, index: number) =>
       !fixed.has(f.tabs[index]),
+    moveMember(_cursor: string, index: number, _ref: string, to: string) {
+      if (fixed.has(f.tabs[index])) return false;
+      f.tabs[index].setAttribute(membership, to);
+      return { durability: "memory", revision: 1 };
+    },
     observe: () => ({
       tabs: f.tabs.map((t) => ({
         mutable: !fixed.has(t),
@@ -1120,6 +1125,30 @@ function moveFixture() {
   };
   return { ...f, fixed };
 }
+
+Deno.test("managed moves cannot fall back to a direct attribute write on Core refusal", () => {
+  for (const fault of ["deny", "retire", "control"]) {
+    const { tabs, tabManager, events, browser } = moveFixture();
+    const [a, b] = tabs;
+    const s = tabManager.session;
+    const write = s.moveMember.bind(s);
+    let calls = 0;
+    tabManager.setWorkspaceIdToAttribute = () => {
+      throw new Error("direct membership write");
+    };
+    s.moveMember = (cursor: string, index: number, ref: string, to: string) => {
+      calls++;
+      if (fault === "retire") throw new Error("RETIRED");
+      if (fault === "deny") return false;
+      return write(cursor, index, ref, to);
+    };
+    tabManager.moveTabToWorkspace(other, a);
+    assertEquals(calls, 1);
+    assertEquals(a.getAttribute(membership), fault === "control" ? other : id);
+    assertEquals(events, fault === "control" ? ["move"] : []);
+    assert(browser.selectedTab === (fault === "control" ? b : a));
+  }
+});
 
 Deno.test("move rejects stale source, destination or fallback before the first mutation", () => {
   for (

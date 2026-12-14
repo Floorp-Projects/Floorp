@@ -1288,7 +1288,24 @@ export class WorkspacesTabManager {
     for (const tab of tabs) {
       // A move event can synchronously retire the owner or close another tab.
       if (!valid() || !canMove(tab)) return false;
-      this.setWorkspaceIdToAttribute(tab, workspaceId);
+      if (session) {
+        const index = indices.get(tab);
+        if (!observed || index === undefined) return false;
+        try {
+          if (
+            !session.moveMember(
+              observed.cursor,
+              index,
+              observed.tabs[index].ref,
+              workspaceId,
+            )
+          ) return false;
+        } catch {
+          return false;
+        }
+      } else {
+        this.setWorkspaceIdToAttribute(tab, workspaceId);
+      }
       globalThis.dispatchEvent(
         new CustomEvent(WORKSPACE_TAB_MOVED_EVENT, {
           detail: { tab, fromWorkspaceId: from },

@@ -173,6 +173,7 @@ interface Admission {
   signal: AbortSignal;
   onClose?(): void;
   initialVisibilityCandidates?: readonly string[];
+  allowWorkspaceMoves?: boolean;
   waitForRestore?: boolean;
   deadline?: number;
   lookup?(tab: XULElement, unclaimed?: boolean): string | null;
@@ -197,6 +198,8 @@ export async function openTabSession(
   const budget = Math.min(deadline, 15000);
   const started = admission.now();
   const epoch = admission.uuid();
+  const workspaceMoves = owner.featureId === "workspaces" &&
+    admission.allowWorkspaceMoves === true;
   let retired = false;
   let restoringTab = false;
   let claim: TabVisibilityClaim | undefined;
@@ -530,6 +533,11 @@ export async function openTabSession(
             !tab.linkedBrowser?._sharingState?.webRTC?.sharing)));
   }
   let baseline = 0;
+  let selectedRef: string | undefined;
+  // One native command may move several tabs. Only its untouched members
+  // can still use the observation. Any intervening native event invalidates
+  // the remaining moves, even if the DOM later returns to its old shape.
+  const moved = new Set<number>();
   function verifyCursor(value: string) {
     ensureCurrent();
     if (
@@ -560,6 +568,7 @@ export async function openTabSession(
     lost = false;
     changes.length = 0;
     baseline = revision;
+    moved.clear();
     const ordered = Array.from(browser.tabs as Tab[]);
     observedSplits = new WeakMap();
     for (const tab of ordered) {
@@ -581,6 +590,7 @@ export async function openTabSession(
     ensureCurrent();
     const current = browser.tabs;
     const selected = browser.selectedTab;
+    selectedRef = refs.get(selected);
     if (
       ownershipChanged || current.length !== ordered.length ||
       !ordered.includes(selected) ||
@@ -777,6 +787,71 @@ export async function openTabSession(
     return { revision, durability: "memory" as const };
   }
 
+  function movable(value: string, index: number, ref: string) {
+    verifyCursor(value);
+    if (
+      applying || observing || revision !== baseline + moved.size ||
+      !Number.isSafeInteger(index) || moved.has(index) ||
+      index < 0 || index >= snapshot.length ||
+      browser.tabs.length !== snapshot.length
+    ) return;
+    const row = snapshot[index];
+    const tab = browser.tabs[index] as Tab;
+    if (
+      !tab || !row.mutable || !row.membership || row.ref !== ref ||
+      refs.get(tab) !== ref || !sameIdentity(tab, index) || !canChange(tab) ||
+      !currentRecord(tab, row) ||
+      tab.getAttribute("floorpWorkspaceId") !== row.membership
+    ) return;
+    verifyCursor(value);
+    if (
+      !applying && !observing && !moved.has(index) &&
+      revision === baseline + moved.size && browser.tabs[index] === tab &&
+      browser.tabs.length === snapshot.length && row.hidden === !!tab.hidden &&
+      selectedRef && refs.get(browser.selectedTab) === selectedRef
+    ) return tab;
+  }
+
+  // This is the legacy membership attribute only. The controller decides
+  // the destination. Core owns the write and any existing visibility lease.
+  function moveMember(value: string, index: number, ref: string, to: string) {
+    if (
+      !workspaceMoves || typeof to !== "string" || to.length !== 36 ||
+      !WORKSPACE_ID.test(to)
+    ) return false;
+    const tab = movable(value, index, ref);
+    if (!tab) return false;
+    const from = snapshot[index].membership;
+    if (!from || from.replace(/[{}]/g, "") === to) return false;
+    const carryHide = tab.hidden && owned.get(tab) === from;
+    applying = true;
+    try {
+      // A synchronous stop during setAttribute must see the new membership
+      // when it releases a hide. Never adopt an unowned, already hidden tab.
+      if (carryHide) owned.set(tab, to);
+      tab.setAttribute("floorpWorkspaceId", to);
+      verifyCursor(value);
+      if (
+        browser.tabs[index] !== tab || revision !== baseline + moved.size ||
+        tab.getAttribute("floorpWorkspaceId") !== to
+      ) throw new Error("STALE");
+      moved.add(index);
+      revision++;
+      return { revision, durability: "memory" as const };
+    } catch {
+      lost = true;
+      if (
+        carryHide && owned.get(tab) === to &&
+        tab.getAttribute("floorpWorkspaceId") === from
+      ) owned.set(tab, from);
+      // A write may have reached native state. Do not replay it or restore
+      // a previous attribute over a later user action.
+      throw new Error("WRITE_OUTCOME_UNKNOWN");
+    } finally {
+      applying = false;
+    }
+  }
+
   try {
     remaining();
     if (!restoreReady()) throw new Error("NOT_READY");
@@ -810,30 +885,18 @@ export async function openTabSession(
     get current() {
       return live() && restoreReady() && claim?.current === true;
     },
-    // The legacy move command can synchronously deliver Sync notifications
-    // between members. Recheck live ownership without observing the whole
-    // window again or minting another cursor for each member. Neither index
-    // nor reference alone identifies a tab across observations.
+    moveMember,
     canMoveMember(value: string, index: number, ref: string) {
-      verifyCursor(value);
-      if (
-        applying || revision !== baseline || !Number.isSafeInteger(index) ||
-        index < 0 || index >= snapshot.length ||
-        browser.tabs.length !== snapshot.length
-      ) return false;
-      const row = snapshot[index];
-      const tab = browser.tabs[index] as Tab;
-      if (
-        !tab || !row.mutable || !row.membership || row.ref !== ref ||
-        refs.get(tab) !== ref || !sameIdentity(tab, index) || !canChange(tab) ||
-        !currentRecord(tab, row) ||
-        tab.getAttribute("floorpWorkspaceId") !== row.membership
-      ) return false;
-      verifyCursor(value);
-      return !applying && revision === baseline && browser.tabs[index] === tab;
+      return !!movable(value, index, ref);
     },
     changes(value: string) {
       verifyCursor(value);
+      // Native tab events do not describe workspace annotation changes.
+      // An empty delta could silently retain the old membership.
+      if (moved.size) {
+        lost = true;
+        throw new Error("RESYNC_REQUIRED");
+      }
       return changes.map(({ event, revision, origin }) => ({
         event,
         revision,

@@ -102,6 +102,7 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
       // The sole current hosted visibility capability. Split View manages
       // pane membership, not the visibility of ordinary workspace tabs.
       initialVisibilityCandidates: ["workspaces"],
+      allowWorkspaceMoves: true,
       // Core also retires sessions independently on window and apply faults.
       onClose: stop,
     });
@@ -155,6 +156,10 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
       canMoveMember(...args: Parameters<typeof session.canMoveMember>) {
         requireAccess();
         return session.canMoveMember(...args);
+      },
+      moveMember(...args: Parameters<typeof session.moveMember>) {
+        requireAccess();
+        return session.moveMember(...args);
       },
       revealSplit(...args: Parameters<typeof session.revealSplit>) {
         requireAccess();
