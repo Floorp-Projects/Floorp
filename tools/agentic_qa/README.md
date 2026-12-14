@@ -56,6 +56,12 @@ first clean file. The same checks apply to `common.session` and the
 previous-Stable profile in `common.upgrade`. Preserve both launch records
 and screenshots. Never upload the profile.
 
+The common navigation check waits for a visible link on **First** and a
+rendered **Last** page. It navigates and clicks once. The final URL and
+the two ordered HTTP receipts must all match. A driver error records only
+a fixed step label, such as `click-local-link`, and blocks the result.
+Keep the original evidence even if a fresh run later succeeds.
+
 ### Back up immediately after navigation
 
 In [H-24](../../browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts),

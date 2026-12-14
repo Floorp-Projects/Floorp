@@ -20,7 +20,7 @@ import time
 import backup
 import local_pages
 import pwa
-from settings_ui import ControlUnavailable, Mismatch
+from settings_ui import ControlUnavailable, Mismatch, controls
 
 
 HERE = Path(__file__).resolve().parent
@@ -152,14 +152,31 @@ def _browser(binary, profile, port, expected, events):
 
 def _navigate(client):
     """Exercise a real link with WebDriver and confirm the independent HTTP receipt."""
+    _, wait, _, _ = controls(client)
     with local_pages.serve() as pages:
+        stage = "enter-local-page"
         try:
             client.context("content")
+            stage = "navigate-first-page"
             client.navigate(pages.first)
-            link = client.command("WebDriver:FindElement", {"using": "css selector", "value": "a"})["value"]
+            # Navigation completion alone does not guarantee a rendered link.
+            # Never retry the navigation or click, or forgive a duplicate request.
+            stage = "inspect-local-link"
+            wait("missing-visible-local-link", f"""location.href === {json.dumps(pages.first)} &&
+                document.visibilityState === 'visible' && document.readyState === 'complete' &&
+                document.title === 'First' && document.querySelector('a[href="last"]')?.getClientRects().length""")
+            stage = "find-local-link"
+            link = client.command("WebDriver:FindElement", {"using": "css selector", "value": 'a[href="last"]'})["value"]
+            stage = "click-local-link"
             client.command("WebDriver:ElementClick", {"id": link["element-6066-11e4-a52e-4f735466cecf"]})
+            stage = "read-local-url"
             actual = client.command("WebDriver:GetCurrentURL")["value"]
+            stage = "inspect-last-page"
+            wait("missing-visible-last-page", """document.visibilityState === 'visible' &&
+                document.readyState === 'complete' && document.title === 'Last'""")
             return {"loaded": actual == pages.last and pages.visits == [pages.first, pages.last]}
+        except RuntimeError:
+            raise ControlUnavailable(stage) from None
         finally:
             client.context("chrome")
 

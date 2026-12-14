@@ -112,6 +112,65 @@ class BrowserTest(unittest.TestCase):
             client.receive()
 
 
+class NavigationTest(unittest.TestCase):
+    def setUp(self):
+        self.client = Mock()
+        self.client.script.return_value = True
+        self.pages = browser.local_pages.Pages("http://127.0.0.1/first", "http://127.0.0.1/last",
+                                               "http://127.0.0.1/other", [])
+        self.pages.visits.extend([self.pages.first, self.pages.last])
+        self.enterContext(patch.object(browser.local_pages, "serve")).return_value.__enter__.return_value = self.pages
+        self.responses = [{"value": {"element-6066-11e4-a52e-4f735466cecf": "link"}}, {},
+                          {"value": self.pages.last}]
+        self.client.command.side_effect = self.responses
+
+    def test_wait_for_visible_link_without_repeating_a_click_or_navigation(self):
+        self.client.script.side_effect = [False, True, True]
+        with patch("settings_ui.time.sleep") as sleep:
+            self.assertEqual(browser._navigate(self.client), {"loaded": True})
+        sleep.assert_called_once()
+        self.client.navigate.assert_called_once_with(self.pages.first)
+        self.assertEqual([c.args[0] for c in self.client.command.call_args_list],
+                         ["WebDriver:FindElement", "WebDriver:ElementClick", "WebDriver:GetCurrentURL"])
+        self.assertIn("getClientRects", self.client.script.call_args_list[0].args[0])
+        self.assertIn("document.title", self.client.script.call_args_list[-1].args[0])
+        self.client.context.assert_called_with("chrome")
+
+    def test_missing_link_never_clicks_or_passes(self):
+        self.client.script.return_value = False
+        with patch("settings_ui.time.monotonic", side_effect=[0, 1, 16]), patch("settings_ui.time.sleep"):
+            with self.assertRaisesRegex(browser.Mismatch, "missing-visible-local-link"):
+                browser._navigate(self.client)
+        self.client.command.assert_not_called()
+        self.client.context.assert_called_with("chrome")
+
+    def test_last_page_must_render_even_with_the_correct_url_and_receipts(self):
+        self.client.script.side_effect = [True, False]
+        with patch("settings_ui.time.monotonic", side_effect=[0, 1, 2, 3, 18]), patch("settings_ui.time.sleep"):
+            with self.assertRaisesRegex(browser.Mismatch, "missing-visible-last-page"):
+                browser._navigate(self.client)
+        self.assertEqual(self.client.command.call_count, 3)
+        self.client.context.assert_called_with("chrome")
+
+    def test_navigation_failure_identifies_the_step_without_browser_text_or_retry(self):
+        for index, label in enumerate(("find-local-link", "click-local-link", "read-local-url")):
+            self.client.reset_mock()
+            self.client.command.side_effect = [*self.responses[:index], RuntimeError("private")]
+            with self.subTest(label=label), self.assertRaisesRegex(browser.ControlUnavailable, "^" + label + "$"):
+                browser._navigate(self.client)
+            self.assertEqual(self.client.command.call_count, index + 1)
+            self.client.context.assert_called_with("chrome")
+
+    def test_both_webdriver_and_the_exact_ordered_http_receipts_are_still_required(self):
+        first, last = self.pages.first, self.pages.last
+        for reported, visits in [(first, [first, last]), (last, [first]), (last, [first, last, last]),
+                                 (last, [last, first])]:
+            with self.subTest(reported=reported, visits=visits):
+                self.client.command.side_effect = [*self.responses[:2], {"value": reported}]
+                self.pages.visits[:] = visits
+                self.assertEqual(browser._navigate(self.client), {"loaded": False})
+
+
 class SavedSessionTest(unittest.TestCase):
     marker = "about:robots#synthetic"
 
