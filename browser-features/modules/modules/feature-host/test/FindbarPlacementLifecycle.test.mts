@@ -668,7 +668,7 @@ async function testCorruptJournalReopen(): Promise<void> {
   }
 }
 
-async function testDisableRecovery(): Promise<void> {
+async function testRecoveryEvidence(): Promise<void> {
   const normal = await openWindow(false);
   const values: (FindbarPlacement | null)[] = [];
   const options = { onlyWindowsForTests: [normal] };
@@ -698,6 +698,17 @@ async function testDisableRecovery(): Promise<void> {
     );
     const { host, root } = session;
     const journal = PathUtils.join(root, "state.json");
+    const phaseOf = (row: Readonly<Record<string, unknown>>) =>
+      (row.pending as { phase: string } | null)?.phase;
+    const stoppedWrites = writes.filter((row) =>
+      phaseOf(row) === "OLD_STOPPED"
+    );
+    const ready = writes.find((row) => phaseOf(row) === "CANDIDATE_READY");
+    assert(
+      ready && stoppedWrites.length === 2,
+      "reservation, attempt and candidate snapshots",
+    );
+    const attempt = ready.attempt as Record<string, unknown>;
     const update = await host.update(
       "update",
       host.diagnostics.stateRevision,
@@ -724,14 +735,8 @@ async function testDisableRecovery(): Promise<void> {
         true,
         options,
       );
-    for (const record of writes) {
-      const phase = record.pending ? "prepared" : "completed";
-      assertEquals(
-        record.desiredEnabled,
-        false,
-        phase + " stop records intent",
-      );
-      const corrupt = JSON.stringify({ ...record, desiredEnabled: true });
+    const reject = async (record: unknown, label: string) => {
+      const corrupt = JSON.stringify(record);
       await IOUtils.write(journal, new TextEncoder().encode(corrupt));
       let error = "";
       try {
@@ -741,7 +746,7 @@ async function testDisableRecovery(): Promise<void> {
       }
       assert(
         error.includes("invalid M0 state record"),
-        phase + " stop contradicts enabled intent",
+        label,
       );
       assertEquals(
         new TextDecoder().decode(await IOUtils.read(journal)),
@@ -754,6 +759,39 @@ async function testDisableRecovery(): Promise<void> {
         "no evaluation",
       );
       assertEquals(values.length, publications, "no publication");
+    };
+    // The first OLD_STOPPED is a reservation. The second consumes the
+    // digest before evaluation. CANDIDATE_READY must keep that evidence.
+    await reject(
+      { ...stoppedWrites[1], attempt: null },
+      "lost attempt at OLD_STOPPED",
+    );
+    await reject(
+      { ...ready, attempt: null },
+      "lost attempt at CANDIDATE_READY",
+    );
+    await reject(
+      { ...ready, attempt: { ...attempt, attemptedDigests: [] } },
+      "candidate missing its evaluation",
+    );
+    await reject({
+      ...ready,
+      attempt: {
+        ...attempt,
+        attemptedDigests: [FINDBAR_PLACEMENT_DEFINITION.fixtures.v2.digest],
+      },
+    }, "attempt for another version cannot account for this candidate");
+    for (const record of writes) {
+      const phase = record.pending ? "prepared" : "completed";
+      assertEquals(
+        record.desiredEnabled,
+        false,
+        phase + " stop records intent",
+      );
+      await reject(
+        { ...record, desiredEnabled: true },
+        phase + " stop contradicts enabled intent",
+      );
 
       await IOUtils.writeJSON(journal, record);
       reopened = await open();
@@ -771,6 +809,33 @@ async function testDisableRecovery(): Promise<void> {
       const report = await reopened.shutdownForRestartForTests();
       assert(!report.timedOut && !report.errors.length, "reopened host stops");
     }
+    await IOUtils.writeJSON(journal, ready);
+    reopened = await open();
+    assertEquals(
+      reopened.host.recoveryStatus,
+      "quarantined",
+      "spent startup digest has no fallback",
+    );
+    assertEquals(
+      m0PayloadEvaluationsForTests(),
+      evaluations,
+      "no second attempt",
+    );
+    assertEquals(
+      values.length,
+      publications,
+      "no publication after exhaustion",
+    );
+    const report = await reopened.shutdownForRestartForTests();
+    assert(!report.timedOut && !report.errors.length, "quarantined host stops");
+    await IOUtils.writeJSON(journal, stoppedWrites[0]);
+    reopened = await open();
+    assertEquals(
+      reopened.host.evaluationCountForTests,
+      1,
+      "a reservation does not consume an attempt",
+    );
+    assertEquals(values.at(-1), "top", "reserved v1 publishes once");
   } finally {
     try {
       await reopened?.cleanup();
@@ -820,8 +885,8 @@ await runTests("FindbarPlacementLifecycle.test.mts", [
     fn: testCorruptJournalReopen,
   },
   {
-    name: "pending and completed stops reject contradictory enabled intent",
-    fn: testDisableRecovery,
+    name: "recovery respects attempted candidates and durable stop intent",
+    fn: testRecoveryEvidence,
   },
   {
     name:

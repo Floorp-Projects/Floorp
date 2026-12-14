@@ -795,6 +795,14 @@ function validateRecord(
       (record.pending.txId === "" ||
         record.pending.request.op === "startup_recovery" &&
           record.pending.request.recoveryEpoch !== record.pending.txId)) ||
+    // OLD_STOPPED reserves an episode. CANDIDATE_READY is written only
+    // after the target has consumed its attempt, even on republication.
+    (record.pending && record.pending.phase !== "PREPARED" &&
+      record.attempt === null) ||
+    (record.pending?.phase === "CANDIDATE_READY" &&
+      !record.attempt?.attemptedDigests.includes(
+        record.attempt.targetDigest,
+      )) ||
     (record.pending !== null && record.attempt !== null &&
       (record.attempt.originTxId !== record.pending.txId ||
         record.attempt.targetDigest !== record.pending.targetDigest ||
