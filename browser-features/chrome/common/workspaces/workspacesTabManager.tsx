@@ -31,6 +31,20 @@ import {
   hasOriginUserContextId,
 } from "./utils/tab-replacement-lifecycle.ts";
 
+// A logging failure must not interrupt restoration or native fallback.
+function logWorkspaceTab(
+  level: "warn" | "debug" | "error",
+  message: string,
+  reason?: string,
+) {
+  try {
+    if (reason === undefined) console[level](message);
+    else console[level](message, reason);
+  } catch {
+    // Restoration can run before a logging sink is available.
+  }
+}
+
 interface TabEvent extends Event {
   target: XULElement;
   forUnsplit?: boolean;
@@ -502,21 +516,32 @@ export class WorkspacesTabManager {
         }
         this.session.apply(view.cursor, hide, show);
       } catch (error) {
-        const code = (error as Error)?.message;
-        const reason = [
-            "STALE",
-            "BUSY",
-            "DENIED",
-            "INVALID",
-            "APPLY_FAILED",
-            "RESOURCE_CONFLICT",
-            "RETIRED",
-            "RESYNC_REQUIRED",
-          ].includes(code)
-          ? code
-          : "UNKNOWN";
-        console.error("[Workspaces] Visibility session unavailable", reason);
+        // Even reading a rejected value can throw. Do not let diagnostics
+        // delay release or include an exception, tab or workspace identifier.
         this.session.close();
+        let reason = "UNKNOWN";
+        try {
+          const code: unknown = (error as Error)?.message;
+          if (
+            typeof code === "string" && [
+              "STALE",
+              "BUSY",
+              "DENIED",
+              "INVALID",
+              "APPLY_FAILED",
+              "RESOURCE_CONFLICT",
+              "RETIRED",
+              "RESYNC_REQUIRED",
+            ].includes(code)
+          ) reason = code;
+        } catch {
+          // Keep the fixed category.
+        }
+        logWorkspaceTab(
+          "error",
+          "[Workspaces] Visibility session unavailable",
+          reason,
+        );
       }
       return;
     }
@@ -564,14 +589,17 @@ export class WorkspacesTabManager {
     const clean = raw.replace(/[{}]/g, "");
     const parseResult = zWorkspaceID.decode(clean);
     if (!isRight(parseResult)) {
-      console.warn("WorkspacesTabManager: invalid workspace id format:", raw);
+      logWorkspaceTab(
+        "warn",
+        "WorkspacesTabManager: invalid workspace id format",
+      );
       return null;
     }
     const wsId = parseResult.right;
     if (!this.dataManagerCtx.isWorkspaceID(wsId)) {
-      console.warn(
-        "WorkspacesTabManager: workspace id not found in store:",
-        wsId,
+      logWorkspaceTab(
+        "warn",
+        "WorkspacesTabManager: workspace id not found in store",
       );
       return null;
     }
@@ -615,7 +643,8 @@ export class WorkspacesTabManager {
 
     const workspaceTab = this.createTabForWorkspace(workspaceId, select);
     if (!this.tabHasOriginUserContextId(workspaceTab, expectedUserContextId)) {
-      console.error(
+      logWorkspaceTab(
+        "error",
         "[WorkspacesTabManager] Failed to create a tab in the workspace container",
       );
       throw new Error("Workspace tab browsing context mismatch");
@@ -641,10 +670,10 @@ export class WorkspacesTabManager {
     try {
       const browser = globalThis.gBrowser.getBrowserForTab(tab);
       return hasOriginUserContextId(browser, expectedUserContextId);
-    } catch (error) {
-      console.error(
+    } catch {
+      logWorkspaceTab(
+        "error",
         "[WorkspacesTabManager] Failed to inspect tab origin attributes",
-        error,
       );
       return false;
     }
@@ -770,8 +799,8 @@ export class WorkspacesTabManager {
             tab.isConnected && !tab.hasAttribute("closing") &&
             globalThis.gBrowser.tabs.includes(tab)
           ) return false;
-        } catch (e) {
-          console.error("Error removing tab:", e);
+        } catch {
+          logWorkspaceTab("error", "Error removing tab");
           return false;
         }
       }
@@ -941,10 +970,10 @@ export class WorkspacesTabManager {
           prevWorkspaceId,
         );
       }
-    } catch (e) {
-      console.debug(
+    } catch {
+      logWorkspaceTab(
+        "debug",
         "WorkspacesTabManager: failed to persist previous workspace last-show",
-        e,
       );
     }
 
@@ -1022,14 +1051,17 @@ export class WorkspacesTabManager {
       if (!current()) return;
       this.dataManagerCtx.setCurrentWorkspaceID(workspaceId);
       this.updateTabsVisibility();
-    } catch (e) {
+    } catch {
       if (this.session) {
         this.session.close();
-        console.error("[Workspaces] Could not apply workspace switch");
+        logWorkspaceTab(
+          "error",
+          "[Workspaces] Could not apply workspace switch",
+        );
         return;
       }
       if (!current()) return;
-      console.error("Failed to change workspace:", e);
+      logWorkspaceTab("error", "Failed to change workspace");
 
       try {
         const defaultId = this.dataManagerCtx.getDefaultWorkspaceID();
@@ -1043,19 +1075,19 @@ export class WorkspacesTabManager {
           this.dataManagerCtx.setCurrentWorkspaceID(workspaceId);
           this.updateTabsVisibility();
         }
-      } catch (innerError) {
-        console.error("Critical error handling workspace change:", innerError);
+      } catch {
+        logWorkspaceTab("error", "Critical error handling workspace change");
 
         try {
-          console.debug("gBrowser.addTab called in changeWorkspace");
+          logWorkspaceTab("debug", "gBrowser.addTab called in changeWorkspace");
           const newTab = globalThis.gBrowser.addTab("about:newtab", {
             skipAnimation: true,
             triggeringPrincipal: Services.scriptSecurityManager
               .getSystemPrincipal(),
           });
           globalThis.gBrowser.selectedTab = newTab;
-        } catch (finalError) {
-          console.error("Fatal error creating new tab:", finalError);
+        } catch {
+          logWorkspaceTab("error", "Fatal error creating new tab");
         }
       }
     }
