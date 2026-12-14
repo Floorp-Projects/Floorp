@@ -178,6 +178,28 @@ export const combinedCompatScript = `
       pair[i].linkedBrowser.currentURI.spec===before[i].at(-1),"visit pane "+i);
   }
   inspect("active A",before);
+  const originalTab=gb.selectedTab;
+  const request=(items=pair,id=saved.group,insertBefore=items[0])=>gb.addTabSplitView(items,{id,insertBefore});
+  function reject(call,label){
+    let error="";
+    try{call();}catch(e){error=e.message}
+    check(error==="Unexpected id type: string",label+" retains the original failure");
+    check(gb.activeSplitView===wrapper && gb.selectedTab===originalTab &&
+      pair.every((t,i)=>t.splitview===wrapper && t===wrapper.tabs[i]),label+" keeps the same split");
+  }
+  reject(()=>request(pair,saved.group+"x"),"other annotation");
+  reject(()=>request([...pair].reverse()),"reversed panes");
+  reject(()=>request(pair,saved.group,pair[1]),"other insertion point");
+  reject(()=>request([pair[0]]),"only one pane");
+  reject(()=>request([pair[0],pair[0]]),"same pane twice");
+  reject(()=>gb.addTabSplitView(pair,{id:saved.group,trigger:"menu_add",insertBefore:pair[0]}),"native menu");
+  ss.setCustomTabValue(pair[1],"hiddenBy","another-owner");
+  try{
+    reject(()=>request(),"claimed second pane");
+    check(ss.getCustomTabValue(pair[1],"hiddenBy")==="another-owner","preserves owner");
+  }finally{ss.deleteCustomTabValue(pair[1],"hiddenBy")}
+  check(request()===wrapper && gb.selectedTab===originalTab && gb.activeSplitView===wrapper,"exact retry returns the existing split and preserves selection");
+  inspect("after requests",before);
   check(gb.tabpanels.getAttribute("split-view-layout")==="vertical","restored layout applied");
   await navigate(pair[pane],after[pane]);
   if(!index){

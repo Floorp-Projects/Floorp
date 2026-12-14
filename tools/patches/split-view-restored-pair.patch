@@ -1,0 +1,50 @@
+diff --git a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs b/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs
+--- a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs
++++ b/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs
+@@ -4169,3 +4169,46 @@ export class Tabbrowser {
++    // Old Floorp Split View requests the same restored pair again with
++    // its annotation as id. Never create a native split from that string.
++    if (
++      typeof id === "string" &&
++      id.length > 0 &&
++      id.length <= 128 &&
++      trigger === null &&
++      Array.isArray(tabs) &&
++      tabs.length === 2 &&
++      tabs[0] !== tabs[1] &&
++      insertBefore === tabs[0] &&
++      !lazy.PrivateBrowsingUtils.isWindowPrivate(this.documentGlobal)
++    ) {
++      const original = tabs[0]?.splitview;
++      if (
++        original &&
++        this.activeSplitView === original &&
++        original.isConnected &&
++        !original.hidden &&
++        original.ownerDocument === this.document &&
++        original.tabs.length === 2 &&
++        [tabs[0], tabs[1]].every(
++          (tab, i) =>
++            tab &&
++            tab === original.tabs[i] &&
++            tab.splitview === original &&
++            tab.isConnected &&
++            tab.ownerDocument === this.document &&
++            !tab.closing &&
++            !tab.hidden &&
++            lazy.SessionStore.getCustomTabValue(tab, "hiddenBy") === "" &&
++            lazy.SessionStore.getCustomTabValue(
++              tab, "floorp.splitViewGroupId"
++            ) === id &&
++            lazy.SessionStore.getCustomTabValue(
++              tab, "floorp.splitViewPaneIndex"
++            ) === String(i)
++        )
++      ) {
++        return original;
++      }
++    }
++
+     // Capture group information before tabs are moved
+     let tabGroupInfo = null;
+     if (trigger && tabs.length >= 2) {

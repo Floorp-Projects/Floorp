@@ -70,6 +70,14 @@ Packaging checks for an exact reverse-applicable patch before applying it, so
 JavaScript already included by the source build is not patched twice. Missing
 or partially applied patches still fail the build.
 
+`split-view-restored-pair.patch` lets the older Floorp Split View reader
+retry an existing native pair without creating a second wrapper. This only
+applies in a normal window for the same active, visible, unclaimed panes,
+matching order, insertion point and SessionStore annotations. Other requests
+continue through the original Runtime checks. This JavaScript patch has an
+extracted counterpart under `tools/patches`. It does not change a previously
+distributed Runtime.
+
 `crashed-tab-session-history.patch` collects a tab's session history from the
 parent when its content process crashes, before SessionStore starts ignoring the
 crashed browser. Otherwise a navigation made less than

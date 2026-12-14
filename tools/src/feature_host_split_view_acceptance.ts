@@ -3,6 +3,7 @@
 // FH-R02, FH-R11 / UV-03. Linux, dev assembly, owned synthetic profiles.
 // deno task dev-tool rebuild && deno run -A tools/src/feature_host_split_view_acceptance.ts
 // Optionally append case names to rerun a subset after a fresh seed.
+// "duplicate" exercises native retry handling without the legacy chrome manager.
 import { runNativeQA } from "./feature_host_native_qa.ts";
 
 export function verifySplitLog(output: string, nonce: string) {
@@ -29,7 +30,7 @@ export function verifySplitLog(output: string, nonce: string) {
 const exercise = `
   const { TabStateFlusher } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
   const seed = boot === "seed";
-  const loaded = boot !== "absent" && !seed;
+  const loaded = !["absent", "seed", "duplicate"].includes(boot);
   const enabled = boot !== "disabled";
   const groupKey = "floorp.splitViewGroupId";
   const paneKey = "floorp.splitViewPaneIndex";
@@ -55,6 +56,70 @@ const exercise = `
   function recordedURL(tab) {
     const state = JSON.parse(ss.getTabState(tab));
     return state.entries[(state.index || state.entries.length) - 1]?.url;
+  }
+  function retryPair(win, pair, id, mode) {
+    const gb = win.gBrowser, wrapper = pair[0].splitview;
+    const tabs = Array.from(gb.tabs), selected = gb.selectedTab, active = gb.activeSplitView;
+    const nativeId = wrapper.splitViewId;
+    const intact = () => wrapper.isConnected && wrapper.ownerDocument === win.document &&
+      wrapper.splitViewId === nativeId && wrapper.tabs.length === 2 &&
+      gb.selectedTab === selected && gb.activeSplitView === active &&
+      gb.tabs.length === tabs.length && tabs.every((t,i) => t === gb.tabs[i]) &&
+      pair.every((t,i) => wrapper.tabs[i] === t && t.splitview === wrapper &&
+        t.isConnected && t.ownerDocument === win.document && !t.closing && !t.hidden &&
+        ss.getCustomTabValue(t, "hiddenBy") === "" &&
+        ss.getCustomTabValue(t, groupKey) === id && ss.getCustomTabValue(t, paneKey) === String(i));
+    check(PrivateBrowsingUtils.isWindowPrivate(win) === (mode === "private") &&
+      (mode === "inactive" ? !active && !pair.includes(selected) : active === wrapper && pair.includes(selected)) &&
+      Number.isSafeInteger(nativeId) && id.length > 0 && id.length <= 128 && intact(),
+      mode + " ordered, visible, unclaimed native pair with matching annotations");
+    let created = 0, result, failure;
+    const count = () => created++;
+    gb.tabContainer.addEventListener("SplitViewCreated", count);
+    try {
+      result = gb.addTabSplitView(pair, {id, insertBefore:pair[0]});
+    } catch (error) {
+      failure = error.message;
+    } finally {
+      gb.tabContainer.removeEventListener("SplitViewCreated", count);
+    }
+    check(mode === "ordinary" ? result === wrapper && !failure : failure === "Unexpected id type: string",
+      mode + (mode === "ordinary" ? " retry returns the original wrapper" : " retry retains native rejection"));
+    check(!created && intact(), mode + " retry preserves tabs, selection, wrapper and annotations");
+  }
+  async function duplicateRequests(win, tabs, id) {
+    const gb = win.gBrowser, pair = tabs.slice(0,2), original = gb.selectedTab;
+    const restored = pair[0].splitview;
+    gb.selectedTab = tabs[2];
+    await until(() => !gb.activeSplitView && gb.selectedTab === tabs[2], "inactive native pair");
+    retryPair(win, pair, id, "inactive");
+    gb.selectedTab = original;
+    await until(() => gb.activeSplitView === restored && gb.selectedTab === original, "restored active pair");
+
+    const marker = nonce + "-private";
+    const pb = win.OpenBrowserWindow({private:true});
+    try {
+      await until(() => ready(pb), "private window");
+      check(PrivateBrowsingUtils.isWindowPrivate(pb) && !initialized(pb), "private fixture has no legacy manager");
+      const browser = pb.gBrowser;
+      const panes = [0,1].map(() => browser.addTab("about:blank",
+        {inBackground:true, triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()}));
+      browser.selectedTab = panes[1];
+      const split = browser.addTabSplitView(panes, {insertBefore:panes[0]});
+      await until(() => split && browser.activeSplitView === split, "active private native pair");
+      panes.forEach((tab,i) => {
+        ss.setCustomTabValue(tab, groupKey, marker);
+        ss.setCustomTabValue(tab, paneKey, String(i));
+      });
+      retryPair(pb, panes, marker, "private");
+    } finally {
+      if (!pb.closed) pb.close();
+    }
+    await until(() => pb.closed && windows().length === normal.length, "private fixture closed");
+    check(!ss.getBrowserState().includes(marker), "private group absent from normal session");
+    check(gb.activeSplitView === restored && gb.selectedTab === original, "private retry leaves the restored pair active");
+    verifySettings("after private retry");
+    retryPair(win, pair, id, "ordinary");
   }
   const seen = new Set();
   for (const [index, win] of normal.entries()) {
@@ -115,6 +180,10 @@ const exercise = `
       }
     }
     verify("restored");
+    if (native && boot === "duplicate") {
+      await duplicateRequests(win, tabs, group(0));
+      verify("after duplicate requests");
+    }
     if (!seed) {
       // Switching away from a split dispatches TabSplitViewDeactivate. It
       // must not erase metadata on unrelated ordinary or incomplete tabs.
@@ -133,7 +202,7 @@ const exercise = `
 `;
 
 if (import.meta.main) {
-  const cases = ["absent", "disabled", "legacy", "incompatible"];
+  const cases = ["absent", "disabled", "legacy", "incompatible", "duplicate"];
   const requested = Deno.args.length ? Deno.args : cases;
   for (const name of requested) {
     if (!cases.includes(name)) throw new Error("Unknown case " + name);
@@ -171,7 +240,7 @@ if (import.meta.main) {
       params: { expected: boot === "incompatible" ? incompatible : initial },
       prefs: {
         "noraneko.features.enabled": JSON.stringify({
-          common: ["absent", "seed"].includes(boot)
+          common: ["absent", "seed", "duplicate"].includes(boot)
             ? []
             : ["./split-view/index.ts"],
           static: [],
