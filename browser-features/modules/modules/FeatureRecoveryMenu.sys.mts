@@ -414,13 +414,18 @@ function previewDiagnostics(
       " " + HOST_SCHEMA,
     ].join("\n");
     const labels = strings.details.preparation;
-    const rows = featureRecovery.localPreparations().map(
-      ({ id, operation, result, elapsedMs }) =>
+    const rows = featureRecovery.localPreparations(true).map(
+      ({ id, operation, result, elapsedMs, phaseMs }) =>
         [
           id,
           labels[operation],
           labels[result],
           elapsedMs ?? "—",
+          ...(["fetch", "verify", "cache"] as const).flatMap((key) =>
+            phaseMs?.[key] === undefined
+              ? []
+              : [labels[key] + " " + phaseMs[key]]
+          ),
         ].join(" · "),
     );
     if (rows.length) {

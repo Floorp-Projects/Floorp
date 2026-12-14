@@ -287,6 +287,49 @@ function distributionPlatform(manifest: Uint8Array) {
   return { downloader, platform };
 }
 
+Deno.test("distribution reports only fetch and verification boundaries, including rejected manifests", async () => {
+  for (const ok of [true, false]) {
+    const { downloader, platform } = distributionPlatform(
+      await distributionManifest(policy.featureId, ok),
+    );
+    const phases: (string | undefined)[] = [];
+    const request = { origin: testOrigin, policy, distributionPublicKey };
+    const never = () => {
+      throw new Error("request must not supply phase reporting");
+    };
+    Object.defineProperty(request, "mark", { get: never });
+    const work = downloader.downloadTestDistributedPackage(
+      request,
+      (phase?: "fetch" | "verify") => phases.push(phase),
+    );
+    if (ok) assertEquals(await work, validBytes);
+    else await rejectsWith(work, "manifest-rejected");
+    const pair = ["fetch", undefined, "verify", undefined];
+    assertEquals(phases, ok ? [...pair, ...pair] : pair);
+    assertEquals(platform.calls.length, ok ? 2 : 1);
+  }
+});
+Deno.test("a failed local timing observation cannot reject signed bytes or bypass verification", async () => {
+  for (const ok of [true, false]) {
+    const { downloader, platform } = distributionPlatform(
+      await distributionManifest(policy.featureId, ok),
+    );
+    let attempts = 0;
+    const work = downloader.downloadTestDistributedPackage({
+      origin: testOrigin,
+      policy,
+      distributionPublicKey,
+    }, () => {
+      attempts++;
+      throw new Error("clock");
+    });
+    if (ok) assertEquals(await work, validBytes);
+    else await rejectsWith(work, "manifest-rejected");
+    assert(attempts > 0);
+    assertEquals(platform.calls.length, ok ? 2 : 1);
+  }
+});
+
 Deno.test("distribution selects a package by the signed feature ID and verified envelope digest", async () => {
   const { downloader, platform } = distributionPlatform(
     await distributionManifest("hub-panel-menu"),

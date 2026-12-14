@@ -18,6 +18,10 @@ import type {
 } from "./FeaturePackageDownload.types.ts";
 import type { FeaturePackagePolicy, VerifiedFeaturePackage } from "./types.ts";
 
+// A trusted Core observer, separate from all request fields. No origins,
+// package identifiers, responses or thrown values are sent to diagnostics.
+export type DistributionTiming = (phase?: "fetch" | "verify") => void;
+
 const MAX_IN_FLIGHT = 4;
 const DEADLINE_MS = 20_000;
 const MAX_EMPTY_READS = 16;
@@ -368,6 +372,7 @@ export class FeaturePackageDownloader {
 
   downloadTestDistributedPackage(
     request: TestFeatureDistributionRequest,
+    timing?: DistributionTiming,
   ): Promise<Uint8Array> {
     return this.#download(() => {
       const { origin, distributionPublicKey, policy: inputPolicy, signal } =
@@ -401,10 +406,13 @@ export class FeaturePackageDownloader {
         key,
         policy,
       };
-    });
+    }, timing);
   }
 
-  #download(prepare: () => PreparedRequest): Promise<Uint8Array> {
+  #download(
+    prepare: () => PreparedRequest,
+    timing?: DistributionTiming,
+  ): Promise<Uint8Array> {
     if (this.#contexts.size >= MAX_IN_FLIGHT) {
       return Promise.reject(downloadError("busy"));
     }
@@ -465,7 +473,7 @@ export class FeaturePackageDownloader {
       this.#settleReject(context, failure);
       return context.promise;
     }
-    void this.#run(context).catch(() => {
+    void this.#run(context, timing).catch(() => {
       this.#disposeMonitoring(context);
       this.#requestCancellation(context);
       context.cleanupFailure = true;
@@ -887,17 +895,33 @@ export class FeaturePackageDownloader {
     return packageBytes;
   }
 
-  async #run(context: DownloadContext): Promise<void> {
+  async #run(
+    context: DownloadContext,
+    timing?: DistributionTiming,
+  ): Promise<void> {
+    let phase: "fetch" | "verify" | undefined;
+    const mark: DistributionTiming = (next) => {
+      if (!timing || phase === next) return;
+      phase = next;
+      try {
+        timing(next);
+      } catch {
+        timing = undefined;
+      }
+    };
     let successfulBytes: Uint8Array | null = null;
     try {
       const prepared = context.prepared;
       if (!prepared) return;
+      mark("fetch");
       let bytes = await this.#fetchBytes(context);
+      mark();
       if (!bytes || !this.#checkBoundary(context)) return;
       let packageSha256: string;
       if (prepared.kind === "manifest") {
         await this.#cleanupResponse(context);
         if (context.cleanupFailure || !this.#checkBoundary(context)) return;
+        mark("verify");
         context.verifying = true;
         this.#verifying++;
         try {
@@ -912,6 +936,7 @@ export class FeaturePackageDownloader {
         } finally {
           context.verifying = false;
           this.#verifying--;
+          mark();
         }
         if (!this.#checkBoundary(context)) return;
         context.prepared = {
@@ -922,11 +947,14 @@ export class FeaturePackageDownloader {
           policy: prepared.policy,
           packageSha256,
         };
+        mark("fetch");
         bytes = await this.#fetchBytes(context);
+        mark();
         if (!bytes || !this.#checkBoundary(context)) return;
       } else {
         packageSha256 = prepared.packageSha256;
       }
+      mark("verify");
       context.verifying = true;
       this.#verifying++;
       let verified: VerifiedFeaturePackage;
@@ -949,6 +977,7 @@ export class FeaturePackageDownloader {
       } finally {
         context.verifying = false;
         this.#verifying--;
+        mark();
       }
       if (!this.#checkBoundary(context)) return;
       if (verified.packageSha256 !== packageSha256) {
@@ -959,6 +988,7 @@ export class FeaturePackageDownloader {
     } catch {
       if (!context.terminalError) this.#terminate(context, "network-failure");
     } finally {
+      mark();
       await this.#finish(context, successfulBytes);
     }
   }

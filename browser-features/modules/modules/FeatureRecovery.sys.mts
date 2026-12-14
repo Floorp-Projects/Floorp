@@ -170,12 +170,15 @@ const PREPARATION_RESULTS = [
 ] as const;
 type PreparationResult = typeof PREPARATION_RESULTS[number];
 type PreparationOperation = "stage" | "acquire";
+type PreparationPhase = "fetch" | "verify" | "cache";
+type PreparationDurations = Partial<Record<PreparationPhase, number>>;
 const preparations = new Map<string, {
   grant: WeakRef<AbortSignal>;
   lifetime: WeakRef<AbortSignal>;
   operation: PreparationOperation;
   result: PreparationResult;
   elapsedMs: number | null;
+  phaseMs?: PreparationDurations;
 }>();
 const PHASES = ["PREPARED", "OLD_STOPPED", "CANDIDATE_READY"];
 const ACTIVATION_FAILURES = [
@@ -839,7 +842,35 @@ export const featureRecovery = Object.freeze({
       ) return;
       const start = trialTime(id);
       let completed = false;
-      return (result: PreparationResult) => {
+      // The total includes admission and queueing. Accumulate only the
+      // observed work between boundaries, including repeated fetches for
+      // manifest and package. Never substitute zero for a missing phase.
+      const totals: PreparationDurations = {};
+      let previous = start;
+      let active: PreparationPhase | undefined;
+      const boundary = (at: number | undefined, next?: PreparationPhase) => {
+        if (
+          previous === undefined || at === undefined || at < previous ||
+          (next !== undefined && next !== "verify" && next !== "cache" &&
+            !(operation === "acquire" && next === "fetch"))
+        ) {
+          previous = undefined;
+          return;
+        }
+        if (active) totals[active] = (totals[active] ?? 0) + (at - previous);
+        previous = at;
+        active = next;
+      };
+      const mark = (next?: PreparationPhase) => {
+        if (completed || previous === undefined) return;
+        try {
+          if (grant.aborted || lifetime.aborted) return;
+          boundary(trialTime(id), next);
+        } catch {
+          previous = undefined;
+        }
+      };
+      const finish = (result: PreparationResult) => {
         if (completed) return;
         completed = true;
         try {
@@ -850,6 +881,14 @@ export const featureRecovery = Object.freeze({
               ? Math.round(end - start)
               : NaN;
           if (!trialRuntime() || grant.aborted || lifetime.aborted) return;
+          boundary(end);
+          const phaseMs: PreparationDurations = {};
+          if (previous !== undefined && Number.isSafeInteger(elapsed)) {
+            for (const key of ["fetch", "verify", "cache"] as const) {
+              const value = totals[key];
+              if (value !== undefined) phaseMs[key] = Math.round(value);
+            }
+          }
           preparations.set(id, {
             // Diagnostics must not keep a grant, download or host alive.
             grant: new WeakRef(grant),
@@ -857,17 +896,19 @@ export const featureRecovery = Object.freeze({
             operation,
             result,
             elapsedMs: Number.isSafeInteger(elapsed) ? elapsed : null,
+            ...(Object.keys(phaseMs).length && { phaseMs }),
           });
         } catch {
           // An optional local measurement cannot change package admission.
         }
       };
+      return Object.assign(finish, { mark });
     } catch {
       return;
     }
   },
 
-  localPreparations() {
+  localPreparations(expanded = false) {
     return REPORT_IDS.flatMap((id) => {
       const entry = preparations.get(id);
       if (!entry) return [];
@@ -881,7 +922,14 @@ export const featureRecovery = Object.freeze({
         }
         if (!blocked && trialRuntime()) {
           const { operation, result, elapsedMs } = entry;
-          return [{ id, operation, result, elapsedMs }];
+          return [{
+            id,
+            operation,
+            result,
+            elapsedMs,
+            ...(expanded === true && entry.phaseMs &&
+              { phaseMs: { ...entry.phaseMs } }),
+          }];
         }
       } catch {
         // Keep other diagnostics available if the trial is inaccessible.

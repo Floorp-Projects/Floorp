@@ -21,6 +21,9 @@
       "runtimeStart": "Feature startup",
       "initialWindows": "Initial window connections",
       "preparation": {
+        "fetch": "Fetch and read",
+        "verify": "Pre-cache verification",
+        "cache": "Cache (including verification)",
         "heading": "Latest signed test package preparation per feature (ms, local only)",
         "stage": "Local package",
         "acquire": "Download and verification",

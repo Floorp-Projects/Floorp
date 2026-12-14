@@ -753,8 +753,14 @@ function createFacade(
   }
   const metadataFor = (token: string | null): M3cPackageMetadata | null =>
     token ? catalog.get(token) : null;
+  type PreparationMark = NonNullable<
+    ReturnType<typeof featureRecovery.beginSignedPreparation>
+  >["mark"];
   function schedule<T>(
-    prepare: (permission: AbortSignal) => () => Promise<T>,
+    prepare: (
+      permission: AbortSignal,
+      mark?: PreparationMark,
+    ) => () => Promise<T>,
     kind: Exclude<M3cQueueKind, "package"> | "stage" | "acquire" =
       "transaction",
   ): Promise<T> {
@@ -772,7 +778,7 @@ function createFacade(
           acquisitions.signal,
         );
       }
-      const operation = prepare(grant ?? acquisitions.signal);
+      const operation = prepare(grant ?? acquisitions.signal, finish?.mark);
       return async () => {
         if (grant) runtime.begin(grant);
         try {
@@ -796,7 +802,8 @@ function createFacade(
 
   async function stageVerifiedCandidate(
     bytes: Uint8Array,
-    signal?: AbortSignal,
+    signal: AbortSignal,
+    mark?: PreparationMark,
   ): Promise<M3cPackageMetadata> {
     let verified: VerifiedFeaturePackage;
     try {
@@ -808,12 +815,14 @@ function createFacade(
       // The cache still verifies its own copy, including on restage.
       const full = retained.length >= M3C_SIGNED_PACKAGE_LIMIT;
       if (isolated || full) {
+        mark?.("verify");
         const candidate = await verifySignedFeaturePackage(bytes, policy);
         if (isolated) requireIsolatedPin(candidate);
         if (full && !catalog.hasDigest(candidate.packageSha256)) {
           throw new M3cJournalError("catalog-full");
         }
       }
+      mark?.("cache");
       verified = await cache.put(bytes, policy, retained, signal);
     } catch (error) {
       if (
@@ -830,8 +839,10 @@ function createFacade(
         candidateFailure = "rejected";
       }
       throw safeError(error);
+    } finally {
+      mark?.();
     }
-    if (signal?.aborted) throw new FeaturePackageDownloadError("aborted");
+    if (signal.aborted) throw new FeaturePackageDownloadError("aborted");
     const metadata = metadataFromVerified(verified);
     catalog.add(metadata);
     return detached(metadata);
@@ -840,13 +851,13 @@ function createFacade(
   const facade: M3cSignedFeatureHost = {
     featureId,
     stage(bytes) {
-      return schedule((permission) => {
+      return schedule((permission, mark) => {
         const snapshot = snapshotFeaturePackageBytes(bytes);
-        return () => stageVerifiedCandidate(snapshot, permission);
+        return () => stageVerifiedCandidate(snapshot, permission, mark);
       }, "stage");
     },
     acquireFromTestDistribution(origin, distributionPublicKey) {
-      return schedule((permission) => async () => {
+      return schedule((permission, mark) => async () => {
         const signal = AbortSignal.any([permission, acquisitions.signal]);
         let bytes: Uint8Array;
         try {
@@ -855,7 +866,7 @@ function createFacade(
             distributionPublicKey,
             policy,
             signal,
-          });
+          }, mark);
         } catch (error) {
           if (presentation && error instanceof FeaturePackageDownloadError) {
             if (
@@ -874,7 +885,7 @@ function createFacade(
           }
           throw error;
         }
-        return await stageVerifiedCandidate(bytes, signal);
+        return await stageVerifiedCandidate(bytes, signal, mark);
       }, "acquire");
     },
     install(txId, expectedRevision, packageSha256) {

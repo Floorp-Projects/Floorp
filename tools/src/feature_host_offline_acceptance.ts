@@ -267,8 +267,22 @@ async function until(condition, label) {
       Number.isSafeInteger(row.elapsedMs) && row.elapsedMs>=0,
       operation+" "+result+" has one bounded local result and duration");
   }
-  async function preview(operation,result) {
+  const preparationSamples=[];
+  async function preview(operation,result,early=false) {
     prepared(operation,result);
+    const expanded = featureRecovery.localPreparations(true);
+    const expected = early ? [] : operation === "acquire"
+      ? result==="prepared" ? ["cache","fetch","verify"] : ["fetch"]
+      : isolated ? result==="prepared" ? ["cache","verify"] : ["verify"] : ["cache"];
+    const times=expanded[0]?.phaseMs;
+    check(expanded.length===1 && expanded[0].id===policy.featureId && expanded[0].operation===operation &&
+      expanded[0].result===result && expanded[0].elapsedMs===preparations()[0].elapsedMs &&
+      Object.keys(expanded[0]).sort().join()===(early ? "elapsedMs,id,operation,result" : "elapsedMs,id,operation,phaseMs,result") &&
+      Object.keys(times??{}).sort().join()===expected.join() &&
+      expected.every(k=>Number.isSafeInteger(times[k]) && times[k]>=0 && times[k]<=expanded[0].elapsedMs),
+      operation+" "+result+" only reached signed preparation phases are timed: "+expected.join());
+    preparationSamples.push(expanded[0]);
+
     const popup=menu().querySelector("menupopup");
     popup.dispatchEvent(new win.Event("popupshowing",{bubbles:true}));
     const get=name=>win.document.getElementById("floorp-feature-recovery-"+name);
@@ -277,12 +291,17 @@ async function until(condition, label) {
     const local=get("history-preparation"), report=get("report").textContent;
     check(dialog?.open && local && !history.open && !local.textContent &&
       report===JSON.stringify(featureRecovery.diagnostics(),null,2) &&
-      !report.includes("elapsedMs") && !report.includes("preparation"),
+      !report.includes("elapsedMs") && !report.includes("preparation") && !report.includes("phaseMs"),
       "preparation is not in closed history or export");
     history.open=true;
     await until(()=>local.textContent,"expanded local diagnostics");
     const text=local.textContent;
     const ja=Services.locale.appLocaleAsBCP47.startsWith("ja");
+    const labels=ja ?
+      {fetch:"通信と読み取り",verify:"保存前の検証",cache:"キャッシュ処理（検証を含む）"} :
+      {fetch:"Fetch and read",verify:"Pre-cache verification",cache:"Cache (including verification)"};
+    check(Object.keys(labels).every(k=>expected.includes(k) ? text.includes(labels[k]+" "+times[k]) : !text.includes(labels[k])),
+      operation+" "+result+" expanded local history shows exact reached phases");
     const resultText=ja ?
       {prepared:"準備完了",capacity:"管理できる版数の上限",rejected:"候補を拒否",unavailable:"取得できません"} :
       {prepared:"Prepared",capacity:"Package version limit reached",rejected:"Candidate rejected",unavailable:"Download unavailable"};
@@ -504,7 +523,7 @@ async function until(condition, label) {
   FEATURE_PACKAGE_MAX_BYTES + 1
 })),
         "package-unavailable","over-limit input rejected before the asynchronous stage");
-      await preview("stage","rejected");
+      await preview("stage","rejected",true);
       check((await host.install("install", revision(), staged.packageSha256)).status === "succeeded" &&
         evaluations() === start && policies.length === 1, "disabled installation is inert");
       await unchanged("disabled installation");
@@ -563,7 +582,7 @@ async function until(condition, label) {
       "one publish and release per generation, no duplicate evaluation or residual owner");
     probeWheel(0,"after child exit");
     verifyCore("after child exit");
-    return {checks, runtime: Services.appinfo.version, isolated, children, ...(wheelInput && {wheel,builtinEvaluations:builtin,signedEvaluations:evaluations()-builtin})};
+    return {checks, runtime: Services.appinfo.version, isolated, preparationSamples, children, ...(wheelInput && {wheel,builtinEvaluations:builtin,signedEvaluations:evaluations()-builtin})};
   }
   return {checks, runtime: Services.appinfo.version};
 })().then(finish, error => finish({checks, error: String(error)}));

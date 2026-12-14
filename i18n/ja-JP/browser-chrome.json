@@ -21,6 +21,9 @@
       "runtimeStart": "機能の起動",
       "initialWindows": "初期ウィンドウへの接続",
       "preparation": {
+        "fetch": "通信と読み取り",
+        "verify": "保存前の検証",
+        "cache": "キャッシュ処理（検証を含む）",
         "heading": "署名付き試験パッケージの直近の準備結果（ミリ秒、端末内のみ）",
         "stage": "ローカルのパッケージ",
         "acquire": "取得と検証",

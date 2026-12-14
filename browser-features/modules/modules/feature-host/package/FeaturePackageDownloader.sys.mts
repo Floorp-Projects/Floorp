@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import {
+  type DistributionTiming,
   FeaturePackageDownloader,
   FeaturePackageDownloadError,
 } from "./FeaturePackageDownloader.ts";
@@ -39,6 +40,7 @@ export function downloadFeaturePackageBytes(
 
 export function downloadTestDistributedPackage(
   request: TestFeatureDistributionRequest,
+  timing?: DistributionTiming,
 ): Promise<Uint8Array> {
   const buildMode = import.meta.env.MODE;
   const mode = Services.prefs.getStringPref("nora.startup.mode", "");
@@ -48,7 +50,7 @@ export function downloadTestDistributedPackage(
   ) {
     return Promise.reject(new FeaturePackageDownloadError("invalid-policy"));
   }
-  return downloader.downloadTestDistributedPackage(request);
+  return downloader.downloadTestDistributedPackage(request, timing);
 }
 
 export function featurePackageDownloadDiagnosticsForTests():

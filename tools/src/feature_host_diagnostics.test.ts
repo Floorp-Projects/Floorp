@@ -1570,3 +1570,133 @@ Deno.test("signed preparation needs a live trial and tolerates a failed or backw
     );
   }
 });
+
+Deno.test("only expanded signed preparation details show bounded fetch, check and cache durations", async () => {
+  let now = 101;
+  await withRecovery(
+    (recovery) => {
+      const grant = new AbortController(), life = new AbortController();
+      const begin = (op: string) =>
+        recovery.beginSignedPreparation(findbar, op, grant.signal, life.signal);
+      const finish = begin("acquire");
+      now += 4;
+      finish.mark("fetch");
+      now += 5.25;
+      finish.mark();
+      now += 1;
+      finish.mark("verify");
+      now += 8.5;
+      finish.mark("fetch");
+      now += 10.25;
+      finish.mark("verify");
+      now += 0.25;
+      finish.mark("cache");
+      now += 2.25;
+      finish.mark();
+      now += 1.5;
+      assertEquals(recovery.localPreparations(true), []);
+      finish("prepared");
+      finish.mark("cache");
+      now += 50;
+      finish("failed");
+      const expected = {
+        id: findbar,
+        operation: "acquire",
+        result: "prepared",
+        elapsedMs: 33,
+      };
+      const phases = { fetch: 16, verify: 9, cache: 2 };
+      const details = recovery.localPreparations(true);
+      assertEquals(details, [{ ...expected, phaseMs: phases }]);
+      details[0].phaseMs.verify = privateData;
+      assertEquals(recovery.localPreparations(true), [{
+        ...expected,
+        phaseMs: phases,
+      }]);
+      assertEquals(recovery.localPreparations(), [expected]);
+      assert(
+        !JSON.stringify([
+          recovery.diagnostics(),
+          recovery.localHistory(),
+          recovery.localDetails(),
+        ]).includes("phaseMs"),
+      );
+      const failed = begin("stage");
+      failed.mark("verify");
+      now += 2;
+      failed("rejected");
+      assertEquals(recovery.localPreparations(true), [{
+        id: findbar,
+        operation: "stage",
+        result: "rejected",
+        elapsedMs: 2,
+        phaseMs: { verify: 2 },
+      }]);
+      const aborted = begin("stage");
+      aborted.mark("cache");
+      life.abort();
+      aborted.mark();
+      aborted("prepared");
+      assertEquals(recovery.localPreparations(true), []);
+    },
+    undefined,
+    { build: "test", now: () => now },
+  );
+});
+
+Deno.test("bad signed phase clocks and unknown measurements cannot corrupt the summary", async () => {
+  let now = 110;
+  await withRecovery(
+    (recovery) => {
+      const grant = new AbortController(), life = new AbortController();
+      for (
+        const invalid of [
+          "backwards",
+          "failed-clock",
+          "bad-phase",
+          "foreign-phase",
+          "unsafe",
+          "nan",
+        ]
+      ) {
+        now = 110;
+        const end = recovery.beginSignedPreparation(
+          back,
+          "stage",
+          grant.signal,
+          life.signal,
+        );
+        now = 115;
+        end.mark("verify");
+        now = invalid === "backwards"
+          ? 109
+          : invalid === "unsafe"
+          ? Number.MAX_VALUE
+          : invalid === "nan"
+          ? NaN
+          : invalid === "failed-clock"
+          ? 0
+          : 117;
+        if (invalid === "bad-phase") end.mark(privateData);
+        else if (invalid === "foreign-phase") end.mark("fetch");
+        else end.mark();
+        now = 120;
+        end("prepared");
+        assertEquals(recovery.localPreparations(true), [{
+          id: back,
+          operation: "stage",
+          result: "prepared",
+          elapsedMs: 10,
+        }]);
+      }
+    },
+    undefined,
+    {
+      build: "dev",
+      now: () => {
+        if (!now) throw new Error(privateData);
+        return now;
+      },
+    },
+  );
+});
