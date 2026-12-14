@@ -48,15 +48,19 @@ let activeDeadlineTimers = 0;
 
 class CleanupDeadline {
   readonly promise: Promise<void>;
-  #timer!: { cancel(): void };
+  #timer?: { cancel(): void };
   #expired = false;
 
   constructor(timeoutMs: number) {
     this.promise = new Promise((resolve) => {
-      this.#timer = startDeadline(() => {
+      const expire = () => {
         this.#expired = true;
         resolve();
-      }, timeoutMs);
+      };
+      this.#timer = startDeadline(expire, timeoutMs);
+      // Still revoke and start every cleanup. Without a timer it is unsafe
+      // to wait for a hook or task that may never settle.
+      if (!this.#timer) expire();
     });
   }
 
@@ -64,8 +68,18 @@ class CleanupDeadline {
     return this.#expired;
   }
 
-  cancel(): void {
-    this.#timer.cancel();
+  finish(report: DisposeReport): DisposeReport {
+    if (!this.#timer) {
+      report.timedOut = true;
+      report.errors.push("cleanup timer unavailable");
+    } else {
+      try {
+        this.#timer.cancel();
+      } catch {
+        report.errors.push("cleanup timer cancellation failed");
+      }
+    }
+    return report;
   }
 }
 
@@ -82,15 +96,21 @@ function boundedByDeadline<T>(
 
 function startDeadline(callback: () => void, timeoutMs: number): {
   cancel(): void;
-} {
+} | undefined {
+  let active = false;
+  let timer: ReturnType<typeof setTimeout>;
+  try {
+    timer = setTimeout(() => {
+      if (!active) return;
+      active = false;
+      activeDeadlineTimers -= 1;
+      callback();
+    }, timeoutMs);
+  } catch {
+    return;
+  }
+  active = true;
   activeDeadlineTimers += 1;
-  let active = true;
-  const timer = setTimeout(() => {
-    if (!active) return;
-    active = false;
-    activeDeadlineTimers -= 1;
-    callback();
-  }, timeoutMs);
   return {
     cancel() {
       if (!active) return;
@@ -586,17 +606,16 @@ export class ResourceScope {
     const ownsDeadline = !sharedDeadline;
     let resolve!: (report: DisposeReport) => void;
     this.#disposing = new Promise((done) => resolve = done);
-    if (ownsDeadline) {
-      void this.#disposing.then(() => deadline.cancel());
-    }
+    const finish = (report: DisposeReport) =>
+      resolve(ownsDeadline ? deadline.finish(report) : report);
     try {
       this.revoke();
     } catch (error) {
       this.#recordError(error);
     }
-    void this.#drain(deadline).then(resolve, (error) => {
+    void this.#drain(deadline).then(finish, (error) => {
       this.#recordError(error);
-      resolve(this.#report(deadline.expired, this.pendingTaskCount));
+      finish(this.#report(deadline.expired, this.pendingTaskCount));
     });
     return this.#disposing;
   }
@@ -708,6 +727,15 @@ export function withM0Deadline<T>(
       lifecycleDeadlines.add(error);
       reject(error);
     }, timeoutMs);
+    if (!timer) {
+      // Recovery may already have submitted I/O. Keep the opening owner
+      // until that operation drains, just as for an expired budget.
+      reject(
+        phase === "recovery"
+          ? new M0RecoveryDeadline()
+          : new Error("lifecycle timer unavailable"),
+      );
+    }
   });
   return Promise.race([promise, timeout]).finally(() => {
     timer?.cancel();
@@ -896,14 +924,11 @@ export class M0ModuleHost {
     } catch (error) {
       errors.push(failureDetail(error));
     }
+    const finish = (report: DisposeReport) => resolve(deadline.finish(report));
     void this.#stopOnce(reason, deadline, errors).then(
-      (report) => {
-        deadline.cancel();
-        resolve(report);
-      },
+      finish,
       (error) => {
-        deadline.cancel();
-        resolve({
+        finish({
           errors: [...errors, failureDetail(error)],
           timedOut: deadline.expired,
           taskCount: this.scope.taskCount,

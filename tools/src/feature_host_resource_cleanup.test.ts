@@ -5,7 +5,7 @@ import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 // Exercise Core's resource ledger with the Gecko clock and timers substituted.
 // No sandbox, native browser or child process is involved.
 let coreNow = 0;
-async function loadModule() {
+async function loadModule(timers?: object) {
   const saved = Object.getOwnPropertyDescriptor(globalThis, "ChromeUtils");
   Object.defineProperty(globalThis, "ChromeUtils", {
     configurable: true,
@@ -13,17 +13,17 @@ async function loadModule() {
       now: () => coreNow,
       importESModule(uri: string) {
         assertEquals(uri, "resource://gre/modules/Timer.sys.mjs");
-        return { setTimeout, clearTimeout };
+        return timers ?? { setTimeout, clearTimeout };
       },
     },
   });
   try {
-    return await import(
-      new URL(
-        "../../browser-features/modules/modules/feature-host/M0ModuleHost.sys.mts",
-        import.meta.url,
-      ).href
+    const url = new URL(
+      "../../browser-features/modules/modules/feature-host/M0ModuleHost.sys.mts",
+      import.meta.url,
     );
+    if (timers) url.search = crypto.randomUUID();
+    return await import(url.href);
   } finally {
     if (saved) Object.defineProperty(globalThis, "ChromeUtils", saved);
     else Reflect.deleteProperty(globalThis, "ChromeUtils");
@@ -187,6 +187,129 @@ Deno.test("failed deactivation and resource cleanup cannot erase other cleanup e
   assert(!JSON.stringify(report).includes("getter executed"));
   assert(report.errors.length >= 2);
   assertEquals(activeM0DeadlineTimersForTests(), 0);
+});
+
+async function faultyDeadline() {
+  let fail: "start" | "cancel" | undefined;
+  let late: (() => void) | undefined;
+  const module = await loadModule({
+    setTimeout(callback: () => void) {
+      if (fail === "start") throw new Error("private timer detail");
+      late = callback;
+      return 1;
+    },
+    clearTimeout() {
+      if (fail === "cancel") throw new Error("private timer detail");
+      late = undefined;
+    },
+  });
+  return {
+    ...module,
+    breakTimer(failure?: "start" | "cancel") {
+      fail = failure;
+    },
+    fireLate: () => late?.(),
+  };
+}
+
+for (const fault of ["start", "cancel"] as const) {
+  Deno.test(
+    "cleanup timer " + fault +
+      " failure settles stop and preserves other failures",
+    async () => {
+      const fixture = await faultyDeadline();
+      const runtime = new fixture.M0ModuleHost(
+        "epoch",
+        1,
+        "digest",
+        "",
+        () => "{}",
+      );
+      let hooks = 0, releases = 0;
+      runtime.scope.child("window").register(() => {
+        releases++;
+      });
+      await runtime.start([], {
+        activate() {},
+        health: () => "ok",
+        attachWindow() {},
+        deactivate() {
+          hooks++;
+          if (fault === "start") {
+            return new Promise<void>(() => {});
+          }
+          throw new Error("other cleanup failure");
+        },
+      });
+      fixture.breakTimer(fault);
+      const stopping = runtime.stop("disable");
+      assert(runtime.scope.revoked);
+      assert(runtime.stop("duplicate") === stopping);
+      const report = await stopping;
+      assertEquals(report.timedOut, fault === "start");
+      assert(
+        report.errors.some((detail: string) =>
+          detail.includes("cleanup timer")
+        ),
+      );
+      if (fault === "cancel") {
+        assert(report.errors.includes("Error: other cleanup failure"));
+      }
+      assert(!JSON.stringify(report).includes("private timer detail"));
+      assertEquals(hooks, 1);
+      assertEquals(releases, 1);
+      assertEquals(runtime.lifecycleForTests, null);
+      fixture.fireLate();
+      assertEquals(fixture.activeM0DeadlineTimersForTests(), 0);
+    },
+  );
+
+  Deno.test(
+    "detached scope timer " + fault + " failure reaches its parent",
+    async () => {
+      const fixture = await faultyDeadline();
+      const parent = new fixture.ResourceScope();
+      const child = parent.child("closing");
+      let releases = 0;
+      child.register(() => {
+        releases++;
+      });
+      fixture.breakTimer(fault);
+      const report = await parent.disposeChild("closing");
+      assert(child.revoked);
+      assertEquals(report.timedOut, fault === "start");
+      assert(
+        report.errors.some((detail: string) =>
+          detail.includes("cleanup timer")
+        ),
+      );
+      assert(!JSON.stringify(report).includes("private timer detail"));
+      assertEquals(releases, 1);
+      fixture.fireLate();
+      assertEquals(fixture.activeM0DeadlineTimersForTests(), 0);
+      fixture.breakTimer();
+      const final = await parent.disposeAll(100);
+      assert(
+        final.errors.includes(
+          report.errors.find((detail: string) =>
+            detail.includes("cleanup timer")
+          ),
+        ),
+      );
+    },
+  );
+}
+
+Deno.test("a missing recovery timer keeps submitted I/O under the startup deadline fence", async () => {
+  const fixture = await faultyDeadline();
+  fixture.breakTimer("start");
+  const work = Promise.withResolvers<string>();
+  const result = fixture.withM0Deadline(work.promise, 100, "recovery");
+  const error = await assertRejects(() => result);
+  assert(error instanceof M0RecoveryDeadline);
+  assert(!fixture.isLifecycleDeadline(error));
+  work.reject(new Error("late write"));
+  assertEquals(fixture.activeM0DeadlineTimersForTests(), 0);
 });
 
 Deno.test("each attachment has its own window authority, even when both windows are live", async () => {
