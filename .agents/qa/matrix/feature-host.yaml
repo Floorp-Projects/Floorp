@@ -1,5 +1,5 @@
 area: feature-host
-title: FeatureHost による HUB メニュー・ページ内検索バー・多段タブの新規タブボタン・戻る／進むボタンの更新と復旧
+title: FeatureHost の表示方針の起動条件と HUB メニュー・ページ内検索バー・多段タブの新規タブボタン・戻る／進むボタンの更新と復旧
 target:
   featureCheck:
     - >-
@@ -18,6 +18,9 @@ target:
     - >-
       同じインスタンスで resource://noraneko/modules/feature-host/BackButtonVisibility.sys.mjs を読み、
       BACK_BUTTON_VISIBILITY_DEFINITION.featureId が back-button-visibility であることを記録する。
+    - >-
+      同じインスタンスで resource://noraneko/modules/feature-host/TabStripWheelGuard.sys.mjs を読み、
+      TAB_STRIP_WHEEL_GUARD_DEFINITION.featureId が tab-strip-wheel-guard であることを記録する。
   note: >-
     既定は opt-in 無効。HUB ボタンが見えることだけでは hosted 起動を識別できない。
     BuildID を Services.appinfo.appBuildID で取得し、使用するカタログの compatibility.runtimeBuildIds と照合する。
@@ -38,6 +41,7 @@ code:
   forwardRegistry: browser-features/modules/modules/feature-host/ForwardButtonVisibility.sys.mts
   backCatalog: browser-features/packages/back-button-visibility/catalog.ts
   backRegistry: browser-features/modules/modules/feature-host/BackButtonVisibility.sys.mts
+  wheelRegistry: browser-features/modules/modules/feature-host/TabStripWheelGuard.sys.mts
   navigationButtonStyles: browser-features/chrome/common/ui-custom/styles/navigation-button-visibility.ts
 existingL0:
   command: deno task test --near browser-features/modules/modules/feature-host/test/FindbarPlacementLifecycle.test.mts --layer esm
@@ -67,7 +71,8 @@ sharedContext: |
   v2=browser-default と disable は通常窓の自動非表示を解除する。私用窓の設定、履歴、別設定による前後両ボタンの非表示はブラウザーが所有する。
   戻るボタンは履歴を戻れないときに同じ方針で独自の autohideBackButton 設定に従う。
   署名試験の鍵・パッケージは使い捨て。署名付き更新の合格範囲はローカル試験用の実行経路。
-  本番配信、公開チャンネルでの activation、新規タブボタン以外の多段タブ機能、ホイールガードはこの領域の判定対象外。
+  ホイールガードは FH-01 の起動条件のみを検査する。実機入力、本番配信、公開チャンネルでの activation、
+  新規タブボタン以外の多段タブ機能はこの領域の判定対象外。
 driverHints: |
   L0 はリポジトリ直下で deno task test --near <完全なテストファイルパス> --layer esm または --layer chrome。
   Deno ホスト試験は deno test --allow-read <完全なテストファイルパス>。対象ソースとランタイムの版を記録する。
@@ -92,21 +97,25 @@ runHints: |
   FH-01 は通常のビルドと同じ bridge/loader-modules の deno task build --env.MODE=<mode> を使う。
   他の実行と共有しない作業場所で各モードの _dist と分割 chunk をまとめて保存し、検査は各条件で新しいプロセスを使う。
   各モードの feature-host モジュールディレクトリには FindbarPlacement.sys.mjs、MultirowNewtabPlacement.sys.mjs、
-  ForwardButtonVisibility.sys.mjs、BackButtonVisibility.sys.mjs が必要。各モジュールが参照する分割 chunk を元の位置に保ち、リポジトリ直下から実行する。
+  ForwardButtonVisibility.sys.mjs、BackButtonVisibility.sys.mjs、TabStripWheelGuard.sys.mjs が必要。
+  各モジュールが参照する分割 chunk を元の位置に保ち、リポジトリ直下から実行する。
     node .agents/qa/tools/feature-host-gates.mjs <devのfeature-hostモジュールdir> <testのdir> <stageのdir> <productionのdir>
   標準出力の JSON を evidence/FH-01.json に保存し、終了コードとビルドログを記録する。
 items:
   - id: FH-01
-    spec: findbar・多段タブ・戻る／進むボタンは個別に opt-in でき、dev/test 成果物の dev/test 起動時だけ有効になる。
+    spec: findbar・多段タブ・戻る／進むボタン・ホイールガードは個別に opt-in でき、dev/test 成果物の dev/test 起動時に Core が許可した場合だけ有効になる。
     tier: L0
     automation: auto
     priority: P0
     blocker: true
     approach: >-
-      runHints の手順で dev、test、stage、production それぞれについて4種類のシステムモジュールを作る。
+      runHints の手順で dev、test、stage、production それぞれについて5種類のシステムモジュールを作る。
       4 つの feature-host モジュールディレクトリを runHints の feature-host-gates.mjs に渡す。
-      4ビルドそれぞれで起動モード dev/test/production と4設定の全16通りを掛け合わせ、192通りを個別プロセスで実測する。
-      ビルドと起動モードが共に dev/test の時は各設定に従い、それ以外は全機能 false。同一プロセス内で起動モードと各 pref を反転しても初回値を維持する。
+      4ビルドそれぞれで起動モード dev/test/production と5設定の全32通りを掛け合わせる。
+      この384条件ではビルドと起動モードが共に dev/test の時は各設定に従い、それ以外は全機能 false。
+      全設定が真の場合に限り、セーフモードと nora.featureHost.disableOnStartup の各12条件も加え、全機能 false を確認する。
+      計408条件で個別の Node プロセスに Services を模した環境を用意する。
+      同一プロセス内で起動モードと各 pref を反転しても初回値を維持する。
       evidence/FH-01.json の条件別結果にビルドコマンドと成果物ハッシュの記録を対応付ける。
   - id: FH-02
     spec: HUB 起動選択は既定で legacy、dev/test で feature pref が真なら pinned、さらに manual pref が真なら manual になる。

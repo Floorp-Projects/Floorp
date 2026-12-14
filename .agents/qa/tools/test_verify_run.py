@@ -4,6 +4,7 @@ import importlib.util
 from itertools import product
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -12,6 +13,14 @@ import yaml
 spec = importlib.util.spec_from_file_location("verify_run", Path(__file__).with_name("verify-run.py"))
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
+
+POLICIES = [
+    ("FindbarPlacement", "findbar_placement"),
+    ("MultirowNewtabPlacement", "multirow_newtab"),
+    ("ForwardButtonVisibility", "forward_button_visibility"),
+    ("BackButtonVisibility", "back_button_visibility"),
+    ("TabStripWheelGuard", "tab_strip_wheel_guard"),
+]
 
 
 class VerifyRunTests(unittest.TestCase):
@@ -110,21 +119,45 @@ class VerifyRunTests(unittest.TestCase):
         self.write_summary()
         self.assertEqual(self.verify()[1], ["UNIT-01 blocked"])
 
+    def test_build_probe_provides_core_startup_controls(self):
+        probe = Path(__file__).with_name("feature-host-gates.mjs")
+        for name, pref in POLICIES:
+            check = name[0].lower() + name[1:] + "ExperimentEnabled"
+            (self.run_dir / (name + ".sys.mjs")).write_text(f"""
+                const enabled = !Services.appinfo.inSafeMode &&
+                    !Services.prefs.getBoolPref("nora.featureHost.disableOnStartup", false) &&
+                    Services.prefs.getBoolPref("nora.dev.{pref}_feature", false);
+                export const {check} = () => enabled;
+            """, encoding="utf-8")
+        for guard in ("normal", "safe-mode", "disable-on-startup"):
+            with self.subTest(guard=guard):
+                result = subprocess.check_output(
+                    ["node", probe, "--probe", self.run_dir, "test", "test", "31", guard], text=True)
+                row = json.loads(result)
+                self.assertEqual(row["guard"], guard)
+                self.assertEqual(row["before"], [guard == "normal"] * len(POLICIES))
+                self.assertEqual(row["after"], row["before"])
+                self.assertTrue(row["passed"])
+
     def test_build_gate_requires_all_features_and_startups(self):
         self.case["id"] = "FH-01"
         self.write_matrix()
         raw = "evidence/FH-01.json"
         self.write_rows(dict(self.row, id="FH-01", evidence=[raw]))
-        entries = ["FindbarPlacement", "MultirowNewtabPlacement", "ForwardButtonVisibility", "BackButtonVisibility"]
-        prefs = ["findbar_placement", "multirow_newtab", "forward_button_visibility", "back_button_visibility"]
+        entries, prefs = zip(*POLICIES)
         modes = ["dev", "test", "stage", "production"]
         report = dict(passed=True, features=[f"nora.dev.{p}_feature" for p in prefs],
                       builds=[dict(buildMode=m, entrySha256={e + ".sys.mjs": "a" * 64 for e in entries})
                               for m in modes], results=[])
-        for mode, startup, inputs in product(modes, ["dev", "test", "production"], product([False, True], repeat=len(prefs))):
-            values = [m and mode in ("dev", "test") and startup != "production" for m in inputs]
-            report["results"].append(dict(buildMode=mode, startup=startup, inputs=inputs, expected=values,
-                                          before=values, after=values, passed=True))
+        for mode, startup in product(modes, ["dev", "test", "production"]):
+            for inputs in product([False, True], repeat=len(prefs)):
+                values = [m and mode in ("dev", "test") and startup != "production" for m in inputs]
+                report["results"].append(dict(buildMode=mode, startup=startup, inputs=inputs, guard="normal",
+                                              expected=values, before=values, after=values, passed=True))
+            for guard in ("safe-mode", "disable-on-startup"):
+                values = [False] * len(prefs)
+                report["results"].append(dict(buildMode=mode, startup=startup, inputs=[True] * len(prefs),
+                                              guard=guard, expected=values, before=values, after=values, passed=True))
 
         def archive(data):
             (self.run_dir / raw).write_text(json.dumps(data), encoding="utf-8")
@@ -134,6 +167,8 @@ class VerifyRunTests(unittest.TestCase):
         rows = report["results"]
         for changed in (dict(features=report["features"][:-1]), dict(results=rows[:-1]),
                         dict(results=rows[:-1] + [rows[0]]),
+                        dict(results=[dict(rows[0], before=[False] * (len(prefs)-1) + [True])] + rows[1:]),
+                        dict(results=[dict(row, guard="normal") if row["guard"] == "safe-mode" else row for row in rows]),
                         dict(results=[dict(rows[0], after=[True] * len(prefs))] + rows[1:])):
             with self.subTest(changed=list(changed)), self.assertRaisesRegex(ValueError, "build gate results"):
                 archive(report | changed)
