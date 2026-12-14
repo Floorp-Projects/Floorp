@@ -432,6 +432,59 @@ for (const phase of ["render", "disable"] as const) {
   });
 }
 
+for (const revokeAt of [0, 1, 2, null]) {
+  Deno.test(
+    "HUB activation checks the host between synchronous enable callbacks: " +
+      revokeAt,
+    async () => {
+      using t = await fixture();
+      const windows = [t.win, t.makeWindow()];
+      const lease = t.registry.beginGeneration(
+        { featureId: "hub-panel-menu", hostEpoch: "test", generation: 1 },
+        () => {},
+        () => true,
+      );
+      let enabled = 0, removed = 0;
+      const connections = windows.map((w) =>
+        t.registry.registerAdapter(w, {
+          ...t.adapter,
+          setEnabled(_owner: unknown, value: boolean) {
+            if (value) enabled++;
+          },
+          remove() {
+            removed++;
+          },
+        })
+      );
+      t.registry.stageDescriptor(lease, { command: "open-hub" });
+      const { signal } = new AbortController();
+      await t.registry.stageAndWait(lease, windows, signal);
+      await t.registry.publishAndWait(lease, windows, signal);
+      const prepare = () =>
+        t.registry.prepareEnable(lease, () => {
+          if (revokeAt === enabled) throw new Error("activation interrupted");
+        });
+      if (revokeAt === null) prepare();
+      else assertThrows(prepare, Error, "activation interrupted");
+      assertEquals(enabled, revokeAt ?? 2);
+      assert(
+        connections.every((connection) => !connection.invoke(lease.owner)),
+      );
+      assertEquals(t.opened, []);
+      if (revokeAt === null) {
+        t.registry.enable(lease);
+        assert(
+          connections.every((connection) => connection.invoke(lease.owner)),
+        );
+        assertEquals(t.opened.length, 2);
+      }
+      assertEquals(t.registry.revoke(lease), []);
+      assertEquals(removed, 2);
+      for (const connection of connections) connection.dispose();
+    },
+  );
+}
+
 Deno.test("an adapter that fails to enable cannot leave the command ready", async () => {
   using t = await fixture();
   const connection = t.registry.registerAdapter(t.win, {

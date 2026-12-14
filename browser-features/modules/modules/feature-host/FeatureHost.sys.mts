@@ -4159,7 +4159,10 @@ export class M0FeatureHost {
         );
         this.#assertGenerationCurrent(operationEpoch, runtime, token);
         assertNoActivationFailure();
-        this.#appMenuRegistry.prepareEnable(appMenuLease);
+        this.#appMenuRegistry.prepareEnable(appMenuLease, () => {
+          this.#assertGenerationCurrent(operationEpoch, runtime, token);
+          assertNoActivationFailure();
+        });
       }
       let outcome: Outcome;
       this.#publishedToken = token;

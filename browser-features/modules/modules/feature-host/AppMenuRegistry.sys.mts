@@ -407,7 +407,10 @@ export class AppMenuRegistry {
     state.enabled = true;
   }
 
-  prepareEnable(lease: AppMenuGenerationLease): void {
+  prepareEnable(
+    lease: AppMenuGenerationLease,
+    assertCurrent?: () => void,
+  ): void {
     const state = this.#state(lease);
     if (state.waitCleanupFailed) throw new Error(WAIT_CLEANUP_FAILED);
     if (
@@ -426,6 +429,9 @@ export class AppMenuRegistry {
       ) {
         throw new Error("app-menu adapter readiness was revoked");
       }
+      // One adapter can synchronously retire the child or consume the
+      // recovery budget. Command authority is still off during this pass.
+      assertCurrent?.();
       try {
         entry.adapter.setEnabled(state.owner, true);
       } catch (error) {
@@ -433,6 +439,11 @@ export class AppMenuRegistry {
         this.#failDelivery(state, entry, lease, failure);
         throw failure;
       }
+      assertCurrent?.();
+      if (state.revoked || this.#active !== lease) {
+        throw new Error("app-menu generation revoked");
+      }
+      if (state.failure) throw state.failure;
     }
   }
 

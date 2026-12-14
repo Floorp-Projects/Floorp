@@ -937,6 +937,124 @@ async function testRevokeDuringReplacement(
   }
 }
 
+async function testInterruptedEnable(): Promise<void> {
+  const firstWindow = currentNormalWindow();
+  const { featureId, first, second, authorization, sign } =
+    await menuPackages();
+  const registry = getSharedAppMenuRegistry();
+  const id = testId();
+  const pref = "nora.dev.hub_panel_menu_process";
+  const prefs = Services.prefs;
+  const saved = prefs.prefHasUserValue(pref)
+    ? prefs.getBoolPref(pref)
+    : undefined;
+  const other = await openTestWindow(false);
+  const connections: AppMenuAdapterConnection[] = [];
+  const enabled: AppMenuOwner[] = [], removed: AppMenuOwner[] = [];
+  let interrupted: AppMenuOwner | undefined;
+  let interrupt = false;
+  try {
+    await Promise.all([
+      firstWindow.delayedStartupPromise,
+      other.delayedStartupPromise,
+    ]);
+    const windows = [firstWindow, other];
+    const tabs = windows.map((w) => Array.from(w.gBrowser.tabs));
+    const selected = windows.map((w) => w.gBrowser.selectedTab);
+    for (const window of windows) {
+      connections.push(registry.registerAdapter(window, {
+        render: () => "rendered",
+        setEnabled(owner, value) {
+          if (!value) return;
+          enabled.push(owner);
+          if (!interrupt || interrupted) return;
+          interrupted = owner;
+          prefs.setBoolPref(pref, false);
+          prefs.setBoolPref(pref, true);
+        },
+        remove(request) {
+          removed.push(request.owner);
+        },
+      }));
+    }
+    prefs.setBoolPref(pref, true);
+    const host = await signedModule.createSignedFeatureHostForTests(
+      id,
+      featureId,
+      true,
+      authorization,
+      { isolatedWindowPolicyForTests: true },
+    );
+    try {
+      const revision = () => Number(host.diagnostics().revision);
+      const v1 = await host.stage(await sign(first));
+      assertEquals(
+        (await host.install("install", revision(), v1.packageSha256)).status,
+        "succeeded",
+        "v1 installed",
+      );
+      assertEquals(
+        (await host.enable("enable", revision())).status,
+        "succeeded",
+        "v1 enabled in both windows",
+      );
+      const child = await liveMenu(first.version);
+      assert(
+        enabled.length === 2 && enabled[0] === enabled[1],
+        "one v1 owner enabled twice",
+      );
+      const v2 = await host.stage(await sign(second));
+      interrupt = true;
+      const result = await host.update(
+        "interrupt",
+        revision(),
+        v2.packageSha256,
+      );
+      await exited(child);
+      assert(
+        interrupted && interrupted.generation > enabled[0].generation,
+        "interrupted v2 from the first enable callback",
+      );
+      assertEquals(
+        result.status,
+        "failed_quarantined",
+        "v2 cannot publish after revocation",
+      );
+      assertEquals(menuChildren().length, 0, "no replacement process survives");
+      assertEquals(
+        removed.filter((owner) => owner === interrupted).length,
+        2,
+        "both staged adapters release v2",
+      );
+      assert(
+        connections.every((connection) => !connection.invoke(interrupted!)),
+        "neither window accepts the command",
+      );
+      assert(
+        windows.every((w, index) =>
+          w.gBrowser.selectedTab === selected[index] &&
+          w.gBrowser.tabs.length === tabs[index].length &&
+          tabs[index].every((tab, i) => w.gBrowser.tabs[i] === tab)
+        ),
+        "neither window loses tabs or changes selection",
+      );
+      assertEquals(
+        enabled.filter((owner) => owner === interrupted).length,
+        1,
+        "do not enable a second window after the first revokes v2",
+      );
+    } finally {
+      await host.close();
+    }
+  } finally {
+    for (const connection of connections) connection.dispose();
+    if (!other.closed) other.close();
+    if (saved === undefined) prefs.clearUserPref(pref);
+    else prefs.setBoolPref(pref, saved);
+    await removeTestRoots(id);
+  }
+}
+
 async function testMenuResourceLimit(): Promise<void> {
   const win = currentNormalWindow();
   await win.delayedStartupPromise;
@@ -1102,6 +1220,9 @@ export async function runAllTests(): Promise<void> {
     name:
       "isolated signed HUB menu admits exact opted-in pins and retains Core ownership",
     fn: testSignedIsolatedMenu,
+  }, {
+    name: "revocation during signed HUB enable prevents arming a second window",
+    fn: testInterruptedEnable,
   }, {
     name:
       "a signed HUB child revoked during terminal persistence loses command authority immediately",

@@ -462,8 +462,9 @@ const exercise = String.raw`
     }
     // Native callbacks can re-enter even as chrome enables its control.
     const prepare = registry.prepareEnable;
-    Object.defineProperty(registry,"prepareEnable",{configurable:true,value:function(lease) {
-      prepare.call(this,lease);
+    Object.defineProperty(registry,"prepareEnable",{configurable:true,value:function(...args) {
+      check(typeof args[1] === "function","Core supplied the live activation check");
+      prepare.apply(this,args);
       check(candidate.isConnected && !candidate.disabled && !this.diagnosticsForTests.enabled,
         "button prepared before Core authorization");
       rejectInactive("prepareEnable",candidate);
