@@ -6,6 +6,7 @@ import {
 } from "../FeatureRecovery.sys.mts";
 import { isRecoveryDeadline, RECOVERY_BUDGET_MS } from "../RecoveryDeadline.ts";
 import { decodeBrokerRequest } from "./BrokerRequest.ts";
+import { FindbarCommandGrant } from "./FindbarCommandGrant.ts";
 import { M0_FIXTURES } from "./M0Fixtures.sys.mts";
 import { HUB_FIXTURES } from "./HubFixtures.sys.mts";
 import { HUB_PANEL_MENU_DEFINITION as hubPanelMenuDefinition } from "../../../packages/hub-panel-menu/catalog.ts";
@@ -1420,6 +1421,7 @@ export class M0FeatureHost {
   #recoveryDeadline: number | null = null;
   #openingIO: Promise<unknown> | undefined;
   #revocationEpoch = 0;
+  #findbarCommands?: FindbarCommandGrant;
   #activeToken: string | null = null;
   #queue: Promise<void> = Promise.resolve();
   readonly #queued: { command: QueueCommand; run(): Promise<void> }[] = [];
@@ -2497,7 +2499,7 @@ export class M0FeatureHost {
 
   // Process placement stays pinned at startup. A menu command that would
   // launch a new Findbar child needs both opt-ins in the original document
-  // at submission time, including when switching back to a verified build.
+  // from presentation through submission, including a verified rollback.
   #findbarCommandPermission(window: Window, enabling = false) {
     const entry = this.#windowEntries.get(window);
     // While disabled there is deliberately no window table. Do not
@@ -2520,10 +2522,13 @@ export class M0FeatureHost {
     };
     if (!ready()) return () => false;
     const document = window.document;
+    this.#findbarCommands ??= new FindbarCommandGrant(
+      Services.prefs,
+      FINDBAR_POLICY.processPref,
+    );
+    const granted = this.#findbarCommands.capture();
     return () =>
-      ready() && window.document === document &&
-      Services.prefs.getBoolPref(FINDBAR_POLICY.processPref, false) &&
-      Services.prefs.getBoolPref("nora.dev.findbar_placement_feature", false);
+      !!granted && ready() && window.document === document && granted();
   }
 
   // A Core menu item is a proposal for this exact publication. The regular
@@ -2926,6 +2931,9 @@ export class M0FeatureHost {
     });
     // Revoke before calling listeners. A second shutdown during cleanup
     // must join the original one, even when a registration has been lost.
+    if (this.#findbarCommands && !this.#findbarCommands.close()) {
+      this.#markCleanupUnproven("findbar-command-observers");
+    }
     this.#abortHubWaits(new Error("host shutdown"));
     this.#removeWindowObservers();
     this.#attaching.clear();

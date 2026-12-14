@@ -176,10 +176,22 @@ const lifecycle = String.raw`
     const before = await read();
     const sample = samples.at(-1);
     const offer = win => recovery[op+"Action"](win,id);
+    const proposal = win => policyHost["windowPolicy"+op[0].toUpperCase()+op.slice(1)](win);
+    async function expectExpired(action,original,label) {
+      let refused=false;
+      try {await action();} catch(error){refused=error.message.endsWith(" no longer available");}
+      check(refused && !original.current(),label+" old selection stays retired after opt-in returns");
+      check(await read()===before && evaluations()===sample.evaluations &&
+        publications.every(log=>JSON.stringify(log)===JSON.stringify(sequence)) &&
+        (owner ? live().length===1 && live()[0]===owner.proc && await owner.probe("Health")===sample.version :
+          !live().length),label+" no selection, evaluation, placement or child change on stale submission");
+    }
     for (const pref of ["nora.dev.findbar_placement_feature","nora.dev.findbar_placement_process"]) {
       const label = op+" without "+pref;
       const prior = offer(other);
       check(prefs.getBoolPref(pref) && typeof prior==="function",label+" initial offer");
+      const saved = offer(first), original = proposal(other);
+      check(typeof saved==="function" && original?.current(),label+" unsubmitted offers in both windows");
       try {
         prefs.setBoolPref(pref,false);
         let refused = false;
@@ -198,7 +210,30 @@ const lifecycle = String.raw`
       } finally {
         prefs.setBoolPref(pref,true);
       }
+      await expectExpired(saved,original,label);
+      const sameTurn = offer(other), latest = proposal(first);
+      check(typeof sameTurn==="function" && latest?.current(),label+" new offers are current");
+      try {
+        prefs.setBoolPref(pref,false);
+      } finally {
+        prefs.setBoolPref(pref,true);
+      }
+      await expectExpired(sameTurn,latest,label+" same turn");
       check(typeof offer(first)==="function",label+" fresh offer after restoring opt-in");
+    }
+    // Changing Runtime would also retire a live process. Exercise the grant
+    // alone while there is no process or window registry to observe it.
+    if (!owner) {
+      const key = "nora.startup.mode", value = prefs.getStringPref(key);
+      const saved = offer(first), original = proposal(other);
+      check(op==="enable" && typeof saved==="function" && original?.current(),"idle Runtime proposal");
+      try {
+        prefs.setStringPref(key,"production");
+      } finally {
+        prefs.setStringPref(key,value);
+      }
+      await expectExpired(saved,original,"idle Runtime");
+      check(typeof offer(other)==="function","idle Runtime allows a fresh enable");
     }
   }
   async function idleWindows() {
