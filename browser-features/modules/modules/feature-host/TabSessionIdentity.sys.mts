@@ -38,13 +38,21 @@ export function createTabSessionIdentityForTests(nonce: string) {
   // URLs or history. Only the absence of our key permits a new assignment.
   function read(tab: XULElement): string | null | undefined {
     try {
+      // A retained reader must obey the same trial gate as reconciliation.
+      // Either SessionStore getter can synchronously retire the document.
+      assertSyntheticProfile(nonce);
+      if (!eligible(tab)) return undefined;
       const values: unknown = SessionStore.getInternalObjectState(tab);
+      assertSyntheticProfile(nonce);
+      if (!eligible(tab)) return undefined;
       if (values === undefined) return null;
       if (!values || typeof values !== "object" || Array.isArray(values)) {
         return undefined;
       }
       if (!Object.hasOwn(values, key)) return null;
       const raw: unknown = SessionStore.getCustomTabValue(tab, key);
+      assertSyntheticProfile(nonce);
+      if (!eligible(tab)) return undefined;
       if (
         typeof raw === "string" && raw.startsWith("v1:") &&
         uuid.test(raw.slice(3))
@@ -64,7 +72,7 @@ export function createTabSessionIdentityForTests(nonce: string) {
 
   function lookup(tab: XULElement): string | null {
     const id = assigned.get(tab);
-    return id && eligible(tab) && read(tab) === id ? id : null;
+    return id && read(tab) === id && assigned.get(tab) === id ? id : null;
   }
 
   // Called explicitly with the complete restore order after SessionStore has

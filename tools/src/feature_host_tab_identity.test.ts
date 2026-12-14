@@ -54,8 +54,10 @@ async function fixture(build = "test") {
   };
   const reads: unknown[] = [];
   const writes: unknown[] = [];
+  let onRead: ((item: ReturnType<typeof tab>) => void) | undefined;
   const read = (t: ReturnType<typeof tab>) => {
     reads.push(t);
+    onRead?.(t);
     if (t.readFails) throw new Error("unreadable");
     return t.values;
   };
@@ -82,6 +84,7 @@ async function fixture(build = "test") {
   });
   return {
     create: () => mod.createTabSessionIdentityForTests(nonce),
+    intercept: (fn: typeof onRead) => onRead = fn,
     mode: (s: string) => mode = s,
     close() {
       for (const [key, descriptor] of keys) {
@@ -97,6 +100,87 @@ async function fixture(build = "test") {
     writes,
   };
 }
+
+for (
+  const reason of [
+    "closed",
+    "closing",
+    "private",
+    "disconnected",
+    "mode",
+  ] as const
+) {
+  Deno.test(
+    "a " + reason +
+      " transition during the final read prevents tab ID writes and lookups",
+    async () => {
+      const f = await fixture();
+      try {
+        const { reconcile, lookup } = f.create();
+        const win = f.win();
+        const tab = f.tab(win);
+        const set = (active: boolean) => {
+          if (reason === "closed") win.closed = !active;
+          if (reason === "closing") tab.closing = !active;
+          if (reason === "private") win.isPrivate = !active;
+          if (reason === "disconnected") tab.isConnected = active;
+          if (reason === "mode") f.mode(active ? "test" : "production");
+        };
+        let count = 0;
+        f.intercept((t) => {
+          if (t === tab && ++count === 2) set(false);
+        });
+        reconcile([win]);
+        assertEquals(count, 2);
+        assertEquals(f.writes, []);
+        assertEquals(tab.values[f.key], undefined);
+        f.intercept(undefined);
+        set(true);
+        reconcile([win]);
+        const original = lookup(tab);
+        assert(original);
+        count = 0;
+        f.intercept((t) => {
+          if (t === tab && ++count === 2) set(false);
+        });
+        assertEquals(lookup(tab), null);
+        assertEquals(count, 2);
+        f.intercept(undefined);
+        set(true);
+        assertEquals(lookup(tab), original);
+        assertEquals(f.writes.length, 1);
+      } finally {
+        f.close();
+      }
+    },
+  );
+}
+
+Deno.test("a revoked identity lookup never reaches a second SessionStore read", async () => {
+  const f = await fixture();
+  try {
+    const { reconcile, lookup } = f.create();
+    const win = f.win();
+    const tab = f.tab(win);
+    reconcile([win]);
+    const original = lookup(tab);
+    assert(original);
+    const reads = f.reads.length;
+    f.mode("production");
+    assertEquals(lookup(tab), null);
+    assertEquals(f.reads.length, reads);
+    f.mode("test");
+    f.intercept(() => win.isPrivate = true);
+    assertEquals(lookup(tab), null);
+    assertEquals(f.reads.length, reads + 1);
+    f.intercept(undefined);
+    win.isPrivate = false;
+    assertEquals(lookup(tab), original);
+    assertEquals(f.writes.length, 1);
+  } finally {
+    f.close();
+  }
+});
 
 Deno.test("tab IDs require a QA build, test startup and an owned profile", async () => {
   for (const build of ["production", "stage", "test"]) {

@@ -105,6 +105,25 @@ const until = async (predicate, label) => {
     ss.setCustomTabValue(privateTab, nonce, "private-" + nonce);
     reconcile([pb, a, b]);
     check(lookup(privateTab) === null && !raw(privateTab), "no private identity");
+    const testMode="nora.startup.mode";
+    const hasMode=Services.prefs.prefHasUserValue(testMode);
+    const savedMode=Services.prefs.getStringPref(testMode);
+    const firstTab=tabs(a)[0],firstId=lookup(firstTab);
+    const initial=JSON.stringify(snapshot());
+    check(savedMode==="test" && firstId && raw(firstTab)==="v1:"+firstId,
+      "the active QA scope resolved the restored identity");
+    try{
+      Services.prefs.setStringPref(testMode,"production");
+      let denied=false;
+      try{reconcile(normal);}catch(error){denied=error.message==="tab identity requires a synthetic QA profile";}
+      check(denied && lookup(firstTab)===null && lookup(privateTab)===null &&
+        JSON.stringify(snapshot())===initial,"revoked QA scope denies cached IDs and reconciliation");
+    }finally{
+      if(hasMode)Services.prefs.setStringPref(testMode,savedMode);
+      else Services.prefs.clearUserPref(testMode);
+    }
+    check(lookup(firstTab)===firstId && !raw(privateTab) && JSON.stringify(snapshot())===initial,
+      "restoring the test gate preserves the same identities and private exclusion");
     pb.close();
     await until(() => pb.closed && windows().length === 2, "private close");
     const source = tabs(b)[0];
