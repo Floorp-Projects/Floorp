@@ -17,7 +17,8 @@ import {
 import { WorkspacesTabManager } from "../workspacesTabManager.tsx";
 import type { WorkspacesDataManager } from "../workspacesDataManagerBase.tsx";
 import type { WorkspaceIcons } from "../utils/workspace-icons.ts";
-import type { TWorkspaceID } from "../utils/type.ts";
+import type { TWorkspaceID, WorkspaceStartupWindow } from "../utils/type.ts";
+import { startWorkspacesAfterRestore } from "../utils/workspace-startup.ts";
 
 const id = "10000000-0000-0000-0000-000000000001" as TWorkspaceID;
 const orphan = "10000000-0000-0000-0000-000000000002";
@@ -174,6 +175,142 @@ function visibilityOwnership() {
   }
 }
 
+async function managedStartup(
+  stage: "entry" | "selection" | "apply" | "ready",
+) {
+  const prefs = Services.prefs;
+  const pending = WORKSPACE_PENDING_EXIT_PREF_NAME;
+  const enabled = WORKSPACE_ENABLED_PREF_NAME;
+  const prior = [pending, enabled].map((key) =>
+    prefs.prefHasUserValue(key) ? prefs.getBoolPref(key) : null
+  );
+  const original = prefs.getStringPref(WORKSPACE_DATA_PREF_NAME);
+  let dispose: (() => void) | undefined;
+  try {
+    prefs.setBoolPref(enabled, true);
+    if (JSON.parse(original).data.length === 0) {
+      prefs.setStringPref(
+        WORKSPACE_DATA_PREF_NAME,
+        JSON.stringify({
+          defaultID: id,
+          data: [[id, { name: "Restored", userContextId: 0 }]],
+          order: [id],
+        }),
+      );
+    }
+    prefs.setBoolPref(pending, true);
+    let live = true;
+    let busy = false;
+    let selections = 0, applied = 0, published = 0, released = 0;
+    const session: NonNullable<
+      ConstructorParameters<typeof WorkspacesTabManager>[2]
+    > = {
+      get current() {
+        return live && !busy;
+      },
+      observe: () => ({ epoch: "test", cursor: "test", revision: 0, tabs: [] }),
+      apply() {
+        applied++;
+        if (stage === "apply") throw new Error("APPLY_FAILED");
+        return { revision: 0, durability: "memory" };
+      },
+      canMoveMember: () => false,
+      revealSplit: () => false,
+      changes: () => [],
+      close() {
+        live = false;
+      },
+    };
+    const data = {
+      getSelectedWorkspaceID: () => id,
+      setCurrentWorkspaceID() {
+        selections++;
+        if (stage === "selection") session.close();
+      },
+    } as unknown as WorkspacesDataManager;
+    const startup = createRoot((cleanup) => ({
+      cleanup,
+      done: startWorkspacesAfterRestore(
+        globalThis as unknown as WorkspaceStartupWindow,
+        () => session.current,
+        (_canStart, signal) => {
+          signal.addEventListener("abort", () => released++, { once: true });
+          return Promise.resolve();
+        },
+        () => {
+          const manager = new WorkspacesTabManager(
+            {} as WorkspaceIcons,
+            data,
+            session,
+          );
+          // Don't adopt or rewrite any of the real browser's memberships.
+          manager.getWorkspaceIdFromAttribute = () => id;
+          if (stage === "entry") session.close();
+          manager.initializeWorkspace();
+          published++;
+        },
+        true,
+      ),
+    }));
+    dispose = startup.cleanup;
+    const reason = await startup.done.then(
+      () => null,
+      (error: unknown) => error,
+    );
+    if (stage !== "ready") {
+      assertEquals(
+        published,
+        0,
+        "an interrupted manager cannot publish the service",
+      );
+      assert(reason instanceof Error, "interruption reaches the startup owner");
+      assertEquals(selections, stage === "entry" ? 0 : 1, "no late selection");
+      assertEquals(applied, stage === "apply" ? 1 : 0, "no late application");
+      assertEquals(released, 1, "owner releases partial startup");
+      assert(prefs.getBoolPref(pending), "keep pending exit on interruption");
+      return;
+    }
+    assertEquals(reason, null, "healthy startup");
+    assertEquals(published, 1, "publish after a successful update");
+    assert(!prefs.getBoolPref(pending), "consume pending exit after startup");
+    const ready = () =>
+      globalThis.dispatchEvent(new Event("SSWindowStateReady"));
+    const baseline = applied;
+    for (let i = 0; i < 8; i++) ready();
+    await Promise.resolve();
+    assertEquals(applied, baseline + 1, "one refresh per burst");
+    ready();
+    busy = true;
+    await Promise.resolve();
+    assertEquals(
+      applied,
+      baseline + 1,
+      "restore busy protects the next snapshot",
+    );
+    busy = false;
+    ready();
+    await Promise.resolve();
+    assertEquals(applied, baseline + 2, "a later ready can refresh");
+    ready();
+    dispose();
+    dispose = undefined;
+    ready();
+    await Promise.resolve();
+    assertEquals(applied, baseline + 2, "no refresh after disposal");
+    assertEquals(released, 1, "owner released once");
+  } finally {
+    dispose?.();
+    if (prefs.getStringPref(WORKSPACE_DATA_PREF_NAME) !== original) {
+      prefs.setStringPref(WORKSPACE_DATA_PREF_NAME, original);
+    }
+    [pending, enabled].forEach((key, i) => {
+      const value = prior[i];
+      if (value === null) prefs.clearUserPref(key);
+      else prefs.setBoolPref(key, value);
+    });
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceRestoredTabs.test.ts", [
     {
@@ -184,5 +321,9 @@ export async function runAllTests(): Promise<void> {
       name: "suspend visibility writes while unavailable",
       fn: visibilityOwnership,
     },
+    ...(["entry", "selection", "apply", "ready"] as const).map((stage) => ({
+      name: "managed initial visibility and restore notifications: " + stage,
+      fn: () => managedStartup(stage),
+    })),
   ]);
 }

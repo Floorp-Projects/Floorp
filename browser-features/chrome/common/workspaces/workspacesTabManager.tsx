@@ -84,40 +84,72 @@ export class WorkspacesTabManager {
   }
 
   public initializeWorkspace() {
+    // Selection, visibility and chrome registration can synchronously revoke
+    // a managed window. Propagate failure to startWorkspacesAfterRestore so
+    // it disposes this partial activation before the service is published.
+    const requireSession = () => {
+      if (this.session && !this.session.current) {
+        throw new Error("Workspaces startup lost its tab session");
+      }
+    };
+    requireSession();
     // Adopt SessionStore's selection. A user-initiated switch can create a
     // replacement tab or select a different last-shown tab, neither is safe here.
-    const selected =
-      this.getWorkspaceIdFromAttribute(globalThis.gBrowser.selectedTab) ??
-        this.getMaybeSelectedWorkspacebyVisibleTabs() ??
-        this.dataManagerCtx.getDefaultWorkspaceID();
+    let selected = this.getWorkspaceIdFromAttribute(
+      globalThis.gBrowser.selectedTab,
+    );
+    requireSession();
+    if (selected === null) {
+      selected = this.getMaybeSelectedWorkspacebyVisibleTabs();
+      requireSession();
+    }
+    if (selected === null) {
+      selected = this.dataManagerCtx.getDefaultWorkspaceID();
+      requireSession();
+    }
     this.dataManagerCtx.setCurrentWorkspaceID(selected);
+    requireSession();
     this.active = true;
     this.updateTabsVisibility();
+    requireSession();
 
     globalThis.addEventListener(
       "TabClose",
       this.boundHandleTabClose as EventListener,
     );
+    requireSession();
     globalThis.addEventListener("TabOpen", this.boundHandleTabOpen);
+    requireSession();
     if (this.session) {
-      const refresh = () =>
+      let queued = false;
+      const refresh = () => {
+        if (queued || !this.active) return;
+        queued = true;
         queueMicrotask(() => {
+          // Ready can be followed by Busy before the snapshot is read.
+          // Keep the next Ready eligible even if this refresh must skip.
+          queued = false;
           if (this.ownsTabVisibility()) this.updateTabsVisibility();
         });
-      globalThis.addEventListener("SSWindowStateReady", refresh);
+      };
       onCleanup(() =>
         globalThis.removeEventListener("SSWindowStateReady", refresh)
       );
+      globalThis.addEventListener("SSWindowStateReady", refresh);
+      requireSession();
     }
     createEffect(() => {
       if (selectedWorkspaceID()) this.updateTabsVisibility();
     });
+    requireSession();
 
     // A pending exit identifies no particular tab. Even identical blank or
     // home URLs can be distinct restored user tabs, including lazy tabs.
     if (Services.prefs.getBoolPref(WORKSPACE_PENDING_EXIT_PREF_NAME, false)) {
+      requireSession();
       Services.prefs.setBoolPref(WORKSPACE_PENDING_EXIT_PREF_NAME, false);
     }
+    requireSession();
   }
 
   private boundHandleTabClose: (event: TabEvent) => void;
