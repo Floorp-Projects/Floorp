@@ -7,6 +7,7 @@ import {
   runTests,
   type TestCase,
 } from "../../../../chrome/test/utils/test_harness.ts";
+import { signFeaturePackage } from "../package/FeaturePackageVerifier.ts";
 import type {
   Hooks,
   Host,
@@ -1156,6 +1157,162 @@ async function testSignedRuntimeInterruption(
   }
 }
 
+async function testInactiveSelectionInterrupted(
+  operation: "install" | "update" | "rollback",
+  point: "preflight" | "prepared" | "selection",
+) {
+  const { FINDBAR_PLACEMENT_DEFINITION: { featureId, fixtures } } = ChromeUtils
+    .importESModule(
+      "resource://noraneko/modules/feature-host/FindbarPlacement.sys.mjs",
+    ) as typeof import("../FindbarPlacement.sys.mts");
+  const id = testId();
+  const key = await createSigningAuthority();
+  const auth = authorizationFor(key, featureId);
+  const pref = "nora.startup.mode";
+  let armed = false, revoked = false, prepared = false, readsAfterLoss = 0;
+  function interrupt(at: typeof point) {
+    if (!armed || at !== point || revoked) return;
+    const had = Services.prefs.prefHasUserValue(pref);
+    const mode = Services.prefs.getStringPref(pref, "");
+    try {
+      Services.prefs.setStringPref(pref, "release");
+      revoked = true;
+    } finally {
+      if (had) Services.prefs.setStringPref(pref, mode);
+      else Services.prefs.clearUserPref(pref);
+    }
+  }
+  const host = await signedModule.createSignedFeatureHostForTests(
+    id,
+    featureId,
+    true,
+    { ...auth, policy: { ...auth.policy, allowedCapabilities: [featureId] } },
+    {
+      isolatedWindowPolicyForTests: true,
+      excludeWindowsForTests: true,
+      readFindbarDataForTests() {
+        if (armed && revoked) readsAfterLoss++;
+        interrupt(prepared ? "selection" : "preflight");
+        return Promise.resolve(null);
+      },
+      afterDurableWriteForTests(snapshot) {
+        const pending = snapshot.pending as Record<string, unknown> | null;
+        if (pending?.txId !== "interrupted" || pending.phase !== "PREPARED") {
+          return;
+        }
+        prepared = true;
+        interrupt("prepared");
+      },
+    },
+  );
+  async function stage(version: "v1" | "v2") {
+    const { compatibility, source } = fixtures[version];
+    const bytes = await signFeaturePackage(
+      {
+        featureId,
+        version,
+        compatibility,
+        releaseSequence: version === "v1" ? 1 : 2,
+      },
+      source,
+      key.keyId,
+      key.keyPair.privateKey,
+    );
+    return (await host.stage(bytes)).packageSha256;
+  }
+  try {
+    const revision = () => Number(host.diagnostics().revision);
+    const first = await stage("v1");
+    const second = await stage("v2");
+    if (operation !== "install") {
+      assertEquals(
+        (await host.install("setup", revision(), first)).status,
+        "succeeded",
+        "install v1",
+      );
+    }
+    if (operation === "rollback") {
+      assertEquals(
+        (await host.enable("start", revision())).status,
+        "succeeded",
+        "verify v1",
+      );
+      assertEquals(
+        (await host.disable("stop", revision())).status,
+        "succeeded",
+        "stop v1",
+      );
+      assertEquals(
+        (await host.update("replace", revision(), second)).status,
+        "succeeded",
+        "select v2",
+      );
+    }
+    const before = host.diagnostics();
+    const path = journalFile(id, featureId).path;
+    const saved = await IOUtils.read(path);
+    const count = hostModule.m0PayloadEvaluationsForTests;
+    const evaluations = count();
+    const target = operation === "update" ? second : first;
+    const request = (tx: string) =>
+      operation === "rollback"
+        ? host.rollback(tx, revision())
+        : host[operation](tx, revision(), target);
+    armed = true;
+    if (point === "preflight") {
+      await assertFacadeRejects(request("interrupted"), "invalid-policy");
+      assert(!prepared, "no PREPARED after authority loss");
+      assert(bytesEqual(await IOUtils.read(path), saved), "journal unchanged");
+    } else {
+      const result = await request("interrupted");
+      assert(prepared, "PREPARED reached");
+      assertEquals(
+        result.status,
+        "failed_restored",
+        "stale selection not committed",
+      );
+      const journal = await readJournal(id, featureId);
+      assertEquals(
+        journal.lifecycle.pending,
+        null,
+        "pending transaction cleared",
+      );
+      assertEquals(
+        journal.highWater?.packageSha256,
+        operation === "install" ? first : second,
+        "release floor preserved",
+      );
+    }
+    armed = false;
+    assert(revoked, "temporary permission loss injected");
+    assertEquals(readsAfterLoss, 0, "no extra data access after revocation");
+    assertEquals(
+      host.diagnostics().selectedPackageSha256,
+      before.selectedPackageSha256,
+      "same selection",
+    );
+    assertEquals(host.diagnostics().desiredEnabled, false, "still inactive");
+    assertEquals(
+      (await request("fresh")).status,
+      "succeeded",
+      "fresh admission",
+    );
+    assertEquals(
+      host.diagnostics().selectedPackageSha256,
+      target,
+      "new selection",
+    );
+    assertEquals(
+      count(),
+      evaluations,
+      "no payload evaluated for inactive commands",
+    );
+  } finally {
+    await host.close();
+    await removeTestRoots(id);
+  }
+}
+
 async function testSignedActivationInterruptedAfterWrite() {
   const id = testId();
   const fixture = await signedPackage();
@@ -1772,6 +1929,16 @@ const tests: TestCase[] = [
       "durable enable cannot reach evaluation after losing its runtime permission",
     fn: testSignedActivationInterruptedAfterWrite,
   },
+  ...([
+    ["install", "preflight"],
+    ["install", "prepared"],
+    ["update", "prepared"],
+    ["rollback", "prepared"],
+    ["rollback", "selection"],
+  ] as const).map(([op, point]) => ({
+    name: `UV-26 inactive ${op} loses permission at ${point}`,
+    fn: () => testInactiveSelectionInterrupted(op, point),
+  })),
   {
     name: "mode and internal signed-root checks precede filesystem effects",
     fn: testInvalidModeAndInternalRootHaveNoFilesystemEffects,

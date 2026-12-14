@@ -3103,8 +3103,10 @@ export class M0FeatureHost {
       if (before.selectedVersion !== null || !request.target) {
         throw new Error("invalid install");
       }
+      this.#requireSelectionPermission();
       const fixture = await this.#store.ensure(request.target);
       this.#assertOperationCurrent(operationEpoch);
+      this.#requireSelectionPermission();
       await this.#write({
         ...before,
         pending: {
@@ -3248,6 +3250,9 @@ export class M0FeatureHost {
     if (request.op === "rollback" && !this.#rollbackEligible(before)) {
       throw new Error("rollback target lacks current-build health proof");
     }
+    const inactiveSelection = !before.desiredEnabled &&
+      (request.op === "update" || request.op === "rollback");
+    if (inactiveSelection) this.#requireSelectionPermission();
     const fixture = await this.#store.ensure(targetVersion);
     this.#assertOperationCurrent(operationEpoch);
     if (request.op === "enable" || before.desiredEnabled) {
@@ -3261,7 +3266,8 @@ export class M0FeatureHost {
         operationEpoch,
       );
     }
-    if (request.op === "update" || request.op === "rollback") {
+    if (inactiveSelection) {
+      this.#requireSelectionPermission();
       const rollbackTarget = this.#healthyRollbackTarget(
         before,
         fixture.digest,
@@ -3301,6 +3307,12 @@ export class M0FeatureHost {
     throw new Error("unsupported operation");
   }
 
+  #requireSelectionPermission(): void {
+    if (this.#activationAllowed && !this.#activationAllowed()) {
+      throw new Error("invalid-policy");
+    }
+  }
+
   async #finishInactiveSelection(
     txId: string,
     request: Descriptor,
@@ -3310,23 +3322,27 @@ export class M0FeatureHost {
     this.#assertOperationCurrent(operationEpoch);
     // No activation follows an inactive selection. PREPARED may have
     // yielded to a data edit since ensure() checked the proposed reader.
-    if (this.#store.checkCurrentData) {
-      try {
+    // The original trial grant must still be live before another read
+    // and before selection, even if the mode was restored in between.
+    try {
+      this.#requireSelectionPermission();
+      if (this.#store.checkCurrentData) {
         await this.#store.checkCurrentData(next.selectedVersion);
-      } catch (error) {
-        if (error instanceof M0ProviderInfrastructureFailure) throw error;
-        this.#assertOperationCurrent(operationEpoch);
-        // Keep the selection and stop intent in PREPARED. The journal
-        // already advanced the release floor on admission.
-        return await this.#terminal(
-          txId,
-          request,
-          "failed_restored",
-          this.#record,
-        );
+        this.#requireSelectionPermission();
       }
+    } catch (error) {
+      if (error instanceof M0ProviderInfrastructureFailure) throw error;
       this.#assertOperationCurrent(operationEpoch);
+      // Keep the selection and stop intent in PREPARED. The journal
+      // already advanced the release floor on admission.
+      return await this.#terminal(
+        txId,
+        request,
+        "failed_restored",
+        this.#record,
+      );
     }
+    this.#assertOperationCurrent(operationEpoch);
     return await this.#terminal(txId, request, "succeeded", next);
   }
 
