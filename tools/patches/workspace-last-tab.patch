@@ -1,30 +1,35 @@
 diff --git a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs b/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs
 --- a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs
 +++ b/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs
-@@ -6469,3 +6469,22 @@ export class Tabbrowser {
+@@ -6469,3 +6469,27 @@ export class Tabbrowser {
 +      // Floorp: defer only for tabs hidden in a different Floorp workspace.
 +      // Extension-hidden tabs in this workspace retain native close behavior;
 +      // browser.tabs.closeWindowWithLastTab must remain the user's preference.
-+      const floorpWorkspaceId = aTab.getAttribute("floorpWorkspaceId");
-+      if (
-+        Services.prefs.getBoolPref("floorp.workspaces.enabled", true) &&
-+        floorpWorkspaceId &&
-+        this.tabs.some(
-+          tab =>
-+            tab != aTab &&
-+            tab.isOpen &&
-+            tab.hidden &&
-+            tab.getAttribute("floorpWorkspaceId") &&
-+            tab.getAttribute("floorpWorkspaceId") != floorpWorkspaceId
-+        )
-+      ) {
-+        closeWindow = false;
++      try {
++        const floorpWorkspaceId = aTab.getAttribute("floorpWorkspaceId");
++        if (
++          floorpWorkspaceId &&
++          lazy.PrivateBrowsingUtils.isWindowPrivate(this.documentGlobal) === false &&
++          Services.prefs.getBoolPref("floorp.workspaces.enabled", true) &&
++          this.tabs.some(
++            tab =>
++              tab != aTab &&
++              tab.isOpen &&
++              tab.hidden &&
++              tab.getAttribute("floorpWorkspaceId") &&
++              tab.getAttribute("floorpWorkspaceId") != floorpWorkspaceId
++          )
++        ) {
++          closeWindow = false;
++        }
++      } catch {
++        // Incomplete window state must not prevent native tab closure.
 +      }
 +
        if (closeWindow) {
          // We've already called beforeunload on all the relevant tabs if we get here,
          // so avoid calling it again:
-@@ -6830,3 +6849,5 @@ export class Tabbrowser {
+@@ -6830,3 +6854,5 @@ export class Tabbrowser {
      if (newTab) {
        this.addTrustedTab(this.documentGlobal.BROWSER_NEW_TAB_URL, {
 +        // Floorp: bind the keep-alive tab to this exact closing transaction.

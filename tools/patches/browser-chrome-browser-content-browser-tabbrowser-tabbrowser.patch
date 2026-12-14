@@ -2,7 +2,7 @@ diff --git a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs b/moz-src/
 index e41d07a03d5..1a06b53b97e 100644
 --- a/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs
 +++ b/moz-src/browser/components/tabbrowser/Tabbrowser.sys.mjs
-@@ -4975,6 +4975,45 @@ export class Tabbrowser {
+@@ -4975,6 +4975,52 @@ export class Tabbrowser {
      for (var i = 0; i < tabDataList.length; i++) {
        let tabData = tabDataList[i];
  
@@ -26,18 +26,25 @@ index e41d07a03d5..1a06b53b97e 100644
 +        tabDataList[i] = tabData = sanitizedTabData;
 +      }
 +
-+      let floorpWorkspaceId = tabData.floorpWorkspaceId;
-+      let floorpLastShowWorkspaceId = tabData.floorpLastShowWorkspaceId;
++      let floorpWorkspaceId, floorpLastShowWorkspaceId;
 +      let floorpSSB = tabData.floorpSSB;
 +
-+      if (!isPrivateContainerPlaceholder && !floorpWorkspaceId) {
-+        try {
-+          floorpWorkspaceId = JSON.parse(
-+            Services.prefs.getStringPref("floorp.workspaces.v4.store", "{}")
-+          ).defaultID;
-+        } catch {
-+          console.warn("Floorp: failed to parse the workspace store");
++      // Undoing a closed tab group also restores Private tabs. In that
++      // case, ignore legacy labels and never read the ordinary default.
++      try {
++        if (
++          !isPrivateContainerPlaceholder &&
++          lazy.PrivateBrowsingUtils.isWindowPrivate(this.documentGlobal) === false
++        ) {
++          floorpLastShowWorkspaceId = tabData.floorpLastShowWorkspaceId;
++          floorpWorkspaceId =
++            tabData.floorpWorkspaceId ||
++            JSON.parse(
++              Services.prefs.getStringPref("floorp.workspaces.v4.store", "{}")
++            ).defaultID;
 +        }
++      } catch {
++        console.warn("Floorp: workspace metadata unavailable during restore");
 +      }
 +      /**
 +       * * NORANEKO PATCH - 0.1.19
@@ -48,7 +55,7 @@ index e41d07a03d5..1a06b53b97e 100644
        let userContextId = tabData.userContextId;
        let select = i == selectTab - 1;
        let tab;
-@@ -4992,6 +5031,36 @@ export class Tabbrowser {
+@@ -4992,6 +5038,36 @@ export class Tabbrowser {
        ) {
          tabWasReused = true;
          tab = this.selectedTab;
@@ -85,7 +92,7 @@ index e41d07a03d5..1a06b53b97e 100644
          if (!tabData.pinned) {
            this.unpinTab(tab);
          } else {
-@@ -5036,6 +5105,37 @@ export class Tabbrowser {
+@@ -5036,6 +5112,37 @@ export class Tabbrowser {
            preferredRemoteType,
          });
  
