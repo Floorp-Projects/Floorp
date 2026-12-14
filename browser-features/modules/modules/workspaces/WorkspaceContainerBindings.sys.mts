@@ -134,11 +134,14 @@ function wrapped(subject: nsISupports | null): unknown {
   return (subject as { wrappedJSObject?: unknown } | null)?.wrappedJSObject;
 }
 
-function logPersistenceFailure(error: unknown): void {
-  console.error(
-    "[WorkspaceContainerBindings] Could not persist container state",
-    error,
-  );
+function logPersistenceFailure(): void {
+  try {
+    console.error(
+      "[WorkspaceContainerBindings] Could not persist container state",
+    );
+  } catch {
+    // Observer diagnostics must not cause another unhandled rejection.
+  }
 }
 
 Services.obs.addObserver((subject) => {
