@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// UV-12/15/22. Linux test build only. No Vite or distribution server.
+// UV-12/13/15/22. Linux test build only. No Vite or distribution server.
 // deno run -A tools/src/feature_host_signed_data_acceptance.ts
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
@@ -60,6 +60,8 @@ async function until(condition, label) {
   const preflight = boot === "preflight-fault", preflightTx = "preflight-update";
   const fault = boot === "read-fault", restored = boot === "restored";
   const ready = boot === "candidate-ready", reopened = boot === "restored-v2";
+  const inactive = boot === "inactive-rollback", retry = boot === "inactive-retry";
+  const inactiveTx = "inactive-edit";
   const late = boot === "post-commit", quarantined = boot === "quarantined";
   const uri = i => "about:robots#signed-data-" + nonce + "-" + i;
   const options = { triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() };
@@ -156,12 +158,24 @@ async function until(condition, label) {
   const open = seed ? signed.createSignedFeatureHostForTests : signed.reopenSignedFeatureHostForTests;
   const previousRevision = boot === "retained" ? (await IOUtils.readJSON(journal)).lifecycle.stateRevision : null;
   const durableBlock = quarantined ? await IOUtils.readUTF8(journal) : null;
+  const stoppedBytes = retry ? await IOUtils.read(journal) : null;
+  let beforeInactiveReads, editedAt;
   let inaccessible = false, failedReads = 0, writes = 0, cleanups = 0;
   let stagedChild, stagedReplacement;
   const host = await open(nonce, policy.featureId, true, {trustKind:"core-system-principal",policy}, {
     isolatedWindowPolicyForTests:true,
     async afterDurableWriteForTests({ pending, attempt, lastOutcome, selectedDigest }) {
       writes++;
+      if (inactive && pending?.txId===inactiveTx && pending.phase==="PREPARED") {
+        check(!editedAt && !attempt && pending.op==="rollback" && pending.targetDigest===v1.packageSha256 &&
+          selectedDigest===v2.packageSha256 && pending.before.desiredEnabled===false &&
+          reads.length>beforeInactiveReads && reads.at(-1)===JSON.parse(current).revision &&
+          evaluations()===1 && observed(null,"browser-default",null) && !live().length,
+          "inactive v1 passed preflight with schema 1 before the PREPARED edit");
+        editedAt=reads.length;
+        await applyEdit();
+        return;
+      }
       if (ready && pending?.txId==="ready-edit" && pending.phase==="CANDIDATE_READY") {
         if (pending.targetDigest===v2.packageSha256) {
           check(stagedChild && !stagedReplacement && selectedDigest===v2.packageSha256 &&
@@ -211,6 +225,13 @@ async function until(condition, label) {
       state.selectedHealth === "verified" && state.rollback?.packageSha256 === other.packageSha256 &&
       host.windowIdsForTests().length === 1, item.version + " selected with verified health and exact rollback");
   };
+  function stoppedV2(label) {
+    const state = host.diagnostics();
+    check(!state.blocked && state.desiredEnabled===false && state.selectedPackageSha256===v2.packageSha256 &&
+      state.selectedHealth==="verified" && state.rollback?.packageSha256===v1.packageSha256 &&
+      !host.windowIdsForTests().length && !live().length && values.at(-1)===null,
+      label+" retains verified v2, v1 rollback and disabled intent without a live owner");
+  }
   let owner, preflightJournal;
   if (seed) {
     const stage = async item => {
@@ -246,8 +267,31 @@ async function until(condition, label) {
       await IOUtils.readUTF8(journal)===durableBlock,
       "quarantine survives restart without a second evaluation or transaction");
     await unchanged("quarantined restart");
+  } else if (retry) {
+    stoppedV2("restart");
+    const stored=JSON.parse(await IOUtils.readUTF8(journal)).lifecycle.lastOutcome;
+    const original=stored.request.expectedRevision;
+    check(stored.txId===inactiveTx && stored.request.op==="rollback" &&
+      stored.status==="failed_restored" && stored.selectedVersion===v2.packageSha256 &&
+      Number.isSafeInteger(original) && original<revision() && !reads.length && !writes &&
+      !evaluations() && observed(null), "disabled restart retains the original inactive rejection without execution");
+    const result=await host.rollback(inactiveTx,original);
+    const after=await IOUtils.read(journal);
+    check(JSON.stringify(result)===JSON.stringify(stored) && !reads.length && !writes &&
+      !evaluations() && observed(null) && await same(current) &&
+      after.length===stoppedBytes.length && after.every((byte,i)=>byte===stoppedBytes[i]),
+      "exact inactive retry returns the prior receipt with unchanged journal and synthetic bytes");
+    stoppedV2("replay");
+    await unchanged("inactive retry");
+    check((await host.enable("enable-after-inactive",revision())).status==="succeeded" &&
+      reads.length && reads.every(r=>r===JSON.parse(current).revision) && evaluations()===1 &&
+      observed(null,"browser-default") && host.queryOutcome(inactiveTx).status==="failed_restored",
+      "explicit enable starts only the compatible v2 and retains the failed rollback receipt");
+    selected(v2,v1);
+    owner=await verifyChild("v2");
+    await unchanged("explicit re-enable");
   } else {
-    const item = rollback || restored || ready || reopened || late ? v2 : v1;
+    const item = rollback || restored || ready || reopened || inactive || late ? v2 : v1;
     selected(item, item === v2 ? v1 : v2);
     check(reads.length && reads.every(r => r === JSON.parse(current).revision) &&
       evaluations() === 1 && observed(null,item === v2 ? "browser-default" : "top"),
@@ -294,6 +338,22 @@ async function until(condition, label) {
         observed(null,"browser-default") && evaluations()===1,
         "restart retains the newer edit and opens only the restored v2");
       await unchanged("restart after pre-commit restoration");
+    } else if (inactive) {
+      check((await host.disable("disable-before-edit",revision())).status==="succeeded" &&
+        observed(null,"browser-default",null) && evaluations()===1, "disable the original v2 before rollback");
+      await exited(owner);
+      stoppedV2("disable");
+      await unchanged("disabled v2");
+      const expected=revision();
+      beforeInactiveReads=reads.length;
+      const result=await host.rollback(inactiveTx,expected);
+      check(result.status==="failed_restored" && result.selectedVersion===v2.packageSha256 &&
+        result.request.expectedRevision===expected && host.queryOutcome(inactiveTx).status===result.status &&
+        reads.length>editedAt && reads.at(-1)===JSON.parse(edit).revision && await same(edit) &&
+        evaluations()===1 && observed(null,"browser-default",null),
+        "inactive rollback rechecks schema 2 after PREPARED without evaluating or publishing v1");
+      stoppedV2("incompatible rollback");
+      await unchanged("inactive rollback");
     } else if (late) {
       const result=await host.rollback("late-edit",revision());
       check(stagedChild && result.status==="failed_quarantined" &&
@@ -435,6 +495,8 @@ user_pref("browser.tabs.warnOnClose", false);
     const finalEdit = fixture(2, "top");
     const beforeReady = fixture(1, true);
     const afterReady = fixture(2, "top");
+    const beforeInactive = fixture(1, true);
+    const afterInactive = fixture(2, "top");
     const beforeCommit = fixture(1, true);
     const afterCommit = fixture(2, "top");
     await Deno.mkdir(namespace, { mode: 0o700 });
@@ -450,6 +512,12 @@ user_pref("browser.tabs.warnOnClose", false);
         { boot: "restored", current: finalEdit, edit: null },
         { boot: "candidate-ready", current: beforeReady, edit: afterReady },
         { boot: "restored-v2", current: afterReady, edit: null },
+        {
+          boot: "inactive-rollback",
+          current: beforeInactive,
+          edit: afterInactive,
+        },
+        { boot: "inactive-retry", current: afterInactive, edit: null },
         { boot: "post-commit", current: beforeCommit, edit: afterCommit },
         { boot: "quarantined", current: afterCommit, edit: null },
       ].entries()
@@ -462,16 +530,19 @@ user_pref("browser.tabs.warnOnClose", false);
       const blocked = late || quarantined;
       const ready = boot === "candidate-ready",
         reopened = boot === "restored-v2";
-      const latestV2 = seed || fault || restored || ready || reopened;
+      const inactive = boot === "inactive-rollback",
+        retry = boot === "inactive-retry";
+      const latestV2 = seed || fault || restored || ready || reopened ||
+        inactive || retry;
       const selected = latestV2 ? v2.metadata : v1.metadata;
       const other = latestV2 ? v1.metadata : v2.metadata;
       assertEquals(await Deno.realPath(data), data);
-      if (ready || late) {
+      if (ready || inactive || late) {
         // A new explicit QA edit permits staging v1. The browser writes
         // another revision at the designated durable boundary.
         assertEquals(
           await Deno.readTextFile(data),
-          ready ? finalEdit : afterReady,
+          ready ? finalEdit : inactive ? afterReady : afterInactive,
         );
         await Deno.writeTextFile(data, current, { create: false });
       }
@@ -535,7 +606,7 @@ user_pref("browser.tabs.warnOnClose", false);
             ? [null]
             : ready
             ? [null, "browser-default", null, "browser-default", null]
-            : restored || reopened || late
+            : restored || reopened || inactive || retry || late
             ? [null, "browser-default", null]
             : edit
             ? [null, "browser-default", null, "top", null]
@@ -543,7 +614,7 @@ user_pref("browser.tabs.warnOnClose", false);
         );
         assertEquals(
           value.evaluations,
-          quarantined ? 0 : ready ? 3 : edit ? 2 : 1,
+          quarantined ? 0 : ready ? 3 : inactive ? 1 : edit ? 2 : 1,
         );
         assertEquals(
           value.failedReads,
@@ -562,7 +633,11 @@ user_pref("browser.tabs.warnOnClose", false);
           outcome.selectedHealthBuild.runtimeBuildId,
           launch.buildId,
         );
-        assertEquals(outcome.desiredEnabled, true);
+        assertEquals(outcome.desiredEnabled, !inactive);
+        if (inactive) assertEquals(outcome.lastOutcome.txId, "inactive-edit");
+        if (retry) {
+          assertEquals(outcome.lastOutcome.txId, "enable-after-inactive");
+        }
         if (ready) assertEquals(outcome.lastOutcome.txId, "ready-edit");
         if (blocked) {
           assertEquals(outcome.pending, null);
@@ -591,14 +666,16 @@ user_pref("browser.tabs.warnOnClose", false);
           outcome.lastOutcome.status,
           blocked
             ? "failed_quarantined"
-            : restored || ready
+            : restored || ready || inactive
             ? "failed_restored"
             : "succeeded",
         );
         assertEquals(
           outcome.lastOutcome.request.op,
-          restored || ready || blocked
+          restored || ready || inactive || blocked
             ? "rollback"
+            : retry
+            ? "enable"
             : edit
             ? boot === "upgrade" ? "update" : "rollback"
             : "startup_recovery",
