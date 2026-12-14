@@ -494,6 +494,87 @@ export async function runTrialProbe(platform, expected) {
       snapshot("peer-only", find);
       snapshot("peer-only", back);
       checkPrivate();
+
+      // UV-05/06/24. A disabled policy releases its observers. An offer
+      // from a later window is valid only while that document survives.
+      const disabled = JSON.stringify(host.diagnostics);
+      const later = win.OpenBrowserWindow();
+      disconnect.push(() => {
+        if (!later.closed) later.close();
+      });
+      await until(
+        () =>
+          later.gBrowserInit?.delayedStartupFinished &&
+          peer.windowIdForTests(later) &&
+          !peer.windowLifecycleDiagnosticsForTests.admissionTasks &&
+          featureRecovery.enableAction(later, find),
+        "later window with a resume action",
+      );
+      const stale = featureRecovery.enableAction(later, find);
+      check(
+        typeof stale === "function" && !host.windowIdForTests(later) &&
+          !featureRecovery.enableAction(pb, find) &&
+          !featureRecovery.enableAction(other, find) &&
+          m0PayloadEvaluationsForTests() === 4 && !live(find).length,
+        "a new normal window offers resume without owning Findbar",
+      );
+      snapshot("disabled-late", find);
+      snapshot("disabled-late", back);
+      later.close();
+      await until(
+        () =>
+          later.closed && !peer.windowIdForTests(later) &&
+          !peer.windowLifecycleDiagnosticsForTests.pendingDetaches,
+        "later window detached",
+      );
+      let refused = false;
+      try {
+        await stale();
+      } catch (error) {
+        // Core and the Marionette script have distinct Error prototypes.
+        refused = Error.isError(error) &&
+          error.message === "Enable no longer available";
+      }
+      const resume = featureRecovery.enableAction(win, find);
+      check(
+        refused && !featureRecovery.enableAction(later, find) &&
+          typeof resume === "function" && status(find) === "disabled" &&
+          JSON.stringify(host.diagnostics) === disabled &&
+          m0PayloadEvaluationsForTests() === 4 && !live(find).length,
+        "a closed window cannot resume Findbar",
+      );
+      snapshot("closed-offer", find);
+      snapshot("closed-offer", back);
+      checkPrivate();
+      await resume();
+      const resumed = await admit(find, "v1");
+      check(
+        host.windowIdForTests(win) && !host.windowIdForTests(other) &&
+          !host.windowIdForTests(later) && placement.at(-1) === "top" &&
+          host.diagnostics.lastOutcome?.request.op === "enable" &&
+          host.diagnostics.lastOutcome.status === "succeeded" &&
+          peer.windowIdForTests(win) === ids[1] &&
+          live(back)[0] === survivor.proc &&
+          await survivor.actor.sendQuery("Health") === "v1",
+        "only surviving normal windows regain the policy",
+      );
+      snapshot("resumed", find);
+      snapshot("resumed", back);
+      intact(latestWork);
+      verifyWork();
+      checkPrivate();
+      await featureRecovery.disable(find);
+      await gone(resumed);
+      check(
+        !live(find).length && status(find) === "disabled" &&
+          placement.at(-1) === null && visibility.at(-1) === "user-setting" &&
+          live(back).length === 1 && live(back)[0] === survivor.proc &&
+          await survivor.actor.sendQuery("Health") === "v1",
+        "second retirement preserves Back",
+      );
+      snapshot("retired-again", find);
+      snapshot("retired-again", back);
+      checkPrivate();
       await featureRecovery.disable(back);
       await gone(survivor);
       checkPrivate();
@@ -529,7 +610,7 @@ export async function runTrialProbe(platform, expected) {
     verifyWork();
     const evaluations = m0PayloadEvaluationsForTests();
     check(
-      evaluations === (boot === "exercise" ? 4 : 0),
+      evaluations === (boot === "exercise" ? 5 : 0),
       "exact evaluation count",
     );
     check(

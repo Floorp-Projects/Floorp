@@ -29,7 +29,7 @@ INVOKE = """const done = arguments[arguments.length - 1];
 runTrialProbe({ ChromeUtils, Services, Components, IOUtils, PathUtils }, arguments[0])
   .then(done, () => done({ status: "failed" }));"""
 SAMPLES = [("back-button-visibility", "v1"), ("findbar-placement", "v1"),
-           ("findbar-placement", "v2"), ("findbar-placement", "v1")]
+           ("findbar-placement", "v2"), ("findbar-placement", "v1"), ("findbar-placement", "v1")]
 BACK, FIND = SAMPLES[0][0], SAMPLES[1][0]
 
 # The record must include each observation, in order. Never copy arbitrary
@@ -51,7 +51,11 @@ CHECKS = {
                  "update committed", RETIRED, *ADMIT, TWO, PRIVATE, INTACT,
                  WORK, "Core recovery offers rollback", RETIRED, *ADMIT, TWO, PRIVATE, INTACT, WORK,
                  "only the second window detached", "surviving window can still select both tabs",
-                 RETIRED, *VERIFY, "Back survives Findbar retirement", PRIVATE, RETIRED, PRIVATE,
+                 RETIRED, *VERIFY, "Back survives Findbar retirement", PRIVATE,
+                 "a new normal window offers resume without owning Findbar",
+                 "a closed window cannot resume Findbar", PRIVATE, *ADMIT,
+                 "only surviving normal windows regain the policy", INTACT, WORK, PRIVATE,
+                 RETIRED, "second retirement preserves Back", PRIVATE, RETIRED, PRIVATE,
                  "private marker excluded from saved work", INTACT, *END],
     "restart": [*START, *END],
 }
@@ -61,7 +65,11 @@ OWNERSHIP = {
                  ("two-windows", FIND, 2), ("two-windows", BACK, 2),
                  ("update", FIND, 2), ("update", BACK, 2), ("rollback", FIND, 2), ("rollback", BACK, 2),
                  ("after-close", FIND, 1), ("after-close", BACK, 1),
-                 ("peer-only", FIND, 0), ("peer-only", BACK, 1), *STOPPED],
+                 ("peer-only", FIND, 0), ("peer-only", BACK, 1),
+                 ("disabled-late", FIND, 0), ("disabled-late", BACK, 2),
+                 ("closed-offer", FIND, 0), ("closed-offer", BACK, 1),
+                 ("resumed", FIND, 1), ("resumed", BACK, 1),
+                 ("retired-again", FIND, 0), ("retired-again", BACK, 1), *STOPPED],
     "restart": STOPPED,
 }
 

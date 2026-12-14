@@ -44,7 +44,7 @@ class TrialTests(unittest.TestCase):
             dict(id=feature, version=version, pid=pid, childID=pid + 100)
             for pid, (feature, version) in enumerate([
                 ("back-button-visibility", "v1"), ("findbar-placement", "v1"),
-                ("findbar-placement", "v2"), ("findbar-placement", "v1")], 20)
+                ("findbar-placement", "v2"), ("findbar-placement", "v1"), ("findbar-placement", "v1")], 20)
         ]
         def ownership(phase, feature, n):
             return dict(phase=phase, id=feature, observers=bool(n), windows=n, tracked=n,
@@ -54,13 +54,17 @@ class TrialTests(unittest.TestCase):
         back, find = "back-button-visibility", "findbar-placement"
         stopped = [ownership("disabled", find, 0), ownership("disabled", back, 0)]
         self.first = dict(status="passed", boot="exercise", channel="test-qa", sandboxLevel=4,
-                          checks=list(qa.CHECKS["exercise"]), children=children, evaluations=4,
+                          checks=list(qa.CHECKS["exercise"]), children=children, evaluations=5,
                           ownership=[ownership("startup", back, 1), ownership("startup", find, 1),
                                      ownership("two-windows", find, 2), ownership("two-windows", back, 2),
                                      ownership("update", find, 2), ownership("update", back, 2),
                                      ownership("rollback", find, 2), ownership("rollback", back, 2),
                                      ownership("after-close", find, 1), ownership("after-close", back, 1),
-                                     ownership("peer-only", find, 0), ownership("peer-only", back, 1), *stopped],
+                                     ownership("peer-only", find, 0), ownership("peer-only", back, 1),
+                                     ownership("disabled-late", find, 0), ownership("disabled-late", back, 2),
+                                     ownership("closed-offer", find, 0), ownership("closed-offer", back, 1),
+                                     ownership("resumed", find, 1), ownership("resumed", back, 1),
+                                     ownership("retired-again", find, 0), ownership("retired-again", back, 1), *stopped],
                           findbar="disabled", back="disabled")
         self.second = dict(self.first, boot="restart", children=[], evaluations=0,
                            checks=list(qa.CHECKS["restart"]), ownership=stopped)
@@ -119,7 +123,7 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(report["expectedHead"], "a" * 40)
         self.assertEqual(report["probeSha256"], hashlib.sha256(self.script.encode()).hexdigest())
         self.assertEqual(report["executableSha256"], hashlib.sha256(self.browser.read_bytes()).hexdigest())
-        self.assertEqual([row["checkCount"] for row in report["boots"]], [55, 8])
+        self.assertEqual([row["checkCount"] for row in report["boots"]], [69, 8])
         self.assertEqual([row["ownership"] for row in report["boots"]],
                          [self.first["ownership"], self.second["ownership"]])
         self.assertEqual([row["hostExitCode"] for row in report["boots"]], [0, 0])
@@ -241,8 +245,22 @@ class TrialTests(unittest.TestCase):
         self.first["ownership"][0]["details"] = PRIVATE
         self.invoke(False)
 
+    def test_missing_reactivation_evidence(self):
+        checks = self.first["checks"]
+        self.assertIn("a closed window cannot resume Findbar", checks)
+        self.assertIn("only surviving normal windows regain the policy", checks)
+        for sample in [dict(self.first, evaluations=4, children=self.first["children"][:-1]),
+                       dict(self.first, ownership=[s for s in self.first["ownership"] if s["phase"] != "resumed"])]:
+            with self.assertRaises(qa.final.Rejected):
+                qa.validate_result(sample, "exercise", 11)
+        for key in ("pid", "childID"):
+            reused = copy.deepcopy(self.first)
+            reused["children"][-1][key] = self.first["children"][-2][key]
+            with self.assertRaises(qa.final.Rejected):
+                qa.validate_result(reused, "exercise", 11)
+
     def test_missing_mixed_window_checks(self):
-        for result, expected in [(self.first, 5), (self.second, 0)]:
+        for result, expected in [(self.first, 8), (self.second, 0)]:
             self.assertEqual(result["checks"].count("private window excluded from both policies"), expected)
             self.assertIn("no private marker in normal session or diagnostics", result["checks"])
         checks = self.first["checks"]
