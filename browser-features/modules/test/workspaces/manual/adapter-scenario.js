@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Manual browser scenario; only the isolated-profile driver invokes this.
 // deno-lint-ignore no-unused-vars
-async function runScenario() {
+async function runScenario(markStage) {
   if (
     !Services.prefs.getBoolPref("floorp.workspaces.sync.manual-test", false)
   ) throw new Error("Dedicated test profile required");
@@ -84,6 +84,7 @@ async function runScenario() {
   if (!controller) throw new Error(constructionError);
   const originalTabs = new Set(win.gBrowser.tabs);
   try {
+    markStage("controller-registration");
     for (let i = 0; i < 100 && !controller.isAvailable(); i++) {
       await new Promise((r) => win.setTimeout(r, 20));
     }
@@ -108,6 +109,7 @@ async function runScenario() {
         modifiedBy: device,
       })),
     };
+    markStage("remote-create");
     await controller.apply(document, new Set([tabA, tabB]));
     const tabs = [...win.gBrowser.tabs].filter((tab) =>
       tab.getAttribute("floorpWorkspaceId") === workspace &&
@@ -139,11 +141,13 @@ async function runScenario() {
     win.gBrowser.moveTabTo(tabs[1], { tabIndex: positions.indexOf(tabs[0]) });
     snapshot = controller.capture(workspace, new Set());
     assert(snapshot.orderChanged, "actual local tab reorder is detected");
+    markStage("receive-reorder");
     await controller.apply(document, new Set());
     assert(
       !controller.capture(workspace, new Set()).orderChanged,
       "receiving remote order does not echo a reorder",
     );
+    markStage("duplicate-identity");
     const duplicate = win.gBrowser.addTab(
       "__WORKSPACE_SYNC_TEST_ORIGIN__/duplicate",
       {
@@ -169,6 +173,7 @@ async function runScenario() {
       moved.tabs.length === 1 && moved.tabs[0].id !== tabA,
       "moving or duplicating a tab to another workspace gets a new global ID",
     );
+    markStage("local-close");
     await new Promise((resolve) => win.setTimeout(resolve, 500));
     await api.select(workspace, true);
     const closeTarget = [...win.gBrowser.tabs].find((tab) =>
@@ -202,6 +207,7 @@ async function runScenario() {
       closedIndex >= 0,
       "SessionStore finished recording the specific closed tab",
     );
+    markStage("undo-close");
     const reopened = SessionStore.undoCloseTab(win, closedIndex);
     await new Promise((resolve) => win.setTimeout(resolve, 400));
     const restoredSnapshot = controller.capture(
@@ -274,6 +280,7 @@ async function runScenario() {
       }
       assert(rejected, message);
     };
+    markStage("incoming-initial");
     const incomingWorkspace = fixtureWorkspace(
       "Incoming navigation regression",
     );
@@ -303,6 +310,7 @@ async function runScenario() {
       "__WORKSPACE_SYNC_TEST_ORIGIN__/sync-slow?delay=" + delay + "&token=" +
       uuid();
     const remoteURL = slowURL();
+    markStage("incoming-slow");
     const receiving = controller.apply(incomingDocument(remoteURL), new Set());
     let received = false;
     receiving.then(() => received = true, () => received = true);
@@ -327,6 +335,7 @@ async function runScenario() {
     );
     await receiving;
     await waitForNavigation(incomingTab, remoteURL);
+    markStage("back-after-commit");
     win.gBrowser.getBrowserForTab(incomingTab).goBack();
     await waitForNavigation(incomingTab, originalURL);
     const afterBack = controller.capture(incomingWorkspace, new Set());
@@ -335,6 +344,7 @@ async function runScenario() {
         afterBack.tabs[0].id === incomingID,
       "native Back to the exact original URL is captured with its stable ID",
     );
+    markStage("explicit-original");
     const superseded = controller.apply(
       incomingDocument(slowURL()),
       new Set(),
@@ -350,8 +360,10 @@ async function runScenario() {
     );
     const previousURL =
       "__WORKSPACE_SYNC_TEST_ORIGIN__/incoming-history-previous";
+    markStage("history-setup");
     await navigate(incomingTab, previousURL);
     await navigate(incomingTab, originalURL);
+    markStage("back-during-load");
     const backDuringReceive = controller.apply(
       incomingDocument(slowURL()),
       new Set(),
@@ -366,6 +378,7 @@ async function runScenario() {
         previousURL,
       "native history Back during a slow incoming load preserves the actual previous URL",
     );
+    markStage("no-content");
     await navigate(incomingTab, originalURL);
     await mustReject(
       controller.apply(
@@ -376,6 +389,7 @@ async function runScenario() {
       ),
       "a successful HTTP response without a document commit rejects the incoming apply",
     );
+    markStage("account-abort");
     const navigationAbort = new AbortController();
     const aborted = controller.apply(
       incomingDocument(slowURL()),
@@ -434,6 +448,7 @@ async function runScenario() {
         else delete win.setTimeout;
       }
     };
+    markStage("wait-expiry");
     const incomingBrowser = win.gBrowser.getBrowserForTab(incomingTab);
     const retainedURL = slowURL(400);
     let retainedStarts = 0;
@@ -464,6 +479,7 @@ async function runScenario() {
                 retainedStarts === 1 && retainedStops === 0,
               "an expired Sync wait retains the live navigation and URL/title intent",
             );
+            markStage("retained-retry");
             await controller.apply(incomingDocument(retainedURL), new Set());
             await waitForNavigation(incomingTab, retainedURL);
             assert(
@@ -475,6 +491,7 @@ async function runScenario() {
                   ) === incomingID,
               "same-target retry reuses one native load and late commit releases intent with the stable ID",
             );
+            markStage("retained-replace");
             await withShortSyncDeadline(() =>
               mustReject(
                 controller.apply(incomingDocument(slowURL(400)), new Set()),
@@ -492,6 +509,7 @@ async function runScenario() {
           },
         ),
     );
+    markStage("sibling");
     await navigate(incomingTab, originalURL);
     const siblingOriginal =
       "__WORKSPACE_SYNC_TEST_ORIGIN__/incoming-sibling-original";
@@ -543,6 +561,7 @@ async function runScenario() {
         );
       },
     );
+    markStage("retry-blank");
     const retryWorkspace = fixtureWorkspace("Uncommitted incoming retry");
     const retryID = uuid();
     const retryURL = "__WORKSPACE_SYNC_TEST_ORIGIN__/sync-no-content";
@@ -564,10 +583,12 @@ async function runScenario() {
           "about:blank",
       "the new no-content tab has not committed a document",
     );
+    markStage("retry-no-content");
     await mustReject(
       controller.apply(retryDocument, new Set()),
       "a failed uncommitted tab remains retryable rather than being acknowledged as an internal page",
     );
+    markStage("explicit-blank");
     await navigate(retryTab, "about:blank");
     for (let attempt = 0; attempt < 200; attempt++) {
       if (
@@ -594,6 +615,7 @@ async function runScenario() {
           ) === "",
       "explicit internal navigation after failure abandons the old retry target",
     );
+    markStage("abort-first-load");
     const interruptedWorkspace = fixtureWorkspace("Interrupted incoming retry");
     const interruptedID = uuid();
     const interruptedURL = slowURL(400);
@@ -626,6 +648,7 @@ async function runScenario() {
           "about:blank",
       "the interrupted incoming tab remains at its initial document",
     );
+    markStage("retry-first-load");
     const nextSignal = new win.AbortController();
     await controller.apply(
       interruptedDocument,
@@ -644,6 +667,7 @@ async function runScenario() {
           ) === "",
       "retry after interruption commits in the original tab and clears its pending target",
     );
+    markStage("old-page-history");
     const historyTarget = slowURL(2000);
     const historyNoiseURL =
       "__WORKSPACE_SYNC_TEST_ORIGIN__/sync-history-noise?target=" +
@@ -706,6 +730,7 @@ async function runScenario() {
     );
     await historyApply;
     await waitForNavigation(incomingTab, historyTarget);
+    markStage("fragment-back");
     const sameDocumentPrevious = historyTarget + "#previous";
     await navigate(incomingTab, sameDocumentPrevious);
     await navigate(incomingTab, historyTarget + "#current");
@@ -725,6 +750,7 @@ async function runScenario() {
           )?.url === sameDocumentPrevious,
       "same-document Back supersedes a pending incoming URL and remains capturable",
     );
+    markStage("canonical-retry");
     const canonicalTarget = slowURL(400);
     const rawTarget = canonicalTarget.replace("http:", "HTTP:");
     let canonicalStarts = 0;
@@ -756,6 +782,7 @@ async function runScenario() {
           },
         ),
     );
+    markStage("fragment-commit");
     const sameDocumentTarget = canonicalTarget + "#incoming-fragment";
     await controller.apply(incomingDocument(sameDocumentTarget), new Set());
     assert(
@@ -763,6 +790,7 @@ async function runScenario() {
         !controller.incomingNavigations.has(incomingTab),
       "an incoming same-document URL commits through native normal load semantics",
     );
+    markStage("internal-navigation");
     const safeWorkspace = fixtureWorkspace("Internal navigation regression");
     const safeURL = "__WORKSPACE_SYNC_TEST_ORIGIN__/safe";
     const safeTab = open(safeWorkspace, safeURL);
@@ -811,6 +839,7 @@ async function runScenario() {
         "incoming apply preserves a local internal page and pin state",
       );
     }
+    markStage("return-to-public");
     const resumedURL = "__WORKSPACE_SYNC_TEST_ORIGIN__/resumed";
     await navigate(safeTab, resumedURL);
     safeTab.setAttribute("label", "Public resumed title");
@@ -822,6 +851,7 @@ async function runScenario() {
       "returning to a public page resumes Sync with the same stable ID",
     );
 
+    markStage("workspace-move");
     const moveSource = fixtureWorkspace("Move source regression");
     const moveDestination = fixtureWorkspace("Move destination regression");
     const moving = open(moveSource, "__WORKSPACE_SYNC_TEST_ORIGIN__/moving");
@@ -846,6 +876,7 @@ async function runScenario() {
       "source-first capture gives a moved physical tab a new live destination ID",
     );
 
+    markStage("private-deletion");
     const privateDeletion = fixtureWorkspace(
       "Private metadata deletion regression",
     );

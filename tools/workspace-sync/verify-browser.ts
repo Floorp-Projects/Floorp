@@ -313,12 +313,32 @@ try {
       "WebDriver:ExecuteAsyncScript",
       {
         script:
-          `const done=arguments[arguments.length-1];${script}\nrunScenario().then(done,error=>done({error:String(error),stack:error.stack}));`,
+          `const done=arguments[arguments.length-1];${script}\nlet stage="setup";runScenario(name=>{stage=name}).then(done,error=>done({stage,error:String(error),stack:error?.stack}));`,
         args: [],
       },
       50_000,
     );
-    if (!result?.value?.passed) throw new Error(JSON.stringify(result?.value));
+    if (!result?.value?.passed) {
+      // The isolated browser uses fixed stage names. Keep URLs and error
+      // details out of the on-disk failure summary.
+      const label = result?.value?.stage;
+      const stage = typeof label === "string" && /^[a-z-]{1,48}$/.test(label)
+        ? label
+        : "unknown";
+      await Deno.writeTextFile(
+        join(scratch, "results.json"),
+        JSON.stringify(
+          {
+            complete: false,
+            completed: results,
+            failed: { scenario, stage },
+          },
+          null,
+          2,
+        ),
+      );
+      throw new Error(JSON.stringify(result?.value));
+    }
     results.push(result.value);
     await Deno.writeTextFile(
       join(scratch, "results.json"),
