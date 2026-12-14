@@ -14,14 +14,14 @@ import type {
 } from "../../chrome/common/modal-parent/utils/type.ts";
 
 class FakeModalWindow {
-  readonly document = {
-    documentElement: { dataset: {} as Record<string, string> },
-  };
+  readonly document = document.implementation.createHTMLDocument("modal test");
+  readonly MutationObserver = MutationObserver;
+  polls = 0;
   readonly messages: unknown[] = [];
   private readonly listeners = new Set<(event: MessageEvent) => void>();
-  private readonly intervals = new Map<number, () => void>();
-  private readonly allIntervals = new Map<number, () => void>();
-  private nextInterval = 1;
+  private readonly deadlines = new Map<number, () => void>();
+  private readonly allDeadlines = new Map<number, () => void>();
+  private nextDeadline = 1;
   throwOnPost = false;
 
   addEventListener(
@@ -42,15 +42,25 @@ class FakeModalWindow {
     }
   }
 
-  setInterval(callback: () => void, _delayMs: number): number {
-    const handle = this.nextInterval++;
-    this.intervals.set(handle, callback);
-    this.allIntervals.set(handle, callback);
+  setInterval(callback: () => void, delayMs: number): number {
+    this.polls++;
+    return this.setTimeout(callback, delayMs);
+  }
+  clearInterval(handle: number) {
+    this.clearTimeout(handle);
+  }
+  deadlineCount() {
+    return this.deadlines.size;
+  }
+  setTimeout(callback: () => void, _delayMs: number): number {
+    const handle = this.nextDeadline++;
+    this.deadlines.set(handle, callback);
+    this.allDeadlines.set(handle, callback);
     return handle;
   }
 
-  clearInterval(handle: number): void {
-    this.intervals.delete(handle);
+  clearTimeout(handle: number): void {
+    this.deadlines.delete(handle);
   }
 
   postMessage(message: unknown, _targetOrigin: string): void {
@@ -74,14 +84,14 @@ class FakeModalWindow {
     }
   }
 
-  fireIntervalEvenIfCleared(handle: number): void {
-    this.allIntervals.get(handle)?.();
+  fireDeadlineEvenIfCleared(handle: number): void {
+    this.allDeadlines.get(handle)?.();
   }
 
-  firstInterval(): number {
-    const handle = this.allIntervals.keys().next().value;
+  firstDeadline(): number {
+    const handle = this.allDeadlines.keys().next().value;
     if (typeof handle !== "number") {
-      throw new Error("no interval registered");
+      throw new Error("no deadline registered");
     }
     return handle;
   }
@@ -124,7 +134,7 @@ async function testCancelBeforeReadyIsEffective(): Promise<void> {
   const win = new FakeModalWindow();
   const request = showRequest("before-ready", 1);
   const result = controller.show(asWindow(win), request);
-  const staleInterval = win.firstInterval();
+  const staleDeadline = win.firstDeadline();
 
   assertEquals(win.listenerCount(), 1, "submit listener is registered early");
   assertEquals(
@@ -141,7 +151,7 @@ async function testCancelBeforeReadyIsEffective(): Promise<void> {
   assertEquals(win.listenerCount(), 0, "listener is removed on cancel");
 
   win.setReady(true);
-  win.fireIntervalEvenIfCleared(staleInterval);
+  win.fireDeadlineEvenIfCleared(staleDeadline);
   assertEquals(
     matchingMessages(win, "nora-modal-init", request).length,
     0,
@@ -208,7 +218,7 @@ async function testReplacementRejectsStaleContinuations(): Promise<void> {
   const win = new FakeModalWindow();
   const firstRequest = showRequest("first", 3);
   const first = controller.show(asWindow(win), firstRequest);
-  const staleInterval = win.firstInterval();
+  const staleDeadline = win.firstDeadline();
 
   win.setReady(true);
   const secondRequest = showRequest("second", 4);
@@ -216,7 +226,7 @@ async function testReplacementRejectsStaleContinuations(): Promise<void> {
   assertEquals((await first)?.reason, "replacement", "old query is replaced");
   assertEquals((await first)?.result, null, "old query settles null");
 
-  win.fireIntervalEvenIfCleared(staleInterval);
+  win.fireDeadlineEvenIfCleared(staleDeadline);
   win.dispatch({
     type: "nora-modal-submit",
     requestId: firstRequest.requestId,
@@ -272,6 +282,139 @@ async function testDestroyAndActorErrorAreMatching(): Promise<void> {
 }
 
 const tests: TestCase[] = [
+  {
+    name:
+      "a destroyed WindowGlobal cannot hold a pending query even when cleanup throws",
+    async fn() {
+      const ctl = new ModalChildRequestController();
+      const win = new FakeModalWindow();
+      const req = showRequest("lost", 9);
+      const result = ctl.show(asWindow(win), req);
+      const deadline = win.firstDeadline();
+      win.clearTimeout = () => {
+        throw new Error("window gone");
+      };
+      win.removeEventListener = () => {
+        throw new Error("window gone");
+      };
+      win.throwOnPost = true;
+      ctl.destroy();
+      assertEquals(
+        (await result)?.reason,
+        "dead",
+        "settled even after teardown",
+      );
+      assertEquals(ctl.getActiveRequestIdentity(), null, "nothing pending");
+      win.fireDeadlineEvenIfCleared(deadline);
+      win.setReady(true);
+      await Promise.resolve();
+      assertEquals(win.messages.length, 0, "no delivery to a destroyed window");
+    },
+  },
+  {
+    name: "losing the document during startup settles and unhooks the listener",
+    async fn() {
+      const ctl = new ModalChildRequestController();
+      const win = new FakeModalWindow();
+      const req = showRequest("gone", 10);
+      Object.defineProperty(win, "document", {
+        get() {
+          throw new Error("dead object");
+        },
+      });
+      const result = await ctl.show(asWindow(win), req);
+      assertEquals(result?.reason, "actor-error", "missing owner normalized");
+      assertEquals(
+        ctl.getActiveRequestIdentity(),
+        null,
+        "no owner after failure",
+      );
+      assertEquals(win.listenerCount(), 0, "listener released");
+    },
+  },
+  {
+    name:
+      "DOM readiness delivers once without a polling tick and retires its deadline",
+    async fn() {
+      const controller = new ModalChildRequestController();
+      const win = new FakeModalWindow();
+      const request = showRequest("mutation", 7);
+      const result = controller.show(asWindow(win), request);
+      const deadline = win.firstDeadline();
+      assertEquals(win.deadlineCount(), 1, "one startup deadline");
+      assertEquals(win.polls, 0, "no readiness polling");
+      win.document.documentElement.dataset.unrelated = "true";
+      await Promise.resolve();
+      assertEquals(
+        controller.ping(request)?.ready,
+        false,
+        "unrelated mutation ignored",
+      );
+      win.setReady(true);
+      await Promise.resolve();
+      assertEquals(
+        controller.ping(request)?.ready,
+        true,
+        "DOM signal triggers render",
+      );
+      assertEquals(win.deadlineCount(), 0, "render removes the deadline");
+      win.fireDeadlineEvenIfCleared(deadline);
+      win.setReady(false);
+      win.setReady(true);
+      await Promise.resolve();
+      assertEquals(
+        matchingMessages(win, "nora-modal-init", request).length,
+        1,
+        "no repeated render",
+      );
+      assert(
+        controller.cancel({ ...request, reason: "cancel" }),
+        "still active after stale deadline",
+      );
+      assertEquals((await result)?.reason, "cancel", "cancel still delivered");
+      assertEquals(win.listenerCount(), 0, "no message listener left");
+    },
+  },
+  {
+    name:
+      "missing readiness times out once and destruction cancels both waiters",
+    async fn() {
+      for (const reason of ["timeout", "dead"]) {
+        const controller = new ModalChildRequestController();
+        const win = new FakeModalWindow();
+        const request = showRequest(reason, 8);
+        const result = controller.show(asWindow(win), request);
+        const deadline = win.firstDeadline();
+        if (reason === "dead") controller.destroy();
+        else win.fireDeadlineEvenIfCleared(deadline);
+        assertEquals(
+          controller.getActiveRequestIdentity(),
+          null,
+          "no pending owner",
+        );
+        assertEquals(
+          (await result)?.reason,
+          reason,
+          "correct failure returned",
+        );
+        assertEquals(win.listenerCount(), 0, "removed submit listener");
+        assertEquals(win.deadlineCount(), 0, "removed deadline");
+        win.setReady(true);
+        win.fireDeadlineEvenIfCleared(deadline);
+        await Promise.resolve();
+        assertEquals(
+          matchingMessages(win, "nora-modal-init", request).length,
+          0,
+          "late ready ignored",
+        );
+        assertEquals(
+          matchingMessages(win, "nora-modal-remove", request).length,
+          1,
+          "retired once",
+        );
+      }
+    },
+  },
   {
     name: "cancel before ready is effective",
     fn: testCancelBeforeReadyIsEffective,

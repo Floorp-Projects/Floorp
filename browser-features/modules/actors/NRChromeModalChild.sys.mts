@@ -13,7 +13,7 @@ import type {
 } from "../../chrome/common/modal-parent/utils/type.ts";
 import { MODAL_TERMINAL_REASONS } from "../../chrome/common/modal-parent/utils/type.ts";
 
-type IntervalHandle = number | ReturnType<typeof globalThis.setInterval>;
+type Deadline = ReturnType<Window["setTimeout"]>;
 
 interface PendingActorRequest extends ModalRequestIdentity {
   win: Window;
@@ -21,7 +21,8 @@ interface PendingActorRequest extends ModalRequestIdentity {
   resolve(response: ModalResultEnvelope): void;
   settled: boolean;
   rendered: boolean;
-  readyInterval: IntervalHandle | null;
+  readyDeadline: Deadline | null;
+  readyObserver: MutationObserver | null;
   messageHandler: (event: MessageEvent) => void;
 }
 
@@ -125,7 +126,8 @@ export class ModalChildRequestController {
       resolve: resolveRequest,
       settled: false,
       rendered: false,
-      readyInterval: null,
+      readyDeadline: null,
+      readyObserver: null,
       messageHandler: () => {},
     };
 
@@ -138,12 +140,15 @@ export class ModalChildRequestController {
 
     // Register identity and terminal ingress before observing page readiness.
     this.activeRequest = request;
-    win.addEventListener("message", request.messageHandler);
-
-    if (pageIsReady(win)) {
-      this.renderContent(request);
-    } else {
-      this.waitForReady(request);
+    try {
+      win.addEventListener("message", request.messageHandler);
+      if (pageIsReady(win)) {
+        this.renderContent(request);
+      } else {
+        this.waitForReady(request);
+      }
+    } catch {
+      this.settleOnce(request, "actor-error", null);
     }
 
     return response;
@@ -192,20 +197,37 @@ export class ModalChildRequestController {
   }
 
   private waitForReady(request: PendingActorRequest): void {
-    let count = 0;
-    request.readyInterval = request.win.setInterval(() => {
-      if (!this.isActive(request)) {
-        return;
+    const { win } = request;
+    // This can run before the document element exists. Subscribe first,
+    // then recheck to cover readiness reached during registration.
+    const check = () => {
+      if (!this.isActive(request) || request.rendered) return;
+      try {
+        if (pageIsReady(win)) {
+          this.clearReadyWait(request);
+          this.renderContent(request);
+        }
+      } catch {
+        this.settleOnce(request, "actor-error", null);
       }
-      if (pageIsReady(request.win)) {
-        this.clearReadyInterval(request);
-        this.renderContent(request);
-        return;
-      }
-      if (count++ >= 50) {
+    };
+    const observer = new (win as Window & typeof globalThis).MutationObserver(
+      check,
+    );
+    request.readyObserver = observer;
+    observer.observe(win.document, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-nora-modal-ready"],
+    });
+    // Keep the previous upper bound (51 checks at 100 ms) only for failure.
+    request.readyDeadline = win.setTimeout(() => {
+      if (this.isActive(request) && !request.rendered) {
         this.settleOnce(request, "timeout", null);
       }
-    }, 100);
+    }, 5_100);
+    check();
   }
 
   private renderContent(request: PendingActorRequest): void {
@@ -236,8 +258,12 @@ export class ModalChildRequestController {
 
     request.settled = true;
     this.activeRequest = null;
-    this.clearReadyInterval(request);
-    request.win.removeEventListener("message", request.messageHandler);
+    this.clearReadyWait(request);
+    try {
+      request.win.removeEventListener("message", request.messageHandler);
+    } catch {
+      // The owner is already revoked, even if the WindowGlobal is gone.
+    }
 
     try {
       request.win.postMessage({
@@ -266,12 +292,22 @@ export class ModalChildRequestController {
       this.activeRequest.epoch === request.epoch;
   }
 
-  private clearReadyInterval(request: PendingActorRequest): void {
-    if (request.readyInterval === null) {
-      return;
+  private clearReadyWait(request: PendingActorRequest): void {
+    const { readyObserver, readyDeadline } = request;
+    request.readyObserver = null;
+    request.readyDeadline = null;
+    try {
+      readyObserver?.disconnect();
+    } catch {
+      // A dead observer must not prevent clearing the deadline.
     }
-    request.win.clearInterval(request.readyInterval);
-    request.readyInterval = null;
+    if (readyDeadline !== null) {
+      try {
+        request.win.clearTimeout(readyDeadline);
+      } catch {
+        // A closed window may no longer service timers.
+      }
+    }
   }
 }
 
