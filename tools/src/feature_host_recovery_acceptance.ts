@@ -32,7 +32,8 @@ const lifecycle = String.raw`
   check(prefs.getBoolPref("nora.dev.findbar_placement_process") && !recovery.blocked &&
     recovery.snapshot().filter(r => r.id !== id).every(r => r.status === "disabled"),
     "only Findbar opted in, with process isolation");
-  const {m0PayloadEvaluationsForTests:evaluations} = ChromeUtils.importESModule(hostURI);
+  const {M0FeatureHost,m0PayloadEvaluationsForTests:evaluations} = ChromeUtils.importESModule(hostURI);
+  const policyHost = await M0FeatureHost.openFindbarPlacement();
   const {fixtures} = ChromeUtils.importESModule(base+"feature-host/FindbarPlacement.sys.mjs").FINDBAR_PLACEMENT_DEFINITION;
   const file = PathUtils.join(profile,"floorp-feature-"+id,"state.json");
   const read = () => IOUtils.readUTF8(file);
@@ -181,6 +182,34 @@ const lifecycle = String.raw`
       check(typeof offer(first)==="function",label+" fresh offer after restoring opt-in");
     }
   }
+  async function idleWindows() {
+    const idle = () => {
+      const d = policyHost.windowLifecycleDiagnosticsForTests;
+      check(!d.observers && !d.tracked && !d.pendingStartup && !d.readyWaiters && !d.admissionTasks &&
+        !d.pendingDetaches && !d.cleanupFailures && !policyHost.windowIdsForTests.length &&
+        !policyHost.runningLifecycleForTests && !live().length, "disabled host owns no window state");
+    };
+    idle();
+    const before = await read(), count = evaluations();
+    const later = first.OpenBrowserWindow();
+    let prior;
+    try {
+      await until(()=>ready(later) && menu(later),"new ordinary window while disabled");
+      prior = recovery.enableAction(later,id);
+      check(typeof prior==="function" && !show(later).enable.disabled &&
+        !policyHost.windowIdForTests(later) && placement(later)===null,
+        "new ready document offered enable without registration");
+      idle();
+    } finally {
+      later.close();
+    }
+    await until(()=>later.closed && !windows().includes(later),"idle window closed");
+    let refused = false;
+    try { await prior(); } catch(error) { refused=error.message.endsWith(" no longer available"); }
+    check(refused && !recovery.enableAction(later,id) && typeof recovery.enableAction(first,id)==="function" &&
+      await read()===before && evaluations()===count, "closed document cannot enable or disturb other offers");
+    idle();
+  }
   async function change(op,version) {
     if (op!=="disable") await withdrawPermission(op);
     const saved = op!=="disable" && recovery[op+"Action"](other,id);
@@ -208,7 +237,9 @@ const lifecycle = String.raw`
       await change("update","v2");
       await change("rollback","v1");
       await change("disable","v1");
+      await idleWindows();
     } else if (boot==="disabled") {
+      await idleWindows();
       await change("enable","v1");
     }
   } finally {

@@ -129,8 +129,9 @@ Deno.test("regular startup distinguishes window scopes, global menu, disabled an
   };
   for (const global of [false, true]) {
     const running = { ...active, resources: global ? 1 : 3 };
-    const disabled = { ...active, windows: 0, resources: 0, childScopes: 0 };
-    const closed = { ...disabled, observers: false, tracked: 0 };
+    const watching = { ...active, windows: 0, resources: 0, childScopes: 0 };
+    const closed = { ...watching, observers: false, tracked: 0 };
+    const disabled = global ? watching : closed;
     for (
       const [row, state] of [
         [running, "active"],
@@ -152,6 +153,9 @@ Deno.test("regular startup distinguishes window scopes, global menu, disabled an
     }
     assert(!startupScopeMatches(running, "active", 2, global));
     assert(!startupScopeMatches(running, "active", 3, !global));
-    assert(!startupScopeMatches(disabled, "closed", 3, global));
+    assert(!startupScopeMatches(watching, "closed", 3, global));
+    assert(
+      !startupScopeMatches(global ? closed : watching, "disabled", 3, global),
+    );
   }
 });

@@ -69,8 +69,8 @@ export function startupActivationMatches(
     measured.start === times.start && measured.windows === times.windows;
 }
 
-// A disabled host still watches the open windows for a later enable.
-// Only a full shutdown returns those observers to the process baseline.
+// The global menu retains Core tracking for its fallback. A disabled
+// isolated window policy has neither a live effect nor a window table.
 export function startupScopeMatches(
   row: {
     observers: boolean;
@@ -91,8 +91,9 @@ export function startupScopeMatches(
   menu: boolean,
 ) {
   const attached = state === "active" ? windows : 0;
-  return row.observers === (state !== "closed") &&
-    row.tracked === (state === "closed" ? 0 : windows) &&
+  const watching = state === "active" || (menu && state === "disabled");
+  return row.observers === watching &&
+    row.tracked === (watching ? windows : 0) &&
     row.windows === attached && row.childScopes === attached &&
     row.resources === (menu && attached ? 1 : attached) &&
     row.pendingTasks === 0 && row.taskFailures === 0 &&
@@ -259,6 +260,7 @@ const exercise = String.raw`
   }
   if (boot==="disabled" || boot==="mixed-restart") {
     const {M0FeatureHost:host,m0PayloadEvaluationsForTests:evaluations}=load("FeatureHost");
+    const matchesDisabled = ${startupScopeMatches.toString()};
     check(evaluations()===0,"no startup evaluations after disabling all six");
     for (const [id,,name] of specs) {
       const h=name?await host["open"+name]():await host.openHubPanelMenu(true);
@@ -268,6 +270,9 @@ const exercise = String.raw`
         !d.pending && !d.attempt && !d.blockedReason && d.lastOutcome?.request.op==="disable" &&
         d.lastOutcome.status==="succeeded",id+" persisted normal disable after restart");
       check(activation(id,h,false)===null,id+" no activation timings after disabled restart");
+      check(matchesDisabled({...h.runningScopeDiagnosticsForTests,...h.windowLifecycleDiagnosticsForTests,
+        windows:h.windowIdsForTests.length},"disabled",normal.length,id==="hub-panel-menu"),
+        id+" no retained policy windows at disabled restart");
     }
     check(evaluations()===0 && !childList().length,"reopening preserved disabled intent");
   }
@@ -429,7 +434,8 @@ const exercise = String.raw`
     check(info.pid===pid && info.memory>0 && hosts.size===6,phase+" parent and hosts");
     for (const [id,h] of hosts) {
       const ids=wins.map(w=>h.windowIdForTests(w));
-      check(closed?ids.every(i=>i===null):
+      const detached=closed || (!children.has(id) && id!=="hub-panel-menu");
+      check(detached?ids.every(i=>i===null):
         ids.every(Boolean) && new Set(ids).size===wins.length &&
         (!children.has(id) || ids.every(i=>h.windowIdsForTests.includes(i))),
         phase+" exact window registrations "+id);

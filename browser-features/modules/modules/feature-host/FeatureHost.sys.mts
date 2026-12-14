@@ -1364,6 +1364,7 @@ export class M0FeatureHost {
   readonly #windowCleanupFailures = new Map<string, string[]>();
   readonly #windowObserver: nsIObserver = {
     observe: (subject: nsISupports | null, topic: string) => {
+      if (!this.#windowObserverInstalled) return;
       if (topic === "quit-application-granted") {
         // Gecko closes content processes during an orderly quit. Revoke
         // this generation before its child exits, so normal shutdown
@@ -1867,6 +1868,9 @@ export class M0FeatureHost {
           throw new Error("signed journal is missing");
         }
         await host.#recover();
+        if (host.recoveryStatus === "disabled") {
+          host.#releaseIdlePolicyWindows();
+        }
         if (host.recoveryStatus === "quarantined") {
           host.#restorePinnedMenu();
         }
@@ -2450,13 +2454,30 @@ export class M0FeatureHost {
   // Process placement stays pinned at startup. A menu command that would
   // launch a new Findbar child needs both opt-ins in the original document
   // at submission time, including when switching back to a verified build.
-  #findbarCommandPermission(window: Window) {
+  #findbarCommandPermission(window: Window, enabling = false) {
     const entry = this.#windowEntries.get(window);
-    if (!entry) return () => false;
+    // While disabled there is deliberately no window table. Do not
+    // recreate it for menu rendering or accept a detached document.
+    const ready = () => {
+      if (Services.startup.shuttingDown || this.#closed) return false;
+      if (!enabling) {
+        return !!entry && this.#readyWindows.has(window) &&
+          this.#isCurrentWindowEntry(entry);
+      }
+      if (this.#windowObserverInstalled || this.#cleanupUnproven) return false;
+      const windows = Services.wm.getEnumerator("navigator:browser");
+      while (windows.hasMoreElements()) {
+        if ((windows.getNext() as unknown as Window) === window) {
+          return isEligibleM0Window(window) &&
+            isM0DelayedStartupFinished(window);
+        }
+      }
+      return false;
+    };
+    if (!ready()) return () => false;
     const document = window.document;
     return () =>
-      this.#readyWindows.has(window) && this.#isCurrentWindowEntry(entry) &&
-      window.document === document &&
+      ready() && window.document === document &&
       Services.prefs.getBoolPref(FINDBAR_POLICY.processPref, false) &&
       Services.prefs.getBoolPref("nora.dev.findbar_placement_feature", false);
   }
@@ -2484,8 +2505,7 @@ export class M0FeatureHost {
     if (current()) return { revision, current };
   }
 
-  // Trial only. The stopped host still owns a ready window entry but no
-  // placement. Bind enable to that entry and the exact durable choice.
+  // Trial only. Bind enable to the original ready document and durable choice.
   // Update additionally requires the live v1 publication in this window.
   #findbarSelection(window: Window, operation: "enable" | "update") {
     if (
@@ -2495,7 +2515,10 @@ export class M0FeatureHost {
       this.#definitionFingerprint !== FINDBAR_POLICY.fingerprint ||
       !FINDBAR_POLICY.experimentEnabled()
     ) return;
-    const permitted = this.#findbarCommandPermission(window);
+    const permitted = this.#findbarCommandPermission(
+      window,
+      operation === "enable",
+    );
     const revision = this.#record.stateRevision;
     const policy = operation === "update"
       ? this.windowPolicyTrial(window)
@@ -3344,6 +3367,9 @@ export class M0FeatureHost {
           );
         }
       }
+      if (!this.#releaseIdlePolicyWindows()) {
+        return await this.#quarantine(txId, request, "disable-cleanup-failure");
+      }
       const outcome = await this.#terminal(txId, request, "succeeded", {
         ...this.#record,
         desiredEnabled: false,
@@ -3378,15 +3404,23 @@ export class M0FeatureHost {
     this.#assertOperationCurrent(operationEpoch);
     this.#requireSelectionPermission();
     if (request.op === "enable" || before.desiredEnabled) {
-      return await this.#activate(
-        txId,
-        request,
-        before,
-        fixture,
-        "succeeded",
-        undefined,
-        operationEpoch,
-      );
+      try {
+        if (request.op === "enable") this.#installWindowObservers();
+        return await this.#activate(
+          txId,
+          request,
+          before,
+          fixture,
+          "succeeded",
+          undefined,
+          operationEpoch,
+        );
+      } finally {
+        // A failed enable can leave the durable selection disabled.
+        if (request.op === "enable" && !this.#running) {
+          this.#releaseIdlePolicyWindows();
+        }
+      }
     }
     if (request.op === "update" || request.op === "rollback") {
       const rollbackTarget = this.#healthyRollbackTarget(
@@ -4339,6 +4373,19 @@ export class M0FeatureHost {
     return { txId, request, status: "storage_failed", selectedVersion };
   }
 
+  #releaseIdlePolicyWindows(): boolean {
+    // A pinned menu still needs the Core fallback. Signed engines and
+    // test roots have separate lifetime and window selection contracts.
+    if (
+      this.#running || !this.#isolatedPolicy || this.#signedExecution ||
+      this.#testWritesEnabled ||
+      this.#isolatedPolicy === HUB_PANEL_MENU_FEATURE_ID
+    ) return true;
+    this.#removeWindowObservers();
+    if (this.#cleanupUnproven) this.#volatileBlocked = true;
+    return !this.#cleanupUnproven;
+  }
+
   #installWindowObservers(): void {
     if (this.#windowObserverInstalled) return;
     const topics = [
@@ -4369,6 +4416,7 @@ export class M0FeatureHost {
   }
 
   #removeWindowObservers(): void {
+    this.#windowObserverInstalled = false;
     for (const topic of this.#observedTopics) {
       try {
         Services.obs.removeObserver(this.#windowObserver, topic);
@@ -4377,7 +4425,6 @@ export class M0FeatureHost {
       }
       this.#observedTopics.delete(topic);
     }
-    this.#windowObserverInstalled = false;
     for (const [window, listener] of this.#loadListeners) {
       this.#removeLoadListener(window, listener);
     }
@@ -4385,6 +4432,9 @@ export class M0FeatureHost {
     this.#pendingStartupWindows.clear();
     for (const window of this.#closeWaiters.keys()) {
       this.#signalWindowClosed(window);
+    }
+    for (const window of this.#windowEntries.keys()) {
+      this.#readyWindows.delete(window);
     }
     this.#windowEntries.clear();
     this.#testOnlyWindows = null;
@@ -4416,7 +4466,11 @@ export class M0FeatureHost {
       this.#considerLoadedWindow(window);
       return;
     }
-    const listener: EventListener = () => this.#considerLoadedWindow(window);
+    const listener: EventListener = () => {
+      if (this.#loadListeners.get(window) === listener) {
+        this.#considerLoadedWindow(window);
+      }
+    };
     this.#loadListeners.set(window, listener);
     window.addEventListener("load", listener, { once: true });
   }
