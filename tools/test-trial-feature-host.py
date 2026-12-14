@@ -92,6 +92,17 @@ LIVE_AFTER = {
     "restart offers resume without evaluating Findbar": ["newly hidden page restores after restart",
                                                          "reopened workspace can reveal saved work"],
 }
+LAYOUT_BEFORE = {
+    "ordinary recovery menus offer Findbar update and stop": "Findbar starts above content",
+    INTACT: "Findbar moves below content after update",
+    "old update cannot target a restored v1 generation": "Findbar returns above content on rollback",
+}
+LAYOUT_AFTER = {
+    "Back survives Findbar retirement": "Findbar is below content when disabled",
+    "only surviving normal windows regain the policy": "Findbar returns above content on resume",
+    "second retirement preserves Back": "menu stop returns Findbar below content",
+    "restart offers resume without evaluating Findbar": "restarted Findbar remains below content",
+}
 STOPPED = [("disabled", FIND, 0), ("disabled", BACK, 0)]
 OWNERSHIP = {
     "exercise": [("startup", BACK, 1), ("startup", FIND, 1),
@@ -108,7 +119,7 @@ OWNERSHIP = {
 
 
 def preferences(port, *, tab_identity=False, workspace_moves=False, bundled_test=False,
-                live_workspaces=False, seed=False):
+                live_workspaces=False, findbar_layout=False, seed=False):
     prefs = {
         "marionette.port": port, "browser.shell.checkDefaultBrowser": False,
         "browser.aboutwelcome.enabled": False, "browser.startup.page": 3,
@@ -139,6 +150,12 @@ def preferences(port, *, tab_identity=False, workspace_moves=False, bundled_test
             # Only the synthetic move test owns this session. Leave the
             # chrome loader active and require the per-document marks.
             prefs["noraneko.features.enabled"] = json.dumps({"common": [], "static": []})
+    if findbar_layout:
+        common = ["./ui-custom/index.ts"]
+        if live_workspaces:
+            common.append("./workspaces/index.ts")
+        prefs["noraneko.features.enabled"] = json.dumps({"common": common, "static": []})
+        prefs["floorp.design.configs"] = json.dumps({"uiCustomization": {"navbar": {"searchBarTop": True}}})
     return prefs
 
 
@@ -147,7 +164,8 @@ def positive(value):
 
 
 def validate_result(result, boot, pid, *, tab_identity=False, workspace_moves=False, bundled_test=False,
-                    live_workspaces=False):
+                    live_workspaces=False, findbar_layout=False):
+    check(not findbar_layout or bundled_test, "trial-configuration")
     check(not live_workspaces or (bundled_test and not workspace_moves), "trial-configuration")
     check(boot in CHECKS and isinstance(result, dict) and set(result) == {
         "status", "boot", "channel", "sandboxLevel", "checks", "children", "evaluations", "findbar", "back", "ownership"
@@ -173,7 +191,11 @@ def validate_result(result, boot, pid, *, tab_identity=False, workspace_moves=Fa
             expected_checks.extend(MOVE_STEPS)
         if live_workspaces and label == "trial uses an eligible ordinary window":
             expected_checks.append("bundled restore control without workspace owner")
+        if findbar_layout and label in LAYOUT_BEFORE and label not in expected_checks:
+            expected_checks.append(LAYOUT_BEFORE[label])
         expected_checks.append(label)
+        if findbar_layout and label in LAYOUT_AFTER:
+            expected_checks.append(LAYOUT_AFTER[label])
         if tab_identity and label in IDENTITY_AFTER:
             expected_checks.append(IDENTITY_AFTER[label])
         if workspace_moves and label in MOVE_AFTER:
@@ -209,8 +231,9 @@ def run_boot(helper, browser, binary, profile, scratch, script, report, boot):
     workspace_moves = report["expected"].get("workspaceMoves") is True
     bundled = report["expected"].get("bundledTest") is True
     live_workspaces = report["expected"].get("liveWorkspaces") is True
+    layout = report["expected"].get("findbarLayout") is True
     prefs = preferences(port, tab_identity=tab_identity, workspace_moves=workspace_moves, bundled_test=bundled,
-                        live_workspaces=live_workspaces, seed=boot == "exercise")
+                        live_workspaces=live_workspaces, findbar_layout=layout, seed=boot == "exercise")
     (profile / "user.js").write_text("".join(
         f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()), encoding="utf-8")
     check(final.executable_hash(binary) == report["executableSha256"], "changed-browser")
@@ -243,7 +266,7 @@ def run_boot(helper, browser, binary, profile, scratch, script, report, boot):
         check(host.poll() is None and host._matching_identity(host.pid) == host.identity, "changed-owner")
         row = validate_result(result.get("value", result), boot, host.pid,
                               tab_identity=tab_identity, workspace_moves=workspace_moves, bundled_test=bundled,
-                              live_workspaces=live_workspaces)
+                              live_workspaces=live_workspaces, findbar_layout=layout)
         # Require OS exit while the owning browser is still alive. Never signal
         # a PID taken from a probe or store a process listing in the evidence.
         for child in row["children"]:
@@ -374,6 +397,8 @@ def exercise(args, scratch, report):
         expected["bundledTest"] = True
     if args.live_workspaces:
         expected["liveWorkspaces"] = True
+    if args.findbar_layout:
+        expected["findbarLayout"] = True
     report.update(expectedHead=args.expected_head, expected=expected, executableSha256=final.executable_hash(binary),
                   probeSha256=hashlib.sha256(script.encode()).hexdigest(), boots=[])
     helper = final.runtime_helpers()
@@ -394,6 +419,8 @@ def main(argv=None):
                         help="Build the checkout's offline test Runtime and check its inputs across both boots")
     parser.add_argument("--bundled-test", action="store_true",
                         help="Require the offline test loader in every ordinary and Private window")
+    parser.add_argument("--findbar-layout", action="store_true",
+                        help="Open the real Findbar and verify placement in normal and Private windows")
     parser.add_argument("--tab-identity", action="store_true",
                         help="Check Core tab ID continuity and Private exclusion in the temporary trial profile")
     workspaces = parser.add_mutually_exclusive_group()
@@ -416,6 +443,8 @@ def main(argv=None):
         parser.error("supply --browser and all --expected-* options, or --build-local")
     if args.live_workspaces and not args.bundled_test:
         parser.error("--live-workspaces requires --bundled-test")
+    if args.findbar_layout and not args.bundled_test:
+        parser.error("--findbar-layout requires --bundled-test")
     report = dict(status="failed", scope="assembled-test", os=platform.system(), architecture=platform.machine())
     try:
         args.output.mkdir(mode=0o700, parents=True)

@@ -10,6 +10,7 @@ export interface TrialRequest {
   tabIdentity?: boolean;
   workspaceMoves?: boolean;
   liveWorkspaces?: boolean;
+  findbarLayout?: boolean;
   boot: string;
   pid: number;
   profile: string;
@@ -37,6 +38,14 @@ export type TrialPlatform = ProbePlatform & {
   };
 };
 
+type TrialFindbar = {
+  open(mode: number): void;
+  FIND_NORMAL: number;
+  hidden: boolean;
+  isConnected: boolean;
+  getBoundingClientRect(): DOMRect;
+};
+
 type TrialTab = {
   hidden: boolean;
   getAttribute(name: string): string | null;
@@ -53,6 +62,7 @@ export type TrialWindow = ProbeWindow & EventTarget & {
   };
   Event: typeof Event;
   document: {
+    querySelectorAll(selector: string): ArrayLike<unknown>;
     getElementById(id: string):
       | (EventTarget & {
         isConnected: boolean;
@@ -68,6 +78,9 @@ export type TrialWindow = ProbeWindow & EventTarget & {
   close(): void;
   performance: Pick<Performance, "now" | "getEntriesByName">;
   gBrowser: {
+    getFindBar(): Promise<TrialFindbar>;
+    getCachedFindBar(): TrialFindbar | null;
+    selectedBrowser: { getBoundingClientRect(): DOMRect };
     tabs: ArrayLike<TrialTab>;
     selectedTab: TrialTab;
     addTrustedTab(url: string): TrialTab;

@@ -54,6 +54,24 @@ function environment(mode = "test", http = false, level = 6, isolated = true) {
   } as unknown as TrialPlatform;
 }
 
+Deno.test("Findbar geometry requires the bundled adapter and an explicit user setting", async () => {
+  for (const boot of ["exercise", "restart"]) {
+    for (const bundledTest of [false, true]) {
+      await assertRejects(
+        () =>
+          runTrialProbe(environment(), {
+            ...expected,
+            boot,
+            bundledTest,
+            findbarLayout: true,
+          }),
+        Error,
+        "trial configuration",
+      );
+    }
+  }
+});
+
 Deno.test("trial refuses a different native owner or version before accessing FeatureHost", async () => {
   for (const key of Object.keys(expected)) {
     await assertRejects(

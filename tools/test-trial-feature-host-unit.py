@@ -378,6 +378,39 @@ class TrialTests(unittest.TestCase):
                 labels.insert(labels.index("a new normal window offers resume without owning Findbar"),
                               "bundled chrome in late window")
 
+    def test_findbar_layout_needs_actual_placement_evidence_for_every_transition(self):
+        self.setup_bundled()
+        self.args.append("--findbar-layout")
+        labels = self.first["checks"]
+        labels.insert(labels.index("ordinary recovery menus offer Findbar update and stop"),"Findbar starts above content")
+        labels.insert(labels.index(qa.INTACT),"Findbar moves below content after update")
+        labels.insert(labels.index("old update cannot target a restored v1 generation"),"Findbar returns above content on rollback")
+        for point, observation in [
+            ("Back survives Findbar retirement","Findbar is below content when disabled"),
+            ("only surviving normal windows regain the policy","Findbar returns above content on resume"),
+            ("second retirement preserves Back","menu stop returns Findbar below content")
+        ]:
+            labels.insert(labels.index(point)+1,observation)
+        self.second["checks"].insert(self.second["checks"].index("restart offers resume without evaluating Findbar")+1,
+                                     "restarted Findbar remains below content")
+        report = self.invoke(True)
+        self.assertEqual(report["expected"],dict(BUILD,bundledTest=True,findbarLayout=True))
+        self.assertEqual([b["checkCount"] for b in report["boots"]],[81,11])
+        for text in self.prefs:
+            self.assertIn("./ui-custom/index.ts",text)
+            self.assertIn("searchBarTop",text)
+        for result,boot,pid in [(self.first,"exercise",11),(self.second,"restart",12)]:
+            for i in range(len(result["checks"])):
+                short = copy.deepcopy(result)
+                del short["checks"][i]
+                with self.assertRaisesRegex(qa.final.Rejected,"missing-checks"):
+                    qa.validate_result(short,boot,pid,bundled_test=True,findbar_layout=True)
+
+    def test_findbar_layout_requires_a_bundled_adapter(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            qa.main(self.args+["--findbar-layout"])
+        self.helper.HostProcess.assert_not_called()
+
     def test_bundled_requires_all_window_marks_on_both_boots(self):
         self.setup_bundled()
         report = self.invoke(True)

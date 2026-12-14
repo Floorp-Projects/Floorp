@@ -19,6 +19,11 @@ export async function runTrialProbe(platform, expected) {
   const identity = expected.tabIdentity === true;
   const moves = expected.workspaceMoves === true;
   const controller = expected.liveWorkspaces === true;
+  const layout = expected.findbarLayout === true;
+  const topRequested = () =>
+    prefs.prefHasUserValue("floorp.design.configs") &&
+    JSON.parse(prefs.getStringPref("floorp.design.configs")).uiCustomization
+        ?.navbar?.searchBarTop === true;
   const moveTrial = "nora.dev.workspace_tab_session";
   const trial = "nora.dev.tab_session_identity";
   /** @type {string[]} */
@@ -51,6 +56,7 @@ export async function runTrialProbe(platform, expected) {
       (!identity ||
         (prefs.prefHasUserValue(trial) && prefs.getBoolPref(trial, false))) &&
       (!controller || (bundled && !moves)) &&
+      (!layout || (bundled && topRequested())) &&
       (!(moves || controller) ||
         (prefs.prefHasUserValue(moveTrial) &&
           prefs.getBoolPref(moveTrial, false) &&
@@ -104,6 +110,47 @@ export async function runTrialProbe(platform, expected) {
     check(bundleReady(win), "bundled chrome in original window");
   }
   const find = "findbar-placement", back = "back-button-visibility";
+  // Keep a per-tab witness. Reopening a replaced bar would hide a failure
+  // during a policy transition. Private windows keep their local setting.
+  /** @type {WeakMap<object, Awaited<ReturnType<typeof win.gBrowser.getFindBar>>>} */
+  const bars = new WeakMap();
+  /** @param {boolean} above @param {string} label @param {typeof win} [privateWindow] @param {typeof win} [peerWindow] */
+  async function checkLayout(above, label, privateWindow, peerWindow) {
+    if (!layout) return;
+    /** @type {Array<() => boolean>} */
+    const measurements = [];
+    for (const target of [win, peerWindow, privateWindow]) {
+      if (!target) continue;
+      const gb = target.gBrowser;
+      const tab = gb.selectedTab;
+      const bar = bars.get(tab) ?? await gb.getFindBar();
+      if (!bars.has(tab)) {
+        bars.set(tab, bar);
+        bar.open(bar.FIND_NORMAL);
+      }
+      const top = above || target === privateWindow;
+      measurements.push(() => {
+        const f = bar.getBoundingClientRect();
+        const content = gb.selectedBrowser.getBoundingClientRect();
+        return !target.closed && target.gBrowser === gb &&
+          gb.selectedTab === tab && gb.getCachedFindBar() === bar &&
+          !bar.hidden && bar.isConnected &&
+          target.document.querySelectorAll("#floorp-searchbartop").length ===
+            Number(top) &&
+          [f.top, f.bottom, f.width, content.top, content.bottom, content.width]
+            .every(
+              Number.isFinite,
+            ) &&
+          f.width > 0 && content.width > 0 && f.bottom > f.top &&
+          content.bottom > content.top &&
+          (top ? f.bottom <= content.top : f.top >= content.bottom);
+      });
+    }
+    // A later window can invalidate the first sample while its bar opens.
+    const placed = () => measurements.every((measure) => measure());
+    await until(placed, label);
+    check(topRequested() && placed(), label);
+  }
   /** @param {string} id */
   const status = (id) =>
     featureRecovery.snapshot().find(
@@ -704,6 +751,7 @@ export async function runTrialProbe(platform, expected) {
         checkPrivate();
       };
       twoWindows("two-windows");
+      await checkLayout(true, "Findbar starts above content", pb, other);
       const main = await recoveryItems(win);
       const original = await recoveryItems(other);
       const oldOffer = featureRecovery.updateAction(other, find);
@@ -722,6 +770,12 @@ export async function runTrialProbe(platform, expected) {
       await gone(first);
       const second = await admit(find, "v2");
       twoWindows("update");
+      await checkLayout(
+        false,
+        "Findbar moves below content after update",
+        pb,
+        other,
+      );
       intact(firstWork);
       // A code rollback must preserve work started after the update.
       const latestWork = browser.addTrustedTab(urls[1]);
@@ -824,6 +878,12 @@ export async function runTrialProbe(platform, expected) {
       await gone(second);
       const restored = await admit(find, "v1");
       twoWindows("rollback");
+      await checkLayout(
+        true,
+        "Findbar returns above content on rollback",
+        pb,
+        other,
+      );
       // The same window and version now own a different generation.
       const before = JSON.stringify(host.diagnostics);
       const fresh = await recoveryItems(other);
@@ -881,6 +941,7 @@ export async function runTrialProbe(platform, expected) {
           (await verify(back, "v1")).proc === survivor.proc,
         "Back survives Findbar retirement",
       );
+      await checkLayout(false, "Findbar is below content when disabled", pb);
       snapshot("peer-only", find);
       snapshot("peer-only", back);
       checkPrivate();
@@ -956,6 +1017,7 @@ export async function runTrialProbe(platform, expected) {
           await survivor.actor.sendQuery("Health") === "v1",
         "only surviving normal windows regain the policy",
       );
+      await checkLayout(true, "Findbar returns above content on resume", pb);
       snapshot("resumed", find);
       snapshot("resumed", back);
       intact(latestWork);
@@ -983,6 +1045,7 @@ export async function runTrialProbe(platform, expected) {
           await survivor.actor.sendQuery("Health") === "v1",
         "second retirement preserves Back",
       );
+      await checkLayout(false, "menu stop returns Findbar below content", pb);
       snapshot("retired-again", find);
       snapshot("retired-again", back);
       checkPrivate();
@@ -1093,6 +1156,7 @@ export async function runTrialProbe(platform, expected) {
           !live(find).length && m0PayloadEvaluationsForTests() === 0,
         "restart offers resume without evaluating Findbar",
       );
+      await checkLayout(false, "restarted Findbar remains below content");
       if (controller) {
         const api = win.workspacesFuncs;
         const [independent] = workspaceTabs();
