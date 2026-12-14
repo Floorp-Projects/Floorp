@@ -228,6 +228,86 @@ Deno.test("restored conflicts follow window and tab order while live duplicates 
   }
 });
 
+for (const phase of ["owner scan", "before rekey", "read-back"]) {
+  Deno.test("a nested restore supersedes the old " + phase, async () => {
+    const f = await fixture();
+    try {
+      const { reconcile, lookup } = f.create();
+      const a = f.win(), b = f.win(), added = f.win();
+      const id = crypto.randomUUID();
+      const raw = "v1:" + id;
+      const duplicate = f.tab(a, raw);
+      const source = f.tab(b, raw);
+      const extra = f.tab(added);
+      // A completed, more recent restoration owns the ordering decision.
+      // Never rekey its winner or publish an older list on return.
+      let reads = 0;
+      let nested = false;
+      let copyId: string | null = null;
+      const trigger = phase === "owner scan"
+        ? 1
+        : phase === "before rekey"
+        ? 3
+        : 5;
+      f.intercept((tab) => {
+        if (tab !== source || ++reads !== trigger) return;
+        f.intercept(undefined);
+        nested = true;
+        reconcile([b, a, added]);
+        copyId = lookup(duplicate);
+      });
+      reconcile([a, b]);
+      assert(nested, "the nested restore ran");
+      assert(lookup(extra), "a newly restored tab must stay visible to lookup");
+      assertEquals(lookup(duplicate), copyId);
+      if (phase === "read-back") {
+        // The earlier write already completed. Neither ID should be rewritten.
+        assertEquals(copyId, id);
+        assert(lookup(source) && lookup(source) !== id);
+      } else {
+        assert(copyId && copyId !== id);
+        assertEquals(lookup(source), id);
+        assertEquals(source.values[f.key], raw);
+        assertEquals(f.writes.includes(source), false);
+      }
+      assertEquals(f.writes.length, 2);
+      reconcile([a, b, added]);
+      assertEquals(f.writes.length, 2);
+    } finally {
+      f.close();
+    }
+  });
+}
+
+Deno.test("a duplicate notification survives reentry before scanning the copy's window", async () => {
+  const f = await fixture();
+  try {
+    const { reconcile, lookup } = f.create();
+    const a = f.win(), b = f.win();
+    const first = f.tab(a);
+    const source = f.tab(b);
+    reconcile([a, b]);
+    const id = lookup(source);
+    const copy = f.tab(b, source.values[f.key]);
+    source.isConnected = false;
+    f.intercept((tab) => {
+      if (tab !== first) return;
+      f.intercept(undefined);
+      reconcile([a, b]);
+    });
+    reconcile([a, b], [copy]);
+    const copyId = lookup(copy);
+    assert(copyId && copyId !== id, "the source ID is reserved for undo");
+    const undone = f.tab(b, source.values[f.key]);
+    reconcile([a, b]);
+    assertEquals(lookup(undone), id);
+    assertEquals(lookup(copy), copyId);
+    assertEquals(f.writes.length, 3);
+  } finally {
+    f.close();
+  }
+});
+
 Deno.test("private, malformed and unavailable records get no identity or replacement data", async () => {
   const f = await fixture();
   try {

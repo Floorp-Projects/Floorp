@@ -85,6 +85,10 @@ export function createTabSessionIdentityForTests(nonce: string) {
     copies: readonly XULElement[] = [],
   ): void {
     assertSyntheticProfile(nonce);
+    // A SessionStore callback can finish another restore synchronously.
+    // Each completed pass replaces the entire map, so its identity fences
+    // both later writes and the final publication of this older snapshot.
+    const initial = assigned;
     const duplicates = new Set(copies);
     const next = new WeakMap<XULElement, string>();
     const entries = new Map<XULElement, string | null>();
@@ -93,47 +97,61 @@ export function createTabSessionIdentityForTests(nonce: string) {
       if (win.closed || PrivateBrowsingUtils.isWindowPrivate(win)) continue;
       for (const tab of win.gBrowser.tabs) {
         if (!eligible(tab) || entries.has(tab)) continue;
-        const known = assigned.get(tab);
-        if (duplicates.has(tab) && !known && !needsRekey.has(tab)) {
+        // Record every one-shot copy notification before any metadata
+        // read can start another pass without the original notification.
+        entries.set(tab, null);
+        if (duplicates.has(tab) && !initial.has(tab) && !needsRekey.has(tab)) {
           needsRekey.set(tab, null);
-        }
-        const id = read(tab);
-        if (id === undefined) {
-          // Never expose an unavailable value. Still reserve the identity
-          // of a live owner against duplicates in other windows.
-          if (known) {
-            owners.set(known, tab);
-            next.set(tab, known);
-          }
-          continue;
-        }
-        // The write may have succeeded despite a failed read-back, or the
-        // record may have been repaired independently. Never rewrite a new ID.
-        const pending = needsRekey.get(tab);
-        if (pending && pending !== id) needsRekey.delete(tab);
-        entries.set(tab, id);
-        if (
-          id && !needsRekey.has(tab) && (known === id || !owners.has(id))
-        ) {
-          owners.set(id, tab);
         }
       }
     }
+    for (const tab of entries.keys()) {
+      const known = initial.get(tab);
+      const id = read(tab);
+      if (assigned !== initial) return;
+      if (id === undefined) {
+        entries.delete(tab);
+        // Never expose an unavailable value. Still reserve the identity
+        // of a live owner against duplicates in other windows.
+        if (known) {
+          owners.set(known, tab);
+          next.set(tab, known);
+        }
+        continue;
+      }
+      // The write may have succeeded despite a failed read-back, or the
+      // record may have been repaired independently. Never rewrite a new ID.
+      const pending = needsRekey.get(tab);
+      if (pending && pending !== id) needsRekey.delete(tab);
+      entries.set(tab, id);
+      if (
+        id && !needsRekey.has(tab) && (known === id || !owners.has(id))
+      ) {
+        owners.set(id, tab);
+      }
+    }
     for (const [tab, prior] of entries) {
+      if (assigned !== initial) return;
       if (prior && owners.get(prior) === tab) {
         next.set(tab, prior);
         continue;
       }
-      // Remember implicit conflicts as well as reported copies.
-      if (prior) needsRekey.set(tab, prior);
       try {
         const id = Services.uuid.generateUUID().toString().slice(1, -1);
+        const current = read(tab);
+        if (assigned !== initial) return;
+        // Only the pass that still owns the restore order can decide
+        // that a conflicting ID must be reassigned, even on a later retry.
+        if (prior) needsRekey.set(tab, prior);
         if (
           !uuid.test(id) || prior === id || owners.has(id) ||
-          read(tab) !== prior
+          current !== prior
         ) continue;
         SessionStore.setCustomTabValue(tab, key, "v1:" + id);
-        if (read(tab) === id) {
+        if (assigned !== initial) return;
+        const confirmed = read(tab);
+        if (assigned !== initial) return;
+        if (confirmed === id) {
           owners.set(id, tab);
           next.set(tab, id);
           needsRekey.delete(tab);
@@ -141,9 +159,10 @@ export function createTabSessionIdentityForTests(nonce: string) {
       } catch {
         // Setting a custom value schedules a save. Only an actual restart
         // can establish durability. Keep the tab and other metadata intact.
+        if (prior && assigned === initial) needsRekey.set(tab, prior);
       }
     }
-    assigned = next;
+    if (assigned === initial) assigned = next;
   }
   return Object.freeze({ reconcile, lookup });
 }
