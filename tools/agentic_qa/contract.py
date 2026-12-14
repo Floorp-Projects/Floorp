@@ -9,6 +9,7 @@ import struct
 import zlib
 
 from cases import COMMON, OPERATIONS, PR, STABLE, require
+from pwa import STORE_DIGEST
 
 RUNNERS = {
     "linux-x64": "ubuntu-24.04",
@@ -223,6 +224,8 @@ def check_proof(row, item, root, used, builds, identity):
         expected = {"step": step, "observed": dict.fromkeys(OPERATIONS[step], True)}
         require(canonical(next(events, None)) == canonical(expected), "Missing or failed operation")
     tail = [{"exit": 0}]
+    if "pwa-cancel" in item["steps"]:
+        tail.append({"pwa_store_sha256": STORE_DIGEST})
     if saved:
         tail.append({"consumed_sha256": saved})
     require(len(pictures) == boots and canonical(list(events)) == canonical(tail),

@@ -19,6 +19,8 @@ import tempfile
 import threading
 import time
 
+import pwa
+
 
 HERE = Path(__file__).resolve().parent
 
@@ -241,6 +243,13 @@ def _case(index, case, candidate, binary, previous, output, proof):
                  "network.proxy.ssl": "127.0.0.1", "network.proxy.ssl_port": 9,
                  "network.proxy.no_proxies_on": "localhost, 127.0.0.1, ::1",
                  "network.dns.disablePrefetch": True, "network.prefetch-next": False}
+        if "pwa-cancel" in steps:
+            if steps != ["startup", "pwa-cancel"] or case["fixture"] != "fresh":
+                raise ValueError("PWA settings need a separate profile")
+            prefs.update(pwa.PREFS)
+            store = profile / "ssb" / "ssb.json"
+            store.parent.mkdir()
+            store.write_bytes(pwa.STORE)
         (profile / "user.js").write_text("".join(
             f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()
         ), encoding="utf-8")
@@ -273,6 +282,8 @@ def _case(index, case, candidate, binary, previous, output, proof):
                             values = {"clean_restart": True}
                         elif step == "update":
                             values = {"updated": events[0]["boot"]["build_id2"] != identity["build_id2"]}
+                        elif step == "pwa-cancel":
+                            values = pwa.cancel(client)
                         else:
                             values = _act(client, step, marker)
                         observed.update(values)
@@ -291,6 +302,8 @@ def _case(index, case, candidate, binary, previous, output, proof):
                     evidence.append(name)
                 if not all(observed.values()):
                     raise Regression("unexpected-observation")
+                if "pwa-cancel" in steps:
+                    events.append({"pwa_store_sha256": pwa.check_store(store)})
                 if "prefs" in steps[:offset]:
                     data = _session_bytes(profile / "sessionstore.jsonlz4")
                     if not _open_tabs_saved(session.decode(data), marker):
@@ -306,7 +319,7 @@ def _case(index, case, candidate, binary, previous, output, proof):
                             raise Regression("different-session-consumed")
                         events.append({"consumed_sha256": consumed})
             row["status"] = "pass" if observed == case["expect"] else "fail"
-        except Regression as exc:
+        except (Regression, pwa.Mismatch) as exc:
             events.append({"failure": str(exc)})
             row["status"] = "fail"
         except Exception as exc:

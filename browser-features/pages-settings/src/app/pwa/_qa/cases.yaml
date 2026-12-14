@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MPL-2.0
+area: pwa
+items:
+  - id: cancel-removal
+    spec: browser-features/pages-settings/test/integration/management.test.ts
+    purpose: Cancelling removal in Web Apps keeps both entries for the same page in different containers.
+    modes: [pr, stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: auto
+    fixture: fresh
+    steps: [startup, pwa-cancel]
+    expect:
+      ready: true
+      apps_listed: true
+      app_selected: true
+      removal_cancelled: true
+      apps_reloaded: true
+    observation: Open Web Apps from Floorp Settings. Check both synthetic names, open the removal dialog for QA Blue App, verify the exact target and cancel. Reopen the page and check both entries and the unchanged store after a clean quit.
+    cleanup: Discard the profile. Native app registration is disabled. Never confirm removal or launch the apps.
