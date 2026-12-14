@@ -319,8 +319,20 @@ export async function openTabSession(
     options?: AddEventListenerOptions,
   ) {
     if (retired) throw new Error("RETIRED");
-    detach.push(() => target.removeEventListener(type, listener));
-    target.addEventListener(type, listener, options);
+    const remove = () => target.removeEventListener(type, listener);
+    try {
+      target.addEventListener(type, listener, options);
+    } finally {
+      // A synchronous abort can drain the other listeners before this
+      // registration takes effect. This also covers a throw after adding.
+      if (retired) {
+        try {
+          remove();
+        } catch {
+          // Cleanup of the other registrations has already completed.
+        }
+      } else detach.push(remove);
+    }
   }
 
   function close() {

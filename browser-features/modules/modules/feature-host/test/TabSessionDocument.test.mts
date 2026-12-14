@@ -19,7 +19,12 @@ const { isEligibleFeatureWindow } = ChromeUtils.importESModule(
 ) as typeof import("../WindowIdentity.sys.mts");
 
 const uuid = () => Services.uuid.generateUUID().toString();
-function open(win: Window, generation: number, onClose?: () => void) {
+function open(
+  win: Window,
+  generation: number,
+  onClose?: () => void,
+  signal = new AbortController().signal,
+) {
   const clock = win.performance;
   if (!clock) throw new Error("missing window clock");
   return openTabSession(win, {
@@ -30,7 +35,7 @@ function open(win: Window, generation: number, onClose?: () => void) {
     eligible: () => isEligibleFeatureWindow(win),
     now: () => clock.now(),
     uuid,
-    signal: new AbortController().signal,
+    signal,
     initialVisibilityCandidates: ["workspaces"],
     onClose,
   });
@@ -141,8 +146,85 @@ async function testDocumentReplacement() {
   }
 }
 
+async function testRetirementInsideRegistration() {
+  const win = await openTestWindow(false);
+  try {
+    await win.delayedStartupPromise;
+    const container = win.gBrowser.tabContainer;
+    const add = container.addEventListener.bind(container);
+    const remove = container.removeEventListener.bind(container);
+    const descriptors = Object.getOwnPropertyDescriptors(container);
+    const controller = new AbortController();
+    let interrupted: EventListener | undefined;
+    let attached = false, closed = 0;
+    try {
+      Object.defineProperty(container, "addEventListener", {
+        configurable: true,
+        value(
+          type: string,
+          fn: EventListener,
+          options?: AddEventListenerOptions,
+        ) {
+          if (type === "TabMove" && !interrupted) {
+            interrupted = fn;
+            controller.abort();
+          }
+          add(type, fn, options);
+          if (type === "TabMove" && interrupted === fn) attached = true;
+        },
+      });
+      Object.defineProperty(container, "removeEventListener", {
+        configurable: true,
+        value(type: string, fn: EventListener, options?: EventListenerOptions) {
+          remove(type, fn, options);
+          if (type === "TabMove" && interrupted === fn) attached = false;
+        },
+      });
+      const result = await open(win, 1, () => closed++, controller.signal).then(
+        (session) => {
+          session.close();
+          return "admitted";
+        },
+        (error) => error.message,
+      );
+      assertEquals(
+        result,
+        "RETIRED",
+        "abort terminates an incomplete admission",
+      );
+      assert(interrupted && closed === 1, "one retirement inside registration");
+      assert(
+        !attached,
+        "retired TabMove listener was removed after its registration returned",
+      );
+    } finally {
+      if (interrupted) remove("TabMove", interrupted);
+      for (const name of ["addEventListener", "removeEventListener"] as const) {
+        const previous = descriptors[name];
+        if (previous) Object.defineProperty(container, name, previous);
+        else Reflect.deleteProperty(container, name);
+      }
+    }
+    const next = await open(win, 2);
+    try {
+      assert(
+        next.current && next.observe().tabs.length > 0,
+        "a fresh admission sees the live tabs",
+      );
+    } finally {
+      next.close();
+    }
+  } finally {
+    win.close();
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("TabSessionDocument.test.mts", [{
+    name:
+      "Core retires a listener even if it was registered after synchronous cancellation",
+    fn: testRetirementInsideRegistration,
+  }, {
     name: "only the departing browser document loses tab access at pagehide",
     fn: testDocumentReplacement,
   }]);

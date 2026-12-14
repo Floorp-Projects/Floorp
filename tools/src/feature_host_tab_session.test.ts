@@ -2016,6 +2016,10 @@ async function workspaceFixture(
       const add = target.addEventListener.bind(target);
       const remove = target.removeEventListener.bind(target);
       target.addEventListener = (name, fn, options) => {
+        if (fault === "cancel during " + name) {
+          fault = undefined;
+          t.controller.abort();
+        }
         add(name, fn, options);
         if (!entries.has(name)) entries.set(name, new Set());
         entries.get(name)!.add(fn);
@@ -2060,6 +2064,10 @@ async function workspaceFixture(
         },
         addObserver(name: string, changed: () => void) {
           fail("before " + name);
+          if (fault === "cancel during " + name) {
+            fault = undefined;
+            t.controller.abort();
+          }
           assert(!observers.has(name));
           observers.set(name, changed);
           fail(name);
@@ -2262,6 +2270,27 @@ for (
       const retry = await t.admit();
       assert(retry.current);
       retry.close();
+      t.assertDetached();
+    },
+  );
+}
+
+for (
+  const name of [
+    "nora.startup.mode",
+    "nora.dev.workspace_tab_session",
+    "floorp.workspaces.enabled",
+    "TabMove",
+    "TabHide",
+  ]
+) {
+  Deno.test(
+    "Workspaces cancellation inside registration retires even a late " + name,
+    async () => {
+      const t = await workspaceFixture("cancel during " + name);
+      t.complete();
+      await assertRejects(t.admit, Error, "RETIRED");
+      assert(t.controller.signal.aborted && t.tabs.every((tab) => !tab.hidden));
       t.assertDetached();
     },
   );

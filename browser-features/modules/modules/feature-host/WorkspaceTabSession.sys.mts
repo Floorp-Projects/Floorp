@@ -44,19 +44,25 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
   const admission = { generation, active: true };
   admissions.set(doc, admission);
   const detach: Array<() => void> = [];
+  let registering = true;
+  function release() {
+    for (const remove of detach.splice(0)) {
+      try {
+        remove();
+      } catch {
+        // A failed registration may have no corresponding observer.
+      }
+    }
+    admission.active = false;
+  }
   function stop() {
     if (controller.signal.aborted) return;
     try {
       controller.abort();
     } finally {
-      for (const remove of detach.splice(0)) {
-        try {
-          remove();
-        } catch {
-          // A failed registration may have no corresponding observer.
-        }
-      }
-      admission.active = false;
+      // Abort authority immediately, but keep the document reserved until
+      // the last synchronous registration can actually be removed.
+      if (!registering) release();
     }
   }
   function changed() {
@@ -70,14 +76,19 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
     if (!hasAccess()) throw new Error("RETIRED");
   }
   try {
-    detach.push(() => signal.removeEventListener("abort", stop));
-    signal.addEventListener("abort", stop, { once: true });
-    // An abort before addEventListener completes will not be replayed.
-    if (signal.aborted) throw new Error("RETIRED");
-    for (const pref of [MODE, TRIAL, ENABLED]) {
-      if (controller.signal.aborted) throw new Error("RETIRED");
-      detach.push(() => Services.prefs.removeObserver(pref, changed));
-      Services.prefs.addObserver(pref, changed);
+    try {
+      detach.push(() => signal.removeEventListener("abort", stop));
+      signal.addEventListener("abort", stop, { once: true });
+      // An abort before addEventListener completes will not be replayed.
+      if (signal.aborted) throw new Error("RETIRED");
+      for (const pref of [MODE, TRIAL, ENABLED]) {
+        if (controller.signal.aborted) throw new Error("RETIRED");
+        detach.push(() => Services.prefs.removeObserver(pref, changed));
+        Services.prefs.addObserver(pref, changed);
+      }
+    } finally {
+      registering = false;
+      if (controller.signal.aborted) release();
     }
     requireAccess();
     // A Workspaces admission cannot load or start the optional Core trial.
