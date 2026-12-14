@@ -77,13 +77,8 @@ async function loadForDocument(current: () => boolean) {
 
   setPrefFeatures(MODULES_KEYS);
 
-  // Get enabled features from preferences
-  const enabled_features = JSON.parse(
-    Services.prefs.getStringPref("noraneko.features.enabled", "{}"),
-  ) as typeof MODULES_KEYS;
-
   // Load enabled modules
-  const modules = await loadEnabledModules(enabled_features, current);
+  const modules = await loadEnabledModules(current);
 
   if (current()) await initializeModules(modules, current);
 }
@@ -103,6 +98,37 @@ function setPrefFeatures(all_features_keys: typeof MODULES_KEYS) {
   );
 }
 
+function readEnabledFeatures() {
+  const enabled = new Map<string, Set<string>>();
+  let value: unknown;
+  try {
+    value = JSON.parse(
+      Services.prefs.getStringPref("noraneko.features.enabled", "{}"),
+    );
+  } catch {
+    reportFailure("Failed to read enabled features");
+    return enabled;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    reportFailure("Invalid enabled features");
+    return enabled;
+  }
+
+  // A broken category must not enable a subset or suppress a valid sibling.
+  // Keep the user's selection intact, even when this window cannot use it.
+  for (const [category, names] of Object.entries(value)) {
+    if (!Object.hasOwn(MODULES_KEYS, category)) continue;
+    if (
+      !Array.isArray(names) || !names.every((name) => typeof name === "string")
+    ) {
+      reportFailure(`Invalid enabled features for ${category}`);
+      continue;
+    }
+    enabled.set(category, new Set(names));
+  }
+  return enabled;
+}
+
 function normalizeModuleName(moduleName: string): string {
   return moduleName.replace(/^\.\//, "").replace(/\/index\.ts$/, "");
 }
@@ -112,23 +138,16 @@ function isPanelSidebarModule(moduleName: string): boolean {
 }
 
 async function loadEnabledModules(
-  enabled_features: typeof MODULES_KEYS,
   current: () => boolean,
 ): Promise<LoaderModule[]> {
+  const enabled = readEnabledFeatures();
   const isWebPanelChild = isWebPanelChildWindow();
 
   const promises = Object.entries(MODULES).flatMap(
     ([categoryKey, categoryValue]) =>
       Object.keys(categoryValue)
         .filter((moduleName) => {
-          if (
-            !(categoryKey in enabled_features) ||
-            !enabled_features[
-              categoryKey as keyof typeof enabled_features
-            ].includes(moduleName)
-          ) {
-            return false;
-          }
+          if (!enabled.get(categoryKey)?.has(moduleName)) return false;
 
           if (isWebPanelChild) {
             return categoryKey === "common" && isPanelSidebarModule(moduleName);

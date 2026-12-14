@@ -17,11 +17,13 @@ const code = (await Deno.readTextFile(entry))
 const { start } = await import(
   "data:application/typescript," + encodeURIComponent(`
 export function start({
-  globalThis, Services, ChromeUtils, SessionStore, console, MODULES,
+  globalThis, Services, ChromeUtils, SessionStore, console, MODULES, JSON,
   _registerModuleLoadState, _rejectOtherLoadStates, isWebPanelChildWindow
 }) {
   const document = globalThis.document;
-  const MODULES_KEYS = {common: Object.keys(MODULES.common)};
+  const MODULES_KEYS = {
+    common: Object.keys(MODULES.common), static: Object.keys(MODULES.static)
+  };
   const initI18NForBrowserChrome = () => {};
   ${code}
   return initScripts();
@@ -31,6 +33,8 @@ export function start({
 
 const first = "./first/index.ts";
 const peer = "./panel-sidebar/index.ts";
+const other = "./static/index.ts";
+const enabled = "noraneko.features.enabled";
 const all = "__init_all__";
 const marker = "https://example.invalid/private-page";
 const failure = new Error(marker);
@@ -46,6 +50,12 @@ async function fixture(panel = false) {
   const events: string[] = [];
   const errors: unknown[][] = [];
   const registrations: [string, boolean][] = [];
+  const defaults: Record<string, string> = {};
+  const selection = {
+    read: () => defaults[enabled],
+    parse: (text: string): unknown => JSON.parse(text),
+  };
+  const staticCatalog: Record<string, () => unknown> = {};
   const catalog: Record<string, () => unknown> = {
     [peer]: () => ({
       initBeforeSessionStoreInit() {
@@ -77,15 +87,24 @@ async function fixture(panel = false) {
   async function run(load: () => unknown, expected?: Error) {
     const common = { [first]: load, ...catalog };
     const pending = [first, peer, all, "./absent/index.ts"].map(state);
+    const changes: string[] = [];
     const prefs = {
-      getStringPref: () => JSON.stringify({ common: Object.keys(common) }),
-      getDefaultBranch: () => prefs,
+      getStringPref: (key: string, fallback: string) =>
+        key === enabled ? selection.read() ?? fallback : fallback,
+      getDefaultBranch: () => ({
+        setStringPref(key: string, value: string) {
+          defaults[key] = value;
+        },
+      }),
       lockPref() {},
-      setStringPref() {},
+      setStringPref(key: string) {
+        changes.push(key);
+      },
     };
     const outcome = await start({
       globalThis: win,
-      MODULES: { common },
+      MODULES: { common, static: staticCatalog },
+      JSON: { stringify: JSON.stringify, parse: selection.parse },
       Services: { prefs },
       ChromeUtils: {
         importESModule: () => ({
@@ -107,14 +126,112 @@ async function fixture(panel = false) {
       _rejectOtherLoadStates: hooks._rejectOtherLoadStates,
     }).then(() => undefined, (e: unknown) => e);
     assertStrictEquals(outcome, expected);
+    assert(!changes.includes(enabled), "must not rewrite the user's selection");
     // The loader has settled. A remaining waiter is a failure, not an excuse
     // to leave the host test itself pending indefinitely.
     return Promise.all(pending.map((p) => Promise.race([p, "pending"])));
   }
-  return { win, run, events, errors, registrations, logger, session };
+  return {
+    win,
+    run,
+    events,
+    errors,
+    registrations,
+    logger,
+    session,
+    selection,
+    staticCatalog,
+  };
 }
 
 const peerEvents = ["peer prepare", "restore", "peer init", "peer construct"];
+
+for (
+  const [label, raw] of [
+    ["invalid JSON", `{"common":["${first}"],"bad":"${marker}`],
+    ["null", "null"],
+    ["array", JSON.stringify([{ common: [first] }])],
+    ["string", JSON.stringify(first)],
+    ["unreadable", undefined],
+  ] as const
+) {
+  Deno.test("legacy selection skips every module on " + label, async () => {
+    const { run, selection, events, errors, registrations } = await fixture();
+    selection.read = () => {
+      if (raw === undefined) throw failure;
+      return raw;
+    };
+    const states = await run(() => events.push("unexpected import"));
+    assertEquals(events, ["restore"]);
+    assertEquals(registrations, [[all, true]]);
+    assertEquals(states, ["rejected", "rejected", "loaded", "rejected"]);
+    assert(
+      errors.flat().every((item) =>
+        typeof item === "string" && !item.includes(marker)
+      ),
+    );
+  });
+}
+
+for (
+  const [label, common] of [
+    ["absent", undefined],
+    ["null", null],
+    ["substring", `${marker}${first}`],
+    ["mixed list", [first, 1]],
+    ["object", { includes: [first] }],
+  ] as const
+) {
+  Deno.test(
+    "legacy selection preserves static with common " + label,
+    async () => {
+      const { run, selection, events, errors, registrations, staticCatalog } =
+        await fixture();
+      staticCatalog[other] = () => ({
+        init() {
+          events.push("static");
+        },
+      });
+      selection.read = () => JSON.stringify({ common, static: [other] });
+      const states = await run(() => events.push("unexpected import"));
+      assertEquals(events, ["restore", "static"]);
+      assertEquals(registrations, [[other, true], [all, true]]);
+      assertEquals(states, ["rejected", "rejected", "loaded", "rejected"]);
+      assert(
+        errors.flat().every((item) =>
+          typeof item === "string" && !item.includes(marker)
+        ),
+      );
+    },
+  );
+}
+
+Deno.test("legacy selection ignores inherited categories and prototype keys", async () => {
+  const { run, selection, events, registrations } = await fixture();
+  selection.read = () => `{"__proto__":{"common":["${peer}"]}}`;
+  // Simulate inherited data locally, without changing Object.prototype.
+  selection.parse = (text) =>
+    Object.setPrototypeOf(JSON.parse(text), { common: [first] });
+  const states = await run(() => events.push("unexpected import"));
+  assertEquals(events, ["restore"]);
+  assertEquals(registrations, [[all, true]]);
+  assertEquals(states, ["rejected", "rejected", "loaded", "rejected"]);
+});
+
+Deno.test("legacy selection loads exact catalog matches once despite invalid static", async () => {
+  const { run, selection, events, registrations, staticCatalog } =
+    await fixture();
+  staticCatalog[other] = () => events.push("unexpected static");
+  selection.read = () =>
+    JSON.stringify({
+      common: [`${first}/suffix`, peer, peer, "constructor", "__proto__"],
+      static: [other, { bad: marker }],
+    });
+  const states = await run(() => events.push("unexpected import"));
+  assertEquals(events, peerEvents);
+  assertEquals(registrations, [[peer, true], [all, true]]);
+  assertEquals(states, ["rejected", "loaded", "loaded", "rejected"]);
+});
 
 for (const stage of ["import", "prepare", "init", "constructor"]) {
   Deno.test(
