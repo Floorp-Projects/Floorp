@@ -610,6 +610,101 @@ async function testRestoredReplacementSourceKeepsItsNewIdentity(): Promise<
   }
 }
 
+async function testRestoredReplacementTarget(reassigned: boolean) {
+  const uuid = () => Services.uuid.generateUUID().toString().slice(1, -1);
+  const transaction = { token: uuid(), workspaceId: uuid(), tabId: uuid() };
+  const restoredId = uuid();
+  const destination = uuid();
+  const targetKey = "floorp-workspace-sync-reopen-target";
+  const idKey = "floorp-workspace-sync-id";
+  const ownerKey = "floorp-workspace-sync-owner";
+  const { SessionStore: sessionStore } = ChromeUtils.importESModule(
+    "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
+  ) as { SessionStore: SyncSessionStore };
+  const selected = gBrowser.selectedTab;
+  const target = gBrowser.addTab("about:blank", {
+    inBackground: true,
+    userContextId: 0,
+    triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
+  });
+  try {
+    sessionStore.setCustomTabValue(
+      target,
+      targetKey,
+      JSON.stringify(transaction),
+    );
+    if (reassigned) {
+      target.setAttribute(WORKSPACE_TAB_ATTRIBUTION_ID, destination);
+      sessionStore.setCustomTabValue(target, idKey, restoredId);
+      sessionStore.setCustomTabValue(target, ownerKey, destination);
+    }
+    const order = [...gBrowser.tabs];
+    const finished: string[] = [];
+    const controller = Object.assign(
+      Object.create(WorkspacesSyncController.prototype),
+      {
+        sessionStore,
+        programmaticClosures: new WeakSet(),
+        api: {
+          isRetired: () => false,
+          finishContainerReopen: (token: string, success: boolean) => {
+            finished.push(`${token}/${success}`);
+            return Promise.resolve();
+          },
+        },
+      },
+    ) as { recoverContainerReopens(current: () => boolean): Promise<void> };
+    await controller.recoverContainerReopens(() => !window.closed);
+    if (reassigned) {
+      assert(
+        order.length === gBrowser.tabs.length &&
+          order.every((tab, index) => gBrowser.tabs[index] === tab) &&
+          !target.hasAttribute("closing"),
+        "a stale reopen marker cannot close a reassigned target or reorder tabs",
+      );
+      assertEquals(
+        target.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID),
+        destination,
+        "physical membership retained",
+      );
+      assertEquals(
+        sessionStore.getCustomTabValue(target, idKey),
+        restoredId,
+        "newer stable identity retained",
+      );
+      assertEquals(
+        sessionStore.getCustomTabValue(target, ownerKey),
+        destination,
+        "newer owner retained",
+      );
+      assertEquals(
+        sessionStore.getCustomTabValue(target, targetKey),
+        "",
+        "only the stale target marker was consumed",
+      );
+    } else {
+      assert(!gBrowser.tabs.includes(target), "unclaimed replacement removed");
+    }
+    assert(
+      gBrowser.selectedTab === selected,
+      "the original selection survives",
+    );
+    await controller.recoverContainerReopens(() => !window.closed);
+    assertEquals(
+      finished.join(),
+      `${transaction.token}/false`,
+      "the interrupted replacement is rolled back exactly once",
+    );
+  } finally {
+    if (gBrowser.tabs.includes(target)) {
+      for (const key of [targetKey, idKey, ownerKey]) {
+        sessionStore.setCustomTabValue(target, key, "");
+      }
+      gBrowser.removeTab(target, { animate: false });
+    }
+  }
+}
+
 async function testExplicitPendingTabMoveClosesOriginalIdentity(): Promise<
   void
 > {
@@ -724,6 +819,14 @@ export async function runAllTests(): Promise<void> {
       name:
         "restored replacement sources preserve new IDs and recover interrupted transfers",
       fn: testRestoredReplacementSourceKeepsItsNewIdentity,
+    },
+    {
+      name: "a restored replacement keeps its newer tab ID and workspace",
+      fn: () => testRestoredReplacementTarget(true),
+    },
+    {
+      name: "an interrupted and unclaimed replacement is still removed",
+      fn: () => testRestoredReplacementTarget(false),
     },
     {
       name:

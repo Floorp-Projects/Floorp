@@ -785,16 +785,20 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
               transaction.workspaceId
         )
       );
-      const committed = !source &&
-        this.sessionStore.getCustomTabValue(target, TAB_ID_KEY) ===
-          transaction.tabId;
       if (source) {
         restoreIdentity(source, transaction);
         if (!current()) return;
         this.sessionStore.setCustomTabValue(source, TAB_REOPEN_SOURCE_KEY, "");
       }
       if (!current() || !gBrowser.tabs.includes(target)) return;
-      if (committed) {
+      // Undo Close can restore an old marker alongside a newer identity.
+      // That tab no longer belongs to this transfer. Keep it and report the
+      // interrupted operation, even if its original source has disappeared.
+      const targetId = this.sessionStore.getCustomTabValue(target, TAB_ID_KEY);
+      const committed = !source && targetId === transaction.tabId;
+      const reassigned = isWorkspaceSyncId(targetId) &&
+        targetId !== transaction.tabId;
+      if (committed || reassigned) {
         this.sessionStore.setCustomTabValue(target, TAB_REOPEN_TARGET_KEY, "");
       } else this.removeProgrammaticTab(target, false, true);
       if (!current()) return;
