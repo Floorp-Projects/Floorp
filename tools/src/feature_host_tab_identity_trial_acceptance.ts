@@ -212,6 +212,29 @@ const exercise = `
     const { admitWorkspaceTabs } = ChromeUtils.importESModule(
       "resource://noraneko/modules/feature-host/WorkspaceTabSession.sys.mjs");
     const controller = new a.AbortController();
+    // An empty native queue and a reusable observation are independent.
+    // Measure the former on the actual event target. Reading the latter
+    // after a silent identity change must instead force a fresh snapshot.
+    const noTabNotification = (action, label) => {
+      const events = ["TabOpen","TabClose","TabMove","TabSelect","TabHide","TabShow",
+        "TabPinned","TabUnpinned","SSTabRestoring","SSTabRestored"];
+      const container = a.gBrowser.tabContainer;
+      let count = 0;
+      const notify = () => count++;
+      try {
+        for (const type of events) container.addEventListener(type,notify,true);
+        const result = action();
+        check(a.gBrowser.tabContainer===container && count===0,label+" fires no native tab events");
+        return result;
+      } finally {
+        for (const type of events) container.removeEventListener(type,notify,true);
+      }
+    };
+    const expectResync = (session,view,label) => {
+      let reason;
+      try { session.changes(view.cursor); } catch(error) { reason=error.message; }
+      check(reason==="RESYNC_REQUIRED" && session.current,label+" requires reobservation without stopping");
+    };
     const memberKey = "floorpWorkspaceId";
     const previousMember = source.getAttribute(memberKey);
     const workspaces = await admitWorkspaceTabs(a,controller.signal);
@@ -244,17 +267,21 @@ const exercise = `
         tabs(a).every(tab=>!JSON.stringify(view).includes(raw(tab).slice(3))),
         "Workspaces receives no stored identity or internal comparison token");
       const replacement = "v1:"+Services.uuid.generateUUID().toString().slice(1,-1);
-      ss.setCustomTabValue(source,key,replacement);
-      check(valid(source) && raw(source)!==sourceID && tabs(a)[index]===source &&
-        workspaces.changes(view.cursor).length===0,
-        "only SessionStore changed on the observed DOM node");
-      check(!workspaces.canMoveMember(view.cursor,index,member.ref),
-        "the old observation cannot move a tab with a different persisted ID");
-      let rejected = false;
-      try { workspaces.apply(view.cursor,[member.ref]); }
-      catch (error) { rejected = error.message==="STALE"; }
-      check(rejected && !source.hidden && raw(source)===replacement && workspaces.current,
-        "a stale hide has no effect and never repairs the test record");
+      check(workspaces.changes(view.cursor).length===0,"identity replacement starts with no pending events");
+      noTabNotification(()=>{
+        ss.setCustomTabValue(source,key,replacement);
+        check(valid(source) && raw(source)===replacement && raw(source)!==sourceID &&
+          tabs(a)[index]===source && source.getAttribute(memberKey)===nonce,
+          "only SessionStore changed on the observed DOM node");
+        check(!workspaces.canMoveMember(view.cursor,index,member.ref),
+          "the old observation cannot move a tab with a different persisted ID");
+        let rejected = false;
+        try { workspaces.apply(view.cursor,[member.ref]); }
+        catch (error) { rejected = error.message==="STALE"; }
+        check(rejected && !source.hidden && raw(source)===replacement && workspaces.current,
+          "a stale hide has no effect and never repairs the test record");
+        expectResync(workspaces,view,"silent identity replacement");
+      },"silent identity replacement and write refusals");
       const missing = workspaces.observe();
       const unavailable = missing.tabs[index];
       check(!unavailable.mutable && !unavailable.hiddenByOwner &&
@@ -311,11 +338,15 @@ const exercise = `
       const hidden=placement.observe();
       check(source.hidden && hidden.tabs[index].hiddenByOwner,
         "Core holds the hide before changing membership");
-      const denied=replaceDuringOwnerRead(1,()=>placement.moveMember(
-        hidden.cursor,index,hidden.tabs[index].ref,destination));
-      check(denied===false && source.getAttribute(memberKey)===nonce &&
-        source.hidden && !placement.changes(hidden.cursor).length,
-        "ownership alone cannot commit a move after identity replacement");
+      check(!placement.changes(hidden.cursor).length,"interrupted move starts with no pending events");
+      noTabNotification(()=>{
+        const denied=replaceDuringOwnerRead(1,()=>placement.moveMember(
+          hidden.cursor,index,hidden.tabs[index].ref,destination));
+        check(denied===false && source.getAttribute(memberKey)===nonce &&
+          source.hidden && raw(source)===sourceID,
+          "ownership alone cannot commit a move after identity replacement");
+        expectResync(placement,hidden,"interrupted move after restoring original bytes");
+      },"interrupted move");
       const clean=placement.observe();
       const ref=clean.tabs[index].ref;
       const receipt=placement.moveMember(clean.cursor,index,ref,destination);
