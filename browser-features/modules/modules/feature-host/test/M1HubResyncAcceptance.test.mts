@@ -196,6 +196,54 @@ async function testResyncBurst(
   }
 }
 
+function testInterruptedDiscovery(
+  browser: HubDomProbeTestGBrowser,
+  windowId: string,
+): void {
+  const registry = HubPageDiscoveryService.sharedRegistryForTests();
+  const target = browser as unknown as {
+    addTabsProgressListener(listener: object): void;
+    removeTabsProgressListener(listener: object): void;
+  };
+  const add = "addTabsProgressListener";
+  const remove = "removeTabsProgressListener";
+  const originalAdd = target[add], originalRemove = target[remove];
+  const descriptors = Object.getOwnPropertyDescriptors(target);
+  const failure = new Error("interrupted HUB document discovery");
+  const clients = registry.diagnosticsForTests.clients;
+  let accepted: object | undefined;
+  let released = 0;
+  let rejected = false;
+  // Only intercept this synchronous discovery, after the real browser
+  // has accepted the listener but before a document can be returned.
+  try {
+    target[add] = (listener) => {
+      originalAdd.call(target, listener);
+      accepted = listener;
+      throw failure;
+    };
+    target[remove] = (listener) => {
+      originalRemove.call(target, listener);
+      if (listener === accepted) released++;
+    };
+    try {
+      registry.captureW0([windowId]);
+    } catch (error) {
+      rejected = error === failure;
+    }
+    assert(rejected && !!accepted, "discovery reports the registration fault");
+    assertEquals(released, 1, "the accepted HUB listener is released once");
+    assertEquals(registry.diagnosticsForTests.clients, clients);
+  } finally {
+    for (const key of [add, remove]) {
+      const descriptor = descriptors[key];
+      if (descriptor) Object.defineProperty(target, key, descriptor);
+      else Reflect.deleteProperty(target, key);
+    }
+    if (accepted && !released) originalRemove.call(target, accepted);
+  }
+}
+
 async function testNeverConnectedAndDisconnectedDocumentsResync(): Promise<
   void
 > {
@@ -291,6 +339,7 @@ async function testNeverConnectedAndDisconnectedDocumentsResync(): Promise<
     const blockedRequestId = page.protocol.latest.requestId;
     assertEquals(page.protocol.ackCount, 0);
     assertEquals(page.protocol.latest.connectionNonce, null);
+    testInterruptedDiscovery(primary.gBrowser, windowId);
     const neverConnectedW0 = registry.captureW0([windowId]);
     assertEquals(neverConnectedW0.length, 1);
     assert(neverConnectedW0[0].isLive());

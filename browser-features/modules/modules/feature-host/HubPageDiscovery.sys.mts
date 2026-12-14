@@ -180,6 +180,8 @@ class HubPageDocument implements HubLiveDocument {
   readonly #available = new Set<() => void>();
   readonly #closedListeners = new Set<() => void>();
   #closed = false;
+  #registering = true;
+  readonly #detach: (() => void)[] = [];
   #connection: HubPageConnection | null = null;
   readonly #tabCloseListener: EventListener;
   readonly #windowUnloadListener: EventListener;
@@ -206,22 +208,51 @@ class HubPageDocument implements HubLiveDocument {
       if (tab?.linkedBrowser === this.browser) this.close();
     };
     this.#windowUnloadListener = () => this.close();
-    chromeWindow.gBrowser?.addTabsProgressListener(this.#progressListener);
-    chromeWindow.gBrowser?.tabContainer?.addEventListener(
-      "TabClose",
-      this.#tabCloseListener,
-    );
-    chromeWindow.addEventListener("unload", this.#windowUnloadListener, {
-      once: true,
-    });
+  }
+
+  observe(): void {
+    // Capture each target before the native call. Registration may both
+    // accept the listener and throw, or synchronously close this document.
+    try {
+      const tabs = this.chromeWindow.gBrowser;
+      if (!tabs) throw new Error("HUB tab browser unavailable");
+      this.#detach.push(() =>
+        tabs.removeTabsProgressListener(this.#progressListener)
+      );
+      tabs.addTabsProgressListener(this.#progressListener);
+      if (this.#closed) return;
+      const container = tabs.tabContainer;
+      if (container) {
+        this.#detach.push(() =>
+          container.removeEventListener("TabClose", this.#tabCloseListener)
+        );
+        container.addEventListener("TabClose", this.#tabCloseListener);
+        if (this.#closed) return;
+      }
+      this.#detach.push(() =>
+        this.chromeWindow.removeEventListener(
+          "unload",
+          this.#windowUnloadListener,
+        )
+      );
+      this.chromeWindow.addEventListener("unload", this.#windowUnloadListener, {
+        once: true,
+      });
+    } catch (error) {
+      this.#closed = true;
+      throw error;
+    } finally {
+      this.#registering = false;
+      if (this.#closed) this.#release();
+    }
   }
 
   get isClosed(): boolean {
-    return this.#closed;
+    return this.#closed || this.#registering;
   }
 
   isLive(): boolean {
-    return !this.#closed && !this.browser.ownerDocument.defaultView?.closed &&
+    return !this.isClosed && !this.browser.ownerDocument.defaultView?.closed &&
       isEligibleFeatureWindow(this.chromeWindow) &&
       isCurrentTopLevel(this.manager);
   }
@@ -288,24 +319,19 @@ class HubPageDocument implements HubLiveDocument {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
-    runTeardownAction(() =>
-      this.chromeWindow.gBrowser?.removeTabsProgressListener(
-        this.#progressListener,
-      )
-    );
-    runTeardownAction(() =>
-      this.chromeWindow.gBrowser?.tabContainer?.removeEventListener(
-        "TabClose",
-        this.#tabCloseListener,
-      )
-    );
-    runTeardownAction(() =>
-      this.chromeWindow.removeEventListener(
-        "unload",
-        this.#windowUnloadListener,
-      )
-    );
-    runTeardownAction(() => hubPageDiscovery.closeDocument(this));
+    if (!this.#registering) this.#release();
+  }
+
+  #release(): void {
+    let clean = true;
+    for (const detach of this.#detach.splice(0)) {
+      try {
+        detach();
+      } catch {
+        clean = false;
+      }
+    }
+    runTeardownAction(() => hubPageDiscovery.closeDocument(this, clean));
     this.#connection = null;
     for (const callback of [...this.#closedListeners]) {
       runTeardownAction(callback);
@@ -342,9 +368,18 @@ class HubPageDiscovery implements HubClientDiscoveryAdapter {
           !isAuthorizedHubURI(manager.documentURI)
         ) continue;
         let document = this.#documents.get(manager);
-        if (!document || document.isClosed) {
+        // A registration in progress or a failed release still owns the
+        // slot. Do not install a second observer or omit a live W0 page.
+        if (document?.isClosed) throw new Error("HUB observer unavailable");
+        if (!document) {
           document = new HubPageDocument(browser, manager, chromeWindow);
           this.#documents.set(manager, document);
+          document.observe();
+          if (!document.isLive()) {
+            document.close();
+            if (!isCurrentTopLevel(manager)) continue;
+            throw new Error("HUB document closed during registration");
+          }
         }
         documents.push(document);
       }
@@ -393,8 +428,10 @@ class HubPageDiscovery implements HubClientDiscoveryAdapter {
     if (notifyAvailable) connection.document.notifyAvailable();
   }
 
-  closeDocument(document: HubPageDocument): void {
-    this.#documents.delete(document.manager);
+  closeDocument(document: HubPageDocument, clean: boolean): void {
+    if (clean && this.#documents.get(document.manager) === document) {
+      this.#documents.delete(document.manager);
+    }
     for (const [actor, connection] of this.#connections) {
       if (connection.document !== document) continue;
       this.#connections.delete(actor);
