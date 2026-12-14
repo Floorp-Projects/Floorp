@@ -361,16 +361,20 @@ export async function openTabSession(
     });
   }
 
-  function unclaimed(tab: Tab) {
+  function ordinary(tab: Tab) {
     return tab.isConnected && tab.ownerDocument === doc && !tab.closing &&
-      !tab.pinned && !tab.group &&
+      !tab.pinned && !tab.group && !tab.splitview &&
       !tab.hasAttribute("floorp-disablehistory") &&
-      tab !== win.FirefoxViewHandler?.tab &&
-      !win.SessionStore.getCustomTabValue(tab, "hiddenBy");
+      tab !== win.FirefoxViewHandler?.tab;
   }
 
   function mutable(tab: Tab) {
-    return !tab.splitview && unclaimed(tab);
+    if (!ordinary(tab)) return false;
+    // A lazy restore can change exclusions during the ownership read.
+    // A native refusal after that change is not a failed Core cleanup.
+    const store = win.SessionStore;
+    return store.getCustomTabValue(tab, "hiddenBy") === "" &&
+      win.SessionStore === store && ordinary(tab);
   }
 
   function releaseHide(tab: Tab) {
@@ -405,7 +409,8 @@ export async function openTabSession(
       try {
         if (
           eligible() && win.gBrowser === browser && tab.hidden &&
-          mutable(tab) &&
+          mutable(tab) && eligible() && win.gBrowser === browser &&
+          tab.hidden &&
           tab.getAttribute("floorpWorkspaceId") === membership
         ) {
           if (!releaseHide(tab)) cleanupFailed = true;

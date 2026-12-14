@@ -472,6 +472,85 @@ Deno.test("a confirmed restored hide is released while changed ownership remains
   assert(w.tabs[1].hidden);
 });
 
+for (
+  const change of [
+    "document",
+    "private",
+    "browser",
+    "store",
+    "other window",
+    "pin",
+    "split",
+    "group",
+    "closing",
+    "history",
+    "disconnected",
+    "excluding view",
+  ]
+) {
+  Deno.test(`cleanup cannot reveal a tab after a synchronous ${change} change in the ownership read`, async () => {
+    const t = fixture();
+    t.complete();
+    const session = await t.open();
+    const target = t.tabs[1];
+    const view = session.observe();
+    session.apply(view.cursor, [view.tabs[1].ref]);
+    assert(target.hidden);
+    const read = t.win.SessionStore.getCustomTabValue;
+    let reads = 0, shows = 0;
+    t.events.addEventListener("TabShow", () => shows++);
+    t.win.SessionStore.getCustomTabValue = (tab) => {
+      assert(tab === target);
+      reads++;
+      t.win.SessionStore.getCustomTabValue = read;
+      switch (change) {
+        case "document":
+          t.win.document = {};
+          break;
+        case "private":
+          t.exclude();
+          break;
+        case "browser":
+          t.win.gBrowser = { ...t.win.gBrowser };
+          break;
+        case "store":
+          t.win.SessionStore = { ...t.win.SessionStore };
+          break;
+        case "other window":
+          tab.ownerDocument = {};
+          break;
+        case "pin":
+          Object.assign(tab, { pinned: true });
+          break;
+        case "split":
+          Object.assign(tab, { splitview: {} });
+          break;
+        case "group":
+          Object.assign(tab, { group: {} });
+          break;
+        case "closing":
+          Object.assign(tab, { closing: true });
+          break;
+        case "history":
+          tab.hasAttribute = () => true;
+          break;
+        case "disconnected":
+          tab.isConnected = false;
+          break;
+        case "excluding view":
+          Object.assign(t.win, { FirefoxViewHandler: { tab } });
+          break;
+      }
+      return read(tab);
+    };
+    session.close();
+    assertEquals(reads, 1);
+    assertEquals(shows, 0);
+    assert(!session.current && target.hidden);
+    assert(t.win.gBrowser.selectedTab === t.tabs[0]);
+  });
+}
+
 for (const reason of ["close", "restore pause"]) {
   Deno.test(`a new owner during TabShow survives ${reason} without blocking other tabs`, async () => {
     const t = fixture();

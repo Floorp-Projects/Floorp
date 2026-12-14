@@ -681,6 +681,55 @@ const until = async (predicate, label) => {
             "only the intervening choice owns visibility while the neighboring stream stays unchanged");
         } finally { selectedControl.abort(); }
         check(!target.hidden && JSON.stringify(snapshot())===before,"nested choice releases without losing work");
+        // Deliver a change in native exclusions while Core is reading the
+        // last ownership marker. Keep the real SessionStore read and tab.
+        {
+          const control = new a.AbortController();
+          const descriptor = Object.getOwnPropertyDescriptor(a,"SessionStore");
+          const attr = "floorp-disablehistory";
+          const events = [];
+          const nativeShow = a.gBrowser.showTab;
+          const shown = () => events.push("show");
+          check(!target.hasAttribute(attr) && !target.hidden,"ordinary tab before late exclusion");
+          try {
+            const admitted = await admitWorkspaceTabs(a,control.signal);
+            const view = admitted.observe();
+            admitted.apply(view.cursor,[view.tabs[tabs(a).indexOf(target)].ref]);
+            check(target.hidden && admitted.current,"late exclusion starts with a managed hide");
+            target.addEventListener("TabShow",shown);
+            const store = Object.create(ss, {
+              getCustomTabValue: {value(tab,key) {
+                const value = ss.getCustomTabValue(tab,key);
+                if (tab===target && key==="hiddenBy" && !target.hasAttribute(attr)) {
+                  events.push("changed");
+                  target.setAttribute(attr,"true");
+                }
+                return value;
+              }},
+            });
+            Object.defineProperty(a,"SessionStore",{value:store, configurable:true});
+            a.gBrowser.showTab = function(tab,...args) {
+              if (tab===target) events.push("attempt");
+              return nativeShow.call(this,tab,...args);
+            };
+            admitted.close();
+            check(!admitted.current && target.hidden && events.join(",")==="changed",
+              "cleanup cannot reveal a newly excluded tab after reading its owner");
+          } finally {
+            a.gBrowser.showTab = nativeShow;
+            if (descriptor) Object.defineProperty(a,"SessionStore",descriptor);
+            else delete a.SessionStore;
+            target.removeEventListener("TabShow",shown);
+            target.removeAttribute(attr);
+            control.abort();
+            if (target.hidden && !ss.getCustomTabValue(target,"hiddenBy")) {
+              a.gBrowser.showTab(target,{floorpSingleTab:true});
+            }
+          }
+          check(a.SessionStore===ss && !target.hidden && other.current &&
+            !other.changes(otherView.cursor).length && JSON.stringify(snapshot())===before &&
+            all().every(tab=>recorded(tab)===samePage),"late exclusion preserves histories and both windows");
+        }
         // A native show that returns without revealing the tab must not
         // discard the previous hide before Core cleans up the failed owner.
         const failedControl = new a.AbortController();
