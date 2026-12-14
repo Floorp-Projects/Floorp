@@ -2,7 +2,7 @@
 
 // UV-23. Linux test assembly, openssl and certutil. No Vite or remote origin.
 // deno run -A tools/src/feature_host_offline_acceptance.ts [--isolated] [--bundled-baseline] [--catalog-limit]
-// --catalog-limit uses isolated policies and additional inactive selections.
+// --catalog-limit uses isolated policies and inactive and active selections.
 // --bundled-baseline requires a disposable unpacked test assembly.
 // --isolated also probes UV-25 process turnover and parent responsiveness.
 // Neither mode runs the chrome wheel listener or measures physical input.
@@ -222,7 +222,8 @@ async function until(condition, label) {
       {prepared:"Prepared",capacity:"Package version limit reached",rejected:"Candidate rejected",unavailable:"Download unavailable"};
     check(text.includes(policy.featureId) && text.includes(resultText[result]) &&
       text.includes(String(preparations()[0].elapsedMs)) &&
-      ![profile,origin,nonce,baseline.hash,update.hash,"about:","https://"].some(s=>text.includes(s)) &&
+      ![profile,origin,nonce,baseline.hash,update.hash,"about:","https://",
+        ...(catalog||[]).flatMap(item=>[item.hash,item.sourceHash])].some(s=>text.includes(s) || report.includes(s)) &&
       get("report").textContent===report,"local details show only the signed test outcome and elapsed time");
     history.open=false;
     await until(()=>!local.textContent,"closed details cleared");
@@ -255,10 +256,10 @@ async function until(condition, label) {
       label+" test assembly digest matches the authored envelope");
     return bytes;
   }
-  async function cacheSnapshot(id) {
+  async function cacheSnapshot(id, admitted=catalog.slice(0,32)) {
     const cache=PathUtils.join(profile,"floorp-signed-package-cache-v1","tests",id,policy.featureId);
     const names=(await IOUtils.getChildren(cache)).sort();
-    const expected=catalog.slice(0,32).map(item=>PathUtils.join(cache,item.hash)).sort();
+    const expected=admitted.map(item=>PathUtils.join(cache,item.hash)).sort();
     check(names.length===32 && names.every((name,i)=>name===expected[i]),"cache contains exactly the 32 admitted packages");
     const digests=[];
     for (const name of names) {
@@ -327,6 +328,61 @@ async function until(condition, label) {
     check(!preparations().length && !host.metadata().length && !revision() && !evaluations() &&
       policies.length===1 && policies[0]===null,"no pressure, data or effects transferred to the baseline host");
   }
+  // Admission pressure must not displace the active owner or prevent
+  // an explicit stop. Unlike the inactive case, only v1 is committed here.
+  async function activePressure() {
+    const saved=await IOUtils.readUTF8(file);
+    const initial=JSON.stringify([host.diagnostics(),evaluations(),policies]);
+    for(let i=1;i<32;i++) {
+      const item=catalog[i];
+      const staged=await host.stage(await local("selection-"+i,bundle?item.hash:item.bytes));
+      check(staged.packageSha256===item.hash && staged.releaseSequence===item.release &&
+        host.metadata().length===i+1,"active catalog admits exact candidate "+(i+1));
+    }
+    const files=await cacheSnapshot(nonce);
+    check(await IOUtils.readUTF8(file)===saved &&
+      JSON.stringify([host.diagnostics(),evaluations(),policies])===initial,
+      "31 unselected candidates leave the active journal, policy and evaluations untouched");
+    const item=catalog[32];
+    const bytes=await local("selection-32",bundle?item.hash:item.bytes);
+    await reject(()=>host.stage(bytes),"catalog-full","active catalog is at capacity");
+    await preview("stage","capacity");
+    check(await cacheSnapshot(nonce)===files,"active package and all 31 staged packages remain intact");
+    await active(baseline.hash,"user-setting","baseline still active after overflow");
+    const stopped=await host.disable("limit-stop",revision());
+    check(stopped.status==="succeeded" && !host.diagnostics().desiredEnabled &&
+      host.diagnostics().selectedPackageSha256===baseline.hash && evaluations()===start+1,
+      "administrative stop is available at capacity");
+    await retired(live,"explicit stop at capacity");
+    live=null;
+    await unchanged("stopped at capacity");
+    const journal=await IOUtils.readJSON(file);
+    check(journal.packages.length===1 && journal.packages[0].packageSha256===baseline.hash &&
+      journal.highWater.packageSha256===baseline.hash && journal.highWater.releaseSequence===2,
+      "stop preserves the selected package without promoting staged candidates");
+    verifyCore("stopped at capacity");
+    check((await host.enable("limit-enable",revision())).status==="succeeded" &&
+      evaluations()===start+2,"user can re-enable exactly the selected baseline at capacity");
+    await active(baseline.hash,"user-setting","fresh baseline child after explicit re-enable");
+  }
+  async function restageAfterRestart() {
+    const saved=await IOUtils.readUTF8(file);
+    check(host.metadata().length===1 && host.metadata()[0].packageSha256===baseline.hash,
+      "only referenced packages consume catalog slots on restart");
+    await cacheSnapshot(nonce);
+    const item=catalog[32];
+    const staged=await host.stage(await local("selection-32",bundle?item.hash:item.bytes));
+    check(staged.packageSha256===item.hash && host.metadata().length===2 && evaluations()===start+1 &&
+      await IOUtils.readUTF8(file)===saved,"previously refused identity can now be staged without advancing high-water");
+    const cache=PathUtils.join(profile,"floorp-signed-package-cache-v1","tests",nonce,policy.featureId);
+    const names=await IOUtils.getChildren(cache);
+    const kept=catalog.slice(0,32).filter(entry=>names.includes(PathUtils.join(cache,entry.hash)));
+    check(names.length===32 && kept.length===31 && kept[0].hash===baseline.hash &&
+      names.includes(PathUtils.join(cache,item.hash)),"reclaim replaces a single unselected envelope");
+    await cacheSnapshot(nonce,[...kept,item]);
+    await active(baseline.hash,"user-setting","reclaim preserves the current publication");
+    await preview("stage","prepared");
+  }
   async function reject(action, expected, label) {
     const before = JSON.stringify([host.diagnostics(), host.metadata(), evaluations(), policies]);
     const bytes = await IOUtils.read(file);
@@ -390,8 +446,10 @@ async function until(condition, label) {
         evaluations() === start + 1, "local activation evaluates exactly once");
       await active(baseline.hash, "user-setting", "eligible offline baseline published");
       await reject(acquire, "network-failure", "offline check with eligible baseline");
+      if (catalog) await activePressure();
     } else if (boot === "online") {
       await active(baseline.hash, "user-setting", "baseline recovered before first online check");
+      if (catalog) await restageAfterRestart();
       const staged = await acquire();
       check(staged.packageSha256 === update.hash && staged.sourceSha256 === update.sourceHash &&
         evaluations() === start + 1, "online check staged exact update without evaluation");
@@ -431,7 +489,7 @@ async function until(condition, label) {
   check(host.cleanupDiagnosticsForTests().proven && policies.at(-1) === null, "host released");
   if (isolated) {
     if (live) await retired(live, "close");
-    const expected = seed ? ["user-setting"] : boot === "online" ? ["user-setting","axis-only"] :
+    const expected = seed ? (catalog ? ["user-setting","user-setting"] : ["user-setting"]) : boot === "online" ? ["user-setting","axis-only"] :
       boot === "stopped" ? ["axis-only","axis-only"] : [];
     check(!processes().length && !host.windowIdsForTests().length &&
       children.length === expected.length && evaluations() === expected.length &&
@@ -572,7 +630,7 @@ user_pref("browser.tabs.warnOnClose", false);
               },
               update: { hash: update.hash, sourceHash: update.sourceHash },
               rejected,
-              ...(index === 0 && data.catalog &&
+              ...(index <= 1 && data.catalog &&
                 {
                   catalog: data.catalog.map((
                     { bytes, hash, sourceHash },
@@ -598,7 +656,7 @@ user_pref("browser.tabs.warnOnClose", false);
             : "Marionette fixture",
           environment: Deno.build.target,
           ...value,
-          ...(index === 0 && data.catalog &&
+          ...(index <= 1 && data.catalog &&
             {
               catalogInputs: data.catalog.map(({ hash, sourceHash }, i) => ({
                 packageSha256: hash,
