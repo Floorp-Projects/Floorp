@@ -2,6 +2,9 @@
 
 import { assert, assertEquals, assertRejects } from "@std/assert";
 
+// Core's opening budget, including journal reads and fallback.
+const RECOVERY_BUDGET_MS = 30_000;
+
 const policies = [
   "findbar-placement",
   "back-button-visibility",
@@ -66,7 +69,11 @@ function browser(isPrivate = false) {
   });
 }
 
-async function setup(mode = "test", runtime = mode) {
+async function setup(
+  mode = "test",
+  runtime = mode,
+  opening?: { clock(): number; pending: Promise<unknown> },
+) {
   const previous = ["Services", "ChromeUtils"].map((key) =>
     [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const
   );
@@ -78,7 +85,7 @@ async function setup(mode = "test", runtime = mode) {
     runtime,
     saveError: false,
     saves: 0,
-    clock: () => performance.now(),
+    clock: opening?.clock ?? (() => performance.now()),
     revision: 37,
     generation: 2,
     version: "v2",
@@ -172,6 +179,10 @@ async function setup(mode = "test", runtime = mode) {
     ));
     // Even unrelated hosts offer the same mock lease. Core must restrict IDs.
     for (const id of [...policies, "hub-panel-menu", "other"]) {
+      if (id === findbar && opening) {
+        recovery.start(id, () => opening.pending);
+        continue;
+      }
       const { signal } = new AbortController();
       const offer = (win: typeof first, status: string) => {
         if (state.unavailable) throw new Error("unreadable host");
@@ -307,6 +318,95 @@ Deno.test("only an opted-in failed trial gets a separate startup control in a no
     assert(!first.get(skipFindbar));
     assertEquals(writes, []);
   }
+});
+
+Deno.test("a pending opening offers a future skip only after its budget, without claiming shutdown", async () => {
+  let now = 37;
+  const task = Promise.withResolvers<unknown>();
+  using env = await setup("test", "test", {
+    clock: () => now,
+    pending: task.promise,
+  });
+  const { first, second, pb, prefs, recovery, writes, stopped, state } = env;
+  const row = () =>
+    recovery.diagnostics().features.find(
+      (entry: { id: string }) => entry.id === findbar,
+    );
+  prefs.set(findbarPref, true);
+  prefs.set(backPref, true);
+  for (const time of [37 + RECOVERY_BUDGET_MS - 1, 36, NaN, Infinity]) {
+    now = time;
+    first.render();
+    assert(!first.get(skipFindbar));
+    assertEquals(row().reason, null);
+    assertEquals(recovery.skipStartupAction(findbar), undefined);
+  }
+  now = 37 + RECOVERY_BUDGET_MS;
+  assertEquals(row(), {
+    id: findbar,
+    status: "starting",
+    version: null,
+    phase: null,
+    reason: "startup_deadline",
+  });
+  first.render();
+  second.render();
+  assertEquals(pb.tools.children.length, 0);
+  assert(first.get(findbar)?.hasAttribute("disabled"));
+  assert(!first.get("skip-" + policies[1]));
+  const peer = second.enabled(skipFindbar);
+  assertEquals(writes, []);
+  first.enabled(skipFindbar).command();
+  assertEquals(writes, [[findbarPref, false]]);
+  assertEquals(state.saves, 1);
+  assertEquals(stopped, []);
+  assertEquals(recovery.blockedOnStartup, false);
+  assertEquals(row().status, "starting");
+  prefs.set(findbarPref, true);
+  peer.command();
+  assertEquals(prefs.get(findbarPref), true);
+  assertEquals(writes.length, 1);
+  task.reject(new Error("late startup failure"));
+  await Promise.resolve();
+  assertEquals(row().status, "failed");
+  assertEquals(row().reason, "startup_failed");
+});
+
+Deno.test("a delayed opening that settles invalidates an unsubmitted skip even if the host is still starting", async () => {
+  let now = 0;
+  const task = Promise.withResolvers<unknown>();
+  using env = await setup("dev", "dev", {
+    clock: () => now,
+    pending: task.promise,
+  });
+  const { first, prefs, recovery, writes, state } = env;
+  now = RECOVERY_BUDGET_MS + 1;
+  first.render();
+  assert(!first.get(skipFindbar));
+  prefs.set(findbarPref, true);
+  first.render();
+  const stale = first.enabled(skipFindbar);
+  state.status = "starting";
+  task.resolve({
+    get recoveryStatus() {
+      return state.status;
+    },
+    diagnostics: {},
+  });
+  await Promise.resolve();
+  assertEquals(recovery.skipStartupAction(findbar), undefined);
+  stale.command();
+  assertEquals(writes, []);
+  state.status = "active";
+  first.render();
+  first.enabled(findbar);
+  assert(!first.get(skipFindbar));
+  assertEquals(
+    recovery.diagnostics().features.find((entry: { id: string }) =>
+      entry.id === findbar
+    ).reason,
+    null,
+  );
 });
 
 Deno.test("skipping a broken trial retires stale menu items without stopping its peers", async () => {

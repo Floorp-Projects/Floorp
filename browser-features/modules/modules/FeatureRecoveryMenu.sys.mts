@@ -781,7 +781,8 @@ function attach(win: RecoveryWindow) {
       }
       popup.appendChild(item);
       if (
-        status === "failed" || status === "quarantined" || status === "stopped"
+        status === "starting" || status === "failed" ||
+        status === "quarantined" || status === "stopped"
       ) {
         const skip = featureRecovery.skipStartupAction(id);
         if (!current(item)) return;

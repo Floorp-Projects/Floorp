@@ -3,6 +3,7 @@
 import {
   DISABLE_WAIT_MS,
   isRecoveryDeadline,
+  RECOVERY_BUDGET_MS,
   waitForCommand,
 } from "./RecoveryDeadline.ts";
 
@@ -96,6 +97,7 @@ type CoreOperation = "opening" | Selection | "disable" | "shutdown";
 
 interface Entry {
   status: Status;
+  openingSince?: number;
   openingDeadline?: boolean;
   host?: ManagedHost;
   selection?: symbol;
@@ -201,7 +203,9 @@ function trialTime(id: string) {
 function measure(id: string, entry: Entry, operation: CoreOperation) {
   const start = trialTime(id);
   if (start === undefined) return;
+  if (operation === "opening") entry.openingSince = start;
   return () => {
+    if (operation === "opening") delete entry.openingSince;
     const end = trialTime(id);
     if (end === undefined || end < start) return;
     const elapsed = Math.round(end - start);
@@ -209,6 +213,19 @@ function measure(id: string, entry: Entry, operation: CoreOperation) {
       (entry.durationMs ??= {})[operation] = elapsed;
     }
   };
+}
+
+// A provider may still be draining failed startup work. The elapsed budget
+// permits a next-start choice, never a second open or a claim of cleanup.
+function openingOverdue(id: string, entry: Entry) {
+  if (
+    entry.host || entry.status !== "starting" ||
+    entry.openingSince === undefined
+  ) {
+    return false;
+  }
+  const now = trialTime(id);
+  return now !== undefined && now - entry.openingSince >= RECOVERY_BUDGET_MS;
 }
 
 function disableCategory(reason: unknown) {
@@ -424,6 +441,9 @@ function diagnostic(id: string, entry: Entry) {
   if (status === "unavailable") return { ...row, reason: "unavailable" };
   if (!entry.host) {
     if (blocked) return { ...row, reason: "startup_blocked" };
+    if (openingOverdue(id, entry)) {
+      return { ...row, reason: "startup_deadline" };
+    }
     if (status === "failed") {
       return {
         ...row,
@@ -601,11 +621,15 @@ export const featureRecovery = Object.freeze({
     const entry = entries.get(id);
     const key = trialPreferences.get(id);
     if (!entry || !key || blocked) return;
+    const pending = !entry.host && entry.status === "starting";
     const current = () => {
       const status = statusOf(entry);
       const prefs = Services.prefs;
-      return (status === "failed" || status === "quarantined" ||
-        status === "stopped") &&
+      const eligible = pending
+        ? openingOverdue(id, entry)
+        : status === "failed" || status === "quarantined" ||
+          status === "stopped";
+      return eligible &&
         trialRuntime() && !prefs.prefIsLocked(key) &&
         prefs.prefHasUserValue(key) && prefs.getBoolPref(key, false) &&
         (id !== "hub-panel-menu" ||
@@ -650,6 +674,7 @@ export const featureRecovery = Object.freeze({
     try {
       const opening = open();
       if (opening === null || opening === "manual") {
+        delete entry.openingSince;
         entry.status = opening ?? "disabled";
         return;
       }
