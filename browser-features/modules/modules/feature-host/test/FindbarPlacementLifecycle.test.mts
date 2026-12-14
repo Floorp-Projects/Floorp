@@ -505,6 +505,72 @@ async function testPartialWindowPublication(): Promise<void> {
   }
 }
 
+async function testShutdownDuringPublication(): Promise<void> {
+  const windows: Window[] = [];
+  try {
+    windows.push(await openWindow(false));
+    windows.push(await openWindow(false));
+    for (const stopAt of [1, 2]) {
+      const session = await createFeatureHostForTests(
+        FINDBAR_PLACEMENT_DEFINITION,
+        true,
+        undefined,
+        false,
+        { onlyWindowsForTests: windows },
+      );
+      const unsubscribe: (() => void)[] = [];
+      const values = new Map<Window, FindbarPlacement | null>();
+      let publications = 0;
+      try {
+        for (const win of windows) {
+          unsubscribe.push(observeFindbarPlacement(win, (value) => {
+            values.set(win, value);
+            // Revoke synchronously even when there is no next window
+            // to trigger another generation check before the receipt.
+            if (value === "browser-default" && ++publications === stopAt) {
+              void session.shutdown();
+            }
+          }));
+          assertEquals(values.get(win), "top", "v1 owns the window");
+        }
+        const txId = `findbar-shutdown-${stopAt}`;
+        const result = await session.host.update(
+          txId,
+          session.host.diagnostics.stateRevision,
+          "v2",
+        );
+        const stopped = await session.shutdownForRestartForTests();
+        assert(!stopped.timedOut && !stopped.errors.length, "shutdown drains");
+        assertEquals(publications, stopAt, "no publication after shutdown");
+        for (const win of windows) {
+          assertEquals(values.get(win), null, "shutdown removes each owner");
+          const release = publishFindbarPlacement(win, "top");
+          try {
+            assertEquals(values.get(win), "top", "new owner can publish");
+          } finally {
+            release();
+          }
+        }
+        const record = await IOUtils.readJSON(
+          PathUtils.join(session.root, "state.json"),
+        ) as { lastOutcome: { txId: string; status: string } };
+        assertEquals(record.lastOutcome.txId, txId, "durable update receipt");
+        assertEquals(
+          record.lastOutcome.status,
+          "failed_quarantined",
+          `shutdown in window ${stopAt} must not persist success`,
+        );
+        assertEquals(result.status, "failed_quarantined", "update revoked");
+      } finally {
+        for (const stop of unsubscribe) stop();
+        await session.cleanup();
+      }
+    }
+  } finally {
+    for (const win of windows) win.close();
+  }
+}
+
 async function testRecoveryPublicationDeadline(): Promise<void> {
   const windows: Window[] = [];
   const unsubscribe: (() => void)[] = [];
@@ -1262,6 +1328,10 @@ await runTests("FindbarPlacementLifecycle.test.mts", [
     name:
       "partial findbar publication releases both windows and quarantines the failing update",
     fn: testPartialWindowPublication,
+  },
+  {
+    name: "shutdown in either Findbar window prevents a success receipt",
+    fn: testShutdownDuringPublication,
   },
   {
     name:

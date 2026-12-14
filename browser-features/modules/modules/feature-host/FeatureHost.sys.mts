@@ -4072,6 +4072,9 @@ export class M0FeatureHost {
         assertNoActivationFailure();
         this.#appMenuRegistry.enable(appMenuLease);
       }
+      // The final window or menu can revoke synchronously, too. Check
+      // before saving a successful receipt, even if no more work remains.
+      this.#assertGenerationCurrent(operationEpoch, runtime, token);
       assertNoActivationFailure();
       try {
         outcome = await this.#terminal(
