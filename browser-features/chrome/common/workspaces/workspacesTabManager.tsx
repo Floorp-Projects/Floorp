@@ -161,7 +161,7 @@ export class WorkspacesTabManager {
 
   public cleanup() {
     this.active = false;
-    this.cancelPendingExit();
+    this.cancelPendingExit?.();
     this.session?.close();
     globalThis.removeEventListener(
       "TabClose",
@@ -343,7 +343,7 @@ export class WorkspacesTabManager {
     }
   };
 
-  private pendingExit?: ReturnType<typeof setTimeout>;
+  private cancelPendingExit?: () => void;
 
   private unclaimedReplacement(
     tab: XULElement,
@@ -362,12 +362,6 @@ export class WorkspacesTabManager {
       (typed === originalInput && typed === globalThis.BROWSER_NEW_TAB_URL);
   }
 
-  private cancelPendingExit() {
-    if (this.pendingExit === undefined) return;
-    clearTimeout(this.pendingExit);
-    this.pendingExit = undefined;
-  }
-
   // TabClose fires before Gecko finishes its selection and removal. A new
   // background tab, a workspace switch or a stopped owner invalidates the
   // original decision even when the replacement is still selected.
@@ -377,15 +371,27 @@ export class WorkspacesTabManager {
     replacement: XULElement | null,
     otherTabs: XULElement[],
   ) {
-    this.cancelPendingExit();
-    if (!this.ownsTabVisibility()) return;
+    this.cancelPendingExit?.();
+    const epoch = this.session?.restoreEpoch;
+    if (!this.canRefresh(epoch)) return;
     const expected = new Set(otherTabs);
     if (replacement) expected.add(replacement);
     const original = replacement &&
       globalThis.gBrowser.getBrowserForTab(replacement).userTypedValue;
+    // A restore can start and finish with exactly the same tabs. Keep the
+    // cancellation live through synchronous observers of the exit marker,
+    // including in legacy windows without a Core session.
+    const cancel = () => {
+      if (this.cancelPendingExit !== cancel) return;
+      this.cancelPendingExit = undefined;
+      clearTimeout(timer);
+      globalThis.removeEventListener("SSWindowStateBusy", cancel, true);
+    };
+    const current = () =>
+      this.canRefresh(epoch) && this.cancelPendingExit === cancel;
     const canExit = () => {
       if (
-        !this.ownsTabVisibility() ||
+        !current() ||
         !configStore.exitOnLastTabClose ||
         !Services.prefs.getBoolPref(
           "browser.tabs.closeWindowWithLastTab",
@@ -406,26 +412,31 @@ export class WorkspacesTabManager {
         otherTabs.every((tab) => {
           const owner = this.getWorkspaceIdFromAttribute(tab);
           return tab.hasAttribute("hidden") && owner && owner !== workspaceId;
-        });
+        }) && current();
     };
-    this.pendingExit = setTimeout(() => {
-      this.pendingExit = undefined;
-      if (!canExit()) return;
-      const marker = WORKSPACE_PENDING_EXIT_PREF_NAME;
-      if (!Services.prefs.getBoolPref(marker, false)) {
-        const hadValue = Services.prefs.prefHasUserValue(marker);
-        Services.prefs.setBoolPref(marker, true);
-        // Preference observers can synchronously stop the owner or create
-        // more work. Only withdraw a marker we just wrote.
-        if (!Services.prefs.getBoolPref(marker, false)) return;
-        if (!canExit()) {
-          if (hadValue) Services.prefs.setBoolPref(marker, false);
-          else Services.prefs.clearUserPref(marker);
-          return;
+    const timer = setTimeout(() => {
+      try {
+        if (!canExit()) return;
+        const marker = WORKSPACE_PENDING_EXIT_PREF_NAME;
+        if (!Services.prefs.getBoolPref(marker, false)) {
+          const hadValue = Services.prefs.prefHasUserValue(marker);
+          Services.prefs.setBoolPref(marker, true);
+          // Preference observers can synchronously stop the owner or create
+          // more work. Only withdraw a marker we just wrote.
+          if (!Services.prefs.getBoolPref(marker, false)) return;
+          if (!canExit()) {
+            if (hadValue) Services.prefs.setBoolPref(marker, false);
+            else Services.prefs.clearUserPref(marker);
+            return;
+          }
         }
+        globalThis.close();
+      } finally {
+        cancel();
       }
-      globalThis.close();
     }, 0);
+    this.cancelPendingExit = cancel;
+    globalThis.addEventListener("SSWindowStateBusy", cancel, true);
   }
 
   private handleTabOpen = (event: Event) => {

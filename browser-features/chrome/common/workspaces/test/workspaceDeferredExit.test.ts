@@ -9,6 +9,7 @@ import {
 import {
   addHiddenWorkspace,
   settle,
+  waitFor,
   withWindows,
 } from "./workspace-last-tab-test-utils.ts";
 import {
@@ -17,8 +18,78 @@ import {
   WORKSPACE_TAB_ATTRIBUTION_ID,
 } from "../utils/workspaces-static-names.ts";
 
+async function restoreDuringExit(
+  managed: boolean,
+  when: "before" | "during" | "control",
+) {
+  const trial = "nora.dev.workspace_tab_session";
+  const prefs = Services.prefs;
+  const had = prefs.prefHasUserValue(trial);
+  const previous = prefs.getBoolPref(trial, false);
+  const marker = WORKSPACE_PENDING_EXIT_PREF_NAME;
+  try {
+    prefs.setBoolPref(trial, managed);
+    await withWindows(true, true, async (open) => {
+      const win = await open();
+      const hidden = addHiddenWorkspace(win);
+      const browser = win.gBrowser;
+      const closing = browser.selectedTab;
+      let restored = false;
+      const restore = () => {
+        win.dispatchEvent(new Event("SSWindowStateBusy"));
+        win.dispatchEvent(new Event("SSWindowStateReady"));
+        restored = true;
+      };
+      const onMarker = () => {
+        if (prefs.getBoolPref(marker, false)) restore();
+      };
+      browser.removeTab(closing, { animate: false });
+      assert(
+        !win.closed && !browser.tabs.includes(closing),
+        "deferred native close",
+      );
+      if (when === "control") {
+        await waitFor(() => win.closed, "uninterrupted window exit");
+        assert(
+          prefs.getBoolPref(marker, false),
+          "uninterrupted exit sets the marker",
+        );
+        return;
+      }
+      const replacement = browser.selectedTab;
+      if (when === "before") restore();
+      else prefs.addObserver(marker, onMarker);
+      try {
+        await settle();
+      } finally {
+        if (when === "during") prefs.removeObserver(marker, onMarker);
+      }
+      assert(restored, "restore intervened " + when + " marker write");
+      assert(!win.closed, "old exit cannot close the restored window");
+      assert(
+        !prefs.getBoolPref(marker, false),
+        "cancelled exit leaves no marker",
+      );
+      assert(
+        browser.tabs.includes(hidden) && browser.tabs.includes(replacement) &&
+          browser.selectedTab === replacement,
+        "same tabs and selection survive restore",
+      );
+    });
+  } finally {
+    if (had) prefs.setBoolPref(trial, previous);
+    else prefs.clearUserPref(trial);
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceDeferredExit.test.ts", [
+    ...[false, true].flatMap((managed) =>
+      (["control", "before", "during"] as const).map((when) => ({
+        name: (managed ? "managed" : "legacy") + " restore at exit " + when,
+        fn: () => restoreDuringExit(managed, when),
+      }))
+    ),
     ...[
       "disable",
       "background tab",
