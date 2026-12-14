@@ -1267,6 +1267,15 @@ export class M0FeatureHost {
   readonly #windowCleanupFailures = new Map<string, string[]>();
   readonly #windowObserver: nsIObserver = {
     observe: (subject: nsISupports | null, topic: string) => {
+      if (topic === "quit-application-granted") {
+        // Gecko closes content processes during an orderly quit. Revoke
+        // this generation before its child exits, so normal shutdown
+        // cannot persist a process fault against a healthy selection.
+        void this.shutdown().catch(() => {
+          this.#markCleanupUnproven("application-shutdown");
+        });
+        return;
+      }
       if (!subject) return;
       const window = subject as unknown as Window;
       if (topic === "domwindowopened") this.#onWindowOpened(window);
@@ -3953,6 +3962,10 @@ export class M0FeatureHost {
       "browser-delayed-startup-finished",
       "domwindowclosed",
     ];
+    if (this.#isolatedPolicy) {
+      if (Services.startup.shuttingDown) throw new Error("host shutdown");
+      topics.push("quit-application-granted");
+    }
     let registered = 0;
     try {
       for (const topic of topics) {

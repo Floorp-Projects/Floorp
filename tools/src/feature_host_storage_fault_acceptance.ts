@@ -409,7 +409,7 @@ async function refusal(promise) {
             gate.resolve();
           }
         }
-        if (boot === "stalled-candidate" || boot === "candidate-recovered") {
+        if (boot === "stalled-candidate" || boot === "candidate-recovered" || boot === "candidate-retained") {
           const tx = "uv15-candidate-"+nonce;
           const file = PathUtils.join(profile,"floorp-feature-"+find,"state.json");
           const io = Components.utils.getGlobalForObject(M0FeatureHost).IOUtils;
@@ -451,11 +451,18 @@ async function refusal(promise) {
             prior?.current() && peer?.current() && host.windowIdsForTests.length===1,
             "one isolated policy with an independent Back peer");
           const old=await dedicated("v1");
-          if(boot==="candidate-recovered"){
+          if(boot!=="stalled-candidate"){
             const outcome=host.queryOutcome(tx);
             const saved=await io.readUTF8(file);
+            if(boot==="candidate-recovered"){
+              check(state.lastOutcome.txId===tx,"interrupted update is the current receipt");
+            }else{
+              check(state.lastOutcome.request.op==="startup_recovery" && state.lastOutcome.status==="succeeded" &&
+                state.recentOutcomes.filter(item=>item.txId===tx).length===1,
+                "orderly browser exit leaves a healthy child eligible for another restart");
+            }
             check(!state.pending && !state.attempt && !state.blockedReason &&
-              state.lastOutcome.txId===tx && outcome.status==="failed_restored" &&
+              outcome.txId===tx && outcome.status==="failed_restored" &&
               outcome.selectedVersion==="v1" && outcome.request.op==="update" &&
               outcome.request.target==="v2","original interrupted update restored v1 once");
             const replay=await host.update(tx,outcome.request.expectedRevision,"v2");
@@ -707,7 +714,7 @@ user_pref("browser.tabs.warnOnClose",false);
         : stalled
         ? ["stalled-disable", "disable-recovered", "disable-retained"]
         : candidateFault
-        ? ["stalled-candidate", "candidate-recovered"]
+        ? ["stalled-candidate", "candidate-recovered", "candidate-retained"]
         : [
           "write",
           "blocked",
@@ -919,8 +926,21 @@ user_pref("browser.tabs.warnOnClose",false);
             assertEquals(state.attempt, null);
             if (id === "findbar-placement") {
               assert(interrupted);
-              assertEquals(state.lastOutcome.txId, interrupted.txId);
-              assertEquals(state.lastOutcome.status, "failed_restored");
+              if (boot === "candidate-recovered") {
+                assertEquals(state.lastOutcome.txId, interrupted.txId);
+                assertEquals(state.lastOutcome.status, "failed_restored");
+              } else {
+                assertEquals(boot, "candidate-retained");
+                assertEquals(state.lastOutcome.request.op, "startup_recovery");
+                assertEquals(state.lastOutcome.status, "succeeded");
+                const txId = interrupted.txId;
+                const receipts = state.recentOutcomes.filter(
+                  (item: { txId: string }) =>
+                    item.txId === txId,
+                );
+                assertEquals(receipts.length, 1);
+                assertEquals(receipts[0].status, "failed_restored");
+              }
               assertEquals(state.selectedDigest, interrupted.digest);
               assert(state.stateRevision > interrupted.revision);
             } else {
