@@ -62,7 +62,9 @@ export async function startWorkspacesAfterRestore(
   };
   onCleanup(() => {
     cancel();
-    disposeActivation?.();
+    // Activation can synchronously dispose the parent. In that case its
+    // child may still be registering cleanup callbacks on the same stack.
+    if (activated) disposeActivation?.();
   });
 
   let timer: number | undefined;
@@ -117,17 +119,20 @@ export async function startWorkspacesAfterRestore(
       disposeActivation = dispose;
       activate();
     }, owner);
+    // A restore, a pref observer or a menu command can invalidate the
+    // admission during construction. Transfer ownership only after return.
+    if (interrupted() || !current() || disposed) return;
     activated = true;
-  } catch (error) {
-    const cleanup = disposeActivation;
-    disposeActivation = undefined;
-    cleanup?.();
-    throw error;
   } finally {
     disposed = true;
     if (!activated) lifetime.abort();
     win.removeEventListener("unload", cancel);
     win.removeEventListener("SSWindowRestoring", cancel);
     if (timer !== undefined) win.clearTimeout(timer);
+    if (!activated) {
+      const cleanup = disposeActivation;
+      disposeActivation = undefined;
+      cleanup?.();
+    }
   }
 }

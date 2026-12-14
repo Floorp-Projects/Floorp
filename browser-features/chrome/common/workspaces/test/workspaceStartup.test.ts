@@ -51,7 +51,11 @@ function startup(failActivation = false, trial = true) {
       timeout = undefined;
     },
   };
-  const state = { readable: true, calls: [] as string[] };
+  const state = {
+    readable: true,
+    calls: [] as string[],
+    interrupt: undefined as (() => void) | undefined,
+  };
   const { done, dispose } = createRoot((dispose) => ({
     dispose,
     done: startWorkspacesAfterRestore(
@@ -67,6 +71,10 @@ function startup(failActivation = false, trial = true) {
       () => {
         state.calls.push("start");
         onCleanup(() => state.calls.push("cleanup"));
+        if (state.interrupt) {
+          state.interrupt();
+          onCleanup(() => state.calls.push("late cleanup"));
+        }
         if (failActivation) throw new Error("activation interrupted");
       },
       trial,
@@ -295,6 +303,43 @@ async function canceledStartup(cause: string) {
   }
 }
 
+async function interruptedActivation(cause: string) {
+  const s = startup();
+  s.state.interrupt = () => {
+    if (cause === "owner") s.dispose();
+    if (cause === "unload") s.fire("unload");
+    if (cause === "restore") s.fire("SSWindowRestoring");
+    if (cause === "detached") s.win.gBrowser = { ...s.win.gBrowser };
+    if (cause === "unavailable") s.state.readable = false;
+    if (cause === "expired") s.expire(false);
+  };
+  try {
+    s.ready();
+    await s.migrating.promise;
+    s.migration.resolve();
+    const error = await s.done.then(
+      () => null,
+      (error: Error) => error.message,
+    );
+    assertEquals(
+      error,
+      cause === "expired" ? "Workspaces startup deadline exceeded" : null,
+      "activation reports deadline only for expired work",
+    );
+    s.assertDetached();
+    assertEquals(s.released, 1, "release without waiting for owner teardown");
+    assertEquals(
+      s.state.calls.join(),
+      "migrate,commit,start,late cleanup,cleanup",
+      "dispose the whole activation including callbacks installed during retirement",
+    );
+  } finally {
+    s.dispose();
+  }
+  assertEquals(s.released, 1, "no repeated cancellation");
+  assertEquals(s.state.calls.length, 5, "no double cleanup");
+}
+
 async function longRestoration() {
   const s = startup(false, false);
   s.advanceOutsideTrial();
@@ -352,6 +397,11 @@ export async function runAllTests(): Promise<void> {
       fn: admissionLifetime,
     },
     { name: "no trial deadline on legacy restore", fn: longRestoration },
+    ...["unload", "restore", "detached", "unavailable", "expired", "owner"]
+      .map((cause) => ({
+        name: "retire during synchronous activation on " + cause,
+        fn: () => interruptedActivation(cause),
+      })),
     ...[
       "unload",
       "replacement",
