@@ -549,6 +549,56 @@ Deno.test("comparison retains the admitted version while the same publication is
   assert(!first.get("trial-start"));
 });
 
+for (const action of ["render", "answer", "toggle"]) {
+  Deno.test(`a late window policy interrupts the old comparison on ${action}`, async () => {
+    using env = await setup();
+    const { first, trial, stopped, calls, alerts } = env;
+    const [, back, forward] = policies;
+    trial.included.set(findbar, true);
+    trial.included.set(back, true);
+    first.render();
+    first.enabled("trial-start").command();
+    first.render();
+    first.enabled("trial-unknown").command();
+    first.enabled("trial-" + findbar).command();
+    first.enabled("trial-" + back).command();
+    first.render();
+    assert(first.get("trial-result-0"));
+    assert(!first.get("trial-" + forward));
+    const answer = first.enabled("trial-yes");
+    const toggle = first.enabled("trial-" + findbar);
+
+    // Forward finishes attaching to this window after the other policies.
+    // Both original leases remain current, but "No effects" is now false.
+    trial.included.set(forward, true);
+    if (action === "render") first.render();
+    else if (action === "answer") answer.command();
+    else toggle.command();
+    assertEquals([...trial.included.values()], [true, true, true]);
+    toggle.command();
+    answer.command();
+    assertEquals([...trial.included.values()], [true, true, true]);
+    first.render();
+    assert(first.get("trial-interrupted")?.hasAttribute("disabled"));
+    assert(!first.get("trial-result-0") && !first.get("trial-end"));
+
+    first.enabled("trial-start").command();
+    first.render();
+    assert(!first.get("trial-interrupted"));
+    first.enabled("trial-" + findbar).command();
+    first.enabled("trial-" + back).command();
+    first.enabled("trial-yes").command();
+    first.render();
+    assertEquals(
+      first.get("trial-result-0")?.attrs.get("label"),
+      "Reproduced — " + forward + " v2",
+    );
+    first.enabled("trial-end").command();
+    assertEquals([...trial.included.values()], [true, true, true]);
+    assertEquals([calls, stopped, alerts], [[], [], []]);
+  });
+}
+
 Deno.test("local rollback time measures only admitted commands, including failed attempts", async () => {
   using env = await setup();
   const { first, recovery, state, calls } = env;

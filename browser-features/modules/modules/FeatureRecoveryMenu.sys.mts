@@ -333,9 +333,18 @@ function policyComparison(
   let interrupted = false;
   let notifying = false;
   let endRequested = false;
-  const current = () =>
-    win.document === doc && normalWindow(win) &&
-    subjects.every(({ lease }) => lease.current());
+  const current = () => {
+    if (win.document !== doc || !normalWindow(win)) return false;
+    if (!subjects.length) return true;
+    // Another policy may finish attaching to this window without retiring
+    // any participant. Its effect would be missing from the recorded set.
+    // Keep the original leases and versions even if a label is now unreadable.
+    const available = featureRecovery.windowPolicies(win);
+    return available.every(({ id }) =>
+      subjects.some((item) => item.id === id)
+    ) &&
+      subjects.every(({ lease }) => lease.current());
+  };
 
   function interruptedByRetirement() {
     const previous = subjects;
