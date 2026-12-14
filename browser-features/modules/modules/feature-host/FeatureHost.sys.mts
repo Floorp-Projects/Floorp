@@ -3494,6 +3494,7 @@ export class M0FeatureHost {
       | import("./WindowPolicyProcess.sys.mts").WindowPolicyProcess
       | undefined;
     let activationStep: ActivationFailure = "other";
+    let dataRejected = false;
     try {
       this.#assertGenerationCurrent(operationEpoch, runtime, token);
       const featureId = this.#definition.featureId;
@@ -3574,8 +3575,24 @@ export class M0FeatureHost {
       }
       // Preflight protects the running owner. Revalidate the reader after
       // OLD_STOPPED and the durable attempt, before creating any child.
-      if (this.#store.checkCurrentData) {
-        await this.#store.checkCurrentData(verifiedFixture.version);
+      const readCurrent = this.#store.checkCurrentData?.bind(
+        this.#store,
+        verifiedFixture.version,
+      );
+      const recheckData = readCurrent
+        ? async () => {
+          this.#assertGenerationCurrent(operationEpoch, runtime, token);
+          assertNoActivationFailure();
+          try {
+            await this.#duringOpen(readCurrent);
+          } catch (error) {
+            dataRejected = true;
+            throw error;
+          }
+        }
+        : undefined;
+      if (recheckData) {
+        await recheckData();
         this.#assertGenerationCurrent(operationEpoch, runtime, token);
         assertNoActivationFailure();
       }
@@ -3672,7 +3689,13 @@ export class M0FeatureHost {
       pending = { ...pending, phase: "CANDIDATE_READY" };
       await this.#write({ ...this.#record, pending });
       this.#assertGenerationCurrent(operationEpoch, runtime, token);
-      await this.#awaitWindowCleanups(runtime, token);
+      // The reader may no longer handle the current data after launch and
+      // window staging. Refuse selection while the old digest can recover.
+      await this.#awaitWindowCleanups(
+        runtime,
+        token,
+        republishing ? undefined : recheckData,
+      );
       this.#assertGenerationCurrent(operationEpoch, runtime, token);
       assertNoActivationFailure();
       const build = {
@@ -3719,7 +3742,9 @@ export class M0FeatureHost {
       committedInThisActivation = true;
       this.#assertGenerationCurrent(operationEpoch, runtime, token);
       assertNoActivationFailure();
-      await this.#awaitWindowCleanups(runtime, token);
+      // The commit itself yielded. A now-incompatible selection must remain
+      // durable but unpublished, including on the one republication attempt.
+      await this.#awaitWindowCleanups(runtime, token, recheckData);
       this.#assertGenerationCurrent(operationEpoch, runtime, token);
       assertNoActivationFailure();
       const hubLease = this.#hubGenerationLeases.get(runtime);
@@ -3866,6 +3891,8 @@ export class M0FeatureHost {
           request,
           stopped.errors.length || stopped.timedOut
             ? "post-commit-hub-publication-cleanup-failure"
+            : dataRejected
+            ? "post-commit-data-rejected"
             : "post-commit-hub-publication-failure",
         );
       }
@@ -4341,11 +4368,19 @@ export class M0FeatureHost {
   async #awaitWindowCleanups(
     runtime: M0ModuleHost,
     token: string,
+    recheckData?: () => Promise<void>,
   ): Promise<void> {
     while (this.#running === runtime && this.#activeToken === token) {
       const pending = [...(this.#windowDetachments.get(token) ?? [])];
-      if (pending.length === 0) break;
-      await Promise.all(pending);
+      if (pending.length) {
+        await Promise.all(pending);
+        continue;
+      }
+      if (!recheckData || this.#windowCleanupFailures.get(token)?.length) break;
+      await recheckData();
+      // A window can close during the read. Drain that cleanup and validate
+      // its result before relying on another snapshot of the data.
+      if (!this.#windowDetachments.get(token)?.size) break;
     }
     if (this.#windowCleanupFailures.get(token)?.length) {
       this.#markCleanupUnproven("window-cleanup-failed");

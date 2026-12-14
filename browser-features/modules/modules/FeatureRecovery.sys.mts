@@ -189,6 +189,7 @@ function reasonCategory(reason: unknown) {
     case "recovery-preflight-rejected":
     case "recovery-fallback-preflight-rejected":
     case "recovery-fallback-rejected":
+    case "post-commit-data-rejected":
       return "ineligible";
     case "window-policy-process-unavailable":
     case "back-process-unavailable":

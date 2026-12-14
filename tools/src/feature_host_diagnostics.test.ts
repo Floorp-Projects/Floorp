@@ -271,6 +271,22 @@ Deno.test("live quarantine explains process loss independently of history and pe
     assertEquals(recovery.localHistory(), history);
   }));
 
+Deno.test("a changed data format reports ineligibility without the stored value", () =>
+  withRecovery(async (recovery) => {
+    const reason = "post-commit-data-rejected";
+    const diagnostics = { blockedReason: reason, selectedVersion: "v1" };
+    recovery.start(
+      findbar,
+      () => Promise.resolve({ recoveryStatus: "quarantined", diagnostics }),
+    );
+    await Promise.resolve();
+    const report = () => recovery.diagnostics().features[0];
+    assertEquals(report().reason, "ineligible");
+    diagnostics.blockedReason += ":" + privateData;
+    assertEquals(report().reason, null);
+    assert(!JSON.stringify(report()).includes(privateData));
+  }));
+
 Deno.test("quarantine reports only exact cleanup and HUB removal reason codes", () =>
   withRecovery(async (recovery) => {
     const id = "hub-panel-menu";

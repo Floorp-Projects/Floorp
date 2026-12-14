@@ -47,7 +47,7 @@ async function waitForChildren(n: number) {
 // UV-12 / UV-22. Only this test owns these bytes. The live setting and
 // production storage are outside the synthetic reader contract.
 export async function testSignedSchema(
-  lateEdit?: "upgrade" | "unreadable",
+  lateEdit?: "upgrade" | "unreadable" | "ready" | "committed",
 ): Promise<void> {
   const { featureId, fixtures } = FINDBAR_PLACEMENT_DEFINITION;
   const firstKey = { ...await createSigningAuthority(), keyId: "schema-first" };
@@ -195,26 +195,49 @@ export async function testSignedSchema(
     const before = count();
     const beforeRead = reads;
     if (lateEdit) {
-      // Preflight sees compatible schema 1. Change only the synthetic bytes
-      // after the old owner has stopped, before the first evaluation attempt.
+      // Preflight sees schema 1. Swap only the synthetic bytes at the
+      // requested durable boundary, never during a read.
       await waitForChildren(1);
       const oldChild = children()[0]!.childID;
       const edited = setting(2, "top");
       const marker = values.length;
-      let readsAtStop = -1;
+      let readsAtEdit = -1;
+      const afterEvaluation = lateEdit === "ready" || lateEdit === "committed";
       onWrite = (snapshot) => {
+        if (readsAtEdit !== -1) return;
         const pending = snapshot.pending as Record<string, unknown> | null;
-        if (
-          pending?.txId !== "late-edit" || pending.phase !== "OLD_STOPPED" ||
-          readsAtStop !== -1
-        ) return;
+        if (lateEdit === "committed") {
+          const outcome = snapshot.lastOutcome as
+            | Record<string, unknown>
+            | null;
+          if (
+            pending !== null || outcome?.txId !== "late-edit" ||
+            outcome.status !== "committed_pending_publish"
+          ) return;
+          assertEquals(snapshot.selectedDigest, first, "v1 already committed");
+        } else {
+          const phase = lateEdit === "ready"
+            ? "CANDIDATE_READY"
+            : "OLD_STOPPED";
+          if (pending?.txId !== "late-edit" || pending.phase !== phase) return;
+          assertEquals(pending.op, "rollback", "rollback in progress");
+          assertEquals(pending.targetDigest, first, "v1 is the candidate");
+          assertEquals(snapshot.selectedDigest, second, "v2 still selected");
+        }
         const attempt = snapshot.attempt as { attemptedDigests: string[] };
-        assertEquals(pending.op, "rollback", "rollback in progress");
-        assertEquals(pending.targetDigest, first, "v1 is the candidate");
-        assertEquals(attempt.attemptedDigests.length, 0, "no attempted reader");
-        assertEquals(count(), before, "no early candidate evaluation");
+        if (afterEvaluation) {
+          assertEquals(attempt.attemptedDigests.join(), first, "v1 attempted");
+          assertEquals(count(), before + 1, "one staged candidate");
+        } else {
+          assertEquals(
+            attempt.attemptedDigests.length,
+            0,
+            "no attempted reader",
+          );
+          assertEquals(count(), before, "no early candidate evaluation");
+        }
         assertEquals(values.at(-1), null, "v2 placement released");
-        readsAtStop = reads;
+        readsAtEdit = reads;
         data = edited.slice();
         stall = lateEdit === "unreadable";
       };
@@ -225,7 +248,7 @@ export async function testSignedSchema(
         );
         stall = false;
         assert(
-          readsAtStop > beforeRead && reads > readsAtStop,
+          readsAtEdit > beforeRead && reads > readsAtEdit,
           "current data read attempted after stopping v2",
         );
         assert(
@@ -249,15 +272,55 @@ export async function testSignedSchema(
         return;
       }
       const outcome = await host.rollback("late-edit", revision());
-      assert(readsAtStop > beforeRead, "schema 1 checked before stopping v2");
+      assert(readsAtEdit > beforeRead, "schema 1 checked before the edit");
+      if (lateEdit === "committed") {
+        assertEquals(
+          outcome.status,
+          "failed_quarantined",
+          "unsafe publication",
+        );
+        assert(reads > readsAtEdit, "checked the edit after commit");
+        assertEquals(outcome.selectedVersion, first, "commit not rolled back");
+        assertEquals(count(), before + 1, "no second activation");
+        assertEquals(
+          JSON.stringify(values.slice(marker)),
+          "[null]",
+          "no transient publication after commit",
+        );
+        await waitForChildren(0);
+        assertEquals(host.windowIdsForTests().length, 0, "no attached windows");
+        const blocked = await readJournal(id, featureId);
+        const receipt = blocked.lifecycle.lastOutcome as Record<
+          string,
+          unknown
+        >;
+        assert(
+          host.diagnostics().blocked &&
+            blocked.lifecycle.blockedReason === "post-commit-data-rejected" &&
+            blocked.lifecycle.selectedDigest === first &&
+            blocked.lifecycle.pending === null &&
+            receipt.txId === "late-edit" &&
+            receipt.status === "failed_quarantined" &&
+            blocked.highWater?.packageSha256 === second &&
+            blocked.highWater.releaseSequence === 2,
+          "quarantine retains the committed selection and release floor",
+        );
+        assert(bytesEqual(data, edited), "post-commit edit preserved");
+        session();
+        return;
+      }
       assertEquals(
         outcome.status,
         "failed_restored",
         "v1 cannot read the late edit",
       );
-      assert(reads > readsAtStop, "data checked again after stopping v2");
+      assert(reads > readsAtEdit, "data checked again after the edit");
       assertEquals(outcome.selectedVersion, second, "exact v2 restored");
-      assertEquals(count(), before + 1, "only the restored v2 evaluated");
+      if (lateEdit === "ready") {
+        assertEquals(count(), before + 2, "one staged v1 and one restored v2");
+      } else {
+        assertEquals(count(), before + 1, "only the restored v2 evaluated");
+      }
       assertEquals(
         JSON.stringify(values.slice(marker)),
         JSON.stringify([null, "browser-default"]),
@@ -497,5 +560,11 @@ export async function runAllTests(): Promise<void> {
   }, {
     name: "UV-12/15/22 no fallback on a read fault after OLD_STOPPED",
     fn: () => testSignedSchema("unreadable"),
+  }, {
+    name: "UV-12/22 restore v2 after a schema edit at CANDIDATE_READY",
+    fn: () => testSignedSchema("ready"),
+  }, {
+    name: "UV-12/22 withhold v1 after a schema edit before publication",
+    fn: () => testSignedSchema("committed"),
   }]);
 }
