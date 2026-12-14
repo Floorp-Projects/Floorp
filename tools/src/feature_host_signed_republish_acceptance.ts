@@ -7,6 +7,7 @@
 // UV-18. Add --stalled-close to close while a signed PREPARED disable is held.
 // Add --stalled-read or --rejected-read to delay signed recovery until after
 // its deadline, then finish the original journal read with bytes or an error.
+// --stalled-package / --rejected-package do the same during cache verification.
 // Add --stalled-disable or --queued-disable to bound just the caller's wait
 // during a durable stop or behind an earlier transaction, respectively.
 import { assert, assertEquals } from "@std/assert";
@@ -171,8 +172,14 @@ function check(ok, label) {
     evaluations: evaluations(), runtime: Services.appinfo.version,
   });
   const open = creating ? signed.createSignedFeatureHostForTests : signed.reopenSignedFeatureHostForTests;
-  const startHost = () => open(nonce, policy.featureId, true, {trustKind:"core-system-principal",policy}, {
+  let expiredDataReads = 0, freshDataReads = 0;
+  const startHost = (held = false) => open(nonce, policy.featureId, true, {trustKind:"core-system-principal",policy}, {
     isolatedWindowPolicyForTests: true,
+    readFindbarDataForTests: boot === "publish" && readFault ? async () => {
+      if (held) expiredDataReads++;
+      else freshDataReads++;
+      return null;
+    } : undefined,
     async afterDurableWriteForTests(snapshot) {
       writes++;
       if (heldTx && snapshot.pending?.txId === heldTx && snapshot.pending.phase === "PREPARED") {
@@ -226,6 +233,9 @@ function check(ok, label) {
   });
   async function stallRead() {
     const before = await IOUtils.readUTF8(file);
+    const packageRead = readFault.endsWith("-package");
+    const pathToHold = packageRead ? PathUtils.join(profile,"floorp-signed-package-cache-v1",
+      "tests",nonce,policy.featureId,v2.packageSha256) : file;
     const io = Components.utils.getGlobalForObject(open).IOUtils;
     const read = Object.getOwnPropertyDescriptor(io,"read");
     const gate = Promise.withResolvers();
@@ -233,17 +243,17 @@ function check(ok, label) {
     const unchanged = async () => reads === 1 && writes === 0 && !evaluations() &&
       !live().length && observed(null) && await IOUtils.readUTF8(file) === before;
     const refusal = async () => {
-      try { await startHost(); } catch (error) { return error.code; }
+      try { await startHost(true); } catch (error) { return error.code; }
       throw new Error("unexpected signed recovery before retry");
     };
     try {
       Object.defineProperty(io,"read",{...read, value:async function(path,opts) {
-        if (path === file && opts?.maxBytes === 262145) {
-          if (++reads !== 1) throw new Error("repeated signed journal read");
+        if (path === pathToHold && opts?.maxBytes === (packageRead ? 1048577 : 262145)) {
+          if (++reads !== 1) throw new Error("repeated signed recovery read");
           const bytes = await read.value.call(io,path,opts);
           await gate.promise;
           drained = true;
-          if (readFault === "rejected-read") throw new Error("late signed read failure");
+          if (readFault.startsWith("rejected-")) throw new Error("late signed read failure");
           return bytes;
         }
         return read.value.apply(io,arguments);
@@ -267,8 +277,24 @@ function check(ok, label) {
       Object.defineProperty(io,"read",read);
     }
   }
-  if (boot === "publish" && readFault) await stallRead();
-  const host = await startHost();
+  async function recover() {
+    if (boot !== "publish" || !readFault) return await startHost();
+    await stallRead();
+    if (!readFault.endsWith("-package")) return await startHost();
+    // A cache read also drains asynchronous verification before releasing the
+    // owner. Observe refusal until then, without assuming a number of turns.
+    const until = ChromeUtils.now()+4000;
+    for (;;) {
+      try { return await startHost(); }
+      catch (error) {
+        if (error.code !== "owner-active" || ChromeUtils.now() >= until) throw error;
+        await new Promise(resolve => Services.tm.dispatchToMainThread(resolve));
+      }
+    }
+  }
+  const host = await recover();
+  if (boot === "publish" && readFault) check(expiredDataReads === 0 && freshDataReads > 0,
+    "only the new recovery reads current Feature data");
   const revision = () => host.diagnostics().revision;
   const stage = async item => {
     const entry = await host.stage(Uint8Array.from(bytes[item.version]));
@@ -491,9 +517,12 @@ if (import.meta.main) {
   const stalledClose = Deno.args.includes("--stalled-close");
   const stalledDisable = Deno.args.includes("--stalled-disable");
   const queuedDisable = Deno.args.includes("--queued-disable");
-  const readFaults = ["stalled-read", "rejected-read"].filter((flag) =>
-    Deno.args.includes("--" + flag)
-  );
+  const readFaults = [
+    "stalled-read",
+    "rejected-read",
+    "stalled-package",
+    "rejected-package",
+  ].filter((flag) => Deno.args.includes("--" + flag));
   assert(
     [
       updatePhases,

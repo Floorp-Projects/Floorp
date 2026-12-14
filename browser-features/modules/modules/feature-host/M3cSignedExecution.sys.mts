@@ -502,11 +502,11 @@ class M3cSignedPackageProvider implements M0PackageProvider {
     return await this.#load(version, version);
   }
 
-  async load(digest: string, version: string) {
-    return await this.#load(digest, version);
+  async load(digest: string, version: string, beforeDataRead?: () => void) {
+    return await this.#load(digest, version, beforeDataRead);
   }
 
-  async #load(digest: string, version: string) {
+  async #load(digest: string, version: string, beforeDataRead?: () => void) {
     const metadata = this.#catalog.get(version);
     if (
       !metadata || digest !== version ||
@@ -530,7 +530,10 @@ class M3cSignedPackageProvider implements M0PackageProvider {
       )
     ) throw new CandidateUnavailable("package-unavailable");
     if (this.isolated) requireIsolatedPin(verified);
-    if (this.checkCurrentData) await this.checkCurrentData(version);
+    if (this.checkCurrentData) {
+      beforeDataRead?.();
+      await this.checkCurrentData(version);
+    }
     return Object.freeze({
       version: metadata.packageSha256,
       digest: metadata.packageSha256,
@@ -1146,9 +1149,17 @@ function openSigned(
           clean = false;
         }
       }
+      let cacheDrain: Promise<void> | undefined;
       if (cache) {
         try {
-          await cache.close();
+          // close queues behind any in-flight verification. Stop admissions
+          // immediately but never make a deadline reply wait on that queue.
+          const closing = cache.close();
+          if (openingDrain) {
+            cacheDrain = closing.catch(() => {
+              clean = false;
+            });
+          } else await closing;
         } catch {
           cacheClosed = false;
           clean = false;
@@ -1176,15 +1187,16 @@ function openSigned(
           clean = false;
         }
       }
-      if (clean && innerOwnerRetired) {
-        // A late journal read may still populate the abandoned catalog.
-        // Refuse retries before cache setup until Core lets go of the root.
-        const release = () => {
-          if (owners.get(ownerKey) === ownerToken) owners.delete(ownerKey);
-        };
-        if (openingDrain) void openingDrain.then(release);
-        else release();
-      }
+      // A late read may still populate the abandoned catalog. Refuse retries
+      // before cache setup until both Core and the cache let go of the root.
+      const release = () => {
+        if (clean && innerOwnerRetired && owners.get(ownerKey) === ownerToken) {
+          owners.delete(ownerKey);
+        }
+      };
+      if (openingDrain) {
+        void Promise.all([openingDrain, cacheDrain]).then(release);
+      } else release();
       throw safeError(error);
     }
   })();

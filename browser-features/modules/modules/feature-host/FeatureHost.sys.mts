@@ -1863,9 +1863,15 @@ export class M0FeatureHost {
   }
 
   #loadPackage(digest: string, version: string) {
-    // Signed cache reads share a queue with cache.close().
-    if (this.#signedExecution) return this.#store.load(digest, version);
-    return this.#duringOpen(() => this.#store.load(digest, version));
+    const deadline = this.#recoveryDeadline;
+    return this.#duringOpen(() =>
+      this.#store.load(digest, version, () => {
+        // Verification can outlive the opening that requested the bytes.
+        if (deadline !== null && (this.#closed || !(this.#now() < deadline))) {
+          throw new M0RecoveryDeadline();
+        }
+      })
+    );
   }
 
   #recoveryExpired(): boolean {
