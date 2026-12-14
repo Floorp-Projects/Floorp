@@ -4,6 +4,7 @@
 import {
   assert,
   assertEquals,
+  assertStringArrayEqual,
   runTests,
 } from "../../../test/utils/test_harness.ts";
 import {
@@ -33,7 +34,7 @@ interface QaPrincipal {
 interface QaBrowser {
   currentURI: { spec: string };
   contentTitle: string;
-  webNavigation: { canGoBack: boolean };
+  webNavigation: { canGoBack: boolean; canGoForward: boolean };
   loadURI(
     uri: { spec: string },
     options: { triggeringPrincipal: QaPrincipal },
@@ -288,8 +289,9 @@ async function testHistoryPinsSelection(): Promise<void> {
   );
 }
 
-// H-24: a manual backup taken before SessionStore's periodic history update.
-async function testRecentNavigation(): Promise<void> {
+async function withLocalHistoryPages(
+  check: (start: string, end: string) => Promise<void>,
+): Promise<void> {
   const { HttpServer } = ChromeUtils.importESModule(
     "chrome://remote/content/server/httpd.sys.mjs",
   ) as {
@@ -319,8 +321,15 @@ async function testRecentNavigation(): Promise<void> {
   server.start(-1);
   try {
     const base = `http://127.0.0.1:${server.identity.primaryPort}`;
-    const start = base + "/first";
-    const end = base + "/last";
+    await check(base + "/first", base + "/last");
+  } finally {
+    await server.stop();
+  }
+}
+
+// H-24: a manual backup taken before SessionStore's periodic history update.
+async function testRecentNavigation(): Promise<void> {
+  await withLocalHistoryPages(async (start, end) => {
     await withCleanup(async (track) => {
       await withWindows(false, false, async (open) => {
         const win = (await open()) as QaWindow;
@@ -388,9 +397,7 @@ async function testRecentNavigation(): Promise<void> {
         );
       }, false);
     });
-  } finally {
-    await server.stop();
-  }
+  });
 }
 
 // H-25: a cancelled flush cannot certify the previous cached entry.
@@ -464,6 +471,80 @@ async function testContainers(): Promise<void> {
       });
     },
   );
+}
+
+// H-26: an eager container tab must not start a second, default navigation
+// when SessionStore owns the history. An intentional blank entry must stay.
+async function testContainerHistoryPlaceholder(): Promise<void> {
+  await withLocalHistoryPages(async (start, end) => {
+    const urls = ["about:blank", start, end];
+    const opened = new Map<XULElement, boolean>();
+    await restoreCrafted(
+      tabsFile([{
+        isFocused: true,
+        tabs: [tab(urls[2], {
+          isSelected: true,
+          userContextId: 1,
+          state: {
+            entries: urls.map((url) => ({ url, title: url })),
+            index: 3,
+            userContextId: 1,
+          },
+        })],
+      }]),
+      async (win, result, before) => {
+        assert(result.success, "H-26 restore succeeds");
+        const added = newTabs(win, before);
+        assertEquals(added.length, 1, "H-26 exactly one tab");
+        const restored = added[0];
+        assertEquals(gb(win).selectedTab, restored, "H-26 selected tab");
+        assertEquals(
+          restored.getAttribute("usercontextid"),
+          "1",
+          "H-26 container",
+        );
+        const browser = gb(win).getBrowserForTab(restored);
+        await waitFor(
+          () =>
+            browser.currentURI.spec === end &&
+            browser.contentTitle === "last" &&
+            browser.webNavigation.canGoBack,
+          "H-26 restored current page",
+        );
+        assert(
+          (await TabStateFlusher.flush(browser)) !== false,
+          "H-26 restored history flush completed",
+        );
+        const state = tabState(restored);
+        assertStringArrayEqual(
+          (state.entries ?? []).map((entry) => entry.url ?? ""),
+          urls,
+          "H-26 exact history",
+        );
+        assertEquals(state.index, 3, "H-26 current history index");
+        assertEquals(
+          browser.webNavigation.canGoForward,
+          false,
+          "H-26 no extra Forward entry",
+        );
+        assert(opened.has(restored), "H-26 observed the eager tab at creation");
+        assert(
+          opened.get(restored),
+          "H-26 no default blank document before SessionStore",
+        );
+      },
+      (win) => {
+        win.addEventListener("TabOpen", (event) => {
+          const t = event.target as XULElement;
+          const browser =
+            (t as unknown as { linkedBrowser?: Element }).linkedBrowser;
+          if (browser) {
+            opened.set(t, browser.getAttribute("nodefaultsrc") === "true");
+          }
+        }, true);
+      },
+    );
+  });
 }
 
 // H-06 / H-07 / H-20
@@ -982,6 +1063,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "H-25 cancelled history flush aborts the backup",
       fn: testCancelledHistoryFlush,
+    },
+    {
+      name: "H-26 eager container history has no placeholder load",
+      fn: testContainerHistoryPlaceholder,
     },
   ]);
 }
