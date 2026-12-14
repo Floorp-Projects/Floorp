@@ -86,6 +86,7 @@ async function setup(mode = "test", runtime = mode) {
       Promise.resolve({ errors: [] as string[], timedOut: false }),
   };
   const calls: { id: string; txId: string; revision: number }[] = [];
+  const changes: { id: string; revision: number; target?: string }[] = [];
   const stopped: string[] = [];
   const alerts: string[] = [];
   const trial = { fault: "", included: new Map<string, boolean>() };
@@ -158,6 +159,19 @@ async function setup(mode = "test", runtime = mode) {
     // Even unrelated hosts offer the same mock lease. Core must restrict IDs.
     for (const id of [...policies, "hub-panel-menu", "other"]) {
       const { signal } = new AbortController();
+      const offer = (win: typeof first, status: string) => {
+        if (state.unavailable) throw new Error("unreadable host");
+        if (state.status !== status || win.isPrivate) return;
+        const { revision, generation } = state;
+        return {
+          revision,
+          // Generation and revision are independent fences. The menu
+          // must also recheck the journal before invoking the host.
+          current: () =>
+            !win.closed && state.status === status &&
+            state.generation === generation,
+        };
+      };
       const read = (field: string) => {
         if (id === findbar && trial.fault === field) {
           throw new Error("private-fault-detail");
@@ -188,21 +202,21 @@ async function setup(mode = "test", runtime = mode) {
               selectedVersion: state.version,
             };
           },
-          windowPolicyRollback(win: typeof first) {
-            if (state.unavailable) throw new Error("unreadable host");
-            if (state.version !== "v2" || win.isPrivate) return;
-            const { revision, generation } = state;
-            return {
-              revision,
-              // Model generation and revision as independent fences. The
-              // menu must also recheck the journal before invoking rollback.
-              current: () =>
-                !win.closed && state.status === "active" &&
-                state.generation === generation,
-            };
-          },
+          windowPolicyRollback: (win: typeof first) =>
+            state.version === "v2" ? offer(win, "active") : undefined,
           rollback(txId: string, revision: number) {
             calls.push({ id, txId, revision });
+            return state.result();
+          },
+          windowPolicyUpdate: (win: typeof first) =>
+            state.version === "v1" ? offer(win, "active") : undefined,
+          windowPolicyEnable: (win: typeof first) => offer(win, "disabled"),
+          update(_txId: string, revision: number, target: string) {
+            changes.push({ id, revision, target });
+            return state.result();
+          },
+          enable(_txId: string, revision: number) {
+            changes.push({ id, revision });
             return state.result();
           },
           shutdown: () => state.shutdown(),
@@ -222,6 +236,7 @@ async function setup(mode = "test", runtime = mode) {
       pb,
       recovery,
       calls,
+      changes,
       stopped,
       alerts,
       trial,
@@ -235,6 +250,122 @@ async function setup(mode = "test", runtime = mode) {
 }
 
 const row = "rollback-" + findbar;
+
+for (const operation of ["update", "enable"] as const) {
+  const updating = operation === "update";
+  const key = operation + "-" + findbar;
+  Deno.test(`menu offers ${operation} only for the isolated Findbar trial and only once`, async () => {
+    for (const mode of ["dev", "test"]) {
+      using env = await setup(mode);
+      const { first, pb, changes, state, alerts, trial } = env;
+      const ja = mode === "dev";
+      assertEquals(pb.tools.children.length, 0);
+      first.render();
+      assert(!first.get(key));
+      state.status = updating ? "active" : "disabled";
+      state.version = updating ? "v1" : "v2";
+      state.unavailable = true;
+      first.render();
+      first.enabled("startup");
+      assert(!first.get(key));
+      state.unavailable = false;
+      trial.included.set(findbar, true);
+      trial.included.set(policies[1], true);
+      first.render();
+      for (const id of [...policies.slice(1), "hub-panel-menu", "other"]) {
+        assert(!first.get(operation + "-" + id));
+      }
+      const stale = first.enabled(key);
+      if (updating) first.enabled("trial-start").command();
+      first.render();
+      stale.command();
+      const current = first.enabled(key);
+      assertEquals(
+        current.attrs.get("label"),
+        findbar + " — " +
+          (updating
+            ? ja
+              ? "機能のコードを v1 から v2 に更新する"
+              : "Update feature code from v1 to v2"
+            : ja
+            ? "選択中のバージョンを再度有効にする"
+            : "Re-enable the selected version"),
+      );
+      first.isPrivate = true;
+      current.command();
+      first.isPrivate = false;
+      if (updating) {
+        first.enabled("trial-" + policies[1]).command();
+        assertEquals([...trial.included.values()], [true, false]);
+      }
+      assertEquals(changes, []);
+      current.command();
+      current.command();
+      assert(current.hasAttribute("disabled"));
+      assertEquals([...trial.included.values()], [true, true]);
+      assertEquals(changes, [
+        { id: findbar, revision: 37, ...(updating ? { target: "v2" } : {}) },
+      ]);
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      assertEquals(alerts, []);
+      first.render();
+      assert(!first.get("trial-end"));
+    }
+  });
+
+  Deno.test(`failed ${operation} reports localized status only in the current menu`, async () => {
+    for (const mode of ["dev", "test"]) {
+      using env = await setup(mode);
+      const { first, changes, state, alerts } = env;
+      state.status = updating ? "active" : "disabled";
+      state.version = "v1";
+      state.result = () => Promise.reject(new Error("private-fault-detail"));
+      for (const redraw of [true, false]) {
+        first.render();
+        first.enabled(key).command();
+        if (redraw) first.render();
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        assertEquals(alerts.length, redraw ? 0 : 1);
+      }
+      assertEquals(changes.length, 2);
+      assert(!alerts[0].includes("private-fault-detail"));
+      assert(
+        alerts[0].includes(
+          mode === "dev"
+            ? updating ? "v2 への更新" : "再有効化"
+            : updating
+            ? "update to v2"
+            : "re-enabled",
+        ),
+      );
+    }
+  });
+}
+
+Deno.test("restoring a comparison can retire the update item before command admission", async () => {
+  using env = await setup();
+  const { first, changes, state, trial } = env;
+  state.version = "v1";
+  trial.included.set(findbar, true);
+  trial.included.set(policies[1], true);
+  first.render();
+  first.enabled("trial-start").command();
+  first.render();
+  first.enabled("trial-" + findbar).command();
+  const update = first.enabled("update-" + findbar);
+  trial.included.set = (id, on) => {
+    Map.prototype.set.call(trial.included, id, on);
+    if (id === findbar && on) first.render();
+    return trial.included;
+  };
+  update.command();
+  assert(!update.isConnected);
+  assertEquals([...trial.included.values()], [true, true]);
+  assertEquals(changes, []);
+  first.enabled("update-" + findbar).command();
+  assertEquals(changes.length, 1);
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+});
 
 Deno.test("only the five active window policies can roll back on an explicit command", async () => {
   for (const mode of ["test", "dev"]) {
@@ -273,7 +404,7 @@ Deno.test("both build and runtime must permit rollback, including at command tim
   ];
   for (const [mode, runtime] of blocked) {
     using env = await setup(mode, runtime);
-    const { first, recovery } = env;
+    const { first, recovery, state } = env;
     assertEquals(recovery.rollbackAction(first, findbar), undefined);
     if (mode === "production" || mode === "stage") {
       assertEquals(first.tools.children.length, 0);
@@ -281,6 +412,12 @@ Deno.test("both build and runtime must permit rollback, including at command tim
       first.render();
       assert(!first.get(row));
       first.enabled(findbar);
+      state.version = "v1";
+      first.render();
+      assert(!first.get("update-" + findbar));
+      state.status = "disabled";
+      first.render();
+      assert(!first.get("enable-" + findbar));
     }
   }
   using env = await setup();

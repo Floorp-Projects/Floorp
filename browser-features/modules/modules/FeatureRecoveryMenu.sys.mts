@@ -162,7 +162,16 @@ function showLocalDetails(
     }
     if (!durationMs) continue;
     const values = [];
-    for (const op of ["opening", "rollback", "disable", "shutdown"] as const) {
+    for (
+      const op of [
+        "opening",
+        "enable",
+        "update",
+        "rollback",
+        "disable",
+        "shutdown",
+      ] as const
+    ) {
       const elapsed = durationMs[op];
       if (elapsed !== undefined) values.push(labels[op] + " " + elapsed);
     }
@@ -692,26 +701,32 @@ function attach(win: RecoveryWindow) {
         item.setAttribute("disabled", "true");
       }
       popup.appendChild(item);
-      const rollback = featureRecovery.rollbackAction(win, id);
-      if (!rollback) continue;
-      const undo = doc.createXULElement("menuitem");
-      undo.id = MENU_ID + "-rollback-" + id;
-      undo.setAttribute("label", id + " — " + strings.rollback);
-      undo.addEventListener("command", () => {
-        if (!current(undo) || undo.hasAttribute("disabled")) return;
-        undo.setAttribute("disabled", "true");
-        comparison.end();
-        void rollback().catch(() => {
-          if (current(undo)) {
-            Services.prompt.alert(
-              win as unknown as mozIDOMWindowProxy,
-              strings.title,
-              strings.rollbackError,
-            );
-          }
+      for (const op of ["enable", "update", "rollback"] as const) {
+        if (status !== (op === "enable" ? "disabled" : "active")) continue;
+        const action = featureRecovery[`${op}Action`](win, id);
+        if (!current(item)) return;
+        if (!action) continue;
+        const command = doc.createXULElement("menuitem");
+        command.id = MENU_ID + "-" + op + "-" + id;
+        command.setAttribute("label", id + " — " + strings[op]);
+        command.addEventListener("command", () => {
+          if (!current(command) || command.hasAttribute("disabled")) return;
+          command.setAttribute("disabled", "true");
+          comparison.end();
+          // Restoring an effect can synchronously redraw the menu.
+          if (!current(command)) return;
+          void action().catch(() => {
+            if (current(command)) {
+              Services.prompt.alert(
+                win as unknown as mozIDOMWindowProxy,
+                strings.title,
+                strings[`${op}Error`],
+              );
+            }
+          });
         });
-      });
-      popup.appendChild(undo);
+        popup.appendChild(command);
+      }
     }
     comparison.render();
   });
