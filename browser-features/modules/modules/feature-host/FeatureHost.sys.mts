@@ -1958,11 +1958,10 @@ export class M0FeatureHost {
   }
 
   #loadPackage(digest: string, version: string) {
-    const opening = this.#recoveryDeadline !== null;
     return this.#duringOpen((check) => {
       const beforeRead = () => {
         check();
-        if (opening && this.#activationAllowed && !this.#activationAllowed()) {
+        if (this.#activationAllowed && !this.#activationAllowed()) {
           throw new M0RecoveryPermissionLost();
         }
       };
@@ -4258,7 +4257,14 @@ export class M0FeatureHost {
           fallback = await this.#loadPackage(fallbackDigest, fallbackVersion);
         } catch (fallbackError) {
           if (fallbackError instanceof M0RecoveryPermissionLost) {
-            throw fallbackError;
+            if (this.#recoveryDeadline !== null) throw fallbackError;
+            // The old generation has already stopped. Do not publish under
+            // an expired grant or mark a healthy fallback as rejected.
+            return await this.#quarantine(
+              txId,
+              request,
+              "fallback-permission-lost",
+            );
           }
           if (isRecoveryDeadline(fallbackError)) throw fallbackError;
           if (fallbackError instanceof M0ProviderInfrastructureFailure) {

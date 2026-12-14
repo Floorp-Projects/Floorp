@@ -12,6 +12,7 @@ import {
   createSigningAuthority,
   encoder,
   hostModule,
+  interruptAtCacheRead,
   journalFile,
   readJournal,
   removeTestRoots,
@@ -53,6 +54,7 @@ export async function testSignedSchema(
   lateEdit?:
     | "upgrade"
     | "unreadable"
+    | "revoked-fallback"
     | "ready"
     | "committed"
     | "close-ready"
@@ -487,6 +489,73 @@ export async function testSignedSchema(
         session();
         return;
       }
+      if (lateEdit === "revoked-fallback") {
+        // OLD_STOPPED changes the data to schema 2, ruling out v1. Only
+        // the fallback verification now needs to read the v2 envelope.
+        let readsAtLoss = -1;
+        const outcome = await interruptAtCacheRead(
+          id,
+          featureId,
+          second,
+          () => {
+            const pref = "nora.startup.mode";
+            const had = Services.prefs.prefHasUserValue(pref);
+            const mode = Services.prefs.getStringPref(pref, "");
+            try {
+              Services.prefs.setStringPref(pref, "release");
+              readsAtLoss = reads;
+            } finally {
+              if (had) Services.prefs.setStringPref(pref, mode);
+              else Services.prefs.clearUserPref(pref);
+            }
+          },
+          () => host.rollback("late-edit", revision()),
+        );
+        assert(
+          readsAtEdit > beforeRead && readsAtLoss > readsAtEdit,
+          "v1 checked the updated record before fallback lost permission",
+        );
+        assertEquals(reads, readsAtLoss, "revoked fallback cannot read data");
+        assertEquals(outcome.status, "failed_quarantined", "no active owner");
+        assertEquals(outcome.selectedVersion, second, "v2 remains selected");
+        assertEquals(count(), before, "neither reader evaluated");
+        assertEquals(
+          JSON.stringify(values.slice(marker)),
+          "[null]",
+          "old placement released without transient publication",
+        );
+        await waitForChildren(0);
+        assertEquals(
+          host.windowIdsForTests().length,
+          0,
+          "all windows detached",
+        );
+        const { lifecycle, highWater } = await readJournal(id, featureId);
+        const attempt = lifecycle.attempt as Record<string, unknown>;
+        assertEquals(
+          JSON.stringify(attempt.attemptedDigests),
+          JSON.stringify([first]),
+          "only v1 consumed an attempt",
+        );
+        assertEquals(
+          JSON.stringify(attempt.rejectedDigests),
+          "[]",
+          "loss of permission does not disqualify v2",
+        );
+        const receipt = lifecycle.lastOutcome as Record<string, unknown>;
+        assert(
+          host.diagnostics().blocked && lifecycle.blockedReason &&
+            lifecycle.pending === null && lifecycle.selectedDigest === second &&
+            receipt.txId === "late-edit" &&
+            receipt.status === "failed_quarantined" &&
+            highWater?.packageSha256 === second &&
+            highWater.releaseSequence === 2,
+          "durable quarantine preserves the selection and release floor",
+        );
+        assert(bytesEqual(data, edited), "schema 2 edit retained");
+        session();
+        return;
+      }
       const outcome = await host.rollback("late-edit", revision());
       assert(readsAtEdit > beforeRead, "schema 1 checked before the edit");
       if (committed) {
@@ -784,6 +853,11 @@ export async function runAllTests(): Promise<void> {
     {
       name: "UV-12/15/22 no fallback on a read fault after OLD_STOPPED",
       fn: () => testSignedSchema("unreadable"),
+    },
+    {
+      name:
+        "UV-05/12/22/26 losing the fallback grant after OLD_STOPPED preserves v2",
+      fn: () => testSignedSchema("revoked-fallback"),
     },
     {
       name: "UV-12/22 restore v2 after a schema edit at CANDIDATE_READY",

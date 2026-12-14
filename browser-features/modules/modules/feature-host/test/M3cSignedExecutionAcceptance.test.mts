@@ -1358,6 +1358,54 @@ async function testSignedRuntimeInterruption(
   }
 }
 
+export async function interruptAtCacheRead<T>(
+  id: string,
+  featureId: string,
+  target: string,
+  interrupt: () => void,
+  run: () => Promise<T>,
+): Promise<T> {
+  // The package bytes are ready but the provider has not yet read
+  // current data. Revoke this command's grant in that interval.
+  const file = featureRoot(
+    "floorp-signed-package-cache-v1",
+    id,
+    featureId,
+  );
+  file.append(target);
+  const io: typeof IOUtils = Components.utils.getGlobalForObject(
+    signedModule.createSignedFeatureHostForTests,
+  ).IOUtils;
+  const read = Object.getOwnPropertyDescriptor(io, "read");
+  assert(
+    read && typeof read.value === "function",
+    "cache reader available",
+  );
+  let intercepted = 0;
+  try {
+    Object.defineProperty(io, "read", {
+      ...read,
+      value(...args: Parameters<typeof IOUtils.read>) {
+        const result: Promise<Uint8Array> = read.value.apply(io, args);
+        if (
+          args[0] !== file.path ||
+          args[1]?.maxBytes !== FEATURE_PACKAGE_MAX_BYTES + 1
+        ) return result;
+        return result.then((bytes) => {
+          intercepted++;
+          interrupt();
+          return bytes;
+        });
+      },
+    });
+    const result = await run();
+    assertEquals(intercepted, 1, "only the requested envelope read once");
+    return result;
+  } finally {
+    Object.defineProperty(io, "read", read);
+  }
+}
+
 async function testSignedSelectionInterrupted(
   operation: "install" | "update" | "rollback" | "enable" | "reopen",
   point: "cache" | "preflight" | "prepared" | "selection",
@@ -1422,49 +1470,6 @@ async function testSignedSelectionInterrupted(
     authorization,
     hooks,
   );
-  async function interruptAtCacheRead(
-    target: string,
-    run: () => Promise<unknown>,
-  ) {
-    // The package bytes are ready but the provider has not yet read
-    // current data. Revoke this command's grant in that interval.
-    const file = featureRoot(
-      "floorp-signed-package-cache-v1",
-      id,
-      featureId,
-    );
-    file.append(target);
-    const io: typeof IOUtils = Components.utils.getGlobalForObject(
-      signedModule.createSignedFeatureHostForTests,
-    ).IOUtils;
-    const read = Object.getOwnPropertyDescriptor(io, "read");
-    assert(
-      read && typeof read.value === "function",
-      "cache reader available",
-    );
-    let intercepted = 0;
-    try {
-      Object.defineProperty(io, "read", {
-        ...read,
-        value(...args: Parameters<typeof IOUtils.read>) {
-          const result: Promise<Uint8Array> = read.value.apply(io, args);
-          if (
-            args[0] !== file.path ||
-            args[1]?.maxBytes !== FEATURE_PACKAGE_MAX_BYTES + 1
-          ) return result;
-          return result.then((bytes) => {
-            intercepted++;
-            interrupt("cache");
-            return bytes;
-          });
-        },
-      });
-      await run();
-    } finally {
-      Object.defineProperty(io, "read", read);
-    }
-    assertEquals(intercepted, 1, "only the requested envelope read once");
-  }
   async function stage(version: "v1" | "v2") {
     const { compatibility, source } = fixtures[version];
     const bytes = await signFeaturePackage(
@@ -1517,7 +1522,10 @@ async function testSignedSelectionInterrupted(
       const consulted = dataReads;
       armed = true;
       await interruptAtCacheRead(
+        id,
+        featureId,
         second,
+        () => interrupt("cache"),
         () => assertFacadeRejects(reopen(), "dev-test-only"),
       );
       armed = false;
@@ -1650,7 +1658,10 @@ async function testSignedSelectionInterrupted(
     if (point === "preflight" || point === "cache") {
       if (point === "cache") {
         await interruptAtCacheRead(
+          id,
+          featureId,
           target,
+          () => interrupt("cache"),
           () => assertFacadeRejects(request("interrupted"), "invalid-policy"),
         );
         assertEquals(
