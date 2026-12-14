@@ -120,3 +120,62 @@ Deno.test("offline test bundle contains exact envelopes only and is removed befo
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test("catalog pressure uses only pinned sources, with 33 distinct signed selections", async () => {
+  assertEquals((await offlinePackages()).catalog, undefined);
+  const { catalog, policy, baseline, update } = await offlinePackages({
+    catalogLimit: true,
+  });
+  assert(catalog);
+  assertEquals(catalog.length, 33);
+  assertEquals(catalog[0], baseline);
+  assertEquals(catalog[1], update);
+  const identities = new Set<string>();
+  for (const [index, candidate] of catalog.entries()) {
+    const actual = await verifySignedFeaturePackage(candidate.bytes, policy);
+    assertEquals(actual.packageSha256, candidate.hash);
+    identities.add(actual.packageSha256);
+    assertEquals(
+      actual.manifest.releaseSequence,
+      policy.minimumReleaseSequence + index,
+    );
+    assertEquals(
+      actual.manifest.sourceSha256,
+      index === 0 ? baseline.sourceHash : update.sourceHash,
+    );
+    assertEquals(actual.manifest.version, index === 0 ? "v1" : "v2");
+  }
+  assertEquals(identities.size, 33);
+});
+
+Deno.test("offline catalog packages each occupy their own disposable resource", async () => {
+  const { installOfflineTrialBundle } = await import(
+    "./feature_host_offline_fixture.ts"
+  );
+  const fixture = await offlinePackages({ catalogLimit: true });
+  const catalog = fixture.catalog;
+  assert(catalog);
+  const dir = await Deno.makeTempDir(),
+    nonce = crypto.randomUUID(),
+    root = dir + "/offline-" + nonce;
+  try {
+    await Deno.writeTextFile(
+      dir + "/M3cSignedExecutionAcceptance.test.mjs",
+      "test assembly",
+    );
+    {
+      await using bundle = await installOfflineTrialBundle(dir, nonce, fixture);
+      assertEquals(bundle.name, "offline-" + nonce);
+      assertEquals((await Array.fromAsync(Deno.readDir(root))).length, 37);
+      for (const [i, item] of catalog.entries()) {
+        assertEquals(
+          await Deno.readFile(root + "/selection-" + i + ".json"),
+          item.bytes,
+        );
+      }
+    }
+    await assertRejects(() => Deno.stat(root), Deno.errors.NotFound);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});

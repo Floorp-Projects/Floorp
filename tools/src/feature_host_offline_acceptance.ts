@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // UV-23. Linux test assembly, openssl and certutil. No Vite or remote origin.
-// deno run -A tools/src/feature_host_offline_acceptance.ts [--isolated] [--bundled-baseline]
+// deno run -A tools/src/feature_host_offline_acceptance.ts [--isolated] [--bundled-baseline] [--catalog-limit]
+// --catalog-limit uses isolated policies and additional inactive selections.
 // --bundled-baseline requires a disposable unpacked test assembly.
 // --isolated also probes UV-25 process turnover and parent responsiveness.
 // Neither mode runs the chrome wheel listener or measures physical input.
@@ -32,7 +33,7 @@ import { startM3dPackageHttpsFixture } from "./m3d_package_https_fixture.ts";
 
 const exercise = String.raw`
 const { boot, offline, nonce, profile, pid, buildID2, policy, origin, distributionPublicKey,
-  baseline, update, rejected, isolated, bundle } = arguments[0];
+  baseline, update, rejected, isolated, bundle, catalog } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 function check(ok, label) {
@@ -217,8 +218,8 @@ async function until(condition, label) {
     const text=local.textContent;
     const ja=Services.locale.appLocaleAsBCP47.startsWith("ja");
     const resultText=ja ?
-      {prepared:"準備完了",rejected:"候補を拒否",unavailable:"取得できません"} :
-      {prepared:"Prepared",rejected:"Candidate rejected",unavailable:"Download unavailable"};
+      {prepared:"準備完了",capacity:"管理できる版数の上限",rejected:"候補を拒否",unavailable:"取得できません"} :
+      {prepared:"Prepared",capacity:"Package version limit reached",rejected:"Candidate rejected",unavailable:"Download unavailable"};
     check(text.includes(policy.featureId) && text.includes(resultText[result]) &&
       text.includes(String(preparations()[0].elapsedMs)) &&
       ![profile,origin,nonce,baseline.hash,update.hash,"about:","https://"].some(s=>text.includes(s)) &&
@@ -254,6 +255,78 @@ async function until(condition, label) {
       label+" test assembly digest matches the authored envelope");
     return bytes;
   }
+  async function cacheSnapshot(id) {
+    const cache=PathUtils.join(profile,"floorp-signed-package-cache-v1","tests",id,policy.featureId);
+    const names=(await IOUtils.getChildren(cache)).sort();
+    const expected=catalog.slice(0,32).map(item=>PathUtils.join(cache,item.hash)).sort();
+    check(names.length===32 && names.every((name,i)=>name===expected[i]),"cache contains exactly the 32 admitted packages");
+    const digests=[];
+    for (const name of names) {
+      const bytes=await IOUtils.read(name,{maxBytes:${
+  FEATURE_PACKAGE_MAX_BYTES + 1
+}});
+      const hash=new Uint8Array(await win.crypto.subtle.digest("SHA-256",bytes));
+      digests.push(Array.from(hash,b=>b.toString(16).padStart(2,"0")).join(""));
+    }
+    check(digests.every((hash,i)=>names[i]===PathUtils.join(cache,hash)),
+      "all 32 cached envelopes match the authored digests");
+    return JSON.stringify(digests);
+  }
+  async function catalogPressure() {
+    // Use an independent namespace. This host never enables any package,
+    // even when the same source has many signed release sequences.
+    check(seed && isolated && offline && catalog.length===33 && catalog.every((item,i)=>
+      item.release===policy.minimumReleaseSequence+i && item.sourceHash===(i?update:baseline).sourceHash &&
+      (bundle ? !item.bytes : Array.isArray(item.bytes))), "33 independent signed inputs in order");
+    const id = Services.uuid.generateUUID().toString().slice(1,-1).toLowerCase();
+    const journal = PathUtils.join(profile,"floorp-hotfix-signed-tests-v1",id,policy.featureId,"state.json");
+    const entries = ()=>cacheSnapshot(id);
+    const input = i=>local("selection-"+i,bundle?catalog[i].hash:catalog[i].bytes);
+    let inactive = await signed.createSignedFeatureHostForTests(id,policy.featureId,true,auth,hooks);
+    try {
+      let install;
+      for (let i=0;i<32;i++) {
+        const selected = await inactive.stage(await input(i));
+        const receipt = i ? await inactive.update("keep-"+i,inactive.diagnostics().revision,selected.packageSha256)
+          : await inactive.install("keep-0",0,selected.packageSha256);
+        if (!i) install=receipt;
+        const current=inactive.diagnostics();
+        check(selected.packageSha256===catalog[i].hash && selected.releaseSequence===catalog[i].release &&
+          selected.sourceSha256===catalog[i].sourceHash && receipt.status==="succeeded" &&
+          current.selectedPackageSha256===selected.packageSha256 && !current.desiredEnabled &&
+          !current.blocked && !evaluations() && !processes().length,
+          "disabled signed selection "+(i+1)+" without evaluation");
+      }
+      const saved=await IOUtils.readUTF8(journal);
+      const state=JSON.parse(saved);
+      const files=await entries();
+      check(state.packages.length===32 && state.highWater.releaseSequence===catalog[31].release &&
+        state.highWater.packageSha256===catalog[31].hash,"full catalog has exactly the last selected high-water");
+      for (const reopen of [false,true]) {
+        if (reopen) {
+          await inactive.close();
+          check(!preparations().length,"no preparation belongs to a closed catalog");
+          inactive=await signed.reopenSignedFeatureHostForTests(id,policy.featureId,true,auth,hooks);
+        }
+        const before=JSON.stringify([inactive.diagnostics(),inactive.metadata(),policies]);
+        let failure;
+        try { await inactive.stage(await input(32)); } catch(error){failure=error.code;}
+        check(failure==="catalog-full" && await entries()===files,"catalog rejects the 33rd identity before cache changes");
+        await preview("stage","capacity");
+        const replay=await inactive.install("keep-0",0,catalog[0].hash);
+        const same=await inactive.stage(await input(31));
+        check(JSON.stringify(replay)===JSON.stringify(install) && same.packageSha256===catalog[31].hash &&
+          JSON.stringify([inactive.diagnostics(),inactive.metadata(),policies])===before &&
+          await IOUtils.readUTF8(journal)===saved && await entries()===files &&
+          !evaluations() && !processes().length, "intact original receipt, selection, journal, cache and zero evaluations");
+        await preview("stage","prepared");
+      }
+    } finally {
+      await inactive.close();
+    }
+    check(!preparations().length && !host.metadata().length && !revision() && !evaluations() &&
+      policies.length===1 && policies[0]===null,"no pressure, data or effects transferred to the baseline host");
+  }
   async function reject(action, expected, label) {
     const before = JSON.stringify([host.diagnostics(), host.metadata(), evaluations(), policies]);
     const bytes = await IOUtils.read(file);
@@ -285,6 +358,7 @@ async function until(condition, label) {
       check(start === 0 && evaluations() === start && revision() === 0 &&
         !host.metadata().length && policies.length === 1 && policies[0] === null,
         "first boot has no selected or evaluated package");
+      if (catalog) await catalogPressure();
       if (bundle) {
         await reject(async () => host.stage(await local("absent", null)), "missing", "missing baseline");
         verifyCore("missing baseline");
@@ -390,7 +464,8 @@ async function launch(
 
 if (import.meta.main) {
   assertProcessRecoveryPlatform(Deno.build.os);
-  const isolated = Deno.args.includes("--isolated");
+  const catalogLimit = Deno.args.includes("--catalog-limit");
+  const isolated = catalogLimit || Deno.args.includes("--isolated");
   const nonce = crypto.randomUUID();
   const dir = join(PROJECT_ROOT, "_dist", "feature-offline-" + nonce);
   const profile = join(dir, "profile");
@@ -416,7 +491,7 @@ user_pref("browser.tabs.warnOnClose", false);
   const trace = await buildTrace(nonce, port, server);
   const buildID2 =
     (await Deno.readTextFile(join(PROJECT_ROOT, "_dist", "buildid2"))).trim();
-  const data = await offlinePackages();
+  const data = await offlinePackages({ catalogLimit });
   const { baseline, update, distributionPublicKey } = data;
   await using bundle = Deno.args.includes("--bundled-baseline")
     ? await installOfflineTrialBundle(
@@ -497,6 +572,18 @@ user_pref("browser.tabs.warnOnClose", false);
               },
               update: { hash: update.hash, sourceHash: update.sourceHash },
               rejected,
+              ...(index === 0 && data.catalog &&
+                {
+                  catalog: data.catalog.map((
+                    { bytes, hash, sourceHash },
+                    i,
+                  ) => ({
+                    hash,
+                    sourceHash,
+                    release: data.policy.minimumReleaseSequence + i,
+                    ...(!bundle && { bytes: [...bytes] }),
+                  })),
+                }),
             }],
           },
           75000,
@@ -511,6 +598,14 @@ user_pref("browser.tabs.warnOnClose", false);
             : "Marionette fixture",
           environment: Deno.build.target,
           ...value,
+          ...(index === 0 && data.catalog &&
+            {
+              catalogInputs: data.catalog.map(({ hash, sourceHash }, i) => ({
+                packageSha256: hash,
+                sourceSha256: sourceHash,
+                releaseSequence: data.policy.minimumReleaseSequence + i,
+              })),
+            }),
           trialInputs,
         });
         assert(!value.error, boot + " " + value.error);

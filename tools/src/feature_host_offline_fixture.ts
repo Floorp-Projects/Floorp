@@ -7,7 +7,7 @@ import { TAB_STRIP_WHEEL_GUARD_DEFINITION } from "../../browser-features/package
 
 // Only public material leaves this function. Sign the local authored bytes
 // for this run, without adding a trust root to the product.
-export async function offlinePackages() {
+export async function offlinePackages({ catalogLimit = false } = {}) {
   const { featureId, fixtures: { v1, v2 } } = TAB_STRIP_WHEEL_GUARD_DEFINITION;
   const generate = () =>
     crypto.subtle.generateKey(
@@ -55,6 +55,14 @@ export async function offlinePackages() {
   };
   const baseline = await sign(v1, 2);
   const update = await sign(v2, 3);
+  // Keep the versions and sources pinned. Only the monotonic release
+  // number and corresponding signatures distinguish later selections.
+  const catalog = catalogLimit ? [baseline, update] : undefined;
+  if (catalog) {
+    for (let release = 4; release <= 34; release++) {
+      catalog.push(await sign(v2, release));
+    }
+  }
   const encoder = new TextEncoder();
   const broken = JSON.parse(new TextDecoder().decode(baseline.bytes));
   broken.signature = (broken.signature.startsWith("A") ? "B" : "A") +
@@ -72,6 +80,7 @@ export async function offlinePackages() {
   return {
     baseline,
     update,
+    catalog,
     policy,
     rejected: {
       "invalid-signature": encoder.encode(JSON.stringify(broken)),
@@ -112,6 +121,12 @@ export async function installOfflineTrialBundle(
       "invalid-signature": fixture.rejected["invalid-signature"],
       "untrusted-key": fixture.rejected["untrusted-key"],
       "sequence-too-low": fixture.rejected["sequence-too-low"],
+      ...Object.fromEntries(
+        (fixture.catalog ?? []).map((
+          { bytes },
+          i,
+        ) => ["selection-" + i, bytes]),
+      ),
     };
     for (const [label, bytes] of Object.entries(files)) {
       await Deno.writeFile(join(root, label + ".json"), bytes, {
