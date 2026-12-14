@@ -39,8 +39,26 @@ function failModule(name: string, phase: string) {
 export default async function initScripts() {
   try {
     const target = document;
-    const current = () => !globalThis.closed && globalThis.document === target;
-    if (current()) await loadForDocument(current);
+    let retired = false;
+    const current = () =>
+      !retired && !globalThis.closed && globalThis.document === target;
+    if (!current()) return;
+
+    // A module or SessionStore can still be pending when the chrome
+    // document unloads. Stop waiting even if that operation never settles.
+    // Fence its continuations before notifying the startup caller.
+    const abandoned = Promise.withResolvers<never>();
+    const retire = (event: Event) => {
+      if (event.target !== target && event.target !== globalThis) return;
+      retired = true;
+      abandoned.reject(new Error("Chrome document retired"));
+    };
+    globalThis.addEventListener("unload", retire, true);
+    try {
+      await Promise.race([abandoned.promise, loadForDocument(current)]);
+    } finally {
+      globalThis.removeEventListener("unload", retire, true);
+    }
   } finally {
     // Even an abandoned window or failed SessionStore must release waiters.
     await _rejectOtherLoadStates();

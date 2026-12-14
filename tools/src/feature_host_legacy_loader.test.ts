@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { assert, assertEquals, assertStrictEquals } from "@std/assert";
+import {
+  assert,
+  assertEquals,
+  assertIsError,
+  assertStrictEquals,
+} from "@std/assert";
 
 // Exercise the loader and its actual per-window promise registry. Substitute
 // only the catalog, Gecko window/services, i18n, and the diagnostic sink.
@@ -46,7 +51,7 @@ async function fixture(panel = false) {
   const hooks = await import(
     url.href
   ) as typeof import("../../bridge/loader-features/loader/modules-hooks.ts");
-  const win = { closed: false, document: {} };
+  const win = Object.assign(new EventTarget(), { closed: false, document: {} });
   const events: string[] = [];
   const errors: unknown[][] = [];
   const registrations: [string, boolean][] = [];
@@ -84,7 +89,7 @@ async function fixture(panel = false) {
       () => "loaded",
       () => "rejected",
     );
-  async function run(load: () => unknown, expected?: Error) {
+  async function run(load: () => unknown, expected?: Error | "unloaded") {
     const common = { [first]: load, ...catalog };
     const pending = [first, peer, all, "./absent/index.ts"].map(state);
     const changes: string[] = [];
@@ -125,7 +130,9 @@ async function fixture(panel = false) {
       },
       _rejectOtherLoadStates: hooks._rejectOtherLoadStates,
     }).then(() => undefined, (e: unknown) => e);
-    assertStrictEquals(outcome, expected);
+    if (expected === "unloaded") {
+      assertIsError(outcome, Error, "Chrome document retired");
+    } else assertStrictEquals(outcome, expected);
     assert(!changes.includes(enabled), "must not rewrite the user's selection");
     // The loader has settled. A remaining waiter is a failure, not an excuse
     // to leave the host test itself pending indefinitely.
@@ -370,3 +377,77 @@ Deno.test("SessionStore failure seals all legacy waiters without activating a fe
   assertEquals(registrations, []);
   assertEquals(states, ["rejected", "rejected", "rejected", "rejected"]);
 });
+
+Deno.test("unloading while the last module waits retains completed registrations", async () => {
+  const { win, run, registrations, staticCatalog, events } = await fixture();
+  const entered = Promise.withResolvers<void>();
+  const wait = Promise.withResolvers<void>();
+  staticCatalog[other] = () => ({
+    init() {
+      entered.resolve();
+      return wait.promise;
+    },
+    default: class {
+      constructor() {
+        events.push("stale constructor");
+      }
+    },
+  });
+  const result = run(() => ({}), "unloaded");
+  await entered.promise;
+  win.dispatchEvent(new Event("unload"));
+  assertEquals(await result, ["loaded", "loaded", "rejected", "rejected"]);
+  wait.resolve();
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  assertEquals(registrations, [[first, true], [peer, true]]);
+  assert(!events.includes("stale constructor"));
+});
+
+for (const phase of ["import", "prepare", "restore", "init"]) {
+  for (const late of ["resolve", "reject"]) {
+    Deno.test(
+      "legacy unload retires a pending " + phase + " before late " + late,
+      async () => {
+        const { win, run, session, events, registrations, errors } =
+          await fixture();
+        const entered = Promise.withResolvers<void>();
+        const wait = Promise.withResolvers<void>();
+        const pause = () => {
+          entered.resolve();
+          return wait.promise;
+        };
+        if (phase === "restore") session.ready = pause;
+        const result = run(async () => {
+          if (phase === "import") await pause();
+          return {
+            initBeforeSessionStoreInit: () =>
+              phase === "prepare" ? pause() : undefined,
+            init: () => phase === "init" ? pause() : undefined,
+            default: class {
+              constructor() {
+                events.push("stale constructor");
+              }
+            },
+          };
+        }, "unloaded");
+        await entered.promise;
+        const before = events.slice();
+        // In Gecko the unloading document can still be current and open.
+        win.dispatchEvent(new Event("unload"));
+        const endOfTurn = () =>
+          new Promise<void>((resolve) => setTimeout(resolve, 0));
+        const outcome = await Promise.race([
+          result,
+          endOfTurn().then(() => "pending"),
+        ]);
+        if (late === "resolve") wait.resolve();
+        else wait.reject(failure);
+        await endOfTurn();
+        assertEquals(outcome, ["rejected", "rejected", "rejected", "rejected"]);
+        assertEquals(registrations, []);
+        assertEquals(events, before);
+        assertEquals(errors, []);
+      },
+    );
+  }
+}
