@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// Run after a test build on Linux. Always creates its own empty profile.
+// Run after a Linux test build. Use --bundled-test with a locally assembled
+// feature-host-test build. Always creates its own empty profile.
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
 import { settleWithin } from "./async_utils.ts";
@@ -15,8 +16,10 @@ import {
 } from "./hotfix_process_recovery.ts";
 import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 
+import { nativeQAArguments } from "./feature_host_native_qa.ts";
+
 const exercise = `
-const { boot, nonce, profile, pid, buildID2, expected } = arguments[0];
+const { boot, nonce, profile, pid, buildID2, expected, bundled } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 const check = (ok, label) => {
@@ -45,7 +48,21 @@ const until = async (predicate, label) => {
     "resource://gre/modules/PrivateBrowsingUtils.sys.mjs");
   const windows = () => Array.from(Services.wm.getEnumerator("navigator:browser"));
   const ready = w => !w.closed && w.gBrowserInit?.delayedStartupFinished && w.gBrowser;
+  const initialized = w => !bundled ||
+    w.performance.getEntriesByName("floorp-test-bundled-chrome-ready","mark").length===1;
   const first = windows()[0];
+  if (bundled) {
+    const prefs = Services.prefs;
+    await until(()=>{
+      check(!prefs.getStringPref("nora.startup.error",""),"no local startup failure");
+      return prefs.getStringPref("nora.startup.loader","")==="bundled" && initialized(first);
+    },"bundled startup");
+    check(prefs.getStringPref("nora.startup.mode","")==="test" &&
+      !prefs.getBoolPref("nora.dev.allow_http_loader",true) &&
+      prefs.getIntPref("security.sandbox.content.level",0)>0 &&
+      Components.utils.isESModuleLoaded(base+"BrowserGlue.sys.mjs"),
+      "bundled Core with sandbox enabled and HTTP loader disabled");
+  }
   await until(() => ready(first) && first.SessionStore, "initial browser window");
   const ss = first.SessionStore;
   await ss.promiseInitialized;
@@ -65,6 +82,10 @@ const until = async (predicate, label) => {
   const rank = w => ss.getCustomWindowValue(w, nonce);
   const normal = windows().sort((l,r) => rank(l).localeCompare(rank(r)));
   const [a, b] = normal;
+  if (bundled) {
+    await until(()=>normal.every(initialized),"both bundled normal windows");
+    check(normal.every(w=>!w.workspacesFuncs),"synthetic admissions have no legacy owner");
+  }
   check(rank(a) === "a" && rank(b) === "b" &&
     normal.every(w => !PrivateBrowsingUtils.isWindowPrivate(w)), "two ordered normal windows");
   const tabs = w => Array.from(w.gBrowser.tabs);
@@ -100,6 +121,10 @@ const until = async (predicate, label) => {
     ss.setCustomTabValue(tabs(b)[1], key, unsupported);
     const pb = first.OpenBrowserWindow({private:true});
     await until(() => ready(pb), "private window");
+    if(bundled) {
+      await until(()=>initialized(pb),"bundled private window");
+      check(!pb.workspacesFuncs,"no legacy owner in private window");
+    }
     const privateTab = pb.gBrowser.selectedTab;
     check(PrivateBrowsingUtils.isWindowPrivate(pb), "private fixture");
     ss.setCustomTabValue(privateTab, nonce, "private-" + nonce);
@@ -1165,6 +1190,9 @@ const until = async (predicate, label) => {
 
 if (import.meta.main) {
   assertProcessRecoveryPlatform(Deno.build.os);
+  const { args, assembly } = nativeQAArguments(Deno.args);
+  assertEquals(args, []);
+  const bundled = assembly === "bundled-test";
   const nonce = crypto.randomUUID();
   const dir = join(PROJECT_ROOT, "_dist", "feature-tabs-" + nonce);
   const profile = join(dir, "profile");
@@ -1173,7 +1201,15 @@ if (import.meta.main) {
   let server = reservePort();
   while (server === port) server = reservePort();
   await Deno.mkdir(dir, { mode: 0o700 });
-  await writePrivateProfile(profile, port, server);
+  await writePrivateProfile(profile, port, server, assembly);
+  if (bundled) {
+    const selected = JSON.stringify({ common: [], static: [] });
+    await Deno.writeTextFile(
+      join(profile, "user.js"),
+      `user_pref("noraneko.features.enabled", ${JSON.stringify(selected)});\n`,
+      { append: true },
+    );
+  }
   await Deno.writeTextFile(
     join(profile, "user.js"),
     `
@@ -1210,7 +1246,7 @@ user_pref("browser.tabs.warnOnClose", false);
           "WebDriver:ExecuteAsyncScript",
           {
             script: exercise,
-            args: [{ boot, nonce, pid, profile, buildID2, expected }],
+            args: [{ boot, nonce, pid, profile, buildID2, expected, bundled }],
           },
           65000,
         );
@@ -1220,6 +1256,7 @@ user_pref("browser.tabs.warnOnClose", false);
           pid,
           buildID2,
           environment: Deno.build.target,
+          ...(bundled ? { mode: "test", loader: "bundled" } : {}),
           ...result,
         });
         assert(!value.error, boot + " " + value.error);
