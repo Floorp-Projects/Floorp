@@ -6,6 +6,8 @@
 // --unavailable-policy adds Forward and fails just its comparison query.
 // --findbar-lifecycle uses only Core menu commands to change an isolated
 // built-in Findbar, then verifies disabled and enabled intent after restarts.
+// --skip-failed uses a malformed Findbar journal and an active Back child.
+// A Core menu command opts out of just the failed host for the next start.
 // --missing-host requires a separate unpacked test build with just the
 // FeatureHost.sys.mjs entry point absent. Never modify the installation here.
 import { assert, assertEquals, assertRejects } from "@std/assert";
@@ -188,10 +190,80 @@ const lifecycle = String.raw`
   return {checks,samples,publications,preloaded,status:status(),runtime:Services.appinfo.version};
 `;
 
+const skipFailedHost = String.raw`
+  const findbar = "findbar-placement";
+  const back = "back-button-visibility";
+  const option = "nora.dev.findbar_placement_feature";
+  const {m0PayloadEvaluationsForTests:evaluations} = ChromeUtils.importESModule(hostURI);
+  const {observeBackButtonVisibility} = ChromeUtils.importESModule(
+    base+"feature-host/BackButtonVisibility.sys.mjs");
+  const applied = win => {
+    let value;
+    const stop = observeBackButtonVisibility(win,v=>{value=v;});
+    stop();
+    return value;
+  };
+  const read = id => IOUtils.readUTF8(PathUtils.join(profile,"floorp-feature-"+id,"state.json"));
+  const children = () => ChromeUtils.getAllDOMProcesses().filter(p =>
+    p.remoteType?.startsWith("webIsolated=https://fh-") && p.remoteType.endsWith(".invalid"));
+  const command = win => {
+    menu(win).querySelector("menupopup").dispatchEvent(new win.Event("popupshowing",{bubbles:true}));
+    const item = id => win.document.getElementById(menuId+"-"+id);
+    check(item("startup") && !item("startup").disabled && item("startup").getAttribute("checked")!=="true" &&
+      item("diagnostics") && !item("diagnostics").disabled && item(findbar)?.disabled &&
+      item(back) && !item(back).disabled && !item("skip-"+back) && !item("enable-"+findbar),
+      "Core recovery and active peer controls, no direct action on broken data");
+    return item("skip-"+findbar);
+  };
+  await until(()=>normal.every(w=>applied(w)==="user-setting") &&
+    recovery.snapshot().find(r=>r.id===back)?.status==="active","healthy Back in both normal windows");
+  const [proc] = children();
+  const row = (await ChromeUtils.requestProcInfo()).children.find(p=>p.pid===proc?.osPid);
+  check(children().length===1 && /^webIsolated=https:\/\/fh-back-[a-f0-9-]{36}\.invalid$/.test(proc.remoteType) &&
+    proc.osPid!==pid && proc.osPid>0 && proc.childID>0 && row?.childID===proc.childID &&
+    row.type==="webIsolated" && row.windows.length===0 && "webIsolated="+row.origin===proc.remoteType,
+    "Back alone has a separate process");
+  const actor = proc.getExistingActor("NRWindowPolicyProcess");
+  check(actor && await actor.sendQuery("Health")==="v1" && evaluations()===1,
+    "Back responds and Findbar has not evaluated");
+  const active = await read(back);
+  const original = await read(findbar);
+  const controls = normal.map(command);
+  if (boot==="skip-failed") {
+    check(controls.every(item=>item && !item.disabled) && prefs.getBoolPref(option),
+      "failed host can be skipped from either normal window");
+    controls[0].doCommand();
+    await until(()=>!prefs.getBoolPref(option),"individual opt-out");
+    // A live pref change can precede replacement of prefs.js.
+    const readPrefs = () => IOUtils.readUTF8(PathUtils.join(profile,"prefs.js"));
+    const saved = 'user_pref("nora.dev.findbar_placement_feature", false);';
+    await until(async () => (await readPrefs()).includes(saved),"opt-out persisted");
+    const disk = await readPrefs();
+    check(disk.includes(saved) && !disk.includes('user_pref("nora.dev.findbar_placement_feature", true);'),
+      "opt-out saved before shutdown");
+  } else {
+    check(controls.every(item=>!item),"no skip command for an opted-out host after restart");
+  }
+  check(normal.every(win=>!command(win)),"neither window offers the completed opt-out");
+  const current = recovery.diagnostics().features.find(r=>r.id===findbar);
+  check(current?.status===expected && current.reason===(boot==="skipped"?null:"startup_failed") &&
+    !recovery.blocked && !recovery.blockedOnStartup && !prefs.getBoolPref(option) &&
+    ["findbar_placement_process","back_button_visibility_feature","back_button_visibility_process"]
+      .every(name=>prefs.getBoolPref("nora.dev."+name)),
+    "only the next Findbar startup changed, current failure and global switch intact");
+  check(original==='{"schema":' && await read(findbar)===original && await read(back)===active,
+    "failed and healthy journals unchanged by the menu");
+  check(evaluations()===1 && children().length===1 && children()[0]===proc &&
+    proc.getExistingActor("NRWindowPolicyProcess")===actor && await actor.sendQuery("Health")==="v1" &&
+    normal.every(w=>applied(w)==="user-setting" && placement(w)===null),
+    "same Back child and registrations, no Findbar evaluation");
+  return {checks,preloaded,status:status(),backPID:row.pid,backChildID:row.childID,runtime:Services.appinfo.version};
+`;
+
 // Use synthetic SessionStore annotations to distinguish tabs even when
 // two windows contain the same URLs. Never report browsing data in the trace.
 const observe = `
-const { boot, nonce, pid, profile, buildID2, probeRuntime, probeFixture, failPolicy, missingHost, findbarLifecycle } = arguments[0];
+const { boot, nonce, pid, profile, buildID2, probeRuntime, probeFixture, failPolicy, missingHost, findbarLifecycle, skipFailed } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 const runtimeReentry = [];
@@ -212,7 +284,7 @@ async function until(predicate, label) {
   const prefs = Services.prefs;
   check(prefs.getStringPref("nora.startup.mode") === "test" &&
     !prefs.getBoolPref("nora.dev.allow_http_loader") &&
-    prefs.getBoolPref("nora.dev.findbar_placement_feature"), "test gates and Findbar opt-in");
+    prefs.getBoolPref("nora.dev.findbar_placement_feature")===(boot!=="skipped"), "test gates and Findbar opt-in");
   const base = "resource://noraneko/modules/";
   const { NoranekoConstants } = ChromeUtils.importESModule(base + "NoranekoConstants.sys.mjs");
   check(NoranekoConstants.buildID2 === buildID2, "current module build");
@@ -266,7 +338,7 @@ async function until(predicate, label) {
   }
   const status = () => recovery.snapshot().find(item => item.id === "findbar-placement")?.status;
   await until(() => status() && status() !== "starting", "terminal Findbar status");
-  const expected = blocked ? "stopped" : boot === "disabled" ? "disabled" :
+  const expected = blocked ? "stopped" : boot === "disabled" || boot === "skipped" ? "disabled" :
     boot === "active" || boot === "resumed" ? "active" : "failed";
   check(status() === expected, "Findbar " + expected);
   const { observeFindbarPlacement } = ChromeUtils.importESModule(base + "feature-host/FindbarPlacement.sys.mjs");
@@ -287,9 +359,10 @@ async function until(predicate, label) {
   await ss.promiseInitialized;
   await ss.promiseAllWindowsRestored;
   const prepare = boot === "active";
+  const seedSession = prepare || seedWithoutHost || boot==="skip-failed";
   const menuId = "floorp-feature-recovery";
   const menu = win => win.document.getElementById(menuId);
-  if (prepare || seedWithoutHost) {
+  if (seedSession) {
     const second = first.OpenBrowserWindow();
     await until(() => ready(second) && placement(second) === (prepare ? "top" : null), "second window admission");
     const pb = first.OpenBrowserWindow({private: true});
@@ -314,7 +387,7 @@ async function until(predicate, label) {
   for (const [i, win] of normal.entries()) {
     await until(() => ready(win) && menu(win), "Core recovery menu");
     const gb = win.gBrowser;
-    if (prepare || seedWithoutHost) {
+    if (seedSession) {
       const principal = Services.scriptSecurityManager.getSystemPrincipal();
       const a = gb.selectedTab;
       a.linkedBrowser.loadURI(Services.io.newURI(uri(0)), {triggeringPrincipal:principal});
@@ -579,7 +652,7 @@ async function until(predicate, label) {
         ss.getCustomTabValue(tab,nonce) === ids[j]) && gb.selectedTab === tabs[1],
         "window " + i + " Back and Forward preserve restored tabs and selection");
     }
-    if (!prepare) {
+    if (!prepare && boot!=="skip-failed") {
       gb.selectedTab = tabs[1-selected];
       check(gb.selectedTab === tabs[1-selected] && !gb.selectedTab.hidden, "window " + i + " switch");
       if (findbarLifecycle) gb.selectedTab = tabs[selected];
@@ -606,6 +679,9 @@ async function until(predicate, label) {
       check(tabs[0].hidden && !ss.getCustomTabValue(tabs[0], "hiddenBy"),
         "window " + i + " hidden workspace fixture");
     }
+  }
+  if (skipFailed) {
+    ${skipFailedHost}
   }
   if (findbarLifecycle) {
     ${lifecycle}
@@ -1116,11 +1192,13 @@ async function run() {
   const failPolicy = Deno.args[0] === "--unavailable-policy";
   const missingHost = Deno.args[0] === "--missing-host";
   const findbarLifecycle = Deno.args[0] === "--findbar-lifecycle";
+  const skipFailed = Deno.args[0] === "--skip-failed";
   if (
-    Deno.args.length !== (failPolicy || missingHost || findbarLifecycle ? 1 : 0)
+    Deno.args.length !==
+      (failPolicy || missingHost || findbarLifecycle || skipFailed ? 1 : 0)
   ) {
     throw new Error(
-      "Expected no options, --unavailable-policy, --findbar-lifecycle or --missing-host",
+      "Expected no options, --unavailable-policy, --findbar-lifecycle, --skip-failed or --missing-host",
     );
   }
   assertProcessRecoveryPlatform(Deno.build.os);
@@ -1137,11 +1215,24 @@ async function run() {
   while (server === port) server = reservePort();
   await Deno.mkdir(dir, { mode: 0o700 });
   await writePrivateProfile(profile, port, server);
+  // user.js gets reapplied on every launch. Seed the opt-ins only once
+  // so a restart tests the actual preference saved by the recovery menu.
+  const optIns = `user_pref("nora.dev.findbar_placement_feature", true);
+user_pref("nora.dev.back_button_visibility_feature", ${!findbarLifecycle});`;
+  if (skipFailed) {
+    await Deno.writeTextFile(
+      join(profile, "prefs.js"),
+      `${optIns}
+user_pref("nora.dev.findbar_placement_process", true);
+user_pref("nora.dev.back_button_visibility_process", true);
+`,
+      { createNew: true, mode: 0o600 },
+    );
+  }
   await Deno.writeTextFile(
     join(profile, "user.js"),
     `
-user_pref("nora.dev.findbar_placement_feature", true);
-user_pref("nora.dev.back_button_visibility_feature", ${!findbarLifecycle});
+${skipFailed ? "" : optIns}
 ${
       findbarLifecycle
         ? 'user_pref("nora.dev.findbar_placement_process", true);'
@@ -1179,6 +1270,8 @@ user_pref("browser.tabs.warnOnClose", false);
     ? ["seed-without-host", "all-failed", "blocked-after-failure"]
     : findbarLifecycle
     ? ["active", "disabled", "resumed"]
+    : skipFailed
+    ? ["skip-failed", "skipped"]
     : [
       "active",
       "blocked",
@@ -1189,6 +1282,11 @@ user_pref("browser.tabs.warnOnClose", false);
     ];
   try {
     for (const [index, boot] of boots.entries()) {
+      if (boot === "skip-failed") {
+        expectedJournal = new TextEncoder().encode('{"schema":');
+        await Deno.mkdir(journals[0], { mode: 0o700 });
+        await Deno.writeFile(journal, expectedJournal, { createNew: true });
+      }
       if (boot === "corrupt") {
         expectedJournal = new TextEncoder().encode('{"schema":');
         assertEquals(await Deno.realPath(journal), journal);
@@ -1254,6 +1352,7 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
               failPolicy,
               missingHost,
               findbarLifecycle,
+              skipFailed,
               probeRuntime: Deno.execPath(),
               probeFixture:
                 new URL("./feature_host_process_fixture.ts", import.meta.url)
@@ -1269,6 +1368,7 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
           failPolicy,
           missingHost,
           findbarLifecycle,
+          skipFailed,
           environment: Deno.build.target,
           mode: "test",
           externalProbePid: child?.pid,
@@ -1324,6 +1424,23 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
         // Reuse the ownership monitor to reap stragglers, verify port closure,
         // and terminate only this synthetic browser if a check failed.
         await Promise.all([child?.stop(), killBrowser(launch)]);
+      }
+      if (skipFailed) {
+        assertEquals(await Deno.readFile(journal), expectedJournal!);
+        const back = JSON.parse(
+          await Deno.readTextFile(join(journals[1], "state.json")),
+        );
+        assertEquals(back.desiredEnabled, true);
+        assertEquals(back.selectedHealth, "verified");
+        assertEquals(back.lastOutcome.request.op, "startup_recovery");
+        assertEquals(back.lastOutcome.status, "succeeded");
+        trace.assertions.push({
+          id: "orderly shutdown preserves failed bytes and healthy Back intent",
+          detail: boot,
+          passed: true,
+        });
+        await recordTrace(path, trace);
+        continue;
       }
       if (findbarLifecycle) {
         const state = JSON.parse(await Deno.readTextFile(journal));
@@ -1413,7 +1530,7 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
       await recordTrace(path, trace);
     }
     assertEquals(trace.scenarios.map((scenario) => scenario.boot), boots);
-    if (!missingHost && !findbarLifecycle) {
+    if (!missingHost && !findbarLifecycle && !skipFailed) {
       const trials = trace.assertions.filter((a) =>
         a.id.startsWith("Tab visibility window ")
       );
