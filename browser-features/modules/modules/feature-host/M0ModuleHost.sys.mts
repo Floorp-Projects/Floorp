@@ -5,6 +5,7 @@ export { M0RecoveryDeadline };
 
 const { setTimeout, clearTimeout } = ChromeUtils.importESModule(
   "resource://gre/modules/Timer.sys.mjs",
+  { global: "contextual" },
 );
 
 // A rejection can hold an arbitrary value, including a retired compartment.
