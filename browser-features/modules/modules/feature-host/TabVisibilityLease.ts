@@ -84,12 +84,17 @@ export class TabVisibilityLease {
       throw new Error("visibility unavailable");
     }
     if (expectedRevision !== this.#revision) throw new Error("STALE");
+    if (!Array.isArray(candidates)) {
+      throw new Error("invalid visibility assignment");
+    }
+    const count = candidates.length;
     if (
-      !Array.isArray(candidates) || candidates.length > MAX_CANDIDATES ||
+      !Number.isSafeInteger(count) || count < 0 || count > MAX_CANDIDATES ||
       !Number.isSafeInteger(this.#revision + 1)
     ) throw new Error("invalid visibility assignment");
     const declared = new Set<string>();
-    for (const id of candidates) {
+    for (let i = 0; i < count; i++) {
+      const id = candidates[i];
       if (
         typeof id !== "string" || !id || id.length > 128 || declared.has(id)
       ) throw new Error("invalid visibility assignment");
@@ -98,10 +103,17 @@ export class TabVisibilityLease {
     if (preferred !== null && !declared.has(preferred)) {
       throw new Error("invalid visibility assignment");
     }
+    // Read the bounded declaration only once. Resolving it can synchronously
+    // close this document or commit a different assignment.
+    if (this.#closed || this.#revoking) {
+      throw new Error("visibility unavailable");
+    }
+    if (expectedRevision !== this.#revision) throw new Error("STALE");
     // Detach all old handles before entering any synchronous cleanup. A
     // failed cleanup closes this document's registry instead of handing off.
     this.#conflict = preferred === null && declared.size > 1;
-    this.#assigned = preferred ?? (declared.size === 1 ? candidates[0] : null);
+    this.#assigned = preferred ??
+      (declared.size === 1 ? [...declared][0] : null);
     this.#revision++;
     this.#candidates.clear();
     this.#revoke();

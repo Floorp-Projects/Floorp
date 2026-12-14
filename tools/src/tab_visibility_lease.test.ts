@@ -260,6 +260,62 @@ Deno.test("UV-16: predeclared contenders never acquire by arriving first or wait
   }
 });
 
+Deno.test("UV-16: visibility uses the validated candidate once, even if its source changes", () => {
+  const registry = new TabVisibilityLease();
+  let reads = 0;
+  const candidates = ["workspaces"];
+  Object.defineProperty(candidates, 0, {
+    get: () => ++reads === 1 ? "workspaces" : "other",
+  });
+  const revision = registry.configure(candidates, null, 0);
+  assertEquals(reads, 1);
+  assertThrows(
+    () => registry.claim(other, () => {}, revision),
+    Error,
+    "RESOURCE_CONFLICT",
+  );
+  assert(registry.claim(workspace, () => {}, revision).acquire());
+});
+
+Deno.test("UV-16: an assignment retired during candidate resolution cannot displace the new owner", () => {
+  const registry = new TabVisibilityLease();
+  const candidates = ["workspaces"];
+  let revocations = 0;
+  let active: (() => boolean) | undefined;
+  Object.defineProperty(candidates, 0, {
+    get() {
+      if (!active) {
+        const revision = registry.configure(["other"], null, 0);
+        const newer = registry.claim(other, () => revocations++, revision);
+        assert(newer.acquire());
+        active = () => newer.current;
+      }
+      return "workspaces";
+    },
+  });
+  assertThrows(() => registry.configure(candidates, null, 0), Error, "STALE");
+  assertEquals(registry.revision, 1);
+  assert(active?.());
+  assertEquals(revocations, 0);
+});
+
+Deno.test("a window closed while reading candidates cannot publish an assignment", () => {
+  const registry = new TabVisibilityLease();
+  const candidates = ["workspaces"];
+  Object.defineProperty(candidates, 0, {
+    get() {
+      registry.close();
+      return "workspaces";
+    },
+  });
+  assertThrows(
+    () => registry.configure(candidates, null, 0),
+    Error,
+    "visibility unavailable",
+  );
+  assertEquals(registry.revision, 0);
+});
+
 Deno.test("assignment validates the entire declaration and fences reentry and stale releases", () => {
   const registry = new TabVisibilityLease();
   const first = registry.configure(["workspaces"], null, 0);

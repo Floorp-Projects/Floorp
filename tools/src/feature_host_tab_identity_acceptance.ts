@@ -504,6 +504,27 @@ const until = async (predicate, label) => {
       let revision = 0;
       try {
         for (const [key] of previous) prefs.setBoolPref(key,true);
+        // A nested Core choice while collecting candidates supersedes this
+        // declaration. The older read must not choose its own winner.
+        let staleAssignment, reads = 0;
+        const resolving = ["qa-visibility-b"];
+        Object.defineProperty(resolving,0,{get() {
+          if (++reads===1) revision=configure(a,["workspaces","qa-visibility-b"],"workspaces",revision);
+          return "qa-visibility-b";
+        }});
+        try { configure(a,resolving,null,revision); } catch(error) { staleAssignment=error.message; }
+        check(staleAssignment==="STALE" && revision===1 && reads===1 && other.current && !target.hidden,
+          "nested Workspaces assignment rejects the obsolete choice without a second read");
+        const selectedControl = new a.AbortController();
+        try {
+          const session=await admitWorkspaceTabs(a,selectedControl.signal);
+          const view=session.observe();
+          session.apply(view.cursor,[view.tabs.find(row=>row.membership===nonce).ref]);
+          check(session.current && target.hidden && recovery().disabled &&
+            other.current && other.changes(otherView.cursor).length===0,
+            "only the intervening choice owns visibility while the neighboring stream stays unchanged");
+        } finally { selectedControl.abort(); }
+        check(!target.hidden && JSON.stringify(snapshot())===before,"nested choice releases without losing work");
         for (const candidates of [["workspaces","qa-visibility-b"],["qa-visibility-b","workspaces"]]) {
           const [next,chosen] = candidates;
           const order = candidates.join(" then ");
