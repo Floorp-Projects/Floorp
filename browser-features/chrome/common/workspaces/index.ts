@@ -77,10 +77,10 @@ export default class Workspaces extends NoraComponentBase {
         // The same check runs again at commit. The startup signal releases
         // an acquired session on interruption or failure to activate.
         if (canStart()) {
-          await migrateWorkspacesData(
-            canStart,
-            () => workspacesDataStore.data.size > 0,
-          );
+          await migrateWorkspacesData(canStart, () => {
+            const size = workspacesDataStore.data.size;
+            return typeof size === "number" && size > 0;
+          });
         }
       },
       () => {
