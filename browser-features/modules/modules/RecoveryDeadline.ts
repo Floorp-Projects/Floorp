@@ -26,17 +26,29 @@ export const DISABLE_WAIT_MS = 10_000;
 export async function waitForCommand<T>(work: Promise<T>, ms: number) {
   let cancel: (() => void) | undefined;
   const deadline = new Promise<undefined>((resolve) => {
-    const timers = typeof globalThis.setTimeout === "function"
-      ? globalThis
-      : ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs", {
-        global: "contextual",
-      });
-    const timer = timers.setTimeout(() => resolve(undefined), ms);
-    cancel = () => timers.clearTimeout(timer);
+    try {
+      const timers = typeof globalThis.setTimeout === "function"
+        ? globalThis
+        : ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs", {
+          global: "contextual",
+        });
+      const timer = timers.setTimeout(() => resolve(undefined), ms);
+      cancel = () => timers.clearTimeout(timer);
+    } catch {
+      // The command was already submitted. Without a timer Core must
+      // follow its timeout path, including revocation when required.
+      resolve(undefined);
+    }
   });
   try {
-    return await Promise.race([work, deadline]);
+    // Prefer an unavailable deadline even over an already settled command.
+    // The race still observes a late rejection of the submitted work.
+    return await Promise.race([deadline, work]);
   } finally {
-    cancel?.();
+    try {
+      cancel?.();
+    } catch {
+      // A late timer cannot change the result or invalidate a receipt.
+    }
   }
 }

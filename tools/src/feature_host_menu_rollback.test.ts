@@ -755,6 +755,102 @@ Deno.test("a stalled rollback cannot hold Core or undo a confirmed disable", asy
   }
 });
 
+Deno.test("a missing rollback timer quarantines the submitted command before another window can retry", async () => {
+  for (const response of ["late", "rejected", "ready"]) {
+    using env = await setup();
+    const { first, second, calls, recovery, state } = env;
+    const rollback = Promise.withResolvers<{ status: string }>();
+    if (response === "ready") rollback.resolve({ status: "succeeded" });
+    state.result = () => rollback.promise;
+    let shutdowns = 0;
+    state.shutdown = () => {
+      shutdowns++;
+      return Promise.resolve({ errors: [], timedOut: false });
+    };
+    const action = recovery.rollbackAction(first, findbar);
+    const stale = recovery.rollbackAction(second, findbar);
+    assert(action && stale);
+    const original = setTimeout;
+    try {
+      Object.assign(globalThis, {
+        setTimeout(callback: () => void, ms: number) {
+          if (ms === 30_000) throw new Error("private timer detail");
+          return original(callback, ms);
+        },
+      });
+      const error = await assertRejects(action, Error);
+      assertEquals(shutdowns, 1);
+      assertEquals(error.message, "Rollback not confirmed");
+      assertEquals(recovery.rollbackAction(second, findbar), undefined);
+      await assertRejects(stale);
+    } finally {
+      Object.assign(globalThis, { setTimeout: original });
+      if (response === "rejected") rollback.reject(new Error("late failure"));
+      else rollback.resolve({ status: "succeeded" });
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    second.render();
+    second.enabled("startup");
+    second.enabled("rollback-" + policies[1]);
+    assert(!second.get(row));
+    assertEquals(
+      recovery.diagnostics().features.find(
+        (item: { id: string }) => item.id === findbar,
+      ),
+      {
+        id: findbar,
+        status: "quarantined",
+        reason: "rollback_unconfirmed",
+        version: null,
+        phase: null,
+      },
+    );
+    assertEquals(calls.length, 1);
+    assertEquals(shutdowns, 1);
+  }
+});
+
+Deno.test("a command timer cancellation fault cannot replace a rejection or a confirmed rollback or disable", async () => {
+  using env = await setup();
+  const { first, calls, stopped, recovery, state } = env;
+  let shutdowns = 0;
+  state.shutdown = () => {
+    shutdowns++;
+    return Promise.resolve({ errors: [], timedOut: false });
+  };
+  const original = clearTimeout;
+  let cancellations = 0;
+  try {
+    Object.assign(globalThis, {
+      clearTimeout(timer: number) {
+        original(timer);
+        cancellations++;
+        throw new Error("private timer detail");
+      },
+    });
+    const conflict = new Error("revision conflict");
+    state.result = () => Promise.reject(conflict);
+    assert(
+      await assertRejects(recovery.rollbackAction(first, findbar)) === conflict,
+    );
+    state.result = () => Promise.resolve({ status: "succeeded" });
+    await recovery.rollbackAction(first, findbar)();
+    await recovery.disable(findbar);
+  } finally {
+    Object.assign(globalThis, { clearTimeout: original });
+  }
+  assertEquals(cancellations, 3);
+  assertEquals(calls.length, 2);
+  assertEquals(stopped, [findbar]);
+  assertEquals(shutdowns, 0);
+  assertEquals(
+    recovery.snapshot().find(
+      (item: { id: string }) => item.id === findbar,
+    )?.status,
+    "disabled",
+  );
+});
+
 Deno.test("rollback checks terminal success and does not retry a revision conflict", async () => {
   using env = await setup();
   const { first, calls, recovery, state } = env;
