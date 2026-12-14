@@ -587,3 +587,76 @@ Deno.test("a failed rekey retry never overwrites a later independent repair", as
     f.close();
   }
 });
+
+for (
+  const action of [
+    "restore",
+    "abort",
+    "new document",
+    "disable",
+    "no history",
+    "private",
+    "unmarked",
+  ]
+) {
+  Deno.test("native copy tracking fences " + action, async () => {
+    const f = await fixture();
+    const controller = new AbortController();
+    try {
+      const events = new Map<string, EventListener>();
+      const win = Object.assign(f.win(), {
+        document: {},
+        addEventListener(
+          name: string,
+          fn: EventListener,
+          options: AddEventListenerOptions,
+        ) {
+          assert(!events.has(name));
+          events.set(name, fn);
+          options.signal?.addEventListener("abort", () => events.delete(name));
+        },
+      });
+      const { reconcile, lookup, watchCopies } = f.create();
+      const src = f.tab(win);
+      reconcile([win]);
+      const old = lookup(src);
+      assert(old);
+      watchCopies(win, () => [win], controller.signal);
+      const copy = f.tab(win);
+      const emit = (name: string) =>
+        events.get(name)?.({
+          target: copy,
+          detail: { floorpSessionDuplicate: action !== "unmarked" },
+        } as unknown as Event);
+      emit("TabOpen");
+      src.isConnected = false;
+      if (action === "restore") {
+        reconcile([win]);
+        assertEquals(lookup(copy), null);
+        assertEquals(f.writes.length, 1, "wait for actual SessionStore data");
+      }
+      copy.values[f.key] = src.values[f.key];
+      if (action === "abort") controller.abort();
+      if (action === "new document") win.document = {};
+      if (action === "disable") f.mode("dev");
+      if (action === "no history") copy.noHistory = true;
+      if (action === "private") win.isPrivate = true;
+      emit("SSTabRestoring");
+      emit("SSTabRestoring");
+      if (action === "restore") {
+        const id = lookup(copy);
+        assert(id && id !== old);
+        assertEquals(f.writes.length, 2);
+      } else {
+        assertEquals(copy.values[f.key], "v1:" + old);
+        assertEquals(lookup(copy), null);
+        assertEquals(f.writes.length, 1);
+      }
+      controller.abort();
+      assertEquals(events.size, 0);
+    } finally {
+      controller.abort();
+      f.close();
+    }
+  });
+}

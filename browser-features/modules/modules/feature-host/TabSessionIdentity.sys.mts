@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// SessionStore experiment only. No observer, startup hook or Feature access.
+// SessionStore experiment only. No startup hook or Feature access.
 export const TAB_SESSION_IDENTITY_TEST_KEY = "floorp-qa-core-tab-id";
 const uuid =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -32,6 +32,7 @@ export function createTabSessionIdentityForTests(nonce: string) {
   // A duplication notification is one-shot. If the metadata cannot be
   // read or the new ID cannot be written, retry even after the source closes.
   const needsRekey = new WeakMap<XULElement, string | null>();
+  const awaitingCopy = new WeakSet<XULElement>();
 
   // getCustomTabValue alone conflates missing and empty. On this Runtime
   // getInternalObjectState(tab) returns its custom values without collecting
@@ -84,6 +85,59 @@ export function createTabSessionIdentityForTests(nonce: string) {
     return id && read(tab) === id && assigned.get(tab) === id ? id : null;
   }
 
+  // TabOpen precedes the source flush. The copy is not an empty record
+  // during that interval. Never identify it by URL, order or selection.
+  function watchCopies(
+    win: Window,
+    windows: () => readonly Window[],
+    signal: AbortSignal,
+  ): void {
+    assertSyntheticProfile(nonce);
+    if (signal.aborted || !ordinaryWindow(win)) return;
+    const doc = win.document;
+    const pending = new WeakSet<XULElement>();
+    const accepts = (tab: XULElement) =>
+      !signal.aborted && win.document === doc &&
+      tab.ownerDocument.defaultView === win && eligible(tab) &&
+      win.gBrowser.tabs.includes(tab);
+    const open = (event: Event) => {
+      const tab = event.target as XULElement;
+      try {
+        if ((event as CustomEvent).detail?.floorpSessionDuplicate !== true) {
+          return;
+        }
+        assertSyntheticProfile(nonce);
+        if (!accepts(tab) || assigned.has(tab)) return;
+        pending.add(tab);
+        awaitingCopy.add(tab);
+      } catch {
+        // A closing window cannot grant access to SessionStore.
+      }
+    };
+    const restore = (event: Event) => {
+      const tab = event.target as XULElement;
+      if (!pending.delete(tab)) return;
+      try {
+        assertSyntheticProfile(nonce);
+        const ordered = windows();
+        if (!accepts(tab) || !ordered.includes(win)) return;
+        awaitingCopy.delete(tab);
+        reconcile(ordered, [tab]);
+      } catch {
+        // Never fall back to treating an unconfirmed copy as an original.
+        awaitingCopy.add(tab);
+      }
+    };
+    const options = { signal, capture: true };
+    win.addEventListener("SSTabRestoring", restore, options);
+    try {
+      win.addEventListener("TabOpen", open, options);
+    } catch (error) {
+      win.removeEventListener("SSTabRestoring", restore, true);
+      throw error;
+    }
+  }
+
   // Called explicitly with the complete restore order after SessionStore has
   // applied tab metadata. A known live owner wins even if a duplicate moved
   // before it. Otherwise the first restored window and tab retain the ID.
@@ -114,7 +168,7 @@ export function createTabSessionIdentityForTests(nonce: string) {
       for (const win of orderedWindows) {
         if (!ordinaryWindow(win)) continue;
         for (const tab of win.gBrowser.tabs) {
-          if (eligible(tab)) entries.set(tab, null);
+          if (!awaitingCopy.has(tab) && eligible(tab)) entries.set(tab, null);
         }
       }
     } catch {
@@ -182,5 +236,5 @@ export function createTabSessionIdentityForTests(nonce: string) {
     }
     if (assigned === initial) assigned = next;
   }
-  return Object.freeze({ reconcile, lookup });
+  return Object.freeze({ reconcile, lookup, watchCopies });
 }

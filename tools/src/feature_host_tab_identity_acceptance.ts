@@ -50,7 +50,7 @@ const until = async (predicate, label) => {
   const ss = first.SessionStore;
   await ss.promiseInitialized;
   await ss.promiseAllWindowsRestored;
-  const {reconcile, lookup} = createTabSessionIdentityForTests(nonce);
+  const {reconcile, lookup, watchCopies} = createTabSessionIdentityForTests(nonce);
   const {openTabSession} = ChromeUtils.importESModule(
     base+"feature-host/TabSession.sys.mjs");
   const seed = boot === "seed";
@@ -176,6 +176,42 @@ const until = async (predicate, label) => {
     await until(()=>!tabs(b).includes(rapid), "rapid copy cleanup");
     b.gBrowser.removeTab(later, {animate:false});
     await until(() => !tabs(b).includes(later), "second copy cleanup");
+    // No caller supplies the new tab to Core. Only the native open/restore
+    // pair can distinguish the copy from the subsequently reopened source.
+    const controller = new a.AbortController();
+    const opened = new Set();
+    const notice = e => {
+      if (e.detail?.floorpSessionDuplicate === true) opened.add(e.target);
+    };
+    for (const win of normal) win.gBrowser.tabContainer.addEventListener("TabOpen",notice,true);
+    try {
+      const beforeCount = ss.getClosedTabCountForWindow(a);
+      watchCopies(b, () => normal, controller.signal);
+      const auto = ss.duplicateTab(b,undone,0,true,{inBackground:true});
+      a.gBrowser.removeTab(undone,{animate:false});
+      check(opened.size===1 && opened.has(auto), "only SessionStore duplication identifies the newly opened copy");
+      await until(()=>label(auto)==="copy" && ss.getClosedTabCountForWindow(a)>beforeCount && lookup(auto),
+        "Core assigned the duplicate without an explicit copy argument");
+      const assigned = lookup(auto);
+      check(assigned && assigned!==copiedId && !lookup(undone) && recorded(auto)===samePage,
+        "native duplication after source closure retains history and reserves the undo ID");
+      const restored = ss.undoCloseTab(a,0,a);
+      await until(()=>label(restored)==="copy","automatic duplicate source undo");
+      reconcile(normal);
+      check(opened.size===1 && lookup(restored)===copiedId && lookup(auto)===assigned &&
+        recorded(restored)===samePage, "undo is not a duplicate and retains source identity");
+      controller.abort();
+      const detached = ss.duplicateTab(b,restored,0,true,{inBackground:true});
+      await until(()=>label(detached)==="copy" && raw(detached)===raw(restored),"metadata after listener removal");
+      check(opened.size===2 && opened.has(detached) && lookup(detached)===null &&
+        lookup(restored)===copiedId, "an aborted watcher no longer handles native copies");
+      b.gBrowser.removeTab(detached,{animate:false});
+      b.gBrowser.removeTab(auto,{animate:false});
+      await until(()=>!tabs(b).includes(auto) && !tabs(b).includes(detached),"automatic copy cleanup");
+    } finally {
+      controller.abort();
+      for (const win of normal) win.gBrowser.tabContainer.removeEventListener("TabOpen",notice,true);
+    }
   } else {
     check(JSON.stringify(snapshot()) === JSON.stringify(expected),
       "native restart retained exact tab order, selection, values and window membership before writes");
