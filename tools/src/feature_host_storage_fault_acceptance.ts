@@ -3,6 +3,7 @@
 // UV-15/20. Linux test build, deno run -A tools/src/feature_host_storage_fault_acceptance.ts
 // Optional --stalled-candidate: stop unpublished Findbar v2 during CANDIDATE_READY.
 // Optional --stalled-queue: fill Findbar's normal queue behind a PREPARED update.
+// Optional --stalled-rollback: hold a Core Findbar rollback across its deadline and restart.
 // Optional --stalled-disable: hold Findbar's first PREPARED write across Core's stop deadline.
 // Optional --stalled-read: hold only the first journal read on a Forward test root.
 // Optional --stalled-directory: delay root setup before any journal read.
@@ -97,6 +98,7 @@ async function refusal(promise) {
   await ss.promiseAllWindowsRestored;
   const queueFault = boot === "stalled-queue";
   const stopDuringWrite = queueFault || boot === "stalled-disable";
+  const rollbackFault = boot === "stalled-rollback", rollbackRecovered = boot === "rollback-recovered";
   const directoryFault = boot === "stalled-directory";
   const cacheFault = boot === "stalled-cache";
   const loadFault = boot === "stalled-load";
@@ -106,7 +108,7 @@ async function refusal(promise) {
   const finalFault = commitFault || receiptFault;
   const writeFault = prepareFault || finalFault;
   const openingFault = finalFault || reservationFault || cacheFault || directoryFault || boot === "stalled-read";
-  if (boot === "prepare" || stopDuringWrite || openingFault) {
+  if (boot === "prepare" || stopDuringWrite || openingFault || rollbackFault) {
     const a = g.selectedTab;
     const principal = Services.scriptSecurityManager.getSystemPrincipal();
     const uri = "about:robots#uv15-" + nonce;
@@ -120,7 +122,7 @@ async function refusal(promise) {
     const { TabStateFlusher } = ChromeUtils.importESModule(
       "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
     await TabStateFlusher.flushWindow(win);
-    if (stopDuringWrite || openingFault) {
+    if (stopDuringWrite || openingFault || rollbackFault) {
       await until(async () => {
         await TabStateFlusher.flushWindow(win);
         return [a,b].every((tab,i)=>{
@@ -166,9 +168,11 @@ async function refusal(promise) {
       const release = observeFindbarPlacement(win, value => values.push(value));
       const releaseBack = observeBackButtonVisibility(win, value => visibility = value);
       try {
-        await until(() => values.at(-1) === "top" && visibility === "user-setting", "both policies registered");
+        await until(() => values.at(-1) === (rollbackRecovered ? "browser-default" : "top") &&
+          visibility === "user-setting", "both policies registered");
         const state = host.diagnostics;
-        check(count() === 2 && state.selectedVersion === "v1", "both enabled from original selection");
+        check(count() === 2 && state.selectedVersion === (rollbackRecovered ? "v2" : "v1"),
+          "both enabled from original selection");
         if (openingFault) {
           const { createFeatureHostForTests } = ChromeUtils.importESModule(hostURI);
           const { FORWARD_BUTTON_VISIBILITY_DEFINITION: definition, observeForwardButtonVisibility } =
@@ -648,8 +652,8 @@ async function refusal(promise) {
             gate.resolve();
           }
         }
-        if (boot === "stalled-candidate" || boot === "candidate-recovered" || boot === "candidate-retained" ||
-            boot === "queue-recovered") {
+        if (rollbackFault || rollbackRecovered || boot === "stalled-candidate" ||
+          boot === "candidate-recovered" || boot === "candidate-retained" || boot === "queue-recovered") {
           const tx = (boot==="queue-recovered"?"uv15-queue-":"uv15-candidate-")+nonce;
           const file = PathUtils.join(profile,"floorp-feature-"+find,"state.json");
           const io = Components.utils.getGlobalForObject(M0FeatureHost).IOUtils;
@@ -690,8 +694,101 @@ async function refusal(promise) {
             !prefs.getBoolPref("nora.dev.back_button_visibility_process",false) &&
             prior?.current() && peer?.current() && host.windowIdsForTests.length===1,
             "one isolated policy with an independent Back peer");
-          const old=await dedicated("v1");
-          if(boot!=="stalled-candidate"){
+          const old=await dedicated(rollbackRecovered ? "v2" : "v1");
+          if (rollbackRecovered) {
+            const result=state.lastOutcome, before=await io.readUTF8(file);
+            check(!state.pending && !state.attempt && !state.blockedReason && state.desiredEnabled &&
+              result.request.op==="rollback" && result.status==="failed_restored" && result.selectedVersion==="v2" &&
+              core.diagnostics().features.find(item=>item.id===find)?.reason===null,
+              "restart restores the prior v2 selection without disabling Findbar");
+            const replay=await host.rollback(result.txId,result.request.expectedRevision);
+            check(JSON.stringify(replay)===JSON.stringify(result) && await io.readUTF8(file)===before &&
+              prior.current() && (await dedicated("v2")).childID===old.childID &&
+              count()===2 && JSON.stringify(values)==='["browser-default"]',
+              "same rollback request returns its receipt without retrying v1 or replacing the child");
+            independent("after rollback recovery");
+          } else if (rollbackFault) {
+            const update=await host.update("prepare-v2",state.stateRevision,"v2");
+            await until(()=>exited(old),"original v1 child exits");
+            const active=await dedicated("v2"), lease=policy(find);
+            const action=core.rollbackAction(win,find), stale=core.rollbackAction(win,find);
+            check(update.status==="succeeded" && lease?.current() && prior.signal.aborted &&
+              action && stale && count()===3 && JSON.stringify(values)==='["top",null,"browser-default"]',
+              "one live v2 owner and a Core rollback offer for v1");
+            const before=await io.readUTF8(file), original=Object.getOwnPropertyDescriptor(io,"write");
+            const entered=Promise.withResolvers(), gate=Promise.withResolvers();
+            const rollback=host.rollback;
+            let pending, writes=0, calls=0, result, timer;
+            function intercept(path,bytes,options) {
+              if (path===file && ++writes===1) {
+                const record=JSON.parse(new TextDecoder().decode(bytes));
+                if (record.pending?.op==="rollback" && record.pending.phase==="PREPARED" &&
+                    options.tmpPath===file+".tmp" && options.flush) {
+                  pending=record;
+                  entered.resolve();
+                  return gate.promise.then(()=>original.value.call(io,path,bytes,options));
+                }
+              }
+              return original.value.apply(this,arguments);
+            }
+            function retired(label) {
+              const fault=core.diagnostics().features.find(item=>item.id===find);
+              let rejected=false;
+              try { lease.include(true); } catch { rejected=true; }
+              check(fault?.reason==="rollback_unconfirmed" && fault.status==="quarantined" &&
+                host.diagnostics.desiredEnabled && !policy(find) && !core.rollbackAction(win,find) &&
+                rejected && lease.signal.aborted && !lease.current() && !children().length &&
+                !host.runningLifecycleForTests && !host.windowIdsForTests.length &&
+                !host.runningScopeDiagnosticsForTests.resources && calls===1 && writes===1 && count()===3 &&
+                JSON.stringify(values)==='["top",null,"browser-default",null]',
+                label+" unconfirmed rollback revokes v2 once without disable, v1 evaluation or retry");
+              independent(label);
+            }
+            check(!Object.hasOwn(host,"rollback") && typeof original?.value==="function","scoped rollback hooks available");
+            Object.defineProperty(io,"write",{...original,value:intercept});
+            try {
+              Object.defineProperty(host,"rollback",{configurable:true,value:function(...args){
+                calls++;
+                const request=rollback.apply(this,args);
+                result=request.then(value=>value.status,()=>"rejected");
+                return request;
+              }});
+              const deadline=new Promise((_,reject)=>{
+                timer=win.setTimeout(()=>reject(new Error("stalled rollback exceeded 40 s")),40000);
+              });
+              const bounded=promise=>Promise.race([promise,deadline]);
+              const start=ChromeUtils.now(), response=refusal(action());
+              await bounded(Promise.race([entered.promise,response]));
+              check(pending?.desiredEnabled && !pending.attempt && pending.pending.before.selectedVersion==="v2" &&
+                pending.pending.targetVersion==="v1" && pending.pending.targetDigest===state.selectedDigest &&
+                !core.rollbackAction(win,find) && lease.current() && await io.readUTF8(file)===before,
+                "Core rollback stalled before replacing enabled v2 journal");
+              independent("during rollback");
+              check(await bounded(response)==="Rollback not confirmed","Core returns unconfirmed while PREPARED is held");
+              const elapsed=ChromeUtils.now()-start;
+              const durations=core.localDetails().find(item=>item.id===find)?.durationMs;
+              check(Math.ceil(elapsed)>=30000 && elapsed<40000 && Number.isSafeInteger(durations?.rollback) &&
+                Number.isSafeInteger(durations.shutdown) && durations.disable===undefined,
+                "rollback "+durations?.rollback+" ms and bounded shutdown "+durations?.shutdown+" ms without disable");
+              await bounded(until(()=>exited(active),"v2 child exits before release"));
+              const id=pending.pending.txId;
+              check(await refusal(stale())==="Rollback no longer available" &&
+                host.queryOutcome(id)==="outcome_unknown_or_expired" && await io.readUTF8(file)===before,
+                "obsolete offer refused and no false rollback receipt");
+              retired("before release");
+              gate.resolve();
+              check(await bounded(result)!=="succeeded" && await io.readUTF8(file)===JSON.stringify(pending) &&
+                host.queryOutcome(id).status==="pending" && host.retryExisting(id).status==="pending",
+                "late write leaves only the submitted PREPARED rollback");
+              await bounded(new Promise(resolve=>Services.tm.dispatchToMainThread(resolve)));
+              retired("after late rollback write");
+            } finally {
+              win.clearTimeout(timer);
+              delete host.rollback;
+              Object.defineProperty(io,"write",original);
+              gate.resolve();
+            }
+          } else if(boot!=="stalled-candidate"){
             const outcome=host.queryOutcome(tx);
             const saved=await io.readUTF8(file);
             if(boot==="candidate-recovered" || boot==="queue-recovered"){
@@ -879,6 +976,8 @@ async function run() {
     Deno.args[0] === "--stalled-queue";
   const candidateFault = Deno.args.length === 1 &&
     Deno.args[0] === "--stalled-candidate";
+  const rollbackFault = Deno.args.length === 1 &&
+    Deno.args[0] === "--stalled-rollback";
   const stalled = Deno.args.length === 1 &&
     Deno.args[0] === "--stalled-disable";
   const readFault = Deno.args.length === 1 &&
@@ -897,6 +996,8 @@ async function run() {
     ? "read"
     : stalled
     ? "stalled"
+    : rollbackFault
+    ? "rollback"
     : candidateFault
     ? "candidate"
     : queueFault
@@ -924,7 +1025,7 @@ async function run() {
     prefs.join("\n") + `
 user_pref("nora.dev.findbar_placement_feature",true);
 ${
-      stalled || candidateFault || queueFault
+      stalled || candidateFault || queueFault || rollbackFault
         ? 'user_pref("nora.dev.findbar_placement_process",true);'
         : ""
     }
@@ -971,6 +1072,8 @@ user_pref("browser.tabs.warnOnClose",false);
         ? [Deno.args[0].slice(2)]
         : stalled
         ? ["stalled-disable", "disable-recovered", "disable-retained"]
+        : rollbackFault
+        ? ["stalled-rollback", "rollback-recovered"]
         : candidateFault
         ? ["stalled-candidate", "candidate-recovered", "candidate-retained"]
         : queueFault
@@ -1045,7 +1148,7 @@ user_pref("browser.tabs.warnOnClose",false);
       );
       try {
         await launch.client.send("WebDriver:SetTimeouts", {
-          script: readFault ? 65000 : 45000,
+          script: readFault || rollbackFault ? 65000 : 45000,
         });
         const exercise = async (step: string) => {
           const pid = launch.root.pid;
@@ -1062,7 +1165,7 @@ user_pref("browser.tabs.warnOnClose",false);
                 labels: { en: en.featureRecovery, ja: ja.featureRecovery },
               }],
             },
-            readFault ? 70000 : 50000,
+            readFault || rollbackFault ? 70000 : 50000,
           );
           trace.scenarios.push({
             step,
@@ -1157,6 +1260,43 @@ user_pref("browser.tabs.warnOnClose",false);
       for (const { id, file, marker } of journals) {
         assertEquals(await Deno.realPath(file), file);
         const bytes = await Deno.readFile(file);
+        if (rollbackFault) {
+          const state = JSON.parse(new TextDecoder().decode(bytes));
+          const find = id === "findbar-placement";
+          assertEquals(state.featureId, id);
+          assertEquals(state.selectedVersion, find ? "v2" : "v1");
+          assertEquals(state.desiredEnabled, true);
+          assertEquals(state.blockedReason, null);
+          assertEquals(state.attempt, null);
+          if (find && boot === "stalled-rollback") {
+            assertEquals(state.lastOutcome.txId, "prepare-v2");
+            assertEquals(state.pending.op, "rollback");
+            assertEquals(state.pending.phase, "PREPARED");
+            assertEquals(state.pending.targetVersion, "v1");
+            assertEquals(
+              state.pending.before.selectedDigest,
+              state.selectedDigest,
+            );
+            interrupted = {
+              txId: state.pending.txId,
+              revision: state.stateRevision,
+              digest: state.selectedDigest,
+            };
+          } else {
+            assertEquals(state.pending, null);
+            if (find) {
+              assert(interrupted);
+              assertEquals(state.selectedDigest, interrupted.digest);
+              assertEquals(state.lastOutcome.txId, interrupted.txId);
+              assertEquals(state.lastOutcome.status, "failed_restored");
+              assertEquals(
+                state.lastOutcome.request.expectedRevision,
+                interrupted.revision - 1,
+              );
+            } else assertEquals(state.lastOutcome.status, "succeeded");
+          }
+          continue;
+        }
         if (candidateFault || queueFault) {
           const state = JSON.parse(new TextDecoder().decode(bytes));
           assertEquals(state.featureId, id);
@@ -1338,6 +1478,8 @@ user_pref("browser.tabs.warnOnClose",false);
           ? "Forward recovered only on fresh open and both peers stayed enabled"
           : stalled
           ? "exact Findbar disable journal and independently active Back after orderly exit"
+          : rollbackFault
+          ? "same Findbar rollback request, enabled v2 selection and active Back after orderly exit"
           : candidateFault
           ? "unpublished Findbar candidate and Back journal after orderly exit"
           : queueFault
