@@ -708,8 +708,31 @@ export default class TabStacks extends NoraComponentBase {
         tabDragActive = true;
       }
     };
+    const canMove = (tab: StackTab) =>
+      tab.isConnected && !tab.closing && !tab.hidden &&
+      tab.group?.style.display !== "none";
+    const acceptsDrop = (group: StackGroup) =>
+      group.isConnected && group.ownerDocument === document &&
+      group.style.display !== "none" &&
+      group.getAttribute(STACK_ATTR) === "true";
     const onAnyDrop = (event: DragEvent) => {
-      proxyDragLifecycle.noteDrop(getDraggedTab(event));
+      const tab = getDraggedTab(event);
+      proxyDragLifecycle.noteDrop(tab);
+      // A TabHide can remove the proxy while native drag data still holds
+      // the tab. Consume that stale drop before either our chip/bar handlers
+      // or Firefox's cross-window strip handler can adopt the tab.
+      if (
+        tab && event.dataTransfer?.types.includes(PROXY_DRAG_TYPE) &&
+        !canMove(tab) &&
+        (event.target as Element)?.closest?.("#floorp-stack-bar, #TabsToolbar")
+      ) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        lastDropPoint = null;
+        clearDropIndicators();
+        clearChipHighlight();
+        return;
+      }
       // Record every TAB drop, not only drags that started in this window:
       // a drop from ANOTHER window adopts the tab here and can land it
       // inside a stack's neighbourhood — it must pass the same on-chip
@@ -744,7 +767,7 @@ export default class TabStacks extends NoraComponentBase {
       if (!tabDragActive && Date.now() - lastTabDropTime > 500) return;
       const tab = event.target as StackTab;
       const group = tab.group;
-      if (!group || group.getAttribute?.(STACK_ATTR) !== "true") return;
+      if (!group || !acceptsDrop(group) || !canMove(tab)) return;
       if (!lastDropPoint) return;
       const lc = (group as unknown as Element).querySelector(
         ".tab-group-label-container",
@@ -798,9 +821,19 @@ export default class TabStacks extends NoraComponentBase {
       event.stopImmediatePropagation();
       clearDropIndicators();
       clearChipHighlight();
+      if (!acceptsDrop(group) || !joining.every(canMove)) return;
+      const sourceDocument = src.ownerDocument;
       // Adopt after the native drag machinery settles.
       setTimeout(() => {
         try {
+          // Revalidate the entire selection after the asynchronous boundary.
+          // A member may have been hidden or moved to a different window.
+          if (
+            !acceptsDrop(group) ||
+            joining.some((tab) =>
+              tab.ownerDocument !== sourceDocument || !canMove(tab)
+            )
+          ) return;
           // Native addTabs can adopt too, but retain the destination objects
           // here so subsequent scrolling never uses a detached source tab.
           const adopted = joining.map((tab) =>
@@ -809,6 +842,7 @@ export default class TabStacks extends NoraComponentBase {
               selectTab: tab.selected,
             })
           ).filter((tab): tab is StackTab => !!tab);
+          if (!acceptsDrop(group) || !adopted.every(canMove)) return;
           group.addTabs(adopted);
           updateGroupChips(gb);
           syncActiveGroup();
@@ -1055,7 +1089,7 @@ export default class TabStacks extends NoraComponentBase {
       try {
         if (inBar) {
           const group = getActiveGroup();
-          if (!group) return;
+          if (!group || !acceptsDrop(group) || !canMove(tab)) return;
           // Avoid the top-row heuristic ejecting a deliberate row-2 join.
           // Adopt first so reordering uses the new tab in this window.
           lastDropPoint = null;
@@ -1064,9 +1098,10 @@ export default class TabStacks extends NoraComponentBase {
               tabIndex: gb.tabs.length,
               selectTab: true,
             }) ?? null;
-            if (!tab) return;
+            if (!tab || !canMove(tab) || !acceptsDrop(group)) return;
           }
           if (tab.group !== group) group.addTabs([tab]);
+          if (!isReachableMember(group, tab)) return;
           // Reorder within the stack: place before the first proxy whose
           // midpoint lies right of the drop.
           const bar = inBar as Element;
@@ -1112,6 +1147,7 @@ export default class TabStacks extends NoraComponentBase {
           const anchor = resolveStripAnchor(items, event.clientX);
           const first = items[0];
           gb.ungroupTab?.(tab);
+          if (!canMove(tab)) return;
           if (anchor) {
             gb.moveTabAfter?.(
               tab,

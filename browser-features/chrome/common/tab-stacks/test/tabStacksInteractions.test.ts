@@ -260,6 +260,43 @@ async function testNativeInteractions(): Promise<void> {
       );
       await new Promise((resolve) => setTimeout(resolve, 180));
     };
+    const revokedDrop = async (
+      target: Element,
+      route: string,
+      afterDrop = false,
+    ) => {
+      const tab = tabs[10];
+      const index = group.tabs.indexOf(tab);
+      const selected = gb.selectedTab;
+      const owner = "stack-drag@example.invalid";
+      const { dt } = drag(tab);
+      // Chip joins defer adoption. A different owner can hide the source
+      // either in transit or after drop but before that continuation runs.
+      if (afterDrop) drop(target, dt);
+      globalThis.gBrowser.hideTab(tab, owner);
+      assert(tab.hidden, `${route}: source is hidden during the transaction`);
+      if (!afterDrop) drop(target, dt);
+      // The hidden proxy was removed, so no dragend is dispatched.
+      await waitFor(
+        () => !tab._dragData,
+        `${route}: cancelled drag releases its native payload`,
+      );
+      assert(
+        tab.isConnected && !tab.closing && tab.ownerDocument === document &&
+          tab.group === group && group.tabs[index] === tab &&
+          gb.selectedTab === selected && tab.hidden &&
+          globalThis.SessionStore.getCustomTabValue(tab, "hiddenBy") === owner,
+        `${route}: no adoption, reorder, selection or loss of hiddenBy`,
+      );
+      globalThis.gBrowser.showTab(tab);
+      gb.selectedTab = otherTabs[0];
+      await waitFor(
+        () => !!proxy(otherTabs[0]),
+        `${route}: the source row is no longer frozen`,
+      );
+      gb.selectedTab = selected;
+      await waitFor(() => !!proxy(tab), `${route}: the owner restored the tab`);
+    };
     scroller().scrollLeft = 0;
     const nativeTabs = [addTab(), addTab()];
     gb.selectedTab = nativeTabs[0] as NativeStackTab;
@@ -335,6 +372,12 @@ async function testNativeInteractions(): Promise<void> {
     drop(gb.tabContainer, eject.dt, true);
     await end(eject.source, eject.dt);
     assertEquals(tabs[1].group, null, "Proxy drop in the strip ejects the tab");
+    await revokedDrop(gb.tabContainer, "same-window eject");
+    await revokedDrop(
+      otherGroup.querySelector(".tab-group-label-container")!,
+      "deferred chip join",
+      true,
+    );
 
     const openWindow =
       (globalThis as unknown as { OpenBrowserWindow(): Window })
@@ -383,6 +426,21 @@ async function testNativeInteractions(): Promise<void> {
     await waitFor(
       () => destinationGroup.hasAttribute(STACK_ATTR),
       "Second window presents its stack",
+    );
+    const destinationSelection = destination.selectedTab;
+    await revokedDrop(destination.tabContainer, "foreign strip");
+    await revokedDrop(
+      destinationGroup.querySelector(".tab-group-label-container")!,
+      "foreign chip",
+    );
+    await revokedDrop(
+      otherWindow.document.getElementById("floorp-stack-scroller")!,
+      "foreign row",
+    );
+    assert(
+      destination.selectedTab === destinationSelection &&
+        destination.tabs.length === previousCount + 1,
+      "Cancelled drops preserve the destination window",
     );
     gb.addToMultiSelectedTabs(tabs[6]);
     gb.addToMultiSelectedTabs(tabs[8]);
