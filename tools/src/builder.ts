@@ -69,8 +69,16 @@ export function runInParallel(commands: CommandTuple[]): void {
   }
 }
 
-export async function run(mode = "dev", buildid2: string): Promise<void> {
-  await Promise.resolve();
+interface BuildOptions {
+  /** Assemble a local test Runtime, without starting the HTTP loader. */
+  bundledTrial?: boolean;
+}
+
+export function buildPlan(
+  mode: string,
+  buildid2: string,
+  options: BuildOptions = {},
+) {
   const buildMode = mode.trim().toLowerCase();
   const packagedQa = packagedQaEnabled(
     buildMode,
@@ -78,7 +86,10 @@ export async function run(mode = "dev", buildid2: string): Promise<void> {
     Deno.env.get("FLOORP_QA_TEST_MODULES"),
   );
   const usePackagedAssets = buildMode === "production" || buildMode === "stage";
-  logger.info(`Building features with mode=${buildMode}`);
+  const bundled = options.bundledTrial === true;
+  if (bundled && buildMode !== "test") {
+    throw new Error("The bundled FeatureHost trial requires test mode.");
+  }
 
   if (
     buildMode !== "dev" &&
@@ -90,19 +101,18 @@ export async function run(mode = "dev", buildid2: string): Promise<void> {
     );
   }
 
-  // Ensure buildid2 is written to the expected path so other tools can read it.
-  try {
-    writeBuildid2(PATHS.buildid2, buildid2);
-  } catch (error: unknown) {
-    logger.error(`Failed to write buildid2: ${errorToMessage(error)}`);
-  }
-
   const version = packageVersion();
   const deno = getDenoPath(); // Get the full path to deno executable
 
   const devCommands: CommandTuple[] = [
     [
-      [deno, "task", "build", `--env.MODE=${buildMode}`],
+      [
+        deno,
+        "task",
+        "build",
+        `--env.MODE=${buildMode}`,
+        ...(bundled ? ["--env.FLOORP_BUNDLED_TRIAL=enabled"] : []),
+      ],
       path.join(PROJECT_ROOT, "bridge/startup"),
     ],
     [
@@ -124,33 +134,13 @@ export async function run(mode = "dev", buildid2: string): Promise<void> {
         path.join(PROJECT_ROOT, "tools/vite-build.ts"),
         "--base",
         "chrome://noraneko/content",
+        ...(bundled ? ["--mode", "test"] : []),
       ],
       path.join(PROJECT_ROOT, "bridge/loader-features"),
     ],
   ];
 
-  const prodCommands: CommandTuple[] = [
-    [
-      [
-        deno,
-        "task",
-        "build",
-        `--env.MODE=${packagedQa ? "test-packaged" : buildMode}`,
-      ],
-      path.join(PROJECT_ROOT, "bridge/startup"),
-    ],
-    [
-      [
-        deno,
-        "run",
-        "-A",
-        path.join(PROJECT_ROOT, "tools/vite-build.ts"),
-        "--base",
-        "chrome://noraneko/content",
-      ],
-      path.join(PROJECT_ROOT, "bridge/loader-features"),
-    ],
-
+  const pages: CommandTuple[] = [
     // Converted app builds
     [
       [
@@ -245,7 +235,30 @@ export async function run(mode = "dev", buildid2: string): Promise<void> {
       ],
       path.join(PROJECT_ROOT, "browser-features/pages-aboutDialog"),
     ],
+  ];
+  const prodCommands: CommandTuple[] = [
+    [
+      [
+        deno,
+        "task",
+        "build",
+        `--env.MODE=${packagedQa ? "test-packaged" : buildMode}`,
+      ],
+      path.join(PROJECT_ROOT, "bridge/startup"),
+    ],
+    [
+      [
+        deno,
+        "run",
+        "-A",
+        path.join(PROJECT_ROOT, "tools/vite-build.ts"),
+        "--base",
+        "chrome://noraneko/content",
+      ],
+      path.join(PROJECT_ROOT, "bridge/loader-features"),
+    ],
 
+    ...pages,
     [
       [
         deno,
@@ -271,15 +284,42 @@ export async function run(mode = "dev", buildid2: string): Promise<void> {
     // ],
   ];
 
-  if (buildMode === "dev" || buildMode === "test") {
-    runInParallel(devCommands);
-  } else {
-    runInParallel(prodCommands);
+  if (bundled) devCommands.push(...pages);
+  return {
+    commands: usePackagedAssets ? prodCommands : devCommands,
+    usePackagedAssets,
+    packagedQa,
+  };
+}
+
+export async function run(
+  mode = "dev",
+  buildid2: string,
+  options: BuildOptions = {},
+): Promise<void> {
+  await Promise.resolve();
+  const { commands, usePackagedAssets, packagedQa } = buildPlan(
+    mode,
+    buildid2,
+    options,
+  );
+  logger.info(`Building features with mode=${mode}`);
+
+  // Ensure buildid2 is written to the expected path so other tools can read it.
+  try {
+    writeBuildid2(PATHS.buildid2, buildid2);
+  } catch (error: unknown) {
+    if (options.bundledTrial) throw error;
+    logger.error(`Failed to write buildid2: ${errorToMessage(error)}`);
+  }
+
+  runInParallel(commands);
+  if (usePackagedAssets) {
     if (packagedQa) {
       const loaderDirectory = path.join(PROJECT_ROOT, "bridge/loader-features");
       runInParallel([[
         [
-          deno,
+          getDenoPath(),
           "run",
           "-A",
           "vite",
@@ -291,9 +331,7 @@ export async function run(mode = "dev", buildid2: string): Promise<void> {
       ]]);
       registerPackagedQa(path.join(loaderDirectory, "_dist"));
     }
-  }
 
-  if (usePackagedAssets) {
     const mounts: Array<[string, string]> = [
       ["content", "bridge/loader-features/_dist"],
       ["startup", "bridge/startup/_dist"],

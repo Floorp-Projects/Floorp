@@ -178,20 +178,36 @@ async function runStage(
   );
 }
 
-async function runTest(
-  ownNativeSession = false,
-  portOffset = 0,
-): Promise<void> {
-  logger.info("Starting test environment...");
-
-  // Initial setup
-  await Initializer.run();
+function prepareTestRuntime(): void {
   CustomAppIcons.run();
   // A packaged Debug Runtime has no moz-src; `fdh task prepare` records
   // FLOORP_SKIP_PATCHER=1 so the local loop can start without aborting.
   if (Deno.env.get("FLOORP_SKIP_PATCHER") !== "1") Patcher.run("apply");
   Pref.run();
   Symlinker.run();
+}
+
+async function buildFeatureHostTest(): Promise<void> {
+  // No profile is owned by this build. In particular, leave any developer
+  // profile selected with FLOORP_TEST_PROFILE_DIR completely untouched.
+  await Initializer.run({ savePrefs: () => {} });
+  prepareTestRuntime();
+  await Builder.run("test", Update.generateUuidV7(), { bundledTrial: true });
+  // Use the local static page mounts, with no dev servers or launch profile.
+  Injector.run("stage");
+  await Injector.injectXhtmlFromTs({
+    devPages: false,
+    allowBrowserHttpLoader: false,
+  });
+}
+
+async function runTest(
+  ownNativeSession = false,
+  portOffset = 0,
+): Promise<void> {
+  logger.info("Starting test environment...");
+  await Initializer.run();
+  prepareTestRuntime();
 
   const buildid2 = Update.generateUuidV7();
   await Builder.run("test", buildid2);
@@ -266,6 +282,9 @@ function printHelp(): void {
     "  test       Build with MODE=test and launch browser for browser tests",
   );
   console.log(
+    "  feature-host-test   Assemble a local test Runtime with bundled chrome (build only)",
+  );
+  console.log(
     "  stage      Build production assets and run browser in dev mode",
   );
   console.log("  build      Run the production build workflow (--phase)");
@@ -313,6 +332,18 @@ async function main(): Promise<void> {
           await argvPortOffset(argv),
         )
       );
+      break;
+    }
+    case "feature-host-test": {
+      if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+        console.log("Usage: feles-build feature-host-test");
+        console.log(
+          "  Local MODE=test Runtime with bundled chrome and no HTTP loader (build only).",
+        );
+        return;
+      }
+      if (argv.length) throw new Error("feature-host-test takes no options");
+      await withDevStateLock(buildFeatureHostTest);
       break;
     }
     case "stage": {
