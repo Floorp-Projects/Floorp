@@ -215,43 +215,43 @@ class i18nUtils {
   // A shared accessor for a translation provider (e.g. i18next) registered
   // by the UI bundle so chrome scripts can synchronously obtain translations
   // without racing on module initialization.
-  private _translationProvider: TranslationProvider | null = null;
+  // One entry per live UI root. Unscoped legacy registration still replaces
+  // the previous unscoped one. Insertion order determines the active provider.
+  private readonly providers = new Map<
+    AbortSignal | undefined,
+    { provider: TranslationProvider }
+  >();
 
-  public registerTranslationProvider(provider: TranslationProvider): void {
-    try {
-      this._translationProvider = provider;
-      if (
-        provider?.isInitializedPromise &&
-        typeof provider.isInitializedPromise.then === "function"
-      ) {
-        provider.isInitializedPromise
-          .then(() => {
-            try {
-              // Best-effort notify; some implementations pass null in many
-              // locations so keep this tolerant to environment typing.
-              try {
-                Services.obs.notifyObservers(
-                  null as unknown as object,
-                  "noraneko-i18n-initialized",
-                );
-              } catch {
-                // ignore notify errors
-              }
-            } catch {
-              // swallow
-            }
-          })
-          .catch(() => {
-            // ignore provider init errors here
-          });
-      }
-    } catch {
-      // keep robust in chrome contexts
+  public registerTranslationProvider(
+    provider: TranslationProvider,
+    lifetime?: AbortSignal,
+  ): void {
+    if (lifetime?.aborted) return;
+    const replacing = this.providers.delete(lifetime);
+    if (lifetime && !replacing) {
+      lifetime.addEventListener(
+        "abort",
+        () => this.providers.delete(lifetime),
+        {
+          once: true,
+        },
+      );
     }
+    const entry = { provider };
+    this.providers.set(lifetime, entry);
+    provider.isInitializedPromise?.then(() => {
+      if (this.providers.get(lifetime) !== entry) return;
+      Services.obs.notifyObservers(
+        null as unknown as object,
+        "noraneko-i18n-initialized",
+      );
+    }).catch(() => {
+      // Provider readiness and observer delivery are both best effort.
+    });
   }
 
   public getTranslationProvider(): TranslationProvider | null {
-    return this._translationProvider;
+    return Array.from(this.providers.values()).at(-1)?.provider ?? null;
   }
 
   /**
@@ -259,13 +259,13 @@ class i18nUtils {
    * or no initialization promise is exposed.
    */
   public async waitForProviderInit(timeoutMs = 3000): Promise<void> {
-    const p = this._translationProvider?.isInitializedPromise;
+    const p = this.getTranslationProvider()?.isInitializedPromise;
     if (!p) return;
     try {
       await Promise.race([
         p,
         new Promise((_, rej) =>
-          setTimeout(() => rej(new Error("timeout")), timeoutMs),
+          setTimeout(() => rej(new Error("timeout")), timeoutMs)
         ),
       ]);
     } catch {

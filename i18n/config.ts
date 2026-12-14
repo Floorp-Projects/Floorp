@@ -3,7 +3,7 @@
 import { parse } from "@std/toml";
 import { createRootHMR } from "@nora/solid-xul";
 import i18next from "i18next";
-import { createEffect, createSignal } from "solid-js";
+import { createEffect, createSignal, onCleanup } from "solid-js";
 import type { Resources } from "./default.d.ts";
 
 const { I18nUtils } = ChromeUtils.importESModule(
@@ -35,12 +35,14 @@ for (const path in _meta) {
   )["fallback-language"] as string;
 }
 
-// deno-lint-ignore no-explicit-any
-let i18nInitializedPromise: Promise<any> | null = null;
+const lifetime = new AbortController();
+let initialized: Promise<unknown> | null = null;
 let pendingLocale: string | null = null;
+let localeRequest = 0;
 
 export function initI18N(namespace: string[], defaultNamespace: string) {
-  i18nInitializedPromise = i18next.init({
+  if (lifetime.signal.aborted) return;
+  const init = i18next.init({
     lng: I18nUtils.getPrimaryBrowserLocaleMapped(),
     debug: false,
     resources: modules,
@@ -54,76 +56,68 @@ export function initI18N(namespace: string[], defaultNamespace: string) {
       },
     },
   });
-
-  i18nInitializedPromise.then(() => {
-    if (pendingLocale) {
-      i18next.changeLanguage(pendingLocale).then(async () => {
-        if (!isSupportedLocale(pendingLocale!)) {
-          await i18next.changeLanguage(fallbackLng["default"] || "en-US");
-          setLang(i18next.language);
-          return;
-        }
-        setLang(pendingLocale!);
-        pendingLocale = null;
-      });
-    }
-    // Register a translation provider with I18nUtils so chrome scripts and
-    // other contexts can call into a shared accessor instead of racing on
-    // module imports. This is a best-effort registration; callers should
-    // gracefully handle absence of a provider.
-    try {
-      I18nUtils.registerTranslationProvider?.({
-        t: i18next.t.bind(i18next),
-        isInitializedPromise: i18nInitializedPromise!,
-        changeLanguage: (lng: string) => {
-          try {
-            return i18next.changeLanguage(lng);
-          } catch (e) {
-            // Keep changeLanguage robust: don't allow throwing from provider
-            // registration to break initialization. Log and re-throw so
-            // callers can still handle the rejection if they expect it.
-            try {
-              console.error("Failed to change language", e);
-            // deno-lint-ignore no-empty
-            } catch {}
-            throw e;
-          }
-        },
-        getI18next: () => i18next,
-      });
-    } catch (e) {
-      // Keep initialization robust: don't throw if registration fails.
-      try {
-        console.error(
-          "Failed to register translation provider on I18nUtils",
-          e,
-        );
-      // deno-lint-ignore no-empty
-      } catch {}
+  initialized = init;
+  init.then(() => {
+    if (lifetime.signal.aborted || initialized !== init) return;
+    I18nUtils.registerTranslationProvider?.({
+      t: i18next.t.bind(i18next),
+      isInitializedPromise: init,
+      changeLanguage: (lng: string) => i18next.changeLanguage(lng),
+      getI18next: () => i18next,
+    }, lifetime.signal);
+  }).catch((error: unknown) => {
+    if (!lifetime.signal.aborted && initialized === init) {
+      console.error(
+        "[i18n] Failed to initialize the translation provider",
+        error,
+      );
     }
   });
+  if (pendingLocale) {
+    const locale = pendingLocale;
+    pendingLocale = null;
+    onLocale(locale);
+  }
 }
+
+// The singleton delivers the first locale synchronously, before initI18N.
+// Both initialization and an in-flight language change can outlive this root.
+function onLocale(locale: string) {
+  if (lifetime.signal.aborted) return;
+  const init = initialized;
+  if (!init) {
+    pendingLocale = locale;
+    return;
+  }
+  const request = ++localeRequest;
+  const current = () =>
+    !lifetime.signal.aborted && initialized === init &&
+    localeRequest === request;
+  init.then(async () => {
+    if (!current()) return;
+    const supported = isSupportedLocale(locale);
+    await i18next.changeLanguage(
+      supported ? locale : fallbackLng["default"] || "en-US",
+    );
+    if (current()) setLang(supported ? locale : i18next.language);
+  }).catch((error: unknown) => {
+    if (current()) console.error("[i18n] Failed to apply locale", error);
+  });
+}
+
 const [lang, setLang] = createRootHMR(
-  () => createSignal("ja-JP"),
+  () => {
+    onCleanup(() => {
+      lifetime.abort();
+      pendingLocale = null;
+      initialized = null;
+      I18nUtils.removeLocaleChangeListener(onLocale);
+    });
+    I18nUtils.addLocaleChangeListener(onLocale);
+    return createSignal("ja-JP");
+  },
   import.meta.hot,
 );
-
-I18nUtils.addLocaleChangeListener(async (newLocale: string) => {
-  if (!i18nInitializedPromise) {
-    pendingLocale = newLocale;
-    return;
-  }
-
-  await i18nInitializedPromise;
-  if (!isSupportedLocale(newLocale)) {
-    await i18next.changeLanguage(fallbackLng["default"] || "en-US");
-    setLang(i18next.language);
-    return;
-  }
-
-  await i18next.changeLanguage(newLocale);
-  setLang(newLocale);
-});
 
 /**
  * @param observer
