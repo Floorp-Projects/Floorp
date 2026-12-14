@@ -755,14 +755,21 @@ export class WorkspacesTabManager {
         );
         if (!destination || !this.ownsTabVisibility()) return false;
         const { target, tab } = destination;
-        const next = tab ?? this.createTabForWorkspace(target, false);
+        // A viable destination at menu time can be claimed by a native
+        // TabOpen or TabShow listener. Leave the source tabs untouched
+        // unless the same workspace still owns the final selection.
+        if (!tab && !this.selectNewWorkspaceTab(target)) return false;
+        const next = tab ?? globalThis.gBrowser.selectedTab;
         if (
           !this.ownsTabVisibility() ||
-          this.resolveSwitchTab(next, target) !== next
+          this.resolveSwitchTab(next, target) !== next ||
+          !this.revealBeforeSelection(next, target) ||
+          this.dataManagerCtx.getSelectedWorkspaceID() !== workspaceId
         ) return false;
-        globalThis.gBrowser.selectedTab = next;
+        if (tab) globalThis.gBrowser.selectedTab = next;
         if (
           !this.ownsTabVisibility() ||
+          this.dataManagerCtx.getSelectedWorkspaceID() !== workspaceId ||
           globalThis.gBrowser.selectedTab !== next ||
           this.resolveSwitchTab(next, target) !== next
         ) return false;

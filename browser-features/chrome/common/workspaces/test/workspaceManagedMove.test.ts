@@ -39,6 +39,9 @@ async function exercise(
     | "braced"
     | "stale-last-show"
     | "delete-alternate"
+    | "delete-reveal"
+    | "delete-create"
+    | "delete-empty"
     | "switch"
     | "split",
   managed = true,
@@ -235,14 +238,36 @@ async function exercise(
         );
         return;
       }
-      if (scenario === "delete-alternate") {
+      if (scenario.startsWith("delete-")) {
         api.changeWorkspace(b);
         assert(
           gb.selectedTab === destination && moving.hidden && fallback.hidden &&
             gb.tabs[0] === fallback && gb.tabs[1] === moving,
           "the first of two hidden A members precedes a safe destination",
         );
-        ss.setCustomTabValue(fallback, "hiddenBy", otherOwner);
+        const empty = scenario === "delete-create" ||
+          scenario === "delete-empty";
+        const interrupted = scenario === "delete-create" ||
+          scenario === "delete-reveal";
+        const claimed: XULElement[] = [];
+        if (empty) {
+          // All three tabs now belong to B. Deleting B must first create
+          // a safe selection in the empty default workspace A.
+          for (const tab of [moving, fallback]) tab.setAttribute(membership, b);
+          gb.tabContainer.addEventListener("TabOpen", (event) => {
+            const tab = event.target as XULElement;
+            claimed.push(tab);
+            if (interrupted) gb.hideTab(tab, otherOwner);
+          }, { once: true });
+        } else {
+          ss.setCustomTabValue(fallback, "hiddenBy", otherOwner);
+          if (interrupted) {
+            moving.addEventListener("TabShow", () => {
+              claimed.push(moving);
+              ss.setCustomTabValue(moving, "hiddenBy", otherOwner);
+            }, { once: true });
+          }
+        }
         const shows: Event[] = [];
         fallback.addEventListener("TabShow", (event) => shows.push(event));
         const doc = win.document as Document & { popupNode?: Element | null };
@@ -268,9 +293,53 @@ async function exercise(
           assert(
             command && !command.hasAttribute("disabled") &&
               command.getAttribute("hidden") !== "true",
-            "deletion can reach the second A member",
+            "the deletion can start with a viable destination",
           );
+          const closed: Event[] = [];
+          for (const tab of tabs) {
+            tab.addEventListener("TabClose", (event) => closed.push(event));
+          }
           command.dispatchEvent(new Event("command"));
+          if (interrupted) {
+            assertEquals(
+              claimed.length,
+              1,
+              scenario + " intervening handler ran",
+            );
+            assertEquals(
+              ss.getCustomTabValue(claimed[0], "hiddenBy"),
+              otherOwner,
+              scenario + " preserves the intervening claim",
+            );
+            assert(
+              !closed.length && tabs.every((tab) =>
+                tab.isConnected && gb.tabs.includes(tab)
+              ) &&
+                gb.tabs.length === tabs.length + (empty ? 1 : 0) &&
+                !destination.hidden &&
+                gb.selectedTab === destination &&
+                api.getSelectedWorkspaceID() === b &&
+                destination.getAttribute(membership) === b &&
+                claimed[0].getAttribute(membership) === (empty ? b : a),
+              scenario + " does not close any source tab or switch ownership",
+            );
+            return;
+          }
+          if (empty) {
+            await waitFor(
+              () => tabs.every((tab) => !tab.isConnected),
+              "all original B tabs close",
+            );
+            assert(
+              claimed.length === 1 && closed.length === 3 &&
+                gb.tabs.length === 1 &&
+                gb.selectedTab === claimed[0] && !claimed[0].hidden &&
+                claimed[0].getAttribute(membership) === a &&
+                api.getSelectedWorkspaceID() === a,
+              "successful deletion selects exactly the newly created A tab",
+            );
+            return;
+          }
           await waitFor(() => !destination.isConnected, "only B closes");
           assert(
             gb.selectedTab === moving && !moving.hidden && fallback.hidden &&
@@ -510,6 +579,14 @@ async function exercise(
 
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceManagedMove.test.ts", [
+    ...[true, false].flatMap((managed) =>
+      (["delete-reveal", "delete-create", "delete-empty"] as const).map(
+        (scenario) => ({
+          name: (managed ? "managed" : "legacy") + " destination " + scenario,
+          fn: () => exercise(scenario, managed),
+        }),
+      )
+    ),
     ...[true, false].flatMap((managed) =>
       (["show-owner", "show-unassigned", "redirect-member"] as const).map((
         scenario,
