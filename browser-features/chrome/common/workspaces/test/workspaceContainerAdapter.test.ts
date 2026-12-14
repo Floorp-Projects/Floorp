@@ -274,7 +274,7 @@ async function testPendingContainersNeverOpenOrOverwrite(): Promise<void> {
   }
 }
 
-async function testMoveDuringIncomingClose() {
+async function testIncomingTabChange(action: "close" | "pin" | "pin-move") {
   const uuid = () => Services.uuid.generateUUID().toString().slice(1, -1);
   const id = uuid(), destination = uuid();
   const { SessionStore: store } = ChromeUtils.importESModule(
@@ -288,6 +288,12 @@ async function testMoveDuringIncomingClose() {
   const owned: XULElement[] = [];
   const ids = [uuid(), uuid()];
   const key = "floorp-workspace-sync-id";
+  const pin = action !== "close";
+  const eventType = pin ? "TabPinned" : "TabClose";
+  const url = "https://example.invalid/synthetic";
+  // Reuse pending requests to exercise actual pinning without navigation.
+  const incomingNavigations = new Map();
+  let displays = 0;
   const controller = Object.assign(
     Object.create(WorkspacesSyncController.prototype),
     {
@@ -299,17 +305,27 @@ async function testMoveDuringIncomingClose() {
       replacementTabs: new WeakSet(),
       programmaticClosures: new WeakSet(),
       physicalOrder: new Map(),
+      incomingNavigations,
       ctx: {
         getRawWorkspace: () => undefined,
-        tabManagerCtx: { updateTabsVisibility() {} },
+        tabManagerCtx: {
+          updateTabsVisibility() {
+            displays++;
+          },
+        },
       },
     },
   ) as WorkspacesSyncController;
   let moved = 0;
   const move = (event: Event) => {
-    if (event.target !== owned[0]) return;
+    if (event.target !== owned[pin ? 1 : 0]) return;
     moved++;
-    owned[1].setAttribute(WORKSPACE_TAB_ATTRIBUTION_ID, destination);
+    if (action !== "pin") {
+      owned[pin ? 0 : 1].setAttribute(
+        WORKSPACE_TAB_ATTRIBUTION_ID,
+        destination,
+      );
+    }
   };
   try {
     for (const tabId of ids) {
@@ -320,6 +336,9 @@ async function testMoveDuringIncomingClose() {
           .getSystemPrincipal(),
       });
       owned.push(tab);
+      if (pin) {
+        incomingNavigations.set(tab, { url, promise: Promise.resolve() });
+      }
       tab.setAttribute(WORKSPACE_TAB_ATTRIBUTION_ID, id);
       store.setCustomTabValue(tab, key, tabId);
       store.setCustomTabValue(tab, "floorp-workspace-sync-owner", id);
@@ -327,25 +346,51 @@ async function testMoveDuringIncomingClose() {
     const document: WorkspaceSyncDocument = {
       version: 1,
       workspaceId: id,
-      name: "Incoming close fixture",
+      name: "Incoming tab change fixture",
       icon: null,
       metadata: { modifiedAt: 1, modifiedBy: id },
       tabs: ids.map((tabId, position) => ({
         id: tabId,
         position,
-        deleted: true,
+        deleted: !pin,
         title: "",
-        url: "",
-        pinned: false,
+        url: pin ? url : "",
+        pinned: pin,
         modifiedAt: 1,
         modifiedBy: id,
       })),
     };
-    gBrowser.tabContainer.addEventListener("TabClose", move, true);
+    gBrowser.tabContainer.addEventListener(eventType, move, true);
     const rejected = await controller.apply(document, new Set()).then(
       () => false,
       () => true,
     );
+    if (pin) {
+      assertEquals(moved, 1, "the second tab was pinned once");
+      assert(
+        owned.every((tab, i) =>
+          gBrowser.tabs.includes(tab) && tab.hasAttribute("pinned") &&
+          store.getCustomTabValue(tab, key) === ids[i]
+        ) && gBrowser.selectedTab === selected,
+        "the native tabs and selection survive pinning",
+      );
+      assertEquals(
+        owned[0].getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID),
+        action === "pin" ? id : destination,
+        "current membership survives",
+      );
+      assertEquals(
+        rejected,
+        action === "pin-move",
+        "only a current pair may finish reordering",
+      );
+      assertEquals(
+        displays,
+        action === "pin" ? 1 : 0,
+        "a stale anchor cannot publish a visibility change",
+      );
+      return;
+    }
     assert(
       moved === 1 && !gBrowser.tabs.includes(owned[0]),
       "native TabClose moved the second tab",
@@ -359,7 +404,7 @@ async function testMoveDuringIncomingClose() {
     );
     assert(rejected, "a stale batch must remain unconfirmed");
   } finally {
-    gBrowser.tabContainer.removeEventListener("TabClose", move, true);
+    gBrowser.tabContainer.removeEventListener(eventType, move, true);
     for (const tab of owned) {
       if (gBrowser.tabs.includes(tab)) {
         gBrowser.removeTab(tab, { animate: false });
@@ -943,8 +988,12 @@ export async function runAllTests(): Promise<void> {
     })),
     {
       name: "native TabClose cannot authorize deletion after a workspace move",
-      fn: testMoveDuringIncomingClose,
+      fn: () => testIncomingTabChange("close"),
     },
+    ...(["pin", "pin-move"] as const).map((action) => ({
+      name: "native TabPinned rechecks both workspace members for " + action,
+      fn: () => testIncomingTabChange(action),
+    })),
     {
       name:
         "a partial Sync registration relinquishes its native progress listener",

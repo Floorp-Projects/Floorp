@@ -61,7 +61,7 @@ const syncId = "floorp-workspace-sync-id";
 const reopen = "floorp-workspace-sync-reopen-target";
 const uuid = () => crypto.randomUUID();
 
-function fixture(wait?: "container" | "navigation") {
+function fixture(wait?: "container" | "navigation" | "order") {
   const id = uuid();
   const events: string[] = [];
   const account = new AbortController();
@@ -78,7 +78,9 @@ function fixture(wait?: "container" | "navigation") {
       return key === "floorpWorkspaceId" ? this.workspace : null;
     },
     closing: false,
+    pinned: false,
     hasAttribute(key: string) {
+      if (key === "pinned") return this.pinned;
       return key === "closing" && this.closing;
     },
   });
@@ -92,6 +94,15 @@ function fixture(wait?: "container" | "navigation") {
     selectedTab: selected,
     getBrowserForTab: (tab: Tab) => ({ currentURI: { spec: tab.history[1] } }),
     afterFirst() {},
+    afterPin() {},
+    pinTab(tab: Tab) {
+      tab.pinned = true;
+      events.push("pin " + tab.name);
+      this.afterPin();
+    },
+    moveTabTo(tab: Tab, { tabIndex }: { tabIndex: number }) {
+      events.push("move " + tab.name + " " + tabIndex);
+    },
     removeTab(tab: Tab) {
       events.push("close " + tab.name);
       if (tabs.includes(tab)) tabs.splice(tabs.indexOf(tab), 1);
@@ -134,8 +145,8 @@ function fixture(wait?: "container" | "navigation") {
       id: tab.values[syncId],
       url: tab.history[1],
       title: tab.name,
-      deleted: tab !== selected,
-      pinned: false,
+      deleted: wait !== "order" && tab !== selected,
+      pinned: wait === "order",
       position,
       container,
       ...metadata,
@@ -156,6 +167,7 @@ function fixture(wait?: "container" | "navigation") {
     gate,
     events,
     gBrowser,
+    first,
     second,
     selected,
     peer,
@@ -306,6 +318,80 @@ for (
         expected,
       );
       assertEquals(second.history, history);
+    },
+  );
+}
+
+for (
+  const change of [
+    "moved anchor",
+    "reassigned anchor",
+    "different owner",
+    "closing anchor",
+    "staged anchor",
+    "retiring anchor",
+    "abort",
+    "retire at last owner read",
+    "reassigned target",
+    "unchanged",
+  ]
+) {
+  Deno.test(
+    "Sync revalidates both tabs after native pinning: " + change,
+    async () => {
+      const {
+        apply,
+        controller,
+        gBrowser,
+        events,
+        account,
+        first,
+        second,
+        selected,
+      } = fixture("order");
+      const history = [first, second, selected].map((tab) => [...tab.history]);
+      const owner = "floorp-workspace-sync-owner";
+      let pins = 0;
+      let changed = false;
+      gBrowser.afterPin = () => {
+        if (++pins !== 2) return;
+        if (change === "moved anchor") first.workspace = uuid();
+        if (change === "reassigned anchor") first.values[syncId] = uuid();
+        if (change === "different owner") first.values[owner] = uuid();
+        if (change === "closing anchor") first.closing = true;
+        if (change === "staged anchor") first.values[reopen] = "pending";
+        if (change === "retiring anchor") controller.replacementTabs.add(first);
+        if (change === "abort") account.abort();
+        if (change === "retire at last owner read") {
+          const value = second.values[owner];
+          Object.defineProperty(second.values, owner, {
+            get() {
+              controller.stopped = true;
+              changed = true;
+              return value;
+            },
+          });
+        } else changed = true;
+        if (change === "reassigned target") second.values[syncId] = uuid();
+      };
+      const error = await apply().then(() => null, (error) => error);
+      assertEquals(pins, 2);
+      assert(changed);
+      assert(gBrowser.selectedTab === selected);
+      assertEquals(gBrowser.tabs.map((tab) => tab.history), history);
+      const before = ["metadata", "pin first", "pin second"];
+      if (change === "unchanged") {
+        assertEquals(error, null);
+        assertEquals(events, [
+          ...before,
+          "move second 1",
+          "visibility",
+          "capture",
+        ]);
+      } else {
+        assertEquals(events, before);
+        assert(error instanceof Error);
+      }
     },
   );
 }

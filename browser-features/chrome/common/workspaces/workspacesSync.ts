@@ -1418,6 +1418,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
       if (workspace && workspace !== id) {
         throw new Error("Workspace Sync tab changed");
       }
+      requireCurrent();
     };
     requireCurrent();
     const navigations: IncomingWorkspaceNavigation[] = [];
@@ -1472,7 +1473,9 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
           this.removeProgrammaticTab(tab);
         }
       }
-      let previousTab: XULElement | undefined;
+      // The anchor can be reassigned while resolving a container, pinning
+      // the next tab or navigating. Keep its observed ID, not just the node.
+      let previous: { tab: XULElement; id: string } | undefined;
       for (const remoteTab of liveWorkspaceSyncTabs(document)) {
         requireCurrent();
         let tab = local.get(remoteTab.id);
@@ -1502,7 +1505,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
             this.incomingNavigations.get(tab as XULElement)?.cancel(
               new Error("Workspace container requires setup"),
             );
-            if (tab) previousTab = tab;
+            if (tab) previous = { tab, id: remoteTab.id };
             continue;
           }
           tabContainerId = resolution.userContextId;
@@ -1540,7 +1543,7 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         if (!this.syncableURL(tab)) {
           // Keep an existing local internal/file page and its local pin/order
           // state. Explicit remote tab tombstones were handled above.
-          previousTab = tab;
+          previous = { tab, id: remoteTab.id };
           continue;
         }
         const browser = gBrowser.getBrowserForTab(tab);
@@ -1574,13 +1577,14 @@ export class WorkspacesSyncController implements WorkspaceSyncProvider {
         if (!remoteTab.pinned && tab.hasAttribute("pinned")) {
           gBrowser.unpinTab(tab);
         }
-        if (previousTab) {
+        if (previous) {
+          requireTarget(previous.tab, previous.id);
           requireTarget(tab, remoteTab.id);
-          const index = [...gBrowser.tabs].indexOf(previousTab);
+          const index = [...gBrowser.tabs].indexOf(previous.tab);
           if (index < 0) throw new Error("Workspace Sync tab changed");
           gBrowser.moveTabTo(tab, { tabIndex: index + 1 });
         }
-        previousTab = tab;
+        previous = { tab, id: remoteTab.id };
       }
       requireCurrent();
       this.ctx.tabManagerCtx.updateTabsVisibility();
