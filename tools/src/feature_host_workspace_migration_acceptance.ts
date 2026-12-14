@@ -215,6 +215,14 @@ if (import.meta.main) {
             return "no migration started during the entire blocked boot";
           }
           assert(output.includes("Workspaces migration: start"));
+          if (boot === "resume") {
+            const lines = output.split("\n").filter((line) =>
+              line.includes("Workspaces migration:")
+            ).join("\n");
+            assert(lines.includes("Workspaces migration: store updated"));
+            assert(!lines.includes("Legacy"));
+            assert(!/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i.test(lines));
+          }
           return "normal startup entered the migration path";
         },
       })),

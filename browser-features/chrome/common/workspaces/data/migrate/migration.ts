@@ -273,24 +273,21 @@ export function migrateWorkspacesData(
                           ) {
                             preferredDefaultFromPreferences = idParse.right;
                             console.debug(
-                              "Workspaces migration: preferred default from preferences=",
-                              preferredDefaultFromPreferences,
+                              "Workspaces migration: preferred default found",
                             );
                           }
                         }
-                      } catch (e: unknown) {
+                      } catch {
                         console.warn(
                           "Workspaces migration: invalid preferences entry",
-                          e,
                         );
                       }
                       continue;
                     }
                     if (!("id" in entry)) {
+                      // An unknown record can contain names and tab URLs.
                       console.warn(
                         "Workspaces migration: unexpected non-detail entry",
-                        key,
-                        entry,
                       );
                       continue;
                     }
@@ -300,7 +297,6 @@ export function migrateWorkspacesData(
                     if (!isRight(idParse)) {
                       console.warn(
                         "Workspaces migration: invalid workspace id",
-                        detail.id,
                       );
                       continue;
                     }
@@ -357,9 +353,7 @@ export function migrateWorkspacesData(
                 console.debug(
                   "Workspaces migration: store updated (default from detail=",
                   defaultPickedFromDetail,
-                  ") defaultID=",
-                  defaultID,
-                  "",
+                  ")",
                 );
 
                 try {
@@ -371,10 +365,9 @@ export function migrateWorkspacesData(
                   console.debug(
                     "Workspaces migration: removed old Workspaces.json",
                   );
-                } catch (e: unknown) {
+                } catch {
                   console.warn(
                     "Workspaces migration: failed to remove old Workspaces.json",
-                    e,
                   );
                 }
                 resolve();

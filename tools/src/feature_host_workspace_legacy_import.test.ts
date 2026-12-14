@@ -35,6 +35,7 @@ type Fault =
   | "none"
   | "encoding"
   | "short"
+  | "log"
   | "unicode";
 function fixture(fault: Fault) {
   const counts = { writes: 0, saves: 0, removes: 0 };
@@ -50,6 +51,17 @@ function fixture(fault: Fault) {
     ? payload.replace("L", "\xff")
     : fault === "json"
     ? "{"
+    : fault === "log"
+    ? JSON.stringify({
+      windows: {
+        one: {
+          ...JSON.parse(payload).windows.one,
+          preferences: { selectedWorkspaceId: ids[1] },
+          "qa-record-key": { name: "qa-name", tabs: ["https://qa.invalid/"] },
+          invalid: { id: "qa-identifier" },
+        },
+      },
+    })
     : payload;
   const source = {
     append() {},
@@ -58,6 +70,7 @@ function fixture(fault: Fault) {
     lastModifiedTime: 1,
     remove() {
       counts.removes++;
+      if (fault === "log") throw new Error("qa-profile-path");
     },
   };
   const windows = ids.map((id, index) => ({
@@ -182,4 +195,39 @@ Deno.test("PF11 names survive without the legacy unicode converter", async () =>
   await migrateWorkspacesData(() => true);
   assertEquals(JSON.parse(state.read()!).data[0][1].name, "仕事 📝");
   assertEquals(state.counts, { writes: 1, saves: 1, removes: 1 });
+});
+
+Deno.test("PF11 migration logs the stage without workspace records or I/O details", async () => {
+  using state = fixture("log");
+  const lines: string[] = [];
+  const record = (...args: unknown[]) =>
+    lines.push(
+      args.map((v) => v instanceof Error ? v.message : JSON.stringify(v)).join(
+        " ",
+      ),
+    );
+  const previous = {
+    debug: console.debug,
+    warn: console.warn,
+    error: console.error,
+  };
+  try {
+    Object.assign(console, { debug: record, warn: record, error: record });
+    await migrateWorkspacesData(() => true);
+  } finally {
+    Object.assign(console, previous);
+  }
+  const report = lines.join("\n");
+  assertEquals(state.counts, { writes: 1, saves: 1, removes: 1 });
+  assertEquals(report.includes("Workspaces migration: store updated"), true);
+  assertEquals(report.includes("failed to remove old Workspaces.json"), true);
+  const markers = [
+    ...ids,
+    "qa-record-key",
+    "qa-name",
+    "qa.invalid",
+    "qa-identifier",
+    "qa-profile-path",
+  ];
+  assertEquals(markers.filter((marker) => report.includes(marker)), []);
 });
