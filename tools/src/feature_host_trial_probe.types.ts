@@ -7,6 +7,7 @@ import type {
 
 export interface TrialRequest {
   tabIdentity?: boolean;
+  workspaceMoves?: boolean;
   boot: string;
   pid: number;
   profile: string;
@@ -36,6 +37,8 @@ export type TrialPlatform = ProbePlatform & {
 
 type TrialTab = {
   hidden: boolean;
+  getAttribute(name: string): string | null;
+  setAttribute(name: string, value: string): void;
   linkedBrowser: { currentURI: { spec: string } };
 };
 

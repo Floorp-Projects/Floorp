@@ -68,6 +68,16 @@ IDENTITY_AFTER = {
     WORK: "work retains ordered Core IDs",
     "private marker excluded from saved work": "saved tabs retain their Core IDs",
 }
+MOVE_STEPS = [
+    "workspace moves denied in private", "workspace move on a hidden tab",
+    "workspace move requires a fresh observation", "workspace stop releases only the hide",
+    "retired workspace move refused",
+]
+MOVE_AFTER = {
+    "automatic startup selections": "explicit workspace move trial",
+    WORK: "work retains committed workspace memberships",
+    "private marker excluded from saved work": "saved tabs retain committed workspace memberships",
+}
 STOPPED = [("disabled", FIND, 0), ("disabled", BACK, 0)]
 OWNERSHIP = {
     "exercise": [("startup", BACK, 1), ("startup", FIND, 1),
@@ -83,7 +93,7 @@ OWNERSHIP = {
 }
 
 
-def preferences(port, *, tab_identity=False):
+def preferences(port, *, tab_identity=False, workspace_moves=False):
     prefs = {
         "marionette.port": port, "browser.shell.checkDefaultBrowser": False,
         "browser.aboutwelcome.enabled": False, "browser.startup.page": 3,
@@ -98,6 +108,9 @@ def preferences(port, *, tab_identity=False):
             prefs[f"nora.dev.{feature}_{kind}"] = True
     if tab_identity:
         prefs["nora.dev.tab_session_identity"] = True
+    if workspace_moves:
+        prefs["nora.dev.workspace_tab_session"] = True
+        prefs["floorp.workspaces.enabled"] = True
     return prefs
 
 
@@ -105,7 +118,7 @@ def positive(value):
     return type(value) is int and 0 < value < 2**53
 
 
-def validate_result(result, boot, pid, *, tab_identity=False):
+def validate_result(result, boot, pid, *, tab_identity=False, workspace_moves=False):
     check(boot in CHECKS and isinstance(result, dict) and set(result) == {
         "status", "boot", "channel", "sandboxLevel", "checks", "children", "evaluations", "findbar", "back", "ownership"
     } and result["status"] == "passed" and result["boot"] == boot and
@@ -115,9 +128,13 @@ def validate_result(result, boot, pid, *, tab_identity=False):
           positive(level), "trial-configuration")
     expected_checks = []
     for label in CHECKS[boot]:
+        if workspace_moves and boot == "exercise" and label == WORK and WORK not in expected_checks:
+            expected_checks.extend(MOVE_STEPS)
         expected_checks.append(label)
         if tab_identity and label in IDENTITY_AFTER:
             expected_checks.append(IDENTITY_AFTER[label])
+        if workspace_moves and label in MOVE_AFTER:
+            expected_checks.append(MOVE_AFTER[label])
     check(checks == expected_checks, "missing-checks")
     ownership = result["ownership"]
     check(isinstance(ownership, list) and len(ownership) == len(OWNERSHIP[boot]), "missing-ownership")
@@ -144,7 +161,8 @@ def validate_result(result, boot, pid, *, tab_identity=False):
 def run_boot(helper, browser, binary, profile, scratch, script, report, boot):
     port = helper.unused_port()
     tab_identity = report["expected"].get("tabIdentity") is True
-    prefs = preferences(port, tab_identity=tab_identity)
+    workspace_moves = report["expected"].get("workspaceMoves") is True
+    prefs = preferences(port, tab_identity=tab_identity, workspace_moves=workspace_moves)
     (profile / "user.js").write_text("".join(
         f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()), encoding="utf-8")
     check(final.executable_hash(binary) == report["executableSha256"], "changed-browser")
@@ -175,7 +193,8 @@ def run_boot(helper, browser, binary, profile, scratch, script, report, boot):
         args = dict(report["expected"], boot=boot, pid=host.pid, profile=str(profile))
         result = client.command("WebDriver:ExecuteAsyncScript", {"script": script, "args": [args]})
         check(host.poll() is None and host._matching_identity(host.pid) == host.identity, "changed-owner")
-        row = validate_result(result.get("value", result), boot, host.pid, tab_identity=tab_identity)
+        row = validate_result(result.get("value", result), boot, host.pid,
+                              tab_identity=tab_identity, workspace_moves=workspace_moves)
         # Require OS exit while the owning browser is still alive. Never signal
         # a PID taken from a probe or store a process listing in the evidence.
         for child in row["children"]:
@@ -215,6 +234,8 @@ def exercise(args, scratch, report):
                     version=args.expected_firefox_version, floorpVersion=args.expected_floorp_version)
     if args.tab_identity:
         expected["tabIdentity"] = True
+    if args.workspace_moves:
+        expected["workspaceMoves"] = True
     report.update(expectedHead=args.expected_head, expected=expected, executableSha256=final.executable_hash(binary),
                   probeSha256=hashlib.sha256(script.encode()).hexdigest(), boots=[])
     helper = final.runtime_helpers()
@@ -231,6 +252,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--tab-identity", action="store_true",
                         help="Check Core tab ID continuity and Private exclusion in the temporary trial profile")
+    parser.add_argument("--workspace-moves", action="store_true",
+                        help="Check Core workspace moves, stop and restart using synthetic memberships")
     for option in ("browser", "output"):
         parser.add_argument("--" + option, type=Path, required=True)
     for option in ("head", "build-id2", "runtime-build-id", "firefox-version", "floorp-version"):

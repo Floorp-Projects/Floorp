@@ -16,6 +16,8 @@ export async function runTrialProbe(platform, expected) {
   );
   const { boot, pid } = expected;
   const identity = expected.tabIdentity === true;
+  const moves = expected.workspaceMoves === true;
+  const moveTrial = "nora.dev.workspace_tab_session";
   const trial = "nora.dev.tab_session_identity";
   /** @type {string[]} */
   const checks = [];
@@ -46,6 +48,10 @@ export async function runTrialProbe(platform, expected) {
       !prefs.getBoolPref("dom.ipc.processPrelaunch.enabled") &&
       (!identity ||
         (prefs.prefHasUserValue(trial) && prefs.getBoolPref(trial, false))) &&
+      (!moves ||
+        (prefs.prefHasUserValue(moveTrial) &&
+          prefs.getBoolPref(moveTrial, false) &&
+          prefs.getBoolPref("floorp.workspaces.enabled", false))) &&
       Components.utils.isESModuleLoaded(glue) &&
       ["findbar_placement", "back_button_visibility"].every((name) =>
         ["feature", "process"].every((key) =>
@@ -101,6 +107,9 @@ export async function runTrialProbe(platform, expected) {
       ),
       "explicit Core ID trial",
     );
+  }
+  if (moves) {
+    check(!("workspacesFuncs" in win), "explicit workspace move trial");
   }
   const host = await M0FeatureHost.openFindbarPlacement();
   const peer = await M0FeatureHost.openBackButtonVisibility();
@@ -340,6 +349,9 @@ export async function runTrialProbe(platform, expected) {
         peer.diagnostics,
       ]).includes(privateMark);
     const urls = ["about:blank#before-update", "about:blank#after-update"];
+    const member = "floorpWorkspaceId";
+    const from = "10000000-0000-4000-8000-000000000001";
+    const to = "20000000-0000-4000-8000-000000000002";
     // The witness belongs only to this disposable profile. Never return
     // identifiers to the driver or reconstruct them from the restored tabs.
     const key = "floorp-core-tab-id";
@@ -386,6 +398,13 @@ export async function runTrialProbe(platform, expected) {
             win.SessionStore.getCustomWindowValue(win, witness) ===
               JSON.stringify(orderedIds),
           "work retains ordered Core IDs",
+        );
+      }
+      if (moves) {
+        check(
+          marked[0].getAttribute(member) === to &&
+            marked[1].getAttribute(member) === from,
+          "work retains committed workspace memberships",
         );
       }
     };
@@ -546,6 +565,83 @@ export async function runTrialProbe(platform, expected) {
           win,
           witness,
           JSON.stringify(orderedIds),
+        );
+      }
+      if (moves) {
+        // This is the Core adapter, without the legacy controller. The
+        // two fixed IDs exist only in the temporary trial profile.
+        const { admitWorkspaceTabs } = load("WorkspaceTabSession");
+        const control = new win.AbortController();
+        let denied = false;
+        try {
+          await admitWorkspaceTabs(pb, control.signal);
+        } catch (error) {
+          denied = Error.isError(error) &&
+            error.message === "Workspaces tab session unavailable";
+        }
+        check(
+          denied && !privateTab.getAttribute(member),
+          "workspace moves denied in private",
+        );
+        firstWork.setAttribute(member, from);
+        latestWork.setAttribute(member, from);
+        const session = await admitWorkspaceTabs(win, control.signal);
+        const index = tabs.indexOf(firstWork);
+        let stale = false;
+        try {
+          const view = session.observe();
+          session.apply(view.cursor, [view.tabs[index].ref]);
+          const hidden = session.observe();
+          const ref = hidden.tabs[index].ref;
+          const receipt = session.moveMember(hidden.cursor, index, ref, to);
+          check(
+            hidden.tabs[index].hiddenByOwner && firstWork.hidden &&
+              hidden.tabs[index].persistentId === null &&
+              receipt.durability === "memory" &&
+              receipt.revision === hidden.revision + 1 &&
+              firstWork.getAttribute(member) === to &&
+              latestWork.getAttribute(member) === from &&
+              browser.selectedTab === latestWork,
+            "workspace move on a hidden tab",
+          );
+          let resync = false;
+          try {
+            session.changes(hidden.cursor);
+          } catch (error) {
+            resync = Error.isError(error) &&
+              error.message === "RESYNC_REQUIRED";
+          }
+          const current = session.observe();
+          check(
+            resync && current.tabs[index].membership === to &&
+              current.tabs[index].hiddenByOwner &&
+              current.revision === receipt.revision,
+            "workspace move requires a fresh observation",
+          );
+          control.abort();
+          check(
+            !session.current && !firstWork.hidden &&
+              firstWork.getAttribute(member) === to &&
+              browser.selectedTab === latestWork,
+            "workspace stop releases only the hide",
+          );
+          try {
+            session.moveMember(
+              current.cursor,
+              index,
+              current.tabs[index].ref,
+              from,
+            );
+          } catch (error) {
+            stale = Error.isError(error) && error.message === "RETIRED";
+          }
+        } finally {
+          control.abort();
+        }
+        check(
+          stale && firstWork.getAttribute(member) === to &&
+            !privateTab.getAttribute(member),
+          "retired workspace move refused",
         );
       }
       verifyWork();
@@ -741,6 +837,16 @@ export async function runTrialProbe(platform, expected) {
               row.extData[key] === orderedIds[i]
             ),
           "saved tabs retain their Core IDs",
+        );
+      }
+      if (moves) {
+        /** @type {{floorpWorkspaceId?: string,extData?:Record<string,string>}[]} */
+        const saved = JSON.parse(disk).windows[0].tabs;
+        const work = saved.filter((row) => row.extData?.[marker]);
+        check(
+          work.length === 2 && work[0].floorpWorkspaceId === to &&
+            work[1].floorpWorkspaceId === from,
+          "saved tabs retain committed workspace memberships",
         );
       }
       pb.close();

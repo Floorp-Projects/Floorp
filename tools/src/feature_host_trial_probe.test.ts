@@ -82,6 +82,24 @@ Deno.test("trial ID evidence requires an explicit user value on both starts", as
   }
 });
 
+Deno.test("workspace moves require explicit admission on both starts independent of tab IDs", async () => {
+  for (const boot of ["exercise", "restart"]) {
+    for (const [explicit, value] of [[false, true], [true, false]]) {
+      const trial = environment();
+      const prefs = trial.Services.prefs;
+      const get = prefs.getBoolPref;
+      prefs.prefHasUserValue = () => explicit;
+      prefs.getBoolPref = (key) =>
+        key === "nora.dev.workspace_tab_session" ? value : get(key);
+      await assertRejects(
+        () => runTrialProbe(trial, { ...expected, boot, workspaceMoves: true }),
+        Error,
+        "trial configuration",
+      );
+    }
+  }
+});
+
 Deno.test("native trial requires a test build, local startup and isolated processes", async () => {
   for (
     const candidate of [

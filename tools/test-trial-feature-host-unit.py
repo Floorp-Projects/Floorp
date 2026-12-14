@@ -187,6 +187,59 @@ class TrialTests(unittest.TestCase):
             self.assertEqual([line for line in self.prefs[index].splitlines() if "tab_session_identity" in line],
                              ['user_pref("nora.dev.tab_session_identity", true);'])
 
+    def setup_workspace_moves(self):
+        self.args.append("--workspace-moves")
+        for result in (self.first, self.second):
+            labels = result["checks"]
+            old = labels.copy()
+            labels.clear()
+            start = "explicit Core ID trial" if "--tab-identity" in self.args else "automatic startup selections"
+            work = "work retains ordered Core IDs" if "--tab-identity" in self.args else qa.WORK
+            disk = "saved tabs retain their Core IDs" if "--tab-identity" in self.args else "private marker excluded from saved work"
+            for label in old:
+                if label == qa.WORK and result is self.first and qa.WORK not in labels:
+                    labels.extend(["workspace moves denied in private", "workspace move on a hidden tab",
+                                   "workspace move requires a fresh observation", "workspace stop releases only the hide",
+                                   "retired workspace move refused"])
+                labels.append(label)
+                if label == start:
+                    labels.append("explicit workspace move trial")
+                if label == work:
+                    labels.append("work retains committed workspace memberships")
+                if label == disk:
+                    labels.append("saved tabs retain committed workspace memberships")
+
+    def test_workspace_moves_do_not_enable_tab_ids(self):
+        self.setup_workspace_moves()
+        report = self.invoke(True)
+        self.assertEqual(report["expected"], dict(BUILD, workspaceMoves=True))
+        self.assertEqual([row["checkCount"] for row in report["boots"]], [83, 11])
+        for index, text in enumerate(self.prefs):
+            self.assertNotIn("tab_session_identity", text)
+            self.assertIn('user_pref("nora.dev.workspace_tab_session", true);', text)
+            self.assertIs(self.clients[index].command.call_args.args[1]["args"][0]["workspaceMoves"], True)
+
+    def test_workspace_moves_and_tab_ids_are_checked_together(self):
+        self.setup_tab_identity()
+        self.setup_workspace_moves()
+        report = self.invoke(True)
+        self.assertEqual(report["expected"], dict(BUILD, workspaceMoves=True, tabIdentity=True))
+        self.assertEqual([row["checkCount"] for row in report["boots"]], [97, 13])
+        self.assertNotIn("membership", json.dumps(report))
+
+    def test_every_workspace_observation_is_required(self):
+        self.setup_workspace_moves()
+        for result in (self.first, self.second):
+            boot, checks = result["boot"], result["checks"]
+            with self.assertRaises(qa.final.Rejected):
+                qa.validate_result(result, boot, 11)
+            for i, label in enumerate(checks):
+                if "workspace" not in label:
+                    continue
+                for altered in (checks[:i] + checks[i + 1:], checks[:i] + [PRIVATE] + checks[i + 1:]):
+                    with self.subTest(boot=boot, label=label), self.assertRaises(qa.final.Rejected):
+                        qa.validate_result(dict(result, checks=altered), boot, 11, workspace_moves=True)
+
     def test_abbreviated_flag_does_not_opt_in(self):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
             qa.main([*self.args, "--tab"])
