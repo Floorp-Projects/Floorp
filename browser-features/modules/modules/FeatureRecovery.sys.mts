@@ -73,23 +73,33 @@ interface ManagedHost {
     current(): boolean;
     include(enabled: boolean): void;
   } | undefined;
-  windowPolicyRollback?(window: Window): {
-    readonly revision: number;
-    current(): boolean;
-  } | undefined;
-  rollback?(txId: string, revision: number): Promise<{ status: string }>;
+  windowPolicyRollback?(window: Window): SelectionOffer | undefined;
+  windowPolicyUpdate?(window: Window): SelectionOffer | undefined;
+  windowPolicyEnable?(window: Window): SelectionOffer | undefined;
+  rollback?(txId: string, revision: number): Promise<RecordedOutcome>;
+  update?(
+    txId: string,
+    revision: number,
+    version: "v2",
+  ): Promise<RecordedOutcome>;
+  enable?(txId: string, revision: number): Promise<RecordedOutcome>;
   disable(txId: string, revision: number): Promise<RecordedOutcome>;
   shutdown(): Promise<{ errors: readonly string[]; timedOut: boolean }>;
 }
 
-type CoreOperation = "opening" | "rollback" | "disable" | "shutdown";
+interface SelectionOffer {
+  readonly revision: number;
+  current(): boolean;
+}
+type Selection = "rollback" | "update" | "enable";
+type CoreOperation = "opening" | Selection | "disable" | "shutdown";
 
 interface Entry {
   status: Status;
   openingDeadline?: boolean;
   host?: ManagedHost;
-  rollingBack?: boolean;
-  rollbackUnconfirmed?: boolean;
+  selection?: symbol;
+  unconfirmed?: Selection;
   disableFailure?: {
     phase: "storage_failed" | "failed_quarantined";
     version: string | null;
@@ -102,7 +112,7 @@ const blocked = Services.appinfo.inSafeMode || readBlocked();
 
 // Trial bounds for Core recovery commands. A deadline does not cancel a
 // journal write or attest to cleanup. Only a new host can reconcile it.
-const ROLLBACK_WAIT_MS = 30_000;
+const SELECTION_WAIT_MS = 30_000;
 const SHUTDOWN_WAIT_MS = 3_000;
 
 function statusOf(entry: Entry): Status | "unavailable" {
@@ -407,8 +417,8 @@ function diagnostic(id: string, entry: Entry) {
       return {
         ...row,
         ...entry.disableFailure,
-        reason: entry.rollbackUnconfirmed
-          ? "rollback_unconfirmed"
+        reason: entry.unconfirmed
+          ? entry.unconfirmed + "_unconfirmed"
           : "disable_unconfirmed",
       };
     }
@@ -443,6 +453,93 @@ function diagnostic(id: string, entry: Entry) {
     };
   } catch {
     return { ...row, reason: "unavailable" };
+  }
+}
+
+// Each menu item refers to a single window publication (or an explicit
+// disabled selection). Stop remains independent and can retire an in-flight
+// request. Never look up a replacement host to complete an old command.
+function selectionAction(window: Window, id: string, operation: Selection) {
+  try {
+    if (blocked || !trialRuntime()) return;
+    if (
+      operation === "rollback"
+        ? !REPORT_IDS.includes(id) || id === "hub-panel-menu"
+        : id !== "findbar-placement"
+    ) return;
+    const entry = entries.get(id);
+    const host = entry?.host;
+    const required = operation === "enable" ? "disabled" : "active";
+    if (
+      !entry || !host || entry.selection || !host[operation] ||
+      statusOf(entry) !== required
+    ) return;
+    const offer = operation === "rollback"
+      ? host.windowPolicyRollback?.(window)
+      : operation === "update"
+      ? host.windowPolicyUpdate?.(window)
+      : host.windowPolicyEnable?.(window);
+    if (
+      !offer || !Number.isSafeInteger(offer.revision) ||
+      offer.revision < 0 || !offer.current()
+    ) return;
+    const revision = offer.revision;
+    const name = operation === "rollback"
+      ? "Rollback"
+      : operation === "update"
+      ? "Update"
+      : "Enable";
+    let used = false;
+    return async () => {
+      if (used) throw new Error(name + " already requested");
+      used = true;
+      if (
+        !trialRuntime() || statusOf(entry) !== required ||
+        !offer.current() || host.diagnostics.stateRevision !== revision ||
+        !host[operation] || entry.selection || entry.host !== host
+      ) {
+        throw new Error(name + " no longer available");
+      }
+      const token = Symbol(operation);
+      entry.selection = token;
+      const finish = measure(id, entry, operation);
+      let result: RecordedOutcome | undefined;
+      let expired = false;
+      try {
+        const txId = Services.uuid.generateUUID().toString().slice(1, -1);
+        const request = operation === "update"
+          ? host.update!(txId, revision, "v2")
+          : host[operation]!(txId, revision);
+        result = await waitForCommand(request, SELECTION_WAIT_MS);
+        expired = !result;
+      } finally {
+        finish?.();
+        if (entry.selection === token) {
+          entry.selection = undefined;
+          // A timed-out enable can still look disabled before its first
+          // write. Only a separate stop can attest that it was withdrawn.
+          if (expired && entry.host === host) {
+            entry.host = undefined;
+            entry.status = "quarantined";
+            entry.unconfirmed = operation;
+            const finishShutdown = measure(id, entry, "shutdown");
+            try {
+              await waitForCommand(host.shutdown(), SHUTDOWN_WAIT_MS);
+            } catch {
+              // Retain the quarantine without exposing a host failure.
+            } finally {
+              finishShutdown?.();
+            }
+          }
+        }
+      }
+      if (result?.status !== "succeeded") {
+        throw new Error(name + " not confirmed");
+      }
+    };
+  } catch {
+    // A failed lookup must not remove the stop or startup controls.
+    return;
   }
 }
 
@@ -615,75 +712,16 @@ export const featureRecovery = Object.freeze({
     });
   },
 
-  // Keep the stop command independent. Never replace the entry's host while
-  // a rollback is pending or resurrect it when a concurrent disable wins.
   rollbackAction(window: Window, id: string) {
-    try {
-      if (
-        blocked || !trialRuntime() || !REPORT_IDS.includes(id) ||
-        id === "hub-panel-menu"
-      ) return;
-      const entry = entries.get(id);
-      const host = entry?.host;
-      if (
-        !entry || entry.rollingBack || !host?.rollback ||
-        statusOf(entry) !== "active"
-      ) return;
-      const offer = host.windowPolicyRollback?.(window);
-      if (
-        !offer || !Number.isSafeInteger(offer.revision) || offer.revision < 0 ||
-        !offer.current()
-      ) return;
-      const revision = offer.revision;
-      let used = false;
-      return async () => {
-        if (used) throw new Error("Rollback already requested");
-        used = true;
-        if (
-          entry.rollingBack || entry.host !== host || !trialRuntime() ||
-          statusOf(entry) !== "active" || !offer.current() ||
-          host.diagnostics.stateRevision !== revision || !host.rollback
-        ) {
-          throw new Error("Rollback no longer available");
-        }
-        entry.rollingBack = true;
-        const finishRollback = measure(id, entry, "rollback");
-        let result: { status: string } | undefined;
-        try {
-          result = await waitForCommand(
-            host.rollback(
-              Services.uuid.generateUUID().toString().slice(1, -1),
-              revision,
-            ),
-            ROLLBACK_WAIT_MS,
-          );
-        } finally {
-          entry.rollingBack = false;
-          finishRollback?.();
-        }
-        // A concurrent stop takes ownership of the outcome. Never replace
-        // a confirmed disable or issue a second shutdown on its behalf.
-        if (!result && entry.host === host && statusOf(entry) !== "disabled") {
-          entry.host = undefined;
-          entry.status = "quarantined";
-          entry.rollbackUnconfirmed = true;
-          const finishShutdown = measure(id, entry, "shutdown");
-          try {
-            await waitForCommand(host.shutdown(), SHUTDOWN_WAIT_MS);
-          } catch {
-            // Retain the quarantine without exposing a host failure.
-          } finally {
-            finishShutdown?.();
-          }
-        }
-        if (result?.status !== "succeeded") {
-          throw new Error("Rollback not confirmed");
-        }
-      };
-    } catch {
-      // A failed lookup must not remove the stop or startup controls.
-      return;
-    }
+    return selectionAction(window, id, "rollback");
+  },
+
+  updateAction(window: Window, id: string) {
+    return selectionAction(window, id, "update");
+  },
+
+  enableAction(window: Window, id: string) {
+    return selectionAction(window, id, "enable");
   },
 
   async disable(id: string) {
@@ -694,6 +732,7 @@ export const featureRecovery = Object.freeze({
       throw new Error("Feature not active");
     }
     entry.host = undefined;
+    entry.selection = undefined;
     entry.status = "stopping";
     let quarantined = false;
     const finishDisable = measure(id, entry, "disable");

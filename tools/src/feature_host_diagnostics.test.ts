@@ -1260,3 +1260,77 @@ Deno.test("update notices require a live dev/test runtime and unblocked Core", a
     );
   }
 });
+
+for (const operation of ["update", "enable"] as const) {
+  Deno.test(`an unconfirmed Findbar ${operation} retires the host even before publication`, () =>
+    withRecovery(
+      async (recovery) => {
+        const result = Promise.withResolvers<{ status: string }>();
+        const active = operation === "update";
+        const calls: unknown[][] = [];
+        let shutdowns = 0;
+        const host = {
+          recoveryStatus: active ? "active" : "disabled",
+          diagnostics: { stateRevision: 73, selectedVersion: "v1" },
+          windowPolicyUpdate: () => ({ revision: 73, current: () => true }),
+          windowPolicyEnable: () => ({ revision: 73, current: () => true }),
+          [operation](...args: unknown[]) {
+            calls.push(args);
+            return result.promise;
+          },
+          shutdown() {
+            shutdowns++;
+            return Promise.resolve({ errors: [], timedOut: false });
+          },
+        };
+        recovery.start(findbar, () => Promise.resolve(host));
+        await Promise.resolve();
+        const proposal = () => recovery[operation + "Action"]({}, findbar);
+        const first = proposal();
+        const second = proposal();
+        assert(first && second);
+        const original = { setTimeout, clearTimeout };
+        const timers = new Map<number, () => void>();
+        try {
+          Object.assign(globalThis, {
+            setTimeout(fn: () => void, ms: number) {
+              timers.set(ms, fn);
+              return ms;
+            },
+            clearTimeout(id: number) {
+              timers.delete(id);
+            },
+          });
+          const awaiting = assertRejects(first, Error, "not confirmed");
+          await assertRejects(second);
+          assertEquals(proposal(), undefined);
+          assertEquals(calls, [active ? ["tx", 73, "v2"] : ["tx", 73]]);
+          assertEquals([...timers.keys()], [30000]);
+          timers.get(30000)!();
+          await awaiting;
+          assertEquals(timers.size, 0);
+          result.resolve({ status: "succeeded" });
+          await result.promise;
+          assertEquals(shutdowns, 1);
+          assertEquals(proposal(), undefined);
+          assertEquals(recovery.diagnostics().features, [{
+            id: findbar,
+            status: "quarantined",
+            reason: operation + "_unconfirmed",
+            version: null,
+            phase: null,
+          }]);
+          assertEquals(recovery.localDetails()[0].durationMs, {
+            opening: 0,
+            [operation]: 0,
+            shutdown: 0,
+          });
+        } finally {
+          Object.assign(globalThis, original);
+          result.resolve({ status: "storage_failed" });
+        }
+      },
+      undefined,
+      { build: "test", now: () => 0 },
+    ));
+}

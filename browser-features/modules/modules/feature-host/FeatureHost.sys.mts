@@ -2466,6 +2466,46 @@ export class M0FeatureHost {
     if (current()) return { revision, current };
   }
 
+  // Trial only. The stopped host still owns a ready window entry but no
+  // placement. Bind enable to that entry and the exact durable choice.
+  // Update additionally requires the live v1 publication in this window.
+  #findbarSelection(window: Window, operation: "enable" | "update") {
+    if (
+      !FEATURE_HOST_TEST_BUILD || this.#testWritesEnabled ||
+      this.#signedExecution ||
+      this.#isolatedPolicy !== FINDBAR_PLACEMENT_FEATURE_ID ||
+      this.#definitionFingerprint !== FINDBAR_POLICY.fingerprint ||
+      !FINDBAR_POLICY.experimentEnabled()
+    ) return;
+    const entry = this.#windowEntries.get(window);
+    if (!entry) return;
+    const document = window.document;
+    const revision = this.#record.stateRevision;
+    const policy = operation === "update"
+      ? this.windowPolicyTrial(window)
+      : undefined;
+    const current = () =>
+      this.#record.stateRevision === revision && !this.#record.pending &&
+      !this.#record.attempt && this.#selectedEligible(this.#record) &&
+      this.#readyWindows.has(window) && this.#isCurrentWindowEntry(entry) &&
+      window.document === document &&
+      Services.prefs.getBoolPref(FINDBAR_POLICY.processPref, false) &&
+      Services.prefs.getBoolPref("nora.dev.findbar_placement_feature", false) &&
+      (operation === "update"
+        ? this.#admissionsOpen && policy?.version === "v1" && policy.current()
+        : this.recoveryStatus === "disabled" && !this.#running &&
+          !this.#publishedToken);
+    if (current()) return { revision, current };
+  }
+
+  windowPolicyUpdate(window: Window) {
+    return this.#findbarSelection(window, "update");
+  }
+
+  windowPolicyEnable(window: Window) {
+    return this.#findbarSelection(window, "enable");
+  }
+
   get diagnostics(): Readonly<M0Record> {
     return JSON.parse(JSON.stringify(this.#record)) as M0Record;
   }
