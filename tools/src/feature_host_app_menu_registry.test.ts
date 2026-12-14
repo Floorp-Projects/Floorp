@@ -2,7 +2,7 @@
 
 import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 
-async function fixture() {
+async function fixture(now = () => performance.now()) {
   const cleanup = new DisposableStack();
   const mock = (name: string, value: unknown) => {
     const previous = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -13,6 +13,7 @@ async function fixture() {
     });
   };
   mock("ChromeUtils", {
+    now,
     importESModule: () => ({
       setTimeout,
       clearTimeout,
@@ -54,6 +55,7 @@ async function fixture() {
     ) => void = () => {
       throw new Error("unexpected menu failure");
     },
+    windows = [win],
   ) => {
     const lease = registry.beginGeneration(
       { featureId: claim.featureId, hostEpoch: claim.hostEpoch, generation },
@@ -62,8 +64,8 @@ async function fixture() {
     );
     registry.stageDescriptor(lease, { command: "open-hub" });
     const { signal } = new AbortController();
-    await registry.stageAndWait(lease, [win], signal);
-    await registry.publishAndWait(lease, [win], signal);
+    await registry.stageAndWait(lease, windows, signal);
+    await registry.publishAndWait(lease, windows, signal);
     registry.prepareEnable(lease);
     registry.enable(lease);
     return lease;
@@ -77,6 +79,154 @@ async function fixture() {
     opened,
     [Symbol.dispose]: () => cleanup.dispose(),
   };
+}
+
+for (const phase of ["stage", "publish", "admit"] as const) {
+  Deno.test(`a synchronous menu render cannot outlive its ${phase} deadline`, async () => {
+    let now = 0;
+    using t = await fixture(() => now);
+    const { registry, win, adapter } = t;
+    const lease = registry.beginGeneration(
+      { featureId: "hub-panel-menu", hostEpoch: "test", generation: 1 },
+      () => {},
+      () => true,
+    );
+    registry.stageDescriptor(lease, { command: "open-hub" });
+    const signal = new AbortController().signal;
+    const connection = registry.registerAdapter(win, {
+      ...adapter,
+      render() {
+        now += 50;
+        return "rendered";
+      },
+    });
+    if (phase !== "stage") {
+      await registry.stageAndWait(
+        lease,
+        phase === "admit" ? [] : [win],
+        signal,
+        51,
+      );
+    }
+    if (phase === "admit") {
+      await registry.publishAndWait(lease, [], signal);
+      registry.prepareEnable(lease);
+      registry.enable(lease);
+    }
+    await assertRejects(
+      () =>
+        phase === "stage"
+          ? registry.stageAndWait(lease, [win], signal, 50)
+          : phase === "publish"
+          ? registry.publishAndWait(lease, [win], signal, 50)
+          : registry.admitWindow(lease, win, signal, 50),
+      Error,
+      "app-menu adapter readiness timed out",
+    );
+    connection.notifyReady();
+    assertEquals(connection.invoke(lease.owner), false);
+    assertEquals(registry.diagnosticsForTests.pendingAcknowledgements, 0);
+    assertEquals(registry.revoke(lease), []);
+    connection.dispose();
+  });
+}
+
+Deno.test("each window retains its full menu readiness interval", async () => {
+  let now = 0;
+  using t = await fixture(() => now);
+  const other = Object.assign(new EventTarget(), t.win);
+  const windows = [t.win, other];
+  const connections = windows.map((win) =>
+    t.registry.registerAdapter(win, {
+      ...t.adapter,
+      render() {
+        now += 1999;
+        return "rendered";
+      },
+    })
+  );
+  const lease = await t.publish(1, undefined, windows);
+  assertEquals(now, 4 * 1999);
+  assert(connections.every((connection) => connection.invoke(lease.owner)));
+  assertEquals(t.registry.diagnosticsForTests.pendingAcknowledgements, 0);
+  assertEquals(t.registry.revoke(lease), []);
+  for (const connection of connections) connection.dispose();
+});
+
+for (
+  const step of [
+    "setup",
+    "notification",
+    "failure",
+    "render",
+    "cleanup",
+  ] as const
+) {
+  Deno.test(`late menu ${step} cannot race the readiness timer`, async () => {
+    let now = 0;
+    using t = await fixture(() => now);
+    let available = true;
+    let advancing = false;
+    const failures: string[] = [];
+    const connection = t.registry.registerAdapter(t.win, {
+      ...t.adapter,
+      render() {
+        if (advancing && step === "render") now += 2_000;
+        return available ? "rendered" : null;
+      },
+    });
+    const lease = await t.publish(1, (_owner, _id, error, kind) => {
+      failures.push(kind + " " + error.message);
+    });
+    const add = t.win.addEventListener.bind(t.win);
+    t.win.addEventListener = (...args) => {
+      add(...args);
+      if (step === "setup") now += 2_000;
+    };
+    available = false;
+    connection.notifyReady();
+    assertEquals(
+      t.registry.diagnosticsForTests.pendingAcknowledgements,
+      step === "setup" ? 0 : 1,
+    );
+    const duringCleanup: boolean[] = [];
+    const remove = t.win.removeEventListener.bind(t.win);
+    t.win.removeEventListener = (...args) => {
+      remove(...args);
+      if (step === "cleanup") {
+        now += 2_000;
+        duringCleanup.push(connection.invoke(lease.owner));
+      }
+    };
+    available = true;
+    advancing = true;
+    if (step === "notification") now += 2_000;
+    if (step === "failure") {
+      now += 2_000;
+      assertEquals(
+        connection.reportFailure(lease.owner, new Error("late")),
+        false,
+      );
+    }
+    connection.notifyReady();
+    assertEquals(duringCleanup, step === "cleanup" ? [false] : []);
+    assertEquals(connection.invoke(lease.owner), false);
+    // Re-notifying before the failure reaches the host must not grant a new wait.
+    connection.notifyReady();
+    assertEquals(
+      connection.reportFailure(lease.owner, new Error("late")),
+      false,
+    );
+    assertEquals(connection.invoke(lease.owner), false);
+    assertEquals(t.registry.diagnosticsForTests.pendingAcknowledgements, 0);
+    assertEquals(t.opened, []);
+    await Promise.resolve();
+    assertEquals(failures, [
+      "readiness-timeout app-menu adapter readiness timed out",
+    ]);
+    assertEquals(t.registry.revoke(lease), []);
+    connection.dispose();
+  });
 }
 
 for (const action of ["render", "forget", "revoke"] as const) {

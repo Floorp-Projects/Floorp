@@ -21,10 +21,15 @@ export {
   HUB_PANEL_MENU_URL,
 };
 const DEFAULT_READY_TIMEOUT_MS = 2_000;
+const WAIT_TIMEOUT = "app-menu adapter readiness timed out";
 const WAIT_CLEANUP_FAILED = "app-menu readiness cleanup failed";
 const { setTimeout, clearTimeout } = ChromeUtils.importESModule(
   "resource://gre/modules/Timer.sys.mjs",
 );
+
+function menuNow(): number {
+  return (ChromeUtils as typeof ChromeUtils & { now(): number }).now();
+}
 
 export interface AppMenuOwner {
   readonly featureId: string;
@@ -133,8 +138,8 @@ interface WindowWaiter {
   readonly reject: (error: Error) => void;
   readonly onUnload: EventListener;
   readonly onAbort: () => void;
+  readonly expireIfLate: () => boolean;
   settled: boolean;
-  timedOut: boolean;
 }
 
 interface LeaseState {
@@ -142,6 +147,7 @@ interface LeaseState {
   readonly windows: Set<Window>;
   readonly acknowledgements: Map<Window, AppMenuAdapterConnection>;
   readonly waiters: Map<Window, Set<WindowWaiter>>;
+  readonly expired: WeakSet<Window>;
   waitCleanupFailed: boolean;
   readonly isCurrent: () => boolean;
   readonly onFailure: (
@@ -284,6 +290,7 @@ export class AppMenuRegistry {
       windows: new Set(),
       acknowledgements: new Map(),
       waiters: new Map(),
+      expired: new WeakSet(),
       waitCleanupFailed: false,
       isCurrent,
       onFailure,
@@ -529,6 +536,7 @@ export class AppMenuRegistry {
     const state = this.#leases.get(lease);
     if (!state) return;
     state.windows.delete(window);
+    state.expired.delete(window);
     state.acknowledgements.delete(window);
     for (const waiter of [...(state.waiters.get(window) ?? [])]) {
       waiter.resolve();
@@ -660,6 +668,9 @@ export class AppMenuRegistry {
     if (state.waitCleanupFailed) {
       return Promise.reject(new Error(WAIT_CLEANUP_FAILED));
     }
+    if (state.expired.has(window)) {
+      return Promise.reject(new Error(WAIT_TIMEOUT));
+    }
     if (signal.aborted) {
       return Promise.reject(
         new Error("app-menu wait aborted"),
@@ -667,6 +678,9 @@ export class AppMenuRegistry {
     }
     const existing = this.#windowWaiter(state, lease, window, phase);
     if (existing) return existing.promise;
+    // Each window keeps its own interval. Synchronous adapter work can
+    // consume it before the event loop gets a chance to run the timer.
+    const deadline = menuNow() + timeoutMs;
     const entry = this.#connections.get(window);
     if (entry && state.acknowledgements.get(window) === entry.connection) {
       state.acknowledgements.delete(window);
@@ -678,12 +692,12 @@ export class AppMenuRegistry {
       rejectPromise = reject;
     });
     let timer: number | null = null;
-    function settle(ok: boolean, reason?: Error): void {
+    function settle(
+      result: "ack" | "close" | "timeout" | "error",
+      reason?: Error,
+    ): void {
       if (waiter.settled) return;
       waiter.settled = true;
-      const waiters = state.waiters.get(window);
-      waiters?.delete(waiter);
-      if (waiters?.size === 0) state.waiters.delete(window);
       // A disappearing window can reject listener removal. Do not strand
       // the transaction after cancelling its deadline or hide the failure
       // from the generation's eventual revoke.
@@ -700,28 +714,43 @@ export class AppMenuRegistry {
           state.waitCleanupFailed = true;
         }
       }
+      // Keep invocation fenced through the last listener callback.
+      const waiters = state.waiters.get(window);
+      waiters?.delete(waiter);
+      if (waiters?.size === 0) state.waiters.delete(window);
       if (state.waitCleanupFailed) {
         state.enabled = false;
         rejectPromise(new Error(WAIT_CLEANUP_FAILED));
         return;
       }
-      if (ok) resolvePromise();
-      else rejectPromise(reason ?? new Error("app-menu wait aborted"));
+      if (
+        result === "timeout" || (result === "ack" && !(menuNow() < deadline))
+      ) {
+        // A second notification can arrive before the host handles the rejection.
+        state.expired.add(window);
+        state.acknowledgements.delete(window);
+        rejectPromise(new Error(WAIT_TIMEOUT));
+      } else if (result === "error") {
+        rejectPromise(reason ?? new Error("app-menu wait aborted"));
+      } else resolvePromise();
     }
-    const onUnload: EventListener = () => settle(true);
+    const onUnload: EventListener = () => settle("close");
     // The caller's reason may belong to a closed window. Never inspect
     // or retain it after clearing the waiter's deadline.
-    const onAbort = () => settle(false);
+    const onAbort = () => settle("error");
     const waiter: WindowWaiter = {
       lease,
       phase,
       promise,
-      resolve: () => settle(true),
-      reject: (error) => settle(false, error),
+      resolve: () => settle(state.windows.has(window) ? "ack" : "close"),
+      reject: (error) => settle("error", error),
+      expireIfLate() {
+        if (!waiter.settled && !(menuNow() < deadline)) settle("timeout");
+        return waiter.settled;
+      },
       onUnload,
       onAbort,
       settled: false,
-      timedOut: false,
     };
     const waiters = state.waiters.get(window) ?? new Set<WindowWaiter>();
     waiters.add(waiter);
@@ -732,12 +761,14 @@ export class AppMenuRegistry {
       signal.addEventListener("abort", onAbort, { once: true });
       if (signal.aborted) onAbort();
       if (waiter.settled) return promise;
-      timer = setTimeout(() => {
-        waiter.timedOut = true;
-        settle(false, new Error("app-menu adapter readiness timed out"));
-      }, timeoutMs);
+      const remaining = deadline - menuNow();
+      if (!(remaining > 0)) {
+        settle("timeout");
+        return promise;
+      }
+      timer = setTimeout(() => settle("timeout"), Math.ceil(remaining));
     } catch {
-      settle(false, new Error("app-menu readiness setup failed"));
+      settle("error", new Error("app-menu readiness setup failed"));
       return promise;
     }
     if (deliverCurrent) {
@@ -752,8 +783,16 @@ export class AppMenuRegistry {
     if (
       !state || state.revoked || state.waitCleanupFailed || entry.disposed ||
       this.#connections.get(entry.window) !== entry || !state.descriptor ||
-      !state.windows.has(entry.window) || state.failure || entry.deliveryOwner
+      !state.windows.has(entry.window) || state.expired.has(entry.window) ||
+      state.failure || entry.deliveryOwner
     ) return;
+    const waiter = this.#windowWaiter(
+      state,
+      lease,
+      entry.window,
+      state.published ? "published" : "staged",
+    );
+    if (waiter?.expireIfLate()) return;
     let acknowledgement: AppMenuAcknowledgement = null;
     let renderFailed = false;
     let renderError: unknown;
@@ -778,6 +817,7 @@ export class AppMenuRegistry {
       !state.windows.has(entry.window) ||
       (this.#active !== lease && this.#staged !== lease)
     ) return;
+    if (waiter?.expireIfLate()) return;
     if (renderFailed) {
       this.#failDelivery(state, entry, lease, renderFailure(renderError));
       return;
@@ -848,7 +888,8 @@ export class AppMenuRegistry {
       !state || state.revoked || state.waitCleanupFailed || state.failure ||
       this.#active !== lease ||
       !state.published || !state.windows.has(window) ||
-      window.closed || this.#windowWaiter(state, lease, window, "published")
+      window.closed || state.expired.has(window) ||
+      this.#windowWaiter(state, lease, window, "published")
     ) return;
     const promise = this.#waitForWindow(
       lease,
@@ -858,7 +899,6 @@ export class AppMenuRegistry {
       DEFAULT_READY_TIMEOUT_MS,
       false,
     );
-    const waiter = this.#windowWaiter(state, lease, window, "published");
     // A partial listener installation can already have removed the waiter.
     // Its rejection still belongs to this lease.
     void promise.catch((error: unknown) => {
@@ -876,7 +916,7 @@ export class AppMenuRegistry {
         connectionId,
         Error.isError(error) ? error : new Error("app-menu readiness failed"),
         // Only the registry's own expired waiter establishes a timeout.
-        waiter?.timedOut && !state.waitCleanupFailed
+        state.expired.has(window) && !state.waitCleanupFailed
           ? "readiness-timeout"
           : "render",
       );
@@ -985,7 +1025,12 @@ export class AppMenuRegistry {
     });
     if (!lease) return false;
     const state = this.#leases.get(lease);
-    if (!state) return false;
+    if (!state || state.expired.has(entry.window)) return false;
+    // A late adapter failure cannot replace a Core timeout with its own
+    // reason, even during listener removal or before the timer runs.
+    for (const waiter of state.waiters.get(entry.window) ?? []) {
+      if (waiter.lease === lease && waiter.expireIfLate()) return false;
+    }
     this.#failDelivery(state, entry, lease, renderFailure(error));
     return true;
   }
@@ -1001,6 +1046,7 @@ export class AppMenuRegistry {
     if (
       !state || state.revoked || state.waitCleanupFailed ||
       !state.published || !state.enabled ||
+      state.waiters.has(entry.window) || state.expired.has(entry.window) ||
       !state.isCurrent() ||
       state.acknowledgements.get(entry.window) !== entry.connection ||
       entry.window.closed || !isEligibleFeatureWindow(entry.window) ||
