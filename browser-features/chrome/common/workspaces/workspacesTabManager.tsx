@@ -827,6 +827,20 @@ export class WorkspacesTabManager {
     select = false,
     url?: string,
   ) {
+    const { tab, userContextId } = this.openWorkspaceTab(workspaceId, url);
+    this.setWorkspaceIdToAttribute(tab, workspaceId);
+    if (userContextId > 0) {
+      tab.setAttribute("usercontextid", String(userContextId));
+    }
+    if (select) globalThis.gBrowser.selectedTab = tab;
+    return tab;
+  }
+
+  private openWorkspaceTab(
+    workspaceId: TWorkspaceID,
+    url?: string,
+    opener?: XULElement,
+  ) {
     const targetURL = url ??
       Services.prefs.getStringPref("browser.startup.homepage");
 
@@ -838,20 +852,43 @@ export class WorkspacesTabManager {
 
     const tab = globalThis.gBrowser.addTab(targetURL, {
       skipAnimation: true,
-      inBackground: false,
+      inBackground: !!opener,
+      ownerTab: opener,
       userContextId: userContextId > 0 ? userContextId : undefined,
       triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
     });
-    this.setWorkspaceIdToAttribute(tab, workspaceId);
+    return { tab, userContextId };
+  }
 
+  private selectNewWorkspaceTab(workspaceId: TWorkspaceID): boolean {
+    const browser = globalThis.gBrowser;
+    const opener = browser.selectedTab;
+    const from = this.dataManagerCtx.getSelectedWorkspaceID();
+    // Foreground addTab would select after TabOpen even if a listener
+    // hid the new tab. Preserve its opener but defer selection until the
+    // tab and the original command can both be revalidated.
+    const { tab, userContextId } = this.openWorkspaceTab(
+      workspaceId,
+      undefined,
+      opener,
+    );
+    const inherited = tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)
+      ? from
+      : null;
+    const current = (selected: XULElement) =>
+      this.resolveSwitchTab(tab, inherited) === tab &&
+      this.ownsTabVisibility(tab) && !tab.hidden &&
+      this.dataManagerCtx.getSelectedWorkspaceID() === from &&
+      !!this.dataManagerCtx.getRawWorkspace(workspaceId) &&
+      browser.selectedTab === selected && browser.tabs.includes(tab);
+    if (!current(opener)) return false;
+    browser.selectedTab = tab;
+    if (!current(tab)) return false;
+    this.setWorkspaceIdToAttribute(tab, workspaceId);
     if (userContextId > 0) {
       tab.setAttribute("usercontextid", String(userContextId));
     }
-
-    if (select) {
-      globalThis.gBrowser.selectedTab = tab;
-    }
-    return tab;
+    return true;
   }
 
   // Selecting a tab can itself show it, clear hiddenBy, and expose a split
@@ -1046,9 +1083,7 @@ export class WorkspacesTabManager {
               tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)
             ) return;
             this.setWorkspaceIdToAttribute(tab, workspaceId);
-          } else {
-            this.createTabForWorkspace(workspaceId, true);
-          }
+          } else if (!this.selectNewWorkspaceTab(workspaceId)) return;
         }
       }
       if (!current()) return;

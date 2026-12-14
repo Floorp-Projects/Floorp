@@ -23,6 +23,7 @@ interface GBrowser {
       skipAnimation?: boolean;
       skipLoad?: boolean;
       inBackground?: boolean;
+      ownerTab?: XULElement;
       userContextId?: number;
       triggeringPrincipal?: unknown;
       pinned?: boolean;
