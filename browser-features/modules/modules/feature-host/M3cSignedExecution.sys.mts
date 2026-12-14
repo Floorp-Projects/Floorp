@@ -758,40 +758,40 @@ function createFacade(
     kind: Exclude<M3cQueueKind, "package"> | "stage" | "acquire" =
       "transaction",
   ): Promise<T> {
-    return queue.schedule(() => {
+    let finish: ReturnType<typeof featureRecovery.beginSignedPreparation>;
+    const queued = queue.schedule(() => {
       // Core disable and cleanup must remain available without a trial grant.
       const grant = kind === "disable" ? undefined : runtime.admit();
+      // Measure admission through settlement, including the synchronous
+      // byte snapshot and any wait for the preceding transaction.
+      if (grant && (kind === "stage" || kind === "acquire")) {
+        finish = featureRecovery.beginSignedPreparation(
+          featureId,
+          kind,
+          grant,
+          acquisitions.signal,
+        );
+      }
       const operation = prepare(grant ?? acquisitions.signal);
       return async () => {
         if (grant) runtime.begin(grant);
-        // Measure work admitted to the serial queue. Include validation
-        // and cache staging in both routes, not waiting behind a transaction.
-        const finish = grant && (kind === "stage" || kind === "acquire")
-          ? featureRecovery.beginSignedPreparation(
-            featureId,
-            kind,
-            grant,
-            acquisitions.signal,
-          )
-          : undefined;
         try {
-          const result = await operation();
-          finish?.("prepared");
-          return result;
-        } catch (error) {
-          finish?.(preparationFailure(error));
-          throw error;
+          return await operation();
         } finally {
           syncPresentation();
         }
       };
-    }, kind === "stage" || kind === "acquire" ? "package" : kind).catch(
-      (error: unknown) => {
-        throw error instanceof FeaturePackageDownloadError
-          ? error
-          : safeError(error);
-      },
-    );
+    }, kind === "stage" || kind === "acquire" ? "package" : kind);
+    return queued.then((result) => {
+      finish?.("prepared");
+      return result;
+    }, (error: unknown) => {
+      const failure = error instanceof FeaturePackageDownloadError
+        ? error
+        : safeError(error);
+      finish?.(preparationFailure(failure));
+      throw failure;
+    });
   }
 
   async function stageVerifiedCandidate(

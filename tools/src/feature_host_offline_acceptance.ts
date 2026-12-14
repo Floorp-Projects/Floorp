@@ -302,6 +302,13 @@ async function until(condition, label) {
       check(staged.packageSha256 === baseline.hash && staged.sourceSha256 === baseline.sourceHash,
         "local baseline validated against the authored bytes");
       await preview("stage","prepared");
+      // The facade snapshots bytes before asynchronous verification. Its
+      // own size rejection must supersede the earlier successful result.
+      await reject(()=>host.stage(new Uint8Array(${
+  FEATURE_PACKAGE_MAX_BYTES + 1
+})),
+        "package-unavailable","over-limit input rejected before the asynchronous stage");
+      await preview("stage","rejected");
       check((await host.install("install", revision(), staged.packageSha256)).status === "succeeded" &&
         evaluations() === start && policies.length === 1, "disabled installation is inert");
       await unchanged("disabled installation");
