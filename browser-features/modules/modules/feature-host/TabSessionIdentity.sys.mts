@@ -63,11 +63,20 @@ export function createTabSessionIdentityForTests(nonce: string) {
     return undefined;
   }
 
+  function ordinaryWindow(win: Window): boolean {
+    if (win.closed) return false;
+    const isPrivate = PrivateBrowsingUtils.isWindowPrivate(win);
+    if (typeof isPrivate !== "boolean") {
+      throw new Error("Unknown window privacy");
+    }
+    return !isPrivate;
+  }
+
   function eligible(tab: XULElement): boolean {
     const win = tab.ownerDocument?.defaultView;
-    return !!win && !win.closed && tab.isConnected &&
+    return !!win && ordinaryWindow(win) && tab.isConnected &&
       !(tab as XULElement & { closing?: boolean }).closing &&
-      !PrivateBrowsingUtils.isWindowPrivate(win);
+      !tab.hasAttribute("floorp-disablehistory");
   }
 
   function lookup(tab: XULElement): string | null {
@@ -89,22 +98,31 @@ export function createTabSessionIdentityForTests(nonce: string) {
     // Each completed pass replaces the entire map, so its identity fences
     // both later writes and the final publication of this older snapshot.
     const initial = assigned;
-    const duplicates = new Set(copies);
     const next = new WeakMap<XULElement, string>();
     const entries = new Map<XULElement, string | null>();
     const owners = new Map<string, XULElement>();
-    for (const win of orderedWindows) {
-      if (win.closed || PrivateBrowsingUtils.isWindowPrivate(win)) continue;
-      for (const tab of win.gBrowser.tabs) {
-        if (!eligible(tab) || entries.has(tab)) continue;
-        // Record every one-shot copy notification before any metadata
-        // read can start another pass without the original notification.
-        entries.set(tab, null);
-        if (duplicates.has(tab) && !initial.has(tab) && !needsRekey.has(tab)) {
+    try {
+      // A scan may be interrupted before it reaches the copy's window.
+      // Remember the one-shot notification independently of enumeration.
+      for (const tab of copies) {
+        if (!eligible(tab)) continue;
+        if (assigned !== initial) return;
+        if (!initial.has(tab) && !needsRekey.has(tab)) {
           needsRekey.set(tab, null);
         }
       }
+      for (const win of orderedWindows) {
+        if (!ordinaryWindow(win)) continue;
+        for (const tab of win.gBrowser.tabs) {
+          if (eligible(tab)) entries.set(tab, null);
+        }
+      }
+    } catch {
+      // A missing window may still own an ID. Keep the previous map and
+      // defer all assignments until the complete restore order is available.
+      return;
     }
+    if (assigned !== initial) return;
     for (const tab of entries.keys()) {
       const known = initial.get(tab);
       const id = read(tab);

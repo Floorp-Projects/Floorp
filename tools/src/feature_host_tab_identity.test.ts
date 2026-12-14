@@ -45,6 +45,10 @@ async function fixture(build = "test") {
       ownerDocument: { defaultView: owner },
       isConnected: true,
       closing: false,
+      noHistory: false,
+      hasAttribute(name: string) {
+        return name === "floorp-disablehistory" && this.noHistory;
+      },
       readFails: false,
       writeFails: false,
       values: raw === undefined ? {} : { [key]: raw },
@@ -106,6 +110,7 @@ for (
     "closed",
     "closing",
     "private",
+    "no-history",
     "disconnected",
     "mode",
   ] as const
@@ -123,6 +128,7 @@ for (
           if (reason === "closed") win.closed = !active;
           if (reason === "closing") tab.closing = !active;
           if (reason === "private") win.isPrivate = !active;
+          if (reason === "no-history") tab.noHistory = !active;
           if (reason === "disconnected") tab.isConnected = active;
           if (reason === "mode") f.mode(active ? "test" : "production");
         };
@@ -155,6 +161,145 @@ for (
     },
   );
 }
+
+Deno.test("no-history tabs never participate in SessionStore identity reads or writes", async () => {
+  const f = await fixture();
+  try {
+    const { reconcile, lookup } = f.create();
+    const win = f.win();
+    const original = f.tab(win);
+    const blank = f.tab(win);
+    blank.noHistory = true;
+    reconcile([win]);
+    const id = lookup(original);
+    assert(id);
+    assertEquals(lookup(blank), null);
+    assert(!f.reads.includes(blank) && !f.writes.includes(blank));
+    const copy = f.tab(win, original.values[f.key]);
+    copy.noHistory = true;
+    const ordinary = f.tab(win);
+    original.noHistory = true;
+    f.reads.length = 0;
+    reconcile([win], [copy]);
+    assert(lookup(ordinary));
+    assertEquals(lookup(copy), null);
+    assertEquals(lookup(original), null);
+    assert(f.reads.every((tab) => tab === ordinary));
+    assertEquals(f.writes, [original, ordinary]);
+    assertEquals(copy.values[f.key], "v1:" + id);
+  } finally {
+    f.close();
+  }
+});
+
+for (const failure of ["unknown", "privacy", "enumeration"]) {
+  Deno.test(
+    "an incomplete " + failure + " scan preserves live tab ID owners",
+    async () => {
+      const f = await fixture();
+      try {
+        const { reconcile, lookup } = f.create();
+        const a = f.win(), b = f.win();
+        const unaffected = f.tab(a);
+        const source = f.tab(b);
+        reconcile([a, b]);
+        const stable = lookup(unaffected);
+        const id = lookup(source);
+        assert(stable && id);
+        const copy = f.tab(a, source.values[f.key]);
+        const before = f.writes.length;
+        f.reads.length = 0;
+        let unavailable = true;
+        let enumerated = false;
+        const browser = b.gBrowser;
+        Object.defineProperties(b, {
+          isPrivate: {
+            get() {
+              if (unavailable && failure === "privacy") {
+                throw new Error("closed");
+              }
+              if (unavailable && failure === "unknown") return undefined;
+              return false;
+            },
+          },
+          gBrowser: {
+            get() {
+              enumerated = true;
+              if (unavailable && failure === "enumeration") {
+                throw new Error("closed");
+              }
+              return browser;
+            },
+          },
+        });
+        reconcile([a, b]);
+        assertEquals(enumerated, failure === "enumeration");
+        if (failure !== "enumeration") assertEquals(lookup(source), null);
+        assert(!f.reads.includes(source));
+        assertEquals(lookup(unaffected), stable);
+        assertEquals(lookup(copy), null);
+        assertEquals(f.writes.length, before);
+        unavailable = false;
+        assertEquals(lookup(source), id);
+        reconcile([a, b]);
+        assertEquals(lookup(source), id);
+        assert(lookup(copy) && lookup(copy) !== id);
+        assertEquals(f.writes.length, before + 1);
+      } finally {
+        f.close();
+      }
+    },
+  );
+}
+
+Deno.test("an incomplete earlier window cannot consume another window's one-shot copy notification", async () => {
+  const f = await fixture();
+  try {
+    const { reconcile, lookup } = f.create();
+    const a = f.win(), b = f.win();
+    const source = f.tab(b);
+    reconcile([a, b]);
+    const id = lookup(source);
+    const raw = source.values[f.key];
+    const copy = f.tab(b, raw);
+    source.isConnected = false;
+    Object.defineProperty(a, "isPrivate", { value: undefined });
+    reconcile([a, b], [copy]);
+    assertEquals(lookup(copy), null);
+    reconcile([b]);
+    assert(lookup(copy) && lookup(copy) !== id);
+    const reopened = f.tab(b, raw);
+    reconcile([b]);
+    assertEquals(lookup(reopened), id);
+  } finally {
+    f.close();
+  }
+});
+
+Deno.test("a nested restore during a copy's history check cannot schedule a second rekey", async () => {
+  const f = await fixture();
+  try {
+    const { reconcile, lookup } = f.create();
+    const win = f.win();
+    const source = f.tab(win);
+    reconcile([win]);
+    const copy = f.tab(win, source.values[f.key]);
+    const original = copy.hasAttribute;
+    copy.hasAttribute = function (name) {
+      this.hasAttribute = original;
+      reconcile([win], [copy]);
+      return original.call(this, name);
+    };
+    reconcile([win], [copy]);
+    const id = lookup(copy);
+    assert(id && id !== lookup(source));
+    reconcile([win]);
+    assertEquals(lookup(copy), id);
+    assertEquals(f.writes.length, 2);
+  } finally {
+    f.close();
+  }
+});
 
 Deno.test("a revoked identity lookup never reaches a second SessionStore read", async () => {
   const f = await fixture();
