@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Test the two-boot trial runner without opening a browser."""
+
+from contextlib import redirect_stdout
+import copy
+import hashlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import plistlib
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+
+SPEC = importlib.util.spec_from_file_location(
+    "trial", Path(__file__).with_name("test-trial-feature-host.py"))
+qa = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(qa)
+PRIVATE = "https://example.invalid/private"
+BUILD = dict(buildID2="01a27245-bfe2-7414-8e17-00efbb8ddb16", buildID="20261112140843",
+             version="160.0.1", floorpVersion="13.1.0")
+
+
+class TrialTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.browser = self.root / "floorp"
+        self.browser.write_bytes(b"test executable")
+        self.output = self.root / "out"
+        self.args = ["--browser", str(self.browser), "--expected-head", "a" * 40,
+                     "--expected-build-id2", BUILD["buildID2"], "--expected-runtime-build-id", BUILD["buildID"],
+                     "--expected-firefox-version", BUILD["version"], "--expected-floorp-version", BUILD["floorpVersion"],
+                     "--output", str(self.output)]
+        self.probe = self.root / "feature_host_trial_probe.js"
+        self.probe.write_text("export async function runTrialProbe() {}", encoding="utf-8")
+        self.script = "async function runTrialProbe() {}\n" + qa.INVOKE
+        children = [
+            dict(id=feature, version=version, pid=pid, childID=pid + 100)
+            for pid, (feature, version) in enumerate([
+                ("back-button-visibility", "v1"), ("findbar-placement", "v1"),
+                ("findbar-placement", "v2"), ("findbar-placement", "v1")], 20)
+        ]
+        self.first = dict(status="passed", boot="exercise", channel="test-qa", sandboxLevel=4,
+                          checks=[PRIVATE, "child gone"], children=children, evaluations=4,
+                          findbar="disabled", back="disabled")
+        self.second = dict(self.first, boot="restart", children=[], evaluations=0)
+        self.helper = Mock(IS_WINDOWS=False)
+        self.helper.wait_for.side_effect = self.wait_for
+        self.helper.unused_port.side_effect = [2828, 2829]
+        self.hosts = [Mock(pid=pid, verified=True, returncode=0, requested_signal=None) for pid in (11, 12)]
+        self.clients = [Mock(), Mock()]
+        self.helper.Marionette.side_effect = self.clients
+        for host, client, result in zip(self.hosts, self.clients, [self.first, self.second]):
+            host.poll.return_value = None
+            host.wait.side_effect = lambda timeout, owner=host: setattr(owner.poll, "return_value", 0)
+            host.identity = host._matching_identity.return_value = (host.pid, "time", PRIVATE)
+            host._process_rows.return_value = []
+            host.is_requested_exit.return_value = True
+            client.script.return_value = True
+            client.command.side_effect = [{}, {"value": result}]
+        self.prefs = []
+        self.helper.HostProcess.side_effect = self.launch
+        for p in (patch.object(qa.final, "SOURCE", self.root),
+                  patch.object(qa.final, "runtime_helpers", return_value=self.helper),
+                  patch.object(qa.platform, "system", return_value="Linux"), patch.dict(qa.os.environ, clear=True)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    @staticmethod
+    def wait_for(label, callback, timeout):
+        ready = callback()
+        if not ready:
+            raise RuntimeError(PRIVATE)
+        return ready
+
+    def launch(self, browser, binary, profile, scratch, log, launch_services):
+        if self.prefs:
+            self.hosts[0].close.assert_called_once()
+            self.assertTrue((profile / "first-boot").exists())
+        else:
+            (profile / "first-boot").touch()
+        self.prefs.append((profile / "user.js").read_text(encoding="utf-8"))
+        return self.hosts[len(self.prefs) - 1]
+
+    def invoke(self, success):
+        with redirect_stdout(io.StringIO()) as stdout:
+            code = qa.main(self.args)
+        text = (self.output / "report.json").read_text(encoding="utf-8")
+        self.assertEqual(code, 0 if success else 1, text)
+        self.assertEqual([file.name for file in self.output.iterdir()], ["report.json"])
+        self.assertNotIn(PRIVATE, text + stdout.getvalue())
+        self.assertNotIn(str(self.root), text)
+        report = json.loads(text)
+        self.assertEqual(report["status"], "passed" if success else "failed")
+        return report
+
+    def test_two_owned_boots(self):
+        report = self.invoke(True)
+        self.assertEqual(report["expectedHead"], "a" * 40)
+        self.assertEqual(report["probeSha256"], hashlib.sha256(self.script.encode()).hexdigest())
+        self.assertEqual(report["executableSha256"], hashlib.sha256(self.browser.read_bytes()).hexdigest())
+        self.assertEqual([row["checkCount"] for row in report["boots"]], [2, 2])
+        self.assertEqual([row["hostExitCode"] for row in report["boots"]], [0, 0])
+        self.assertEqual([row["children"] for row in report["boots"]], [self.first["children"], []])
+        profile = self.helper.HostProcess.call_args.args[2]
+        self.assertFalse(profile.exists())
+        for index, boot in enumerate(["exercise", "restart"]):
+            host, client = self.hosts[index], self.clients[index]
+            host.verify_session.assert_called_once_with(client.session)
+            host.wait.assert_called_once_with(timeout=30)
+            host.close.assert_called_once()
+            client.close.assert_called_once()
+            client.script.assert_called_with("Services.tm.dispatchToMainThread(() => "
+                                             "Services.startup.quit(Components.interfaces.nsIAppStartup.eAttemptQuit)); "
+                                             "return true;")
+            self.assertGreater(client.socket.settimeout.call_args.args[0], 60)
+            self.assertGreaterEqual(client.command.call_args_list[0].args[1]["script"], 60000)
+            expected = dict(BUILD, boot=boot, pid=host.pid, profile=str(profile))
+            client.command.assert_called_with("WebDriver:ExecuteAsyncScript", {"script": self.script, "args": [expected]})
+            prefs = self.prefs[index].splitlines()
+            self.assertIn('user_pref("browser.startup.page", 3);', prefs)
+            self.assertEqual({p for p in prefs if "nora." in p}, {
+                'user_pref("nora.dev.findbar_placement_feature", true);',
+                'user_pref("nora.dev.findbar_placement_process", true);',
+                'user_pref("nora.dev.back_button_visibility_feature", true);',
+                'user_pref("nora.dev.back_button_visibility_process", true);',
+                'user_pref("nora.dev.allow_http_loader", false);',
+            })
+            for key in ("dom.ipc.processPrelaunch.enabled", "datareporting.policy.dataSubmissionEnabled"):
+                self.assertIn(f'user_pref("{key}", false);', prefs)
+        for child in self.first["children"]:
+            self.hosts[0]._process_rows.assert_any_call(child["pid"])
+
+    def test_macos_bundle(self):
+        app = self.root / "Floorp.app"
+        binary = app / "Contents/MacOS/floorp"
+        binary.parent.mkdir(parents=True)
+        self.browser.rename(binary)
+        (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "floorp"}))
+        self.args[1] = str(app)
+        with patch.object(qa.platform, "system", return_value="Darwin"):
+            self.invoke(True)
+        self.assertEqual(self.helper.HostProcess.call_args.args[:2], (app, binary))
+        self.assertTrue(self.helper.HostProcess.call_args.kwargs["launch_services"])
+
+    def test_invalid_evidence_never_launches(self):
+        for i, value in [(3, "A" * 40), (5, "bad"), (7, "20260230000000"), (9, PRIVATE), (11, PRIVATE)]:
+            with self.subTest(i=i):
+                args = self.args.copy()
+                args[i] = value
+                self.output = Path(args[-1] + str(i))
+                args[-1] = str(self.output)
+                with patch.object(self, "args", args):
+                    self.invoke(False)
+        self.helper.HostProcess.assert_not_called()
+
+    def test_existing_evidence_is_not_overwritten(self):
+        self.output.mkdir()
+        marker = self.output / "report.json"
+        marker.write_text("previous", encoding="utf-8")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(qa.main(self.args), 1)
+        self.assertEqual(marker.read_text(encoding="utf-8"), "previous")
+        self.helper.HostProcess.assert_not_called()
+
+    def test_sandbox_disabled(self):
+        with patch.dict(qa.os.environ, {"MOZ_DISABLE_CONTENT_SANDBOX": "1"}):
+            self.invoke(False)
+        self.helper.HostProcess.assert_not_called()
+
+    def test_closed_result(self):
+        def rejects(result, boot="exercise"):
+            with self.assertRaises(qa.final.Rejected):
+                qa.validate_result(result, boot, 11)
+        for key in self.first:
+            rejects({k: v for k, v in self.first.items() if k != key})
+        for key, value in (("unknown", PRIVATE), ("checks", []), ("checks", [" "]), ("channel", PRIVATE),
+                           ("sandboxLevel", True), ("sandboxLevel", 0), ("status", "failed"), ("boot", "restart"),
+                           ("back", "enabled"), ("findbar", "enabled"), ("evaluations", 3), ("children", [])):
+            rejects(dict(self.first, **{key: value}))
+        for key, value in (("pid", 11), ("pid", True), ("pid", 21), ("childID", 121), ("childID", 0),
+                           ("childID", True), ("id", "findbar-placement"), ("version", "v2"), ("extra", PRIVATE)):
+            result = copy.deepcopy(self.first)
+            result["children"][0][key] = value
+            rejects(result)
+        rejects(dict(self.second, evaluations=False), "restart")
+        rejects(dict(self.second, children=self.first["children"]), "restart")
+
+    def test_session_mismatch_stops_before_chrome(self):
+        self.hosts[0].verify_session.side_effect = RuntimeError(PRIVATE)
+        self.invoke(False)
+        self.clients[0].context.assert_not_called()
+        self.hosts[0].close.assert_called_once()
+        self.helper.HostProcess.assert_called_once()
+
+    def test_script_failure_closes_host_even_if_client_close_fails(self):
+        self.clients[0].command.side_effect = [{}, RuntimeError(PRIVATE)]
+        self.clients[0].close.side_effect = OSError(PRIVATE)
+        self.invoke(False)
+        self.clients[0].close.assert_called_once()
+        self.hosts[0].close.assert_called_once()
+        self.helper.HostProcess.assert_called_once()
+
+    def test_os_still_reports_child(self):
+        self.hosts[0]._process_rows.return_value = [(20, "time", PRIVATE)]
+        self.invoke(False)
+        self.hosts[0].close.assert_called_once()
+        self.helper.HostProcess.assert_called_once()
+
+    def test_unexpected_exit_prevents_restart(self):
+        self.hosts[0].returncode = -15
+        self.invoke(False)
+        self.helper.HostProcess.assert_called_once()
+
+    def test_quit_timeout_requires_cleanup_but_never_restart(self):
+        host = self.hosts[0]
+        host.wait.side_effect = subprocess.TimeoutExpired(PRIVATE, 30)
+        self.invoke(False)
+        host.close.assert_called_once()
+        self.helper.HostProcess.assert_called_once()
+
+    def test_owner_rechecked_after_waiting_for_children(self):
+        host = self.hosts[0]
+        host._process_rows.side_effect = lambda pid: setattr(host._matching_identity, "return_value", None)
+        self.invoke(False)
+        self.clients[0].script.assert_called_once()  # startup only
+        host.close.assert_called_once()
+
+    def test_macos_poll_sentinel_is_insufficient(self):
+        self.hosts[0].returncode = None
+        with patch.object(qa.platform, "system", return_value="Darwin"):
+            self.invoke(False)
+        self.helper.HostProcess.assert_called_once()
+
+    def test_windows_launcher_exit_with_adopted_browser_still_running(self):
+        self.helper.IS_WINDOWS = True
+        self.hosts[0].process.pid = 99
+        with patch.object(qa.platform, "system", return_value="Windows"):
+            self.invoke(False)
+        self.hosts[0].close.assert_called_once()
+        self.helper.HostProcess.assert_called_once()
+
+    def test_changed_owner(self):
+        self.hosts[0]._matching_identity.return_value = None
+        self.invoke(False)
+        self.hosts[0].close.assert_called_once()
+        self.helper.HostProcess.assert_called_once()
+
+    def test_changed_executable_prevents_restart(self):
+        self.hosts[0].close.side_effect = lambda: self.browser.write_bytes(b"changed")
+        self.invoke(False)
+        self.helper.HostProcess.assert_called_once()
+
+    def test_failed_restart_discards_response_and_closes_host(self):
+        self.second["extra"] = PRIVATE
+        self.invoke(False)
+        self.hosts[1].close.assert_called_once()
+
+    def test_runtime_drift_between_boots(self):
+        self.second["channel"] = "different"
+        self.invoke(False)
+        self.hosts[1].close.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

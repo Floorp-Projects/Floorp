@@ -30,14 +30,22 @@ export type TrialPlatform = ProbePlatform & {
   };
 };
 
+type TrialTab = {
+  hidden: boolean;
+  linkedBrowser: { currentURI: { spec: string } };
+};
+
 export type TrialWindow = ProbeWindow & {
   gBrowser: {
-    tabs: ArrayLike<object>;
-    selectedTab: object;
-    addTrustedTab(url: string): object;
-    removeTab(tab: object, options: { animate: boolean }): void;
+    tabs: ArrayLike<TrialTab>;
+    selectedTab: TrialTab;
+    addTrustedTab(url: string): TrialTab;
   };
-  SessionStore: { promiseAllWindowsRestored: Promise<void> };
+  SessionStore: {
+    promiseAllWindowsRestored: Promise<void>;
+    setCustomTabValue(tab: TrialTab, key: string, value: string): void;
+    getCustomTabValue(tab: TrialTab, key: string): string;
+  };
 };
 
 export type TrialSample = {

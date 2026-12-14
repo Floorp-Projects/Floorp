@@ -177,15 +177,36 @@ export async function runTrialProbe(platform, expected) {
     check(rejected, "old actor retired");
   }
   try {
+    const browser = win.gBrowser;
+    const marker = "floorp-trial-" + expected.buildID2;
+    const urls = ["about:blank#before-update", "about:blank#after-update"];
+    const verifyWork = () => {
+      const marked = Array.from(browser.tabs).filter((tab) =>
+        win.SessionStore.getCustomTabValue(tab, marker)
+      );
+      check(
+        marked.length === 2 && marked[1] === browser.selectedTab &&
+          marked.every((tab, i) =>
+            !tab.hidden &&
+            win.SessionStore.getCustomTabValue(tab, marker) === String(i + 1) &&
+            tab.linkedBrowser.currentURI.spec === urls[i]
+          ),
+        "both synthetic tabs, their order, URLs, markers and new selection survive",
+      );
+    };
     if (boot === "exercise") {
-      const browser = win.gBrowser;
-      const selected = browser.selectedTab;
-      const extra = browser.addTrustedTab("about:blank");
-      browser.selectedTab = extra;
+      const firstWork = browser.addTrustedTab(urls[0]);
+      browser.selectedTab = firstWork;
+      win.SessionStore.setCustomTabValue(firstWork, marker, "1");
+      await until(
+        () => firstWork.linkedBrowser.currentURI.spec === urls[0],
+        "first trial tab",
+      );
       const tabs = Array.from(browser.tabs);
-      const intact = () => {
+      /** @param {typeof firstWork} selected */
+      const intact = (selected) => {
         check(
-          browser.selectedTab === extra &&
+          browser.selectedTab === selected &&
             browser.tabs.length === tabs.length &&
             tabs.every((tab, index) => tab === browser.tabs[index]),
           "tab identity, order and selection preserved",
@@ -202,13 +223,24 @@ export async function runTrialProbe(platform, expected) {
       );
       await gone(first);
       const second = await admit(find, "v2");
-      intact();
+      intact(firstWork);
+      // A code rollback must preserve work started after the update.
+      const latestWork = browser.addTrustedTab(urls[1]);
+      browser.selectedTab = latestWork;
+      win.SessionStore.setCustomTabValue(latestWork, marker, "2");
+      await until(
+        () => latestWork.linkedBrowser.currentURI.spec === urls[1],
+        "second trial tab",
+      );
+      tabs.push(latestWork);
+      verifyWork();
       const rollback = featureRecovery.rollbackAction(win, find);
       check(typeof rollback === "function", "Core recovery offers rollback");
       await rollback();
       await gone(second);
       const restored = await admit(find, "v1");
-      intact();
+      intact(latestWork);
+      verifyWork();
       await featureRecovery.disable(find);
       await gone(restored);
       check(
@@ -219,10 +251,9 @@ export async function runTrialProbe(platform, expected) {
       );
       await featureRecovery.disable(back);
       await gone(survivor);
-      intact();
-      browser.selectedTab = selected;
-      browser.removeTab(extra, { animate: false });
+      intact(latestWork);
     }
+    verifyWork();
     const evaluations = m0PayloadEvaluationsForTests();
     check(
       evaluations === (boot === "exercise" ? 4 : 0),
