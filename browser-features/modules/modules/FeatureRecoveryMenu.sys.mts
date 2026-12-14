@@ -348,6 +348,9 @@ function previewDiagnostics(
   const activation = doc.createElementNS(html, "div");
   activation.id = MENU_ID + "-history-activation";
   activation.style.whiteSpace = "pre-line";
+  const preparation = doc.createElementNS(html, "div");
+  preparation.id = MENU_ID + "-history-preparation";
+  preparation.style.whiteSpace = "pre-line";
   const refusals = doc.createElementNS(html, "div");
   refusals.id = MENU_ID + "-history-refusals";
   refusals.style.whiteSpace = "pre-line";
@@ -369,6 +372,7 @@ function previewDiagnostics(
     scopes,
     durations,
     activation,
+    preparation,
     refusals,
     list,
   );
@@ -377,6 +381,7 @@ function previewDiagnostics(
     details.replaceChildren();
     durations.textContent = "";
     activation.textContent = "";
+    preparation.textContent = "";
     refusals.textContent = "";
     failures.textContent = "";
     scopes.textContent = "";
@@ -388,6 +393,19 @@ function previewDiagnostics(
       win.document !== doc || !normalWindow(win)
     ) return;
     list.textContent = JSON.stringify(featureRecovery.localHistory(), null, 2);
+    const labels = strings.details.preparation;
+    const rows = featureRecovery.localPreparations().map(
+      ({ id, operation, result, elapsedMs }) =>
+        [
+          id,
+          labels[operation],
+          labels[result],
+          elapsedMs ?? "—",
+        ].join(" · "),
+    );
+    if (rows.length) {
+      preparation.textContent = [labels.heading, ...rows].join("\n");
+    }
     showLocalDetails(
       details,
       durations,

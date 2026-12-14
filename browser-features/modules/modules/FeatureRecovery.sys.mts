@@ -149,6 +149,24 @@ const deferredUpdates = new Map(
     }] as const
   ),
 );
+// Only the last completed preparation for each known trial feature.
+// A signed host and the built-in controls have independent lifetimes.
+const PREPARATION_RESULTS = [
+  "prepared",
+  "capacity",
+  "rejected",
+  "unavailable",
+  "failed",
+] as const;
+type PreparationResult = typeof PREPARATION_RESULTS[number];
+type PreparationOperation = "stage" | "acquire";
+const preparations = new Map<string, {
+  grant: WeakRef<AbortSignal>;
+  lifetime: WeakRef<AbortSignal>;
+  operation: PreparationOperation;
+  result: PreparationResult;
+  elapsedMs: number | null;
+}>();
 const PHASES = ["PREPARED", "OLD_STOPPED", "CANDIDATE_READY"];
 const ACTIVATION_FAILURES = [
   "lifecycle-deadline",
@@ -778,6 +796,71 @@ export const featureRecovery = Object.freeze({
         ...(entry.host ? hostDetails(id, entry.host) : { id }),
         ...(entry.durationMs && { durationMs: { ...entry.durationMs } }),
       }];
+    });
+  },
+
+  beginSignedPreparation(
+    id: string,
+    operation: PreparationOperation,
+    grant: AbortSignal,
+    lifetime: AbortSignal,
+  ) {
+    try {
+      if (
+        blocked || !REPORT_IDS.includes(id) ||
+        (operation !== "stage" && operation !== "acquire") ||
+        !trialRuntime() || grant.aborted || lifetime.aborted
+      ) return;
+      const start = trialTime(id);
+      let completed = false;
+      return (result: PreparationResult) => {
+        if (completed) return;
+        completed = true;
+        try {
+          if (!PREPARATION_RESULTS.includes(result)) return;
+          const end = trialTime(id);
+          const elapsed =
+            start !== undefined && end !== undefined && end >= start
+              ? Math.round(end - start)
+              : NaN;
+          if (!trialRuntime() || grant.aborted || lifetime.aborted) return;
+          preparations.set(id, {
+            // Diagnostics must not keep a grant, download or host alive.
+            grant: new WeakRef(grant),
+            lifetime: new WeakRef(lifetime),
+            operation,
+            result,
+            elapsedMs: Number.isSafeInteger(elapsed) ? elapsed : null,
+          });
+        } catch {
+          // An optional local measurement cannot change package admission.
+        }
+      };
+    } catch {
+      return;
+    }
+  },
+
+  localPreparations() {
+    return REPORT_IDS.flatMap((id) => {
+      const entry = preparations.get(id);
+      if (!entry) return [];
+      try {
+        if (
+          entry.grant.deref()?.aborted !== false ||
+          entry.lifetime.deref()?.aborted !== false
+        ) {
+          preparations.delete(id);
+          return [];
+        }
+        if (!blocked && trialRuntime()) {
+          const { operation, result, elapsedMs } = entry;
+          return [{ id, operation, result, elapsedMs }];
+        }
+      } catch {
+        // Keep other diagnostics available if the trial is inaccessible.
+      }
+      return [];
     });
   },
 

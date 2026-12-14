@@ -189,6 +189,50 @@ async function until(condition, label) {
   }
   const file = PathUtils.join(profile, "floorp-hotfix-signed-tests-v1", nonce, policy.featureId, "state.json");
   const revision = () => host.diagnostics().revision;
+  const {featureRecovery} = ChromeUtils.importESModule(glue);
+  const preparations = () => featureRecovery.localPreparations();
+  check(!preparations().length, "no signed preparation carried across startup");
+  function prepared(operation,result) {
+    const rows=preparations();
+    const row=rows[0];
+    check(rows.length===1 && Object.keys(row).sort().join()==="elapsedMs,id,operation,result" &&
+      row.id===policy.featureId && row.operation===operation && row.result===result &&
+      Number.isSafeInteger(row.elapsedMs) && row.elapsedMs>=0,
+      operation+" "+result+" has one bounded local result and duration");
+  }
+  async function preview(operation,result) {
+    prepared(operation,result);
+    const popup=menu().querySelector("menupopup");
+    popup.dispatchEvent(new win.Event("popupshowing",{bubbles:true}));
+    const get=name=>win.document.getElementById("floorp-feature-recovery-"+name);
+    get("diagnostics").doCommand();
+    const dialog=get("preview"), history=get("history");
+    const local=get("history-preparation"), report=get("report").textContent;
+    check(dialog?.open && local && !history.open && !local.textContent &&
+      report===JSON.stringify(featureRecovery.diagnostics(),null,2) &&
+      !report.includes("elapsedMs") && !report.includes("preparation"),
+      "preparation is not in closed history or export");
+    history.open=true;
+    await until(()=>local.textContent,"expanded local diagnostics");
+    const text=local.textContent;
+    const ja=Services.locale.appLocaleAsBCP47.startsWith("ja");
+    const resultText=ja ?
+      {prepared:"準備完了",rejected:"候補を拒否",unavailable:"取得できません"} :
+      {prepared:"Prepared",rejected:"Candidate rejected",unavailable:"Download unavailable"};
+    check(text.includes(policy.featureId) && text.includes(resultText[result]) &&
+      text.includes(String(preparations()[0].elapsedMs)) &&
+      ![profile,origin,nonce,baseline.hash,update.hash,"about:","https://"].some(s=>text.includes(s)) &&
+      get("report").textContent===report,"local details show only the signed test outcome and elapsed time");
+    history.open=false;
+    await until(()=>!local.textContent,"closed details cleared");
+    history.open=true;
+    await until(()=>local.textContent===text,"local result remains repeatable");
+    get("close").click();
+    await until(()=>!get("preview"),"preview removed");
+    check(!local.textContent && !get("preview") && !get("history-preparation"),
+      "closing discards signed preview");
+    verifyCore(operation+" diagnostics");
+  }
   const acquire = () => host.acquireFromTestDistribution(origin, distributionPublicKey);
   async function local(label, input) {
     if (!bundle) return Uint8Array.from(input);
@@ -248,13 +292,16 @@ async function until(condition, label) {
       for (const [name, input] of Object.entries(rejected)) {
         const bytes = await local(name,input);
         await reject(() => host.stage(bytes), "package-unavailable", name);
+        await preview("stage","rejected");
         verifyCore(name);
       }
       await reject(acquire, "network-failure", "offline check without eligible local code");
+      await preview("acquire","unavailable");
       verifyCore("no eligible baseline");
       const staged = await host.stage(await local("baseline",bundle ? baseline.hash : baseline.bytes));
       check(staged.packageSha256 === baseline.hash && staged.sourceSha256 === baseline.sourceHash,
         "local baseline validated against the authored bytes");
+      await preview("stage","prepared");
       check((await host.install("install", revision(), staged.packageSha256)).status === "succeeded" &&
         evaluations() === start && policies.length === 1, "disabled installation is inert");
       await unchanged("disabled installation");
@@ -267,6 +314,7 @@ async function until(condition, label) {
       const staged = await acquire();
       check(staged.packageSha256 === update.hash && staged.sourceSha256 === update.sourceHash &&
         evaluations() === start + 1, "online check staged exact update without evaluation");
+      await preview("acquire","prepared");
       await unchanged("staged update");
       check((await host.update("update", revision(), staged.packageSha256)).status === "succeeded" &&
         evaluations() === start + 2, "signed update activated exactly once");
@@ -279,6 +327,7 @@ async function until(condition, label) {
       await active(update.hash, "axis-only", "active update recovered without distribution");
       check(evaluations() === start + 1, "only active code ran");
       await reject(acquire, "network-failure", "stopped distribution");
+      await preview("acquire","unavailable");
       await reject(() => host.update("older", revision(), baseline.hash),
         "sequence-too-low", "local baseline below release high-water");
       await active(update.hash, "axis-only", "outage does not disable trusted active code");
@@ -286,6 +335,7 @@ async function until(condition, label) {
       check(host.diagnostics().blocked && evaluations() === start &&
         policies.length === 1 && policies[0] === null, "revoked selection and LKG both inert");
       await reject(acquire, "network-failure", "offline check after key withdrawal");
+      await preview("acquire","unavailable");
     }
     const journal = await IOUtils.readJSON(file);
     check(journal.highWater.releaseSequence === (seed ? 2 : 3) &&
@@ -296,6 +346,7 @@ async function until(condition, label) {
   } finally {
     try { await host.close(); } finally { off(); }
   }
+  check(!preparations().length,"closed host leaves no signed preparation");
   check(host.cleanupDiagnosticsForTests().proven && policies.at(-1) === null, "host released");
   if (isolated) {
     if (live) await retired(live, "close");

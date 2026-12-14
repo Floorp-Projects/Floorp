@@ -19,6 +19,16 @@
       "activation": "Activation times for the current generation (ms, excluded from copy)",
       "runtimeStart": "Feature startup",
       "initialWindows": "Initial window connections",
+      "preparation": {
+        "heading": "Latest signed test package preparation per feature (ms, local only)",
+        "stage": "Local package",
+        "acquire": "Download and verification",
+        "prepared": "Prepared",
+        "capacity": "Package version limit reached. Existing versions are unchanged.",
+        "rejected": "Candidate rejected",
+        "unavailable": "Download unavailable",
+        "failed": "Preparation failed"
+      },
       "refusals": "Requests refused in the latest generation (counts reset each generation, not saved, excluded from copy)",
       "rateLimited": "Rate limit",
       "quotaExceeded": "Resource quota",

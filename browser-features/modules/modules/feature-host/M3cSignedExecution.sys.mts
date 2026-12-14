@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import { featureRecovery } from "../FeatureRecovery.sys.mts";
 import {
   armRecoveryDeadline,
   DISABLE_WAIT_MS,
@@ -673,6 +674,33 @@ class SignedRuntime {
   }
 }
 
+// Use only the existing error taxonomy. Never forward an exception,
+// URL, package identity or download response to the recovery UI.
+function preparationFailure(error: unknown) {
+  try {
+    if (error instanceof M3cSignedFacadeError) {
+      if (error.code === "catalog-full") return "capacity";
+      if (error.code === "package-unavailable") return "rejected";
+    }
+    if (error instanceof FeaturePackageDownloadError) {
+      switch (error.code) {
+        case "manifest-rejected":
+        case "package-rejected":
+        case "expected-package-mismatch":
+        case "size-limit":
+          return "rejected";
+        case "network-failure":
+        case "timeout":
+        case "unacceptable-response":
+          return "unavailable";
+      }
+    }
+  } catch {
+    // Reporting is optional and never changes the operation's failure.
+  }
+  return "failed";
+}
+
 function createFacade(
   featureId: string,
   ownerKey: string,
@@ -727,7 +755,8 @@ function createFacade(
     token ? catalog.get(token) : null;
   function schedule<T>(
     prepare: (permission: AbortSignal) => () => Promise<T>,
-    kind: M3cQueueKind = "transaction",
+    kind: Exclude<M3cQueueKind, "package"> | "stage" | "acquire" =
+      "transaction",
   ): Promise<T> {
     return queue.schedule(() => {
       // Core disable and cleanup must remain available without a trial grant.
@@ -735,17 +764,34 @@ function createFacade(
       const operation = prepare(grant ?? acquisitions.signal);
       return async () => {
         if (grant) runtime.begin(grant);
+        // Measure work admitted to the serial queue. Include validation
+        // and cache staging in both routes, not waiting behind a transaction.
+        const finish = grant && (kind === "stage" || kind === "acquire")
+          ? featureRecovery.beginSignedPreparation(
+            featureId,
+            kind,
+            grant,
+            acquisitions.signal,
+          )
+          : undefined;
         try {
-          return await operation();
+          const result = await operation();
+          finish?.("prepared");
+          return result;
+        } catch (error) {
+          finish?.(preparationFailure(error));
+          throw error;
         } finally {
           syncPresentation();
         }
       };
-    }, kind).catch((error: unknown) => {
-      throw error instanceof FeaturePackageDownloadError
-        ? error
-        : safeError(error);
-    });
+    }, kind === "stage" || kind === "acquire" ? "package" : kind).catch(
+      (error: unknown) => {
+        throw error instanceof FeaturePackageDownloadError
+          ? error
+          : safeError(error);
+      },
+    );
   }
 
   async function stageVerifiedCandidate(
@@ -797,7 +843,7 @@ function createFacade(
       return schedule((permission) => {
         const snapshot = snapshotFeaturePackageBytes(bytes);
         return () => stageVerifiedCandidate(snapshot, permission);
-      }, "package");
+      }, "stage");
     },
     acquireFromTestDistribution(origin, distributionPublicKey) {
       return schedule((permission) => async () => {
@@ -829,7 +875,7 @@ function createFacade(
           throw error;
         }
         return await stageVerifiedCandidate(bytes, signal);
-      }, "package");
+      }, "acquire");
     },
     install(txId, expectedRevision, packageSha256) {
       return schedule(() => {

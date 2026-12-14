@@ -19,6 +19,16 @@
       "activation": "現在の世代の有効化にかかった時間（ミリ秒、コピー対象外）",
       "runtimeStart": "機能の起動",
       "initialWindows": "初期ウィンドウへの接続",
+      "preparation": {
+        "heading": "署名付き試験パッケージの直近の準備結果（ミリ秒、端末内のみ）",
+        "stage": "ローカルのパッケージ",
+        "acquire": "取得と検証",
+        "prepared": "準備完了",
+        "capacity": "管理できる版数の上限に達しました。既存の版を維持します。",
+        "rejected": "候補を拒否",
+        "unavailable": "取得できません",
+        "failed": "準備に失敗"
+      },
       "refusals": "直近の世代で拒否した要求数（世代ごとにリセット、保存・コピー対象外）",
       "rateLimited": "頻度制限",
       "quotaExceeded": "資源上限",

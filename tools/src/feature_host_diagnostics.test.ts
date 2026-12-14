@@ -1429,3 +1429,135 @@ for (const operation of ["update", "enable"] as const) {
       { build: "test", now: () => 0 },
     ));
 }
+
+Deno.test("signed preparation reports only the latest local outcome per eligible host", async () => {
+  let now = 11;
+  await withRecovery(
+    (recovery) => {
+      const before = JSON.stringify([
+        recovery.diagnostics(),
+        recovery.localHistory(),
+        recovery.localDetails(),
+      ]);
+      const grant = new AbortController(),
+        first = new AbortController(),
+        other = new AbortController();
+      const begin = (id: string, op: string, lifetime = first) =>
+        recovery.beginSignedPreparation(id, op, grant.signal, lifetime.signal);
+      assertEquals(recovery.localPreparations(), []);
+      for (const op of ["acquire", "stage"]) {
+        for (
+          const result of [
+            "capacity",
+            "unavailable",
+            "rejected",
+            "failed",
+            "prepared",
+          ]
+        ) {
+          const finish = begin(findbar, op);
+          now += 5.8;
+          finish(result);
+          finish("unavailable");
+          const row = { id: findbar, operation: op, result, elapsedMs: 6 };
+          const rows = recovery.localPreparations();
+          assertEquals(rows, [row]);
+          rows[0].result = privateData;
+          assertEquals(recovery.localPreparations(), [row]);
+          assertEquals(
+            JSON.stringify([
+              recovery.diagnostics(),
+              recovery.localHistory(),
+              recovery.localDetails(),
+            ]),
+            before,
+          );
+        }
+      }
+      const valid = recovery.localPreparations();
+      begin(privateData, "stage")?.("prepared");
+      begin(back, privateData)?.("rejected");
+      begin(back, "stage")?.(privateData);
+      begin(back, "stage")?.({
+        toString() {
+          throw new Error(privateData);
+        },
+      });
+      assertEquals(recovery.localPreparations(), valid);
+      const delayed = begin(findbar, "acquire");
+      begin(findbar, "stage", other)("capacity");
+      begin(back, "acquire")("unavailable");
+      assertEquals(recovery.localPreparations().length, 2);
+      first.abort();
+      delayed("prepared");
+      assertEquals(recovery.localPreparations(), [
+        { id: findbar, operation: "stage", result: "capacity", elapsedMs: 0 },
+      ]);
+      const revoked = begin(findbar, "stage", other);
+      grant.abort();
+      revoked("prepared");
+      assertEquals(recovery.localPreparations(), []);
+    },
+    undefined,
+    { build: "test", now: () => now },
+  );
+});
+
+Deno.test("signed preparation needs a live trial and tolerates a failed or backwards clock", async () => {
+  for (
+    const [build, mode, safe] of [
+      ["production", "test", false],
+      ["dev", "production", false],
+      ["test", "test", true],
+      ["dev", "dev", false],
+    ] as const
+  ) {
+    let now = 101;
+    const timing = {
+      build,
+      mode: String(mode),
+      now: () => {
+        if (now === 0) throw new Error(privateData);
+        return now;
+      },
+    };
+    const appinfo = {
+      inSafeMode: safe,
+      platformVersion: "160.0.1",
+      appBuildID: "20261112140843",
+    };
+    await withRecovery(
+      (recovery) => {
+        const grant = new AbortController(), owner = new AbortController();
+        const start = () =>
+          recovery.beginSignedPreparation(
+            back,
+            "acquire",
+            grant.signal,
+            owner.signal,
+          );
+        for (const end of [0, 50, NaN, Infinity, Number.MAX_VALUE]) {
+          now = 101;
+          const done = start();
+          now = end;
+          done?.("rejected");
+          assertEquals(
+            recovery.localPreparations(),
+            build === "dev" && mode === "dev" && !safe
+              ? [{
+                id: back,
+                operation: "acquire",
+                result: "rejected",
+                elapsedMs: null,
+              }]
+              : [],
+          );
+        }
+        timing.mode = "production";
+        assertEquals(recovery.localPreparations(), []);
+      },
+      appinfo,
+      timing,
+    );
+  }
+});
