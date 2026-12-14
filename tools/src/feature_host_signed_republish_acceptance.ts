@@ -7,7 +7,8 @@
 // after committing an enable and interrupt the resulting v1 reservation.
 // UV-13/15. Add --uncertain-disable to interrupt a signed disable after replacement.
 // UV-15/18. --create-collision races actual exclusive creates with synthetic
-// prefixes during v2 staging and PREPARED while the v1 child is still active.
+// prefixes during v2 staging and PREPARED while the v1 child is still active,
+// then during rollback and disable with v2 running after a restart.
 // UV-18. Add --stalled-close to close while a signed PREPARED disable is held.
 // Add --stalled-read or --rejected-read to delay signed recovery until after
 // its deadline, then finish the original journal read with bytes or an error.
@@ -521,13 +522,17 @@ function check(ok, label) {
     const entry = await host.stage(Uint8Array.from(bytes[item.version]));
     check(Object.keys(item).every(key => item[key] === entry[key]), "exact signed "+item.version+" metadata");
   };
-  async function collideWithCreate(staging) {
+  async function collideWithCreate(operation,previousPrefix) {
     // Only these two fresh QA files can be touched. Win the exclusive create
     // with a short prefix, then let Gecko try the full unmodified request.
     // This is a real create failure, not a short write by the OS.
     const cache = PathUtils.join(profile,"floorp-signed-package-cache-v1","tests",nonce,policy.featureId);
+    const staging = operation === "stage";
+    const afterRestart = operation === "rollback" || operation === "disable";
+    const requestId = operation === "rollback" ? "rollback" : operation === "disable" ? "disable" : txId;
+    const current = afterRestart ? v2 : v1;
     const target = staging ? PathUtils.join(cache,"candidate.tmp") : file+".tmp";
-    const label = staging ? "cache" : "PREPARED";
+    const label = staging ? "cache" : operation+" PREPARED";
     const saved = await IOUtils.readUTF8(file);
     const startRevision = revision(), savedWrites = writes;
     const tabs = Array.from(win.gBrowser.tabs), selected = win.gBrowser.selectedTab;
@@ -536,9 +541,14 @@ function check(ok, label) {
       return actual.length === expected.length && actual.every((b,i) => b === expected[i]);
     };
     const candidate = PathUtils.join(cache,v2.packageSha256);
-    check(!await IOUtils.exists(target) && tabs.length > 0 &&
-      (staging ? !await IOUtils.exists(candidate) : await matches(candidate,bytes.v2)),
-      label+" starts with no temporary file and expected candidate state");
+    const first = PathUtils.join(cache,v1.packageSha256);
+    // After restart there are no source packages in the driver message.
+    // The outer runner also verifies both files against the original bytes.
+    const packages = bytes ?? {v1:await IOUtils.read(first),v2:await IOUtils.read(candidate)};
+    check((previousPrefix ? await matches(target,previousPrefix) : !await IOUtils.exists(target)) &&
+      tabs.length > 0 && await matches(first,packages.v1) &&
+      (staging ? !await IOUtils.exists(candidate) : await matches(candidate,packages.v2)),
+      label+" starts with exact temporary and candidate state");
     const io = Components.utils.getGlobalForObject(open).IOUtils;
     const write = Object.getOwnPropertyDescriptor(io,"write");
     let attempts = 0, prefix, fault, outcome;
@@ -547,7 +557,8 @@ function check(ok, label) {
       const pending = staging ? null : JSON.parse(new win.TextDecoder().decode(data)).lifecycle.pending;
       check(options.mode === "create" && options.flush && data.length > 31 && (staging ?
         data.length === bytes.v2.length && data.every((b,i)=>b===bytes.v2[i]) :
-        pending?.txId === txId && pending.phase === "PREPARED" && pending.targetDigest === v2.packageSha256),
+        pending?.txId === requestId && pending.op === operation && pending.phase === "PREPARED" &&
+        pending.targetDigest === (operation==="rollback"?v1:v2).packageSha256),
         label+" verified the exact write before injection");
       prefix = data.slice(0,31);
       await write.value.call(io,target,prefix,{mode:"create",flush:true});
@@ -557,14 +568,16 @@ function check(ok, label) {
     try {
       outcome = staging ? await host.stage(Uint8Array.from(bytes.v2)).then(
         () => "unexpected success", error => error.code
-      ) : (await host.update(txId,startRevision,v2.packageSha256)).status;
+      ) : operation === "rollback" ? (await host.rollback(requestId,startRevision)).status
+        : operation === "disable" ? (await host.disable(requestId,startRevision)).status
+        : (await host.update(requestId,startRevision,v2.packageSha256)).status;
     } finally {
       Object.defineProperty(io,"write",write);
     }
     check(attempts === 1 && fault === "NoModificationAllowedError" && await matches(target,prefix),
       label+" native create refused once, short prefix intact ("+fault+")");
     check(outcome === (staging ? "provider-cache-io" : "storage_failed") &&
-      host.queryOutcome(txId) === "outcome_unknown_or_expired" &&
+      host.queryOutcome(requestId) === "outcome_unknown_or_expired" &&
       revision() === startRevision && savedWrites === writes && saved === await IOUtils.readUTF8(file),
       label+" reports failure without a transaction, replacement or high-water advance ("+outcome+")");
     const catalogEntries = host.metadata(), expected = staging ? [v1] : [v1,v2];
@@ -572,15 +585,16 @@ function check(ok, label) {
       catalogEntries.some(entry => entry.packageSha256 === item.packageSha256 &&
         entry.sourceSha256 === item.sourceSha256 && entry.releaseSequence === item.releaseSequence &&
         entry.version === item.version)),label+" preserves exactly "+expected.length+" signed package identities");
-    const active = await verifyProcess("v1"), state = host.diagnostics();
+    const active = await verifyProcess(current.version), state = host.diagnostics();
     check(active.pid === children[0].pid && active.childID === children[0].childID &&
-      evaluations() === 1 && observed(null,"top") && !state.blocked && state.desiredEnabled &&
-      state.selectedPackageSha256 === v1.packageSha256 && state.selectedHealth === "verified" &&
-      await matches(PathUtils.join(cache,v1.packageSha256),bytes.v1) &&
-      (staging ? !await IOUtils.exists(candidate) : await matches(candidate,bytes.v2)),
-      label+" preserves the verified v1 child, placement and cached packages");
+      evaluations() === 1 && observed(null,afterRestart?"browser-default":"top") &&
+      !state.blocked && state.desiredEnabled && state.selectedPackageSha256 === current.packageSha256 &&
+      state.selectedHealth === "verified" && (!afterRestart || state.rollback?.packageSha256 === v1.packageSha256) &&
+      await matches(first,packages.v1) && (staging ? !await IOUtils.exists(candidate) : await matches(candidate,packages.v2)),
+      label+" preserves the verified "+current.version+" child, placement and cached packages");
     check(tabs.length === win.gBrowser.tabs.length && tabs.every((tab,i) => win.gBrowser.tabs[i] === tab) &&
       win.gBrowser.selectedTab === selected && !selected.hidden,label+" preserves tabs, order and selection");
+    return prefix;
   }
   if (creating) {
     await stage(v1);
@@ -590,9 +604,9 @@ function check(ok, label) {
       host.diagnostics().selectedPackageSha256 === v1.packageSha256 &&
       host.diagnostics().selectedHealth === "verified" && observed(null,"top"), "verified v1 active");
     await verifyProcess("v1");
-    if (createCollision) await collideWithCreate(true);
+    if (createCollision) await collideWithCreate("stage");
     await stage(v2);
-    if (createCollision) await collideWithCreate(false);
+    if (createCollision) await collideWithCreate("update");
     check(evaluations() === 1 && observed(null,"top"), "staging did not activate v2");
     expectedRevision = revision();
     const updating = host.update(txId,expectedRevision,v2.packageSha256);
@@ -731,6 +745,10 @@ function check(ok, label) {
       writes === beforeWrites && before === await IOUtils.readUTF8(file) &&
       same.childID === liveV2.childID && same.pid === liveV2.pid && evaluations() === 1 &&
       observed(null,"browser-default"), "original transaction replay reuses child without side effects");
+    if (createCollision) {
+      const prefix = await collideWithCreate("rollback");
+      await collideWithCreate("disable",prefix);
+    }
     if (holdStop) {
       let stopSettled = false, closeSettled = false, replaySettled = false;
       const started = ChromeUtils.now();
