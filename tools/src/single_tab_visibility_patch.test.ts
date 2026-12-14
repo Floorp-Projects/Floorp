@@ -7,6 +7,7 @@ Deno.test("single-tab visibility is identical in source and extracted Runtime pa
   const target = "browser/components/tabbrowser/Tabbrowser.sys.mjs";
   const tab = "browser/components/tabbrowser/content/tab.mjs";
   const state = "browser/components/sessionstore/TabState.sys.mjs";
+  const chrome = "browser/components/tabbrowser/content/";
   const read = async (dir: string) =>
     (await Deno.readTextFile(dir + "/" + file)).replaceAll("\r\n", "\n");
   const source = await read(".github/patches/floorp-runtime/common");
@@ -20,13 +21,49 @@ Deno.test("single-tab visibility is identical in source and extracted Runtime pa
   );
   assertStringIncludes(source, `diff --git a/${tab} b/${tab}\n`);
   assertStringIncludes(source, `diff --git a/${state} b/${state}\n`);
+  for (const name of ["browser-ctrlTab.js", "browser-allTabsMenu.js"]) {
+    assertStringIncludes(
+      source,
+      `diff --git a/${chrome}${name} b/${chrome}${name}\n`,
+    );
+  }
   assertEquals(
     extracted,
     source.replaceAll(target, `moz-src/${target}`).replaceAll(
       tab,
       "browser/chrome/browser/content/browser/tabbrowser/tab.mjs",
-    ).replaceAll(state, `moz-src/${state}`),
+    ).replaceAll(state, `moz-src/${state}`).replaceAll(
+      chrome,
+      "browser/chrome/browser/content/browser/tabbrowser/",
+    ),
   );
+});
+
+Deno.test("Ctrl+Tab preserves MRU order when the final reveal sends no second TabShow", async () => {
+  const patch = await Deno.readTextFile(
+    "tools/patches/single-tab-visibility.patch",
+  );
+  const hunk = patch.split(/^@@ .*$/m).find((part) =>
+    part.includes("get tabList()")
+  );
+  assertEquals(!!hunk, true);
+  const getter = hunk!.split("\n")
+    .filter((line) => line.startsWith("+") || line.startsWith(" "))
+    .map((line) => line.slice(1)).join("\n");
+  const ctrl = new Function(`return { ${getter} }`)();
+  const pending = { floorpPendingSplitReveal: true };
+  const peer = { floorpPendingSplitReveal: true };
+  const other = {}, selected = {};
+  const list = [selected, pending, other, peer];
+  ctrl._recentlyUsedTabs = list;
+  ctrl._floorpCheckPending = true;
+  assertEquals(ctrl.tabList, [selected, other]);
+  pending.floorpPendingSplitReveal = false;
+  assertEquals(ctrl.tabList, [selected, pending, other]);
+  peer.floorpPendingSplitReveal = false;
+  assertEquals(ctrl.tabList, list);
+  assertEquals(ctrl._floorpCheckPending, false);
+  assertEquals(ctrl.tabList === list, true, "no copy for ordinary navigation");
 });
 
 Deno.test("session collection retains the hidden state until the split is published", async () => {

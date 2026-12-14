@@ -1,3 +1,44 @@
+diff --git a/browser/chrome/browser/content/browser/tabbrowser/browser-ctrlTab.js b/browser/chrome/browser/content/browser/tabbrowser/browser-ctrlTab.js
+--- a/browser/chrome/browser/content/browser/tabbrowser/browser-ctrlTab.js
++++ b/browser/chrome/browser/content/browser/tabbrowser/browser-ctrlTab.js
+@@ -266,3 +266,11 @@
+   get tabList() {
++    // TabShow updates the MRU list before the split is released. Keep
++    // that order: the wrapper reveal won't fire another TabShow.
++    if (this._floorpCheckPending && this._recentlyUsedTabs) {
++      let tabs = this._recentlyUsedTabs;
++      let available = tabs.filter(tab => !tab.floorpPendingSplitReveal);
++      this._floorpCheckPending = available.length !== tabs.length;
++      return available;
++    }
+     return this._recentlyUsedTabs;
+   },
+@@ -492,2 +500,3 @@
++    this._floorpCheckPending ||= aTab.floorpPendingSplitReveal;
+     // If the tab is already in the list, remove it before re-inserting it.
+     this.detachTab(aTab);
+@@ -801,6 +810,10 @@
+   _initRecentlyUsedTabs() {
++    this._floorpCheckPending = false;
+     this._recentlyUsedTabs = Array.prototype.filter.call(
+       gBrowser.tabs,
+-      tab => !tab.closing && !tab.hidden
++      tab => {
++        this._floorpCheckPending ||= tab.floorpPendingSplitReveal;
++        return !tab.closing && !tab.hidden;
++      }
+     );
+     this._sortRecentlyUsedTabs();
+diff --git a/browser/chrome/browser/content/browser/tabbrowser/browser-allTabsMenu.js b/browser/chrome/browser/content/browser/tabbrowser/browser-allTabsMenu.js
+--- a/browser/chrome/browser/content/browser/tabbrowser/browser-allTabsMenu.js
++++ b/browser/chrome/browser/content/browser/tabbrowser/browser-allTabsMenu.js
+@@ -64,5 +64,5 @@
+       view: this.allTabsView,
+       containerNode: this.allTabsViewTabs,
+-      filterFn: tab => !tab.hidden,
++      filterFn: tab => !tab.hidden && !tab.floorpPendingSplitReveal,
+       dropIndicator: this.dropIndicator,
+       onlyHiddenTabs: false,
 diff --git a/moz-src/browser/components/sessionstore/TabState.sys.mjs b/moz-src/browser/components/sessionstore/TabState.sys.mjs
 --- a/moz-src/browser/components/sessionstore/TabState.sys.mjs
 +++ b/moz-src/browser/components/sessionstore/TabState.sys.mjs

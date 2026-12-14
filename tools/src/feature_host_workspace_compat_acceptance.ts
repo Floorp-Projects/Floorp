@@ -9,7 +9,7 @@
 // Append --hidden-split to compare old and current recovery of hidden native panes.
 // Use --hidden-split-core to recover that session without a live controller.
 // Use --interrupted-restart to quit while a different owner still holds a pane.
-// Use --interrupted-close to exercise native tab close actions in that state.
+// Use --interrupted-close to exercise native close actions, Ctrl+Tab and All Tabs.
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
 import { PROJECT_ROOT } from "./defines.ts";
@@ -362,10 +362,12 @@ export function interruptedRestartPlan(nonce: string) {
 
 export function interruptedClosePlan(nonce: string) {
   const [seed, absent] = hiddenCorePlan(nonce);
+  // Enable Gecko's MRU listener before restore so it observes every TabShow.
+  const prefs = { ...absent.prefs, "browser.ctrlTab.sortByRecentlyUsed": true };
   return [
     seed,
-    { ...absent, boot: "close-ordinary" },
-    { ...absent, boot: "close-others" },
+    { ...absent, prefs, boot: "close-ordinary" },
+    { ...absent, prefs, boot: "close-others" },
   ];
 }
 
@@ -448,6 +450,31 @@ export const hiddenCoreScript = `
     }
     ${interruptedSelection}
     if(boot==="close-ordinary" || boot==="close-others"){
+      // Read the live MRU cache and the main All Tabs rows, independently of
+      // visibleTabs. Hidden Tabs has its own subview.
+      async function checkNavigation(label, ordinary, recovered){
+        const expected=recovered?[...pair,ordinary]:[ordinary];
+        const panel=first.gTabsPanel;
+        check(first.ctrlTab.tabList && panel.canOpen,label+" MRU and All Tabs available");
+        const mru=Array.from(first.ctrlTab.tabList);
+        const matches=list=>list.length===expected.length && expected.every(t=>list.includes(t));
+        const indices=list=>list.map(t=>gb.tabs.indexOf(t)).join(",");
+        try {
+          panel.showAllTabsPanel(null,"alltabs-button");
+          await until(()=>panel.allTabsView.closest("panel")?.state==="open" &&
+            panel.allTabsPanel.listenersRegistered,label+" All Tabs populated");
+          const rows=Array.from(panel.allTabsViewTabs.querySelectorAll(":scope > .all-tabs-item"),
+            row=>row._tab);
+          const state=" expected="+indices(expected)+" MRU="+indices(mru)+" AllTabs="+indices(rows);
+          check(matches(mru),label+" Ctrl+Tab candidates"+state);
+          check(matches(rows),label+" All Tabs candidates"+state);
+        } finally {
+          panel.hideAllTabsPanel();
+          await until(()=>!panel.allTabsPanel.listenersRegistered,label+" All Tabs dismissed");
+        }
+        check(gb.selectedTab===ordinary && !gb.activeSplitView,label+" no implicit pane selection");
+      }
+      await checkNavigation("interrupted",original,false);
       const ordered = gb._getTabsToTheStartFrom(original);
       const diagnostic = () => " count="+gb.tabs.length+" visible="+gb.visibleTabs.length+
         " selected="+gb.tabs.indexOf(gb.selectedTab)+" closeLeft="+ordered.length;
@@ -478,9 +505,12 @@ export const hiddenCoreScript = `
           t.splitview===wrapper && t.getAttribute("floorpWorkspaceId")===a &&
           ss.getCustomTabValue(t,nonce)===String(i) && JSON.parse(ss.getTabState(t)).entries.at(-1).url===
           "about:robots#workspace-"+nonce+"-"+i),"closing leaves the interrupted pair and history intact"+diagnostic());
+      const ordinary=gb.selectedTab;
+      await checkNavigation("after close",ordinary,false);
       ss.deleteCustomTabValue(right,"hiddenBy");
       command().doCommand();
       check(!wrapper.hidden && pair.every(t=>gb.visibleTabs.includes(t)),"release and recover after close");
+      await checkNavigation("recovered",ordinary,true);
       gb.selectedTab=left;
       check(gb.selectedTab===left && gb.activeSplitView===wrapper,"recovered panes are selectable again");
       return {checks,runtime:Services.appinfo.version};

@@ -115,10 +115,11 @@ Deno.test("an interrupted split is reopened from that very profile without repla
 
 Deno.test("closing the last ordinary tab starts with the original pair and no replacement policy", () => {
   const [seed, absent] = hiddenCorePlan("abc");
+  const prefs = { ...absent.prefs, "browser.ctrlTab.sortByRecentlyUsed": true };
   assertEquals(interruptedClosePlan("abc"), [
     seed,
-    { ...absent, boot: "close-ordinary" },
-    { ...absent, boot: "close-others" },
+    { ...absent, prefs, boot: "close-ordinary" },
+    { ...absent, prefs, boot: "close-others" },
   ]);
 });
 
