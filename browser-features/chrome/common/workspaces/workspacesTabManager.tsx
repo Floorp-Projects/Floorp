@@ -780,7 +780,7 @@ export class WorkspacesTabManager {
     const workspaceTab =
       replacement && this.tabHasOriginUserContextId(replacement, expected)
         ? replacement
-        : this.openWorkspaceTab(workspaceId, undefined, opener).tab;
+        : this.openWorkspaceTab(workspaceId, opener).tab;
     const initialLoad = browser.floorpTabLoadToken?.(workspaceTab);
     const sameLoad = () =>
       initialLoad !== null &&
@@ -993,31 +993,10 @@ export class WorkspacesTabManager {
     }
   }
 
-  /**
-   * Create tab for workspace.
-   * @param workspaceId The workspace id.
-   * @param url The url will be opened in the tab.
-   * @param select will select tab if true.
-   * @returns The created tab.
-   */
-  createTabForWorkspace(
-    workspaceId: TWorkspaceID,
-    select = false,
-    url?: string,
-  ) {
-    const { tab, userContextId } = this.openWorkspaceTab(workspaceId, url);
-    this.setWorkspaceIdToAttribute(tab, workspaceId);
-    if (userContextId > 0) {
-      tab.setAttribute("usercontextid", String(userContextId));
-    }
-    if (select) globalThis.gBrowser.selectedTab = tab;
-    return tab;
-  }
-
   private openWorkspaceTab(
     workspaceId: TWorkspaceID,
+    opener: XULElement,
     url?: string,
-    opener?: XULElement,
   ) {
     const targetURL = url ??
       Services.prefs.getStringPref("browser.startup.homepage");
@@ -1030,7 +1009,7 @@ export class WorkspacesTabManager {
 
     const tab = globalThis.gBrowser.addTab(targetURL, {
       skipAnimation: true,
-      inBackground: !!opener,
+      inBackground: true,
       ownerTab: opener,
       userContextId: userContextId > 0 ? userContextId : undefined,
       triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal(),
@@ -1038,7 +1017,10 @@ export class WorkspacesTabManager {
     return { tab, userContextId };
   }
 
-  private selectNewWorkspaceTab(workspaceId: TWorkspaceID): boolean {
+  private selectNewWorkspaceTab(
+    workspaceId: TWorkspaceID,
+    url?: string,
+  ): boolean {
     const epoch = this.session?.restoreEpoch;
     const browser = globalThis.gBrowser;
     const opener = browser.selectedTab;
@@ -1048,8 +1030,8 @@ export class WorkspacesTabManager {
     // tab and the original command can both be revalidated.
     const { tab, userContextId } = this.openWorkspaceTab(
       workspaceId,
-      undefined,
       opener,
+      url,
     );
     const inherited = tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)
       ? from
@@ -1282,6 +1264,7 @@ export class WorkspacesTabManager {
       );
     }
 
+    const original = globalThis.gBrowser.selectedTab;
     try {
       // Priority 1: If the currently selected tab already belongs to the
       // target workspace, keep it.  This preserves SessionStore's correct
@@ -1376,32 +1359,41 @@ export class WorkspacesTabManager {
       if (!current()) return;
       logWorkspace("error", "Failed to change workspace");
 
+      // A fallback is still a new-tab request. TabOpen and TabSelect may
+      // give it another owner, hide it or focus a different tab. Do not
+      // retry a refusal as an exception or assign membership unconditionally.
+      const canRetry = () =>
+        current() &&
+        globalThis.gBrowser.selectedTab === original;
+      let fallback: TWorkspaceID | undefined;
       try {
-        const defaultId = this.dataManagerCtx.getDefaultWorkspaceID();
-
-        if (defaultId !== workspaceId) {
-          this.createTabForWorkspace(defaultId, true);
-          this.dataManagerCtx.setCurrentWorkspaceID(defaultId);
-          this.updateTabsVisibility();
-        } else {
-          this.createTabForWorkspace(workspaceId, true);
-          this.dataManagerCtx.setCurrentWorkspaceID(workspaceId);
-          this.updateTabsVisibility();
-        }
+        if (!canRetry()) return;
+        fallback = this.dataManagerCtx.getDefaultWorkspaceID();
+        if (!canRetry() || !this.selectNewWorkspaceTab(fallback)) return;
       } catch {
         logWorkspace("error", "Critical error handling workspace change");
-
         try {
+          if (!canRetry()) return;
           logWorkspace("debug", "gBrowser.addTab called in changeWorkspace");
-          const newTab = globalThis.gBrowser.addTab("about:newtab", {
-            skipAnimation: true,
-            triggeringPrincipal: Services.scriptSecurityManager
-              .getSystemPrincipal(),
-          });
-          globalThis.gBrowser.selectedTab = newTab;
+          fallback ??= this.dataManagerCtx.getSelectedWorkspaceID();
+          if (
+            !canRetry() || !this.selectNewWorkspaceTab(fallback, "about:newtab")
+          ) return;
         } catch {
           logWorkspace("error", "Fatal error creating new tab");
+          return;
         }
+      }
+      // Once a tab exists, a refresh failure is not a reason to open another.
+      try {
+        if (
+          !this.ownsTabVisibility() ||
+          !this.dataManagerCtx.getRawWorkspace(fallback)
+        ) return;
+        this.dataManagerCtx.setCurrentWorkspaceID(fallback);
+        this.updateTabsVisibility();
+      } catch {
+        logWorkspace("error", "Could not refresh fallback workspace");
       }
     }
   }

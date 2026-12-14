@@ -183,6 +183,57 @@ Deno.test("last-show, switch and fallback failures never print browser exception
   ]);
 });
 
+for (const failOpens of [1, 2]) {
+  for (const claim of ["membership", "hidden", "redirect"]) {
+    Deno.test(
+      "legacy fallback " + failOpens + " preserves a new " + claim + " claim",
+      () => {
+        const { manager, gBrowser, selected } = fixture([a]);
+        const original = gBrowser.selectedTab;
+        const other = { ...original };
+        let owner = claim === "membership" ? b : a;
+        let writes = 0;
+        const tab = {
+          ...original,
+          hidden: claim === "hidden",
+          getAttribute: (key: string) => key === membership ? owner : null,
+          setAttribute: (key: string, value: string) => {
+            if (key === membership) {
+              owner = value;
+              writes++;
+            }
+          },
+        };
+        const attempts: string[] = [];
+        Object.assign(gBrowser, {
+          addTab(target: string) {
+            attempts.push(target);
+            if (attempts.length <= failOpens) return fail();
+            gBrowser.tabs.push(tab);
+            if (claim === "redirect") {
+              gBrowser.tabs.push(other);
+              gBrowser.selectedTab = other;
+            }
+            return tab;
+          },
+        });
+        manager.changeWorkspace(b);
+        assertEquals(
+          attempts,
+          failOpens === 1 ? [url, url] : [url, url, "about:newtab"],
+        );
+        assertEquals(writes, 0);
+        assertEquals(owner, claim === "membership" ? b : a);
+        assertStrictEquals(
+          gBrowser.selectedTab,
+          claim === "redirect" ? other : original,
+        );
+        assertEquals(selected(), a);
+      },
+    );
+  }
+}
+
 Deno.test("container and close failures with browsing data stay local to the operation", () => {
   const { manager, gBrowser, logs } = fixture([a, b]);
   assertEquals(

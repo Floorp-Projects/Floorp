@@ -23,6 +23,7 @@ const restoreScenarios = ["open-restore", "select-restore"] as const;
 async function exercise(
   managed: boolean,
   scenario: typeof scenarios[number] | typeof restoreScenarios[number],
+  failOpens = 0,
 ) {
   const prefs = Services.prefs;
   const had = prefs.prefHasUserValue(trial);
@@ -84,8 +85,28 @@ async function exercise(
         }
       };
       gb.tabContainer.addEventListener("TabOpen", onOpen);
+      const descriptor = Object.getOwnPropertyDescriptor(gb, "addTab");
+      const add = gb.addTab.bind(gb);
+      let failures = 0;
+      if (failOpens) {
+        Object.defineProperty(gb, "addTab", {
+          configurable: true,
+          value: (...args: Parameters<GBrowser["addTab"]>) => {
+            if (failures < failOpens) {
+              failures++;
+              throw new Error("interrupted workspace tab creation");
+            }
+            return add(...args);
+          },
+        });
+      }
       try {
         const c = api.createNoNameWorkspace();
+        assertEquals(
+          failures,
+          failOpens,
+          "requested creation faults were exercised",
+        );
         assert(
           c !== a && c !== b && created.length === 1 &&
             gb.tabs.length === before.length + 1 &&
@@ -94,6 +115,18 @@ async function exercise(
         );
         const added = created[0];
         const normal = scenario === "ordinary";
+        if (normal && failOpens) {
+          assert(
+            gb.selectedTab === added && !added.hidden &&
+              added.getAttribute(membership) === a &&
+              api.getSelectedWorkspaceID() === a && !original.hidden &&
+              !alternate.hidden &&
+              !globalThis.SessionStore.getCustomTabValue(added, "hiddenBy") &&
+              notices === 0,
+            "a successful legacy fallback selects only a fresh default tab",
+          );
+          return;
+        }
         assert(
           normal || interrupted,
           scenario + " actually interrupted the switch",
@@ -124,6 +157,10 @@ async function exercise(
           scenario + " commits only the uninterrupted switch",
         );
       } finally {
+        if (failOpens) {
+          if (descriptor) Object.defineProperty(gb, "addTab", descriptor);
+          else Reflect.deleteProperty(gb, "addTab");
+        }
         gb.tabContainer.removeEventListener("TabOpen", onOpen);
       }
     });
@@ -141,6 +178,11 @@ export async function runAllTests() {
         name: (managed ? "managed" : "legacy") + " " + scenario,
         fn: () => exercise(managed, scenario),
       }))
-    ),
+    ).concat([1, 2].flatMap((count) =>
+      scenarios.map((scenario) => ({
+        name: "legacy fallback " + count + " " + scenario,
+        fn: () => exercise(false, scenario, count),
+      }))
+    )),
   );
 }
