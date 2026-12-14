@@ -4,6 +4,7 @@ import {
   armRecoveryDeadline,
   DISABLE_WAIT_MS,
   isRecoveryDeadline,
+  readBeforeDeadline,
   RECOVERY_BUDGET_MS,
   waitForCommand,
 } from "../RecoveryDeadline.ts";
@@ -57,6 +58,7 @@ const hashPattern = /^[a-f0-9]{64}$/;
 const owners = new Map<string, symbol>();
 // Trial grace for already accepted commands, not a bound on durable I/O.
 const CLOSE_GRACE_MS = 3_000;
+const now = () => (ChromeUtils as typeof ChromeUtils & { now(): number }).now();
 const safeEngineErrors = new Set([
   "invalid-policy",
   "invalid transaction ID",
@@ -442,22 +444,11 @@ async function checkFindbarData(
   read: NonNullable<M3cSignedTestHooks["readFindbarDataForTests"]>,
   digest: string,
 ): Promise<void> {
-  const { setTimeout, clearTimeout } = ChromeUtils.importESModule(
-    "resource://gre/modules/Timer.sys.mjs",
-  );
-  let timer: ReturnType<typeof setTimeout> | undefined;
   let bytes: Uint8Array | null;
   try {
-    bytes = await Promise.race([
-      read(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("data read deadline")), 1500);
-      }),
-    ]);
+    bytes = await readBeforeDeadline(read, 1500, now);
   } catch {
     throw new M0ProviderInfrastructureFailure("unexpected");
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
   }
   if (bytes === null) return;
   const record = decodeFindbarTrialData(bytes, digest);
@@ -1039,8 +1030,6 @@ function openSigned(
   const ownerKey = rootPath;
   if (owners.has(ownerKey)) throw new M3cSignedFacadeError("owner-active");
   const ownerToken = Symbol("m3c-signed-owner");
-  const now = () =>
-    (ChromeUtils as typeof ChromeUtils & { now(): number }).now();
   const recoveryDeadline = now() + RECOVERY_BUDGET_MS;
   owners.set(ownerKey, ownerToken);
   return (async () => {

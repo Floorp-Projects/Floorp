@@ -56,6 +56,41 @@ export function armRecoveryDeadline(ms: number, expire: () => void) {
   }
 }
 
+// A late successful read (including "absent") cannot establish data
+// compatibility. Timer dispatch may lag synchronous work and microtasks.
+export async function readBeforeDeadline<T>(
+  read: () => Promise<T>,
+  ms: number,
+  now: () => number,
+): Promise<T> {
+  const start = now();
+  const end = start + ms;
+  if (!Number.isFinite(end) || !(start < end)) throw new M0RecoveryDeadline();
+  let cancel: (() => void) | undefined;
+  let expired = false;
+  function check() {
+    const current = now();
+    if (expired || !(start <= current && current < end)) {
+      throw new M0RecoveryDeadline();
+    }
+  }
+  let result: T;
+  try {
+    result = await new Promise<T>((resolve, reject) => {
+      cancel = armRecoveryDeadline(ms, () => {
+        expired = true;
+        reject(new M0RecoveryDeadline());
+      });
+      check();
+      read().then(resolve, reject);
+    });
+  } finally {
+    cancel?.();
+  }
+  check();
+  return result;
+}
+
 export async function waitForCommand<T>(work: Promise<T>, ms: number) {
   let cancel: (() => void) | undefined;
   const deadline = new Promise<undefined>((resolve) => {
