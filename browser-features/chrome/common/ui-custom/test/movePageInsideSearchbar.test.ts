@@ -4,6 +4,7 @@
 import movePageInsideSearchbarCSS from "../styles/css/options/move_page_inside_searchbar.css?inline";
 import { createRoot, createSignal } from "solid-js";
 import type { FindbarPlacementListener } from "../../../../modules/modules/feature-host/FindbarPlacement.sys.mts";
+import { followMultirowNewtabSetting } from "../styles/multirow-newtab-placement.ts";
 import {
   acquireTopFindbarPlacement,
   followFindbarPlacementSetting,
@@ -147,6 +148,36 @@ function testReactivePlacementSetting(): void {
   assert(!style(), "disposing the setting observer releases its style");
 }
 
+function testDisposeDuringSubscription(): void {
+  const doc = document.implementation.createHTMLDocument();
+  const callbacks: FindbarPlacementListener[] = [];
+  let releases = 0;
+  const dispose = createRoot((stop) => {
+    followFindbarPlacementSetting(doc, () => true, (notify) => {
+      callbacks.push(notify);
+      notify("top");
+      stop();
+      return () => {
+        releases++;
+        notify("top");
+      };
+    });
+    return stop;
+  });
+  try {
+    assertEquals(
+      releases,
+      1,
+      "late subscription handle is released immediately",
+    );
+    callbacks[0]("top");
+    assert(!doc.getElementById("floorp-searchbartop"), "no retired placement");
+  } finally {
+    dispose();
+  }
+  assertEquals(releases, 1, "a second stop cannot release the same handle");
+}
+
 function testHostedPlacementAndUserSetting(): void {
   const doc = document.implementation.createHTMLDocument();
   const [enabled, setEnabled] = createSignal(true);
@@ -184,6 +215,70 @@ function testHostedPlacementAndUserSetting(): void {
     dispose();
   }
   assertEquals(subscribers.size, 0, "disposing the window unsubscribes once");
+}
+
+function testObserverFailurePreservesLaterStyles(): void {
+  const doc = document.implementation.createHTMLDocument();
+  const [inside, setInside] = createSignal(true);
+  let stale: FindbarPlacementListener | undefined;
+  const dispose = createRoot((dispose) => {
+    followFindbarPlacementSetting(doc, () => true, (listener) => {
+      stale = listener;
+      listener("top");
+      throw new Error("injected findbar subscription failure");
+    });
+    // The next placement starts in the same Solid root as in StyleManager.
+    followMultirowNewtabSetting(doc, () => true, inside);
+    return dispose;
+  });
+  try {
+    assert(stale, "attempted hosted subscription");
+    assert(!doc.getElementById("floorp-searchbartop"), "no partial policy");
+    assert(
+      doc.getElementById("floorp-newtabbuttoninmultirowtabbbar"),
+      "later style installed",
+    );
+    stale(null);
+    stale("top");
+    setInside(false);
+    assert(
+      !doc.getElementById("floorp-searchbartop"),
+      "failed listener fenced",
+    );
+    assert(
+      doc.getElementById("floorp-newtabbuttonatendofmultirowtabbar"),
+      "later style reactive",
+    );
+  } finally {
+    dispose();
+  }
+  assert(!doc.head.querySelector("style"), "later style released");
+}
+
+function testObserverDiscoveryFailure(): void {
+  const doc = document.implementation.createHTMLDocument();
+  // Fail the first access in default observer discovery without replacing
+  // ChromeUtils or disturbing any live browser window.
+  let attempted = false;
+  Object.defineProperty(doc, "defaultView", {
+    get() {
+      attempted = true;
+      throw new Error("injected observer lookup failure");
+    },
+  });
+  const dispose = createRoot((dispose) => {
+    followFindbarPlacementSetting(doc, () => true);
+    return dispose;
+  });
+  try {
+    assert(attempted, "default observer lookup attempted");
+    assert(
+      !doc.getElementById("floorp-searchbartop"),
+      "a failed lookup cannot activate legacy placement",
+    );
+  } finally {
+    dispose();
+  }
 }
 
 function testPlacementPreservesForeignNodes(): void {
@@ -233,6 +328,18 @@ export async function runAllTests(): Promise<void> {
     {
       name: "hosted placement honors package updates and the user setting",
       fn: testHostedPlacementAndUserSetting,
+    },
+    {
+      name: "disposal during subscribe cannot leave a hosted findbar placement",
+      fn: testDisposeDuringSubscription,
+    },
+    {
+      name: "failed findbar subscription keeps later styles reactive",
+      fn: testObserverFailurePreservesLaterStyles,
+    },
+    {
+      name: "unavailable observer lookup keeps findbar placement inactive",
+      fn: testObserverDiscoveryFailure,
     },
     {
       name: "top findbar enable, disable and ownership handoff",

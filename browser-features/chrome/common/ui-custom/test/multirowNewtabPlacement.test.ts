@@ -104,11 +104,38 @@ function testBuiltInPlacement() {
   }
 }
 
+function testFailedSubscription() {
+  const doc = document.implementation.createHTMLDocument();
+  const [inside, setInside] = createSignal(true);
+  let stale: ((value: MultirowNewtabPlacement | null) => void) | undefined;
+  const dispose = createRoot((dispose) => {
+    followMultirowNewtabSetting(doc, () => true, inside, (listener) => {
+      stale = listener;
+      listener(null);
+      throw new Error("injected multirow subscription failure");
+    });
+    return dispose;
+  });
+  try {
+    assert(stale, "attempted hosted subscription");
+    checkStyles(doc, null);
+    setInside(false);
+    stale("strip-end");
+    checkStyles(doc, null);
+  } finally {
+    dispose();
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("multirowNewtabPlacement.test.ts", [
     {
       name: "hosted placement follows update, rollback, disable and tab layout",
       fn: testHostedPlacement,
+    },
+    {
+      name: "failed multirow subscription leaves both placements inactive",
+      fn: testFailedSubscription,
     },
     {
       name:

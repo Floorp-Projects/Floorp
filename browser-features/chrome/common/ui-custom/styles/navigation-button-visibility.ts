@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { createEffect, createSignal, onCleanup } from "solid-js";
+import { createEffect } from "solid-js";
 import type { BackButtonVisibility } from "../../../../modules/modules/feature-host/BackButtonVisibility.sys.mts";
 import type { ForwardButtonVisibility } from "../../../../modules/modules/feature-host/ForwardButtonVisibility.sys.mts";
 import {
@@ -12,6 +12,7 @@ import leptonForwardDefaultCSS from "./css/options/lepton-forward-button-default
 import forwardCustomizationCSS from "./css/options/forward-button-customization.css?inline";
 import leptonBackDefaultCSS from "./css/options/lepton-back-button-default.css?inline";
 import backCustomizationCSS from "./css/options/back-button-customization.css?inline";
+import { followWindowPolicy } from "./window-policy.ts";
 
 function hostedForwardObserver(win: Window | null) {
   if (!win) return;
@@ -38,42 +39,42 @@ export function followChromeExtrasCSS(
   readSettings: () => ChromeExtrasSettings,
   readDesign: () => string,
   render: (css: string, settings: ChromeExtrasSettings) => void,
-  observeForward = hostedForwardObserver(win),
-  observeBack = hostedBackObserver(win),
+  observeForward?: ReturnType<typeof hostedForwardObserver>,
+  observeBack?: ReturnType<typeof hostedBackObserver>,
 ): void {
-  const [forwardVisibility, setForwardVisibility] = createSignal<
-    ForwardButtonVisibility | null
-  >(
-    observeForward ? null : "user-setting",
+  const forward = followWindowPolicy<ForwardButtonVisibility>(
+    "forward button",
+    "user-setting",
+    () => observeForward ?? hostedForwardObserver(win),
   );
-  const [backVisibility, setBackVisibility] = createSignal<
-    BackButtonVisibility | null
-  >(observeBack ? null : "user-setting");
-  if (observeForward) onCleanup(observeForward(setForwardVisibility));
-  if (observeBack) onCleanup(observeBack(setBackVisibility));
+  const back = followWindowPolicy<BackButtonVisibility>(
+    "back button",
+    "user-setting",
+    () => observeBack ?? hostedBackObserver(win),
+  );
   createEffect(() => {
     const settings = readSettings();
     const design = readDesign();
     const effective = {
       ...settings,
-      autohideForwardButton: forwardVisibility() === "user-setting" &&
+      autohideForwardButton: forward.value() === "user-setting" &&
         settings.autohideForwardButton,
-      autohideBackButton: backVisibility() === "user-setting" &&
+      autohideBackButton: back.value() === "user-setting" &&
         settings.autohideBackButton,
     };
     let css = buildChromeExtrasCSS(effective, design);
     // Lepton's compatibility pref can change independently of the design
     // setting. The corrective rules have the same media query as the vendor.
     const lepton = isLeptonFamilyDesign(design);
-    if (observeForward && effective.autohideForwardButton) {
+    if (forward.hosted && effective.autohideForwardButton) {
       css += "\n" + forwardCustomizationCSS;
-    } else if (observeForward && lepton) {
+    } else if (forward.hosted && lepton) {
       css +=
         `\n@media -moz-pref("userChrome.autohide.forward_button") {\n${leptonForwardDefaultCSS}\n${forwardCustomizationCSS}\n}`;
     }
-    if (observeBack && effective.autohideBackButton) {
+    if (back.hosted && effective.autohideBackButton) {
       css += "\n" + backCustomizationCSS;
-    } else if (observeBack && lepton) {
+    } else if (back.hosted && lepton) {
       css +=
         `\n@media -moz-pref("userChrome.autohide.back_button") {\n${leptonBackDefaultCSS}\n${backCustomizationCSS}\n}`;
     }

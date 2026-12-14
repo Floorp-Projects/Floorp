@@ -294,6 +294,75 @@ function testIndependentBackVisibility() {
   assertEquals(listeners.size, 0, "closing releases both subscriptions");
 }
 
+function testFailedSubscription(broken: "forward" | "back") {
+  const fixture = forwardFixture();
+  const [hidden, setHidden] = createSignal(true);
+  const listeners = new Map<
+    string,
+    (value: ForwardButtonVisibility | null) => void
+  >();
+  const subscribe =
+    (direction: string) =>
+    (listener: (value: ForwardButtonVisibility | null) => void) => {
+      listeners.set(direction, listener);
+      listener("user-setting");
+      if (direction === broken) {
+        throw new Error("injected navigation subscription failure");
+      }
+      return () => listeners.delete(direction);
+    };
+  let dispose: (() => void) | undefined;
+  try {
+    dispose = createRoot((dispose) => {
+      followChromeExtrasCSS(
+        null,
+        () => ({
+          ...CHROME_EXTRAS_DEFAULTS,
+          autohideForwardButton: true,
+          autohideBackButton: true,
+          hiddenSidebarHeader: hidden(),
+        }),
+        () => "proton",
+        fixture.render,
+        subscribe("forward"),
+        subscribe("back"),
+      );
+      return dispose;
+    });
+    const failed = listeners.get(broken);
+    const healthy = listeners.get(broken === "forward" ? "back" : "forward");
+    assert(failed && healthy, "both subscriptions attempted");
+    fixture.check(broken !== "forward");
+    fixture.check(broken !== "back", true, false, "back-button");
+    assert(
+      fixture.extras.textContent?.includes(
+        CHROME_EXTRAS_CSS.hiddenSidebarHeader,
+      ),
+      "sidebar setting retained",
+    );
+    healthy(null);
+    failed(null);
+    failed("user-setting");
+    setHidden(false);
+    fixture.check(false);
+    fixture.check(false, true, false, "back-button");
+    assert(
+      !fixture.extras.textContent?.includes(
+        CHROME_EXTRAS_CSS.hiddenSidebarHeader,
+      ),
+      "sidebar setting remains reactive",
+    );
+  } finally {
+    dispose?.();
+    fixture.frame.remove();
+  }
+  assertEquals(listeners.size, 1, "the healthy observer unsubscribes");
+  assert(
+    listeners.has(broken),
+    "only the failed observer retained its callback",
+  );
+}
+
 async function testDivergentLegacyPref(direction: "back" | "forward") {
   const preference = `userChrome.autohide.${direction}_button`;
   const button = `#${direction}-button`;
@@ -431,6 +500,14 @@ export async function runAllTests(): Promise<void> {
       name:
         "hosted Back visibility follows its own policy and preserves Forward",
       fn: testIndependentBackVisibility,
+    },
+    {
+      name: "failed Forward subscription preserves Back and sidebar settings",
+      fn: () => testFailedSubscription("forward"),
+    },
+    {
+      name: "failed Back subscription preserves Forward and sidebar settings",
+      fn: () => testFailedSubscription("back"),
     },
     {
       name:

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { createEffect, createSignal, onCleanup } from "solid-js";
+import { createEffect, onCleanup } from "solid-js";
 import type {
   FindbarPlacement,
   FindbarPlacementListener,
 } from "../../../../modules/modules/feature-host/FindbarPlacement.sys.mts";
 import topFindbarCSS from "./css/options/move_page_inside_searchbar.css?inline";
+import { followWindowPolicy } from "./window-policy.ts";
 import { acquireWindowStyle } from "./window-style.ts";
 
 function hostedObserver(window: Window | null) {
@@ -21,12 +22,15 @@ function hostedObserver(window: Window | null) {
 export function followFindbarPlacementSetting(
   doc: Document,
   enabled: () => boolean,
-  observe = hostedObserver(doc.defaultView),
+  observe?: ReturnType<typeof hostedObserver>,
 ): void {
-  const [placement, setPlacement] = createSignal<FindbarPlacement | null>(null);
-  if (observe) onCleanup(observe(setPlacement));
+  const placement = followWindowPolicy<FindbarPlacement>(
+    "findbar",
+    "top",
+    () => observe ?? hostedObserver(doc.defaultView),
+  );
   createEffect(() => {
-    if ((!observe || placement() === "top") && enabled()) {
+    if (placement.value() === "top" && enabled()) {
       onCleanup(acquireTopFindbarPlacement(doc));
     }
   });

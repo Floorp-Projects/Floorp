@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { createEffect, createSignal, onCleanup } from "solid-js";
+import { createEffect, onCleanup } from "solid-js";
 import type { MultirowNewtabPlacement } from "../../../../modules/modules/feature-host/MultirowNewtabPlacement.sys.mts";
 import insideCSS from "./css/options/multirowtab-show-newtab-button-in-tabbar.css?inline";
 import endCSS from "./css/options/multirowtab-show-newtab-button-at-end.css?inline";
+import { followWindowPolicy } from "./window-policy.ts";
 import { acquireWindowStyle } from "./window-style.ts";
 
 function hostedObserver(window: Window | null) {
@@ -20,16 +21,15 @@ export function followMultirowNewtabSetting(
   doc: Document,
   isMultirow: () => boolean,
   insideEnabled: () => boolean,
-  observe = hostedObserver(doc.defaultView),
+  observe?: ReturnType<typeof hostedObserver>,
 ): void {
-  const [placement, setPlacement] = createSignal<
-    MultirowNewtabPlacement | null
-  >(
-    observe ? null : "user-setting",
+  const placement = followWindowPolicy<MultirowNewtabPlacement>(
+    "multirow new tab",
+    "user-setting",
+    () => observe ?? hostedObserver(doc.defaultView),
   );
-  if (observe) onCleanup(observe(setPlacement));
   createEffect(() => {
-    const policy = placement();
+    const policy = placement.value();
     if (!isMultirow() || !policy) return;
     const inside = policy === "user-setting" && insideEnabled();
     onCleanup(
