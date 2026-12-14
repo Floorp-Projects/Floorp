@@ -1037,6 +1037,101 @@ for (const phase of ["storage_failed", "failed_quarantined"]) {
     }));
 }
 
+for (const phase of ["failed_quarantined", "storage_failed"]) {
+  Deno.test(`Core retains only disable-specific causes after ${phase}`, () =>
+    withRecovery(async (recovery) => {
+      const causes = [
+        ["disable-cleanup-failure", "cleanup"],
+        ["disable-hub-discovery-failure", "publication"],
+        ["disable-hub-publication-failure", "publication"],
+        ["disable-cleanup-failure:" + privateData, "disable_unconfirmed"],
+        ["old-cleanup-failure", "disable_unconfirmed"],
+        ["unreadable", "disable_unconfirmed"],
+      ];
+      const ids = [
+        "hub-panel-menu",
+        findbar,
+        "multirow-newtab-placement",
+        "forward-button-visibility",
+        back,
+        "tab-strip-wheel-guard",
+      ];
+      let shutdowns = 0;
+      for (const [i, id] of ids.entries()) {
+        let retired = false;
+        recovery.start(id, () =>
+          Promise.resolve({
+            recoveryStatus: "active",
+            diagnostics: { stateRevision: 5 },
+            disable: () =>
+              Promise.resolve({
+                status: phase,
+                selectedVersion: i === 0 ? "hub-menu-v1" : "v2",
+              }),
+            get recoveryQuarantineReason() {
+              if (retired || causes[i][0] === "unreadable") {
+                throw new Error(privateData);
+              }
+              return causes[i][0];
+            },
+            shutdown() {
+              shutdowns++;
+              retired = true;
+              return Promise.resolve({
+                timedOut: false,
+                errors: [privateData],
+              });
+            },
+          }));
+        await Promise.resolve();
+        await assertRejects(() => recovery.disable(id), Error, "not confirmed");
+      }
+      assertEquals(shutdowns, ids.length);
+      assertEquals(
+        recovery.diagnostics().features,
+        ids.map((id, i) => ({
+          id,
+          status: "quarantined",
+          version: i === 0 ? "hub-menu-v1" : "v2",
+          phase,
+          reason: causes[i][1],
+        })),
+      );
+      assertEquals(recovery.localHistory(), []);
+      assert(!JSON.stringify(recovery.localDetails()).includes(privateData));
+    }));
+}
+
+Deno.test("a failed shutdown cannot propagate host exceptions or clear a disable failure", () =>
+  withRecovery(async (recovery) => {
+    for (const [i, id] of [findbar, back].entries()) {
+      recovery.start(id, () =>
+        Promise.resolve({
+          recoveryStatus: "active",
+          diagnostics: { stateRevision: 5 },
+          disable: () =>
+            Promise.resolve({
+              status: "storage_failed",
+              selectedVersion: "v1",
+            }),
+          shutdown() {
+            if (i === 0) throw new Error(privateData);
+            return Promise.reject(new Error(privateData));
+          },
+        }));
+      await Promise.resolve();
+      const error = await assertRejects(() => recovery.disable(id), Error);
+      assertEquals(error.message, "Feature disable not confirmed");
+      assertEquals(recovery.diagnostics().features[i], {
+        id,
+        status: "quarantined",
+        phase: "storage_failed",
+        version: "v1",
+        reason: "disable_unconfirmed",
+      });
+    }
+  }));
+
 Deno.test("unknown disable outcomes and unreadable versions cannot contaminate the report", () =>
   withRecovery(async (recovery) => {
     const failures = [

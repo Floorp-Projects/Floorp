@@ -104,6 +104,7 @@ interface Entry {
   disableFailure?: {
     phase: "storage_failed" | "failed_quarantined";
     version: string | null;
+    reason?: ReturnType<typeof disableCategory>;
   };
   durationMs?: Partial<Record<CoreOperation, number>>;
 }
@@ -205,6 +206,19 @@ function measure(id: string, entry: Entry, operation: CoreOperation) {
   };
 }
 
+function disableCategory(reason: unknown) {
+  switch (reason) {
+    case "disable-cleanup-failure":
+      return "cleanup";
+    // Failed discovery also prevents Core from publishing the HUB removal.
+    case "disable-hub-discovery-failure":
+    case "disable-hub-publication-failure":
+      return "publication";
+    default:
+      return null;
+  }
+}
+
 function reasonCategory(reason: unknown) {
   switch (reason) {
     case "recovery-deadline":
@@ -227,18 +241,14 @@ function reasonCategory(reason: unknown) {
     case "window-cleanup-failure":
     case "window-cleanup-failure:cleanup-failure":
     case "postcommit-window-attach-failure:cleanup-failure":
-    case "disable-cleanup-failure":
     case "old-cleanup-failure":
     case "candidate-window-cleanup-failure":
     case "candidate-cleanup-failure":
     case "post-commit-hub-publication-cleanup-failure":
       return "cleanup";
-    // Failed discovery also prevents Core from publishing the HUB removal.
     case "app-menu-render-failure":
     case "app-menu adapter readiness timed out":
     case "post-terminal-failure":
-    case "disable-hub-discovery-failure":
-    case "disable-hub-publication-failure":
     case "post-commit-hub-publication-failure":
     case "publication-retry-interrupted":
       return "publication";
@@ -247,7 +257,7 @@ function reasonCategory(reason: unknown) {
     case "finalization_storage_failure":
       return "storage";
     default:
-      return null;
+      return disableCategory(reason);
   }
 }
 
@@ -421,7 +431,7 @@ function diagnostic(id: string, entry: Entry) {
         ...entry.disableFailure,
         reason: entry.unconfirmed
           ? entry.unconfirmed + "_unconfirmed"
-          : "disable_unconfirmed",
+          : entry.disableFailure?.reason ?? "disable_unconfirmed",
       };
     }
     return { ...row, reason: null };
@@ -793,9 +803,16 @@ export const featureRecovery = Object.freeze({
       }
       quarantined = !result || phase === "failed_quarantined";
       if (phase === "storage_failed" || phase === "failed_quarantined") {
-        // Retain only the observed failure and allowlisted version. The host
-        // may still have the previous success on disk or no readable journal.
+        // A failed terminal write can leave PREPARED on disk. Preserve only
+        // a fixed disable cause, independently of the receipt and version.
         entry.disableFailure = { phase, version: null };
+        try {
+          entry.disableFailure.reason = disableCategory(
+            host.recoveryQuarantineReason,
+          );
+        } catch {
+          // An unavailable cause cannot prevent shutdown.
+        }
         entry.disableFailure.version = reportVersion(
           id,
           result?.selectedVersion,
@@ -817,6 +834,8 @@ export const featureRecovery = Object.freeze({
         report && !quarantined && host.recoveryStatus !== "quarantined" &&
         !report.timedOut && !report.errors.length
       ) entry.status = "stopped";
+    } catch {
+      // Keep the quarantine and return only the Core failure below.
     } finally {
       finishShutdown?.();
     }

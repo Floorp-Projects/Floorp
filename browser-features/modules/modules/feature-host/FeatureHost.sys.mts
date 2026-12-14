@@ -5278,6 +5278,9 @@ export class M0FeatureHost {
     this.#admissionsOpen = false;
     this.#publishedToken = null;
     this.#volatileBlocked = true;
+    // These fixed Core reasons also describe an unconfirmed quarantine.
+    // Keep the cause available while its journal write is pending or fails.
+    this.#activeQuarantineReason = reason;
     this.#windows.clear();
     this.#markers.clear();
     this.#restorePinnedMenu();
@@ -5296,6 +5299,7 @@ export class M0FeatureHost {
       });
     } catch (error) {
       if (isRecoveryDeadline(error)) throw error;
+      if (error instanceof StorageFailure) this.#storageQuarantine = true;
       return { ...entry, status: "storage_failed" };
     }
   }

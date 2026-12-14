@@ -3925,6 +3925,66 @@ export async function testRecoveryPreflightBudget(): Promise<void> {
   }
 }
 
+async function testDisableQuarantineDiagnostics(
+  fault: "before_replace" | "after_replace" | null,
+): Promise<void> {
+  const session = await createM0FeatureHostForTests(true);
+  try {
+    const { host } = session;
+    await host.install("stop-install", 0, "v1");
+    await host.enable("stop-enable", host.diagnostics.stateRevision);
+    const [id] = host.windowIdsForTests;
+    assert(id, "a normal window is attached");
+    const secret = "https://example.invalid/?form=private";
+    let releases = 0;
+    session.registerWindowCleanupForTests(id, () => {
+      releases++;
+      throw new Error(secret);
+    });
+    const revision = host.diagnostics.stateRevision;
+    // Let PREPARED succeed and fail only the quarantine write.
+    if (fault) session.failNextWriteForTests(fault, 1);
+    const result = await host.disable("stop-request", revision);
+    assertEquals(releases, 1, "one cleanup attempt");
+    assertEquals(
+      result.status,
+      fault ? "storage_failed" : "failed_quarantined",
+      "no durable receipt is inferred from cleanup",
+    );
+    assertEquals(host.recoveryStatus, "quarantined", "no live owner");
+    assertEquals(host.runningLifecycleForTests, null, "runtime retired");
+    const disk = await IOUtils.readJSON(
+      PathUtils.join(session.root, "state.json"),
+    ) as JsonRecord;
+    const replaced = fault !== "before_replace";
+    assertEquals(
+      disk.stateRevision,
+      revision + (replaced ? 2 : 1),
+      "no diagnostic write or retry",
+    );
+    const reason = "disable-cleanup-failure";
+    assertEquals(
+      disk.blockedReason,
+      replaced ? reason : null,
+      "disk reflects the actual replacement",
+    );
+    assert(!JSON.stringify(disk).includes(secret), "no exception in journal");
+    assertEquals(
+      host.diagnostics.blockedReason,
+      fault ? null : reason,
+      "unconfirmed writes do not alter the in-memory journal",
+    );
+    assertEquals(
+      host.recoveryQuarantineReason,
+      reason,
+      "Core retains the exact cleanup category even without a durable receipt",
+    );
+    assertEquals(host.recoveryStorageFailure, !!fault, "separate storage flag");
+  } finally {
+    await session.cleanup();
+  }
+}
+
 async function testWriteFailureBoundaries(): Promise<void> {
   let session: M0TestHostHandle | null = null;
   try {
@@ -5313,6 +5373,10 @@ export async function runAllTests(): Promise<void> {
         "disable preserves a known pre-replace owner and retires an uncertain one",
       fn: testWriteFailureBoundaries,
     },
+    ...([null, "before_replace", "after_replace"] as const).map((fault) => ({
+      name: "disable cleanup diagnosis with " + (fault ?? "confirmed write"),
+      fn: () => testDisableQuarantineDiagnostics(fault),
+    })),
     {
       name: "native 50-update lifecycle remains bounded",
       fn: testNativeFiftyUpdatesStayBounded,
