@@ -25,6 +25,9 @@ const { FINDBAR_PLACEMENT_DEFINITION, observeFindbarPlacement } = ChromeUtils
   .importESModule(
     "resource://noraneko/modules/feature-host/FindbarPlacement.sys.mjs",
   ) as typeof import("../FindbarPlacement.sys.mts");
+const { getFeatureWindowIdentity } = ChromeUtils.importESModule(
+  "resource://noraneko/modules/feature-host/WindowIdentity.sys.mjs",
+) as typeof import("../WindowIdentity.sys.mts");
 const { setTimeout } = ChromeUtils.importESModule(
   "resource://gre/modules/Timer.sys.mjs",
 );
@@ -52,6 +55,8 @@ export async function testSignedSchema(
     | "unreadable"
     | "ready"
     | "committed"
+    | "close-ready"
+    | "close-committed"
     | "install"
     | "update"
     | "rollback",
@@ -81,6 +86,7 @@ export async function testSignedSchema(
   let data: Uint8Array | null = null;
   let reads = 0;
   let stall = false;
+  let duringRead: (() => Promise<void>) | undefined;
   let onWrite: Hooks["afterDurableWriteForTests"];
   const hooks: Hooks = {
     isolatedWindowPolicyForTests: true,
@@ -90,6 +96,12 @@ export async function testSignedSchema(
     readFindbarDataForTests: () => {
       reads++;
       if (stall) return new Promise<never>(() => {});
+      if (duringRead) {
+        const snapshot = data?.slice() ?? null;
+        const close = duringRead;
+        duringRead = undefined;
+        return close().then(() => snapshot);
+      }
       return Promise.resolve(data);
     },
   };
@@ -242,10 +254,15 @@ export async function testSignedSchema(
     await waitForChildren(0);
   };
   let win: Window | undefined;
+  let peer: Window | undefined;
   let stop: (() => void) | undefined;
   try {
     win = await openTestWindow(false);
     await win.delayedStartupPromise;
+    if (lateEdit === "close-ready" || lateEdit === "close-committed") {
+      peer = await openTestWindow(false);
+      await peer.delayedStartupPromise;
+    }
     const browser = win.gBrowser;
     const original = browser.selectedTab;
     stop = observeFindbarPlacement(win, (value) => values.push(value));
@@ -302,18 +319,21 @@ export async function testSignedSchema(
     const before = count();
     const beforeRead = reads;
     if (lateEdit) {
-      // Preflight sees schema 1. Swap only the synthetic bytes at the
-      // requested durable boundary, never during a read.
+      // Preflight sees schema 1. A close can finish after the reader
+      // captures that revision but before it returns the captured bytes.
       await waitForChildren(1);
       const oldChild = children()[0]!.childID;
       const edited = setting(2, "top");
       const marker = values.length;
       let readsAtEdit = -1;
-      const afterEvaluation = lateEdit === "ready" || lateEdit === "committed";
+      const ready = lateEdit === "ready" || lateEdit === "close-ready";
+      const committed = lateEdit === "committed" ||
+        lateEdit === "close-committed";
+      const afterEvaluation = ready || committed;
       onWrite = (snapshot) => {
         if (readsAtEdit !== -1) return;
         const pending = snapshot.pending as Record<string, unknown> | null;
-        if (lateEdit === "committed") {
+        if (committed) {
           const outcome = snapshot.lastOutcome as
             | Record<string, unknown>
             | null;
@@ -323,9 +343,7 @@ export async function testSignedSchema(
           ) return;
           assertEquals(snapshot.selectedDigest, first, "v1 already committed");
         } else {
-          const phase = lateEdit === "ready"
-            ? "CANDIDATE_READY"
-            : "OLD_STOPPED";
+          const phase = ready ? "CANDIDATE_READY" : "OLD_STOPPED";
           if (pending?.txId !== "late-edit" || pending.phase !== phase) return;
           assertEquals(pending.op, "rollback", "rollback in progress");
           assertEquals(pending.targetDigest, first, "v1 is the candidate");
@@ -344,6 +362,28 @@ export async function testSignedSchema(
           assertEquals(count(), before, "no early candidate evaluation");
         }
         assertEquals(values.at(-1), null, "v2 placement released");
+        const closing = peer;
+        if (closing) {
+          const peerId = getFeatureWindowIdentity(closing);
+          assert(host.windowIdsForTests().includes(peerId), "peer attached");
+          duringRead = async () => {
+            closing.close();
+            data = edited.slice();
+            readsAtEdit = reads;
+            const deadline = Date.now() + 1400;
+            for (;;) {
+              const { evidence } = host.cleanupDiagnosticsForTests();
+              if (
+                closing.closed && !host.windowIdsForTests().includes(peerId) &&
+                !evidence.includes("window-detach-pending") &&
+                !evidence.includes("signed-window-cleanup-pending")
+              ) break;
+              if (Date.now() >= deadline) throw new Error("peer still owned");
+              await new Promise<void>((resolve) => setTimeout(resolve, 10));
+            }
+          };
+          return;
+        }
         readsAtEdit = reads;
         data = edited.slice();
         stall = lateEdit === "unreadable";
@@ -380,7 +420,7 @@ export async function testSignedSchema(
       }
       const outcome = await host.rollback("late-edit", revision());
       assert(readsAtEdit > beforeRead, "schema 1 checked before the edit");
-      if (lateEdit === "committed") {
+      if (committed) {
         assertEquals(
           outcome.status,
           "failed_quarantined",
@@ -423,7 +463,7 @@ export async function testSignedSchema(
       );
       assert(reads > readsAtEdit, "data checked again after the edit");
       assertEquals(outcome.selectedVersion, second, "exact v2 restored");
-      if (lateEdit === "ready") {
+      if (ready) {
         assertEquals(count(), before + 2, "one staged v1 and one restored v2");
       } else {
         assertEquals(count(), before + 1, "only the restored v2 evaluated");
@@ -651,6 +691,7 @@ export async function testSignedSchema(
       await host.close();
       await removeTestRoots(id);
     } finally {
+      if (peer && !peer.closed) peer.close();
       win?.close();
     }
   }
@@ -678,6 +719,14 @@ export async function runAllTests(): Promise<void> {
     {
       name: "UV-12/22 withhold v1 after a schema edit before publication",
       fn: () => testSignedSchema("committed"),
+    },
+    {
+      name: "UV-06/12/22 recheck after a peer closes during precommit read",
+      fn: () => testSignedSchema("close-ready"),
+    },
+    {
+      name: "UV-06/12/22 recheck after a peer closes during prepublish read",
+      fn: () => testSignedSchema("close-committed"),
     },
     ...(["install", "update", "rollback"] as const).map((op) => ({
       name: `UV-12/13/22 inactive ${op} checks schema edits at PREPARED`,

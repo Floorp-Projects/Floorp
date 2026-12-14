@@ -4684,10 +4684,16 @@ export class M0FeatureHost {
         continue;
       }
       if (!recheckData || this.#windowCleanupFailures.get(token)?.length) break;
+      // Initial attachment is complete and later admissions are still
+      // closed. The attached set can only shrink during this read.
+      const attached = this.#windows.size;
       await recheckData();
-      // A window can close during the read. Drain that cleanup and validate
-      // its result before relying on another snapshot of the data.
-      if (!this.#windowDetachments.get(token)?.size) break;
+      // Even a detach that finished and left the pending set before the
+      // reader returned can invalidate its snapshot.
+      if (
+        this.#windows.size === attached &&
+        !this.#windowDetachments.get(token)?.size
+      ) break;
     }
     if (this.#windowCleanupFailures.get(token)?.length) {
       this.#markCleanupUnproven("window-cleanup-failed");
