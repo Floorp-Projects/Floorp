@@ -18,8 +18,12 @@ const scenarios = [
   "open-redirect",
   "select-member",
 ] as const;
+const restoreScenarios = ["open-restore", "select-restore"] as const;
 
-async function exercise(managed: boolean, scenario: typeof scenarios[number]) {
+async function exercise(
+  managed: boolean,
+  scenario: typeof scenarios[number] | typeof restoreScenarios[number],
+) {
   const prefs = Services.prefs;
   const had = prefs.prefHasUserValue(trial);
   const previous = prefs.getBoolPref(trial, false);
@@ -48,11 +52,20 @@ async function exercise(managed: boolean, scenario: typeof scenarios[number]) {
       const created: XULElement[] = [];
       let notices = 0;
       let interrupted = false;
+      const restore = () => {
+        win.dispatchEvent(new Event("SSWindowStateBusy"));
+        interrupted = true;
+        win.dispatchEvent(new Event("SSWindowStateReady"));
+      };
       win.addEventListener("floorp-workspace-container-ready", () => notices++);
       const onOpen = (event: Event) => {
         const tab = event.target as XULElement;
         created.push(tab);
-        if (scenario === "open-owner") {
+        if (scenario === "open-restore") {
+          restore();
+        } else if (scenario === "select-restore") {
+          tab.addEventListener("TabSelect", restore, { once: true });
+        } else if (scenario === "open-owner") {
           gb.hideTab(tab, owner);
           interrupted = tab.hidden &&
             globalThis.SessionStore.getCustomTabValue(tab, "hiddenBy") ===
@@ -95,7 +108,8 @@ async function exercise(managed: boolean, scenario: typeof scenarios[number]) {
           normal ? c : scenario.endsWith("-member") ? b : a,
           scenario + " preserves the current association",
         );
-        const selected = normal || scenario === "select-member"
+        const selected = normal || scenario === "select-member" ||
+            scenario === "select-restore"
           ? added
           : scenario === "open-redirect"
           ? alternate
@@ -123,7 +137,7 @@ export async function runAllTests() {
   await runTests(
     "workspaceEmptySwitch.test.ts",
     [true, false].flatMap((managed) =>
-      scenarios.map((scenario) => ({
+      [...scenarios, ...(managed ? restoreScenarios : [])].map((scenario) => ({
         name: (managed ? "managed" : "legacy") + " " + scenario,
         fn: () => exercise(managed, scenario),
       }))

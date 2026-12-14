@@ -977,6 +977,7 @@ export class WorkspacesTabManager {
   }
 
   private selectNewWorkspaceTab(workspaceId: TWorkspaceID): boolean {
+    const epoch = this.session?.restoreEpoch;
     const browser = globalThis.gBrowser;
     const opener = browser.selectedTab;
     const from = this.dataManagerCtx.getSelectedWorkspaceID();
@@ -991,20 +992,76 @@ export class WorkspacesTabManager {
     const inherited = tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)
       ? from
       : null;
-    const current = (selected: XULElement) =>
-      this.resolveSwitchTab(tab, inherited) === tab &&
-      this.ownsTabVisibility(tab) && !tab.hidden &&
-      this.dataManagerCtx.getSelectedWorkspaceID() === from &&
-      !!this.dataManagerCtx.getRawWorkspace(workspaceId) &&
-      browser.selectedTab === selected && browser.tabs.includes(tab);
-    if (!current(opener)) return false;
-    browser.selectedTab = tab;
-    if (!current(tab)) return false;
-    this.setWorkspaceIdToAttribute(tab, workspaceId);
+    if (
+      !this.selectForEmptyWorkspace(
+        tab,
+        opener,
+        from,
+        workspaceId,
+        inherited,
+        epoch,
+      )
+    ) return false;
     if (userContextId > 0) {
       tab.setAttribute("usercontextid", String(userContextId));
     }
     return true;
+  }
+
+  // Native selection may synchronously restore a different record under the
+  // same tab. Bind the original admission and compare again after TabSelect.
+  private selectForEmptyWorkspace(
+    tab: XULElement,
+    opener: XULElement,
+    from: TWorkspaceID,
+    to: TWorkspaceID,
+    inherited: TWorkspaceID | null,
+    epoch: number | undefined,
+  ): boolean {
+    const browser = globalThis.gBrowser;
+    const current = (selected: XULElement) =>
+      this.dataManagerCtx.getSelectedWorkspaceID() === from &&
+      !!this.dataManagerCtx.getRawWorkspace(to) && this.canRefresh(epoch) &&
+      browser.selectedTab === selected && browser.tabs.includes(tab) &&
+      !tab.hidden;
+    if (!current(opener)) return false;
+    const session = this.session;
+    try {
+      const capture = session?.captureMove();
+      if (this.resolveSwitchTab(tab, inherited) !== tab || !current(opener)) {
+        return false;
+      }
+      browser.selectedTab = tab;
+      if (!current(tab)) return false;
+      if (!session) {
+        if (this.resolveSwitchTab(tab, inherited) !== tab || !current(tab)) {
+          return false;
+        }
+        this.setWorkspaceIdToAttribute(tab, to);
+        return true;
+      }
+      if (!capture) return false;
+      const view = capture();
+      const index = browser.tabs.indexOf(tab);
+      const row = view.tabs[index];
+      if (
+        !row?.mutable ||
+        (row.membership?.replace(/[{}]/g, "") ?? null) !== inherited ||
+        !current(tab) || browser.tabs[index] !== tab
+      ) return false;
+      if (inherited === to) {
+        return session.canMoveMember(view.cursor, index, row.ref);
+      }
+      return !!(inherited === null
+        ? session.assignMissingMember(view.cursor, index, row.ref, to)
+        : session.moveMember(view.cursor, index, row.ref, to));
+    } catch (error) {
+      if (!session) throw error;
+      // A changed observation is not a reason to create a second tab,
+      // retry an uncertain write, or revoke the entire window's session.
+      logWorkspace("error", "[Workspaces] Could not assign the selected tab");
+      return false;
+    }
   }
 
   // Selecting a tab can itself show it, clear hiddenBy, and expose a split
@@ -1220,23 +1277,25 @@ export class WorkspacesTabManager {
           ) return;
         } else {
           // Priority 4: Claim an unattributed tab or create a new one.
+          const epoch = this.session?.restoreEpoch;
           const nonWorkspaceTab = this.isThereNoWorkspaceTabs();
           if (nonWorkspaceTab !== true) {
             const tab = nonWorkspaceTab as XULElement;
+            const from = this.dataManagerCtx.getSelectedWorkspaceID();
             if (
-              this.resolveSwitchTab(tab, null) !== tab ||
+              !currentTab || this.resolveSwitchTab(tab, null) !== tab ||
               !this.revealBeforeSelection(tab, null) || !current()
             ) return;
-            globalThis.gBrowser.selectedTab = tab;
-            // Native selection dispatches synchronous listeners. The tab
-            // may now be assigned, protected or no longer the user's choice.
             if (
-              this.resolveSwitchTab(tab, null) !== tab || !current() ||
-              globalThis.gBrowser.selectedTab !== tab ||
-              !globalThis.gBrowser.tabs.includes(tab) ||
-              tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)
+              !this.selectForEmptyWorkspace(
+                tab,
+                currentTab,
+                from,
+                workspaceId,
+                null,
+                epoch,
+              )
             ) return;
-            this.setWorkspaceIdToAttribute(tab, workspaceId);
           } else if (!this.selectNewWorkspaceTab(workspaceId)) return;
         }
       }

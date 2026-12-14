@@ -36,6 +36,7 @@ async function exercise(
     | "claim-member"
     | "claim-redirect"
     | "claim-owner"
+    | "claim-restore"
     | "show-owner"
     | "show-unassigned"
     | "redirect-member"
@@ -251,6 +252,10 @@ async function exercise(
           if (scenario === "claim-redirect") gb.selectedTab = fallback;
           if (scenario === "claim-owner") {
             ss.setCustomTabValue(destination, "hiddenBy", otherOwner);
+          }
+          if (scenario === "claim-restore") {
+            win.dispatchEvent(new Event("SSWindowStateBusy"));
+            win.dispatchEvent(new Event("SSWindowStateReady"));
           }
         }, { once: true });
         api.changeWorkspace(b);
@@ -689,6 +694,11 @@ async function exercise(
 
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceManagedMove.test.ts", [
+    {
+      name:
+        "managed empty workspace cannot claim an existing tab across restore",
+      fn: () => exercise("claim-restore"),
+    },
     {
       name: "only Core can fill an ordinary tab with no existing annotation",
       fn: () => exercise("fill"),

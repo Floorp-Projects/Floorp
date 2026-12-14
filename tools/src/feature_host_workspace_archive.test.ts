@@ -1230,6 +1230,94 @@ function moveFixture() {
   return { ...f, fixed };
 }
 
+for (const inherited of [true, false]) {
+  for (
+    const outcome of [
+      "pass",
+      "denied",
+      "retired",
+      "restored",
+      "identity",
+      "changed",
+    ]
+  ) {
+    Deno.test(
+      "empty workspace goes through Core: inherited=" + inherited + ", " +
+        outcome,
+      () => {
+        const { tabManager, tabs, browser, api } = moveFixture();
+        const [original, added] = tabs;
+        if (!inherited) added.removeAttribute(membership);
+        let direct = 0, captured = 0, writes = 0;
+        const s = tabManager.session;
+        s.restoreEpoch = 0;
+        tabManager.openWorkspaceTab = () => ({ tab: added, userContextId: 0 });
+        tabManager.setWorkspaceIdToAttribute = () => {
+          direct++;
+        };
+        const snapshot = s.observe;
+        s.observe = () => ({
+          cursor: "view",
+          tabs: snapshot().tabs.map((row: object, index: number) => ({
+            ...row,
+            ref: "tab-" + index,
+          })),
+        });
+        s.captureMove = () => {
+          captured++;
+          assert(browser.selectedTab === original);
+          return () => {
+            assert(browser.selectedTab === added);
+            if (outcome === "identity") throw new Error("STALE");
+            if (outcome === "changed") {
+              added.setAttribute(membership, "intervening");
+            }
+            if (outcome === "restored") {
+              s.restoreEpoch++;
+            }
+            if (outcome === "retired") api.active = false;
+            return s.observe();
+          };
+        };
+        const write =
+          (move: boolean) =>
+          (cursor: string, index: number, ref: string, destination: string) => {
+            writes++;
+            assertEquals([move, cursor, index, ref, destination], [
+              inherited,
+              "view",
+              1,
+              "tab-1",
+              other,
+            ]);
+            if (outcome === "denied") return false;
+            added.setAttribute(membership, destination);
+            return { revision: 1, durability: "memory" };
+          };
+        s.moveMember = write(true);
+        s.assignMissingMember = write(false);
+        const result = tabManager.selectNewWorkspaceTab(other);
+        assertEquals(direct, 0);
+        assertEquals(captured, 1);
+        assertEquals(writes, ["pass", "denied"].includes(outcome) ? 1 : 0);
+        assertEquals(result, outcome === "pass");
+        assertEquals(
+          added.getAttribute(membership),
+          outcome === "pass"
+            ? other
+            : outcome === "changed"
+            ? "intervening"
+            : inherited
+            ? id
+            : null,
+        );
+        assertEquals(original.getAttribute(membership), id);
+        assertEquals(tabs, [original, added]);
+      },
+    );
+  }
+}
+
 Deno.test("managed moves cannot fall back to a direct attribute write on Core refusal", () => {
   for (const fault of ["deny", "retire", "control"]) {
     const { tabs, tabManager, events, browser } = moveFixture();
