@@ -1160,6 +1160,66 @@ const until = async (predicate, label) => {
   const stable = JSON.stringify(snapshot());
   reconcile([...normal].reverse());
   check(JSON.stringify(snapshot()) === stable, "later window enumeration does not reshuffle IDs");
+  if (boot === "conflicts") {
+    // UV-16. Two Core adapters can initially each see only their own
+    // declaration. Neither partial plan is a user choice. Reverse their
+    // admission order in the other restored document.
+    const {admitWorkspaceTabs}=ChromeUtils.importESModule(base+"feature-host/WorkspaceTabSession.sys.mjs");
+    const {configureTabVisibilityForTests:configure}=ChromeUtils.importESModule(base+"feature-host/TabSession.sys.mjs");
+    const prefs=Services.prefs;
+    const saved=["nora.dev.workspace_tab_session","floorp.workspaces.enabled"]
+      .map(k=>[k,prefs.prefHasUserValue(k)?prefs.getBoolPref(k):null]);
+    const controls=normal.map(w=>new w.AbortController());
+    const targets=normal.map(w=>tabs(w).find(t=>!t.selected&&!t.hidden&&!t.pinned));
+    const uuid=()=>Services.uuid.generateUUID().toString();
+    const ids=["workspaces","qa-visibility-b"];
+    const admission=(w,i,id)=>id==="workspaces"?admitWorkspaceTabs(w,controls[i].signal):openTabSession(w,
+      {featureId:id,epoch:uuid(),generation:1},{
+        eligible:()=>!PrivateBrowsingUtils.isWindowPrivate(w),uuid,signal:controls[i].signal,
+        now:()=>w.performance.now(),lookup,initialVisibilityCandidates:[id],
+      });
+    const conflict=w=>{
+      const popup=w.document.getElementById("floorp-feature-recovery").querySelector("menupopup");
+      popup.dispatchEvent(new w.Event("popupshowing",{bubbles:true}));
+      return w.document.getElementById("floorp-feature-recovery-visibility-conflict");
+    };
+    check(targets.every(t=>t && !t.hasAttribute("floorpWorkspaceId")),"restored ordinary targets before independent declarations");
+    try{
+      for(const [k] of saved)prefs.setBoolPref(k,true);
+      for(const t of targets)t.setAttribute("floorpWorkspaceId",nonce);
+      const both=await Promise.all(normal.map((w,i)=>Promise.allSettled(
+        (i?[...ids].reverse():ids).map(id=>admission(w,i,id)))));
+      const results=both.flat().map(row=>row.status==="fulfilled"?"admitted":row.reason.message);
+      check(results.length===4 && results.every(x=>x==="RESOURCE_CONFLICT"),
+        "independent declarations in both orders have no implicit winner: "+results.join());
+      const warnings=normal.map(conflict);
+      check(warnings.every(row=>row?.disabled && row.getAttribute("label") &&
+        row.getAttribute("label")===warnings[0].getAttribute("label") &&
+        !row.getAttribute("label").includes(ids[1])) && targets.every(t=>!t.hidden),
+        "each restored window identifies the unassigned resource before any change");
+      for(const [i,w] of normal.entries()){
+        const chosen=ids[i], denied=ids[1-i];
+        check(configure(w,ids,chosen,2)===3 && !conflict(w),
+          chosen+" explicit assignment supersedes only the automatic conflict");
+        const session=await admission(w,i,chosen);
+        const v=session.observe(), row=v.tabs.find(r=>r.membership===nonce);
+        check(session.current && row?.mutable,chosen+" has a single verified target");
+        session.apply(v.cursor,[row.ref]);
+        const no=await admission(w,i,denied).then(()=>null,e=>e.message);
+        check(no==="RESOURCE_CONFLICT" && session.current && targets[i].hidden &&
+          !targets[1-i].hidden && !conflict(w) && (i || conflict(normal[1])),
+          chosen+" later partial declaration cannot overrule the explicit choice or change another window");
+        session.close();
+        check(!targets[i].hidden && !session.current && JSON.stringify(snapshot())===stable &&
+          all().every(t=>recorded(t)===samePage) && targets.every(t=>t.getAttribute("floorpWorkspaceId")===nonce),
+          chosen+" cleanup restores reachability and preserves both sessions");
+      }
+    }finally{
+      for(const c of controls)c.abort();
+      for(const t of targets)t.removeAttribute("floorpWorkspaceId");
+      for(const [k,v] of saved)if(v===null)prefs.clearUserPref(k);else prefs.setBoolPref(k,v);
+    }
+  }
   if (boot === "roundtrip") {
     // UV-03/04/05. Two restored windows, the same workspace and matching
     // generation numbers. Retire one synchronously inside the other's

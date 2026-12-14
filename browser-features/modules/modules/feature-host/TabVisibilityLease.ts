@@ -81,6 +81,7 @@ export class TabVisibilityLease {
   #revoking = false;
   #revision = 0;
   #assigned: string | null = null;
+  #automatic = false;
 
   get revision() {
     return this.#revision;
@@ -93,6 +94,23 @@ export class TabVisibilityLease {
     candidates: readonly string[],
     preferred: string | null,
     expectedRevision: number,
+  ) {
+    return this.#assign(candidates, preferred, expectedRevision);
+  }
+
+  // Core startup declarations are provisional. Two independent plans
+  // must agree on the sole eligible owner or leave the resource unused.
+  // Only an explicit configuration can subsequently resolve a conflict.
+  initialize(candidates: readonly string[], validate: () => void) {
+    if (this.#revision && (!this.#automatic || this.#assigned === null)) return;
+    this.#assign(candidates, null, this.#revision, validate);
+  }
+
+  #assign(
+    candidates: readonly string[],
+    preferred: string | null,
+    expectedRevision: number,
+    validateInitial?: () => void,
   ) {
     if (this.#closed || this.#revoking) {
       throw new Error("visibility unavailable");
@@ -117,12 +135,23 @@ export class TabVisibilityLease {
     if (preferred !== null && !declared.has(preferred)) {
       throw new Error("invalid visibility assignment");
     }
+    validateInitial?.();
     // Read the bounded declaration only once. Resolving it can synchronously
     // close this document or commit a different assignment.
     if (this.#closed || this.#revoking) {
       throw new Error("visibility unavailable");
     }
     if (expectedRevision !== this.#revision) throw new Error("STALE");
+    const automatic = validateInitial !== undefined;
+    if (automatic && this.#assigned !== null) {
+      if (declared.size === 1 && declared.has(this.#assigned)) {
+        return this.#revision;
+      }
+      // An inconsistent startup list cannot displace the previous sole
+      // candidate with another one, in either request order.
+      if (declared.size === 1) declared.add(this.#assigned);
+    }
+    this.#automatic = automatic;
     // Detach all old handles before entering any synchronous cleanup. A
     // failed cleanup closes this document's registry instead of handing off.
     this.#conflict = preferred === null && declared.size > 1
@@ -152,7 +181,15 @@ export class TabVisibilityLease {
       !Number.isSafeInteger(generation) || generation < 1 ||
       typeof onRevoke !== "function"
     ) throw new Error("invalid visibility owner");
-    if (expectedRevision !== this.#revision) throw new Error("STALE");
+    if (expectedRevision !== this.#revision) {
+      if (
+        this.#automatic && this.#conflict === "unassigned" &&
+        expectedRevision > 0
+      ) {
+        throw new Error("RESOURCE_CONFLICT");
+      }
+      throw new Error("STALE");
+    }
     if (this.#revision && this.#assigned !== featureId) {
       if (this.#assigned !== null) this.#denied = true;
       throw new Error("RESOURCE_CONFLICT");

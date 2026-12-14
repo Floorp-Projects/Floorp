@@ -579,3 +579,90 @@ Deno.test("only current tab overrides block recovery in this document, including
   claim.release();
   assert(!blocked(tab));
 });
+
+Deno.test("a nested explicit choice supersedes the complete automatic declaration", () => {
+  const doc = {};
+  const registry = TabVisibilityLease.forDocument(doc);
+  const both = ["workspaces", "other"];
+  let released = 0;
+  registry.initialize(["workspaces"], () => {});
+  const first = registry.claim(workspace, () => released++);
+  assert(first.acquire());
+  registry.initialize(["workspaces"], () => {});
+  assertEquals(registry.revision, 1);
+  assertThrows(
+    () =>
+      registry.initialize(["other"], () => {
+        registry.configure(both, "other", 1);
+      }),
+    Error,
+    "STALE",
+  );
+  assertEquals(registry.revision, 2);
+  assert(!first.current && released === 1);
+  const next = registry.claim(other, () => released++);
+  assert(next.acquire());
+  const unexpected = () => {
+    throw new Error("read a speculative declaration");
+  };
+  const ids = ["workspaces"];
+  Object.defineProperty(ids, 0, { get: unexpected });
+  registry.initialize(ids, unexpected);
+  first.release();
+  assert(next.current && !TabVisibilityLease.conflicted(doc));
+  assertEquals(registry.revision, 2);
+  assertEquals(released, 1);
+  next.release();
+  assertEquals(released, 2);
+});
+
+Deno.test("initial plan disagreement with failed cleanup closes the document to both policies", () => {
+  const doc = {};
+  const registry = TabVisibilityLease.forDocument(doc);
+  registry.initialize(["other"], () => {});
+  const owner = registry.claim(other, () => {
+    throw new Error("injected cleanup");
+  });
+  assert(owner.acquire());
+  assertThrows(
+    () => registry.initialize(["workspaces"], () => {}),
+    Error,
+    "injected cleanup",
+  );
+  assert(!owner.current && TabVisibilityLease.cleanupFailed(doc));
+  assert(!TabVisibilityLease.conflicted(doc));
+  for (const id of [workspace, other]) {
+    assertThrows(
+      () => registry.claim(id, () => {}),
+      Error,
+      "visibility unavailable",
+    );
+  }
+  assertThrows(
+    () => registry.configure(["other"], null, registry.revision),
+    Error,
+    "visibility unavailable",
+  );
+});
+
+Deno.test("a paused document never grants a fresh automatic plan after explicit suspension", () => {
+  const doc = {}, tab = {};
+  const registry = TabVisibilityLease.forDocument(doc);
+  registry.initialize(["workspaces"], () => {});
+  const hidden = new Set([tab]);
+  const owner = registry.claim(workspace, () => hidden.clear(), 1, hidden);
+  assert(owner.acquire());
+  const stop = TabVisibilityLease.suspendAction(doc)!;
+  stop();
+  assert(!owner.current && !hidden.size);
+  for (const id of [other, workspace]) {
+    registry.initialize([id.featureId], () => {});
+    assertThrows(
+      () => registry.claim(id, () => {}),
+      Error,
+      "RESOURCE_CONFLICT",
+    );
+  }
+  assertEquals(registry.revision, 2);
+  assert(!TabVisibilityLease.conflicted(doc));
+});

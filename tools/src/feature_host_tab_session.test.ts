@@ -2127,6 +2127,151 @@ Deno.test("one detached Workspaces listener cannot interrupt remaining cleanup",
   }
 });
 
+function requestPolicy(
+  t: ReturnType<typeof fixture>,
+  id: string,
+  declarations: readonly string[],
+  signal = t.controller.signal,
+  now = () => 0,
+) {
+  return openTabSession(t.win, {
+    featureId: id,
+    generation: 1,
+    epoch: crypto.randomUUID(),
+  }, {
+    eligible: () => true,
+    uuid: () => crypto.randomUUID(),
+    now,
+    signal,
+    initialVisibilityCandidates: declarations,
+  });
+}
+
+for (const order of [["workspaces", "other"], ["other", "workspaces"]]) {
+  Deno.test(
+    "independent initial declarations have no implicit winner: " +
+      order.join(" then "),
+    async () => {
+      const t = fixture();
+      const both = order.map((id) => requestPolicy(t, id, [id]));
+      t.complete();
+      try {
+        const results = await Promise.allSettled(both);
+        assertEquals(
+          results.map((r) =>
+            r.status === "rejected" ? r.reason.message : "admitted"
+          ),
+          ["RESOURCE_CONFLICT", "RESOURCE_CONFLICT"],
+        );
+        for (const id of order) {
+          await assertRejects(
+            () => requestPolicy(t, id, [id]),
+            Error,
+            "RESOURCE_CONFLICT",
+          );
+        }
+        assert(t.tabs.every((tab) => !tab.hidden));
+      } finally {
+        t.controller.abort();
+      }
+    },
+  );
+
+  Deno.test(
+    "a late independent declaration withdraws the automatic hide: " +
+      order.join(" then "),
+    async () => {
+      const t = fixture();
+      t.complete();
+      const first = await requestPolicy(t, order[0], [order[0]]);
+      try {
+        const v = first.observe(), row = v.tabs[1];
+        first.apply(v.cursor, [row.ref]);
+        assert(t.tabs[1].hidden && first.current);
+        await assertRejects(
+          () => requestPolicy(t, order[1], [order[1]]),
+          Error,
+          "RESOURCE_CONFLICT",
+        );
+        assert(!first.current && !t.tabs[1].hidden);
+        assertThrows(() => first.apply(v.cursor, [row.ref]), Error, "RETIRED");
+        await assertRejects(
+          () => requestPolicy(t, order[0], [order[0]]),
+          Error,
+          "RESOURCE_CONFLICT",
+        );
+      } finally {
+        t.controller.abort();
+      }
+    },
+  );
+}
+
+Deno.test("a later full declaration cannot be ignored by a single automatic owner", async () => {
+  const t = fixture();
+  t.complete();
+  const first = await requestPolicy(t, "workspaces", ["workspaces"]);
+  try {
+    await assertRejects(
+      () => requestPolicy(t, "other", ["workspaces", "other"]),
+      Error,
+      "RESOURCE_CONFLICT",
+    );
+    assert(!first.current);
+  } finally {
+    t.controller.abort();
+  }
+});
+
+for (const change of ["stop", "expire", "replace", "busy", "invalid"]) {
+  Deno.test(
+    "an invalid automatic declaration cannot withdraw a current owner on " +
+      change,
+    async () => {
+      const t = fixture();
+      t.complete();
+      const current = await requestPolicy(t, "workspaces", ["workspaces"]);
+      const control = new AbortController();
+      let now = 0;
+      const original = t.win.document;
+      try {
+        const view = current.observe();
+        const hidden = t.tabs[1];
+        current.apply(view.cursor, [view.tabs[1].ref]);
+        const other = ["other"];
+        Object.defineProperty(other, 0, {
+          get() {
+            if (change === "stop") control.abort();
+            if (change === "expire") now = 10001;
+            if (change === "replace") t.win.document = {};
+            if (change === "busy") {
+              t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+            }
+            return change === "invalid" ? "" : "other";
+          },
+        });
+        await assertRejects(() =>
+          requestPolicy(t, "other", other, control.signal, () => now)
+        );
+        t.win.document = original;
+        if (change === "busy") {
+          t.win.dispatchEvent(new Event("SSWindowStateReady"));
+        }
+        assert(current.current);
+        if (change !== "busy") assert(hidden.hidden);
+        current.close();
+        assert(!hidden.hidden);
+        const next = await requestPolicy(t, "workspaces", ["workspaces"]);
+        assert(next.current);
+        next.close();
+      } finally {
+        control.abort();
+        t.controller.abort();
+      }
+    },
+  );
+}
+
 Deno.test("a change in the Core visibility assignment fences admissions awaiting a window", async () => {
   const t = fixture();
   const delayed = t.open(1);

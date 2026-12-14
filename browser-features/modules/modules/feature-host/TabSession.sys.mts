@@ -227,8 +227,19 @@ export async function openTabSession(
     id !== null || !identified.has(tab) || !admission.lookup ||
     admission.lookup.active?.() === false;
   const registry = TabVisibilityLease.forDocument(doc);
-  if (!registry.revision && admission.initialVisibilityCandidates) {
-    registry.configure(admission.initialVisibilityCandidates, null, 0);
+  const initialEpoch = restoreEpoch();
+  const initial = admission.initialVisibilityCandidates;
+  if (initial) {
+    registry.initialize(initial, () => {
+      // Reading Core's plan may synchronously invalidate this admission.
+      // Check it before withdrawing any other session's visibility.
+      if (!eligible()) throw new Error("RETIRED");
+      remaining();
+      if (
+        !restore.registered || restoreEpoch() !== initialEpoch ||
+        (!restoreReady() && !admission.waitForRestore)
+      ) throw new Error("NOT_READY");
+    });
   }
   const assignment = registry.revision;
 
