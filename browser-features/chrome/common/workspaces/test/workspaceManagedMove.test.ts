@@ -7,6 +7,7 @@ import {
   runTests,
 } from "../../../test/utils/test_harness.ts";
 import {
+  WORKSPACE_LAST_SHOW_ID as lastShow,
   WORKSPACE_TAB_ATTRIBUTION_ID as membership,
   WORKSPACE_TAB_MOVED_EVENT,
 } from "../utils/workspaces-static-names.ts";
@@ -28,6 +29,8 @@ async function exercise(
     | "retargeted"
     | "refresh"
     | "alternate"
+    | "braced"
+    | "stale-last-show"
     | "delete-alternate"
     | "switch"
     | "split",
@@ -76,6 +79,74 @@ async function exercise(
         "the selection has exactly one possible fallback in A",
       );
       const ss = globalThis.SessionStore;
+      if (scenario === "braced" || scenario === "stale-last-show") {
+        api.changeWorkspace(b);
+        assert(
+          gb.selectedTab === destination && moving.hidden && fallback.hidden &&
+            moving.getAttribute(lastShow) === a,
+          "A has two hidden members and remembers the second",
+        );
+        if (scenario === "braced") {
+          for (const tab of [moving, fallback]) {
+            tab.setAttribute(membership, "{" + a + "}");
+            tab.removeAttribute(lastShow);
+          }
+        } else {
+          // Restored last-show metadata can outlive a membership change.
+          moving.setAttribute(membership, b);
+        }
+        const safe = scenario === "braced" ? moving : fallback;
+        const protectedTab = safe === moving ? fallback : moving;
+        const history = (tab: XULElement) => {
+          const { entries, index } = JSON.parse(ss.getTabState(tab)) as {
+            entries: { url: string }[];
+            index?: number;
+          };
+          return JSON.stringify([index, entries.map((entry) => entry.url)]);
+        };
+        const saved = tabs.map(history);
+        const ids = tabs.map((tab) => tab.getAttribute(membership));
+        const shows: Event[] = [];
+        for (const tab of [moving, fallback]) {
+          ss.setCustomTabValue(tab, "hiddenBy", otherOwner);
+          tab.addEventListener("TabShow", (event) => shows.push(event));
+        }
+        api.changeWorkspace(a);
+        assert(
+          gb.selectedTab === destination &&
+            api.getSelectedWorkspaceID() === b &&
+            gb.tabs.length === tabs.length && moving.hidden &&
+            fallback.hidden &&
+            [moving, fallback].every((tab) =>
+              ss.getCustomTabValue(tab, "hiddenBy") === otherOwner
+            ),
+          "a populated but fully claimed workspace is not empty",
+        );
+        assertEquals(shows.length, 0, "no protected member was revealed");
+        assert(
+          "deleteCustomTabValue" in ss &&
+            typeof ss.deleteCustomTabValue === "function",
+          "native SessionStore can release one claim",
+        );
+        ss.deleteCustomTabValue(safe, "hiddenBy");
+        api.changeWorkspace(a);
+        assert(
+          gb.selectedTab === safe && api.getSelectedWorkspaceID() === a &&
+            !safe.hidden && destination.hidden && protectedTab.hidden &&
+            ss.getCustomTabValue(protectedTab, "hiddenBy") === otherOwner &&
+            shows.length === 1 && shows[0].target === safe,
+          "switch reaches only the available member of A",
+        );
+        assert(
+          gb.tabs.length === tabs.length &&
+            tabs.every((tab, i) =>
+              gb.tabs[i] === tab && tab.getAttribute(membership) === ids[i] &&
+              history(tab) === saved[i]
+            ),
+          "switch preserves exact tab order, raw memberships and histories",
+        );
+        return;
+      }
       if (scenario === "delete-alternate") {
         api.changeWorkspace(b);
         assert(
@@ -371,6 +442,18 @@ export async function runAllTests(): Promise<void> {
     {
       name: "managed switch can still reach an unclaimed member",
       fn: () => exercise("alternate"),
+    },
+    {
+      name: "managed switch finds brace-wrapped restored memberships",
+      fn: () => exercise("braced"),
+    },
+    {
+      name: "managed switch ignores a last-show marker on a nonmember",
+      fn: () => exercise("stale-last-show"),
+    },
+    {
+      name: "legacy switch finds brace-wrapped restored memberships",
+      fn: () => exercise("braced", false),
     },
     {
       name: "managed deletion skips a protected first destination member",

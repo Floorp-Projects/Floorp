@@ -959,18 +959,15 @@ export class WorkspacesTabManager {
         // first (which made the selection history-dependent — Floorp issue
         // #2616). Note: DOM order reflects tab position, not write order;
         // it is only a deterministic fallback for legacy duplicates.
-        const willChangeWorkspaceLastShowTabs = document?.querySelectorAll(
-          `[${WORKSPACE_LAST_SHOW_ID}="${workspaceId}"]`,
+        // A restored marker may belong to a tab that has since moved.
+        // Resolve only among current members, including brace-wrapped IDs
+        // from older sessions. A protected member still counts as present.
+        const members = workspaceTabs(workspaceId);
+        const remembered = members.findLast((tab) =>
+          tab.getAttribute(WORKSPACE_LAST_SHOW_ID) === workspaceId
         );
-        const willChangeWorkspaceLastShowTab = willChangeWorkspaceLastShowTabs
-          ? (willChangeWorkspaceLastShowTabs[
-            willChangeWorkspaceLastShowTabs.length - 1
-          ] as XULElement | undefined)
-          : undefined;
-
         // Priority 3: Fall back to the first tab in this workspace.
-        const candidate = willChangeWorkspaceLastShowTab ??
-          this.workspaceHasTabs(workspaceId);
+        const candidate = remembered ?? members[0];
         if (candidate) {
           const next = this.resolveSwitchTab(candidate, workspaceId, "switch");
           if (!next) return;
@@ -1040,20 +1037,6 @@ export class WorkspacesTabManager {
         }
       }
     }
-  }
-
-  /**
-   * Check if workspace has tabs.
-   * @param workspaceId The workspace id.
-   * @returns true if workspace has tabs.
-   */
-  public workspaceHasTabs(workspaceId: string) {
-    const workspaceTabs = Array.from(
-      document?.querySelectorAll(
-        `[${WORKSPACE_TAB_ATTRIBUTION_ID}="${workspaceId}"]`,
-      ) ?? [],
-    ) as unknown as XULElement[];
-    return workspaceTabs?.length > 0 ? workspaceTabs[0] : false;
   }
 
   /**
