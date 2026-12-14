@@ -27,6 +27,10 @@ async function fixture(
   const watchers = new Map<string, () => void>();
   let onStart: (() => void) | undefined;
   let onAttach: (() => Promise<boolean>) | undefined;
+  let onHealth: (() => Promise<string>) | undefined;
+  let now = 0;
+  let heartbeat: (() => Promise<void>) | undefined;
+  let monitoring = false, denyTimer = false, armed = false;
   const actor = {
     sendQuery(op: string) {
       events.push(op);
@@ -42,7 +46,7 @@ async function fixture(
             : '{"type":"findbar-placement.register","placement":"top"}',
         });
       }
-      if (op === "Health") return Promise.resolve(version);
+      if (op === "Health") return onHealth?.() ?? Promise.resolve(version);
       if (op === "Attach" && onAttach) return onAttach();
       if (op === "Stop" && stopFails) {
         return Promise.reject(new Error("unavailable"));
@@ -93,9 +97,25 @@ async function fixture(
     interfaces: {},
   });
   mock("ChromeUtils", {
+    now: () => now,
     importESModule: () => ({
-      setTimeout,
+      setTimeout(run: () => Promise<void>, ms: number) {
+        if (monitoring && ms === 1000) {
+          heartbeat = run;
+          return -1;
+        }
+        if (monitoring && ms === 1500) {
+          if (denyTimer) throw new Error("no timer");
+          armed = true;
+        }
+        return setTimeout(run, ms);
+      },
       clearTimeout(id: number) {
+        if (id === -1) {
+          heartbeat = undefined;
+          return;
+        }
+        armed = false;
         clearTimeout(id);
         const phase = events.at(-1) === "Stop" ? "Stop" : "heartbeat";
         if (failCancellation === phase) {
@@ -166,6 +186,22 @@ async function fixture(
     },
     onAttach(callback: () => Promise<boolean>) {
       onAttach = callback;
+    },
+    monitor(callback: () => Promise<string>, deny = false) {
+      monitoring = true;
+      denyTimer = deny;
+      onHealth = callback;
+    },
+    timerArmed: () => armed,
+    scheduled: () => !!heartbeat,
+    elapse(value: number) {
+      now += value;
+    },
+    pulse() {
+      if (!heartbeat) throw new Error("heartbeat not scheduled");
+      const run = heartbeat;
+      heartbeat = undefined;
+      return run();
     },
     nextProcess() {
       exposed = false;
@@ -929,6 +965,61 @@ Deno.test("pending Gecko allocations count across policies until late keep-alive
     t.close();
   }
 });
+
+for (
+  const [scenario, dispatch, delivery] of [
+    ["before", 0, 1499],
+    ["at deadline", 0, 1500],
+    ["after deadline", 0, 1501],
+    ["dispatch", 1500, 0],
+    ["no timer", 0, 0],
+  ] as const
+) {
+  Deno.test(`isolated policy heartbeat enforces its response budget before timer delivery: ${scenario}`, async () => {
+    const t = await fixture();
+    let protectedSend = false;
+    try {
+      t.monitor(() => {
+        protectedSend = t.timerArmed();
+        t.elapse(dispatch);
+        return Promise.resolve().then(() => {
+          t.elapse(delivery);
+          return "v1";
+        });
+      }, scenario === "no timer");
+      await t.activate();
+      await t.pulse();
+      const valid = scenario === "before";
+      assertEquals(
+        t.events.filter((e) => e === "unavailable").length,
+        valid ? 0 : 1,
+      );
+      assertEquals(
+        t.events.filter((e) => e === "Health").length,
+        scenario === "no timer" ? 0 : 1,
+      );
+      assertEquals(protectedSend, scenario !== "no timer");
+      assertEquals(t.timerArmed(), false);
+      assertEquals(t.scheduled(), valid);
+      if (valid) assertEquals(t.lifecycle.health(), "v1");
+      else {
+        assertThrows(() => t.lifecycle.health(), Error, "unavailable");
+        await assertRejects(
+          () => t.lifecycle.attachWindow(windowContext(1)),
+          Error,
+          "rejected",
+        );
+        assertEquals(t.events.includes("Attach"), false);
+      }
+    } finally {
+      await t.lifecycle.deactivate();
+      t.close();
+    }
+    assertEquals(t.events.slice(-2), ["Stop", "release"]);
+    assertEquals(t.observers.size, 0);
+    assertEquals(t.watchers.size, 0);
+  });
+}
 
 Deno.test("heartbeat cancellation failure still stops the actor and releases its owners once", async () => {
   const t = await fixture();

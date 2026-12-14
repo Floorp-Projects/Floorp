@@ -11,6 +11,7 @@ const RUNTIME = "nora.startup.mode";
 const MENU_OPT_IN = "nora.dev.hub_panel_menu_process";
 const HEARTBEAT_MS = 1000;
 const RESPONSE_MS = 1500;
+const coreClock = ChromeUtils as typeof ChromeUtils & { now(): number };
 let registered = false;
 
 function register() {
@@ -27,21 +28,25 @@ function register() {
 }
 
 async function within<T>(
-  operation: Promise<T>,
+  operation: Promise<T> | (() => Promise<T>),
   ms: number,
   cleanupErrors?: unknown[],
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([
-      operation,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error("Window policy process deadline")),
-          ms,
-        );
-      }),
-    ]);
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error("Window policy process deadline")),
+        ms,
+      );
+    });
+    // Arm the response deadline before submitting a new health query.
+    // Stop and exit operations already in flight must still be observed.
+    if (typeof operation === "function" && timer === undefined) {
+      return await timeout;
+    }
+    const work = typeof operation === "function" ? operation() : operation;
+    return await Promise.race([work, timeout]);
   } finally {
     if (timer !== undefined && cleanupErrors) {
       try {
@@ -214,10 +219,14 @@ export class WindowPolicyProcess implements M0Lifecycle {
       this.#timer = undefined;
       try {
         const actor = this.#readyActor();
+        // An IPC reply can run before an overdue timer. Account for the
+        // synchronous send as well as time awaiting the child's response.
+        const end = coreClock.now() + RESPONSE_MS;
         if (
           !actor ||
-          await within(actor.sendQuery("Health"), RESPONSE_MS) !==
+          await within(() => actor.sendQuery("Health"), RESPONSE_MS) !==
             this.version ||
+          !(coreClock.now() < end) ||
           this.#readyActor() !== actor
         ) {
           this.#fail();
