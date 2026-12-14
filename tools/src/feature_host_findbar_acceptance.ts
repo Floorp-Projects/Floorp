@@ -277,12 +277,18 @@ async function rejected(operation) {
   await store.promiseAllWindowsRestored;
   function resources(label, expected) {
     const {resources,childScopes,pendingTasks,taskFailures} = host.runningScopeDiagnosticsForTests;
-    const {admissionTasks,pendingDetaches,cleanupFailures} = host.windowLifecycleDiagnosticsForTests;
+    const {observers,tracked,pendingStartup,readyWaiters,admissionTasks,pendingDetaches,cleanupFailures} =
+      host.windowLifecycleDiagnosticsForTests;
     const windows = host.windowIdsForTests.length;
-    counts.push({label,windows,resources,childScopes,pendingTasks,admissionTasks,pendingDetaches});
+    counts.push({label,windows,resources,childScopes,pendingTasks,admissionTasks,pendingDetaches,
+      observers,tracked,pendingStartup,readyWaiters,cleanupFailures});
     check(resources===expected && windows===expected && childScopes===expected &&
       !pendingTasks && !taskFailures && !pendingDetaches && !admissionTasks && !cleanupFailures,
       label+" one scope and registration per attached window, no outstanding work");
+    if (expected===0) {
+      check(!observers && tracked===0 && pendingStartup===0 && readyWaiters===0 &&
+        !host.windowIdForTests(win),label+" no retained window, watcher or startup wait");
+    }
   }
   if (restarted) {
     try {
@@ -777,6 +783,7 @@ async function rejected(operation) {
         JSON.stringify(history())===JSON.stringify(prior),"quarantine pending without changing confirmed history");
       check(status(find)==="quarantined" && placement===null && status(back)==="active" &&
         visibility==="user-setting","live quarantine restores Back before persistence");
+      resources("pending quarantine",0);
       // Use the already rendered command. Reopening the popup here would
       // independently retire the comparison control tested below.
       win.document.getElementById("floorp-feature-recovery-diagnostics").doCommand();

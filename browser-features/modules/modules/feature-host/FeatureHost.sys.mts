@@ -1868,9 +1868,7 @@ export class M0FeatureHost {
           throw new Error("signed journal is missing");
         }
         await host.#recover();
-        if (host.recoveryStatus === "disabled") {
-          host.#releaseIdlePolicyWindows();
-        }
+        host.#releaseIdlePolicyWindows();
         if (host.recoveryStatus === "quarantined") {
           host.#restorePinnedMenu();
         }
@@ -3228,6 +3226,10 @@ export class M0FeatureHost {
           status: "storage_failed",
           selectedVersion: this.#record.selectedVersion,
         };
+      } finally {
+        // Keep window identities through any permitted fallback, but never
+        // beyond the command if the policy has no generation left.
+        this.#releaseIdlePolicyWindows();
       }
     });
   }
@@ -3404,23 +3406,16 @@ export class M0FeatureHost {
     this.#assertOperationCurrent(operationEpoch);
     this.#requireSelectionPermission();
     if (request.op === "enable" || before.desiredEnabled) {
-      try {
-        if (request.op === "enable") this.#installWindowObservers();
-        return await this.#activate(
-          txId,
-          request,
-          before,
-          fixture,
-          "succeeded",
-          undefined,
-          operationEpoch,
-        );
-      } finally {
-        // A failed enable can leave the durable selection disabled.
-        if (request.op === "enable" && !this.#running) {
-          this.#releaseIdlePolicyWindows();
-        }
-      }
+      if (request.op === "enable") this.#installWindowObservers();
+      return await this.#activate(
+        txId,
+        request,
+        before,
+        fixture,
+        "succeeded",
+        undefined,
+        operationEpoch,
+      );
     }
     if (request.op === "update" || request.op === "rollback") {
       const rollbackTarget = this.#healthyRollbackTarget(
@@ -4335,6 +4330,7 @@ export class M0FeatureHost {
       this.#running = null;
       this.#windows.clear();
       this.#markers.clear();
+      this.#releaseIdlePolicyWindows();
     }
   }
 
@@ -4381,7 +4377,7 @@ export class M0FeatureHost {
       this.#testWritesEnabled ||
       this.#isolatedPolicy === HUB_PANEL_MENU_FEATURE_ID
     ) return true;
-    this.#removeWindowObservers();
+    if (this.#windowObserverInstalled) this.#removeWindowObservers();
     if (this.#cleanupUnproven) this.#volatileBlocked = true;
     return !this.#cleanupUnproven;
   }
@@ -5051,8 +5047,10 @@ export class M0FeatureHost {
     this.#running = null;
     this.#windows.clear();
     this.#markers.clear();
+    // The journal write can stall. Do not retain windows on its behalf.
+    const released = this.#releaseIdlePolicyWindows();
     const durableReason = stopped.errors.length || stopped.timedOut ||
-        menuCleanupFailed
+        menuCleanupFailed || !released
       ? `${reason}:cleanup-failure`
       : reason;
     this.#activeQuarantineReason = durableReason;
@@ -5283,6 +5281,7 @@ export class M0FeatureHost {
     this.#windows.clear();
     this.#markers.clear();
     this.#restorePinnedMenu();
+    this.#releaseIdlePolicyWindows();
     const entry: Outcome = {
       txId,
       request,
