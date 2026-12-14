@@ -4,6 +4,8 @@
 // Require automatic Core startup in an owned browser without Vite
 // or the colocated suites. The stalled child is an external Deno fixture.
 // --unavailable-policy adds Forward and fails just its comparison query.
+// --missing-host requires a separate unpacked test build with just the
+// FeatureHost.sys.mjs entry point absent. Never modify the installation here.
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { join } from "@std/path";
 import { settleWithin } from "./async_utils.ts";
@@ -23,7 +25,7 @@ import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 // Use synthetic SessionStore annotations to distinguish tabs even when
 // two windows contain the same URLs. Never report browsing data in the trace.
 const observe = `
-const { boot, nonce, pid, profile, buildID2, probeRuntime, probeFixture, failPolicy } = arguments[0];
+const { boot, nonce, pid, profile, buildID2, probeRuntime, probeFixture, failPolicy, missingHost } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 const runtimeReentry = [];
@@ -52,10 +54,25 @@ async function until(predicate, label) {
   const preloaded = Components.utils.isESModuleLoaded(glue);
   check(preloaded, "Core loaded before the unavailable HTTP feature loader");
   const { featureRecovery: recovery } = ChromeUtils.importESModule(glue);
-  const blocked = boot === "blocked";
-  const allFailed = boot === "all-failed";
+  const afterFailure = boot === "blocked-after-failure";
+  const blocked = boot === "blocked" || afterFailure;
+  const seedWithoutHost = boot === "seed-without-host";
+  const allFailed = boot === "all-failed" || seedWithoutHost;
   check(recovery.blocked === blocked && recovery.blockedOnStartup === blocked, "startup decision");
   const hostURI = base + "feature-host/FeatureHost.sys.mjs";
+  if (missingHost) {
+    const Ci = Components.interfaces;
+    const handler = Services.io.getProtocolHandler("resource").QueryInterface(Ci.nsIResProtocolHandler);
+    const resolved = Services.io.newURI(handler.resolveURI(Services.io.newURI(hostURI)));
+    check(resolved.schemeIs("file") && !await IOUtils.exists(resolved.QueryInterface(Ci.nsIFileURL).file.path),
+      "host entry point absent in the unpacked test build");
+  }
+  if (allFailed || afterFailure) {
+    check(["findbar_placement","back_button_visibility","hub_menu","multirow_newtab",
+      "forward_button_visibility","tab_strip_wheel_guard"].every(name =>
+        prefs.getBoolPref("nora.dev."+name+"_feature",false)) &&
+      !prefs.getBoolPref("nora.dev.hub_menu_manual_host",true), "all six automatic opt-ins retained");
+  }
   if (blocked) {
     const states = recovery.snapshot();
     check(states.length === 6 && states.every(item => item.status === "stopped"),
@@ -65,17 +82,21 @@ async function until(predicate, label) {
     let inspected = false;
     const connection = HubPageDiscoveryService.connectActor({}, { get isClosed() { inspected = true; return true; } }, "probe");
     check(!connection && !inspected, "blocked discovery rejects before examining a document");
-    const { M0FeatureHost } = ChromeUtils.importESModule(hostURI);
-    const opened = await M0FeatureHost.openFindbarPlacement().then(() => true, () => false);
-    check(!opened, "explicit Findbar reopen refused");
+    if (!afterFailure) {
+      const { M0FeatureHost } = ChromeUtils.importESModule(hostURI);
+      const opened = await M0FeatureHost.openFindbarPlacement().then(() => true, () => false);
+      check(!opened, "explicit Findbar reopen refused");
+    }
   }
   if (allFailed) {
     await until(() => recovery.snapshot().every(item => item.status !== "starting"), "all startup outcomes");
     const states = recovery.snapshot();
     check(states.length === 6 && states.every(item => item.status === "failed"),
       "six opted-in features fail independently");
-    const { m0PayloadEvaluationsForTests } = ChromeUtils.importESModule(hostURI);
-    check(m0PayloadEvaluationsForTests() === 0, "no evaluation from invalid journals");
+    if (!missingHost) {
+      const { m0PayloadEvaluationsForTests } = ChromeUtils.importESModule(hostURI);
+      check(m0PayloadEvaluationsForTests() === 0, "no evaluation from invalid journals");
+    }
   }
   const status = () => recovery.snapshot().find(item => item.id === "findbar-placement")?.status;
   await until(() => status() && status() !== "starting", "terminal Findbar status");
@@ -101,9 +122,9 @@ async function until(predicate, label) {
   const prepare = boot === "active";
   const menuId = "floorp-feature-recovery";
   const menu = win => win.document.getElementById(menuId);
-  if (prepare) {
+  if (prepare || seedWithoutHost) {
     const second = first.OpenBrowserWindow();
-    await until(() => ready(second) && placement(second) === "top", "second window admission");
+    await until(() => ready(second) && placement(second) === (prepare ? "top" : null), "second window admission");
     const pb = first.OpenBrowserWindow({private: true});
     await until(() => ready(pb), "private window");
     check(PrivateBrowsingUtils.isWindowPrivate(pb) && !menu(pb) && placement(pb) === null,
@@ -126,7 +147,7 @@ async function until(predicate, label) {
   for (const [i, win] of normal.entries()) {
     await until(() => ready(win) && menu(win), "Core recovery menu");
     const gb = win.gBrowser;
-    if (prepare) {
+    if (prepare || seedWithoutHost) {
       const principal = Services.scriptSecurityManager.getSystemPrincipal();
       const a = gb.selectedTab;
       a.linkedBrowser.loadURI(Services.io.newURI(uri(0)), {triggeringPrincipal:principal});
@@ -142,7 +163,7 @@ async function until(predicate, label) {
         await TabStateFlusher.flushWindow(win);
         return recordedURL(a) === uri(0) && recordedURL(b) === uri(1);
       }, "SessionStore observed both synthetic navigations");
-      await until(() => placement(win) === "top", "published Findbar");
+      if (prepare) await until(() => placement(win) === "top", "published Findbar");
     }
     check(placement(win) === (prepare ? "top" : null), "window " + i + " policy");
     const tabs = Array.from(gb.tabs);
@@ -370,13 +391,44 @@ async function until(predicate, label) {
         }
       }
     }
-    check(tabs.every((tab, index) => !tab.hidden && recordedURL(tab) === uri(index)),
+    const destination = uri("after-failure-" + key);
+    check(tabs.every((tab, index) => !tab.hidden &&
+      recordedURL(tab) === (afterFailure && index === 1 ? destination : uri(index))),
       "window " + i + " reachable session URLs");
-    const selected = boot === "corrupt" || allFailed ? 0 : 1;
+    const selected = boot === "corrupt" || boot === "all-failed" ? 0 : 1;
     check(gb.selectedTab === tabs[selected], "window " + i + " selection");
+    const loaded = url => gb.selectedTab === tabs[1] && !tabs[1].hasAttribute("pending") &&
+      !ss.isTabRestoring(tabs[1]) && tabs[1].linkedBrowser.currentURI.spec === url &&
+      !tabs[1].linkedBrowser.webProgress.isLoadingDocument;
+    if (afterFailure) {
+      const browser = tabs[1].linkedBrowser;
+      await until(() => loaded(destination) && browser.canGoBack, "restored history after six failures");
+      browser.goBack();
+      await until(() => loaded(uri(1)) && browser.canGoForward, "restored previous document");
+      browser.goForward();
+      await until(() => loaded(destination), "restored latest document");
+      check(gb.tabs.length === tabs.length && tabs.every((tab,j) => gb.tabs[j] === tab && !tab.hidden &&
+        ss.getCustomTabValue(tab,nonce) === ids[j]) && gb.selectedTab === tabs[1],
+        "window " + i + " Back and Forward preserve restored tabs and selection");
+    }
     if (!prepare) {
       gb.selectedTab = tabs[1-selected];
       check(gb.selectedTab === tabs[1-selected] && !gb.selectedTab.hidden, "window " + i + " switch");
+    }
+    if (boot === "all-failed") {
+      // Keep working despite startup failures. The following boot must
+      // recover this new entry and the page the user had already visited.
+      await until(() => loaded(uri(1)), "selected tab restored before navigation");
+      const browser = tabs[1].linkedBrowser;
+      browser.loadURI(Services.io.newURI(destination),
+        {triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});
+      await until(async () => {
+        if (!loaded(destination) || !browser.canGoBack) return false;
+        await TabStateFlusher.flushWindow(win);
+        const {entries,index = entries.length} = JSON.parse(ss.getTabState(tabs[1]));
+        return entries[index-2]?.url === uri(1) && entries[index-1]?.url === destination;
+      }, "SessionStore persisted work during failure");
+      check(gb.selectedTab === tabs[1], "window " + i + " work continued with all hosts unavailable");
     }
     if (boot === "corrupt") {
       tabs[0].setAttribute("floorpWorkspaceId", nonce);
@@ -524,7 +576,7 @@ async function until(predicate, label) {
     }
   }
   async function exerciseDiagnosticExport() {
-    // Compare healthy startup and the restart with six broken journals. The mock is
+    // Compare healthy startup and the restart with six failed hosts. The mock is
     // scoped to this owned headless process and never touches a real clipboard.
     const Ci = Components.interfaces;
     check(Components.classes["@mozilla.org/gfx/info;1"].getService(Ci.nsIGfxInfo).isHeadless,
@@ -592,7 +644,7 @@ async function until(predicate, label) {
     check(first.gBrowser.selectedTab === selected && first.gBrowser.tabs.length === 2,
       "diagnostic probe restored normal tab selection");
   }
-  if (prepare || allFailed) await exerciseDiagnosticExport();
+  if (prepare || boot === "all-failed") await exerciseDiagnosticExport();
   else await preview();
   function toggle() {
     const popup = menu(first).querySelector("menupopup");
@@ -758,7 +810,7 @@ async function until(predicate, label) {
   check(recovery.blockedOnStartup === blocked, "discarded menu cannot change startup intent");
   check(button && !button.disabled && (button.getAttribute("checked") === "true") === blocked,
     "recovery menu reflects saved state");
-  if (prepare || blocked || allFailed) {
+  if (prepare || blocked || boot === "all-failed") {
     const other = normal.find(w => w !== first);
     menu(other).querySelector("menupopup").dispatchEvent(new other.Event("popupshowing", {bubbles:true}));
     const concurrent = other.document.getElementById(menuId + "-startup");
@@ -773,14 +825,37 @@ async function until(predicate, label) {
       (concurrent.getAttribute("checked") === "true") === !blocked,
       "the matching action from a second window does not undo the first");
   }
+  if (allFailed || afterFailure) {
+    for (const win of normal) {
+      const control = menu(win);
+      control.querySelector("menupopup").dispatchEvent(new win.Event("popupshowing", {bubbles:true}));
+      const item = id => win.document.getElementById(menuId + "-" + id);
+      check(!control.hidden && ["startup","diagnostics"].every(id => item(id) && !item(id).disabled) &&
+        recovery.snapshot().every(({id,status}) => status === expected && item(id)?.disabled),
+        "Core menu retains recovery controls and no unavailable feature action");
+    }
+    check(!ChromeUtils.getAllDOMProcesses().some(p =>
+      p.remoteType?.startsWith("webIsolated=https://fh-") && p.remoteType.endsWith(".invalid")),
+      "no hosted child after session, menu and navigation checks");
+    if (afterFailure) {
+      check(!Components.utils.isESModuleLoaded(hostURI) && recovery.blocked && !recovery.blockedOnStartup,
+        "restoring the next startup choice does not import the host in this process");
+    } else if (!missingHost) {
+      check(ChromeUtils.importESModule(hostURI).m0PayloadEvaluationsForTests() === 0,
+        "recovery controls do not evaluate any failed payload");
+    }
+  }
   return {checks, runtimeReentry, preloaded, nativeProbe, status: status(), runtime: Services.appinfo.version};
 })().then(finish, error => finish({checks, runtimeReentry, error: String(error)}));
 `;
 
 async function run() {
   const failPolicy = Deno.args[0] === "--unavailable-policy";
-  if (Deno.args.length !== (failPolicy ? 1 : 0)) {
-    throw new Error("Expected no options or --unavailable-policy");
+  const missingHost = Deno.args[0] === "--missing-host";
+  if (Deno.args.length !== (failPolicy || missingHost ? 1 : 0)) {
+    throw new Error(
+      "Expected no options, --unavailable-policy or --missing-host",
+    );
   }
   assertProcessRecoveryPlatform(Deno.build.os);
   const nonce = crypto.randomUUID();
@@ -829,24 +904,24 @@ user_pref("browser.tabs.warnOnClose", false);
     "tab-strip-wheel-guard",
   ].map((id) => join(profile, "floorp-feature-" + id));
   let expectedJournal: Uint8Array;
+  const boots = missingHost
+    ? ["seed-without-host", "all-failed", "blocked-after-failure"]
+    : [
+      "active",
+      "blocked",
+      "corrupt",
+      "hidden",
+      "all-failed",
+      "blocked-after-failure",
+    ];
   try {
-    for (
-      const [index, boot] of [
-        "active",
-        "blocked",
-        "corrupt",
-        "hidden",
-        "all-failed",
-      ]
-        .entries()
-    ) {
+    for (const [index, boot] of boots.entries()) {
       if (boot === "corrupt") {
         expectedJournal = new TextEncoder().encode('{"schema":');
         assertEquals(await Deno.realPath(journal), journal);
         await Deno.writeFile(journal, expectedJournal, { create: false });
       }
-      if (boot === "all-failed") {
-        // Last boot only. All files belong to this run's synthetic profile.
+      if (boot === (missingHost ? "seed-without-host" : "all-failed")) {
         await Deno.writeTextFile(
           join(profile, "user.js"),
           `
@@ -858,6 +933,9 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
 `,
           { append: true },
         );
+      }
+      if (boot === "all-failed" && !missingHost) {
+        // The following blocked restart must leave these same files alone.
         for (const root of journals) {
           await Deno.mkdir(root, { recursive: true, mode: 0o700 });
           assertEquals(await Deno.realPath(root), root);
@@ -901,6 +979,7 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
               profile,
               buildID2,
               failPolicy,
+              missingHost,
               probeRuntime: Deno.execPath(),
               probeFixture:
                 new URL("./feature_host_process_fixture.ts", import.meta.url)
@@ -914,6 +993,7 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
           pid,
           buildID2,
           failPolicy,
+          missingHost,
           environment: Deno.build.target,
           mode: "test",
           externalProbePid: child?.pid,
@@ -970,7 +1050,19 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
         // and terminate only this synthetic browser if a check failed.
         await Promise.all([child?.stop(), killBrowser(launch)]);
       }
-      if (boot === "all-failed") {
+      if (missingHost) {
+        for (const root of journals) {
+          await assertRejects(() => Deno.lstat(root), Deno.errors.NotFound);
+        }
+        trace.assertions.push({
+          id: "no feature directories created without the host module",
+          detail: boot,
+          passed: true,
+        });
+        await recordTrace(path, trace);
+        continue;
+      }
+      if (boot === "all-failed" || boot === "blocked-after-failure") {
         for (const root of journals) {
           assertEquals(
             await Deno.readFile(join(root, "state.json")),
@@ -1013,14 +1105,17 @@ user_pref("nora.dev.tab_strip_wheel_guard_feature", true);
       });
       await recordTrace(path, trace);
     }
-    const trials = trace.assertions.filter((a) =>
-      a.id.startsWith("Tab visibility window ")
-    );
-    assertEquals(
-      new Set(trials.map((a) => a.id)).size,
-      20,
-      "all trials in both windows",
-    );
+    assertEquals(trace.scenarios.map((scenario) => scenario.boot), boots);
+    if (!missingHost) {
+      const trials = trace.assertions.filter((a) =>
+        a.id.startsWith("Tab visibility window ")
+      );
+      assertEquals(
+        new Set(trials.map((a) => a.id)).size,
+        20,
+        "all trials in both windows",
+      );
+    }
     assertEquals(
       trace.assertions.filter((a) => !a.passed).map((a) => a.id),
       [],
