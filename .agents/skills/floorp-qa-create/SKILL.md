@@ -37,6 +37,10 @@ contract only.
    `tools/agentic_qa/cases.py`. If they cannot express an effect, specify a
    manual case with concrete steps, a measurable criterion and required
    evidence. Keep exploratory ideas separate from required checks.
+6. For persistence changes, cover multiple tabs, a deliberately closed tab
+   and the selected page after a clean restart. Combine vertical tabs with
+   the Floorp panel sidebar where applicable. Keep the steps that exercise
+   the interaction in order when extending a case.
 
 Validate the matrix and retain the selection rationale. Submit the changed
 cases for a fresh audit. Never approve your own set.

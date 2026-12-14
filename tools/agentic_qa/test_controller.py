@@ -18,7 +18,7 @@ import controller as ci
 from contract import batch, binding, check_plan, digest, read_json, record
 from pr_build import ROOT
 from test_cases import COMMON, PATHS, TRACKED, sample
-from test_contract import HEAD, RUN, ATTEMPT, TARGET, screenshot, simulated_case
+from test_contract import HEAD, RUN, ATTEMPT, TARGET, screenshot, simulated_case, simulated_outage
 import test_pr_build
 from test_scope import PROSE
 import test_stable
@@ -131,6 +131,7 @@ class Controller(unittest.TestCase):
         ci.recheck(plan)
         for source, change in (
             (self.pr.pr["head"], {"sha": "d" * 40}), (self.pr.pr["base"], {"sha": "d" * 40}),
+            (self.pr.pr["user"], {"id": 999}),
             (self.status, {"id": 112}), (self.status, {"state": "pending"}),
             (self.pr.artifacts[0], {"digest": "sha256:" + "d" * 64}),
         ):
@@ -145,6 +146,16 @@ class Controller(unittest.TestCase):
             self.ask.return_value = "operator", dict(order=keys, explore=explore)
             with self.subTest(keys=keys, explore=explore), self.assertRaises(ValueError):
                 ci.instructions(deepcopy(data))
+
+    def test_exploration_cannot_target_an_unaffected_feature(self):
+        data = self.pr_input()
+        data["context"]["diff"][0]["path"] = "tools/agentic_qa/README.md"
+        order = [item["key"] for item in data["context"]["cases"]]
+        self.ask.return_value = "operator", dict(order=order, explore=["startup", "sidebar"])
+        with self.assertRaisesRegex(ValueError, "scope"):
+            ci.instructions(deepcopy(data))
+        self.ask.return_value = "operator", dict(order=order, explore=[])
+        self.assertNotIn("exploration", ci.instructions(data))
 
     def stable_input(self):
         # Link the two release manifests to the distinct products used in
@@ -211,10 +222,14 @@ class Controller(unittest.TestCase):
             root = self.work / target
             root.mkdir()
             automated = [item for item in batch(plan, target) if item["automation"] == "auto"]
-            rows = [simulated_case(root, item, build, i) for i, item in enumerate(automated)]
+            rows = [simulated_case(root, item, build, i, plan) for i, item in enumerate(automated)]
             if target == TARGET and status != "pass":
                 row = next(row for row in rows if row["key"] == key)
-                row.update(status=status, observed={}, evidence=[], reason="environment")
+                item = next(i for i in automated if i["key"] == key)
+                if status == "blocked":
+                    row.update(simulated_outage(root, item, plan, target, "outage.json"))
+                else:
+                    row.update(status=status, observed={}, evidence=[])
             record(plan, target, rows, root)
             archive = self.work / f"{target}.zip"
             with zipfile.ZipFile(archive, "w") as package:
@@ -229,6 +244,7 @@ class Controller(unittest.TestCase):
             artifacts=artifacts, total_count=len(artifacts))))
         self.enterContext(patch("transport.download", side_effect=lambda endpoint, path, *_:
                                 path.write_bytes(archives[endpoint])))
+        return artifacts
 
     def test_agent_cannot_pass_a_failed_browser_case(self):
         plan = self.pr_plan()
@@ -255,6 +271,23 @@ class Controller(unittest.TestCase):
         review = self.ask.call_args.args[1]
         self.assertNotIn(data["observed"], json.dumps(review))
         self.assertNotIn(data["screenshot"], json.dumps(review))
+        ci.recheck_evidence(plan, summary)
+        for changed in ([], [comment, comment], [dict(comment, id=556)], [dict(comment, updated_at="edited")]):
+            self.comments = changed
+            with self.assertRaises(ValueError):
+                ci.recheck_evidence(plan, summary)
+
+    def test_original_artifacts_must_exist_until_approval(self):
+        plan = self.pr_plan()
+        artifacts = self.evidence(plan)
+        summary = ci.check_results(plan)
+        ci.recheck_evidence(plan, summary)
+        for changed in ({"expired": True}, {"id": 900}, {"digest": "sha256:" + "7" * 64}):
+            with patch.dict(artifacts[0], changed), self.assertRaises(ValueError):
+                ci.recheck_evidence(plan, summary)
+        artifacts.pop()
+        with self.assertRaises(ValueError):
+            ci.recheck_evidence(plan, summary)
 
     def test_manual_without_confirmation_expires(self):
         plan = self.pr_plan()
@@ -312,14 +345,50 @@ class Controller(unittest.TestCase):
             ci.finalize(plan, summary, ci.observe(plan, summary))
         self.ask.return_value = "observer", {"findings": []}
         observation = ci.observe(plan, summary)
+        with self.assertRaisesRegex(ValueError, "Independent observer"):
+            ci.finalize(plan, summary, dict(observation, session=plan["executor"]))
         with patch.dict(self.status, id=222), self.assertRaises(ValueError):
             ci.finalize(plan, summary, observation)
         self.assertFalse((ci.ARTIFACT / "verdict.json").exists())
         ci.finalize(plan, summary, observation)
         result = read_json(ci.ARTIFACT / "verdict.json")
         self.assertEqual(result["verdict"], "pass")
+        self.assertIn("fingerprint=" + digest(result), (self.work / "outputs").read_text())
         self.assertEqual(result["plan"], digest(plan))
         self.assertEqual(set(result["receipts"]), set(plan["candidates"]))
         expected = [(target, item["key"]) for target in plan["candidates"]
                     for item in [*plan["cases"], plan["exploration"]] if target in item["targets"]]
         self.assertCountEqual([(row["target"], row["key"]) for row in result["results"]], expected)
+
+    def test_pr_commands_bind_the_review_to_the_uploaded_verdict(self):
+        def command(name):
+            with patch.object(ci.sys, "argv", ["controller.py", name]):
+                ci.main()
+
+        self.enterContext(patch.dict(os.environ, GITHUB_RUN_ID=str(RUN), GITHUB_RUN_ATTEMPT=str(ATTEMPT),
+                                     GITHUB_ACTOR_ID="11", SOURCE_RUN="42", BUNDLE="", GITHUB_SHA=MAIN,
+                                     GITHUB_STEP_SUMMARY=str(self.work / "summary.md")))
+        command("prepare")
+        cases = read_json(self.work / "input.json")["context"]["cases"]
+        self.ask.return_value = "operator", dict(order=[c["key"] for c in cases], explore=[])
+        command("plan")
+        plan = read_json(ci.ARTIFACT / "plan.json")
+        os.environ["QA_PLAN_SHA"] = digest(plan)
+        self.evidence(plan)
+        command("collect")
+        self.ask.return_value = "observer", {"findings": []}
+        command("observe")
+        command("final")
+        path = ci.ARTIFACT / "verdict.json"
+        fingerprint = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.assertIn(fingerprint, (self.work / "summary.md").read_text())
+        os.environ["QA_FINGERPRINT"] = fingerprint
+        approval = dict(state="approved", user=dict(id=42, type="User"), comment=fingerprint,
+                        environments=[dict(name="agentic-qa-pr-evidence")])
+        self.github.side_effect = lambda url: [approval] if url == f"actions/runs/{RUN}/approvals" else self.get(url)
+        command("confirm")
+        with patch.dict(self.status, id=222), self.assertRaises(ValueError):
+            command("confirm")
+        path.write_text(json.dumps(dict(read_json(path), observer="unrelated")))
+        with self.assertRaisesRegex(ValueError, "Invalid PR proof"):
+            command("confirm")

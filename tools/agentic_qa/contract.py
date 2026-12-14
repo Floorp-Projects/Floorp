@@ -27,11 +27,12 @@ def digest(value):
     return hashlib.sha256(canonical(value)).hexdigest()
 
 
-def read_json(path: Path, limit=1024 * 1024):
-    def unique(pairs):
-        require(len(dict(pairs)) == len(pairs), "Repeated JSON field")
-        return dict(pairs)
+def unique(pairs):
+    require(len(dict(pairs)) == len(pairs), "Repeated JSON field")
+    return dict(pairs)
 
+
+def read_json(path: Path, limit=1024 * 1024):
     require(path.is_file() and not path.is_symlink() and 0 < path.stat().st_size <= limit,
             "Missing or oversized JSON file")
     return json.loads(path.read_bytes(), object_pairs_hook=unique)
@@ -65,11 +66,26 @@ def check_plan(plan, expected, run, attempt):
     require(len(keys) == len(items) <= 48 and all(
         key in keys for key, (modes, _) in COMMON.items() if mode in modes
     ), "Missing or duplicate cases")
+    order = plan.get("order")
+    require(isinstance(order, list) and len(order) == len(keys) and set(order) == keys,
+            "Execution order must cover every audited case exactly once")
+    for item in items:
+        require(mode in item["modes"] and targets.intersection(item["targets"]),
+                "Case does not apply to this plan")
+        if item["key"] in COMMON:
+            require(item["required"] is True and item["automation"] == "auto"
+                    and set(item["targets"]) >= targets and item["steps"] == COMMON[item["key"]][1],
+                    "Weakened common case")
     require(audit["head"] == plan["head"] and audit["approved"] is True
             and audit["findings"] == [] and audit["digest"] == digest(items)
             and audit["candidates"] == digest(plan["candidates"]), "Audit does not cover plan")
     if mode == "pr":
-        require(positive(audit["review_id"]) and positive(plan["pr"]), "Missing dedicated review")
+        require(positive(audit["review_id"]) and audit["review_id"] == plan["review_id"]
+                and positive(plan["pr"]) and positive(plan.get("pr_author")), "Missing PR identity or dedicated review")
+        require(positive(plan["source_run"]) and {c["run"] for c in plan["candidates"].values()} ==
+                {plan["source_run"]} and len({c["attempt"] for c in plan["candidates"].values()}) == 1
+                and len({c["artifact"] for c in plan["candidates"].values()}) == len(PR),
+                "Mixed or duplicate PR candidates")
     else:
         sessions = [audit["author"], audit["reviewer"], plan["executor"]]
         require(all(sessions) and len(set(sessions)) == len(sessions), "Independent sessions required")
@@ -84,21 +100,37 @@ def binding(plan, target, item):
 
 
 def png(data):
-    """Validate bounded PNG framing and checksums without rendering product data."""
+    """Check the 8-bit, non-interlaced PNG scanlines produced by the adapters."""
     require(data[:8] == b"\x89PNG\r\n\x1a\n", "Expected a screenshot")
-    pos, pixels = 8, False
+    pos, pixels = 8, bytearray()
     while pos + 12 <= len(data):
         size, kind = struct.unpack(">I4s", data[pos:pos + 8])
         end = pos + size + 12
         require(end <= len(data) and zlib.crc32(data[pos + 4:end - 4]) ==
                 int.from_bytes(data[end - 4:end], "big"), "Invalid screenshot chunk")
         if pos == 8:
-            require(kind == b"IHDR" and size == 13 and all(
-                64 <= n <= 8192 for n in struct.unpack(">II", data[16:24])
-            ), "Invalid screenshot dimensions")
-        pixels |= kind == b"IDAT" and size > 0
+            require(kind == b"IHDR" and size == 13, "Missing screenshot header")
+            width, height, depth, color, method, filtering, interlace = struct.unpack(">2I5B", data[16:29])
+            channels = {0: 1, 2: 3, 4: 2, 6: 4}
+            require(depth == 8 and color in channels and method == filtering == interlace == 0,
+                    "Unsupported screenshot format")
+            stride = 1 + width * channels[color]
+            expected = stride * height
+            require(64 <= width <= 8192 and 64 <= height <= 8192 and expected <= 64 * 1024**2,
+                    "Invalid screenshot dimensions")
+        elif kind == b"IDAT":
+            pixels.extend(data[pos + 8:end - 4])
+        elif kind == b"IHDR":
+            raise ValueError("Repeated screenshot header")
         if kind == b"IEND":
             require(end == len(data) and size == 0 and pixels, "Incomplete screenshot")
+            decoder = zlib.decompressobj()
+            try:
+                scanlines = decoder.decompress(pixels, expected + 1)
+            except zlib.error as exc:
+                raise ValueError("Invalid screenshot data") from exc
+            require(decoder.eof and not decoder.unused_data and len(scanlines) == expected
+                    and all(value <= 4 for value in scanlines[::stride]), "Invalid screenshot scanlines")
             return
         pos = end
     raise ValueError("Truncated screenshot")
@@ -134,25 +166,33 @@ def record(plan, target, rows, root):
     (root / "results.json").write_bytes(canonical(rows))
 
 
-def check_proof(row, item, root, used, builds):
+def check_log(row, item, root, used, identity):
     require(isinstance(row["evidence"], dict), "Invalid evidence list")
     logs = []
-    pictures = 0
+    pictures = {}
     for name, sha in row["evidence"].items():
         require(name not in used and proof_file(root, name) == sha, "Reused or altered evidence")
         used.add(name)
         if name.endswith(".png"):
             png((root / name).read_bytes())
-            pictures += 1
+            pictures[name] = sha
         else:
             logs.append(read_json(root / name))
-    require(pictures and len(logs) == 1, "Expected screenshots and one action log")
+    require(len(logs) == 1, "Expected one action log")
     log = logs[0]
+    require(log.get("binding") == digest(identity) and log.get("screens") == pictures,
+            "Action log does not cover this execution and its screenshots")
     require(log["steps"] == item["steps"] and all(
         canonical(log[k]) == canonical(row[k])
         for k in ("key", "observed", "version", "build_id", "status", "duration_ms")
     ), "Action log is inconsistent")
-    require(set(log["evidence"]) == set(row["evidence"]), "Incorrect evidence index")
+    require(len(log["evidence"]) == len(row["evidence"]) and
+            set(log["evidence"]) == set(row["evidence"]), "Incorrect evidence index")
+    return log, pictures
+
+
+def check_proof(row, item, root, used, builds, identity):
+    log, pictures = check_log(row, item, root, used, identity)
     events = iter(log["events"])
     build = row["candidate"]
     abi = "aarch64" if row["target"].endswith("arm64") else "x86_64"
@@ -171,38 +211,66 @@ def check_proof(row, item, root, used, builds):
         return actual["build_id2"]
 
     first = boot(build["previous"] if "update" in item["steps"] else build)
-    boots = 1
+    boots, saved = 1, None
     for step in item["steps"]:
         if step in ("restart", "update"):
             require(canonical(next(events, None)) == b'{"exit":0}', "Missing clean shutdown")
             if "prefs" in item["steps"][:item["steps"].index(step)]:
-                require(re.fullmatch("[0-9a-f]{64}", next(events, {}).get("session_sha256", "")),
-                        "Missing persisted session")
+                saved = next(events, {}).get("session_sha256", "")
+                require(re.fullmatch("[0-9a-f]{64}", saved), "Missing persisted session")
             require((boot(build) != first) == (step == "update"), "Unexpected build transition")
             boots += 1
         expected = {"step": step, "observed": dict.fromkeys(OPERATIONS[step], True)}
         require(canonical(next(events, None)) == canonical(expected), "Missing or failed operation")
-    require(pictures == boots and canonical(list(events)) == b'[{"exit":0}]', "Incomplete shutdown evidence")
+    tail = [{"exit": 0}]
+    if saved:
+        tail.append({"consumed_sha256": saved})
+    require(len(pictures) == boots and canonical(list(events)) == canonical(tail),
+            "Incomplete shutdown or session consumption evidence")
+
+
+def check_unstarted(row, item, root, used, identity):
+    """A partial or failed product run is never a display outage."""
+    require(row.get("observed") == {}, "Product observations cannot be superseded")
+    if item["automation"] == "manual":
+        require(row["status"] == "manual-required" and row["evidence"] == {}
+                and type(row["duration_ms"]) is int and row["duration_ms"] == 0,
+                "Invalid planned manual row")
+        return
+    require(row["status"] == "blocked" and row["target"].startswith("linux-")
+            and row.get("reason") == "environment" and row.get("version") == row.get("build_id") == ""
+            and positive(row["duration_ms"]), "No manual override for ambiguous execution")
+    log, pictures = check_log(row, item, root, used, identity)
+    require(not pictures and log.get("reason") == "environment"
+            and log["events"] == [{"blocked": "no-display"}], "Missing prelaunch display evidence")
+
+
+class MissingConfirmation(ValueError):
+    """A maintainer has not yet submitted a result for this binding."""
 
 
 def manual_confirmation(plan, target, item, comments, maintainers):
     """Use GitHub-authored comment metadata, never a runner-supplied reviewer identity."""
     matches = []
     for comment in comments:
-        if (comment["user"]["id"] not in maintainers or comment["user"]["type"] != "User"
+        if (not positive(comment["user"]["id"]) or comment["user"]["id"] not in maintainers
+                or comment["user"]["type"] != "User"
                 or comment["commit_id"] != plan["head"] or not comment["body"].startswith(("floorp-qa-v1\n", "floorp-qa-v1\r\n"))):
             continue
-        data = json.loads(comment["body"].split("\n", 1)[1])
+        data = json.loads(comment["body"].split("\n", 1)[1], object_pairs_hook=unique)
         if data["binding"] != digest(binding(plan, target, item)):
             continue
-        require(comment["created_at"] == comment["updated_at"] and data["status"] == "pass"
+        require(positive(comment["id"]) and comment["created_at"] == comment["updated_at"]
+                and data["status"] == "pass"
                 and isinstance(data["observed"], str) and 12 <= len(data["observed"].strip()) <= 2048,
                 "Invalid manual observation")
         png(base64.b64decode(data["screenshot"], validate=True))
         matches.append({"user": comment["user"]["id"], "comment": comment["id"], **{
             k: data[k] for k in ("binding", "observed", "screenshot")
         }})
-    require(len(matches) == 1, "Missing or ambiguous maintainer confirmation")
+    require(len(matches) <= 1, "Ambiguous maintainer confirmation")
+    if not matches:
+        raise MissingConfirmation("Missing maintainer confirmation")
     return matches[0]
 
 
@@ -229,13 +297,9 @@ def aggregate(plan, roots, comments=(), maintainers=()):
                         and (row["version"], row["build_id"]) == (build["version"], build["build_id"])
                         and canonical(row["observed"]) == canonical(item["expect"]),
                         "Measured values differ from the audited expectation")
-                check_proof(row, item, root, used, builds)
+                check_proof(row, item, root, used, builds, identity)
             elif item["required"]:
-                require(status == "manual-required" and item["automation"] == "manual"
-                        or status == "blocked" and row.get("reason") == "environment"
-                        and not row.get("observed") and all(
-                            not row.get(field) or row[field] == build[field] for field in ("version", "build_id")
-                        ), "No manual override for ambiguous execution")
+                check_unstarted(row, item, root, used, identity)
                 summary["manual"].append(manual_confirmation(plan, target, item, comments, maintainers))
             else:
                 summary["investigate"].append([target, item["key"], status])

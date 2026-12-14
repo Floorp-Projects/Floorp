@@ -25,11 +25,14 @@ content, screenshots and other observations.
    each case. Compare actual values with each expectation. Preserve the first
    failure and report the exact reproducer and impact. Preserve partial
    evidence on interruption and clean up owned processes and profiles.
+   For restart or upgrade, match the clean session digest to the consumed
+   file. Observe the restored tab selection and layout before changing them.
 4. Mark product regressions as failures, unavailable environments as blocked
    and human judgments as manual-required. Refer ambiguous evidence to a
    maintainer. Never infer success from silence, missing results or an agent
    report. CI validates the evidence and computes the verdict.
 
-Limit exploration to the supplied budget and impact area. Record suspected
+Limit exploration to the supplied budget and affected automated cases on
+each target. Leave it empty when no such interaction fits. Record suspected
 defects separately and hand reproductions to the author for a required case,
 a fix and a new audited run. Do not change checks or publish results externally.

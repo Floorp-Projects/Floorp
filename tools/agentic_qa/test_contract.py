@@ -38,20 +38,22 @@ def plan_for(mode="pr"):
         audit.update(review_id=456)
     else:
         audit.update(author="writer", reviewer="auditor")
-    return dict(schema=1, mode=mode, run=RUN, attempt=ATTEMPT, head=HEAD, base=BASE, pr=123,
+    return dict(schema=1, mode=mode, run=RUN, attempt=ATTEMPT, head=HEAD, base=BASE, pr=123, pr_author=567,
+                source_run=RUN, review_id=audit.get("review_id"), order=[c["key"] for c in items],
                 candidates=builds, cases=items, audit=audit, executor="operator")
 
 
-def screenshot(color=0):
+def screenshot(color=0, pixels=None):
     def chunk(kind, body):
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
 
     header = struct.pack(">2I5B", 64, 64, 8, 0, 0, 0, 0)
-    pixels = zlib.compress((b"\0" + bytes([color]) * 64) * 64)
+    if pixels is None:
+        pixels = zlib.compress((b"\0" + bytes([color]) * 64) * 64)
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", pixels) + chunk(b"IEND", b"")
 
 
-def simulated_case(root, item, build, index):
+def simulated_case(root, item, build, index, plan):
     def boot(product):
         prior = product["head"] == BASE
         return {"boot": dict(
@@ -72,10 +74,23 @@ def simulated_case(root, item, build, index):
             evidence.append(f"{index}-{offset}.png")
             (root / evidence[-1]).write_bytes(screenshot(index * 10 + offset))
     events.append({"exit": 0})
+    if "restore" in steps:
+        events.append({"consumed_sha256": next(e["session_sha256"] for e in events if "session_sha256" in e)})
+    screens = {name: proof_file(root, name) for name in evidence}
     evidence.append(f"{index}.json")
     row = dict(key=item["key"], observed=item["expect"], duration_ms=1234, status="pass",
                evidence=evidence, version=build["version"], build_id=build["build_id"])
-    (root / evidence[-1]).write_bytes(canonical(dict(row, steps=steps, events=events)))
+    proof = digest(binding(plan, build["target"], item))
+    (root / evidence[-1]).write_bytes(canonical(dict(row, binding=proof, screens=screens, steps=steps, events=events)))
+    return row
+
+
+def simulated_outage(root, item, plan, target, name):
+    row = dict(key=item["key"], status="blocked", reason="environment", observed={}, duration_ms=1,
+               evidence=[name], version="", build_id="")
+    log = dict(row, steps=item["steps"], events=[{"blocked": "no-display"}], screens={},
+               binding=digest(binding(plan, target, item)))
+    (root / name).write_bytes(canonical(log))
     return row
 
 
@@ -130,6 +145,26 @@ class PlanTest(unittest.TestCase):
             with self.subTest(mutate=mutate), self.assertRaises(ValueError):
                 check_plan(plan, digest(plan), RUN, ATTEMPT)
 
+    def test_order_and_provenance_cannot_disagree_with_audited_obligations(self):
+        for mutate in (
+            lambda p: p.update(order=[]),
+            lambda p: p["order"].append(p["order"][0]),
+            lambda p: p["order"].pop(),
+            lambda p: p.update(review_id=789),
+            lambda p: p.update(pr_author=True),
+            lambda p: p.update(source_run=900),
+            lambda p: p["cases"][0].update(targets=[TARGET]),
+            lambda p: p["cases"][0].update(required=False),
+            lambda p: p["cases"][0].update(steps=["startup"]),
+            lambda p: p["candidates"][TARGET].update(attempt=ATTEMPT + 1),
+            lambda p: p["candidates"][TARGET].update(artifact=p["candidates"]["windows-x64"]["artifact"]),
+        ):
+            plan = plan_for()
+            mutate(plan)
+            plan["audit"].update(digest=digest(plan["cases"]), candidates=digest(plan["candidates"]))
+            with self.subTest(mutation=mutate), self.assertRaises(ValueError):
+                check_plan(plan, digest(plan), RUN, ATTEMPT)
+
 
 class GateTest(unittest.TestCase):
     def prepare(self, mode="pr", manual=False, optional=False):
@@ -150,7 +185,7 @@ class GateTest(unittest.TestCase):
             folder = temp / target
             folder.mkdir()
             self.roots[target] = folder
-            rows = [simulated_case(folder, case, build, i) for i, case in enumerate(self.plan["cases"])
+            rows = [simulated_case(folder, case, build, i, self.plan) for i, case in enumerate(self.plan["cases"])
                     if case["automation"] == "auto" and target in case["targets"]]
             record(self.plan, target, rows, folder)
         self.folder = self.roots[TARGET]
@@ -232,6 +267,9 @@ class GateTest(unittest.TestCase):
         path = self.folder / "0.json"
         original = read_json(path)
         for mutate in (
+            lambda log: log.update(binding="0" * 64),
+            lambda log: log.update(screens={}),
+            lambda log: log["evidence"].append(log["evidence"][0]),
             lambda log: log.update(status="fail"),
             lambda log: log.update(steps=["startup"]),
             lambda log: log.update(events=[]),
@@ -249,6 +287,31 @@ class GateTest(unittest.TestCase):
                 self.rows[0]["evidence"][path.name] = proof_file(self.folder, path.name)
                 self.reject(self.rows)
 
+    def test_substituted_screenshot_with_updated_result_hash(self):
+        self.prepare()
+        name = next(n for n in self.rows[0]["evidence"] if n.endswith(".png"))
+        (self.folder / name).write_bytes(screenshot(120))
+        self.rows[0]["evidence"][name] = proof_file(self.folder, name)
+        self.reject(self.rows)
+
+    def test_restart_and_update_must_consume_the_saved_session(self):
+        self.prepare("stable")
+        for row in self.rows:
+            if row["key"] not in {"common.session", "common.upgrade"}:
+                continue
+            name = next(n for n in row["evidence"] if n.endswith(".json"))
+            original = read_json(self.folder / name)
+            for tail in ([], [{"consumed_sha256": "1" * 64}]):
+                log = deepcopy(original)
+                log["events"][-1:] = tail
+                (self.folder / name).write_bytes(canonical(log))
+                row["evidence"][name] = proof_file(self.folder, name)
+                self.reject(self.rows)
+            (self.folder / name).write_bytes(canonical(original))
+            row["evidence"][name] = proof_file(self.folder, name)
+        self.results.write_bytes(canonical(self.rows))
+        self.assertFalse(aggregate(self.plan, self.roots)["manual"])
+
     def test_reject_unsafe_or_ambiguous_files(self):
         self.prepare()
         for name in ("../image.png", "results.json", "/tmp/a.json"):
@@ -260,6 +323,12 @@ class GateTest(unittest.TestCase):
         for invalid in (b"", screenshot()[:-12], screenshot() + b"extra"):
             with self.assertRaises(ValueError):
                 png(invalid)
+
+    def test_framing_and_crc_are_insufficient_for_a_screenshot(self):
+        for pixels in (b"not pixels", zlib.compress(b"short"), zlib.compress(bytes(65 * 65)),
+                       zlib.compress(bytes([5]) * 65 * 64), zlib.compress(bytes(65 * 64)) + b"extra"):
+            with self.assertRaises(ValueError):
+                png(screenshot(pixels=pixels))
 
     def confirmation(self, item, target=TARGET, **edits):
         data = dict(binding=digest(binding(self.plan, target, item)), status="pass",
@@ -278,6 +347,7 @@ class GateTest(unittest.TestCase):
             self.confirmation(item, target="windows-x64"), self.confirmation(self.plan["cases"][0]),
             self.confirmation(item, status="fail"), self.confirmation(item, observed="ok"),
             self.confirmation(item, screenshot=""), dict(good, commit_id=BASE), dict(good, updated_at="later"),
+            dict(good, body=good["body"].replace("{", '{"status":"fail",', 1)),
             dict(good, user={"id": 43, "type": "User"}), dict(good, user={"id": 42, "type": "Bot"}),
         ):
             with self.subTest(body=bad["body"][:64]):
@@ -300,10 +370,19 @@ class GateTest(unittest.TestCase):
         confirmation = self.confirmation(item)
         rows = self.rows
         rows[0].update(status="blocked", reason="environment", observed={}, evidence={})
+        self.reject(rows, [confirmation])
+        rows[0].update(simulated_outage(self.folder, item, self.plan, TARGET, "outage.json"))
+        rows[0]["evidence"] = {"outage.json": proof_file(self.folder, "outage.json")}
         self.reject(rows)
         report = aggregate(self.plan, self.roots, [confirmation], [42])
         self.assertEqual(len(report["manual"]), 1)
         for change in ({"status": "fail"}, {"status": "manual-required"}, {"reason": "unknown"},
-                       {"observed": {"ready": False}}):
+                       {"observed": {"ready": False}}, {"version": "160.0"}, {"evidence": {}}):
             with self.subTest(change=change):
                 self.reject([dict(rows[0], **change), *rows[1:]], [confirmation])
+        path = self.folder / "outage.json"
+        log = read_json(path)
+        log["events"].insert(0, {"boot": {}})
+        path.write_bytes(canonical(log))
+        rows[0]["evidence"] = {path.name: proof_file(self.folder, path.name)}
+        self.reject(rows, [confirmation])

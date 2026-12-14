@@ -15,10 +15,11 @@ OPERATIONS = {
     "tabs": ["tab_roundtrip"],
     "windows": ["window_roundtrip"],
     "sidebar": ["sidebar_toggled"],
-    "prefs": ["pref_changed"],
+    "prefs": ["pref_changed", "tabs_seeded"],
     "restart": ["clean_restart"],
     "update": ["updated"],
-    "restore": ["pref_saved", "session_restored"],
+    "restore": ["pref_saved", "session_restored", "tab_order", "tab_selected", "closed_tab_absent"],
+    "restored-sidebar": ["layout_restored", "tab_switch"],
 }
 # Mandatory sequences are policy on the controller. A PR cannot remove or
 # demote the common cases by editing its own YAML.
@@ -39,7 +40,9 @@ key delta.<short-kebab-name>, modes ["stable"], required true and a spec
 path in this revision. List the affected targets and give exclusions as a
 map from every omitted Stable target to its reason. Use automation "auto"
 with fixture "fresh" and distinct operation names starting with startup.
-If testing persistence, end with prefs, restart, restore. Use the fixture
+If testing persistence, end with prefs, restart, restore. To check a restored
+vertical layout, include sidebar before prefs and append restored-sidebar.
+Use the fixture
 "previous-stable" only with startup, prefs, update, restore. Set expect to
 the union of the operation fields, each true. For effects outside this
 vocabulary use automation "manual", plain language steps and a single
@@ -135,8 +138,12 @@ def _check(item: dict, paths: set[str]) -> None:
         require(steps == COMMON["common.upgrade"][1], "Use the previous Stable profile sequence")
     else:
         require("update" not in operations, "An update needs the previous Stable")
-        if "restore" in operations:
-            require(steps[-3:] == ["prefs", "restart", "restore"], "Invalid restart sequence")
+        if operations & {"prefs", "restart", "restore", "restored-sidebar"}:
+            suffix = ["prefs", "restart", "restore"]
+            if "restored-sidebar" in operations:
+                require("sidebar" in operations, "Set the sidebar layout before verifying it")
+                suffix.append("restored-sidebar")
+            require(steps[-len(suffix):] == suffix, "Invalid restart sequence")
     fields = {field for step in steps for field in OPERATIONS[step]}
     require(set(expect) == fields and all(v is True for v in expect.values()),
             "Expected all deterministic observations for exactly these operations")

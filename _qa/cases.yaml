@@ -29,10 +29,14 @@ items:
       ready: true
       window_roundtrip: true
       pref_changed: true
+      tabs_seeded: true
       clean_restart: true
       pref_saved: true
       session_restored: true
-    observation: Check the window count and read back the saved preference and synthetic tab after an orderly quit and restart.
+      tab_order: true
+      tab_selected: true
+      closed_tab_absent: true
+    observation: Check window count, the saved preference, two open tabs in order, the active page and absence of a deliberately closed tab after clean restart.
     cleanup: Quit the second instance and remove the disposable profile.
 
   - id: upgrade
@@ -48,8 +52,12 @@ items:
     expect:
       ready: true
       pref_changed: true
+      tabs_seeded: true
       updated: true
       pref_saved: true
       session_restored: true
-    observation: Confirm the build transition and read back the preference and restored tab on the candidate with the same synthetic profile.
+      tab_order: true
+      tab_selected: true
+      closed_tab_absent: true
+    observation: Verify the build transition, the original session bytes and preference, both open tabs in order, selection and absence of the closed tab on the candidate.
     cleanup: Stop both owned installations and discard their shared test profile.

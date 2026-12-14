@@ -18,6 +18,8 @@ on:
         value: ${{ jobs.plan.outputs.plan_sha }}
       fingerprint:
         value: ${{ jobs.gate.outputs.fingerprint }}
+      verdict_id:
+        value: ${{ jobs.gate.outputs.verdict_id }}
       verdict:
         value: ${{ jobs.gate.outputs.verdict || jobs.plan.outputs.exempt }}
 
@@ -95,6 +97,7 @@ jobs:
     outputs:
       verdict: ${{ steps.final.outputs.verdict }}
       fingerprint: ${{ steps.final.outputs.fingerprint }}
+      verdict_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -120,8 +123,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           AGENTIC_QA_REVIEWER_ID: ${{ vars.AGENTIC_QA_REVIEWER_ID }}
+          QA_MAINTAINERS: ${{ vars.AGENTIC_QA_MAINTAINERS }}
         run: python3 -B tools/agentic_qa/controller.py final
       - if: always()
+        id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: qa-verdict-${{ github.run_id }}-${{ github.run_attempt }}

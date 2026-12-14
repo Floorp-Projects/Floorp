@@ -83,6 +83,7 @@ def _association(run, pr=None):
     base, head = pr["base"], pr["head"]
     if (pr["number"] != number or pr["state"] != "open" or base["ref"] != "main"
             or base["repo"]["full_name"] != REPOSITORY or not _positive(base["repo"]["id"])
+            or not re.fullmatch("[a-f0-9]{40}", base["sha"])
             or not _positive(head["repo"]["id"]) or not head["ref"]
             or not re.fullmatch("[a-f0-9]{40}", head["sha"])):
         raise ValueError("Expected an open PR against Floorp main")
@@ -91,7 +92,7 @@ def _association(run, pr=None):
             or run["head_sha"] != head["sha"] or run["head_branch"] != head["ref"]):
         raise ValueError("Candidate run differs from the current PR head")
     if refs:
-        if (refs[0]["head"]["sha"] != head["sha"]
+        if (refs[0]["head"]["sha"] != head["sha"] or refs[0]["base"]["sha"] != base["sha"]
                 or any(refs[0][side]["repo"]["id"] != pr[side]["repo"]["id"]
                        or refs[0][side]["ref"] != pr[side]["ref"] for side in ("head", "base"))):
             raise ValueError("GitHub PR association mismatch")
@@ -129,9 +130,10 @@ def _check_run(pr_number, run_id, pr, run):
             raise ValueError("Unexpected PR candidate workflow revision")
         trusted_paths.append(PRODUCT)
     if run["pull_requests"] and revision != head["sha"]:
-        parents = github_api(f"git/commits/{revision}")["parents"]
-        if len(parents) != 2 or parents[1]["sha"] != head["sha"]:
-            raise ValueError("Package workflow revision is unrelated to the PR head")
+        commit = github_api(f"git/commits/{revision}")
+        if (commit["sha"] != revision or
+                [p["sha"] for p in commit["parents"]] != [pr["base"]["sha"], head["sha"]]):
+            raise ValueError("Package workflow revision is unrelated to the current PR base and head")
     for path in trusted_paths:
         trusted = (ROOT / path).read_bytes()
         for ref in {revision, head["sha"]}:

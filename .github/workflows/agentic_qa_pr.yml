@@ -46,7 +46,7 @@ jobs:
       - run: 'python3 -m pip install --only-binary=:all: PyYAML==6.0.3'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          artifact-ids: ${{ needs.qa.outputs.plan_id }}
+          artifact-ids: ${{ needs.qa.outputs.verdict_id }}
           merge-multiple: true
           path: _dist/agentic-qa/report
       - name: Require external review of the exact evidence and recheck the head

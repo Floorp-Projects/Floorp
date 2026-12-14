@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 import cases
-from contract import aggregate, batch, canonical, check_plan, digest, read_json, record, require
+from contract import aggregate, batch, binding, canonical, check_plan, digest, read_json, record, require
 import pr_build
 import stable
 from transport import fetch_package, fetch_results, PACKAGES, verify_package, unpack, LIMIT
@@ -91,7 +91,8 @@ def main():
         package.parent.mkdir()
         unpack(archive, package.parent, LIMIT, package.name)
     automated = [case for case in batch(plan, target) if case["automation"] == "auto"]
-    rows = browser.execute(package, prior, build, automated, OUTPUT)
+    bindings = {case["key"]: digest(binding(plan, target, case)) for case in automated}
+    rows = browser.execute(package, prior, build, automated, OUTPUT, bindings)
     record(plan, target, rows, OUTPUT)
     if kind != "gate":
         (OUTPUT / "trial.json").write_bytes(canonical(plan))

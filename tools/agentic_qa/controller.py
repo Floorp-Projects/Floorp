@@ -11,13 +11,14 @@ import time
 
 import cases
 from cases import require
-from contract import RUNNERS, aggregate, binding, canonical, check_plan, digest, positive, read_json
+from contract import (RUNNERS, MissingConfirmation, aggregate, binding, canonical, check_plan,
+                      digest, manual_confirmation, positive, read_json)
 import devin
 import pr_build
 from pr_build import github_api
 import scope
 import stable
-from transport import fetch_results
+from transport import fetch_results, receipts, result_artifacts
 
 WORK = Path("_dist/agentic-qa")
 ARTIFACT = WORK / "report"
@@ -109,6 +110,7 @@ def prepare(run, attempt, sha, source_run, bundle):
         specs = {item["spec"] for item in items}
         context["specs"] = {path: Path(path).read_text(encoding="utf-8")[:6000] for path in specs}
     return dict(mode=mode, run=run, attempt=attempt, base=base, head=head, pr=number,
+                pr_author=pr["user"]["id"] if mode == "pr" else None,
                 source_run=source_run, bundle=bundle, review_id=review, candidates=candidates,
                 context=context)
 
@@ -158,7 +160,8 @@ def instructions(plan):
 Return {"order":[all case keys in priority order],"explore":[]}. Include each case once.
 Prioritize impacted case keys. For an optional interaction use 2-4 distinct
 action names in explore, starting with startup. Use only operations present in the
-audited cases from startup, navigate, sidebar, tabs, windows. Otherwise leave it empty.
+impacted automated cases from startup, navigate, sidebar, tabs, windows.
+If no impacted case supports an interaction, leave it empty.
 """, {"cases": run_cases(items, plan["candidates"]), "impacted": impacted})
     order = selection["order"]
     require(isinstance(order, list) and sorted(order) == sorted(c["key"] for c in items),
@@ -172,7 +175,8 @@ audited cases from startup, navigate, sidebar, tabs, windows. Otherwise leave it
         require(2 <= len(explore) <= 4 and len(set(explore)) == len(explore)
                 and explore[0] == "startup" and set(explore) <= allowed, "Invalid exploratory actions")
         targets = [t for t in plan["candidates"] if set(explore) <= {
-            s for c in items if c["automation"] == "auto" and t in c["targets"] for s in c["steps"]
+            s for c in items if c["key"] in impacted and c["automation"] == "auto"
+            and t in c["targets"] for s in c["steps"]
         }]
         require(targets, "Exploration exceeded audited scope")
         plan["exploration"] = dict(key="explore.interaction", required=False, automation="auto",
@@ -190,6 +194,7 @@ def recheck(plan):
                 "The PR candidate or review changed")
         pr = github_api(f"pulls/{plan['pr']}")
         require(pr["state"] == "open" and pr["head"]["sha"] == plan["head"]
+                and pr["user"]["id"] == plan["pr_author"]
                 and pr["base"]["sha"] == plan["base"], "PR head or base changed")
     else:
         stable.verify_artifacts(plan["bundle"], plan["head"], plan["run"], plan["attempt"], plan["candidates"])
@@ -197,22 +202,44 @@ def recheck(plan):
                 "Previous Stable changed")
 
 
+def maintainers():
+    return {int(v) for v in os.environ.get("QA_MAINTAINERS", "").split(",") if re.fullmatch("[1-9][0-9]*", v)}
+
+
+def confirmations(plan):
+    comments = github_api(f"commits/{plan['head']}/comments?per_page=100")
+    require(len(comments) < 100, "Incomplete manual confirmation listing")
+    return comments
+
+
 def check_results(plan):
-    roots, receipts = fetch_results(plan, WORK / "results")
-    ids = [int(v) for v in os.environ.get("QA_MAINTAINERS", "").split(",") if v.isdigit()]
+    roots, collected = fetch_results(plan, WORK / "results")
+    ids = maintainers()
     comments = []
     # Let the evidence validator decide whether a required row qualifies for
     # manual substitution. Optional uncertainty needs no GitHub comments.
     for tick in range(22):
         try:
-            return dict(receipts=receipts, **aggregate(plan, roots, comments, ids))
-        except ValueError as error:
-            if not ids or str(error) != "Missing or ambiguous maintainer confirmation" or tick == 21:
+            return dict(receipts=collected, **aggregate(plan, roots, comments, ids))
+        except MissingConfirmation:
+            if not ids or tick == 21:
                 raise
         if tick:
             time.sleep(30)
-        comments = github_api(f"commits/{plan['head']}/comments?per_page=100")
-        require(len(comments) < 100, "Incomplete manual confirmation listing")
+        comments = confirmations(plan)
+
+
+def recheck_evidence(plan, summary):
+    # The ACP turn and the independent environment review may both take time.
+    # Require the original immutable archives and the same live confirmations.
+    require(receipts(result_artifacts(plan)) == summary["receipts"], "Evidence artifacts changed")
+    items = {item["key"]: item for item in plan["cases"] if item["required"]}
+    missing = [(row["target"], items[row["key"]]) for row in summary["results"]
+               if row["key"] in items and row["status"] != "pass"]
+    comments = confirmations(plan) if missing else []
+    current = [manual_confirmation(plan, target, item, comments, maintainers()) for target, item in missing]
+    require(current == summary["manual"], "Manual evidence changed")
+    recheck(plan)
 
 
 def observe(plan, summary):
@@ -240,11 +267,12 @@ Never return a gate verdict or request tools.
 def finalize(plan, summary, observation):
     require(observation["session"] and observation["findings"] == [],
             "Unresolved product observation requires investigation")
-    recheck(plan)
-    (ARTIFACT / "verdict.json").write_bytes(canonical(dict(
-        plan=digest(plan), observer=observation["session"], verdict="pass", **summary,
-    )))
-    fingerprint = digest([digest(plan), summary["receipts"]])
+    require(observation["session"] not in (plan["executor"], plan["audit"].get("author"),
+                                            plan["audit"].get("reviewer")), "Independent observer required")
+    recheck_evidence(plan, summary)
+    verdict = dict(plan=digest(plan), observer=observation["session"], verdict="pass", **summary)
+    (ARTIFACT / "verdict.json").write_bytes(canonical(verdict))
+    fingerprint = digest(verdict)
     if plan["mode"] == "pr":
         print("Independent PR evidence review fingerprint", fingerprint)
         if "GITHUB_STEP_SUMMARY" in os.environ:
@@ -253,17 +281,21 @@ def finalize(plan, summary, observation):
     emit(verdict="pass", fingerprint=fingerprint)
 
 
-def confirm_pr(plan, fingerprint, approvals, maintainers):
+def confirm_pr(plan, verdict, fingerprint, approvals, actor_id):
     # A PR binary and its local recorder share a runner account. Enforcing
     # the check therefore needs independent review outside that machine.
-    require(plan["mode"] == "pr" and re.fullmatch("[0-9a-f]{64}", fingerprint), "Invalid PR proof")
+    require(plan["mode"] == "pr" and verdict["plan"] == digest(plan) and verdict["verdict"] == "pass"
+            and digest(verdict) == fingerprint and positive(actor_id), "Invalid PR proof")
     relevant = [review for review in approvals if any(
         e["name"] == "agentic-qa-pr-evidence" for e in review["environments"]
     ) and review["comment"] == fingerprint]
-    require(len(relevant) == 1 and relevant[0]["state"] == "approved"
-            and relevant[0]["user"]["id"] in maintainers and relevant[0]["user"]["type"] == "User",
+    require(len(relevant) == 1 and relevant[0]["state"] == "approved",
             "Missing independent review for this attempt and evidence set")
-    recheck(plan)
+    reviewer = relevant[0]["user"]
+    participants = {actor_id, plan["pr_author"], *(entry["user"] for entry in verdict["manual"])}
+    require(reviewer["type"] == "User" and positive(reviewer["id"])
+            and reviewer["id"] in maintainers() - participants, "Independent maintainer required")
+    recheck_evidence(plan, verdict)
 
 
 def main():
@@ -296,9 +328,9 @@ def main():
         summary = ARTIFACT / "verified.json"
         observation = ARTIFACT / "observations.json"
         if command == "confirm":
-            ids = [int(v) for v in os.environ["QA_MAINTAINERS"].split(",") if v.isdigit()]
+            verdict = read_json(ARTIFACT / "verdict.json", 8 * 1024**2)
             approvals = github_api(f"actions/runs/{run}/approvals")
-            confirm_pr(plan, os.environ["QA_FINGERPRINT"], approvals, ids)
+            confirm_pr(plan, verdict, os.environ["QA_FINGERPRINT"], approvals, int(os.environ["GITHUB_ACTOR_ID"]))
         elif command == "collect":
             summary.write_bytes(canonical(check_results(plan)))
         elif command == "observe":

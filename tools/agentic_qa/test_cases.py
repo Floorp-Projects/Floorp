@@ -101,6 +101,28 @@ class MatrixTest(unittest.TestCase):
         selected = discover(matrix(targets=sorted(PR), exclusions=exclusions), PATHS)
         self.assertEqual(selected[-1]["exclusions"], exclusions)
 
+    def test_partial_restart_or_layout_cannot_claim_persistence(self):
+        from cases import OPERATIONS
+        for steps in (
+            ["startup", "prefs"], ["startup", "restart"], ["startup", "prefs", "restart"],
+            ["startup", "prefs", "restart", "restore", "restored-sidebar"],
+            ["startup", "sidebar", "restored-sidebar"],
+            ["startup", "sidebar", "prefs", "restart", "restore", "tabs"],
+        ):
+            expected = {key: True for step in steps for key in OPERATIONS[step]}
+            with self.subTest(steps=steps), self.assertRaises(ValueError):
+                discover(matrix(steps=steps, expect=expected), PATHS)
+
+    def test_restored_sidebar_is_required_on_all_products(self):
+        case = TRACKED["panel-sidebar.restored-tabs"]
+        self.assertTrue(case["required"])
+        self.assertEqual(set(case["targets"]), STABLE)
+        self.assertEqual(set(case["modes"]), {"pr", "stable"})
+        self.assertEqual(case["steps"], ["startup", "navigate", "sidebar", "tabs", "prefs",
+                                        "restart", "restore", "restored-sidebar"])
+        for key in ("tab_selected", "tab_order", "closed_tab_absent", "layout_restored", "tab_switch"):
+            self.assertIs(case["expect"][key], True)
+
     def test_manual_criteria(self):
         manual = {"automation": "manual", "steps": ["Check both layouts at 200% zoom"]}
         with self.assertRaises(ValueError):

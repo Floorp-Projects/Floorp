@@ -85,7 +85,10 @@ def verify_package(path, expected):
         require(hashlib.file_digest(stream, "sha256").hexdigest() == expected, "Package bytes changed")
 
 
-def fetch_results(plan, output):
+RESULT_LIMIT = 96 * 1024**2
+
+
+def result_artifacts(plan):
     run = plan["run"]
     # workflow_run executes on protected main, not the pull request commit.
     # The independent case binding inside each result covers the PR head.
@@ -96,8 +99,7 @@ def fetch_results(plan, output):
     listing = github_api(f"actions/runs/{run}/artifacts?per_page=100")
     require(positive(listing["total_count"]) and len(listing["artifacts"]) == listing["total_count"],
             "Incomplete evidence listing")
-    roots, receipts, selected = {}, {}, {}
-    limit = 96 * 1024**2
+    selected = {}
     for target in plan["candidates"]:
         name = f"{prefix}-{run}-{plan['attempt']}-{target}"
         matches = [a for a in listing["artifacts"] if a["name"] == name]
@@ -105,17 +107,26 @@ def fetch_results(plan, output):
         artifact = matches[0]
         require(positive(artifact["id"]) and artifact["expired"] is False
                 and artifact["workflow_run"]["id"] == run and artifact["workflow_run"]["head_sha"] == head
-                and positive(artifact["size_in_bytes"]) and artifact["size_in_bytes"] <= limit
+                and positive(artifact["size_in_bytes"]) and artifact["size_in_bytes"] <= RESULT_LIMIT
                 and isinstance(artifact["digest"], str) and re.fullmatch("sha256:[0-9a-f]{64}", artifact["digest"]),
                 "Unverifiable evidence artifact")
         selected[target] = artifact
     require(len({a["id"] for a in selected.values()}) == len(selected), "Reused evidence artifact")
+    return selected
+
+
+def receipts(selected):
+    return {t: {"artifact": a["id"], "digest": a["digest"]} for t, a in selected.items()}
+
+
+def fetch_results(plan, output):
+    selected = result_artifacts(plan)
+    roots = {}
     for target, artifact in selected.items():
-        receipts[target] = {"artifact": artifact["id"], "digest": artifact["digest"]}
         roots[target] = root = output / target
         root.mkdir(parents=True)
         archive = output / (target + ".zip")
-        download(f"actions/artifacts/{artifact['id']}/zip", archive, artifact["digest"][7:], limit)
+        download(f"actions/artifacts/{artifact['id']}/zip", archive, artifact["digest"][7:], RESULT_LIMIT)
         require(archive.stat().st_size == artifact["size_in_bytes"], "Evidence artifact size changed")
-        unpack(archive, root, limit)
-    return roots, receipts
+        unpack(archive, root, RESULT_LIMIT)
+    return roots, receipts(selected)

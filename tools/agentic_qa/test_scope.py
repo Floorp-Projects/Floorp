@@ -8,7 +8,8 @@ ROOT = "browser-features/chrome/common/new-panel/"
 CASE = {
     "key": "panel.toggle", "source": ROOT + "_qa/layout.yaml", "spec": "docs/panel.md",
     "required": True, "modes": ["pr", "stable"], "targets": ["linux-x64", "windows-x64"],
-    "automation": "auto", "expect": {"ready": True, "sidebar_toggled": True},
+    "automation": "auto", "steps": ["startup", "sidebar", "tabs"],
+    "expect": {"ready": True, "sidebar_toggled": True, "tab_roundtrip": True},
 }
 PROSE = {"filename": "docs/README.md", "status": "modified", "changes": 2,
          "patch": "@@ -1 +1 @@\n-Old title\n+新しいタイトル"}
@@ -48,3 +49,10 @@ class ScopeTest(unittest.TestCase):
                       [dict(CASE, expect={"ready": True})]):
             with self.assertRaisesRegex(ValueError, "weakened"):
                 assess([PROSE], items, [CASE])
+
+    def test_sidebar_and_tabs_must_still_be_checked_in_combination(self):
+        for steps in (["startup", "tabs", "sidebar"], ["startup", "sidebar"]):
+            with self.subTest(steps=steps), self.assertRaisesRegex(ValueError, "weakened"):
+                assess([PROSE], [dict(CASE, steps=steps)], [CASE])
+        extended = dict(CASE, steps=["startup", "navigate", "sidebar", "tabs"])
+        self.assertTrue(assess([PROSE], [extended], [CASE])[0])

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Changes to an Actions trust boundary must be visible in review."""
 from pathlib import Path
+import os
 import subprocess
 import sys
 import unittest
@@ -86,6 +87,11 @@ class Workflows(unittest.TestCase):
             self.assertTrue(turns[0]["run"].endswith("controller.py " + command))
             self.assertEqual(job["steps"][0]["with"]["ref"], "${{ github.sha }}")
         self.assertEqual(jobs["gate"]["steps"][-2]["id"], "final")
+        self.assertIn("QA_MAINTAINERS", jobs["gate"]["steps"][-2]["env"])
+        self.assertEqual(jobs["gate"]["outputs"]["verdict_id"], "${{ steps.upload.outputs.artifact-id }}")
+        self.assertEqual(jobs["gate"]["steps"][-1]["id"], "upload")
+        outputs = workflow("agentic_qa")["on"]["workflow_call"]["outputs"]
+        self.assertEqual(outputs["verdict_id"]["value"], "${{ jobs.gate.outputs.verdict_id }}")
 
     def test_status_writer_never_runs_product_or_accepts_shadow_for_enforcement(self):
         trigger = workflow("agentic_qa_pr")
@@ -103,17 +109,29 @@ class Workflows(unittest.TestCase):
         self.assertIn("const ok = pr.base.sha === context.sha", script)
         self.assertIn("Floorp / Agentic QA (shadow)", script)
         self.assertIn("Floorp / Agentic QA", script)
+        download = trigger["jobs"]["independent-review"]["steps"][-2]
+        self.assertEqual(download["with"]["artifact-ids"], "${{ needs.qa.outputs.verdict_id }}")
 
-    @patch("controller.recheck")
+    @patch.dict(os.environ, QA_MAINTAINERS="42,567,10,56")
+    @patch("controller.recheck_evidence")
     def test_enforcement_requires_an_independent_exact_evidence_review(self, recheck):
         plan = plan_for()
-        approval = dict(state="approved", user=dict(id=42, type="User"), comment="a" * 64,
+        verdict = dict(plan=controller.digest(plan), verdict="pass", manual=[{"user": 56}])
+        fingerprint = controller.digest(verdict)
+        approval = dict(state="approved", user=dict(id=42, type="User"), comment=fingerprint,
                         environments=[dict(name="agentic-qa-pr-evidence")])
         for entries in ([], [approval, approval], [dict(approval, state="rejected")],
                         [dict(approval, user=dict(id=1, type="User"))],
+                        [dict(approval, user=dict(id=567, type="User"))],
+                        [dict(approval, user=dict(id=10, type="User"))],
+                        [dict(approval, user=dict(id=56, type="User"))],
+                        [dict(approval, user=dict(id=42, type="Bot"))],
                         [dict(approval, comment="b" * 64)], [dict(approval, environments=[])]):
             with self.assertRaises(ValueError):
-                controller.confirm_pr(plan, "a" * 64, entries, [42])
+                controller.confirm_pr(plan, verdict, fingerprint, entries, 10)
+        for change in ({"plan": "0" * 64}, {"manual": []}, {"verdict": "fail"}):
+            with self.assertRaises(ValueError):
+                controller.confirm_pr(plan, dict(verdict, **change), fingerprint, [approval], 10)
         recheck.assert_not_called()
-        controller.confirm_pr(plan, "a" * 64, [approval], [42])
-        recheck.assert_called_once_with(plan)
+        controller.confirm_pr(plan, verdict, fingerprint, [approval], 10)
+        recheck.assert_called_once_with(plan, verdict)

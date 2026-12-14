@@ -18,9 +18,9 @@ MERGE = "b" * 40
 
 class Candidates(unittest.TestCase):
     def setUp(self):
-        base = {"ref": "main", "repo": {"id": 1, "full_name": build.REPOSITORY}}
+        base = {"ref": "main", "sha": "c" * 40, "repo": {"id": 1, "full_name": build.REPOSITORY}}
         head = {"ref": "work", "sha": HEAD, "repo": {"id": 2}}
-        self.pr = {"number": 9, "state": "open", "base": base, "head": head}
+        self.pr = {"number": 9, "state": "open", "base": base, "head": head, "user": {"id": 567}}
         self.run = {
             "id": 42, "run_attempt": 2, "path": build.WORKFLOW, "event": "pull_request",
             "status": "completed", "conclusion": "success", "repository": base["repo"],
@@ -86,7 +86,9 @@ class Candidates(unittest.TestCase):
         associated = self.run["pull_requests"][0]
         self.reject(associated, {"number": 10})
         self.reject(associated["head"], {"sha": MERGE, "repo": {"id": 3}, "ref": "other"})
-        self.reject(associated["base"], {"ref": "release", "repo": {"id": 3}})
+        self.reject(associated["base"], {"ref": "release", "repo": {"id": 3}, "sha": MERGE})
+        self.reject(self.pr["base"], {"sha": MERGE})
+        self.reject(self.parents[0], {"sha": MERGE})
 
     def test_fork_without_links_requires_github_merge_of_current_base_and_head(self):
         self.assertEqual(build.associated_pr(self.run), 9)

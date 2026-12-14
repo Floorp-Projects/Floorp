@@ -22,6 +22,10 @@ contract when invoked over ACP.
   restoration and a profile seeded by the previous Stable. Check interactions
   and failure or cancellation paths specific to the delta. Challenge every
   exclusion, downgrade or loss of an existing assertion.
+- For session changes, require evidence that the intended session was
+  consumed. Check tab order, selection, closed tabs and the affected Floorp
+  layout before any reset. Flag reordered steps that stop exercising an
+  interaction even if all the original fields remain.
 - For each important effect, identify the action that causes it, the distinct
   failure an observer would see, and the evidence that distinguishes success.
   Check that the actual adapter can make that observation. A generic smoke

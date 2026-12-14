@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
 """Contract checks only. No mocked receipt qualifies a product."""
 import base64
+from copy import deepcopy
+import hashlib
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -40,7 +43,7 @@ class BrowserTest(unittest.TestCase):
         self.enterContext(patch.object(browser, "_target", return_value="linux-x64"))
 
     def run_case(self):
-        return browser._case(0, CASE, PACKAGE, self.root / "floorp", None, self.root)
+        return browser._case(0, CASE, PACKAGE, self.root / "floorp", None, self.root, "a" * 64)
 
     def test_clean_launch_does_not_export_tokens(self):
         with patch.dict(browser.os.environ, {"GH_TOKEN": "not-for-children", "GITHUB_ENV": "/runner",
@@ -53,7 +56,10 @@ class BrowserTest(unittest.TestCase):
         self.assertFalse(self.launch.call_args.args[2].exists())
         env = self.launch.call_args.kwargs["env"]
         self.assertTrue({"GH_TOKEN", "GITHUB_ENV", "WINDSURF_API_KEY", "MOZ_DISABLE_CONTENT_SANDBOX"}.isdisjoint(env))
-        self.assertEqual(json.loads((self.root / "0.json").read_text())["steps"], CASE["steps"])
+        log = json.loads((self.root / "0.json").read_text())
+        self.assertEqual(log["steps"], CASE["steps"])
+        self.assertEqual(log["binding"], "a" * 64)
+        self.assertEqual(log["screens"], {"0-2.png": hashlib.sha256((self.root / "0-2.png").read_bytes()).hexdigest()})
 
     def test_wrong_build_does_not_operate(self):
         self.client.script.return_value["platform_id"] = "20261208175452"
@@ -86,15 +92,16 @@ class BrowserTest(unittest.TestCase):
         archive = self.root / "package.tar.xz"
         archive.write_bytes(b"other package")
         with self.assertRaises(ValueError):
-            browser.execute(archive, None, dict(PACKAGE, sha256="a" * 64), [CASE], self.root)
+            browser.execute(archive, None, dict(PACKAGE, sha256="a" * 64), [CASE], self.root, {})
         with self.assertRaises(ValueError):
-            browser.execute(archive, None, dict(PACKAGE, target="macos-arm64"), [CASE], self.root)
+            browser.execute(archive, None, dict(PACKAGE, target="macos-arm64"), [CASE], self.root, {})
         self.launch.assert_not_called()
 
     def test_only_prelaunch_display_failure_is_manual_eligible(self):
         with patch.dict(browser.os.environ, {}, clear=True), patch.object(browser.platform, "system", return_value="Linux"):
             row = self.run_case()
         self.assertEqual((row["status"], row["reason"], row["observed"]), ("blocked", "environment", {}))
+        self.assertEqual(json.loads((self.root / "0.json").read_text())["events"], [{"blocked": "no-display"}])
         self.launch.assert_not_called()
 
     def test_bounded_rpc(self):
@@ -103,3 +110,82 @@ class BrowserTest(unittest.TestCase):
         client.max_frame = 8 * 1024 * 1024
         with self.assertRaises(ValueError):
             client.receive()
+
+
+class SavedSessionTest(unittest.TestCase):
+    marker = "about:robots#synthetic"
+
+    def setUp(self):
+        self.window = {"selected": 3, "tabs": [
+            self.tab("about:blank"), self.tab(self.marker + "-left"), self.tab(self.marker),
+        ]}
+        self.state = {"selectedWindow": 1, "windows": [self.window]}
+
+    @staticmethod
+    def tab(url):
+        return {"entries": [{"url": url}], "index": 1}
+
+    def test_open_current_entries_in_order_with_the_active_tab(self):
+        self.state["_closedWindows"] = [dict(tabs=[self.tab(self.marker + "-closed")])]
+        self.window["tabs"][1]["entries"].append({"url": "about:blank"})
+        self.assertTrue(browser._open_tabs_saved(self.state, self.marker))
+
+    def test_live_reopened_tab_can_precede_its_session_history(self):
+        # Run the actual Marionette script against a deliberately stale
+        # SessionStore. Touching the pending tab's browser is also a failure.
+        program = """
+        const marker = "about:robots#synthetic";
+        const page = spec => ({currentURI: {spec}, webProgress: {isLoadingDocument: false}});
+        const linked = (url, saved) => ({
+          linkedPanel: "panel", linkedBrowser: page(url), saved, hasAttribute: () => false
+        });
+        const pending = {
+          saved: marker + "-left", get linkedBrowser() { throw Error("woke pending tab"); }
+        };
+        const selected = linked(marker, marker);
+        const tabs = [pending, selected];
+        global.window = {wrappedJSObject: {
+          gBrowser: {tabs, selectedTab: selected, selectedBrowser: selected.linkedBrowser},
+          SessionStore: {getTabState: tab => JSON.stringify({entries: [{url: tab.saved}]})}
+        }};
+        global.Services = {prefs: {
+          getIntPref: () => 3, getStringPref: () => "about:blank#synthetic"
+        }};
+        const act = new Function(require("node:fs").readFileSync(0, "utf8"));
+        const observe = () => new Promise(done => act("restore", marker, done));
+        (async () => {
+          const clean = await observe();
+          tabs.push(linked(marker + "-closed", "about:blank"));
+          console.log(JSON.stringify([clean, await observe()]));
+        })();
+        """
+        result = subprocess.run(["node", "-e", program], input=browser.ACTIONS, capture_output=True,
+                                text=True, check=True, timeout=10)
+        clean, reopened = json.loads(result.stdout)
+        self.assertTrue(clean["closed_tab_absent"])
+        self.assertEqual(reopened, dict(clean, closed_tab_absent=False))
+
+    def test_closed_window_or_history_entry_does_not_prove_restoration(self):
+        self.window["tabs"][-1]["entries"].append({"url": "about:blank"})
+        self.window["tabs"][-1]["index"] = 2
+        self.assertFalse(browser._open_tabs_saved(self.state, self.marker))
+        self.state["_closedWindows"] = [dict(tabs=[self.tab(self.marker)])]
+        self.window["tabs"].pop()
+        self.assertFalse(browser._open_tabs_saved(self.state, self.marker))
+
+    def test_missing_reordered_duplicate_hidden_or_reopened_tabs_and_lost_selection(self):
+        for mutate in (
+            lambda w: w["tabs"].pop(1),
+            lambda w: w["tabs"].reverse(),
+            lambda w: w["tabs"].append(self.tab(self.marker)),
+            lambda w: w["tabs"][1].update(hidden=True),
+            lambda w: w["tabs"].append(self.tab(self.marker + "-closed")),
+            lambda w: w.update(selected=2),
+            lambda w: w["tabs"][-1].update(index=0),
+        ):
+            state = deepcopy(self.state)
+            mutate(state["windows"][0])
+            with self.subTest(state=state):
+                self.assertFalse(browser._open_tabs_saved(state, self.marker))
+        self.state["windows"].append(dict(tabs=[self.tab(self.marker)]))
+        self.assertFalse(browser._open_tabs_saved(self.state, self.marker))

@@ -38,6 +38,13 @@ def _prose(change: dict) -> bool:
     return changed == count
 
 
+def _preserves_sequence(before: dict, after: dict) -> bool:
+    # Additional checks may be interleaved. Moving the tab operation before
+    # the sidebar action, for example, would no longer test their interaction.
+    remaining = iter(after["steps"])
+    return all(step in remaining for step in before["steps"])
+
+
 def assess(changes: list[dict], items: list[dict], old: list[dict]) -> tuple[bool, str]:
     current = {item["key"]: item for item in items}
     previous = {item["key"]: item for item in old}
@@ -48,7 +55,8 @@ def assess(changes: list[dict], items: list[dict], old: list[dict]) -> tuple[boo
         require(new and new["required"] and set(new["targets"]) >= set(case["targets"])
                 and set(new["modes"]) >= set(case["modes"])
                 and (case["automation"] != "auto" or
-                     new["automation"] == "auto" and new["expect"].items() >= case["expect"].items()),
+                     new["automation"] == "auto" and new["expect"].items() >= case["expect"].items()
+                     and _preserves_sequence(case, new)),
                 f"Required case removed or weakened: {key}")
 
     additions = {

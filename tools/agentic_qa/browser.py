@@ -193,9 +193,39 @@ def _act(client, step, marker):
     return outcome
 
 
-def _case(index, case, candidate, binary, previous, output):
+def _open_tabs_saved(state, marker):
+    """Only current history entries in open windows prove a saved session."""
+    windows = state.get("windows", [])
+    selected = state.get("selectedWindow")
+    if type(selected) is not int or not 1 <= selected <= len(windows):
+        return False
+    left, closed = marker + "-left", marker + "-closed"
+    found = []
+    for number, window in enumerate(windows, start=1):
+        for position, tab in enumerate(window["tabs"], start=1):
+            entries = tab["entries"]
+            index = tab.get("index", len(entries))
+            if type(index) is not int or not 1 <= index <= len(entries):
+                continue
+            url = entries[index - 1].get("url")
+            if url in (left, marker, closed):
+                if number != selected or tab.get("hidden", False) is not False:
+                    return False
+                if url == marker and window.get("selected") != position:
+                    return False
+                found.append(url)
+    return found == [left, marker]
+
+
+def _session_bytes(path):
+    if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= session.LIMIT:
+        raise Regression("missing-or-invalid-session")
+    return path.read_bytes()
+
+
+def _case(index, case, candidate, binary, previous, output, proof):
     start = time.monotonic()
-    events, observed, evidence = [], {}, []
+    events, observed, evidence, screens = [], {}, [], {}
     row = {"key": case["key"], "status": "blocked", "observed": observed,
            "version": "", "build_id": "", "evidence": evidence}
     steps = case["steps"]
@@ -205,7 +235,12 @@ def _case(index, case, candidate, binary, previous, output):
         port = native.unused_port()
         prefs = {"marionette.port": port, "browser.shell.checkDefaultBrowser": False,
                  "browser.warnOnQuit": False, "browser.tabs.warnOnClose": False,
-                 "app.update.auto": False, "datareporting.policy.dataSubmissionEnabled": False}
+                 "app.update.auto": False, "datareporting.policy.dataSubmissionEnabled": False,
+                 # Ordinary browsing uses only the disposable loopback server.
+                 "network.proxy.type": 1, "network.proxy.http": "127.0.0.1", "network.proxy.http_port": 9,
+                 "network.proxy.ssl": "127.0.0.1", "network.proxy.ssl_port": 9,
+                 "network.proxy.no_proxies_on": "localhost, 127.0.0.1, ::1",
+                 "network.dns.disablePrefetch": True, "network.prefetch-next": False}
         (profile / "user.js").write_text("".join(
             f"user_pref({json.dumps(k)}, {json.dumps(v)});\n" for k, v in prefs.items()
         ), encoding="utf-8")
@@ -219,6 +254,7 @@ def _case(index, case, candidate, binary, previous, output):
                 row["reason"] = "environment"
                 raise OSError("No display")
             offset = 0
+            saved_digest = None
             while offset < len(steps):
                 old = offset == 0 and upgrading
                 expected = candidate["previous"] if old else candidate
@@ -251,18 +287,24 @@ def _case(index, case, candidate, binary, previous, output):
                         raise ValueError("Missing screen")
                     with (output / name).open("xb") as target:
                         target.write(png)
+                    screens[name] = hashlib.sha256(png).hexdigest()
                     evidence.append(name)
                 if not all(observed.values()):
                     raise Regression("unexpected-observation")
-                if offset < len(steps) and "prefs" in steps[:offset]:
-                    saved = profile / "sessionstore.jsonlz4"
-                    if saved.stat().st_size > session.LIMIT:
-                        raise ValueError("Session exceeds limit")
-                    data = saved.read_bytes()
-                    entries = session.saved_tabs(session.decode(data))
-                    if sum(any(e.get("url") == marker for e in t["entries"]) for t in entries) != 1:
-                        raise Regression("missing-saved-tab")
-                    events.append({"session_sha256": hashlib.sha256(data).hexdigest()})
+                if "prefs" in steps[:offset]:
+                    data = _session_bytes(profile / "sessionstore.jsonlz4")
+                    if not _open_tabs_saved(session.decode(data), marker):
+                        raise Regression("wrong-saved-tabs")
+                    if offset < len(steps):
+                        saved_digest = hashlib.sha256(data).hexdigest()
+                        events.append({"session_sha256": saved_digest})
+                    else:
+                        # SessionWriter may move the clean file on the second quit.
+                        prior = _session_bytes(profile / "sessionstore-backups" / "previous.jsonlz4")
+                        consumed = hashlib.sha256(prior).hexdigest()
+                        if consumed != saved_digest:
+                            raise Regression("different-session-consumed")
+                        events.append({"consumed_sha256": consumed})
             row["status"] = "pass" if observed == case["expect"] else "fail"
         except Regression as exc:
             events.append({"failure": str(exc)})
@@ -270,16 +312,18 @@ def _case(index, case, candidate, binary, previous, output):
         except Exception as exc:
             # A transport, test setup or identity error is not product acceptance.
             # Never emit browser-supplied exception text, page content or profile data.
-            events.append({"blocked": type(exc).__name__})
+            events.append({"blocked": "no-display" if row.get("reason") == "environment" else type(exc).__name__})
     row["duration_ms"] = max(1, round((time.monotonic() - start) * 1000))
     name = f"{index}.json"
     evidence.append(name)
     with (output / name).open("x", encoding="utf-8") as log:
-        json.dump({**row, "steps": steps, "events": events}, log, sort_keys=True)
+        json.dump({**row, "binding": proof, "screens": screens, "steps": steps, "events": events},
+                  log, sort_keys=True)
     return row
 
 
-def execute(package: Path, previous: Path | None, candidate: dict, cases: list[dict], output: Path) -> list[dict]:
+def execute(package: Path, previous: Path | None, candidate: dict, cases: list[dict], output: Path,
+            bindings: dict) -> list[dict]:
     """Run audited actions once. The caller checks immutable artifact provenance."""
     if _target() != candidate["target"]:
         raise ValueError("Wrong runner")
@@ -288,4 +332,5 @@ def execute(package: Path, previous: Path | None, candidate: dict, cases: list[d
         root = Path(directory).resolve()
         binary = _install(package, root / "candidate", candidate)
         prior = _install(previous, root / "previous", candidate["previous"]) if previous else None
-        return [_case(i, case, candidate, binary, prior, output) for i, case in enumerate(cases)]
+        return [_case(i, case, candidate, binary, prior, output, bindings[case["key"]])
+                for i, case in enumerate(cases)]
