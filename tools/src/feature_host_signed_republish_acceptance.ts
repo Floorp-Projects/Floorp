@@ -12,6 +12,9 @@
 // prefixes during v2 staging and PREPARED while the v1 child is still active,
 // then during rollback and disable with v2 running after a restart.
 // --full-device sends just those four writes to Linux /dev/full instead.
+// --short-write submits only a prefix to the real IOUtils writer and
+// passes its returned byte count back to Core. This simulates a successful
+// short write. It does not measure a kernel or device fault.
 // This tests the write error, not directory creation on a full volume.
 // UV-18. Add --stalled-close to close while a signed PREPARED disable is held.
 // Add --stalled-read or --rejected-read to delay signed recovery until after
@@ -108,7 +111,7 @@ async function findbarFixtures(separateSigners: boolean) {
 // Interruption hooks stay suspended until SIGKILL. The close test releases
 // its disable hook only after checking the child. Reopens receive no bytes.
 const exercise = String.raw`
-const { boot, boundary, readFault, createFault, createCollision, fullDevice, nonce, launchId, profile, pid, buildID2, policy, v1, v2, bytes, original } = arguments[0];
+const { boot, boundary, readFault, createFault, createCollision, fullDevice, shortWrite, nonce, launchId, profile, pid, buildID2, policy, v1, v2, bytes, original } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const txId = boundary ? "uv08-signed-update" : "uv09-signed-update";
 const enableId = "uv09-signed-reenable";
@@ -564,7 +567,7 @@ function check(ok, label) {
       label+" starts with exact temporary and candidate state");
     const io = Components.utils.getGlobalForObject(open).IOUtils;
     const write = Object.getOwnPropertyDescriptor(io,"write");
-    let attempts = 0, prefix, fault, outcome;
+    let attempts = 0, prefix, fault, outcome, written;
     let control, size;
     if (fullDevice) {
       // Gecko IOUtils maps a low-level write failure differently from a
@@ -590,6 +593,11 @@ function check(ok, label) {
         catch (error) { fault = error.name; throw error; }
       }
       prefix = data.slice(0,31);
+      if (shortWrite) {
+        size = data.length;
+        written = await write.value.call(io,target,prefix,options);
+        return written;
+      }
       await write.value.call(io,target,prefix,{mode:"create",flush:true});
       try { return await write.value.apply(io,arguments); }
       catch (error) { fault = error.name; throw error; }
@@ -606,6 +614,11 @@ function check(ok, label) {
     if (fullDevice) {
       check(attempts === 1 && fault === control && size>31 && !await IOUtils.exists(target),
         label+" one native write to the full device failed ("+fault+", "+size+" bytes)");
+    } else if (shortWrite) {
+      check(attempts === 1 && written === prefix.length && written < size,
+        label+" injected short IOUtils reply ("+written+" of "+size+" bytes)");
+      check(await IOUtils.exists(target) && await matches(target,prefix),
+        label+" incomplete bytes remain temporary");
     } else {
       check(attempts === 1 && fault === "NoModificationAllowedError" && await matches(target,prefix),
         label+" native create refused once, short prefix intact ("+fault+")");
@@ -638,9 +651,9 @@ function check(ok, label) {
       host.diagnostics().selectedPackageSha256 === v1.packageSha256 &&
       host.diagnostics().selectedHealth === "verified" && observed(null,"top"), "verified v1 active");
     await verifyProcess("v1");
-    if (createCollision || fullDevice) await failFirstWrite("stage");
+    if (createCollision || fullDevice || shortWrite) await failFirstWrite("stage");
     await stage(v2);
-    if (createCollision || fullDevice) await failFirstWrite("update");
+    if (createCollision || fullDevice || shortWrite) await failFirstWrite("update");
     check(evaluations() === 1 && observed(null,"top"), "staging did not activate v2");
     expectedRevision = revision();
     if (failedPublish) {
@@ -839,7 +852,7 @@ function check(ok, label) {
       writes === beforeWrites && before === await IOUtils.readUTF8(file) &&
       same.childID === liveV2.childID && same.pid === liveV2.pid && evaluations() === 1 &&
       observed(null,"browser-default"), "original transaction replay reuses child without side effects");
-    if (createCollision || fullDevice) {
+    if (createCollision || fullDevice || shortWrite) {
       const prefix = await failFirstWrite("rollback");
       await failFirstWrite("disable",prefix);
     }
@@ -945,6 +958,7 @@ if (import.meta.main) {
   const reenableFallback = Deno.args.includes("--reenable-fallback");
   const uncertainDisable = Deno.args.includes("--uncertain-disable");
   const createCollision = Deno.args.includes("--create-collision");
+  const shortWrite = Deno.args.includes("--short-write");
   const fullDevice = Deno.args.includes("--full-device");
   if (fullDevice) {
     assertEquals(Deno.args, ["--full-device"]);
@@ -980,6 +994,7 @@ if (import.meta.main) {
       reenableFallback,
       uncertainDisable,
       createCollision,
+      shortWrite,
       fullDevice,
       stalledClose,
       stalledDisable,
@@ -1035,7 +1050,7 @@ if (import.meta.main) {
           : ["commit", writeFaults[0], "quarantine", "blocked"],
       ]
       : readFaults.length || createFaults.length || createCollision ||
-          fullDevice
+          fullDevice || shortWrite
       ? [["commit", "publish", "disabled"]]
       : reenableFallback
       ? [["reenable", "reserve", "resume", "resumed"]]
@@ -1096,6 +1111,7 @@ if (import.meta.main) {
           boot,
           trialInputs,
           createCollision,
+          shortWrite,
           fullDevice,
           boundary,
           launchId,
@@ -1124,6 +1140,7 @@ if (import.meta.main) {
                 readFault: readFaults[0] ?? null,
                 createFault: createFaults[0] ?? null,
                 createCollision,
+                shortWrite,
                 fullDevice,
                 boundary,
                 nonce,
@@ -1182,7 +1199,7 @@ if (import.meta.main) {
             assertEquals(await Deno.realPath(cached), cached);
             assertEquals(await Deno.readFile(cached), bytes);
           }
-          if (createCollision || fullDevice) {
+          if (createCollision || fullDevice || shortWrite) {
             if (fullDevice) await checkFullDevice();
             const cache = join(
               profile,

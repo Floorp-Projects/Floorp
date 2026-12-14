@@ -300,11 +300,18 @@ export class M3cSignedJournalStore implements M0RecordStoreAdapter {
       }
     }
     beforeSubmit?.();
+    let written: number;
     try {
-      await IOUtils.write(temp.path, bytes, { mode: "create", flush: true });
+      written = await IOUtils.write(temp.path, bytes, {
+        mode: "create",
+        flush: true,
+      });
     } catch {
       throw new M0RecordCommitFailure(false);
     }
+    // A short write has not reached replacement. Keep the previous
+    // selection and high-water mark authoritative for an explicit retry.
+    if (written !== bytes.byteLength) throw new M0RecordCommitFailure(false);
     // Never begin replacement after expiry. Only first creation owns a
     // fresh empty root. Existing journals keep their normal retry path.
     if (initial) this.#initialTemp = bytes;

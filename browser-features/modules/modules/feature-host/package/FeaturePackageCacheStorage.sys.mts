@@ -88,11 +88,16 @@ export class GeckoFeaturePackageCacheStorage
   }
 
   async writeStaging(bytes: Uint8Array): Promise<void> {
-    await IOUtils.write(
+    const written = await IOUtils.write(
       child(this.root, STAGING_NAME).path,
       bytes,
       { mode: "create", flush: true },
     );
+    // Reject a prefix before reclaiming a package or promoting the file
+    // under the complete package's digest.
+    if (written !== bytes.byteLength) {
+      throw new Error("incomplete staging write");
+    }
   }
 
   async moveStaging(name: string): Promise<void> {
