@@ -208,7 +208,7 @@ function check(ok, label) {
   });
   let open = creating ? signed.createSignedFeatureHostForTests : signed.reopenSignedFeatureHostForTests;
   let expiredDataReads = 0, freshDataReads = 0;
-  const startHost = (held = false) => open(nonce, policy.featureId, true, {trustKind:"core-system-principal",policy}, {
+  const startHost = (held = false, testId = nonce) => open(testId, policy.featureId, true, {trustKind:"core-system-principal",policy}, {
     isolatedWindowPolicyForTests: true,
     ...(held && createFault === "stalled-create-cleanup" ? {failInitialJournalForTests:true} : {}),
     readFindbarDataForTests: boot === "publish" && readFault ? async () => {
@@ -512,7 +512,57 @@ function check(ok, label) {
       rejected || lateTemp ? "recreated cleanly after failed first write" : "reopened only the original empty journal");
     return host;
   }
+  async function shortCreate(size, changed) {
+    // A different test root holds the deliberately mismatched file. It
+    // must not be removed, retried or confused with our own partial write.
+    const id = changed ? Services.uuid.generateUUID().toString().slice(1,-1) : nonce;
+    const root = PathUtils.join(profile, "floorp-hotfix-signed-tests-v1", id, policy.featureId);
+    const cache = PathUtils.join(profile, "floorp-signed-package-cache-v1","tests",id,policy.featureId);
+    const record = PathUtils.join(root,"state.json"), temp = record+".tmp";
+    const io = Components.utils.getGlobalForObject(open).IOUtils;
+    const write = Object.getOwnPropertyDescriptor(io,"write");
+    const create = async () => {
+      try { await startHost(false,id); } catch (error) { return error.code; }
+      throw new Error("a partial initial write must not publish a host");
+    };
+    let attempts=0, written, prefix, code;
+    check(!await IOUtils.exists(root) && !await IOUtils.exists(cache),"fresh signed root for "+size+" bytes, changed="+changed);
+    try {
+      Object.defineProperty(io,"write",{...write,value:async function(path,data,options) {
+        if (path!==temp) return write.value.apply(io,arguments);
+        const initial=JSON.parse(new win.TextDecoder().decode(data));
+        check(++attempts===1 && options.mode==="create" && options.flush &&
+          initial.featureId===policy.featureId && initial.lifecycle.stateRevision===0 &&
+          !initial.highWater && !initial.packages.length && data.length>size,
+          "short write targets only the first empty journal");
+        prefix=data.slice(0,size);
+        if (changed) prefix[0]^=1;
+        written=await write.value.call(io,path,prefix,options);
+        return written;
+      }});
+      code = await create();
+    } finally {
+      Object.defineProperty(io,"write",write);
+    }
+    check(attempts===1 && written===size && code==="operation-failed" && !await IOUtils.exists(record) &&
+      !live().length && !evaluations() && !writes && observed(null),
+      "first write of "+size+" bytes fails before installation ("+written+", "+code+")");
+    if (changed) {
+      const retained=await IOUtils.read(temp);
+      check(retained.length===size && retained.every((b,i)=>b===prefix[i]) &&
+        await create()==="owner-active" && !await IOUtils.exists(record),
+        "mismatched temporary bytes are retained and the second writer is refused");
+    } else {
+      check(!await IOUtils.exists(root) && !await IOUtils.exists(cache),
+        "remove only our confirmed initial prefix and empty roots after "+size+" bytes");
+    }
+  }
   async function recover() {
+    if (commit && shortWrite) {
+      await shortCreate(31,true);
+      await shortCreate(31,false);
+      await shortCreate(0,false);
+    }
     if (commit && createFault) return await delayCreate();
     if (boot !== "publish" || !readFault) return await startHost();
     await stallRead();

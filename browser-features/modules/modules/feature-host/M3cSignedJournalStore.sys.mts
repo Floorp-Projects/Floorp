@@ -311,7 +311,17 @@ export class M3cSignedJournalStore implements M0RecordStoreAdapter {
     }
     // A short write has not reached replacement. Keep the previous
     // selection and high-water mark authoritative for an explicit retry.
-    if (written !== bytes.byteLength) throw new M0RecordCommitFailure(false);
+    if (written !== bytes.byteLength) {
+      // The exclusive create confirmed this prefix only. Partial creation
+      // cleanup still requires an exact readback and no durable journal.
+      if (
+        initial && Number.isSafeInteger(written) && written >= 0 &&
+        written < bytes.byteLength
+      ) {
+        this.#initialTemp = bytes.slice(0, written);
+      }
+      throw new M0RecordCommitFailure(false);
+    }
     // Never begin replacement after expiry. Only first creation owns a
     // fresh empty root. Existing journals keep their normal retry path.
     if (initial) this.#initialTemp = bytes;
