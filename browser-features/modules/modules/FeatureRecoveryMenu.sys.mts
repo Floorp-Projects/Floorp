@@ -35,10 +35,34 @@ function normalWindow(win: RecoveryWindow) {
     !PrivateBrowsingUtils.isWindowPrivate(win);
 }
 
+// A restore can replace the record under the same tab element. Compare
+// reader-local tokens only when Core already runs its optional trial.
+// The recovery menu must still work without that module or its startup.
+function recoveryIdentity(tab: XULElement) {
+  try {
+    const path =
+      "resource://noraneko/modules/feature-host/TabSessionIdentity.sys.mjs";
+    if (!Components.utils.isESModuleLoaded(path)) return;
+    const lookup = (ChromeUtils.importESModule(
+      path,
+    ) as typeof import("./feature-host/TabSessionIdentity.sys.mts"))
+      .createTabIdentityReader();
+    if (!lookup) return;
+    const expected = lookup(tab);
+    return (current: XULElement) => lookup(current) === expected;
+  } catch {
+    // An unavailable optional module cannot disable Core recovery.
+    return;
+  }
+}
+
 // Legacy Workspaces hides ordinary tabs without a hiddenBy owner. Only
 // recover one in this window on a user command. Never override an extension,
 // reveal a split sibling or change the selected tab or workspace membership.
-function recoverableTab(win: RecoveryWindow) {
+function recoverableTab(
+  win: RecoveryWindow,
+  matches?: (tab: XULElement) => boolean,
+) {
   try {
     const { document: doc, SessionStore: store, gBrowser: browser } = win;
     if (!normalWindow(win) || !store || !browser) return;
@@ -71,12 +95,16 @@ function recoverableTab(win: RecoveryWindow) {
       try {
         const tab = tabs[index];
         if (!tab || !unclaimed(tab, index)) continue;
-        if (!controller) return tab;
         // A legacy controller without an ownership signal retains its claim.
         if (
-          controller.ownsTabVisibility?.(tab) === false && unclaimed(tab, index)
+          !controller ||
+          (controller.ownsTabVisibility?.(tab) === false &&
+            unclaimed(tab, index))
         ) {
-          return tab;
+          // Both a controller and an identity lookup can re-enter the store.
+          return !matches || (matches(tab) && unclaimed(tab, index))
+            ? tab
+            : undefined;
         }
       } catch {
         // Unknown ownership protects this tab. Other tabs can still
@@ -113,9 +141,11 @@ function splitRecovery(win: RecoveryWindow) {
         !allowed(target.panes) || !target.current()
       ) continue;
       const panes = target.panes.map((pane) => new WeakRef(pane));
+      const identities = target.panes.map(recoveryIdentity);
       const wrapper = new WeakRef(target.wrapper);
       const { membership } = target;
       const selected = new WeakRef(browser.selectedTab);
+      const sameSelection = recoveryIdentity(browser.selectedTab);
       return (current: () => boolean) => {
         try {
           const left = panes[0].deref();
@@ -127,7 +157,16 @@ function splitRecovery(win: RecoveryWindow) {
             pair && pair.wrapper === wrapper.deref() && pair.wrapper.hidden &&
             pair.membership === membership &&
             pair.panes.every((pane, i) => pane === panes[i].deref())
-          ) pair.reveal(() => allowed(pair.panes) && current());
+          ) {
+            pair.reveal(() =>
+              allowed(pair.panes) && current() &&
+              !!browser.selectedTab &&
+              browser.selectedTab === selected.deref() &&
+              (!sameSelection || sameSelection(browser.selectedTab)) &&
+              pair.panes.every((pane, i) => identities[i]?.(pane) ?? true) &&
+              current()
+            );
+          }
         } catch {
           // A failed ownership read leaves the remaining panes untouched.
         }
@@ -602,10 +641,11 @@ function attach(win: RecoveryWindow) {
     if (target) {
       const reference = new WeakRef(target);
       const membership = target.getAttribute("floorpWorkspaceId");
+      const matches = recoveryIdentity(target);
       show.addEventListener("command", () => {
         const tab = reference.deref();
         if (
-          tab && current(show) && recoverableTab(win) === tab &&
+          tab && current(show) && recoverableTab(win, matches) === tab &&
           tab.getAttribute("floorpWorkspaceId") === membership && current(show)
         ) win.gBrowser?.showTab(tab, { floorpSingleTab: true });
       });

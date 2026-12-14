@@ -187,6 +187,35 @@ const exercise = `
     }
     check(!workspaces.current && raw(source)===sourceID && !source.hidden,
       "adapter retirement leaves the tab and its identity in Core");
+    const reveal = () => {
+      const id = "floorp-feature-recovery";
+      const popup = a.document.getElementById(id).querySelector("menupopup");
+      popup.dispatchEvent(new a.Event("popupshowing",{bubbles:true}));
+      const item = a.document.getElementById(id+"-show-tab");
+      check(item && !item.disabled,"Core offers unowned ordinary tab recovery");
+      return item;
+    };
+    const selectedBefore = a.gBrowser.selectedTab;
+    try {
+      source.setAttribute(memberKey,nonce);
+      a.gBrowser.hideTab(source,undefined,{floorpSingleTab:true});
+      check(source.hidden && selectedBefore!==source,"ordinary tab hidden for recovery");
+      const old = reveal();
+      const replacement = "v1:"+Services.uuid.generateUUID().toString().slice(1,-1);
+      ss.setCustomTabValue(source,key,replacement);
+      old.doCommand();
+      check(source.hidden && source.getAttribute(memberKey)===nonce &&
+        a.gBrowser.selectedTab===selectedBefore && raw(source)===replacement,
+        "a Core command cannot follow a changed tab ID on the same element");
+      ss.setCustomTabValue(source,key,sourceID);
+      reveal().doCommand();
+      check(!source.hidden && raw(source)===sourceID && a.gBrowser.selectedTab===selectedBefore &&
+        source.getAttribute(memberKey)===nonce,"a fresh Core command reveals the original tab");
+    } finally {
+      ss.setCustomTabValue(source,key,sourceID);
+      if (previousMember===null) source.removeAttribute(memberKey);
+      else source.setAttribute(memberKey,previousMember);
+    }
     const pb = a.OpenBrowserWindow({private:true});
     await until(()=>ready(pb) && pb.SessionStore,"private window ready");
     check(PrivateBrowsingUtils.isWindowPrivate(pb),"private control is genuinely private");

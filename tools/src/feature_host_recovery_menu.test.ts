@@ -58,6 +58,7 @@ type SplitScenario =
   | "split-owners"
   | "split-claim"
   | "split-retarget"
+  | "split-identity"
   | "split-load"
   | "split-unavailable";
 
@@ -79,6 +80,7 @@ function exerciseSplit(
       hidden,
       workspace,
       hiddenBy: "",
+      token: crypto.randomUUID(),
       getAttribute(key: string) {
         return key === "floorpWorkspaceId" ? this.workspace : null;
       },
@@ -217,7 +219,29 @@ function exerciseSplit(
     assertEquals(shown, []);
     return;
   }
-  if (scenario === "split-owners") {
+  if (scenario === "split-identity") {
+    for (const pane of panes) {
+      const item = available();
+      pane.token = crypto.randomUUID();
+      invoke(item);
+      assertEquals(shown, [], "an old command must still identify both panes");
+      assert(left.hidden && right.hidden && wrapper.hidden);
+    }
+    left.addEventListener("TabShow", () => {
+      right.token = crypto.randomUUID();
+    }, { once: true });
+    invoke(available());
+    assertEquals(shown, [0]);
+    assert(!left.hidden && right.hidden && wrapper.hidden);
+    right.addEventListener("TabShow", () => {
+      left.token = crypto.randomUUID();
+    }, { once: true });
+    invoke(available());
+    assertEquals(shown, [0, 1]);
+    assert(!left.hidden && !right.hidden && wrapper.hidden);
+    unchanged();
+    invoke(available());
+  } else if (scenario === "split-owners") {
     const stale = available();
     const beforeClaim = available();
     invoke(stale);
@@ -276,6 +300,7 @@ const tabTransitions = [
   "become a split pane",
   "replace the browser",
   "replace SessionStore",
+  "replace identity during final claim lookup",
   "replace Workspaces",
   "move to a different window",
 ] as const;
@@ -297,7 +322,7 @@ async function exercise(
     | "nested-end"
     | "nested-retirement" = "comparison",
 ) {
-  const previous = ["Services", "ChromeUtils"].map((key) =>
+  const previous = ["Services", "ChromeUtils", "Components"].map((key) =>
     [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const
   );
   const regular = windowMock(false);
@@ -356,10 +381,26 @@ async function exercise(
       },
     },
   });
+  const trial = scenario === "split-identity" ||
+    (typeof scenario === "object" &&
+      scenario.change === "replace identity during final claim lookup");
+  Object.defineProperty(globalThis, "Components", {
+    configurable: true,
+    value: {
+      utils: {
+        isESModuleLoaded: (url: string) =>
+          trial && url.endsWith("/TabSessionIdentity.sys.mjs"),
+      },
+    },
+  });
   Object.defineProperty(globalThis, "ChromeUtils", {
     configurable: true,
     value: {
-      importESModule: () => ({
+      importESModule: (url: string) => ({
+        createTabIdentityReader() {
+          assert(trial && url.endsWith("/TabSessionIdentity.sys.mjs"));
+          return (tab: { token: string }) => tab.token;
+        },
         PrivateBrowsingUtils: {
           isWindowPrivate: (win: typeof pb) => win.isPrivate,
         },
@@ -566,7 +607,7 @@ async function exercise(
     if (
       scenario === "split-owners" || scenario === "split-claim" ||
       scenario === "split-retarget" || scenario === "split-load" ||
-      scenario === "split-unavailable"
+      scenario === "split-unavailable" || scenario === "split-identity"
     ) {
       exerciseSplit(regular, popup, scenario);
       assertEquals(writes, 0);
@@ -597,6 +638,7 @@ async function exercise(
     if (typeof scenario === "object") {
       const { change } = scenario;
       const tab = {
+        token: crypto.randomUUID(),
         ownerDocument: regular.document,
         hidden: true,
         isConnected: true,
@@ -627,6 +669,9 @@ async function exercise(
           if (change === "adopt before controller lookup") {
             tab.ownerDocument = second.document;
           } else if (inspections) {
+            if (change === "replace identity during final claim lookup") {
+              tab.token = crypto.randomUUID();
+            }
             if (change === "join a group") tab.group = {};
             if (change === "become a split pane") tab.splitview = {};
             if (change === "replace the browser") win.gBrowser = { ...browser };
@@ -955,6 +1000,9 @@ Deno.test("Core split recovery respects a sibling claim during TabShow and permi
 
 Deno.test("Core split recovery never follows a wrapper replaced before or during TabShow", () =>
   exercise("test", "en-US", "split-retarget"));
+
+Deno.test("Core split recovery checks both identities before each pane and its wrapper", () =>
+  exercise("test", "en-US", "split-identity"));
 
 Deno.test("opening recovery scans the tab list a bounded number of times across many claimed splits", () =>
   exercise("test", "en-US", "split-load"));
