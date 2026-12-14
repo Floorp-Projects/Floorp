@@ -16,7 +16,7 @@ const MAX_TABS = 4096;
 // Core records only readiness, never a serialized window or its tab data.
 const restores = new WeakMap<
   Document,
-  { registered: boolean; busy: boolean }
+  { registered: boolean; busy: boolean; retirement: AbortController }
 >();
 
 export function isTabRestoreReady(win: Window): boolean {
@@ -29,18 +29,31 @@ export function trackTabRestore(win: Window) {
   if (restores.has(doc)) return;
   // Window registration can re-enter through another startup notification.
   // Reserve the document first, without granting observation or visibility.
-  const state = { registered: false, busy: false };
+  const state = {
+    registered: false,
+    busy: false,
+    retirement: new AbortController(),
+  };
   restores.set(doc, state);
   let detached = false;
+  let watchingHide = false;
   const update = (event: Event) => {
     if (!detached && event.target === win && win.document === doc) {
       state.busy = event.type === "SSWindowStateBusy";
     }
   };
+  const onHide = (event: Event) => {
+    // The same outer window can host a replacement chrome document.
+    // Ignore content navigation and notifications from other documents.
+    if (event.isTrusted && event.target === doc) detach();
+  };
   const detach = () => {
     if (detached) return;
     detached = true;
     state.registered = false;
+    // Release owned hides while the departing tab strip still exists.
+    // Cancel pending sessions too, even if startup never finishes.
+    state.retirement.abort();
     // A failed registration may have missed Busy or left a listener behind.
     // Keep this document unavailable. A replacement gets its own tracker.
     for (
@@ -48,6 +61,9 @@ export function trackTabRestore(win: Window) {
         () => win.removeEventListener("SSWindowStateBusy", update, true),
         () => win.removeEventListener("SSWindowStateReady", update, true),
         () => win.removeEventListener("unload", detach),
+        () => {
+          if (watchingHide) win.removeEventListener("pagehide", onHide, true);
+        },
       ]
     ) {
       try {
@@ -61,6 +77,10 @@ export function trackTabRestore(win: Window) {
     win.addEventListener("SSWindowStateBusy", update, true);
     win.addEventListener("SSWindowStateReady", update, true);
     win.addEventListener("unload", detach, { once: true });
+    if (!detached) {
+      watchingHide = true;
+      win.addEventListener("pagehide", onHide, true);
+    }
     if (win.closed || win.document !== doc) detach();
     if (!detached) state.registered = true;
   } catch (error) {
@@ -323,6 +343,8 @@ export async function openTabSession(
   let timer: number | undefined;
   let expire: (() => void) | undefined = close;
   try {
+    listen(restore.retirement.signal, "abort", close, { once: true });
+    if (restore.retirement.signal.aborted) throw new Error("RETIRED");
     listen(win, "unload", close, { once: true });
     listen(win, "SSWindowRestoring", close, { once: true });
     listen(win, "SSWindowStateBusy", pause);

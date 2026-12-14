@@ -6,7 +6,9 @@ const tabSession = new URL(
   "../../browser-features/modules/modules/feature-host/TabSession.sys.mts",
   import.meta.url,
 );
-const { openTabSession, trackTabRestore } = await import(tabSession.href);
+const { openTabSession, trackTabRestore, isTabRestoreReady } = await import(
+  tabSession.href
+);
 
 function fixture(tracking = true, openSession = openTabSession) {
   const ready = Promise.withResolvers<void>();
@@ -270,14 +272,26 @@ Deno.test("tracking reserves the document before registration but admits only af
   trackTabRestore(t.win);
   assert(opening);
   await assertRejects(() => opening!, Error, "NOT_READY");
-  assertEquals(calls, ["SSWindowStateBusy", "SSWindowStateReady", "unload"]);
+  assertEquals(calls, [
+    "SSWindowStateBusy",
+    "SSWindowStateReady",
+    "unload",
+    "pagehide",
+  ]);
   const session = await t.open();
   assert(session.current);
   session.close();
 });
 
 Deno.test("a Busy captured during tracker setup survives until a real Ready", async () => {
-  for (const stage of ["SSWindowStateBusy", "SSWindowStateReady", "unload"]) {
+  for (
+    const stage of [
+      "SSWindowStateBusy",
+      "SSWindowStateReady",
+      "unload",
+      "pagehide",
+    ]
+  ) {
     const t = fixture(false);
     t.complete();
     const add = t.win.addEventListener.bind(t.win);
@@ -292,6 +306,80 @@ Deno.test("a Busy captured during tracker setup survives until a real Ready", as
     const session = await t.open();
     assert(session.current);
     session.close();
+  }
+});
+
+function hideChrome(
+  win: ReturnType<typeof fixture>["win"],
+  target = win.document,
+  trusted = true,
+) {
+  const event = new Event("pagehide");
+  Object.defineProperty(event, "target", { value: target });
+  if (trusted) Object.defineProperty(event, "isTrusted", { value: true });
+  win.dispatchEvent(event);
+}
+
+Deno.test("only trusted pagehide on the tracked document releases its owned hides before unload", async () => {
+  const t = fixture();
+  const peer = fixture();
+  t.complete();
+  peer.complete();
+  const session = await t.open();
+  const other = await peer.open();
+  const view = session.observe();
+  session.apply(view.cursor, [view.tabs[1].ref]);
+  assert(t.tabs[1].hidden);
+  hideChrome(t.win, {});
+  hideChrome(t.win, t.win.document, false);
+  assert(session.current && isTabRestoreReady(t.win) && t.tabs[1].hidden);
+  hideChrome(t.win);
+  assert(!session.current && !isTabRestoreReady(t.win));
+  assert(!t.tabs[1].hidden);
+  assertThrows(() => session.apply(view.cursor, []), Error, "RETIRED");
+  assertThrows(() => session.observe(), Error, "RETIRED");
+  trackTabRestore(t.win);
+  t.win.dispatchEvent(new Event("SSWindowStateReady"));
+  await assertRejects(() => t.open(2), Error, "NOT_READY");
+  assert(other.current && isTabRestoreReady(peer.win));
+  other.close();
+});
+
+Deno.test("pagehide cancels pending admission before sticky startup results arrive", async () => {
+  const t = fixture();
+  const opening = t.open();
+  hideChrome(t.win);
+  t.complete();
+  await assertRejects(() => opening, Error, "RETIRED");
+  assert(!isTabRestoreReady(t.win));
+  assert(!t.tabs[1].hidden);
+});
+
+Deno.test("a tracker retired during pagehide registration cannot be reactivated", async () => {
+  for (const failure of ["registration", "pagehide"]) {
+    const t = fixture(false);
+    t.complete();
+    const add = t.win.addEventListener.bind(t.win);
+    const remove = t.win.removeEventListener.bind(t.win);
+    const listeners = new Set<string>();
+    t.win.removeEventListener = (name, listener, options) => {
+      remove(name, listener, options);
+      listeners.delete(name);
+    };
+    t.win.addEventListener = (name, listener, options) => {
+      add(name, listener, options);
+      listeners.add(name);
+      if (name !== "pagehide") return;
+      if (failure === "registration") throw new Error("after registration");
+      hideChrome(t.win);
+    };
+    if (failure === "registration") {
+      assertThrows(() => trackTabRestore(t.win), Error, "after registration");
+    } else trackTabRestore(t.win);
+    trackTabRestore(t.win);
+    assertEquals([...listeners], []);
+    assert(!isTabRestoreReady(t.win));
+    await assertRejects(t.open, Error, "NOT_READY");
   }
 });
 
