@@ -82,6 +82,7 @@ function postReturn(
     child?: boolean;
     idleError?: boolean;
     observe?: "windows" | "updates" | "unhosted";
+    naturalIdle?: boolean;
     fault?: "clock" | "window" | "task" | "parent" | "child";
   } = {},
 ) {
@@ -136,6 +137,7 @@ function postReturn(
       buildID2: "test-build",
       finalParentMemoryBytes: 250,
       observeIdle: !!options.observe,
+      naturalIdle: options.naturalIdle,
       mode: options.observe,
     }, {
       appinfo: { processID: options.pid ?? 17 },
@@ -187,6 +189,84 @@ function postReturn(
   );
   return { result, order };
 }
+
+Deno.test("UV-25 natural idle excludes pressure and requires the same three workload controls", async () => {
+  const flags = ["--steps=64", "--window-control", "--natural-idle"];
+  const plans = findbarMemoryPlan(flags);
+  assertEquals(
+    plans,
+    (["updates", "windows", "unhosted"] as const).map((mode) => ({
+      mode,
+      steps: 64,
+      naturalIdle: true as const,
+    })),
+  );
+  for (
+    const flag of [
+      "--natural-idle",
+      "--reclaim",
+      "--observe-idle",
+      "--natural-idle=true",
+    ]
+  ) {
+    assertThrows(() => findbarMemoryPlan([...flags, flag]));
+  }
+  for (const plan of plans) {
+    const rows = ["baseline", ...Array(64).fill("step"), "stopped"].map((
+      phase,
+      i,
+    ) => ({
+      phase,
+      parentMemoryBytes: 10 + i,
+      selections: Math.min(i, 64),
+      updates: plan.mode === "updates" ? Math.min(i, 64) : 0,
+      windowsOpened: plan.mode === "updates" ? 0 : Math.min(i, 64),
+      childPID: null,
+      backPID: null,
+      findbar: null,
+      back: null,
+    }));
+    assertEquals({
+      workloadDeltaBytes: 64,
+      stopDeltaBytes: 1,
+      finalDeltaBytes: 65,
+    }, memoryComparison(plan, rows));
+    assertThrows(() =>
+      memoryComparison(plan, [...rows, { ...rows[65], phase: "final" }])
+    );
+    assertThrows(() =>
+      memoryComparison(plan, rows.with(65, { ...rows[65], phase: "collected" }))
+    );
+    const { result, order } = postReturn({
+      observe: plan.mode,
+      naturalIdle: true,
+    });
+    const { samples, error } = await result;
+    assertEquals(error, undefined);
+    assertEquals(samples.map((s) => s.phase), [
+      "returned",
+      "idle",
+      "idle-30s",
+      "idle-60s",
+      "idle-120s",
+    ]);
+    assert(!order.includes("minimized"));
+  }
+});
+
+Deno.test("UV-25 natural idle without pressure still checks stopped owners at every sample", async () => {
+  for (const fault of ["clock", "window", "task", "parent", "child"] as const) {
+    const { result, order } = postReturn({
+      observe: "windows",
+      naturalIdle: true,
+      fault,
+    });
+    const { samples, error } = await result;
+    assert(error, fault);
+    assertEquals(samples.at(-1)?.phase, "idle-30s", fault);
+    assert(!order.includes("minimized"), fault);
+  }
+});
 
 Deno.test("UV-25 records a natural idle reading before explicit memory pressure, including increases", async () => {
   const { result, order } = postReturn();

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // FH-R09 / UV-25 diagnostic only. Linux test assembly, no Vite or operator.
-// deno run -A tools/src/feature_host_findbar_memory.ts --steps=64 [--window-control] [--reclaim [--observe-idle]]
+// deno run -A tools/src/feature_host_findbar_memory.ts --steps=64 [--window-control] [--reclaim [--observe-idle] | --natural-idle]
+// --natural-idle never requests GC, cycle collection or memory minimization.
 // Each workload gets a separate browser and fresh synthetic profile.
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
@@ -22,6 +23,7 @@ type Plan = {
   steps: number;
   reclaim?: true;
   observeIdle?: true;
+  naturalIdle?: true;
 };
 
 const idleTimesMs = [30_000, 60_000, 120_000] as const;
@@ -32,12 +34,14 @@ export function findbarMemoryPlan(args: readonly string[]): Plan[] {
   assert(
     flags.size === args.length - 1 &&
       [...flags].every((f) =>
-        f === "--window-control" || f === "--reclaim" || f === "--observe-idle"
+        f === "--window-control" || f === "--reclaim" ||
+        f === "--observe-idle" || f === "--natural-idle"
       ) &&
+      !(flags.has("--natural-idle") && flags.has("--reclaim")) &&
       (!flags.has("--observe-idle") || flags.has("--reclaim")) &&
       args[0] === "--steps=" + steps &&
       Number.isInteger(steps) && steps >= 20 && steps <= 64,
-    "Specify --steps=N (20 through 64) and optionally --window-control and --reclaim [--observe-idle]",
+    "Specify --steps=N (20 through 64), optional --window-control and either --reclaim [--observe-idle] or --natural-idle",
   );
   const plans: Plan[] = [{ mode: "updates", steps }, {
     mode: "windows",
@@ -47,20 +51,22 @@ export function findbarMemoryPlan(args: readonly string[]): Plan[] {
   for (const plan of plans) {
     if (flags.has("--reclaim")) plan.reclaim = true;
     if (flags.has("--observe-idle")) plan.observeIdle = true;
+    if (flags.has("--natural-idle")) plan.naturalIdle = true;
   }
   return plans;
 }
 
 // Verify that the two runs are comparable before reporting raw deltas.
 // Memory trends have no automatic pass limit in this experiment.
-export function memoryComparison({ mode, steps }: Plan, rows: unknown) {
-  assert(Array.isArray(rows) && rows.length === steps + 4);
+export function memoryComparison(
+  { mode, steps, naturalIdle }: Plan,
+  rows: unknown,
+) {
+  assert(Array.isArray(rows) && rows.length === steps + (naturalIdle ? 2 : 4));
   const phases = [
     "baseline",
     ...Array(steps).fill("step"),
-    "collected",
-    "stopped",
-    "final",
+    ...(naturalIdle ? ["stopped"] : ["collected", "stopped", "final"]),
   ];
   const bytes = rows.map((row, index) => {
     const completed = Math.min(steps, index);
@@ -78,8 +84,16 @@ export function memoryComparison({ mode, steps }: Plan, rows: unknown) {
     );
     return row.parentMemoryBytes as number;
   });
+  const workloadDeltaBytes = bytes[steps] - bytes[0];
+  if (naturalIdle) {
+    return {
+      workloadDeltaBytes,
+      stopDeltaBytes: bytes[steps + 1] - bytes[steps],
+      finalDeltaBytes: bytes[steps + 1] - bytes[0],
+    };
+  }
   return {
-    workloadDeltaBytes: bytes[steps] - bytes[0],
+    workloadDeltaBytes,
     liveCollectionDeltaBytes: bytes[steps + 1] - bytes[steps],
     stopDeltaBytes: bytes[steps + 2] - bytes[steps + 1],
     finalCollectionDeltaBytes: bytes[steps + 3] - bytes[steps + 2],
@@ -109,7 +123,7 @@ const memoryReporter = String.raw`
 `;
 
 export const memoryExercise = String.raw`
-const {mode, steps, pid, profile, buildID2} = arguments[0];
+const {mode, steps, pid, profile, buildID2, naturalIdle} = arguments[0];
 const finish = arguments[arguments.length-1];
 const samples = [];
 const checks = [];
@@ -302,19 +316,23 @@ async function until(test, label) {
     selections++;
     await sample("step");
   }
-  await collect();
-  await sample("collected");
+  if (!naturalIdle) {
+    await collect();
+    await sample("collected");
+  }
   if (hosted) await stop();
   await sample("stopped");
-  await collect();
-  await sample("final");
+  if (!naturalIdle) {
+    await collect();
+    await sample("final");
+  }
 })().then(()=>finish({checks,samples}),error=>finish({checks,samples,error:String(error)}));
 `;
 
-// The workload has already returned after its final GC/CC. Measure elapsed
-// time from this second command. Only the last reading follows pressure.
+// Measure elapsed time from this second command, once the workload has
+// returned. Only the explicit reclamation run applies pressure.
 export const memoryReclaim = String.raw`
-const {pid, profile, buildID2, finalParentMemoryBytes, observeIdle, mode} = arguments[0];
+const {pid, profile, buildID2, finalParentMemoryBytes, observeIdle, naturalIdle, mode} = arguments[0];
 const finish = arguments[arguments.length-1];
 const samples = [];
 function check(ok, label) {
@@ -390,8 +408,10 @@ function check(ok, label) {
       await sample("idle-"+target/1000+"s");
     }
   }
-  await new Promise(resolve=>manager.minimizeMemoryUsage({run:()=>resolve()}));
-  await sample("minimized");
+  if (!naturalIdle) {
+    await new Promise(resolve=>manager.minimizeMemoryUsage({run:()=>resolve()}));
+    await sample("minimized");
+  }
 })().then(()=>finish({samples}),error=>finish({samples,error:String(error)}));
 `;
 
@@ -466,8 +486,9 @@ user_pref("browser.tabs.warnOnClose",false);
         trace.scenarios.push(scenario);
         assert(!value.error, plan.mode + " " + value.error);
         scenario.memory = memoryComparison(plan, value.samples);
-        if (plan.reclaim) {
-          const targets = plan.observeIdle ? idleTimesMs : [];
+        if (plan.reclaim || plan.naturalIdle) {
+          const observeIdle = !!(plan.observeIdle || plan.naturalIdle);
+          const targets = observeIdle ? idleTimesMs : [];
           const script = 120_000 + (targets.at(-1) ?? 0);
           await launch.client.send("WebDriver:SetTimeouts", { script });
           const { value: result } = await launch.client.sendWithTimeout(
@@ -479,7 +500,8 @@ user_pref("browser.tabs.warnOnClose",false);
                 profile,
                 buildID2,
                 mode: plan.mode,
-                observeIdle: plan.observeIdle === true,
+                observeIdle,
+                naturalIdle: plan.naturalIdle === true,
                 finalParentMemoryBytes: value.samples.at(-1).parentMemoryBytes,
               }],
             },
@@ -493,13 +515,15 @@ user_pref("browser.tabs.warnOnClose",false);
               "returned",
               "idle",
               ...targets.map((ms) => "idle-" + ms / 1000 + "s"),
-              "minimized",
+              ...(plan.naturalIdle ? [] : ["minimized"]),
             ],
           );
-          if (plan.observeIdle) {
+          if (observeIdle) {
             scenario.idleObservation = {
               clock: "ChromeUtils.now",
-              origin: "post-workload Marionette command after final GC/CC",
+              origin: plan.naturalIdle
+                ? "post-workload Marionette command without forced GC/CC"
+                : "post-workload Marionette command after final GC/CC",
               parentMemory: "ChromeUtils.requestProcInfo().memory",
               targetsMs: targets,
             };
