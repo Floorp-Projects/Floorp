@@ -4,6 +4,50 @@ import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 import { smokeLimits } from "./feature_host_manual_input.ts";
 import * as qa from "./feature_host_process_limit_acceptance.ts";
 
+Deno.test("UV-18 refusal evidence includes only verified retry and quota fields", () => {
+  for (const message of ["broker request limit", "Core broker request limit"]) {
+    const rate = { code: "RATE_LIMITED", retryable: true };
+    for (const retryAfterMs of [1, 1000]) {
+      const expected = { ...rate, retryAfterMs };
+      const error = Object.assign(new Error("private text"), expected, {
+        extra: "secret",
+      });
+      assertEquals(qa.quotaDetails(error, message), expected);
+    }
+    for (
+      const retryAfterMs of [undefined, 0, -1, 1.5, 1001, "1", NaN, Infinity]
+    ) {
+      assertThrows(() => qa.quotaDetails({ ...rate, retryAfterMs }, message));
+    }
+    for (
+      const mismatch of [{ code: "QUOTA_EXCEEDED" }, { retryable: 1 }, {
+        retryable: false,
+      }]
+    ) {
+      assertThrows(() =>
+        qa.quotaDetails({ ...rate, retryAfterMs: 10, ...mismatch }, message)
+      );
+    }
+  }
+  for (const message of ["generation resource limit", "Core resource limit"]) {
+    const quota = { code: "QUOTA_EXCEEDED", retryable: false };
+    assertEquals(
+      qa.quotaDetails(Object.assign(new Error("private text"), quota), message),
+      quota,
+    );
+    for (
+      const mismatch of [{ code: "RATE_LIMITED" }, { retryable: true }, {
+        retryAfterMs: 10,
+      }, { retryAfterMs: undefined }]
+    ) {
+      assertThrows(() => qa.quotaDetails({ ...quota, ...mismatch }, message));
+    }
+  }
+  assertThrows(() =>
+    qa.quotaDetails(new Error("broker request limit"), "broker request limit")
+  );
+});
+
 Deno.test("UV-18 concurrent registrations distinguish UTF-8, per-owner and global limits", () => {
   const message = JSON.stringify({
     type: "findbar-placement.register",

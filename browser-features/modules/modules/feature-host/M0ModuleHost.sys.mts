@@ -123,9 +123,12 @@ class TrialRequestWindow {
 
   constructor(readonly capacity: number) {}
 
-  full(now: number): boolean {
+  retryAfterMs(now: number): number {
     const oldest = this.#times[this.#next];
-    return oldest !== undefined && now - oldest < 1000;
+    if (oldest === undefined) return 0;
+    // Both clocks are monotonic. Round up so a caller at the suggested
+    // boundary does not immediately hit the same slot again.
+    return Math.max(0, Math.ceil(1000 - (now - oldest)));
   }
 
   charge(now: number): void {
@@ -146,8 +149,15 @@ let coreWindowScopes = 0;
 // Preserve only the category, including when start sanitizes an error.
 // Never inspect a thrown value to decide whether Core ran out of capacity.
 const resourceLimits = new WeakSet<object>();
-function resourceLimit(message: string): Error {
-  const error = new Error(message);
+function resourceLimit(message: string) {
+  // Capacity only returns on disposal. A timed retry cannot guarantee it.
+  const error = Object.assign(
+    new Error(message),
+    {
+      code: "QUOTA_EXCEEDED",
+      retryable: false,
+    } as const,
+  );
   resourceLimits.add(error);
   return error;
 }
@@ -166,10 +176,23 @@ class TrialGenerationLimits {
 
   admitRequest(): void {
     const now = this.now();
-    if (this.#requests.full(now)) throw new Error("broker request limit");
     const sharedNow = coreClock.now();
-    if (coreRequests.full(sharedNow)) {
-      throw new Error("Core broker request limit");
+    const local = this.#requests.retryAfterMs(now);
+    const retryAfterMs = Math.max(local, coreRequests.retryAfterMs(sharedNow));
+    if (retryAfterMs > 0) {
+      // A retry is a new request, never a reservation. Do not queue it,
+      // charge either window or include message contents in the refusal.
+      const message = local
+        ? "broker request limit"
+        : "Core broker request limit";
+      throw Object.assign(
+        new Error(message),
+        {
+          code: "RATE_LIMITED",
+          retryable: true,
+          retryAfterMs,
+        } as const,
+      );
     }
     // Charge both only after admission, before any broker rejection or reentry.
     this.#requests.charge(now);

@@ -248,6 +248,78 @@ Deno.test("each attachment has its own window authority, even when both windows 
   }
 });
 
+function checkLimit(error: Error, delay?: number) {
+  assert("code" in error && "retryable" in error);
+  if (delay === undefined) {
+    assertEquals(error.code, "QUOTA_EXCEEDED");
+    assertEquals(error.retryable, false);
+    assert(!("retryAfterMs" in error));
+  } else {
+    assertEquals(error.code, "RATE_LIMITED");
+    assertEquals(error.retryable, true);
+    assert("retryAfterMs" in error);
+    assertEquals(error.retryAfterMs, delay);
+  }
+}
+
+Deno.test("trial refusal describes when the next call can be made without requeuing it", async () => {
+  let now = 1;
+  let count = 0;
+  const host = new M0ModuleHost("epoch", 1, "digest", "", () => {
+    count++;
+    return "{}";
+  }, () => now);
+  let send!: (json: string) => string;
+  await host.start([], {
+    activate(_: string, request: typeof send) {
+      send = request;
+    },
+    health: () => "ok",
+    attachWindow() {},
+    deactivate() {},
+  });
+  try {
+    for (let i = 0; i < 128; i++) {
+      send("{}");
+      host.scope.register(() => {});
+      host.scope.child(String(i));
+    }
+    const limit = () =>
+      assertThrows(() => send("{}"), Error, "broker request limit");
+    checkLimit(limit(), 1000);
+    now += 998.125;
+    checkLimit(limit(), 2);
+    now += 0.875;
+    checkLimit(limit(), 1);
+    checkLimit(
+      assertThrows(
+        () => host.scope.register(() => {}),
+        Error,
+        "generation resource limit",
+      ),
+    );
+    checkLimit(
+      assertThrows(
+        () => host.scope.child("new"),
+        Error,
+        "generation window scope limit",
+      ),
+    );
+    assertEquals(count, 128);
+    now++;
+    assertEquals(send("{}"), "{}");
+    assertEquals(count, 129);
+  } finally {
+    await host.stop("test");
+  }
+  const revoked = assertThrows(
+    () => send("{}"),
+    Error,
+    "resource scope revoked",
+  );
+  assert(!("retryAfterMs" in revoked));
+});
+
 Deno.test("trial broker counts rejected and attached requests in one rolling generation window", async () => {
   let now = 0;
   let forwarded = 0;
@@ -476,12 +548,18 @@ Deno.test("Core request budget survives generation replacement and ignores indiv
       assertThrows(() => send("{}"), Error, "resource scope revoked");
       if (generation === 0) coreNow += 999;
     }
-    assertThrows(() => peer.send("{}"), Error, "Core broker request limit");
+    checkLimit(
+      assertThrows(() => peer.send("{}"), Error, "Core broker request limit"),
+      1,
+    );
     assertEquals(forwarded, 12 * 128);
     // Only the first 128 have expired. Global refusal did not charge peer.
     coreNow++;
     for (let i = 0; i < 128; i++) peer.send("{}");
-    assertThrows(() => other.send("{}"), Error, "Core broker request limit");
+    checkLimit(
+      assertThrows(() => other.send("{}"), Error, "Core broker request limit"),
+      999,
+    );
     coreNow += 999;
     assertEquals(other.send("{}"), "ok");
     assertEquals(forwarded, 13 * 128 + 1);

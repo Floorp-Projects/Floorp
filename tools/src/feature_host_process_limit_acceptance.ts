@@ -195,6 +195,36 @@ export async function withAttachmentPressure(
   }
 }
 
+// Serialized into the parent and reused when checking the returned trace.
+// Never retain an exception, its stack, or arbitrary fields in evidence.
+export function quotaDetails(error: unknown, expected: string) {
+  if (error && typeof error === "object") {
+    const { code, retryable } = error as Record<string, unknown>;
+    if (
+      expected === "broker request limit" ||
+      expected === "Core broker request limit"
+    ) {
+      const { retryAfterMs } = error as Record<string, unknown>;
+      if (
+        code === "RATE_LIMITED" && retryable === true &&
+        typeof retryAfterMs === "number" &&
+        Number.isSafeInteger(retryAfterMs) &&
+        retryAfterMs >= 1 && retryAfterMs <= 1000
+      ) {
+        return { code, retryable, retryAfterMs };
+      }
+    } else if (
+      (expected === "generation resource limit" ||
+        expected === "Core resource limit") &&
+      code === "QUOTA_EXCEEDED" && retryable === false &&
+      !("retryAfterMs" in error)
+    ) {
+      return { code, retryable };
+    }
+  }
+  throw new Error("invalid quota refusal fields");
+}
+
 // A pinned Findbar child supplies exactly one registration in Start's reply.
 // Charge the other slots through independent test hosts just before the real
 // callback. Never synthesize or repeat a message on the child's channel.
@@ -265,6 +295,7 @@ export function burstFindbarRegistration(
 
 const exercise = String.raw`
 const {pid, profile, nonce, buildID2, rounds, concurrent} = arguments[0];
+const quotaDetails = ${quotaDetails.toString()};
 const dispatchFindbarReply = ${dispatchFindbarReply.toString()};
 const burstFindbarRegistration = ${burstFindbarRegistration.toString()};
 const measureHealth = ${measureHealth.toString()};
@@ -490,14 +521,17 @@ async function until(test, label) {
   let previousBurstEnd;
   async function underPressure(label,explicit,stopChildren) {
     const sample = {label,source:"M0ModuleHost with test-supplied lifecycles",
-      policyChildren:processes().length,explicit,admitted:0,released:0,stopped:0,refusals:[]};
+      policyChildren:processes().length,explicit,admitted:0,released:0,stopped:0,refusals:[],quota:[]};
     pressure.push(sample);
     const units = [], handles = [], held = new Set();
     const resources = ()=>units.reduce((sum,u)=>sum+u.host.scope.resourceCount,0);
     function refused(action,expected) {
       let reason;
-      try { action(); } catch (error) { reason=error.message; }
-      if (reason!==expected) throw new Error(label+" expected "+expected+", received "+reason);
+      try { action(); } catch (error) {
+        reason=error.message;
+        if(expected!=="resource scope revoked") sample.quota.push(quotaDetails(error,expected));
+      }
+      if (reason!==expected) throw new Error(label+" expected "+expected);
       sample.refusals.push(reason);
     }
     try {
@@ -548,6 +582,7 @@ async function until(test, label) {
       refused(()=>peer.send("{}"),"Core broker request limit");
       refused(()=>full[0].host.scope.register(()=>{}),"generation resource limit");
       refused(()=>peer.host.scope.register(()=>{}),"Core resource limit");
+      check(sample.quota.length===4,label+" owner and Core refusal codes, retry flags and delays");
       previousBurstEnd=now();
       sample.burstMs=previousBurstEnd-started;
       sample.resources=resources();
@@ -656,7 +691,7 @@ async function until(test, label) {
     for (const [spare,canPublish] of [[false,false],[true,true],[true,false]]) {
       const units=[], values=[];
       const sample={spare,canPublish,replies:0,syntheticRequests:0,syntheticResources:capacity-Number(canPublish),
-        released:0,refusal:null,values};
+        released:0,refusal:null,refusalDetails:null,values};
       samples.push(sample);
       const unsubscribe=observeFindbarPlacement(win,value=>values.push(value));
       let session,proc,completed=false;
@@ -698,7 +733,12 @@ async function until(test, label) {
             sample.childID=proc.childID;
             const start=now();
             try { return dispatchFindbarReply(lanes,json,send,spare); }
-            catch(error){ sample.refusal=error.message; throw error; }
+            catch(error){
+              if(error?.message!=="Core broker request limit") throw error;
+              sample.refusalDetails=quotaDetails(error,"Core broker request limit");
+              sample.refusal=error.message;
+              throw error;
+            }
             finally { last=now(); sample.burstMs=last-start; }
           });
         };
@@ -730,6 +770,7 @@ async function until(test, label) {
             "one committed transaction quarantined without a second attempt");
           check(sample.failure==="resource-limit","Core identifies exhausted publication capacity");
         } else {
+          check(sample.refusalDetails?.code==="RATE_LIMITED","real registration carries a bounded retry delay");
           check(sample.state==="quarantined" && sample.refusal==="Core broker request limit" &&
             host.lastActivationFailureForTests==="registration" && !host.runningLifecycleForTests &&
             JSON.stringify(values)==='[null]',"saturated broker quarantines before publication");
@@ -826,7 +867,11 @@ async function until(test, label) {
           const {reply,sample}=burstFindbarRegistration(json,send,encoder);
           child.sample=sample;
           if(++burst.deliveries===limit) {
-            try { probe(); } catch(error) { burst.peerRefusal=error.message; }
+            try { probe(); } catch(error) {
+              if(error?.message!=="Core broker request limit") throw error;
+              burst.peerDetails=quotaDetails(error,"Core broker request limit");
+              burst.peerRefusal=error.message;
+            }
             check(burst.peerRefusal==="Core broker request limit" && !burst.peerCalls,
               "fresh peer refused after twelve real and 1524 synthetic charges");
             exerciseCore();
@@ -1074,6 +1119,10 @@ ${
             index ? null : "Core broker request limit",
           );
           assertEquals(
+            sample.refusalDetails,
+            index ? null : quotaDetails(sample.refusalDetails, sample.refusal),
+          );
+          assertEquals(
             sample.values,
             index === 1 ? [null, "top", null] : [null],
           );
@@ -1129,6 +1178,10 @@ ${
         assertEquals(trial.deliveries, 12);
         assertEquals(trial.children.length, 12);
         assertEquals(trial.peerRefusal, "Core broker request limit");
+        assertEquals(
+          trial.peerDetails,
+          quotaDetails(trial.peerDetails, trial.peerRefusal),
+        );
         assertEquals(trial.peerCalls, 0);
         assertEquals(trial.values, [null, "top", null]);
         assert(trial.burstMs >= 0 && trial.burstMs < 1000);
@@ -1177,6 +1230,10 @@ ${
           "Core resource limit",
           "resource scope revoked",
         ]);
+        assertEquals(sample.quota.length, 4);
+        for (const [i, fields] of sample.quota.entries()) {
+          assertEquals(fields, quotaDetails(fields, sample.refusals[i]));
+        }
         for (
           const ms of [
             sample.burstMs,
