@@ -13,6 +13,7 @@ import {
   hiddenCoreScript,
   hiddenSplitPlan,
   hiddenSplitScript,
+  interruptedClosePlan,
   interruptedRestartPlan,
   requireLegacyWorkspace,
 } from "./feature_host_workspace_compat_acceptance.ts";
@@ -106,6 +107,15 @@ Deno.test("an interrupted split is reopened from that very profile without repla
   assert(!("copySessionFromFirst" in restart));
   assert(!("copySessionFromPrevious" in restart));
   assertEquals(restart.prefs, absent.prefs);
+});
+
+Deno.test("closing the last ordinary tab starts with the original pair and no replacement policy", () => {
+  const [seed, absent] = hiddenCorePlan("abc");
+  assertEquals(interruptedClosePlan("abc"), [
+    seed,
+    { ...absent, boot: "close-ordinary" },
+    { ...absent, boot: "close-others" },
+  ]);
 });
 
 Deno.test("the previous Workspaces tree pin includes every file, path and byte", async () => {

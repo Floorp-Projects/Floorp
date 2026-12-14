@@ -1,7 +1,51 @@
 diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/components/tabbrowser/Tabbrowser.sys.mjs
 --- a/browser/components/tabbrowser/Tabbrowser.sys.mjs
 +++ b/browser/components/tabbrowser/Tabbrowser.sys.mjs
-@@ -7865,5 +7865,85 @@ export class Tabbrowser {
+@@ -644,4 +644,4 @@ export class Tabbrowser {
+   setSelectedTab(val, metricsContext = null) {
+-    if (this.selectedTab === val) {
++    if (this.selectedTab === val || val?.floorpPendingSplitReveal) {
+       return;
+     }
+@@ -5691,5 +5691,5 @@ export class Tabbrowser {
+       }
+       // Ignore pinned and hidden tabs.
+-      if (tabs[i].pinned || tabs[i].hidden) {
++      if (tabs[i].pinned || tabs[i].hidden || tabs[i].floorpPendingSplitReveal) {
+         continue;
+       }
+@@ -5719,5 +5719,5 @@ export class Tabbrowser {
+       }
+       // Ignore pinned and hidden tabs.
+-      if (tabs[i].pinned || tabs[i].hidden) {
++      if (tabs[i].pinned || tabs[i].hidden || tabs[i].floorpPendingSplitReveal) {
+         continue;
+       }
+@@ -5953,7 +5953,9 @@ export class Tabbrowser {
+     if (skipPinnedOrSelectedTabs) {
+       if (aTab?.multiselected) {
+-        filterFn = tab => !tab.multiselected && !tab.pinned && !tab.hidden;
++        filterFn = tab =>
++          !tab.multiselected && !tab.pinned && !tab.hidden && !tab.floorpPendingSplitReveal;
+       } else {
+-        filterFn = tab => tab != aTab && !tab.pinned && !tab.hidden;
++        filterFn = tab =>
++          tab != aTab && !tab.pinned && !tab.hidden && !tab.floorpPendingSplitReveal;
+       }
+     } else {
+@@ -6637,5 +6639,10 @@ export class Tabbrowser {
+   #isLastTabInWindow(tab) {
+     for (const otherTab of this.tabs) {
+-      if (otherTab != tab && otherTab.isOpen && !otherTab.hidden) {
++      if (
++        otherTab != tab &&
++        otherTab.isOpen &&
++        !otherTab.hidden &&
++        !otherTab.floorpPendingSplitReveal
++      ) {
+         return false;
+       }
+@@ -7865,5 +7872,85 @@ export class Tabbrowser {
 -  showTab(aTab) {
 +  // Older Runtimes ignore extra arguments to showTab and hideTab.
 +  get floorpSingleTabVisibility() {
@@ -88,7 +132,7 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
        return;
      }
      aTab.removeAttribute("hidden");
-@@ -7877,4 +7957,8 @@ export class Tabbrowser {
+@@ -7877,4 +7964,8 @@ export class Tabbrowser {
      let event = this.document.createEvent("Events");
      event.initEvent("TabShow", true, false);
      aTab.dispatchEvent(event);
@@ -97,14 +141,14 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
 +      return;
 +    }
      lazy.SessionStore.deleteCustomTabValue(aTab, "hiddenBy");
-@@ -7889,5 +7973,5 @@ export class Tabbrowser {
+@@ -7889,5 +7980,5 @@ export class Tabbrowser {
          }
        }
 -      aTab.splitview.toggleAttribute("hidden", false);
 +      this.#showSplitWrapper(aTab.splitview);
      }
    }
-@@ -7895,6 +7979,10 @@ export class Tabbrowser {
+@@ -7895,6 +7986,10 @@ export class Tabbrowser {
 -  hideTab(aTab, aSource) {
 +  hideTab(aTab, aSource, aOptions = undefined) {
 +    const singleTab = aOptions?.floorpSingleTab === true;
@@ -116,7 +160,7 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
        aTab.pinned ||
        aTab.selected ||
        aTab.closing ||
-@@ -7919,6 +8007,10 @@ export class Tabbrowser {
+@@ -7919,6 +8014,10 @@ export class Tabbrowser {
      let event = this.document.createEvent("Events");
      event.initEvent("TabHide", true, false);
      aTab.dispatchEvent(event);
@@ -130,12 +174,18 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
 diff --git a/browser/components/tabbrowser/content/tab.mjs b/browser/components/tabbrowser/content/tab.mjs
 --- a/browser/components/tabbrowser/content/tab.mjs
 +++ b/browser/components/tabbrowser/content/tab.mjs
-@@ -267,5 +267,8 @@
+@@ -266,7 +266,14 @@
++  // TabShow can run while Core is still checking the other pane. The
++  // hidden attribute alone cannot yet authorize selection or bulk close.
++  get floorpPendingSplitReveal() {
++    return !!this.parentElement?.floorpPendingReveal && this.parentElement.hidden;
++  }
++
+   get visible() {
      return (
        this.isOpen &&
        !this.hidden &&
-+      // Core can reveal individual panes while their wrapper stays hidden.
-+      // A numbered shortcut must not also activate a still-owned sibling.
-+      !(this.parentElement?.floorpPendingReveal && this.parentElement.hidden) &&
++      !this.floorpPendingSplitReveal &&
        (!this.group || this.group.isTabVisibleInGroup(this))
      );
+   }

@@ -33,7 +33,11 @@ Deno.test("split recovery reveals only the original unclaimed pane and stops at 
   );
   // Exercise the two showTab hunks together. The omitted native code
   // refreshes the tab strip between removing hidden and dispatching TabShow.
-  const methods = patch.split(/^@@ .*$/m).slice(1, 3).join("\n")
+  const hunks = patch.split(/^@@ .*$/m);
+  const start = hunks.findIndex((h) =>
+    h.includes("+  get floorpSingleTabVisibility()")
+  );
+  const methods = hunks.slice(start, start + 2).join("\n")
     .split("\n").filter((line) => line.startsWith("+") || line.startsWith(" "))
     .map((line) => line.slice(1)).join("\n");
   assertStringIncludes(methods, "floorpShowSplitPane(");
@@ -140,4 +144,37 @@ Deno.test("split recovery reveals only the original unclaimed pane and stops at 
     1,
     "refresh tab numbering after both notifications",
   );
+});
+
+Deno.test("native tab commands ignore both panes of a pending wrapper only until publication", async () => {
+  const patch = await Deno.readTextFile(
+    "tools/patches/single-tab-visibility.patch",
+  );
+  const hunks = patch.split(/^@@ .*$/m);
+  const hunk = hunks.find((part) =>
+    part.includes("+  get floorpPendingSplitReveal()")
+  );
+  assertEquals(!!hunk, true);
+  const methods = hunk!.split("\n")
+    .filter((line) => line.startsWith("+") || line.startsWith(" "))
+    .map((line) => line.slice(1)).join("\n");
+  const Tab = new Function(`return class { ${methods} }`)();
+  const tab = Object.assign(new Tab(), {
+    isOpen: true,
+    hidden: false,
+    parentElement: null,
+  });
+  assertEquals(tab.visible, true);
+  const wrapper = { hidden: true, floorpPendingReveal: true };
+  tab.parentElement = wrapper;
+  assertEquals(tab.floorpPendingSplitReveal, true);
+  assertEquals(tab.visible, false);
+  wrapper.hidden = false;
+  assertEquals(tab.floorpPendingSplitReveal, false);
+  assertEquals(tab.visible, true);
+  tab.hidden = true;
+  assertEquals(tab.visible, false);
+  assertEquals(patch.split("tabs[i].floorpPendingSplitReveal").length - 1, 2);
+  assertStringIncludes(patch, "!otherTab.floorpPendingSplitReveal");
+  assertStringIncludes(patch, "val?.floorpPendingSplitReveal");
 });

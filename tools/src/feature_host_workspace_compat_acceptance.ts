@@ -9,6 +9,7 @@
 // Append --hidden-split to compare old and current recovery of hidden native panes.
 // Use --hidden-split-core to recover that session without a live controller.
 // Use --interrupted-restart to quit while a different owner still holds a pane.
+// Use --interrupted-close to exercise native tab close actions in that state.
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
 import { PROJECT_ROOT } from "./defines.ts";
@@ -352,6 +353,15 @@ export function interruptedRestartPlan(nonce: string) {
   ];
 }
 
+export function interruptedClosePlan(nonce: string) {
+  const [seed, absent] = hiddenCorePlan(nonce);
+  return [
+    seed,
+    { ...absent, boot: "close-ordinary" },
+    { ...absent, boot: "close-others" },
+  ];
+}
+
 export const hiddenCoreScript = `
   if(boot==="old-hidden-seed"){
     ${hiddenSplitScript}
@@ -406,6 +416,44 @@ export const hiddenCoreScript = `
         ss.getCustomTabValue(right,"hiddenBy")===nonce && !command(),"synchronous claim stops the second reveal");
     }
     ${interruptedSelection}
+    if(boot==="close-ordinary" || boot==="close-others"){
+      const ordered = gb._getTabsToTheStartFrom(original);
+      const diagnostic = () => " count="+gb.tabs.length+" visible="+gb.visibleTabs.length+
+        " selected="+gb.tabs.indexOf(gb.selectedTab)+" closeLeft="+ordered.length;
+      for(const pane of pair){
+        gb.selectedTab=pane;
+        check(gb.selectedTab===original && !gb.activeSplitView && wrapper.hidden && right.hidden &&
+          ss.getCustomTabValue(right,"hiddenBy")===nonce,"direct selection cannot open the claimed split");
+      }
+      if(boot==="close-ordinary"){
+        gb.removeTab(original,{animate:false,closeWindowWithLastTab:false});
+        await until(()=>!original.isConnected,"ordinary tab closed");
+        check(!first.closed && gb.tabs.length===3 && gb.selectedTab?.isConnected &&
+          !pair.includes(gb.selectedTab) && gb.visibleTabs.length===1 &&
+          gb.visibleTabs[0]===gb.selectedTab && !gb.activeSplitView,
+          "a new ordinary selection replaces the last usable tab"+diagnostic());
+      }else{
+        const extra=gb.addTab("about:blank",{inBackground:true,skipAnimation:true,
+          triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()});
+        check(gb._getTabsToTheEndFrom(original).length===1 && gb._getTabsToTheEndFrom(original)[0]===extra,
+          "ordinary extra tab is a close target");
+        gb.removeAllTabsBut(original,{animate:false,skipWarnAboutClosingTabs:true});
+        await until(()=>!extra.isConnected,"other ordinary tab closed");
+        check(gb.selectedTab===original && gb.visibleTabs.length===1 && gb.visibleTabs[0]===original &&
+          !gb.activeSplitView && gb.tabs.length===3,"close others leaves both pending panes"+diagnostic());
+      }
+      check(ordered.length===0 && wrapper.hidden && right.hidden && ss.getCustomTabValue(right,"hiddenBy")===nonce &&
+        prefs.getStringPref(key)===store && pair.every((t,i)=>gb.tabs[i]===t && t.isConnected &&
+          t.splitview===wrapper && t.getAttribute("floorpWorkspaceId")===a &&
+          ss.getCustomTabValue(t,nonce)===String(i) && JSON.parse(ss.getTabState(t)).entries.at(-1).url===
+          "about:robots#workspace-"+nonce+"-"+i),"closing leaves the interrupted pair and history intact"+diagnostic());
+      ss.deleteCustomTabValue(right,"hiddenBy");
+      command().doCommand();
+      check(!wrapper.hidden && pair.every(t=>gb.visibleTabs.includes(t)),"release and recover after close");
+      gb.selectedTab=left;
+      check(gb.selectedTab===left && gb.activeSplitView===wrapper,"recovered panes are selectable again");
+      return {checks,runtime:Services.appinfo.version};
+    }
     if(boot==="interrupted"){
       const {TabStateFlusher}=ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
       await TabStateFlusher.flushWindow(first);
@@ -434,13 +482,20 @@ if (import.meta.main) {
   const hidden = Deno.args[0] === "--hidden-split";
   const core = Deno.args[0] === "--hidden-split-core";
   const restart = Deno.args[0] === "--interrupted-restart";
-  if (Deno.args.length !== (hidden || core || restart ? 1 : 0)) {
+  const close = Deno.args[0] === "--interrupted-close";
+  if (Deno.args.length !== (hidden || core || restart || close ? 1 : 0)) {
     throw new Error(
-      "Expected no options, --hidden-split, --hidden-split-core or --interrupted-restart",
+      "Expected no options, --hidden-split, --hidden-split-core, --interrupted-restart or --interrupted-close",
     );
   }
   await verifyLegacyFixture(prior, requireLegacyWorkspace);
-  if (restart) {
+  if (close) {
+    await runNativeQA(
+      "feature-workspace-split-close",
+      hiddenCoreScript,
+      interruptedClosePlan,
+    );
+  } else if (restart) {
     await runNativeQA(
       "feature-workspace-split-restart",
       hiddenCoreScript,
