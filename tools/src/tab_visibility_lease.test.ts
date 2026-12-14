@@ -310,6 +310,40 @@ Deno.test("a pending cleanup cannot grant a replacement lease", () => {
   }
 });
 
+for (const action of ["release", "pause", "conflict"] as const) {
+  Deno.test(`a callable thenable cannot complete visibility cleanup on ${action}`, async () => {
+    const doc = {};
+    const registry = TabVisibilityLease.forDocument(doc);
+    const pending = Promise.withResolvers<void>();
+    const delayed = Object.assign(() => {}, {
+      then: pending.promise.then.bind(pending.promise),
+    });
+    const claim = registry.claim(workspace, () => delayed);
+    assert(claim.acquire());
+    try {
+      assertThrows(
+        () => {
+          if (action === "conflict") registry.claim(other, () => {});
+          else claim[action]();
+        },
+        Error,
+        "synchronous",
+      );
+      assert(TabVisibilityLease.cleanupFailed(doc));
+      assert(!claim.current && !claim.acquire());
+      assertThrows(() => registry.claim(other, () => {}));
+    } finally {
+      pending.resolve();
+      await pending.promise;
+    }
+    assert(!claim.current && !claim.acquire());
+    assertThrows(() => registry.claim(workspace, () => {}));
+    const peer = TabVisibilityLease.forDocument({}).claim(workspace, () => {});
+    assert(peer.acquire());
+    peer.release();
+  });
+}
+
 Deno.test("UV-16: predeclared contenders never acquire by arriving first or waiting out the preferred owner", () => {
   for (const order of [[workspace, other], [other, workspace]]) {
     const registry = new TabVisibilityLease();

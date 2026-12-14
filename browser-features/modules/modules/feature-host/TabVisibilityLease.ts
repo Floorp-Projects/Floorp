@@ -223,7 +223,11 @@ export class TabVisibilityLease {
     try {
       // TypeScript allows async callbacks even for a void return type.
       const result: unknown = active.revoke();
-      if (result && typeof result === "object" && "then" in result) {
+      if (
+        result &&
+        (typeof result === "object" || typeof result === "function") &&
+        "then" in result
+      ) {
         void Promise.resolve(result).catch(() => {});
         throw new Error("visibility cleanup must be synchronous");
       }
