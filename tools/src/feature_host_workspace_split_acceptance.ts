@@ -17,11 +17,27 @@ const exercise = `
   await until(() => first.workspacesFuncs?.ownsTabVisibility() && splitLoaded(first),
     "both features on original window");
   const original = first.gBrowser.selectedTab;
+  const identityTrial = params.identity;
+  const idKey = "floorp-core-tab-id";
+  const savedId = t => ss.getCustomTabValue(t,idKey);
+  const valid = t => /^v1:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(savedId(t));
+  check(prefs.prefHasUserValue("nora.dev.tab_session_identity")===identityTrial &&
+    prefs.getBoolPref("nora.dev.tab_session_identity",false)===identityTrial,
+    "profile has the intended identity setting");
+  const observed = new Map();
+  async function remember(tabs, label) {
+    if (identityTrial) await until(()=>tabs.every(valid),label+" Core registration");
+    for (const t of tabs) observed.set(t,savedId(t));
+    const values = Array.from(observed.values());
+    check(identityTrial ? new Set(values).size===observed.size :
+      values.every(value=>value===""),label+" identity scope across ordinary windows");
+  }
+  await remember([original],"initial window");
   check(a === nonce && b && a !== b && !PrivateBrowsingUtils.isWindowPrivate(first) &&
     Components.utils.isESModuleLoaded(base + "feature-host/WorkspaceTabSession.sys.mjs"),
     "ordinary-tab trial and both legacy features loaded");
   const initial = prefs.getStringPref(workspaceStore);
-  const mixed = boot === "mixed-membership";
+  const mixed = params.mixed;
   const children = [];
   async function prepare(order) {
     const workspaces = Promise.withResolvers(), split = Promise.withResolvers();
@@ -95,6 +111,9 @@ const exercise = `
       await TabStateFlusher.flushWindow(w);
       return tabs.every(recorded);
     }, order + " real tabs recorded");
+    // Both feature restore operations are still held here. Core must be
+    // able to identify the panes before either feature is allowed to run.
+    await remember(tabs,order);
     const pair = tabs.slice(1,3);
     const grouped = () => {
       const wrapper = pair[0].splitview;
@@ -131,6 +150,8 @@ const exercise = `
       check(gb.tabs.length === (mixed ? 6 : 4) && tabs.every((t,i) =>
         gb.tabs[i] === t && t.isConnected && recorded(t,i) && t.getAttribute(attr) === member(i)),
         label + " tab identity, order, URLs and membership");
+      check(tabs.every(t=>savedId(t)===observed.get(t)) && savedId(original)===observed.get(original),
+        label + " keeps every original ID including hidden tabs and panes");
       if (mixed) {
         check(tabs.slice(4).every((t,i) => !t.splitview &&
           t.hidden === (!released && member(i+4) !== member(selected)) &&
@@ -156,6 +177,10 @@ const exercise = `
     right.verify(0);
     right.w.workspacesFuncs.changeWorkspace(b);
     for (const target of [left, right]) target.verify(3);
+    if (identityTrial) {
+      prefs.setBoolPref("nora.dev.tab_session_identity",false);
+      for (const target of [left, right]) target.verify(3);
+    }
     for (const target of [left, right]) {
       const {w, verify} = target;
       const gb = w.gBrowser, api = w.workspacesFuncs;
@@ -198,25 +223,29 @@ const exercise = `
 if (import.meta.main) {
   await runNativeQA("feature-workspace-split", exercise, (nonce) => {
     const order = [nonce, crypto.randomUUID()];
-    return ["both-orders", "mixed-membership"].map((boot) => ({
-      boot,
-      prefs: {
-        "noraneko.features.enabled": JSON.stringify({
-          common: ["./workspaces/index.ts", "./split-view/index.ts"],
-          static: [],
-        }),
-        "nora.dev.workspace_tab_session": true,
-        "floorp.workspaces.enabled": true,
-        "browser.tabs.splitView.enabled": true,
-        "floorp.workspaces.v4.store": JSON.stringify({
-          defaultID: nonce,
-          order,
-          data: order.map((
-            id,
-            i,
-          ) => [id, { name: "Workspace " + i, userContextId: 0 }]),
-        }),
-      },
-    }));
+    return [false, true].flatMap((identity) =>
+      ["both-orders", "mixed-membership"].map((boot) => ({
+        boot: identity ? boot + "-identity" : boot,
+        params: { identity, mixed: boot === "mixed-membership" },
+        prefs: {
+          ...(identity ? { "nora.dev.tab_session_identity": true } : {}),
+          "noraneko.features.enabled": JSON.stringify({
+            common: ["./workspaces/index.ts", "./split-view/index.ts"],
+            static: [],
+          }),
+          "nora.dev.workspace_tab_session": true,
+          "floorp.workspaces.enabled": true,
+          "browser.tabs.splitView.enabled": true,
+          "floorp.workspaces.v4.store": JSON.stringify({
+            defaultID: nonce,
+            order,
+            data: order.map((
+              id,
+              i,
+            ) => [id, { name: "Workspace " + i, userContextId: 0 }]),
+          }),
+        },
+      }))
+    );
   });
 }
