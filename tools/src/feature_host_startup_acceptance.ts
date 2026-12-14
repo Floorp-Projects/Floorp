@@ -209,7 +209,10 @@ const exercise = String.raw`
     ["hub-panel-menu","menu-"],
   ];
   const regular = boot === "regular";
-  const rotating = boot === "live-update";
+  const mixed = boot === "mixed-update";
+  const rotating = boot === "live-update" || mixed;
+  const privateTag="private-window-"+nonce;
+  const privateWindows=[];
   const control = boot === "baseline";
   const enabled = boot === "all" || regular || rotating ? specs : boot === "single" ? specs.slice(0,1) : [];
   const status = id => core.snapshot().find(item=>item.id===id)?.status;
@@ -233,7 +236,7 @@ const exercise = String.raw`
   if (bypass) {
     check(!Components.utils.isESModuleLoaded(base+"feature-host/FeatureHost.sys.mjs"),"startup bypass skipped host import");
   }
-  if (boot==="disabled") {
+  if (boot==="disabled" || boot==="mixed-restart") {
     const {M0FeatureHost:host,m0PayloadEvaluationsForTests:evaluations}=load("FeatureHost");
     check(evaluations()===0,"no startup evaluations after disabling all six");
     for (const [id,,name] of specs) {
@@ -420,7 +423,7 @@ const exercise = String.raw`
       check(instance.evaluationCountForTests===1 && instance.runningLifecycleForTests,
         "reuse active "+id+" without evaluation");
       hosts.set(id,instance);
-      measure(id,children.get(id).actor);
+      if (regular) measure(id,children.get(id).actor);
     }
   }
   async function changeWindows() {
@@ -439,6 +442,60 @@ const exercise = String.raw`
   }
   const shutdown = [];
   const placements=[], rotations=[];
+  async function openPrivateWindows(){
+    for (let i=0;i<2;i++) {
+      const w=first.OpenBrowserWindow({private:true});
+      const marker=privateTag+"-"+i;
+      privateWindows.push({w,marker});
+      await until(()=>ready(w),"private startup "+i);
+      check(PrivateBrowsingUtils.isWindowPrivate(w),"private origin "+i);
+      const tab=w.gBrowser.selectedTab;
+      const url="about:robots#"+marker;
+      ss.setCustomTabValue(tab,key,marker);
+      tab.linkedBrowser.loadURI(Services.io.newURI(url),{
+        triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()
+      });
+      await until(async()=>{
+        await TabStateFlusher.flushWindow(w);
+        return w.gBrowser.selectedTab===tab && readURL(tab)===url;
+      },"private history "+i);
+    }
+  }
+  async function closePrivateWindow(){
+    const {w}=privateWindows.pop();
+    w.close();
+    await until(()=>w.closed && windows().length===normal.length+privateWindows.length,
+      "private window closed");
+  }
+  async function verifyPrivateBoundary(phase){
+    if(!mixed && boot!=="mixed-restart")return;
+    for(const {w,marker} of privateWindows){
+      const tab=w.gBrowser.selectedTab;
+      check(!menu(w) && !core.windowPolicies(w).length &&
+        ss.getCustomTabValue(tab,key)===marker && readURL(tab)==="about:robots#"+marker &&
+        specs.every(([,,name])=>!name || (!load(name)["usesHosted"+name](w) && selection(w,name)===null)),
+        phase+" private history stays local and receives no normal policy");
+    }
+    for (const [id,h] of hosts) {
+      const attached=h.windowIdsForTests;
+      check(privateWindows.every(({w})=>h.windowIdForTests(w)===null) &&
+        attached.length===(children.has(id)?normal.length:0) &&
+        (!children.has(id)||normal.every(w=>attached.includes(h.windowIdForTests(w)))),
+        phase+" only normal windows admitted by "+id);
+    }
+    const registry=load("AppMenuRegistry").getSharedAppMenuRegistry();
+    if(mixed)check(registry.diagnosticsForTests.connections===normal.length,
+      phase+" only normal HUB adapters");
+    const report=JSON.stringify([core.snapshot(),core.diagnostics(),core.localDetails(),core.localHistory()]);
+    check(!report.includes(privateTag),phase+" no private marker in Core reports");
+    for(const [id] of specs){
+      const journal=await IOUtils.readUTF8(PathUtils.join(profile,"floorp-feature-"+id,"state.json"));
+      check(JSON.parse(journal).featureId===id && !journal.includes(privateTag),
+        phase+" normal journal excludes private marker for "+id);
+    }
+    if(!privateWindows.length)check(!ss.getBrowserState().includes(privateTag),
+      phase+" normal SessionStore excludes private markers");
+  }
   async function exerciseFindbar(){
     const id="findbar-placement";
     const host=await load("FeatureHost").M0FeatureHost.openFindbarPlacement();
@@ -460,6 +517,8 @@ const exercise = String.raw`
         Object.assign(row,{pid:process.pid,childID:process.childID,bytes:process.memory});
       }
       rotations.push(row);
+      if(mixed && phase==="live 1 v1")await closePrivateWindow();
+      await verifyPrivateBoundary(phase);
       for (const [index,w] of normal.entries()) {
         const gb=w.gBrowser, bar=bars[index];
         const sample=()=>{
@@ -560,17 +619,21 @@ const exercise = String.raw`
     await snapshot("shutdown",normal,true);
   }
   try {
-    if (regular) await observeHosts();
+    if (regular || mixed) await observeHosts();
+    if (mixed) await openPrivateWindows();
     if (rotating) await exerciseFindbar();
     if (regular || control) await changeWindows();
     for (const [id] of enabled) {
       if (rotating && id==="findbar-placement") continue;
       await stopHost(id);
+      if (mixed) await verifyPrivateBoundary("after "+id);
     }
     if (regular) await releaseHosts();
   } finally {
+    while(privateWindows.length)await closePrivateWindow();
     for (const restore of restoreQueries) restore();
   }
+  await verifyPrivateBoundary("normal only");
   if (regular || control) {
     // Keep immediate samples above. Forced collection gives a separate
     // comparison and does not establish the natural steady-state cost.
@@ -623,6 +686,14 @@ if (import.meta.main) {
         "_process"
       ] = true;
     }
+    const livePrefs = {
+      ...prefs,
+      ...all,
+      "floorp.tabstrip.wheelguard": 3,
+      "floorp.design.configs": JSON.stringify({
+        uiCustomization: { navbar: { searchBarTop: true } },
+      }),
+    };
     return [
       { boot: "seed", prefs },
       { boot: "baseline", prefs, copySessionFromFirst: true },
@@ -636,18 +707,9 @@ if (import.meta.main) {
         copySessionFromFirst: true,
       },
       { boot: "all", prefs: { ...prefs, ...all }, copySessionFromFirst: true },
-      {
-        boot: "live-update",
-        prefs: {
-          ...prefs,
-          ...all,
-          "floorp.tabstrip.wheelguard": 3,
-          "floorp.design.configs": JSON.stringify({
-            uiCustomization: { navbar: { searchBarTop: true } },
-          }),
-        },
-        copySessionFromFirst: true,
-      },
+      { boot: "live-update", prefs: livePrefs, copySessionFromFirst: true },
+      { boot: "mixed-update", prefs: livePrefs, copySessionFromFirst: true },
+      { boot: "mixed-restart", prefs: livePrefs, restartPrevious: true },
       {
         boot: "regular",
         prefs: { ...prefs, ...all, "floorp.tabstrip.wheelguard": 3 },
