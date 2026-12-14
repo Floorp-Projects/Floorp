@@ -62,9 +62,12 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
   function changed() {
     if (!allowed()) stop();
   }
-  function requireAccess() {
+  function hasAccess() {
     if (!controller.signal.aborted) changed();
-    if (controller.signal.aborted) throw new Error("RETIRED");
+    return !controller.signal.aborted;
+  }
+  function requireAccess() {
+    if (!hasAccess()) throw new Error("RETIRED");
   }
   try {
     detach.push(() => signal.removeEventListener("abort", stop));
@@ -98,7 +101,9 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
     }
     return Object.freeze({
       get current() {
-        return session.current && allowed();
+        // A missed pref notification must release existing effects too.
+        // Read Core's live claim after any synchronous cancellation.
+        return hasAccess() && session.current;
       },
       observe() {
         requireAccess();

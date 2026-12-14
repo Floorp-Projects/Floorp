@@ -444,6 +444,35 @@ const until = async (predicate, label) => {
         check(!target.hidden && JSON.stringify(snapshot())===before,
           interrupt+" cleanup restores both windows");
       }
+      // UV-05. The eligibility callback itself can deliver a stop request.
+      {
+        const control = new a.AbortController();
+        const before = JSON.stringify(snapshot());
+        let armed = false;
+        try {
+          const session = await openTabSession(a,
+            {featureId:"qa-visibility-a",epoch:uuid(),generation:1},{
+              eligible() {
+                if (armed) {
+                  armed = false;
+                  control.abort();
+                }
+                return !PrivateBrowsingUtils.isWindowPrivate(a);
+              },
+              uuid,signal:control.signal,now:()=>a.performance.now(),lookup,
+            });
+          const view = session.observe();
+          const row = view.tabs[tabs(a).indexOf(target)];
+          session.apply(view.cursor,[row.ref]);
+          check(session.current && target.hidden,"visibility held before the admission callback");
+          armed = true;
+          const current = session.current;
+          check(!armed && control.signal.aborted && !current && !target.hidden,
+            "a stop inside the authority check reveals the tab before reporting the generation retired");
+          check(other.current && !other.changes(otherView.cursor).length && JSON.stringify(snapshot())===before,
+            "the interrupted authority check keeps the other window and both sessions intact");
+        } finally { control.abort(); }
+      }
       // UV-05. Revoke inside the final identity read, after the topology
       // pass and before the old generation can issue a native hide.
       {

@@ -998,6 +998,7 @@ async function workspaceFixture(fault?: string, tracking = true) {
   const observers = new Map<string, () => void>();
   let enabled = true;
   let mode: string | null = "test";
+  let onRead: (() => void) | undefined;
   const admit = bind(
     {
       uuid: { generateUUID: () => crypto.randomUUID() },
@@ -1007,7 +1008,15 @@ async function workspaceFixture(fault?: string, tracking = true) {
           if (mode === null) throw new Error("unreadable startup mode");
           return mode;
         },
-        getBoolPref: () => enabled,
+        getBoolPref(name: string) {
+          const current = enabled;
+          if (name === "floorp.workspaces.enabled") {
+            const notify = onRead;
+            onRead = undefined;
+            notify?.();
+          }
+          return current;
+        },
         addObserver(name: string, changed: () => void) {
           fail("before " + name);
           assert(!observers.has(name));
@@ -1031,6 +1040,9 @@ async function workspaceFixture(fault?: string, tracking = true) {
     win,
     observers,
     admit: () => admit(win, t.controller.signal),
+    onNextRead(fn: () => void) {
+      onRead = fn;
+    },
     setMode(value: string | null, notify = true) {
       mode = value;
       if (notify) observers.get("nora.startup.mode")?.();
@@ -1358,6 +1370,71 @@ Deno.test("Workspaces rechecks mode before returning a session and processing ea
     t.assertDetached();
   }
 });
+
+Deno.test("Workspaces current retires even when mode loss was not notified", async () => {
+  const t = await workspaceFixture();
+  t.complete();
+  const session = await t.admit();
+  const view = session.observe();
+  session.apply(view.cursor, [view.tabs[1].ref]);
+  assert(t.tabs[1].hidden);
+  t.setMode(null, false);
+  assert(!session.current);
+  assert(!t.tabs[1].hidden);
+  t.assertDetached();
+  t.setMode("test");
+  assert(!session.current);
+  assertThrows(() => session.observe(), Error, "RETIRED");
+  const next = await t.admit();
+  assert(next.current);
+  next.close();
+  t.assertDetached();
+});
+
+Deno.test("Workspaces current cannot acknowledge a retired generation during a pref read", async () => {
+  const t = await workspaceFixture();
+  t.complete();
+  const session = await t.admit();
+  t.onNextRead(() => t.controller.abort());
+  assert(!session.current);
+  t.assertDetached();
+});
+
+for (const event of ["SSWindowStateBusy", "unload"]) {
+  Deno.test(
+    "current detects " + event + " during the eligibility check",
+    async () => {
+      const t = fixture();
+      t.complete();
+      let armed = false;
+      const session = await openTabSession(t.win, {
+        featureId: "workspaces",
+        generation: 1,
+        epoch: crypto.randomUUID(),
+      }, {
+        eligible() {
+          if (armed) {
+            armed = false;
+            t.win.dispatchEvent(new Event(event));
+          }
+          return true;
+        },
+        now: () => 0,
+        uuid: () => crypto.randomUUID(),
+        signal: t.controller.signal,
+      });
+      const view = session.observe();
+      session.apply(view.cursor, [view.tabs[1].ref]);
+      assert(t.tabs[1].hidden);
+      armed = true;
+      assert(!session.current);
+      assert(!armed && !t.tabs[1].hidden);
+      t.win.dispatchEvent(new Event("SSWindowStateReady"));
+      assertEquals(session.current, event === "SSWindowStateBusy");
+      session.close();
+    },
+  );
+}
 
 Deno.test("a workspace move rechecks one live member without replacing its observation", async () => {
   const t = await workspaceFixture();

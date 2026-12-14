@@ -187,7 +187,8 @@ export async function openTabSession(
   let observedSplits = new WeakMap<Tab, Tab["splitview"]>();
   const cancelled = Promise.withResolvers<never>();
   const eligible = () =>
-    win.document === doc && !win.closed && admission.eligible();
+    win.document === doc && !win.closed && admission.eligible() &&
+    win.document === doc && !win.closed;
   if (
     !eligible() || signal.aborted || !Number.isSafeInteger(deadline) ||
     deadline <= 0 || !Number.isFinite(started)
@@ -412,8 +413,15 @@ export async function openTabSession(
     if (cleanupFailed) throw new Error("VISIBILITY_CLEANUP_FAILED");
   }
 
+  function live() {
+    // Window access can dispatch a stop or begin a new restore. Consult
+    // Core's authority after the last call out to the browser.
+    return !retired && eligible() && win.gBrowser === browser &&
+      !retired && !signal.aborted;
+  }
+
   function ensureCurrent() {
-    if (retired || signal.aborted || !eligible() || win.gBrowser !== browser) {
+    if (!live()) {
       close();
       throw new Error("RETIRED");
     }
@@ -719,10 +727,7 @@ export async function openTabSession(
     apply,
     close,
     get current() {
-      return !retired && restoreReady() &&
-        claim?.current === true &&
-        eligible() &&
-        win.gBrowser === browser;
+      return live() && restoreReady() && claim?.current === true;
     },
     // The legacy move command can synchronously deliver Sync notifications
     // between members. Recheck live ownership without observing the whole
