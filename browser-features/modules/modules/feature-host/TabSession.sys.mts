@@ -19,6 +19,7 @@ const restores = new WeakMap<
   {
     registered: boolean;
     busy: boolean;
+    epoch: number;
     retirement: AbortController;
     identified: WeakSet<XULElement>;
   }
@@ -37,6 +38,7 @@ export function trackTabRestore(win: Window) {
   const state = {
     registered: false,
     busy: false,
+    epoch: 0,
     retirement: new AbortController(),
     identified: new WeakSet<XULElement>(),
   };
@@ -46,6 +48,9 @@ export function trackTabRestore(win: Window) {
   const update = (event: Event) => {
     if (!detached && event.target === win && win.document === doc) {
       state.busy = event.type === "SSWindowStateBusy";
+      // Even a synchronous Busy/Ready pair invalidates work started
+      // before restoration. A duplicate Ready alone does not.
+      if (state.busy) state.epoch++;
     }
   };
   const onHide = (event: Event) => {
@@ -951,6 +956,9 @@ export async function openTabSession(
     close,
     get current() {
       return live() && restoreReady() && claim?.current === true;
+    },
+    get restoreEpoch() {
+      return restore.epoch;
     },
     moveMember,
     canMoveMember(value: string, index: number, ref: string) {

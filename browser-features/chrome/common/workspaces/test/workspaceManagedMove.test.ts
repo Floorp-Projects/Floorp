@@ -23,6 +23,8 @@ const otherOwner = "workspace-move-test@example.invalid";
 
 async function exercise(
   scenario:
+    | "busy"
+    | "busy-ready"
     | "move"
     | "other-owner"
     | "retired"
@@ -89,6 +91,61 @@ async function exercise(
         "the selection has exactly one possible fallback in A",
       );
       const ss = globalThis.SessionStore;
+      if (scenario === "busy" || scenario === "busy-ready") {
+        // Interrupt a Ready refresh after the selection was read. No
+        // membership or last-show decision may cross into the next restore.
+        fallback.removeAttribute(membership);
+        moving.removeAttribute(lastShow);
+        const ready = () => win.dispatchEvent(new Event("SSWindowStateReady"));
+        const saved = Object.getOwnPropertyDescriptor(moving, "getAttribute");
+        const read = moving.getAttribute.bind(moving);
+        let interrupted = false, paused = false;
+        Object.defineProperty(moving, "getAttribute", {
+          configurable: true,
+          value: (name: string) => {
+            const value = read(name);
+            if (name === membership && !interrupted) {
+              interrupted = true;
+              win.dispatchEvent(new Event("SSWindowStateBusy"));
+              paused = !api.ownsTabVisibility();
+              if (scenario === "busy-ready") ready();
+            }
+            return value;
+          },
+        });
+        try {
+          ready();
+          await Promise.resolve();
+          assert(
+            interrupted && paused,
+            "the original observation lost readiness",
+          );
+          assert(
+            !fallback.hasAttribute(membership) &&
+              !moving.hasAttribute(lastShow),
+            "the interrupted refresh cannot annotate either tab",
+          );
+        } finally {
+          if (saved) Object.defineProperty(moving, "getAttribute", saved);
+          else Reflect.deleteProperty(moving, "getAttribute");
+          if (scenario === "busy") ready();
+        }
+        await waitFor(
+          () =>
+            api.ownsTabVisibility() && destination.hidden &&
+            fallback.getAttribute(membership) === a &&
+            moving.getAttribute(lastShow) === a,
+          "the subsequent Ready re-observes and applies the correct workspace",
+        );
+        assert(
+          gb.selectedTab === moving && !moving.hidden && !fallback.hidden &&
+            destination.getAttribute(membership) === b &&
+            gb.tabs.length === tabs.length &&
+            tabs.every((tab, i) => gb.tabs[i] === tab),
+          "restore keeps all tabs and their selection",
+        );
+        return;
+      }
       if (
         scenario === "show-owner" || scenario === "show-unassigned" ||
         scenario === "redirect-member"
@@ -579,6 +636,10 @@ async function exercise(
 
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceManagedMove.test.ts", [
+    ...(["busy", "busy-ready"] as const).map((scenario) => ({
+      name: "managed refresh interrupted by " + scenario,
+      fn: () => exercise(scenario),
+    })),
     ...[true, false].flatMap((managed) =>
       (["delete-reveal", "delete-create", "delete-empty"] as const).map(
         (scenario) => ({

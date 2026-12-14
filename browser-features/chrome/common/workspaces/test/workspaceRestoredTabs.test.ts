@@ -208,6 +208,7 @@ async function managedStartup(
       get current() {
         return live && !busy;
       },
+      restoreEpoch: 0,
       observe: () => ({ epoch: "test", cursor: "test", revision: 0, tabs: [] }),
       apply() {
         applied++;

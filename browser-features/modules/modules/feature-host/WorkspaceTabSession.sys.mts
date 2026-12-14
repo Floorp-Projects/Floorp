@@ -131,6 +131,9 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
         // Read Core's live claim after any synchronous cancellation.
         return hasAccess() && session.current;
       },
+      get restoreEpoch() {
+        return session.restoreEpoch;
+      },
       observe() {
         return observeCurrent();
       },

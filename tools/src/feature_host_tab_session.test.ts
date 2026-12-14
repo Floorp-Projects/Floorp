@@ -462,6 +462,25 @@ Deno.test("an admission after Busy cannot read the window until its own Ready", 
   unaffected.close();
 });
 
+Deno.test("a completed Busy/Ready invalidates only the original window's in-flight metadata decisions", async () => {
+  const t = fixture(), peer = fixture();
+  t.complete();
+  peer.complete();
+  const a = await t.open(), b = await peer.open();
+  const epoch = a.restoreEpoch, other = b.restoreEpoch;
+  t.win.dispatchEvent(new Event("SSWindowStateReady"));
+  assertEquals(a.restoreEpoch, epoch);
+  t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+  assert(!a.current);
+  t.win.dispatchEvent(new Event("SSWindowStateReady"));
+  assert(a.current && b.current);
+  assert(a.restoreEpoch !== epoch);
+  assertEquals(b.restoreEpoch, other);
+  assertEquals(a.observe().tabs.length, 2);
+  a.close();
+  b.close();
+});
+
 Deno.test("an earlier Busy listener cannot reuse a live observation during dispatch", async () => {
   const t = fixture();
   t.complete();

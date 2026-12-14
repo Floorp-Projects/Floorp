@@ -1100,6 +1100,74 @@ Deno.test("a menu decision never authorizes a later deletion across windows", as
   assert(!service.hasExclusiveMembership(id));
 });
 
+for (
+  const interrupted of [
+    "selection",
+    "resumed",
+    "assignment",
+    "observe",
+    "control",
+  ]
+) {
+  Deno.test(
+    "restore fences the workspace refresh during " + interrupted,
+    () => {
+      const { tabManager, tabs, api } = fixture();
+      const [selected, unassigned] = tabs;
+      unassigned.removeAttribute(membership);
+      const marker = "floorpWorkspaceLastShowId";
+      let epoch = 0, applied = 0, observed = 0, closed = 0;
+      const interrupt = () => {
+        epoch++;
+        api.active = interrupted === "resumed";
+      };
+      tabManager.dataManagerCtx.getSelectedWorkspaceID = () => {
+        if (
+          interrupted === "selection" || interrupted === "resumed"
+        ) interrupt();
+        return id;
+      };
+      const read = tabManager.getWorkspaceIdFromAttribute.bind(tabManager);
+      tabManager.getWorkspaceIdFromAttribute = (tab: Tab) => {
+        if (tab === unassigned && interrupted === "assignment") interrupt();
+        return read(tab);
+      };
+      tabManager.session = {
+        get restoreEpoch() {
+          return epoch;
+        },
+        get current() {
+          return api.active;
+        },
+        observe() {
+          observed++;
+          if (interrupted === "observe") {
+            interrupt();
+            throw new Error("NOT_READY");
+          }
+          return { tabs: [] };
+        },
+        apply() {
+          applied++;
+        },
+        close() {
+          closed++;
+        },
+      };
+      delete tabManager.updateTabsVisibility;
+      tabManager.updateTabsVisibility();
+      if (interrupted === "selection" || interrupted === "resumed") {
+        assert(!selected.hasAttribute(marker));
+      }
+      const reached = interrupted === "observe" || interrupted === "control";
+      assertEquals(unassigned.getAttribute(membership), reached ? id : null);
+      assertEquals(observed, reached ? 1 : 0);
+      assertEquals(applied, interrupted === "control" ? 1 : 0);
+      assertEquals(closed, 0, "Busy must not retire the live session");
+    },
+  );
+}
+
 function moveFixture() {
   const f = fixture();
   const fixed = new Set<Tab>();

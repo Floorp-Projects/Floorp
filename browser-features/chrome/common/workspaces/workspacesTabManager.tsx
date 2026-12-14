@@ -424,6 +424,7 @@ export class WorkspacesTabManager {
 
   private handleTabOpen = (event: Event) => {
     try {
+      const epoch = this.session?.restoreEpoch;
       const tab = (event as CustomEvent).target as XULElement;
       if (!this.ownsTabVisibility(tab)) return;
       this.firefoxReplacementTracker.observeTabOpen(
@@ -432,10 +433,14 @@ export class WorkspacesTabManager {
         (event as CustomEvent<unknown>).detail,
       );
       if (!tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)) {
-        this.setWorkspaceIdToAttribute(
-          tab,
-          this.dataManagerCtx.getSelectedWorkspaceID(),
-        );
+        // Resolving an invalid selected workspace can run other effects.
+        const id = this.dataManagerCtx.getSelectedWorkspaceID();
+        if (
+          this.canRefresh(epoch) && tab.ownerDocument === document &&
+          tab.isConnected && !tab.hasAttribute("closing") &&
+          globalThis.gBrowser.tabs.includes(tab) &&
+          !tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)
+        ) this.setWorkspaceIdToAttribute(tab, id);
       }
     } catch {
       // ignore tab-open handler error
@@ -479,26 +484,41 @@ export class WorkspacesTabManager {
       this.visibilityUnclaimed(tab);
   }
 
+  private canRefresh(epoch: number | undefined) {
+    return this.ownsTabVisibility() && this.session?.restoreEpoch === epoch;
+  }
+
   public updateTabsVisibility() {
+    const epoch = this.session?.restoreEpoch;
     if (!this.ownsTabVisibility()) return;
     const currentWorkspaceId = this.dataManagerCtx.getSelectedWorkspaceID();
     const selectedTab = globalThis.gBrowser.selectedTab;
+    if (!this.canRefresh(epoch)) return;
     if (
       selectedTab &&
       !selectedTab.hasAttribute(WORKSPACE_LAST_SHOW_ID) &&
       selectedTab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) ===
         currentWorkspaceId
     ) {
+      const currentSelection = () =>
+        this.canRefresh(epoch) &&
+        globalThis.gBrowser.selectedTab === selectedTab &&
+        selectedTab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) ===
+          currentWorkspaceId &&
+        !selectedTab.hasAttribute(WORKSPACE_LAST_SHOW_ID) &&
+        this.session?.restoreEpoch === epoch;
       const lastShowWorkspaceTabs = document?.querySelectorAll(
         `[${WORKSPACE_LAST_SHOW_ID}="${currentWorkspaceId}"]`,
       );
 
       if (lastShowWorkspaceTabs) {
         for (const lastShowWorkspaceTab of lastShowWorkspaceTabs) {
+          if (!currentSelection()) return;
           lastShowWorkspaceTab.removeAttribute(WORKSPACE_LAST_SHOW_ID);
         }
       }
 
+      if (!currentSelection()) return;
       selectedTab.setAttribute(WORKSPACE_LAST_SHOW_ID, currentWorkspaceId);
     }
 
@@ -506,13 +526,18 @@ export class WorkspacesTabManager {
     const tabs = globalThis.gBrowser.tabs as Array<
       XULElement | undefined | null
     >;
-    for (const tab of tabs) {
+    for (const [index, tab] of tabs.entries()) {
       if (!tab) continue;
       if (!this.session && !this.visibilityUnclaimed(tab)) continue;
       // Missing membership can be assigned. Unknown membership is still
       // user data and may become readable after repair or a later version.
       const workspaceId = this.getWorkspaceIdFromAttribute(tab);
       if (!workspaceId) {
+        if (!this.canRefresh(epoch)) return;
+        if (
+          !tab.isConnected || tab.ownerDocument !== document ||
+          tab.hasAttribute("closing") || globalThis.gBrowser.tabs[index] !== tab
+        ) continue;
         if (tab.hasAttribute(WORKSPACE_TAB_ATTRIBUTION_ID)) continue;
         this.setWorkspaceIdToAttribute(tab, currentWorkspaceId);
       }
@@ -529,6 +554,7 @@ export class WorkspacesTabManager {
       // This trial handles ordinary tabs only. Leave pinned, grouped, split
       // and externally hidden tabs to their respective native owners.
       try {
+        if (!this.canRefresh(epoch)) return;
         const view = this.session.observe();
         const hide: string[] = [];
         const show: string[] = [];
@@ -549,8 +575,13 @@ export class WorkspacesTabManager {
           if (action === "show") show.push(row.ref);
           if (action === "hide") hide.push(row.ref);
         }
+        if (!this.canRefresh(epoch)) return;
         this.session.apply(view.cursor, hide, show);
       } catch (error) {
+        // A lazy restore invalidates the observation, not the admission.
+        // The next Ready refreshes it. Core handles retirement if a write
+        // was already underway.
+        if (this.session.restoreEpoch !== epoch) return;
         // Even reading a rejected value can throw. Do not let diagnostics
         // delay release or include an exception, tab or workspace identifier.
         this.session.close();
