@@ -166,6 +166,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     this.tabManagerCtx.initializeWorkspace();
 
     const funcs = {
+      selectHiddenTab: this.tabManagerCtx.selectHiddenTab,
       ownsTabVisibility: this.tabManagerCtx.ownsTabVisibility.bind(
         this.tabManagerCtx,
       ),

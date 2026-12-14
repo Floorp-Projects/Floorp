@@ -10,9 +10,9 @@ import { getJapaneseReadings } from "#features-chrome/common/command-palette/uti
 import { getEnglishStepCommandKeywords } from "#features-chrome/common/command-palette/utils/getEnglishKeywords.ts";
 import { getSegmentedKeywordsFromI18nKeys } from "#features-chrome/common/command-palette/utils/budouxSegmenter.ts";
 import {
-  getLiveTabIndex,
   getTabIdentity,
   isTabOpen,
+  selectLiveTab,
 } from "#features-chrome/utils/tab-identity.ts";
 
 interface ChromeWindow extends Window {
@@ -138,9 +138,7 @@ export const tabSwitcherCommand: PaletteCommand = {
         : gBrowser.tabs.find((candidate) =>
           getTabIdentity(candidate) === tabIdentity
         );
-      if (tab && getLiveTabIndex(gBrowser.tabs, tab) >= 0) {
-        gBrowser.selectedTab = tab;
-      }
+      if (tab) selectLiveTab(win, tab);
     } catch (err) {
       console.error("[TabSwitcher] Failed to switch tab", err);
     }

@@ -884,11 +884,21 @@ export class WorkspacesTabManager {
     }
   }
 
-  /**
-   * Change workspace. Selected workspace id will be stored in window object.
-   * @param workspaceId The workspace id.
-   */
-  public changeWorkspace(workspaceId: TWorkspaceID) {
+  // A hidden tab chosen by the user is an exact target. Never replace it
+  // with a remembered member or a new tab, even if ownership has changed.
+  public get selectHiddenTab() {
+    if (!this.session) return undefined;
+    return (tab: XULElement) => {
+      if (!tab.hidden || !this.ownsTabVisibility(tab)) return;
+      const workspaceId = this.getWorkspaceIdFromAttribute(tab);
+      if (!workspaceId || this.resolveSwitchTab(tab, workspaceId) !== tab) {
+        return;
+      }
+      this.changeWorkspace(workspaceId, tab);
+    };
+  }
+
+  public changeWorkspace(workspaceId: TWorkspaceID, exactTab?: XULElement) {
     const current = () =>
       this.ownsTabVisibility() &&
       !!this.dataManagerCtx.getRawWorkspace(workspaceId);
@@ -947,7 +957,19 @@ export class WorkspacesTabManager {
       const currentTabInTargetWorkspace = currentTab &&
         this.getWorkspaceIdFromAttribute(currentTab) === workspaceId;
 
-      if (currentTabInTargetWorkspace) {
+      if (exactTab) {
+        // Hiding the popup and saving the previous marker may have
+        // synchronously invalidated this document, tab or visibility lease.
+        if (
+          !this.session || !current() || !exactTab.hidden ||
+          this.resolveSwitchTab(exactTab, workspaceId) !== exactTab
+        ) return;
+        globalThis.gBrowser.selectedTab = exactTab;
+        if (
+          !current() || globalThis.gBrowser.selectedTab !== exactTab ||
+          this.resolveSwitchTab(exactTab, workspaceId) !== exactTab
+        ) return;
+      } else if (currentTabInTargetWorkspace) {
         // Keep the existing selection — SessionStore (or a previous switch)
         // already chose the correct tab for this workspace.
       } else {

@@ -2,9 +2,9 @@
 
 import type { PaletteCommand } from "#features-chrome/common/command-palette/types.ts";
 import {
-  getLiveTabIndex,
   getTabIdentity,
   isTabOpen,
+  selectLiveTab,
 } from "#features-chrome/utils/tab-identity.ts";
 
 const TAB_COMMAND_PREFIX = "__tab__";
@@ -37,10 +37,7 @@ export function getTabCommands(win: Window): PaletteCommand[] {
       category: "open-tabs",
       keywords: [url, title],
       fn: (w) => {
-        const gb = (w as ChromeWindow).gBrowser;
-        if (gb && getLiveTabIndex(gb.tabs, tab) >= 0) {
-          gb.selectedTab = tab;
-        }
+        if (w === win) selectLiveTab(w, tab);
       },
     });
   }
