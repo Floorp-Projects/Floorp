@@ -118,6 +118,7 @@ interface Admission {
   signal: AbortSignal;
   onClose?(): void;
   initialVisibilityCandidates?: readonly string[];
+  waitForRestore?: boolean;
   deadline?: number;
   lookup?(tab: XULElement): string | null;
 }
@@ -165,7 +166,7 @@ export async function openTabSession(
 
   // Fence a request made before a new allocation even if delayed startup
   // finishes only after the change.
-  if (busy.get(doc)) throw new Error("NOT_READY");
+  if (busy.get(doc) && !admission.waitForRestore) throw new Error("NOT_READY");
   const registry = TabVisibilityLease.forDocument(doc);
   if (!registry.revision && admission.initialVisibilityCandidates) {
     registry.configure(admission.initialVisibilityCandidates, null, 0);
@@ -174,6 +175,7 @@ export async function openTabSession(
 
   // Keep the original target even if Gecko replaces its tab container.
   const detach: Array<() => void> = [];
+  let waiting: PromiseWithResolvers<void> | undefined;
   function listen(
     target: EventTarget,
     type: string,
@@ -188,6 +190,7 @@ export async function openTabSession(
   function close() {
     if (retired) return;
     retired = true;
+    waiting?.resolve();
     for (const remove of detach.splice(0)) {
       try {
         remove();
@@ -211,6 +214,10 @@ export async function openTabSession(
   // Drop the old observation, but keep the admission for the same document.
   // SSWindowRestoring is the separate start of a full window replacement.
   function pause() {
+    if (!claim && admission.waitForRestore) {
+      restoringTab = true;
+      return;
+    }
     if (!claim || applying) return close();
     restoringTab = true;
     lost = true;
@@ -232,6 +239,7 @@ export async function openTabSession(
   }
   function resume() {
     restoringTab = false;
+    waiting?.resolve();
   }
 
   // Install cancellation before reading the sticky native milestones.
@@ -252,8 +260,19 @@ export async function openTabSession(
       throw new Error("NOT_READY");
     }
     await Promise.race([Promise.all(milestones), cancelled.promise]);
+    // Only initial admission can wait. Keep the original timer, assignment
+    // revision and cancellation listeners. Ready may be followed immediately
+    // by another Busy, before the resumed task can acquire a lease.
+    while (
+      !retired && admission.waitForRestore && (restoringTab || busy.get(doc))
+    ) {
+      waiting = Promise.withResolvers<void>();
+      await waiting.promise;
+      waiting = undefined;
+    }
+    if (retired) throw new Error("RETIRED");
     if (
-      retired || !eligible() || busy.get(doc) || !win.gBrowser?.selectedTab ||
+      !eligible() || busy.get(doc) || !win.gBrowser?.selectedTab ||
       !win.gBrowser.tabs.includes(win.gBrowser.selectedTab)
     ) throw new Error("NOT_READY");
   } catch (error) {

@@ -85,6 +85,7 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
       now: () => clock.now(),
       uuid,
       signal: controller.signal,
+      waitForRestore: true,
       // The sole current hosted visibility capability. Split View manages
       // pane membership, not the visibility of ordinary workspace tabs.
       initialVisibilityCandidates: ["workspaces"],

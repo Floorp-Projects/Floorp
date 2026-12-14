@@ -692,10 +692,11 @@ async function workspaceBinding() {
   return bind;
 }
 
-async function workspaceFixture(fault?: string) {
+async function workspaceFixture(fault?: string, tracking = false) {
   const bind = await workspaceBinding();
   const t = fixture();
   const win = Object.assign(t.win, { performance, private: false });
+  if (tracking) trackTabRestore(win);
   function fail(name: string) {
     if (name !== fault) return;
     fault = undefined;
@@ -776,6 +777,75 @@ async function workspaceFixture(fault?: string) {
       assertEquals(listeners.map((registered) => registered()), [[], [], []]);
     },
   };
+}
+
+Deno.test("Workspaces waits for its own latest Ready with one deadline and no early lease", async () => {
+  const t = await workspaceFixture(undefined, true);
+  const peer = await workspaceFixture(undefined, true);
+  const deadlines: number[] = [];
+  t.win.setTimeout = new Proxy(t.win.setTimeout, {
+    apply(target, receiver, args) {
+      deadlines.push(args[1]);
+      return Reflect.apply(target, receiver, args);
+    },
+  });
+  t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+  t.complete();
+  peer.complete();
+  let settled = false;
+  const pending = t.admit();
+  const markSettled = () => settled = true;
+  void pending.then(markSettled, markSettled);
+  const result = assertRejects(t.admit, Error, "already admitted");
+  const live = await peer.admit();
+  peer.win.dispatchEvent(new Event("SSWindowStateReady"));
+  live.close();
+  peer.assertDetached();
+  await result;
+  assert(!settled);
+  t.win.dispatchEvent(new Event("SSWindowStateReady"));
+  t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+  await new Promise<void>((resolve) => queueMicrotask(resolve));
+  assert(!settled);
+  t.tabs.push(t.makeTab(crypto.randomUUID()));
+  t.win.dispatchEvent(new Event("SSWindowStateReady"));
+  const session = await pending;
+  assert(session.current);
+  assertEquals(session.observe().tabs.length, 3);
+  assertEquals(deadlines, [10000]);
+  session.close();
+  t.assertDetached();
+});
+
+for (
+  const cause of ["abort", "disabled", "unload", "SSWindowRestoring", "timeout"]
+) {
+  Deno.test("Workspaces cancels a restore wait on " + cause, async () => {
+    const t = await workspaceFixture(undefined, true);
+    let cancel: (() => void) | undefined;
+    if (cause === "timeout") {
+      t.win.setTimeout = new Proxy(t.win.setTimeout, {
+        apply(_target, _receiver, args) {
+          cancel = args[0];
+          return 0;
+        },
+      });
+    }
+    const rejected = assertRejects(t.admit, Error, "RETIRED");
+    t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+    t.complete();
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+    assertEquals(t.observers.size, 3);
+    if (cause === "timeout") cancel!();
+    else if (cause === "abort") t.controller.abort();
+    else if (cause === "disabled") t.disable();
+    else t.win.dispatchEvent(new Event(cause));
+    t.assertDetached();
+    t.win.dispatchEvent(new Event("SSWindowStateReady"));
+    await rejected;
+    assert(!t.tabs[1].hidden);
+    t.assertDetached();
+  });
 }
 
 Deno.test("duplicate Workspaces admission cannot invalidate a pending owner or another window", async () => {

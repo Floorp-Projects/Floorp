@@ -180,17 +180,23 @@ export async function runTrialProbe(platform, expected) {
   // startup promises have resolved. Request admission inside Gecko's event.
   async function restoreAdmission() {
     const { openTabSession } = load("TabSession");
+    const { isEligibleFeatureWindow } = load("WindowIdentity");
+    check(
+      isEligibleFeatureWindow(win),
+      "trial uses an eligible ordinary window",
+    );
     const stop = new win.AbortController();
     let next = 0, busy = false, ready = false;
     const uuid = () => expected.buildID2 + "-" + (++next);
-    const request = async () => {
+    const request = async (waitForRestore = false) => {
       try {
         const session = await openTabSession(win, {
           featureId: "trial",
           epoch: uuid(),
           generation: 1,
         }, {
-          eligible: () => true,
+          eligible: () => isEligibleFeatureWindow(win),
+          waitForRestore,
           signal: stop.signal,
           uuid,
           now: () => win.performance.now(),
@@ -211,9 +217,11 @@ export async function runTrialProbe(platform, expected) {
       }
     };
     const admission = Promise.withResolvers();
+    const waiting = Promise.withResolvers();
     win.addEventListener("SSWindowStateBusy", () => {
       busy = true;
       admission.resolve(request());
+      waiting.resolve(request(true));
     }, { once: true, signal: stop.signal });
     win.addEventListener("SSWindowStateReady", () => {
       ready = true;
@@ -235,6 +243,10 @@ export async function runTrialProbe(platform, expected) {
       check(
         result === "NOT_READY" || result === "snapshot",
         "no early observation during window restore",
+      );
+      check(
+        await waiting.promise === "snapshot",
+        "bounded admission observes only after window readiness",
       );
       check(await request() === "snapshot", "fresh post-restore observation");
     } finally {
