@@ -30,14 +30,21 @@ export function verifySplitLog(output: string, nonce: string) {
 const exercise = `
   const { TabStateFlusher } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
   const seed = boot === "seed";
-  const loaded = !["absent", "seed", "duplicate"].includes(boot);
+  const loaded = !["absent", "seed", "duplicate", "invalid-json", "invalid-common"].includes(boot);
   const enabled = boot !== "disabled";
   const groupKey = "floorp.splitViewGroupId";
   const paneKey = "floorp.splitViewPaneIndex";
   const url = id => "about:robots#split-" + nonce + "-" + id;
-  const selected = JSON.parse(prefs.getStringPref("noraneko.features.enabled"));
-  check(selected.common.includes("./split-view/index.ts") === loaded &&
-    prefs.getBoolPref("browser.tabs.splitView.enabled") === enabled, "requested Split View configuration");
+  const choice = prefs.getStringPref("noraneko.features.enabled");
+  check(choice === params.choice, "startup preserved the exact legacy module preference");
+  if (boot === "invalid-json" || boot === "invalid-common") {
+    check(!loaded && prefs.getBoolPref("browser.tabs.splitView.enabled"),
+      "the malformed legacy selection must not start the manager");
+  } else {
+    const selected = JSON.parse(choice);
+    check(selected.common.includes("./split-view/index.ts") === loaded &&
+      prefs.getBoolPref("browser.tabs.splitView.enabled") === enabled, "requested Split View configuration");
+  }
   if (seed) first.OpenBrowserWindow();
   const initialized = w => Boolean(w.document.getElementById("floorp-split-view-styles"));
   await until(() => windows().length === 2 && windows().every(w => ready(w) &&
@@ -47,6 +54,10 @@ const exercise = `
   check(normal.every(w => !PrivateBrowsingUtils.isWindowPrivate(w) &&
     initialized(w) === (loaded && enabled)), "two normal windows with expected legacy manager state");
   function verifySettings(phase) {
+    check(prefs.getStringPref("noraneko.features.enabled") === choice,
+      phase + " exact feature selection preserved");
+    check(normal.every(w => Boolean(w.document.getElementById("floorp-feature-recovery")) &&
+      initialized(w) === (loaded && enabled)), phase + " recovery and expected manager in both windows");
     for (const [name, expected] of Object.entries(params.expected)) {
       check(prefs.getStringPref(name) === expected, phase + " " + name + " original bytes preserved");
     }
@@ -173,7 +184,7 @@ const exercise = `
         label + "unrelated Workspace annotations");
       check(tabs.every((t,i) => ss.getCustomTabValue(t, groupKey) === group(i) &&
         ss.getCustomTabValue(t, paneKey) === pane(i)), label + "exact group and pane annotations including partial group");
-      if (native || boot === "legacy") {
+      if (native || boot === "legacy" || boot === "invalid-static") {
         const split = tabs[0].splitview;
         check(split && split.tabs.length === 2 && split.tabs[0] === tabs[0] &&
           split.tabs[1] === tabs[1] && Number.isSafeInteger(split.splitViewId),
@@ -322,6 +333,9 @@ if (import.meta.main) {
     "incompatible",
     "duplicate",
     "private",
+    "invalid-json",
+    "invalid-common",
+    "invalid-static",
   ];
   const requested = Deno.args.length ? Deno.args : cases;
   for (const name of requested) {
@@ -351,25 +365,41 @@ if (import.meta.main) {
       "floorp.splitView.paneSizes": '{"flexRatios":',
       "floorp.splitView.sessionState": JSON.stringify({ groups, version: 99 }),
     };
-    return ["seed", ...requested].map((boot) => ({
-      boot,
-      verifyLog: boot === "legacy"
-        ? (output: string) => verifySplitLog(output, nonce)
-        : undefined,
-      copySessionFromFirst: boot !== "seed",
-      params: { expected: boot === "incompatible" ? incompatible : initial },
-      prefs: {
-        "noraneko.features.enabled": JSON.stringify({
-          common: ["absent", "seed", "duplicate"].includes(boot)
-            ? []
-            : ["./split-view/index.ts"],
-          static: [],
-        }),
-        "browser.tabs.splitView.enabled": boot !== "disabled",
-        // Healthy restarts must read the seed's prefs.js without reseeding.
-        ...(boot === "seed" ? initial : {}),
-        ...(boot === "incompatible" ? incompatible : {}),
-      },
-    }));
+    const split = "./split-view/index.ts";
+    function selection(boot: string) {
+      if (boot === "invalid-json") return '{"common":["' + split + '"';
+      if (boot === "invalid-common") {
+        // A string has .includes too. It must not act like a list of modules.
+        return JSON.stringify({
+          common: split,
+          static: ["./overrides/index.ts"],
+        });
+      }
+      return JSON.stringify({
+        common: ["absent", "seed", "duplicate"].includes(boot) ? [] : [split],
+        static: boot === "invalid-static" ? null : [],
+      });
+    }
+    return ["seed", ...requested].map((boot) => {
+      const choice = selection(boot);
+      return {
+        boot,
+        verifyLog: boot === "legacy" || boot === "invalid-static"
+          ? (output: string) => verifySplitLog(output, nonce)
+          : undefined,
+        copySessionFromFirst: boot !== "seed",
+        params: {
+          choice,
+          expected: boot === "incompatible" ? incompatible : initial,
+        },
+        prefs: {
+          "noraneko.features.enabled": choice,
+          "browser.tabs.splitView.enabled": boot !== "disabled",
+          // Healthy restarts must read the seed's prefs.js without reseeding.
+          ...(boot === "seed" ? initial : {}),
+          ...(boot === "incompatible" ? incompatible : {}),
+        },
+      };
+    });
   });
 }
