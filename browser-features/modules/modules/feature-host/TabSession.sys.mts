@@ -446,6 +446,40 @@ export async function openTabSession(
   }
   const browser = win.gBrowser;
 
+  // A lost stream cannot become valid again after a clock correction.
+  // Keep sampling local to its cursor: a callback can replace the snapshot,
+  // retire the session or cause a nested native event before it returns.
+  let lastTick = -Infinity;
+  let sampling: string | undefined;
+  function sampleQueue() {
+    const key = cursor;
+    const version = revision;
+    const previous = sampling;
+    let tick: number | undefined;
+    if (previous !== key) {
+      sampling = key;
+      try {
+        tick = admission.now();
+      } catch {
+        // An unreadable clock cannot establish the notification lifetime.
+      } finally {
+        sampling = previous;
+      }
+    }
+    if (retired || key !== cursor || lost) return;
+    if (
+      tick === undefined || !Number.isFinite(tick) || tick < lastTick ||
+      version !== revision ||
+      (changes.length && tick - changes[0].time > MAX_AGE)
+    ) {
+      lost = true;
+      changes.length = 0;
+      return;
+    }
+    lastTick = tick;
+    return tick;
+  }
+
   function onEvent(event: Event) {
     if (retired) return;
     // Native listeners can dispatch other events before hideTab/showTab
@@ -467,12 +501,15 @@ export async function openTabSession(
         lost = true;
         changes.length = 0;
       } else {
-        changes.push({
-          event: event.type,
-          revision,
-          time: admission.now(),
-          origin: own ? owner.featureId : "core",
-        });
+        const time = sampleQueue();
+        if (time !== undefined) {
+          changes.push({
+            event: event.type,
+            revision,
+            time,
+            origin: own ? owner.featureId : "core",
+          });
+        }
       }
     }
     if (
@@ -650,10 +687,11 @@ export async function openTabSession(
   const moved = new Set<number>();
   function verifyCursor(value: string) {
     ensureCurrent();
-    if (
-      !cursor || cursor !== value || lost ||
-      (changes.length && admission.now() - changes[0].time > MAX_AGE)
-    ) {
+    if (cursor && cursor === value && !lost && changes.length) {
+      sampleQueue();
+      ensureCurrent();
+    }
+    if (!cursor || cursor !== value || lost) {
       throw new Error("RESYNC_REQUIRED");
     }
   }
@@ -711,6 +749,7 @@ export async function openTabSession(
     if (applying || browser.tabs.length > MAX_TABS) throw new Error("BUSY");
     refs = new WeakMap();
     cursor = admission.uuid();
+    lastTick = -Infinity;
     lost = false;
     changes.length = 0;
     baseline = revision;

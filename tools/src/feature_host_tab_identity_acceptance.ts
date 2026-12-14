@@ -542,6 +542,15 @@ const until = async (predicate, label) => {
             refusal(()=>session.apply(view.cursor,[],[ref]))==="RESYNC_REQUIRED" &&
             refusal(()=>session.canMoveMember(view.cursor,index,ref))==="RESYNC_REQUIRED" &&
             session.current && target.hidden,phase+" fences reads, moves and writes without losing ownership");
+          if (age) {
+            now=30000;
+            check(refusal(()=>session.changes(view.cursor))==="RESYNC_REQUIRED" &&
+              refusal(()=>session.apply(view.cursor,[],[ref]))==="RESYNC_REQUIRED" &&
+              session.current && target.hidden && other.current &&
+              JSON.stringify(other.changes(witness.cursor))===JSON.stringify(unread),
+              "a clock correction cannot revive an expired cursor or alter the peer queue");
+            now=30001;
+          }
           const fresh = session.observe();
           const member = fresh.tabs[index];
           check(fresh.cursor!==view.cursor && fresh.epoch===view.epoch &&
@@ -561,6 +570,21 @@ const until = async (predicate, label) => {
             JSON.stringify(snapshot())===original && other.current &&
             JSON.stringify(other.changes(witness.cursor))===JSON.stringify(unread),
             phase+" resumes exactly once with histories, selections and peer events intact");
+          if (age) {
+            const clean=session.observe();
+            now=Number.NaN;
+            a.gBrowser.hideTab(sibling);
+            now=30002;
+            a.gBrowser.showTab(sibling);
+            check(refusal(()=>session.changes(clean.cursor))==="RESYNC_REQUIRED" &&
+              session.current && !sibling.hidden && !target.hidden,
+              "an unreadable event timestamp invalidates the stream after a later real event");
+            const renewed=session.observe();
+            check(renewed.revision===clean.revision+2 && !session.changes(renewed.cursor).length &&
+              JSON.stringify(snapshot())===original && other.current &&
+              JSON.stringify(other.changes(witness.cursor))===JSON.stringify(unread),
+              "fresh observation recovers native events without replay or changes to peer data");
+          }
         } finally { controller.abort(); }
       }
       const otherView = other.observe();

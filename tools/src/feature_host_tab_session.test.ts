@@ -991,6 +991,128 @@ Deno.test("checking for an empty queue cannot certify an interrupted read", asyn
   }
 });
 
+for (
+  const fault of [
+    "expired",
+    "backward",
+    "nonfinite event",
+    "nonfinite read",
+    "nested delivery",
+    "read throws",
+    "event throws",
+    "retired during read",
+  ]
+) {
+  Deno.test(
+    "a broken tab notification clock cannot certify a partial stream: " + fault,
+    async () => {
+      const t = fixture();
+      t.complete();
+      let now = 40;
+      let onClock: (() => void) | undefined;
+      const session = await requestPolicy(
+        t,
+        "workspaces",
+        ["workspaces"],
+        t.controller.signal,
+        () => {
+          const run = onClock;
+          onClock = undefined;
+          run?.();
+          return now;
+        },
+      );
+      try {
+        const first = session.observe();
+        now = 50;
+        t.emit("TabMove", t.tabs[0]);
+        now = 60;
+        assertEquals(session.changes(first.cursor).length, 1);
+        const fail = () => {
+          throw new Error("native failure details");
+        };
+        if (fault === "nonfinite event") now = NaN;
+        if (fault === "event throws") onClock = fail;
+        if (fault === "nested delivery") {
+          onClock = () => t.emit("TabPinned", t.tabs[1]);
+        }
+        t.emit("TabSelect", t.tabs[1]);
+        now = 70;
+        if (fault === "nonfinite read") now = Infinity;
+        if (fault === "backward") now = 59;
+        if (fault === "expired") now = 30051;
+        if (fault === "read throws") onClock = fail;
+        if (fault === "retired during read") {
+          onClock = () => t.controller.abort();
+          assertThrows(() => session.changes(first.cursor), Error, "RETIRED");
+          assert(!session.current);
+          return;
+        }
+        assertThrows(
+          () => session.changes(first.cursor),
+          Error,
+          "RESYNC_REQUIRED",
+        );
+        // Repairing the clock cannot resurrect an expired observation.
+        now = 80;
+        assertThrows(
+          () => session.changes(first.cursor),
+          Error,
+          "RESYNC_REQUIRED",
+        );
+        assertThrows(
+          () => session.apply(first.cursor, [first.tabs[1].ref]),
+          Error,
+          "RESYNC_REQUIRED",
+        );
+        assert(session.current && !t.tabs[1].hidden);
+        const next = session.observe();
+        t.emit("TabMove", t.tabs[0]);
+        assertEquals(session.changes(next.cursor), [
+          { event: "TabMove", revision: next.revision + 1, origin: "core" },
+        ]);
+      } finally {
+        session.close();
+      }
+    },
+  );
+}
+
+Deno.test("a clock callback replacing the observation cannot return events for the old cursor", async () => {
+  const t = fixture();
+  t.complete();
+  let onClock: (() => void) | undefined;
+  const s = await requestPolicy(
+    t,
+    "workspaces",
+    ["workspaces"],
+    t.controller.signal,
+    () => {
+      const run = onClock;
+      onClock = undefined;
+      run?.();
+      return 100;
+    },
+  );
+  try {
+    const view = s.observe();
+    t.emit("TabMove", t.tabs[0]);
+    let fresh = "";
+    onClock = () => {
+      fresh = s.observe().cursor;
+      t.emit("TabPinned", t.tabs[0]);
+    };
+    assertThrows(() => s.changes(view.cursor), Error, "RESYNC_REQUIRED");
+    assertEquals(s.changes(fresh), [{
+      event: "TabPinned",
+      revision: view.revision + 2,
+      origin: "core",
+    }]);
+  } finally {
+    s.close();
+  }
+});
+
 Deno.test("expired, overflowing or retired observations require resync", async () => {
   const t = fixture();
   t.complete();
