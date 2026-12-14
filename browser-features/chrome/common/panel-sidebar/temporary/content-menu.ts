@@ -76,6 +76,12 @@ function searchSelection(ctx: CPanelSidebar): void {
   }
 }
 
+function setMenuItemHidden(item: XULElement, hidden: boolean): void {
+  if (item.hidden !== hidden) {
+    item.hidden = hidden;
+  }
+}
+
 function updateVisibility(): void {
   const enabled = temporaryWebPanelConfig().enabled && isPanelSidebarEnabled();
   const onPlainTextLink = !!contentContextMenu()?.onPlainTextLink;
@@ -90,24 +96,40 @@ function updateVisibility(): void {
 
   const linkItem = menuItem(LINK_ITEM_ID);
   if (linkItem) {
-    linkItem.hidden = !enabled || !linkTargetsHttpURL ||
-      !nativeLinkItemVisible || onPlainTextLink;
+    setMenuItemHidden(
+      linkItem,
+      !enabled || !linkTargetsHttpURL || !nativeLinkItemVisible ||
+        onPlainTextLink,
+    );
   }
   const plainLinkItem = menuItem(PLAIN_LINK_ITEM_ID);
   if (plainLinkItem) {
-    plainLinkItem.hidden = !enabled || !openPlainLink || openPlainLink.hidden ||
-      !linkTargetsHttpURL;
+    setMenuItemHidden(
+      plainLinkItem,
+      !enabled || !openPlainLink || openPlainLink.hidden ||
+        !linkTargetsHttpURL,
+    );
   }
   const searchItem = menuItem(SEARCH_ITEM_ID);
   if (searchItem) {
-    searchItem.hidden = !enabled || !searchSelect || searchSelect.hidden ||
-      onPlainTextLink || !contentContextMenu()?.isTextSelected;
+    setMenuItemHidden(
+      searchItem,
+      !enabled || !searchSelect || searchSelect.hidden || onPlainTextLink ||
+        !contentContextMenu()?.isTextSelected,
+    );
   }
 }
 
+let visibilityUpdateScheduled = false;
+
 function updateVisibilityAfterGecko(): void {
+  if (visibilityUpdateScheduled) return;
+  visibilityUpdateScheduled = true;
+  queueMicrotask(() => {
+    visibilityUpdateScheduled = false;
+    updateVisibility();
+  });
   updateVisibility();
-  queueMicrotask(updateVisibility);
 }
 
 export function installTemporaryWebPanelContentContextMenu(
