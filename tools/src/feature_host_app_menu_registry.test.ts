@@ -31,17 +31,38 @@ async function fixture(now = () => performance.now()) {
     ).href
   );
   const opened: string[] = [];
-  const win = Object.assign(new EventTarget(), {
-    closed: false,
-    toolbar: { visible: true },
-    location: { href: "chrome://browser/content/browser.xhtml" },
-    document: {
-      documentElement: { getAttribute: () => "navigator:browser" },
-      getElementById: () => ({ getAttribute: () => "false" }),
-    },
-    gBrowser: { addTab: (url: string) => opened.push(url) },
-    PanelUI: { hide() {} },
-  });
+  const makeWindow = () => {
+    const target = Object.assign(new EventTarget(), {
+      closed: false,
+      toolbar: { visible: true },
+      location: { href: "chrome://browser/content/browser.xhtml" },
+      document: {
+        documentElement: { getAttribute: () => "navigator:browser" },
+        getElementById: () => ({ getAttribute: () => "false" }),
+      },
+      PanelUI: { hide() {} },
+    });
+    const createTab = () => ({
+      isConnected: true,
+      ownerDocument: target.document,
+      hidden: false,
+      closing: false,
+    });
+    const tabs = [createTab()];
+    return Object.assign(target, {
+      gBrowser: {
+        tabs,
+        selectedTab: tabs[0],
+        addTab(url: string) {
+          opened.push(url);
+          const tab = createTab();
+          tabs.push(tab);
+          return tab;
+        },
+      },
+    });
+  };
+  const win = makeWindow();
   const registry = new AppMenuRegistry();
   const claim = registry.claimHost("hub-panel-menu", "test");
   cleanup.defer(() => claim.release());
@@ -74,6 +95,7 @@ async function fixture(now = () => performance.now()) {
   return {
     registry,
     win,
+    makeWindow,
     publish,
     adapter,
     opened,
@@ -685,9 +707,7 @@ Deno.test("closing a retired menu lease cannot disconnect the current generation
 Deno.test("a menu failure while comparing the command owner cancels the command in the other window", async () => {
   using t = await fixture();
   const { registry, win, adapter } = t;
-  const peer = Object.assign(new EventTarget(), win, {
-    document: { ...win.document },
-  });
+  const peer = t.makeWindow();
   const connection = registry.registerAdapter(win, adapter);
   const other = registry.registerAdapter(peer, adapter);
   let failures = 0;
@@ -709,9 +729,7 @@ Deno.test("a menu failure while comparing the command owner cancels the command 
 Deno.test("a document retiring during an owner's failure report cannot disable a peer", async () => {
   using t = await fixture();
   const { registry, win, adapter } = t;
-  const peer = Object.assign(new EventTarget(), win, {
-    document: { ...win.document },
-  });
+  const peer = t.makeWindow();
   const connection = registry.registerAdapter(win, adapter);
   const other = registry.registerAdapter(peer, adapter);
   let failures = 0;
@@ -735,6 +753,64 @@ Deno.test("a document retiring during an owner's failure report cannot disable a
   assertEquals(t.opened, ["about:hub"]);
   registry.revoke(lease);
 });
+
+for (
+  const change of [
+    "removed",
+    "closing",
+    "adopted",
+    "hidden",
+    "unlisted",
+    "other selection",
+    "select cancelled",
+    "removed during selection",
+  ]
+) {
+  Deno.test(
+    "HUB leaves the panel alone when its new tab is " + change,
+    async () => {
+      using t = await fixture();
+      const { registry, win, adapter } = t;
+      const connection = registry.registerAdapter(win, adapter);
+      const lease = await t.publish();
+      const browser = win.gBrowser;
+      const add = browser.addTab;
+      let selected = browser.selectedTab, calls = 0, hides = 0;
+      Object.defineProperty(browser, "selectedTab", {
+        get: () => selected,
+        set(tab) {
+          calls++;
+          if (change === "select cancelled") return;
+          selected = tab;
+          if (change === "removed during selection") tab.isConnected = false;
+        },
+      });
+      win.PanelUI.hide = () => {
+        hides++;
+      };
+      browser.addTab = (url) => {
+        const tab = add(url);
+        if (change === "removed") tab.isConnected = false;
+        if (change === "closing") tab.closing = true;
+        if (change === "adopted") tab.ownerDocument = t.makeWindow().document;
+        if (change === "hidden") tab.hidden = true;
+        if (change === "unlisted") browser.tabs.pop();
+        if (change === "other selection") selected = add("about:blank");
+        return tab;
+      };
+      assertEquals(connection.invoke(lease.owner), false);
+      assertEquals(
+        calls,
+        change === "select cancelled" || change === "removed during selection"
+          ? 1
+          : 0,
+      );
+      assertEquals(hides, 0);
+      assert(registry.hasAdapter(win));
+      registry.revoke(lease);
+    },
+  );
+}
 
 for (const phase of ["before open", "TabOpen", "TabSelect"]) {
   Deno.test(
@@ -799,9 +875,7 @@ Deno.test("a HUB adapter cannot use a grant belonging to a previous document", a
       calls.push("fallback");
     },
   });
-  const peer = Object.assign(new EventTarget(), win, {
-    document: { ...win.document },
-  });
+  const peer = t.makeWindow();
   const other = registry.registerAdapter(peer, adapter);
   const lease = await t.publish(1, undefined, [win, peer]);
   const count = calls.length;

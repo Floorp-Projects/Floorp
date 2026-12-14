@@ -24,15 +24,29 @@ export function openHubTab(
     window.gBrowser === browser && current();
   const principal = Services.scriptSecurityManager.getSystemPrincipal();
   if (!live()) return false;
+  const previous = browser.selectedTab;
+  if (!live()) return false;
   const tab = browser.addTab(HUB_PANEL_MENU_URL, {
     relatedToCurrent: true,
     triggeringPrincipal: principal,
   });
-  // Both TabOpen and TabSelect run listeners synchronously. Keep any
-  // created tab, but do not continue a command whose owner disappeared.
-  if (!live()) return false;
+  // TabOpen and TabSelect can transfer the tab, hide it, or redirect
+  // selection while the menu itself is still live. Leave the new owner
+  // and the user's latest selection alone in all three cases.
+  const available = () =>
+    tab?.isConnected && tab.ownerDocument === document &&
+    !(tab as XULElement & { closing?: boolean }).closing &&
+    !tab.hidden && browser.tabs.includes(tab);
+  if (
+    !live() || !available() ||
+    (browser.selectedTab !== previous && browser.selectedTab !== tab) ||
+    !live()
+  ) return false;
   browser.selectedTab = tab;
-  if (window.PanelUI !== panel || !live()) return false;
+  if (
+    window.PanelUI !== panel || !live() || !available() ||
+    browser.selectedTab !== tab || !live()
+  ) return false;
   panel?.hide?.();
   return true;
 }

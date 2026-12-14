@@ -206,13 +206,47 @@ async function checkMenuDocumentReadmission(host: M3cSignedFeatureHost) {
       "no dangling readiness wait",
     );
     const selected = win.gBrowser.selectedTab;
+    const strip = win.gBrowser.tabContainer;
+    const store = ChromeUtils.importESModule(
+      "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
+    ).SessionStore;
+    const claimed: XULElement[] = [];
+    const claim = (event: Event) => {
+      const tab = event.target as XULElement;
+      win.gBrowser.hideTab(tab, "qa-hub-owner");
+      if (
+        tab.hidden &&
+        store.getCustomTabValue(tab, "hiddenBy") === "qa-hub-owner"
+      ) {
+        claimed.push(tab);
+      }
+    };
+    strip.addEventListener("TabOpen", claim, { once: true });
+    try {
+      const done = fresh.connection.invoke(fresh.owner);
+      assertEquals(
+        claimed.length,
+        1,
+        "another owner hid the tab inside TabOpen",
+      );
+      assert(
+        !done && win.gBrowser.selectedTab === selected && claimed[0].hidden &&
+          store.getCustomTabValue(claimed[0], "hiddenBy") === "qa-hub-owner" &&
+          registry.hasAdapter(win),
+        "a HUB command cannot override a new owner or steal selection",
+      );
+    } finally {
+      strip.removeEventListener("TabOpen", claim);
+      for (const tab of claimed) {
+        if (tab.isConnected) win.gBrowser.removeTab(tab);
+      }
+    }
     const before = [...win.gBrowser.tabs];
     let opened: EventTarget | null = null;
     const disconnect = (event: Event) => {
       opened = event.target;
       fresh.connection.dispose();
     };
-    const strip = win.gBrowser.tabContainer;
     strip.addEventListener("TabOpen", disconnect, { once: true });
     let completed: boolean;
     try {
