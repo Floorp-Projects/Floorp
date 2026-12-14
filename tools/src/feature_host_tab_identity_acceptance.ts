@@ -683,11 +683,65 @@ const until = async (predicate, label) => {
               JSON.stringify(snapshot())===before,order+" other lease, stream and tab identities unchanged");
           } finally { requests.abort(); }
         }
-        // A failed reveal on a restore pause must not look like an ordinary
-        // release. Keep the tab reachable from Core but fence all successors.
         const selected = a.gBrowser.selectedTab;
         const id = "qa-visibility-a";
         configure(a,[id],id,revision);
+        // A native TabShow can synchronously hand the tab to another
+        // owner. A successful reveal must not close the entire registry.
+        const sibling = tabs(a).find(t=>t!==target && t!==selected && !t.hidden && !t.pinned &&
+          !t.hasAttribute("floorpWorkspaceId"));
+        check(!!sibling,"ordinary sibling for the successor visibility lease");
+        for (const phase of ["close","restore pause"]) {
+          const controller = new a.AbortController();
+          const external = nonce+"@example.invalid";
+          const claimed = ()=>target.hidden && ss.getCustomTabValue(target,"hiddenBy")===external;
+          let shows = 0, trusted = false;
+          const reclaim = event=>{
+            shows++;
+            trusted = event.isTrusted && event.target===target && !target.hidden;
+            a.gBrowser.hideTab(target,external);
+          };
+          try {
+            const old = await enter(a,id,controller);
+            const view = old.observe();
+            old.apply(view.cursor,[view.tabs[tabs(a).indexOf(target)].ref]);
+            check(old.current && target.hidden && !ss.getCustomTabValue(target,"hiddenBy"),
+              phase+" starts with an owned hide");
+            target.addEventListener("TabShow",reclaim,{once:true});
+            let error;
+            if (phase==="restore pause") {
+              a.dispatchEvent(new a.Event("SSWindowStateBusy"));
+              a.dispatchEvent(new a.Event("SSWindowStateReady"));
+              check(old.current,phase+" keeps the restored session usable after transfer");
+            }
+            try { old.close(); } catch { error=true; }
+            check(shows===1 && trusted && claimed(),phase+" trusted reveal transfers only the target");
+            check(!error && !old.current && recovery().disabled &&
+              !a.document.getElementById("floorp-feature-recovery-visibility-cleanup"),
+              phase+" confirmed handoff does not report failed cleanup");
+            sibling.setAttribute("floorpWorkspaceId",nonce);
+            const next = await enter(a,id,controller,2);
+            const fresh = next.observe();
+            const foreign = fresh.tabs[tabs(a).indexOf(target)];
+            check(!foreign.mutable && !foreign.hiddenByOwner,phase+" successor has no claim on the external hide");
+            next.apply(fresh.cursor,[fresh.tabs[tabs(a).indexOf(sibling)].ref]);
+            check(sibling.hidden && claimed(),phase+" successor controls the unrelated tab");
+            next.close();
+            check(!sibling.hidden && claimed() && a.gBrowser.selectedTab===selected &&
+              other.current && other.changes(otherView.cursor).length===0 && JSON.stringify(snapshot())===before,
+              phase+" preserves the new owner, both selections and peer stream");
+          } finally {
+            controller.abort();
+            target.removeEventListener("TabShow",reclaim);
+            sibling.removeAttribute("floorpWorkspaceId");
+            if (claimed()) {
+              ss.deleteCustomTabValue(target,"hiddenBy");
+              a.gBrowser.showTab(target,{floorpSingleTab:true});
+            }
+          }
+        }
+        // A failed reveal on a restore pause must not look like an ordinary
+        // release. Keep the tab reachable from Core but fence all successors.
         const owner = await enter(a,id,control);
         const view = owner.observe();
         owner.apply(view.cursor,[view.tabs.find(row=>row.membership===nonce).ref]);

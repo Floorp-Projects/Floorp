@@ -249,6 +249,32 @@ export async function openTabSession(
     return !tab.splitview && unclaimed(tab);
   }
 
+  function releaseHide(tab: Tab) {
+    // Capture before a TabShow listener can synchronously hide the tab
+    // again. During close the session's normal listeners are already gone.
+    const container = browser.tabContainer;
+    const store = win.SessionStore;
+    let shown = false;
+    const onShow = (event: Event) => {
+      if (event.isTrusted && event.target === tab && !tab.hidden) shown = true;
+    };
+    try {
+      container.addEventListener("TabShow", onShow, true);
+      browser.showTab(tab, { floorpSingleTab: true });
+    } finally {
+      container.removeEventListener("TabShow", onShow, true);
+    }
+    if (!tab.hidden) return true;
+    // A new hiddenBy alone cannot prove the old hide was ever released.
+    if (
+      !shown || !tab.isConnected || tab.ownerDocument !== doc ||
+      win.document !== doc || win.gBrowser !== browser ||
+      win.SessionStore !== store
+    ) return false;
+    const owner = store.getCustomTabValue(tab, "hiddenBy");
+    return typeof owner === "string" && owner.length > 0;
+  }
+
   function releaseEffects() {
     // A second pass over an emptied map cannot prove a failed reveal.
     for (const [tab, membership] of owned) {
@@ -258,8 +284,7 @@ export async function openTabSession(
           mutable(tab) &&
           tab.getAttribute("floorpWorkspaceId") === membership
         ) {
-          browser.showTab(tab, { floorpSingleTab: true });
-          if (tab.hidden) cleanupFailed = true;
+          if (!releaseHide(tab)) cleanupFailed = true;
         }
       } catch {
         cleanupFailed = true;

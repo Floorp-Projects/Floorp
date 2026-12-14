@@ -31,10 +31,11 @@ function fixture() {
   });
   const tabs = [makeTab(crypto.randomUUID()), makeTab(crypto.randomUUID())];
   const events = new EventTarget();
-  function emit(type: string, tab: typeof tabs[number]) {
+  function emit(type: string, tab: typeof tabs[number], trusted = false) {
     // Gecko dispatches on the tab and bubbles to the container.
     const event = new Event(type);
     Object.defineProperty(event, "target", { value: tab });
+    if (trusted) Object.defineProperty(event, "isTrusted", { value: true });
     events.dispatchEvent(event);
   }
   const browser = {
@@ -249,6 +250,71 @@ Deno.test("a confirmed restored hide is released while changed ownership remains
   b.close();
   assert(w.tabs[1].hidden);
 });
+
+for (const reason of ["close", "restore pause"]) {
+  Deno.test(`a new owner during TabShow survives ${reason} without blocking other tabs`, async () => {
+    const t = fixture();
+    t.complete();
+    const session = await t.open();
+    const target = t.tabs[1];
+    const view = session.observe();
+    session.apply(view.cursor, [view.tabs[1].ref]);
+    const show = t.win.gBrowser.showTab;
+    let shows = 0;
+    t.win.gBrowser.showTab = (tab) => {
+      assert(tab === target && tab.hidden);
+      shows++;
+      tab.hidden = false;
+      t.emit("TabShow", tab, true);
+      t.win.gBrowser.hideTab(tab);
+      tab.extension = "other";
+    };
+    if (reason === "restore pause") {
+      t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+      t.win.dispatchEvent(new Event("SSWindowStateReady"));
+      assert(session.current && !session.observe().tabs[1].mutable);
+    }
+    session.close();
+    assertEquals(shows, 1);
+    assert(!session.current && target.hidden && target.extension === "other");
+    t.win.gBrowser.showTab = show;
+    t.tabs.push(t.makeTab(crypto.randomUUID()));
+    const next = await t.open(2);
+    const fresh = next.observe();
+    assert(!fresh.tabs[1].mutable && !fresh.tabs[1].hiddenByOwner);
+    next.apply(fresh.cursor, [fresh.tabs[2].ref]);
+    assert(t.tabs[2].hidden);
+    next.close();
+    assert(!t.tabs[2].hidden && target.hidden && target.extension === "other");
+    assert(t.win.gBrowser.selectedTab === t.tabs[0]);
+  });
+}
+
+for (const fault of ["missing", "wrong tab", "untrusted", "no owner"]) {
+  Deno.test(`unproven visibility cleanup still blocks successors: ${fault}`, async () => {
+    const t = fixture();
+    t.complete();
+    const session = await t.open();
+    const target = t.tabs[1];
+    const view = session.observe();
+    session.apply(view.cursor, [view.tabs[1].ref]);
+    t.win.gBrowser.showTab = (tab) => {
+      if (fault !== "missing") {
+        tab.hidden = false;
+        t.emit(
+          "TabShow",
+          fault === "wrong tab" ? t.tabs[0] : tab,
+          fault !== "untrusted",
+        );
+        t.win.gBrowser.hideTab(tab);
+      }
+      if (fault !== "no owner") tab.extension = "other";
+    };
+    assertThrows(() => session.close(), Error, "VISIBILITY_CLEANUP_FAILED");
+    assert(target.hidden && !session.current);
+    await assertRejects(() => t.open(2), Error, "visibility unavailable");
+  });
+}
 
 Deno.test("visibility observations distinguish owned effects from unrelated hidden tabs", async () => {
   const t = fixture();
