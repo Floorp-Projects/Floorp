@@ -31,12 +31,76 @@ function reportFailure(message: string) {
   }
 }
 
-function failModule(name: string, phase: string) {
+const deadline = Symbol("legacy module deadline");
+
+function failModule(name: string, phase: string, reason: unknown) {
   _registerModuleLoadState(name, false);
-  reportFailure(`Failed to ${phase} module ${name}`);
+  const suffix = reason === deadline ? " (deadline)" : "";
+  reportFailure(`Failed to ${phase} module ${name}${suffix}`);
 }
 
-export default async function initScripts() {
+// Trial limit on optional asynchronous work, shared across the catalog
+// so adding a module cannot add another timeout. Count imports and
+// preparation together, then initialization after SessionStore separately.
+// Do not time out SessionStore, reorder constructors, or claim cancellation
+// of code that was already invoked in this process.
+const LEGACY_PHASE_MS = 15_000;
+
+function legacyWaits(enabled: boolean) {
+  let phase: ReturnType<typeof start> | undefined;
+  function start() {
+    const timeout = Promise.withResolvers<never>();
+    const expire = () => timeout.reject(deadline);
+    let started = Number.NaN;
+    let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
+    try {
+      started = globalThis.performance.now();
+      if (Number.isFinite(started) && started >= 0) {
+        timer = globalThis.setTimeout(expire, LEGACY_PHASE_MS);
+      } else expire();
+    } catch {
+      expire();
+    }
+    return { timeout: timeout.promise, started, timer, expire };
+  }
+
+  return {
+    wait<T>(work: T) {
+      // Legacy hooks may actually be synchronous and return undefined.
+      if (!enabled || work === undefined) return work;
+      const current = phase ??= start();
+      return Promise.race([current.timeout, work]).then((result) => {
+        // Timer dispatch can lag promise reactions.
+        const elapsed = globalThis.performance.now() - current.started;
+        if (phase !== current || !(elapsed >= 0 && elapsed < LEGACY_PHASE_MS)) {
+          current.expire();
+          throw deadline;
+        }
+        return result;
+      });
+    },
+    end() {
+      const previous = phase;
+      phase = undefined;
+      if (!previous) return;
+      previous.expire();
+      if (previous.timer !== undefined) {
+        try {
+          globalThis.clearTimeout(previous.timer);
+        } catch {
+          // Late delivery can only reject this retired phase.
+        }
+      }
+    },
+  };
+}
+
+type LegacyWaits = ReturnType<typeof legacyWaits>;
+
+export default async function initScripts(
+  options?: { limitLegacyWaits?: boolean },
+) {
+  const waits = legacyWaits(options?.limitLegacyWaits === true);
   try {
     const target = document;
     let retired = false;
@@ -55,17 +119,18 @@ export default async function initScripts() {
     };
     globalThis.addEventListener("unload", retire, true);
     try {
-      await Promise.race([abandoned.promise, loadForDocument(current)]);
+      await Promise.race([abandoned.promise, loadForDocument(current, waits)]);
     } finally {
       globalThis.removeEventListener("unload", retire, true);
     }
   } finally {
+    waits.end();
     // Even an abandoned window or failed SessionStore must release waiters.
     await _rejectOtherLoadStates();
   }
 }
 
-async function loadForDocument(current: () => boolean) {
+async function loadForDocument(current: () => boolean, waits: LegacyWaits) {
   try {
     Services.prefs.setStringPref("nora.loader.initialized", String(Date.now()));
   } catch {
@@ -96,9 +161,9 @@ async function loadForDocument(current: () => boolean) {
   setPrefFeatures(MODULES_KEYS);
 
   // Load enabled modules
-  const modules = await loadEnabledModules(current);
+  const modules = await loadEnabledModules(current, waits);
 
-  if (current()) await initializeModules(modules, current);
+  if (current()) await initializeModules(modules, current, waits);
 }
 
 function setPrefFeatures(all_features_keys: typeof MODULES_KEYS) {
@@ -157,6 +222,7 @@ function isPanelSidebarModule(moduleName: string): boolean {
 
 async function loadEnabledModules(
   current: () => boolean,
+  waits: LegacyWaits,
 ): Promise<LoaderModule[]> {
   const enabled = readEnabledFeatures();
   const isWebPanelChild = isWebPanelChildWindow();
@@ -176,10 +242,12 @@ async function loadEnabledModules(
         .map(async (moduleName): Promise<LoaderModule | null> => {
           if (!current()) return null;
           try {
-            const module = await categoryValue[moduleName]() as ModuleExports;
+            const module = await waits.wait(
+              categoryValue[moduleName](),
+            ) as ModuleExports;
             return { name: moduleName, exports: module };
-          } catch {
-            if (current()) failModule(moduleName, "load");
+          } catch (error) {
+            if (current()) failModule(moduleName, "load", error);
             return null;
           }
         }),
@@ -192,6 +260,7 @@ async function loadEnabledModules(
 async function initializeModules(
   modules: LoaderModule[],
   current: () => boolean,
+  waits: LegacyWaits,
 ) {
   const isWebPanelChild = isWebPanelChildWindow();
 
@@ -199,14 +268,15 @@ async function initializeModules(
   for (const module of modules) {
     if (!current()) return;
     try {
-      await module.exports.initBeforeSessionStoreInit?.();
+      await waits.wait(module.exports.initBeforeSessionStoreInit?.());
       prepared.push(module);
-    } catch {
-      if (current()) failModule(module.name, "prepare");
+    } catch (error) {
+      if (current()) failModule(module.name, "prepare", error);
     }
   }
 
   if (!current()) return;
+  waits.end();
   if (!isWebPanelChild) {
     // @ts-expect-error SessionStore type not defined
     await SessionStore.promiseInitialized;
@@ -216,7 +286,7 @@ async function initializeModules(
     if (!current()) return;
     try {
       if (module.init) {
-        await module.init();
+        await waits.wait(module.init());
         if (!current()) return;
       }
       if (module.default) {
@@ -224,8 +294,8 @@ async function initializeModules(
         if (!current()) return;
       }
       _registerModuleLoadState(name, true);
-    } catch {
-      if (current()) failModule(name, "init");
+    } catch (error) {
+      if (current()) failModule(name, "init", error);
     }
   }
   if (current()) _registerModuleLoadState("__init_all__", true);

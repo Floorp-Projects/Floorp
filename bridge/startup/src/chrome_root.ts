@@ -90,7 +90,7 @@ if (bundledTrial) {
     // @ts-expect-error Packaged chrome resource, resolved by Gecko.
     const loader = await import("chrome://noraneko/content/core.js");
     if (current()) {
-      await loader.default();
+      await loader.default({ limitLegacyWaits: true });
       if (current()) {
         // Only the owner writes shared prefs. Each test window also needs
         // a fresh, document-local signal, including Private windows.
@@ -120,7 +120,7 @@ if (bundledTrial) {
       );
       if (!current()) return;
       assertHttpLoaderAllowed();
-      await loaderModule.default();
+      await loaderModule.default({ limitLegacyWaits: true });
       if (import.meta.env.MODE === "dev" && current()) {
         setStartupMarker("nora.startup.loader", "loaded");
       }
@@ -161,7 +161,7 @@ if (bundledTrial) {
       const loaderModule = await importWithRetry(
         launchDevPort.httpOrigin("loader", "/loader/index.ts"),
       );
-      await loaderModule.default();
+      await loaderModule.default({ limitLegacyWaits: true });
       setStartupMarker("nora.startup.loader", "loaded");
 
       const testModule = await importWithRetry(

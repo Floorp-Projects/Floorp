@@ -55,6 +55,7 @@ async function boot(
     "data:application/typescript," + encodeURIComponent(source)
   );
   const events: string[] = [];
+  const optionsSeen: unknown[] = [];
   const markers = new Map<string, string>();
   const doc = { readyState: "complete" };
   const marks: string[] = [];
@@ -84,13 +85,15 @@ async function boot(
       },
     },
     loader: {
-      default() {
+      default(arg?: unknown) {
+        optionsSeen.push(arg);
         events.push("loader");
         initialize();
       },
     },
     packaged: {
-      default() {
+      default(arg?: unknown) {
+        optionsSeen.push(arg);
         events.push("packaged");
         initialize();
         if (options.closeOnLoad) env.globalThis.closed = true;
@@ -106,6 +109,7 @@ async function boot(
     "resource://noraneko/modules/BrowserGlue.sys.mjs",
     bundled ? "packaged" : "loader",
   ]);
+  assertEquals(optionsSeen, [{ limitLegacyWaits: true }]);
   return { markers, error, marks };
 }
 

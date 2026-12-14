@@ -31,7 +31,7 @@ export function start({
   };
   const initI18NForBrowserChrome = () => {};
   ${code}
-  return initScripts();
+  return initScripts(globalThis.bounded ? { limitLegacyWaits: true } : undefined);
 }
 `)
 );
@@ -51,7 +51,32 @@ async function fixture(panel = false) {
   const hooks = await import(
     url.href
   ) as typeof import("../../bridge/loader-features/loader/modules-hooks.ts");
-  const win = Object.assign(new EventTarget(), { closed: false, document: {} });
+  const timers = new Map<number, () => void>();
+  let id = 0;
+  const clock = {
+    now: 0,
+    timers,
+    fire() {
+      for (const [id, expire] of Array.from(timers)) {
+        timers.delete(id);
+        expire();
+      }
+    },
+  };
+  const win = Object.assign(new EventTarget(), {
+    closed: false,
+    document: {},
+    bounded: true,
+    performance: { now: () => clock.now },
+    setTimeout(expire: () => void, ms: number) {
+      assert(ms > 0 && ms <= 30_000);
+      timers.set(++id, expire);
+      return id;
+    },
+    clearTimeout(id: number) {
+      timers.delete(id);
+    },
+  });
   const events: string[] = [];
   const errors: unknown[][] = [];
   const registrations: [string, boolean][] = [];
@@ -134,12 +159,14 @@ async function fixture(panel = false) {
       assertIsError(outcome, Error, "Chrome document retired");
     } else assertStrictEquals(outcome, expected);
     assert(!changes.includes(enabled), "must not rewrite the user's selection");
+    assertEquals(timers.size, 0);
     // The loader has settled. A remaining waiter is a failure, not an excuse
     // to leave the host test itself pending indefinitely.
     return Promise.all(pending.map((p) => Promise.race([p, "pending"])));
   }
   return {
     win,
+    clock,
     run,
     events,
     errors,
@@ -451,3 +478,166 @@ for (const phase of ["import", "prepare", "restore", "init"]) {
     );
   }
 }
+
+for (const phase of ["import", "prepare", "init"]) {
+  for (const late of ["resolve", "reject"]) {
+    Deno.test(
+      "trial legacy loader retires a stalled " + phase + " before late " + late,
+      async () => {
+        const { clock, events, run, registrations, errors } = await fixture();
+        const entered = Promise.withResolvers<void>();
+        const gate = Promise.withResolvers<void>();
+        const pause = () => {
+          entered.resolve();
+          return gate.promise;
+        };
+        const result = run(async () => {
+          if (phase === "import") await pause();
+          return {
+            initBeforeSessionStoreInit: () =>
+              phase === "prepare" ? pause() : undefined,
+            init: () => phase === "init" ? pause() : undefined,
+            default: class {
+              constructor() {
+                events.push("stale constructor");
+              }
+            },
+          };
+        });
+        await entered.promise;
+        // Allow the peer import to resolve independently of the blocked one.
+        const turn = () =>
+          new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await turn();
+        clock.now += 30_001;
+        clock.fire();
+        const states = await Promise.race([
+          result,
+          turn().then(() => "still waiting"),
+        ]);
+        if (late === "resolve") gate.resolve();
+        else gate.reject(failure);
+        await turn();
+        assertEquals(states, ["rejected", "loaded", "loaded", "rejected"]);
+        assertEquals(registrations, [[first, false], [peer, true], [
+          all,
+          true,
+        ]]);
+        assertEquals(events, peerEvents);
+        assertEquals(errors.length, 1);
+        assert(!JSON.stringify(errors).includes(marker));
+        assert(String(errors[0][0]).includes("deadline"));
+      },
+    );
+  }
+}
+
+Deno.test("trial legacy waits exclude time in SessionStore and cancel the previous timer", async () => {
+  const { clock, events, run, session } = await fixture();
+  const entered = Promise.withResolvers<void>(),
+    restore = Promise.withResolvers<void>();
+  let stale: (() => void) | undefined;
+  session.ready = () => {
+    entered.resolve();
+    return restore.promise;
+  };
+  const done = run(() => ({
+    initBeforeSessionStoreInit: () => {
+      stale = Array.from(clock.timers.values())[0];
+    },
+    init: () => {
+      stale?.();
+      return Promise.resolve();
+    },
+  }));
+  await entered.promise;
+  assertEquals(clock.timers.size, 0);
+  clock.now += 120_000;
+  clock.fire();
+  restore.resolve();
+  const states = await done;
+  assert(stale);
+  assertEquals(states, ["loaded", "loaded", "loaded", "rejected"]);
+  assertEquals(events, peerEvents);
+});
+
+Deno.test("a late init cannot beat the deadline while timer dispatch is delayed", async () => {
+  const { clock, run, events } = await fixture();
+  const states = await run(() => ({
+    init() {
+      return Promise.resolve().then(() => clock.now += 30_001);
+    },
+    default: class {
+      constructor() {
+        events.push("late constructor");
+      }
+    },
+  }));
+  assertEquals(states, ["rejected", "loaded", "loaded", "rejected"]);
+  assertEquals(events, peerEvents);
+});
+
+Deno.test("default legacy caller preserves the original startup contract", async () => {
+  const { win, clock, events, run } = await fixture();
+  win.bounded = false;
+  const states = await run(() => ({
+    initBeforeSessionStoreInit: () => {
+      assertEquals(clock.timers.size, 0);
+      clock.now += 120_000;
+      return Promise.resolve();
+    },
+    init: () => {
+      assertEquals(clock.timers.size, 0);
+      clock.now += 120_000;
+      return Promise.resolve();
+    },
+  }));
+  assertEquals(states, ["loaded", "loaded", "loaded", "rejected"]);
+  assertEquals(events, peerEvents);
+});
+
+Deno.test("a missing trial timer fails closed and never waits on a late import", async () => {
+  const { win, events, errors, run, clock } = await fixture();
+  win.setTimeout = () => {
+    throw failure;
+  };
+  const gate = Promise.withResolvers<void>();
+  const done = run(async () => {
+    await gate.promise;
+    return {};
+  });
+  const states = await Promise.race([
+    done,
+    new Promise((resolve) => setTimeout(resolve, 0)),
+  ]);
+  gate.reject(failure);
+  assertEquals(states, ["rejected", "rejected", "loaded", "rejected"]);
+  assertEquals(events, ["restore"]);
+  assertEquals(clock.timers.size, 0);
+  assertEquals(errors.length, 2);
+  assert(errors.every((row) => String(row[0]).includes("deadline")));
+  assert(!JSON.stringify(errors).includes(marker));
+});
+
+Deno.test("trial legacy imports share a single timer across a whole catalog", async () => {
+  const { win, run, clock, events } = await fixture();
+  const set = win.setTimeout;
+  const limits: number[] = [];
+  win.setTimeout = (fn, ms) => {
+    limits.push(ms);
+    return set(fn, ms);
+  };
+  const states = await run(() => ({
+    initBeforeSessionStoreInit() {
+      assertEquals(clock.timers.size, 1);
+      return Promise.resolve();
+    },
+    init() {
+      assertEquals(clock.timers.size, 0);
+      return Promise.resolve();
+    },
+  }));
+  assertEquals(events, peerEvents);
+  assertEquals(states, ["loaded", "loaded", "loaded", "rejected"]);
+  assertEquals(limits, [15_000, 15_000]);
+});
