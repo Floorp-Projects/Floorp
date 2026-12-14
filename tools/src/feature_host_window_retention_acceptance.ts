@@ -4,7 +4,10 @@
 // undo list belong only to the disposable QA profile, never a user's profile.
 import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 const { args, assembly } = nativeQAArguments(Deno.args);
-if (args.length || !assembly) throw new Error("Expected --bundled-test");
+const offline = args.length === 1 && args[0] === "--settled-offline";
+if (!assembly || (args.length && !offline)) {
+  throw new Error("Expected --bundled-test [--settled-offline]");
+}
 
 const script = String.raw`
   const { I18nUtils: locale } = ChromeUtils.importESModule(base + "i18n/I18n-Utils.sys.mjs");
@@ -17,6 +20,14 @@ const script = String.raw`
   const { BreachAlertsData } = ChromeUtils.importESModule(
     "moz-src:///toolkit/components/passwordmgr/BreachAlertsData.sys.mjs");
   const client = RemoteSettings(BreachAlertsData.REMOTE_SETTINGS_COLLECTION);
+  // Distinguish startup reads still pending in Gecko from chrome roots
+  // that survive their completion. Leave the normal online run unchanged.
+  const startupClient = params.offline
+    ? RemoteSettings("third-party-cookie-blocking-exempt-urls") : null;
+  if (params.offline) {
+    Services.io.offline = true;
+    check(Services.io.offline, "disposable browser offline");
+  }
   const subscriptions = () => client._listeners.get("sync").length;
   await until(() => subscriptions() > 0, "first panel subscribed");
   const initialSubscriptions = subscriptions();
@@ -33,7 +44,16 @@ const script = String.raw`
   const all = JSON.parse(prefs.getStringPref("noraneko.features.all"));
   check(["common", "static"].every(k => params.defaults
     ? all[k].length > 0 && JSON.stringify(enabled[k]) === JSON.stringify(all[k])
-    : enabled[k].length === 0), "expected packaged chrome modules");
+    : JSON.stringify(enabled[k]) === JSON.stringify(params.enabled[k]) &&
+      enabled[k].every(entry => all[k].includes(entry))), "expected packaged chrome modules");
+  function checkUnusedModal(win) {
+    if (params.defaults) {
+      check(win.document.getElementById("modal-parent-container")?.isConnected,
+        "modal container ready in the complete build");
+    }
+    check(!win.document.getElementById("modal-child-browser"), "no unused modal browser");
+  }
+  checkUnusedModal(first);
   const Cu = Components.utils;
   const manager = Components.classes["@mozilla.org/memory-reporter-manager;1"]
     .getService(Components.interfaces.nsIMemoryReporterManager);
@@ -129,6 +149,7 @@ const script = String.raw`
     check(locale.listeners.length === initialListeners, phase + " original subscription count");
     samples.push({
       phase, subscriptions:subscriptions(), listeners:locale.listeners.length, bytes:info.memory,
+      panelReadPending:!!client._importingPromise, startupReadPending:!!startupClient?._importingPromise,
       liveWindows:live(weakWindows), liveDocs:live(weakDocs), liveNodes:live(weakNodes),
       realms:manager.JSMainRuntimeRealmsSystem, heap:manager.heapAllocated, ghost:manager.ghostWindows
     });
@@ -147,6 +168,7 @@ const script = String.raw`
       check(subscriptions() === before + 1, "one subscription per window");
       const provider = locale.getTranslationProvider();
       check(provider.t(title) === translation, "secondary translations");
+      checkUnusedModal(win);
       weakWindows.push(new WeakRef(win));
       weakDocs.push(new WeakRef(win.document));
       weakNodes.push(new WeakRef(win.gBrowser.tabContainer));
@@ -154,6 +176,7 @@ const script = String.raw`
     }
     async function close(item, expected) {
       const win = item.win;
+      checkUnusedModal(win);
       let unloaded = false;
       win.addEventListener("unload", () => { unloaded = true; }, {once:true});
       win.close();
@@ -188,28 +211,50 @@ const script = String.raw`
   await sample("minimized");
   await collect();
   await sample("second-collection");
+  if (params.offline) {
+    await until(() => !client._importingPromise && !startupClient._importingPromise,
+      "both startup reads settled");
+    await collect();
+    await sample("settled");
+    await collect();
+    await sample("settled-again");
+    check(Services.io.offline && !client._importingPromise && !startupClient._importingPromise,
+      "remained offline with no outstanding startup reads");
+    for (const [kind, refs] of [["windows",weakWindows],["documents",weakDocs],["tab bars",weakNodes]]) {
+      check(refs.length === 4 && live(refs) === 0, live(refs) + " retained " + kind + " after collection");
+    }
+  }
+  checkUnusedModal(first);
   return {checks, samples, runtime:Services.appinfo.version, featureCount:enabled.common.length+enabled.static.length};
 `;
 
 await runNativeQA(
   "feature-retention",
   script,
-  () =>
-    [false, true].map((defaults) => ({
-      boot: defaults ? "all" : "none",
-      params: { defaults },
-      prefs: {
-        "browser.startup.page": 0,
-        "browser.newtabpage.enabled": false,
-        "browser.sessionstore.max_windows_undo": 0,
-        "dom.ipc.processPrelaunch.enabled": false,
-        ...(defaults ? {} : {
-          "noraneko.features.enabled": JSON.stringify({
-            common: [],
-            static: [],
+  () => {
+    const modes = offline
+      ? ["none", "undo-closed-tab", "statusbar", "all"]
+      : ["none", "all"];
+    return modes.map((boot) => {
+      const defaults = boot === "all";
+      const enabled = {
+        common: defaults || boot === "none" ? [] : ["./" + boot + "/index.ts"],
+        static: [],
+      };
+      return {
+        boot,
+        params: { defaults, offline, enabled },
+        prefs: {
+          "browser.startup.page": 0,
+          "browser.newtabpage.enabled": false,
+          "browser.sessionstore.max_windows_undo": 0,
+          "dom.ipc.processPrelaunch.enabled": false,
+          ...(defaults ? {} : {
+            "noraneko.features.enabled": JSON.stringify(enabled),
           }),
-        }),
-      },
-    })),
+        },
+      };
+    });
+  },
   assembly,
 );
