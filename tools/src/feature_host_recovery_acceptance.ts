@@ -460,6 +460,7 @@ async function until(predicate, label) {
     const historyList = get("history-list");
     const details = get("history-details");
     const durations = get("history-durations");
+    const activation = get("history-activation");
     const scopes = get("history-scopes");
     if (probe) {
       const {copies, canaries, historyMarker} = probe;
@@ -476,6 +477,7 @@ async function until(predicate, label) {
         "local history is empty before explicit expansion");
       check(details && !details.textContent, "current details absent before explicit expansion");
       check(durations && !durations.textContent, "local times absent before explicit expansion");
+      check(activation && !activation.textContent,"activation times absent before explicit expansion");
       check(scopes && !scopes.textContent, "scope counts absent before explicit expansion");
       disclosure.click();
       await until(() => history.open && historyList.textContent, "local history opened");
@@ -502,6 +504,17 @@ async function until(predicate, label) {
       const live = recovery.localDetails().filter(row => "resources" in row);
       const lines = scopeText.split("\\n").slice(1);
       const ja = Services.locale.appLocaleAsBCP47.startsWith("ja");
+      const phases=activation.textContent;
+      const activationRows=recovery.localDetails().filter(row=>row.activationMs);
+      const active=summary.features.filter(row=>row.status==="active");
+      const phaseLines=phases.split("\\n").slice(1);
+      check(activationRows.length===active.length && phaseLines.length===active.length &&
+        (active.length>0 || !phases) && !text.includes("activationMs") &&
+        activationRows.every(({id,activationMs:{start,windows}},i)=>
+          active[i].id===id && [start,windows].every(ms=>Number.isSafeInteger(ms) && ms>=0) &&
+          phaseLines[i]===[id,(ja?"機能の起動":"Feature startup")+" "+start,
+            (ja?"初期ウィンドウへの接続":"Initial window connections")+" "+windows].join(" · ")),
+        "activation times belong only to active generations and stay out of export");
       const scopeLabel = ja ? "ウィンドウスコープ数" : "Window scopes";
       const taskLabel = ja ? "未完了のタスク数" : "Pending tasks";
       check(lines.length === current.length && live.length === current.length &&
@@ -541,6 +554,7 @@ async function until(predicate, label) {
       historyList.textContent += historyMarker;
       details.textContent += historyMarker;
       durations.textContent += historyMarker;
+      activation.textContent += historyMarker;
       scopes.textContent += historyMarker;
       report.textContent = text + " ";
       copy.click();
@@ -554,11 +568,13 @@ async function until(predicate, label) {
       await until(() => !history.open && !historyList.textContent, "collapsed history cleared");
       check(!details.textContent, "collapsed current details cleared");
       check(!durations.textContent, "collapsed local times cleared");
+      check(!activation.textContent,"collapsed activation times cleared");
       check(!scopes.textContent, "collapsed scope counts cleared");
       disclosure.click();
       await until(() => history.open && historyList.textContent, "reopened local history");
       check(!historyList.textContent.includes(historyMarker), "reopening creates a fresh local history");
       check(durations.textContent === times, "reopening restores only measured times");
+      check(activation.textContent===phases,"reopening restores only actual activation times");
       check(scopes.textContent === scopeText, "reopening restores only actual scope counts");
       check(!details.textContent.includes(historyMarker) &&
         details.querySelectorAll("tbody tr").length === current.length, "reopening refreshes the current details");
@@ -571,6 +587,7 @@ async function until(predicate, label) {
       check(!historyList.textContent && !get("history-list"), "closing preview discards open local history");
       check(!details.textContent && !get("history-details"), "closing preview discards open details");
       check(!durations.textContent && !get("history-durations"), "closing preview discards local times");
+      check(!activation.textContent && !get("history-activation"), "closing preview discards activation times");
       check(!scopes.textContent && !get("history-scopes"), "closing preview discards scope counts");
       check(probe.copies.length === 1, "detached button cannot export a discarded snapshot");
     }

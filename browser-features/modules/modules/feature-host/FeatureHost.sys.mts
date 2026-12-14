@@ -170,6 +170,20 @@ const PLACEMENT_CAPABILITIES = new Map<
 export const FEATURE_HOST_TEST_BUILD = import.meta.env.MODE === "dev" ||
   import.meta.env.MODE === "test";
 
+// The recovery clock can be injected to test deadlines. Sampling it for
+// diagnostics would change the behavior being measured.
+function activationClock(): number | undefined {
+  if (!FEATURE_HOST_TEST_BUILD) return;
+  try {
+    const mode = Services.prefs.getStringPref("nora.startup.mode", "");
+    if (mode !== "test" && mode !== "dev") return;
+    const now = (ChromeUtils as typeof ChromeUtils & { now(): number }).now();
+    if (Number.isFinite(now) && now >= 0) return now;
+  } catch {
+    // No diagnostic clock is required for activation.
+  }
+}
+
 const HOST_CAPABILITIES = new Set([
   "window-marker",
   "hub-pages",
@@ -1329,6 +1343,7 @@ export class M0FeatureHost {
   };
   #record: M0Record;
   #running: M0ModuleHost | null = null;
+  #activationMs: { start: number; windows: number } | null = null;
   #epoch = Services.uuid.generateUUID().toString();
   #generation = 0;
   #lastActivationFailure: ActivationFailure | null = null;
@@ -2413,6 +2428,15 @@ export class M0FeatureHost {
       : null;
   }
 
+  get activationDurationForTests() {
+    if (
+      !FEATURE_HOST_TEST_BUILD || !this.#activationMs ||
+      this.recoveryStatus !== "active" || !this.#running ||
+      this.#running.scope.revoked || this.#activeToken !== this.#publishedToken
+    ) return null;
+    return { ...this.#activationMs };
+  }
+
   get runningLifecycleForTests(): M0Lifecycle | null {
     return this.#running?.lifecycleForTests ?? null;
   }
@@ -3493,6 +3517,7 @@ export class M0FeatureHost {
     );
     this.#activeToken = token;
     this.#running = runtime;
+    this.#activationMs = null;
     const failActivation = (error: Error) => {
       activationFailure ??= error;
       if (this.#publishedToken !== token) return;
@@ -3655,7 +3680,9 @@ export class M0FeatureHost {
       assertNoActivationFailure();
       this.#evaluations += 1;
       m0PayloadEvaluations += 1;
+      const start = activationClock();
       await runtime.start([], isolated);
+      const activated = activationClock();
       assertNoActivationFailure();
       if (
         placementCapability && !this.#windowPlacements.has(runtime)
@@ -3672,6 +3699,7 @@ export class M0FeatureHost {
       this.#assertGenerationCurrent(operationEpoch, runtime, token);
       assertNoActivationFailure();
       activationStep = "window-attachment";
+      const attaching = activationClock();
       for (const entry of windows) {
         assertNoActivationFailure();
         const attached = await this.#attachWindowEntry(
@@ -3686,6 +3714,18 @@ export class M0FeatureHost {
         }
       }
       activationStep = "other";
+      const attached = activationClock();
+      if (
+        start !== undefined && activated !== undefined &&
+        attaching !== undefined && attached !== undefined &&
+        start <= activated && activated <= attaching && attaching <= attached &&
+        this.#running === runtime
+      ) {
+        this.#activationMs = {
+          start: Math.round(activated - start),
+          windows: Math.round(attached - attaching),
+        };
+      }
       await this.#awaitWindowCleanups(runtime, token);
       this.#assertGenerationCurrent(operationEpoch, runtime, token);
       assertNoActivationFailure();

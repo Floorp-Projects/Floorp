@@ -645,6 +645,82 @@ Deno.test("local details drop unknown hosts, arbitrary values and invalid counts
     assertEquals(recovery.localDetails(), empty);
   }));
 
+Deno.test("only active trials expose current generation timings in local details", async () => {
+  for (
+    const [build, mode, allowed] of [
+      ["test", "dev", true],
+      ["dev", "test", true],
+      ["production", "test", false],
+      ["dev", "production", false],
+    ] as const
+  ) {
+    await withRecovery(
+      async (recovery) => {
+        let reads = 0;
+        let times: unknown = {
+          start: 1,
+          windows: 0,
+          location: privateData,
+          toJSON: () => privateData,
+        };
+        const host = {
+          recoveryStatus: "active",
+          diagnostics: { stateRevision: 1 },
+          get activationDurationForTests() {
+            reads++;
+            if (times === null) throw new Error(privateData);
+            return times;
+          },
+        };
+        recovery.start(findbar, () => Promise.resolve(host));
+        await Promise.resolve();
+        const visible = () =>
+          JSON.parse(JSON.stringify(recovery.localDetails()))[0]?.activationMs;
+        assert(
+          !JSON.stringify([recovery.diagnostics(), recovery.localHistory()])
+            .includes("activationMs"),
+        );
+        assertEquals(reads, 0);
+        const first = visible();
+        if (!allowed) {
+          assertEquals(reads, 0);
+          assertEquals(first, undefined);
+          return;
+        }
+        assertEquals(first, { start: 1, windows: 0 });
+        times = { start: 8, windows: 12 };
+        assertEquals(visible(), times);
+        assertEquals(first, { start: 1, windows: 0 });
+        host.recoveryStatus = "disabled";
+        assertEquals(visible(), undefined);
+        host.recoveryStatus = "active";
+        for (
+          const bad of [
+            -1,
+            1.1,
+            NaN,
+            Infinity,
+            Number.MAX_SAFE_INTEGER + 1,
+            "8",
+            undefined,
+            privateData,
+          ]
+        ) {
+          for (
+            times of [{ start: bad, windows: 0 }, { start: 0, windows: bad }]
+          ) assertEquals(visible(), undefined);
+        }
+        times = null;
+        assertEquals(visible(), undefined);
+        assertEquals(recovery.localDetails()[0].id, findbar);
+        assert(!JSON.stringify(recovery.localDetails()).includes(privateData));
+      },
+      undefined,
+      { build, mode, now: () => 1 },
+    );
+  }
+});
+
 Deno.test("scope and pending task counts are fresh, bounded and local to the expanded trial view", async () => {
   const runtime = { build: "test", mode: "dev", now: () => 1 };
   await withRecovery(

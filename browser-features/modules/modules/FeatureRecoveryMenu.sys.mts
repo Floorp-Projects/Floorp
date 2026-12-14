@@ -134,13 +134,23 @@ function splitRecovery(win: RecoveryWindow) {
 function showLocalDetails(
   table: Element,
   durations: Element,
+  activation: Element,
   failures: Element,
   scopes: Element,
   labels: typeof en.featureRecovery.details,
 ) {
   const details = featureRecovery.localDetails();
   const timings: string[] = [];
-  for (const { id, durationMs } of details) {
+  const activations: string[] = [];
+  for (const row of details) {
+    const { id, durationMs } = row;
+    if ("activationMs" in row && row.activationMs) {
+      activations.push([
+        id,
+        labels.runtimeStart + " " + row.activationMs.start,
+        labels.initialWindows + " " + row.activationMs.windows,
+      ].join(" · "));
+    }
     if (!durationMs) continue;
     const values = [];
     for (const op of ["opening", "rollback", "disable", "shutdown"] as const) {
@@ -151,6 +161,9 @@ function showLocalDetails(
   }
   if (timings.length) {
     durations.textContent = [labels.durations, ...timings].join("\n");
+  }
+  if (activations.length) {
+    activation.textContent = [labels.activation, ...activations].join("\n");
   }
   const rows = details.filter((row) => "resources" in row);
   if (!rows.length) return;
@@ -250,6 +263,9 @@ function previewDiagnostics(
   const durations = doc.createElementNS(html, "div");
   durations.id = MENU_ID + "-history-durations";
   durations.style.whiteSpace = "pre-line";
+  const activation = doc.createElementNS(html, "div");
+  activation.id = MENU_ID + "-history-activation";
+  activation.style.whiteSpace = "pre-line";
   const failures = doc.createElementNS(html, "div");
   failures.id = MENU_ID + "-history-failures";
   failures.style.whiteSpace = "pre-line";
@@ -261,11 +277,20 @@ function previewDiagnostics(
   list.tabIndex = 0;
   list.style.cssText =
     "max-height: 20vh; overflow: auto; white-space: pre-wrap";
-  history.append(summary, details, failures, scopes, durations, list);
+  history.append(
+    summary,
+    details,
+    failures,
+    scopes,
+    durations,
+    activation,
+    list,
+  );
   function clearHistory() {
     list.textContent = "";
     details.replaceChildren();
     durations.textContent = "";
+    activation.textContent = "";
     failures.textContent = "";
     scopes.textContent = "";
   }
@@ -276,7 +301,14 @@ function previewDiagnostics(
       win.document !== doc || !normalWindow(win)
     ) return;
     list.textContent = JSON.stringify(featureRecovery.localHistory(), null, 2);
-    showLocalDetails(details, durations, failures, scopes, strings.details);
+    showLocalDetails(
+      details,
+      durations,
+      activation,
+      failures,
+      scopes,
+      strings.details,
+    );
   });
   const copy = doc.createElementNS(html, "button");
   copy.id = MENU_ID + "-copy";

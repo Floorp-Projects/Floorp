@@ -59,6 +59,10 @@ interface ManagedHost {
     readonly pendingTasks?: number;
   };
   readonly lastActivationFailureForTests?: string | null;
+  readonly activationDurationForTests?: {
+    readonly start: number;
+    readonly windows: number;
+  } | null;
   windowPolicyTrial?(window: Window): {
     readonly version: string;
     readonly signal: AbortSignal;
@@ -303,6 +307,21 @@ function hostDetails(id: string, host: ManagedHost) {
   } catch {
     // The trial gate is unavailable.
   }
+  let activationMs: { start: number; windows: number } | undefined;
+  try {
+    if (activity && host.recoveryStatus === "active") {
+      const measured = host.activationDurationForTests;
+      if (measured) {
+        const { start, windows } = measured;
+        if (
+          Number.isSafeInteger(start) && start >= 0 &&
+          Number.isSafeInteger(windows) && windows >= 0
+        ) activationMs = { start, windows };
+      }
+    }
+  } catch {
+    // Missing timings must not suppress status or the rest of the history.
+  }
   let selectedHealth: "verified" | "unverified" | null = null;
   let operation: typeof OPERATIONS[number] | null = null;
   let attempts: number | null = null;
@@ -347,6 +366,7 @@ function hostDetails(id: string, host: ManagedHost) {
     preflightRejections,
     resources: count("resources"),
     ...activity,
+    ...(activationMs && { activationMs }),
     ...(activationFailure && { activationFailure }),
   };
 }
