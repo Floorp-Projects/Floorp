@@ -60,18 +60,22 @@ export default class UndoClosedTab extends NoraComponentBase {
       CustomizableUI.AREA_NAVBAR,
       3,
       (aNode: XULElement) => {
-        const tooltip = document?.createXULElement("tooltip") as XULElement;
+        const nodeDocument = aNode.ownerDocument;
+        const nodeWindow = nodeDocument.defaultView;
+        if (!nodeWindow || nodeWindow.closed) return;
+        const tooltip = nodeDocument.createXULElement("tooltip") as XULElement;
         tooltip.id = "undo-closed-tab-tooltip";
         tooltip.setAttribute("hasbeenopened", "false");
 
-        document?.getElementById("mainPopupSet")?.appendChild(tooltip);
+        nodeDocument.getElementById("mainPopupSet")?.appendChild(tooltip);
 
         aNode.setAttribute("tooltip", "undo-closed-tab-tooltip");
 
         createRootHMR(
           () => {
-            const [texts, setTexts] =
-              createSignal<UndoClosedTabTexts>(defaultTexts);
+            const [texts, setTexts] = createSignal<UndoClosedTabTexts>(
+              defaultTexts,
+            );
 
             aNode.setAttribute("label", texts().buttonLabel);
             tooltip.setAttribute("label", texts().tooltipText);
@@ -88,6 +92,7 @@ export default class UndoClosedTab extends NoraComponentBase {
             });
           },
           import.meta.hot,
+          nodeWindow,
         );
       },
     );
