@@ -3,6 +3,7 @@
 import {
   DISABLE_WAIT_MS,
   isRecoveryDeadline,
+  RECOVERY_BUDGET_MS,
   waitForCommand,
 } from "../RecoveryDeadline.ts";
 import {
@@ -1042,6 +1043,9 @@ function openSigned(
   const ownerKey = rootPath;
   if (owners.has(ownerKey)) throw new M3cSignedFacadeError("owner-active");
   const ownerToken = Symbol("m3c-signed-owner");
+  const now = () =>
+    (ChromeUtils as typeof ChromeUtils & { now(): number }).now();
+  const recoveryDeadline = now() + RECOVERY_BUDGET_MS;
   owners.set(ownerKey, ownerToken);
   return (async () => {
     let cache: FeaturePackageCache | null = null;
@@ -1100,6 +1104,7 @@ function openSigned(
         hooks.readFindbarData,
       );
       const options: M0SignedHostOpenOptions = {
+        recoveryDeadline,
         testId,
         isolatedWindowPolicyForTests: hooks.isolated,
         definitionFingerprint: policyFingerprint(policy),
@@ -1196,6 +1201,19 @@ function openSigned(
       };
       if (openingDrain) {
         void Promise.all([openingDrain, cacheDrain]).then(release);
+      } else if (mode === "create" && !initialized && cacheClosed && clean) {
+        // The first write may fail promptly but leave a stalled removal.
+        // Only release() can retire this owner, even after a timeout. The
+        // caller cannot start a second writer over these directories.
+        const cleanup = release().then(() => true);
+        const remaining = recoveryDeadline - now();
+        if (
+          !(remaining > 0) ||
+          !await waitForCommand(cleanup, Math.ceil(remaining)) ||
+          !(now() < recoveryDeadline)
+        ) {
+          throw new M3cSignedFacadeError("recovery-deadline");
+        }
       } else await release();
       throw safeError(error);
     }

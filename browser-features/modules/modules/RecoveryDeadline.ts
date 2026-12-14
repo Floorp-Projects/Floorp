@@ -15,6 +15,10 @@ export function isRecoveryDeadline(error: unknown): boolean {
   return typeof error === "object" && error !== null && deadlines.has(error);
 }
 
+// One monotonic budget for opening, including preflight, fallback and
+// failed creation cleanup. The durable attempt limit still spans crashes.
+export const RECOVERY_BUDGET_MS = 30_000;
+
 // A caller timeout is not a receipt. Keep observing the underlying operation
 // without allowing the next queued command to overtake its writes.
 export const DISABLE_WAIT_MS = 10_000;

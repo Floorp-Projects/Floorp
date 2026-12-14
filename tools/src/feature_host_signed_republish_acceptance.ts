@@ -13,6 +13,7 @@
 // --stalled-detach also fails cleanup in a second window during the final write.
 // --stalled-create, --stalled-create-temp and --rejected-create delay initial
 // empty journal replacement, its temporary file, and a write failure.
+// --stalled-create-cleanup holds root removal after initial journal failure.
 // Add --stalled-disable or --queued-disable to bound just the caller's wait
 // during a durable stop or behind an earlier transaction, respectively.
 import { assert, assertEquals } from "@std/assert";
@@ -180,6 +181,7 @@ function check(ok, label) {
   let expiredDataReads = 0, freshDataReads = 0;
   const startHost = (held = false) => open(nonce, policy.featureId, true, {trustKind:"core-system-principal",policy}, {
     isolatedWindowPolicyForTests: true,
+    ...(held && createFault === "stalled-create-cleanup" ? {failInitialJournalForTests:true} : {}),
     readFindbarDataForTests: boot === "publish" && readFault ? async () => {
       if (held) expiredDataReads++;
       else freshDataReads++;
@@ -394,18 +396,19 @@ function check(ok, label) {
   async function delayCreate() {
     const rejected = createFault === "rejected-create";
     const lateTemp = createFault === "stalled-create-temp";
+    const cleanup = createFault === "stalled-create-cleanup";
     const io = Components.utils.getGlobalForObject(open).IOUtils;
-    const op = rejected || lateTemp ? "write" : "move";
+    const op = cleanup ? "remove" : rejected || lateTemp ? "write" : "move";
     const original = Object.getOwnPropertyDescriptor(io,op);
     const gate = Promise.withResolvers();
     let pending = 0, timer, released = false;
-    const refuse = async () => {
-      try { await startHost(); } catch (error) { return error.code; }
+    const refuse = async (held = false) => {
+      try { await startHost(held); } catch (error) { return error.code; }
       throw new Error("unexpected success while signed creation held");
     };
     try {
       Object.defineProperty(io,op,{...original,value:async function(from,to) {
-        if (from === file+".tmp" && (op === "write" || to === file)) {
+        if (cleanup ? from === PathUtils.parent(file) : from === file+".tmp" && (op === "write" || to === file)) {
           if (++pending !== 1) throw new Error("unexpected second initialization");
           const written = lateTemp ? await original.value.apply(io,arguments) : null;
           await gate.promise;
@@ -419,13 +422,18 @@ function check(ok, label) {
       const watchdog = new Promise((_, reject) => {
         timer = win.setTimeout(() => reject(new Error("signed creation pending after 38 s, submitted="+pending)),38000);
       });
-      const code = await Promise.race([refuse(),watchdog]);
+      const code = await Promise.race([refuse(cleanup),watchdog]);
       const elapsed = ChromeUtils.now()-started;
       check(code === "recovery-deadline" && Math.ceil(elapsed) >= 30000 && elapsed < 38000 &&
         !released && pending === 1,createFault+" expired after "+Math.round(elapsed)+" ms ("+code+")");
       check(await refuse() === "owner-active" && !await IOUtils.exists(file) &&
-        await IOUtils.exists(file+".tmp") === !rejected && !writes && !evaluations() && !live().length && observed(null),
+        await IOUtils.exists(file+".tmp") === !(rejected || cleanup) && !writes && !evaluations() && !live().length && observed(null),
         "no premature signed receipt or second creator");
+      if (cleanup) {
+        const cache = PathUtils.join(profile,"floorp-signed-package-cache-v1","tests",nonce,policy.featureId);
+        check(!(await IOUtils.getChildren(PathUtils.parent(file))).length && await IOUtils.exists(cache),
+          "partial journal and cache roots still owned while cleanup is held");
+      }
       open = signed.reopenSignedFeatureHostForTests;
       check(await refuse() === "owner-active","no reopen during partial creation");
     } finally {
@@ -433,13 +441,15 @@ function check(ok, label) {
       Object.defineProperty(io,op,original);
       gate.resolve();
     }
-    if (rejected || lateTemp) open = signed.createSignedFeatureHostForTests;
+    if (rejected || lateTemp || cleanup) open = signed.createSignedFeatureHostForTests;
     const host = await retryWhenDrained();
+    if (cleanup) check(await refuse() === "owner-active","replacement creator has sole ownership after cleanup");
     const journal = await IOUtils.readJSON(file);
     const state = journal.lifecycle;
     check(pending === 1 && released && state.stateRevision === 0 && !state.selectedVersion &&
       !state.pending && !state.attempt && !state.desiredEnabled && !journal.highWater && !journal.packages.length &&
       !await IOUtils.exists(file+".tmp") && !live().length && !evaluations() && !writes && observed(null),
+      cleanup ? "recreated cleanly after delayed partial cleanup" :
       rejected || lateTemp ? "recreated cleanly after failed first write" : "reopened only the original empty journal");
     return host;
   }
@@ -690,6 +700,7 @@ if (import.meta.main) {
   const createFaults = [
     "stalled-create",
     "stalled-create-temp",
+    "stalled-create-cleanup",
     "rejected-create",
   ].filter((flag) => Deno.args.includes("--" + flag));
   const writeFaults = [

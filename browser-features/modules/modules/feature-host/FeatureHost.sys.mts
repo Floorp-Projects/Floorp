@@ -4,7 +4,7 @@ import {
   type ActivationFailure,
   featureRecovery,
 } from "../FeatureRecovery.sys.mts";
-import { isRecoveryDeadline } from "../RecoveryDeadline.ts";
+import { isRecoveryDeadline, RECOVERY_BUDGET_MS } from "../RecoveryDeadline.ts";
 import { decodeBrokerRequest } from "./BrokerRequest.ts";
 import { M0_FIXTURES } from "./M0Fixtures.sys.mts";
 import { HUB_FIXTURES } from "./HubFixtures.sys.mts";
@@ -236,10 +236,6 @@ const QUEUE_LIMITS = { normal: 16, disable: 2, quarantine: 1 } as const;
 const LATE_WINDOW_LIMIT = 4;
 const LATE_WINDOW_HOST_LIMIT = 2 * LATE_WINDOW_LIMIT;
 
-// Trial budget for starting and publishing a recovered generation. The
-// monotonic clock covers preflight and any fallback in this process. The
-// durable attempt limit still applies across crashes.
-const RECOVERY_BUDGET_MS = 30_000;
 // No activation or retry is admitted during this final cleanup window.
 // Only an already exhausted recovery can persist its quarantine receipt.
 const RECOVERY_QUARANTINE_WRITE_MS = 2_000;
@@ -336,6 +332,7 @@ export interface M0FeatureHostTestOptions {
 }
 
 export interface M0SignedHostOpenOptions {
+  readonly recoveryDeadline?: number;
   readonly activationAllowed?: () => boolean;
   readonly onActiveQuarantine?: () => void;
   readonly isolatedWindowPolicyForTests?: boolean;
@@ -1717,7 +1714,10 @@ export class M0FeatureHost {
       try {
         // The journal and initial package are part of opening, too. A
         // slow read or write must not grant another full recovery budget.
-        host.#recoveryDeadline = host.#now() + RECOVERY_BUDGET_MS;
+        host.#recoveryDeadline = Math.min(
+          host.#now() + RECOVERY_BUDGET_MS,
+          signedOptions?.recoveryDeadline ?? Infinity,
+        );
         // A new signed journal creates its own root. Reserve it under
         // the same budget as the subsequent read and activation.
         if (signedOptions?.initializeJournal) {
