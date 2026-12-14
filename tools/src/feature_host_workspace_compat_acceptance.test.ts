@@ -16,6 +16,7 @@ import {
   interruptedClosePlan,
   interruptedRestartPlan,
   requireLegacyWorkspace,
+  revokedSplitPlan,
 } from "./feature_host_workspace_compat_acceptance.ts";
 
 Deno.test("a fixed Workspaces downgrade trial always carries the last completed session forward", () => {
@@ -91,6 +92,18 @@ Deno.test("Core recovery gets the original shutdown without loading a replacemen
     );
   }
   assert(new Function("return async function(){" + hiddenCoreScript + "}")());
+});
+
+Deno.test("each split retirement starts from the same hidden legacy pair", () => {
+  const [seed, absent] = hiddenCorePlan("abc");
+  assertEquals(revokedSplitPlan("abc"), [
+    seed,
+    ...["revoke-first", "revoke-second", "revoke-wrapper"].map((boot) => ({
+      ...absent,
+      boot,
+      copySessionFromFirst: true,
+    })),
+  ]);
 });
 
 Deno.test("an interrupted split is reopened from that very profile without replaying its seed", () => {

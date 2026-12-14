@@ -10,6 +10,7 @@
 // Use --hidden-split-core to recover that session without a live controller.
 // Use --interrupted-restart to quit while a different owner still holds a pane.
 // Use --interrupted-close to exercise native close actions, Ctrl+Tab and All Tabs.
+// Use --revoked-split to retire the trial during each final ownership read.
 import { assert, assertEquals } from "@std/assert";
 import { join } from "@std/path";
 import { PROJECT_ROOT } from "./defines.ts";
@@ -360,6 +361,17 @@ export function interruptedRestartPlan(nonce: string) {
   ];
 }
 
+export function revokedSplitPlan(nonce: string) {
+  const [seed, absent] = hiddenCorePlan(nonce);
+  return [
+    seed,
+    ...["revoke-first", "revoke-second", "revoke-wrapper"].map((boot) => ({
+      ...absent,
+      boot,
+    })),
+  ];
+}
+
 export function interruptedClosePlan(nonce: string) {
   const [seed, absent] = hiddenCorePlan(nonce);
   // Enable Gecko's MRU listener before restore so it observes every TabShow.
@@ -406,6 +418,58 @@ export const hiddenCoreScript = `
     };
     const late=boot==="last-show" || boot==="last-reopened";
     const savedHidden=tab=>JSON.parse(ss.getTabState(tab)).hidden;
+    if (boot.startsWith("revoke-")) {
+      const key="nora.dev.workspace_tab_session";
+      const boundary=["revoke-first","revoke-second","revoke-wrapper"].indexOf(boot);
+      check(boundary>=0 && !prefs.getBoolPref(key) && pair.every(t=>t.hidden) &&
+        wrapper.hidden && gb.selectedTab===original && !original.hidden &&
+        !gb.activeSplitView && command(),"hidden legacy pair available for "+boot);
+      const {admitWorkspaceTabs}=ChromeUtils.importESModule(base+"feature-host/WorkspaceTabSession.sys.mjs");
+      const control=new first.AbortController(), shown=[];
+      const onShow=e=>shown.push(pair.indexOf(e.target));
+      const prop=Object.getOwnPropertyDescriptor(ss,"getCustomTabValue");
+      const get=ss.getCustomTabValue;
+      let reads=0, retired=false, reason, session;
+      try {
+        prefs.setBoolPref(key,true);
+        session=await admitWorkspaceTabs(first,control.signal);
+        const view=session.observe();
+        check(view.tabs.length===3 && view.tabs[0].membership===a && view.tabs[1].membership===a &&
+          view.tabs[2].selected && session.current,"trial observes the original split without selecting it");
+        gb.tabContainer.addEventListener("TabShow",onShow);
+        Object.defineProperty(ss,"getCustomTabValue",{configurable:true,value:function(tab,name){
+          const value=get.apply(this,arguments);
+          // First bind the pair. Revoke only on the last ownership read
+          // before the indicated native operation.
+          if (name==="hiddenBy" && tab===right && ++reads>1 &&
+              !retired && shown.length===boundary) {
+            retired=true;
+            control.abort();
+          }
+          return value;
+        }});
+        try { session.revealSplit(view.cursor,0,view.tabs[0].ref); }
+        catch(e) { reason=e.message; }
+      } finally {
+        if (prop) Object.defineProperty(ss,"getCustomTabValue",prop);
+        else delete ss.getCustomTabValue;
+        gb.tabContainer.removeEventListener("TabShow",onShow);
+        prefs.setBoolPref(key,false);
+      }
+      check(retired && reason==="RETIRED" && !session.current &&
+        shown.join()===[0,1].slice(0,boundary).join() && pair.every((t,i)=>t.hidden===(i>=boundary)) &&
+        wrapper.hidden && !gb.activeSplitView && gb.selectedTab===original && !original.hidden,
+        "no native reveal after "+boot+" reads="+reads+" shown="+shown+" wrapperHidden="+wrapper.hidden+" reason="+reason);
+      check(pair.every(savedHidden) && !savedHidden(original) && gb.visibleTabs.length===1 &&
+        gb.visibleTabs[0]===original, "no partial reveal reaches saved visibility or navigation");
+      intact("after retirement");
+      command().doCommand();
+      check(!wrapper.hidden && pair.every(t=>!t.hidden && gb.visibleTabs.includes(t)) &&
+        tabs.every(t=>savedHidden(t)===false) && gb.selectedTab===original && !gb.activeSplitView &&
+        !command(),"independent Core command reveals both panes after retirement");
+      intact("after manual recovery");
+      return {checks,runtime:Services.appinfo.version};
+    }
     if(boot==="last-reopened"){
       check(ss.getCustomTabValue(left,"hiddenBy")===nonce && !ss.getCustomTabValue(right,"hiddenBy") &&
         pair.every(t=>t.hidden) && wrapper.hidden && gb.selectedTab===original && !original.hidden &&
@@ -553,13 +617,22 @@ if (import.meta.main) {
   const core = Deno.args[0] === "--hidden-split-core";
   const restart = Deno.args[0] === "--interrupted-restart";
   const close = Deno.args[0] === "--interrupted-close";
-  if (Deno.args.length !== (hidden || core || restart || close ? 1 : 0)) {
+  const revoke = Deno.args[0] === "--revoked-split";
+  if (
+    Deno.args.length !== (hidden || core || restart || close || revoke ? 1 : 0)
+  ) {
     throw new Error(
-      "Expected no options, --hidden-split, --hidden-split-core, --interrupted-restart or --interrupted-close",
+      "Expected no options, --hidden-split, --hidden-split-core, --interrupted-restart, --interrupted-close or --revoked-split",
     );
   }
   await verifyLegacyFixture(prior, requireLegacyWorkspace);
-  if (close) {
+  if (revoke) {
+    await runNativeQA(
+      "feature-workspace-split-revoke",
+      hiddenCoreScript,
+      revokedSplitPlan,
+    );
+  } else if (close) {
     await runNativeQA(
       "feature-workspace-split-close",
       hiddenCoreScript,
