@@ -17,5 +17,5 @@ items:
       app_selected: true
       removal_cancelled: true
       apps_reloaded: true
-    observation: Open Web Apps from Floorp Settings. Check both synthetic names, open the removal dialog for QA Blue App, verify the exact target and cancel. Reopen the page and check both entries and the unchanged store after a clean quit.
+    observation: Open Settings. Use Open navigation if collapsed. Choose Web Apps, check both names, capture the removal prompt for QA Blue App and cancel. Reopen and capture both entries. Check the unchanged store after a clean quit.
     cleanup: Discard the profile. Native app registration is disabled. Never confirm removal or launch the apps.

@@ -220,7 +220,7 @@ def check_proof(row, item, root, used, builds, identity):
         return actual["build_id2"]
 
     first = boot(build["previous"] if "update" in item["steps"] else build)
-    boots, saved = 1, None
+    expected_screens, saved = 1, None
     for step in item["steps"]:
         if step in ("restart", "update"):
             require(canonical(next(events, None)) == b'{"exit":0}', "Missing clean shutdown")
@@ -228,15 +228,23 @@ def check_proof(row, item, root, used, builds, identity):
                 saved = next(events, {}).get("session_sha256", "")
                 require(re.fullmatch("[0-9a-f]{64}", saved), "Missing persisted session")
             require((boot(build) != first) == (step == "update"), "Unexpected build transition")
-            boots += 1
+            expected_screens += 1
         expected = {"step": step, "observed": dict.fromkeys(OPERATIONS[step], True)}
-        require(canonical(next(events, None)) == canonical(expected), "Missing or failed operation")
+        actual = next(events, {})
+        if step == "pwa-cancel":
+            prompt = actual.get("prompt")
+            require(actual.get("navigation") in ("menu", "sidebar") and positive(actual.get("viewport_css_px"))
+                    and isinstance(prompt, str) and prompt.endswith("-prompt.png") and prompt in pictures
+                    and len(set(pictures.values())) == 2, "Missing navigation or distinct Web Apps prompt")
+            expected.update(navigation=actual["navigation"], viewport_css_px=actual["viewport_css_px"], prompt=prompt)
+            expected_screens += 1
+        require(canonical(actual) == canonical(expected), "Missing or failed operation")
     tail = [{"exit": 0}]
     if "pwa-cancel" in item["steps"]:
         tail.append({"pwa_store_sha256": STORE_DIGEST})
     if saved:
         tail.append({"consumed_sha256": saved})
-    require(len(pictures) == boots and canonical(list(events)) == canonical(tail),
+    require(len(pictures) == expected_screens and canonical(list(events)) == canonical(tail),
             "Incomplete shutdown or session consumption evidence")
 
 

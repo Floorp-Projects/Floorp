@@ -60,8 +60,11 @@ and screenshots. Never upload the profile.
 
 `pwa.cancel-removal` starts the installed browser with launcher management
 disabled and two synthetic records for one URL in separate containers.
-Open Settings, select Web Apps, inspect the removal prompt for QA Blue
-App and choose Cancel. Reopen Web Apps. Both entries must still be
+Open Settings. If the sidebar is collapsed, use **Open navigation** before
+selecting Web Apps. Inspect the removal prompt for QA Blue App and choose
+Cancel. Reopen Web Apps. Record the navigation path, viewport width in CSS
+pixels, and distinct screenshots of the prompt and the reopened list.
+Both entries must still be
 visible and the store must be byte-identical after shutdown. No native
 application is installed or removed. For successful edits, rejected writes
 and delayed list responses, keep the separate Settings integration tests

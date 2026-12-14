@@ -70,6 +70,10 @@ def simulated_case(root, item, build, index, plan):
         if step in ("restart", "update"):
             events.extend([{"exit": 0}, {"session_sha256": digest([index, offset])}, boot(build)])
         events.append({"step": step, "observed": {name: True for name in OPERATIONS[step]}})
+        if step == "pwa-cancel":
+            evidence.append(f"{index}-prompt.png")
+            (root / evidence[-1]).write_bytes(screenshot(index * 10 + offset + 1))
+            events[-1].update(navigation="menu", viewport_css_px=1024, prompt=evidence[-1])
         if offset == len(steps) or steps[offset] in ("restart", "update"):
             evidence.append(f"{index}-{offset}.png")
             (root / evidence[-1]).write_bytes(screenshot(index * 10 + offset))

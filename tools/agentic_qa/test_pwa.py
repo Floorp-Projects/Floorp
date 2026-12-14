@@ -31,9 +31,11 @@ class WebApps(unittest.TestCase):
 
     def test_dialog_can_only_be_cancelled(self):
         client = Mock()
-        client.script.return_value = True
         client.command.return_value = {"value": {"element-6066-11e4-a52e-4f735466cecf": "button"}}
-        self.assertEqual(dict(ready=True, **pwa.cancel(client)), CASE["expect"])
+        client.script.side_effect = lambda js: 1280 if "innerWidth" in js else True
+        capture = Mock()
+        self.assertEqual(dict(ready=True, **pwa.cancel(client, capture)), CASE["expect"])
+        capture.assert_called_once_with("sidebar", 1280)
         buttons = [c.args[1]["value"] for c in client.command.call_args_list if c.args[0] == "WebDriver:FindElement"]
         self.assertEqual(len(buttons), 3)
         self.assertEqual(buttons[0], '//a[@href="/features/webapps"]')
@@ -42,16 +44,68 @@ class WebApps(unittest.TestCase):
         self.assertEqual(buttons[2], '//*[@role="dialog"]//button[normalize-space(.)="Cancel"]')
         client.context.assert_called_with("chrome")
 
+    def test_collapsed_navigation_is_opened_before_the_web_apps_link(self):
+        client = Mock()
+        client.command.return_value = {"value": {"element-6066-11e4-a52e-4f735466cecf": "button"}}
+        client.script.side_effect = lambda js: 1024 if "innerWidth" in js else (
+            "getClientRects" not in js or "dialog" in js
+        )
+        capture = Mock()
+        self.assertEqual(dict(ready=True, **pwa.cancel(client, capture)), CASE["expect"])
+        capture.assert_called_once_with("menu", 1024)
+        commands = client.command.call_args_list
+        self.assertEqual([c.args[0] for c in commands], ["WebDriver:FindElement", "WebDriver:ElementClick"] * 4)
+        actions = [c.args[1]["value"] for c in commands[::2]]
+        self.assertEqual(actions[:2], ['//button[@aria-label="Open navigation" and @aria-expanded="false"]',
+                                       '//a[@href="/features/webapps"]'])
+        self.assertIn('"QA Blue App"', actions[2])
+        self.assertEqual(actions[3], '//*[@role="dialog"]//button[normalize-space(.)="Cancel"]')
+        client.context.assert_called_with("chrome")
+
+    def test_closed_or_unavailable_navigation_cannot_skip_to_the_page(self):
+        for has_trigger in (False, True):
+            client, capture = Mock(), Mock()
+            client.command.return_value = {"value": {"element-6066-11e4-a52e-4f735466cecf": "button"}}
+            client.script.side_effect = lambda js: (
+                "getClientRects" not in js or ("Open navigation" in js and has_trigger)
+            )
+            with self.subTest(trigger=has_trigger), patch("pwa.time.sleep"), \
+                    patch("pwa.time.monotonic", side_effect=range(100)), self.assertRaises(pwa.Mismatch):
+                pwa.cancel(client, capture)
+            client.navigate.assert_called_once_with("about:hub")
+            self.assertEqual(client.command.call_count, 2 if has_trigger else 0)
+            capture.assert_not_called()
+            client.context.assert_called_with("chrome")
+
     def test_unavailable_settings_do_not_count(self):
         client = Mock()
         client.script.return_value = False
         with self.assertRaises(pwa.Mismatch):
-            pwa.cancel(client)
+            pwa.cancel(client, Mock())
         client.navigate.assert_not_called()
         client.script.return_value = True
         with patch("pwa.time.monotonic", side_effect=[0, 16]), self.assertRaises(pwa.Mismatch):
-            pwa.cancel(client)
+            pwa.cancel(client, Mock())
         client.command.assert_not_called()
+        client.context.assert_called_with("chrome")
+
+    def test_interaction_errors_only_identify_the_control(self):
+        client = Mock()
+        client.script.return_value = True
+        client.command.side_effect = RuntimeError("private page data")
+        with self.assertRaisesRegex(pwa.ControlUnavailable, "^open-web-apps$"):
+            pwa.cancel(client, Mock())
+        client.context.assert_called_with("chrome")
+
+    def test_unsettled_dialog_is_neither_captured_nor_cancelled(self):
+        client, capture = Mock(), Mock()
+        client.script.side_effect = lambda js: "getAnimations" not in js
+        client.command.return_value = {"value": {"element-6066-11e4-a52e-4f735466cecf": "button"}}
+        with patch("pwa.time.sleep"), patch("pwa.time.monotonic", side_effect=range(100)), \
+                self.assertRaisesRegex(pwa.Mismatch, "wrong-app"):
+            pwa.cancel(client, capture)
+        self.assertEqual(client.command.call_count, 4)
+        capture.assert_not_called()
         client.context.assert_called_with("chrome")
 
     def test_deleted_or_modified_store_is_a_regression(self):
@@ -80,13 +134,25 @@ class WebApps(unittest.TestCase):
         log = root / "0.json"
         original = contract.read_json(log)
 
-        def check(tail):
+        def check(tail, change=None):
             data = dict(original, events=[*original["events"], *tail])
+            if change:
+                data["events"][2] = dict(data["events"][2], **change)
             log.write_bytes(contract.canonical(data))
             row["evidence"][log.name] = contract.proof_file(root, log.name)
             contract.check_proof(row, CASE, root, set(), {}, contract.binding(plan, TARGET, CASE))
 
-        check([{"pwa_store_sha256": pwa.STORE_DIGEST}])
+        valid = [{"pwa_store_sha256": pwa.STORE_DIGEST}]
+        check(valid)
+        check(valid, dict(navigation="sidebar", viewport_css_px=1280))
+        for change in (dict(navigation="direct"), dict(viewport_css_px=True), dict(prompt="0-2.png"),
+                       dict(prompt="missing-prompt.png")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check(valid, change)
         for tail in ([], [{"pwa_store_sha256": "0" * 64}]):
             with self.subTest(tail=tail), self.assertRaises(ValueError):
                 check(tail)
+        (root / "0-prompt.png").write_bytes((root / "0-2.png").read_bytes())
+        row["evidence"]["0-prompt.png"] = original["screens"]["0-prompt.png"] = original["screens"]["0-2.png"]
+        with self.assertRaises(ValueError):
+            check(valid)

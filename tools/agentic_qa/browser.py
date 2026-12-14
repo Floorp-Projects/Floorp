@@ -230,6 +230,22 @@ def _case(index, case, candidate, binary, previous, output, proof):
     events, observed, evidence, screens = [], {}, [], {}
     row = {"key": case["key"], "status": "blocked", "observed": observed,
            "version": "", "build_id": "", "evidence": evidence}
+
+    def capture(stage):
+        name = f"{index}-{stage}.png"
+        screen = client.command("WebDriver:TakeScreenshot", {"full": False})["value"]
+        png = base64.b64decode(screen, validate=True)
+        if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("Missing screen")
+        with (output / name).open("xb") as target:
+            target.write(png)
+        screens[name] = hashlib.sha256(png).hexdigest()
+        evidence.append(name)
+        return name
+
+    def capture_prompt(layout, width):
+        events[-1].update(navigation=layout, viewport_css_px=width, prompt=capture("prompt"))
+
     steps = case["steps"]
     marker = "about:robots#agentic-" + secrets.token_hex(12)
     with tempfile.TemporaryDirectory() as directory:
@@ -283,7 +299,7 @@ def _case(index, case, candidate, binary, previous, output, proof):
                         elif step == "update":
                             values = {"updated": events[0]["boot"]["build_id2"] != identity["build_id2"]}
                         elif step == "pwa-cancel":
-                            values = pwa.cancel(client)
+                            values = pwa.cancel(client, capture_prompt)
                         else:
                             values = _act(client, step, marker)
                         observed.update(values)
@@ -291,15 +307,7 @@ def _case(index, case, candidate, binary, previous, output, proof):
                         offset += 1
                         if not all(values.values()) or offset == len(steps) or steps[offset] in ("restart", "update"):
                             break
-                    name = f"{index}-{offset}.png"
-                    screen = client.command("WebDriver:TakeScreenshot", {"full": False})["value"]
-                    png = base64.b64decode(screen, validate=True)
-                    if not png.startswith(b"\x89PNG\r\n\x1a\n"):
-                        raise ValueError("Missing screen")
-                    with (output / name).open("xb") as target:
-                        target.write(png)
-                    screens[name] = hashlib.sha256(png).hexdigest()
-                    evidence.append(name)
+                    capture(offset)
                 if not all(observed.values()):
                     raise Regression("unexpected-observation")
                 if "pwa-cancel" in steps:
@@ -322,6 +330,8 @@ def _case(index, case, candidate, binary, previous, output, proof):
         except (Regression, pwa.Mismatch) as exc:
             events.append({"failure": str(exc)})
             row["status"] = "fail"
+        except pwa.ControlUnavailable as exc:
+            events.append({"blocked": str(exc)})
         except Exception as exc:
             # A transport, test setup or identity error is not product acceptance.
             # Never emit browser-supplied exception text, page content or profile data.
