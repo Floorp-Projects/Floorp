@@ -52,6 +52,8 @@ import {
   CardTitle,
 } from "../../../components/common/card.tsx";
 
+const panelActionSlotClass = styles.panelActionSlot;
+
 const SortablePanel = ({
   panel,
   onEdit,
@@ -116,6 +118,7 @@ const SortablePanel = ({
           type="button"
           onClick={() => onEdit(panel)}
           variant="ghost"
+          className={panelActionSlotClass}
           aria-label={t("panelSidebar.editPanel")}
         >
           <Edit size={16} />
@@ -124,6 +127,7 @@ const SortablePanel = ({
           type="button"
           onClick={() => onDelete(panel.id)}
           variant="ghost"
+          className={panelActionSlotClass}
           aria-label={t("panelSidebar.delete")}
         >
           <Trash2 size={16} />
@@ -429,18 +433,23 @@ export const PanelList: React.FC = () => {
                 type="button"
                 onClick={() => setIsTemporaryModalOpen(true)}
                 variant="ghost"
+                className={panelActionSlotClass}
                 aria-label={t("panelSidebar.temporary.edit")}
               >
                 <Edit size={16} />
               </Button>
-              <Switch
-                id="temporary-webpanel-enabled"
-                checked={temporaryConfig.enabled}
-                disabled={temporaryToggleSaving}
-                onChange={(event) =>
-                  void handleTemporaryEnabledChange(event.target.checked)}
-                aria-label={t("panelSidebar.temporary.enabled")}
-              />
+              <div
+                className={`flex items-center justify-center ${panelActionSlotClass}`}
+              >
+                <Switch
+                  id="temporary-webpanel-enabled"
+                  checked={temporaryConfig.enabled}
+                  disabled={temporaryToggleSaving}
+                  onChange={(event) =>
+                    void handleTemporaryEnabledChange(event.target.checked)}
+                  aria-label={t("panelSidebar.temporary.enabled")}
+                />
+              </div>
             </div>
           </div>
         )}

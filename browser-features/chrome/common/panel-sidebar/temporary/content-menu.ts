@@ -124,7 +124,7 @@ export function installTemporaryWebPanelContentContextMenu(
   ContextMenuUtils.addContextBox(
     PLAIN_LINK_ITEM_ID,
     "panelSidebar.temporary.openSelectedUrl",
-    "context-openlinkincurrent",
+    "context-openlink",
     () => openPlainTextLink(ctx),
     "context-openlinkincurrent",
     updateVisibilityAfterGecko,
@@ -133,7 +133,7 @@ export function installTemporaryWebPanelContentContextMenu(
   ContextMenuUtils.addContextBox(
     SEARCH_ITEM_ID,
     "panelSidebar.temporary.searchSelection",
-    "context-searchselect",
+    "context-translate-selection",
     () => searchSelection(ctx),
     "context-searchselect",
     updateVisibilityAfterGecko,

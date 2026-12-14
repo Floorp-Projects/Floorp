@@ -142,10 +142,40 @@ export async function runPageTests() {
   tests.push({
     name: "Temporary web panel settings row edits and validation persist",
     fn: async () => {
+      prefs.set(
+        "floorp.panelSidebar.data",
+        JSON.stringify({
+          data: [{
+            id: "temporary-row-alignment-panel",
+            type: "web",
+            width: 400,
+            url: "https://example.com/",
+            icon: "",
+            userContextId: null,
+            zoomLevel: null,
+            userAgent: null,
+            extensionId: null,
+          }],
+        }),
+      );
       await route("features/sidebar", "#temporary-webpanel-enabled");
       assert(
         document.body.textContent?.includes("Temporary web panel"),
         "Temporary web panel row is visible in the panel list",
+      );
+      const ordinaryEdit = [
+        ...document.querySelectorAll<HTMLButtonElement>("button"),
+      ].find((button) =>
+        button.getAttribute("aria-label") === i18n.t("panelSidebar.editPanel")
+      );
+      assert(ordinaryEdit, "Ordinary panel edit button should exist");
+      const ordinaryEditRect = ordinaryEdit!.getBoundingClientRect();
+      const temporaryEditRect = element<HTMLButtonElement>(
+        "#temporary-webpanel-edit",
+      ).getBoundingClientRect();
+      assert(
+        Math.abs(ordinaryEditRect.x - temporaryEditRect.x) < 1.5,
+        `Temporary panel edit action should align with ordinary panel rows: ordinary x=${ordinaryEditRect.x} width=${ordinaryEditRect.width}, temporary x=${temporaryEditRect.x} width=${temporaryEditRect.width}`,
       );
       assertEquals(
         element<HTMLInputElement>("#temporary-webpanel-enabled").checked,
@@ -162,6 +192,44 @@ export async function runPageTests() {
       await until(
         () => document.querySelector("#temporary-url-template"),
         "Temporary panel edit modal did not open",
+      );
+      const dialog = element<HTMLElement>('[role="dialog"]');
+      const dialogStyle = getComputedStyle(dialog);
+      assertEquals(
+        dialogStyle.overflowY,
+        "auto",
+        "Temporary panel edit modal should scroll inside an oversized viewport",
+      );
+      assert(
+        Number.parseFloat(dialogStyle.maxHeight) < globalThis.innerHeight,
+        "Temporary panel edit modal should be constrained by the viewport",
+      );
+      await input("#temporary-query-mode", "engine");
+      await until(
+        () =>
+          document.querySelector(
+            "#temporary-engine option[value='test-engine']",
+          ),
+        "Temporary panel search engines did not load",
+      );
+      await input("#temporary-engine", "test-engine");
+      await button("Save");
+      await until(
+        () =>
+          valueAt(TEMPORARY_PANEL, "query.mode") === "engine" &&
+          valueAt(TEMPORARY_PANEL, "query.engineId") === "test-engine",
+        "Temporary panel search engine selection did not save",
+      );
+
+      await click("#temporary-webpanel-edit");
+      await until(
+        () => document.querySelector("#temporary-engine"),
+        "Temporary panel edit modal did not reopen with engine settings",
+      );
+      assertEquals(
+        element<HTMLSelectElement>("#temporary-engine").value,
+        "test-engine",
+        "Saved search engine should be selected when the modal reopens",
       );
       await input("#temporary-query-mode", "custom");
       await input(

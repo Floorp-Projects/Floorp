@@ -27,9 +27,34 @@ import {
   temporaryWebPanelConfig,
 } from "../temporary/config.ts";
 import { getTemporaryWebPanelRegistry } from "../temporary/runtime.ts";
-import { getWebPanelContentBrowser } from "../utils/web-panel-browser.ts";
+import {
+  getWebPanelChromeWindow,
+  getWebPanelContentBrowser,
+} from "../utils/web-panel-browser.ts";
 import { ContextMenuUtils } from "#features-chrome/utils/context-menu.tsx";
 import type { Panel } from "../utils/type.ts";
+
+type TemporaryBrowserTestWindow = {
+  document: Document;
+  close(): void;
+  gBrowser?: {
+    addTab(
+      url: string,
+      options: {
+        triggeringPrincipal: nsIPrincipal;
+        skipAnimation: boolean;
+      },
+    ): XULElement;
+    selectedTab: XULElement;
+    currentURI?: { spec: string };
+  };
+  gBrowserInit?: { delayedStartupFinished?: boolean };
+  gContextMenu?: {
+    selectedText?: string;
+    isTextSelected?: boolean;
+    onPlainTextLink?: boolean;
+  } | null;
+};
 
 async function waitFor(check: () => boolean, label: string): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt++) {
@@ -71,14 +96,12 @@ async function testCreateReplaceAndClose(): Promise<void> {
   );
   const firstBrowserId = getWebPanelContentBrowser(firstId)?.browserId;
   assert(firstBrowserId, "first browserId should exist");
-  const outerBrowser = document.getElementById(`sidebar-panel-${firstId}`);
-  const childWindow = (outerBrowser as XULElement | null)?.browsingContext
-    ?.associatedWindow as
-      | (Window & {
-        bmsLoadedURI?: string;
-        floorpWebPanelWindow?: boolean;
-      })
-      | undefined;
+  const childWindow = getWebPanelChromeWindow(firstId) as
+    | (Window & {
+      bmsLoadedURI?: string;
+      floorpWebPanelWindow?: boolean;
+    })
+    | null;
   await waitFor(
     () =>
       getTemporaryWebPanelRegistry().getPanelIdForBrowserId(firstBrowserId!) ===
@@ -377,6 +400,7 @@ function startWindowCloseServer(): {
       transport: nsISocketTransport,
     ): void {
       const stream = transport.openInputStream(0, 0, 0);
+      assert(stream.QueryInterface, "socket input must support QueryInterface");
       const input = stream.QueryInterface(Ci.nsIAsyncInputStream);
       const reader = Cc["@mozilla.org/scriptableinputstream;1"].createInstance(
         Ci.nsIScriptableInputStream,
@@ -479,7 +503,11 @@ function writeClipboardText(value: string): void {
   const transferable = Cc["@mozilla.org/widget/transferable;1"].createInstance(
     Ci.nsITransferable,
   );
-  transferable.init(globalThis.docShell?.QueryInterface?.(Ci.nsILoadContext));
+  const loadContext = globalThis.docShell?.QueryInterface?.(
+    Ci.nsILoadContext,
+  );
+  assert(loadContext, "clipboard transfer requires a load context");
+  transferable.init(loadContext);
   const string = Cc["@mozilla.org/supports-string;1"].createInstance(
     Ci.nsISupportsString,
   );
@@ -488,7 +516,7 @@ function writeClipboardText(value: string): void {
   transferable.setTransferData("text/plain", string);
   Services.clipboard.setData(
     transferable,
-    null,
+    null as unknown as nsIClipboardOwner,
     Ci.nsIClipboard.kGlobalClipboard,
   );
 }
@@ -496,6 +524,15 @@ function writeClipboardText(value: string): void {
 async function flushContextMenuVisibility(): Promise<void> {
   ContextMenuUtils.onPopupShowing();
   await new Promise((resolve) => setTimeout(resolve, 30));
+}
+
+function contentMenuOrderIndex(id: string): number {
+  const popup = ContextMenuUtils.contentAreaContextMenu();
+  return popup
+    ? Array.from(popup.children).findIndex((child) =>
+      (child as XULElement).id === id
+    )
+    : -1;
 }
 
 async function testLauncherAndContentMenuEntries(): Promise<void> {
@@ -528,6 +565,21 @@ async function testLauncherAndContentMenuEntries(): Promise<void> {
     "temporary plaintext URL item should be installed",
   );
   assert(temporarySearch, "temporary search item should be installed");
+  assert(
+    contentMenuOrderIndex("floorp-search-selection-in-temporary-webpanel") >
+      contentMenuOrderIndex("context-searchselect"),
+    "temporary search should be ordered after the native search item",
+  );
+  assert(
+    contentMenuOrderIndex("floorp-open-selected-url-in-temporary-webpanel") >
+      contentMenuOrderIndex("context-openlinkincurrent"),
+    "temporary plaintext URL item should not lead the link-open group",
+  );
+  assert(
+    contentMenuOrderIndex("floorp-open-selected-url-in-temporary-webpanel") <
+      contentMenuOrderIndex("context-openlink"),
+    "temporary plaintext URL item should mirror the link item position",
+  );
 
   const contextMenuGlobal = globalThis as unknown as {
     gContextMenu?: {
@@ -804,18 +856,9 @@ async function testPrivateWindowUsesPrivateDefaultSearchEngine(): Promise<
     false,
   );
   const openWindow = (globalThis as unknown as {
-    OpenBrowserWindow(options: { private: boolean }): Window;
+    OpenBrowserWindow(options: { private: boolean }): unknown;
   }).OpenBrowserWindow;
-  let privateWindow:
-    | (Window & {
-      gBrowserInit?: { delayedStartupFinished?: boolean };
-      gContextMenu?: {
-        selectedText?: string;
-        isTextSelected?: boolean;
-        onPlainTextLink?: boolean;
-      } | null;
-    })
-    | null = null;
+  let privateWindow: TemporaryBrowserTestWindow | null = null;
   let temporaryId = "";
   try {
     await SearchService.setDefault(
@@ -827,9 +870,9 @@ async function testPrivateWindowUsesPrivateDefaultSearchEngine(): Promise<
       SearchService.CHANGE_REASON.UNKNOWN,
     );
 
-    privateWindow = openWindow({ private: true }) as typeof privateWindow;
-    assert(privateWindow, "private browser window should open");
-    const foreignWindow = privateWindow;
+    const foreignWindow = openWindow({ private: true }) as
+      TemporaryBrowserTestWindow;
+    privateWindow = foreignWindow;
     const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
       "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
     ) as {
@@ -844,7 +887,7 @@ async function testPrivateWindowUsesPrivateDefaultSearchEngine(): Promise<
       "private window temporary panel initialization",
     );
     assert(
-      PrivateBrowsingUtils.isWindowPrivate(foreignWindow),
+      PrivateBrowsingUtils.isWindowPrivate(foreignWindow as unknown as Window),
       "test window should be private",
     );
 
@@ -1025,29 +1068,13 @@ async function testMultipleWindowsAreIsolatedAndCleanedUp(): Promise<void> {
   const firstId = controller.temporaryPanelInstance()?.id;
   assert(firstId, "first window instance should exist");
 
-  const openWindow = (globalThis as unknown as { OpenBrowserWindow(): Window })
+  const openWindow = (globalThis as unknown as { OpenBrowserWindow(): unknown })
     .OpenBrowserWindow;
-  let otherWindow:
-    | (Window & {
-      gBrowser?: {
-        addTab(
-          url: string,
-          options: {
-            triggeringPrincipal: nsIPrincipal;
-            skipAnimation: boolean;
-          },
-        ): XULElement;
-        selectedTab: XULElement;
-        currentURI?: { spec: string };
-      };
-      gBrowserInit?: { delayedStartupFinished?: boolean };
-    })
-    | null = null;
+  let otherWindow: TemporaryBrowserTestWindow | null = null;
   let otherId = "";
   try {
-    otherWindow = openWindow() as typeof otherWindow;
-    assert(otherWindow, "second browser window should open");
-    const foreignWindow = otherWindow;
+    const foreignWindow = openWindow() as TemporaryBrowserTestWindow;
+    otherWindow = foreignWindow;
     await waitFor(
       () =>
         !!foreignWindow.gBrowserInit?.delayedStartupFinished &&
