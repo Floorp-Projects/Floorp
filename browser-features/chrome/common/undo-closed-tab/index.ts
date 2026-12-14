@@ -9,7 +9,7 @@ import { addI18nObserver } from "#i18n/config-browser-chrome.ts";
 import { StyleElement } from "./styleElem.tsx";
 import { BrowserActionUtils } from "../../utils/browser-action.tsx";
 import i18next from "i18next";
-import { createSignal } from "solid-js";
+import { createSignal, onCleanup } from "solid-js";
 
 const { CustomizableUI } = ChromeUtils.importESModule(
   "moz-src:///browser/components/customizableui/CustomizableUI.sys.mjs",
@@ -32,6 +32,7 @@ const defaultTexts: UndoClosedTabTexts = {
 };
 
 const BROWSER_WINDOW_TYPE = "navigator:browser";
+const tooltipOwners = new WeakMap<Document, () => void>();
 
 function triggerUndoClosedTabForActiveWindow(): void {
   try {
@@ -60,18 +61,33 @@ export default class UndoClosedTab extends NoraComponentBase {
       CustomizableUI.AREA_NAVBAR,
       3,
       (aNode: XULElement) => {
-        const tooltip = document?.createXULElement("tooltip") as XULElement;
-        tooltip.id = "undo-closed-tab-tooltip";
-        tooltip.setAttribute("hasbeenopened", "false");
-
-        document?.getElementById("mainPopupSet")?.appendChild(tooltip);
-
-        aNode.setAttribute("tooltip", "undo-closed-tab-tooltip");
+        // CustomizableUI invokes the first registration in every window.
+        // The button's document owns its tooltip and translation observer.
+        const doc = aNode.ownerDocument;
+        const owner = doc?.defaultView;
+        const popups = doc?.getElementById("mainPopupSet");
+        if (!doc || !owner || owner.closed || !popups) return;
+        tooltipOwners.get(doc)?.();
 
         createRootHMR(
-          () => {
-            const [texts, setTexts] =
-              createSignal<UndoClosedTabTexts>(defaultTexts);
+          (dispose) => {
+            const tooltip = doc.createXULElement("tooltip");
+            tooltip.id = "undo-closed-tab-tooltip";
+            tooltip.setAttribute("hasbeenopened", "false");
+            tooltipOwners.set(doc, dispose);
+            onCleanup(() => {
+              tooltip.remove();
+              if (tooltipOwners.get(doc) !== dispose) return;
+              tooltipOwners.delete(doc);
+              if (aNode.getAttribute("tooltip") === tooltip.id) {
+                aNode.removeAttribute("tooltip");
+              }
+            });
+            popups.appendChild(tooltip);
+            aNode.setAttribute("tooltip", tooltip.id);
+            const [texts, setTexts] = createSignal<UndoClosedTabTexts>(
+              defaultTexts,
+            );
 
             aNode.setAttribute("label", texts().buttonLabel);
             tooltip.setAttribute("label", texts().tooltipText);
@@ -88,6 +104,7 @@ export default class UndoClosedTab extends NoraComponentBase {
             });
           },
           import.meta.hot,
+          owner,
         );
       },
     );
