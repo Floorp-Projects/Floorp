@@ -290,13 +290,14 @@ export async function openTabSession(
     return Math.ceil(budget - elapsed);
   }
   let timer: number | undefined;
+  let expire: (() => void) | undefined = close;
   try {
     listen(win, "unload", close, { once: true });
     listen(win, "SSWindowRestoring", close, { once: true });
     listen(win, "SSWindowStateBusy", pause);
     listen(win, "SSWindowStateReady", resume);
     listen(signal, "abort", close, { once: true });
-    timer = win.setTimeout(close, remaining());
+    timer = win.setTimeout(() => expire?.(), remaining());
     const milestones = [
       win.delayedStartupPromise,
       win.SessionStore.promiseInitialized,
@@ -328,7 +329,16 @@ export async function openTabSession(
     close();
     throw error;
   } finally {
-    if (timer !== undefined) win.clearTimeout(timer);
+    // Only this timer loses its authority. An abort or Busy notification
+    // during cancellation still applies, as does the clock check before claim.
+    expire = undefined;
+    if (timer !== undefined) {
+      try {
+        win.clearTimeout(timer);
+      } catch {
+        // A late callback is inert. Preserve the actual admission outcome.
+      }
+    }
   }
   const browser = win.gBrowser;
 

@@ -326,6 +326,80 @@ Deno.test("window close, restore replacement, private and bounded readiness reje
   }
 });
 
+function admissionTimer(
+  win: ReturnType<typeof fixture>["win"],
+  onClear: () => void,
+) {
+  let deliver: (() => void) | undefined;
+  let clears = 0;
+  win.setTimeout = new Proxy(win.setTimeout, {
+    apply(_target, _receiver, args) {
+      deliver = args[0];
+      return 0;
+    },
+  });
+  win.clearTimeout = (id) => {
+    if (id === 0) clears++;
+    onClear();
+  };
+  return {
+    fire() {
+      assert(deliver);
+      deliver();
+    },
+    get clears() {
+      return clears;
+    },
+  };
+}
+
+for (const fault of ["late", "reentrant", "throws"]) {
+  Deno.test(
+    "a cancelled admission timer cannot retire a live lease on " + fault,
+    async () => {
+      const t = await workspaceFixture();
+      const timer = admissionTimer(t.win, () => {
+        if (fault === "reentrant") timer.fire();
+        if (fault === "throws") throw new Error("injected clear failure");
+      });
+      t.complete();
+      const session = await t.admit();
+      assertEquals(timer.clears, 1);
+      const view = session.observe();
+      session.apply(view.cursor, [view.tabs[1].ref]);
+      assert(t.tabs[1].hidden);
+      timer.fire();
+      assert(session.current && t.tabs[1].hidden);
+      assertEquals(t.observers.size, 3);
+      session.close();
+      assert(!t.tabs[1].hidden);
+      t.assertDetached();
+    },
+  );
+}
+
+for (const cause of ["not ready", "expired", "aborted", "busy"]) {
+  Deno.test("admission timer cleanup cannot mask " + cause, async () => {
+    const t = await workspaceFixture();
+    if (cause === "not ready") t.win.gBrowser.tabs = [];
+    const timer = admissionTimer(t.win, () => {
+      if (cause === "expired") t.expire();
+      if (cause === "aborted") t.controller.abort();
+      if (cause === "busy") t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+      throw new Error("injected clear failure");
+    });
+    t.complete();
+    const waiting = cause === "busy" ? t.admit : t.open;
+    const expected = cause === "busy" || cause === "not ready"
+      ? "NOT_READY"
+      : "RETIRED";
+    await assertRejects(waiting, Error, expected);
+    assertEquals(timer.clears, 1);
+    timer.fire();
+    t.assertDetached();
+  });
+}
+
 Deno.test("an expired admission cannot contend for visibility before timer delivery", async () => {
   for (const deadline of [1, 60000]) {
     const t = fixture();
