@@ -86,6 +86,7 @@ import {
   type Cleanup,
   type DisposeReport,
   isLifecycleDeadline,
+  isResourceLimit,
   type M0Lifecycle,
   M0ModuleHost,
   M0RecoveryDeadline,
@@ -3792,6 +3793,8 @@ export class M0FeatureHost {
             ? "cleanup"
             : isLifecycleDeadline(error)
             ? "lifecycle-deadline"
+            : isResourceLimit(error)
+            ? "resource-limit"
             : isolated?.activationStepForTests ?? activationStep;
       }
       if (this.#running === runtime && this.#generation === generation) {

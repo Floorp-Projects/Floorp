@@ -121,6 +121,7 @@ const PHASES = ["PREPARED", "OLD_STOPPED", "CANDIDATE_READY"];
 const ACTIVATION_FAILURES = [
   "lifecycle-deadline",
   "process-limit",
+  "resource-limit",
   "process-allocation",
   "process-identity",
   "process-reply",

@@ -845,6 +845,7 @@ Deno.test("a restored host exposes its last activation category only in local de
       cause of [
         "lifecycle-deadline",
         "process-limit",
+        "resource-limit",
         "process-allocation",
         "process-identity",
         "process-reply",
@@ -857,7 +858,12 @@ Deno.test("a restored host exposes its last activation category only in local de
       assertEquals(recovery.localDetails()[0].activationFailure, cause);
     }
     for (
-      cause of ["process-reply:" + privateData, "unreadable", "constructor"]
+      cause of [
+        "process-reply:" + privateData,
+        "resource-limit:" + privateData,
+        "unreadable",
+        "constructor",
+      ]
     ) {
       const details = recovery.localDetails();
       assertEquals(details.length, 1);

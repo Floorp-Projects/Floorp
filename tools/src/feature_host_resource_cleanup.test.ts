@@ -35,6 +35,7 @@ const {
   ResourceScope,
   activeM0DeadlineTimersForTests,
   isLifecycleDeadline,
+  isResourceLimit,
   withM0Deadline,
 } = await loadModule();
 
@@ -295,6 +296,47 @@ Deno.test("trial broker counts rejected and attached requests in one rolling gen
   assertThrows(() => root("{}"), Error, "resource scope revoked");
 });
 
+Deno.test("only Core capacity failures survive activation error sanitization as a resource limit", async () => {
+  for (const fault of ["resource", "window", "lookalike", "foreign"]) {
+    const runtime = new M0ModuleHost(
+      "epoch",
+      1,
+      "digest",
+      "",
+      () => "{}",
+      () => 0,
+    );
+    const result = await assertRejects(() =>
+      runtime.start([], {
+        activate() {
+          if (fault === "lookalike") throw new Error("Core resource limit");
+          if (fault === "foreign") {
+            throw new Proxy({}, {
+              getPrototypeOf() {
+                throw new Error("unexpected inspection");
+              },
+            });
+          }
+          for (let i = 0; i <= 128; i++) {
+            if (fault === "resource") runtime.scope.register(() => {});
+            else runtime.scope.child(String(i));
+          }
+        },
+        health: () => "v1",
+        attachWindow() {},
+        deactivate() {},
+      })
+    );
+    assertEquals(
+      isResourceLimit(result),
+      fault === "resource" || fault === "window",
+    );
+    assert(!isLifecycleDeadline(result));
+    assertEquals(runtime.scope.resourceCount, 0);
+    assertEquals(runtime.scope.childCount, 0);
+  }
+});
+
 Deno.test("trial registrations and pending tasks share capacity until detached cleanup settles", async () => {
   const runtime = new M0ModuleHost(
     "epoch",
@@ -465,7 +507,13 @@ Deno.test("Core retains timed-out work across stop and returns each slot exactly
   let started = 0;
   const register = (scope: typeof peer.scope) => scope.register(() => {});
   const full = () =>
-    assertThrows(() => register(peer.scope), Error, "Core resource limit");
+    assert(
+      isResourceLimit(assertThrows(
+        () => register(peer.scope),
+        Error,
+        "Core resource limit",
+      )),
+    );
   try {
     await handle.dispose();
     await old.scope.disposeAll(0);
@@ -608,11 +656,11 @@ Deno.test("a timed-out window keeps its Core scope slot across stop until its la
   const work = Promise.withResolvers<void>();
   const task = old.scope.child("closing").runTask(() => work.promise);
   const full = () =>
-    assertThrows(
+    assert(isResourceLimit(assertThrows(
       () => peer.scope.child("new"),
       Error,
       "Core window scope limit",
-    );
+    )));
   try {
     assert((await old.scope.disposeAll(0)).timedOut);
     assert((await old.stop("replacement")).timedOut);

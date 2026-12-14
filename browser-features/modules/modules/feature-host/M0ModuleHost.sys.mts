@@ -143,6 +143,20 @@ const coreRequests = new TrialRequestWindow(
 let coreHeld = 0;
 let coreWindowScopes = 0;
 
+// Preserve only the category, including when start sanitizes an error.
+// Never inspect a thrown value to decide whether Core ran out of capacity.
+const resourceLimits = new WeakSet<object>();
+function resourceLimit(message: string): Error {
+  const error = new Error(message);
+  resourceLimits.add(error);
+  return error;
+}
+
+export function isResourceLimit(error: unknown): boolean {
+  return typeof error === "object" && error !== null &&
+    resourceLimits.has(error);
+}
+
 class TrialGenerationLimits {
   readonly #requests = new TrialRequestWindow(TRIAL_REQUESTS_PER_SECOND);
   #held = 0;
@@ -164,10 +178,10 @@ class TrialGenerationLimits {
 
   reserveWindow(): void {
     if (this.#windowScopes >= TRIAL_WINDOW_SCOPES) {
-      throw new Error("generation window scope limit");
+      throw resourceLimit("generation window scope limit");
     }
     if (coreWindowScopes >= TRIAL_CORE_SCALE * TRIAL_WINDOW_SCOPES) {
-      throw new Error("Core window scope limit");
+      throw resourceLimit("Core window scope limit");
     }
     this.#windowScopes++;
     coreWindowScopes++;
@@ -180,10 +194,10 @@ class TrialGenerationLimits {
 
   reserve(): void {
     if (this.#held >= TRIAL_LIVE_RESOURCES) {
-      throw new Error("generation resource limit");
+      throw resourceLimit("generation resource limit");
     }
     if (coreHeld >= TRIAL_CORE_SCALE * TRIAL_LIVE_RESOURCES) {
-      throw new Error("Core resource limit");
+      throw resourceLimit("Core resource limit");
     }
     this.#held++;
     coreHeld++;
@@ -782,6 +796,7 @@ export class M0ModuleHost {
     } catch (error) {
       const failure = new Error(failureDetail(error));
       if (isLifecycleDeadline(error)) lifecycleDeadlines.add(failure);
+      if (isResourceLimit(error)) resourceLimits.add(failure);
       await this.stop("activation-failed");
       throw failure;
     }

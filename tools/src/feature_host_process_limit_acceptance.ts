@@ -600,9 +600,9 @@ async function until(test, label) {
     let last=now();
     check(idle() && !processes().length && prefs.getBoolPref("nora.dev.findbar_placement_process") &&
       !prefs.getBoolPref("nora.dev.findbar_placement_feature",false),"isolated Findbar test roots only");
-    for (const spare of [false,true]) {
+    for (const [spare,canPublish] of [[false,false],[true,true],[true,false]]) {
       const units=[], values=[];
-      const sample={spare,replies:0,syntheticRequests:0,syntheticResources:capacity-Number(spare),
+      const sample={spare,canPublish,replies:0,syntheticRequests:0,syntheticResources:capacity-Number(canPublish),
         released:0,refusal:null,values};
       samples.push(sample);
       const unsubscribe=observeFindbarPlacement(win,value=>values.push(value));
@@ -656,13 +656,26 @@ async function until(test, label) {
         const initial=host.runningScopeDiagnosticsForTests;
         check(sample.replies===1 && sample.syntheticRequests===capacity-Number(spare) &&
           sample.burstMs<1000 && held()===sample.syntheticResources && host.evaluationCountForTests===1 &&
-          initial.resources===Number(spare) && initial.childScopes===Number(spare) &&
+          initial.resources===Number(canPublish) && initial.childScopes===Number(canPublish) &&
           !initial.pendingTasks && !initial.taskFailures,"one Findbar reply at the exact shared ceiling");
-        if (spare) {
+        if (canPublish) {
           check(sample.state==="active" && !sample.refusal && host.windowIdForTests(win) &&
             JSON.stringify(values)==='[null,"top"]' &&
             await proc.getExistingActor("NRWindowPolicyProcess").sendQuery("Health")==="v1",
             "last broker and cleanup slots publish one real Findbar placement");
+        } else if (spare) {
+          const commit=session.committedPendingPublishRecordForTests();
+          const terminal=host.diagnostics;
+          sample.failure=host.lastActivationFailureForTests;
+          check(sample.state==="quarantined" && !sample.refusal && !host.runningLifecycleForTests &&
+            JSON.stringify(values)==='[null]',"accepted registration has no visible effect without cleanup capacity");
+          check(commit?.lastOutcome?.status==="committed_pending_publish" &&
+            terminal.lastOutcome?.status==="failed_quarantined" && !terminal.pending &&
+            commit.lastOutcome.txId===terminal.lastOutcome.txId &&
+            JSON.stringify(commit.attempt)===JSON.stringify(terminal.attempt) &&
+            JSON.stringify(terminal.attempt?.attemptedDigests)===JSON.stringify([find.fixtures.v1.digest]),
+            "one committed transaction quarantined without a second attempt");
+          check(sample.failure==="resource-limit","Core identifies exhausted publication capacity");
         } else {
           check(sample.state==="quarantined" && sample.refusal==="Core broker request limit" &&
             host.lastActivationFailureForTests==="registration" && !host.runningLifecycleForTests &&
@@ -671,7 +684,7 @@ async function until(test, label) {
         refused(peer.charge,"Core broker request limit");
         refused(()=>peer.host.scope.register(()=>{}),"Core resource limit");
         exerciseCore();
-        if (spare) {
+        if (canPublish) {
           const result=await host.disable("uv18-disable",host.diagnostics.stateRevision);
           check(result.status==="succeeded" && host.recoveryStatus==="disabled" &&
             JSON.stringify(values)==='[null,"top",null]',"disable retires Findbar while both limits are full");
@@ -695,8 +708,8 @@ async function until(test, label) {
           "shared scope registrations cleaned up exactly once");
       }
     }
-    check(m0PayloadEvaluationsForTests()===2 && recoveryAvailable() && !failures.length &&
-      samples[0].childID!==samples[1].childID,"two independent registration trials and Core recovery");
+    check(m0PayloadEvaluationsForTests()===3 && recoveryAvailable() && !failures.length &&
+      new Set(samples.map(sample=>sample.childID)).size===3,"three independent registration trials and Core recovery");
   }
   Services.obs.addObserver(observe,"ipc:content-created");
   Services.obs.addObserver(observe,"process-type-set");
@@ -865,20 +878,25 @@ ${rounds ? 'user_pref("nora.dev.findbar_placement_process",true);' : ""}
           stale: 128,
         });
         const registrations = value.ipc.registrations;
-        assertEquals(registrations.length, 2);
+        assertEquals(registrations.length, 3);
         for (const [index, sample] of registrations.entries()) {
           assert(sample.pid > 0 && sample.pid !== pid && sample.childID > 0);
           assertEquals(sample.replies, 1);
-          assertEquals(sample.spare, index === 1);
-          assertEquals(sample.syntheticRequests, 1536 - index);
-          assertEquals(sample.syntheticResources, 1536 - index);
+          assertEquals(sample.spare, index !== 0);
+          assertEquals(sample.canPublish, index === 1);
+          assertEquals(sample.syntheticRequests, index === 0 ? 1536 : 1535);
+          assertEquals(sample.syntheticResources, index === 1 ? 1535 : 1536);
           assertEquals(sample.released, 1536);
-          assertEquals(sample.state, index ? "active" : "quarantined");
+          assertEquals(sample.state, index === 1 ? "active" : "quarantined");
+          if (index === 2) assertEquals(sample.failure, "resource-limit");
           assertEquals(
             sample.refusal,
             index ? null : "Core broker request limit",
           );
-          assertEquals(sample.values, index ? [null, "top", null] : [null]);
+          assertEquals(
+            sample.values,
+            index === 1 ? [null, "top", null] : [null],
+          );
           assert(
             sample.burstMs >= 0 && sample.burstMs + sample.retiredMs < 1000,
           );
