@@ -17,6 +17,13 @@ const { PrivateBrowsingUtils } = ChromeUtils.importESModule(
   "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
 );
 
+// A link can target a new Private window from an ordinary one. Gecko owns
+// both the context and readiness of Private opens, including chromeless ones.
+function privateLink(where: string, targetPrivate: unknown): boolean {
+  return PrivateBrowsingUtils.isWindowPrivate(window) ||
+    (targetPrivate === true && (where === "window" || where === "chromeless"));
+}
+
 function defaultContainerPending(canOpen: boolean | undefined): boolean {
   return workspaceDefaultIsPending(
     Services.prefs.getBoolPref(WORKSPACE_ENABLED_PREF_NAME, true),
@@ -94,6 +101,9 @@ export const overrides = [
         return originalOpenTrustedLinkIn.call(this, url, where, options);
       }
 
+      if (privateLink(where, options?.private)) {
+        return originalOpenTrustedLinkIn.call(this, url, where, { ...options });
+      }
       const gWorkspacesServices = Workspaces.getCtx();
       if (
         shouldBlockWorkspaceOpenLink(
@@ -110,23 +120,11 @@ export const overrides = [
       const workspaceUserContextId =
         gWorkspacesServices?.getCurrentWorkspaceUserContextId() ?? 0;
 
-      const {
-        options: mergedOptions,
-        originalUserContextId,
-        shouldApplyWorkspaceContainer,
-      } = resolveWorkspaceOpenLinkUserContext(
+      const { options: mergedOptions } = resolveWorkspaceOpenLinkUserContext(
         options,
         where,
         workspaceUserContextId,
       );
-
-      console.debug("Workspaces: openTrustedLinkIn override", {
-        url: typeof url === "string" ? url : url.spec,
-        where,
-        originalUserContextId,
-        shouldApplyWorkspaceContainer,
-        appliedUserContextId: mergedOptions.userContextId,
-      });
 
       return originalOpenTrustedLinkIn.call(this, url, where, mergedOptions);
     };
@@ -143,6 +141,9 @@ export const overrides = [
           [key: string]: unknown;
         },
       ) {
+        if (privateLink(where, params?.private)) {
+          return originalOpenUILinkIn.call(this, url, where, { ...params });
+        }
         const gWorkspacesServices = Workspaces.getCtx();
         if (
           shouldBlockWorkspaceOpenLink(
@@ -159,23 +160,11 @@ export const overrides = [
         const workspaceUserContextId =
           gWorkspacesServices?.getCurrentWorkspaceUserContextId() ?? 0;
 
-        const {
-          options: mergedParams,
-          originalUserContextId,
-          shouldApplyWorkspaceContainer,
-        } = resolveWorkspaceOpenLinkUserContext(
+        const { options: mergedParams } = resolveWorkspaceOpenLinkUserContext(
           params,
           where,
           workspaceUserContextId,
         );
-
-        console.debug("Workspaces: openUILinkIn override", {
-          url: typeof url === "string" ? url : url.spec,
-          where,
-          originalUserContextId,
-          shouldApplyWorkspaceContainer,
-          appliedUserContextId: mergedParams.userContextId,
-        });
 
         return originalOpenUILinkIn.call(this, url, where, mergedParams);
       };
@@ -251,7 +240,7 @@ export const overrides = [
       let userContextId: number;
       if (defaultContainerPending(gWorkspacesServices?.canOpenWorkspaceTab())) {
         // The native macOS menu dispatches a trusted command outside the user-input scope.
-        const userRequested = window.windowUtils.isHandlingUserInput ||
+        const userRequested = globalThis.windowUtils.isHandlingUserInput ||
           (event?.isTrusted && event.type === "command");
         if (
           opensProvidedLocation ||
@@ -272,7 +261,7 @@ export const overrides = [
             choosingNewTabContainer = false;
           }
           if (
-            selectedContainer === null || window.closed ||
+            selectedContainer === null || globalThis.closed ||
             workspaceId !== Workspaces.getCtx()?.getSelectedWorkspaceID()
           ) return;
           userContextId = selectedContainer;
@@ -285,11 +274,6 @@ export const overrides = [
           ? gWorkspacesServices?.getCurrentWorkspaceUserContextId() ?? 0
           : 0;
       }
-
-      console.log(
-        "gWorkspacesServices?.getCurrentWorkspaceUserContextId()",
-        url,
-      );
 
       Services.obs.notifyObservers(
         {
@@ -313,7 +297,7 @@ export const overrides = [
                   const trans = Cc[
                     "@mozilla.org/widget/transferable;1"
                   ].createInstance(Ci.nsITransferable);
-                  const context = window.docShell?.QueryInterface?.(
+                  const context = globalThis.docShell?.QueryInterface?.(
                     Ci.nsILoadContext,
                   );
                   if (!context) return "";
