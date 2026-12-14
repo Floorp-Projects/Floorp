@@ -12,6 +12,62 @@ import type {
 const MAX_EVENTS = 64;
 const MAX_AGE = 30000;
 const MAX_TABS = 4096;
+
+// Trial limits match the per-document visibility candidates and the
+// isolated hosts' window and aggregate attachment budgets. Stop, lease
+// release and Core recovery never need a readiness slot.
+const PENDING_PER_DOCUMENT = 16;
+const PENDING_PER_FEATURE = 128;
+const PENDING_TOTAL = 12 * PENDING_PER_FEATURE;
+const documentWaits = new WeakMap<Document, number>();
+const featureWaits = new Map<string, number>();
+let totalWaits = 0;
+
+function reserveReadiness(doc: Document, featureId: string) {
+  const inDocument = documentWaits.get(doc) ?? 0;
+  const forFeature = featureWaits.get(featureId) ?? 0;
+  if (
+    inDocument >= PENDING_PER_DOCUMENT || forFeature >= PENDING_PER_FEATURE ||
+    totalWaits >= PENDING_TOTAL
+  ) throw new Error("QUOTA_EXCEEDED");
+  documentWaits.set(doc, inDocument + 1);
+  featureWaits.set(featureId, forFeature + 1);
+  totalWaits++;
+  return () => {
+    const left = documentWaits.get(doc)! - 1;
+    if (left) documentWaits.set(doc, left);
+    else documentWaits.delete(doc);
+    const next = featureWaits.get(featureId)! - 1;
+    if (next) featureWaits.set(featureId, next);
+    else featureWaits.delete(featureId);
+    totalWaits--;
+  };
+}
+
+// A Promise.race per admission leaves a reaction on an unresolved
+// SessionStore promise even after cancellation. Share one reaction and
+// detach each waiter separately, without retaining a caller or document.
+type StartupListener = (ready: boolean) => void;
+const startup = new WeakMap<object, Set<StartupListener>>();
+function startupListeners(promise: PromiseLike<unknown>) {
+  const current = startup.get(promise);
+  if (current) return current;
+  const listeners = new Set<StartupListener>();
+  startup.set(promise, listeners);
+  const deliver = (ready: boolean) => {
+    startup.delete(promise);
+    for (const notify of listeners) notify(ready);
+    listeners.clear();
+  };
+  // Normalize cross-realm thenables without synchronously calling a
+  // custom then method before the first listener is attached.
+  void Promise.resolve().then(() => promise).then(
+    () => deliver(true),
+    () => deliver(false),
+  );
+  return listeners;
+}
+
 // Only the trial installer may admit sessions. Passive Core recovery
 // observation must not enable the API on a blocked startup.
 const restores = new WeakMap<Document, {
@@ -193,7 +249,7 @@ export async function openTabSession(
   // At most one opening can be used by the native Workspaces listener.
   // The event key must not keep a tab alive if bubbling stops early.
   let opening: WeakMap<Event, ReturnType<typeof describe>> | undefined;
-  const cancelled = Promise.withResolvers<never>();
+  const startupReady = Promise.withResolvers<void>();
   const eligible = () =>
     win.document === doc && !win.closed && admission.eligible() &&
     win.document === doc && !win.closed;
@@ -228,21 +284,7 @@ export async function openTabSession(
     id !== null || !identified.has(tab) || !admission.lookup ||
     admission.lookup.active?.() === false;
   const registry = TabVisibilityLease.forDocument(doc);
-  const initialEpoch = restoreEpoch();
-  const initial = admission.initialVisibilityCandidates;
-  if (initial) {
-    registry.initialize(initial, () => {
-      // Reading Core's plan may synchronously invalidate this admission.
-      // Check it before withdrawing any other session's visibility.
-      if (!eligible()) throw new Error("RETIRED");
-      remaining();
-      if (
-        !restore.registered || restoreEpoch() !== initialEpoch ||
-        (!restoreReady() && !admission.waitForRestore)
-      ) throw new Error("NOT_READY");
-    });
-  }
-  const assignment = registry.revision;
+  let assignment: number;
 
   // Keep the original target even if Gecko replaces its tab container.
   const detach: Array<() => void> = [];
@@ -270,7 +312,7 @@ export async function openTabSession(
         // A detached target cannot prevent releasing the remaining resources.
       }
     }
-    cancelled.reject(new Error("RETIRED"));
+    startupReady.reject(new Error("RETIRED"));
     try {
       if (claim) {
         changes.length = 0;
@@ -320,7 +362,29 @@ export async function openTabSession(
   }
   let timer: number | undefined;
   let expire: (() => void) | undefined = close;
+  const subscriptions: Set<StartupListener>[] = [];
+  let outstanding = 0;
+  const notified: StartupListener = (ready) => {
+    if (!ready) startupReady.reject(new Error("NOT_READY"));
+    else if (--outstanding === 0) startupReady.resolve();
+  };
+  const release = reserveReadiness(doc, owner.featureId);
   try {
+    const initialEpoch = restoreEpoch();
+    const initial = admission.initialVisibilityCandidates;
+    if (initial) {
+      registry.initialize(initial, () => {
+        // Reading Core's plan may synchronously invalidate this admission.
+        // Check it before withdrawing any other session's visibility.
+        if (!eligible()) throw new Error("RETIRED");
+        remaining();
+        if (
+          !restore.registered || restoreEpoch() !== initialEpoch ||
+          (!restoreReady() && !admission.waitForRestore)
+        ) throw new Error("NOT_READY");
+      });
+    }
+    assignment = registry.revision;
     listen(restore.signal, "abort", close, { once: true });
     if (restore.signal.aborted) throw new Error("RETIRED");
     listen(win, "unload", close, { once: true });
@@ -337,7 +401,14 @@ export async function openTabSession(
     if (milestones.some((p) => typeof p?.then !== "function")) {
       throw new Error("NOT_READY");
     }
-    await Promise.race([Promise.all(milestones), cancelled.promise]);
+    const distinct = new Set(milestones);
+    outstanding = distinct.size;
+    for (const promise of distinct) {
+      const listeners = startupListeners(promise);
+      subscriptions.push(listeners);
+      listeners.add(notified);
+    }
+    await startupReady.promise;
     // Only initial admission can wait. Keep the original timer, assignment
     // revision and cancellation listeners. Ready may be followed immediately
     // by another Busy, before the resumed task can acquire a lease.
@@ -356,10 +427,12 @@ export async function openTabSession(
       !win.gBrowser.tabs.includes(win.gBrowser.selectedTab)
     ) throw new Error("NOT_READY");
   } catch (error) {
-    void cancelled.promise.catch(() => {});
+    void startupReady.promise.catch(() => {});
     close();
     throw error;
   } finally {
+    for (const listeners of subscriptions.splice(0)) listeners.delete(notified);
+    release();
     // Only this timer loses its authority. An abort or Busy notification
     // during cancellation still applies, as does the clock check before claim.
     expire = undefined;

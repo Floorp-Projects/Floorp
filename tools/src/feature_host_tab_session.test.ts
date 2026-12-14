@@ -3632,3 +3632,186 @@ Deno.test("an invalid generation cannot withdraw an automatic hide before reject
     }
   }
 });
+
+const pendingOpen = (
+  t: ReturnType<typeof fixture>,
+  id: string,
+  signal: AbortSignal = t.controller.signal,
+  plan?: string[],
+) =>
+  openTabSession(t.win, {
+    featureId: id,
+    epoch: crypto.randomUUID(),
+    generation: 1,
+  }, {
+    uuid: () => crypto.randomUUID(),
+    now: () => 0,
+    eligible: () => true,
+    signal,
+    initialVisibilityCandidates: plan,
+    waitForRestore: true,
+  }).then((s: { close(): void }) => {
+    s.close();
+    return "admitted";
+  }, (e: Error) => e.message);
+async function immediate(pending: Promise<string>) {
+  // The over-limit command must settle without a Ready or a timer.
+  await Promise.resolve();
+  return await Promise.race([pending, Promise.resolve("pending")]);
+}
+Deno.test("tab readiness reserves at most 16 waits before declarations, timers or restore listeners", async () => {
+  const t = fixture(), peer = fixture();
+  const timers = new Set<number>();
+  let created = 0;
+  t.win.setTimeout = new Proxy(t.win.setTimeout, {
+    apply() {
+      timers.add(++created);
+      return created;
+    },
+  });
+  t.win.clearTimeout = (id) => {
+    if (typeof id === "number") timers.delete(id);
+  };
+  const controls = Array.from({ length: 16 }, () => new AbortController());
+  const work = controls.map((c, i) => pendingOpen(t, "test-" + i, c.signal));
+  try {
+    assertEquals(timers.size, 16);
+    for (let i = 0; i < 32; ++i) {
+      const overflow = pendingOpen(t, "over", undefined, ["over"]);
+      work.push(overflow);
+      assertEquals(await immediate(overflow), "QUOTA_EXCEEDED");
+    }
+    assertEquals(created, 16);
+    peer.complete();
+    const live = await peer.open();
+    assert(live.current);
+    live.close();
+    controls[0].abort();
+    assertEquals(await work[0], "RETIRED");
+    assertEquals(timers.size, 15);
+    const renewed = pendingOpen(t, "replacement");
+    work.push(renewed);
+    assertEquals(await immediate(renewed), "pending");
+    assertEquals(timers.size, 16);
+  } finally {
+    for (const c of controls) c.abort();
+    t.controller.abort();
+    await Promise.all(work);
+    assertEquals(timers.size, 0);
+  }
+  t.complete();
+  const fresh = await requestPolicy(
+    t,
+    "workspaces",
+    ["workspaces"],
+    new AbortController().signal,
+  );
+  assert(fresh.current);
+  fresh.close();
+});
+Deno.test("tab readiness bounds total and per-feature pending admissions across documents", async () => {
+  const windows = Array.from({ length: 96 }, () => fixture());
+  const pending: Promise<string>[] = [];
+  const extra = fixture();
+  try {
+    for (const [i, t] of windows.entries()) {
+      for (let j = 0; j < 16; ++j) {
+        pending.push(pendingOpen(t, "test-" + Math.floor(i / 8)));
+      }
+      if (i === 7) {
+        const full = pendingOpen(extra, "test-0");
+        pending.push(full);
+        assertEquals(await immediate(full), "QUOTA_EXCEEDED");
+        const admitted = fixture();
+        admitted.complete();
+        assertEquals(await pendingOpen(admitted, "test-1"), "admitted");
+      }
+    }
+    const global = pendingOpen(extra, "independent");
+    pending.push(global);
+    assertEquals(await immediate(global), "QUOTA_EXCEEDED");
+    windows[0].win.dispatchEvent(new Event("unload"));
+    assertEquals(
+      await Promise.all(pending.slice(0, 16)),
+      Array(16).fill("RETIRED"),
+    );
+    extra.complete();
+    assertEquals(await pendingOpen(extra, "test-0"), "admitted");
+    assertEquals(await pendingOpen(extra, "independent"), "admitted");
+  } finally {
+    for (const t of [...windows, extra]) t.controller.abort();
+    await Promise.all(pending);
+  }
+});
+Deno.test("repeated cancellation does not accumulate callbacks on the same pending startup promises", async () => {
+  const t = fixture();
+  const calls = [0, 0, 0];
+  for (const [i, d] of [t.ready, t.initialized, t.restored].entries()) {
+    d.promise.then = new Proxy(d.promise.then, {
+      apply(fn, that, args) {
+        calls[i]++;
+        return Reflect.apply(fn, that, args);
+      },
+    });
+  }
+  for (let i = 0; i < 64; i++) {
+    const cancelled = new AbortController();
+    const pending = pendingOpen(t, "workspaces", cancelled.signal);
+    cancelled.abort();
+    assertEquals(await pending, "RETIRED");
+  }
+  const fresh = t.open();
+  t.complete();
+  const s = await fresh;
+  assert(s.current);
+  s.close();
+  assertEquals(calls, [1, 1, 1]);
+});
+
+Deno.test("a shared startup rejection releases every waiter and accepts fresh milestones", async () => {
+  const t = fixture();
+  const first = Array.from(
+    { length: 16 },
+    (_, i) => pendingOpen(t, "trial-" + i),
+  );
+  t.ready.reject(new Error("private fixture must not be forwarded"));
+  assertEquals(await Promise.all(first), Array(16).fill("NOT_READY"));
+  t.win.delayedStartupPromise = Promise.resolve();
+  const next = Array.from(
+    { length: 16 },
+    (_, i) => pendingOpen(t, "next-" + i),
+  );
+  await Promise.resolve();
+  assertEquals(await immediate(next[15]), "pending");
+  t.win.dispatchEvent(new Event("SSWindowRestoring"));
+  assertEquals(await Promise.all(next), Array(16).fill("RETIRED"));
+  t.complete();
+  t.win.dispatchEvent(new Event("SSWindowStateReady"));
+  await assertRejects(t.open, Error, "NOT_READY");
+  t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+  t.win.dispatchEvent(new Event("SSWindowStateReady"));
+  const s = await t.open();
+  assert(s.current);
+  s.close();
+});
+
+Deno.test("a shared startup promise never confuses the cancelled window with its peer", async () => {
+  const t = fixture(), peer = fixture();
+  const native = t.ready.promise;
+  const cancelled = pendingOpen(t, "workspaces");
+  peer.win.delayedStartupPromise = native;
+  peer.win.SessionStore.promiseInitialized = native;
+  peer.win.SessionStore.promiseAllWindowsRestored = native;
+  const enabled = peer.open();
+  t.controller.abort();
+  assertEquals(await cancelled, "RETIRED");
+  t.complete();
+  const session = await enabled;
+  assert(session.current);
+  const before = session.observe();
+  assertEquals(before.tabs.length, peer.tabs.length);
+  session.apply(before.cursor, [before.tabs[1].ref]);
+  assert(peer.tabs[1].hidden && !t.tabs[1].hidden);
+  session.close();
+  assert(!peer.tabs[1].hidden);
+});

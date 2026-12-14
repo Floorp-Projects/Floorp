@@ -301,6 +301,62 @@ const until = async (predicate, label) => {
         signal:control.signal,now:()=>w.performance.now(),lookup:read});
     const control = new b.AbortController();
     const other = await enter(b,"qa-visibility-a",control);
+    // UV-04/18. Hold one document in a restore phase. These admissions
+    // do not involve the legacy controller or a new Feature process.
+    {
+      const original=JSON.stringify(snapshot());
+      const peer=other.observe();
+      const waits=[];
+      const open=n=>{
+        const request={controller:new a.AbortController(),closed:0,result:"waiting"};
+        waits.push(request);
+        request.done=openTabSession(a,{featureId:"qa-ready-"+n,epoch:uuid(),generation:1},{
+          uuid,signal:request.controller.signal,eligible:()=>!PrivateBrowsingUtils.isWindowPrivate(a),
+          now:()=>a.performance.now(),waitForRestore:true,onClose:()=>request.closed++,
+        }).then(session=>{session.close();request.result="unexpected";},error=>{request.result=error.message;});
+        return request;
+      };
+      const turn=()=>new Promise(resolve=>Services.tm.dispatchToMainThread(resolve));
+      a.dispatchEvent(new a.Event("SSWindowStateBusy"));
+      try{
+        const pending=Array.from({length:16},(_,i)=>open(i));
+        const refused=Array.from({length:64},(_,i)=>open(i+16));
+        await turn();
+        check(pending.every(r=>r.result==="waiting"&&!r.closed) &&
+          refused.every(r=>r.result==="QUOTA_EXCEEDED"&&!r.closed),
+          "restore wait bounds sixteen admissions and denies excess before Ready, refused="+
+          refused.filter(r=>r.result==="QUOTA_EXCEEDED").length);
+        const selected=a.gBrowser.selectedTab;
+        const recovery=a.document.getElementById("floorp-feature-recovery");
+        const popup=recovery.querySelector("menupopup");
+        popup.dispatchEvent(new a.Event("popupshowing",{bubbles:true}));
+        a.gBrowser.selectedTab=tabs(a).find(t=>t!==selected);
+        check(a.gBrowser.selectedTab!==selected && recovery.isConnected && popup.children.length>0 &&
+          other.current && other.changes(peer.cursor).length===0,
+          "Core switches tabs and offers recovery while the peer keeps its lease at the readiness limit");
+        a.gBrowser.selectedTab=selected;
+        pending[0].controller.abort();
+        await pending[0].done;
+        const replacement=open(80), over=open(81);
+        await turn();
+        check(pending[0].result==="RETIRED" && pending[0].closed===1 &&
+          replacement.result==="waiting" && over.result==="QUOTA_EXCEEDED",
+          "a stop reserves no startup slot and frees exactly one admission");
+      }finally{
+        for(const w of waits)w.controller.abort();
+        a.dispatchEvent(new a.Event("SSWindowStateReady"));
+        await Promise.all(waits.map(w=>w.done));
+      }
+      check(waits.filter(w=>w.result==="RETIRED"&&w.closed===1).length===17 &&
+        waits.filter(w=>w.result==="QUOTA_EXCEEDED"&&!w.closed).length===65 &&
+        original===JSON.stringify(snapshot()) && all().every(t=>recorded(t)===samePage&&!t.hidden) &&
+        other.current && other.changes(peer.cursor).length===0,
+        "all pending admissions released with both windows intact");
+      const current=await enter(a,"qa-ready-0",control,2);
+      check(current.current && current.observe().tabs.length===tabs(a).length,
+        "a fresh grant sees the complete restored window");
+      current.close();
+    }
     // A delayed timer must not allow an expired contender to revoke
     // the live policy. Advance only the trial admission clock, before
     // Gecko runs a new task. Exercise both the requested and Core limits.
