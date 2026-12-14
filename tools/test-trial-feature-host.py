@@ -48,16 +48,19 @@ CHECKS = {
     "exercise": [*START, "trial uses an eligible ordinary window", "No usable tab snapshot before window readiness",
                  "no early observation during window restore", "bounded admission observes only after window readiness",
                  "fresh post-restore observation", *ADMIT, *ADMIT, TWO, PRIVATE,
+                 "ordinary recovery menus offer Findbar update and stop",
                  "update committed", RETIRED, *ADMIT, TWO, PRIVATE, INTACT,
-                 WORK, "Core recovery offers rollback", RETIRED, *ADMIT, TWO, PRIVATE, INTACT, WORK,
+                 WORK, "Core recovery offers rollback", RETIRED, *ADMIT, TWO, PRIVATE,
+                 "old update cannot target a restored v1 generation", INTACT, WORK,
                  "only the second window detached", "surviving window can still select both tabs",
                  RETIRED, *VERIFY, "Back survives Findbar retirement", PRIVATE,
                  "a new normal window offers resume without owning Findbar",
                  "a closed window cannot resume Findbar", PRIVATE, *ADMIT,
                  "only surviving normal windows regain the policy", INTACT, WORK, PRIVATE,
+                 "Core menu confirms the resumed Findbar stop",
                  RETIRED, "second retirement preserves Back", PRIVATE, RETIRED, PRIVATE,
                  "private marker excluded from saved work", INTACT, *END],
-    "restart": [*START, *END],
+    "restart": [*START, "restart offers resume without evaluating Findbar", *END],
 }
 STOPPED = [("disabled", FIND, 0), ("disabled", BACK, 0)]
 OWNERSHIP = {

@@ -92,6 +92,31 @@ export async function runTrialProbe(platform, expected) {
   );
   const host = await M0FeatureHost.openFindbarPlacement();
   const peer = await M0FeatureHost.openBackButtonVisibility();
+  /** @param {typeof win} target */
+  async function recoveryItems(target) {
+    const id = "floorp-feature-recovery";
+    const menu = () => target.document.getElementById(id);
+    await until(() => menu()?.querySelector("menupopup"), "Core recovery menu");
+    const popup = menu()?.querySelector("menupopup");
+    if (!popup) throw new Error("missing recovery popup");
+    popup.dispatchEvent(new target.Event("popupshowing", { bubbles: true }));
+    /** @param {string} action */
+    function enabled(action) {
+      const item = target.document.getElementById(id + "-" + action);
+      return item?.isConnected && item.parentNode === popup &&
+          !item.hasAttribute("disabled")
+        ? item
+        : null;
+    }
+    if (!enabled("startup") || !enabled("diagnostics")) {
+      throw new Error("missing Core controls");
+    }
+    return {
+      update: enabled("update-" + find),
+      stop: enabled(find),
+      resume: enabled("enable-" + find),
+    };
+  }
   const findbar = load("FindbarPlacement");
   const backButton = load("BackButtonVisibility");
   /** @type {unknown[]} */
@@ -429,6 +454,14 @@ export async function runTrialProbe(platform, expected) {
         checkPrivate();
       };
       twoWindows("two-windows");
+      const main = await recoveryItems(win);
+      const original = await recoveryItems(other);
+      const oldOffer = featureRecovery.updateAction(other, find);
+      check(
+        main.update && main.stop && !main.resume && original.update &&
+          original.stop && !original.resume && typeof oldOffer === "function",
+        "ordinary recovery menus offer Findbar update and stop",
+      );
       const revision = host.diagnostics.stateRevision;
       const result = await host.update("native-trial-update", revision, "v2");
       check(
@@ -456,6 +489,28 @@ export async function runTrialProbe(platform, expected) {
       await gone(second);
       const restored = await admit(find, "v1");
       twoWindows("rollback");
+      // The same window and version now own a different generation.
+      const before = JSON.stringify(host.diagnostics);
+      const fresh = await recoveryItems(other);
+      original.update?.dispatchEvent(
+        new other.Event("command", { bubbles: true }),
+      );
+      let expired = false;
+      try {
+        await oldOffer();
+      } catch (error) {
+        expired = Error.isError(error) &&
+          error.message === "Update no longer available";
+      }
+      check(
+        expired && fresh.update && !original.update?.isConnected &&
+          live(find).length === 1 && live(find)[0] === restored.proc &&
+          await restored.actor.sendQuery("Health") === "v1" &&
+          JSON.stringify(host.diagnostics) === before &&
+          m0PayloadEvaluationsForTests() === 4 &&
+          placement.at(-1) === "top" && placements.at(-1) === "top",
+        "old update cannot target a restored v1 generation",
+      );
       intact(latestWork);
       verifyWork();
       other.close();
@@ -563,7 +618,20 @@ export async function runTrialProbe(platform, expected) {
       intact(latestWork);
       verifyWork();
       checkPrivate();
-      await featureRecovery.disable(find);
+      const stopping = await recoveryItems(win);
+      const activeRevision = host.diagnostics.stateRevision;
+      if (!stopping.stop) throw new Error("missing Findbar stop");
+      stopping.stop.doCommand();
+      await until(() => status(find) === "disabled", "menu stop receipt");
+      const stopped = host.diagnostics;
+      check(
+        stopped.stateRevision > activeRevision && !stopped.desiredEnabled &&
+          !stopped.pending && stopped.lastOutcome?.status === "succeeded" &&
+          stopped.lastOutcome.request.op === "disable" &&
+          stopped.lastOutcome.request.expectedRevision === activeRevision &&
+          (await recoveryItems(win)).resume,
+        "Core menu confirms the resumed Findbar stop",
+      );
       await gone(resumed);
       check(
         !live(find).length && status(find) === "disabled" &&
@@ -602,6 +670,13 @@ export async function runTrialProbe(platform, expected) {
         "private window detached",
       );
       intact(latestWork);
+    } else {
+      const items = await recoveryItems(win);
+      check(
+        items.resume && !items.update && !items.stop &&
+          !live(find).length && m0PayloadEvaluationsForTests() === 0,
+        "restart offers resume without evaluating Findbar",
+      );
     }
     check(
       clean() && !win.SessionStore.getBrowserState().includes(privateMark),

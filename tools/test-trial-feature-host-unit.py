@@ -123,7 +123,7 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(report["expectedHead"], "a" * 40)
         self.assertEqual(report["probeSha256"], hashlib.sha256(self.script.encode()).hexdigest())
         self.assertEqual(report["executableSha256"], hashlib.sha256(self.browser.read_bytes()).hexdigest())
-        self.assertEqual([row["checkCount"] for row in report["boots"]], [69, 8])
+        self.assertEqual([row["checkCount"] for row in report["boots"]], [72, 9])
         self.assertEqual([row["ownership"] for row in report["boots"]],
                          [self.first["ownership"], self.second["ownership"]])
         self.assertEqual([row["hostExitCode"] for row in report["boots"]], [0, 0])
@@ -258,6 +258,18 @@ class TrialTests(unittest.TestCase):
             reused["children"][-1][key] = self.first["children"][-2][key]
             with self.assertRaises(qa.final.Rejected):
                 qa.validate_result(reused, "exercise", 11)
+
+    def test_missing_recovery_menu_evidence(self):
+        for label in ("ordinary recovery menus offer Findbar update and stop",
+                      "old update cannot target a restored v1 generation",
+                      "Core menu confirms the resumed Findbar stop",
+                      "restart offers resume without evaluating Findbar"):
+            sample = self.second if label.startswith("restart") else self.first
+            checks = sample["checks"].copy()
+            self.assertIn(label, checks)
+            checks.remove(label)
+            with self.assertRaises(qa.final.Rejected):
+                qa.validate_result(dict(sample, checks=checks), sample["boot"], 11)
 
     def test_missing_mixed_window_checks(self):
         for result, expected in [(self.first, 8), (self.second, 0)]:

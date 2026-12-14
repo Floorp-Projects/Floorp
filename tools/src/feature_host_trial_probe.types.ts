@@ -39,6 +39,18 @@ type TrialTab = {
 };
 
 export type TrialWindow = ProbeWindow & EventTarget & {
+  Event: typeof Event;
+  document: {
+    getElementById(id: string):
+      | (EventTarget & {
+        isConnected: boolean;
+        parentNode: EventTarget | null;
+        querySelector(selector: string): EventTarget | null;
+        hasAttribute(name: string): boolean;
+        doCommand(): void;
+      })
+      | null;
+  };
   OpenBrowserWindow(options?: { private: boolean }): TrialWindow;
   closed: boolean;
   close(): void;
