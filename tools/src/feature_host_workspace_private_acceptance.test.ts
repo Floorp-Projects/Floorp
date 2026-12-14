@@ -15,11 +15,10 @@ Deno.test("bundled and HTTP variants require exactly the same Private scenarios"
     const flags of [
       [],
       ["--host-group"],
+      ["--host-group-loss"],
       ["--live-update"],
       ["--process-loss"],
-      [
-        "--browser-loss",
-      ],
+      ["--browser-loss"],
     ]
   ) {
     const dev = nativeQAArguments(flags);
@@ -250,5 +249,33 @@ Deno.test("all six trial hosts share the Private matrix only by explicit selecti
     ]
   ) {
     assertThrows(() => workspacePrivatePlan("test", ["--host-group", other]));
+  }
+});
+
+Deno.test("group loss repeats the six-host update with only its Findbar child interrupted", () => {
+  const live = workspacePrivatePlan("test", ["--host-group"]);
+  const stopped = workspacePrivatePlan("test", ["--host-group-loss"]);
+  assertEquals(stopped.map((stage) => stage.boot), [
+    "managed-group-loss-live",
+    "managed-group-loss-reopen",
+  ]);
+  assertEquals(stopped.length, live.length);
+  for (const [i, stage] of stopped.entries()) {
+    assertEquals(stage.prefs, live[i].prefs);
+    assertEquals(stage.restartPrevious, i === 1);
+    assertEquals(stage.params, { ...live[i].params, processLoss: true });
+  }
+  for (
+    const flag of [
+      "--host-group-loss",
+      "--host-group",
+      "--live-update",
+      "--browser-loss",
+      "--process-loss",
+    ]
+  ) {
+    assertThrows(() =>
+      workspacePrivatePlan("test", [flag, "--host-group-loss"])
+    );
   }
 });

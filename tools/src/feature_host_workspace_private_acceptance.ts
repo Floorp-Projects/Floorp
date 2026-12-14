@@ -4,6 +4,8 @@
 // --live-update runs a separate UV-24 pair with a dedicated Findbar child.
 // --host-group adds the other five dedicated hosts and their chrome
 // consumers to the same update, archive and restart checks.
+// --host-group-loss repeats that group across Findbar process loss and
+// quarantined restart. The five healthy children must remain unchanged.
 // --process-loss also interrupts that child after rollback, then restarts.
 // --browser-loss interrupts the owned browser after a saved disable and
 // recovers the two ordinary tabs with both Private windows open at exit.
@@ -71,7 +73,9 @@ export const workspacePrivateScript = String.raw`
       ["hub-panel-menu","menu",null],
     ];
     await until(()=>featureRecovery.snapshot().length===6 &&
-      featureRecovery.snapshot().every(r=>r.status==="active"),"all six dedicated hosts active");
+      featureRecovery.snapshot().every(r=>r.status===(r.id==="findbar-placement" &&
+        params.processLoss && params.restart?"quarantined":"active")),
+      "all six hosts reached the expected startup decision");
     const peers=[];
     for (const [id,prefix,name] of specs) {
       const instance = name ? await host["open"+name]() : await host.openHubPanelMenu(true);
@@ -170,7 +174,8 @@ export const workspacePrivateScript = String.raw`
       check(!host.windowIdsForTests.length && !host.windowIdForTests(first) &&
         !lifecycle.observers && !lifecycle.pendingStartup && !lifecycle.readyWaiters &&
         !lifecycle.tracked && !lifecycle.pendingDetaches && !lifecycle.admissionTasks &&
-        !lifecycle.cleanupFailures && !recovery.windowPolicies(first).length &&
+        !lifecycle.cleanupFailures && recovery.windowPolicies(first).length===(params.hostGroup?4:0) &&
+        recovery.windowPolicies(first).every(p=>p.id!==id) &&
         !recovery.updateAction(first,id) && !recovery.enableAction(first,id) && !recovery.rollbackAction(first,id) &&
         JSON.stringify(publications) === JSON.stringify([...expected,null]),
         op+" no child, registration, retained window or stale action");
@@ -180,7 +185,10 @@ export const workspacePrivateScript = String.raw`
     try {
       if (quarantined) {
         await checkQuarantine("reopen");
-        check(m0PayloadEvaluationsForTests()===0,"no Findbar source evaluated after quarantine");
+        check(host.evaluationCountForTests===0 &&
+          m0PayloadEvaluationsForTests()===(params.hostGroup?5:0),
+          "no Findbar source evaluated after quarantine");
+        if (verifyPeers) samples.at(-1).peers=await verifyPeers("reopen",false);
         return;
       }
       const steps = [["startup_recovery","v1"]];
@@ -275,6 +283,7 @@ export const workspacePrivateScript = String.raw`
         await checkQuarantine("loss");
         check(samples.at(-1).revision > last.revision, "loss recorded after the rollback");
         await inspect("loss", host, id, observeFindbarPlacement);
+        if (verifyPeers) samples.at(-1).peers=await verifyPeers("loss",false);
       }
     } finally {
       stop();
@@ -609,13 +618,16 @@ export const workspacePrivateScript = String.raw`
 
 export function workspacePrivatePlan(nonce: string, args: readonly string[]) {
   const browserLoss = args.length === 1 && args[0] === "--browser-loss";
-  const processLoss = args.length === 1 && args[0] === "--process-loss";
-  const hostGroup = args.length === 1 && args[0] === "--host-group";
+  const groupLoss = args.length === 1 && args[0] === "--host-group-loss";
+  const processLoss = groupLoss ||
+    (args.length === 1 && args[0] === "--process-loss");
+  const hostGroup = groupLoss ||
+    (args.length === 1 && args[0] === "--host-group");
   const liveUpdate = hostGroup || browserLoss || processLoss ||
     (args.length === 1 && args[0] === "--live-update");
   if (args.length && !liveUpdate) {
     throw new Error(
-      "Expected no arguments, --live-update, --host-group, --process-loss or --browser-loss",
+      "Expected no arguments, --live-update, --host-group, --host-group-loss, --process-loss or --browser-loss",
     );
   }
   const initial = JSON.stringify({
@@ -629,7 +641,9 @@ export function workspacePrivatePlan(nonce: string, args: readonly string[]) {
       [false, true].map((restart) => ({
         boot: [
           managed ? "managed" : "legacy",
-          hostGroup
+          groupLoss
+            ? "group-loss"
+            : hostGroup
             ? "group"
             : browserLoss
             ? "crash"
