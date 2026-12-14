@@ -154,9 +154,25 @@ def _navigate(client):
     """Exercise a real link with WebDriver and confirm the independent HTTP receipt."""
     _, wait, _, _ = controls(client)
     with local_pages.serve() as pages:
-        stage = "enter-local-page"
+        stage = "inspect-start-tab"
         try:
+            # Session restore and delayed startup can finish while the foreground
+            # document is still loading. Don't interrupt that load with the test.
+            wait("missing-idle-start-tab", """(() => {
+                const gb = window.wrappedJSObject.gBrowser;
+                const tab = gb.selectedTab;
+                return tab?.linkedPanel && !tab.hidden && !tab.hasAttribute("pending") &&
+                    gb.selectedBrowser?.browsingContext?.isActive &&
+                    !gb.selectedBrowser.webProgress.isLoadingDocument;
+            })()""")
+            panel = client.script("return window.wrappedJSObject.gBrowser.selectedTab.linkedPanel;")
+            if not isinstance(panel, str) or not panel:
+                raise Mismatch("missing-start-tab")
+            stage = "enter-local-page"
             client.context("content")
+            stage = "inspect-start-page"
+            wait("missing-visible-start-page", """document.visibilityState === 'visible' &&
+                document.readyState === 'complete'""")
             stage = "navigate-first-page"
             client.navigate(pages.first)
             # Navigation completion alone does not guarantee a rendered link.
@@ -174,11 +190,28 @@ def _navigate(client):
             stage = "inspect-last-page"
             wait("missing-visible-last-page", """document.visibilityState === 'visible' &&
                 document.readyState === 'complete' && document.title === 'Last'""")
-            return {"loaded": actual == pages.last and pages.visits == [pages.first, pages.last]}
         except RuntimeError:
+            if stage == "navigate-first-page":
+                # Distinguish delivery to the loopback handler without retaining
+                # a URL, a browser-supplied message or a profile path.
+                if not pages.visits:
+                    stage = "navigate-no-request"
+                elif pages.visits == [pages.first]:
+                    stage = "navigate-first-request"
+                else:
+                    stage = "navigate-unexpected-requests"
             raise ControlUnavailable(stage) from None
         finally:
             client.context("chrome")
+        try:
+            selected = client.script("""
+                const gb = window.wrappedJSObject.gBrowser;
+                return gb.selectedTab.linkedPanel === arguments[0] &&
+                    gb.selectedBrowser.currentURI.spec === arguments[1];
+            """, panel, pages.last)
+        except RuntimeError:
+            raise ControlUnavailable("inspect-selected-page") from None
+        return {"loaded": selected is True and actual == pages.last and pages.visits == [pages.first, pages.last]}
 
 
 def _act(client, step, marker):

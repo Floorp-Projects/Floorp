@@ -56,11 +56,16 @@ first clean file. The same checks apply to `common.session` and the
 previous-Stable profile in `common.upgrade`. Preserve both launch records
 and screenshots. Never upload the profile.
 
-The common navigation check waits for a visible link on **First** and a
-rendered **Last** page. It navigates and clicks once. The final URL and
-the two ordered HTTP receipts must all match. A driver error records only
-a fixed step label, such as `click-local-link`, and blocks the result.
-Keep the original evidence even if a fresh run later succeeds.
+The navigation check waits for the selected tab and its visible startup
+document to finish loading. It navigates to **First** once, clicks the
+visible link once and waits for **Last** to render. The selected tab must
+still be the same. Its URL, the WebDriver URL and both ordered HTTP
+receipts must match. A driver error blocks the result. During the first
+navigation, `navigate-no-request`, `navigate-first-request` and
+`navigate-unexpected-requests` describe what the loopback handler saw
+when the command failed. These labels do not establish the cause. Never
+include the raw driver message. Keep the original evidence even if a
+fresh run later succeeds.
 
 ### Back up immediately after navigation
 

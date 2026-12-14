@@ -115,7 +115,9 @@ class BrowserTest(unittest.TestCase):
 class NavigationTest(unittest.TestCase):
     def setUp(self):
         self.client = Mock()
-        self.client.script.return_value = True
+        self.start = [True, "start-panel", True]
+        self.client.script.side_effect = lambda script, *args: (
+            "start-panel" if script.startswith("return window.") else True)
         self.pages = browser.local_pages.Pages("http://127.0.0.1/first", "http://127.0.0.1/last",
                                                "http://127.0.0.1/other", [])
         self.pages.visits.extend([self.pages.first, self.pages.last])
@@ -125,28 +127,71 @@ class NavigationTest(unittest.TestCase):
         self.client.command.side_effect = self.responses
 
     def test_wait_for_visible_link_without_repeating_a_click_or_navigation(self):
-        self.client.script.side_effect = [False, True, True]
+        self.client.script.side_effect = [*self.start, False, True, True, True]
         with patch("settings_ui.time.sleep") as sleep:
             self.assertEqual(browser._navigate(self.client), {"loaded": True})
         sleep.assert_called_once()
         self.client.navigate.assert_called_once_with(self.pages.first)
         self.assertEqual([c.args[0] for c in self.client.command.call_args_list],
                          ["WebDriver:FindElement", "WebDriver:ElementClick", "WebDriver:GetCurrentURL"])
-        self.assertIn("getClientRects", self.client.script.call_args_list[0].args[0])
-        self.assertIn("document.title", self.client.script.call_args_list[-1].args[0])
+        self.assertIn("getClientRects", self.client.script.call_args_list[3].args[0])
+        self.assertIn("document.title", self.client.script.call_args_list[-2].args[0])
+        self.assertEqual(self.client.script.call_args.args[1:], ("start-panel", self.pages.last))
         self.client.context.assert_called_with("chrome")
 
+    def test_busy_tab_and_loading_document_must_settle_before_the_only_navigation(self):
+        self.client.script.side_effect = [False, True, "start-panel", False, True, True, True, True]
+        with patch("settings_ui.time.sleep") as sleep:
+            self.assertEqual(browser._navigate(self.client), {"loaded": True})
+        self.assertEqual(sleep.call_count, 2)
+        self.assertIn("isLoadingDocument", self.client.script.call_args_list[0].args[0])
+        self.assertIn("readyState", self.client.script.call_args_list[3].args[0])
+        self.client.navigate.assert_called_once_with(self.pages.first)
+
+    def test_stalled_launch_or_missing_selection_never_navigates(self):
+        for replies, failure in (([False], "missing-idle-start-tab"), ([True, None], "missing-start-tab"),
+                                 ([True, "start-panel", False], "missing-visible-start-page")):
+            self.client.script.side_effect = replies
+            with self.subTest(label=failure), patch("settings_ui.time.monotonic", side_effect=range(0, 80, 8)), \
+                    patch("settings_ui.time.sleep"), self.assertRaisesRegex(browser.Mismatch, failure):
+                browser._navigate(self.client)
+            self.client.navigate.assert_not_called()
+            self.client.command.assert_not_called()
+            self.client.context.assert_called_with("chrome")
+
+    def test_first_navigation_error_records_only_a_fixed_delivery_label_and_never_retries(self):
+        first = self.pages.first
+        for visits, label in (([], "navigate-no-request"), ([first], "navigate-first-request"),
+                              ([first, first], "navigate-unexpected-requests"),
+                              ([self.pages.last], "navigate-unexpected-requests")):
+            self.client.reset_mock()
+            self.client.navigate.side_effect = RuntimeError("private text " + first)
+            self.pages.visits[:] = visits
+            with self.subTest(label=label), self.assertRaisesRegex(browser.ControlUnavailable, "^" + label + "$"):
+                browser._navigate(self.client)
+            self.client.navigate.assert_called_once_with(first)
+            self.client.command.assert_not_called()
+            self.client.context.assert_called_with("chrome")
+
+    def test_background_or_replaced_tab_cannot_pass_with_the_right_url_and_receipts(self):
+        self.client.script.side_effect = [*self.start, True, True, False]
+        self.assertEqual(browser._navigate(self.client), {"loaded": False})
+        script, panel, url = self.client.script.call_args.args
+        self.assertIn("gb.selectedTab.linkedPanel", script)
+        self.assertIn("gb.selectedBrowser.currentURI.spec", script)
+        self.assertEqual((panel, url), ("start-panel", self.pages.last))
+
     def test_missing_link_never_clicks_or_passes(self):
-        self.client.script.return_value = False
-        with patch("settings_ui.time.monotonic", side_effect=[0, 1, 16]), patch("settings_ui.time.sleep"):
+        self.client.script.side_effect = [*self.start, False]
+        with patch("settings_ui.time.monotonic", side_effect=range(0, 80, 8)), patch("settings_ui.time.sleep"):
             with self.assertRaisesRegex(browser.Mismatch, "missing-visible-local-link"):
                 browser._navigate(self.client)
         self.client.command.assert_not_called()
         self.client.context.assert_called_with("chrome")
 
     def test_last_page_must_render_even_with_the_correct_url_and_receipts(self):
-        self.client.script.side_effect = [True, False]
-        with patch("settings_ui.time.monotonic", side_effect=[0, 1, 2, 3, 18]), patch("settings_ui.time.sleep"):
+        self.client.script.side_effect = [*self.start, True, False]
+        with patch("settings_ui.time.monotonic", side_effect=range(0, 80, 8)), patch("settings_ui.time.sleep"):
             with self.assertRaisesRegex(browser.Mismatch, "missing-visible-last-page"):
                 browser._navigate(self.client)
         self.assertEqual(self.client.command.call_count, 3)
