@@ -263,31 +263,29 @@ export class ModalManager {
       this.settleOnce(replaced, "replacement", null, true, false);
     }
 
-    if (this.disposed || this.epoch !== epoch) return Promise.resolve(null);
+    // The previous overlay was deliberately left in place for a handoff.
+    // If startup fails or the window closes, only this epoch can withdraw it.
+    const refused = () => {
+      if (this.epoch === epoch) this.hideOverlay();
+      return Promise.resolve(null);
+    };
+    if (this.disposed || this.epoch !== epoch) return refused();
     let requestId: string;
-    try {
-      requestId = this.environment.createRequestId(epoch);
-    } catch {
-      if (this.epoch === epoch) this.hideOverlay();
-      return Promise.resolve(null);
-    }
-    const identity: ModalRequestIdentity = { requestId, epoch };
-
-    const container = this.environment.getContainer();
-    if (!container || owner?.aborted) {
-      if (this.epoch === epoch) this.hideOverlay();
-      return Promise.resolve(null);
-    }
-
+    let container: FocusableElement | null;
     let safeForm: TForm;
     try {
+      requestId = this.environment.createRequestId(epoch);
+      container = this.environment.getContainer();
+      if (!container || owner?.aborted) return refused();
       safeForm = JSON.parse(JSON.stringify(form)) as TForm;
     } catch {
-      if (this.epoch === epoch) this.hideOverlay();
-      return Promise.resolve(null);
+      return refused();
     }
 
-    if (this.disposed || this.epoch !== epoch) return Promise.resolve(null);
+    if (this.disposed || this.epoch !== epoch || owner?.aborted) {
+      return refused();
+    }
+    const identity: ModalRequestIdentity = { requestId, epoch };
     return new Promise((resolve) => {
       const pending: PendingModal = {
         ...identity,
@@ -446,7 +444,11 @@ export class ModalManager {
       return;
     }
     this.disposed = true;
-    this.environment.removeKeydownListener(this.handleKeydown);
+    try {
+      this.environment.removeKeydownListener(this.handleKeydown);
+    } catch {
+      // A detached window must not prevent the pending actor from retiring.
+    }
     const pending = this.pending;
     if (pending) {
       this.settleOnce(pending, "remove", null, true, true);
@@ -477,7 +479,7 @@ export class ModalManager {
     if (cancelActor) {
       this.cancelActor(request, reason);
     }
-    if (hideOverlay && !this.pending) {
+    if (hideOverlay && this.epoch === request.epoch) {
       this.hideOverlay();
     }
     request.resolve(result);
@@ -501,10 +503,23 @@ export class ModalManager {
   }
 
   private hideOverlay(): void {
-    this.environment.setVisible(false);
-    this.environment.setSize({ width: 600, height: 800 });
-    this.environment.focusWindow();
-    this.environment.notifyHidden();
+    const epoch = this.epoch;
+    for (
+      const step of [
+        () => this.environment.setVisible(false),
+        () => this.environment.setSize({ width: 600, height: 800 }),
+        () => this.environment.focusWindow(),
+        () => this.environment.notifyHidden(),
+      ]
+    ) {
+      // A synchronous UI subscriber may already have opened another form.
+      if (this.epoch !== epoch || this.pending) return;
+      try {
+        step();
+      } catch {
+        // Each effect is best-effort during teardown. Always settle the caller.
+      }
+    }
   }
 
   public static get parentElement(): HTMLElement | null {

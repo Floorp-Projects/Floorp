@@ -349,6 +349,139 @@ async function testDeadSilentAndActorErrorsSettleOnce(): Promise<void> {
 
 const tests: TestCase[] = [
   {
+    name: "a closing document cannot strand an editor if a cleanup step throws",
+    async fn() {
+      const attempts: string[] = [];
+      const fault = (step: string) => {
+        attempts.push(step);
+        throw new Error("window closing");
+      };
+      const h = createHarness(undefined, undefined, {
+        removeKeydownListener: () => fault("listener"),
+        setVisible: (visible) => {
+          if (!visible) fault("overlay");
+        },
+        setSize: (value) => {
+          if (value.width === 600) fault("size");
+        },
+        focusWindow: () => fault("focus"),
+        notifyHidden: () => fault("notify"),
+      });
+      const results: Array<TFormResult | null> = [];
+      const old = h.manager.show(form, size);
+      old.then((value) => results.push(value));
+      const id = h.manager.getActiveRequestIdentity()!;
+      h.manager.dispose();
+      h.manager.dispose();
+      h.actor.finish(id, "submit", { accepted: 1 });
+      await flushPromises();
+      assertEquals(
+        attempts.join(),
+        "listener,overlay,size,focus,notify",
+        "all steps attempted once",
+      );
+      assertEquals(h.clock.activeTimers, 0, "watchdog removed");
+      assertEquals(
+        h.actor.sent.filter((q) => q.name === "NRChromeModal:cancel").length,
+        1,
+        "actor cancelled",
+      );
+      assertEquals(
+        JSON.stringify(results),
+        "[null]",
+        "only the terminal cancellation was delivered",
+      );
+    },
+  },
+  {
+    name:
+      "a synchronous overlay subscriber cannot resize or blur its replacement",
+    async fn() {
+      let replace = true;
+      let next: Promise<TFormResult | null> | undefined;
+      const writes: string[] = [];
+      const h: ManagerHarness = createHarness(undefined, undefined, {
+        setVisible(value) {
+          if (!value && replace) {
+            replace = false;
+            next = h.manager.show(form, { ...size, width: 720 });
+          }
+        },
+        setSize: (value) => {
+          writes.push(String(value.width));
+        },
+        focusWindow: () => {
+          writes.push("focus");
+        },
+        notifyHidden: () => {
+          writes.push("notify");
+        },
+      });
+      try {
+        const prior = h.manager.show(form, size);
+        h.manager.hide();
+        assertEquals(await prior, null, "first request settled");
+        assertEquals(writes.join(), "400,720", "no stale cleanup effects");
+        const active = h.manager.getActiveRequestIdentity()!;
+        assertEquals(active.epoch, 2, "replacement retained");
+        h.actor.finish(active, "submit", { accepted: 2 });
+        assertEquals((await next)?.accepted, 2, "new request completes");
+        assertEquals(
+          writes.join(),
+          "400,720,600,focus,notify",
+          "only the last close resets the overlay",
+        );
+      } finally {
+        h.manager.dispose();
+      }
+    },
+  },
+  {
+    name:
+      "losing the document while replacing an editor closes the old overlay",
+    async fn() {
+      let shutdown = false;
+      const h = createHarness(undefined, undefined, {
+        getContainer() {
+          if (shutdown) throw new Error("document no longer exists");
+          return { focus() {} };
+        },
+      });
+      try {
+        const old = h.manager.show(form, size);
+        assert(h.visible, "original overlay is visible");
+        shutdown = true;
+        const refused = h.manager.show(form, size);
+        assertEquals(await old, null, "old form closed");
+        assertEquals(await refused, null, "no new actor");
+        assert(!h.visible && h.hiddenCount === 1, "overlay closed once");
+        assertEquals(h.clock.activeTimers, 0, "no remaining work");
+      } finally {
+        h.manager.dispose();
+      }
+    },
+  },
+  {
+    name:
+      "disposing the owner during replacement cannot leave the old editor visible",
+    async fn() {
+      const actor = new FakeActor();
+      const h: ManagerHarness = createHarness(actor, (signal) => {
+        signal.addEventListener("abort", () => h.manager.dispose(), {
+          once: true,
+        });
+        return actor;
+      });
+      const old = h.manager.show(form, size);
+      const next = h.manager.show(form, size);
+      assertEquals(await old, null, "original retired");
+      assertEquals(await next, null, "new request refused");
+      assertEquals(actor.shows.size, 1, "no delivery after disposal");
+      assert(!h.visible && h.hiddenCount === 1, "old overlay withdrawn once");
+      assertEquals(h.clock.activeTimers, 0, "no timer retained");
+    },
+  },
+  {
     name:
       "retiring during a silent actor probe releases both deadlines immediately",
     async fn() {
