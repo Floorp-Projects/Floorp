@@ -1144,6 +1144,32 @@ async function refusal(promise) {
             }
           }
         }
+        if (boot === "cache-full") {
+          const tx = "uv15-" + boot;
+          const policy = id => core.windowPolicies(win).find(item => item.id === id)?.lease;
+          const prior = policy(find), peer = policy(back);
+          // current() checks the captured publication token and generation.
+          // The automatic hosts deliberately disable writable-test counters.
+          const owner = prior?.signal;
+          const history = JSON.stringify(core.localHistory());
+          check(prior?.current() && owner && !owner.aborted && peer?.current() &&
+            !state.pending && !state.attempt,
+            "both owners confirmed before the cache miss");
+          const update = await host.update(tx, state.stateRevision, "v2");
+          check(update.status === "storage_failed" && update.selectedVersion === "v1" &&
+            host.queryOutcome(tx) === "outcome_unknown_or_expired" &&
+            JSON.stringify(host.diagnostics) === JSON.stringify(state) &&
+            JSON.stringify(core.localHistory()) === history,
+            "a full cache cannot prepare a transaction or acknowledge an update");
+          check(policy(find)?.signal === owner && !owner.aborted && status(find) === "active" &&
+            prior.current() && peer.current() && status(back) === "active" &&
+            count() === 2 && values.every(value => value === "top") && visibility === "user-setting",
+            "a pre-journal capacity failure preserves the two live owners without evaluating v2");
+          prior.include(false);
+          check(values.at(-1) === null, "the same Findbar lease can still withdraw v1");
+          prior.include(true);
+          check(values.at(-1) === "top", "the same Findbar lease can republish v1");
+        }
         if (boot === "write" || boot === "repaired") {
           const tx = "uv15-" + boot;
           const history = () => core.localHistory().find(item => item.id === find)?.results;
@@ -1577,7 +1603,6 @@ user_pref("browser.tabs.warnOnClose",false);
             );
             const volume = volumes.get(id);
             if (volume) {
-              // Reach the journal commit, not an earlier package cache miss.
               if (id === "findbar-placement") {
                 const { FINDBAR_PLACEMENT_DEFINITION } = await import(
                   "../../browser-features/packages/findbar-placement/catalog.ts"
@@ -1589,6 +1614,25 @@ user_pref("browser.tabs.warnOnClose",false);
                   await Deno.realPath(join(root, "packages")),
                   join(root, "packages"),
                 );
+                // Exercise the earlier cache miss on the same full volume.
+                // No PREPARED write is needed yet, so v1 should stay live.
+                const entries = async () =>
+                  (await Array.fromAsync(Deno.readDir(join(root, "packages"))))
+                    .map((entry) => entry.name).sort();
+                const original = [state.selectedDigest + ".js"];
+                assertEquals(await entries(), original);
+                trace.scenarios.push({
+                  step: "enospc-cache",
+                  id,
+                  ...await volume.fill(),
+                });
+                await volume.full();
+                await exercise("cache-full");
+                await volume.full();
+                assertEquals(await Deno.readFile(file), bytes);
+                assertEquals(await entries(), original);
+                await volume.release();
+                // Now preseed v2 so the next failure reaches the journal.
                 await Deno.writeTextFile(cached, source, {
                   createNew: true,
                   mode: 0o600,
