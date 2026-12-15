@@ -155,3 +155,30 @@ Deno.test("only requested crash cases run and unsupported combinations fail clos
     assertThrows(() => workspacePlan("nonce", input));
   }
 });
+
+Deno.test("editor replacement opts into exactly two real chrome features and no persistent IDs", () => {
+  const [seed, peers, control] = workspacePlan("nonce", [
+    "managed-dialog-peers",
+    "managed-dialog",
+  ]);
+  const selected = (stage: typeof peers) =>
+    JSON.parse(String(stage.prefs["noraneko.features.enabled"]));
+  assertEquals(peers.boot, "managed-dialog-peers");
+  assert(
+    peers.copySessionFromFirst && peers.prefs["nora.dev.workspace_tab_session"],
+  );
+  assertEquals(peers.prefs["nora.dev.tab_session_identity"], undefined);
+  assertEquals(selected(peers), {
+    common: ["./workspaces/index.ts", "./panel-sidebar/index.ts"],
+    static: [],
+  });
+  for (const single of [seed, control]) {
+    assertEquals(selected(single), {
+      common: ["./workspaces/index.ts"],
+      static: [],
+    });
+  }
+  assertThrows(() =>
+    workspacePlan("nonce", ["--interrupted", "managed-dialog-peers"])
+  );
+});

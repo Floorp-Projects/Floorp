@@ -4,6 +4,7 @@
 // --interrupted [absent|disabled|corrupt|incompatible|orphan] repeats each
 // case from its own saved session after a forced exit. Use --bundled-test
 // with the local feature-host-test build to exercise mounted scripts.
+// managed-dialog-peers checks both editor replacement orders in --bundled-test.
 // managed-dialog-process additionally requires a remote editor document.
 // The bundled legacy chrome editor currently fails this independent probe.
 // --archive-interrupted [archive-stored|session-saved|restore-returned]
@@ -539,7 +540,7 @@ export const workspaceScript = `
     first.gBrowser.selectedTab = b;
     check(first.gBrowser.selectedTab === b && !b.hidden && b.getAttribute(membership) === lost,
       "orphan remains reachable with its annotation");
-  } else if (boot === "managed-dialog" || boot === "managed-dialog-process") {
+  } else if (["managed-dialog","managed-dialog-process","managed-dialog-peers"].includes(boot)) {
     const other=normal.find(w=>w!==first);
     const edit=w=>w.document.getElementById("workspacesManageworkspacesServicesButton");
     const visible=w=>w.document.getElementById("modal-parent-container")?.getAttribute("data-visible")==="true";
@@ -584,26 +585,72 @@ export const workspaceScript = `
     const hidden=()=>count++;
     Services.obs.addObserver(hidden,"nora:modal:hide");
     try {
-      await open(first,a);
-      await open(other,b);
-      const sibling=child(other);
-      other.focus();
-      await until(()=>Services.focus.activeWindow===other && other.document.hasFocus(),
-        "peer editing window focused before retirement");
-      check(visible(first) && visible(other) && !count,"two simultaneous workspace editors");
-      stop(first);
-      check(!visible(first) && visible(other) && child(other)===sibling && count===1 &&
-        other.workspacesFuncs.ownsTabVisibility(),"retiring one owner dismisses only its own editor");
-      if (!remote) await until(()=>!form(first) && form(other)?.isConnected,
-        "the exact packaged form is removed, with its peer still rendered");
-      a.doCommand();
-      await new Promise(resolve=>Services.tm.dispatchToMainThread(resolve));
-      check(!visible(first) && visible(other) && count===1,"a retained command cannot reopen a retired form");
-      check(Services.focus.activeWindow===other && other.document.hasFocus(),
-        "retiring the background workspace editor leaves focus in the active window");
-      stop(other);
-      check(!normal.some(visible) && count===2,"the second editor also settles exactly once");
-      if (!remote) await until(()=>!normal.some(form),"both packaged forms are removed");
+      if (boot==="managed-dialog-peers") {
+        const sidebar=w=>w.document.getElementById("panel-sidebar-add");
+        const field=(w,name)=>w.document.getElementById("modal-child-browser")?.contentDocument
+          ?.querySelector('#dynamic-form input[name="'+name+'"]');
+        const openSidebar=async w=>{
+          sidebar(w).dispatchEvent(new w.Event("command",{bubbles:true}));
+          await until(()=>visible(w) && field(w,"width")?.isConnected && !field(w,"name") && form(w),
+            "Panel Sidebar add form is rendered");
+        };
+        const sidebarPrefs=()=>JSON.stringify(["data","config"].map(key=>
+          prefs.getStringPref("floorp.panelSidebar."+key,"")));
+        await until(()=>normal.every(w=>sidebar(w)?.isConnected),"two independent sidebar commands ready");
+        const sidebarBefore=sidebarPrefs();
+        // Reverse the actual command order across windows. Sequential user
+        // requests intentionally switch forms, with no implicit stop of the peer.
+        await open(first,a);
+        await until(()=>field(first,"name"),"Workspaces active before sidebar");
+        await openSidebar(other);
+        await openSidebar(first);
+        await open(other,b);
+        await until(()=>field(other,"name") && !field(other,"width"),"Workspaces replaced sidebar");
+        const input=field(first,"width"), actor=child(first).getExistingActor("NRChromeModal");
+        check(actor && child(first).isInProcess && input && !count,
+          "both local chrome editors switched without hiding the overlay");
+        stop(first);
+        a.doCommand();
+        stop(other);
+        await until(()=>!visible(other) && !form(other),"only the current Workspaces form is retired");
+        check(count===1 && visible(first) && field(first,"width")===input && input.isConnected &&
+          child(first).getExistingActor("NRChromeModal")===actor,
+          "retiring and replaying displaced Workspaces leaves the newer sidebar form and actor intact");
+        const cancel=async w=>{
+          const button=form(w)?.parentElement?.querySelector('button[type="submit"] + button[type="button"]');
+          check(!!button,"sidebar still accepts cancellation");
+          button.click();
+          await until(()=>!visible(w) && !form(w),"sidebar settled by its own cancel command");
+        };
+        await cancel(first);
+        await openSidebar(other);
+        await cancel(other);
+        check(count===3 && sidebarPrefs()===sidebarBefore &&
+          normal.every(w=>Array.from(w.gBrowser.tabs).every(t=>
+            t.getAttribute(membership)===ss.getCustomTabValue(t,nonce+"-membership"))),
+          "both owners can retire without changing any sidebar data or membership");
+      } else {
+        await open(first,a);
+        await open(other,b);
+        const sibling=child(other);
+        other.focus();
+        await until(()=>Services.focus.activeWindow===other && other.document.hasFocus(),
+          "peer editing window focused before retirement");
+        check(visible(first) && visible(other) && !count,"two simultaneous workspace editors");
+        stop(first);
+        check(!visible(first) && visible(other) && child(other)===sibling && count===1 &&
+          other.workspacesFuncs.ownsTabVisibility(),"retiring one owner dismisses only its own editor");
+        if (!remote) await until(()=>!form(first) && form(other)?.isConnected,
+          "the exact packaged form is removed, with its peer still rendered");
+        a.doCommand();
+        await new Promise(resolve=>Services.tm.dispatchToMainThread(resolve));
+        check(!visible(first) && visible(other) && count===1,"a retained command cannot reopen a retired form");
+        check(Services.focus.activeWindow===other && other.document.hasFocus(),
+          "retiring the background workspace editor leaves focus in the active window");
+        stop(other);
+        check(!normal.some(visible) && count===2,"the second editor also settles exactly once");
+        if (!remote) await until(()=>!normal.some(form),"both packaged forms are removed");
+      }
       check(data()===original && normal.every((w,i)=>status(w).length===before[i].length &&
         status(w).every((t,j)=>before[i][j]===t && !t.hidden)),
         "dialog cancellation preserves both selections, tabs and workspace data");
@@ -1397,7 +1444,8 @@ export function workspacePlan(
   if (
     requested.some((name) =>
       !eligible.includes(name) &&
-      (interrupted || name !== "managed-dialog-process")
+      (interrupted ||
+        !["managed-dialog-process", "managed-dialog-peers"].includes(name))
     )
   ) {
     throw new Error("Unknown workspace acceptance case");
@@ -1418,7 +1466,12 @@ export function workspacePlan(
         incompatible: boot === "incompatible" ? incompatible : null,
       },
       prefs: {
-        "noraneko.features.enabled": enabled(boot !== "absent"),
+        "noraneko.features.enabled": boot === "managed-dialog-peers"
+          ? JSON.stringify({
+            common: ["./workspaces/index.ts", "./panel-sidebar/index.ts"],
+            static: [],
+          })
+          : enabled(boot !== "absent"),
         "floorp.workspaces.enabled": boot !== "disabled",
         "nora.dev.workspace_tab_session": boot.startsWith("managed"),
         ...(archive.includes(boot)
@@ -1487,6 +1540,9 @@ export function workspacePlan(
 
 if (import.meta.main) {
   const { args, assembly } = nativeQAArguments(Deno.args);
+  if (args.includes("managed-dialog-peers") && !assembly) {
+    throw new Error("Use --bundled-test to inspect both local editor forms");
+  }
   await runNativeQA(
     "feature-workspaces",
     workspaceScript,
