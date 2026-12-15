@@ -78,6 +78,10 @@ class FakeClock {
   private readonly timers = new Map<number, () => void>();
   private readonly allCallbacks = new Map<number, () => void>();
 
+  get activeTimers(): number {
+    return this.timers.size;
+  }
+
   setTimer = (callback: () => void, _delayMs: number): number => {
     const handle = this.nextHandle++;
     this.timers.set(handle, callback);
@@ -342,6 +346,109 @@ async function testDeadSilentAndActorErrorsSettleOnce(): Promise<void> {
 }
 
 const tests: TestCase[] = [
+  {
+    name: "a retired caller cannot displace a live editor",
+    async fn() {
+      const h = createHarness();
+      try {
+        const current = h.manager.show(form, size);
+        const active = h.manager.getActiveRequestIdentity()!;
+        const owner = new AbortController();
+        owner.abort();
+        const options = { ...size, signal: owner.signal };
+        const refused = h.manager.show(form, options);
+        assertEquals(
+          JSON.stringify(h.manager.getActiveRequestIdentity()),
+          JSON.stringify(active),
+          "original editor",
+        );
+        assertEquals(h.actor.shows.size, 1, "no second show");
+        assertEquals(await refused, null, "refusal is terminal");
+        const result = { accepted: 1 };
+        h.actor.finish(active, "submit", result);
+        assertEquals(
+          await current,
+          result,
+          "original form still submits",
+        );
+      } finally {
+        h.manager.dispose();
+      }
+    },
+  },
+  {
+    name: "caller retirement cancels actor lookup and ignores its late reply",
+    async fn() {
+      const actor = new FakeActor();
+      const lookup = Promise.withResolvers<ModalActorLike>();
+      const owner = new AbortController();
+      let interrupted = false;
+      const h = createHarness(actor, (signal) => {
+        signal.addEventListener("abort", () => {
+          interrupted = true;
+        });
+        return lookup.promise;
+      });
+      try {
+        const options = { ...size, signal: owner.signal };
+        const shown = h.manager.show(form, options);
+        assertEquals(h.clock.activeTimers, 1, "lookup watchdog installed");
+        owner.abort();
+        assert(interrupted, "cancel the actor lookup immediately");
+        assertEquals(h.clock.activeTimers, 0, "lookup timer released");
+        assertEquals(
+          h.manager.getActiveRequestIdentity(),
+          null,
+          "no pending editor",
+        );
+        lookup.resolve(actor);
+        assertEquals(await shown, null, "caller receives cancellation");
+        await flushPromises();
+        assertEquals(actor.sent.length, 0, "late actor receives nothing");
+      } finally {
+        h.manager.dispose();
+      }
+    },
+  },
+  {
+    name:
+      "caller retirement targets only the current form and releases its timer",
+    async fn() {
+      const h = createHarness();
+      const first = new AbortController(), second = new AbortController();
+      try {
+        const a = { ...size, signal: first.signal };
+        const b = { ...size, signal: second.signal };
+        const previous = h.manager.show(form, a);
+        const current = h.manager.show(form, b);
+        const active = h.manager.getActiveRequestIdentity()!;
+        first.abort();
+        assertEquals(await previous, null, "replaced caller stopped");
+        assertEquals(
+          JSON.stringify(h.manager.getActiveRequestIdentity()),
+          JSON.stringify(active),
+          "replacement stays current",
+        );
+        assert(h.visible, "replacement still visible");
+        second.abort();
+        assert(!h.visible, "editor withdrawn synchronously");
+        assertEquals(h.clock.activeTimers, 0, "watchdog released");
+        assertEquals(
+          JSON.stringify(h.actor.sent.at(-1)),
+          JSON.stringify({
+            name: "NRChromeModal:cancel",
+            data: { ...active, reason: "remove" },
+          }),
+          "targeted actor cancellation",
+        );
+        h.actor.finish(active, "submit", { stale: 1 });
+        assertEquals(await current, null, "late submit cannot commit");
+        assertEquals(h.hiddenCount, 1, "single terminal release");
+      } finally {
+        h.manager.dispose();
+      }
+    },
+  },
   {
     name: "a queued startup deadline cannot hide an active form",
     async fn() {

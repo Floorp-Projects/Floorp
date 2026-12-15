@@ -13,6 +13,7 @@ import {
 } from "./data/data.ts";
 import type {
   ModalCancelRequest,
+  ModalOptions,
   ModalRequestIdentity,
   ModalResultEnvelope,
   ModalShowRequest,
@@ -219,9 +220,10 @@ export class ModalManager {
 
   public show(
     form: TForm,
-    options: { width: number; height: number },
+    options: ModalOptions,
   ): Promise<TFormResult | null> {
-    if (this.disposed) {
+    const owner = options.signal;
+    if (this.disposed || owner?.aborted) {
       return Promise.resolve(null);
     }
 
@@ -244,7 +246,7 @@ export class ModalManager {
     const identity: ModalRequestIdentity = { requestId, epoch };
 
     const container = this.environment.getContainer();
-    if (!container) {
+    if (!container || owner?.aborted) {
       if (this.epoch === epoch) this.hideOverlay();
       return Promise.resolve(null);
     }
@@ -295,6 +297,19 @@ export class ModalManager {
         }
       };
       try {
+        // Cancellation is scoped to this exact request. Settling or replacing
+        // it aborts startup, which also removes the caller's abort listener.
+        if (owner) {
+          const retire = () => {
+            this.settleOnce(pending, "remove", null, true, true);
+          };
+          owner.addEventListener("abort", retire, {
+            once: true,
+            signal: pending.startup.signal,
+          });
+          if (owner.aborted) return retire();
+          if (this.pending !== pending) return;
+        }
         const lookup = this.environment.getActor(pending.startup.signal);
         if (lookup && "then" in lookup) {
           if (this.pending === pending) {

@@ -60,6 +60,13 @@ export const MODAL_TERMINAL_REASONS = [
 
 export type ModalTerminalReason = typeof MODAL_TERMINAL_REASONS[number];
 
+// Only the parent observes the caller lifetime. Never send a signal to the actor.
+export interface ModalOptions {
+  width: number;
+  height: number;
+  signal?: AbortSignal;
+}
+
 export interface ModalRequestIdentity {
   requestId: string;
   epoch: number;

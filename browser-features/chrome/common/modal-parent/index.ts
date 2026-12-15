@@ -10,7 +10,7 @@ import {
 import { ModalManager } from "./modalManager.tsx";
 import { ModalElement } from "./modalElement.tsx";
 import type { ModalSize } from "./data/data.ts";
-import type { TForm, TFormResult } from "./utils/type.ts";
+import type { ModalOptions, TForm, TFormResult } from "./utils/type.ts";
 
 @noraComponent(import.meta.hot)
 export default class ModalParent extends NoraComponentBase {
@@ -44,14 +44,14 @@ export default class ModalParent extends NoraComponentBase {
 
   public async showNoraModal(
     forms: TForm,
-    options: { width: number; height: number },
-    callback: (result: TFormResult | null) => void,
+    options: ModalOptions,
+    callback?: (result: TFormResult | null) => void,
   ): Promise<TFormResult | null> {
     if (!this.modalManager) {
       throw new Error("ModalManager not initialized. Call init() first.");
     }
     const result = await this.modalManager.show(forms, options);
-    callback(result);
+    callback?.(result);
     return result;
   }
 
