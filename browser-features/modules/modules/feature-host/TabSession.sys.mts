@@ -76,7 +76,7 @@ function readStartup(win: Window) {
       win.delayedStartupPromise,
       store.promiseInitialized,
       store.promiseAllWindowsRestored,
-    ];
+    ] as const;
     if (milestones.every((p) => typeof p?.then === "function")) {
       return { store, milestones };
     }
@@ -692,6 +692,11 @@ export async function openTabSession(
     try {
       return !retired && eligible() && win.gBrowser === browser &&
         win.SessionStore === source.store &&
+        // An observer installed against a previous startup cannot
+        // account for changes while a replacement is still restoring.
+        win.delayedStartupPromise === source.milestones[0] &&
+        source.store.promiseInitialized === source.milestones[1] &&
+        source.store.promiseAllWindowsRestored === source.milestones[2] &&
         browser.tabContainer === container &&
         (!admission.authorized || admission.authorized()) &&
         !retired && !signal.aborted;

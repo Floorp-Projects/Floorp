@@ -375,7 +375,42 @@ const until = async (predicate, label) => {
         } finally { a.delayedStartupPromise=startup; }
         check(rejected==="NOT_READY" && a.delayedStartupPromise===startup,
           "an earlier startup signal cannot admit a replacement source ("+rejected+")");
-        const current=await enter(a,"qa-ready-0",scope,4);
+        // The last listener registration can synchronously replace a
+        // startup source. Restoring the previous object cannot grant the
+        // old request a subscription or operate on a new tab snapshot.
+        const originalAdd=Object.getOwnPropertyDescriptor(native,"addEventListener");
+        const add=native.addEventListener;
+        let interrupted=false, refused, stale;
+        try {
+          Object.defineProperty(native,"addEventListener",{configurable:true,value:function(name){
+            const result=add.apply(this,arguments);
+            if(name==="TabMove" && !interrupted){
+              interrupted=true;
+              a.delayedStartupPromise=new a.Promise(()=>{});
+            }
+            return result;
+          }});
+          try { stale=await enter(a,"qa-ready-0",scope,4); }
+          catch(error) { refused=error.message; }
+          check(interrupted && a.delayedStartupPromise!==startup && !stale && refused==="RETIRED",
+            "no live admission after startup changes during native listener installation ("+refused+")");
+        } finally {
+          if(originalAdd) Object.defineProperty(native,"addEventListener",originalAdd);
+          else delete native.addEventListener;
+          a.delayedStartupPromise=startup;
+          stale?.close();
+        }
+        const opened=await enter(a,"qa-ready-0",scope,5);
+        const snapshotBefore=opened.observe();
+        refused=undefined;
+        try {
+          a.delayedStartupPromise=new a.Promise(()=>{});
+          try { opened.changes(snapshotBefore.cursor); } catch(error) { refused=error.message; }
+          check(refused==="RETIRED" && !opened.current,"a new startup signal also retires an existing cursor");
+        } finally { a.delayedStartupPromise=startup; }
+        check(!opened.current && original===JSON.stringify(snapshot()) && other.current &&
+          !other.changes(peer.cursor).length,"restoring the signal cannot revive or alter the peer");
+        const current=await enter(a,"qa-ready-0",scope,6);
         const view=current.observe();
         let reason, live;
         try {
@@ -385,7 +420,7 @@ const until = async (predicate, label) => {
         } finally { browser.tabContainer=native; }
         check(!live && reason==="RETIRED" && !current.current,
           "a detached event source cannot answer with an empty change list");
-        const next=await enter(a,"qa-ready-0",scope,5);
+        const next=await enter(a,"qa-ready-0",scope,7);
         const fresh=next.observe();
         const t=tabs(a).find(tab=>!tab.selected && !tab.pinned && !tab.hidden);
         try {

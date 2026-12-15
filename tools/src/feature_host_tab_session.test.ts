@@ -892,6 +892,68 @@ for (const changed of ["container", "store", "container during install"]) {
   );
 }
 
+for (const source of ["window", "store", "restored"] as const) {
+  for (const duringInstall of [true, false]) {
+    Deno.test(`startup promise replacement retires tab operations: ${source}, install=${duringInstall}`, async () => {
+      const t = fixture();
+      t.complete();
+      const native = { ...t.win.SessionStore };
+      const waiting = new Promise<void>(() => {});
+      const replace = () => {
+        if (source === "window") t.win.delayedStartupPromise = waiting;
+        else if (source === "store") {
+          t.win.SessionStore.promiseInitialized = waiting;
+        } else t.win.SessionStore.promiseAllWindowsRestored = waiting;
+      };
+      let interrupted = false;
+      const add = t.events.addEventListener.bind(t.events);
+      const remove = t.events.removeEventListener.bind(t.events);
+      const installed = new Set<string>();
+      t.events.addEventListener = (...args) => {
+        add(...args);
+        installed.add(args[0]);
+        if (duringInstall && !interrupted && args[0] === "TabMove") {
+          interrupted = true;
+          replace();
+        }
+      };
+      t.events.removeEventListener = (...args) => {
+        remove(...args);
+        installed.delete(args[0]);
+      };
+      try {
+        if (duringInstall) {
+          await assertRejects(() => t.open(), Error, "RETIRED");
+          assert(interrupted);
+        } else {
+          const session = await t.open();
+          const before = session.observe();
+          replace();
+          assertThrows(
+            () => session.apply(before.cursor, [before.tabs[1].ref]),
+            Error,
+            "RETIRED",
+          );
+          assert(!session.current);
+          assertThrows(() => session.observe(), Error, "RETIRED");
+        }
+        assertEquals([...installed], []);
+        assert(!t.tabs[1].hidden);
+        t.win.delayedStartupPromise = t.ready.promise;
+        Object.assign(t.win.SessionStore, native);
+        const next = await t.open(2);
+        const current = next.observe();
+        t.emit("TabMove", t.tabs[1]);
+        assertEquals(next.changes(current.cursor).length, 1);
+        next.close();
+        assertEquals([...installed], []);
+      } finally {
+        t.controller.abort();
+      }
+    });
+  }
+}
+
 Deno.test("an expired admission cannot contend for visibility before timer delivery", async () => {
   for (const deadline of [1, 60000]) {
     const t = fixture();
