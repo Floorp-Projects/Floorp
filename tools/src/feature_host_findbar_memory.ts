@@ -80,6 +80,35 @@ export function findbarMemoryPlan(args: readonly string[]): Plan[] {
 
 // Verify that the two runs are comparable before reporting raw deltas.
 // Memory trends have no automatic pass limit in this experiment.
+// finalDeltaBytes is the workload endpoint. Report the later reading
+// against the same baseline, not against the previous idle sample.
+export function postRunMemory(
+  baseline: number,
+  sample: {
+    phase: string;
+    parentMemoryBytes: number;
+    reachableClosedWindows: number;
+    reachableLifecycles: number;
+  },
+) {
+  assert(Number.isSafeInteger(baseline) && baseline > 0);
+  assert(
+    Number.isSafeInteger(sample.parentMemoryBytes) &&
+      sample.parentMemoryBytes > 0,
+  );
+  for (
+    const count of [sample.reachableClosedWindows, sample.reachableLifecycles]
+  ) {
+    assert(Number.isSafeInteger(count) && count >= 0);
+  }
+  return {
+    phase: sample.phase,
+    deltaFromBaselineBytes: sample.parentMemoryBytes - baseline,
+    reachableClosedWindows: sample.reachableClosedWindows,
+    reachableLifecycles: sample.reachableLifecycles,
+  };
+}
+
 export function memoryComparison(
   { mode, steps, naturalIdle, dialogs }: Plan,
   rows: unknown,
@@ -758,6 +787,10 @@ user_pref("browser.tabs.warnOnClose",false);
                 : []),
             ],
           );
+          scenario.postRunMemory = postRunMemory(
+            value.samples[0].parentMemoryBytes,
+            result.samples.at(-1),
+          );
           if (observeIdle) {
             scenario.idleObservation = {
               clock: "ChromeUtils.now",
@@ -792,7 +825,7 @@ user_pref("browser.tabs.warnOnClose",false);
           detail: plan.mode,
           passed: true,
         });
-        console.log(plan.mode, scenario.memory);
+        console.log(plan.mode, scenario.memory, scenario.postRunMemory ?? "");
       } catch (error) {
         // Preserve a failed run and still collect the independent controls.
         // A failed process teardown below remains fatal.

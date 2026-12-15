@@ -7,6 +7,7 @@ import {
   memoryComparison,
   memoryExercise,
   memoryReclaim,
+  postRunMemory,
 } from "./feature_host_findbar_memory.ts";
 
 Deno.test("UV-25 memory comparison requires a bounded explicit pair of separate runs", () => {
@@ -750,4 +751,25 @@ Deno.test("UV-25 offline startup comparison retains the unhosted and fresh-drive
       ])
     );
   }
+});
+
+Deno.test("UV-25 later memory uses the initial parent reading and preserves remaining owners", () => {
+  const row = {
+    phase: "idle-120s",
+    parentMemoryBytes: 90,
+    parentDeltaBytes: -1,
+    reachableClosedWindows: 2,
+    reachableLifecycles: 1,
+  };
+  assertEquals(postRunMemory(100, row), {
+    phase: row.phase,
+    deltaFromBaselineBytes: -10,
+    reachableClosedWindows: 2,
+    reachableLifecycles: 1,
+  });
+  assertThrows(() => postRunMemory(0, row));
+  assertThrows(() => postRunMemory(100, { ...row, parentMemoryBytes: NaN }));
+  assertThrows(() =>
+    postRunMemory(100, { ...row, reachableClosedWindows: -1 })
+  );
 });
