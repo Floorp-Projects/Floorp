@@ -19,6 +19,69 @@ const script = String.raw`
   ];
   const tabs=Array.from(first.gBrowser.tabs), selected=first.gBrowser.selectedTab;
   const samples=[];
+  // Use a stopped policy to control the exact admission call. Intercept
+  // only the synchronous pagehide registration on this real document.
+  const registrations = [];
+  for (const action of ["normal","throw-after","stop-before","stop-after","reenter"]) {
+    const session = await createFeatureHostForTests(load("FindbarPlacement").FINDBAR_PLACEMENT_DEFINITION,
+      true,undefined,false,{excludeWindowsForTests:true});
+    const {host}=session;
+    const nativeAdd=first.addEventListener, nativeRemove=first.removeEventListener;
+    const ownAdd=Object.getOwnPropertyDescriptor(first,"addEventListener");
+    const ownRemove=Object.getOwnPropertyDescriptor(first,"removeEventListener");
+    const live=new Set();
+    const injected=new Error("after native pagehide registration");
+    let attempts=0,intercept=false,failed=false;
+    try {
+      const result=await host.disable("hold-window-registration",host.diagnostics.stateRevision);
+      check(result.status==="succeeded" && host.evaluationCountForTests===1 &&
+        host.windowLifecycleDiagnosticsForTests.tracked===0,action+" stopped the isolated policy before admission");
+      Object.defineProperty(first,"addEventListener",{configurable:true,value(type,fn,capture){
+        if (!intercept || type!=="pagehide" || capture!==true) return nativeAdd.apply(this,arguments);
+        const outer = ++attempts===1;
+        if (outer && action==="stop-before") void session.shutdown();
+        nativeAdd.apply(this,arguments);
+        live.add(fn);
+        if (!outer) return;
+        if (action==="throw-after") throw injected;
+        if (action==="stop-after") void session.shutdown();
+        if (action==="reenter") session.useOnlyWindowForTests(first);
+      }});
+      Object.defineProperty(first,"removeEventListener",{configurable:true,value(type,fn,capture){
+        nativeRemove.apply(this,arguments);
+        if(type==="pagehide" && capture===true) live.delete(fn);
+      }});
+      intercept=true;
+      try { session.useOnlyWindowForTests(first); }
+      catch(error) {
+        if(error!==injected) throw error;
+        failed=true;
+      } finally { intercept=false; }
+      const tracked=host.windowLifecycleDiagnosticsForTests.tracked;
+      const admitted=!!host.windowIdForTests(first);
+      const installed=live.size;
+      const report=await session.shutdownForRestartForTests();
+      const after=host.windowLifecycleDiagnosticsForTests;
+      check(attempts>0 && failed===(action==="throw-after") && !report.errors.length && !report.timedOut &&
+        !after.observers && !after.tracked && !after.pendingStartup && !after.readyWaiters &&
+        first.gBrowser.selectedTab===selected && !first.closed,action+" Core status after shutdown");
+      registrations.push({action,attempts,tracked,admitted,installed,after:live.size});
+    } finally {
+      if(ownAdd) Object.defineProperty(first,"addEventListener",ownAdd);
+      else delete first.addEventListener;
+      if(ownRemove) Object.defineProperty(first,"removeEventListener",ownRemove);
+      else delete first.removeEventListener;
+      for (const fn of live) nativeRemove.call(first,"pagehide",fn,true);
+      await session.cleanup();
+    }
+  }
+  for (const sample of registrations) {
+    const expected = ["normal","reenter"].includes(sample.action) ? 1 : 0;
+    check(sample.attempts===1 && sample.installed===expected && sample.tracked===expected &&
+      sample.admitted===!!expected && sample.after===0,
+      sample.action+" no extra pagehide listeners, installed="+sample.installed+
+      " tracked="+sample.tracked+" remaining="+sample.after);
+  }
   for (const [name,key,prefix,v1,v2] of policies) {
     const module=load(name);
     const definition=module[key+"_DEFINITION"];
@@ -74,7 +137,7 @@ const script = String.raw`
       await session.cleanup();
     }
   }
-  return {checks,samples,runtime:Services.appinfo.version};
+  return {checks,samples,registrations,runtime:Services.appinfo.version};
 `;
 
 await runNativeQA("feature-policy-retirement", script, () => [{

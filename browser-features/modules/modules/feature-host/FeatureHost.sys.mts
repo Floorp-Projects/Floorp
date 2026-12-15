@@ -1390,6 +1390,9 @@ export class M0FeatureHost {
   >();
   readonly #windows = new Map<string, Window>();
   readonly #windowEntries = new Map<Window, WindowEntry>();
+  // addEventListener can reenter, or throw after installing. A pending
+  // document cannot be used for attachment or exposed as a ready window.
+  readonly #registeringDocuments = new Map<Window, WindowEntry>();
   readonly #pendingStartupWindows = new Set<Window>();
   readonly #loadListeners = new Map<Window, EventListener>();
   readonly #readyWindows = new WeakSet<Window>();
@@ -4551,6 +4554,7 @@ export class M0FeatureHost {
 
   #removeWindowObservers(): void {
     this.#windowObserverInstalled = false;
+    this.#registeringDocuments.clear();
     for (const topic of this.#observedTopics) {
       try {
         Services.obs.removeObserver(this.#windowObserver, topic);
@@ -4658,7 +4662,11 @@ export class M0FeatureHost {
   }
 
   #ensureWindowEntry(window: Window): WindowEntry | null {
-    if (window.closed || !isM0WindowCandidate(window)) return null;
+    if (
+      this.#closed || !this.#windowObserverInstalled ||
+      this.#registeringDocuments.has(window) || window.closed ||
+      !isM0WindowCandidate(window)
+    ) return null;
     const existing = this.#windowEntries.get(window);
     if (existing) {
       if (existing.document === window.document) return existing;
@@ -4674,15 +4682,32 @@ export class M0FeatureHost {
       window,
       document: window.document,
       onPageHide: (event) => {
-        if (
-          event.isTrusted && event.target === entry.document &&
-          this.#windowEntries.get(window) === entry
-        ) this.#retireWindow(window);
+        if (!event.isTrusted || event.target !== entry.document) return;
+        if (this.#registeringDocuments.get(window) === entry) {
+          this.#registeringDocuments.delete(window);
+        } else if (this.#windowEntries.get(window) === entry) {
+          this.#retireWindow(window);
+        }
       },
     };
-    window.addEventListener("pagehide", entry.onPageHide, true);
-    this.#windowEntries.set(window, entry);
-    return entry;
+    this.#registeringDocuments.set(window, entry);
+    try {
+      window.addEventListener("pagehide", entry.onPageHide, true);
+      if (
+        window.closed || window.document !== entry.document ||
+        this.#closed || !this.#windowObserverInstalled ||
+        this.#registeringDocuments.get(window) !== entry
+      ) return null;
+      this.#windowEntries.set(window, entry);
+      return entry;
+    } finally {
+      if (this.#registeringDocuments.get(window) === entry) {
+        this.#registeringDocuments.delete(window);
+      }
+      if (this.#windowEntries.get(window) !== entry) {
+        this.#removeDocumentListener(entry);
+      }
+    }
   }
 
   #removeDocumentListener(entry: WindowEntry): void {
@@ -4851,6 +4876,7 @@ export class M0FeatureHost {
   }
 
   #forgetWindow(window: Window): void {
+    this.#registeringDocuments.delete(window);
     this.#pendingStartupWindows.delete(window);
     const listener = this.#loadListeners.get(window);
     if (listener) {
