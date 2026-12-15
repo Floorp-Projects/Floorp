@@ -132,6 +132,7 @@
       "unavailable-container": "Unavailable container (ID {{id}})",
       "icon": "Icon",
       "edit-title": "Edit Workspace",
+      "edit-conflict": "This workspace changed while you were editing it. Your changes weren’t saved. Reopen the editor to review the latest settings.",
       "save": "Save Changes",
       "cancel": "Cancel"
     },

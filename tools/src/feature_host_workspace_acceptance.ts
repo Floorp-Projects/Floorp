@@ -4,6 +4,7 @@
 // --interrupted [absent|disabled|corrupt|incompatible|orphan] repeats each
 // case from its own saved session after a forced exit. Use --bundled-test
 // with the local feature-host-test build to exercise mounted scripts.
+// managed-dialog-conflict submits two edits in both orders in --bundled-test.
 // managed-dialog-peers checks both editor replacement orders in --bundled-test.
 // managed-dialog-process additionally requires a remote editor document.
 // The bundled legacy chrome editor currently fails this independent probe.
@@ -540,7 +541,7 @@ export const workspaceScript = `
     first.gBrowser.selectedTab = b;
     check(first.gBrowser.selectedTab === b && !b.hidden && b.getAttribute(membership) === lost,
       "orphan remains reachable with its annotation");
-  } else if (["managed-dialog","managed-dialog-process","managed-dialog-peers"].includes(boot)) {
+  } else if (["managed-dialog","managed-dialog-process","managed-dialog-peers","managed-dialog-conflict"].includes(boot)) {
     const other=normal.find(w=>w!==first);
     const edit=w=>w.document.getElementById("workspacesManageworkspacesServicesButton");
     const visible=w=>w.document.getElementById("modal-parent-container")?.getAttribute("data-visible")==="true";
@@ -585,6 +586,51 @@ export const workspaceScript = `
     const hidden=()=>count++;
     Services.obs.addObserver(hidden,"nora:modal:hide");
     try {
+      if (boot==="managed-dialog-conflict") {
+        const field=w=>w.document.getElementById("modal-child-browser").contentDocument
+          ?.querySelector('#dynamic-form input[name="name"]');
+        const rename=(w,value)=>{
+          const input=field(w), win=input.ownerDocument.defaultView;
+          Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,"value").set.call(input,value);
+          input.dispatchEvent(new win.Event("input",{bubbles:true}));
+          input.dispatchEvent(new win.Event("change",{bubbles:true}));
+        };
+        const save=async w=>{
+          form(w).click();
+          await until(()=>!visible(w) && !form(w),"the workspace form answered");
+        };
+        const read=()=>JSON.parse(prefs.getStringPref(store)).data.find(([key])=>key===nonce)[1];
+        const notice=w=>w.gNotificationBox.getNotificationWithValue("floorp-workspace-edit-conflict");
+        for(const [index,winner] of [first,other].entries()){
+          const stale=winner===first?other:first;
+          const current=read().name;
+          await open(first,a);
+          await open(other,b);
+          await until(()=>normal.every(w=>field(w)?.value===current),"both editors see the same revision");
+          const revised="Saved "+index;
+          rename(winner,revised);
+          rename(stale,"Stale "+index);
+          await save(winner);
+          await until(()=>read().name===revised,"the first edit commits");
+          const saved=data();
+          await save(stale);
+          await new Promise(resolve=>Services.tm.dispatchToMainThread(resolve));
+          check(data()===saved && read().name===revised,
+            "a stale second workspace edit cannot overwrite the first saved name in order "+index);
+          await until(()=>notice(stale),"the affected window reports a conflict");
+          check(!notice(winner) && !notice(stale).textContent.includes(revised),
+            "conflict stays in the editing window and omits workspace names");
+          await open(stale,edit(stale));
+          await until(()=>field(stale)?.value===revised,"explicit retry reads the newer name");
+          rename(stale,"Retry "+index);
+          await save(stale);
+          await until(()=>read().name==="Retry "+index && !notice(stale),"a current edit succeeds and clears the conflict");
+        }
+        check(count===6 && normal.every((w,i)=>status(w).length===before[i].length &&
+          status(w).every((t,j)=>before[i][j]===t) && w.workspacesFuncs.ownsTabVisibility()),
+          "both editor orders preserve every tab, selection and owner");
+        return {checks,runtime:Services.appinfo.version};
+      }
       if (boot==="managed-dialog-peers") {
         const sidebar=w=>w.document.getElementById("panel-sidebar-add");
         const field=(w,name)=>w.document.getElementById("modal-child-browser")?.contentDocument
@@ -1650,7 +1696,11 @@ export function workspacePlan(
     requested.some((name) =>
       !eligible.includes(name) &&
       (interrupted ||
-        !["managed-dialog-process", "managed-dialog-peers"].includes(name))
+        ![
+          "managed-dialog-process",
+          "managed-dialog-peers",
+          "managed-dialog-conflict",
+        ].includes(name))
     )
   ) {
     throw new Error("Unknown workspace acceptance case");
@@ -1745,7 +1795,10 @@ export function workspacePlan(
 
 if (import.meta.main) {
   const { args, assembly } = nativeQAArguments(Deno.args);
-  if (args.includes("managed-dialog-peers") && !assembly) {
+  if (
+    (args.includes("managed-dialog-peers") ||
+      args.includes("managed-dialog-conflict")) && !assembly
+  ) {
     throw new Error("Use --bundled-test to inspect both local editor forms");
   }
   await runNativeQA(

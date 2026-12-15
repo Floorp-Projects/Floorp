@@ -504,6 +504,66 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     });
   }
 
+  private clearEditConflict?: () => void;
+  private editConflictPending = false;
+
+  private async reportEditConflict() {
+    logWorkspace("warn", "Workspaces: edit rejected", "VERSION_CONFLICT");
+    if (this.editConflictPending) return;
+    this.editConflictPending = true;
+    try {
+      const box = (window as unknown as {
+        gNotificationBox?: {
+          PRIORITY_WARNING_MEDIUM: number;
+          getNotificationWithValue(key: string): Element | null;
+          appendNotification(
+            key: string,
+            options: { label: string; priority: number },
+          ): Promise<Element>;
+          removeNotification(node: Element, immediate: boolean): void;
+        };
+      }).gNotificationBox;
+      const key = "floorp-workspace-edit-conflict";
+      if (
+        !box || box.getNotificationWithValue(key) || !this.workspaceActive()
+      ) return;
+      const signal = this.archiveLifetime.signal;
+      let notice: Element | undefined;
+      const clear = () => {
+        signal.removeEventListener("abort", clear);
+        if (this.clearEditConflict === clear) {
+          this.clearEditConflict = undefined;
+        }
+        try {
+          if (notice?.isConnected) box.removeNotification(notice, true);
+        } catch {
+          logWorkspace(
+            "warn",
+            "Workspaces: edit notification cleanup unavailable",
+          );
+        }
+      };
+      this.clearEditConflict?.();
+      this.clearEditConflict = clear;
+      signal.addEventListener("abort", clear, { once: true });
+      try {
+        notice = await box.appendNotification(key, {
+          label: i18next.t("workspaces.modal.edit-conflict"),
+          priority: box.PRIORITY_WARNING_MEDIUM,
+        });
+      } finally {
+        if (
+          !notice || this.clearEditConflict !== clear || !this.workspaceActive()
+        ) clear();
+      }
+    } catch {
+      // A closing window may have already destroyed the notification box.
+      logWorkspace("warn", "Workspaces: edit notification unavailable");
+    } finally {
+      this.editConflictPending = false;
+    }
+  }
+
   /**
    * Open manage workspace dialog. This function should not be called directly on Preferences page.
    * @param workspaceId If workspaceId is provided, the dialog will select the workspace for editing.
@@ -511,7 +571,9 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   public async manageWorkspaceFromDialog(id?: TWorkspaceID) {
     if (!this.workspaceActive()) return;
     const targetWorkspaceID = id ?? this.getSelectedWorkspaceID();
-    if (!this.getRawWorkspace(targetWorkspaceID)) return;
+    const initial = this.getRawWorkspace(targetWorkspaceID);
+    if (!initial) return;
+    const { name, userContextId } = initial;
     const result = await this.modalCtx.showWorkspacesModal(
       targetWorkspaceID,
       this.archiveLifetime.signal,
@@ -520,18 +582,36 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       return null;
     });
     if (result === null || !this.workspaceActive()) return;
+    let conflict = false;
     let didApply = false;
     setWorkspacesDataStore("data", (prev) => {
       const temp = this.cloneWorkspaceMap(prev);
       const latestWorkspace = temp.get(targetWorkspaceID);
-      if (!latestWorkspace) return prev;
+      if (!latestWorkspace || !this.workspaceActive()) return prev;
       const newWorkspace = applyWorkspaceModalResult(latestWorkspace, result);
       if (!newWorkspace) return prev;
+      // The modal posts the whole name and container even if untouched.
+      // An icon has a separate explicit selection / no-change contract.
+      if (
+        (latestWorkspace.name !== name &&
+          latestWorkspace.name !== newWorkspace.name) ||
+        (latestWorkspace.userContextId !== userContextId &&
+          latestWorkspace.userContextId !== newWorkspace.userContextId)
+      ) {
+        conflict = true;
+        return prev;
+      }
       temp.set(targetWorkspaceID, newWorkspace);
       didApply = true;
       return temp as unknown as TWorkspacesStoreData["data"];
     });
+    if (conflict) {
+      void this.reportEditConflict();
+      return;
+    }
     if (!didApply || !this.workspaceActive()) return;
+    this.clearEditConflict?.();
+    if (!this.workspaceActive()) return;
     this.tabManagerCtx.updateTabsVisibility();
     return result;
   }

@@ -272,7 +272,15 @@ function fixture() {
       update: (list: string[]) => string[],
     ) => {
       if (key === "order") store.order = update(store.order);
-      else if (key === "data") api.dataWrites++;
+      else if (key === "data") {
+        const next = (update as unknown as (map: typeof data) => typeof data)(
+          store.data,
+        );
+        if (next !== store.data) {
+          store.data = next;
+          api.dataWrites++;
+        }
+      }
     },
   });
   const manager = {
@@ -1240,6 +1248,104 @@ Deno.test("a completed workspace dialog from a retired controller cannot start a
     await edit;
     assertEquals(events, stop === "entry" ? [] : ["open"]);
     assertEquals(api.dataWrites, stop === "none" ? 1 : 0);
+  }
+});
+
+Deno.test("an open workspace editor checks the submitted fields against the latest values", async () => {
+  for (
+    const change of [
+      "name",
+      "container",
+      "unrelated",
+      "same",
+      "deleted",
+      "retired",
+      "no display",
+    ]
+  ) {
+    const f = fixture();
+    const { service, data, store, lifetime, api, owner, logs } = f;
+    const answer = Promise.withResolvers<
+      { name: string; userContextId: number }
+    >();
+    const notices: string[] = [];
+    let removed = 0;
+    if (change !== "no display") {
+      Object.assign(owner, {
+        gNotificationBox: {
+          PRIORITY_WARNING_MEDIUM: 4,
+          getNotificationWithValue: () => null,
+          appendNotification: (_key: string, { label }: { label: string }) => {
+            notices.push(label);
+            return Promise.resolve({ isConnected: true });
+          },
+          removeNotification: () => removed++,
+        },
+      });
+    }
+    service.modalCtx = { showWorkspacesModal: () => answer.promise };
+    const pending = service.manageWorkspaceFromDialog(id);
+    const supplied = { name: "Edited", userContextId: 7 };
+    const concurrent = "newer private workspace";
+    if (change === "deleted") data.delete(id);
+    if (change === "name" || change === "no display") {
+      data.get(id)!.name = concurrent;
+    }
+    if (change === "container") data.set(id, { name: id, userContextId: 4 });
+    if (change === "same") data.set(id, { ...supplied });
+    if (change === "unrelated") {
+      data.set(other, { name: concurrent, userContextId: 3 });
+    }
+    if (change === "retired") lifetime.abort();
+    answer.resolve(supplied);
+    const result = await pending;
+    const ok = change === "unrelated" || change === "same";
+    assertEquals(result, ok ? supplied : undefined, change);
+    assertEquals(api.dataWrites, ok ? 1 : 0, change);
+    assertEquals(store.data.get(id), ok ? supplied : data.get(id), change);
+    assertEquals(store.data.get(other), data.get(other), change);
+    const conflict = change === "name" || change === "container";
+    assertEquals(notices.length, conflict ? 1 : 0, change);
+    assertEquals(JSON.stringify([logs, notices]).includes(concurrent), false);
+    if (conflict || change === "no display") {
+      assert(JSON.stringify(logs).includes("VERSION_CONFLICT"));
+    }
+    lifetime.abort();
+    await Promise.resolve();
+    assertEquals(removed, conflict ? 1 : 0, change);
+  }
+});
+
+Deno.test("a pending editor warning is bounded and belongs only to its originating window", async () => {
+  for (const retire of [true, false]) {
+    const { service, owner, lifetime, logs } = fixture();
+    const pending = Promise.withResolvers<{ isConnected: boolean }>();
+    let calls = 0;
+    const removed: object[] = [];
+    Object.assign(owner, {
+      gNotificationBox: {
+        PRIORITY_WARNING_MEDIUM: 4,
+        getNotificationWithValue: () => null,
+        appendNotification: () => {
+          calls++;
+          return pending.promise;
+        },
+        removeNotification: (node: object) => {
+          removed.push(node);
+        },
+      },
+    });
+    const notice = { isConnected: true };
+    const first = service.reportEditConflict();
+    const duplicate = service.reportEditConflict();
+    if (retire) lifetime.abort();
+    else service.clearEditConflict();
+    pending.resolve(notice);
+    await Promise.all([first, duplicate]);
+    assertEquals(calls, 1);
+    assertEquals(removed, [notice]);
+    assertEquals(service.clearEditConflict, undefined);
+    assertEquals(logs.length, 2);
   }
 });
 

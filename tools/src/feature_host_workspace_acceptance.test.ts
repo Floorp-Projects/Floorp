@@ -169,6 +169,19 @@ Deno.test("only requested crash cases run and unsupported combinations fail clos
   }
 });
 
+Deno.test("two edits use the ordinary managed workspace controller with no identity trial", () => {
+  const [seed, edits] = workspacePlan("nonce", ["managed-dialog-conflict"]);
+  assertEquals(seed.boot, "seed");
+  assertEquals(edits.boot, "managed-dialog-conflict");
+  assert(
+    edits.copySessionFromFirst && edits.prefs["nora.dev.workspace_tab_session"],
+  );
+  assertEquals(edits.prefs["nora.dev.tab_session_identity"], undefined);
+  assertThrows(() =>
+    workspacePlan("nonce", ["--interrupted", "managed-dialog-conflict"])
+  );
+});
+
 Deno.test("editor replacement opts into exactly two real chrome features and no persistent IDs", () => {
   const [seed, peers, control] = workspacePlan("nonce", [
     "managed-dialog-peers",
