@@ -8,6 +8,7 @@ import { onCleanup } from "solid-js";
 import i18next from "i18next";
 import type { TWorkspaceID } from "./utils/type.ts";
 import type { WorkspacesService } from "./workspacesService.ts";
+import { logWorkspace } from "./utils/workspace-log.ts";
 import { workspacesDataStore } from "./data/data.ts";
 import { addI18nObserver } from "#i18n/config-browser-chrome.ts";
 import { ContextMenuUtils } from "#features-chrome/utils/context-menu.tsx";
@@ -239,31 +240,37 @@ export class WorkspacesLinkContextMenu {
     const triggeringPrincipal = Services.scriptSecurityManager
       .getSystemPrincipal();
 
-    const newTab = globalThis.gBrowser.addTrustedTab("about:blank", {
-      inBackground: true,
-      userContextId,
-      triggeringPrincipal,
-    });
-
-    this.ctx.tabManagerCtx.setWorkspaceIdToAttribute(newTab, workspaceId);
-    if (userContextId > 0) {
-      newTab.setAttribute("usercontextid", String(userContextId));
-    }
-
+    const current = () => {
+      const target = this.ctx.getRawWorkspace(workspaceId);
+      return !!target && (target.userContextId ?? 0) === userContextId &&
+        this.ctx.canOpenWorkspaceTab(workspaceId);
+    };
     try {
-      globalThis.gBrowser.getBrowserForTab(newTab).loadURI(
-        Services.io.newURI(url),
-        {
-          triggeringPrincipal,
-          loadFlags: Ci.nsIWebNavigation.LOAD_FLAGS_ALLOW_THIRD_PARTY_FIXUP,
-        },
+      const uri = Services.io.newURI(url);
+      const tab = this.ctx.tabManagerCtx.openBlankMember(
+        workspaceId,
+        userContextId,
+        () =>
+          this.ctx.withExplicitTabUserContext(
+            userContextId,
+            () =>
+              globalThis.gBrowser.addTrustedTab("about:blank", {
+                inBackground: true,
+                userContextId,
+                triggeringPrincipal,
+              }),
+          ),
+        current,
       );
-    } catch (error) {
-      console.error(
-        "[WorkspacesLinkContextMenu] Failed to open link in workspace",
-        error,
-      );
-      globalThis.gBrowser.removeTab(newTab);
+      if (!tab) return;
+      globalThis.gBrowser.getBrowserForTab(tab).loadURI(uri, {
+        triggeringPrincipal,
+        loadFlags: Ci.nsIWebNavigation.LOAD_FLAGS_ALLOW_THIRD_PARTY_FIXUP,
+      });
+    } catch {
+      // Native loading may have partially committed or given the tab to
+      // another owner. Neither close the tab nor log a possibly private URL.
+      logWorkspace("error", "[Workspaces] Could not open workspace link");
       return;
     }
 

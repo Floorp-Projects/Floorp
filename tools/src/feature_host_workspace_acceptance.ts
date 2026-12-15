@@ -454,6 +454,96 @@ export const workspaceScript = `
     await until(()=>added[0].linkedBrowser.currentURI?.spec===url(2), "the live link loads the requested document");
     check(gb.tabs.length===2 && gb.selectedTab===a && !a.hidden && !b.hidden,
       "sibling navigation does not reactivate the stopped workspace");
+    const stopPeer = item(other);
+    siblingPopup.dispatchEvent(new other.Event("popupshowing"));
+    const nextLink = Array.from(siblingPopup.children).find(el=>el.getAttribute("data-floorp-context-menu-key")===linkTarget);
+    check(nextLink?.isConnected && stopPeer?.isConnected && !stopPeer.disabled,
+      "the next link command and local stop are both available");
+    let duringOpen;
+    const stopDuringOpen = event => {
+      const tab = event.target;
+      stopPeer.doCommand();
+      duringOpen = {tab,member:tab.getAttribute(membership),load:peer.floorpTabLoadToken(tab),
+        retired:!other.workspacesFuncs.ownsTabVisibility()};
+    };
+    peer.tabContainer.addEventListener("TabOpen",stopDuringOpen,{once:true});
+    try {
+      runLink(nextLink,other);
+    } finally {
+      peer.tabContainer.removeEventListener("TabOpen",stopDuringOpen);
+    }
+    check(duringOpen?.retired && duringOpen.load && duringOpen.member===nonce && peer.tabs.length===4 &&
+      peer.tabs.includes(duringOpen.tab), "the peer stops synchronously inside the real TabOpen");
+    check(duringOpen.tab.getAttribute(membership)===duringOpen.member &&
+      peer.floorpTabLoadToken(duringOpen.tab)===duringOpen.load && !duringOpen.tab.hidden,
+      "retirement during TabOpen prevents both link reassignment and navigation");
+    check(peer.selectedTab===originals[0] && [...originals,...added].every(tab=>peer.tabs.includes(tab) && !tab.hidden) &&
+      added[0].getAttribute(membership)===workspace && added[0].linkedBrowser.currentURI?.spec===url(2),
+      "the stopped peer keeps its original members and the successful link");
+  } else if (boot === "managed-link") {
+    const gb = first.gBrowser, [a,b] = gb.tabs;
+    const workspace = b.getAttribute(membership);
+    const popup = first.document.getElementById("context_openInWorkspace_popup");
+    const target = "floorp.workspaces.link.target."+encodeURIComponent(workspace);
+    const open = during => {
+      popup.dispatchEvent(new first.Event("popupshowing"));
+      const next = Array.from(popup.children).find(el=>el.getAttribute("data-floorp-context-menu-key")===target);
+      check(next?.isConnected && !next.disabled && gb.selectedTab===a && b.hidden, "current link command and selection");
+      let tab, failure;
+      const claimed = event => {
+        tab=event.target;
+        try { during(tab); } catch(error) { failure=error; }
+      };
+      gb.tabContainer.addEventListener("TabOpen",claimed,{once:true});
+      try { runLink(next); } finally { gb.tabContainer.removeEventListener("TabOpen",claimed); }
+      if (failure) throw failure;
+      check(tab && !tab.closing && tab.isConnected && gb.tabs.includes(tab),
+        "a tab claimed during the command remains available");
+      return tab;
+    };
+    let load;
+    const redirected = open(tab=>{
+      tab.linkedBrowser.loadURI(Services.io.newURI(url(3)),{
+        triggeringPrincipal:Services.scriptSecurityManager.getSystemPrincipal()
+      });
+      load=gb.floorpTabLoadToken(tab);
+    });
+    check(load && gb.floorpTabLoadToken(redirected)===load && redirected.getAttribute(membership)===nonce,
+      "a newer load during TabOpen keeps its tab and membership");
+    await until(()=>redirected.linkedBrowser.currentURI?.spec===url(3),"the competing document loads");
+    const claimed = open(tab=>{
+      ss.setCustomTabValue(tab,"hiddenBy","other-owner");
+      load=gb.floorpTabLoadToken(tab);
+    });
+    check(load && gb.floorpTabLoadToken(claimed)===load && claimed.getAttribute(membership)===nonce &&
+      ss.getCustomTabValue(claimed,"hiddenBy")==="other-owner",
+      "a competing claim prevents reassignment and navigation");
+    const changed = open(tab=>{
+      tab.setAttribute(membership,"unresolved");
+      load=gb.floorpTabLoadToken(tab);
+    });
+    check(load && gb.floorpTabLoadToken(changed)===load && changed.getAttribute(membership)==="unresolved",
+      "unrecognized membership written by a TabOpen listener is not overwritten");
+    let restore, attempted=false;
+    try {
+      const taken = open(tab=>{
+        const browser=tab.linkedBrowser, desc=Object.getOwnPropertyDescriptor(browser,"loadURI");
+        restore=()=>{if(desc)Object.defineProperty(browser,"loadURI",desc);else delete browser.loadURI;};
+        Object.defineProperty(browser,"loadURI",{configurable:true,value() {
+          attempted=true;
+          browser.userTypedValue="new input";
+          gb.selectedTab=tab;
+          throw new Error("test navigation refused");
+        }});
+      });
+      check(attempted && gb.selectedTab===taken && taken.linkedBrowser.userTypedValue==="new input",
+        "a rejected navigation does not discard a selected or edited tab");
+    } finally {
+      restore?.();
+    }
+    check(gb.tabs.length===6 && gb.tabs.includes(a) && gb.tabs.includes(b) &&
+      redirected.linkedBrowser.currentURI?.spec===url(3) && first.workspacesFuncs.ownsTabVisibility(),
+      "independent refusals retain the session and original tabs");
   } else if (managed) {
     const linkPopup = first.document.getElementById("context_openInWorkspace_popup");
     linkPopup.dispatchEvent(new first.Event("popupshowing"));
@@ -519,6 +609,7 @@ export function workspacePlan(
     "managed",
     "managed-corrupt",
     "managed-stop",
+    "managed-link",
     "live",
     "disabled",
     "corrupt",

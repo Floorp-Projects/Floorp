@@ -1174,6 +1174,67 @@ export class WorkspacesTabManager {
     }
   }
 
+  // addTab dispatches TabOpen synchronously. Observe the initial browser
+  // before a listener can queue a different load, even if currentURI still
+  // reports about:blank. Keep no tab or URL after this call returns.
+  public openBlankMember(
+    workspaceId: TWorkspaceID,
+    userContextId: number,
+    open: () => XULElement,
+    allowed: () => boolean,
+  ): XULElement | undefined {
+    const browser = globalThis.gBrowser;
+    const opener = browser.selectedTab;
+    const from = this.dataManagerCtx.getSelectedWorkspaceID();
+    const session = this.session;
+    const epoch = session?.restoreEpoch;
+    const current = () =>
+      allowed() && this.dataManagerCtx.getSelectedWorkspaceID() === from &&
+      browser === globalThis.gBrowser && browser.selectedTab === opener &&
+      this.canRefresh(epoch);
+    if (!current()) return;
+
+    const loads = new WeakMap<XULElement, object | undefined>();
+    const opening = (event: Event) => {
+      if (!event.isTrusted || !event.target) return;
+      const tab = event.target as XULElement;
+      const token = browser.floorpTabLoadToken?.(tab);
+      if (token !== null) loads.set(tab, token);
+    };
+    let tab: XULElement;
+    try {
+      globalThis.addEventListener("TabOpen", opening, true);
+      if (!current()) return;
+      tab = open();
+    } finally {
+      globalThis.removeEventListener("TabOpen", opening, true);
+    }
+    if (!tab || !loads.has(tab) || !current()) return;
+    const usable = (id: TWorkspaceID) =>
+      this.unclaimedReplacement(tab, id, null) &&
+      this.tabHasOriginUserContextId(tab, userContextId) &&
+      browser.getBrowserForTab(tab).currentURI?.spec === "about:blank" &&
+      current() && browser.floorpTabLoadToken?.(tab) === loads.get(tab);
+    // Never retry an unconfirmed initial assignment from the TabOpen handler.
+    if (!usable(from)) return;
+    if (session) {
+      const view = session.observe();
+      const index = browser.tabs.indexOf(tab);
+      const row = view.tabs[index];
+      if (
+        !row?.mutable || row.membership?.replace(/[{}]/g, "") !== from ||
+        !usable(from) || browser.tabs[index] !== tab
+      ) return;
+      const accepted = from === workspaceId
+        ? session.canMoveMember(view.cursor, index, row.ref)
+        : session.moveMember(view.cursor, index, row.ref, workspaceId);
+      if (!accepted) return;
+    } else if (from !== workspaceId) {
+      this.setWorkspaceIdToAttribute(tab, workspaceId);
+    }
+    if (usable(workspaceId)) return tab;
+  }
+
   private openWorkspaceTab(
     workspaceId: TWorkspaceID,
     opener: XULElement,
