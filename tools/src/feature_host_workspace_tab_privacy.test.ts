@@ -116,6 +116,8 @@ function fixture(
     removeTab: fail,
   };
   let selected = a;
+  const lifetime = new AbortController();
+  if (session) Object.assign(session, { signal: lifetime.signal });
   const manager = create({
     zWorkspaceID,
     globalThis: Object.assign(new EventTarget(), { gBrowser }),
@@ -146,8 +148,22 @@ function fixture(
     session,
   });
   manager.active = true;
-  return { manager, logs, opened, gBrowser, selected: () => selected };
+  return {
+    manager,
+    logs,
+    opened,
+    gBrowser,
+    selected: () => selected,
+    lifetime,
+  };
 }
+
+Deno.test("a managed tab session can retire independently of the chrome owner", () => {
+  const { manager, lifetime } = fixture([a], { current: true });
+  assertEquals(manager.ownsTabVisibility(), true);
+  lifetime.abort();
+  assertEquals(manager.ownsTabVisibility(), false);
+});
 
 for (const exit of [false, true]) {
   Deno.test(
