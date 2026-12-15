@@ -3435,6 +3435,48 @@ Deno.test("stopping during a hide comparison cannot transfer the old membership"
   t.assertDetached();
 });
 
+Deno.test("one archive restoration at a time survives an old release and recovers on retirement", async () => {
+  const t = await workspaceFixture();
+  t.complete();
+  const session = await t.admit();
+  const id = crypto.randomUUID();
+  const first = session.reserveArchiveRestore(id);
+  assert(first);
+  assertEquals(session.reserveArchiveRestore(id), null);
+  const different = session.reserveArchiveRestore(crypto.randomUUID());
+  assert(different);
+  different();
+  first();
+  const active = session.reserveArchiveRestore(id);
+  assert(active);
+  first();
+  assertEquals(session.reserveArchiveRestore(id), null);
+  session.close();
+  t.assertDetached();
+  assertEquals(session.reserveArchiveRestore(id), null);
+
+  const replacement = await t.admit();
+  const current = replacement.reserveArchiveRestore(id);
+  assert(current);
+  active();
+  assertEquals(replacement.reserveArchiveRestore(id), null);
+  current();
+  t.onNextRead(() => replacement.close());
+  assertEquals(replacement.reserveArchiveRestore(id), null);
+  t.assertDetached();
+
+  const last = await t.admit();
+  assert(last.reserveArchiveRestore(id));
+  t.setMode(null, false);
+  assertEquals(last.reserveArchiveRestore(crypto.randomUUID()), null);
+  t.assertDetached();
+  t.setMode("test");
+  const afterModeLoss = await t.admit();
+  assert(afterModeLoss.reserveArchiveRestore(id));
+  afterModeLoss.close();
+  t.assertDetached();
+});
+
 Deno.test("Workspaces current retires even when mode loss was not notified", async () => {
   const t = await workspaceFixture();
   t.complete();

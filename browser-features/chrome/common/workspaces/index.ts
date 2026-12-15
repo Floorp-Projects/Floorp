@@ -91,7 +91,12 @@ export default class Workspaces extends NoraComponentBase {
           dataManagerCtx,
           session,
         );
-        const ctx = new WorkspacesService(tabCtx, iconCtx, dataManagerCtx);
+        const ctx = new WorkspacesService(
+          tabCtx,
+          iconCtx,
+          dataManagerCtx,
+          session?.reserveArchiveRestore,
+        );
         if (session) {
           // A pref observer may run before the store has applied new bytes.
           // Check after this notification has reached both stores.

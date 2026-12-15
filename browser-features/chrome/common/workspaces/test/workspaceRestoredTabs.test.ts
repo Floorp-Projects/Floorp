@@ -277,6 +277,9 @@ async function managedStartup(
       recordLastShown() {
         throw new Error("unexpected marker write during startup");
       },
+      reserveArchiveRestore() {
+        throw new Error("unexpected archive restoration during startup");
+      },
       captureMove: () => {
         throw new Error("unexpected move during startup");
       },

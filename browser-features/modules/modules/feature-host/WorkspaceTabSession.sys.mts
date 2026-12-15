@@ -12,6 +12,9 @@ const admissions = new WeakMap<
   Document,
   { generation: number; active: boolean }
 >();
+// Every managed window sees the same profile archives. Never retain a
+// window, a snapshot or a feature callback in this shared index.
+const archiveRestores = new Map<string, symbol>();
 
 // These two callers can outlive the window. Even if native removal fails,
 // a retained listener must no longer reach the session or read preferences.
@@ -61,9 +64,12 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
   const admission = { generation, active: true };
   admissions.set(doc, admission);
   const detach: Array<() => void> = [];
+  const restoring = new Set<string>();
   const listeners = admissionListeners({ stop, changed });
   let registering = true;
   function release() {
+    for (const id of restoring) archiveRestores.delete(id);
+    restoring.clear();
     detachTabListeners(detach.splice(0));
     admission.active = false;
   }
@@ -168,6 +174,21 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
       },
       observe() {
         return observeCurrent();
+      },
+      reserveArchiveRestore(id: string) {
+        if (
+          typeof id !== "string" || !id || !hasAccess() || !session.current ||
+          controller.signal.aborted || archiveRestores.has(id)
+        ) return null;
+        const owner = Symbol();
+        archiveRestores.set(id, owner);
+        restoring.add(id);
+        return () => {
+          // A late finally must not unlock a later attempt or generation.
+          if (archiveRestores.get(id) !== owner) return;
+          archiveRestores.delete(id);
+          restoring.delete(id);
+        };
       },
       captureMove() {
         requireAccess();

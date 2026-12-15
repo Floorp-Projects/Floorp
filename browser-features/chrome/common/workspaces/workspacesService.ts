@@ -132,6 +132,9 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     tabManagerCtx: WorkspacesTabManager,
     iconCtx: WorkspaceIcons,
     dataManagerCtx: WorkspacesDataManager,
+    private readonly reserveArchiveRestore?: (
+      id: string,
+    ) => (() => void) | null,
   ) {
     tabManagerCtx.onTabSessionEnd(() => this.archiveLifetime.abort());
     this.tabManagerCtx = tabManagerCtx;
@@ -616,6 +619,19 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   }
 
   public async restoreArchivedWorkspace(archiveId: string) {
+    if (!this.workspaceActive()) return null;
+    // Reject a duplicate before changing the initiating window's focus
+    // guard, reading the file or allocating a second workspace.
+    const release = this.reserveArchiveRestore?.(archiveId);
+    if (release === null) return null;
+    try {
+      return await this.restoreWithFocus(archiveId);
+    } finally {
+      release?.();
+    }
+  }
+
+  private async restoreWithFocus(archiveId: string) {
     if (!this.workspaceActive()) return null;
     // Loading, navigating and removing an archive can all finish after a
     // different tab choice. Keep the restored work, but do not take focus

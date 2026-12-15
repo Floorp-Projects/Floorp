@@ -616,6 +616,23 @@ for (const destination of ["capture", "archive"]) {
   );
 }
 
+Deno.test("a page icon change during an archive write preserves the live source", async () => {
+  const { api, tabs, service, events, data } = fixture();
+  const state = { ...JSON.parse(tabs[0].state), image: null };
+  tabs[0].state = JSON.stringify(state);
+  const newer = { ...state, image: "chrome://global/skin/icons/info.svg" };
+  api.hook = (step) => {
+    if (step === "save") tabs[0].state = JSON.stringify(newer);
+  };
+  assertEquals(await service.archiveWorkspace(id), null);
+  assertEquals(api.archive.tabs[0].state, state);
+  assertEquals(JSON.parse(tabs[0].state), newer);
+  assert(
+    data.has(id) && tabs.length === 2 && !events.includes("sync") &&
+      !events.includes("close"),
+  );
+});
+
 Deno.test("a changed Core ID while saving vetoes closure even though it is not archived", async () => {
   const { api, tabs, service, events, data } = fixture();
   const key = "floorp-core-tab-id";

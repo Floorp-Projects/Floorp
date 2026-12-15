@@ -636,7 +636,7 @@ export const workspaceScript = `
     check(good && !api.isWorkspaceID(old),"a confirmed archive can still commit after both refusals");
     await until(()=>!b.isConnected && gb.tabs.length===1 && gb.selectedTab===a,
       "only the confirmed archive closed its member");
-  } else if (boot === "managed-archive" || boot === "managed-replaced") {
+  } else if (params.archive) {
     const gb=first.gBrowser, [a,b]=gb.tabs;
     const api=first.workspacesFuncs, other=normal.find(w=>w!==first), peer=other.gBrowser;
     const selected=peer.selectedTab, others=Array.from(peer.tabs);
@@ -649,6 +649,9 @@ export const workspaceScript = `
     api.changeWorkspace(old);
     await until(()=>gb.selectedTab===b && b.linkedBrowser.currentURI?.spec===url(1) && !b.hasAttribute("busy"),
       "archive source selected and loaded");
+    // The about:robots icon can arrive after busy clears. A changed
+    // SessionStore image during the write correctly vetoes tab closure.
+    await until(()=>!!JSON.parse(ss.getTabState(b)).image, "archive source has its page icon");
     await TabStateFlusher.flushWindow(first);
     const capture=await api.captureWorkspaceSnapshot(old);
     check(capture?.tabs.length===1 && capture.tabs[0].state?.extData?.[nonce]===custom &&
@@ -664,6 +667,67 @@ export const workspaceScript = `
     check(!bytes.includes(idKey) && keys.every(k=>!bytes.includes(k)) &&
       JSON.parse(bytes).snapshot.tabs[0].state.extData[nonce]===custom,
       "on-disk archive is portable and retains custom state");
+    let primary;
+    if (boot==="managed-duplicate" || boot==="managed-takeover") {
+      const reader=boot==="managed-takeover"?other.workspacesFuncs:api;
+      const io=Components.utils.getGlobalForObject(reader.archiveWorkspace).IOUtils;
+      const descriptor=Object.getOwnPropertyDescriptor(io,"readJSON");
+      const before=prefs.getStringPref(store);
+      let blocked=false,unblock,reads=0;
+      const barrier=new Promise(r=>{unblock=r;});
+      async function holdSource(path) {
+        const data=await descriptor.value.apply(this,arguments);
+        if (path===file && ++reads===1) {
+          blocked=true;
+          await barrier;
+        }
+        return data;
+      }
+      try {
+        Object.defineProperty(io,"readJSON",{...descriptor,value:holdSource});
+        primary=reader.restoreArchivedWorkspace(saved);
+        await until(()=>blocked,"first window is reading this archive");
+        if (boot==="managed-takeover") {
+          command(other);
+          const stop=other.document.getElementById("floorp-feature-recovery-suspend-visibility");
+          check(stop?.isConnected && !stop.disabled && others[1].hidden,
+            "the first owner has an independent stop");
+          stop.doCommand();
+          check(!other.workspacesFuncs.ownsTabVisibility() && api.ownsTabVisibility() &&
+            !others[1].hidden && peer.selectedTab===selected,"only the pending owner's authority was retired");
+          const acquired=await api.restoreArchivedWorkspace(saved);
+          check(acquired && acquired!==old && gb.tabs.length===2 &&
+            api.isWorkspaceID(acquired) && !await IOUtils.exists(file),
+            "the other window can restore without awaiting the retired reader");
+          const copy=gb.tabs.find(t=>t!==a);
+          await until(()=>copy && id(copy).startsWith("v1:") && copy.linkedBrowser.currentURI?.spec===url(1),
+            "the new owner restored the archived page");
+          const after=prefs.getStringPref(store);
+          unblock();
+          check(await primary===null && await reader.restoreArchivedWorkspace(saved)===null &&
+            !reader.ownsTabVisibility() && prefs.getStringPref(store)===after &&
+            peer.tabs.length===2 && peer.selectedTab===selected &&
+            others.every((t,i)=>peer.tabs[i]===t && !t.hidden && id(t)===keys[i+2]),
+            "the retired read and its replay cannot publish a workspace or a tab");
+          check(gb.tabs.length===2 && gb.selectedTab===copy && !copy.hidden && a.hidden && id(a)===keys[0] &&
+            !keys.includes(id(copy)) && copy.getAttribute(membership)===acquired &&
+            ss.getCustomTabValue(copy,nonce)===custom &&
+            !await IOUtils.exists(file),"only the new owner committed, without changing other identities");
+          return {checks,runtime:Services.appinfo.version};
+        }
+        const duplicate=await other.workspacesFuncs.restoreArchivedWorkspace(saved);
+        check(duplicate===null && peer.tabs.length===others.length && peer.selectedTab===selected &&
+          others.every((t,i)=>peer.tabs[i]===t && id(t)===keys[i+2]) &&
+          prefs.getStringPref(store)===before && await IOUtils.readUTF8(file)===bytes,
+          "the second window cannot consume the first window's pending restore");
+        check(await api.restoreArchivedWorkspace(saved)===null && reads===1 && gb.tabs.length===1 &&
+          gb.selectedTab===a && !a.hidden && prefs.getStringPref(store)===before,
+          "repeated commands are refused before another read or focus change");
+      } finally {
+        unblock();
+        Object.defineProperty(io,"readJSON",descriptor);
+      }
+    }
     if (boot==="managed-replaced") {
       const io=Components.utils.getGlobalForObject(api.archiveWorkspace).IOUtils;
       const descriptor=Object.getOwnPropertyDescriptor(io,"exists");
@@ -711,7 +775,7 @@ export const workspaceScript = `
         "the pre-restore checkpoint contains only the fallback and no undo copy of the archive");
       if(params.archiveCut==="archive-stored") return {checks,runtime:Services.appinfo.version,crashCheckpoint:params.archiveCut};
     }
-    const restored=await api.restoreArchivedWorkspace(saved);
+    const restored=await (primary ?? api.restoreArchivedWorkspace(saved));
     check(restored && restored!==old && api.isWorkspaceID(restored) && !api.isWorkspaceID(old) &&
       gb.tabs.length===2 && gb.tabs.includes(a),"restore completes into a fresh workspace");
     const copy=gb.tabs.find(t=>t!==a);
@@ -841,6 +905,12 @@ export function workspacePlan(
       common: load ? ["./workspaces/index.ts"] : [],
       static: [],
     });
+  const archive = [
+    "managed-archive",
+    "managed-replaced",
+    "managed-duplicate",
+    "managed-takeover",
+  ];
   const cases = [
     "managed-lost",
     "managed",
@@ -850,6 +920,8 @@ export function workspacePlan(
     "managed-archive",
     "managed-write",
     "managed-replaced",
+    "managed-duplicate",
+    "managed-takeover",
     "live",
     "disabled",
     "corrupt",
@@ -873,6 +945,7 @@ export function workspacePlan(
       boot,
       copySessionFromFirst: boot !== "seed",
       params: {
+        archive: archive.includes(boot),
         corrupt: ["corrupt", "live", "managed-corrupt"].includes(boot)
           ? corrupt
           : null,
@@ -883,7 +956,7 @@ export function workspacePlan(
         "noraneko.features.enabled": enabled(boot !== "absent"),
         "floorp.workspaces.enabled": boot !== "disabled",
         "nora.dev.workspace_tab_session": boot.startsWith("managed"),
-        ...(boot === "managed-archive" || boot === "managed-replaced"
+        ...(archive.includes(boot)
           ? { "nora.dev.tab_session_identity": true }
           : {}),
         ...(boot === "seed"
