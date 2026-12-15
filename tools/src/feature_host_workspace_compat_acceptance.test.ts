@@ -16,6 +16,7 @@ import {
   hiddenSplitScript,
   interruptedClosePlan,
   interruptedRestartPlan,
+  migratedCompatPlan,
   requireLegacyWorkspace,
   restoringSplitPlan,
   revokedSplitPlan,
@@ -46,6 +47,51 @@ Deno.test("a fixed Workspaces downgrade trial always carries the last completed 
     assertEquals("floorp.workspaces.v4.store" in s.prefs, i === 0);
   }
   assert(new Function("return async function(){" + compatScript + "}")());
+});
+
+Deno.test("a migrated archive is reread by the pinned code without resetting the destination or the session", () => {
+  const stages = migratedCompatPlan("trial");
+  assertEquals(stages.map((s) => s.boot), [
+    "prepare-pf11",
+    "migrate",
+    "downgrade",
+    "upgrade-again",
+    "downgrade-again",
+  ]);
+  const [seed, migration] = stages;
+  assertEquals(seed.prefs, migration.prefs);
+  assertEquals(stages.map((s) => s.restartPrevious), [
+    false,
+    true,
+    false,
+    false,
+    false,
+  ]);
+  assertEquals(stages.map((s) => s.copySessionFromPrevious), [
+    false,
+    false,
+    true,
+    true,
+    true,
+  ]);
+  assertEquals(stages.map((s) => s.params.index), [-1, 0, 1, 2, 3]);
+  for (const [i, stage] of stages.entries()) {
+    assert(stage.params.migrated);
+    const current = i === 0 || i % 2 === 1;
+    assertEquals(stage.prefs["nora.dev.workspace_tab_session"], current);
+    assertEquals(stage.params.managed, current);
+    assertEquals(JSON.parse(stage.prefs["noraneko.features.enabled"]).common, [
+      current ? "./workspaces/index.ts" : "./workspaces-7e44eb3/index.ts",
+    ]);
+    assertEquals("floorp.workspaces.v4.store" in stage.prefs, i < 2);
+    if (i < 2) {
+      assertEquals(
+        JSON.parse(stage.prefs["floorp.workspaces.v4.store"]!).data,
+        [],
+      );
+    }
+    assert(!("nora.dev.tab_session_identity" in stage.prefs));
+  }
 });
 
 Deno.test("hidden native panes use independent old and current readers of one seed", () => {

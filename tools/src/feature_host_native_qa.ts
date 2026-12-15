@@ -188,9 +188,14 @@ export async function runNativeQA(
           index > 0 &&
             !(test.copySessionFromFirst && test.copySessionFromPrevious),
         );
-        const source = test.copySessionFromPrevious ? index - 1 : 0;
+        // A restart reuses its predecessor's profile. Launch numbers no
+        // longer identify the session that actually completed shutdown.
+        const source = test.copySessionFromPrevious
+          ? previous?.profile
+          : join(dir, "profile-0");
+        assert(source && source !== profile);
         for (const file of ["sessionstore.jsonlz4", "prefs.js"]) {
-          const from = join(dir, "profile-" + source, file);
+          const from = join(source, file);
           assertEquals(await Deno.realPath(from), from);
           assert((await Deno.stat(from)).size > 0);
           await Deno.copyFile(from, join(profile, file));

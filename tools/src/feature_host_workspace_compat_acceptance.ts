@@ -6,6 +6,7 @@
 // prior=browser-features/chrome/common/workspaces-7e44eb3
 // mkdir "$prior" && git archive 7e44eb3d9effafce8b535952a8d3b497bd713da8:browser-features/chrome/common/workspaces | tar -x -C "$prior"
 // deno run -A tools/src/feature_host_workspace_compat_acceptance.ts
+// Append --migrated to carry a migrated PF11 record across both readers.
 // Append --hidden-split to compare old and current recovery of hidden native panes.
 // Use --hidden-split-identity to also verify IDs in the two managed readers.
 // Use --hidden-split-core to recover that session without a live controller.
@@ -120,6 +121,47 @@ export function compatPlan(nonce: string) {
   );
 }
 
+// The same ordinary session and an actual PF11 file reach the migration
+// reader. Only the first two boots set an empty v4 destination. Later code
+// changes must consume the latest orderly shutdown, including user edits.
+export function migratedCompatPlan(nonce: string) {
+  const [, current, old] = compatPlan(nonce);
+  const empty = JSON.stringify({
+    defaultID: "00000000-0000-0000-0000-000000000000",
+    data: [],
+    order: [],
+  });
+  return [
+    "prepare-pf11",
+    "migrate",
+    "downgrade",
+    "upgrade-again",
+    "downgrade-again",
+  ].map(
+    (boot, i) => {
+      const reader = i === 0 || i % 2 === 1 ? current : old;
+      return {
+        boot,
+        restartPrevious: i === 1,
+        copySessionFromPrevious: i >= 2,
+        params: { ...reader.params, index: i - 1, migrated: true },
+        prefs: {
+          ...reader.prefs,
+          ...(i < 2 ? { "floorp.workspaces.v4.store": empty } : {}),
+        },
+        verifyLog(output: string) {
+          const migrations =
+            output.split("Workspaces migration: store updated").length - 1;
+          assertEquals(migrations, i === 1 ? 1 : 0);
+          return i === 1
+            ? "one real PF11 publication"
+            : "no repeated migration";
+        },
+      };
+    },
+  );
+}
+
 // Keep the Core, Runtime and Vite loader fixed. Only the Workspaces entry
 // changes. Each iteration consumes the previous browser's orderly-shutdown
 // files, including mutations made *after* upgrade and again after downgrade.
@@ -136,7 +178,8 @@ const workspaceSetup = `
     prefs.getBoolPref("nora.dev.workspace_tab_session")===managed,"only requested Workspaces candidate selected");
   check(windows().length===1 && !PrivateBrowsingUtils.isWindowPrivate(first),"one normal browser window");
   const expectedWorkspace=params.restoreB ? store().order[1] : nonce;
-  await until(()=>first.workspacesFuncs && gb.selectedTab.getAttribute(membership)===expectedWorkspace,"restored original selection");
+  await until(()=>first.workspacesFuncs && gb.selectedTab.getAttribute(membership)===
+    (params.migrated?store().defaultID:expectedWorkspace),"restored original selection");
   const api=first.workspacesFuncs;
   check(managed ? api.ownsTabVisibility?.()===true &&
     Components.utils.isESModuleLoaded(base+"feature-host/WorkspaceTabSession.sys.mjs")
@@ -160,34 +203,57 @@ const workspaceSetup = `
 `;
 
 export const compatScript = workspaceSetup + `
+  const migratedName="PF11 仕事 📝";
+  if (params.migrated) {
+    const root=PathUtils.join(profile,"Workspaces");
+    const source=PathUtils.join(root,"Workspaces.json");
+    if(index===-1) {
+      const tab=gb.selectedTab;
+      const id=tab.getAttribute(membership);
+      check(id && id===store().defaultID && gb.tabs.length===1,"one managed source member");
+      await author(tab,0);
+      const legacy=JSON.stringify({windows:{one:{[id]:{
+        id,name:migratedName,defaultWorkspace:true,tabs:[],icon:null,userContextId:"2"
+      }}}});
+      await IOUtils.makeDirectory(root,{ignoreExisting:true});
+      await IOUtils.writeUTF8(source,legacy,{noOverwrite:true});
+      check(await IOUtils.readUTF8(source)===legacy && store().data[0][1].name!==migratedName,
+        "old format exists separately from the temporary v4 seed");
+      return {checks,runtime:Services.appinfo.version};
+    }
+    check(!await IOUtils.exists(source),"verified migration retired the source before code changes");
+    check(!prefs.getBoolPref("nora.dev.tab_session_identity",false),"the identity trial stays off");
+  }
+  const original=params.migrated?ss.getCustomTabValue(gb.tabs[0],nonce+"-membership"):nonce;
   const inspect=(n,label)=>{
     const {data,order,defaultID}=store();
     const tabs=Array.from(gb.tabs);
-    check(defaultID===nonce && tabs.length===n && order.length===n && data.length===n &&
-      new Set(order).size===n && order[0]===nonce && data.some(([key,record])=>key===nonce && record.name==="Old v4"),
+    check(original && defaultID===original && tabs.length===n && order.length===n && data.length===n &&
+      new Set(order).size===n && order[0]===original && data.some(([key,record])=>key===original &&
+        (params.migrated ? record.name===migratedName && record.userContextId===2 : record.name==="Old v4")),
       label+" original metadata and exact workspace count");
     check(tabs.every((tab,i)=>recorded(tab)===url(i) && ss.getCustomTabValue(tab,nonce)===String(i) &&
       tab.getAttribute(membership)===order[i] && api.isWorkspaceID(order[i]) &&
       ss.getCustomTabValue(tab,nonce+"-membership")===order[i]),label+" exact identities, locations, membership and order");
-    check(gb.selectedTab===tabs[0] && !tabs[0].hidden && api.getSelectedWorkspaceID()===nonce,
+    check(gb.selectedTab===tabs[0] && !tabs[0].hidden && api.getSelectedWorkspaceID()===original,
       label+" restored selection");
     for(const [i,tab] of tabs.entries()){
       api.changeWorkspace(order[i]);
       check(gb.selectedTab===tab && !tab.hidden && tabs.every(t=>t===tab||t.hidden) &&
         gb.tabs.length===n && api.getSelectedWorkspaceID()===order[i],label+" restored tab reachable "+i);
     }
-    api.changeWorkspace(nonce);
+    api.changeWorkspace(original);
     check(gb.selectedTab===tabs[0] && !tabs[0].hidden && gb.tabs.length===n,label+" return to original tab");
   };
-  if(index===0)await author(gb.selectedTab,0);
+  if(index===0 && !params.migrated)await author(gb.selectedTab,0);
   const count=index+1;
   inspect(count,"before");
   if(index<3){
     const id=api.createNoNameWorkspace();
     const tab=gb.selectedTab;
-    check(gb.tabs.length===count+1 && id!==nonce && tab.getAttribute(membership)===id,"new user operation in "+boot);
+    check(gb.tabs.length===count+1 && id!==original && tab.getAttribute(membership)===id,"new user operation in "+boot);
     await author(tab,count);
-    api.changeWorkspace(nonce);
+    api.changeWorkspace(original);
     inspect(count+1,"after");
   }
   await TabStateFlusher.flushWindow(first);
@@ -887,6 +953,7 @@ export const hiddenCoreScript = `
 `;
 
 if (import.meta.main) {
+  const migrated = Deno.args[0] === "--migrated";
   const hidden = Deno.args[0] === "--hidden-split";
   const identity = Deno.args[0] === "--hidden-split-identity";
   const core = Deno.args[0] === "--hidden-split-core";
@@ -898,18 +965,25 @@ if (import.meta.main) {
   const nativeClaim = Deno.args[0] === "--claimed-split-native";
   if (
     Deno.args.length !==
-      (hidden || identity || core || restore || restart || close || revoke ||
+      (migrated || hidden || identity || core || restore || restart || close ||
+          revoke ||
           claim ||
           nativeClaim
         ? 1
         : 0)
   ) {
     throw new Error(
-      "Expected no options, --hidden-split, --hidden-split-identity, --hidden-split-core, --interrupted-restart, --interrupted-close, --claimed-split, --claimed-split-native, --restoring-split or --revoked-split",
+      "Expected no options, --migrated, --hidden-split, --hidden-split-identity, --hidden-split-core, --interrupted-restart, --interrupted-close, --claimed-split, --claimed-split-native, --restoring-split or --revoked-split",
     );
   }
   await verifyLegacyFixture(prior, requireLegacyWorkspace);
-  if (claim || nativeClaim) {
+  if (migrated) {
+    await runNativeQA(
+      "feature-workspace-compat",
+      compatScript,
+      migratedCompatPlan,
+    );
+  } else if (claim || nativeClaim) {
     await runNativeQA(
       claim
         ? "feature-workspace-split-claim"
