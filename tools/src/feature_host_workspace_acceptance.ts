@@ -593,6 +593,63 @@ export const workspaceScript = `
     check(gb.tabs.length===6 && gb.tabs.includes(a) && gb.tabs.includes(b) &&
       redirected.linkedBrowser.currentURI?.spec===url(3) && first.workspacesFuncs.ownsTabVisibility(),
       "independent refusals retain the session and original tabs");
+  } else if (boot==="managed-capacity") {
+    const second=normal.find(w=>w!==first);
+    const third=first.OpenBrowserWindow();
+    await until(()=>ready(third) && third.workspacesFuncs?.ownsTabVisibility(),
+      "three managed archive readers");
+    const callers=[first,second,third].map(w=>w.workspacesFuncs);
+    const before=prefs.getStringPref(store);
+    const originals=[first,second,third].map(w=>Array.from(w.gBrowser.tabs));
+    const ids=Array.from({length:10},()=>first.crypto.randomUUID());
+    const targets=ids.map(id=>PathUtils.join(profile,"workspaces","archive",id+".json"));
+    const reads=[],pending=[],reset=[];
+    let unblock;
+    const gate=new Promise(r=>{unblock=r;});
+    try {
+      for(const io of new Set(callers.map(api=>Components.utils.getGlobalForObject(api.archiveWorkspace).IOUtils))) {
+        const desc=Object.getOwnPropertyDescriptor(io,"readJSON");
+        async function hold(path) {
+          const n=targets.indexOf(path);
+          if(n<0) return desc.value.apply(this,arguments);
+          reads.push(n);
+          if(n<8) await gate;
+          throw new Error("controlled unavailable archive");
+        }
+        Object.defineProperty(io,"readJSON",{...desc,value:hold});
+        reset.push(()=>Object.defineProperty(io,"readJSON",desc));
+      }
+      for(let i=0;i<4;i++) pending.push(callers[0].restoreArchivedWorkspace(ids[i]));
+      check(reads.join()==="0,1,2,3","four reads pending in one window");
+      check(await callers[0].restoreArchivedWorkspace(ids[8])===null && reads.length===4,
+        "a fifth request from the same window is refused before I/O");
+      for(let i=4;i<8;i++) pending.push(callers[1].restoreArchivedWorkspace(ids[i]));
+      check(reads.join()==="0,1,2,3,4,5,6,7" &&
+        await callers[2].restoreArchivedWorkspace(ids[9])===null && reads.length===8,
+        "eight pending restores leave no additional profile slot");
+      command(second);
+      const stop=second.document.getElementById("floorp-feature-recovery-suspend-visibility");
+      check(stop?.isConnected && !stop.disabled && originals[1][1].hidden,
+        "the Core control is available while profile admission is full");
+      stop.doCommand();
+      check(!callers[1].ownsTabVisibility() && !originals[1][1].hidden &&
+        await callers[2].restoreArchivedWorkspace(ids[9])===null && reads.join()==="0,1,2,3,4,5,6,7,9",
+        "stopping one window immediately allows a third window to reach I/O");
+      unblock();
+      check((await Promise.all(pending)).every(value=>value===null) &&
+        await callers[0].restoreArchivedWorkspace(ids[8])===null && reads.at(-1)===8,
+        "failed reads release the original window's slots");
+      check(prefs.getStringPref(store)===before && [first,second,third].every((w,i)=>
+        w.gBrowser.tabs.length===originals[i].length && w.gBrowser.selectedTab===originals[i][0] &&
+        originals[i].every((t,j)=>w.gBrowser.tabs[j]===t)) && originals[0][1].hidden &&
+        callers[0].ownsTabVisibility() && callers[2].ownsTabVisibility(),
+        "no archive was published and the other windows retain their own authority");
+    } finally {
+      unblock();
+      for(const cleanup of reset.reverse())cleanup();
+      await Promise.allSettled(pending);
+      third.close();
+    }
   } else if (boot==="managed-write") {
     const gb=first.gBrowser, [a,b]=gb.tabs, api=first.workspacesFuncs;
     const old=b.getAttribute(membership);
@@ -919,6 +976,7 @@ export function workspacePlan(
     "managed-link",
     "managed-archive",
     "managed-write",
+    "managed-capacity",
     "managed-replaced",
     "managed-duplicate",
     "managed-takeover",

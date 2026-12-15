@@ -3435,6 +3435,32 @@ Deno.test("stopping during a hide comparison cannot transfer the old membership"
   t.assertDetached();
 });
 
+Deno.test("managed archive reads are bounded before I/O and only the current owner releases a slot", async () => {
+  const t = await workspaceFixture();
+  t.complete();
+  const session = await t.admit();
+  const reserve = () => session.reserveArchiveRestore(crypto.randomUUID());
+  assertEquals(session.reserveArchiveRestore(""), null);
+  assertEquals(session.reserveArchiveRestore("x".repeat(1025)), null);
+  const releases = Array.from({ length: 4 }, reserve);
+  for (const release of releases) assert(release);
+  assertEquals(reserve(), null);
+  releases[0]();
+  assert(reserve());
+  releases[0]();
+  assertEquals(reserve(), null);
+  session.close();
+  t.assertDetached();
+  const next = await t.admit();
+  for (let i = 0; i < 4; ++i) {
+    assert(next.reserveArchiveRestore(crypto.randomUUID()));
+  }
+  for (const release of releases) release();
+  assertEquals(next.reserveArchiveRestore(crypto.randomUUID()), null);
+  next.close();
+  t.assertDetached();
+});
+
 Deno.test("one archive restoration at a time survives an old release and recovers on retirement", async () => {
   const t = await workspaceFixture();
   t.complete();

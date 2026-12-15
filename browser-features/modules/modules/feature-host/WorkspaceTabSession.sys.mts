@@ -15,6 +15,11 @@ const admissions = new WeakMap<
 // Every managed window sees the same profile archives. Never retain a
 // window, a snapshot or a feature callback in this shared index.
 const archiveRestores = new Map<string, symbol>();
+// Trial limits. One stalled window cannot exhaust the profile budget.
+// Generated archive IDs are UUIDs, but existing file names may be longer.
+const RESTORES_PER_WINDOW = 4;
+const RESTORES_PER_PROFILE = 8;
+const MAX_ARCHIVE_ID_LENGTH = 1024;
 
 // These two callers can outlive the window. Even if native removal fails,
 // a retained listener must no longer reach the session or read preferences.
@@ -177,8 +182,11 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
       },
       reserveArchiveRestore(id: string) {
         if (
-          typeof id !== "string" || !id || !hasAccess() || !session.current ||
-          controller.signal.aborted || archiveRestores.has(id)
+          typeof id !== "string" || !id || id.length > MAX_ARCHIVE_ID_LENGTH ||
+          !hasAccess() || !session.current || controller.signal.aborted ||
+          restoring.size >= RESTORES_PER_WINDOW ||
+          archiveRestores.size >= RESTORES_PER_PROFILE ||
+          archiveRestores.has(id)
         ) return null;
         const owner = Symbol();
         archiveRestores.set(id, owner);
