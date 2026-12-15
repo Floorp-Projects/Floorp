@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// Loaded only by the Linux acceptance test in its synthetic browser profile.
+// Loaded only by opt-in acceptance tests in synthetic browser profiles.
 // No source, duration, target PID or other parameter can be supplied.
 export class FindbarStallChild extends JSProcessActorChild {
   /** @param {ReceiveMessageArgument} message */

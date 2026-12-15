@@ -20,6 +20,7 @@ export async function runTrialProbe(platform, expected) {
   const moves = expected.workspaceMoves === true;
   const controller = expected.liveWorkspaces === true;
   const layout = expected.findbarLayout === true;
+  const stallProfile = boot === "stall" || boot === "quarantine";
   const cycle = ["carry", "updated", "settled"].includes(boot);
   const topRequested = () =>
     prefs.prefHasUserValue("floorp.design.configs") &&
@@ -36,7 +37,9 @@ export async function runTrialProbe(platform, expected) {
   }
   check(
     (boot === "exercise" || boot === "restart" ||
-      (cycle && expected.restartUpdate === true)) &&
+      (cycle && expected.restartUpdate === true) ||
+      (stallProfile && expected.stallFindbar === true)) &&
+      (expected.stallFindbar === true) === stallProfile &&
       appinfo.processID === pid && PathUtils.profileDir === expected.profile &&
       appinfo.appBuildID === expected.buildID &&
       appinfo.platformBuildID === expected.buildID &&
@@ -52,6 +55,9 @@ export async function runTrialProbe(platform, expected) {
   );
   check(
     sandboxLevel > 0 &&
+      (!stallProfile ||
+        (bundled && !identity && !moves && !controller && !layout &&
+          !expected.restartUpdate)) &&
       prefs.getStringPref("nora.startup.mode", "") === "test" &&
       !prefs.getBoolPref("nora.dev.allow_http_loader", false) &&
       !prefs.getBoolPref("dom.ipc.processPrelaunch.enabled") &&
@@ -166,9 +172,16 @@ export async function runTrialProbe(platform, expected) {
     "startup",
   );
   await win.SessionStore.promiseAllWindowsRestored;
-  const initial = boot === "exercise" ? "active" : "disabled";
+  const initial = boot === "exercise" || boot === "stall"
+    ? "active"
+    : "disabled";
   check(
-    status(find) === (boot === "updated" ? "active" : initial) &&
+    status(find) ===
+        (boot === "quarantine"
+          ? "quarantined"
+          : boot === "updated"
+          ? "active"
+          : initial) &&
       status(back) === initial,
     "automatic startup selections",
   );
@@ -708,6 +721,168 @@ export async function runTrialProbe(platform, expected) {
         );
       }
     };
+    if (stallProfile) {
+      const quarantine = /^findbar-process-unavailable(:cleanup-failure)?$/;
+      const persisted = async () => {
+        const state = host.diagnostics;
+        return quarantine.test(state.blockedReason) && !state.pending &&
+          JSON.stringify(state) === await platform.IOUtils.readUTF8(
+              PathUtils.join(
+                expected.profile,
+                "floorp-feature-" + find,
+                "state.json",
+              ),
+              { decompress: false },
+            );
+      };
+      let stall;
+      if (boot === "stall") {
+        const survivor = await admit(back, "v1");
+        const target = await admit(find, "v1");
+        snapshot("startup", back);
+        snapshot("startup", find);
+        const [first, second] = urls.map((url) => browser.addTrustedTab(url));
+        browser.selectedTab = first;
+        await until(() =>
+          first.linkedBrowser.currentURI.spec === urls[0] &&
+          second.linkedBrowser.currentURI.spec === urls[1], "two trial tabs");
+        win.SessionStore.setCustomTabValue(first, marker, "1");
+        win.SessionStore.setCustomTabValue(second, marker, "2");
+
+        // Reuse the fixed, bounded actor in the temporary test profile.
+        // Only the verified Findbar process receives the fixed request.
+        const ci = Components.interfaces;
+        const folder = Services.dirsvc.get("ProfD", ci.nsIFile);
+        folder.append("extensions");
+        folder.append("fh-stall");
+        const resource = Services.io.getProtocolHandler("resource")
+          .QueryInterface(ci.nsIResProtocolHandler);
+        const alias = "fh-stall-" + expected.buildID2;
+        const actorName = "FindbarStall";
+        let abnormal = false;
+        /** @param {Parameters<import("./feature_host_final_probe.types.ts").ProcessObserver>[0]} subject */
+        const onExit = (subject) => {
+          const bag = subject.QueryInterface(ci.nsIPropertyBag2);
+          if (
+            "get" in bag && typeof bag.get === "function" &&
+            bag.get("childID") === target.childID
+          ) {
+            abnormal = bag.get("abnormal") === true;
+          }
+        };
+        const cpu = async () =>
+          (await ChromeUtils.requestProcInfo()).children
+            .find((row) =>
+              row.pid === target.osPid && row.childID === target.childID
+            )?.cpuTime;
+        resource.setSubstitution(alias, Services.io.newFileURI(folder));
+        disconnect.push(() => resource.setSubstitution(alias, null));
+        ChromeUtils.registerProcessActor(actorName, {
+          remoteTypes: ["webIsolated"],
+          safeForUntrustedWebProcess: true,
+          child: {
+            esModuleURI: "resource://" + alias + "/FindbarStallChild.sys.mjs",
+          },
+        });
+        disconnect.push(() => ChromeUtils.unregisterProcessActor(actorName));
+        Services.obs.addObserver(onExit, "ipc:content-shutdown");
+        disconnect.push(() =>
+          Services.obs.removeObserver(onExit, "ipc:content-shutdown")
+        );
+        const before = await cpu();
+        const proc = target.proc;
+        if (
+          typeof before !== "number" || !("getActor" in proc) ||
+          typeof proc.getActor !== "function"
+        ) {
+          throw new Error("missing process observation");
+        }
+        const fault = proc.getActor(actorName);
+        const start = win.performance.now();
+        /** @param {Promise<unknown>} pending */
+        const rejected = (pending) => pending.then(() => false, () => true);
+        const stopped = rejected(fault.sendQuery("Stall"));
+        let cpuMs = 0;
+        await until(async () => {
+          const current = await cpu();
+          if (current === undefined) return false;
+          cpuMs = Math.floor((current - before) / 1e6);
+          return cpuMs >= 100;
+        }, "dedicated child busy");
+        check(proc.canSend && cpuMs >= 100, "the stalled process consumed CPU");
+        const health = rejected(target.actor.sendQuery("Health"));
+        browser.selectedTab = second;
+        const items = await recoveryItems(win);
+        check(
+          items.stopBack && proc.canSend && browser.selectedTab === second &&
+            !first.hidden && !second.hidden && placement.at(-1) === "top",
+          "Core menu and tab switch during the stall",
+        );
+        await gone(target);
+        await until(() => abnormal, "abnormal process shutdown");
+        const elapsedMs = Math.ceil(win.performance.now() - start);
+        check(
+          abnormal && await stopped && await health && elapsedMs > 0 &&
+            elapsedMs < 12000,
+          "abnormal child exit rejected both queries",
+        );
+        stall = { cpuMs, elapsedMs, abnormal };
+        await until(
+          () => quarantine.test(host.diagnostics.blockedReason),
+          "confirmed process quarantine",
+        );
+        check(
+          status(find) === "quarantined" && !live(find).length &&
+            placement.at(-1) === null &&
+            await persisted(),
+          "only Findbar quarantined on disk",
+        );
+        const peerNow = await verify(back, "v1");
+        check(
+          peerNow.proc === survivor.proc && peerNow.actor === survivor.actor,
+          "same Back process answers after the stall",
+        );
+        snapshot("peer-only", find);
+        snapshot("peer-only", back);
+        await featureRecovery.disable(back);
+        await gone(survivor);
+        check(
+          status(back) === "disabled" && !live(back).length &&
+            visibility.at(-1) === null &&
+            status(find) === "quarantined" && !live(find).length,
+          "Back stopped independently",
+        );
+      } else {
+        const items = await recoveryItems(win);
+        check(
+          await persisted() && !live(find).length && !live(back).length &&
+            !items.update && !items.stopBack && placement.at(-1) === null &&
+            visibility.at(-1) === null,
+          "quarantine survived without reactivation",
+        );
+      }
+      snapshot("quarantined", find);
+      snapshot("disabled", back);
+      verifyWork();
+      const evaluations = m0PayloadEvaluationsForTests();
+      check(
+        evaluations === (boot === "stall" ? 2 : 0),
+        "exact evaluation count",
+      );
+      return {
+        status: "passed",
+        boot,
+        channel,
+        sandboxLevel,
+        checks,
+        ownership,
+        children,
+        evaluations,
+        findbar: status(find),
+        back: status(back),
+        ...(stall ? { stall } : {}),
+      };
+    }
     // The extra tab is created only after the Recovery menu committed v2.
     // Preserve the original selection as well as newer work on rollback.
     const lateURL = "about:robots#after-menu-update";

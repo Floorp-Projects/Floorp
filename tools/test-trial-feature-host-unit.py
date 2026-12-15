@@ -118,6 +118,86 @@ class TrialTests(unittest.TestCase):
         self.assertEqual(report["status"], "passed" if success else "failed")
         return report
 
+    def test_stall_profile_follows_the_controls_and_preserves_the_quarantine(self):
+        self.args.extend(["--bundled-test", "--stall-findbar"])
+        observed = []
+
+        def boot(_helper, _browser, _binary, profile, scratch, _script, report, name):
+            observed.append((name, profile))
+            if name in ("stall", "quarantine"):
+                self.assertEqual(report["expected"], dict(BUILD, bundledTest=True, stallFindbar=True))
+                journal = profile / "floorp-feature-findbar-placement" / "state.json"
+                if name == "stall":
+                    self.assertFalse(journal.exists())
+                    journal.parent.mkdir()
+                    journal.write_bytes(b"fixed-quarantine")
+                else:
+                    self.assertEqual(journal.read_bytes(), b"fixed-quarantine")
+            else:
+                self.assertNotIn("stallFindbar", report["expected"])
+            return dict(boot=name, channel="test-qa", sandboxLevel=4)
+
+        with patch.object(qa, "run_boot", side_effect=boot):
+            report = self.invoke(True)
+        self.assertEqual([item[0] for item in observed], ["exercise", "restart", "stall", "quarantine"])
+        self.assertEqual(observed[0][1], observed[1][1])
+        self.assertEqual(observed[2][1], observed[3][1])
+        self.assertNotEqual(observed[0][1], observed[2][1])
+        self.assertTrue(report["quarantineUnchanged"])
+        self.assertEqual(report["stallFixtureSha256"], hashlib.sha256(qa.STALL_ACTOR.read_bytes()).hexdigest())
+        self.assertTrue(all(not profile.exists() for _, profile in observed))
+
+    def test_stall_restart_cannot_rewrite_the_quarantine(self):
+        self.args.extend(["--bundled-test", "--stall-findbar"])
+        def boot(_helper, _browser, _binary, profile, _scratch, _script, _report, name):
+            if name in ("stall", "quarantine"):
+                journal = profile / "floorp-feature-findbar-placement" / "state.json"
+                journal.parent.mkdir(exist_ok=True)
+                journal.write_text(name, encoding="utf-8")
+            return dict(boot=name, channel="test-qa", sandboxLevel=4)
+
+        with patch.object(qa, "run_boot", side_effect=boot):
+            report = self.invoke(False)
+        self.assertEqual(report["failure"], "changed-quarantine")
+        self.assertNotIn("quarantineUnchanged", report)
+
+    def test_stall_requires_bundled_mode_before_start(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            qa.main([*self.args, "--stall-findbar"])
+        self.helper.HostProcess.assert_not_called()
+
+    def test_stall_probe_rejects_loss_of_evidence_or_extra_evaluation(self):
+        checks = [*qa.START, *qa.ADMIT, *qa.ADMIT, "the stalled process consumed CPU",
+                  "Core menu and tab switch during the stall", qa.RETIRED,
+                  "abnormal child exit rejected both queries", "only Findbar quarantined on disk",
+                  *qa.VERIFY, "same Back process answers after the stall", qa.RETIRED,
+                  "Back stopped independently", qa.WORK, "exact evaluation count"]
+        checks.insert(checks.index("automatic startup selections"), "bundled chrome in original window")
+        final = [dict(self.second["ownership"][0], phase="quarantined"), self.second["ownership"][1]]
+        first = dict(self.first, boot="stall", checks=checks, children=self.first["children"][:2],
+                     ownership=[*self.first["ownership"][:2], *self.first["ownership"][10:12],
+                                *final],
+                     findbar="quarantined", evaluations=2, stall=dict(cpuMs=105, elapsedMs=2200, abnormal=True))
+        args = dict(bundled_test=True, stall_findbar=True)
+        verified = qa.validate_result(first, "stall", 11, **args)
+        self.assertEqual(verified["stall"], first["stall"])
+        self.assertEqual(verified["findbar"], "quarantined")
+        with self.assertRaises(qa.final.Rejected):
+            qa.validate_result(first, "stall", 11, bundled_test=True)
+        for bad in (dict(evaluations=3), dict(findbar="disabled"), dict(checks=checks[:-1]),
+                    dict(children=first["children"][::-1]), dict(ownership=first["ownership"][:-1]),
+                    *(dict(stall=dict(first["stall"], **mutation)) for mutation in
+                      (dict(cpuMs=99), dict(elapsedMs=12000), dict(elapsedMs=True), dict(abnormal=False),
+                       dict(abnormal=1), dict(source=PRIVATE)))):
+            with self.assertRaises(qa.final.Rejected):
+                qa.validate_result(dict(first, **bad), "stall", 11, **args)
+        restart = dict(self.second, boot="quarantine", findbar="quarantined", ownership=final,
+                       checks=[*checks[:5], "quarantine survived without reactivation", qa.WORK,
+                               "exact evaluation count"])
+        self.assertEqual(qa.validate_result(restart, "quarantine", 12, **args)["children"], [])
+        with self.assertRaises(qa.final.Rejected):
+            qa.validate_result(dict(restart, evaluations=1), "quarantine", 12, **args)
+
     def local_build(self, system="Linux"):
         self.setup_bundled()
         self.args = ["--build-local", "--output", str(self.output)]

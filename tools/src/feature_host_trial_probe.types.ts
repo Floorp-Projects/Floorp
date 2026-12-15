@@ -12,6 +12,7 @@ export interface TrialRequest {
   liveWorkspaces?: boolean;
   findbarLayout?: boolean;
   restartUpdate?: boolean;
+  stallFindbar?: boolean;
   boot: string;
   pid: number;
   profile: string;
@@ -22,14 +23,41 @@ export interface TrialRequest {
 }
 
 export type TrialPlatform = ProbePlatform & {
+  Services: {
+    dirsvc: {
+      get(key: "ProfD", iface: unknown): { append(path: string): void };
+    };
+    io: {
+      getProtocolHandler(protocol: "resource"): {
+        QueryInterface(iface: unknown): {
+          setSubstitution(name: string, uri: unknown): void;
+        };
+      };
+      newFileURI(file: unknown): unknown;
+    };
+  };
+  Components: {
+    interfaces: {
+      nsIFile: unknown;
+      nsIResProtocolHandler: unknown;
+      nsIPropertyBag2: unknown;
+    };
+  };
   IOUtils: {
     readUTF8(path: string, options: { decompress: boolean }): Promise<string>;
   };
   ChromeUtils: {
+    registerProcessActor(name: string, config: {
+      remoteTypes: string[];
+      safeForUntrustedWebProcess: boolean;
+      child: { esModuleURI: string };
+    }): void;
+    unregisterProcessActor(name: string): void;
     requestProcInfo(): Promise<{
       pid: number;
       children: {
         childID: number;
+        cpuTime: number;
         pid: number;
         type: string;
         origin: string;

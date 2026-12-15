@@ -241,3 +241,37 @@ Deno.test("additional update boots require an explicit layout trial", async () =
     );
   }
 });
+
+Deno.test("a stall needs a separate bundled test profile, explicit opt-in and an isolated test build", async () => {
+  for (const boot of ["stall", "quarantine"]) {
+    await assertRejects(
+      () =>
+        runTrialProbe(environment(), { ...expected, boot, bundledTest: true }),
+      Error,
+      "trial identity",
+    );
+    for (
+      const options of [
+        { bundledTest: false },
+        { liveWorkspaces: true },
+        { tabIdentity: true },
+        { workspaceMoves: true },
+        { findbarLayout: true },
+        { restartUpdate: true },
+      ]
+    ) {
+      await assertRejects(
+        () =>
+          runTrialProbe(environment(), {
+            ...expected,
+            boot,
+            bundledTest: true,
+            stallFindbar: true,
+            ...options,
+          }),
+        Error,
+        "trial configuration",
+      );
+    }
+  }
+});
