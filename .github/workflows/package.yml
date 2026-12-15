@@ -31,7 +31,7 @@ on:
           - stable-v2-validation
           - experimental-v2-validation
       experimental_candidate_pin:
-        description: "Exact approval JSON for the private Linux Starlight preview"
+        description: "Unsigned Linux Starlight preview pin JSON (public Actions artifacts, no secrets)"
         type: string
         default: ""
         required: false
@@ -240,7 +240,7 @@ jobs:
       artifact-id: ${{ steps.preview-upload.outputs.artifact-id }}
       artifact-digest: ${{ steps.preview-receipt.outputs.digest }}
     steps:
-      - name: Validate private candidate dispatch
+      - name: Validate unsigned candidate dispatch
         shell: bash
         env:
           APPROVED_PIN: ${{ inputs.experimental_candidate_pin }}
@@ -314,7 +314,7 @@ jobs:
             "$RUNNER_TEMP/private-preview-input" "$RUNNER_TEMP/private-preview-output" \
             "$APPROVED_FLOORP_SHA"
 
-      - name: Upload the private unsigned Linux candidate
+      - name: Upload the unsigned Linux candidate to public Actions artifacts
         id: preview-upload
         uses: actions/upload-artifact@v4
         with:
