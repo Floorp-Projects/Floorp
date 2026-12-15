@@ -88,6 +88,13 @@ exec "\${target%/*}/floorp" "$@"
     { path: "templates/floorp.desktop", mode: 0o644, content: desktop },
     { path: "runtime/firefox", mode: 0o755, content: launcher },
     { path: `runtime/${packageName}`, mode: 0o755, content: launcher },
+    // Gecko's default scripts register both browser alternatives at priority
+    // 100. Snapshots must leave the user's current browser selection alone.
+    ...["postinst", "prerm"].map((name) => ({
+      path: `templates/${name}.in`,
+      mode: 0o755,
+      content: "#!/bin/sh -e\nexit 0\n",
+    })),
   ];
 }
 

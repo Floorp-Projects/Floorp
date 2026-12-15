@@ -65,9 +65,15 @@ Deno.test("each snapshot binds one package, installer directory, desktop entry, 
       "templates/floorp.desktop",
       "runtime/firefox",
       `runtime/${slug}`,
+      "templates/postinst.in",
+      "templates/prerm.in",
     ]);
 
     const [desktop, debLauncher, tarLauncher] = plan.files;
+    for (const script of plan.files.slice(3)) {
+      assertEquals(script.content, "#!/bin/sh -e\nexit 0\n");
+      assertEquals(script.mode, 0o755);
+    }
     assertEquals(desktop.mode, 0o644);
     assertEquals(debLauncher.mode, 0o755);
     assertEquals(tarLauncher.mode, 0o755);
