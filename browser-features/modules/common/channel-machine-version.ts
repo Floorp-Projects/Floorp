@@ -3,7 +3,7 @@
 export type UpdateType = "major" | "minor" | "patch" | null;
 
 const BASE_COMPONENTS = ["major", "minor", "patch"] as const;
-const STARLIGHT_EPOCH = "0.1.0";
+export const STARLIGHT_EPOCH = "0.1.0";
 const MACHINE_VERSION =
   /^([0-9]+)\.([0-9]+)(?:\.([0-9]+))?(?:-(daylight|starlight)\.([1-9][0-9]*))?$/;
 
