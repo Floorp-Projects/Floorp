@@ -226,6 +226,83 @@ export async function testFindbarDataLimits(): Promise<void> {
   }
 }
 
+// UV-05/15. Interrupt only the disposable stage, after a real flush.
+async function testIncompleteStage() {
+  const win = await openTestWindow(false);
+  let trial: Awaited<ReturnType<typeof openFindbarDataExperiment>> | undefined;
+  try {
+    let fault: "short" | "other" | null = null;
+    let touched = 0;
+    trial = await openFindbarDataExperiment(win, true, async () => {
+      if (!fault) return;
+      const [stage] = await pending();
+      const data = await IOUtils.readUTF8(stage);
+      const changed = fault === "short"
+        ? data.slice(0, -1)
+        : data.replace('"value":true', '"value":null');
+      assert(
+        changed !== data &&
+          (fault !== "other" || changed.length === data.length),
+        "distinct staged bytes",
+      );
+      await IOUtils.writeUTF8(stage, changed, { flush: true });
+      touched++;
+    });
+    const { dataPathForTests: path, connect, diagnostics } = trial;
+    const directory = PathUtils.parent(path);
+    if (!directory) throw new Error("missing trial directory");
+    const pending = async () =>
+      (await IOUtils.getChildren(directory))
+        .filter((name) => name.startsWith(path + ".") && name.endsWith(".tmp"));
+    const data = connect();
+    const selected = win.gBrowser.selectedTab;
+    const state = JSON.stringify(diagnostics());
+    let revision: string | null = null;
+    for (const exists of [false, true]) {
+      if (exists) revision = await data.compareAndSet(null, 1, false);
+      const before = exists ? await IOUtils.readUTF8(path) : null;
+      for (const issue of ["short", "other"] as const) {
+        fault = issue;
+        await rejected(data.compareAndSet(revision, 1, true), "UNAVAILABLE");
+        fault = null;
+        assertEquals(
+          await IOUtils.exists(path),
+          exists,
+          "the incomplete file was never published",
+        );
+        if (exists) {
+          assertEquals(
+            await IOUtils.readUTF8(path),
+            before,
+            "previous record unchanged",
+          );
+        }
+        assertEquals((await pending()).length, 0, "no staged bytes retained");
+        assertEquals(
+          JSON.stringify(diagnostics()),
+          state,
+          "same active registration",
+        );
+        assert(win.gBrowser.selectedTab === selected, "selection unchanged");
+      }
+    }
+    assertEquals(touched, 4, "creation and update were both interrupted");
+    const next = await data.compareAndSet(revision, 1, true);
+    const result = await data.read();
+    assert(
+      result.status === "present" && result.revision === next &&
+        result.value === true,
+      "same connection can still write after storage recovers",
+    );
+  } finally {
+    try {
+      await trial?.close();
+    } finally {
+      win.close();
+    }
+  }
+}
+
 async function testConcurrentSaves() {
   const win = await openTestWindow(false);
   let trial: Awaited<ReturnType<typeof openFindbarDataExperiment>> | undefined;
@@ -663,6 +740,11 @@ async function exerciseRetiredDataPressure(isolated: boolean) {
 
 export async function runAllTests(): Promise<void> {
   await runTests("FindbarDataCompatibility.test.mts", [
+    {
+      name:
+        "Interrupted Findbar writes preserve the current record and permit a fresh retry",
+      fn: testIncompleteStage,
+    },
     {
       name:
         "Retired data clients cannot crowd out current work across update and rollback",

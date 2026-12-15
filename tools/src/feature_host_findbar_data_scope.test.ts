@@ -118,11 +118,75 @@ Deno.test("Findbar test storage follows one document and uninterrupted runtime p
     assertEquals(listeners.size, 0);
   };
 
-  // Simulate another save between the initial comparison and publication.
-  // These writes are deliberately outside the connection's serial queue.
   const record = (revision: string, value: boolean) =>
     JSON.stringify({ schemaVersion: 1, revision, value });
   const first = crypto.randomUUID();
+  // An IO completion is not enough to publish a different payload or
+  // a partial record. Test absent and present targets independently.
+  for (const prior of [null, first]) {
+    for (
+      const fault of ["count", "truncated", "other", "unreadable", "revoked"]
+    ) {
+      missing = prior === null;
+      const session = await open(win, true);
+      const path = session.dataPathForTests;
+      const before = prior && record(prior, true);
+      let staged = "", moves = 0, removed = 0;
+      mock("IOUtils", {
+        read: (source: string, options: { maxBytes: number }) => {
+          assertEquals(options.maxBytes, 513);
+          if (source === path) {
+            return Promise.resolve(new TextEncoder().encode(before!));
+          }
+          assertEquals(source.endsWith(".tmp"), true);
+          if (fault === "unreadable") {
+            return Promise.reject(new Error("read failed"));
+          }
+          if (fault === "revoked") deny();
+          return Promise.resolve(new TextEncoder().encode(staged));
+        },
+        writeUTF8: (destination: string, bytes: string) => {
+          assertEquals(destination.endsWith(".tmp"), true);
+          staged = fault === "truncated"
+            ? bytes.slice(0, -1)
+            : fault === "other"
+            ? bytes.replace('"value":false', '"value":null ')
+            : bytes;
+          if (fault === "other") {
+            assertEquals(
+              staged !== bytes && staged.length === bytes.length,
+              true,
+            );
+          }
+          return Promise.resolve(bytes.length - (fault === "count" ? 1 : 0));
+        },
+        move: () => {
+          moves++;
+          return Promise.resolve();
+        },
+        remove: (source: string) => {
+          assertEquals(source.endsWith(".tmp"), true);
+          removed++;
+          return Promise.resolve();
+        },
+      });
+      try {
+        await assertRejects(
+          () => session.connect().compareAndSet(prior, 1, false),
+          Error,
+          fault === "revoked" ? "SCOPE_DENIED" : "UNAVAILABLE",
+        );
+        assertEquals(moves, 0);
+        assertEquals(removed, fault === "revoked" ? 0 : 1);
+      } finally {
+        await session.close();
+      }
+      detached();
+    }
+  }
+
+  // Simulate another save between the initial comparison and publication.
+  // These writes are deliberately outside the connection's serial queue.
   for (
     const [prior, incoming, reason] of [
       [null, record(first, true), "VERSION_CONFLICT"],
@@ -139,17 +203,22 @@ Deno.test("Findbar test storage follows one document and uninterrupted runtime p
     missing = contents === null;
     let published = 0;
     let attempts = 0;
+    let staged = "";
     mock("IOUtils", {
-      read: () => Promise.resolve(new TextEncoder().encode(contents!)),
+      read: (source: string) =>
+        Promise.resolve(
+          new TextEncoder().encode(source === path ? contents! : staged),
+        ),
       writeUTF8: (destination: string, bytes: string) => {
         attempts++;
+        staged = bytes;
         contents = incoming;
         missing = incoming === null;
         if (destination === path) {
           published++;
           contents = bytes;
         }
-        return Promise.resolve();
+        return Promise.resolve(new TextEncoder().encode(bytes).length);
       },
       move: () => {
         published++;
@@ -216,14 +285,20 @@ Deno.test("Findbar test storage follows one document and uninterrupted runtime p
       const flush = Promise.withResolvers<void>();
       let writes = 0;
       let moves = 0;
+      let staged = new Uint8Array();
       mock("IOUtils", {
-        writeUTF8: (path: string, _bytes: string, options: unknown) => {
+        read: (path: string) => {
+          assertEquals(path.endsWith(".tmp"), true);
+          return Promise.resolve(staged);
+        },
+        writeUTF8: (path: string, bytes: string, options: unknown) => {
           assertEquals(path.endsWith(".tmp"), true);
           assertEquals(options, { mode: "create", flush: true });
           writes++;
-          if (fault !== "stage") return Promise.resolve();
+          staged = new TextEncoder().encode(bytes);
+          if (fault !== "stage") return Promise.resolve(staged.length);
           started.resolve();
-          return flush.promise;
+          return flush.promise.then(() => staged.length);
         },
         move: (_from: string, to: string, options: unknown) => {
           assertEquals(to, session.dataPathForTests);

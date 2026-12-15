@@ -156,9 +156,12 @@ export async function openFindbarDataExperiment(
     const stage = directory.clone();
     stage.append("findbar-placement.json." + revision + ".tmp");
     assertActive(generation);
+    const expected = new TextEncoder().encode(json);
+    if (expected.length > MAX_BYTES) throw new Error("INVALID_ARGUMENT");
     writes++;
+    let written: number;
     try {
-      await IOUtils.writeUTF8(stage.path, json, {
+      written = await IOUtils.writeUTF8(stage.path, json, {
         mode: "create",
         flush: true,
       });
@@ -171,7 +174,24 @@ export async function openFindbarDataExperiment(
     let published = false;
     try {
       assertActive(generation);
+      if (written !== expected.length) throw new Error("UNAVAILABLE");
       if (beforePublishForTests) await beforePublishForTests();
+      // A completed flush alone cannot prove that the bytes we are
+      // about to publish are the requested record. Do this read before
+      // the final comparison so a concurrent edit still wins.
+      assertActive(generation);
+      if (!stage.exists() || stage.isSymlink() || !stage.isFile()) {
+        throw new Error("UNAVAILABLE");
+      }
+      const staged = await IOUtils.read(stage.path, { maxBytes: MAX_BYTES + 1 })
+        .catch(() => {
+          throw new Error("UNAVAILABLE");
+        });
+      assertActive(generation);
+      if (
+        staged.length !== expected.length ||
+        !expected.every((byte, index) => staged[index] === byte)
+      ) throw new Error("UNAVAILABLE");
       const latest = await read(generation, digest);
       if (latest.status === "error") throw new Error(latest.code);
       if (
