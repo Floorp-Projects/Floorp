@@ -4497,6 +4497,111 @@ for (
   );
 }
 
+for (
+  const fault of [
+    "owned peers",
+    "untrusted",
+    "unchecked",
+    "duplicate",
+    "unrelated",
+    "unconfirmed",
+    "late move",
+    "second restore",
+    "redirect",
+    "retired",
+  ]
+) {
+  Deno.test(
+    "a lazy selection accounts only for Core releasing its own hides: " + fault,
+    async () => {
+      const t = await workspaceFixture();
+      const [source, target] = t.tabs;
+      const peers = [
+        t.makeTab(target.membership),
+        t.makeTab(target.membership),
+      ];
+      t.tabs.push(...peers);
+      let pending = true;
+      Object.assign(target, {
+        hasAttribute: (key: string) => key === "pending" && pending,
+      });
+      t.complete();
+      const session = await t.admit();
+      const initial = session.observe();
+      session.apply(
+        initial.cursor,
+        initial.tabs.slice(2).map((row: { ref: string }) => row.ref),
+      );
+      const view = session.observe();
+      assert(peers.every((tab) => tab.hidden));
+      let writes = 0, released = 0, selected = source;
+      const browser = t.win.gBrowser;
+      browser.showTab = (tab, options?: { floorpCanApply?: () => boolean }) => {
+        assert(tab === peers[released++] && tab.hidden);
+        if (fault !== "unchecked") assert(options?.floorpCanApply?.());
+        if (fault === "unrelated") t.emit("TabShow", source, true);
+        if (fault === "unconfirmed") t.emit("TabShow", tab, true);
+        tab.hidden = false;
+        if (fault !== "unconfirmed") {
+          t.emit("TabShow", tab, fault !== "untrusted");
+        }
+        if (fault === "duplicate") t.emit("TabShow", tab, true);
+      };
+      Object.defineProperty(browser, "selectedTab", {
+        get: () => selected,
+        set(next: typeof target) {
+          writes++;
+          t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+          pending = false;
+          t.win.dispatchEvent(new Event("SSWindowStateReady"));
+          if (fault === "second restore") {
+            t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+            t.win.dispatchEvent(new Event("SSWindowStateReady"));
+          }
+          selected = next;
+          t.emit("TabSelect", next, true);
+          if (fault === "redirect") {
+            selected = peers[0];
+            t.emit("TabSelect", selected, true);
+          }
+          if (fault === "late move") t.emit("TabMove", peers[0], true);
+          if (fault === "retired") session.close();
+        },
+      });
+      const select = () =>
+        session.selectMember(view.cursor, 1, view.tabs[1].ref);
+      if (fault === "owned peers") {
+        assertEquals(select(), {
+          revision: view.revision + 3,
+          durability: "memory",
+        });
+      } else {
+        assertThrows(select, Error, "WRITE_OUTCOME_UNKNOWN");
+      }
+      assertEquals([writes, released], [1, 2]);
+      assert(peers.every((tab) => !tab.hidden));
+      assert(selected === (fault === "redirect" ? peers[0] : target));
+      assertEquals(session.current, fault !== "retired");
+      if (session.current) {
+        assertThrows(select, Error, "RESYNC_REQUIRED");
+        const fresh = session.observe();
+        assert(fresh.tabs[fault === "redirect" ? 2 : 1].selected);
+        if (fault === "owned peers") {
+          session.apply(fresh.cursor, [fresh.tabs[0].ref]);
+          assert(source.hidden);
+          browser.showTab = (tab) => {
+            tab.hidden = false;
+            t.emit("TabShow", tab, true);
+          };
+        }
+      }
+      session.close();
+      assert(!source.hidden);
+      t.assertDetached();
+    },
+  );
+}
+
 for (const fault of ["event", "new-owner", "stop", "stable"]) {
   Deno.test(
     "the final admission for native selection catches " + fault,

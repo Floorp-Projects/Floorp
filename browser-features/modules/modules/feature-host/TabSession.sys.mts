@@ -305,6 +305,10 @@ export async function openTabSession(
   let applying: boolean | "selection" = false;
   let selecting = false;
   let observing = false;
+  // A lazy selection can synchronously pause the lease. Keep its cleanup
+  // notifications separate from the single expected TabSelect.
+  let releasing: Tab | undefined;
+  let selectionReleases = 0;
   let expected:
     | { tab: Tab; type: "TabShow" | "TabHide" | "TabSelect" }
     | undefined;
@@ -562,7 +566,13 @@ export async function openTabSession(
       event.type === "TabClose" ||
       (event.type === "TabShow" && !(event.target as Tab).hidden)
     ) {
-      owned.delete(event.target as Tab);
+      const tab = event.target as Tab;
+      if (
+        owned.delete(tab) && event.type === "TabShow" && event.isTrusted &&
+        tab === releasing && restoringTab && applying === "selection"
+      ) {
+        selectionReleases++;
+      }
     }
     revision++;
     opening = undefined;
@@ -627,6 +637,7 @@ export async function openTabSession(
     const store = win.SessionStore;
     let shown = false;
     let superseded = false;
+    let active = true;
     const onShow = (event: Event) => {
       if (event.isTrusted && event.target === tab && !tab.hidden) shown = true;
     };
@@ -637,11 +648,17 @@ export async function openTabSession(
         floorpCanApply() {
           // Cleanup runs after retirement. Bind it to the original hide,
           // not the now inactive generation or a new record on this node.
+          if (!active) return false;
           if (!stillOwned()) superseded = true;
+          if (!superseded && restoringTab && applying === "selection") {
+            releasing = tab;
+          }
           return !superseded;
         },
       });
     } finally {
+      active = false;
+      releasing = undefined;
       container.removeEventListener("TabShow", onShow, true);
     }
     if (superseded || !tab.hidden) return true;
@@ -1302,6 +1319,7 @@ export async function openTabSession(
     confirmed: (cycles: number) => boolean,
   ) {
     applying = "selection";
+    selectionReleases = 0;
     expected = { tab, type: "TabSelect" };
     try {
       browser.selectedTab = tab;
@@ -1311,8 +1329,11 @@ export async function openTabSession(
       const completed = restoreEpoch();
       if (!confirmed(completed - epoch)) throw new Error("STALE");
       ensureCurrent();
+      // Every release still advances the revision and invalidates the old
+      // observation. Only the exact approved shows can accompany a lazy
+      // insertion. An extra event still makes the native outcome uncertain.
       if (
-        expected || version + 1 !== revision ||
+        expected || version + 1 + selectionReleases !== revision ||
         completed !== restoreEpoch() || browser.selectedTab !== tab ||
         (lost && completed === epoch)
       ) throw new Error("STALE");
