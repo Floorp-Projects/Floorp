@@ -107,8 +107,20 @@ export function findbarIPCEvidence(
   plan: ReturnType<typeof findbarPlan>,
   rows: unknown,
 ) {
-  const n = plan.cycles.length;
-  const late = plan.cycles.filter((cycle) => cycle.lateReply).length;
+  return lifecycleIPC(
+    rows,
+    plan.cycles.length,
+    plan.cycles.filter((cycle) => cycle.lateReply).length,
+  );
+}
+
+// Each input series adds two update/rollback pairs. It opens a second
+// window after each pair but never withholds a window attachment.
+export function inputIPCEvidence(rows: unknown, wheel: boolean) {
+  return lifecycleIPC(rows, wheel ? 4 : 2, 0);
+}
+
+function lifecycleIPC(rows: unknown, n: number, late: number) {
   const limits = { Start: 2000, Attach: 2000, Stop: 300, Health: 1500 };
   assert(Array.isArray(rows) && rows.length <= 1024);
   for (const row of rows) {
@@ -272,7 +284,7 @@ const finish = arguments[arguments.length - 1];
 const checks = [];
 const children = [];
 const cycleMs = [];
-const ipcRows = [];
+const ipcRows = [], inputRows = [];
 const counts = [];
 const samples = [], heldStarts = [];
 // Smoke limits for this synthetic Linux test only, never release thresholds.
@@ -372,7 +384,7 @@ async function rejected(operation) {
   function probeHealth(actor) {
     return (probeSend ?? actor.sendQuery).call(actor,"Health");
   }
-  async function measureQueries(actor, run) {
+  async function measureQueries(actor, rows, run) {
     // QA only. Capture the actual actor reply before updateWithLateReply
     // holds it for delivery. Do not retain either argument or reply.
     const proto = Object.getPrototypeOf(actor);
@@ -387,7 +399,7 @@ async function rejected(operation) {
           !/^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/.test(this.manager?.remoteType)) {
         return send.call(this,op,...args);
       }
-      if (!["Start","Attach","Stop","Health"].includes(op) || ipcRows.length + pending >= 1024) {
+      if (!["Start","Attach","Stop","Health"].includes(op) || rows.length + pending >= 1024) {
         failed = true;
         return send.call(this,op,...args);
       }
@@ -403,7 +415,7 @@ async function rejected(operation) {
       result.then(reply => {
         const ms = ChromeUtils.now()-start;
         pending--;
-        try { ipcRows.push({op,ms,requestBytes,responseBytes:bytes(reply)}); }
+        try { rows.push({op,ms,requestBytes,responseBytes:bytes(reply)}); }
         catch { failed = true; }
       }, () => { pending--; failed = true; });
       return result;
@@ -413,7 +425,7 @@ async function rejected(operation) {
     try {
       await run();
       await until(()=>!pending,"observed policy replies");
-      check(!failed && ipcRows.length>0,"bounded Findbar lifecycle queries settled");
+      check(!failed && rows.length>0,"bounded Findbar lifecycle queries settled");
     } finally {
       probeSend = undefined;
       if (original) Object.defineProperty(proto,"sendQuery",original);
@@ -755,7 +767,7 @@ async function rejected(operation) {
     let target = await active("enable","v1");
     resources("enable",1);
     privateExcluded("enable");
-    await measureQueries(target.actor, async () => {
+    await measureQueries(target.actor, ipcRows, async () => {
       for (const {suffix,lateReply} of cycles) {
         const started = ChromeUtils.now();
         if (lateReply) await updateWithLateReply(target);
@@ -789,10 +801,10 @@ async function rejected(operation) {
     await until(()=>pb.closed,"private window close");
     check(!store.getBrowserState().includes(marker) && clean(),"private marker absent after closing private window");
     ${
-    interactive === "synthetic"
-      ? syntheticScenario
-      : interactive
-      ? manualScenario
+    interactive
+      ? `await measureQueries(target.actor, inputRows, async () => {\n${
+        interactive === "synthetic" ? syntheticScenario : manualScenario
+      }\n});`
       : ""
   }
     check(await rejected(()=>target.actor.sendQuery("Attach",JSON.stringify({
@@ -929,7 +941,7 @@ async function rejected(operation) {
     release();
     releaseBack();
   }
-})().then(result=>finish({checks,children,cycleMs,ipcRows,counts,smokeLimits,samples,heldStarts,...result}),
+})().then(result=>finish({checks,children,cycleMs,ipcRows,inputRows,counts,smokeLimits,samples,heldStarts,...result}),
           error=>finish({checks,children,cycleMs,counts,error:String(error)}));
 `;
 
@@ -1100,7 +1112,7 @@ user_pref("browser.tabs.warnOnClose",false);
           });
         };
         const [{ value }] = await Promise.all([request, confirm()]);
-        const { samples, heldStarts, ipcRows, ...result } = value;
+        const { samples, heldStarts, ipcRows, inputRows, ...result } = value;
         if (manualInput) manualSamples = samples;
         if (manual && result.error) result.error = "manual QA check failed";
         const scenario: Record<string, unknown> = {
@@ -1130,6 +1142,17 @@ user_pref("browser.tabs.warnOnClose",false);
             mode,
             manualWheel || syntheticInput,
           );
+          if (mode) {
+            scenario.inputIPC = inputIPCEvidence(
+              inputRows,
+              manualWheel || syntheticInput,
+            );
+            trace.assertions.push({
+              id: "bounded Findbar traffic during the input series",
+              detail: "exercise",
+              passed: true,
+            });
+          } else assertEquals(inputRows, []);
           if (syntheticInput) {
             scenario.syntheticInput = syntheticInputEvidence(samples);
             if (Deno.args.includes("--hold-start")) {

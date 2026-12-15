@@ -6,6 +6,7 @@ import {
   findbarIPCEvidence,
   findbarPlan,
   heldInputEvidence,
+  inputIPCEvidence,
 } from "./feature_host_findbar_acceptance.ts";
 import { smokeLimits } from "./feature_host_manual_input.ts";
 
@@ -56,6 +57,53 @@ Deno.test("UV-25 distinguishes lifecycle traffic from QA probes and delayed repl
       rows.with(-1, { ...sample("Stop"), ms: 301 }),
     ]
   ) assertThrows(() => findbarIPCEvidence(plan, bad));
+});
+
+Deno.test("UV-25 counts the input series independently of the main cycles and delayed attaches", () => {
+  const clicks = [
+    "Start",
+    "Attach",
+    "Stop",
+    "Start",
+    "Attach",
+    "Stop",
+    "Attach",
+  ];
+  const series = clicks.concat(clicks).map((op) => ({
+    op,
+    ms: 2,
+    requestBytes: op === "Stop" ? 0 : 24,
+    responseBytes: 8,
+  }));
+  const both = series.concat(series);
+  const clickResult = inputIPCEvidence(series, false);
+  assertEquals(clickResult.Start?.count, 4);
+  assertEquals(clickResult.Attach?.count, 6);
+  assertEquals(clickResult.Stop?.count, 4);
+  const extended = inputIPCEvidence(both, true);
+  assertEquals(extended.Start?.count, 8);
+  assertEquals(extended.Attach?.count, 12);
+  assertEquals(extended.Stop?.count, 8);
+  assertEquals(extended.Health, null);
+  assertThrows(() => inputIPCEvidence(series, true));
+  assertThrows(() => inputIPCEvidence(both, false));
+  for (
+    const invalid of [
+      both.slice(1),
+      both.concat(series[1]),
+      both.with(-1, { ...series[0], op: "Start" }),
+      both.with(0, { ...series[0], ms: 2001 }),
+      both.with(2, { ...series[2], ms: 301 }),
+      both.with(3, { ...series[3], requestBytes: 4097 }),
+      both.with(0, { ...series[0], responseBytes: 0 }),
+      both.concat({
+        op: "Health",
+        requestBytes: 0,
+        responseBytes: 8,
+        ms: 1500,
+      }),
+    ]
+  ) assertThrows(() => inputIPCEvidence(invalid, true));
 });
 
 Deno.test("UV-25 keeps both original cycles and bounds opt-in repetition", () => {
