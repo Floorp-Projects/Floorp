@@ -187,12 +187,21 @@ function prepareTestRuntime(): void {
   Symlinker.run();
 }
 
-async function buildFeatureHostTest(): Promise<void> {
+async function buildFeatureHostAssets(
+  mode: "test" | "production",
+): Promise<void> {
+  if (mode === "production" && Deno.env.get("FLOORP_PACKAGED_QA") === "1") {
+    throw new Error(
+      "Production gate checks require production startup without packaged QA",
+    );
+  }
   // No profile is owned by this build. In particular, leave any developer
   // profile selected with FLOORP_TEST_PROFILE_DIR completely untouched.
   await Initializer.run({ savePrefs: () => {} });
   prepareTestRuntime();
-  await Builder.run("test", Update.generateUuidV7(), { bundledTrial: true });
+  await Builder.run(mode, Update.generateUuidV7(), {
+    bundledTrial: mode === "test",
+  });
   // Use the local static page mounts, with no dev servers or launch profile.
   Injector.run("stage");
   await Injector.injectXhtmlFromTs({
@@ -282,6 +291,9 @@ function printHelp(): void {
     "  test       Build with MODE=test and launch browser for browser tests",
   );
   console.log(
+    "  feature-host-production   Assemble local production assets for gate checks (build only)",
+  );
+  console.log(
     "  feature-host-test   Assemble a local test Runtime with bundled chrome (build only)",
   );
   console.log(
@@ -334,16 +346,20 @@ async function main(): Promise<void> {
       );
       break;
     }
+    case "feature-host-production":
     case "feature-host-test": {
+      const mode = command === "feature-host-production"
+        ? "production"
+        : "test";
       if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
-        console.log("Usage: feles-build feature-host-test");
+        console.log(`Usage: feles-build ${command}`);
         console.log(
-          "  Local MODE=test Runtime with bundled chrome and no HTTP loader (build only).",
+          `  Local MODE=${mode} Runtime with bundled chrome and no HTTP loader (build only).`,
         );
         return;
       }
-      if (argv.length) throw new Error("feature-host-test takes no options");
-      await withDevStateLock(buildFeatureHostTest);
+      if (argv.length) throw new Error(`${command} takes no options`);
+      await withDevStateLock(() => buildFeatureHostAssets(mode));
       break;
     }
     case "stage": {

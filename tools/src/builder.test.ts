@@ -105,31 +105,33 @@ Deno.test("packageVersion returns consistent results on repeated calls", () => {
   assertEquals(v1, v2);
 });
 
-Deno.test("FeatureHost local trial is build-only and rejects launch options", async () => {
-  const invoke = async (...args: string[]) => {
-    const result = await new Deno.Command(Deno.execPath(), {
-      args: [
-        "run",
-        "-A",
-        "--cached-only",
-        "tools/feles-build.ts",
-        "feature-host-test",
-        ...args,
-      ],
-      stdout: "piped",
-      stderr: "piped",
-    }).output();
-    return {
-      code: result.code,
-      out: new TextDecoder().decode(result.stdout),
-      err: new TextDecoder().decode(result.stderr),
+for (const command of ["feature-host-test", "feature-host-production"]) {
+  Deno.test(`${command} is build-only and rejects launch options`, async () => {
+    const invoke = async (...args: string[]) => {
+      const result = await new Deno.Command(Deno.execPath(), {
+        args: [
+          "run",
+          "-A",
+          "--cached-only",
+          "tools/feles-build.ts",
+          command,
+          ...args,
+        ],
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      return {
+        code: result.code,
+        out: new TextDecoder().decode(result.stdout),
+        err: new TextDecoder().decode(result.stderr),
+      };
     };
-  };
-  const help = await invoke("--help");
-  assertEquals(help.code, 0, help.err);
-  assert(help.out.includes("feature-host-test"));
-  assert(help.out.includes("build only"));
-  const invalid = await invoke("--port-offset", "1");
-  assertEquals(invalid.code, 1);
-  assert((invalid.out + invalid.err).includes("takes no options"));
-});
+    const help = await invoke("--help");
+    assertEquals(help.code, 0, help.err);
+    assert(help.out.includes(command));
+    assert(help.out.includes("build only"));
+    const invalid = await invoke("--port-offset", "1");
+    assertEquals(invalid.code, 1);
+    assert((invalid.out + invalid.err).includes("takes no options"));
+  });
+}
