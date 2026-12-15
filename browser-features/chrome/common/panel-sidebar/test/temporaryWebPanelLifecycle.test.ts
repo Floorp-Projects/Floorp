@@ -871,11 +871,22 @@ async function testSpecificSearchEngine(): Promise<void> {
     SearchService: {
       init(): Promise<void>;
       getVisibleEngines(): Promise<TestSearchEngine[]>;
+      getDefault(): Promise<TestSearchEngine>;
     };
   };
   await SearchService.init();
-  const engine = (await SearchService.getVisibleEngines())[0];
-  assert(engine, "test browser should have at least one search engine");
+  const query = "engine selection";
+  const engines = await SearchService.getVisibleEngines();
+  const defaultEngine = await SearchService.getDefault();
+  const defaultSubmission = defaultEngine.getSubmission(query, "text/html")
+    .uri.spec;
+  const engine = engines.find((candidate) =>
+    candidate.getSubmission(query, "text/html").uri.spec !== defaultSubmission
+  );
+  assert(
+    engine,
+    "test browser should have a non-default engine with a distinct submission URL",
+  );
   const engineId = engine.id ?? engine.identifier;
   assert(engineId, "test search engine should expose an id or identifier");
 
@@ -946,22 +957,28 @@ async function testPrivateWindowUsesPrivateDefaultSearchEngine(): Promise<
     }
     if (privateEngine) break;
   }
-  if (!normalEngine || !privateEngine) {
-    console.warn(
-      "Skipping private default engine verification: fewer than two distinct engines",
-    );
-    return;
-  }
+  assert(
+    normalEngine && privateEngine,
+    "test browser should have two engines with distinct submission URLs",
+  );
 
   const originalDefault = await SearchService.getDefault();
   const originalPrivateDefault = await SearchService.getDefaultPrivate();
   const separatePrivateDefaultPref =
     "browser.search.separatePrivateDefault.enabled";
+  const separatePrivateDefaultFeatureGatePref =
+    "browser.search.separatePrivateDefault.featureGate";
   const hadSeparatePrivateDefaultValue = Services.prefs.prefHasUserValue(
     separatePrivateDefaultPref,
   );
+  const hadSeparatePrivateDefaultFeatureGateValue = Services.prefs
+    .prefHasUserValue(separatePrivateDefaultFeatureGatePref);
   const originalSeparatePrivateDefault = Services.prefs.getBoolPref(
     separatePrivateDefaultPref,
+    false,
+  );
+  const originalSeparatePrivateDefaultFeatureGate = Services.prefs.getBoolPref(
+    separatePrivateDefaultFeatureGatePref,
     false,
   );
   const openWindow = (globalThis as unknown as {
@@ -970,12 +987,14 @@ async function testPrivateWindowUsesPrivateDefaultSearchEngine(): Promise<
   let privateWindow: TemporaryBrowserTestWindow | null = null;
   let temporaryId = "";
   try {
+    Services.prefs.setBoolPref(separatePrivateDefaultFeatureGatePref, true);
+    Services.prefs.setBoolPref(separatePrivateDefaultPref, true);
     await SearchService.setDefault(
-      normalEngine,
+      normalEngine!,
       SearchService.CHANGE_REASON.UNKNOWN,
     );
     await SearchService.setDefaultPrivate(
-      privateEngine,
+      privateEngine!,
       SearchService.CHANGE_REASON.UNKNOWN,
     );
 
@@ -1029,7 +1048,7 @@ async function testPrivateWindowUsesPrivateDefaultSearchEngine(): Promise<
     assert(instance, "private window instance should be registered");
     assertEquals(
       instance?.url,
-      privateEngine.getSubmission(query, "text/html").uri.spec,
+      privateEngine!.getSubmission(query, "text/html").uri.spec,
       "private window should use the private default search engine",
     );
   } finally {
@@ -1054,6 +1073,14 @@ async function testPrivateWindowUsesPrivateDefaultSearchEngine(): Promise<
       );
     } else {
       Services.prefs.clearUserPref(separatePrivateDefaultPref);
+    }
+    if (hadSeparatePrivateDefaultFeatureGateValue) {
+      Services.prefs.setBoolPref(
+        separatePrivateDefaultFeatureGatePref,
+        originalSeparatePrivateDefaultFeatureGate,
+      );
+    } else {
+      Services.prefs.clearUserPref(separatePrivateDefaultFeatureGatePref);
     }
   }
 }
