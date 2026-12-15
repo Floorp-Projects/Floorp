@@ -1167,6 +1167,79 @@ async function testPrivateWindowUsesPrivateDefaultSearchEngine(): Promise<
   }
 }
 
+async function testTemporaryWidthAndZoomSurviveBrowserRecreation(): Promise<
+  void
+> {
+  const controller = PanelNavigator.gPanelSidebar;
+  assert(controller, "panel sidebar must be initialized");
+  assertEquals(
+    controller.openTemporaryPanelFromUrl("https://example.com/", "link", 0),
+    true,
+    "temporary panel should open before width and zoom verification",
+  );
+  const panelId = controller.temporaryPanelInstance()?.id;
+  assert(panelId, "temporary panel id should exist");
+  await waitFor(
+    () => !!getWebPanelContentBrowser(panelId)?.browserId,
+    "width and zoom content browser",
+  );
+  const firstBrowser = getWebPanelContentBrowser(panelId);
+  assert(firstBrowser, "initial content browser should exist");
+
+  const sidebar = document.getElementById("panel-sidebar-box") as
+    | HTMLElement
+    | null;
+  assert(sidebar, "panel sidebar box should exist");
+  sidebar!.style.setProperty("width", "456px");
+  await waitFor(
+    () => Math.round(sidebar!.getBoundingClientRect().width) === 456,
+    "sidebar resize width",
+  );
+  controller.saveCurrentSidebarWidth();
+  assertEquals(
+    controller.temporaryPanelInstance()?.width,
+    456,
+    "resize should update the temporary runtime width",
+  );
+  assertEquals(
+    getTemporaryWebPanelRegistry().get(panelId)?.width,
+    456,
+    "resize should update the registered temporary width",
+  );
+
+  controller.changeZoomLevel(panelId, "in");
+  await waitFor(
+    () => (getTemporaryWebPanelRegistry().get(panelId)?.zoomLevel ?? 1) > 1,
+    "temporary zoom persistence",
+  );
+  const zoomLevel = getTemporaryWebPanelRegistry().get(panelId)?.zoomLevel;
+  assert(zoomLevel, "temporary zoom level should be registered");
+
+  batch(() => {
+    controller.unloadPanel(panelId);
+    controller.changePanel(panelId);
+  });
+  await waitFor(
+    () =>
+      !!getWebPanelContentBrowser(panelId)?.browserId &&
+      getWebPanelContentBrowser(panelId) !== firstBrowser,
+    "temporary browser recreation",
+  );
+  await waitFor(
+    () =>
+      Math.abs(
+          (getWebPanelContentBrowser(panelId)?.fullZoom ?? 1) - zoomLevel!,
+        ) < 0.001,
+    "recreated browser zoom application",
+  );
+  assertEquals(
+    controller.temporaryPanelInstance()?.width,
+    456,
+    "browser recreation should preserve the temporary runtime width",
+  );
+  controller.destroyTemporaryPanel();
+}
+
 async function testDisablementGuardsAndDestruction(): Promise<void> {
   const controller = PanelNavigator.gPanelSidebar;
   assert(controller, "panel sidebar must be initialized");
@@ -1560,6 +1633,10 @@ export async function runAllTests(): Promise<void> {
       {
         name: "disablement guards and destruction",
         fn: testDisablementGuardsAndDestruction,
+      },
+      {
+        name: "temporary width and zoom survive browser recreation",
+        fn: testTemporaryWidthAndZoomSurviveBrowserRecreation,
       },
       {
         name: "open in main window replays POST data",
