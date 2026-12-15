@@ -7,8 +7,105 @@ import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 const { args, assembly } = nativeQAArguments(Deno.args);
 if (!assembly || args.length) throw new Error("Expected --bundled-test");
 
+const observerLifetime = String.raw`
+  const {M0FeatureHost} = load("FeatureHost");
+  const {observeFindbarPlacement} = load("FindbarPlacement");
+  const host=await M0FeatureHost.openFindbarPlacement();
+  const topics=["domwindowopened","browser-delayed-startup-finished","domwindowclosed","quit-application-granted"];
+  const observers=topic=>{
+    const list=Services.obs.enumerateObservers(topic), values=new Set();
+    while(list.hasMoreElements()) values.add(list.getNext());
+    return values;
+  };
+  function installed(){
+    const [opened,...others]=topics.map(observers);
+    const matching=[...opened].filter(o=>others.every(set=>set.has(o)));
+    check(matching.length===1,"only the dedicated host observes the four window and shutdown topics");
+    return matching[0].QueryInterface(Components.interfaces.nsIObserver);
+  }
+  const processes=()=>ChromeUtils.getAllDOMProcesses().filter(p=>p.canSend &&
+    /^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/.test(p.remoteType));
+  const current=()=>host.windowLifecycleDiagnosticsForTests;
+  const firstValues=[], laterValues=[];
+  const release=observeFindbarPlacement(first,v=>firstValues.push(v));
+  let second,unsubscribe;
+  const selection=first.gBrowser.selectedTab;
+  try {
+    await until(()=>firstValues.at(-1)==="top" && host.windowIdsForTests.length===1,"first window connected");
+    const old=installed();
+    const [initial]=processes();
+    check(initial && processes().length===1 && initial.osPid!==pid &&
+      await initial.getExistingActor("NRWindowPolicyProcess").sendQuery("Health")==="v1",
+      "initial dedicated Findbar process");
+    const oldChild=initial.childID;
+    const stopped=await host.disable("stop-observer",host.diagnostics.stateRevision);
+    check(stopped.status==="succeeded" && !current().observers && !current().tracked &&
+      topics.every(topic=>!observers(topic).has(old)) && firstValues.at(-1)===null,
+      "all original observers removed while disabled");
+    second=first.OpenBrowserWindow();
+    await until(()=>bundledReady(second),"later normal window ready");
+    const other=second.gBrowser.selectedTab;
+    unsubscribe=observeFindbarPlacement(second,v=>laterValues.push(v));
+    const init=second.gBrowserInit;
+    const before=Object.getOwnPropertyDescriptor(init,"delayedStartupFinished");
+    let live;
+    try {
+      // Hold only the host's next admission. Never broadcast a synthetic
+      // readiness or shutdown notification to Gecko or to another host.
+      Object.defineProperty(init,"delayedStartupFinished",{configurable:true,value:false});
+      const enabled=await host.enable("start-observer",host.diagnostics.stateRevision);
+      live=installed();
+      check(enabled.status==="succeeded" && current().pendingStartup===1 && current().tracked===2 &&
+        host.windowIdsForTests.length===1 && firstValues.at(-1)==="top" && laterValues.length===1 &&
+        laterValues[0]===null,"new generation publishes only the ready document");
+      old.observe(second,topics[1],"");
+      check(current().pendingStartup===1 && !current().admissionTasks &&
+        host.windowIdsForTests.length===1 && laterValues.length===1,
+        "old readiness cannot admit the next generation's pending document");
+    } finally {
+      if(before) Object.defineProperty(init,"delayedStartupFinished",before);
+      else delete init.delayedStartupFinished;
+    }
+    live.observe(second,topics[1],"");
+    await until(()=>host.windowIdsForTests.length===2 && !current().admissionTasks &&
+      laterValues.at(-1)==="top","only the current observer admits the second document");
+    const next=processes();
+    const newChild=next[0]?.childID;
+    const ids=host.windowIdsForTests.join();
+    const record=JSON.stringify(host.diagnostics);
+    check(next.length===1 && newChild>0 && newChild!==oldChild && !current().pendingStartup &&
+      host.runningScopeDiagnosticsForTests.childScopes===2,"two attachments on the replacement process");
+    old.observe(first,topics[2],"");
+    old.observe(second,topics[2],"");
+    old.observe(null,topics[3],"");
+    check(host.windowIdsForTests.join()===ids && current().observers && current().tracked===2 &&
+      !current().pendingDetaches && host.runningScopeDiagnosticsForTests.resources===2 &&
+      await next[0].getExistingActor("NRWindowPolicyProcess").sendQuery("Health")==="v1" &&
+      JSON.stringify(host.diagnostics)===record && first.gBrowser.selectedTab===selection &&
+      second.gBrowser.selectedTab===other && firstValues.join()==="top,,top" &&
+      laterValues.join()===",top","retired close and shutdown cannot stop or detach the replacement");
+    second.close();
+    await until(()=>second.closed && current().tracked===1 && !current().pendingDetaches &&
+      host.windowIdsForTests.length===1,"current real close withdraws just one document");
+    const disabled=await host.disable("final-observer",host.diagnostics.stateRevision);
+    check(disabled.status==="succeeded" && !current().tracked && !current().observers &&
+      !host.runningScopeDiagnosticsForTests.resources && !host.runningScopeDiagnosticsForTests.childScopes &&
+      topics.every(topic=>!observers(topic).has(live)) && firstValues.at(-1)===null,
+      "current disable clears the remaining window and subscriptions");
+    return {checks,oldChild,newChild,firstValues,laterValues,runtime:Services.appinfo.version};
+  } finally {
+    release();
+    unsubscribe?.();
+    if(second && !second.closed) second.close();
+    await host.shutdown();
+  }
+`;
+
 const script = String.raw`
   const load = name => ChromeUtils.importESModule(base+"feature-host/"+name+".sys.mjs");
+  if (boot==="observer") {
+    ${observerLifetime}
+  }
   const {createFeatureHostForTests}=load("FeatureHost");
   const policies = [
     ["FindbarPlacement", "FINDBAR_PLACEMENT", "", "top", "browser-default"],
@@ -171,7 +268,15 @@ const script = String.raw`
   return {checks,samples,registrations,runtime:Services.appinfo.version};
 `;
 
-await runNativeQA("feature-policy-retirement", script, () => [{
+const cases: ReturnType<Parameters<typeof runNativeQA>[2]> = [{
+  boot: "observer",
+  prefs: {
+    "noraneko.features.enabled": JSON.stringify({ common: [], static: [] }),
+    "dom.ipc.processPrelaunch.enabled": false,
+    "nora.dev.findbar_placement_feature": true,
+    "nora.dev.findbar_placement_process": true,
+  },
+}, {
   boot: "retirement",
   prefs: {
     "noraneko.features.enabled": JSON.stringify({ common: [], static: [] }),
@@ -182,4 +287,5 @@ await runNativeQA("feature-policy-retirement", script, () => [{
     "nora.dev.multirow_newtab_process": true,
     "nora.dev.tab_strip_wheel_guard_process": true,
   },
-}], assembly);
+}];
+await runNativeQA("feature-policy-retirement", script, () => cases, assembly);

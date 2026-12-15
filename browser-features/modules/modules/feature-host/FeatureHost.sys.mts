@@ -325,6 +325,26 @@ interface AttemptEpisode {
   rejectedDigests: string[];
 }
 
+// Gecko or an in-flight delivery can keep an observer after removal.
+// Make each subscription single-use and disconnect it before any native
+// call, without leaving a reference from the old observer to the host.
+function windowSubscription() {
+  let receive:
+    | ((subject: nsISupports | null, topic: string) => void)
+    | undefined;
+  const observer: nsIObserver = {
+    observe: (subject: nsISupports | null, topic: string) =>
+      receive?.(subject, topic),
+  };
+  return {
+    observer,
+    topics: new Set<string>(),
+    setReceiver(callback: typeof receive) {
+      receive = callback;
+    },
+  };
+}
+
 interface WindowEntry {
   readonly id: string;
   readonly window: Window;
@@ -1402,26 +1422,25 @@ export class M0FeatureHost {
   readonly #windowDetachments = new Map<string, Set<Promise<DisposeReport>>>();
   readonly #signedWindowCleanupTasks = new Set<Promise<DisposeReport>>();
   readonly #windowCleanupFailures = new Map<string, string[]>();
-  readonly #windowObserver: nsIObserver = {
-    observe: (subject: nsISupports | null, topic: string) => {
-      if (!this.#windowObserverInstalled) return;
-      if (topic === "quit-application-granted") {
-        // Gecko closes content processes during an orderly quit. Revoke
-        // this generation before its child exits, so normal shutdown
-        // cannot persist a process fault against a healthy selection.
-        void this.shutdown().catch(() => {
-          this.#markCleanupUnproven("application-shutdown");
-        });
-        return;
-      }
-      if (!subject) return;
-      const window = subject as unknown as Window;
-      if (topic === "domwindowopened") this.#onWindowOpened(window);
-      else if (topic === "browser-delayed-startup-finished") {
-        this.#onWindowReady(window);
-      } else if (topic === "domwindowclosed") this.#onWindowClosed(window);
-    },
-  };
+  #windowSubscription?: ReturnType<typeof windowSubscription>;
+
+  #onWindowNotification(subject: nsISupports | null, topic: string) {
+    if (topic === "quit-application-granted") {
+      // Gecko closes content processes during an orderly quit. Revoke
+      // this generation before its child exits, so normal shutdown
+      // cannot persist a process fault against a healthy selection.
+      void this.shutdown().catch(() => {
+        this.#markCleanupUnproven("application-shutdown");
+      });
+      return;
+    }
+    if (!subject) return;
+    const window = subject as unknown as Window;
+    if (topic === "domwindowopened") this.#onWindowOpened(window);
+    else if (topic === "browser-delayed-startup-finished") {
+      this.#onWindowReady(window);
+    } else if (topic === "domwindowclosed") this.#onWindowClosed(window);
+  }
   #record: M0Record;
   #running: M0ModuleHost | null = null;
   #stoppedRefusals: M0ModuleHost["scope"]["brokerRefusalsForTests"] = null;
@@ -1481,7 +1500,9 @@ export class M0FeatureHost {
     >;
   }>();
   readonly #testWritesEnabled: boolean;
-  #windowObserverInstalled = false;
+  get #windowObserverInstalled() {
+    return !!this.#windowSubscription;
+  }
   #admissionsOpen = false;
   #publishedToken: string | null = null;
   #nextWindowAttachGate: WindowAttachGate | null = null;
@@ -1498,7 +1519,6 @@ export class M0FeatureHost {
     | typeof BUILT_IN_WINDOW_POLICIES[number]["authored"]["featureId"]
     | typeof HUB_PANEL_MENU_FEATURE_ID;
   readonly #cleanupEvidence: string[] = [];
-  readonly #observedTopics = new Set<string>();
 
   private constructor(
     readonly root: string,
@@ -4534,16 +4554,17 @@ export class M0FeatureHost {
       if (Services.startup.shuttingDown) throw new Error("host shutdown");
       topics.push("quit-application-granted");
     }
-    let registered = 0;
+    const subscription = windowSubscription();
     try {
       for (const topic of topics) {
-        Services.obs.addObserver(this.#windowObserver, topic);
-        this.#observedTopics.add(topic);
-        registered += 1;
+        subscription.topics.add(topic);
+        Services.obs.addObserver(subscription.observer, topic);
+        if (this.#closed) throw new Error("host shutdown");
       }
-      this.#windowObserverInstalled = true;
+      this.#windowSubscription = subscription;
+      subscription.setReceiver(this.#onWindowNotification.bind(this));
     } catch (error) {
-      if (registered) this.#removeWindowObservers();
+      this.#withdrawWindowTopics(subscription);
       throw error;
     }
     const windows = Services.wm.getEnumerator("navigator:browser");
@@ -4552,17 +4573,22 @@ export class M0FeatureHost {
     }
   }
 
-  #removeWindowObservers(): void {
-    this.#windowObserverInstalled = false;
-    this.#registeringDocuments.clear();
-    for (const topic of this.#observedTopics) {
+  #withdrawWindowTopics(subscription: ReturnType<typeof windowSubscription>) {
+    subscription.setReceiver(undefined);
+    for (const topic of subscription.topics) {
       try {
-        Services.obs.removeObserver(this.#windowObserver, topic);
+        Services.obs.removeObserver(subscription.observer, topic);
       } catch {
         this.#markCleanupUnproven("window-observer-remove");
       }
-      this.#observedTopics.delete(topic);
     }
+  }
+
+  #removeWindowObservers(): void {
+    const subscription = this.#windowSubscription;
+    this.#windowSubscription = undefined;
+    this.#registeringDocuments.clear();
+    if (subscription) this.#withdrawWindowTopics(subscription);
     for (const [window, listener] of this.#loadListeners) {
       this.#loadListeners.delete(window);
       this.#removeLoadListener(window, listener);
