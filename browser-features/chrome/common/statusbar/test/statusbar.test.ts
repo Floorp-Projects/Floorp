@@ -269,23 +269,34 @@ function testInitMovesStatusBarToBrowserParentWithoutAppContent(): void {
     const doc = document as Document & Record<string, unknown>;
     const originalGet = doc.getElementById;
     const originalQuery = doc.querySelector;
-    const originalRegisterArea = globalThis.CustomizableUI.registerArea;
-    const originalRegisterNode = globalThis.CustomizableUI
-      .registerToolbarNode;
-    doc.getElementById = (id: string) =>
-      id === "browser"
-        ? browser
-        : id === "nora-statusbar"
-        ? statusbar
-        : originalGet.call(doc, id);
-    doc.querySelector = ((selector: string) =>
-      selector === "#appcontent"
-        ? null
-        : originalQuery.call(doc, selector)) as Document["querySelector"];
-    globalThis.CustomizableUI.registerArea = () => {};
-    globalThis.CustomizableUI.registerToolbarNode = () => {};
+    // CustomizableUI's methods are read-only, so replace the whole
+    // global (defineProperty, restored in finally) instead of
+    // assigning onto it -- a direct assignment throws in strict mode.
+    const originalCUI = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "CustomizableUI",
+    );
 
     try {
+      doc.getElementById = (id: string) =>
+        id === "browser"
+          ? browser
+          : id === "nora-statusbar"
+          ? statusbar
+          : originalGet.call(doc, id);
+      doc.querySelector = ((selector: string) =>
+        selector === "#appcontent"
+          ? null
+          : originalQuery.call(doc, selector)) as Document["querySelector"];
+      Object.defineProperty(globalThis, "CustomizableUI", {
+        configurable: true,
+        value: {
+          TYPE_TOOLBAR: "toolbar",
+          registerArea: () => {},
+          registerToolbarNode: () => {},
+          unregisterArea: () => {},
+        },
+      });
       const manager = new StatusBarManager();
       manager.init();
       assertEquals(
@@ -296,8 +307,11 @@ function testInitMovesStatusBarToBrowserParentWithoutAppContent(): void {
     } finally {
       doc.getElementById = originalGet;
       doc.querySelector = originalQuery;
-      globalThis.CustomizableUI.registerArea = originalRegisterArea;
-      globalThis.CustomizableUI.registerToolbarNode = originalRegisterNode;
+      if (originalCUI) {
+        Object.defineProperty(globalThis, "CustomizableUI", originalCUI);
+      } else {
+        delete (globalThis as Record<string, unknown>).CustomizableUI;
+      }
     }
   });
 }
