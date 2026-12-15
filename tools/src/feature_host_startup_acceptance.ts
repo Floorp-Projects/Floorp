@@ -346,6 +346,11 @@ const exercise = String.raw`
   async function peers(phase) {
     const live = childList();
     check(live.length===children.size,phase+" process count");
+    const identities = core.localExecutions();
+    const exported = JSON.stringify(core.diagnostics());
+    check(identities.length===children.size && identities.every(row=>
+      children.get(row.id)?.version===row.version && !exported.includes(row.digest) &&
+      !exported.includes(row.epoch)), phase+" only active child identities in local diagnostics");
     for (const [id,{proc,actor,version,probe}] of children) {
       check(status(id)==="active" && live.includes(proc) && proc.canSend &&
         proc.getExistingActor(actorName)===actor && await probe("Health")===version,
@@ -736,6 +741,7 @@ const exercise = String.raw`
         const upgrade=step%2===0, version=upgrade?"v2":"v1", phase="live "+step+" "+version;
         const old=children.get(id);
         const oldPID=old.proc.osPid,oldChildID=old.proc.childID;
+        const previous=core.localExecutions().find(row=>row.id===id);
         const revision=host.diagnostics.stateRevision;
         const tx=nonce+"-"+step;
         const run=()=>upgrade?host.update(tx,revision,version):host.rollback(tx,revision);
@@ -759,6 +765,11 @@ const exercise = String.raw`
         const actor=proc.getExistingActor(actorName);
         children.set(id,{proc,actor,version,probe:actor.sendQuery.bind(actor)});
         await peers(phase);
+        const publication=core.localExecutions().find(row=>row.id===id);
+        check(previous && publication && previous.epoch===publication.epoch &&
+          previous.generation<publication.generation && publication.generation===host.recoveryGeneration &&
+          previous.digest!==publication.digest && publication.digest===host.diagnostics.selectedDigest,
+          phase+" new live generation and exact selected digest");
         await layout(phase,!upgrade);
         if(mixed && step<=1)await inspectRefusals(step===0);
       }
