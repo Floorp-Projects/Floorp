@@ -568,12 +568,12 @@ async function testOverlayRepositionsFromTargetRect(): Promise<void> {
     assertEquals(input.style.left, "100px", "left comes from target tab rect");
     assertEquals(input.style.top, "80px", "top comes from target tab rect");
 
-    rect = { left: 240, top: 160, width: 260, height: 40 };
+    rect = { left: 40, top: 160, width: 260, height: 40 };
     globalThis.dispatchEvent(new Event("resize"));
     await new Promise<void>((resolve) =>
       globalThis.requestAnimationFrame(() => resolve())
     );
-    assertEquals(input.style.left, "240px", "resize updates horizontal anchor");
+    assertEquals(input.style.left, "40px", "resize updates horizontal anchor");
     assertEquals(input.style.top, "160px", "resize updates vertical anchor");
     assertEquals(
       input.style.width,
