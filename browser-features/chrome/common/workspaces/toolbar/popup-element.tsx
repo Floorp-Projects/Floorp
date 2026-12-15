@@ -253,6 +253,12 @@ export function PopupElement(props: { ctx: WorkspacesService }) {
                     >
                       <For each={archivedWorkspaces()}>
                         {(item) => {
+                          // A detached button can outlive its row and a later
+                          // listing can reuse the very same archive ID.
+                          let active = true;
+                          onCleanup(() => {
+                            active = false;
+                          });
                           const iconUrl = () =>
                             props.ctx.iconCtx.getWorkspaceIconUrl(item.icon);
                           return (
@@ -264,7 +270,11 @@ export function PopupElement(props: { ctx: WorkspacesService }) {
                                 class="workspaceRestoreItemButton"
                                 align="center"
                                 flex="1"
-                                onClick={() => handleRestore(item.archiveId)}
+                                onClick={() => {
+                                  if (active) {
+                                    void handleRestore(item.archiveId);
+                                  }
+                                }}
                               >
                                 <xul:image
                                   class="workspaceRestoreItemIcon"
@@ -295,7 +305,12 @@ export function PopupElement(props: { ctx: WorkspacesService }) {
                                 title={texts().restoreDeleteTooltip}
                                 closemenu="none"
                                 onClick={(event: MouseEvent) => {
-                                  void handleDelete(item.archiveId, event);
+                                  if (active) {
+                                    void handleDelete(
+                                      item.archiveId,
+                                      event,
+                                    );
+                                  }
                                 }}
                               />
                             </xul:hbox>

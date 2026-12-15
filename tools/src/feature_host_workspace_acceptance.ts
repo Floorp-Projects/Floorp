@@ -1090,6 +1090,48 @@ export const workspaceScript = `
           toggle.doCommand();
           check(!restoring() && !rows().length && gb.selectedTab===a && prefs.getStringPref(store)===before,
             "closing the new list preserves the current workspace");
+          // A detached row still carries the same public archive ID as
+          // a new row. Neither old action may cross the service boundary.
+          const buttons=row=>[row.querySelector(".workspaceRestoreItemButton"),
+            row.querySelector(".workspaceRestoreDeleteButton")];
+          const stale=buttons(visible[0]);
+          check(stale.every(button=>button && !button.isConnected),"retained archive commands detached");
+          toggle.doCommand();
+          await until(()=>restoring() && rows().length===2,"fresh rows for the same archive IDs");
+          const exists=Object.getOwnPropertyDescriptor(io,"exists");
+          async function click(button) {
+            const calls=[];
+            const intercept=(name,descriptor)=>function(path) {
+              if (path!==file && path!==duplicate) return descriptor.value.apply(this,arguments);
+              calls.push(name);
+              // Observe the real, synchronous entry into IOUtils. Neither
+              // the old command nor the positive control may change a file.
+              return Promise.resolve(name==="exists"?false:null);
+            };
+            try {
+              Object.defineProperty(io,"readJSON",{...read,value:intercept("readJSON",read)});
+              Object.defineProperty(io,"exists",{...exists,value:intercept("exists",exists)});
+              button.dispatchEvent(new first.MouseEvent("click",{bubbles:true,cancelable:true}));
+            } finally {
+              Object.defineProperty(io,"readJSON",read);
+              Object.defineProperty(io,"exists",exists);
+            }
+            await new Promise(resolve=>Services.tm.dispatchToMainThread(resolve));
+            return calls;
+          }
+          for (const [index,method] of ["readJSON","exists"].entries()) {
+            const now=rows();
+            const old=await click(stale[index]);
+            check(!old.length && now.length===2 && now.every((row,i)=>rows()[i]===row && row.isConnected),
+              "detached "+method+" never reaches archive I/O or changes the new list: "+old.join());
+            const control=await click(buttons(now[0])[index]);
+            check(control.join()===method,"current archive command reaches only "+method);
+            await until(()=>!now[0].isConnected && rows().length===2,"current control has refreshed the list");
+          }
+          toggle.doCommand();
+          check(!restoring() && await IOUtils.readUTF8(file)===bytes && await IOUtils.readUTF8(duplicate)===bytes &&
+            gb.tabs.length===1 && gb.selectedTab===a && prefs.getStringPref(store)===before,
+            "paired archive controls preserve the original files, workspace and selection");
         } finally {
           held.resolve();
           Object.defineProperty(io,"readJSON",read);
