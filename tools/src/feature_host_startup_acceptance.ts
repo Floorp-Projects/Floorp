@@ -2,11 +2,24 @@
 
 // Linux. Use --bundled-test after feles-build feature-host-test, or rebuild dev with free Vite ports.
 // Compare the same two-window restore with no hosts, one, all six or bypass.
-// deno run -A tools/src/feature_host_startup_acceptance.ts [--tabs-per-window=32]
+// deno run -A tools/src/feature_host_startup_acceptance.ts [--tabs-per-window=32] [--default-modules]
 import { assert } from "@std/assert";
-import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
+import {
+  defaultModuleChecks,
+  nativeQAArguments,
+  runNativeQA,
+} from "./feature_host_native_qa.ts";
 
 export function startupPlan(args: readonly string[]) {
+  const defaultModules = args.includes("--default-modules");
+  if (defaultModules) {
+    const filtered = args.filter((arg) => arg !== "--default-modules");
+    assert(
+      filtered.length === args.length - 1,
+      "Specify --default-modules only once",
+    );
+    args = filtered;
+  }
   const n = args.length
     ? Number(args[0].slice("--tabs-per-window=".length))
     : 2;
@@ -19,6 +32,7 @@ export function startupPlan(args: readonly string[]) {
   // Leave tab 2 and other untouched controls pending throughout the trial.
   return {
     tabsPerWindow: n,
+    ...(defaultModules ? { defaultModules } : {}),
     probes: n === 2 ? [] : [n - 1, Math.floor(n / 2), n - 2],
   };
 }
@@ -103,6 +117,14 @@ export function startupScopeMatches(
 }
 
 const exercise = String.raw`
+  ${defaultModuleChecks}
+  async function checkWindowCatalog(w,label) {
+    if (bundled) {
+      await until(()=>bundledReady(w),label+" finishes bundled chrome");
+      check(bundledReady(w),label+" has its own bundled chrome completion");
+    }
+    checkCatalog(label);
+  }
   const load = name => ChromeUtils.importESModule(base+"feature-host/"+name+".sys.mjs");
   const {featureRecovery:core} = ChromeUtils.importESModule(base+"BrowserGlue.sys.mjs");
   const {TabStateFlusher} = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
@@ -122,6 +144,7 @@ const exercise = String.raw`
   if (seed) {
     const second = first.OpenBrowserWindow();
     await until(() => ready(second), "second session window");
+    if (params.defaultModules) await checkWindowCatalog(second,"second seed window");
     const triggeringPrincipal = Services.scriptSecurityManager.getSystemPrincipal();
     for (const [index,win] of [first,second].entries()) {
       const g = win.gBrowser;
@@ -153,6 +176,7 @@ const exercise = String.raw`
   }
   await until(() => windows().length === 2 && windows().every(w => ready(w) && menu(w)), "two Core windows");
   const normal = windows();
+  if (params.defaultModules) for(const [i,w] of normal.entries()) await checkWindowCatalog(w,"ordinary "+i);
   const originals = normal.map(w => [...w.gBrowser.tabs]);
   const identities = new Set();
   const select = (w,index) => {
@@ -318,14 +342,28 @@ const exercise = String.raw`
   const scopeMatches = ${startupScopeMatches.toString()};
   const hosts = new Map(), snapshots = [], ipc = [], restoreQueries = [];
   const wheel = [], previousGuards = new WeakMap();
+  function wheelState(w) {
+    return {
+      ready:!!ready(w), bundled:!!bundledReady(w),
+      configured:prefs.getIntPref("floorp.tabstrip.wheelguard",0)===3,
+      subscribed:w.__floorpWheelGuard?.mode===3, published:!!w.__floorpWheelGuard,
+      policy:selection(w,"TabStripWheelGuard")==="user-setting",
+      running:status("tab-strip-wheel-guard")==="active",
+    };
+  }
+  const originalWheel = new Map(normal.map(w=>[w,wheelState(w)]));
   async function wheelInput(phase,wins) {
     // A synthetic line event must pass through the live guard exactly once.
     // Its counter distinguishes a real chrome subscription from the registry
     // alone. Do not count this as physical input or time to paint.
     const active=children.has("tab-strip-wheel-guard");
     for (const [index,w] of wins.entries()) {
-      await until(()=>active?w.__floorpWheelGuard?.mode===3:!w.__floorpWheelGuard,
-        phase+" wheel subscription "+index);
+      try {
+        await until(()=>active?w.__floorpWheelGuard?.mode===3:!w.__floorpWheelGuard,
+          phase+" wheel subscription "+index);
+      } catch(error) {
+        throw new Error(error+" "+JSON.stringify({initial:originalWheel.get(w),current:wheelState(w)}));
+      }
       const readout=w.__floorpWheelGuard;
       const old=previousGuards.get(w);
       if (active) {
@@ -460,6 +498,7 @@ const exercise = String.raw`
       const extra=first.OpenBrowserWindow();
       try {
         await until(()=>ready(extra) && menu(extra),"additional ordinary window");
+        if (params.defaultModules) await checkWindowCatalog(extra,"additional "+i);
         await snapshot("open "+i,[...normal,extra]);
         await peers("open "+i);
       } finally { extra.close(); }
@@ -477,6 +516,7 @@ const exercise = String.raw`
       privateWindows.push({w,marker});
       await until(()=>ready(w),"private startup "+i);
       check(PrivateBrowsingUtils.isWindowPrivate(w),"private origin "+i);
+      if (params.defaultModules) await checkWindowCatalog(w,"Private "+i);
       const tab=w.gBrowser.selectedTab;
       const url="about:robots#"+marker;
       ss.setCustomTabValue(tab,key,marker);
@@ -748,6 +788,7 @@ const exercise = String.raw`
     await turn();
     await snapshot("after forced collection",normal,regular);
   }
+  checkCatalog("final");
   inspectSession("final",true);
   if (large) await restoreLazy("final", probes[2], true);
   return {checks,samples,shutdown,tabsPerWindow,session,snapshots,ipc,wheel,placements,rotations,runtime:Services.appinfo.version};
@@ -769,6 +810,7 @@ if (import.meta.main) {
       "dom.ipc.processPrelaunch.enabled": false,
       "nora.dev.hub_menu_manual_host": false,
     };
+    if (params.defaultModules) delete prefs["noraneko.features.enabled"];
     if (params.tabsPerWindow > 2) {
       prefs["browser.sessionstore.restore_on_demand"] = true;
       prefs["browser.sessionstore.restore_tabs_lazily"] = true;

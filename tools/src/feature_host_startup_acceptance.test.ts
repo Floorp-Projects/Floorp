@@ -9,6 +9,25 @@ import {
   startupTabMatches,
 } from "./feature_host_startup_acceptance.ts";
 
+Deno.test("large sessions can opt into the default module set without changing probes", () => {
+  for (const args of [[], ["--tabs-per-window=64"]]) {
+    const expected = { ...startupPlan(args), defaultModules: true as const };
+    assertEquals(startupPlan(["--default-modules", ...args]), expected);
+    assertEquals(startupPlan([...args, "--default-modules"]), expected);
+  }
+  for (
+    const extra of [
+      "--default-modules",
+      "--default-module",
+      "--tabs-per-window=0",
+      "--tabs-per-window=064",
+      "--tabs-per-window=65",
+    ]
+  ) {
+    assertThrows(() => startupPlan(["--default-modules", extra]));
+  }
+});
+
 Deno.test("activation measurements match only the published host and disappear on release", () => {
   const timing = { start: 32, windows: 0 };
   const detail = { activationMs: { ...timing } };
