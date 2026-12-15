@@ -263,14 +263,25 @@ async function checkWindowPolicyBuildGates(
   client: MarionetteClient,
   production: boolean,
 ) {
-  await browser(
+  const openings = await browser(
     client,
     `await (${checkBuiltinGates.toString()})({
       ChromeUtils, Services, Components, IOUtils, PathUtils, root, win,
       check, wait, m0PayloadEvaluationsForTests, production: args[0],
+    });
+    if (args[0]) return null;
+    const { featureRecovery } = ChromeUtils.importESModule("resource://noraneko/modules/BrowserGlue.sys.mjs");
+    const rows = featureRecovery.localDetails();
+    return ["findbar-placement", "back-button-visibility"].map(id => {
+      const ms = rows.find(row => row.id === id)?.durationMs?.opening;
+      check(Number.isSafeInteger(ms) && ms >= 0, "missing opening duration for " + id);
+      return { id, ms };
     });`,
     production,
   );
+  if (!production) {
+    console.log("MEASURE automatic opening", JSON.stringify(openings));
+  }
   console.log(
     production
       ? "PASS production denied all six automatic, normal and direct isolated policies, trial Workspaces visibility and Core tab identity writes across runtime settings"
@@ -664,35 +675,50 @@ async function main(): Promise<void> {
     await Deno.mkdir(profile, { mode: 0o700 });
     // Bootstrap obtains the real browser binding before signing and installing the test CA.
     let binding!: Binding;
-    await runBrowser(join(directory, "binding-profile"), async (client) => {
-      binding = await browser<Binding>(
-        client,
-        "return m0SignedPolicyBindingForTests();",
+    // Repeat the real automatic start in independent profiles. Keep all
+    // subsequent signed distribution checks on the same browser build.
+    const starts = Deno.args.includes("--repeat-startup") ? 3 : 1;
+    for (let i = 0; i < starts; i++) {
+      await runBrowser(
+        join(directory, "binding-profile-" + i),
+        async (client) => {
+          const observed = await browser<Binding>(
+            client,
+            "return m0SignedPolicyBindingForTests();",
+          );
+          if (i === 0) binding = observed;
+          else {assertEquals(
+              observed,
+              binding,
+              "same build across automatic starts",
+            );}
+          await checkWindowPolicyBuildGates(client, productionModules);
+        },
+        [
+          "--pref",
+          "nora.dev.findbar_placement_feature=true",
+          "--pref",
+          "nora.dev.findbar_placement_process=true",
+          "--pref",
+          "nora.dev.back_button_visibility_process=true",
+          ...(productionModules
+            ? [
+              "nora.dev.forward_button_visibility_feature",
+              "nora.dev.forward_button_visibility_process",
+              "nora.dev.multirow_newtab_feature",
+              "nora.dev.multirow_newtab_process",
+              "nora.dev.tab_strip_wheel_guard_process",
+              "nora.dev.hub_panel_menu_process",
+              "nora.dev.workspace_tab_session",
+              "nora.dev.tab_session_identity",
+              "floorp.workspaces.enabled",
+            ].flatMap((name) => ["--pref", name + "=true"])
+            : []),
+          "--pref",
+          "dom.ipc.processPrelaunch.enabled=false",
+        ],
       );
-      await checkWindowPolicyBuildGates(client, productionModules);
-    }, [
-      "--pref",
-      "nora.dev.findbar_placement_feature=true",
-      "--pref",
-      "nora.dev.findbar_placement_process=true",
-      "--pref",
-      "nora.dev.back_button_visibility_process=true",
-      ...(productionModules
-        ? [
-          "nora.dev.forward_button_visibility_feature",
-          "nora.dev.forward_button_visibility_process",
-          "nora.dev.multirow_newtab_feature",
-          "nora.dev.multirow_newtab_process",
-          "nora.dev.tab_strip_wheel_guard_process",
-          "nora.dev.hub_panel_menu_process",
-          "nora.dev.workspace_tab_session",
-          "nora.dev.tab_session_identity",
-          "floorp.workspaces.enabled",
-        ].flatMap((name) => ["--pref", name + "=true"])
-        : []),
-      "--pref",
-      "dom.ipc.processPrelaunch.enabled=false",
-    ]);
+    }
     const createPolicy = (
       featureId: string,
       capability: string,
