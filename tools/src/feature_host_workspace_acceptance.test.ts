@@ -50,9 +50,14 @@ Deno.test("archived tab identity checks use only an explicitly managed test wind
 Deno.test("forced archive exits have separate source copies and a same-profile Core recovery", () => {
   const [seed, ...pairs] = workspacePlan("nonce", ["--archive-interrupted"]);
   assertEquals(seed.boot, "seed");
-  assertEquals(pairs.length, 6);
+  assertEquals(pairs.length, 8);
   for (
-    const [i, point] of ["archive-stored", "session-saved", "restore-returned"]
+    const [i, point] of [
+      "archive-stored",
+      "session-saved",
+      "restore-returned",
+      "restore-blocked",
+    ]
       .entries()
   ) {
     const [cut, restored] = pairs.slice(i * 2, i * 2 + 2);

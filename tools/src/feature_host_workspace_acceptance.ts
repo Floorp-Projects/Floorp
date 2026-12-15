@@ -270,6 +270,8 @@ export const workspaceScript = `
     const recovered=restored.length===1 && JSON.parse(ss.getTabState(restored[0])).entries.some(e=>e.url===url(1));
     check(files.length<=1 && restored.length<=1 && tabs.length===1+restored.length,
       "no duplicate fallback, restored member or archive");
+    if (params.archiveCut==="restore-blocked") check(exact && !recovered,
+      "an unconfirmed write leaves the original recovery copy after a forced exit");
     if (params.archiveCut==="archive-stored") check(exact && !recovered,
       "a forced exit before restoration leaves the exact archive");
     if (params.archiveCut==="session-saved") check(!exact && recovered &&
@@ -876,6 +878,43 @@ export const workspaceScript = `
         "the pre-restore checkpoint contains only the fallback and no undo copy of the archive");
       if(params.archiveCut==="archive-stored") return {checks,runtime:Services.appinfo.version,crashCheckpoint:params.archiveCut};
     }
+    if (params.archiveCut==="restore-blocked") {
+      const {SessionFile}=ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionFile.sys.mjs");
+      const {SessionSaver}=ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionSaver.sys.mjs");
+      const recovery=SessionFile.Paths.recovery, temp=recovery+".tmp";
+      check(recovery===PathUtils.join(profile,"sessionstore-backups","recovery.jsonlz4") && !await IOUtils.exists(temp),
+        "only the synthetic profile's unused recovery temp path is occupied");
+      const prior=await IOUtils.readUTF8(recovery,{decompress:true});
+      await IOUtils.makeDirectory(temp);
+      const marker=PathUtils.join(temp,"occupied");
+      await IOUtils.writeUTF8(marker,nonce);
+      const topic="sessionstore-state-write-complete";
+      let count=0, atReturn=0, result;
+      const observer=()=>{count++;};
+      Services.obs.addObserver(observer,topic);
+      try {
+        result=await api.restoreArchivedWorkspace(saved);
+        atReturn=count;
+        // Isolate the Runtime's receipt even on builds that do not yet
+        // request a write while restoring. Skip this control when the writer already ran.
+        if(!count)await SessionSaver.run();
+        const recovered=await IOUtils.exists(recovery)?recovery:SessionFile.Paths.recoveryBackup;
+        check(count>0 && await IOUtils.readUTF8(marker)===nonce &&
+          await IOUtils.readUTF8(recovered,{decompress:true})===prior,
+          "write completion with a blocked temporary file left the previous data on disk, notifications at return "+atReturn);
+      } finally {
+        Services.obs.removeObserver(observer,topic);
+        if(await IOUtils.readUTF8(marker)===nonce) {
+          await IOUtils.remove(marker);
+          await IOUtils.remove(temp);
+        }
+      }
+      check(result===null && gb.tabs.length===2 && gb.tabs.includes(a) &&
+        ss.getCustomTabValue(gb.tabs.find(t=>t!==a),nonce)===custom &&
+        await IOUtils.exists(file) && await IOUtils.readUTF8(file)===bytes,
+        "a missing session receipt preserves the original archive and the live copy");
+      return {checks,runtime:Services.appinfo.version,crashCheckpoint:params.archiveCut};
+    }
     const restored=await (primary ?? api.restoreArchivedWorkspace(saved));
     check(restored && restored!==old && api.isWorkspaceID(restored) && !api.isWorkspaceID(old) &&
       gb.tabs.length===2 && gb.tabs.includes(a),"restore completes into a fresh workspace");
@@ -954,7 +993,12 @@ export function workspacePlan(
   args: readonly string[],
 ): WorkspaceStages {
   if (args[0] === "--archive-interrupted") {
-    const cuts = ["archive-stored", "session-saved", "restore-returned"];
+    const cuts = [
+      "archive-stored",
+      "session-saved",
+      "restore-returned",
+      "restore-blocked",
+    ];
     const requested = args.slice(1);
     if (requested.some((name) => !cuts.includes(name))) {
       throw new Error("Unknown archive checkpoint");
