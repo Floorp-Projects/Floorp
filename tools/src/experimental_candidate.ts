@@ -391,7 +391,7 @@ export async function previewPatchPaths(
       variants.add(entry.name);
     }
   }
-  return names.sort().map((name) =>
+  const patches = names.sort().map((name) =>
     path.fromFileUrl(
       new URL(
         (variants.has(name) ? "preview-patches/163/" : "patches/") + name,
@@ -399,4 +399,9 @@ export async function previewPatchPaths(
       ),
     )
   );
+  // This delta depends on the workspace lifecycle methods in both trains.
+  patches.push(
+    path.fromFileUrl(new URL("preview-patches/preview-removal.patch", root)),
+  );
+  return patches;
 }

@@ -296,6 +296,10 @@ Deno.test("Linux previews include startup hooks and keep 163 changes isolated", 
   );
   for (const files of [standard, beta]) {
     assertEquals(
+      files.at(-1)?.endsWith("/preview-patches/preview-removal.patch"),
+      true,
+    );
+    assertEquals(
       files.filter((x) => x.endsWith("/browser-modules-BrowserGlue.sys.patch"))
         .length,
       1,
@@ -308,7 +312,10 @@ Deno.test("Linux previews include startup hooks and keep 163 changes isolated", 
       false,
     );
   }
-  assertEquals(standard.every((x) => x.includes("/patches/")), true);
+  assertEquals(
+    standard.slice(0, -1).every((x) => x.includes("/patches/")),
+    true,
+  );
   assertEquals(
     beta.filter((x) => x.includes("/preview-patches/163/")).length,
     5,
