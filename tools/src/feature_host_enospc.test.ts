@@ -208,17 +208,24 @@ Deno.test("UV-15 only releases the matching full volume after a completed signed
     },
   });
   const volumes = { cache: volume("cache"), journal: volume("journal") };
-  const signal = async (phase: string) => {
+  const signal = async (phase: string, stop: AbortSignal) => {
     using changes = Deno.watchFs(dir);
-    const events = changes[Symbol.asyncIterator]();
-    await Deno.mkdir(join(dir, phase));
-    while (true) {
-      try {
-        if ((await Deno.stat(join(dir, phase + ".ok"))).isDirectory) return;
-      } catch (error) {
-        if (!(error instanceof Deno.errors.NotFound)) throw error;
+    const close = () => changes.close();
+    stop.throwIfAborted();
+    stop.addEventListener("abort", close, { once: true });
+    try {
+      const events = changes[Symbol.asyncIterator]();
+      await Deno.mkdir(join(dir, phase));
+      while (true) {
+        try {
+          if ((await Deno.stat(join(dir, phase + ".ok"))).isDirectory) return;
+        } catch (error) {
+          if (!(error instanceof Deno.errors.NotFound)) throw error;
+        }
+        if ((await events.next()).done) throw new Error("unexpected close");
       }
-      if ((await events.next()).done) throw new Error("unexpected close");
+    } finally {
+      stop.removeEventListener("abort", close);
     }
   };
   try {
@@ -230,11 +237,12 @@ Deno.test("UV-15 only releases the matching full volume after a completed signed
         dir,
         boot,
         volumes,
-        async () => {
+        async (cancel) => {
+          const stop = AbortSignal.any([cancel, AbortSignal.timeout(5000)]);
           for (const op of order) {
-            await signal(op);
+            await signal(op, stop);
             seen.push(op);
-            await signal(op + "-done");
+            await signal(op + "-done", stop);
           }
           return 42;
         },
@@ -274,6 +282,50 @@ Deno.test("UV-15 aborts the capacity observer when browser transport stops befor
       "transport lost",
     );
     assertEquals(await Array.fromAsync(Deno.readDir(dir)), []);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("UV-15 a volume failure cancels the blocked browser command and preserves its cause", async () => {
+  const dir = await Deno.makeTempDir();
+  const failure = new Error("mount lost before fill");
+  let cancelled = false;
+  const volume = {
+    fill: () => Promise.reject(failure),
+    full: () => {
+      throw new Error("unexpected verification");
+    },
+    release: () => {
+      throw new Error("unexpected release");
+    },
+  };
+  try {
+    const error = await assertRejects(() =>
+      observeSignedCapacity(
+        dir,
+        "commit",
+        { cache: volume, journal: volume },
+        async (signal?: AbortSignal) => {
+          await Deno.mkdir(join(dir, "stage"));
+          const cutoff = AbortSignal.timeout(3000);
+          const cancel = signal ? AbortSignal.any([signal, cutoff]) : cutoff;
+          if (!cancel.aborted) {
+            await new Promise<void>((resolve) =>
+              cancel.addEventListener("abort", () => resolve(), { once: true })
+            );
+          }
+          cancelled = signal?.aborted === true;
+          throw new Error("command interrupted");
+        },
+      )
+    );
+    assertEquals(cancelled, true);
+    assertEquals(error, failure);
+    assertEquals(
+      (await Array.fromAsync(Deno.readDir(dir))).map((entry) => entry.name),
+      ["stage"],
+    );
   } finally {
     await Deno.remove(dir, { recursive: true });
   }

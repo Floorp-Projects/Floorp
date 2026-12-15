@@ -1313,7 +1313,28 @@ if (import.meta.main) {
             );
           const { result: { value }, pressure } =
             volumes && (commit || boot === "publish")
-              ? await observeSignedCapacity(signals, boot, volumes, execute)
+              ? await observeSignedCapacity(
+                signals,
+                boot,
+                volumes,
+                async (signal) => {
+                  signal.addEventListener(
+                    "abort",
+                    () => launch.client.abort(),
+                    {
+                      once: true,
+                    },
+                  );
+                  const reply = await execute();
+                  // Keep a browser assertion even if the script failed
+                  // before it could request the next volume operation.
+                  if (reply.value?.error) {
+                    Object.assign(scenario, reply.value, { trialInputs });
+                    throw new Error(boot + " " + reply.value.error);
+                  }
+                  return reply;
+                },
+              )
               : { result: await execute(), pressure: [] };
           if (volumes) scenario.capacityChecks = pressure;
           Object.assign(scenario, value, { trialInputs });

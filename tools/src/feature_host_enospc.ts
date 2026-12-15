@@ -340,12 +340,15 @@ export async function observeSignedCapacity<T>(
   dir: string,
   boot: string,
   volumes: { cache: Volume; journal: Volume },
-  run: () => Promise<T>,
+  run: (signal: AbortSignal) => Promise<T>,
 ) {
   assert(boot === "commit" || boot === "publish");
   const operations = boot === "commit"
     ? ["stage", "update"]
     : ["rollback", "disable"];
+  const parent = await Deno.lstat(dir);
+  assert(parent.isDirectory);
+  const controller = new AbortController();
   const watcher = Deno.watchFs(dir, { recursive: false });
   const events = watcher[Symbol.asyncIterator]();
   let ended = false;
@@ -353,7 +356,9 @@ export async function observeSignedCapacity<T>(
     while (!ended) {
       try {
         const stat = await Deno.lstat(join(dir, name));
-        assert(stat.isDirectory && stat.uid === Deno.uid());
+        // mountJournal has already checked the runner's uid. Comparing
+        // marker ownership needs only the private directory's metadata.
+        assert(stat.isDirectory && stat.uid === parent.uid);
         return;
       } catch (error) {
         if (!(error instanceof Deno.errors.NotFound)) throw error;
@@ -382,12 +387,16 @@ export async function observeSignedCapacity<T>(
   // The runner bounds the WebDriver call. A disconnected browser must
   // release the observer, and cleanup must never race a fill still in flight.
   const [action, pressure] = await Promise.allSettled([
-    Promise.resolve().then(run).finally(() => {
+    Promise.resolve().then(() => run(controller.signal)).finally(() => {
       ended = true;
       watcher.close();
     }),
-    drive(),
+    drive().catch((error: unknown) => {
+      if (!ended) controller.abort(error);
+      throw error;
+    }),
   ]);
+  controller.signal.throwIfAborted();
   if (action.status === "rejected") throw action.reason;
   if (pressure.status === "rejected") throw pressure.reason;
   return { result: action.value, pressure: pressure.value };
