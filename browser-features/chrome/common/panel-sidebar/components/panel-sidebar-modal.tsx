@@ -271,6 +271,7 @@ export class PanelSidebarAddModal {
         {
           width: 600,
           height: 620,
+          editor: { id: "panel-sidebar" },
         },
         (result: TFormResult | null) => {
           if (result) {

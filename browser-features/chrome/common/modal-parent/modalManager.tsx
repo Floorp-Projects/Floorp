@@ -206,6 +206,7 @@ export function probeModalChildAlive(
 }
 
 interface PendingModal extends ModalRequestIdentity {
+  editor: ModalOptions["editor"];
   actor: ModalActorLike | null;
   lifetime: AbortController;
   resolve(result: TFormResult | null): void;
@@ -222,6 +223,7 @@ export class ModalManager {
   private readonly handleKeydown: (event: KeyboardEvent) => void;
   private pending: PendingModal | null = null;
   private epoch = 0;
+  private resolvingConflict = false;
   private disposed = false;
 
   public readonly watchdogDelayMs: number;
@@ -250,8 +252,33 @@ export class ModalManager {
     form: TForm,
     options: ModalOptions,
   ): Promise<TFormResult | null> {
-    const owner = options.signal;
-    if (this.disposed || owner?.aborted) {
+    const { signal: owner, editor: source } = options;
+    const editor = source && { ...source };
+    if (this.disposed || this.resolvingConflict || owner?.aborted) {
+      return Promise.resolve(null);
+    }
+
+    // Different trial editors competing for an unpublished slot have no
+    // preferred owner. Withdraw both before a late lookup can deliver either
+    // form. A command after delivery is still an explicit editor switch.
+    const prior = this.pending;
+    if (
+      editor && prior?.editor && !prior.actor && prior.editor.id !== editor.id
+    ) {
+      this.resolvingConflict = true;
+      try {
+        this.settleOnce(prior, "replacement", null, false, true);
+        for (const participant of [prior.editor, editor]) {
+          if (this.disposed) break;
+          try {
+            participant.onConflict?.();
+          } catch {
+            // Presentation failure never grants the other editor the slot.
+          }
+        }
+      } finally {
+        this.resolvingConflict = false;
+      }
       return Promise.resolve(null);
     }
 
@@ -289,6 +316,7 @@ export class ModalManager {
     return new Promise((resolve) => {
       const pending: PendingModal = {
         ...identity,
+        editor,
         actor: null,
         lifetime: new AbortController(),
         resolve,

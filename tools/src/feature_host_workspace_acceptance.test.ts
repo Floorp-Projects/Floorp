@@ -208,3 +208,16 @@ Deno.test("editor replacement opts into exactly two real chrome features and no 
     workspacePlan("nonce", ["--interrupted", "managed-dialog-peers"])
   );
 });
+
+Deno.test("simultaneous editor admission runs in both restored windows with the same owners as sequential handoff", () => {
+  const [seed, race, peer] = workspacePlan("nonce", [
+    "managed-dialog-race",
+    "managed-dialog-peers",
+  ]);
+  assertEquals(race.boot, "managed-dialog-race");
+  assertEquals(race.prefs, peer.prefs);
+  assert(race.copySessionFromFirst && !seed.copySessionFromFirst);
+  assertThrows(() =>
+    workspacePlan("nonce", ["--interrupted", "managed-dialog-race"])
+  );
+});

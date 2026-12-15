@@ -507,8 +507,10 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   private clearEditConflict?: () => void;
   private editConflictPending = false;
 
-  private async reportEditConflict() {
-    logWorkspace("warn", "Workspaces: edit rejected", "VERSION_CONFLICT");
+  private async reportEditConflict(
+    reason: "VERSION_CONFLICT" | "RESOURCE_CONFLICT" = "VERSION_CONFLICT",
+  ) {
+    logWorkspace("warn", "Workspaces: edit rejected", reason);
     if (this.editConflictPending) return;
     this.editConflictPending = true;
     try {
@@ -523,7 +525,10 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
           removeNotification(node: Element, immediate: boolean): void;
         };
       }).gNotificationBox;
-      const key = "floorp-workspace-edit-conflict";
+      const occupied = reason === "RESOURCE_CONFLICT";
+      const key = occupied
+        ? "floorp-workspace-editor-occupied"
+        : "floorp-workspace-edit-conflict";
       if (
         !box || box.getNotificationWithValue(key) || !this.workspaceActive()
       ) return;
@@ -548,7 +553,9 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       signal.addEventListener("abort", clear, { once: true });
       try {
         notice = await box.appendNotification(key, {
-          label: i18next.t("workspaces.modal.edit-conflict"),
+          label: occupied
+            ? i18next.t("workspaces.modal.editor-occupied")
+            : i18next.t("workspaces.modal.edit-conflict"),
           priority: box.PRIORITY_WARNING_MEDIUM,
         });
       } finally {
@@ -577,6 +584,9 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     const result = await this.modalCtx.showWorkspacesModal(
       targetWorkspaceID,
       this.archiveLifetime.signal,
+      this.tabManagerCtx.restoreEpoch === undefined
+        ? undefined
+        : () => void this.reportEditConflict("RESOURCE_CONFLICT"),
     ).catch(() => {
       logWorkspace("error", "Workspaces: could not open the workspace editor");
       return null;

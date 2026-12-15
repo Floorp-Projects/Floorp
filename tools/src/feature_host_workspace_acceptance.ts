@@ -6,6 +6,7 @@
 // with the local feature-host-test build to exercise mounted scripts.
 // managed-dialog-conflict submits two edits in both orders in --bundled-test.
 // managed-dialog-peers checks both editor replacement orders in --bundled-test.
+// managed-dialog-race contends for the same unassigned editor before publication.
 // managed-dialog-process additionally requires a remote editor document.
 // The bundled legacy chrome editor currently fails this independent probe.
 // --archive-interrupted [archive-stored|session-saved|restore-returned]
@@ -541,7 +542,7 @@ export const workspaceScript = `
     first.gBrowser.selectedTab = b;
     check(first.gBrowser.selectedTab === b && !b.hidden && b.getAttribute(membership) === lost,
       "orphan remains reachable with its annotation");
-  } else if (["managed-dialog","managed-dialog-process","managed-dialog-peers","managed-dialog-conflict"].includes(boot)) {
+  } else if (["managed-dialog","managed-dialog-process","managed-dialog-peers","managed-dialog-conflict","managed-dialog-race"].includes(boot)) {
     const other=normal.find(w=>w!==first);
     const edit=w=>w.document.getElementById("workspacesManageworkspacesServicesButton");
     const visible=w=>w.document.getElementById("modal-parent-container")?.getAttribute("data-visible")==="true";
@@ -667,7 +668,7 @@ export const workspaceScript = `
           "malformed edits leave both working sessions available");
         return {checks,runtime:Services.appinfo.version};
       }
-      if (boot==="managed-dialog-peers") {
+      if (boot==="managed-dialog-peers" || boot==="managed-dialog-race") {
         const sidebar=w=>w.document.getElementById("panel-sidebar-add");
         const field=(w,name)=>w.document.getElementById("modal-child-browser")?.contentDocument
           ?.querySelector('#dynamic-form input[name="'+name+'"]');
@@ -680,6 +681,53 @@ export const workspaceScript = `
           prefs.getStringPref("floorp.panelSidebar."+key,"")));
         await until(()=>normal.every(w=>sidebar(w)?.isConnected),"two independent sidebar commands ready");
         const sidebarBefore=sidebarPrefs();
+        const cancel=async w=>{
+          const button=form(w)?.parentElement?.querySelector('button[type="submit"] + button[type="button"]');
+          check(!!button,"sidebar still accepts cancellation");
+          button.click();
+          await until(()=>!visible(w) && !form(w),"sidebar settled by its own cancel command");
+        };
+        if (boot==="managed-dialog-race") {
+          const notice=w=>w.gNotificationBox.getNotificationWithValue("floorp-workspace-editor-occupied");
+          const requestSidebar=w=>sidebar(w).dispatchEvent(new w.Event("command",{bubbles:true}));
+          const unchanged=()=>sidebarPrefs()===sidebarBefore && data()===original &&
+            normal.every((w,i)=>status(w).length===before[i].length &&
+              status(w).every((t,j)=>before[i][j]===t) && w.workspacesFuncs.ownsTabVisibility() &&
+              Array.from(w.gBrowser.tabs).every(t=>t.getAttribute(membership)===ss.getCustomTabValue(t,nonce+"-membership")));
+          for (const warm of [false,true]) {
+            const phase=warm?"warm":"cold";
+            for(const [i,w] of normal.entries()){
+              const workspaceFirst=(i===0)!==warm;
+              if(workspaceFirst) edit(w).doCommand();
+              requestSidebar(w);
+              if(!workspaceFirst) edit(w).doCommand();
+            }
+            await until(()=>normal.every(w=>notice(w) || form(w)),phase+" editor decision in both windows");
+            check(normal.every(w=>notice(w) && !visible(w) && !form(w) &&
+              !notice(w).textContent.includes(nonce)) && unchanged(),
+              phase+" opposite simultaneous commands produce the same conflict before either editor is shown");
+            if(!warm){
+              for(const w of normal) w.gNotificationBox.removeNotification(notice(w),true);
+              await until(()=>!normal.some(notice),"both notices dismissed");
+            }
+            await open(first,a);
+            await openSidebar(other);
+            check(field(first,"name")?.isConnected && field(other,"width")?.isConnected &&
+              !field(first,"width") && !field(other,"name") && unchanged(),
+              phase+" separate explicit retries reach both real editors in their own windows");
+            await cancel(first);
+            await cancel(other);
+          }
+          stop(first);
+          await until(()=>!notice(first),"only stopped editor clears its warning");
+          check(notice(other) && other.workspacesFuncs.ownsTabVisibility(),"the other warning and controller remain");
+          stop(other);
+          await until(()=>!normal.some(notice),"both stopped editors clear their warnings");
+          check(!normal.some(visible) && !normal.some(form) && data()===original && sidebarPrefs()===sidebarBefore &&
+            normal.every((w,i)=>status(w).length===before[i].length && status(w).every((t,j)=>before[i][j]===t && !t.hidden)),
+            "retirement after both conflict orders leaves both sessions reachable");
+          return {checks,runtime:Services.appinfo.version};
+        }
         // Reverse the actual command order across windows. Sequential user
         // requests intentionally switch forms, with no implicit stop of the peer.
         await open(first,a);
@@ -698,12 +746,6 @@ export const workspaceScript = `
         check(count===1 && visible(first) && field(first,"width")===input && input.isConnected &&
           child(first).getExistingActor("NRChromeModal")===actor,
           "retiring and replaying displaced Workspaces leaves the newer sidebar form and actor intact");
-        const cancel=async w=>{
-          const button=form(w)?.parentElement?.querySelector('button[type="submit"] + button[type="button"]');
-          check(!!button,"sidebar still accepts cancellation");
-          button.click();
-          await until(()=>!visible(w) && !form(w),"sidebar settled by its own cancel command");
-        };
         await cancel(first);
         await openSidebar(other);
         await cancel(other);
@@ -1735,6 +1777,7 @@ export function workspacePlan(
         ![
           "managed-dialog-process",
           "managed-dialog-peers",
+          "managed-dialog-race",
           "managed-dialog-conflict",
         ].includes(name))
     )
@@ -1757,12 +1800,13 @@ export function workspacePlan(
         incompatible: boot === "incompatible" ? incompatible : null,
       },
       prefs: {
-        "noraneko.features.enabled": boot === "managed-dialog-peers"
-          ? JSON.stringify({
-            common: ["./workspaces/index.ts", "./panel-sidebar/index.ts"],
-            static: [],
-          })
-          : enabled(boot !== "absent"),
+        "noraneko.features.enabled":
+          boot === "managed-dialog-peers" || boot === "managed-dialog-race"
+            ? JSON.stringify({
+              common: ["./workspaces/index.ts", "./panel-sidebar/index.ts"],
+              static: [],
+            })
+            : enabled(boot !== "absent"),
         "floorp.workspaces.enabled": boot !== "disabled",
         "nora.dev.workspace_tab_session": boot.startsWith("managed"),
         ...(archive.includes(boot)
@@ -1833,6 +1877,7 @@ if (import.meta.main) {
   const { args, assembly } = nativeQAArguments(Deno.args);
   if (
     (args.includes("managed-dialog-peers") ||
+      args.includes("managed-dialog-race") ||
       args.includes("managed-dialog-conflict")) && !assembly
   ) {
     throw new Error("Use --bundled-test to inspect both local editor forms");

@@ -65,6 +65,11 @@ export interface ModalOptions {
   width: number;
   height: number;
   signal?: AbortSignal;
+  // Chrome-only ownership during admission, never part of the child request.
+  editor?: {
+    id: "workspaces" | "panel-sidebar";
+    onConflict?: () => void;
+  };
 }
 
 export interface ModalRequestIdentity {

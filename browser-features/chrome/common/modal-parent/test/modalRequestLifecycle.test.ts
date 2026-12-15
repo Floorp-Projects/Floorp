@@ -347,7 +347,73 @@ async function testDeadSilentAndActorErrorsSettleOnce(): Promise<void> {
   rejectingHarness.manager.dispose();
 }
 
+async function testSimultaneousEditors(reverse: boolean) {
+  const gate = Promise.withResolvers<ModalActorLike>();
+  const notifications: string[] = [];
+  const actor = new FakeActor();
+  let signal!: AbortSignal;
+  let requests = 0;
+  const harness = createHarness(actor, (lifetime) => {
+    signal = lifetime;
+    return ++requests === 1 ? gate.promise : actor;
+  });
+  const options = (id: "workspaces" | "panel-sidebar") => ({
+    ...size,
+    editor: {
+      id,
+      onConflict: () => {
+        notifications.push(id);
+        if (id === "workspaces") {
+          throw new Error("unavailable notification box");
+        }
+      },
+    },
+  });
+  const workspace = options("workspaces"), panel = options("panel-sidebar");
+  const first = harness.manager.show(form, reverse ? panel : workspace);
+  const pending = harness.manager.getActiveRequestIdentity();
+  assert(
+    pending && !harness.visible && !signal.aborted,
+    "waiting for the actual editor",
+  );
+  const oldTimer = harness.clock.firstHandle();
+  const second = harness.manager.show(form, reverse ? workspace : panel);
+  assertEquals(
+    harness.manager.getActiveRequestIdentity(),
+    null,
+    "no winner before publication",
+  );
+  assert(signal.aborted && !harness.visible, "pending startup canceled");
+  assertEquals(requests, 1, "second command does not start an actor");
+  assertEquals(await first, null, "first caller released");
+  assertEquals(await second, null, "second caller released");
+  assertEquals(
+    notifications.sort().join(),
+    "panel-sidebar,workspaces",
+    "both conflict notifications attempted",
+  );
+  const retry = harness.manager.show(form, workspace);
+  const current = harness.manager.getActiveRequestIdentity()!;
+  assert(current && current.epoch > pending.epoch, "explicit retry admitted");
+  gate.resolve(actor);
+  harness.clock.runEvenIfCleared(oldTimer);
+  await flushPromises();
+  assertEquals(actor.sent.length, 1, "late startup and timer cannot publish");
+  assert(
+    !("editor" in (actor.sent[0].data as ModalShowRequest)),
+    "actor receives no owner metadata",
+  );
+  actor.finish(current, "submit", { name: "retry" });
+  assertEquals((await retry)?.name, "retry", "retry reaches its own caller");
+  harness.manager.dispose();
+}
+
 const tests: TestCase[] = [
+  ...[false, true].map((reverse) => ({
+    name: "simultaneous editor claims conflict before publication, reverse=" +
+      reverse,
+    fn: () => testSimultaneousEditors(reverse),
+  })),
   {
     name: "a closing document cannot strand an editor if a cleanup step throws",
     async fn() {

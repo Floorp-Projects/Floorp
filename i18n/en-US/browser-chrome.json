@@ -132,6 +132,7 @@
       "unavailable-container": "Unavailable container (ID {{id}})",
       "icon": "Icon",
       "edit-title": "Edit Workspace",
+      "editor-occupied": "Workspaces and Panel Sidebar tried to open the same dialog. Neither opened. Try opening one editor at a time.",
       "edit-conflict": "This workspace changed while you were editing it. Your changes weren’t saved. Reopen the editor to review the latest settings.",
       "save": "Save Changes",
       "cancel": "Cancel"

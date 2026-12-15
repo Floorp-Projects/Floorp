@@ -185,6 +185,7 @@ export class WorkspaceManageModal {
   public async showWorkspacesModal(
     workspaceID: TWorkspaceID | null,
     signal?: AbortSignal,
+    onConflict?: () => void,
   ): Promise<TFormResult | null> {
     if (signal?.aborted) return null;
     const targetId = workspaceID ?? this.ctx.getSelectedWorkspaceID();
@@ -197,6 +198,7 @@ export class WorkspaceManageModal {
       width: 540,
       height: 700,
       signal,
+      editor: onConflict ? { id: "workspaces", onConflict } : undefined,
     });
     if (!result || signal?.aborted) return null;
     if (
