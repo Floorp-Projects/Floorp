@@ -20,9 +20,15 @@ const script = String.raw`
   const tabs=Array.from(first.gBrowser.tabs), selected=first.gBrowser.selectedTab;
   const samples=[];
   // Use a stopped policy to control the exact admission call. Intercept
-  // only the synchronous pagehide registration on this real document.
+  // only its synchronous registrations on this real document. For load,
+  // control the two readiness reads for the duration of that call only.
   const registrations = [];
-  for (const action of ["normal","throw-after","stop-before","stop-after","reenter"]) {
+  const actions=["normal","throw-after","stop-before","stop-after","reenter"];
+  for (const [event,action] of [
+    ...actions.map(action=>["pagehide",action]),
+    ...[...actions,"ready-before"].map(action=>["load",action]),
+  ]) {
+    const label=event+" "+action;
     const session = await createFeatureHostForTests(load("FindbarPlacement").FINDBAR_PLACEMENT_DEFINITION,
       true,undefined,false,{excludeWindowsForTests:true});
     const {host}=session;
@@ -30,16 +36,28 @@ const script = String.raw`
     const ownAdd=Object.getOwnPropertyDescriptor(first,"addEventListener");
     const ownRemove=Object.getOwnPropertyDescriptor(first,"removeEventListener");
     const live=new Set();
-    const injected=new Error("after native pagehide registration");
+    const injected=new Error("after native "+event+" registration");
+    const init=first.gBrowserInit, doc=first.document;
+    const ownReady=Object.getOwnPropertyDescriptor(init,"delayedStartupFinished");
+    const ownState=Object.getOwnPropertyDescriptor(doc,"readyState");
+    const restoreReady=()=>{
+      if(event!=="load") return;
+      if(ownReady) Object.defineProperty(init,"delayedStartupFinished",ownReady);
+      else delete init.delayedStartupFinished;
+      if(ownState) Object.defineProperty(doc,"readyState",ownState);
+      else delete doc.readyState;
+    };
     let attempts=0,intercept=false,failed=false;
     try {
       const result=await host.disable("hold-window-registration",host.diagnostics.stateRevision);
       check(result.status==="succeeded" && host.evaluationCountForTests===1 &&
-        host.windowLifecycleDiagnosticsForTests.tracked===0,action+" stopped the isolated policy before admission");
+        host.windowLifecycleDiagnosticsForTests.tracked===0,label+" stopped the isolated policy before admission");
       Object.defineProperty(first,"addEventListener",{configurable:true,value(type,fn,capture){
-        if (!intercept || type!=="pagehide" || capture!==true) return nativeAdd.apply(this,arguments);
+        if (!intercept || type!==event || (event==="pagehide" ? capture!==true : capture?.once!==true))
+          return nativeAdd.apply(this,arguments);
         const outer = ++attempts===1;
         if (outer && action==="stop-before") void session.shutdown();
+        if (outer && action==="ready-before") restoreReady();
         nativeAdd.apply(this,arguments);
         live.add(fn);
         if (!outer) return;
@@ -49,38 +67,51 @@ const script = String.raw`
       }});
       Object.defineProperty(first,"removeEventListener",{configurable:true,value(type,fn,capture){
         nativeRemove.apply(this,arguments);
-        if(type==="pagehide" && capture===true) live.delete(fn);
+        if(type===event && (event==="pagehide" ? capture===true : !capture)) live.delete(fn);
       }});
-      intercept=true;
-      try { session.useOnlyWindowForTests(first); }
+      try {
+        if (event==="load") {
+          Object.defineProperty(init,"delayedStartupFinished",{configurable:true,value:false});
+          Object.defineProperty(doc,"readyState",{configurable:true,value:"loading"});
+        }
+        intercept=true;
+        session.useOnlyWindowForTests(first);
+      }
       catch(error) {
         if(error!==injected) throw error;
         failed=true;
-      } finally { intercept=false; }
-      const tracked=host.windowLifecycleDiagnosticsForTests.tracked;
+      } finally { intercept=false; restoreReady(); }
+      const {tracked,pendingStartup}=host.windowLifecycleDiagnosticsForTests;
       const admitted=!!host.windowIdForTests(first);
       const installed=live.size;
+      if (event==="load" && (action==="normal" || action==="reenter")){
+        for(const listener of [...live]) listener.call(first,new first.Event("load"));
+        check(host.windowIdForTests(first) && !live.size &&
+          !host.windowLifecycleDiagnosticsForTests.pendingStartup,label+" ready once without a retained waiter");
+      }
       const report=await session.shutdownForRestartForTests();
       const after=host.windowLifecycleDiagnosticsForTests;
       check(attempts>0 && failed===(action==="throw-after") && !report.errors.length && !report.timedOut &&
         !after.observers && !after.tracked && !after.pendingStartup && !after.readyWaiters &&
-        first.gBrowser.selectedTab===selected && !first.closed,action+" Core status after shutdown");
-      registrations.push({action,attempts,tracked,admitted,installed,after:live.size});
+        first.gBrowser.selectedTab===selected && !first.closed,label+" Core status after shutdown");
+      registrations.push({event,action,label,attempts,tracked,pendingStartup,admitted,installed,after:live.size});
     } finally {
       if(ownAdd) Object.defineProperty(first,"addEventListener",ownAdd);
       else delete first.addEventListener;
       if(ownRemove) Object.defineProperty(first,"removeEventListener",ownRemove);
       else delete first.removeEventListener;
-      for (const fn of live) nativeRemove.call(first,"pagehide",fn,true);
+      for (const fn of live) nativeRemove.call(first,event,fn,event==="pagehide");
       await session.cleanup();
     }
   }
   for (const sample of registrations) {
     const expected = ["normal","reenter"].includes(sample.action) ? 1 : 0;
-    check(sample.attempts===1 && sample.installed===expected && sample.tracked===expected &&
-      sample.admitted===!!expected && sample.after===0,
-      sample.action+" no extra pagehide listeners, installed="+sample.installed+
-      " tracked="+sample.tracked+" remaining="+sample.after);
+    const tracked = sample.event==="pagehide" ? expected : Number(sample.action==="ready-before");
+    const pending = sample.event==="load" ? expected : 0;
+    check(sample.attempts===1 && sample.installed===expected && sample.tracked===tracked &&
+      sample.pendingStartup===pending && sample.admitted===!!tracked && sample.after===0,
+      sample.label+" no extra listeners, installed="+sample.installed+
+      " tracked="+sample.tracked+" pending="+sample.pendingStartup+" remaining="+sample.after);
   }
   for (const [name,key,prefix,v1,v2] of policies) {
     const module=load(name);

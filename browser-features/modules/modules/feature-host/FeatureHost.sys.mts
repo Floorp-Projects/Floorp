@@ -4564,9 +4564,9 @@ export class M0FeatureHost {
       this.#observedTopics.delete(topic);
     }
     for (const [window, listener] of this.#loadListeners) {
+      this.#loadListeners.delete(window);
       this.#removeLoadListener(window, listener);
     }
-    this.#loadListeners.clear();
     this.#pendingStartupWindows.clear();
     for (const window of this.#closeWaiters.keys()) {
       this.#signalWindowClosed(window);
@@ -4601,7 +4601,8 @@ export class M0FeatureHost {
       return;
     }
     this.#pendingStartupWindows.add(window);
-    if (window.document?.readyState === "complete") {
+    const loaded = () => window.document?.readyState === "complete";
+    if (loaded()) {
       this.#considerLoadedWindow(window);
       return;
     }
@@ -4611,14 +4612,32 @@ export class M0FeatureHost {
       }
     };
     this.#loadListeners.set(window, listener);
-    window.addEventListener("load", listener, { once: true });
+    try {
+      window.addEventListener("load", listener, { once: true });
+    } catch (error) {
+      if (this.#loadListeners.get(window) === listener) {
+        this.#loadListeners.delete(window);
+        this.#pendingStartupWindows.delete(window);
+      }
+      this.#removeLoadListener(window, listener);
+      throw error;
+    }
+    // Shutdown or load can run before the native registration returns.
+    // Withdraw only our own callback, even if another document took over.
+    if (this.#loadListeners.get(window) !== listener) {
+      this.#removeLoadListener(window, listener);
+    } else if (
+      window.closed || isM0DelayedStartupFinished(window) || loaded()
+    ) {
+      this.#considerLoadedWindow(window);
+    }
   }
 
   #considerLoadedWindow(window: Window): void {
     const listener = this.#loadListeners.get(window);
     if (listener) {
-      this.#removeLoadListener(window, listener);
       this.#loadListeners.delete(window);
+      this.#removeLoadListener(window, listener);
     }
     if (
       this.#closed || window.closed ||
@@ -4645,8 +4664,8 @@ export class M0FeatureHost {
     }
     const listener = this.#loadListeners.get(window);
     if (listener) {
-      this.#removeLoadListener(window, listener);
       this.#loadListeners.delete(window);
+      this.#removeLoadListener(window, listener);
     }
     this.#pendingStartupWindows.delete(window);
     if (!isEligibleM0Window(window)) {
@@ -4880,8 +4899,8 @@ export class M0FeatureHost {
     this.#pendingStartupWindows.delete(window);
     const listener = this.#loadListeners.get(window);
     if (listener) {
-      this.#removeLoadListener(window, listener);
       this.#loadListeners.delete(window);
+      this.#removeLoadListener(window, listener);
     }
     this.#readyWindows.delete(window);
     this.#signalWindowClosed(window);
