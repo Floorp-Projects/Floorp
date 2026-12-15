@@ -1310,6 +1310,7 @@ class PackageStore implements M0PackageProvider {
   async load(
     digestValue: string,
     version: string,
+    assertOpening?: () => void,
   ): Promise<M0FixtureValue> {
     const fixture = this.#definition.fixtures[version];
     if (!fixture) throw new Error("unknown package version");
@@ -1332,6 +1333,9 @@ class PackageStore implements M0PackageProvider {
     } catch {
       throw new StorageFailure();
     }
+    // The lookup can finish after the shared recovery budget expired.
+    // Keep the original PREPARED bytes for the next owner in that case.
+    assertOpening?.();
     if (!exists) throw new Error("cached fixture is missing");
     if (!await this.#matchesCache(path, fixture, "load")) {
       throw new Error("cached fixture verification failed");
