@@ -109,8 +109,42 @@ const visibilityConflict = `
       if(provider.window===w)registrations.push(signal);
       return register.value.apply(this,arguments);
     }});
+    // Observe only the Workspaces chunk in this document. Count the
+    // original listener objects across retirement, including Sync.
+    const restore=[], live=new Map();
+    function track(target,name,source,add) {
+      const own=Object.getOwnPropertyDescriptor(target,name);
+      const method=target[name];
+      Object.defineProperty(target,name,{configurable:true,writable:true,value:function(...args){
+        const file=Components.stack.caller?.filename||"";
+        const result=method.apply(this,args);
+        const type=target===gb?"Progress":args[0];
+        if (!["TabOpen","TabClose","SSWindowStateReady","Progress"].includes(type)) return result;
+        const listener=target===gb?args[0]:args[1];
+        const tag=source+"."+type;
+        if(add) {
+          const matched=bundled ?
+            params.reads.workspaces.replace(/:\\d+:$/,":0:")===callerKey(file,0) :
+            file.includes("/common/workspaces/");
+          if(matched) {
+            if(!live.has(tag))live.set(tag,new Set());
+            live.get(tag).add(listener);
+          }
+        } else live.get(tag)?.delete(listener);
+        return result;
+      }});
+      restore.push(()=>own?Object.defineProperty(target,name,own):delete target[name]);
+    }
+    const outstanding=()=>Array.from(live,([key,value])=>value.size?key+"="+value.size:"").filter(Boolean);
+    const managed=["window.TabOpen","window.TabClose","window.SSWindowStateReady","tabs.TabOpen","browser.Progress"];
     for(const e of ["TabHide","TabShow","TabSelect"])gb.tabContainer.addEventListener(e,change,true);
     try{
+      for(const add of [true,false]){
+        const verb=add?"add":"remove";
+        track(w,verb+"EventListener","window",add);
+        track(gb.tabContainer,verb+"EventListener","tabs",add);
+        track(gb,verb+"TabsProgressListener","browser",add);
+      }
       if(waiting){
         // Hold the actual two Core readiness reads at one promise. Keep
         // Gecko and every other caller on the original startup signal.
@@ -137,6 +171,8 @@ const visibilityConflict = `
             check(registrations.length===1 && registrations[0] && !registrations[0].aborted,
               order+" one current window provider");
             check(intact(),order+" real Workspaces controller active before conflict");
+            check(managed.every(k=>live.get(k)?.size>0) && live.get("browser.Progress").size===2,
+              order+" live controller and Sync listeners: "+outstanding());
           }else{
             active=(await pending).session;
             hide(active);
@@ -162,6 +198,7 @@ const visibilityConflict = `
       if(firstAPI) firstAPI.changeWorkspace(b);
       check(firstAPI ? registrations.length===1 && registrations[0].aborted : !registrations.length,
         order+" no live Sync provider after the workspace session is retired");
+      check(!outstanding().length,order+" no Workspaces tab listeners after retirement: "+outstanding());
       const message=warning()?.getAttribute("label");
       const expectedEvents=waiting?"":"TabHide.3,TabShow.3";
       check(message && !message.includes(peerId) && events.join()===expectedEvents &&
@@ -185,6 +222,7 @@ const visibilityConflict = `
         order+" only explicit owner changed and released visibility");
       return {message,verify:()=>intact() && tabs.every(t=>!t.hidden) && !owns() && !warning()};
     }finally{
+      for(const undo of restore.reverse())undo();
       Object.defineProperty(sync,"register",register);
       released=true;
       gate.resolve();

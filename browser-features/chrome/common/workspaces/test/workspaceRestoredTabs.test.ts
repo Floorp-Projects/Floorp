@@ -52,6 +52,56 @@ function managerFixture() {
   });
 }
 
+function interruptedRegistration() {
+  const calls: string[] = [];
+  const { manager, dispose } = createRoot((dispose) => ({
+    dispose,
+    manager: new WorkspacesTabManager(
+      {} as WorkspaceIcons,
+      {} as WorkspacesDataManager,
+    ),
+  }));
+  try {
+    manager.onTabSessionEnd(() => calls.push("first"));
+    manager.onTabSessionEnd(() => {
+      calls.push("failed");
+      throw new Error("test removal failure");
+    });
+    let interrupted: unknown;
+    const error = new Error("late installation failed");
+    try {
+      manager.bindTabListener(
+        () => {
+          manager.cleanup();
+          calls.push("registered");
+          throw error;
+        },
+        () => calls.push("detached"),
+      );
+    } catch (reason) {
+      interrupted = reason;
+    }
+    assert(interrupted === error, "the original installation still fails");
+    let rejected = false;
+    try {
+      manager.bindTabListener(
+        () => calls.push("late"),
+        () => calls.push("unowned"),
+      );
+    } catch {
+      rejected = true;
+    }
+    assert(rejected, "cannot subscribe to a retired window");
+  } finally {
+    dispose();
+  }
+  assertEquals(
+    calls.join(),
+    "failed,first,registered,detached",
+    "finish a late installation, detach it once and never strand the earlier listener",
+  );
+}
+
 function preserveTabs() {
   const prefs = Services.prefs;
   const pending = WORKSPACE_PENDING_EXIT_PREF_NAME;
@@ -421,6 +471,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "suspend visibility writes while unavailable",
       fn: visibilityOwnership,
+    },
+    {
+      name: "listener installation retires its own Workspaces session",
+      fn: interruptedRegistration,
     },
     ...(["entry", "selection", "apply", "ready"] as const).map((stage) => ({
       name: "managed initial visibility and restore notifications: " + stage,

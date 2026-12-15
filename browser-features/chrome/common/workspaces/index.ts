@@ -104,8 +104,10 @@ export default class Workspaces extends NoraComponentBase {
           for (
             const key of [WORKSPACE_DATA_PREF_NAME, WORKSPACED_CONFIG_PREF_NAME]
           ) {
-            Services.prefs.addObserver(key, changed);
-            onCleanup(() => Services.prefs.removeObserver(key, changed));
+            tabCtx.bindTabListener(
+              () => Services.prefs.addObserver(key, changed),
+              () => Services.prefs.removeObserver(key, changed),
+            );
           }
         }
         Workspaces.windowWorkspacesMap.set(window, ctx);
@@ -129,21 +131,23 @@ export default class Workspaces extends NoraComponentBase {
           },
         };
 
-        Services.obs.addObserver(observer, WORKSPACES_INIT_OBSERVER_TOPIC);
-
-        onCleanup(() => {
-          try {
-            Services.obs.removeObserver(
-              observer,
-              WORKSPACES_INIT_OBSERVER_TOPIC,
-            );
-          } catch {
-            logWorkspace(
-              "debug",
-              "Workspaces: failed to remove initialization observer",
-            );
-          }
-        });
+        tabCtx.bindTabListener(
+          () =>
+            Services.obs.addObserver(observer, WORKSPACES_INIT_OBSERVER_TOPIC),
+          () => {
+            try {
+              Services.obs.removeObserver(
+                observer,
+                WORKSPACES_INIT_OBSERVER_TOPIC,
+              );
+            } catch {
+              logWorkspace(
+                "debug",
+                "Workspaces: failed to remove initialization observer",
+              );
+            }
+          },
+        );
 
         new WorkspaceManageModal(ctx, iconCtx);
         new WorkspacesToolbarButton(ctx);

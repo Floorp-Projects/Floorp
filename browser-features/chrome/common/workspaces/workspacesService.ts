@@ -133,7 +133,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     iconCtx: WorkspaceIcons,
     dataManagerCtx: WorkspacesDataManager,
   ) {
-    onCleanup(() => this.archiveLifetime.abort());
+    tabManagerCtx.onTabSessionEnd(() => this.archiveLifetime.abort());
     this.tabManagerCtx = tabManagerCtx;
     this.iconCtx = iconCtx;
     this.dataManagerCtx = dataManagerCtx;
@@ -212,17 +212,16 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
 
     // Workspaces starts after session restore. Register and dispose against
     // the same browser, without leaving asynchronous registrations behind.
-    this.boundHandleTabOpen = this.handleTabOpen.bind(this);
+    const open = this.handleTabOpen.bind(this);
     const browser = globalThis.gBrowser;
-    browser.addTabsProgressListener(this.listener);
-    onCleanup(() => browser.removeTabsProgressListener(this.listener));
-    browser.tabContainer.addEventListener("TabOpen", this.boundHandleTabOpen);
-    onCleanup(() => {
-      browser.tabContainer.removeEventListener(
-        "TabOpen",
-        this.boundHandleTabOpen,
-      );
-    });
+    tabManagerCtx.bindTabListener(
+      () => browser.addTabsProgressListener(this.listener),
+      () => browser.removeTabsProgressListener(this.listener),
+    );
+    tabManagerCtx.bindTabListener(
+      () => browser.tabContainer.addEventListener("TabOpen", open),
+      () => browser.tabContainer.removeEventListener("TabOpen", open),
+    );
   }
   setCurrentWorkspaceID(id: TWorkspaceID): void {
     if (!this.workspaceActive()) return;
@@ -981,8 +980,6 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       this.tabManagerCtx.updateTabsVisibility();
     },
   };
-
-  private boundHandleTabOpen: (event: Event) => void;
 
   /**
    * Attribute a new tab to its workspace. Its container must already have

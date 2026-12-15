@@ -65,10 +65,37 @@ export class WorkspacesTabManager {
     this.boundHandleTabClose = this.handleTabClose.bind(this);
     this.boundHandleTabOpen = this.handleTabOpen.bind(this);
 
-    onCleanup(() => this.cleanup());
+    const stop = () => this.cleanup();
+    onCleanup(stop);
+    if (session) {
+      this.bindTabListener(
+        () => session.signal.addEventListener("abort", stop, { once: true }),
+        () => session.signal.removeEventListener("abort", stop),
+      );
+      if (session.signal.aborted) stop();
+    }
   }
 
   private active = false;
+  private releases: Array<() => void> | undefined = [];
+
+  // The window and the legacy service can outlive Core's visibility lease.
+  // A synchronous retirement can even finish inside a native registration.
+  public onTabSessionEnd(release: () => void) {
+    if (this.releases) this.releases.push(release);
+    else release();
+  }
+
+  public bindTabListener(attach: () => void, detach: () => void) {
+    if (!this.releases) throw new Error("Workspaces tab session ended");
+    try {
+      attach();
+    } finally {
+      // A native add can throw after installation. Wait for it to finish
+      // before removing, even if it synchronously closed this session.
+      this.onTabSessionEnd(detach);
+    }
+  }
 
   // Explicit reset can repair invalid preferences, but it must still come
   // from the live controller for this window.
@@ -92,7 +119,7 @@ export class WorkspacesTabManager {
     // a managed window. Propagate failure to startWorkspacesAfterRestore so
     // it disposes this partial activation before the service is published.
     const requireSession = () => {
-      if (this.session && !this.session.current) {
+      if (!this.releases || (this.session && !this.session.current)) {
         throw new Error("Workspaces startup lost its tab session");
       }
     };
@@ -117,12 +144,16 @@ export class WorkspacesTabManager {
     this.updateTabsVisibility();
     requireSession();
 
-    globalThis.addEventListener(
-      "TabClose",
-      this.boundHandleTabClose as EventListener,
+    const close = this.boundHandleTabClose as EventListener;
+    this.bindTabListener(
+      () => globalThis.addEventListener("TabClose", close),
+      () => globalThis.removeEventListener("TabClose", close),
     );
     requireSession();
-    globalThis.addEventListener("TabOpen", this.boundHandleTabOpen);
+    this.bindTabListener(
+      () => globalThis.addEventListener("TabOpen", this.boundHandleTabOpen),
+      () => globalThis.removeEventListener("TabOpen", this.boundHandleTabOpen),
+    );
     requireSession();
     if (this.session) {
       let queued = false;
@@ -136,10 +167,10 @@ export class WorkspacesTabManager {
           if (this.ownsTabVisibility()) this.updateTabsVisibility();
         });
       };
-      onCleanup(() =>
-        globalThis.removeEventListener("SSWindowStateReady", refresh)
+      this.bindTabListener(
+        () => globalThis.addEventListener("SSWindowStateReady", refresh),
+        () => globalThis.removeEventListener("SSWindowStateReady", refresh),
       );
-      globalThis.addEventListener("SSWindowStateReady", refresh);
       requireSession();
     }
     createEffect(() => {
@@ -160,14 +191,25 @@ export class WorkspacesTabManager {
   private boundHandleTabOpen: (event: Event) => void;
 
   public cleanup() {
+    const releases = this.releases;
+    if (!releases) return;
+    this.releases = undefined;
     this.active = false;
-    this.cancelPendingExit?.();
-    this.session?.close();
-    globalThis.removeEventListener(
-      "TabClose",
-      this.boundHandleTabClose as EventListener,
+    releases.push(
+      () => {
+        if (this.session && !this.session.signal.aborted) this.session.close();
+      },
+      () => this.cancelPendingExit?.(),
     );
-    globalThis.removeEventListener("TabOpen", this.boundHandleTabOpen);
+    let failed = false;
+    for (const release of releases.reverse()) {
+      try {
+        release();
+      } catch {
+        failed = true;
+      }
+    }
+    if (failed) logWorkspace("error", "[Workspaces] Tab cleanup incomplete");
   }
 
   private handleTabClose = (event: TabEvent) => {
