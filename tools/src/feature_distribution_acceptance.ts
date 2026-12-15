@@ -75,6 +75,8 @@ async function manifest(
 
 // Keep the regular signed path as a control. This option changes only
 // the dedicated test profiles opened by this CLI.
+// Local production startup, modules and static chrome, without a dev server.
+const productionAssets = Deno.args.includes("--production-assets");
 const isolatedSigned = Deno.args.includes("--isolated-signed");
 
 const chromeHelpers = `
@@ -493,10 +495,12 @@ async function withBrowser(
       String(port),
       "--system-access",
       "--no-os-server",
-      "--pref",
-      "nora.dev.allow_http_loader=true",
-      "--pref",
-      "security.chrome_baseline_csp.enabled=false",
+      ...(productionAssets ? [] : [
+        "--pref",
+        "nora.dev.allow_http_loader=true",
+        "--pref",
+        "security.chrome_baseline_csp.enabled=false",
+      ]),
       "--pref",
       "nora.dev.hub_menu_feature=true",
       "--pref",
@@ -547,10 +551,14 @@ async function withBrowser(
         client,
         `const pref = name => Services.prefs.getStringPref("nora.startup." + name, "");
         try {
-          await wait("Floorp dev loader and configuration", () => {
+          await wait("Floorp chrome and configuration", () => {
             check(!pref("error"), "Floorp startup: " + pref("error"));
-            return win.gBrowserInit?.delayedStartupFinished && pref("mode") === "dev" &&
-              pref("loader") === "loaded" && Services.prefs.prefHasUserValue("floorp.design.configs");
+            const loaded = ${productionAssets}
+              ? pref("mode") === "production" && pref("loader") === "" &&
+                win.document.getElementById("modal-parent-container")?.isConnected
+              : pref("mode") === "dev" && pref("loader") === "loaded";
+            return win.gBrowserInit?.delayedStartupFinished && loaded &&
+              Services.prefs.prefHasUserValue("floorp.design.configs");
           }, 20000);
         } catch (error) {
           const messages = Services.console.getMessageArray().map(message => message.errorMessage ?? message.message)
@@ -619,7 +627,8 @@ async function stopBrowser(
 
 async function main(): Promise<void> {
   if (Deno.build.os !== "linux") throw new Error("Linux is required");
-  const productionModules = Deno.args.includes("--production-modules");
+  const productionModules = productionAssets ||
+    Deno.args.includes("--production-modules");
   if (productionModules && isolatedSigned) {
     throw new Error("--isolated-signed requires a development build");
   }
@@ -644,12 +653,14 @@ async function main(): Promise<void> {
     | Awaited<ReturnType<typeof startM3dPackageHttpsFixture>>
     | undefined;
   try {
-    assertEquals(
-      await resolveAutoDevPortOffset(),
-      0,
-      "the dev build requires free default Vite ports",
-    );
-    await startDevServers(console.log);
+    if (!productionAssets) {
+      assertEquals(
+        await resolveAutoDevPortOffset(),
+        0,
+        "the dev build requires free default Vite ports",
+      );
+      await startDevServers(console.log);
+    }
     await Deno.mkdir(profile, { mode: 0o700 });
     // Bootstrap obtains the real browser binding before signing and installing the test CA.
     let binding!: Binding;
@@ -841,7 +852,21 @@ async function main(): Promise<void> {
     await runBrowser(profile, async (client) => {
       await browser(
         client,
-        "await openHost(...args, false);",
+        productionAssets
+          ? `const pref = "nora.startup.mode";
+            const saved = Services.prefs.getStringPref(pref);
+            let reason;
+            try { await openHost(...args, false); } catch (error) { reason = error.code; }
+            check(saved === "production" && reason === "dev-test-only" &&
+              !state.hosts[args[1].featureId] && m0PayloadEvaluationsForTests() === 0,
+              "production startup refuses a signed test host");
+            // Exercise the inner build gates with the same empty fixture
+            // as --production-modules, then restore the real startup mode.
+            try {
+              Services.prefs.setStringPref(pref, "dev");
+              await openHost(...args, false);
+            } finally { Services.prefs.setStringPref(pref, saved); }`
+          : "await openHost(...args, false);",
         testId,
         hubPolicy,
       );
@@ -1355,7 +1380,7 @@ async function main(): Promise<void> {
       }
     } finally {
       try {
-        await stopDevServers();
+        if (!productionAssets) await stopDevServers();
       } finally {
         if (pendingStops.size === 0) {
           await Deno.remove(directory, { recursive: true });
