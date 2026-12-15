@@ -237,16 +237,23 @@ const visibilityConflict = `
 // session. Only the session's read of this window's milestone is gated.
 // The browser, identity tracker and the other windows keep native readiness.
 const startupSnapshot = `
+  // Count the initial and confirmation snapshots separately from live()
+  // revalidating the same promise before each operation. Returning the
+  // native promise early would revoke the stream under test.
   async function startupSnapshot(ctx) {
     const {w,gb,tabs,workspaces,split,grouped,recorded,owns,order,native,url,group,principal}=ctx;
     const gate=Promise.withResolvers(), waiting=order==="controller-first";
-    let entered=0;
+    let entered=0, liveChecks=0;
     const effects=[];
     const change=e=>effects.push([e.type,tabs.indexOf(e.target)]);
     const events=["TabSelect","TabShow","TabHide"];
+    const descriptor=Object.getOwnPropertyDescriptor(w,"delayedStartupPromise");
+    restoreMilestones.set(w,descriptor);
     Object.defineProperty(w,"delayedStartupPromise",{configurable:true,get(){
-      if (!(Components.stack.caller?.filename||"").includes("/TabSession.sys")) return native;
-      entered++;
+      const caller=Components.stack.caller;
+      if (!(caller?.filename||"").includes("/TabSession.sys")) return native;
+      if (caller.name==="readStartup") entered++;
+      else if (caller.name==="live") liveChecks++;
       return gate.promise;
     }});
     for(const e of events)gb.tabContainer.addEventListener(e,change,true);
@@ -288,7 +295,7 @@ const startupSnapshot = `
       await until(()=>owns() && tabs[0].hidden && added.hidden, order+" current membership applied");
       const correct=()=>intact() && w.workspacesFuncs.getSelectedWorkspaceID()===b &&
         tabs.every((t,i)=>t.hidden===(i===0||i===4));
-      check(entered===2 && correct() && effects.length===2 &&
+      check(entered===2 && liveChecks>0 && correct() && effects.length===2 &&
         effects.every(([type])=>type==="TabHide") &&
         effects.map(([,i])=>i).sort().join()==="0,4",
         order+" only the new snapshot applied, no transient hides or selection rollback");
@@ -303,7 +310,8 @@ const startupSnapshot = `
     } finally {
       for(const e of events)gb.tabContainer.removeEventListener(e,change,true);
       gate.resolve();
-      if(!w.closed)Object.defineProperty(w,"delayedStartupPromise",{configurable:true,writable:true,value:native});
+      // Keep the same milestone until the trial is disabled or the
+      // synthetic window is closed by the outer cleanup.
     }
   }
 `;
@@ -321,10 +329,12 @@ const restoreAtStartup = `
     const record=e=>phases.push([e.type,isTabRestoreReady(w),!!owns()]);
     const observe=e=>effects.push(e.type+"."+tabs.indexOf(e.target));
     const signals=["SSWindowRestoring","SSWindowStateBusy","SSWindowStateReady"];
-    let entered=0;
+    let entered=0, liveChecks=0;
     Object.defineProperty(w,"delayedStartupPromise",{configurable:true,get(){
-      if (!(Components.stack.caller?.filename||"").includes("/TabSession.sys")) return native;
-      entered++;
+      const caller=Components.stack.caller;
+      if (!(caller?.filename||"").includes("/TabSession.sys")) return native;
+      if (caller.name==="readStartup") entered++;
+      else if (caller.name==="live") liveChecks++;
       return gate.promise;
     }});
     for(const name of signals)w.addEventListener(name,record);
@@ -334,7 +344,7 @@ const restoreAtStartup = `
       workspaces.resolve();
       await until(()=>waiting?entered>0:owns() && tabs[3].hidden,order+" admission reached");
       const previous=w.workspacesFuncs;
-      check(entered===(waiting?1:2) && !!previous===!waiting && isTabRestoreReady(w) &&
+      check(entered===(waiting?1:2) && (liveChecks>0)===!waiting && !!previous===!waiting && isTabRestoreReady(w) &&
         !phases.length && effects.join()===(waiting?"":"TabHide.3"),order+" exact admission phase before native restore");
       const member={entries:[{url:url(4)}],index:1,floorpWorkspaceId:b,extData:{[nonce]:"new"}};
       ss.setWindowState(w,JSON.stringify({windows:[{tabs:[member],selected:1}]}),false);
@@ -407,6 +417,7 @@ export const splitExercise = `
   const initial = prefs.getStringPref(workspaceStore);
   const mixed = params.mixed;
   const children = [];
+  const restoreMilestones = new Map();
   async function prepare(order) {
     const workspaces = Promise.withResolvers(), split = Promise.withResolvers();
     const url = i => "about:robots#mixed-" + nonce + "-" + order + "-" + i;
@@ -643,6 +654,9 @@ export const splitExercise = `
     check(prefs.getStringPref(workspaceStore) === initial, "workspace store byte-for-byte unchanged");
   } finally {
     for (const {w,workspaces,split} of children) {
+      if (!w.closed && restoreMilestones.has(w)) {
+        Object.defineProperty(w,"delayedStartupPromise",restoreMilestones.get(w));
+      }
       if (!w.closed) w.close();
       workspaces.resolve();
       split.resolve();
