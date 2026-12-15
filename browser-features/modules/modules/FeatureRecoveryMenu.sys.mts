@@ -470,7 +470,8 @@ function previewDiagnostics(
   copy.addEventListener("click", () => {
     if (
       !dialog.open || !dialog.isConnected || win.document !== doc ||
-      !normalWindow(win) || !snapshot || report.textContent !== snapshot
+      !normalWindow(win) || report.parentNode !== dialog ||
+      copy.parentNode !== dialog || !snapshot || report.textContent !== snapshot
     ) return;
     try {
       Cc["@mozilla.org/widget/clipboardhelper;1"]

@@ -1122,6 +1122,17 @@ async function until(predicate, label, limit = 10000) {
       copy.click();
       check(copies.length === 0, "changed preview cannot be copied");
       report.textContent = text;
+      const replacement = report.cloneNode(false);
+      replacement.textContent = "replacement preview";
+      report.replaceWith(replacement);
+      copy.click();
+      check(copies.length === 0, "a replaced report cannot export its previous snapshot");
+      replacement.replaceWith(report);
+      const newButton = copy.cloneNode(true);
+      copy.replaceWith(newButton);
+      copy.click();
+      check(copies.length === 0, "a detached copy control cannot export an open dialog");
+      newButton.replaceWith(copy);
       copy.click();
       check(copies.length === 1 && copies[0] === text && !copies[0].includes(historyMarker) &&
         canaries.every(value => !copies[0].includes(value)),
