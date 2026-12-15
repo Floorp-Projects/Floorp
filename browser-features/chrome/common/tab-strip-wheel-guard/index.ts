@@ -34,6 +34,7 @@ const WHEEL_LISTENER_OPTIONS: AddEventListenerOptions = {
 export function installWheelGuard(
   prefValue: number,
   environment: WheelGuardEnvironment,
+  current: () => boolean = () => true,
 ): InstalledWheelGuard | null {
   const mode = prefValue & WHEEL_GUARD_SUPPORTED_MASK;
   if (mode === 0) {
@@ -42,6 +43,7 @@ export function installWheelGuard(
 
   let state = emptyWheelGuardState();
   let destroyed = false;
+  let attached = false;
   const { target, globalObject } = environment;
   const readout: WheelGuardReadout = {
     mode,
@@ -62,7 +64,9 @@ export function installWheelGuard(
   };
 
   const onWheel = (event: Event): void => {
-    if (destroyed || !(event instanceof WheelEvent)) {
+    if (
+      !attached || destroyed || !current() || !(event instanceof WheelEvent)
+    ) {
       return;
     }
     const classification = classifyWheelEvent(
@@ -79,7 +83,7 @@ export function installWheelGuard(
       state,
     );
     // A native read can retire the window during the current event.
-    if (destroyed) return;
+    if (destroyed || !current()) return;
     state = classification.state;
     readout.lastDecision = classification.decision;
 
@@ -118,7 +122,14 @@ export function installWheelGuard(
 
   try {
     target.addEventListener("wheel", onWheel, WHEEL_LISTENER_OPTIONS);
-    globalObject.__floorpWheelGuard = readout;
+    // A nested replacement must keep its own readout. Input is allowed
+    // only after this registration has finished and is still current.
+    if (current()) globalObject.__floorpWheelGuard = readout;
+    if (!current()) {
+      destroy();
+      return null;
+    }
+    attached = true;
     return { readout, destroy };
   } catch (error) {
     destroy();
@@ -153,33 +164,78 @@ export default class TabStripWheelGuard extends NoraComponentBase {
       isRtl: () => Boolean(tabContainer.arrowScrollbox?.isRTLScrollbox),
       timestampFor: (event) => event.timeStamp,
     };
-    const host = ChromeUtils.importESModule(
-      "resource://noraneko/modules/feature-host/TabStripWheelGuard.sys.mjs",
-    ) as typeof import("../../../modules/modules/feature-host/TabStripWheelGuard.sys.mts");
-    const window = globalThis as unknown as Window;
-    let installed: InstalledWheelGuard | null = null;
-    let unsubscribe: (() => void) | undefined;
-    if (host.usesHostedTabStripWheelGuard(window)) {
-      unsubscribe = host.observeTabStripWheelGuard(window, (policy) => {
-        installed?.destroy();
-        installed = installWheelGuard(
-          policy === null
-            ? 0
-            : policy === "axis-only"
-            ? prefValue & WHEEL_GUARD_AXIS_QUARANTINE
-            : prefValue,
-          environment,
-        );
-      });
-    } else {
-      installed = installWheelGuard(prefValue, environment);
+    followWheelGuardPolicy(prefValue, environment);
+  }
+}
+
+function resolvePolicy() {
+  const host = ChromeUtils.importESModule(
+    "resource://noraneko/modules/feature-host/TabStripWheelGuard.sys.mjs",
+  ) as typeof import("../../../modules/modules/feature-host/TabStripWheelGuard.sys.mts");
+  const window = globalThis as unknown as Window;
+  if (!host.usesHostedTabStripWheelGuard(window)) return undefined;
+  return (listener: Parameters<typeof host.observeTabStripWheelGuard>[1]) =>
+    host.observeTabStripWheelGuard(window, listener);
+}
+
+export function followWheelGuardPolicy(
+  prefValue: number,
+  environment: WheelGuardEnvironment,
+  resolve = resolvePolicy,
+): void {
+  let installed: InstalledWheelGuard | null = null;
+  let unsubscribe: (() => void) | undefined;
+  let retired = false;
+  let revision = 0;
+
+  function stop() {
+    retired = true;
+    const detach = unsubscribe;
+    unsubscribe = undefined;
+    const previous = installed;
+    installed = null;
+    try {
+      detach?.();
+    } finally {
+      previous?.destroy();
     }
-    onCleanup(() => {
-      try {
-        unsubscribe?.();
-      } finally {
-        installed?.destroy();
-      }
-    });
+  }
+
+  function apply(mode: number) {
+    if (retired) return;
+    // Native registration and removal can both deliver a newer policy.
+    const ticket = ++revision;
+    const current = () => !retired && revision === ticket;
+    const previous = installed;
+    installed = null;
+    previous?.destroy();
+    if (!current() || !mode) return;
+    const next = installWheelGuard(mode, environment, current);
+    if (current()) installed = next;
+    else next?.destroy();
+  }
+
+  // The initial notification may dispose this root before observe returns.
+  onCleanup(stop);
+  try {
+    const observe = resolve();
+    if (retired) return;
+    if (!observe) {
+      apply(prefValue);
+      return;
+    }
+    unsubscribe = observe((policy) =>
+      apply(
+        policy === null
+          ? 0
+          : policy === "axis-only"
+          ? prefValue & WHEEL_GUARD_AXIS_QUARANTINE
+          : prefValue,
+      )
+    );
+    if (retired) stop();
+  } catch (error) {
+    stop();
+    throw error;
   }
 }

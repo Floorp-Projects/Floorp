@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 // @colocated-env browser
 
-import { installWheelGuard } from "../index.ts";
+import { createRoot } from "solid-js";
+import type { TabStripWheelGuardPolicy } from "../../../../modules/modules/feature-host/TabStripWheelGuard.sys.mts";
+import { followWheelGuardPolicy, installWheelGuard } from "../index.ts";
 import type { WheelGuardEnvironment } from "../types.ts";
 import {
   assert,
@@ -133,7 +135,120 @@ function stillAttached() {
   assertEquals(guard.readout.lastDecision, null, "no late decision");
 }
 
+function interruptBinding(
+  at:
+    | "resolve"
+    | "legacy"
+    | "add"
+    | "withdraw"
+    | "replace"
+    | "observe"
+    | "throw"
+    | "release",
+) {
+  const { target, environment, dispatch } = fixture();
+  let releaseCount = 0;
+  let adds = 0;
+  let removes = 0;
+  let stop!: () => void;
+  let notify!: (policy: TabStripWheelGuardPolicy | null) => void;
+  const add = target.addEventListener.bind(target);
+  const remove = target.removeEventListener.bind(target);
+  target.removeEventListener = (...args) => {
+    removes++;
+    remove(...args);
+  };
+  target.addEventListener = (...args) => {
+    adds++;
+    Reflect.apply(add, target, args);
+    if (adds !== 1) return;
+    if (at === "legacy" || at === "add") stop();
+    if (at === "withdraw") notify(null);
+    if (at === "replace") notify("axis-only");
+    if (at === "add" || at === "legacy" || at === "withdraw") {
+      assert(
+        dispatch(9, 0) && dispatch(0, 8),
+        "no input while installation is retiring",
+      );
+    }
+  };
+  const mount = () =>
+    createRoot((dispose) => {
+      stop = dispose;
+      followWheelGuardPolicy(3, environment, () => {
+        if (at === "resolve") stop();
+        if (at === "legacy") return undefined;
+        return (listener) => {
+          notify = listener;
+          notify("user-setting");
+          if (at === "observe") stop();
+          if (at === "throw") throw new Error("injected");
+          return () => {
+            releaseCount++;
+            notify("user-setting");
+            if (at === "release") throw new Error("injected");
+          };
+        };
+      });
+    });
+  try {
+    if (at === "throw") requireFailure(mount);
+    else mount();
+    if (at === "release") requireFailure(stop);
+    if (at === "withdraw" || at === "replace") {
+      if (at === "withdraw") {
+        assert(
+          !environment.globalObject.__floorpWheelGuard,
+          "nested withdrawal stays effective",
+        );
+        assert(dispatch(9, 0) && dispatch(0, 8), "no guard after withdrawal");
+        notify("axis-only");
+      }
+      const readout = environment.globalObject.__floorpWheelGuard;
+      assertEquals(readout?.mode, 1, "only replacement is visible");
+      assert(dispatch(9, 0) && !dispatch(0, 8), "current guard handles input");
+      assertEquals(readout?.axisDropped, 1, "replacement receives the event");
+      assertEquals(adds - removes, 1, "single live listener");
+      stop();
+    }
+    const registrations = adds;
+    notify?.("user-setting");
+    assertEquals(adds, registrations, "retired observer cannot attach");
+    assertEquals(
+      adds,
+      at === "resolve" ? 0 : at === "withdraw" || at === "replace" ? 2 : 1,
+      "no extra registration",
+    );
+    assertEquals(removes, adds, "all native listeners released");
+    assert(
+      !environment.globalObject.__floorpWheelGuard,
+      "retired readout removed",
+    );
+    assert(
+      dispatch(9, 0) && dispatch(0, 8),
+      "retired binding cannot consume input",
+    );
+  } finally {
+    stop();
+  }
+  assertEquals(
+    releaseCount,
+    ["legacy", "resolve", "throw"].includes(at) ? 0 : 1,
+    "one release per returned subscription",
+  );
+}
+
 export async function runAllTests(): Promise<void> {
+  const stages = [
+    "resolve",
+    "legacy",
+    "add",
+    "withdraw",
+    "replace",
+    "observe",
+    "throw",
+    "release",
+  ] as const;
   await runTests("wheelGuardRecovery.test.ts", [
     { name: "stale callback alone cannot cancel input", fn: stillAttached },
     {
@@ -143,5 +258,9 @@ export async function runAllTests(): Promise<void> {
     { name: "readout publication throws", fn: () => partialInstall("publish") },
     { name: "retained listener is inert on failed removal", fn: failedRemoval },
     { name: "retirement during event delivery", fn: stopInsideInput },
+    ...stages.map((at) => ({
+      name: "binding lifetime during " + at,
+      fn: () => interruptBinding(at),
+    })),
   ]);
 }
