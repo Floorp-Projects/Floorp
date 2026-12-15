@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { assertEquals, assertStrictEquals } from "@std/assert";
+import { assertEquals, assertStrictEquals, assertThrows } from "@std/assert";
 import { workspaceVisibility } from "../../browser-features/chrome/common/workspaces/utils/workspace-visibility.ts";
 
 const root = new URL(
@@ -29,10 +29,12 @@ export function create({globalThis, document, Services, console, data, session, 
   const WORKSPACE_LAST_SHOW_ID = "floorpWorkspaceLastShowId";
   const WORKSPACE_PENDING_EXIT_PREF_NAME = "pending";
   const configStore = {closePopupAfterClick: false, exitOnLastTabClose: data.exit};
-  const workspacesDataStore = {data, defaultID: data.defaultID};
+  const workspacesDataStore = {data, defaultID: data.defaultID, order: data.order};
+  const WORKSPACE_EMPTY_DEFAULT_ID = "00000000-0000-0000-0000-000000000000";
   const selectedWorkspaceID = () => data.selected;
   const setSelectedWorkspaceID = value => data.selected = value;
-  const setWorkspacesDataStore = (key, value) => workspacesDataStore[key] = value;
+  const setWorkspacesDataStore = (key, value) => workspacesDataStore[key] =
+    typeof value === "function" ? value(workspacesDataStore[key]) : value;
   const enabled = () => true, workspaceConfigReady = enabled, workspaceDataReady = enabled;
   const createEffect = () => {}, onCleanup = () => {};
   const isRight = result => result._tag === "Right";
@@ -84,6 +86,85 @@ for (const broken of [false, true]) {
     }
   });
 }
+
+const empty = "00000000-0000-0000-0000-000000000000";
+
+function workspaceAllocator(candidates: string[]) {
+  const original = { name: url, icon: "tree", userContextId: 12 };
+  const data = Object.assign(new Map([[a, original]]), {
+    defaultID: missing,
+    selected: b,
+    order: ["44444444-4444-4444-8444-444444444444"],
+  });
+  let calls = 0;
+  const { manager, workspacesDataStore: store } = create({
+    data,
+    zWorkspaceID,
+    Services: {
+      uuid: {
+        generateUUID() {
+          if (++calls > 8) throw new Error("unbounded workspace ID retry");
+          return "{" + candidates[Math.min(calls, candidates.length) - 1] + "}";
+        },
+      },
+    },
+  });
+  return { manager, store, data, original, calls: () => calls };
+}
+
+for (
+  const [label, reserved] of [
+    ["record missing from order", a],
+    ["order entry without a record", "44444444-4444-4444-8444-444444444444"],
+    ["selected ID", b],
+    ["default ID", missing],
+    ["first-run placeholder", empty],
+  ]
+) {
+  Deno.test("workspace creation retries a collision with " + label, () => {
+    const fresh = "55555555-5555-4555-8555-555555555555";
+    const f = workspaceAllocator([reserved, fresh]);
+    assertEquals(f.manager.createWorkspace("new"), fresh);
+    assertEquals(f.calls(), 2);
+    assertEquals([...f.store.data.keys()], [a, fresh]);
+    assertStrictEquals(f.store.data.get(a), f.original);
+    assertEquals(f.store.data.get(fresh).name, "new");
+    assertEquals(f.store.defaultID, missing);
+    assertStrictEquals(f.store.order, f.data.order);
+    assertEquals(f.data.selected, b);
+  });
+}
+
+Deno.test("workspace ID exhaustion and invalid generation leave every record untouched", () => {
+  for (const [value, retries] of [[a, 4], [url, 1]] as const) {
+    const f = workspaceAllocator([value]);
+    const error = assertThrows(() => f.manager.createWorkspace("new"), Error);
+    assertEquals(error.message.includes(value), false);
+    assertEquals(f.calls(), retries);
+    assertStrictEquals(f.store.data, f.data);
+    assertStrictEquals(f.store.data.get(a), f.original);
+    assertEquals(f.store.data.size, 1);
+    assertStrictEquals(f.store.order, f.data.order);
+    assertEquals(f.store.defaultID, missing);
+    assertEquals(f.data.selected, b);
+  }
+});
+
+Deno.test("a retired owner cannot insert a fresh workspace during a retry", () => {
+  const fresh = "55555555-5555-4555-8555-555555555555";
+  const f = workspaceAllocator([missing, fresh]);
+  const check = () => {
+    if (f.calls() === 2) throw failure;
+  };
+  assertStrictEquals(
+    assertThrows(() => f.manager.createWorkspace("new", check)),
+    failure,
+  );
+  assertEquals(f.calls(), 2);
+  assertStrictEquals(f.store.data, f.data);
+  assertStrictEquals(f.store.data.get(a), f.original);
+  assertEquals(f.store.data.has(fresh), false);
+});
 
 function fixture(
   ids: string[],

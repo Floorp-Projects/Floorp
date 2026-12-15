@@ -1272,6 +1272,39 @@ export const workspaceScript = `
       return {checks,runtime:Services.appinfo.version};
     }
     let primary;
+    if (boot==="managed-collision") {
+      const scope=Components.utils.getGlobalForObject(api.restoreArchivedWorkspace);
+      const services=scope.Services, descriptor=Object.getOwnPropertyDescriptor(scope,"Services");
+      const before=prefs.getStringPref(store);
+      let calls=0, reserved=nonce;
+      const uuid={generateUUID(){
+        if (++calls>4) throw new Error("unbounded workspace ID retry");
+        return "{"+reserved+"}";
+      }};
+      try {
+        Object.defineProperty(scope,"Services",{
+          configurable:true, value:Object.create(services,{uuid:{value:uuid}})
+        });
+        for(reserved of [nonce,old]) {
+          calls=0;
+          const result=await api.restoreArchivedWorkspace(saved);
+          check(result===null && calls===4 && prefs.getStringPref(store)===before &&
+            await IOUtils.readUTF8(file)===bytes,
+            "repeated "+(reserved===nonce?"live":"archived")+" workspace collisions stop before creating or replacing any record"+
+            " (calls="+calls+", reused="+(result===reserved)+", changed="+(prefs.getStringPref(store)!==before)+")");
+        }
+      } finally {
+        if(descriptor) Object.defineProperty(scope,"Services",descriptor);
+        else delete scope.Services;
+      }
+      check(scope.Services===services && prefs.getStringPref(store)===before &&
+        await IOUtils.readUTF8(file)===bytes && api.getSelectedWorkspaceID()===nonce &&
+        gb.tabs.length===1 && gb.selectedTab===a && id(a)===keys[0] && !a.hidden &&
+        a.getAttribute(membership)===nonce && peer.selectedTab===selected &&
+        others.every((t,i)=>peer.tabs[i]===t && id(t)===keys[2+i]) &&
+        other.workspacesFuncs.ownsTabVisibility() && api.ownsTabVisibility(),
+        "the exact archive, preference, selection and both windows survive exhausted IDs");
+    }
     if (boot==="managed-duplicate" || boot==="managed-takeover") {
       const reader=boot==="managed-takeover"?other.workspacesFuncs:api;
       const io=Components.utils.getGlobalForObject(reader.archiveWorkspace).IOUtils;
@@ -1553,6 +1586,7 @@ export function workspacePlan(
     });
   const archive = [
     "managed-archive",
+    "managed-collision",
     "managed-replaced",
     "managed-duplicate",
     "managed-takeover",
@@ -1566,6 +1600,7 @@ export function workspacePlan(
     "managed-dialog",
     "managed-link",
     "managed-archive",
+    "managed-collision",
     "managed-write",
     "managed-capacity",
     "managed-replaced",

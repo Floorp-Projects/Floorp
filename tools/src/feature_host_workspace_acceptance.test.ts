@@ -18,6 +18,7 @@ Deno.test("default workspace matrix keeps all graceful session copies", () => {
     "managed-dialog",
     "managed-link",
     "managed-archive",
+    "managed-collision",
     "managed-write",
     "managed-capacity",
     "managed-replaced",
@@ -59,6 +60,18 @@ Deno.test("archived tab identity checks use only an explicitly managed test wind
   assert(restored.copySessionFromFirst && !restored.crashAfter);
   assertThrows(() =>
     workspacePlan("nonce", ["--interrupted", "managed-archive"])
+  );
+});
+
+Deno.test("workspace ID collisions use a separate managed archive", () => {
+  const [seed, restore] = workspacePlan("nonce", ["managed-collision"]);
+  assertEquals(seed.boot, "seed");
+  assertEquals(restore.boot, "managed-collision");
+  assert(restore.copySessionFromFirst && restore.params?.archive);
+  assertEquals(restore.prefs["nora.dev.tab_session_identity"], true);
+  assertEquals(restore.prefs["nora.dev.workspace_tab_session"], true);
+  assertThrows(() =>
+    workspacePlan("nonce", ["--interrupted", "managed-collision"])
   );
 });
 

@@ -403,9 +403,14 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   private createWorkspaceRecord(
     name: string,
     requireCurrent: () => void,
+    restoredFrom?: TWorkspaceID,
   ): TWorkspaceID {
     requireCurrent();
-    const id = this.dataManagerCtx.createWorkspace(name);
+    const id = this.dataManagerCtx.createWorkspace(
+      name,
+      requireCurrent,
+      restoredFrom,
+    );
     requireCurrent();
     setWorkspacesDataStore("order", (prev) => [...prev, id]);
     requireCurrent();
@@ -748,12 +753,21 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     }
     if (!canRestoreSnapshot(snapshot) || !operation.current()) return null;
 
-    const restoredWorkspaceId = this.dataManagerCtx.createWorkspace(
-      snapshot.workspace.name,
-    );
-    if (!operation.current()) return null;
-    setWorkspacesDataStore("order", (prev) => [...prev, restoredWorkspaceId]);
-    if (!operation.current()) return null;
+    let restoredWorkspaceId: TWorkspaceID;
+    try {
+      restoredWorkspaceId = this.createWorkspaceRecord(
+        snapshot.workspace.name,
+        () => {
+          if (!operation.current()) {
+            throw new Error("Stale archive restoration");
+          }
+        },
+        snapshot.workspace.workspaceId,
+      );
+    } catch {
+      // Leave the archive intact if no fresh identity can be committed.
+      return null;
+    }
     setWorkspacesDataStore("data", (prev) => {
       const temp = this.cloneWorkspaceMap(prev);
       const workspace = temp.get(restoredWorkspaceId);

@@ -3,6 +3,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
+import { WORKSPACE_EMPTY_DEFAULT_ID } from "./utils/workspaces-static-names.ts";
 import { logWorkspace } from "./utils/workspace-log.ts";
 import { type TWorkspace, zWorkspaceID } from "./utils/type";
 import type { TWorkspacesStoreData } from "./utils/type";
@@ -44,20 +45,42 @@ export class WorkspacesDataManager implements WorkspacesDataManagerBase {
     return null;
   }
 
+  private newWorkspaceID(
+    requireCurrent?: () => void,
+    restoredFrom?: TWorkspaceID,
+  ): TWorkspaceID {
+    // A partial store can still refer to a workspace outside the map.
+    // Never adopt those references, or the source of an archived copy.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const candidate = zWorkspaceID.decode(
+        Services.uuid.generateUUID().toString().replaceAll(/[{}]/g, ""),
+      );
+      if (!isRight(candidate)) break;
+      requireCurrent?.();
+      const id = candidate.right;
+      if (
+        id !== WORKSPACE_EMPTY_DEFAULT_ID && id !== restoredFrom &&
+        id !== workspacesDataStore.defaultID && id !== selectedWorkspaceID() &&
+        !workspacesDataStore.order.includes(id) &&
+        workspacesDataStore.data instanceof Map &&
+        !workspacesDataStore.data.has(id)
+      ) return id;
+    }
+    throw new Error("Failed to generate a fresh workspace ID");
+  }
+
   /**
    * Returns new workspace object.
    * @param name The name of the workspace.
    * @returns The new workspace id.
    * @deprecated Use WorkspacesServices.createWorkspace
    */
-  public createWorkspace(name: string): TWorkspaceID {
-    const idResult = zWorkspaceID.decode(
-      Services.uuid.generateUUID().toString().replaceAll(/[{}]/g, ""),
-    );
-    if (!isRight(idResult)) {
-      throw new Error("Failed to generate valid workspace ID");
-    }
-    const id = idResult.right;
+  public createWorkspace(
+    name: string,
+    requireCurrent?: () => void,
+    restoredFrom?: TWorkspaceID,
+  ): TWorkspaceID {
+    const id = this.newWorkspaceID(requireCurrent, restoredFrom);
     const workspace: TWorkspace = {
       name,
       icon: null,
@@ -65,7 +88,6 @@ export class WorkspacesDataManager implements WorkspacesDataManagerBase {
       isSelected: null,
       isDefault: null,
     };
-    //TODO: If the id is duplicated, regenerate with limit to try
     setWorkspacesDataStore("data", (prev) => {
       const temp = new Map(
         prev as unknown as Iterable<[TWorkspaceID, TWorkspace]>,
