@@ -1575,6 +1575,38 @@ async function testOutcomeRetentionSurvivesReopenAndEvictsOldEntries(): Promise<
       expectedRevision: initialRevision + 6,
       target: "v2",
     };
+    // Also exercise the mutation entry point after reconnecting. A retained
+    // request must replay before revision validation. An evicted request
+    // cannot be resubmitted with its original stale revision.
+    const journal = PathUtils.join(root, "state.json");
+    const beforeReplay = await IOUtils.readUTF8(journal);
+    const submit = (index: number, revision: number, target: FixtureVersion) =>
+      current.update(`retention-update-${index}`, revision, target);
+    const [exact, changed, expired] = await Promise.allSettled([
+      submit(3, original.expectedRevision, "v2"),
+      submit(3, original.expectedRevision, "v1"),
+      submit(1, initialRevision + 2, "v2"),
+    ]);
+    assert(
+      exact.status === "fulfilled" && exact.value.status === "succeeded" &&
+        exact.value.selectedVersion === "v2",
+      "retained update returns its original success after reopen",
+    );
+    assert(
+      changed.status === "rejected" &&
+        errorMessage(changed.reason) === "transaction ID payload conflict",
+      "changed target cannot borrow a retained result",
+    );
+    assert(
+      expired.status === "rejected" &&
+        errorMessage(expired.reason) === "stale_revision",
+      "evicted request cannot overwrite the current selection",
+    );
+    assertEquals(
+      await IOUtils.readUTF8(journal),
+      beforeReplay,
+      "replaying updates preserves the exact journal bytes",
+    );
     const replay = current.retryExisting("retention-update-3", original);
     assert(replay !== "outcome_unknown_or_expired", "retained exact replay");
     assertEquals(replay.status, "succeeded", "retained result after restart");
