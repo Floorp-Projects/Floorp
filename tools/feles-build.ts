@@ -85,7 +85,7 @@ async function runDev(portOffset = 0): Promise<void> {
   }
 
   // Initial setup
-  // Prefer the Debug FTP channel. Allow the locked Release runtime when the
+  // Prefer the Daily Debug prerelease. Allow the locked Release runtime when the
   // latest Debug runtime is incompatible with this checkout's patches.
   await Initializer.run({
     distribution: Deno.env.get("FLOORP_DEV_RUNTIME_DISTRIBUTION") === "release"

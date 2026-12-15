@@ -58,7 +58,7 @@ export class SsbPageAction {
     const onManifestCheck = () => {
       void this.onCheckPageHasManifest().catch((error) => {
         if (!this.disposed && !window.closed) {
-          console.error("[SsbPageAction] Manifest check failed:", error);
+          console.error("[SsbPageAction] Manifest check failed:", String(error));
         }
       });
     };

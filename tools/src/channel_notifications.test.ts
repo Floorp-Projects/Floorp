@@ -102,3 +102,32 @@ Deno.test("experimental feeds reject version bounds from the wrong product", () 
     );
   }
 });
+
+Deno.test("Daylight notification ranges cross a base reset", () => {
+  const min = "12.21.5-daylight.65535";
+  const max = "12.22.0-daylight.1";
+  const acrossBases = {
+    ...notice,
+    targeting: { ...notice.targeting, appVersion: { min, max } },
+  };
+  assertEquals(
+    validateNotificationFeed(
+      { ...v2, notifications: [acrossBases] },
+      "daylight",
+    )
+      ?.schemaVersion,
+    2,
+  );
+  for (const appVersion of [min, max]) {
+    assertEquals(
+      evaluateTargeting(acrossBases, { ...context, appVersion }),
+      true,
+    );
+  }
+  for (const appVersion of ["12.21.5-daylight.65534", "12.22.0-daylight.2"]) {
+    assertEquals(
+      evaluateTargeting(acrossBases, { ...context, appVersion }),
+      false,
+    );
+  }
+});

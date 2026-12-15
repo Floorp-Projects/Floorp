@@ -127,7 +127,7 @@ async function withChecker(
   }
 }
 
-Deno.test("version2 checker accepts same-base snapshots and blocks stale or foreign versions", async (t) => {
+Deno.test("version2 checker accepts newer snapshots and blocks stale or foreign versions", async (t) => {
   for (
     const { name, local, remote: version, comparison } of fixtures.orderCases
   ) {
@@ -152,6 +152,31 @@ Deno.test("version2 checker accepts same-base snapshots and blocks stale or fore
         }, channel),
     );
   }
+});
+
+Deno.test("Daylight reports the base update type when the sequence resets", async () => {
+  await withChecker(async (checker, constants, prefs, remote) => {
+    const previousVersion = "12.21.5-daylight.65535";
+    prefs.set("floorp.startup.oldVersion2", previousVersion);
+    for (
+      const [version, type] of [
+        ["13.0.0-daylight.1", "major"],
+        ["12.22.0-daylight.1", "minor"],
+        ["12.21.6-daylight.1", "patch"],
+      ]
+    ) {
+      constants.version2 = previousVersion;
+      remote.set("appVersion2", version);
+      const status = await checker.checkForVersion2Updates();
+      assert.equal(status.hasUpdate, true);
+      assert.equal(status.updateType, type);
+
+      constants.version2 = version;
+      const startup = checker.checkIfUpdatedOnStartup();
+      assert.equal(startup.isUpdated, true);
+      assert.equal(startup.updateType, type);
+    }
+  }, "daylight");
 });
 
 Deno.test("version2 checker rejects upgrades outside the effective Gecko channel", async (t) => {
