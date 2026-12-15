@@ -175,7 +175,7 @@ function postReturn(
   const readings = options.observe
     ? [300, 320, 311, 290, 245, 230]
     : [300, 320, 230];
-  if (options.freshDriver) readings.push(212);
+  if (options.freshDriver) readings.push(212, 173);
   let now = 0;
   const win = { SessionStore: { getClosedWindowCount: () => 2 } };
   const key = Symbol.for("floorp-memory-qa-test");
@@ -670,7 +670,7 @@ Deno.test("UV-25 fresh driver checks actual weak targets after the final diagnos
     const { samples, error } = await result;
     assertEquals(error, undefined);
     assertEquals(handedOff(), false);
-    assertEquals(order.slice(-8), [
+    assertEquals(order.slice(-11), [
       "minimized",
       "sample",
       "idle",
@@ -679,16 +679,23 @@ Deno.test("UV-25 fresh driver checks actual weak targets after the final diagnos
       "gc",
       "idle",
       "sample",
+      "idle",
+      "minimized",
+      "sample",
     ]);
-    assertEquals(samples.at(-2)?.phase, "minimized");
-    assertEquals(samples.at(-2)?.panelReadPending, false);
-    assertEquals(samples.at(-2)?.startupReadPending, true);
-    assertEquals(samples.at(-1)?.startupReadPending, false);
-    assertEquals(samples.at(-1)?.phase, "confirmed");
+    assertEquals(samples.at(-3)?.phase, "minimized");
+    assertEquals(samples.at(-3)?.panelReadPending, false);
+    assertEquals(samples.at(-3)?.startupReadPending, true);
+    assertEquals(samples.at(-2)?.startupReadPending, false);
+    assertEquals(samples.at(-2)?.phase, "confirmed");
+    assertEquals(samples.at(-2)?.reachableClosedWindows, 0);
+    assertEquals(samples.at(-2)?.reachableLifecycles, 0);
+    assertEquals(samples.at(-1)?.phase, "after-release");
+    assertEquals(samples.at(-1)?.parentDeltaBytes, -39);
     assertEquals(samples.at(-1)?.reachableClosedWindows, 0);
     assertEquals(samples.at(-1)?.reachableLifecycles, 0);
     if (observe === "combined") {
-      assertEquals(samples.at(-2)?.reachableClosedWindows, 2);
+      assertEquals(samples.at(-3)?.reachableClosedWindows, 2);
     }
   }
   for (const fault of ["retainedWindow", "retainedOwner"] as const) {

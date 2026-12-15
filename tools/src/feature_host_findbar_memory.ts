@@ -9,6 +9,7 @@
 // --combined adds a replacement with two live windows at every step.
 // --fresh-driver with --reclaim also requires closed window and host weak
 // references to clear after a separate, explicit GC/CC/GC turn.
+// Only after that check passes, minimize again to measure unused heap capacity.
 // --natural-idle never requests GC, cycle collection or memory minimization.
 // Each workload gets a separate browser and fresh synthetic profile.
 import { assert, assertEquals } from "@std/assert";
@@ -606,6 +607,15 @@ function check(ok, label) {
       const final=samples.at(-1);
       check(final.reachableClosedWindows===0 && final.reachableLifecycles===0,
         "closed windows and retired hosts released after fresh driver and explicit collection");
+      // The earlier minimization can precede release of the last chrome
+      // globals. Record allocator behavior after release separately. Never
+      // retry or replace the confirmed weak-target check with this sample.
+      await idle();
+      await new Promise(resolve=>manager.minimizeMemoryUsage({run:()=>resolve()}));
+      await sample("after-release");
+      const released=samples.at(-1);
+      check(released.reachableClosedWindows===0 && released.reachableLifecycles===0,
+        "no retired owners after post-release minimization");
     }
   }
 })().then(()=>finish({samples}),error=>finish({samples,error:String(error)}));
@@ -743,7 +753,9 @@ user_pref("browser.tabs.warnOnClose",false);
               "idle",
               ...targets.map((ms) => "idle-" + ms / 1000 + "s"),
               ...(plan.naturalIdle ? [] : ["minimized"]),
-              ...(plan.freshDriver && !plan.naturalIdle ? ["confirmed"] : []),
+              ...(plan.freshDriver && !plan.naturalIdle
+                ? ["confirmed", "after-release"]
+                : []),
             ],
           );
           if (observeIdle) {
