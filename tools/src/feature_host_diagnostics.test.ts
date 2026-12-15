@@ -1700,3 +1700,95 @@ Deno.test("bad signed phase clocks and unknown measurements cannot corrupt the s
     },
   );
 });
+
+Deno.test("UV-20 only an expanded trial report pairs a lifecycle deadline with a known step", async () => {
+  for (
+    const [build, mode, allowed] of [
+      ["test", "test", true],
+      ["dev", "dev", true],
+      ["production", "test", false],
+      ["test", "production", false],
+    ] as const
+  ) {
+    let failure = "lifecycle-deadline";
+    let step = "process-reply";
+    let reads = 0;
+    await withRecovery(
+      async (recovery) => {
+        recovery.start(findbar, () =>
+          Promise.resolve({
+            recoveryStatus: "active",
+            diagnostics: {
+              selectedVersion: "v1",
+              lastOutcome: {
+                status: "failed_restored",
+                request: { op: "update" },
+              },
+            },
+            get lastActivationFailureForTests() {
+              return failure;
+            },
+            get lastActivationDeadlineStepForTests() {
+              reads++;
+              if (step === "unavailable") throw new Error(privateData);
+              return step;
+            },
+          }));
+        await Promise.resolve();
+        const preview = JSON.stringify(recovery.diagnostics());
+        const receipts = JSON.stringify(recovery.localHistory());
+        assertEquals(reads, 0);
+        for (
+          step of [
+            "process-allocation",
+            "process-identity",
+            "process-reply",
+            "registration",
+            "window-attachment",
+          ]
+        ) {
+          const row = recovery.localDetails()[0];
+          assertEquals(row.activationFailure, failure);
+          assertEquals(row.activationDeadlineStep, allowed ? step : undefined);
+        }
+        for (
+          step of [
+            "lifecycle-deadline",
+            "process-limit",
+            "other",
+            "cleanup",
+            "constructor",
+            "unavailable",
+            "process-reply:" + privateData,
+          ]
+        ) {
+          const row = recovery.localDetails()[0];
+          assertEquals(row.activationFailure, failure);
+          assertEquals(row.activationDeadlineStep, undefined);
+          assert(!JSON.stringify(row).includes(privateData));
+        }
+        if (!allowed) assertEquals(reads, 0);
+        const prior = reads;
+        step = "process-reply";
+        for (
+          failure of [
+            "other",
+            "cleanup",
+            "registration",
+            "lifecycle-deadline:" + privateData,
+          ]
+        ) {
+          const row = recovery.localDetails()[0];
+          assertEquals(row.activationDeadlineStep, undefined);
+          assert(!JSON.stringify(row).includes(privateData));
+        }
+        assertEquals(reads, prior);
+        assertEquals(JSON.stringify(recovery.diagnostics()), preview);
+        assertEquals(JSON.stringify(recovery.localHistory()), receipts);
+        assert(!preview.includes("activationDeadlineStep"));
+      },
+      undefined,
+      { build, mode, now: () => 1 },
+    );
+  }
+});

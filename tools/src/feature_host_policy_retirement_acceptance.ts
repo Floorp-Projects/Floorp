@@ -141,6 +141,97 @@ const readinessOrder = String.raw`
     }
 `;
 
+// Hold a real v2 reply at the parent, across the existing lifecycle budget.
+// A late reply cannot change the restored owner or the local failure step.
+const activationTimeout = String.raw`
+    const {featureRecovery:core}=ChromeUtils.importESModule(base+"BrowserGlue.sys.mjs");
+    const id="findbar-placement", start=boot==="deadline-reply";
+    const step=start?"process-reply":"window-attachment";
+    const descriptor=Object.getOwnPropertyDescriptor(actorProto,"sendQuery");
+    const send=actorProto.sendQuery;
+    const gate=Promise.withResolvers(), entered=Promise.withResolvers();
+    const tabs=Array.from(first.gBrowser.tabs);
+    const revision=host.diagnostics.stateRevision;
+    const oldLease=host.windowPolicyTrial(first);
+    let candidate, withheld=false, late=false;
+    function intercept(name,...args) {
+      const result=send.call(this,name,...args);
+      if(this.name!=="NRWindowPolicyProcess") return result;
+      if(name==="Start" && args[0].version==="v2") candidate=this.manager;
+      if(!candidate || this.manager!==candidate || name!==(start?"Start":"Attach")) return result;
+      return result.then(async reply=>{
+        check(!withheld && candidate.canSend && candidate.childID!==oldChild && candidate.osPid!==pid &&
+          (start ? reply.pid===candidate.osPid && reply.health==="v2" : reply===true),
+          step+" authentic response from the unpublished child");
+        withheld=true;
+        entered.resolve();
+        await gate.promise;
+        late=true;
+        return reply;
+      });
+    }
+    try {
+      Object.defineProperty(actorProto,"sendQuery",{...descriptor,value:intercept});
+      const began=ChromeUtils.now();
+      const updating=host.update(boot,revision,"v2");
+      await Promise.race([entered.promise,updating]);
+      check(withheld && !oldLease.current() && !host.windowPolicyTrial(first) &&
+        firstValues.at(-1)===null && !late,step+" awaiting the held reply before publication");
+      const outcome=await updating;
+      const elapsed=Math.round(ChromeUtils.now()-began);
+      check(outcome.status==="failed_restored" && elapsed>=2000 && elapsed<15000 &&
+        host.recoveryStatus==="active" && host.diagnostics.selectedVersion==="v1" &&
+        firstValues.join()==="top,,top" && !late,
+        step+" timed out and restored v1 once in "+elapsed+" ms ("+outcome.status+")");
+      await until(()=>!candidate.canSend && processes().length===1,step+" timed out child retired");
+      const [active]=processes();
+      const restored=host.windowPolicyTrial(first);
+      check(active.childID!==candidate.childID && active.childID!==oldChild && restored.current() &&
+        await active.getExistingActor("NRWindowPolicyProcess").sendQuery("Health")==="v1",
+        step+" exactly one fresh, responsive fallback");
+      const local=()=>core.localDetails().find(row=>row.id===id);
+      const failure=local();
+      check(host.lastActivationFailureForTests==="lifecycle-deadline" &&
+        failure?.activationFailure==="lifecycle-deadline" && failure.activationDeadlineStep===step,
+        step+" local detail distinguishes the timed-out phase ("+failure?.activationFailure+"/"+failure?.activationDeadlineStep+")");
+      const before=JSON.stringify(host.diagnostics);
+      gate.resolve();
+      await until(()=>late,step+" allow the old reply to return");
+      await new Promise(resolve=>Services.tm.dispatchToMainThread(resolve));
+      check(restored.current() && !oldLease.current() && local().activationDeadlineStep===step &&
+        before===JSON.stringify(host.diagnostics) && firstValues.join()==="top,,top" &&
+        first.gBrowser.selectedTab===selection && tabs.length===first.gBrowser.tabs.length &&
+        tabs.every((tab,i)=>tab===first.gBrowser.tabs[i]),step+" stale result has no effect");
+      const get=suffix=>first.document.getElementById("floorp-feature-recovery-"+suffix);
+      const popup=first.document.getElementById("floorp-feature-recovery").querySelector("menupopup");
+      popup.dispatchEvent(new first.Event("popupshowing",{bubbles:true}));
+      get("diagnostics").doCommand();
+      const detail=get("history-failures"), report=get("report").textContent;
+      check(get("preview").open && !detail.textContent &&
+        ![before,report,JSON.stringify(core.localHistory())].some(text=>
+          text.includes("activationDeadlineStep") || text.includes(step) || text.includes("lifecycle-deadline")),
+        step+" excluded from history receipts, journal and export");
+      get("history").querySelector("summary").click();
+      await until(()=>!!detail.textContent,"local failure visible on manual expansion");
+      const ja=Services.locale.appLocaleAsBCP47.startsWith("ja");
+      const expected=[id,ja?"起動処理の時間超過":"Lifecycle operation timed out",
+        start?(ja?"子プロセスからの応答":"Child process response"):(ja?"ウィンドウへの適用":"Window setup")].join(" · ");
+      check(detail.textContent.split("\n").slice(1).join()===expected && get("report").textContent===report,
+        step+" displayed locally without copying the diagnostic");
+      get("history").querySelector("summary").click();
+      await until(()=>!detail.textContent,"discard collapsed failure text");
+      get("close").click();
+      await until(()=>!get("preview"),"closed local report");
+      const stopped=await host.disable("stop-"+boot,host.diagnostics.stateRevision);
+      check(stopped.status==="succeeded" && !restored.current() && !host.runningScopeDiagnosticsForTests.resources,
+        step+" explicit stop still releases the fallback");
+      return {checks,step,elapsed,oldChild,candidate:candidate.childID,restored:active.childID,firstValues,runtime:Services.appinfo.version};
+    } finally {
+      Object.defineProperty(actorProto,"sendQuery",descriptor);
+      gate.resolve();
+    }
+`;
+
 const observerLifetime = String.raw`
   const {M0FeatureHost} = load("FeatureHost");
   const {observeFindbarPlacement} = load("FindbarPlacement");
@@ -173,6 +264,9 @@ const observerLifetime = String.raw`
       "initial dedicated Findbar process");
     const oldChild=initial.childID;
     const actorProto=Object.getPrototypeOf(initial.getExistingActor("NRWindowPolicyProcess"));
+    if (boot==="deadline-reply" || boot==="deadline-window") {
+      ${activationTimeout}
+    }
     const stopped=await host.disable("stop-observer",host.diagnostics.stateRevision);
     check(stopped.status==="succeeded" && !current().observers && !current().tracked &&
       topics.every(topic=>!observers(topic).has(old)) && firstValues.at(-1)===null,
@@ -249,7 +343,7 @@ const observerLifetime = String.raw`
 
 const script = String.raw`
   const load = name => ChromeUtils.importESModule(base+"feature-host/"+name+".sys.mjs");
-  if (boot==="observer" || boot==="reply-first" || boot==="ready-first") {
+  if (boot==="observer" || boot==="reply-first" || boot==="ready-first" || boot==="deadline-reply" || boot==="deadline-window") {
     ${observerLifetime}
   }
   const {createFeatureHostForTests}=load("FeatureHost");
@@ -415,7 +509,13 @@ const script = String.raw`
 `;
 
 const cases: ReturnType<Parameters<typeof runNativeQA>[2]> = [
-  ...["observer", "reply-first", "ready-first"].map((boot) => ({
+  ...[
+    "deadline-reply",
+    "deadline-window",
+    "observer",
+    "reply-first",
+    "ready-first",
+  ].map((boot) => ({
     boot,
     prefs: {
       "noraneko.features.enabled": JSON.stringify({ common: [], static: [] }),

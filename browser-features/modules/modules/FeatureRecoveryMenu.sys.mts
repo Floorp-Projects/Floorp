@@ -276,8 +276,15 @@ function showLocalDetails(
   if (counts.length) {
     scopes.textContent = [labels.scopes, ...counts].join("\n");
   }
-  const causes = rows.flatMap(({ id, activationFailure }) =>
-    activationFailure ? [id + " · " + labels.failures[activationFailure]] : []
+  const causes = rows.flatMap(
+    ({ id, activationFailure, activationDeadlineStep }) => {
+      if (!activationFailure) return [];
+      const parts = [id, labels.failures[activationFailure]];
+      if (activationDeadlineStep) {
+        parts.push(labels.failures[activationDeadlineStep]);
+      }
+      return [parts.join(" · ")];
+    },
   );
   if (causes.length) {
     failures.textContent = [labels.failures.heading, ...causes].join("\n");

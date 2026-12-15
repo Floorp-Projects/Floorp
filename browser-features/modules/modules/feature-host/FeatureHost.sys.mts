@@ -1469,6 +1469,7 @@ export class M0FeatureHost {
   #epoch = Services.uuid.generateUUID().toString();
   #generation = 0;
   #lastActivationFailure: ActivationFailure | null = null;
+  #lastActivationDeadlineStep: ActivationFailure | null = null;
   readonly #now: () => number;
   #recoveryDeadline: number | null = null;
   #openingIO: Promise<unknown> | undefined;
@@ -2660,6 +2661,12 @@ export class M0FeatureHost {
   get lastActivationFailureForTests(): ActivationFailure | null {
     return FEATURE_HOST_TEST_BUILD && !this.#closed
       ? this.#lastActivationFailure
+      : null;
+  }
+
+  get lastActivationDeadlineStepForTests(): ActivationFailure | null {
+    return FEATURE_HOST_TEST_BUILD && !this.#closed
+      ? this.#lastActivationDeadlineStep
       : null;
   }
 
@@ -4256,6 +4263,9 @@ export class M0FeatureHost {
       if (ownedGeneration && this.#activeToken === token) {
         this.#activeToken = null;
       }
+      // A reply can arrive during cleanup. Snapshot the failed step before
+      // waiting for the child, and retain only a fixed local category.
+      const step = isolated?.activationStepForTests ?? activationStep;
       const stopped = await this.#stopRuntime(runtime, "candidate-failed");
       // Keep one local category across a successful fallback. No rejection
       // object, request, source or process identity enters this diagnostic.
@@ -4271,7 +4281,9 @@ export class M0FeatureHost {
             ? "lifecycle-deadline"
             : isResourceLimit(error)
             ? "resource-limit"
-            : isolated?.activationStepForTests ?? activationStep;
+            : step;
+        this.#lastActivationDeadlineStep =
+          this.#lastActivationFailure === "lifecycle-deadline" ? step : null;
       }
       if (this.#running === runtime && this.#generation === generation) {
         this.#running = null;

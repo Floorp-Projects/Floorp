@@ -61,6 +61,7 @@ interface ManagedHost {
     readonly pendingTasks?: number;
   };
   readonly lastActivationFailureForTests?: string | null;
+  readonly lastActivationDeadlineStepForTests?: string | null;
   readonly activationDurationForTests?: {
     readonly start: number;
     readonly windows: number;
@@ -181,15 +182,18 @@ const preparations = new Map<string, {
   phaseMs?: PreparationDurations;
 }>();
 const PHASES = ["PREPARED", "OLD_STOPPED", "CANDIDATE_READY"];
-const ACTIVATION_FAILURES = [
-  "lifecycle-deadline",
-  "process-limit",
-  "resource-limit",
+const ACTIVATION_STEPS = [
   "process-allocation",
   "process-identity",
   "process-reply",
   "registration",
   "window-attachment",
+] as const;
+const ACTIVATION_FAILURES = [
+  "lifecycle-deadline",
+  "process-limit",
+  "resource-limit",
+  ...ACTIVATION_STEPS,
   "cleanup",
   "other",
 ] as const;
@@ -354,9 +358,14 @@ function boundedCount(value: unknown, max: number) {
 // fail independently. Never retain a digest, an epoch or a request argument.
 function hostDetails(id: string, host: ManagedHost) {
   let activationFailure: ActivationFailure | undefined;
+  let activationDeadlineStep: typeof ACTIVATION_STEPS[number] | undefined;
   try {
     const category = host.lastActivationFailureForTests;
     activationFailure = ACTIVATION_FAILURES.find((value) => value === category);
+    if (activationFailure === "lifecycle-deadline" && trialRuntime()) {
+      const step = host.lastActivationDeadlineStepForTests;
+      activationDeadlineStep = ACTIVATION_STEPS.find((value) => value === step);
+    }
   } catch {
     // The rest of the local report is still useful.
   }
@@ -463,6 +472,7 @@ function hostDetails(id: string, host: ManagedHost) {
     ...(activationMs && { activationMs }),
     ...(brokerRefusals && { brokerRefusals }),
     ...(activationFailure && { activationFailure }),
+    ...(activationDeadlineStep && { activationDeadlineStep }),
   };
 }
 
