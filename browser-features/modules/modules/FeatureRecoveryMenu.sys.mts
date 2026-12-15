@@ -414,11 +414,26 @@ function previewDiagnostics(
     failures.textContent = "";
     scopes.textContent = "";
   }
+  const ownsPreview = () =>
+    win.document === doc && normalWindow(win) && dialog.isConnected &&
+    dialog.ownerDocument === doc && dialog.parentNode === doc.documentElement;
   history.addEventListener("toggle", () => {
     clearHistory();
     if (
-      !history.open || !dialog.open || !dialog.isConnected ||
-      win.document !== doc || !normalWindow(win)
+      !history.open || !dialog.open || !ownsPreview() ||
+      history.parentNode !== dialog ||
+      ![
+        summary,
+        identity,
+        details,
+        failures,
+        scopes,
+        durations,
+        activation,
+        preparation,
+        refusals,
+        list,
+      ].every((node) => node.parentNode === history)
     ) return;
     list.textContent = JSON.stringify(featureRecovery.localHistory(), null, 2);
     const build = localBuildIdentity(
@@ -469,8 +484,7 @@ function previewDiagnostics(
   result.setAttribute("role", "status");
   copy.addEventListener("click", () => {
     if (
-      !dialog.open || !dialog.isConnected || win.document !== doc ||
-      !normalWindow(win) || report.parentNode !== dialog ||
+      !dialog.open || !ownsPreview() || report.parentNode !== dialog ||
       copy.parentNode !== dialog || !snapshot || report.textContent !== snapshot
     ) return;
     try {
@@ -482,7 +496,17 @@ function previewDiagnostics(
     }
   });
   close.addEventListener("click", () => dialog.close());
+  // Adoption does not fire close. Invalidate the snapshot even when a
+  // removed dialog has been reinserted before mutation delivery.
+  const observer = new win.MutationObserver((records: MutationRecord[]) => {
+    if (
+      records.some((record) => Array.from(record.removedNodes).includes(dialog))
+    ) {
+      discard();
+    }
+  });
   function discard() {
+    observer.disconnect();
     snapshot = "";
     report.textContent = "";
     clearHistory();
@@ -493,6 +517,7 @@ function previewDiagnostics(
   win.addEventListener("unload", discard, { once: true });
   try {
     dialog.append(title, hint, report, history, copy, close, result);
+    observer.observe(doc.documentElement, { childList: true });
     doc.documentElement.appendChild(dialog);
     dialog.showModal();
   } catch {
@@ -507,6 +532,7 @@ function policyComparison(
   win: RecoveryWindow,
   popup: Element,
   strings: typeof en.featureRecovery,
+  activeRender: () => number | undefined,
 ) {
   const doc = win.document;
   let subjects: ReturnType<typeof featureRecovery.windowPolicies> = [];
@@ -566,9 +592,11 @@ function policyComparison(
     item.setAttribute("label", label);
     if (action) {
       const comparison = subjects;
+      const generation = activeRender();
       item.addEventListener("command", () => {
         if (
           (notifying && action !== end) || subjects !== comparison ||
+          generation === undefined || activeRender() !== generation ||
           !item.isConnected ||
           item.parentNode !== popup || win.document !== doc
         ) return;
@@ -669,7 +697,14 @@ function attach(win: RecoveryWindow) {
   menu.setAttribute("label", strings.title);
   const popup = doc.createXULElement("menupopup");
   menu.appendChild(popup);
-  const comparison = policyComparison(win, popup, strings);
+  let render = 0;
+  const activeRender = () =>
+    win.document === doc && normalWindow(win) && popup.isConnected &&
+      popup.ownerDocument === doc && popup.parentNode === menu &&
+      menu.parentNode === tools
+      ? render
+      : undefined;
+  const comparison = policyComparison(win, popup, strings, activeRender);
   let restore: ReturnType<typeof watchTabRestore> | undefined;
   try {
     restore = watchTabRestore(win);
@@ -679,10 +714,9 @@ function attach(win: RecoveryWindow) {
 
   // Read the Core snapshot on each open. No wait for UI extensions, settings
   // pages or host readiness. Windows never share DOM nodes or listeners.
-  let render = 0;
   let expiredStop: string | undefined;
   popup.addEventListener("popupshowing", () => {
-    if (!normalWindow(win) || win.document !== doc || !popup.isConnected) {
+    if (activeRender() === undefined) {
       return;
     }
     const token = ++render;
@@ -691,8 +725,7 @@ function attach(win: RecoveryWindow) {
       restore?.registered && restore.phase === "ready" &&
       restore.epoch === epoch;
     const current = (item: Element) =>
-      render === token && item.parentNode === popup && popup.isConnected &&
-      normalWindow(win) && win.document === doc;
+      activeRender() === token && item.parentNode === popup;
     popup.replaceChildren();
     const toggle = doc.createXULElement("menuitem");
     toggle.id = MENU_ID + "-startup";

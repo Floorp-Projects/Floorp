@@ -1222,6 +1222,28 @@ async function until(predicate, label, limit = 10000) {
       await openPage(pb,true);
       await openPage(first,false);
       await preview({copies, canaries, historyMarker:token()});
+      toggle();
+      const get = suffix => first.document.getElementById(menuId + "-" + suffix);
+      get("diagnostics").doCommand();
+      const moved = get("preview"), copy = get("copy"), history = get("history");
+      const detached = get("history-details");
+      history.removeChild(detached);
+      history.open = true;
+      history.dispatchEvent(new first.Event("toggle"));
+      check(!detached.textContent && !get("history-list").textContent, "detached history stays empty");
+      history.open = false;
+      history.appendChild(detached);
+      const list = get("history-list"), report = get("report");
+      pb.document.documentElement.appendChild(pb.document.adoptNode(moved));
+      if (!moved.open) moved.showModal();
+      check(moved.ownerDocument === pb.document && moved.isConnected && moved.open,
+        "moved preview fixture in private window");
+      copy.click();
+      history.open = true;
+      history.dispatchEvent(new pb.Event("toggle"));
+      check(copies.length === 1, "moved preview cannot export from private window");
+      check(!list.textContent, "moved preview cannot populate history");
+      await until(() => !moved.isConnected && !report.textContent, "moved preview discarded");
     } finally {
       try {
         registrar.unregisterFactory(cid, factory);
@@ -1342,6 +1364,10 @@ async function until(predicate, label, limit = 10000) {
     trialCommand("no");
     stale.doCommand();
     check(backPolicy(first) === null, "detached trial control cannot restore a policy");
+    menu(first).querySelector("menupopup").appendChild(stale);
+    stale.doCommand();
+    stale.remove();
+    check(backPolicy(first) === null, "reinserted old trial command stays retired");
     trialCommand(backId);
     trialCommand("findbar-placement");
     check(placement(first) === null && backPolicy(first) === "user-setting", "Back alone");
