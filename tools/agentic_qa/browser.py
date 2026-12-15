@@ -267,6 +267,27 @@ def _session_bytes(path):
     return path.read_bytes()
 
 
+@contextmanager
+def _temporary_directory():
+    """Allow Windows to release mapped profile and package files after process exit."""
+    directory = tempfile.TemporaryDirectory()
+    try:
+        yield directory.name
+    finally:
+        # Retry only cleanup. Never restart a browser or repeat a case.
+        delays = (0.25, 0.5, 1, 2, 4)
+        for attempt in range(len(delays) + 1):
+            try:
+                directory.cleanup()
+                break
+            except PermissionError as exc:
+                if platform.system() != "Windows" or getattr(exc, "winerror", None) not in (5, 32):
+                    raise
+                if attempt == len(delays):
+                    raise
+                time.sleep(delays[attempt])
+
+
 def _case(index, case, candidate, binary, previous, output, proof):
     start = time.monotonic()
     events, observed, evidence, screens = [], {}, [], {}
@@ -293,7 +314,7 @@ def _case(index, case, candidate, binary, previous, output, proof):
 
     steps = case["steps"]
     marker = "about:robots#agentic-" + secrets.token_hex(12)
-    with tempfile.TemporaryDirectory() as directory:
+    with _temporary_directory() as directory:
         profile = Path(directory).resolve()
         port = native.unused_port()
         prefs = {"marionette.port": port, "browser.shell.checkDefaultBrowser": False,
@@ -400,12 +421,14 @@ def _case(index, case, candidate, binary, previous, output, proof):
             # A transport, test setup or identity error is not product acceptance.
             # Never emit browser-supplied exception text, page content or profile data.
             events.append({"blocked": "no-display" if row.get("reason") == "environment" else type(exc).__name__})
-    row["duration_ms"] = max(1, round((time.monotonic() - start) * 1000))
-    name = f"{index}.json"
-    evidence.append(name)
-    with (output / name).open("x", encoding="utf-8") as log:
-        json.dump({**row, "binding": proof, "screens": screens, "steps": steps, "events": events},
-                  log, sort_keys=True)
+        # Keep the case trace even if profile cleanup aborts this job.
+        # The batch result is returned only after both directories close.
+        row["duration_ms"] = max(1, round((time.monotonic() - start) * 1000))
+        name = f"{index}.json"
+        evidence.append(name)
+        with (output / name).open("x", encoding="utf-8") as log:
+            json.dump({**row, "binding": proof, "screens": screens, "steps": steps, "events": events},
+                      log, sort_keys=True)
     return row
 
 
@@ -415,7 +438,7 @@ def execute(package: Path, previous: Path | None, candidate: dict, cases: list[d
     if _target() != candidate["target"]:
         raise ValueError("Wrong runner")
     output.mkdir(exist_ok=True, parents=True)
-    with tempfile.TemporaryDirectory() as directory:
+    with _temporary_directory() as directory:
         root = Path(directory).resolve()
         binary = _install(package, root / "candidate", candidate)
         prior = _install(previous, root / "previous", candidate["previous"]) if previous else None

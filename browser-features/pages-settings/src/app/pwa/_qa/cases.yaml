@@ -31,9 +31,10 @@ items:
     steps:
       - With the browser closed use the reset fixture in tools/agentic_qa/README.md in a fresh, offline disposable profile. Seed ssb/ssb.json and floorp.experiments.assignments.v1 with pwa_container_support variant enabled. Leave participation at default and the disabled list empty. Disable native launcher management. Do not launch an app.
       - Confirm the enabled assignment and that Settings > Web Apps shows a Container button on QA Red App before saving. Block if missing. Force enrollment alone does not establish the variant.
+      - Use Rename App on QA Blue App and enter QA Ocean. Confirm Rename. Before navigating check that the dialog closes, QA Ocean replaces the old name and QA Red App is unchanged.
       - Create a disposable QA container. In Settings > Web Apps change QA Red App to that container and Save. Reopen Settings and verify both rows.
       - Remove only the disposable container in Settings. Reopen Web Apps and use the inline reset on Red. Quit, restart and inspect Web Apps and the stored entries.
     expect:
-      criterion: Blue stays in container 0 throughout. Red shows the new container after Save, a deleted-container warning after removal and no warning after reset. Both rows remain distinct, with Red in container 0 after restart.
-    observation: Record both IDs and container IDs at each stage and capture Web Apps after restart. Block if the experiment or disposable fixture is unavailable.
+      criterion: QA Ocean is visible immediately and after restart in container 0 with the original Blue ID. The old name never returns after confirmation. Red shows the new container after Save, a deleted-container warning after removal and no warning after reset. Both rows remain distinct, with Red in container 0 after restart.
+    observation: Record names, both IDs and container IDs at each stage and capture Web Apps after restart. Block if the experiment or disposable fixture is unavailable.
     cleanup: Quit and discard the profile. Do not register native shortcuts.

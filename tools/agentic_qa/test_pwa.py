@@ -38,6 +38,8 @@ class WebApps(unittest.TestCase):
         case = TRACKED["pwa.reset-deleted-container"]
         self.assertTrue(case["required"])
         self.assertEqual(case["automation"], "manual")
+        self.assertIn("Rename App", case["steps"][2])
+        self.assertIn("QA Ocean", case["expect"]["criterion"])
         self.assertEqual(set(case["targets"]), STABLE)
 
     def test_dialog_can_only_be_cancelled(self):

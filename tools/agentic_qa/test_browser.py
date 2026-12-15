@@ -45,6 +45,53 @@ class BrowserTest(unittest.TestCase):
     def run_case(self):
         return browser._case(0, CASE, PACKAGE, self.root / "floorp", None, self.root, "a" * 64)
 
+    def test_windows_release_delay_retries_only_cleanup(self):
+        locked = PermissionError()
+        locked.winerror = 32
+        cleanup = browser.tempfile.TemporaryDirectory.cleanup
+        calls = []
+
+        def release(directory):
+            calls.append(directory.name)
+            if len(calls) == 1:
+                raise locked
+            cleanup(directory)
+
+        with patch.object(browser.platform, "system", return_value="Windows"), \
+             patch.object(browser.tempfile.TemporaryDirectory, "cleanup", release), \
+             patch.object(browser.time, "sleep") as sleep:
+            self.assertEqual(self.run_case()["status"], "pass")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], calls[1])
+        self.assertFalse(Path(calls[0]).exists())
+        self.launch.assert_called_once()
+        sleep.assert_called_once_with(0.25)
+
+    def test_persistent_cleanup_failure_preserves_original_failure_and_aborts(self):
+        self.client.command.side_effect = [{"value": {"ready": False}}]
+        denied = PermissionError()
+        denied.winerror = 5
+        profile = self.enterContext(tempfile.TemporaryDirectory())
+        directory = Mock()
+        directory.name = profile
+        directory.cleanup.side_effect = denied
+        with patch.object(browser.platform, "system", return_value="Windows"), \
+             patch.object(browser.tempfile, "TemporaryDirectory", return_value=directory), \
+             patch.object(browser.time, "sleep"), self.assertRaises(PermissionError):
+            self.run_case()
+        self.assertEqual(directory.cleanup.call_count, 6)
+        self.assertEqual(json.loads((self.root / "0.json").read_text())["status"], "fail")
+        self.launch.assert_called_once()
+
+    def test_unrelated_cleanup_errors_are_immediate(self):
+        directory = Mock()
+        directory.cleanup.side_effect = PermissionError()
+        with patch.object(browser.tempfile, "TemporaryDirectory", return_value=directory), \
+             patch.object(browser.time, "sleep") as sleep, self.assertRaises(PermissionError):
+            with browser._temporary_directory():
+                pass
+        sleep.assert_not_called()
+
     def test_clean_launch_does_not_export_tokens(self):
         with patch.dict(browser.os.environ, {"GH_TOKEN": "not-for-children", "GITHUB_ENV": "/runner",
                                            "WINDSURF_API_KEY": "private", "MOZ_DISABLE_CONTENT_SANDBOX": "1"}):
