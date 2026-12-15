@@ -1,11 +1,145 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// UV-05/06/07. Run with --bundled-test against a local feature-host-test
+// UV-04/05/06/07. Run with --bundled-test against a local feature-host-test
 // assembly. Each existing policy uses its own test root and real process.
 import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 
 const { args, assembly } = nativeQAArguments(Deno.args);
 if (!assembly || args.length) throw new Error("Expected --bundled-test");
+
+// Hold the real policy reply in the parent. The independent Core session
+// observes native tabs without exposing their data to the Findbar child.
+const readinessOrder = String.raw`
+    const {openTabSession}=load("TabSession");
+    const {FINDBAR_PLACEMENT_DEFINITION:definition}=load("FindbarPlacement");
+    const firstReply=boot==="reply-first";
+    second=first.OpenBrowserWindow();
+    await until(()=>bundledReady(second),"second normal document loaded");
+    const other=second.gBrowser.selectedTab;
+    unsubscribe=observeFindbarPlacement(second,v=>laterValues.push(v));
+    const descriptor=Object.getOwnPropertyDescriptor(actorProto,"sendQuery");
+    const send=actorProto.sendQuery;
+    const init=second.gBrowserInit;
+    const before=Object.getOwnPropertyDescriptor(init,"delayedStartupFinished");
+    const startup=second.delayedStartupPromise;
+    const startupGate=Promise.withResolvers(), delivery=Promise.withResolvers();
+    const captured=Promise.withResolvers();
+    const scope=new second.AbortController(), order=[], attached=[];
+    let child, surface, observer, opening, enabling, added;
+    function restoreFlag() {
+      if(before) Object.defineProperty(init,"delayedStartupFinished",before);
+      else delete init.delayedStartupFinished;
+    }
+    function intercept(name,...args) {
+      const result=send.call(this,name,...args);
+      if(this.name!=="NRWindowPolicyProcess") return result;
+      if(name==="Attach") {
+        attached.push(JSON.parse(args[0]).windowId);
+        return result;
+      }
+      if(name!=="Start") return result;
+      return result.then(async reply=>{
+        child=this.manager;
+        check(child.canSend && child.osPid!==pid && child.childID!==oldChild &&
+          reply.pid===child.osPid && reply.remoteType===child.remoteType &&
+          reply.health==="v1" && reply.digest===definition.fixtures.v1.digest &&
+          reply.request===JSON.stringify({type:"findbar-placement.register",placement:"top"}),
+          "dedicated child returned the actual Start registration");
+        captured.resolve();
+        await delivery.promise;
+        order.push("Start");
+        return reply;
+      });
+    }
+    try {
+      // Control only this document and this host. Do not send a synthetic
+      // startup notification to any other listener.
+      Object.defineProperty(init,"delayedStartupFinished",{configurable:true,value:false});
+      second.delayedStartupPromise=startupGate.promise;
+      check(second.delayedStartupPromise===startupGate.promise,"controlled readiness source");
+      const uuid=()=>Services.uuid.generateUUID().toString();
+      opening=openTabSession(second,{featureId:"qa-order",generation:1,epoch:uuid()},
+        {signal:scope.signal,uuid,now:()=>ChromeUtils.now(),
+          eligible:()=>!PrivateBrowsingUtils.isWindowPrivate(second)}).then(session=>surface=session);
+      opening.catch(()=>{});
+      Object.defineProperty(actorProto,"sendQuery",{configurable:true,writable:true,value:intercept});
+      enabling=host.enable("enable-"+boot,host.diagnostics.stateRevision);
+      check(await Promise.race([captured.promise.then(()=>true),enabling.then(()=>false)]),
+        "Start held before enable completed");
+      observer=installed();
+      const id=host.windowIdForTests(second);
+      observer.observe(second,topics[1],"");
+      check(id && current().pendingStartup===1 && !host.windowPolicyTrial(second) &&
+        !surface && !attached.length && laterValues.length===1 && laterValues[0]===null,
+        "an early signal cannot grant a tab or window operation");
+      added=second.gBrowser.addTrustedTab("about:blank",{skipAnimation:true});
+      second.gBrowser.selectedTab=added;
+      check(added!==other && second.gBrowser.selectedTab===added && !surface &&
+        first.gBrowser.selectedTab===selection && !host.windowPolicyTrial(second),
+        "Core tab creation and selection during both waits");
+      async function deliver() {
+        delivery.resolve();
+        const result=await enabling;
+        check(result.status==="succeeded" && firstValues.join()==="top,,top" &&
+          host.windowPolicyTrial(first)?.current(),"primary window has one new owner");
+      }
+      async function readyDocument() {
+        restoreFlag();
+        order.push("ready");
+        startupGate.resolve();
+        observer.observe(second,topics[1],"");
+        observer.observe(second,topics[1],"");
+        await opening;
+      }
+      if(firstReply) {
+        await deliver();
+        check(!surface && !host.windowPolicyTrial(second) && current().pendingStartup===1 &&
+          !attached.includes(id) && host.windowIdsForTests.length===1 && laterValues.length===1,
+          "policy response cannot open a pending document");
+        await readyDocument();
+      } else {
+        await readyDocument();
+        check(surface.current && !host.windowPolicyTrial(second) && !attached.length &&
+          !current().pendingStartup && laterValues.length===1 && firstValues.at(-1)===null,
+          "ready document grants no policy before Start delivery");
+        await deliver();
+      }
+      await until(()=>!current().admissionTasks && host.windowIdsForTests.length===2 &&
+        laterValues.at(-1)==="top","single attachment after both conditions");
+      const view=surface.observe(), native=Array.from(second.gBrowser.tabs);
+      check(order.join()===(firstReply?"Start,ready":"ready,Start") &&
+        attached.length===2 && new Set(attached).size===2 && attached.includes(id) &&
+        attached.includes(host.windowIdForTests(first)) && host.windowPolicyTrial(second)?.current() &&
+        laterValues.join()===",top" && current().tracked===2 &&
+        host.runningScopeDiagnosticsForTests.resources===2 && host.runningScopeDiagnosticsForTests.childScopes===2,
+        "same two current registrations in "+boot);
+      check(view.tabs.length===native.length && native.includes(added) && native.includes(other) &&
+        view.tabs.every((row,i)=>row.selected===(native[i]===added) && !row.hidden && row.persistentId===null) &&
+        !surface.changes(view.cursor).length && first.gBrowser.selectedTab===selection,
+        "the first snapshot includes exactly the current tabs and selection");
+      second.gBrowser.selectedTab=other;
+      const changes=surface.changes(view.cursor);
+      check(changes.length===1 && changes[0].event==="TabSelect" && changes[0].revision===view.revision+1 &&
+        changes[0].origin==="core","one real selection after the snapshot advances the same stream");
+      const lease=host.windowPolicyTrial(second);
+      const stop=await host.disable("stop-"+boot,host.diagnostics.stateRevision);
+      check(stop.status==="succeeded" && !lease.current() && lease.signal.aborted &&
+        !current().tracked && !current().observers && !host.runningScopeDiagnosticsForTests.resources &&
+        laterValues.join()===",top," && surface.current && surface.observe().tabs.length===native.length &&
+        second.gBrowser.selectedTab===other && second.gBrowser.tabs[native.indexOf(added)]===added,
+        "policy disable leaves Core observation, selection and user tab intact");
+      return {checks,order,attached,oldChild,child:child.childID,firstValues,laterValues,runtime:Services.appinfo.version};
+    } finally {
+      delivery.resolve();
+      startupGate.resolve();
+      scope.abort();
+      restoreFlag();
+      second.delayedStartupPromise=startup;
+      if(descriptor) Object.defineProperty(actorProto,"sendQuery",descriptor);
+      else delete actorProto.sendQuery;
+      await Promise.allSettled([opening,enabling]);
+    }
+`;
 
 const observerLifetime = String.raw`
   const {M0FeatureHost} = load("FeatureHost");
@@ -38,10 +172,14 @@ const observerLifetime = String.raw`
       await initial.getExistingActor("NRWindowPolicyProcess").sendQuery("Health")==="v1",
       "initial dedicated Findbar process");
     const oldChild=initial.childID;
+    const actorProto=Object.getPrototypeOf(initial.getExistingActor("NRWindowPolicyProcess"));
     const stopped=await host.disable("stop-observer",host.diagnostics.stateRevision);
     check(stopped.status==="succeeded" && !current().observers && !current().tracked &&
       topics.every(topic=>!observers(topic).has(old)) && firstValues.at(-1)===null,
       "all original observers removed while disabled");
+    if(boot==="reply-first" || boot==="ready-first") {
+      ${readinessOrder}
+    }
     second=first.OpenBrowserWindow();
     await until(()=>bundledReady(second),"later normal window ready");
     const other=second.gBrowser.selectedTab;
@@ -111,7 +249,7 @@ const observerLifetime = String.raw`
 
 const script = String.raw`
   const load = name => ChromeUtils.importESModule(base+"feature-host/"+name+".sys.mjs");
-  if (boot==="observer") {
+  if (boot==="observer" || boot==="reply-first" || boot==="ready-first") {
     ${observerLifetime}
   }
   const {createFeatureHostForTests}=load("FeatureHost");
@@ -276,24 +414,27 @@ const script = String.raw`
   return {checks,samples,registrations,runtime:Services.appinfo.version};
 `;
 
-const cases: ReturnType<Parameters<typeof runNativeQA>[2]> = [{
-  boot: "observer",
-  prefs: {
-    "noraneko.features.enabled": JSON.stringify({ common: [], static: [] }),
-    "dom.ipc.processPrelaunch.enabled": false,
-    "nora.dev.findbar_placement_feature": true,
-    "nora.dev.findbar_placement_process": true,
+const cases: ReturnType<Parameters<typeof runNativeQA>[2]> = [
+  ...["observer", "reply-first", "ready-first"].map((boot) => ({
+    boot,
+    prefs: {
+      "noraneko.features.enabled": JSON.stringify({ common: [], static: [] }),
+      "dom.ipc.processPrelaunch.enabled": false,
+      "nora.dev.findbar_placement_feature": true,
+      "nora.dev.findbar_placement_process": true,
+    },
+  })),
+  {
+    boot: "retirement",
+    prefs: {
+      "noraneko.features.enabled": JSON.stringify({ common: [], static: [] }),
+      "dom.ipc.processPrelaunch.enabled": false,
+      "nora.dev.findbar_placement_process": true,
+      "nora.dev.back_button_visibility_process": true,
+      "nora.dev.forward_button_visibility_process": true,
+      "nora.dev.multirow_newtab_process": true,
+      "nora.dev.tab_strip_wheel_guard_process": true,
+    },
   },
-}, {
-  boot: "retirement",
-  prefs: {
-    "noraneko.features.enabled": JSON.stringify({ common: [], static: [] }),
-    "dom.ipc.processPrelaunch.enabled": false,
-    "nora.dev.findbar_placement_process": true,
-    "nora.dev.back_button_visibility_process": true,
-    "nora.dev.forward_button_visibility_process": true,
-    "nora.dev.multirow_newtab_process": true,
-    "nora.dev.tab_strip_wheel_guard_process": true,
-  },
-}];
+];
 await runNativeQA("feature-policy-retirement", script, () => cases, assembly);
