@@ -132,6 +132,71 @@ function check(ok, label) {
         await trial.cleanup();
       }
     }
+    // UV-05/06/15. A failure while inspecting an unselected candidate
+    // happens before the first journal write. The published v1 must remain
+    // both usable and stoppable, never a live child without an owner.
+    for (const fault of ["unreadable", "makeDirectory", "exists"]) {
+      const trial = await createFeatureHostForTests(definition,true,undefined,false,{
+        onlyWindowsForTests:[win],
+      });
+      const probe=trial.host, lease=probe.windowPolicyTrial(win);
+      const io=Components.utils.getGlobalForObject(createFeatureHostForTests).IOUtils;
+      const dir=PathUtils.join(trial.root,"packages"), target=PathUtils.join(dir,v2+".js");
+      const journal=PathUtils.join(trial.root,"state.json");
+      const op=fault==="unreadable"?"read":fault;
+      const original=Object.getOwnPropertyDescriptor(io,op);
+      const values=[], off=observeFindbarPlacement(win,value=>values.push(value));
+      try {
+        const before=await IOUtils.readUTF8(journal);
+        const revision=probe.diagnostics.stateRevision;
+        const owner=probe.runningLifecycleForTests, generation=probe.recoveryGeneration;
+        const tabs=Array.from(win.gBrowser.tabs), selected=win.gBrowser.selectedTab;
+        const request="uv15-preflight-"+fault;
+        check(owner && generation && lease.current() && !await IOUtils.exists(target) &&
+          JSON.stringify(values)==='["top"]',"published owner before "+fault);
+        await verifyProcess("v1");
+        const old=children.at(-1);
+        if (fault==="unreadable") await IOUtils.makeDirectory(target,{ignoreExisting:false,permissions:0o700});
+        let failures=0;
+        Object.defineProperty(io,op,{...original,value:async function(path) {
+          if(path!==(op==="makeDirectory"?dir:target)) return original.value.apply(this,arguments);
+          if(fault==="unreadable") {
+            try { return await original.value.apply(this,arguments); }
+            catch(error) { failures++; throw error; }
+          }
+          failures++;
+          throw new Error("unavailable candidate path");
+        }});
+        const result=await probe.update(request,revision,"v2");
+        Object.defineProperty(io,op,original);
+        await verifyProcess("v1");
+        check(failures===1 && result.status==="storage_failed" && result.selectedVersion==="v1" &&
+          probe.queryOutcome(request)==="outcome_unknown_or_expired" &&
+          probe.diagnostics.stateRevision===revision && await IOUtils.readUTF8(journal)===before,
+          fault+" cannot create a durable result or start PREPARED");
+        check(probe.recoveryStatus==="active" && !probe.recoveryStorageFailure && lease.current() &&
+          !lease.signal.aborted && probe.recoveryGeneration===generation && probe.runningLifecycleForTests===owner &&
+          probe.evaluationCountForTests===1 && JSON.stringify(values)==='["top"]' &&
+          children.at(-1).childID===old.childID && children.at(-1).pid===old.pid,
+          fault+" keeps the running v1 child under the same active lease, got "+probe.recoveryStatus);
+        lease.include(false);
+        lease.include(true);
+        check(JSON.stringify(values)==='["top",null,"top"]' &&
+          tabs.length===win.gBrowser.tabs.length && tabs.every((tab,i)=>win.gBrowser.tabs[i]===tab) &&
+          win.gBrowser.selectedTab===selected,"same v1 remains controllable without tab changes after "+fault);
+        const stop=await probe.disable(request+"-stop",revision);
+        check(stop.status==="succeeded" && probe.recoveryStatus==="disabled" && !lease.current() &&
+          lease.signal.aborted && !probe.runningLifecycleForTests && probe.evaluationCountForTests===1 &&
+          JSON.stringify(values)==='["top",null,"top",null]' &&
+          !JSON.parse(await IOUtils.readUTF8(journal)).desiredEnabled,
+          "an explicit disable can still revoke and persist after "+fault);
+        await verifyProcess(null);
+      } finally {
+        Object.defineProperty(io,op,original);
+        off();
+        await trial.cleanup();
+      }
+    }
     // A short completion of an atomic write cannot tell us whether the
     // move happened. Reconcile the exact disk state on a fresh open only.
     for (const [op,moved] of [["update",true],["disable",true],["update",false],["disable",false]]) {

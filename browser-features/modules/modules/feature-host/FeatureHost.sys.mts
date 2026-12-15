@@ -1213,7 +1213,11 @@ class PackageStore implements M0PackageProvider {
     this.#identityCatalog = pinnedIdentityCatalog(definition);
   }
 
-  async #matchesCache(path: string, fixture: M0FixtureValue): Promise<boolean> {
+  async #matchesCache(
+    path: string,
+    fixture: M0FixtureValue,
+    phase: "preflight" | "load",
+  ): Promise<boolean> {
     // One byte beyond the exact UTF-8 length distinguishes a valid file
     // from a valid prefix of a much larger file.
     const size = new TextEncoder().encode(fixture.source).byteLength;
@@ -1221,7 +1225,7 @@ class PackageStore implements M0PackageProvider {
     try {
       bytes = await IOUtils.read(path, { maxBytes: size + 1 });
     } catch {
-      throw new StorageFailure();
+      throw new StorageFailure(phase === "load");
     }
     if (bytes.byteLength !== size) return false;
     let source: string;
@@ -1252,6 +1256,9 @@ class PackageStore implements M0PackageProvider {
     if (await digest(fixture.source) !== fixture.digest) {
       throw new Error("pinned fixture digest mismatch");
     }
+    // ensure() never submits a journal write. A cache I/O error here
+    // cannot make the selection uncertain or strand the running owner
+    // in quarantine. Loading an already reserved version is separate.
     assertOpening?.();
     try {
       await IOUtils.makeDirectory(this.#directory, {
@@ -1260,7 +1267,7 @@ class PackageStore implements M0PackageProvider {
         permissions: 0o700,
       });
     } catch {
-      throw new StorageFailure();
+      throw new StorageFailure(false);
     }
     assertOpening?.();
     const path = PathUtils.join(this.#directory, `${fixture.digest}.js`);
@@ -1268,12 +1275,12 @@ class PackageStore implements M0PackageProvider {
     try {
       exists = await IOUtils.exists(path);
     } catch {
-      throw new StorageFailure();
+      throw new StorageFailure(false);
     }
     // A delayed cache miss cannot authorize a write after open expired.
     assertOpening?.();
     if (exists) {
-      if (!await this.#matchesCache(path, fixture)) {
+      if (!await this.#matchesCache(path, fixture, "preflight")) {
         throw new Error("content-addressed fixture cache is corrupt");
       }
     } else {
@@ -1292,9 +1299,8 @@ class PackageStore implements M0PackageProvider {
       if (written !== new TextEncoder().encode(fixture.source).byteLength) {
         throw new StorageFailure(false);
       }
-      const matches = await this.#matchesCache(path, fixture).catch(() =>
-        false
-      );
+      const matches = await this.#matchesCache(path, fixture, "preflight")
+        .catch(() => false);
       assertOpening?.();
       if (!matches) throw new StorageFailure(false);
     }
@@ -1327,7 +1333,7 @@ class PackageStore implements M0PackageProvider {
       throw new StorageFailure();
     }
     if (!exists) throw new Error("cached fixture is missing");
-    if (!await this.#matchesCache(path, fixture)) {
+    if (!await this.#matchesCache(path, fixture, "load")) {
       throw new Error("cached fixture verification failed");
     }
     return { ...fixture };
