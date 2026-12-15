@@ -587,6 +587,9 @@ export const workspaceScript = `
       await open(first,a);
       await open(other,b);
       const sibling=child(other);
+      other.focus();
+      await until(()=>Services.focus.activeWindow===other && other.document.hasFocus(),
+        "peer editing window focused before retirement");
       check(visible(first) && visible(other) && !count,"two simultaneous workspace editors");
       stop(first);
       check(!visible(first) && visible(other) && child(other)===sibling && count===1 &&
@@ -596,6 +599,8 @@ export const workspaceScript = `
       a.doCommand();
       await new Promise(resolve=>Services.tm.dispatchToMainThread(resolve));
       check(!visible(first) && visible(other) && count===1,"a retained command cannot reopen a retired form");
+      check(Services.focus.activeWindow===other && other.document.hasFocus(),
+        "retiring the background workspace editor leaves focus in the active window");
       stop(other);
       check(!normal.some(visible) && count===2,"the second editor also settles exactly once");
       if (!remote) await until(()=>!normal.some(form),"both packaged forms are removed");

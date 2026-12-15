@@ -112,7 +112,13 @@ function defaultEnvironment(): ModalManagerEnvironment {
     getSize: modalSize,
     setVisible: setModalVisible,
     setSize: (size) => setModalSize(size),
-    focusWindow: () => globalThis.focus(),
+    // A delayed reply or a local Feature stop can dismiss a background
+    // editor. Restore focus only within the still-active chrome window.
+    focusWindow: () => {
+      if (!window.closed && Services.focus.activeWindow === window) {
+        globalThis.focus();
+      }
+    },
     notifyHidden: () => {
       try {
         Services.obs.notifyObservers({}, "nora:modal:hide", "");
