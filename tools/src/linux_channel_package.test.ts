@@ -88,7 +88,26 @@ Deno.test("each snapshot binds one package, installer directory, desktop entry, 
       debLauncher.content.includes(`MOZ_DBUS_APP_NAME=floorp_${flavor}\n`),
     );
     assert(debLauncher.content.includes('exec "${target%/*}/floorp" "$@"'));
-    assertEquals(debLauncher.content, tarLauncher.content);
+    const mime = desktop.content.split("\n").find((line) =>
+      line.startsWith("MimeType=")
+    )?.slice("MimeType=".length).split(";");
+    for (
+      const type of [
+        "image/svg+xml",
+        "image/webp",
+        "application/json",
+        "audio/ogg",
+        "video/webm",
+      ]
+    ) {
+      assert(mime?.includes(type));
+    }
+    assert(
+      debLauncher.content.includes(
+        `export MOZ_APP_LAUNCHER=/usr/bin/${slug}\n`,
+      ),
+    );
+    assert(tarLauncher.content.includes('export MOZ_APP_LAUNCHER="$target"'));
   }
 });
 

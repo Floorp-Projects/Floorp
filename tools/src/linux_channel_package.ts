@@ -60,7 +60,7 @@ StartupWMClass=${packageName}
 DBusActivatable=false
 StartupNotify=true
 Categories=Network;WebBrowser;
-MimeType=text/html;application/xhtml+xml;application/pdf;x-scheme-handler/http;x-scheme-handler/https;
+MimeType=application/json;application/pdf;application/rdf+xml;application/rss+xml;application/x-xpinstall;application/xhtml+xml;application/xml;audio/flac;audio/ogg;audio/webm;image/avif;image/gif;image/jpeg;image/png;image/svg+xml;image/webp;text/html;text/xml;video/ogg;video/webm;x-scheme-handler/http;x-scheme-handler/https;
 Actions=new-window;new-private-window;open-profile-manager;
 
 [Desktop Action new-window]
@@ -75,9 +75,11 @@ Exec=${command} --private-window %u
 Name=Open Profile Manager
 Exec=${command} --ProfileManager
 `;
-  const launcher = `#!/bin/sh
+  const launcher = (entry: string) =>
+    `#!/bin/sh
 set -eu
 target=$(readlink -f -- "$0")
+export MOZ_APP_LAUNCHER=${entry}
 export MOZ_DBUS_APP_NAME=${dbusName}
 unset MOZ_APP_REMOTINGNAME XUL_APP_FILE
 exec "\${target%/*}/floorp" "$@"
@@ -86,8 +88,12 @@ exec "\${target%/*}/floorp" "$@"
   return [
     // Mach selects the template by [App] Name and installs it by package name.
     { path: "templates/floorp.desktop", mode: 0o644, content: desktop },
-    { path: "runtime/firefox", mode: 0o755, content: launcher },
-    { path: `runtime/${packageName}`, mode: 0o755, content: launcher },
+    { path: "runtime/firefox", mode: 0o755, content: launcher(command) },
+    {
+      path: `runtime/${packageName}`,
+      mode: 0o755,
+      content: launcher('"$target"'),
+    },
     // Gecko's default scripts register both browser alternatives at priority
     // 100. Snapshots must leave the user's current browser selection alone.
     ...["postinst", "prerm"].map((name) => ({
