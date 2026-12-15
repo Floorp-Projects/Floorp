@@ -414,9 +414,19 @@ function previewDiagnostics(
     failures.textContent = "";
     scopes.textContent = "";
   }
-  const ownsPreview = () =>
-    win.document === doc && normalWindow(win) && dialog.isConnected &&
-    dialog.ownerDocument === doc && dialog.parentNode === doc.documentElement;
+  function invalidated(records: MutationRecord[]) {
+    return records.some((record) =>
+      record.type === "attributes" ||
+      Array.from(record.removedNodes).includes(dialog)
+    );
+  }
+  const ownsPreview = () => {
+    // DOM changes are synchronous but mutation and close events are queued.
+    if (invalidated(observer.takeRecords())) discard();
+    return !!snapshot && win.document === doc && normalWindow(win) &&
+      dialog.isConnected &&
+      dialog.ownerDocument === doc && dialog.parentNode === doc.documentElement;
+  };
   history.addEventListener("toggle", () => {
     clearHistory();
     if (
@@ -499,11 +509,7 @@ function previewDiagnostics(
   // Adoption does not fire close. Invalidate the snapshot even when a
   // removed dialog has been reinserted before mutation delivery.
   const observer = new win.MutationObserver((records: MutationRecord[]) => {
-    if (
-      records.some((record) => Array.from(record.removedNodes).includes(dialog))
-    ) {
-      discard();
-    }
+    if (invalidated(records)) discard();
   });
   function discard() {
     observer.disconnect();
@@ -520,6 +526,7 @@ function previewDiagnostics(
     observer.observe(doc.documentElement, { childList: true });
     doc.documentElement.appendChild(dialog);
     dialog.showModal();
+    observer.observe(dialog, { attributes: true, attributeFilter: ["open"] });
   } catch {
     discard();
     console.error("[FeatureHost] Diagnostic preview unavailable");

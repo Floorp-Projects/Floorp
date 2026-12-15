@@ -5,6 +5,7 @@ import { TabVisibilityLease } from "../../browser-features/modules/modules/featu
 
 class MenuItem extends EventTarget {
   id = "";
+  ownerDocument?: object;
   isConnected = true;
   children: MenuItem[] = [];
   parentNode: MenuItem | null = null;
@@ -49,7 +50,9 @@ function windowMock(isPrivate: boolean) {
         id === "menu_ToolsPopup"
           ? tools
           : tools.children.find((item) => item.id === id) ?? null,
-      createXULElement: () => new MenuItem(),
+      createXULElement() {
+        return Object.assign(new MenuItem(), { ownerDocument: this });
+      },
     },
   });
 }
@@ -648,6 +651,23 @@ async function exercise(
     }
     if (scenario === "two-windows") {
       const other = second.tools.children[0].children[0];
+      render();
+      const original = popup.children.find((item) =>
+        item.id.endsWith("-startup")
+      );
+      assert(original);
+      const parent = popup.parentNode;
+      popup.ownerDocument = pb.document;
+      original.dispatchEvent(new Event("command"));
+      render();
+      assert(popup.children.includes(original));
+      popup.ownerDocument = regular.document;
+      popup.parentNode = other.parentNode;
+      original.dispatchEvent(new Event("command"));
+      render();
+      assert(popup.children.includes(original));
+      popup.parentNode = parent;
+      assertEquals(writes, 0);
       for (const target of [true, false]) {
         render();
         other.dispatchEvent(new Event("popupshowing"));

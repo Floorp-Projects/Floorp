@@ -1225,6 +1225,21 @@ async function until(predicate, label, limit = 10000) {
       toggle();
       const get = suffix => first.document.getElementById(menuId + "-" + suffix);
       get("diagnostics").doCommand();
+      for (const action of ["remove", "close"]) {
+        const preview = get("preview"), button = get("copy"), log = get("history");
+        const contents = get("history-list"), text = get("report");
+        if (action === "remove") {
+          preview.remove();
+          first.document.documentElement.appendChild(preview);
+        } else preview.close();
+        if (!preview.open) preview.showModal();
+        button.click();
+        log.open = true;
+        log.dispatchEvent(new first.Event("toggle"));
+        check(copies.length === 1 && !contents.textContent, action + " invalidates preview before observer delivery");
+        await until(() => !preview.isConnected && !text.textContent, action + " discards preview");
+        get("diagnostics").doCommand();
+      }
       const moved = get("preview"), copy = get("copy"), history = get("history");
       const detached = get("history-details");
       history.removeChild(detached);
