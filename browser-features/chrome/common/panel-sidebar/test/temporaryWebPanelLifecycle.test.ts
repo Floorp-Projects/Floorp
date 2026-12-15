@@ -1322,6 +1322,63 @@ async function testDisablementGuardsAndDestruction(): Promise<void> {
   }
 }
 
+async function testTemporaryUserAgentSwitchSendsMobileHeader(): Promise<
+  void
+> {
+  const controller = PanelNavigator.gPanelSidebar;
+  assert(controller, "panel sidebar must be initialized");
+  const server = startPostEchoServer();
+  const mobileUA =
+    "Mozilla/5.0 (Linux; Android 6.0; Nexus 5 Build/MRA58N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36 Edg/114.0.1823.79";
+  const target = "/ua?temporary";
+  const url = `http://127.0.0.1:${server!.port}${target}`;
+  const requests = () =>
+    server.requests().filter((request) => request.target === target);
+  try {
+    assertEquals(
+      controller.openTemporaryPanelFromUrl(url, "link", 0),
+      true,
+      "temporary UA fixture should open",
+    );
+    const panelId = controller.temporaryPanelInstance()?.id;
+    assert(panelId, "temporary UA fixture panel id should exist");
+    await waitFor(
+      () => !!getWebPanelContentBrowser(panelId)?.browserId,
+      "temporary UA initial browser",
+    );
+    await waitFor(() => requests().length === 1, "temporary UA initial request");
+    const firstBrowser = getWebPanelContentBrowser(panelId);
+    assert(firstBrowser, "temporary UA initial content browser should exist");
+    const initialUserAgent = requests().at(-1)?.userAgent ?? "";
+    assert(
+      initialUserAgent !== mobileUA && !initialUserAgent.includes("Mobile"),
+      "initial temporary panel request should use the desktop UA",
+    );
+
+    controller.changeUserAgent(panelId);
+    await waitFor(
+      () =>
+        !!getWebPanelContentBrowser(panelId)?.browserId &&
+        getWebPanelContentBrowser(panelId) !== firstBrowser,
+      "temporary UA browser recreation",
+    );
+    await waitFor(() => requests().length === 2, "temporary UA mobile request");
+    assertEquals(
+      controller.temporaryPanelInstance()?.userAgent,
+      true,
+      "temporary UA runtime flag should be enabled",
+    );
+    assertEquals(
+      requests().at(-1)?.userAgent,
+      mobileUA,
+      "recreated temporary panel request must send the exact mobile UA",
+    );
+  } finally {
+    controller.destroyTemporaryPanel();
+    server.close();
+  }
+}
+
 function startPostEchoServer(): {
   port: number;
   close: () => void;
@@ -1329,6 +1386,7 @@ function startPostEchoServer(): {
     method: string;
     target: string;
     contentType: string;
+    userAgent: string;
     body: string;
   }>;
 } {
@@ -1336,6 +1394,7 @@ function startPostEchoServer(): {
     method: string;
     target: string;
     contentType: string;
+    userAgent: string;
     body: string;
   }> = [];
   const server = Cc["@mozilla.org/network/server-socket;1"].createInstance(
@@ -1379,6 +1438,8 @@ function startPostEchoServer(): {
             method,
             target,
             contentType: /^content-type:\s*(.*)$/im.exec(headerText)?.[1]
+              ?.trim() ?? "",
+            userAgent: /^user-agent:\s*(.*)$/im.exec(headerText)?.[1]
               ?.trim() ?? "",
             body: request.slice(bodyStart, bodyStart + contentLength),
           });
@@ -1960,6 +2021,10 @@ export async function runAllTests(): Promise<void> {
       {
         name: "user agent toggle keeps temporary instance",
         fn: testUserAgentToggleKeepsTemporaryInstance,
+      },
+      {
+        name: "temporary user agent switch sends mobile header",
+        fn: testTemporaryUserAgentSwitchSendsMobileHeader,
       },
       {
         name: "configured icon is used",
