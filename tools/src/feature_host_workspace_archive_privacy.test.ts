@@ -16,6 +16,9 @@ const services = await Promise.all([
 ));
 const popup = await read("toolbar/popup-element.tsx");
 const handlers = popup.slice(
+  popup.indexOf("\n", popup.indexOf("const [restoreError,")),
+  popup.indexOf("const formatRelativeTime ="),
+) + popup.slice(
   popup.indexOf("const loadArchivedWorkspaces ="),
   popup.indexOf("addI18nObserver(()"),
 );
@@ -37,9 +40,21 @@ export function create({console, IOUtils, PathUtils, Services}) {
   });
   function handlers(ctx, setRestoreError) {
     const props = {ctx}, texts = () => ({restoreError: "restore failed"});
-    const setIsLoadingRestore = () => {}, setArchivedWorkspaces = () => {};
+    let cleanup = () => {};
+    const onCleanup = fn => { cleanup = fn; };
+    let mode = false, loading = false, entries = [];
+    const setIsRestoreMode = value => { mode = value; };
+    const isRestoreMode = () => mode;
+    const setIsLoadingRestore = value => { loading = value; };
+    const isLoadingRestore = () => loading;
+    const setArchivedWorkspaces = value => { entries = value; };
+    const archivedWorkspaces = () => entries;
     ${handlers}
-    return {loadArchivedWorkspaces, handleRestore, handleDelete};
+    return {
+      loadArchivedWorkspaces, toggleRestoreMode, handleRestore, handleDelete,
+      state: () => ({ mode, loading, entries }),
+      dispose: () => cleanup(),
+    };
   }
   return {archive, service, handlers};
 }
@@ -218,3 +233,85 @@ Deno.test("archive popup failures retain the user-facing error but never log rej
     ["error", "WorkspacesPopup: failed to delete archive"],
   ]);
 });
+
+for (const late of ["entries", "error", "shutdown"] as const) {
+  Deno.test(`older archive popup ${late} cannot replace a later request`, async () => {
+    const { handlers, logs } = fixture();
+    const errors: string[] = [];
+    const older = Promise.withResolvers<unknown[]>();
+    const later = Promise.withResolvers<unknown[]>();
+    let reads = 0;
+    const ui = handlers({
+      listArchivedWorkspaces: () =>
+        ++reads === 1 ? older.promise : later.promise,
+    }, (message: string | null) => {
+      if (message) errors.push(message);
+    });
+    const initial = ui.toggleRestoreMode();
+    assertEquals(ui.state(), { mode: true, loading: true, entries: [] });
+    await ui.toggleRestoreMode();
+    assertEquals(ui.state(), { mode: false, loading: false, entries: [] });
+    const fresh = ui.toggleRestoreMode();
+    if (late === "entries") {
+      later.resolve(["latest"]);
+      await fresh;
+      older.resolve(["stale"]);
+      await initial;
+      assertEquals(ui.state(), {
+        mode: true,
+        loading: false,
+        entries: ["latest"],
+      });
+    } else {
+      if (late === "shutdown") ui.dispose();
+      const atClose = ui.state();
+      older.reject(failure);
+      await initial;
+      assertEquals(ui.state(), atClose);
+      later.resolve(["current"]);
+      await fresh;
+      assertEquals(
+        ui.state(),
+        late === "shutdown"
+          ? atClose
+          : { mode: true, loading: false, entries: ["current"] },
+      );
+    }
+    assertEquals(errors, []);
+    assertEquals(logs, []);
+    assertEquals(reads, 2);
+  });
+}
+
+for (const op of ["restore", "delete"] as const) {
+  for (const outcome of ["success", "false", "error"] as const) {
+    Deno.test(`a late archive ${op} ${outcome} cannot close or refresh another view`, async () => {
+      const { handlers, logs } = fixture();
+      const errors: string[] = [];
+      const pending = Promise.withResolvers<unknown>();
+      let reads = 0;
+      const ui = handlers({
+        listArchivedWorkspaces: () => Promise.resolve([++reads]),
+        restoreArchivedWorkspace: () => pending.promise,
+        deleteArchivedWorkspace: () => pending.promise,
+      }, (message: string | null) => {
+        if (message) errors.push(message);
+      });
+      await ui.toggleRestoreMode();
+      const action = op === "restore"
+        ? ui.handleRestore(id)
+        : ui.handleDelete(id, new Event("click"));
+      assertEquals(ui.state().loading, true);
+      await ui.toggleRestoreMode();
+      await ui.toggleRestoreMode();
+      assertEquals(ui.state(), { mode: true, loading: false, entries: [2] });
+      if (outcome === "error") pending.reject(failure);
+      else pending.resolve(outcome === "success" ? id : false);
+      await action;
+      assertEquals(ui.state(), { mode: true, loading: false, entries: [2] });
+      assertEquals(reads, 2);
+      assertEquals(errors, []);
+      assertEquals(logs, []);
+    });
+  }
+}

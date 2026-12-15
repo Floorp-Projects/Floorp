@@ -1049,8 +1049,51 @@ export const workspaceScript = `
       const before=prefs.getStringPref(store);
       const directory=PathUtils.parent(file);
       const duplicate=PathUtils.join(directory,nonce+".json");
-      await IOUtils.copy(file,duplicate,{noOverwrite:true});
+      let copied=false;
       try {
+        // Close a list while it has one archive in flight, then reopen it
+        // against a second, independent inventory before releasing the read.
+        const doc=first.document;
+        const toggle=doc.getElementById("workspacesRestoreWorkspaceButton");
+        const content=doc.getElementById("workspacesPopupContent");
+        const rows=()=>Array.from(content.querySelectorAll(".workspaceRestoreItem"));
+        const restoring=()=>content.getAttribute("data-restore-mode")==="true";
+        const read=Object.getOwnPropertyDescriptor(io,"readJSON");
+        const held=Promise.withResolvers(), returned=Promise.withResolvers();
+        let blocked=false;
+        async function delay(path) {
+          const result=await read.value.apply(this,arguments);
+          if(path===file && !blocked) {
+            blocked=true;
+            await held.promise;
+            returned.resolve();
+          }
+          return result;
+        }
+        try {
+          check(toggle?.isConnected && !restoring(),"archive toolbar starts in the workspace view");
+          Object.defineProperty(io,"readJSON",{...read,value:delay});
+          toggle.doCommand();
+          await until(()=>blocked && restoring(),"older archive list paused after reading its one file");
+          toggle.doCommand();
+          check(!restoring(),"closing an in-flight list returns to workspace commands");
+          await IOUtils.copy(file,duplicate,{noOverwrite:true});
+          copied=true;
+          toggle.doCommand();
+          await until(()=>restoring() && rows().length===2,"new listing shows both archive entries");
+          const visible=rows();
+          held.resolve();
+          await returned.promise;
+          await new Promise(resolve=>Services.tm.dispatchToMainThread(resolve));
+          check(restoring() && rows().length===2 && visible.every((row,i)=>rows()[i]===row && row.isConnected),
+            "an obsolete read cannot replace the newer list or its current commands");
+          toggle.doCommand();
+          check(!restoring() && !rows().length && gb.selectedTab===a && prefs.getStringPref(store)===before,
+            "closing the new list preserves the current workspace");
+        } finally {
+          held.resolve();
+          Object.defineProperty(io,"readJSON",read);
+        }
         for (const stage of ["exists","getChildren","readJSON"]) {
           const calls=[], resets=[];
           let changed=false, result;
@@ -1085,7 +1128,7 @@ export const workspaceScript = `
             "fresh listing after "+stage+" sees both archives without changing either window");
         }
       } finally {
-        if (await IOUtils.readUTF8(duplicate)===bytes) await IOUtils.remove(duplicate);
+        if (copied && await IOUtils.readUTF8(duplicate)===bytes) await IOUtils.remove(duplicate);
       }
       for (const step of ["load","delete","consume"]) {
         const key=step==="load"?"readJSON":"exists";

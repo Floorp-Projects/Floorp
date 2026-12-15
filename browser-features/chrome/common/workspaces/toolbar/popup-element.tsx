@@ -4,7 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { logWorkspace } from "../utils/workspace-log.ts";
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, onCleanup, Show } from "solid-js";
 import type { WorkspacesService } from "../workspacesService.ts";
 import { PopupToolbarElement } from "./popup-block-element.tsx";
 import { configStore } from "../data/config.ts";
@@ -70,7 +70,17 @@ export function PopupElement(props: { ctx: WorkspacesService }) {
   const [isLoadingRestore, setIsLoadingRestore] = createSignal(false);
   const [restoreError, setRestoreError] = createSignal<string | null>(null);
 
+  // A reopened view can already be showing a newer inventory. A pending
+  // operation belongs only to its original view, including error handling.
+  let revision = 0;
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+    revision++;
+  });
+
   const resetRestoreState = () => {
+    revision++;
     setIsRestoreMode(false);
     setRestoreError(null);
     setArchivedWorkspaces([]);
@@ -115,21 +125,24 @@ export function PopupElement(props: { ctx: WorkspacesService }) {
     }
   };
 
-  const loadArchivedWorkspaces = async () => {
+  const loadArchivedWorkspaces = async (request = ++revision) => {
+    if (disposed || request !== revision) return;
     setIsLoadingRestore(true);
     setRestoreError(null);
     try {
       const list = await props.ctx.listArchivedWorkspaces();
-      setArchivedWorkspaces(list);
+      if (request === revision) setArchivedWorkspaces(list);
     } catch {
+      if (request !== revision) return;
       logWorkspace("error", "WorkspacesPopup: failed to load archives");
-      setRestoreError(texts().restoreError);
+      if (request === revision) setRestoreError(texts().restoreError);
     } finally {
-      setIsLoadingRestore(false);
+      if (request === revision) setIsLoadingRestore(false);
     }
   };
 
   const toggleRestoreMode = async () => {
+    if (disposed) return;
     if (isRestoreMode()) {
       resetRestoreState();
       return;
@@ -139,21 +152,25 @@ export function PopupElement(props: { ctx: WorkspacesService }) {
   };
 
   const handleRestore = async (archiveId: string) => {
+    if (disposed || isLoadingRestore()) return;
+    const request = ++revision;
     setIsLoadingRestore(true);
     setRestoreError(null);
     try {
       const restoredWorkspaceId = await props.ctx.restoreArchivedWorkspace(
         archiveId,
       );
+      if (request !== revision) return;
       if (restoredWorkspaceId) {
         resetRestoreState();
       } else {
-        await loadArchivedWorkspaces();
+        await loadArchivedWorkspaces(request);
       }
     } catch {
+      if (request !== revision) return;
       logWorkspace("error", "WorkspacesPopup: failed to restore workspace");
-      await loadArchivedWorkspaces();
-      setRestoreError(texts().restoreError);
+      await loadArchivedWorkspaces(request);
+      if (request === revision) setRestoreError(texts().restoreError);
     }
   };
 
@@ -162,20 +179,24 @@ export function PopupElement(props: { ctx: WorkspacesService }) {
     event: MouseEvent | Event,
   ) => {
     event.stopPropagation();
+    if (disposed || isLoadingRestore()) return;
+    const request = ++revision;
     setIsLoadingRestore(true);
     setRestoreError(null);
     try {
       const success = await props.ctx.deleteArchivedWorkspace(archiveId);
+      if (request !== revision) return;
       if (success) {
-        await loadArchivedWorkspaces();
+        await loadArchivedWorkspaces(request);
       } else {
         setRestoreError(texts().restoreError);
       }
     } catch {
+      if (request !== revision) return;
       logWorkspace("error", "WorkspacesPopup: failed to delete archive");
-      setRestoreError(texts().restoreError);
+      if (request === revision) setRestoreError(texts().restoreError);
     } finally {
-      setIsLoadingRestore(false);
+      if (request === revision) setIsLoadingRestore(false);
     }
   };
 
