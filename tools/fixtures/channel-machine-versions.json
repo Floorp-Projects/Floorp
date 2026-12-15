@@ -206,13 +206,13 @@
       "name": "Daylight sequence reset with newer base",
       "local": "12.21.5-daylight.456",
       "remote": "12.22.0-daylight.1",
-      "comparison": -1
+      "comparison": 1
     },
     {
       "name": "Daylight sequence reuse with newer base",
       "local": "12.21.5-daylight.456",
       "remote": "12.22.0-daylight.456",
-      "comparison": -1
+      "comparison": 1
     },
     {
       "name": "Stable to Daylight",
@@ -261,6 +261,30 @@
       "local": "12.21.5-daylight.01",
       "remote": "12.21.5-daylight.456",
       "comparison": null
+    },
+    {
+      "name": "Daylight new base resets Windows sequence",
+      "local": "12.21.5-daylight.65535",
+      "remote": "12.22.0-daylight.1",
+      "comparison": 1
+    },
+    {
+      "name": "Daylight delayed old base is rejected after reset",
+      "local": "12.22.0-daylight.1",
+      "remote": "12.21.5-daylight.65535",
+      "comparison": -1
+    },
+    {
+      "name": "Daylight retry at a reset version",
+      "local": "12.22.0-daylight.1",
+      "remote": "12.22.0-daylight.1",
+      "comparison": 0
+    },
+    {
+      "name": "Daylight smaller sequence in the same base",
+      "local": "12.22.0-daylight.3",
+      "remote": "12.22.0-daylight.2",
+      "comparison": -1
     }
   ]
 }

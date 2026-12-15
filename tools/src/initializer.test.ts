@@ -2,8 +2,10 @@
 
 import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 import * as path from "@std/path";
+import { BIN_PATH_EXE, BIN_ROOT_DIR, getBinArchive } from "./defines.ts";
 import {
   copyDebugMacAppFromMountedDmg,
+  DEBUG_RUNTIME_MARKER,
   debugRuntimeArchiveName,
   filterRuntimeEntries,
   type InitializerRunDependencies,
@@ -544,7 +546,7 @@ Deno.test("run uses locked initialization by default", async () => {
   });
 });
 
-Deno.test("run selects the Debug FTP initializer without loading the Release lock", async () => {
+Deno.test("run selects the Daily Debug initializer without loading the Release lock", async () => {
   const probe = runProbe();
   await run({ ...probe.dependencies, distribution: "debug" });
   assertEquals(probe.calls, {
@@ -1845,20 +1847,20 @@ Deno.test("matching locked Runtime marker still validates the installed tree", a
   }
 });
 
-Deno.test("Debug initializer retries FTP index failures", async () => {
+Deno.test("Debug initializer retries release lookup failures", async () => {
   const root = await Deno.makeTempDir();
   try {
     let fetchCalls = 0;
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (() => {
       fetchCalls += 1;
-      return Promise.reject(new Error("FTP index fetch failed"));
+      return Promise.reject(new Error("Daily Debug release fetch failed"));
     }) as unknown as typeof fetch;
     try {
       await assertRejects(
         () => installDebugRuntime(root),
         Error,
-        "FTP index fetch failed",
+        "Daily Debug release fetch failed",
       );
     } finally {
       globalThis.fetch = originalFetch;
@@ -1879,6 +1881,59 @@ Deno.test("Debug initializer swap target uses the explicit binRootDir", async ()
   const match = /swapLockedRuntime\(\s*stageRoot,\s*([A-Za-z_][A-Za-z0-9_]*),/
     .exec(debugSource);
   assertEquals(match?.[1], "binRootDir");
+});
+
+Deno.test("Debug initializer reuses a valid installation during a GitHub quota outage", async () => {
+  const root = await Deno.makeTempDir();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = () =>
+    Promise.resolve(
+      new Response(null, {
+        status: 403,
+        headers: {
+          "x-ratelimit-remaining": "0",
+          "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3600),
+        },
+      }),
+    );
+  try {
+    const executable = path.join(
+      root,
+      path.relative(BIN_ROOT_DIR, BIN_PATH_EXE),
+    );
+    await Deno.mkdir(path.dirname(executable), { recursive: true });
+    await Deno.writeTextFile(executable, "installed Runtime");
+    await Deno.writeTextFile(
+      path.join(path.dirname(executable), "application.ini"),
+      "[App]\nName=Floorp\nVersion=1.0\nBuildID=20261209000100\n",
+    );
+    await Deno.writeTextFile(
+      path.join(root, DEBUG_RUNTIME_MARKER),
+      JSON.stringify({
+        schemaVersion: 1,
+        distribution: "debug",
+        ...resolveNativeRuntimeTarget(Deno.build.os, Deno.build.arch),
+        artifactName: debugRuntimeArchiveName(getBinArchive()),
+        artifactSize: 123,
+        artifactSha256: "a".repeat(64),
+        version: "1.0",
+        buildId: "20261209000100",
+      }),
+    );
+
+    await installDebugRuntime(root);
+    assertEquals(await Deno.readTextFile(executable), "installed Runtime");
+
+    await Deno.writeTextFile(executable, "");
+    await assertRejects(
+      () => installDebugRuntime(root),
+      Error,
+      "GitHub releases rate limit",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    await Deno.remove(root, { recursive: true });
+  }
 });
 
 Deno.test("locked Runtime rollback failure retains the recovery backup path", async () => {
