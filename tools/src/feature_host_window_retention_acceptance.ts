@@ -5,8 +5,11 @@
 import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 const { args, assembly } = nativeQAArguments(Deno.args);
 const offline = args.length === 1 && args[0] === "--settled-offline";
-if (!assembly || (args.length && !offline)) {
-  throw new Error("Expected --bundled-test [--settled-offline]");
+const afterClose = args.length === 1 && args[0] === "--offline-after-close";
+if (!assembly || (args.length && !offline && !afterClose)) {
+  throw new Error(
+    "Expected --bundled-test [--settled-offline | --offline-after-close]",
+  );
 }
 
 const script = String.raw`
@@ -22,8 +25,7 @@ const script = String.raw`
   const client = RemoteSettings(BreachAlertsData.REMOTE_SETTINGS_COLLECTION);
   // Distinguish startup reads still pending in Gecko from chrome roots
   // that survive their completion. Leave the normal online run unchanged.
-  const startupClient = params.offline
-    ? RemoteSettings("third-party-cookie-blocking-exempt-urls") : null;
+  const startupClient = RemoteSettings("third-party-cookie-blocking-exempt-urls");
   if (params.offline) {
     Services.io.offline = true;
     check(Services.io.offline, "disposable browser offline");
@@ -154,7 +156,7 @@ const script = String.raw`
     check(locale.listeners.length === initialListeners, phase + " original subscription count");
     samples.push({
       phase, subscriptions:subscriptions(), listeners:locale.listeners.length, bytes:info.memory,
-      panelReadPending:!!client._importingPromise, startupReadPending:!!startupClient?._importingPromise,
+      panelReadPending:!!client._importingPromise, startupReadPending:!!startupClient._importingPromise,
       liveWindows:live(weakWindows), liveDocs:live(weakDocs), liveNodes:live(weakNodes),
       realms:manager.JSMainRuntimeRealmsSystem, heap:manager.heapAllocated, ghost:manager.ghostWindows
     });
@@ -216,7 +218,13 @@ const script = String.raw`
   await sample("minimized");
   await collect();
   await sample("second-collection");
-  if (params.offline) {
+  // Preserve the online samples before settling the same profile. No
+  // changes to the clients, their data, or the ordinary assertion set.
+  if (params.afterClose) {
+    check(!Services.io.offline, "online through both collections");
+    Services.io.offline = true;
+  }
+  if (params.offline || params.afterClose) {
     await until(() => !client._importingPromise && !startupClient._importingPromise,
       "both startup reads settled");
     await collect();
@@ -248,7 +256,7 @@ await runNativeQA(
       };
       return {
         boot,
-        params: { defaults, offline, enabled },
+        params: { defaults, offline, afterClose, enabled },
         prefs: {
           "browser.startup.page": 0,
           "browser.newtabpage.enabled": false,

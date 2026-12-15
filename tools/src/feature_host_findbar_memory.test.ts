@@ -285,6 +285,12 @@ function postReturn(
       now: () => now,
       importESModule: () => ({
         NoranekoConstants: { buildID2: "test-build" },
+        BreachAlertsData: { REMOTE_SETTINGS_COLLECTION: "panel" },
+        RemoteSettings: (name: string) => ({
+          _importingPromise:
+            name === "third-party-cookie-blocking-exempt-urls" &&
+            !order.includes("cc"),
+        }),
         featureRecovery,
       }),
       getAllDOMProcesses: () =>
@@ -675,6 +681,9 @@ Deno.test("UV-25 fresh driver checks actual weak targets after the final diagnos
       "sample",
     ]);
     assertEquals(samples.at(-2)?.phase, "minimized");
+    assertEquals(samples.at(-2)?.panelReadPending, false);
+    assertEquals(samples.at(-2)?.startupReadPending, true);
+    assertEquals(samples.at(-1)?.startupReadPending, false);
     assertEquals(samples.at(-1)?.phase, "confirmed");
     assertEquals(samples.at(-1)?.reachableClosedWindows, 0);
     assertEquals(samples.at(-1)?.reachableLifecycles, 0);

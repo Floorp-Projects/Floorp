@@ -178,7 +178,7 @@ const ownedParent = String.raw`
 `;
 
 const memoryReporter = String.raw`
-  // Only inspect pending state in the explicit offline control. Do not
+  // Inspect pending state for fresh-driver samples only. Do not
   // access records, request synchronization or retain closed windows.
   const startupReads = () => {
     const {RemoteSettings} = ChromeUtils.importESModule(
@@ -187,6 +187,10 @@ const memoryReporter = String.raw`
       "moz-src:///toolkit/components/passwordmgr/BreachAlertsData.sys.mjs");
     return [RemoteSettings(BreachAlertsData.REMOTE_SETTINGS_COLLECTION),
       RemoteSettings("third-party-cookie-blocking-exempt-urls")];
+  };
+  const pendingReads = () => {
+    const [panel, exceptions] = startupReads();
+    return {panelReadPending:!!panel._importingPromise, startupReadPending:!!exceptions._importingPromise};
   };
   const settled = () => Services.io.offline &&
     startupReads().every(client => !client._importingPromise);
@@ -565,6 +569,7 @@ function check(ok, label) {
     if (settledOffline) check(settled(), phase+" offline and settled");
     samples.push({phase, elapsedMs:elapsed(), parentMemoryBytes:info.memory,
       reachableClosedWindows:reachable(closed), reachableLifecycles:reachable(generations),
+      ...(freshDriver && pendingReads()),
       ...(observeIdle && ownership(windows[0])),
       parentDeltaBytes:info.memory-previous, residentBytes:metric("resident"),
       residentUniqueBytes:metric("residentUnique"), heapAllocatedBytes:metric("heapAllocated"),
