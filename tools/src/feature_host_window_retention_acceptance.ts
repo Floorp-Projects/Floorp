@@ -120,7 +120,12 @@ const script = String.raw`
       check(tasks.length === 2 && calls.length === 2, "idle consumers remain deferred");
       await collect();
       check(live(later.refs) === 2, "queued dispatch retains its inputs");
-      for (const task of tasks.splice(0)) task();
+      tasks.shift()();
+      await collect();
+      check(live(later.refs) === 2, "remaining idle peer still has the original inputs");
+      tasks.shift()();
+      await collect();
+      check(live(later.refs) === 0, "idle dispatch released inputs before pending response");
       check(calls.slice().sort().join() === "peer,peer,start,start", "idle delivery exactly once");
       const dropped = dispatch(idle);
       idle.closed = true;

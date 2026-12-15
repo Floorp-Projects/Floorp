@@ -113,3 +113,17 @@ Deno.test("UV-04 an already retired panel neither reads nor subscribes", async (
   assertEquals(f.listeners.size, 0);
   assertEquals(await result, []);
 });
+
+Deno.test("window startup dispatch matches in source and extracted Runtime", async () => {
+  const patch = "window-startup-arguments.patch";
+  const source = await Deno.readTextFile(
+    ".github/patches/floorp-runtime/common/" + patch,
+  );
+  assertEquals(
+    await Deno.readTextFile("tools/patches/" + patch),
+    source.replaceAll(
+      "toolkit/modules/BrowserUtils.sys.mjs",
+      "modules/BrowserUtils.sys.mjs",
+    ),
+  );
+});

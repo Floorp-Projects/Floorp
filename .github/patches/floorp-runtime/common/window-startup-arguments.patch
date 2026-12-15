@@ -1,18 +1,126 @@
 diff --git a/toolkit/modules/BrowserUtils.sys.mjs b/toolkit/modules/BrowserUtils.sys.mjs
 --- a/toolkit/modules/BrowserUtils.sys.mjs
 +++ b/toolkit/modules/BrowserUtils.sys.mjs
-@@ -903,4 +903,12 @@
-     }
--
--    return Promise.allSettled(allTasks);
+@@ -191,4 +191,57 @@
+       .filter(v => !!v) // discard any falsey values
+   );
++}
 +
-+    if (!idleDispatch) {
-+      // Every non-idle consumer has received its inputs. Keeping them in
-+      // callSingleListener's shared scope would retain a closed window for
-+      // the lifetime of the slowest unrelated startup promise.
-+      jsGlobal = null;
-+      args = null;
++// Keep pending consumers outside the idle queue's closure. A slow
++// consumer must not retain the target window or another task's inputs.
++function categoryListenerRunner(categoryName, profilerMarker, failureHandler) {
++  // Use an async function for profiler markers and error handling.
++  // Note that we deliberately don't await at the top level, so we
++  // can guarantee all consumers get run/queued.
++  return async (fn, jsGlobal, args) => {
++    let startTime = profilerMarker ? ChromeUtils.now() : 0;
++    try {
++      let result;
++      try {
++        result = fn(jsGlobal, ...args);
++      } finally {
++        // The consumer now owns any inputs it still needs.
++        jsGlobal = null;
++        args = null;
++      }
++      await result;
++      Glean.browserUtils.categoryConsumerResult
++        .get(categoryName, "success")
++        .add(1);
++    } catch (ex) {
++      console.error(
++        `Error in processing ${categoryName} for ${fn._descriptiveName}`
++      );
++      console.error(ex);
++      reportCategoryConsumerError(categoryName, fn, ex);
++      try {
++        await failureHandler?.(ex);
++      } catch (nestedEx) {
++        console.error(`Error in handling failure: ${nestedEx}`);
++        // Crash in automation.
++        // See bug 2034905 for filename / fileName shenanigans.
++        if (BrowserUtils._inAutomation) {
++          Cc["@mozilla.org/xpcom/debug;1"]
++            .getService(Ci.nsIDebug2)
++            .abort(
++              nestedEx.filename || nestedEx.fileName,
++              nestedEx.lineNumber
++            );
++        }
++      }
 +    }
-+
-+    return Promise.allSettled(allTasks);
-   },
++    if (profilerMarker) {
++      ChromeUtils.addProfilerMarker(
++        profilerMarker,
++        startTime,
++        fn._descriptiveName
++      );
++    }
++  };
+ }
+
+@@ -832,45 +885,9 @@
+     ...args
+   ) {
+-    // Use an async function for profiler markers and error handling.
+-    // Note that we deliberately don't await at the top level, so we
+-    // can guarantee all consumers get run/queued.
+-    let callSingleListener = async fn => {
+-      let startTime = profilerMarker ? ChromeUtils.now() : 0;
+-      try {
+-        await fn(jsGlobal, ...args);
+-        Glean.browserUtils.categoryConsumerResult
+-          .get(categoryName, "success")
+-          .add(1);
+-      } catch (ex) {
+-        console.error(
+-          `Error in processing ${categoryName} for ${fn._descriptiveName}`
+-        );
+-        console.error(ex);
+-        reportCategoryConsumerError(categoryName, fn, ex);
+-        try {
+-          await failureHandler?.(ex);
+-        } catch (nestedEx) {
+-          console.error(`Error in handling failure: ${nestedEx}`);
+-          // Crash in automation.
+-          // See bug 2034905 for filename / fileName shenanigans.
+-          if (BrowserUtils._inAutomation) {
+-            Cc["@mozilla.org/xpcom/debug;1"]
+-              .getService(Ci.nsIDebug2)
+-              .abort(
+-                nestedEx.filename || nestedEx.fileName,
+-                nestedEx.lineNumber
+-              );
+-          }
+-        }
+-      }
+-      if (profilerMarker) {
+-        ChromeUtils.addProfilerMarker(
+-          profilerMarker,
+-          startTime,
+-          fn._descriptiveName
+-        );
+-      }
+-    };
+-
++    const callSingleListener = categoryListenerRunner(
++      categoryName,
++      profilerMarker,
++      failureHandler
++    );
+     let allTasks = [];
+     let idleWindow = idleDispatch === true ? null : idleDispatch;
+@@ -889,5 +906,5 @@
+                 return;
+               }
+-              resolve(callSingleListener(listener));
++              resolve(callSingleListener(listener, jsGlobal, args));
+             };
+             if (idleWindow) {
+@@ -899,5 +916,5 @@
+         );
+       } else {
+-        allTasks.push(callSingleListener(listener));
++        allTasks.push(callSingleListener(listener, jsGlobal, args));
+       }
+     }
