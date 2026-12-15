@@ -4,6 +4,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { render } from "@nora/solid-xul";
+import { onCleanup } from "solid-js";
 import i18next from "i18next";
 import type { TWorkspaceID } from "./utils/type.ts";
 import type { WorkspacesService } from "./workspacesService.ts";
@@ -50,6 +51,7 @@ export class WorkspacesLinkContextMenu {
       return;
     }
 
+    onCleanup(() => this.cleanup());
     this.updateLabels();
     this.updateVisibility();
 
@@ -65,14 +67,6 @@ export class WorkspacesLinkContextMenu {
     this.contentContextMenu.addEventListener(
       "popupshowing",
       this.boundUpdateVisibility,
-    );
-
-    globalThis.addEventListener(
-      "unload",
-      () => {
-        this.cleanup();
-      },
-      { once: true },
     );
 
     addI18nObserver(() => {
@@ -158,9 +152,8 @@ export class WorkspacesLinkContextMenu {
   }
 
   private populateMenu() {
-    const popup = document?.getElementById(
-      WORKSPACE_MENU_POPUP_ID,
-    ) as XULElement | null;
+    if (!this.ctx.tabManagerCtx.ownsTabVisibility()) return;
+    const popup = document?.getElementById(WORKSPACE_MENU_POPUP_ID);
     if (!popup) {
       return;
     }
@@ -220,7 +213,11 @@ export class WorkspacesLinkContextMenu {
         menuitem.removeAttribute("image");
       }
       menuitem.addEventListener("command", () => {
-        this.openLinkInWorkspace(workspaceId);
+        if (
+          menuitem.isConnected && menuitem.parentElement === popup &&
+          document?.getElementById(WORKSPACE_MENU_POPUP_ID) === popup &&
+          this.ctx.tabManagerCtx.ownsTabVisibility()
+        ) this.openLinkInWorkspace(workspaceId);
       });
       popup.appendChild(menuitem);
     }
@@ -237,7 +234,8 @@ export class WorkspacesLinkContextMenu {
     if (!this.ctx.canOpenWorkspaceTab(workspaceId)) return;
 
     const workspace = this.ctx.getRawWorkspace(workspaceId);
-    const userContextId = workspace?.userContextId ?? 0;
+    if (!workspace || !this.ctx.tabManagerCtx.ownsTabVisibility()) return;
+    const userContextId = workspace.userContextId ?? 0;
     const triggeringPrincipal = Services.scriptSecurityManager
       .getSystemPrincipal();
 

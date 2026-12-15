@@ -18,7 +18,7 @@ import { enabled, workspaceConfigReady } from "./data/config.ts";
 import { workspaceDataReady, workspacesDataStore } from "./data/data.ts";
 import { WorkspacesTabContextMenu } from "./tabContextMenu.tsx";
 import { migrateWorkspacesData } from "./data/migrate/migration.ts";
-import { onCleanup } from "solid-js";
+import { createRoot, onCleanup } from "solid-js";
 import { startWorkspacesAfterRestore } from "./utils/workspace-startup.ts";
 import type { WorkspaceStartupWindow } from "./utils/type.ts";
 import {
@@ -151,9 +151,18 @@ export default class Workspaces extends NoraComponentBase {
 
         new WorkspaceManageModal(ctx, iconCtx);
         new WorkspacesToolbarButton(ctx);
-        new WorkspacesPopupContextMenu(ctx);
-        new WorkspacesTabContextMenu(ctx);
-        new WorkspacesLinkContextMenu(ctx);
+        // A local stop retires the tab session without unloading the window.
+        // Give these menus, observers and locale effects the same lifetime.
+        createRoot((dispose) => {
+          try {
+            new WorkspacesPopupContextMenu(ctx);
+            new WorkspacesTabContextMenu(ctx);
+            new WorkspacesLinkContextMenu(ctx);
+          } finally {
+            // Native registration can itself trigger retirement.
+            tabCtx.onTabSessionEnd(dispose);
+          }
+        });
       },
     ).catch(() => {
       logWorkspace(

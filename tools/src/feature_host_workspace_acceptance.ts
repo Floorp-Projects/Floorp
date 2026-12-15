@@ -33,6 +33,18 @@ export const workspaceScript = `
   }
   await until(() => windows().length === 2 && windows().every(w => ready(w) && (!bundled || bundledReady(w)) &&
     w.document.getElementById("floorp-feature-recovery") && (!service || owns(w))), "two eligible windows");
+  const workspaceMenus = w => ["context_openInWorkspace","context_MoveTabToOtherWorkspace",
+    "workspaces-toolbar-item-context-menu"].map(id=>w.document.getElementById(id));
+  const runLink = (item,w=first) => {
+    const context = Object.getOwnPropertyDescriptor(w,"gContextMenu");
+    try {
+      Object.defineProperty(w,"gContextMenu",{configurable:true,value:{linkURL:url(2)}});
+      item.dispatchEvent(new w.Event("command",{bubbles:true}));
+    } finally {
+      if(context)Object.defineProperty(w,"gContextMenu",context);
+      else delete w.gContextMenu;
+    }
+  };
   const normal = windows();
   check(normal.every(w => !PrivateBrowsingUtils.isWindowPrivate(w)), "normal windows");
   if (managed) {
@@ -339,6 +351,23 @@ export const workspaceScript = `
     // A null result alone cannot prove the old owner wrote no snapshot.
     const {archiveWorkspace, captureWorkspaceSnapshot} = first.workspacesFuncs;
     const workspace = b.getAttribute(membership);
+    const linkMenu = w=>w.document.getElementById("context_openInWorkspace");
+    const linkPopup = first.document.getElementById("context_openInWorkspace_popup");
+    const linkTarget = "floorp.workspaces.link.target."+encodeURIComponent(workspace);
+    const populate = () => {
+      linkPopup.dispatchEvent(new first.Event("popupshowing"));
+      return Array.from(linkPopup.children).find(el=>el.getAttribute("data-floorp-context-menu-key")===linkTarget);
+    };
+    const localMenu = linkMenu(first), siblingMenu = linkMenu(other);
+    const localMenus = workspaceMenus(first), siblingMenus = workspaceMenus(other);
+    check([...localMenus,...siblingMenus].every(el=>el?.isConnected), "all active workspace menus are present");
+    const detached = populate(), oldLink = populate();
+    check(localMenu?.isConnected && siblingMenu?.isConnected && oldLink?.isConnected,
+      "the managed windows have independent workspace link menus");
+    check(detached && !detached.isConnected && detached!==oldLink, "reopening the popup replaces its commands");
+    runLink(detached);
+    check(gb.tabs.length===2 && gb.selectedTab===a && gb.tabs[1]===b,
+      "a superseded workspace link command cannot create a background tab");
     const directory = PathUtils.join(profile, "workspaces", "archive");
     const io = Components.utils.getGlobalForObject(archiveWorkspace).IOUtils;
     const exists = Object.getOwnPropertyDescriptor(io, "exists");
@@ -397,6 +426,14 @@ export const workspaceScript = `
       !a.hidden && !b.hidden && gb.selectedTab === a &&
       [a,b].every(t => t.getAttribute(membership) === ss.getCustomTabValue(t,nonce+"-membership")),
       "the stopped controller cannot select, hide or replace tabs");
+    runLink(oldLink);
+    check(gb.tabs.length===2 && gb.selectedTab===a && gb.tabs[1]===b,
+      "retained workspace link command cannot open a tab after local stop");
+    check(!localMenu.isConnected && !linkMenu(first) && siblingMenu.isConnected && linkMenu(other)===siblingMenu,
+      "local stop removes only this window's workspace link menu");
+    check(localMenus.every(el=>!el.isConnected) && workspaceMenus(first).every(el=>!el) &&
+      workspaceMenus(other).every((el,i)=>el===siblingMenus[i] && el.isConnected),
+      "the tab and toolbar menus follow the same window lifetime as the link menu");
     check(!item(first) && item(other) && other.workspacesFuncs.ownsTabVisibility() &&
       other.gBrowser.tabs[1].hidden && other.gBrowser.selectedTab === other.gBrowser.tabs[0],
       "only the other window retains authority and its own stop command");
@@ -404,11 +441,32 @@ export const workspaceScript = `
       prefs.getBoolPref("nora.dev.workspace_tab_session") &&
       [store,config].every((key,i) => prefs.getStringPref(key,"") === before[i]),
       "a window stop changes no feature choice or stored workspace data");
+    const peer = other.gBrowser;
+    const originals = Array.from(peer.tabs);
+    const siblingPopup = other.document.getElementById("context_openInWorkspace_popup");
+    siblingPopup.dispatchEvent(new other.Event("popupshowing"));
+    const activeLink = Array.from(siblingPopup.children).find(el=>el.getAttribute("data-floorp-context-menu-key")===linkTarget);
+    check(activeLink?.isConnected && !activeLink.disabled,"the sibling still offers the target workspace");
+    runLink(activeLink,other);
+    const added = Array.from(peer.tabs).filter(tab=>!originals.includes(tab));
+    check(added.length===1 && peer.selectedTab===originals[0] && originals.every(t=>peer.tabs.includes(t)) &&
+      added[0].getAttribute(membership)===workspace && added[0].hidden, "the surviving link command opens one background member");
+    await until(()=>added[0].linkedBrowser.currentURI?.spec===url(2), "the live link loads the requested document");
+    check(gb.tabs.length===2 && gb.selectedTab===a && !a.hidden && !b.hidden,
+      "sibling navigation does not reactivate the stopped workspace");
   } else if (managed) {
+    const linkPopup = first.document.getElementById("context_openInWorkspace_popup");
+    linkPopup.dispatchEvent(new first.Event("popupshowing"));
+    const oldLink = linkPopup.querySelector("[data-floorp-context-menu-key]");
+    check(oldLink?.isConnected && !oldLink.disabled,"a current workspace link command before global stop");
     if (boot === "managed-corrupt") {
       prefs.setStringPref(store, params.corrupt);
       await until(() => normal.every(w => !w.gBrowser.tabs[1].hidden), "release after loss of settings");
     } else prefs.setBoolPref("floorp.workspaces.enabled", false);
+    runLink(oldLink);
+    check(first.gBrowser.tabs.length===2,
+      "retained workspace link command cannot open a tab after global stop");
+    check(normal.every(w=>workspaceMenus(w).every(el=>!el)), "global stop removes every workspace menu");
     for (const w of normal) {
       check(w.gBrowser.tabs.length === 2 && Array.from(w.gBrowser.tabs).every(t =>
         !t.hidden && t.getAttribute(membership) === ss.getCustomTabValue(t, nonce + "-membership")),
