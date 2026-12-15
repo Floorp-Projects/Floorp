@@ -12,6 +12,7 @@ import type {
 const MAX_EVENTS = 64;
 const MAX_AGE = 30000;
 const MAX_TABS = 4096;
+const LAST_SHOWN = "floorpWorkspaceLastShowId";
 
 // Trial limits match the per-document visibility candidates and the
 // isolated hosts' window and aggregate attachment budgets. Stop, lease
@@ -720,6 +721,7 @@ export async function openTabSession(
       identified.add(tab);
     }
     const mutable = canChange(tab, persistentId);
+    const marker = workspaceMoves ? tab.getAttribute(LAST_SHOWN) : null;
     const raw = tab.getAttribute("floorpWorkspaceId");
     return {
       ref,
@@ -727,6 +729,9 @@ export async function openTabSession(
       hidden: !!tab.hidden,
       pinned: !!tab.pinned,
       mutable,
+      lastShown: marker === null || validDestination(marker)
+        ? marker
+        : undefined,
       membership: workspaceMembership(raw),
       // Invalid and empty annotations are data. Only actual absence
       // authorizes an initial assignment, never a normal move.
@@ -745,6 +750,7 @@ export async function openTabSession(
   // Restore can replace SessionStore data without replacing the DOM node
   // or sending a tab event. A TabRef alone cannot fence such a change.
   function sameIdentity(tab: Tab, index: number, unclaimed = false) {
+    if (retired || signal.aborted) throw new Error("RETIRED");
     const expected = snapshot[index].persistentId;
     return !admission.lookup ||
       admission.lookup(tab, unclaimed) === expected;
@@ -761,6 +767,7 @@ export async function openTabSession(
             !tab.linkedBrowser?._sharingState?.webRTC?.sharing)));
   }
   let baseline = 0;
+  let selectedIndex = -1;
   let selectedRef: string | undefined;
   // One native command may move several tabs. Only its untouched members
   // can still use the observation. Any intervening native event invalidates
@@ -846,13 +853,19 @@ export async function openTabSession(
       lost = true;
       throw new Error("RESYNC_REQUIRED");
     }
-    selectedRef = snapshot.find((row) => row.selected)?.ref;
+    selectedIndex = snapshot.findIndex((row) => row.selected);
+    selectedRef = snapshot[selectedIndex]?.ref;
     return {
       epoch,
       cursor,
       revision,
       tabs: snapshot.map((
-        { unassigned: _unassigned, pinned: _pinned, ...tab },
+        {
+          unassigned: _unassigned,
+          pinned: _pinned,
+          lastShown: _lastShown,
+          ...tab
+        },
         i,
       ) => ({
         ...tab,
@@ -1255,6 +1268,81 @@ export async function openTabSession(
       WORKSPACE_ID.test(to);
   }
 
+  // The legacy last-show annotation is a hint, not tab membership. A
+  // selected split pane or pin can be remembered without granting permission
+  // to move, hide or select it. The command accepts no DOM nodes or keys.
+  function recordLastShown(
+    value: string,
+    index: number,
+    ref: string,
+    id: string,
+    operation: "forget" | "refresh" | "switch",
+  ) {
+    if (
+      !validDestination(id) || applying || selecting || observing ||
+      !Number.isSafeInteger(index) || index < 0 ||
+      (operation !== "forget" && operation !== "refresh" &&
+        operation !== "switch")
+    ) return false;
+    applying = true;
+    let writing = false;
+    try {
+      verifyCursor(value);
+      const row = snapshot[index];
+      const selection = snapshot[selectedIndex];
+      const forget = operation === "forget";
+      if (
+        !row || row.ref !== ref || !selection?.membership ||
+        selection.membership.replace(/[{}]/g, "") !== id ||
+        row.selected === forget || moved.has(index) ||
+        moved.has(selectedIndex) ||
+        row.lastShown === undefined ||
+        (forget && row.lastShown !== id) ||
+        (operation === "refresh" && row.lastShown !== null)
+      ) return false;
+      const tab = browser.tabs[index] as Tab;
+      const selected = browser.tabs[selectedIndex] as Tab;
+      const unchanged = (marker: string | null) => {
+        verifyCursor(value);
+        const matches = tab && selected &&
+          refs.get(tab) === ref && refs.get(selected) === selection.ref &&
+          tab.getAttribute(LAST_SHOWN) === marker &&
+          sameIdentity(tab, index) &&
+          (tab === selected || sameIdentity(selected, selectedIndex)) &&
+          // The SessionStore lookups above can replace the marker without
+          // dispatching a native tab event.
+          tab.getAttribute(LAST_SHOWN) === marker &&
+          tab.getAttribute("floorpWorkspaceId") === row.membership &&
+          selected.getAttribute("floorpWorkspaceId") === selection.membership &&
+          tab.ownerDocument === doc && selected.ownerDocument === doc &&
+          tab.isConnected && selected.isConnected && !selected.hidden &&
+          browser.selectedTab === selected &&
+          browser.tabs[index] === tab &&
+          browser.tabs[selectedIndex] === selected &&
+          browser.tabs.length === snapshot.length;
+        verifyCursor(value);
+        return matches && revision === baseline + moved.size;
+      };
+      if (!unchanged(row.lastShown)) return false;
+      if (forget || row.lastShown !== id) {
+        writing = true;
+        if (forget) tab.removeAttribute(LAST_SHOWN);
+        else tab.setAttribute(LAST_SHOWN, id);
+        if (!unchanged(forget ? null : id)) throw new Error("STALE");
+        moved.add(index);
+        revision++;
+      }
+      return { revision, durability: "memory" as const };
+    } catch (error) {
+      if (!writing) throw error;
+      // Never undo a newer selection after a partial native write.
+      lost = true;
+      throw new Error("WRITE_OUTCOME_UNKNOWN");
+    } finally {
+      applying = false;
+    }
+  }
+
   // A normal TabOpen must not trigger a full snapshot of the other tabs.
   // The native listener may consume its original event once, synchronously.
   function assignOpenedMember(event: Event, to: string) {
@@ -1409,6 +1497,7 @@ export async function openTabSession(
       return writeMembership(value, index, ref, to, true);
     },
     assignOpenedMember,
+    recordLastShown,
     selectMember,
     canMoveMember(value: string, index: number, ref: string) {
       return !!movable(value, index, ref);

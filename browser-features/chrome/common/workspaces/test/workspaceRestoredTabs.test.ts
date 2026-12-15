@@ -274,6 +274,9 @@ async function managedStartup(
       moveMember: () => false,
       assignMissingMember: () => false,
       assignOpenedMember: () => false,
+      recordLastShown() {
+        throw new Error("unexpected marker write during startup");
+      },
       captureMove: () => {
         throw new Error("unexpected move during startup");
       },

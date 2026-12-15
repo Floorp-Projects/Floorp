@@ -2144,6 +2144,314 @@ async function workspaceFixture(
   };
 }
 
+const lastShown = "floorpWorkspaceLastShowId";
+
+async function markerFixture() {
+  const ids = new Map<object, string>();
+  const t = await workspaceFixture(
+    undefined,
+    true,
+    (tab) => ids.get(tab) ?? null,
+  );
+  const [selected, previous] = t.tabs;
+  const workspace = selected.membership;
+  const markers = new Map<object, string>([[previous, workspace]]);
+  const writes: string[] = [];
+  for (const [i, tab] of t.tabs.entries()) {
+    ids.set(tab, crypto.randomUUID());
+    const read = tab.getAttribute.bind(tab);
+    Object.assign(tab, {
+      getAttribute(key: string) {
+        return key === lastShown ? markers.get(tab) ?? null : read(key);
+      },
+      setAttribute(key: string, id: string) {
+        assertEquals(key, lastShown);
+        assertEquals(id, workspace);
+        markers.set(tab, id);
+        writes.push("set " + i);
+      },
+      removeAttribute(key: string) {
+        assertEquals(key, lastShown);
+        markers.delete(tab);
+        writes.push("remove " + i);
+      },
+    });
+  }
+  t.complete();
+  const session = await t.admit();
+  const view = session.observe();
+  const record = (
+    index = 0,
+    action = "switch",
+    id = workspace,
+    ref = view.tabs[index].ref,
+  ) => session.recordLastShown(view.cursor, index, ref, id, action);
+  return {
+    ...t,
+    ids,
+    selected,
+    previous,
+    workspace,
+    markers,
+    writes,
+    session,
+    view,
+    record,
+  };
+}
+
+Deno.test("Core only moves the last-show marker from this workspace to its observed selection", async () => {
+  const t = await markerFixture();
+  try {
+    const { session, record, view, workspace, writes } = t;
+    assert(!record(1, "switch"));
+    assert(!record(0, "forget"));
+    assert(!record(0, "refresh", t.previous.membership));
+    assert(!record(1, "forget", workspace, view.tabs[0].ref));
+    assert(!record(0, "invalid"));
+    assert(!record(0, "switch", "{" + workspace + "}"));
+    assertEquals(writes, []);
+    assertEquals(record(1, "forget"), { revision: 1, durability: "memory" });
+    assert(!record(1, "forget"));
+    assertEquals(record(0, "refresh"), { revision: 2, durability: "memory" });
+    assert(!record());
+    assertEquals(writes, ["remove 1", "set 0"]);
+    assertThrows(() => session.changes(view.cursor), Error, "RESYNC_REQUIRED");
+    const current = session.observe();
+    assertThrows(() => record(), Error, "RESYNC_REQUIRED");
+    t.markers.set(t.selected, t.previous.membership);
+    assert(
+      !session.recordLastShown(
+        current.cursor,
+        0,
+        current.tabs[0].ref,
+        workspace,
+        "switch",
+      ),
+    );
+    const fresh = session.observe();
+    assert(
+      !session.recordLastShown(
+        fresh.cursor,
+        0,
+        fresh.tabs[0].ref,
+        workspace,
+        "refresh",
+      ),
+    );
+    assertEquals(writes, ["remove 1", "set 0"]);
+    assert(
+      session.recordLastShown(
+        fresh.cursor,
+        0,
+        fresh.tabs[0].ref,
+        workspace,
+        "switch",
+      ),
+    );
+    assertEquals(writes, ["remove 1", "set 0", "set 0"]);
+  } finally {
+    t.session.close();
+    t.assertDetached();
+  }
+});
+
+for (
+  const fault of [
+    "wrong window",
+    "old generation",
+    "retired",
+    "private",
+    "no grant",
+    "new selection",
+    "membership",
+    "other marker",
+    "new identity",
+    "old identity",
+    "restore",
+    "on-read stop",
+    "on-read select",
+    "on-read identity",
+  ]
+) {
+  Deno.test(
+    "last-show changes require the exact live selection and marker: " + fault,
+    async () => {
+      const t = await markerFixture();
+      const { session, selected, previous, record, view, workspace, writes } =
+        t;
+      let other: typeof session | undefined;
+      try {
+        if (fault === "wrong window") {
+          const peer = await markerFixture();
+          other = peer.session;
+          other.observe();
+          assertThrows(
+            () =>
+              other.recordLastShown(
+                view.cursor,
+                1,
+                view.tabs[1].ref,
+                workspace,
+                "forget",
+              ),
+            Error,
+            "RESYNC_REQUIRED",
+          );
+          assertEquals(peer.writes, []);
+          return;
+        }
+        if (fault === "old generation") {
+          session.close();
+          other = await t.admit();
+          other.observe();
+          assertThrows(
+            () =>
+              other.recordLastShown(
+                view.cursor,
+                1,
+                view.tabs[1].ref,
+                workspace,
+                "forget",
+              ),
+            Error,
+            "RESYNC_REQUIRED",
+          );
+        }
+        if (fault === "retired") session.close();
+        if (fault === "private") t.win.private = true;
+        if (fault === "no grant") t.setMode("production", false);
+        if (fault === "new selection") t.win.gBrowser.selectedTab = previous;
+        if (fault === "membership") selected.membership = previous.membership;
+        if (fault === "other marker") {
+          t.markers.set(previous, previous.membership);
+        }
+        if (fault === "new identity") t.ids.set(selected, crypto.randomUUID());
+        if (fault === "old identity") t.ids.set(previous, crypto.randomUUID());
+        if (fault === "restore") {
+          t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+        }
+        if (fault.startsWith("on-read ")) {
+          const read = previous.getAttribute;
+          previous.getAttribute = (key) => {
+            const value = read(key);
+            if (key === lastShown) {
+              if (fault === "on-read stop") session.close();
+              if (fault === "on-read select") {
+                t.win.gBrowser.selectedTab = previous;
+              }
+              if (fault === "on-read identity") {
+                t.ids.set(selected, crypto.randomUUID());
+              }
+            }
+            return value;
+          };
+        }
+        if (
+          ["old generation", "retired", "private", "no grant", "on-read stop"]
+            .includes(fault)
+        ) {
+          assertThrows(() => record(1, "forget"), Error, "RETIRED");
+        } else if (fault === "restore") {
+          assertThrows(() => record(1, "forget"), Error, "NOT_READY");
+        } else {
+          assert(!record(1, "forget"));
+        }
+        assertEquals(writes, []);
+      } finally {
+        other?.close();
+        session.close();
+        t.assertDetached();
+      }
+    },
+  );
+}
+
+for (
+  const fault of [
+    "stop on lookup",
+    "replace on lookup",
+    "retire on write",
+    "native throw",
+    "redirect",
+    "reenter",
+  ]
+) {
+  Deno.test("last-show transition fences a " + fault, async () => {
+    const t = await markerFixture();
+    const { ids, session, selected, previous, markers, record, writes, view } =
+      t;
+    try {
+      assert(!("lastShown" in view.tabs[1]));
+      assertEquals(view.tabs[0].persistentId, null);
+      if (fault.endsWith("lookup")) {
+        const get = ids.get.bind(ids);
+        ids.get = (tab: object) => {
+          if (tab === previous) {
+            if (fault === "stop on lookup") session.close();
+            else markers.set(previous, previous.membership);
+          }
+          return get(tab);
+        };
+        if (fault === "stop on lookup") {
+          assertThrows(() => record(1, "forget"), Error, "RETIRED");
+        } else assert(!record(1, "forget"));
+        assertEquals(writes, []);
+        return;
+      }
+      const replacement = crypto.randomUUID();
+      let nested: unknown;
+      const set = selected.setAttribute;
+      selected.setAttribute = (key: string, id: string) => {
+        set(key, id);
+        if (fault === "retire on write") session.close();
+        if (fault === "native throw") throw new Error("native failure");
+        if (fault === "redirect") markers.set(selected, replacement);
+        if (fault === "reenter") nested = record(1, "forget");
+      };
+      if (fault === "reenter") {
+        assert(record());
+        assertEquals(nested, false);
+      } else {
+        assertThrows(() => record(), Error, "WRITE_OUTCOME_UNKNOWN");
+        assertThrows(
+          () => record(),
+          Error,
+          fault === "retire on write" ? "RETIRED" : "RESYNC_REQUIRED",
+        );
+      }
+      assertEquals(writes, ["set 0"]);
+      assertEquals(
+        markers.get(selected),
+        fault === "redirect" ? replacement : t.workspace,
+      );
+    } finally {
+      session.close();
+      t.assertDetached();
+    }
+  });
+}
+
+Deno.test("a generic visibility grant cannot write workspace last-show annotations", async () => {
+  const t = fixture();
+  t.complete();
+  const session = await t.open();
+  try {
+    const view = session.observe();
+    assert(
+      !session.recordLastShown(
+        view.cursor,
+        0,
+        view.tabs[0].ref,
+        t.tabs[0].membership,
+        "switch",
+      ),
+    );
+  } finally {
+    session.close();
+  }
+});
+
 Deno.test("Workspaces waits for its own latest Ready with one deadline and no early lease", async () => {
   const t = await workspaceFixture(undefined, true);
   const peer = await workspaceFixture(undefined, true);
