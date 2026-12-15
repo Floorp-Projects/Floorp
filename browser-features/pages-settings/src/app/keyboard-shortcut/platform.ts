@@ -4,14 +4,22 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 let _isMac: boolean | undefined;
+let _isWindows: boolean | undefined;
 
 function isMac(): boolean {
   if (_isMac === undefined) {
-    _isMac =
-      typeof navigator !== "undefined" &&
+    _isMac = typeof navigator !== "undefined" &&
       navigator?.platform?.toUpperCase().includes("MAC") === true;
   }
   return _isMac;
+}
+
+function isWindows(): boolean {
+  if (_isWindows === undefined) {
+    _isWindows = typeof navigator !== "undefined" &&
+      navigator?.platform?.toUpperCase().includes("WIN") === true;
+  }
+  return _isWindows;
 }
 
 /**
@@ -76,4 +84,4 @@ export function formatModifierSymbol(
   }
 }
 
-export { isMac };
+export { isMac, isWindows };

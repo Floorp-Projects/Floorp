@@ -4,11 +4,11 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import type { KeyboardShortcutConfig, ShortcutConfig } from "./type.ts";
+import { createDefaultConfig } from "./defaults.ts";
 import {
-  createDefaultConfig,
-  KEYBOARD_SHORTCUT_SCHEMA_VERSION,
-  ZEN_MODE_ACTION,
-} from "./defaults.ts";
+  migrateKeyboardShortcutConfigToV3 as migrateSharedKeyboardShortcutConfigToV3,
+  normalizeKeyboardShortcutBindings,
+} from "#modules/common/keyboardShortcutMigration.ts";
 
 const LEGACY_PREF = "floorp.browser.nora.csk.data";
 
@@ -26,45 +26,24 @@ interface LegacyShortcutConfig {
 
 type LegacyConfig = Record<string, LegacyShortcutConfig>;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /**
- * Normalize the current JSON preference to schema version 2.
+ * Normalize the current JSON preference to schema version 3.
  *
- * Only schema-less/older configurations receive the Zen shortcut. A version 2
+ * Only schema-less/pre-v2 configurations receive the Zen shortcut. A v2 or v3
  * configuration without Zen is an intentional user deletion and is preserved.
  */
-export function migrateConfigToV2(
+export function migrateConfigToV3(
   value: unknown,
   defaults: KeyboardShortcutConfig = createDefaultConfig(),
 ): KeyboardShortcutConfig {
-  const source = isRecord(value) ? value : {};
-  const sourceShortcuts = isRecord(source.shortcuts)
-    ? source.shortcuts as Record<string, ShortcutConfig>
-    : null;
-  const shortcuts = sourceShortcuts
-    ? { ...sourceShortcuts }
-    : { ...defaults.shortcuts };
-
-  if (
-    source.schemaVersion !== KEYBOARD_SHORTCUT_SCHEMA_VERSION &&
-    !Object.values(shortcuts).some((shortcut) =>
-      isRecord(shortcut) && shortcut.action === ZEN_MODE_ACTION
-    )
-  ) {
-    shortcuts[ZEN_MODE_ACTION] = defaults.shortcuts[ZEN_MODE_ACTION];
-  }
-
-  return {
-    ...source,
-    schemaVersion: KEYBOARD_SHORTCUT_SCHEMA_VERSION,
-    enabled: typeof source.enabled === "boolean"
-      ? source.enabled
-      : defaults.enabled,
-    shortcuts,
-  } as KeyboardShortcutConfig;
+  return migrateSharedKeyboardShortcutConfigToV3(
+    value,
+    {
+      enabled: defaults.enabled ?? true,
+      shortcuts: defaults.shortcuts,
+    },
+    { preserveEnabled: true },
+  ) as KeyboardShortcutConfig;
 }
 
 export function migrateLegacyConfig(): KeyboardShortcutConfig | null {
@@ -77,14 +56,15 @@ export function migrateLegacyConfig(): KeyboardShortcutConfig | null {
       Services.prefs.getStringPref(LEGACY_PREF, "{}"),
     ) as LegacyConfig;
 
-    const shortcuts: Record<string, ShortcutConfig> = {};
+    const shortcuts: Record<string, ShortcutConfig[]> = {};
     for (const [action, config] of Object.entries(legacyData)) {
       if (typeof config === "object" && config !== null) {
-        shortcuts[action] = {
+        const bindings = normalizeKeyboardShortcutBindings({
           key: config.key,
           modifiers: config.modifiers,
-          action: action,
-        };
+          action,
+        }, action);
+        if (bindings.length > 0) shortcuts[action] = bindings;
       }
     }
 
