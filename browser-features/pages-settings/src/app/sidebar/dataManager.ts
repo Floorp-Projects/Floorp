@@ -4,6 +4,13 @@ import type {
   Panel,
   Panels,
 } from "../../../../chrome/common/panel-sidebar/utils/type.ts";
+import {
+  defaultTemporaryWebPanelConfig,
+  parseTemporaryWebPanelConfig,
+  serializeTemporaryWebPanelConfig,
+  TEMPORARY_WEB_PANEL_PREF_NAME,
+  type TemporaryWebPanelConfig,
+} from "../../../../modules/common/temporary-web-panel-types.ts";
 
 import type { Container, ExtensionPanel, StaticPanel } from "./types.ts";
 
@@ -357,4 +364,61 @@ export function getExtensionPanels(): Promise<ExtensionPanel[]> {
     fetchState.isGettingExtensionPanels = false;
     return Promise.resolve([]);
   }
+}
+
+export async function getTemporaryWebPanelConfig(): Promise<
+  TemporaryWebPanelConfig
+> {
+  const raw = await rpc.getStringPref(TEMPORARY_WEB_PANEL_PREF_NAME);
+  return parseTemporaryWebPanelConfig(raw ?? null) ??
+    defaultTemporaryWebPanelConfig;
+}
+
+export async function saveTemporaryWebPanelConfig(
+  config: TemporaryWebPanelConfig,
+): Promise<void> {
+  await rpc.setStringPref(
+    TEMPORARY_WEB_PANEL_PREF_NAME,
+    serializeTemporaryWebPanelConfig(config),
+  );
+}
+
+export interface TemporarySearchEngine {
+  id: string;
+  identifier?: string;
+  name: string;
+}
+
+export function getTemporarySearchEngines(): Promise<TemporarySearchEngine[]> {
+  // deno-lint-ignore no-explicit-any
+  const getEngines = (window as any).NRGetSearchEngines;
+  if (typeof getEngines !== "function") {
+    return Promise.resolve([]);
+  }
+
+  return new Promise((resolve) => {
+    const timeoutId = setTimeout(() => resolve([]), 5000);
+    try {
+      getEngines((dataStr: string) => {
+        clearTimeout(timeoutId);
+        try {
+          const parsed = JSON.parse(dataStr) as unknown;
+          resolve(
+            Array.isArray(parsed)
+              ? parsed.filter((engine): engine is TemporarySearchEngine =>
+                !!engine && typeof engine === "object" &&
+                typeof (engine as { name?: unknown }).name === "string" &&
+                typeof (engine as { id?: unknown }).id === "string"
+              )
+              : [],
+          );
+        } catch {
+          resolve([]);
+        }
+      });
+    } catch {
+      clearTimeout(timeoutId);
+      resolve([]);
+    }
+  });
 }

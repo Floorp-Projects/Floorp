@@ -24,6 +24,7 @@ import {
   setIsPanelSidebarHoverPreview,
   setSelectedPanelId,
 } from "../data/data.ts";
+import { isPanelSidebarVisibilitySuppressed } from "../utils/visibility-suppression.ts";
 import type { CPanelSidebar } from "./panel-sidebar.tsx";
 
 export const PANEL_HOVER_OPEN_DELAY = 150;
@@ -41,17 +42,7 @@ export class PanelSidebarHover {
   });
 
   private suppressed(): boolean {
-    const root = document.documentElement;
-    const hiddenChrome = root.getAttribute("chromehidden")?.split(/\s+/) ?? [];
-    return root.hasAttribute("inDOMFullscreen") ||
-      (root.hasAttribute("inFullscreen") &&
-        !root.hasAttribute("macOSNativeFullscreen")) ||
-      root.hasAttribute("invisibleBMS") ||
-      hiddenChrome.some((part) =>
-        ["toolbar", "directories", "extrachrome"].includes(part)
-      ) ||
-      document.getElementById("browser")?.hasAttribute("data-is-child") ===
-        true;
+    return isPanelSidebarVisibilitySuppressed();
   }
 
   constructor(private readonly controller: CPanelSidebar) {

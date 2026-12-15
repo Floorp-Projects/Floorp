@@ -572,7 +572,30 @@
             "invalidWidth": "Width must be at least 100 pixels"
         },
         "save": "Save",
-        "cancel": "Cancel"
+        "cancel": "Cancel",
+        "temporary": {
+            "title": "Temporary web panel",
+            "description": "Open disposable web panels from links, selected text, the current page, or the clipboard.",
+            "enabled": "Enable temporary web panel",
+            "edit": "Edit temporary web panel",
+            "queryMode": "Search query handling",
+            "queryModeDefault": "Use the window default search engine",
+            "queryModeEngine": "Use a specific search engine",
+            "queryModeCustom": "Use a custom URL template",
+            "searchEngine": "Search engine",
+            "queryTemplate": "Query URL template",
+            "urlTemplate": "URL transformation template",
+            "queryTemplateHint": "Use {query} for the raw query or {queryEncoded} for percent-encoding.",
+            "urlTemplateHint": "Use {url} for the raw URL or {urlEncoded} for percent-encoding. Leave empty to open the original URL.",
+            "containerInherit": "Inherit the source tab container",
+            "containerFixed": "Always use a fixed container",
+            "fixedContainer": "Fixed container",
+            "errors": {
+                "invalidUrlTemplate": "Enter a valid http or https template containing {url} or {urlEncoded}",
+                "invalidQueryTemplate": "Enter a valid http or https template containing {query} or {queryEncoded}",
+                "invalidWidth": "Enter a non-negative width. Use 0 to follow the global width."
+            }
+        }
     },
     "progressiveWebApp": {
         "title": "Web Apps",

@@ -24,6 +24,7 @@ import i18n from "../../src/lib/i18n/i18n.ts";
 const DESIGN = "floorp.design.configs";
 const WORKSPACES = "floorp.workspaces.v4.config";
 const PANEL = "floorp.panelSidebar.config";
+const TEMPORARY_PANEL = "floorp.panelSidebar.temporaryWebPanel";
 const PWA = "floorp.browser.ssb.config";
 const MEMORY = "floorp.memory.idleReclaim";
 async function dismissDialog() {
@@ -138,6 +139,207 @@ export async function runPageTests() {
       );
     },
   });
+  tests.push({
+    name: "Temporary web panel settings row edits and validation persist",
+    fn: async () => {
+      prefs.set(
+        "floorp.panelSidebar.data",
+        JSON.stringify({
+          data: [{
+            id: "temporary-row-alignment-panel",
+            type: "web",
+            width: 400,
+            url: "https://example.com/",
+            icon: "",
+            userContextId: null,
+            zoomLevel: null,
+            userAgent: null,
+            extensionId: null,
+          }],
+        }),
+      );
+      await route("features/sidebar", "#temporary-webpanel-enabled");
+      assert(
+        document.body.textContent?.includes("Temporary web panel"),
+        "Temporary web panel row is visible in the panel list",
+      );
+      const ordinaryEdit = [
+        ...document.querySelectorAll<HTMLButtonElement>("button"),
+      ].find((button) =>
+        button.getAttribute("aria-label") === i18n.t("panelSidebar.editPanel")
+      );
+      assert(ordinaryEdit, "Ordinary panel edit button should exist");
+      const ordinaryEditRect = ordinaryEdit!.getBoundingClientRect();
+      const temporaryEditRect = element<HTMLButtonElement>(
+        "#temporary-webpanel-edit",
+      ).getBoundingClientRect();
+      assert(
+        Math.abs(ordinaryEditRect.x - temporaryEditRect.x) < 1.5,
+        `Temporary panel edit action should align with ordinary panel rows: ordinary x=${ordinaryEditRect.x} width=${ordinaryEditRect.width}, temporary x=${temporaryEditRect.x} width=${temporaryEditRect.width}`,
+      );
+      assertEquals(
+        element<HTMLInputElement>("#temporary-webpanel-enabled").checked,
+        false,
+        "Temporary web panel defaults to disabled",
+      );
+      await click("#temporary-webpanel-enabled");
+      await until(
+        () => valueAt(TEMPORARY_PANEL, "enabled") === true,
+        "Temporary web panel toggle did not save",
+      );
+
+      await click("#temporary-webpanel-edit");
+      await until(
+        () => document.querySelector("#temporary-url-template"),
+        "Temporary panel edit modal did not open",
+      );
+      const dialog = element<HTMLElement>('[role="dialog"]');
+      const dialogStyle = getComputedStyle(dialog);
+      assertEquals(
+        dialogStyle.overflowY,
+        "auto",
+        "Temporary panel edit modal should scroll inside an oversized viewport",
+      );
+      assert(
+        Number.parseFloat(dialogStyle.maxHeight) < globalThis.innerHeight,
+        "Temporary panel edit modal should be constrained by the viewport",
+      );
+      await input("#temporary-query-mode", "engine");
+      await until(
+        () =>
+          document.querySelector(
+            "#temporary-engine option[value='test-engine']",
+          ),
+        "Temporary panel search engines did not load",
+      );
+      await input("#temporary-engine", "test-engine");
+      await button("Save");
+      await until(
+        () =>
+          valueAt(TEMPORARY_PANEL, "query.mode") === "engine" &&
+          valueAt(TEMPORARY_PANEL, "query.engineId") === "test-engine",
+        "Temporary panel search engine selection did not save",
+      );
+
+      await click("#temporary-webpanel-edit");
+      await until(
+        () => document.querySelector("#temporary-engine"),
+        "Temporary panel edit modal did not reopen with engine settings",
+      );
+      assertEquals(
+        element<HTMLSelectElement>("#temporary-engine").value,
+        "test-engine",
+        "Saved search engine should be selected when the modal reopens",
+      );
+      await input("#temporary-query-mode", "custom");
+      await input(
+        "#temporary-query-template",
+        "https://example.com/search?q={queryEncoded}",
+      );
+      await input(
+        "#temporary-url-template",
+        "https://web.archive.org/web/*/{url}",
+      );
+      await input("#temporary-width", "500");
+      await button("Save");
+      await until(
+        () =>
+          valueAt(TEMPORARY_PANEL, "urlTemplate") ===
+            "https://web.archive.org/web/*/{url}" &&
+          valueAt(TEMPORARY_PANEL, "width") === 500 &&
+          valueAt(TEMPORARY_PANEL, "query.mode") === "custom",
+        "Temporary panel edit did not save",
+      );
+
+      await click("#temporary-webpanel-edit");
+      await until(
+        () => document.querySelector("#temporary-url-template"),
+        "Temporary panel edit modal did not reopen",
+      );
+      await input("#temporary-url-template", "https://example.com/no-token");
+      await button("Save");
+      await pause();
+      assert(
+        document.querySelector("#temporary-url-template"),
+        "Invalid template keeps the edit modal open",
+      );
+      assertEquals(
+        element<HTMLInputElement>("#temporary-url-template").getAttribute(
+          "aria-invalid",
+        ),
+        "true",
+        "Invalid template exposes aria-invalid",
+      );
+      assert(
+        document.querySelector("#temporary-url-template-error[role='alert']")
+          ?.textContent?.length,
+        "Invalid template exposes an alert error message",
+      );
+      assertEquals(
+        valueAt(TEMPORARY_PANEL, "urlTemplate"),
+        "https://web.archive.org/web/*/{url}",
+        "Invalid template does not overwrite the saved configuration",
+      );
+      await button("Cancel");
+
+      await click("#temporary-webpanel-edit");
+      await until(
+        () => document.querySelector("#temporary-width"),
+        "Temporary panel edit modal did not reopen for save failure verification",
+      );
+      await input("#temporary-width", "512");
+      faults.write = TEMPORARY_PANEL;
+      try {
+        await button("Save");
+        await until(
+          () => document.querySelector('[role="dialog"] [role="alert"]'),
+          "Temporary panel edit save failure did not surface an error",
+        );
+        assertEquals(
+          element<HTMLInputElement>("#temporary-width").value,
+          "512",
+          "Failed temporary panel save should retain the edited width",
+        );
+        assertEquals(
+          valueAt(TEMPORARY_PANEL, "width"),
+          500,
+          "Failed temporary panel save must not update the stored width",
+        );
+        await button("Cancel");
+      } finally {
+        faults.write = "";
+      }
+
+      faults.write = TEMPORARY_PANEL;
+      try {
+        await click("#temporary-webpanel-enabled");
+        await until(
+          () =>
+            !document.querySelector('[role="dialog"]') &&
+            document.querySelector('[role="alert"]'),
+          "Temporary panel toggle failure did not surface an error",
+        );
+        assertEquals(
+          element<HTMLInputElement>("#temporary-webpanel-enabled").checked,
+          true,
+          "Failed temporary panel toggle should roll back to enabled",
+        );
+        assertEquals(
+          valueAt(TEMPORARY_PANEL, "enabled"),
+          true,
+          "Failed temporary panel toggle must not update the stored state",
+        );
+      } finally {
+        faults.write = "";
+      }
+      await click("#temporary-webpanel-enabled");
+      await until(
+        () => valueAt(TEMPORARY_PANEL, "enabled") === false,
+        "Temporary panel toggle did not save after the injected failure cleared",
+      );
+    },
+  });
+
   tests.push({
     name: "Firefox hover settings preserve other UI settings and reload",
     fn: async () => {

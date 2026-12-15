@@ -19,7 +19,10 @@ const gFavicons = PlacesUtils.favicons as {
   ) => Promise<{ uri: nsIURI }>;
 };
 
-export async function getFaviconURLForPanel(panel: Panel): Promise<string> {
+export async function getFaviconURLForPanel(
+  panel: Panel,
+  options: { allowNetworkFallback?: boolean } = {},
+): Promise<string> {
   try {
     await globalThis.SessionStore.promiseInitialized;
     const url = panel.url ?? "";
@@ -28,13 +31,14 @@ export async function getFaviconURLForPanel(panel: Panel): Promise<string> {
       panel.type !== "web" ||
       !url.startsWith("http://") && !url.startsWith("https://")
     ) {
-      return getFallbackFavicon(panel);
+      return getFallbackFavicon(panel, options.allowNetworkFallback !== false);
     }
     const faviconURL = await getFaviconFromPlaces(url);
-    return faviconURL ?? getFallbackFavicon(panel);
+    return faviconURL ??
+      getFallbackFavicon(panel, options.allowNetworkFallback !== false);
   } catch {
     // Swallow errors and fall back to default icon to avoid console noise
-    return getFallbackFavicon(panel);
+    return getFallbackFavicon(panel, options.allowNetworkFallback !== false);
   }
 }
 
@@ -56,7 +60,10 @@ function getFaviconFromExtension(extensionId: string): string {
   return getSidebarIconFromSidebarController(extensionId) ?? "";
 }
 
-function getFallbackFavicon(panel: Panel): string {
+function getFallbackFavicon(
+  panel: Panel,
+  allowNetworkFallback: boolean,
+): string {
   switch (panel.type) {
     case "static":
       return (
@@ -67,6 +74,7 @@ function getFallbackFavicon(panel: Panel): string {
       return getFaviconFromExtension(panel.extensionId ?? "");
     default:
       if (
+        allowNetworkFallback &&
         Services.env.get("MOZ_DISABLE_NONLOCAL_CONNECTIONS") !== "1" &&
         (panel.url?.startsWith("http://") || panel.url?.startsWith("https://"))
       ) {

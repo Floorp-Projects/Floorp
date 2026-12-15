@@ -10,6 +10,11 @@ import { ContextMenuUtils } from "#features-chrome/utils/context-menu.tsx";
 import { createRoot, getOwner, type Owner, runWithOwner } from "solid-js";
 import i18next from "i18next";
 import { addI18nObserver } from "#i18n/config-browser-chrome.ts";
+import { temporaryWebPanelConfig } from "../temporary/config.ts";
+import {
+  classifyClipboardText,
+  readClipboardText,
+} from "../temporary/input.ts";
 
 const translationKeys = {
   unload: "panelSidebar.contextMenu.unload",
@@ -20,6 +25,8 @@ const translationKeys = {
   resetZoom: "panelSidebar.contextMenu.resetZoom",
   changeUA: "panelSidebar.contextMenu.changeUA",
   delete: "panelSidebar.contextMenu.delete",
+  openCurrentPage: "panelSidebar.temporary.openCurrentPage",
+  openClipboard: "panelSidebar.temporary.openClipboard",
 };
 
 const getTranslations = () => ({
@@ -31,6 +38,8 @@ const getTranslations = () => ({
   resetZoom: i18next.t(translationKeys.resetZoom),
   changeUA: i18next.t(translationKeys.changeUA),
   delete: i18next.t(translationKeys.delete),
+  openCurrentPage: i18next.t(translationKeys.openCurrentPage),
+  openClipboard: i18next.t(translationKeys.openClipboard),
 });
 
 export const [contextPanel, setContextPanel] = createSignal<Panel | null>(null);
@@ -81,13 +90,25 @@ export class SidebarContextMenuElem {
 
     const panel = this.getPanelByOriginalTarget(
       e.explicitOriginalTarget as XULElement,
-    );
+    ) ?? contextPanel();
 
     if (!panel) {
       return;
     }
 
     setContextPanel(panel);
+    const unloadMenu = document.getElementById(
+      "unloadWebpanelMenu",
+    ) as XULElement | null;
+    if (unloadMenu) {
+      unloadMenu.hidden = this.ctx.isTemporaryPanel(panel.id);
+    }
+    const mediaSeparator = document.querySelector(
+      '[data-floorp-context-menu-key="floorp.webpanel.separator-media"]',
+    ) as XULElement | null;
+    if (mediaSeparator) {
+      mediaSeparator.hidden = this.ctx.isTemporaryPanel(panel.id);
+    }
   }
 
   private handlePopupHiding() {
@@ -117,7 +138,11 @@ export class SidebarContextMenuElem {
     const panelId = contextPanel()?.id;
     if (panelId) {
       this.safeExecuteCommand(() => {
-        gPanelSidebar.unloadPanel(panelId);
+        if (gPanelSidebar.isTemporaryPanel(panelId)) {
+          gPanelSidebar.deletePanel(panelId);
+        } else {
+          gPanelSidebar.unloadPanel(panelId);
+        }
       });
     }
   }
@@ -159,6 +184,39 @@ export class SidebarContextMenuElem {
       this.safeExecuteCommand(() => {
         gPanelSidebar.changeUserAgent(panelId);
       });
+    }
+  }
+
+  private selectedTabUserContextId(): number {
+    return Number(
+      globalThis.gBrowser?.selectedTab?.getAttribute?.("usercontextid") ?? 0,
+    );
+  }
+
+  private async openCurrentPageInTemporaryPanel(): Promise<void> {
+    const url = globalThis.gBrowser?.currentURI?.spec;
+    if (!url || !temporaryWebPanelConfig().enabled) {
+      return;
+    }
+    await this.ctx.openTemporaryPanelFromUrl(
+      url,
+      "current-page",
+      this.selectedTabUserContextId(),
+    );
+  }
+
+  private async openClipboardInTemporaryPanel(): Promise<void> {
+    if (!temporaryWebPanelConfig().enabled) {
+      return;
+    }
+    const input = classifyClipboardText(readClipboardText());
+    if (input.kind === "url") {
+      await this.ctx.openTemporaryPanelFromUrl(
+        input.value,
+        "clipboard-url",
+      );
+    } else if (input.kind === "text") {
+      await this.ctx.openTemporaryPanelFromText(input.value);
     }
   }
 
@@ -246,6 +304,18 @@ export class SidebarContextMenuElem {
             label={texts().delete}
             accesskey="D"
             onCommand={() => this.handleDeleteCommand()}
+          />
+        </xul:menupopup>
+        <xul:menupopup id="temporary-webpanel-launcher-context">
+          <xul:menuitem
+            id="temporaryWebpanelOpenCurrentPageMenu"
+            label={texts().openCurrentPage}
+            onCommand={() => void this.openCurrentPageInTemporaryPanel()}
+          />
+          <xul:menuitem
+            id="temporaryWebpanelOpenClipboardMenu"
+            label={texts().openClipboard}
+            onCommand={() => void this.openClipboardInTemporaryPanel()}
           />
         </xul:menupopup>
       </xul:popupset>

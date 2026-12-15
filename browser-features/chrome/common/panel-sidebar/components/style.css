@@ -107,6 +107,11 @@
   justify-content: center;
 }
 
+.panel-sidebar-panel.temporary {
+  outline: 1px dashed currentColor;
+  outline-offset: -2px;
+}
+
 .panel-sidebar-panel.dragging {
   opacity: 0.5;
 }

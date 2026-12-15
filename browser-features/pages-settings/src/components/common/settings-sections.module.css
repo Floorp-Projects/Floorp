@@ -95,6 +95,10 @@
   align-items: center;
   gap: 12px;
 }
+.panelActionSlot {
+  inline-size: 3.5rem;
+  flex-shrink: 0;
+}
 .table {
   width: 100%;
   min-width: 36rem;

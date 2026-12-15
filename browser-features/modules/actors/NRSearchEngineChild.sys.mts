@@ -15,6 +15,7 @@ export class NRSearchEngineChild extends JSWindowActorChild {
     const window = this.contentWindow;
     if (
       launchDevPort.isTrustedPort(window?.location.port, [
+        "settings",
         "newtab",
         "welcome",
       ]) ||

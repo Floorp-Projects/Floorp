@@ -2,7 +2,11 @@
 // @colocated-env browser
 
 import { getFaviconURLForPanel } from "../utils/favicon-getter.ts";
-import { assert, type TestCase } from "../../../test/utils/test_harness.ts";
+import {
+  assert,
+  assertEquals,
+  type TestCase,
+} from "../../../test/utils/test_harness.ts";
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -212,6 +216,32 @@ async function testExtensionPanelWithNullExtensionId(): Promise<void> {
   );
 }
 
+async function testNetworkFallbackCanBeDisabled(): Promise<void> {
+  const panel = {
+    id: "test-no-network-favicon",
+    type: "web" as const,
+    url: "http://panel-favicon-privacy.invalid/search?q=private",
+    width: 300,
+    icon: null,
+    userContextId: null,
+    zoomLevel: null,
+    userAgent: null,
+    extensionId: null,
+  };
+  const result = await getFaviconURLForPanel(panel, {
+    allowNetworkFallback: false,
+  });
+  assertEquals(
+    result,
+    "chrome://devtools/skin/images/globe.svg",
+    "network favicon fallback should be disabled for privacy-sensitive panels",
+  );
+  assert(
+    !result.includes("google.com"),
+    "disabled network fallback must not expose the panel URL to Google",
+  );
+}
+
 async function testWebPanelWithNullUrl(): Promise<void> {
   const panel = {
     id: "test-null-url",
@@ -244,15 +274,34 @@ export async function runAllTests(): Promise<void> {
       name: "web panel no URL fallback",
       fn: testWebPanelWithNoUrlReturnsFallback,
     },
-    { name: "web panel FTP URL fallback", fn: testWebPanelWithFtpUrlReturnsFallback },
-    { name: "static panel invalid key returns default", fn: testStaticPanelWithInvalidKeyReturnsDefault },
+    {
+      name: "web panel FTP URL fallback",
+      fn: testWebPanelWithFtpUrlReturnsFallback,
+    },
+    {
+      name: "static panel invalid key returns default",
+      fn: testStaticPanelWithInvalidKeyReturnsDefault,
+    },
     {
       name: "web panel uses a local icon with external connections blocked",
       fn: testWebPanelUsesLocalIconOffline,
     },
-    { name: "web panel about: URL returns default", fn: testWebPanelWithAboutUrlReturnsDefault },
-    { name: "web panel chrome: URL returns default", fn: testWebPanelWithChromeUrlReturnsDefault },
-    { name: "extension panel with null extensionId", fn: testExtensionPanelWithNullExtensionId },
+    {
+      name: "web panel about: URL returns default",
+      fn: testWebPanelWithAboutUrlReturnsDefault,
+    },
+    {
+      name: "web panel chrome: URL returns default",
+      fn: testWebPanelWithChromeUrlReturnsDefault,
+    },
+    {
+      name: "extension panel with null extensionId",
+      fn: testExtensionPanelWithNullExtensionId,
+    },
+    {
+      name: "network favicon fallback can be disabled",
+      fn: testNetworkFallbackCanBeDisabled,
+    },
     { name: "web panel with null URL", fn: testWebPanelWithNullUrl },
   ];
 

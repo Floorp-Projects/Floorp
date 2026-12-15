@@ -376,6 +376,14 @@
       "resetZoom": "Reset zoom",
       "changeUA": "Switch User agent to Mobile/Desktop Version at this Webpanel",
       "delete": "Delete this panel"
+    },
+    "temporary": {
+      "label": "Temporary web panel",
+      "openCurrentPage": "Open current page URL in a temporary web panel",
+      "openClipboard": "Open clipboard text in a temporary web panel",
+      "openLink": "Open link in a temporary web panel",
+      "openSelectedUrl": "Open selected URL in a temporary web panel",
+      "searchSelection": "Search selection in a temporary web panel"
     }
   },
   "chrome_css": {

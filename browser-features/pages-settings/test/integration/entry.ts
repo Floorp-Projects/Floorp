@@ -83,6 +83,11 @@ for (
     "browser.taskbar.previews.enable": true,
   })
 ) prefs.set(key, value);
+expose(
+  "NRGetSearchEngines",
+  (callback: (value: string) => void) =>
+    callback(JSON.stringify([{ id: "test-engine", name: "Test Search" }])),
+);
 for (
   const name of [
     "NRGetInstalledApps",
