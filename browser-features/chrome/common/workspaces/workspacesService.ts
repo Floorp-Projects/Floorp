@@ -4,7 +4,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 import { logWorkspace } from "./utils/workspace-log.ts";
-import { onCleanup } from "solid-js";
+import { batch, onCleanup } from "solid-js";
 import { workspaceConfigReady } from "./data/config";
 import {
   selectedWorkspaceID,
@@ -37,11 +37,8 @@ import {
   workspaceSnapshotForExport,
   workspaceTabs,
 } from "./utils/workspace-snapshot";
-import {
-  applyWorkspaceSnapshotMetadata,
-  WorkspacesArchiveService,
-} from "./utils/workspaces-archive-service";
-import type { TWorkspaceSnapshotTab } from "./utils/type";
+import { WorkspacesArchiveService } from "./utils/workspaces-archive-service";
+import type { TWorkspaceSnapshot, TWorkspaceSnapshotTab } from "./utils/type";
 import type {
   WorkspaceArchiveOperation,
   WorkspaceArchiveSummary,
@@ -403,16 +400,21 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   private createWorkspaceRecord(
     name: string,
     requireCurrent: () => void,
-    restoredFrom?: TWorkspaceID,
+    restoredFrom?: TWorkspaceSnapshot["workspace"],
   ): TWorkspaceID {
     requireCurrent();
-    const id = this.dataManagerCtx.createWorkspace(
-      name,
-      requireCurrent,
-      restoredFrom,
-    );
-    requireCurrent();
-    setWorkspacesDataStore("order", (prev) => [...prev, id]);
+    // Preference observers in sibling windows must never see a workspace
+    // without its position or with a temporary default container.
+    const id = batch(() => {
+      const created = this.dataManagerCtx.createWorkspace(
+        name,
+        requireCurrent,
+        restoredFrom,
+      );
+      requireCurrent();
+      setWorkspacesDataStore("order", (prev) => [...prev, created]);
+      return created;
+    });
     requireCurrent();
     return id;
   }
@@ -762,24 +764,12 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
             throw new Error("Stale archive restoration");
           }
         },
-        snapshot.workspace.workspaceId,
+        snapshot.workspace,
       );
     } catch {
       // Leave the archive intact if no fresh identity can be committed.
       return null;
     }
-    setWorkspacesDataStore("data", (prev) => {
-      const temp = this.cloneWorkspaceMap(prev);
-      const workspace = temp.get(restoredWorkspaceId);
-      if (workspace) {
-        temp.set(
-          restoredWorkspaceId,
-          applyWorkspaceSnapshotMetadata(workspace, snapshot.workspace),
-        );
-      }
-      return temp as unknown as TWorkspacesStoreData["data"];
-    });
-
     // Keep partial work available, and keep the original archive for recovery.
     let restored: XULElement[];
     try {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assert, assertEquals, assertThrows } from "@std/assert";
+import { batch } from "solid-js";
 import { ExplicitTabUserContextOperations } from "../../browser-features/chrome/common/workspaces/utils/explicit-tab-user-context.ts";
 
 // Run the actual archive, snapshot and tab-removal methods in the same
@@ -43,7 +44,7 @@ export function create(input) {
   const zWorkspaceID = {decode: right => ({right})}, isRight = () => true;
   const applyWorkspaceModalResult = (latest, result) => ({ ...latest, ...result });
   const i18next = { t: () => "New workspace" };
-  const applyWorkspaceSnapshotMetadata = (workspace) => workspace;
+  const { batch } = input;
   ${logSource}
   ${sources.join("\n")}
   return {WorkspacesService, WorkspacesTabManager};
@@ -242,6 +243,7 @@ function fixture() {
   };
   for (const t of tabs) Object.assign(t, { ownerDocument: document });
   const { WorkspacesService, WorkspacesTabManager } = create({
+    batch,
     console: { error: log, warn: log, info: log, debug: log },
     globalThis: owner,
     document,

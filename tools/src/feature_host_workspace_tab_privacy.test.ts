@@ -13,6 +13,7 @@ const { zWorkspaceID } = await import(new URL("utils/type.ts", root).href);
 const sources = await Promise.all([
   "utils/workspace-log.ts",
   "workspacesDataManagerBase.tsx",
+  "utils/workspaces-archive-service.ts",
   "utils/workspace-snapshot.ts",
   "utils/workspace-visibility.ts",
   "utils/tab-replacement-lifecycle.ts",
@@ -163,6 +164,46 @@ Deno.test("a retired owner cannot insert a fresh workspace during a retry", () =
   assertEquals(f.calls(), 2);
   assertStrictEquals(f.store.data, f.data);
   assertStrictEquals(f.store.data.get(a), f.original);
+  assertEquals(f.store.data.has(fresh), false);
+});
+
+Deno.test("a fresh record starts with the archive's complete metadata or stays absent", () => {
+  const source = "66666666-6666-4666-8666-666666666666";
+  const fresh = "55555555-5555-4555-8555-555555555555";
+  for (const icon of [{}, { icon: null }, { icon: "🦊" }]) {
+    const f = workspaceAllocator([source, fresh]);
+    const snapshot = {
+      workspaceId: source,
+      name: "restored",
+      userContextId: 3,
+      ...icon,
+    };
+    const created = f.manager.createWorkspace("restored", () => {}, snapshot);
+    assertEquals(created, fresh);
+    assertEquals(f.store.data.get(created), {
+      name: "restored",
+      userContextId: 3,
+      isSelected: null,
+      isDefault: null,
+      ...icon,
+    });
+    assertStrictEquals(f.store.data.get(a), f.original);
+  }
+  const f = workspaceAllocator([fresh]);
+  const invalid = {
+    workspaceId: source,
+    name: "restored",
+    get userContextId() {
+      return fail();
+    },
+  };
+  assertStrictEquals(
+    assertThrows(() =>
+      f.manager.createWorkspace("restored", () => {}, invalid)
+    ),
+    failure,
+  );
+  assertStrictEquals(f.store.data, f.data);
   assertEquals(f.store.data.has(fresh), false);
 });
 

@@ -1023,6 +1023,12 @@ export const workspaceScript = `
     const keys=original.map(id);
     check(new Set(keys).size===4,"each source has its own identity");
     const old=b.getAttribute(membership), custom=ss.getCustomTabValue(b,nonce);
+    if (boot==="managed-collision") {
+      const records=JSON.parse(prefs.getStringPref(store));
+      const source=records.data.find(([key])=>key===old)[1];
+      Object.assign(source,{icon:"🦊",userContextId:1});
+      prefs.setStringPref(store,JSON.stringify(records));
+    }
     api.changeWorkspace(old);
     await until(()=>gb.selectedTab===b && b.linkedBrowser.currentURI?.spec===url(1) && !b.hasAttribute("busy"),
       "archive source selected and loaded");
@@ -1304,6 +1310,27 @@ export const workspaceScript = `
         others.every((t,i)=>peer.tabs[i]===t && id(t)===keys[2+i]) &&
         other.workspacesFuncs.ownsTabVisibility() && api.ownsTabVisibility(),
         "the exact archive, preference, selection and both windows survive exhausted IDs");
+      const snapshot=JSON.parse(bytes).snapshot.workspace;
+      check(snapshot.icon==="🦊" && snapshot.userContextId===1,
+        "the archive contains non-default workspace metadata");
+      const publications=[];
+      const observed=()=>publications.push(JSON.parse(prefs.getStringPref(store)));
+      prefs.addObserver(store,observed);
+      try {
+        primary=await api.restoreArchivedWorkspace(saved);
+      } finally {
+        prefs.removeObserver(store,observed);
+      }
+      const observedRecord=record=>record.data.find(([key])=>key===primary)?.[1];
+      const published=publications.filter(record=>observedRecord(record) || record.order.includes(primary));
+      check(primary && published.length===1 && published.every(record=>{
+        const value=observedRecord(record);
+        return record.order.filter(key=>key===primary).length===1 &&
+          value?.name===snapshot.name && value?.icon===snapshot.icon &&
+          value?.userContextId===snapshot.userContextId;
+      }), "every publication includes the new record, order and restored metadata together"+
+        " (publications="+published.length+", missing order="+published.filter(r=>!r.order.includes(primary)).length+
+        ", missing container="+published.filter(r=>observedRecord(r)?.userContextId!==1).length+")");
     }
     if (boot==="managed-duplicate" || boot==="managed-takeover") {
       const reader=boot==="managed-takeover"?other.workspacesFuncs:api;

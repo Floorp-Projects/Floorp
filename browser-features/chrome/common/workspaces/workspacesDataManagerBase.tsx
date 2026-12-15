@@ -6,7 +6,8 @@
 import { WORKSPACE_EMPTY_DEFAULT_ID } from "./utils/workspaces-static-names.ts";
 import { logWorkspace } from "./utils/workspace-log.ts";
 import { type TWorkspace, zWorkspaceID } from "./utils/type";
-import type { TWorkspacesStoreData } from "./utils/type";
+import type { TWorkspaceSnapshot, TWorkspacesStoreData } from "./utils/type";
+import { applyWorkspaceSnapshotMetadata } from "./utils/workspaces-archive-service.ts";
 import {
   selectedWorkspaceID,
   setSelectedWorkspaceID,
@@ -78,16 +79,19 @@ export class WorkspacesDataManager implements WorkspacesDataManagerBase {
   public createWorkspace(
     name: string,
     requireCurrent?: () => void,
-    restoredFrom?: TWorkspaceID,
+    restoredFrom?: TWorkspaceSnapshot["workspace"],
   ): TWorkspaceID {
-    const id = this.newWorkspaceID(requireCurrent, restoredFrom);
-    const workspace: TWorkspace = {
+    const initial: TWorkspace = {
       name,
       icon: null,
       userContextId: 0,
       isSelected: null,
       isDefault: null,
     };
+    const workspace = restoredFrom
+      ? applyWorkspaceSnapshotMetadata(initial, restoredFrom)
+      : initial;
+    const id = this.newWorkspaceID(requireCurrent, restoredFrom?.workspaceId);
     setWorkspacesDataStore("data", (prev) => {
       const temp = new Map(
         prev as unknown as Iterable<[TWorkspaceID, TWorkspace]>,
