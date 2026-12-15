@@ -18,6 +18,28 @@ import {
 } from "./hotfix_process_recovery.ts";
 import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 
+// Include only for suites which explicitly exercise the loader's full
+// default selection. Do not record console entries or preference values.
+export const defaultModuleChecks = String.raw`
+  function checkCatalog(label) {
+    if (!params.defaultModules) return;
+    const all=prefs.getStringPref("noraneko.features.all");
+    const {common,static:statics}=JSON.parse(all);
+    check(prefs.prefIsLocked("noraneko.features.all") &&
+      !prefs.prefHasUserValue("noraneko.features.enabled") &&
+      prefs.getStringPref("noraneko.features.enabled")===all &&
+      Array.isArray(common) && Array.isArray(statics) &&
+      new Set(common).size===common.length && new Set(statics).size===statics.length &&
+      ["workspaces","split-view","ui-custom","tab-strip-wheel-guard","hub-panel-menu","panel-sidebar","modal-parent"]
+        .every(name=>common.includes("./"+name+"/index.ts")) &&
+      ["overrides","prefs","downloadbar"].every(name=>statics.includes("./"+name+"/index.ts")),
+      label+" uses the unfiltered catalog ("+common.length+" common, "+statics.length+" static)");
+    check(!Services.console.getMessageArray().some(row=>typeof row.message==="string" &&
+      /\[noraneko\] Failed to (load|prepare|init) module /.test(row.message)),
+      label+" reports no legacy module initialization failure");
+  }
+`;
+
 const preamble = `
 const { boot, nonce, profile, pid, buildID2, params, bundled } = arguments[0];
 const finish = arguments[arguments.length - 1];

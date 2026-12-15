@@ -4,17 +4,24 @@
 // --live-update runs a separate UV-24 pair with a dedicated Findbar child.
 // --host-group adds the other five dedicated hosts and their chrome
 // consumers to the same update, archive and restart checks.
+// Add --default-modules to either group to exercise the unfiltered chrome catalog.
 // --host-group-loss repeats that group across Findbar process loss and
 // quarantined restart. The five healthy children must remain unchanged.
 // --process-loss also interrupts that child after rollback, then restarts.
 // --browser-loss interrupts the owned browser after a saved disable and
 // recovers the two ordinary tabs with both Private windows open at exit.
-import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
+import {
+  defaultModuleChecks,
+  nativeQAArguments,
+  runNativeQA,
+} from "./feature_host_native_qa.ts";
 
 export const workspacePrivateScript = String.raw`
   const { TabStateFlusher } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
   const store = "floorp.workspaces.v4.store";
   const config = "floorp.workspaces.v4.config";
+  ${defaultModuleChecks}
+  checkCatalog("ordinary window");
   const active = "floorp.workspaces.enabled";
   const bytes = () => [prefs.getStringPref(store),prefs.getStringPref(config), prefs.getBoolPref(active)];
   const snapshot = () => JSON.stringify(bytes());
@@ -399,6 +406,7 @@ export const workspacePrivateScript = String.raw`
     } finally { if (!bundled) prefs.removeObserver(key, changed); }
     check(!prefs.getStringPref("nora.startup.error",""), "Private loader completed without error");
     checkPrivate(w, "opened");
+    checkCatalog("Private window "+index);
     const marker = keyFor(index);
     markers.push(marker);
     const uri = "about:robots#" + marker;
@@ -558,6 +566,15 @@ export const workspacePrivateScript = String.raw`
       check(normalRows.length === 1 && clean(JSON.stringify({...live, windows:normalRows})),
         op+" ordinary live session excludes both Private histories");
       verifyOrdinary(normalRows[0],op+" live");
+      if (params.defaultModules) {
+        // Screen the actual saved preferences before closing either Private
+        // window. Checking only after restart could miss transient writes.
+        prefs.savePrefFile(null);
+        const savedPrefs=await IOUtils.readUTF8(PathUtils.join(profile,"prefs.js"));
+        check(savedPrefs.includes(store) && savedPrefs.includes(nonce) &&
+          clean(savedPrefs) && !savedPrefs.includes(tabKey) && identities.every(id=>!savedPrefs.includes(id)),
+          op+" persisted preferences retain the ordinary workspace without Private markers or Core tab identities");
+      }
       if (params.browserLoss && op==="disable") {
         // Flush the ordinary configuration before taking the recovery file.
         // Only a digest goes into the synthetic window marker.
@@ -617,6 +634,19 @@ export const workspacePrivateScript = String.raw`
 `;
 
 export function workspacePrivatePlan(nonce: string, args: readonly string[]) {
+  const defaultModules = args.includes("--default-modules");
+  if (defaultModules) {
+    if (args.length !== 2) throw new Error("Specify --default-modules once");
+    args = args.filter((arg) => arg !== "--default-modules");
+    if (
+      args.length !== 1 ||
+      (args[0] !== "--host-group" && args[0] !== "--host-group-loss")
+    ) {
+      throw new Error(
+        "Use --default-modules with exactly one host group scenario",
+      );
+    }
+  }
   const browserLoss = args.length === 1 && args[0] === "--browser-loss";
   const groupLoss = args.length === 1 && args[0] === "--host-group-loss";
   const processLoss = groupLoss ||
@@ -640,7 +670,7 @@ export function workspacePrivatePlan(nonce: string, args: readonly string[]) {
     modes.flatMap((workspaceFirst) =>
       [false, true].map((restart) => ({
         boot: [
-          managed ? "managed" : "legacy",
+          defaultModules ? "managed-default" : managed ? "managed" : "legacy",
           groupLoss
             ? "group-loss"
             : hostGroup
@@ -676,6 +706,7 @@ export function workspacePrivatePlan(nonce: string, args: readonly string[]) {
           restart,
           ...(liveUpdate ? { liveUpdate } : {}),
           ...(hostGroup ? { hostGroup } : {}),
+          ...(defaultModules ? { defaultModules } : {}),
           ...(processLoss ? { processLoss } : {}),
           ...(browserLoss ? { browserLoss } : {}),
         },
@@ -702,19 +733,21 @@ export function workspacePrivatePlan(nonce: string, args: readonly string[]) {
             }
             : {}),
           "browser.tabs.splitView.enabled": true,
-          "noraneko.features.enabled": JSON.stringify({
-            common: hostGroup
-              ? [
-                "./workspaces/index.ts",
-                "./split-view/index.ts",
-                "./ui-custom/index.ts",
-                "./tab-strip-wheel-guard/index.ts",
-                "./hub-panel-menu/index.ts",
-              ]
-              : workspaceFirst
-              ? ["./workspaces/index.ts", "./split-view/index.ts"]
-              : ["./split-view/index.ts", "./workspaces/index.ts"],
-            static: [],
+          ...(defaultModules ? {} : {
+            "noraneko.features.enabled": JSON.stringify({
+              common: hostGroup
+                ? [
+                  "./workspaces/index.ts",
+                  "./split-view/index.ts",
+                  "./ui-custom/index.ts",
+                  "./tab-strip-wheel-guard/index.ts",
+                  "./hub-panel-menu/index.ts",
+                ]
+                : workspaceFirst
+                ? ["./workspaces/index.ts", "./split-view/index.ts"]
+                : ["./split-view/index.ts", "./workspaces/index.ts"],
+              static: [],
+            }),
           }),
           "floorp.workspaces.enabled": true,
           "nora.dev.workspace_tab_session": managed,

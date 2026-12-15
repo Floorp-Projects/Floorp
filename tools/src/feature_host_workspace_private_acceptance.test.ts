@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assert, assertEquals, assertThrows } from "@std/assert";
-import { nativeQAArguments } from "./feature_host_native_qa.ts";
+import {
+  defaultModuleChecks,
+  nativeQAArguments,
+} from "./feature_host_native_qa.ts";
 import {
   workspacePrivatePlan,
   workspacePrivateScript,
@@ -78,7 +81,9 @@ Deno.test("ordinary Private coverage keeps all eight boots without a Findbar opt
     assert(!(feature in s.prefs) && !(process in s.prefs));
     assert(!("nora.dev.tab_session_identity" in s.prefs));
     const common = ["./workspaces/index.ts", "./split-view/index.ts"];
-    assertEquals(JSON.parse(s.prefs["noraneko.features.enabled"]), {
+    const selection = s.prefs["noraneko.features.enabled"];
+    assert(typeof selection === "string");
+    assertEquals(JSON.parse(selection), {
       common: i % 4 < 2 ? common.reverse() : common,
       static: [],
     });
@@ -194,6 +199,100 @@ Deno.test("a typo or repeated flag cannot silently substitute a different Privat
   }
 });
 
+Deno.test("default chrome selection keeps all six process policies and both restart cases", () => {
+  for (const option of ["--host-group", "--host-group-loss"]) {
+    const filtered = workspacePrivatePlan("test", [option]);
+    const actual = workspacePrivatePlan("test", [option, "--default-modules"]);
+    assertEquals(actual.length, 2);
+    assertEquals(
+      actual,
+      workspacePrivatePlan("test", ["--default-modules", option]),
+    );
+    for (const [i, run] of actual.entries()) {
+      const { ["noraneko.features.enabled"]: selection, ...prefs } =
+        filtered[i].prefs;
+      assert(typeof selection === "string");
+      assert(!Object.hasOwn(run.prefs, "noraneko.features.enabled"));
+      assertEquals(run.prefs, prefs);
+      assertEquals<unknown>(run.params, {
+        ...filtered[i].params,
+        defaultModules: true,
+      });
+      assertEquals(
+        run.boot,
+        filtered[i].boot.replace("managed-", "managed-default-"),
+      );
+      assertEquals(run.restartPrevious, i === 1);
+    }
+  }
+  for (
+    const flags of [
+      [],
+      ["--live-update"],
+      ["--browser-loss"],
+      ["--process-loss"],
+      ["--host-group", "--host-group-loss"],
+      ["--host-group", "--default-modules"],
+      ["--host-group", "--unknown"],
+    ]
+  ) {
+    assertThrows(() =>
+      workspacePrivatePlan("test", ["--default-modules", ...flags])
+    );
+  }
+});
+
+Deno.test("unfiltered trial checks reject incomplete, overridden or failed chrome without copying logs", () => {
+  const common = [
+    "workspaces",
+    "split-view",
+    "ui-custom",
+    "tab-strip-wheel-guard",
+    "hub-panel-menu",
+    "panel-sidebar",
+    "modal-parent",
+  ];
+  const entries = (names: string[]) => names.map((n) => "./" + n + "/index.ts");
+  const catalog = JSON.stringify({
+    common: entries(common),
+    static: entries(["downloadbar", "overrides", "prefs"]),
+  });
+  for (
+    const variant of ["ok", "incomplete", "locked", "user", "changed", "failed"]
+  ) {
+    const value = variant === "incomplete"
+      ? catalog.replace("modal-parent", "removed")
+      : catalog;
+    const prefs = {
+      getStringPref: (key: string) =>
+        variant === "changed" && key.endsWith("enabled") ? "{}" : value,
+      prefIsLocked: () => variant !== "locked",
+      prefHasUserValue: () => variant === "user",
+    };
+    const messages = [{ message: "unrelated error https://private.invalid/" }];
+    if (variant === "failed") {
+      messages.push({
+        message: "[noraneko] Failed to init module https://private.invalid/",
+      });
+    }
+    const run = new Function(
+      "params",
+      "prefs",
+      "Services",
+      "check",
+      defaultModuleChecks + ';checkCatalog("test")',
+    );
+    const check = () =>
+      run({ defaultModules: true }, prefs, {
+        console: { getMessageArray: () => messages },
+      }, assert);
+    if (variant === "ok") check();
+    else {assert(
+        !assertThrows(check, Error).message.includes("private.invalid"),
+      );}
+  }
+});
+
 Deno.test("all six trial hosts share the Private matrix only by explicit selection", () => {
   const stages = workspacePrivatePlan("test", ["--host-group"]);
   assertEquals(stages.map((s) => s.boot), [
@@ -228,7 +327,9 @@ Deno.test("all six trial hosts share the Private matrix only by explicit selecti
     }
     assertEquals(prefs["nora.dev.tab_session_identity"], true);
     assertEquals(prefs["nora.dev.workspace_tab_session"], true);
-    assertEquals(JSON.parse(s.prefs["noraneko.features.enabled"]), {
+    const selection = s.prefs["noraneko.features.enabled"];
+    assert(typeof selection === "string");
+    assertEquals(JSON.parse(selection), {
       common: [
         "workspaces",
         "split-view",
