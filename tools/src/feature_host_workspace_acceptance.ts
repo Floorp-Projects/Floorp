@@ -1136,6 +1136,64 @@ export const workspaceScript = `
           held.resolve();
           Object.defineProperty(io,"readJSON",read);
         }
+        // Stall two consecutive openings at the first directory lookup.
+        // Further toggles must stay usable without adding requests or rows.
+        const pending=Promise.withResolvers(), done=Promise.withResolvers();
+        const exists=Object.getOwnPropertyDescriptor(io,"exists");
+        const children=Object.getOwnPropertyDescriptor(io,"getChildren");
+        let started=0, resumed=0, enumerations=0;
+        async function delayDirectory(path) {
+          if(path!==directory) return exists.value.apply(this,arguments);
+          started++;
+          await pending.promise;
+          if(++resumed===2) done.resolve();
+          return true;
+        }
+        try {
+          Object.defineProperty(io,"exists",{...exists,value:delayDirectory});
+          Object.defineProperty(io,"getChildren",{...children,value:function(path) {
+            if(path===directory) enumerations++;
+            return children.value.apply(this,arguments);
+          }});
+          toggle.doCommand();
+          toggle.doCommand();
+          toggle.doCommand();
+          const status=()=>content.querySelector(".workspaceRestoreStatus")?.textContent?.trim();
+          const loading=status();
+          check(started===2 && restoring() && !rows().length && !!loading,"one reopening can proceed past an older stalled list");
+          for(let n=0;n<32;n++) {
+            toggle.doCommand();
+            toggle.doCommand();
+          }
+          check(started===2 && !enumerations && restoring() && !rows().length &&
+            content.querySelectorAll(".workspaceRestoreStatus").length===1 && status() && status()!==loading &&
+            api.ownsTabVisibility() && first.gBrowser.selectedTab===a && peer.selectedTab===selected,
+            "archive pressure limits starts without blocking the window or showing a permanent spinner: "+started);
+          // Release the hooks, not the waiting requests. A healthy second
+          // document must still be able to use its own archive view.
+          Object.defineProperty(io,"exists",exists);
+          const peerToggle=other.document.getElementById("workspacesRestoreWorkspaceButton");
+          peerToggle.doCommand();
+          await until(()=>other.document.querySelectorAll("#workspacesPopupContent .workspaceRestoreItem").length===2,
+            "the peer list is independent of both stalled reads");
+          peerToggle.doCommand();
+          check(!resumed && started===2 && peer.selectedTab===selected && other.workspacesFuncs.ownsTabVisibility(),
+            "the peer can finish before either stalled read");
+          toggle.doCommand();
+          pending.resolve();
+          await done.promise;
+          await new Promise(resolve=>Services.tm.dispatchToMainThread(resolve));
+          check(!restoring() && resumed===2 && !enumerations,"dismissed reads stop before directory enumeration");
+        } finally {
+          pending.resolve();
+          Object.defineProperty(io,"exists",exists);
+          Object.defineProperty(io,"getChildren",children);
+        }
+        toggle.doCommand();
+        await until(()=>restoring() && rows().length===2,"UI admission recovers after the pending reads drain");
+        toggle.doCommand();
+        check(!restoring() && !rows().length && prefs.getStringPref(store)===before,
+          "the restored toolbar accepts commands without changing data");
         for (const stage of ["exists","getChildren","readJSON"]) {
           const calls=[], resets=[];
           let changed=false, result;

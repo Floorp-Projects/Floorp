@@ -315,3 +315,63 @@ for (const op of ["restore", "delete"] as const) {
     });
   }
 }
+
+Deno.test("the archive popup bounds stalled reads and releases both slots on completion", async () => {
+  const { handlers, logs } = fixture();
+  const errors: string[] = [];
+  const held = Promise.withResolvers<unknown[]>();
+  let reads = 0;
+  const ui = handlers({
+    listArchivedWorkspaces: () =>
+      ++reads <= 2 ? held.promise : Promise.resolve(["current"]),
+  }, (message: string | null) => {
+    if (message) errors.push(message);
+  });
+  const a = ui.toggleRestoreMode();
+  await ui.toggleRestoreMode();
+  const b = ui.toggleRestoreMode();
+  assertEquals(reads, 2);
+  for (let i = 0; i < 32; i++) {
+    await ui.toggleRestoreMode();
+    await ui.toggleRestoreMode();
+    assertEquals(reads, 2);
+    assertEquals(ui.state(), { mode: true, loading: false, entries: [] });
+  }
+  assertEquals(errors, Array(32).fill("restore failed"));
+  held.reject(failure);
+  await Promise.all([a, b]);
+  assertEquals(logs, []);
+  await ui.toggleRestoreMode();
+  await ui.toggleRestoreMode();
+  assertEquals(ui.state(), {
+    mode: true,
+    loading: false,
+    entries: ["current"],
+  });
+  assertEquals(reads, 3);
+});
+
+for (const stop of ["close", "dispose"] as const) {
+  Deno.test(`a popup ${stop} ends its in-flight archive enumeration before the next file`, async () => {
+    const { handlers, service, io, logs } = fixture();
+    const active = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<unknown>();
+    const reads: string[] = [];
+    io.readJSON = (path: string) => {
+      reads.push(path);
+      active.resolve();
+      return held.promise;
+    };
+    const ui = handlers(service, () => {});
+    const pending = ui.toggleRestoreMode();
+    await active.promise;
+    if (stop === "close") await ui.toggleRestoreMode();
+    else ui.dispose();
+    held.resolve({ version: 1, snapshot });
+    await pending;
+    assertEquals(reads, [directory + "/" + id + ".json"]);
+    assertEquals(logs, []);
+    assertEquals((await service.listArchivedWorkspaces()).length, 2);
+    assertEquals(reads.length, 3);
+  });
+}

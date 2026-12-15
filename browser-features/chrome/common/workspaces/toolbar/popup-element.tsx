@@ -72,6 +72,10 @@ export function PopupElement(props: { ctx: WorkspacesService }) {
 
   // A reopened view can already be showing a newer inventory. A pending
   // operation belongs only to its original view, including error handling.
+  // A fresh view may open while one older IOUtils call is still pending.
+  // Never queue further directory scans behind a stalled profile.
+  const maxListings = 2;
+  let listings = 0;
   let revision = 0;
   let disposed = false;
   onCleanup(() => {
@@ -127,16 +131,25 @@ export function PopupElement(props: { ctx: WorkspacesService }) {
 
   const loadArchivedWorkspaces = async (request = ++revision) => {
     if (disposed || request !== revision) return;
-    setIsLoadingRestore(true);
-    setRestoreError(null);
+    if (listings >= maxListings) {
+      setIsLoadingRestore(false);
+      setRestoreError(texts().restoreError);
+      return;
+    }
+    listings++;
     try {
-      const list = await props.ctx.listArchivedWorkspaces();
+      setIsLoadingRestore(true);
+      setRestoreError(null);
+      const list = await props.ctx.listArchivedWorkspaces(() =>
+        request === revision
+      );
       if (request === revision) setArchivedWorkspaces(list);
     } catch {
       if (request !== revision) return;
       logWorkspace("error", "WorkspacesPopup: failed to load archives");
       if (request === revision) setRestoreError(texts().restoreError);
     } finally {
+      listings--;
       if (request === revision) setIsLoadingRestore(false);
     }
   };
@@ -238,9 +251,11 @@ export function PopupElement(props: { ctx: WorkspacesService }) {
                   <Show
                     when={!restoreError() && !isLoadingRestore()}
                     fallback={
-                      <xul:label class="workspaceRestoreStatus">
-                        {texts().restoreLoading}
-                      </xul:label>
+                      <Show when={!restoreError()}>
+                        <xul:label class="workspaceRestoreStatus">
+                          {texts().restoreLoading}
+                        </xul:label>
+                      </Show>
                     }
                   >
                     <Show

@@ -184,7 +184,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       changeWorkspaceToPrevious: this.changeWorkspaceToPrevious.bind(this),
       captureWorkspaceSnapshot: this.captureWorkspaceSnapshot.bind(this),
       archiveWorkspace: this.archiveWorkspace.bind(this),
-      listArchivedWorkspaces: this.listArchivedWorkspaces.bind(this),
+      listArchivedWorkspaces: () => this.listArchivedWorkspaces(),
       restoreArchivedWorkspace: this.restoreArchivedWorkspace.bind(this),
       deleteArchivedWorkspace: this.deleteArchivedWorkspace.bind(this),
       resetWorkspaces: this.resetWorkspaces.bind(this),
@@ -635,11 +635,14 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       : null;
   }
 
-  public async listArchivedWorkspaces(): Promise<WorkspaceArchiveSummary[]> {
+  public async listArchivedWorkspaces(
+    currentView?: () => boolean,
+  ): Promise<WorkspaceArchiveSummary[]> {
     const { current } = this.archiveOperation();
-    if (!current()) return [];
-    const summaries = await this.archiveService.listSnapshots(current);
-    return current() ? summaries : [];
+    const active = () => (!currentView || currentView()) && current();
+    if (!active()) return [];
+    const summaries = await this.archiveService.listSnapshots(active);
+    return active() ? summaries : [];
   }
 
   public async deleteArchivedWorkspace(archiveId: string): Promise<boolean> {
