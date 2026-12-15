@@ -39,6 +39,17 @@ export default defineConfig({
   cacheDir: "../../node_modules/.vite/loader-features",
   publicDir: r("public"),
   server: {
+    // Transform the same lazy chrome entries as the two mod.ts catalogs
+    // while the dev server starts. Cold transforms during the first
+    // window load otherwise compete with native session restoration.
+    // Vite only prepares these modules. The browser still selects and
+    // evaluates them according to its own enabled-feature list.
+    warmup: {
+      clientFiles: [
+        "./loader/index.ts",
+        "./link-features-chrome/{common,static}/*/index.ts",
+      ],
+    },
     port: DEV_PORTS.loader,
     strictPort: true,
     cors: {
