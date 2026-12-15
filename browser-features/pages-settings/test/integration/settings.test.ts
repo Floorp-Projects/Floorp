@@ -281,6 +281,62 @@ export async function runPageTests() {
         "Invalid template does not overwrite the saved configuration",
       );
       await button("Cancel");
+
+      await click("#temporary-webpanel-edit");
+      await until(
+        () => document.querySelector("#temporary-width"),
+        "Temporary panel edit modal did not reopen for save failure verification",
+      );
+      await input("#temporary-width", "512");
+      faults.write = TEMPORARY_PANEL;
+      try {
+        await button("Save");
+        await until(
+          () => document.querySelector('[role="dialog"] [role="alert"]'),
+          "Temporary panel edit save failure did not surface an error",
+        );
+        assertEquals(
+          element<HTMLInputElement>("#temporary-width").value,
+          "512",
+          "Failed temporary panel save should retain the edited width",
+        );
+        assertEquals(
+          valueAt(TEMPORARY_PANEL, "width"),
+          500,
+          "Failed temporary panel save must not update the stored width",
+        );
+        await button("Cancel");
+      } finally {
+        faults.write = "";
+      }
+
+      faults.write = TEMPORARY_PANEL;
+      try {
+        await click("#temporary-webpanel-enabled");
+        await until(
+          () =>
+            !document.querySelector('[role="dialog"]') &&
+            document.querySelector('[role="alert"]'),
+          "Temporary panel toggle failure did not surface an error",
+        );
+        assertEquals(
+          element<HTMLInputElement>("#temporary-webpanel-enabled").checked,
+          true,
+          "Failed temporary panel toggle should roll back to enabled",
+        );
+        assertEquals(
+          valueAt(TEMPORARY_PANEL, "enabled"),
+          true,
+          "Failed temporary panel toggle must not update the stored state",
+        );
+      } finally {
+        faults.write = "";
+      }
+      await click("#temporary-webpanel-enabled");
+      await until(
+        () => valueAt(TEMPORARY_PANEL, "enabled") === false,
+        "Temporary panel toggle did not save after the injected failure cleared",
+      );
     },
   });
 
