@@ -41,6 +41,31 @@ Deno.test("archived tab identity checks use only an explicitly managed test wind
   );
 });
 
+Deno.test("forced archive exits have separate source copies and a same-profile Core recovery", () => {
+  const [seed, ...pairs] = workspacePlan("nonce", ["--archive-interrupted"]);
+  assertEquals(seed.boot, "seed");
+  assertEquals(pairs.length, 6);
+  for (
+    const [i, point] of ["archive-stored", "session-saved", "restore-returned"]
+      .entries()
+  ) {
+    const [cut, restored] = pairs.slice(i * 2, i * 2 + 2);
+    assert(cut.copySessionFromFirst && !cut.restartPrevious && cut.afterCrash);
+    assertEquals(cut.crashAfter, point);
+    assertEquals(cut.prefs["browser.sessionstore.resume_from_crash"], true);
+    assertEquals(cut.prefs["browser.sessionstore.max_tabs_undo"], 0);
+    assertEquals(restored.prefs, cut.prefs);
+    assertEquals(restored.boot, "absent");
+    assert(
+      restored.restartPrevious && !restored.copySessionFromFirst &&
+        !restored.crashAfter,
+    );
+  }
+  assertThrows(() =>
+    workspacePlan("nonce", ["--archive-interrupted", "unknown"])
+  );
+});
+
 Deno.test("interrupted recovery pairs one fresh managed checkpoint with exactly one restart", async () => {
   const names = ["absent", "disabled", "corrupt", "incompatible", "orphan"];
   const plan = workspacePlan("nonce", ["--interrupted"]);

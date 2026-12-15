@@ -4,6 +4,8 @@
 // --interrupted [absent|disabled|corrupt|incompatible|orphan] repeats each
 // case from its own saved session after a forced exit. Use --bundled-test
 // with the local feature-host-test build to exercise mounted scripts.
+// --archive-interrupted [archive-stored|session-saved|restore-returned]
+// forces a process exit and restarts without the workspace controller.
 import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 
 export const workspaceScript = `
@@ -230,15 +232,62 @@ export const workspaceScript = `
   const seen = new Set();
   const idKey = "floorp-core-tab-id";
   const identities = new Set();
+  const fingerprint = async value => {
+    const bytes = await first.crypto.subtle.digest("SHA-256",new TextEncoder().encode(value));
+    return Array.from(new Uint8Array(bytes)).join("-");
+  };
   const digest = async state => {
     const value = [state.selected,state.tabs.map(t=>[
       t.extData?.[nonce], t.extData?.[idKey], t.floorpWorkspaceId,
       t.entries[(t.index||t.entries.length)-1]?.url, !!t.hidden
     ])];
-    const bytes = await first.crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(value)));
-    return Array.from(new Uint8Array(bytes)).join("-");
+    return fingerprint(JSON.stringify(value));
   };
   const digestKey = nonce+"-checkpoint";
+  const archiveKey = nonce+"-archived";
+  if (boot==="absent" && params.archiveCut) {
+    check(normal.every(w=>!w.workspacesFuncs), "Core recovers the archive checkpoint without Workspaces");
+    const owner=normal.filter(w=>ss.getCustomWindowValue(w,archiveKey));
+    check(owner.length===1,"one checkpoint window after forced exit");
+    const [w]=owner, peer=normal.find(x=>x!==w), gb=w.gBrowser;
+    const expected=JSON.parse(ss.getCustomWindowValue(w,archiveKey));
+    check(await digest(ss.getWindowState(peer).windows[0])===expected.peer,
+      "other window is unchanged after the archive interruption");
+    const tabs=Array.from(gb.tabs);
+    const fallback=tabs.filter(t=>ss.getCustomTabValue(t,nonce)===expected.fallback);
+    check(fallback.length===1 && fallback[0].getAttribute(membership)===nonce,
+      "original fallback remains in the checkpoint window");
+    const restored=tabs.filter(t=>ss.getCustomTabValue(t,nonce)===expected.saved);
+    const path=PathUtils.join(profile,"workspaces","archive");
+    const files=await IOUtils.getChildren(path);
+    let exact=false;
+    if (files.length===1) {
+      const file=await IOUtils.readUTF8(files[0]);
+      const archived=JSON.parse(file).snapshot;
+      exact=await fingerprint(file)===expected.hash && archived.tabs.length===1 &&
+        archived.tabs[0].state.extData[nonce]===expected.saved;
+    }
+    const recovered=restored.length===1 && JSON.parse(ss.getTabState(restored[0])).entries.some(e=>e.url===url(1));
+    check(files.length<=1 && restored.length<=1 && tabs.length===1+restored.length,
+      "no duplicate fallback, restored member or archive");
+    if (params.archiveCut==="archive-stored") check(exact && !recovered,
+      "a forced exit before restoration leaves the exact archive");
+    if (params.archiveCut==="session-saved") check(!exact && recovered &&
+      await digest(ss.getWindowState(w).windows[0])===ss.getCustomWindowValue(w,digestKey),
+      "the explicit session checkpoint recovers both tabs, identities, histories and selection");
+    check(exact || recovered, "the exported tab survives as either an intact archive or an open restored tab; files="+
+      files.length+" matching tabs="+restored.length);
+    if (recovered) {
+      const copy=restored[0];
+      check(copy.getAttribute(membership) && copy.getAttribute(membership)!==nonce &&
+        ss.getCustomTabValue(copy,idKey)!==ss.getCustomTabValue(fallback[0],idKey),
+        "the recovered member retains its independent membership and identity");
+      if(copy.hidden) command(w).doCommand();
+      gb.selectedTab=copy;
+      check(!copy.hidden && gb.selectedTab===copy,"Core can reach the recovered document");
+    }
+    return {checks,runtime:Services.appinfo.version,archiveCut:params.archiveCut,exact,recovered};
+  }
   for (const [i, win] of normal.entries()) {
     const gb = win.gBrowser;
     const principal = Services.scriptSecurityManager.getSystemPrincipal();
@@ -572,6 +621,22 @@ export const workspaceScript = `
     check(!bytes.includes(idKey) && keys.every(k=>!bytes.includes(k)) &&
       JSON.parse(bytes).snapshot.tabs[0].state.extData[nonce]===custom,
       "on-disk archive is portable and retains custom state");
+    if (params.archiveCut) {
+      const {SessionSaver}=ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionSaver.sys.mjs");
+      const {SessionFile}=ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionFile.sys.mjs");
+      for (const w of normal) await TabStateFlusher.flushWindow(w);
+      const expected={saved:custom,fallback:ss.getCustomTabValue(a,nonce),hash:await fingerprint(bytes),
+        peer:await digest(ss.getWindowState(other).windows[0])};
+      ss.setCustomWindowValue(first,archiveKey,JSON.stringify(expected));
+      prefs.savePrefFile(null);
+      await SessionSaver.run();
+      const disk=JSON.parse(await IOUtils.readUTF8(SessionFile.Paths.recovery,{decompress:true}));
+      const stored=disk.windows.find(w=>w.extData?.[archiveKey]===JSON.stringify(expected));
+      check(disk.windows.length===2 && stored?.tabs.length===1 && stored.tabs[0].extData[nonce]===expected.fallback &&
+        !stored._closedTabs?.length && disk.windows.every(w=>w.tabs.every(t=>t.extData?.[nonce]!==custom)),
+        "the pre-restore checkpoint contains only the fallback and no undo copy of the archive");
+      if(params.archiveCut==="archive-stored") return {checks,runtime:Services.appinfo.version,crashCheckpoint:params.archiveCut};
+    }
     const restored=await api.restoreArchivedWorkspace(saved);
     check(restored && restored!==old && api.isWorkspaceID(restored) && !api.isWorkspaceID(old) &&
       gb.tabs.length===2 && gb.tabs.includes(a),"restore completes into a fresh workspace");
@@ -587,6 +652,20 @@ export const workspaceScript = `
       "archive round trip leaves fallback and sibling identities intact");
     check(!await IOUtils.exists(file) && !(await api.listArchivedWorkspaces()).length,
       "only confirmed restoration releases the archive");
+    if (params.archiveCut==="session-saved") {
+      const {SessionSaver}=ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionSaver.sys.mjs");
+      const {SessionFile}=ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionFile.sys.mjs");
+      await TabStateFlusher.flushWindow(first);
+      const value=await digest(ss.getWindowState(first).windows[0]);
+      ss.setCustomWindowValue(first,digestKey,value);
+      prefs.savePrefFile(null);
+      await SessionSaver.run();
+      const disk=JSON.parse(await IOUtils.readUTF8(SessionFile.Paths.recovery,{decompress:true}));
+      const stored=disk.windows.find(w=>w.extData?.[digestKey]===value);
+      check(stored && !stored.isPrivate && stored.tabs.length===2 && await digest(stored)===value,
+        "control confirms the restored window in the recovery file before exit");
+    }
+    if(params.archiveCut) return {checks,runtime:Services.appinfo.version,crashCheckpoint:params.archiveCut};
   } else if (managed) {
     const linkPopup = first.document.getElementById("context_openInWorkspace_popup");
     linkPopup.dispatchEvent(new first.Event("popupshowing"));
@@ -635,6 +714,47 @@ export function workspacePlan(
   nonce: string,
   args: readonly string[],
 ): WorkspaceStages {
+  if (args[0] === "--archive-interrupted") {
+    const cuts = ["archive-stored", "session-saved", "restore-returned"];
+    const requested = args.slice(1);
+    if (requested.some((name) => !cuts.includes(name))) {
+      throw new Error("Unknown archive checkpoint");
+    }
+    const [seed, restoring, absent] = workspacePlan(nonce, [
+      "managed-archive",
+      "absent",
+    ]);
+    const prefs = {
+      ...restoring.prefs,
+      "browser.sessionstore.resume_from_crash": true,
+      // Hold the normal periodic write past the forced exit. Do not
+      // depend on undo-close as a substitute for the only archive.
+      "browser.sessionstore.interval": 600000,
+      "browser.sessionstore.max_tabs_undo": 0,
+    };
+    return [
+      seed,
+      ...(requested.length ? requested : cuts).flatMap((archiveCut) => [{
+        ...restoring,
+        prefs,
+        params: { ...restoring.params, archiveCut },
+        crashAfter: archiveCut,
+        afterCrash: (profile: string) =>
+          Deno.writeTextFile(
+            profile + "/user.js",
+            'user_pref("noraneko.features.enabled", ' +
+              JSON.stringify(absent.prefs["noraneko.features.enabled"]) +
+              ");\n",
+            { create: false, append: true },
+          ),
+      }, {
+        boot: absent.boot,
+        prefs,
+        restartPrevious: true,
+        params: { ...absent.params, archiveCut },
+      }]),
+    ];
+  }
   const corrupt = '{"data":';
   const orphan = JSON.stringify({
     defaultID: "00000000-0000-0000-0000-000000000000",
