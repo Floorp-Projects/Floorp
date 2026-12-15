@@ -687,12 +687,20 @@ class SignedRuntime {
   }
 }
 
-// Use only the existing error taxonomy. Never forward an exception,
+// Keep the public error taxonomy unchanged. Never forward an exception,
 // URL, package identity or download response to the recovery UI.
-function preparationFailure(error: unknown) {
+function preparationFailure(error: unknown, cause: unknown) {
   try {
     if (error instanceof M3cSignedFacadeError) {
       if (error.code === "catalog-full") return "capacity";
+      if (error.code === "provider-cache-io") return "cacheIO";
+      // Only the underlying cache can identify the entry limit. Other
+      // contract failures do not imply any particular storage condition.
+      if (
+        error.code === "provider-cache-contract" &&
+        cause instanceof FeaturePackageCacheError &&
+        cause.code === "cache-capacity"
+      ) return "cacheLimit";
       if (error.code === "package-unavailable") return "rejected";
     }
     if (error instanceof FeaturePackageDownloadError) {
@@ -808,7 +816,7 @@ function createFacade(
       const failure = error instanceof FeaturePackageDownloadError
         ? error
         : safeError(error);
-      finish?.(preparationFailure(failure));
+      finish?.(preparationFailure(failure, error));
       throw failure;
     });
   }
@@ -851,7 +859,8 @@ function createFacade(
       ) {
         candidateFailure = "rejected";
       }
-      throw safeError(error);
+      // schedule() classifies the cause locally and exposes only safeError.
+      throw error;
     } finally {
       mark?.();
     }

@@ -2,7 +2,8 @@
 
 // UV-23. Linux test assembly, openssl and certutil. No Vite or remote origin.
 // deno run -A tools/src/feature_host_offline_acceptance.ts [--isolated] [--bundled-baseline] [--catalog-limit] [--bundled-test] [--wheel-input]
-// --catalog-limit checks inactive and active selections in isolated mode.
+// --catalog-limit checks inactive and active selections, cache pressure and
+// a staging write interruption in isolated mode.
 // --bundled-test requires a bundled test build.
 // --wheel-input selects only the real wheel listener and observes the
 // automatic pinned owner before a manual hand-off to the signed test.
@@ -283,7 +284,7 @@ async function until(condition, label) {
     const expanded = featureRecovery.localPreparations(true);
     const expected = early ? [] : operation === "acquire"
       ? result==="prepared" ? ["cache","fetch","verify"] : ["fetch"]
-      : isolated ? result==="prepared" ? ["cache","verify"] : ["verify"] : ["cache"];
+      : isolated ? ["prepared","cacheLimit","cacheIO"].includes(result) ? ["cache","verify"] : ["verify"] : ["cache"];
     const times=expanded[0]?.phaseMs;
     check(expanded.length===1 && expanded[0].id===policy.featureId && expanded[0].operation===operation &&
       expanded[0].result===result && expanded[0].elapsedMs===preparations()[0].elapsedMs &&
@@ -313,8 +314,8 @@ async function until(condition, label) {
     check(Object.keys(labels).every(k=>expected.includes(k) ? text.includes(labels[k]+" "+times[k]) : !text.includes(labels[k])),
       operation+" "+result+" expanded local history shows exact reached phases");
     const resultText=ja ?
-      {prepared:"準備完了",capacity:"管理できる版数の上限",rejected:"候補を拒否",unavailable:"取得できません"} :
-      {prepared:"Prepared",capacity:"Package version limit reached",rejected:"Candidate rejected",unavailable:"Download unavailable"};
+      {prepared:"準備完了",capacity:"管理できる版数の上限",cacheLimit:"パッケージキャッシュの上限",cacheIO:"パッケージキャッシュを読み書きできません",rejected:"候補を拒否",unavailable:"取得できません"} :
+      {prepared:"Prepared",capacity:"Package version limit reached",cacheLimit:"Package cache limit reached",cacheIO:"Could not read or write the package cache",rejected:"Candidate rejected",unavailable:"Download unavailable"};
     check(text.includes(policy.featureId) && text.includes(resultText[result]) &&
       text.includes(String(preparations()[0].elapsedMs)) &&
       ![profile,origin,nonce,baseline.hash,update.hash,"about:","https://",
@@ -464,12 +465,47 @@ async function until(condition, label) {
     const saved=await IOUtils.readUTF8(file);
     check(host.metadata().length===1 && host.metadata()[0].packageSha256===baseline.hash,
       "only referenced packages consume catalog slots on restart");
-    await cacheSnapshot(nonce);
+    // One journal identity is retained after the restart. Distinguish a
+    // cache entry limit and a write failure from the 32-version catalog.
     const item=catalog[32];
-    const staged=await host.stage(await local("selection-32",bundle?item.hash:item.bytes));
+    const candidate=await local("selection-32",bundle?item.hash:item.bytes);
+    const cache=PathUtils.join(profile,"floorp-signed-package-cache-v1","tests",nonce,policy.featureId);
+    const tmp=PathUtils.join(cache,"candidate.tmp");
+    const files=await cacheSnapshot(nonce);
+    const extra=new Uint8Array([0]);
+    const extraHash=Array.from(new Uint8Array(await win.crypto.subtle.digest("SHA-256",extra)),
+      b=>b.toString(16).padStart(2,"0")).join("");
+    const orphan=PathUtils.join(cache,extraHash);
+    check(!await IOUtils.exists(tmp) && !await IOUtils.exists(orphan),"no staging file or synthetic leftover");
+    await IOUtils.write(orphan,extra,{mode:"create",flush:true});
+    await reject(()=>host.stage(candidate),"provider-cache-contract","cache entry limit at one retained version");
+    const keptOrphan=await IOUtils.read(orphan);
+    check(keptOrphan.length===1 && keptOrphan[0]===0 && !await IOUtils.exists(tmp) &&
+      (await IOUtils.getChildren(cache)).length===33,"cache limit preserves the extra entry and all owned files");
+    await preview("stage","cacheLimit");
+    await IOUtils.move(orphan,PathUtils.join(profile,"qa-orphan"),{noOverwrite:true});
+    check(await cacheSnapshot(nonce)===files,"all previous cache entries preserved before write interruption");
+
+    const io=Components.utils.getGlobalForObject(open).IOUtils;
+    const write=Object.getOwnPropertyDescriptor(io,"write");
+    let interrupted=0;
+    try {
+      Object.defineProperty(io,"write",{...write,value:function(path) {
+        if (path!==tmp) return write.value.apply(this,arguments);
+        interrupted++;
+        throw new Error("staging interrupted "+profile+" "+nonce);
+      }});
+      await reject(()=>host.stage(candidate),"provider-cache-io","cache write unavailable");
+    } finally {
+      Object.defineProperty(io,"write",write);
+    }
+    check(interrupted===1 && !await IOUtils.exists(tmp) && await cacheSnapshot(nonce)===files,
+      "failed staging cannot reclaim an entry or alter the prior envelopes");
+    await preview("stage","cacheIO");
+    await active(baseline.hash,"user-setting","same baseline after both storage refusals");
+    const staged=await host.stage(candidate);
     check(staged.packageSha256===item.hash && host.metadata().length===2 && evaluations()===start+1 &&
       await IOUtils.readUTF8(file)===saved,"previously refused identity can now be staged without advancing high-water");
-    const cache=PathUtils.join(profile,"floorp-signed-package-cache-v1","tests",nonce,policy.featureId);
     const names=await IOUtils.getChildren(cache);
     const kept=catalog.slice(0,32).filter(entry=>names.includes(PathUtils.join(cache,entry.hash)));
     check(names.length===32 && kept.length===31 && kept[0].hash===baseline.hash &&

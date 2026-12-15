@@ -1458,6 +1458,8 @@ Deno.test("signed preparation reports only the latest local outcome per eligible
         for (
           const result of [
             "capacity",
+            "cacheLimit",
+            "cacheIO",
             "unavailable",
             "rejected",
             "failed",

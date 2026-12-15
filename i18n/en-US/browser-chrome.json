@@ -29,6 +29,8 @@
         "acquire": "Download and verification",
         "prepared": "Prepared",
         "capacity": "Package version limit reached. Existing versions are unchanged.",
+        "cacheLimit": "Package cache limit reached. Existing versions are unchanged.",
+        "cacheIO": "Could not read or write the package cache.",
         "rejected": "Candidate rejected",
         "unavailable": "Download unavailable",
         "failed": "Preparation failed"

@@ -165,6 +165,8 @@ const deferredUpdates = new Map(
 const PREPARATION_RESULTS = [
   "prepared",
   "capacity",
+  "cacheLimit",
+  "cacheIO",
   "rejected",
   "unavailable",
   "failed",
