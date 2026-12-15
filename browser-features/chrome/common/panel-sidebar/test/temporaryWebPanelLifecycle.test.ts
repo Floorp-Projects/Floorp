@@ -32,6 +32,7 @@ import { extractSearchPostDataBody } from "../temporary/search.ts";
 import {
   getWebPanelChromeWindow,
   getWebPanelContentBrowser,
+  loadUriInWebPanelBrowser,
 } from "../utils/web-panel-browser.ts";
 import { ContextMenuUtils } from "#features-chrome/utils/context-menu.tsx";
 import type { Panel } from "../utils/type.ts";
@@ -1307,6 +1308,154 @@ async function testDisablementGuardsAndDestruction(): Promise<void> {
   }
 }
 
+function startPostEchoServer(): {
+  port: number;
+  close: () => void;
+  requests: () => Array<{
+    method: string;
+    target: string;
+    contentType: string;
+    body: string;
+  }>;
+} {
+  const received: Array<{
+    method: string;
+    target: string;
+    contentType: string;
+    body: string;
+  }> = [];
+  const server = Cc["@mozilla.org/network/server-socket;1"].createInstance(
+    Ci.nsIServerSocket,
+  );
+  server.init(-1, true, -1);
+  server.asyncListen({
+    onSocketAccepted(
+      _socket: nsIServerSocket,
+      transport: nsISocketTransport,
+    ): void {
+      const stream = transport.openInputStream(0, 0, 0);
+      assert(stream.QueryInterface, "socket input must support QueryInterface");
+      const input = stream.QueryInterface(Ci.nsIAsyncInputStream);
+      const reader = Cc["@mozilla.org/scriptableinputstream;1"].createInstance(
+        Ci.nsIScriptableInputStream,
+      );
+      reader.init(input);
+      let request = "";
+      const callback = {
+        onInputStreamReady(): void {
+          const available = input.available();
+          if (!available) return;
+          request += reader.read(available);
+          const headerEnd = request.indexOf("\r\n\r\n");
+          if (headerEnd === -1) {
+            input.asyncWait(callback, 0, 0, Services.tm.currentThread);
+            return;
+          }
+          const headerText = request.slice(0, headerEnd);
+          const contentLength = Number(
+            /^content-length:\s*(\d+)$/im.exec(headerText)?.[1] ?? 0,
+          );
+          const bodyStart = headerEnd + 4;
+          if (request.length < bodyStart + contentLength) {
+            input.asyncWait(callback, 0, 0, Services.tm.currentThread);
+            return;
+          }
+          const [method, target] = request.split(" ");
+          received.push({
+            method,
+            target,
+            contentType: /^content-type:\s*(.*)$/im.exec(headerText)?.[1]
+              ?.trim() ?? "",
+            body: request.slice(bodyStart, bodyStart + contentLength),
+          });
+          const body = "<!doctype html><title>POST echo</title><p>Loaded</p>";
+          const reply =
+            `HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ${body.length}\r\n\r\n${body}`;
+          const output = transport.openOutputStream(0, 0, 0);
+          output.write(reply, reply.length);
+          output.close();
+        },
+      };
+      input.asyncWait(callback, 0, 0, Services.tm.currentThread);
+    },
+    onStopListening(): void {},
+  });
+  return {
+    port: server.port,
+    close: () => server.close(),
+    requests: () => received.map((request) => ({ ...request })),
+  };
+}
+
+async function testTemporaryPostDataReachesLoopbackAndReplayEndpoints(): Promise<
+  void
+> {
+  const controller = PanelNavigator.gPanelSidebar;
+  assert(controller, "panel sidebar must be initialized");
+  const server = startPostEchoServer();
+  const formBody = "q=post+panel";
+  const postCount = () =>
+    server.requests().filter((request) =>
+      request.method === "POST" && request.target === "/search" &&
+      request.body === formBody
+    ).length;
+  const base = `http://127.0.0.1:${server.port}`;
+  const searchUrl = `${base}/search`;
+  let addedTab: XULElement | null = null;
+  try {
+    assertEquals(
+      controller.openTemporaryPanelFromUrl(searchUrl, "link", 0),
+      true,
+      "POST fixture should open in a temporary panel",
+    );
+    const panelId = controller.temporaryPanelInstance()?.id;
+    assert(panelId, "POST fixture temporary panel id should exist");
+    getTemporaryWebPanelRegistry().update(panelId, { postDataBody: formBody });
+    await waitFor(() => postCount() === 1, "initial embedded POST request");
+    const initialPost = server.requests().find((request) =>
+      request.method === "POST" && request.target === "/search" &&
+      request.body === formBody
+    );
+    assertEquals(
+      initialPost?.contentType,
+      "application/x-www-form-urlencoded",
+      "embedded POST should use the form content type",
+    );
+
+    const browser = getWebPanelContentBrowser(panelId);
+    assert(browser, "POST fixture content browser should exist");
+    loadUriInWebPanelBrowser(browser!, `${base}/other`);
+    await waitFor(
+      () =>
+        server.requests().some((request) =>
+          request.method === "GET" && request.target === "/other"
+        ),
+      "navigating away from the POST fixture",
+    );
+    PanelNavigator.goIndexPage(panelId);
+    await waitFor(() => postCount() === 2, "Go to Index POST replay");
+
+    const browserWithTabs = globalThis.gBrowser as unknown as {
+      tabs: ArrayLike<XULElement>;
+      removeTab(tab: XULElement): void;
+    };
+    const existingTabs = new Set(Array.from(browserWithTabs.tabs));
+    controller.openInMainWindow(panelId);
+    await waitFor(() => postCount() === 3, "main-window POST replay");
+    addedTab = Array.from(browserWithTabs.tabs).find((tab) =>
+      !existingTabs.has(tab)
+    ) ?? null;
+    assert(addedTab, "main-window POST replay should open a real tab");
+  } finally {
+    if (addedTab) {
+      (globalThis.gBrowser as unknown as { removeTab(tab: XULElement): void })
+        .removeTab(addedTab);
+    }
+    controller.destroyTemporaryPanel();
+    server.close();
+  }
+}
+
 function testOpenInMainWindowReplaysPostData(): void {
   const controller = PanelNavigator.gPanelSidebar;
   assert(controller, "panel sidebar must be initialized");
@@ -1641,6 +1790,10 @@ export async function runAllTests(): Promise<void> {
       {
         name: "open in main window replays POST data",
         fn: testOpenInMainWindowReplaysPostData,
+      },
+      {
+        name: "temporary POST data reaches loopback and replay endpoints",
+        fn: testTemporaryPostDataReachesLoopbackAndReplayEndpoints,
       },
       {
         name: "fullscreen suppression destroys and blocks temporary panels",
