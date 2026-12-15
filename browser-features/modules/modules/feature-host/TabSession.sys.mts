@@ -620,22 +620,31 @@ export async function openTabSession(
       win.SessionStore === store && ordinary(tab);
   }
 
-  function releaseHide(tab: Tab) {
+  function releaseHide(tab: Tab, stillOwned: () => boolean) {
     // Capture before a TabShow listener can synchronously hide the tab
     // again. During close the session's normal listeners are already gone.
     const container = browser.tabContainer;
     const store = win.SessionStore;
     let shown = false;
+    let superseded = false;
     const onShow = (event: Event) => {
       if (event.isTrusted && event.target === tab && !tab.hidden) shown = true;
     };
     try {
       container.addEventListener("TabShow", onShow, true);
-      browser.showTab(tab, { floorpSingleTab: true });
+      browser.showTab(tab, {
+        floorpSingleTab: true,
+        floorpCanApply() {
+          // Cleanup runs after retirement. Bind it to the original hide,
+          // not the now inactive generation or a new record on this node.
+          if (!stillOwned()) superseded = true;
+          return !superseded;
+        },
+      });
     } finally {
       container.removeEventListener("TabShow", onShow, true);
     }
-    if (!tab.hidden) return true;
+    if (superseded || !tab.hidden) return true;
     // A new hiddenBy alone cannot prove the old hide was ever released.
     if (
       !shown || !tab.isConnected || tab.ownerDocument !== doc ||
@@ -650,16 +659,24 @@ export async function openTabSession(
     // A second pass over an emptied map cannot prove a failed reveal.
     for (const [tab, hide] of owned) {
       try {
-        if (
-          eligible() && win.gBrowser === browser && tab.hidden &&
-          mutable(tab) && eligible() && win.gBrowser === browser &&
+        // A replaced store can itself cause retirement. Fence the store
+        // used by this cleanup, independently of the admission source.
+        const store = win.SessionStore;
+        const stillOwned = () =>
+          eligible() && win.gBrowser === browser &&
+          win.SessionStore === store &&
           (!hide.matches ||
             (hide.matches(admission.lookup?.(tab, true) ?? null) &&
-              ordinary(tab) && eligible() && win.gBrowser === browser)) &&
+              eligible() && win.gBrowser === browser &&
+              win.SessionStore === store)) &&
+          ordinary(tab) &&
           tab.hidden && owned.get(tab) === hide &&
-          tab.getAttribute("floorpWorkspaceId") === hide.membership
+          tab.getAttribute("floorpWorkspaceId") === hide.membership;
+        if (
+          eligible() && win.gBrowser === browser && tab.hidden &&
+          mutable(tab) && stillOwned()
         ) {
-          if (!releaseHide(tab)) cleanupFailed = true;
+          if (!releaseHide(tab, stillOwned)) cleanupFailed = true;
         }
       } catch {
         cleanupFailed = true;

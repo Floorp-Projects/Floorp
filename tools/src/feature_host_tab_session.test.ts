@@ -1498,7 +1498,16 @@ Deno.test("visibility observations distinguish owned effects from unrelated hidd
   assert(tab.hidden, "no reveal after transfer");
 });
 
-for (const stage of ["observed", "stop", "owner read", "pause", "after move"]) {
+for (
+  const stage of [
+    "observed",
+    "stop",
+    "owner read",
+    "native",
+    "pause",
+    "after move",
+  ]
+) {
   Deno.test(
     "a hide does not follow a replacement tab record at " + stage,
     async () => {
@@ -1528,7 +1537,17 @@ for (const stage of ["observed", "stop", "owner read", "pause", "after move"]) {
         );
       }
       const retained = member.membership;
-      if (stage === "owner read") {
+      if (stage === "native") {
+        const show = t.win.gBrowser.showTab;
+        t.win.gBrowser.showTab = (
+          tab,
+          options?: { floorpCanApply?: () => boolean },
+        ) => {
+          if (tab === member) ids.set(tab, crypto.randomUUID());
+          if (options?.floorpCanApply && !options.floorpCanApply()) return;
+          show(tab);
+        };
+      } else if (stage === "owner read") {
         const read = t.win.SessionStore.getCustomTabValue;
         t.win.SessionStore.getCustomTabValue = (tab) => {
           const value = read(tab);

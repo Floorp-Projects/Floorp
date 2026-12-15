@@ -191,14 +191,16 @@ const exercise = `
       let reads = 0;
       Object.defineProperty(ss,name,{configurable:true,value(tab,field) {
         const value = read.call(ss,tab,field);
-        if (tab===source && field==="hiddenBy" && ++reads===at) {
+        if (tab===source && field==="hiddenBy" &&
+            (at!=="native" || Components.stack.caller?.filename?.includes("Tabbrowser.sys.mjs")) &&
+            ++reads===(at==="native"?1:at)) {
           ss.setCustomTabValue(tab,key,replacement);
         }
         return value;
       }});
       try {
         const result = action();
-        check(reads===at && raw(source)===replacement,
+        check(reads===(at==="native"?1:at) && raw(source)===replacement,
           "the ownership read completed with a different stored tab ID");
         return result;
       } finally {
@@ -545,25 +547,28 @@ const exercise = `
       if (previousMember===null) source.removeAttribute(memberKey);
       else source.setAttribute(memberKey,previousMember);
     }
-    const retiredHide = new a.AbortController();
-    const oldLease = await admitWorkspaceTabs(a,retiredHide.signal);
-    try {
-      source.setAttribute(memberKey,nonce);
-      const first = oldLease.observe();
-      const ref = first.tabs[tabs(a).indexOf(source)].ref;
-      oldLease.apply(first.cursor,[ref]);
-      check(source.hidden && oldLease.current,"old owner acquired its hide");
-      replaceDuringOwnerRead(1,()=>retiredHide.abort());
-      check(source.hidden && !oldLease.current && raw(source)===sourceID &&
-        a.gBrowser.selectedTab===selectedBefore && source.getAttribute(memberKey)===nonce,
-        "cleanup cannot reveal a different record at the last ownership read");
-      reveal().doCommand();
-      check(!source.hidden && a.gBrowser.selectedTab===selectedBefore && raw(source)===sourceID,
-        "a new Core recovery command remains available after the owner retires");
-    } finally {
-      retiredHide.abort();
-      if (previousMember===null) source.removeAttribute(memberKey);
-      else source.setAttribute(memberKey,previousMember);
+    for (const at of [1,"native"]) {
+      const retiredHide = new a.AbortController();
+      const oldLease = await admitWorkspaceTabs(a,retiredHide.signal);
+      try {
+        source.setAttribute(memberKey,nonce);
+        const first = oldLease.observe();
+        const ref = first.tabs[tabs(a).indexOf(source)].ref;
+        oldLease.apply(first.cursor,[ref]);
+        check(source.hidden && oldLease.current,"old owner acquired its hide");
+        noTabNotification(()=>replaceDuringOwnerRead(at,()=>retiredHide.abort()),
+          "cleanup after a new tab record at "+at);
+        check(source.hidden && !oldLease.current && raw(source)===sourceID &&
+          a.gBrowser.selectedTab===selectedBefore && source.getAttribute(memberKey)===nonce,
+          "cleanup cannot reveal a different record at the last ownership read");
+        reveal().doCommand();
+        check(!source.hidden && a.gBrowser.selectedTab===selectedBefore && raw(source)===sourceID,
+          "a new Core recovery command remains available after the owner retires");
+      } finally {
+        retiredHide.abort();
+        if (previousMember===null) source.removeAttribute(memberKey);
+        else source.setAttribute(memberKey,previousMember);
+      }
     }
     try {
       source.setAttribute(memberKey,nonce);
