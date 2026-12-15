@@ -5,6 +5,7 @@ import {
   findbarCycleEvidence,
   findbarIPCEvidence,
   findbarPlan,
+  heldInputEvidence,
 } from "./feature_host_findbar_acceptance.ts";
 import { smokeLimits } from "./feature_host_manual_input.ts";
 
@@ -137,6 +138,81 @@ Deno.test("UV-25 refuses misspelled flags instead of silently skipping requested
       ["--cycles=2", "manual"],
     ]
   ) assertThrows(() => findbarPlan(args));
+});
+
+Deno.test("UV-25 holding a real Start response is limited to explicit synthetic input", () => {
+  const input = ["--isolate-back", "--synthetic-input"];
+  const flag = "--hold-start";
+  assertEquals(findbarPlan([...input, flag]), findbarPlan(input));
+  for (
+    const invalid of [
+      [flag],
+      ["--isolate-back", flag],
+      [...input, flag, flag],
+      ["--isolate-back", "--manual-input", flag],
+      [...input, flag, "--manual-input"],
+    ]
+  ) {
+    assertThrows(() => findbarPlan(invalid));
+  }
+});
+
+Deno.test("UV-05 and UV-25 require every held response to match the exact activated child", () => {
+  const plan = findbarPlan(["--isolate-back", "--synthetic-input"]);
+  const rows = Array.from({ length: 8 }, (_, i) => ({
+    input: i < 4 ? "click" : "wheel",
+    phase: i % 2 ? "rollback" : "update",
+    pid: i + 50,
+    childID: i + 5,
+    heldMs: 20 + i,
+  }));
+  const children = [
+    ...Array.from({ length: 2 + 2 * plan.cycles.length }, () => ({})),
+    ...rows.map(({ input, phase, pid, childID }, i) => ({
+      step: (input === "click" ? "synthetic " : "synthetic wheel ") + phase +
+        " " + (i % 4 < 2 ? 1 : 2),
+      pid,
+      childID,
+      version: phase === "rollback" ? "v1" : "v2",
+    })),
+  ];
+  assertEquals(heldInputEvidence(plan, children, rows), rows);
+  assertThrows(() => heldInputEvidence(plan, children, rows.slice(1)));
+  assertThrows(() => heldInputEvidence(plan, children.slice(1), rows));
+  assertThrows(() => heldInputEvidence(plan, children, rows.toReversed()));
+  for (
+    const data of [
+      { input: "click" },
+      { phase: "update" },
+      { pid: 0 },
+      { childID: 1 },
+      { heldMs: NaN },
+      { heldMs: -1 },
+      { heldMs: 2001 },
+      { data: "not evidence" },
+    ]
+  ) {
+    assertThrows(() =>
+      heldInputEvidence(
+        plan,
+        children,
+        rows.with(-1, { ...rows.at(-1)!, ...data }),
+      )
+    );
+  }
+  for (
+    const data of [{ version: "v2" }, { step: "manual rollback 2" }, {
+      pid: 99,
+    }, { childID: 88 }]
+  ) {
+    assertThrows(() =>
+      heldInputEvidence(
+        plan,
+        children.with(-1, { ...children.at(-1), ...data }),
+        rows,
+      )
+    );
+  }
 });
 
 Deno.test("UV-25 accepts each Findbar switch once in any order", () => {

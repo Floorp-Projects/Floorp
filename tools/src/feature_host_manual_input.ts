@@ -175,6 +175,79 @@ const widgetInput = String.raw`
   }
 `;
 
+// Exercise the gap between a real child replying and Core accepting the
+// reply. No test hook or artificial delay is needed in the product.
+const heldScenario = String.raw`
+  async function holdCandidateStart(input,phase,work,measure) {
+    const version = phase==="update" ? "v2" : "v1";
+    const label = input+" during "+phase;
+    const [original] = dedicated();
+    const previous = host.windowPolicyTrial(win);
+    const actor = original.getExistingActor("NRWindowPolicyProcess");
+    const proto = Object.getPrototypeOf(actor);
+    const prior = Object.getOwnPropertyDescriptor(proto,"sendQuery");
+    const send = actor.sendQuery;
+    const ready = Promise.withResolvers(), release = Promise.withResolvers();
+    const journal = PathUtils.join(profile,"floorp-feature-"+find,"state.json");
+    const tabs = Array.from(g.tabs);
+    let replied = 0, published = false, task;
+    check(previous?.current() && original.canSend && dedicated().length===1,
+      label+" starts with one live policy");
+    function intercept(op,...args) {
+      const result = send.call(this,op,...args);
+      if (op!=="Start" || this.name!=="NRWindowPolicyProcess" ||
+          !dedicated().includes(this.manager)) return result;
+      const proc = this.manager;
+      return result.then(async reply=>{
+        check(++replied===1 && reply.pid===proc.osPid && reply.health===version &&
+          proc!==original && proc.childID!==original.childID && proc.canSend,
+          label+" exact candidate response");
+        ready.resolve({proc,started:ChromeUtils.now()});
+        await release.promise;
+        published = true;
+        return reply;
+      });
+    }
+    Object.defineProperty(proto,"sendQuery",{configurable:true,writable:true,value:intercept});
+    try {
+      task = work();
+      const {proc, started} = await Promise.race([ready.promise,
+        task.then(()=>{ throw new Error("missing candidate response"); })]);
+      const unchanged = () => !published && replied===1 && proc.canSend &&
+        dedicated().length===1 && dedicated()[0]===proc &&
+        previous.signal.aborted && !previous.current() && !host.windowPolicyTrial(win) &&
+        placement===null && visibility==="user-setting" && peer.proc.canSend &&
+        host.diagnostics.pending?.phase==="OLD_STOPPED" && host.diagnostics.pending.op===phase &&
+        tabs.length===g.tabs.length && tabs.every((tab,i)=>tab===g.tabs[i]);
+      const record = await IOUtils.readUTF8(journal);
+      check(unchanged() && record===JSON.stringify(host.diagnostics),
+        label+" old generation retired and new one unpublished");
+      let observed = false;
+      await measure(phase,async()=>{
+        let denied=false;
+        try { previous.include(true); }
+        catch(error){ denied=error.message==="window policy changed"; }
+        const after = await IOUtils.readUTF8(journal);
+        check(denied && unchanged() && g.selectedTab===other &&
+          after===record && after===JSON.stringify(host.diagnostics),
+          label+" input takes effect while stale policy and candidate have no write access");
+        heldStarts.push({input,phase,pid:proc.osPid,childID:proc.childID,heldMs:ChromeUtils.now()-started});
+        observed=true;
+        release.resolve();
+        await task;
+      });
+      check(observed && published && host.windowPolicyTrial(win)?.current() &&
+        host.diagnostics.selectedVersion===version && proc.canSend && dedicated()[0]===proc,
+        label+" same candidate published after input");
+    } finally {
+      release.resolve();
+      if(prior)Object.defineProperty(proto,"sendQuery",prior);
+      else delete proto.sendQuery;
+      await task?.catch(()=>{});
+    }
+  }
+`;
+
 // Observe the one owned tab passively. No event or wheel delta leaves this listener.
 function wheelScript(synthetic: boolean) {
   return String.raw`
@@ -224,7 +297,7 @@ function inputScript(synthetic: boolean) {
   const label = synthetic ? "synthetic" : "manual";
   return String.raw`
 if (${synthetic ? "syntheticInput" : "manualInput"}) {
-  ${synthetic ? widgetInput : ""}
+  ${synthetic ? widgetInput + heldScenario : ""}
   const allowed = ${manualPointer.toString()};
   const gfx = Components.classes["@mozilla.org/gfx/info;1"].getService(Ci.nsIGfxInfo);
   check(gfx.isHeadless===false && peer && !PrivateBrowsingUtils.isWindowPrivate(win),
@@ -334,12 +407,19 @@ if (${synthetic ? "syntheticInput" : "manualInput"}) {
     check(g.selectedTab===before,"original tab selected after wheel input");
   }
   async function series(label,measure) {
+    ${
+    synthetic
+      ? `const replace = (phase,work) => holdStart
+      ? holdCandidateStart(measure===sample?"click":"wheel",phase,work,measure)
+      : measure(phase,work);`
+      : "const replace=measure;"
+  }
     await measure("baseline",()=>{});
     for (const index of [1,2]) {
-      await measure("update",()=>change("update","v2"));
+      await replace("update",()=>change("update","v2"));
       await gone(target);
       const updated = await active(label+" update "+index,"v2");
-      await measure("rollback",()=>change("rollback"));
+      await replace("rollback",()=>change("rollback"));
       await gone(updated);
       target = await active(label+" rollback "+index,"v1");
       await measure("window",()=>closeSecond(label+" "+index,target));

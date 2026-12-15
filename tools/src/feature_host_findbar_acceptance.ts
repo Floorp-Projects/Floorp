@@ -6,6 +6,7 @@
 // cycle also releases an old window reply after replacement.
 // --isolate-back --synthetic-input exercises the same event paths with
 // Gecko widget events on a test display. It cannot produce manual evidence.
+// Add --hold-start for input while the replied candidate is still unpublished.
 // External desktop only: add --isolate-back --manual-input. Use a physical
 // mouse for the eight prompted selections. Add --manual-wheel for eight
 // further physical wheel prompts on the same blank tab. No other input.
@@ -33,6 +34,12 @@ import {
 import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 
 export function findbarPlan(args: readonly string[]) {
+  if (args.includes("--hold-start")) {
+    assert(
+      args.includes("--synthetic-input"),
+      "--hold-start requires --synthetic-input",
+    );
+  }
   if (args.includes("--synthetic-input")) {
     assert(
       args.includes("--isolate-back") && !args.includes("--manual-input") &&
@@ -62,6 +69,7 @@ export function findbarPlan(args: readonly string[]) {
     "--prelaunch",
     "--manual-input",
     "--synthetic-input",
+    "--hold-start",
     "--manual-wheel",
     ...options,
   ];
@@ -149,6 +157,52 @@ export function findbarIPCEvidence(
   };
 }
 
+// The query returned before the input. The accepted generation must be
+// that exact child, not an automatic retry with the same version.
+export function heldInputEvidence(
+  plan: ReturnType<typeof findbarPlan>,
+  children: unknown,
+  rows: unknown,
+) {
+  const start = 2 + 2 * plan.cycles.length;
+  assert(Array.isArray(children) && children.length === start + 8);
+  assert(Array.isArray(rows) && rows.length === 8);
+  return rows.map((row, i) => {
+    const child = children[start + i];
+    const input = i < 4 ? "click" : "wheel";
+    const phase = i % 2 ? "rollback" : "update";
+    const label = input === "click" ? "synthetic" : "synthetic wheel";
+    assertEquals(Object.keys(row).sort(), [
+      "childID",
+      "heldMs",
+      "input",
+      "phase",
+      "pid",
+    ]);
+    assert(row.input === input && row.phase === phase);
+    assert(
+      child.step === label + " " + phase + " " + (i % 4 < 2 ? 1 : 2) &&
+        child.version === (phase === "update" ? "v2" : "v1"),
+    );
+    for (const field of ["pid", "childID"]) {
+      assert(
+        Number.isSafeInteger(row[field]) && row[field] > 0 &&
+          child[field] === row[field],
+      );
+    }
+    assert(
+      Number.isFinite(row.heldMs) && row.heldMs >= 0 && row.heldMs <= 2000,
+    );
+    return {
+      input,
+      phase,
+      pid: row.pid,
+      childID: row.childID,
+      heldMs: row.heldMs,
+    };
+  });
+}
+
 export function findbarCycleEvidence(
   plan: ReturnType<typeof findbarPlan>,
   children: unknown,
@@ -213,14 +267,14 @@ export function findbarCycleEvidence(
 
 const observe = (interactive: boolean | "synthetic") =>
   String.raw`
-const { pid, profile, nonce, buildID2, boot, prelaunch, isolateBack, manualInput, manualWheel, syntheticInput, cycles } = arguments[0];
+const { pid, profile, nonce, buildID2, boot, prelaunch, isolateBack, manualInput, manualWheel, syntheticInput, holdStart, cycles } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 const children = [];
 const cycleMs = [];
 const ipcRows = [];
 const counts = [];
-const samples = [];
+const samples = [], heldStarts = [];
 // Smoke limits for this synthetic Linux test only, never release thresholds.
 const smokeLimits = ${JSON.stringify(smokeLimits)};
 function check(ok, label) {
@@ -875,7 +929,7 @@ async function rejected(operation) {
     release();
     releaseBack();
   }
-})().then(result=>finish({checks,children,cycleMs,ipcRows,counts,smokeLimits,samples,...result}),
+})().then(result=>finish({checks,children,cycleMs,ipcRows,counts,smokeLimits,samples,heldStarts,...result}),
           error=>finish({checks,children,cycleMs,counts,error:String(error)}));
 `;
 
@@ -1013,6 +1067,7 @@ user_pref("browser.tabs.warnOnClose",false);
               manualInput,
               manualWheel,
               syntheticInput,
+              holdStart: syntheticInput && Deno.args.includes("--hold-start"),
               cycles: plan.cycles,
             }],
           },
@@ -1045,7 +1100,7 @@ user_pref("browser.tabs.warnOnClose",false);
           });
         };
         const [{ value }] = await Promise.all([request, confirm()]);
-        const { samples, ipcRows, ...result } = value;
+        const { samples, heldStarts, ipcRows, ...result } = value;
         if (manualInput) manualSamples = samples;
         if (manual && result.error) result.error = "manual QA check failed";
         const scenario: Record<string, unknown> = {
@@ -1077,6 +1132,18 @@ user_pref("browser.tabs.warnOnClose",false);
           );
           if (syntheticInput) {
             scenario.syntheticInput = syntheticInputEvidence(samples);
+            if (Deno.args.includes("--hold-start")) {
+              scenario.heldStarts = heldInputEvidence(
+                plan,
+                value.children,
+                heldStarts,
+              );
+              trace.assertions.push({
+                id: "input before the same child is published",
+                detail: "exercise",
+                passed: true,
+              });
+            } else assertEquals(heldStarts, []);
             trace.assertions.push({
               id: "synthetic pointer and wheel budgets",
               detail: "exercise",

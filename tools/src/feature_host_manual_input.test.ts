@@ -59,7 +59,13 @@ Deno.test("UV-25 manual script skips ordinary runs and refuses headless Gecko be
 });
 
 Deno.test("UV-25 manual input cannot dispatch the synthetic scenario", () => {
-  for (const input of ["synthesizeMouseEvent", "sendWheelEvent"]) {
+  for (
+    const input of [
+      "synthesizeMouseEvent",
+      "sendWheelEvent",
+      "holdCandidateStart",
+    ]
+  ) {
     assert(!manualScenario.includes(input));
     assert(syntheticScenario.includes(input));
   }
