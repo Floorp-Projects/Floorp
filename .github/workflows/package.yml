@@ -29,12 +29,6 @@ on:
           - legacy
           - stable-v2
           - stable-v2-validation
-          - experimental-v2-validation
-      experimental_candidate_pin:
-        description: "Unsigned Linux Starlight preview pin JSON (public Actions artifacts, no secrets)"
-        type: string
-        default: ""
-        required: false
       runtime_repository:
         type: string
         default: ""
@@ -230,7 +224,7 @@ permissions:
 
 jobs:
   experimental-linux-preview:
-    if: inputs.provenance_mode == 'experimental-v2-validation'
+    if: inputs.provenance_mode == 'experimental-v2-validation' || inputs.experimental_candidate_pin != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -243,6 +237,7 @@ jobs:
       - name: Validate unsigned candidate dispatch
         shell: bash
         env:
+          MODE: ${{ inputs.provenance_mode }}
           APPROVED_PIN: ${{ inputs.experimental_candidate_pin }}
           APPROVED_FLOORP_SHA: ${{ inputs.floorp_head_sha }}
           PLATFORM: ${{ inputs.platform }}
@@ -255,11 +250,8 @@ jobs:
           [[ "$PLATFORM" == 'Linux-x64' || "$PLATFORM" == 'Linux-x86_64' ]]
           [[ "$SKIP_SIGNING" == 'true' && "${SIGNED_VALIDATION:-false}" == 'false' && "$BETA" == 'false' ]]
           [[ "$APPROVED_FLOORP_SHA" =~ ^[0-9a-f]{40}$ ]]
-          case "${GITHUB_REPOSITORY,,}" in
-            floorp-projects/floorp) [[ "$GITHUB_SHA" == "$APPROVED_FLOORP_SHA" ]] ;;
-            floorp-projects/floorp-runtime) ;;
-            *) echo 'Unexpected candidate workflow caller repository' >&2; exit 1 ;;
-          esac
+          [[ "$MODE" == experimental-v2-validation ]]
+          [[ "${GITHUB_REPOSITORY,,}" == floorp-projects/floorp-runtime ]]
           input="$RUNNER_TEMP/private-preview-input"
           mkdir -- "$input"
           printf '%s\n' "$APPROVED_PIN" > "$input/pin.json"

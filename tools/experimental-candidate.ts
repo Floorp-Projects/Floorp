@@ -11,6 +11,8 @@ import {
   PREVIEW_RUNTIME_ARTIFACT,
   type PrivateCandidatePin,
   privateCandidateVersion,
+  requirePreviewAssets,
+  stagePreviewOutput,
   verifyPrivateRuntime,
 } from "./src/experimental_candidate.ts";
 import { validateLocalDaylight } from "./src/local_daylight.ts";
@@ -79,7 +81,10 @@ async function checked(
 
 type ProductPin =
   & Pick<PrivateCandidatePin, "buildId" | "buildId2" | "geckoVersion">
-  & ({ flavor: "daylight"; displayVersion: string } | { flavor: "starlight" });
+  & ({ flavor: "daylight"; displayVersion: string } | {
+    flavor: "starlight";
+    displayVersion?: string;
+  });
 
 function requireIniIdentity(
   applicationIni: string,
@@ -196,6 +201,7 @@ async function applyFloorpProduct(
   floorp: string,
   pin: ProductPin,
   machineVersion: string,
+  workspace: string,
 ) {
   Symlinker.run();
   await Builder.run("production", pin.buildId2, { machineVersion });
@@ -207,6 +213,7 @@ async function applyFloorpProduct(
     errorOnExist: true,
   });
   await assertSafeFilesystemTree(candidate);
+  await requirePreviewAssets(candidate);
   Injector.createManifest("production", candidate);
   await Deno.writeTextFile(
     path.join(floorp, "chrome.manifest"),
@@ -225,6 +232,23 @@ async function applyFloorpProduct(
     pin.buildId2,
     { createNew: true },
   );
+  // A Windows checkout mounted in Linux may have CRLF even in shell scripts.
+  for (const name of ["override.sh", "override.ini"]) {
+    const text = await Deno.readTextFile(
+      path.join(PROJECT_ROOT, "static/gecko/pref", name),
+    );
+    await Deno.writeTextFile(
+      path.join(workspace, name),
+      text.replaceAll("\r\n", "\n"),
+      { createNew: true },
+    );
+  }
+  const prefs = path.join(floorp, "browser/defaults/preferences/firefox.js");
+  await checked("bash", [path.join(workspace, "override.sh"), prefs], {
+    env: { TMPDIR: workspace },
+  });
+  // override.sh replaces the source with a private mktemp file.
+  await Deno.chmod(prefs, 0o644);
   const distribution = path.join(floorp, "distribution");
   await Deno.mkdir(distribution, { recursive: true });
   await Deno.writeTextFile(
@@ -257,9 +281,7 @@ async function provePrivateBuild(
   };
   const version = await checked(binary, ["--full-version"], options);
   // Firefox Beta reports the display version on the CLI and the base in application.ini.
-  const cliVersion = pin.flavor === "daylight"
-    ? pin.displayVersion
-    : pin.geckoVersion;
+  const cliVersion = pin.displayVersion ?? pin.geckoVersion;
   const words = version.trim().split(/\s+/);
   if (
     (version.match(/(?<![0-9])[0-9]{14}(?![0-9])/g) ?? []).length !== 2 ||
@@ -323,7 +345,12 @@ async function localDaylight(input: string, output: string, checkout: string) {
       await Deno.readTextFile(path.join(app, "application.ini")),
       product,
     );
-    await applyFloorpProduct(app, product, receipt.version.machineVersion);
+    await applyFloorpProduct(
+      app,
+      product,
+      receipt.version.machineVersion,
+      workspace,
+    );
     await provePrivateBuild(
       app,
       product,
@@ -337,13 +364,14 @@ async function localDaylight(input: string, output: string, checkout: string) {
       ...receipt,
       archive: { filename, ...await sha256File(packaged) },
     };
-    await Deno.mkdir(output);
-    await Deno.copyFile(packaged, path.join(output, filename));
-    await Deno.writeTextFile(
-      path.join(output, "local-daylight.json"),
-      JSON.stringify(result, null, 2) + "\n",
-      { createNew: true },
-    );
+    await stagePreviewOutput(output, async (staged) => {
+      await Deno.copyFile(packaged, path.join(staged, filename));
+      await Deno.writeTextFile(
+        path.join(staged, "local-daylight.json"),
+        JSON.stringify(result, null, 2) + "\n",
+        { createNew: true },
+      );
+    });
   } finally {
     await Deno.remove(workspace, { recursive: true });
   }
@@ -386,6 +414,7 @@ if (import.meta.main) {
     }
     const input = path.resolve(inputPath);
     const output = path.resolve(outputPath);
+    Deno.chdir(PROJECT_ROOT);
     if (mode === "local-daylight") {
       await localDaylight(input, output, checkout);
       Deno.exit(0);
@@ -415,7 +444,12 @@ if (import.meta.main) {
         );
       } else {
         const product = { ...pin, flavor: "starlight" as const };
-        await applyFloorpProduct(floorp, product, version.machineVersion);
+        await applyFloorpProduct(
+          floorp,
+          product,
+          version.machineVersion,
+          workspace,
+        );
         await provePrivateBuild(
           floorp,
           product,
@@ -429,13 +463,14 @@ if (import.meta.main) {
           ...await sha256File(packageFile),
         };
         const receipt = candidateReceipt(pin, source, baseVersion, archive);
-        await Deno.mkdir(output);
-        await Deno.copyFile(packageFile, path.join(output, PREVIEW_PACKAGE));
-        await Deno.writeTextFile(
-          path.join(output, "experimental-candidate.json"),
-          JSON.stringify(receipt, null, 2) + "\n",
-          { createNew: true },
-        );
+        await stagePreviewOutput(output, async (staged) => {
+          await Deno.copyFile(packageFile, path.join(staged, PREVIEW_PACKAGE));
+          await Deno.writeTextFile(
+            path.join(staged, "experimental-candidate.json"),
+            JSON.stringify(receipt, null, 2) + "\n",
+            { createNew: true },
+          );
+        });
       }
     } finally {
       await Deno.remove(workspace, { recursive: true });

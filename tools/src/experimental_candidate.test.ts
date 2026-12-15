@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { assertEquals, assertThrows } from "@std/assert";
+import { assertEquals, assertRejects, assertThrows } from "@std/assert";
 import {
   candidateReceipt,
   parsePrivateCandidatePin,
+  requirePreviewAssets,
+  stagePreviewOutput,
   verifyPrivateRuntime,
 } from "./experimental_candidate.ts";
 
@@ -152,4 +154,133 @@ Deno.test("compiled channel and upstream train must agree with the approved prev
       upstream: { ...source.upstream, tracking_ref: "refs/heads/beta" },
     })
   );
+});
+
+Deno.test("Starlight checks the pinned Beta display version separately from the INI base", () => {
+  const beta = {
+    ...pinValue,
+    train: "beta",
+    geckoVersion: "163.0",
+    displayVersion: "163.0b5",
+  };
+  const betaSource = {
+    ...source,
+    upstream: {
+      ...source.upstream,
+      version: "163.0",
+      tracking_ref: "refs/heads/beta",
+      display_version: "163.0b5",
+    },
+  };
+  const pin = parsePrivateCandidatePin(beta, floorp);
+  verifyPrivateRuntime(pin, artifacts, native, betaSource);
+  for (const displayVersion of ["163.0b6", "163.0", undefined]) {
+    assertThrows(() =>
+      verifyPrivateRuntime(pin, artifacts, native, {
+        ...betaSource,
+        upstream: { ...betaSource.upstream, display_version: displayVersion },
+      })
+    );
+  }
+  for (
+    const displayVersion of [
+      "162.0b5",
+      "163.0b0",
+      "163.0",
+      "163.0b05",
+      undefined,
+    ]
+  ) {
+    assertThrows(() =>
+      parsePrivateCandidatePin({ ...beta, displayVersion }, floorp)
+    );
+  }
+  assertThrows(() =>
+    parsePrivateCandidatePin({ ...pinValue, geckoVersion: "162.0b1" }, floorp)
+  );
+  assertThrows(() =>
+    parsePrivateCandidatePin({ ...pinValue, displayVersion: "162.0b1" }, floorp)
+  );
+});
+
+Deno.test("only the Runtime caller may request preview artifacts and mixed pins fail", () => {
+  const text = Deno.readTextFileSync(
+    new URL("../../.github/workflows/package.yml", import.meta.url),
+  ).replaceAll("\r\n", "\n");
+  const dispatch = text.split("  workflow_call:")[0];
+  assertEquals(dispatch.includes("experimental-v2-validation"), false);
+  assertEquals(dispatch.includes("experimental_candidate_pin"), false);
+  const preview =
+    text.split("  experimental-linux-preview:")[1].split("\n  main:")[0];
+  for (
+    const guard of [
+      "inputs.provenance_mode == 'experimental-v2-validation' || inputs.experimental_candidate_pin != ''",
+      '[[ "$MODE" == experimental-v2-validation ]]',
+      '[[ "${GITHUB_REPOSITORY,,}" == floorp-projects/floorp-runtime ]]',
+      "[[ \"$GITHUB_EVENT_NAME\" == 'workflow_dispatch' ]]",
+    ]
+  ) assertEquals(preview.includes(guard), true, guard);
+});
+
+Deno.test("preview packaging rejects a missing or empty settings mount", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    for (
+      const name of [
+        "startup",
+        "content",
+        "resource",
+        "skin",
+        "pages-newtab",
+        "pages-welcome",
+        "pages-notes",
+        "pages-modal-child",
+        "pages-profile-manager",
+        "pages-aboutDialog",
+      ]
+    ) {
+      await Deno.mkdir(root + "/" + name);
+      await Deno.writeTextFile(root + "/" + name + "/asset", "fixture");
+    }
+    await assertRejects(() => requirePreviewAssets(root));
+    await Deno.mkdir(root + "/pages-settings");
+    await assertRejects(
+      () => requirePreviewAssets(root),
+      Error,
+      "pages-settings",
+    );
+    await Deno.writeTextFile(root + "/pages-settings/index.html", "fixture");
+    await requirePreviewAssets(root);
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+Deno.test("preview output is absent on receipt failure and never replaces an existing directory", async () => {
+  const root = await Deno.makeTempDir();
+  try {
+    const output = root + "/result";
+    await assertRejects(
+      () =>
+        stagePreviewOutput(output, async (tmp) => {
+          await Deno.writeTextFile(tmp + "/archive", "test");
+          throw Error("receipt failed");
+        }),
+      Error,
+      "receipt failed",
+    );
+    assertEquals(Array.from(Deno.readDirSync(root)), []);
+    await Deno.mkdir(output);
+    await assertRejects(
+      () => stagePreviewOutput(output, () => Promise.resolve()),
+      Deno.errors.AlreadyExists,
+    );
+    const ok = root + "/ok";
+    await stagePreviewOutput(ok, async (tmp) => {
+      await Deno.writeTextFile(tmp + "/archive", "test");
+      await Deno.writeTextFile(tmp + "/receipt", "ok");
+    });
+    assertEquals(await Deno.readTextFile(ok + "/receipt"), "ok");
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
 });

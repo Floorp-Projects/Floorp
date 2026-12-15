@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import * as path from "@std/path";
 import {
   derivePackageVersionMetadata,
   readMetadataObject,
@@ -31,6 +32,7 @@ export interface PrivateCandidatePin {
   buildId: string;
   buildId2: string;
   geckoVersion: string;
+  displayVersion?: string;
   snapshotSequence: string;
   archive: ArtifactPin;
   observation: ArtifactPin;
@@ -85,6 +87,7 @@ export function parsePrivateCandidatePin(
     "buildId",
     "buildId2",
     "geckoVersion",
+    "displayVersion",
     "snapshotSequence",
     "archive",
     "observation",
@@ -97,6 +100,27 @@ export function parsePrivateCandidatePin(
   const train = fields.train;
   if (train !== "release" && train !== "beta") {
     throw new Error("Invalid Starlight Runtime train");
+  }
+  const geckoVersion = exact(
+    fields.geckoVersion,
+    /^\d+\.\d+(?:\.\d+)?$/,
+    "Gecko base version",
+  );
+  const displayVersion = train === "beta"
+    ? exact(
+      fields.displayVersion,
+      /^[1-9]\d*\.0b[1-9]\d*$/,
+      "Gecko Beta display version",
+    )
+    : undefined;
+  if (
+    displayVersion?.split("b")[0] !==
+      (train === "beta" ? geckoVersion : undefined) ||
+    (train === "release" && fields.displayVersion !== undefined)
+  ) {
+    throw new Error(
+      "Gecko display version does not match the approved train and base",
+    );
   }
   const archive = artifactPin(fields.archive, "Runtime primary archive");
   const observation = artifactPin(
@@ -119,11 +143,8 @@ export function parsePrivateCandidatePin(
     train,
     buildId: validateBuildId(fields.buildId, "approved Runtime BuildID"),
     buildId2: validateUuidV7(fields.buildId2, "approved Floorp BuildID2"),
-    geckoVersion: exact(
-      fields.geckoVersion,
-      /^\d+\.\d+(?:\.\d+)?(?:b[1-9][0-9]*)?$/,
-      "Gecko version",
-    ),
+    geckoVersion,
+    ...(displayVersion === undefined ? {} : { displayVersion }),
     snapshotSequence: exact(
       fields.snapshotSequence,
       /^[1-9][0-9]*$/,
@@ -223,6 +244,13 @@ export function verifyPrivateRuntime(
     "compiled upstream train",
   );
   expect(upstream.version, pin.geckoVersion, "compiled upstream version");
+  if (pin.train === "beta") {
+    expect(
+      upstream.display_version,
+      pin.displayVersion,
+      "compiled Beta display version",
+    );
+  }
   exact(upstream.commit, HEX_SHA, "compiled upstream SHA");
   exact(upstream.tree, HEX_SHA, "compiled upstream tree");
 }
@@ -275,4 +303,60 @@ export function candidateReceipt(
     },
     archive,
   };
+}
+
+export async function requirePreviewAssets(root: string) {
+  for (
+    const name of [
+      "content",
+      "startup",
+      "skin",
+      "resource",
+      "pages-newtab",
+      "pages-settings",
+      "pages-welcome",
+      "pages-notes",
+      "pages-modal-child",
+      "pages-profile-manager",
+      "pages-aboutDialog",
+    ]
+  ) {
+    const mount = path.join(root, name);
+    if (
+      !(await Deno.lstat(mount)).isDirectory ||
+      Deno.readDirSync(mount).next().done
+    ) {
+      throw new Error("Incomplete preview mount: " + name);
+    }
+  }
+}
+
+export async function stagePreviewOutput(
+  output: string,
+  write: (directory: string) => Promise<void>,
+) {
+  async function requireAbsent() {
+    try {
+      await Deno.lstat(output);
+    } catch (error) {
+      if (error instanceof Deno.errors.NotFound) return;
+      throw error;
+    }
+    throw new Deno.errors.AlreadyExists(
+      "Preview output already exists: " + output,
+    );
+  }
+  await requireAbsent();
+  const temp = await Deno.makeTempDir({
+    dir: path.dirname(output),
+    prefix: ".floorp-preview-",
+  });
+  try {
+    await write(temp);
+    await requireAbsent();
+    await Deno.rename(temp, output);
+  } catch (error) {
+    await Deno.remove(temp, { recursive: true });
+    throw error;
+  }
 }
