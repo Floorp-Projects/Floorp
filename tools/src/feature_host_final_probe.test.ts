@@ -372,3 +372,56 @@ Deno.test("missing prerequisites or a Core tab key cannot satisfy identity denia
     await assertRejects(() => identityGate(fault), Error, "identity");
   }
 });
+
+Deno.test("development probe preserves failed automatic startup before a direct open", async () => {
+  const invoke = new Function(
+    "context",
+    "return (" + checkBuiltinGates.toString() + ")(context)",
+  );
+  const ids = ["findbar-placement", "back-button-visibility"];
+  let opens = 0, releases = 0;
+  const open = () => {
+    opens++;
+    throw new Error("unexpected retry");
+  };
+  const observe = () => () => releases++;
+  const definition = { fixtures: { v1: { digest: "fixture" } } };
+  const api = {
+    M0FeatureHost: {
+      openFindbarPlacement: open,
+      openBackButtonVisibility: open,
+    },
+    featureRecovery: {
+      snapshot: () => ids.map((id) => ({ id, status: "failed" })),
+      diagnostics: () => ({
+        features: ids.map((id) => ({ id, reason: "startup_deadline" })),
+      }),
+    },
+    FINDBAR_PLACEMENT_DEFINITION: definition,
+    BACK_BUTTON_VISIBILITY_DEFINITION: definition,
+    observeFindbarPlacement: observe,
+    observeBackButtonVisibility: observe,
+  };
+  await assertRejects(
+    () =>
+      invoke({
+        production: false,
+        root: "fixture/",
+        check: assert,
+        wait: (_label: string, ready: () => boolean) => assert(ready()),
+        ChromeUtils: { importESModule: () => api },
+        Services: {
+          prefs: {
+            getBoolPref: () => true,
+            getStringPref: () => "dev",
+            setStringPref() {},
+          },
+          obs: { addObserver() {}, removeObserver() {} },
+        },
+      }),
+    Error,
+    "status failed (startup_deadline)",
+  );
+  assertEquals(opens, 0);
+  assertEquals(releases, 2);
+});

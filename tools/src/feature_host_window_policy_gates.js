@@ -111,7 +111,7 @@ export async function checkBuiltinGates(context) {
     await turn();
     const page = "about:robots#identity-" + value;
     const opened = new Set();
-    /** @param {Event} event */
+    /** @param {{target: unknown}} event */
     const observe = (event) => opened.add(event.target);
     browser.tabContainer.addEventListener("TabOpen", observe, true);
     let tab;
@@ -265,11 +265,23 @@ export async function checkBuiltinGates(context) {
   });
   /** @param {import("./feature_host_final_probe.types.ts").GatePolicy} policy */
   async function active(policy) {
+    const tag = "dev positive control " + policy.id;
+    // A second open after failed automatic startup can create a new host
+    // and change the journal before the probe reports the original cause.
+    const initial = status(policy);
+    if (initial !== "active") {
+      /** @type {{id: string, reason: string | null}[]} */
+      const rows = featureRecovery.diagnostics().features;
+      const reason = rows.find((row) => row.id === policy.id)?.reason;
+      throw new Error(
+        tag + " status " + initial +
+          (reason === "startup_deadline" ? " (startup_deadline)" : ""),
+      );
+    }
     const host = await policy.open();
     const live = children().filter((proc) =>
       policy.isolated.test(proc.remoteType)
     );
-    const tag = "dev positive control " + policy.id;
     check(status(policy) === "active", tag + " status " + status(policy));
     check(
       host.diagnostics.selectedDigest === policy.digest,
