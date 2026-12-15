@@ -3,7 +3,11 @@
 
 import { createRoot } from "solid-js";
 import type { TabStripWheelGuardPolicy } from "../../../../modules/modules/feature-host/TabStripWheelGuard.sys.mts";
-import { followWheelGuardPolicy, installWheelGuard } from "../index.ts";
+import {
+  followWheelGuardPolicy,
+  installWheelGuard,
+  whenTabStripReady,
+} from "../index.ts";
 import type { WheelGuardEnvironment } from "../types.ts";
 import {
   assert,
@@ -238,6 +242,41 @@ function interruptBinding(
   );
 }
 
+function restoredStrip(retireEarly: boolean) {
+  const { environment, target, dispatch } = fixture();
+  const doc = Object.assign(new EventTarget(), { readyState: "loading" });
+  let available = false;
+  let attachments = 0;
+  const dispose = createRoot((dispose) => {
+    whenTabStripReady(
+      doc as unknown as Document,
+      () => available ? target : undefined,
+      (strip) => {
+        attachments++;
+        assert(strip === target, "restored strip");
+        followWheelGuardPolicy(3, environment, () => undefined);
+      },
+    );
+    return dispose;
+  });
+  if (retireEarly) dispose();
+  doc.readyState = "interactive";
+  doc.dispatchEvent(new Event("readystatechange"));
+  available = true;
+  doc.readyState = "complete";
+  doc.dispatchEvent(new Event("readystatechange"));
+  doc.dispatchEvent(new Event("readystatechange"));
+  assertEquals(attachments, retireEarly ? 0 : 1, "one live attachment");
+  const readout = environment.globalObject.__floorpWheelGuard;
+  dispatch(0, 1);
+  assertEquals(!!readout, !retireEarly, "guard belongs to original root");
+  if (!retireEarly) dispose();
+  assert(
+    !environment.globalObject.__floorpWheelGuard,
+    "unpublished on disposal",
+  );
+}
+
 export async function runAllTests(): Promise<void> {
   const stages = [
     "resolve",
@@ -250,6 +289,14 @@ export async function runAllTests(): Promise<void> {
     "release",
   ] as const;
   await runTests("wheelGuardRecovery.test.ts", [
+    {
+      name: "late restored strip uses the original owner",
+      fn: () => restoredStrip(false),
+    },
+    {
+      name: "closed window does not bind a late strip",
+      fn: () => restoredStrip(true),
+    },
     { name: "stale callback alone cannot cancel input", fn: stillAttached },
     {
       name: "registration interrupted after native add",

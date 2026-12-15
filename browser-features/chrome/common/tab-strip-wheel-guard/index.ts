@@ -4,7 +4,7 @@ import {
   noraComponent,
   NoraComponentBase,
 } from "#features-chrome/utils/base.ts";
-import { onCleanup } from "solid-js";
+import { getOwner, onCleanup, runWithOwner } from "solid-js";
 import { classifyWheelEvent, emptyWheelGuardState } from "./classifier.ts";
 import {
   type InstalledWheelGuard,
@@ -150,11 +150,14 @@ export default class TabStripWheelGuard extends NoraComponentBase {
       return;
     }
 
-    const tabContainer = globalThis.gBrowser
-      ?.tabContainer as NativeTabContainer | undefined;
-    if (!tabContainer) {
-      return;
-    }
+    whenTabStripReady(
+      document,
+      () => globalThis.gBrowser?.tabContainer as NativeTabContainer | undefined,
+      (tabContainer) => this.attach(prefValue, tabContainer),
+    );
+  }
+
+  private attach(prefValue: number, tabContainer: NativeTabContainer) {
     const globalObject = globalThis as unknown as WheelGuardGlobalObject;
     const environment: WheelGuardEnvironment = {
       target: tabContainer,
@@ -166,6 +169,34 @@ export default class TabStripWheelGuard extends NoraComponentBase {
     };
     followWheelGuardPolicy(prefValue, environment);
   }
+}
+
+// SessionStore may already be initialized when a restored window starts
+// loading chrome. Gecko creates gBrowser during that document's startup.
+export function whenTabStripReady(
+  doc: Document,
+  read: () => NativeTabContainer | undefined,
+  attach: (target: NativeTabContainer) => void,
+) {
+  const target = read();
+  if (target) {
+    attach(target);
+    return;
+  }
+  const owner = getOwner();
+  if (!owner || doc.readyState === "complete") return;
+  let retired = false;
+  const ready = () => {
+    if (retired || doc.readyState !== "complete") return;
+    doc.removeEventListener("readystatechange", ready);
+    const target = read();
+    if (target && !retired) runWithOwner(owner, () => attach(target));
+  };
+  onCleanup(() => {
+    retired = true;
+    doc.removeEventListener("readystatechange", ready);
+  });
+  doc.addEventListener("readystatechange", ready);
 }
 
 function resolvePolicy() {
