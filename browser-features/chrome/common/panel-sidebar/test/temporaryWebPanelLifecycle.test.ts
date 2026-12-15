@@ -1615,6 +1615,91 @@ async function testFullscreenSuppressionDestroysAndBlocksTemporaryPanel(): Promi
   }
 }
 
+async function testAdditionalVisibilitySuppressionStates(): Promise<void> {
+  const controller = PanelNavigator.gPanelSidebar;
+  assert(controller, "panel sidebar must be initialized");
+  const root = document.documentElement;
+  const browserElement = document.getElementById("browser");
+  assert(browserElement, "main browser element should exist");
+  const originalChromeHidden = root.getAttribute("chromehidden");
+  const hadInvisibleBMS = root.hasAttribute("invisibleBMS");
+  const hadDataIsChild = browserElement!.hasAttribute("data-is-child");
+
+  async function verifySuppressedState(
+    apply: () => void,
+    restore: () => void,
+    label: string,
+  ): Promise<void> {
+    assertEquals(
+      controller!.openTemporaryPanelFromUrl("https://example.com/", "link", 0),
+      true,
+      `${label}: temporary panel should open before suppression`,
+    );
+    assert(
+      controller!.temporaryPanelInstance(),
+      `${label}: temporary instance should exist before suppression`,
+    );
+    apply();
+    await waitFor(
+      () => !controller!.temporaryPanelInstance(),
+      `${label}: suppression destroys the temporary instance`,
+    );
+    assertEquals(
+      controller!.openTemporaryPanelFromUrl("https://example.com/", "link", 0),
+      false,
+      `${label}: suppressed state must block temporary panel creation`,
+    );
+    restore();
+    await waitFor(
+      () =>
+        controller!.openTemporaryPanelFromUrl(
+          "https://example.com/",
+          "link",
+          0,
+        ) === true,
+      `${label}: restoring visibility allows temporary panels`,
+    );
+    controller!.destroyTemporaryPanel();
+  }
+
+  try {
+    await verifySuppressedState(
+      () => root.setAttribute("invisibleBMS", "true"),
+      () => {
+        if (!hadInvisibleBMS) root.removeAttribute("invisibleBMS");
+      },
+      "invisibleBMS",
+    );
+    await verifySuppressedState(
+      () => root.setAttribute("chromehidden", "toolbar"),
+      () => {
+        if (originalChromeHidden === null) {
+          root.removeAttribute("chromehidden");
+        } else {
+          root.setAttribute("chromehidden", originalChromeHidden);
+        }
+      },
+      "chromehidden toolbar",
+    );
+
+    browserElement!.setAttribute("data-is-child", "true");
+    assertEquals(
+      controller.openTemporaryPanelFromUrl("https://example.com/", "link", 0),
+      false,
+      "embedded browser.xhtml state must block temporary panel creation",
+    );
+  } finally {
+    if (!hadInvisibleBMS) root.removeAttribute("invisibleBMS");
+    if (originalChromeHidden === null) {
+      root.removeAttribute("chromehidden");
+    } else {
+      root.setAttribute("chromehidden", originalChromeHidden);
+    }
+    if (!hadDataIsChild) browserElement!.removeAttribute("data-is-child");
+    controller.destroyTemporaryPanel();
+  }
+}
+
 async function testUrlTemplateAndContainerInheritance(): Promise<void> {
   const controller = PanelNavigator.gPanelSidebar;
   assert(controller, "panel sidebar must be initialized");
@@ -1927,6 +2012,10 @@ export async function runAllTests(): Promise<void> {
       {
         name: "fullscreen suppression destroys and blocks temporary panels",
         fn: testFullscreenSuppressionDestroysAndBlocksTemporaryPanel,
+      },
+      {
+        name: "additional visibility suppression states block temporary panels",
+        fn: testAdditionalVisibilitySuppressionStates,
       },
       {
         name: "URL template and container inheritance",
