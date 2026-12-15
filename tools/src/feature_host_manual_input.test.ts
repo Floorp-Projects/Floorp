@@ -6,6 +6,8 @@ import {
   manualPointer,
   manualScenario,
   requireManualOperator,
+  syntheticInputEvidence,
+  syntheticScenario,
 } from "./feature_host_manual_input.ts";
 
 const desk = {
@@ -54,6 +56,16 @@ Deno.test("UV-25 manual script skips ordinary runs and refuses headless Gecko be
     Error,
     "visible test browser",
   );
+});
+
+Deno.test("UV-25 manual input cannot dispatch the synthetic scenario", () => {
+  for (const input of ["synthesizeMouseEvent", "sendWheelEvent"]) {
+    assert(!manualScenario.includes(input));
+    assert(syntheticScenario.includes(input));
+  }
+  assert(!syntheticScenario.includes("manualInput"));
+  assert(!syntheticScenario.includes("physical mouse"));
+  assert(!/manual |physical input|operator-reported/i.test(syntheticScenario));
 });
 
 Deno.test("UV-25 ignores untrusted, secondary, touch and non-primary presses", () => {
@@ -152,6 +164,20 @@ Deno.test("UV-25 wheel measurements require eight clicks and eight separate conf
     questions.every((text) => text.includes("wheel") && text.includes("8")),
   );
   assertEquals(evidence.samples, measurements());
+  const synthetic = syntheticInputEvidence(rows);
+  assertEquals(synthetic.samples, measurements());
+  assertEquals(synthetic.wheelSamples, wheels);
+  assertEquals(synthetic.provenance, "Gecko synthetic mouse and wheel events");
+  assert(
+    !synthetic.hardwareVerified &&
+      !JSON.stringify(synthetic).includes("secret"),
+  );
+  assertThrows(() => syntheticInputEvidence(rows.slice(1)));
+  assertThrows(() =>
+    syntheticInputEvidence(
+      rows.with(-1, { ...rows.at(-1)!, wheelTurnMs: 1501 }),
+    )
+  );
   assertEquals(evidence.wheelSamples, wheels);
   assert(!evidence.hardwareVerified);
   assertThrows(() => requireManualOperator(desk, () => false, true));

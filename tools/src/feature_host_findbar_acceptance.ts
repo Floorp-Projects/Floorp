@@ -4,6 +4,8 @@
 // deno run -A tools/src/feature_host_findbar_acceptance.ts [--cycles=2..32]
 // Cycles count synthetic update/rollback pairs. Default 2. Every second
 // cycle also releases an old window reply after replacement.
+// --isolate-back --synthetic-input exercises the same event paths with
+// Gecko widget events on a test display. It cannot produce manual evidence.
 // External desktop only: add --isolate-back --manual-input. Use a physical
 // mouse for the eight prompted selections. Add --manual-wheel for eight
 // further physical wheel prompts on the same blank tab. No other input.
@@ -17,6 +19,8 @@ import {
   operatorBudgetMs,
   requireManualOperator,
   smokeLimits,
+  syntheticInputEvidence,
+  syntheticScenario,
 } from "./feature_host_manual_input.ts";
 import {
   assertProcessRecoveryPlatform,
@@ -29,6 +33,13 @@ import {
 import { launchFeatureBrowser } from "./feature_host_qa_environment.ts";
 
 export function findbarPlan(args: readonly string[]) {
+  if (args.includes("--synthetic-input")) {
+    assert(
+      args.includes("--isolate-back") && !args.includes("--manual-input") &&
+        !args.includes("--manual-wheel"),
+      "Synthetic input requires --isolate-back without manual options",
+    );
+  }
   const wheel = args.filter((arg) => arg.startsWith("--manual-wheel"));
   assert(
     !wheel.length || (wheel.length === 1 && wheel[0] === "--manual-wheel" &&
@@ -50,6 +61,7 @@ export function findbarPlan(args: readonly string[]) {
     "--isolate-back",
     "--prelaunch",
     "--manual-input",
+    "--synthetic-input",
     "--manual-wheel",
     ...options,
   ];
@@ -141,7 +153,7 @@ export function findbarCycleEvidence(
   plan: ReturnType<typeof findbarPlan>,
   children: unknown,
   durations: unknown,
-  manual: boolean,
+  input: boolean | "synthetic",
   wheel = false,
 ) {
   const steps = [
@@ -151,32 +163,26 @@ export function findbarCycleEvidence(
       { suffix },
     ) => ["update" + suffix, "rollback" + suffix]),
   ];
-  // Each series of eight operator prompts has four separate generations.
-  assert(!wheel || manual);
-  assert(
-    Array.isArray(children) &&
-      children.length === steps.length + (manual ? 4 : 0) + (wheel ? 4 : 0),
-  );
-  if (manual) {
-    assertEquals(children.slice(steps.length).map((row) => row.step), [
-      "manual update 1",
-      "manual rollback 1",
-      "manual update 2",
-      "manual rollback 2",
-      ...(wheel
-        ? [
-          "wheel update 1",
-          "wheel rollback 1",
-          "wheel update 2",
-          "wheel rollback 2",
-        ]
-        : []),
+  // Each series of eight input samples has four separate generations.
+  assert(!wheel || input);
+  assert(input !== "synthetic" || wheel);
+  const extra = (label: string) =>
+    [1, 2].flatMap((i) => [
+      label + " update " + i,
+      label + " rollback " + i,
     ]);
-  }
+  const expected = [
+    ...steps,
+    ...(input ? extra(input === "synthetic" ? "synthetic" : "manual") : []),
+    ...(wheel
+      ? extra(input === "synthetic" ? "synthetic wheel" : "wheel")
+      : []),
+  ];
+  assert(Array.isArray(children) && children.length === expected.length);
   assert(Array.isArray(durations) && durations.length === plan.cycles.length);
   const rows = children.slice(0, steps.length);
-  for (const [i, row] of rows.entries()) {
-    assertEquals(row.step, steps[i]);
+  for (const [i, row] of children.entries()) {
+    assertEquals(row.step, expected[i]);
     assert(Number.isSafeInteger(row.memoryBytes) && row.memoryBytes > 0);
     assert(
       Number.isSafeInteger(row.parentMemoryBytes) && row.parentMemoryBytes > 0,
@@ -185,7 +191,9 @@ export function findbarCycleEvidence(
       row.memoryBytes <= rows[0].memoryBytes + smokeLimits.childGrowthBytes,
     );
     assert(
-      row.tabSwitchMs <= smokeLimits.tabSwitchMs &&
+      Number.isFinite(row.tabSwitchMs) && row.tabSwitchMs >= 0 &&
+        row.tabSwitchMs <= smokeLimits.tabSwitchMs &&
+        Number.isFinite(row.healthMs) && row.healthMs >= 0 &&
         row.healthMs <= smokeLimits.healthMs,
     );
   }
@@ -203,9 +211,9 @@ export function findbarCycleEvidence(
   };
 }
 
-const observe = (interactive: boolean) =>
+const observe = (interactive: boolean | "synthetic") =>
   String.raw`
-const { pid, profile, nonce, buildID2, boot, prelaunch, isolateBack, manualInput, manualWheel, cycles } = arguments[0];
+const { pid, profile, nonce, buildID2, boot, prelaunch, isolateBack, manualInput, manualWheel, syntheticInput, cycles } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
 const children = [];
@@ -726,7 +734,13 @@ async function rejected(operation) {
     pb.close();
     await until(()=>pb.closed,"private window close");
     check(!store.getBrowserState().includes(marker) && clean(),"private marker absent after closing private window");
-    ${interactive ? manualScenario : ""}
+    ${
+    interactive === "synthetic"
+      ? syntheticScenario
+      : interactive
+      ? manualScenario
+      : ""
+  }
     check(await rejected(()=>target.actor.sendQuery("Attach",JSON.stringify({
       epoch:"stale",generation:1,windowId:"stale"
     }))) && placement==="top","unrelated epoch rejected");
@@ -871,6 +885,7 @@ async function run() {
   const isolateBack = Deno.args.includes("--isolate-back");
   const prelaunch = Deno.args.includes("--prelaunch");
   const manual = Deno.args.includes("--manual-input");
+  const synthetic = Deno.args.includes("--synthetic-input");
   const wheel = Deno.args.includes("--manual-wheel");
   if (manual) {
     requireManualOperator(
@@ -944,6 +959,8 @@ user_pref("browser.tabs.warnOnClose",false);
     for (const boot of ["exercise", "restart"]) {
       const manualInput = manual && boot === "exercise";
       const manualWheel = wheel && manualInput;
+      const syntheticInput = synthetic && boot === "exercise";
+      const mode = syntheticInput ? "synthetic" as const : manualInput;
       const launch = await launchFeatureBrowser(
         trace,
         profile,
@@ -951,7 +968,7 @@ user_pref("browser.tabs.warnOnClose",false);
         boot === "exercise" ? 1 : 2,
         dir,
         trace.runtimeExpectedBuildId,
-        manualInput ? "manual-input" : undefined,
+        mode ? "manual-input" : undefined,
       );
       try {
         const pid = launch.root.pid;
@@ -975,6 +992,7 @@ user_pref("browser.tabs.warnOnClose",false);
         }
         const scriptMs = 45000 + (manualInput ? operatorBudgetMs : 0) +
           (manualWheel ? operatorBudgetMs : 0) +
+          (syntheticInput ? 60000 : 0) +
           (boot === "exercise" ? plan.extraTimeMs : 0);
         await launch.client.send("WebDriver:SetTimeouts", {
           script: scriptMs,
@@ -983,7 +1001,7 @@ user_pref("browser.tabs.warnOnClose",false);
         const request = launch.client.sendWithTimeout(
           "WebDriver:ExecuteAsyncScript",
           {
-            script: observe(manualInput),
+            script: observe(mode),
             args: [{
               pid,
               profile,
@@ -994,6 +1012,7 @@ user_pref("browser.tabs.warnOnClose",false);
               isolateBack,
               manualInput,
               manualWheel,
+              syntheticInput,
               cycles: plan.cycles,
             }],
           },
@@ -1053,9 +1072,17 @@ user_pref("browser.tabs.warnOnClose",false);
             plan,
             value.children,
             value.cycleMs,
-            manualInput,
-            manualWheel,
+            mode,
+            manualWheel || syntheticInput,
           );
+          if (syntheticInput) {
+            scenario.syntheticInput = syntheticInputEvidence(samples);
+            trace.assertions.push({
+              id: "synthetic pointer and wheel budgets",
+              detail: "exercise",
+              passed: true,
+            });
+          }
           const { stalledPid } = value;
           assert(
             launch.ownership.members.has(stalledPid),

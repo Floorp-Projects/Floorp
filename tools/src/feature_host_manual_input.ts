@@ -71,11 +71,7 @@ function peerSample(row: Record<string, unknown>) {
   return { peerHealthMs, peerBytes };
 }
 
-export function manualInputEvidence(
-  rows: unknown,
-  ask: typeof confirm,
-  wheel = false,
-) {
+function inputMeasurements(rows: unknown, wheel: boolean) {
   assert(
     Array.isArray(rows) && rows.length === phases.length * (wheel ? 2 : 1),
   );
@@ -111,16 +107,7 @@ export function manualInputEvidence(
       sample.peerBytes <= samples[0].peerBytes + smokeLimits.childGrowthBytes,
     );
   }
-  assert(
-    ask(
-      wheel
-        ? "Did you make ALL 8 clicks and ALL 8 wheel movements with a local physical mouse, without a touchpad, automation, emulation or remote input?"
-        : "Did you make ALL 8 prompted selections with a local physical mouse, without automation, emulation or remote input?",
-    ),
-    "Manual run was not confirmed",
-  );
   return {
-    provenance: "operator-reported local physical mouse",
     hardwareVerified: false,
     interval:
       "browser pointerdown timestamp to TabSelect and next main-thread turn",
@@ -135,11 +122,69 @@ export function manualInputEvidence(
   };
 }
 
+export function manualInputEvidence(
+  rows: unknown,
+  ask: typeof confirm,
+  wheel = false,
+) {
+  const measured = inputMeasurements(rows, wheel);
+  assert(
+    ask(
+      wheel
+        ? "Did you make ALL 8 clicks and ALL 8 wheel movements with a local physical mouse, without a touchpad, automation, emulation or remote input?"
+        : "Did you make ALL 8 prompted selections with a local physical mouse, without automation, emulation or remote input?",
+    ),
+    "Manual run was not confirmed",
+  );
+  return { provenance: "operator-reported local physical mouse", ...measured };
+}
+
+export function syntheticInputEvidence(rows: unknown) {
+  return {
+    provenance: "Gecko synthetic mouse and wheel events",
+    ...inputMeasurements(rows, true),
+  };
+}
+
+// Only the synthetic script includes a widget input source. Never target a
+// page, another window or a tab selected by coordinates alone.
+const widgetInput = String.raw`
+  async function synthesize(wheel) {
+    const center = () => {
+      if (!win.document.hasFocus() || win.document.visibilityState!=="visible" ||
+          !other.isConnected || g.selectedTab!==(wheel?other:before) ||
+          g.visibleTabs.at(-1)!==other || other.linkedBrowser.currentURI.spec!=="about:blank") return;
+      const r = other.getBoundingClientRect();
+      const x = Math.floor(r.left+r.width/2), y = Math.floor(r.top+r.height/2);
+      const hit = win.document.elementFromPoint(x,y);
+      if (r.width>0 && r.height>0 && hit && other.contains(hit) &&
+          !hit.closest(".tab-close-button")) return {x,y};
+    };
+    await until(center,"synthetic blank tab at the hit point");
+    const point = center();
+    if (!point) throw new Error("synthetic target changed");
+    const {x,y} = point;
+    const utils = win.windowUtils;
+    if (wheel) {
+      utils.sendWheelEvent(x,y,0,1,0,win.WheelEvent.DOM_DELTA_LINE,0,0,1,0);
+    } else {
+      const options = {isAsyncEnabled:false};
+      win.synthesizeMouseEvent("mousedown",x,y,{button:0,buttons:1,clickCount:1},options);
+      win.synthesizeMouseEvent("mouseup",x,y,{button:0,buttons:0,clickCount:1},options);
+    }
+  }
+`;
+
 // Observe the one owned tab passively. No event or wheel delta leaves this listener.
-export const manualWheelPrompt = String.raw`
+function wheelScript(synthetic: boolean) {
+  return String.raw`
 async function wheelPrompt(index) {
   const prompt = win.document.createXULElement("label");
-  prompt.setAttribute("value","UV-25  "+index+"/8   Roll the mouse wheel one notch over the last blank tab. No clicks or keys.");
+  prompt.setAttribute("value","UV-25  "+index+"/8   ${
+    synthetic
+      ? "Synthetic wheel over the last blank tab"
+      : "Roll the mouse wheel one notch over the last blank tab. No clicks or keys."
+  }");
   prompt.style.cssText="background:#164686;color:white;font-size:16px;padding:8px";
   const receipt = Promise.withResolvers();
   function wheel(event) {
@@ -160,6 +205,7 @@ async function wheelPrompt(index) {
     other.addEventListener("wheel",wheel,{capture:true,passive:true});
     win.document.getElementById("navigator-toolbox").append(prompt);
     check(prompt.getBoundingClientRect().height>0,"visible wheel instruction");
+    ${synthetic ? "await synthesize(true);" : ""}
     return await receipt.promise;
   } finally {
     win.clearTimeout(timer);
@@ -168,12 +214,17 @@ async function wheelPrompt(index) {
   }
 }
 `;
+}
+export const manualWheelPrompt = wheelScript(false);
 
 // Executed in the existing owned test window only. Health is sampled on the
 // independent Back child while Findbar is replaced. active() still measures
 // each new Findbar child using the regular IPC and memory limits.
-export const manualScenario = String.raw`
-if (manualInput) {
+function inputScript(synthetic: boolean) {
+  const label = synthetic ? "synthetic" : "manual";
+  return String.raw`
+if (${synthetic ? "syntheticInput" : "manualInput"}) {
+  ${synthetic ? widgetInput : ""}
   const allowed = ${manualPointer.toString()};
   const gfx = Components.classes["@mozilla.org/gfx/info;1"].getService(Ci.nsIGfxInfo);
   check(gfx.isHeadless===false && peer && !PrivateBrowsingUtils.isWindowPrivate(win),
@@ -189,7 +240,7 @@ if (manualInput) {
   async function peerMemory() {
     const row = await summary(peer);
     check(row?.childID===peer.childID && row.memory>0 && peer.proc.canSend,
-      "same Back process throughout manual load");
+      "same Back process throughout ${label} load");
     return row.memory;
   }
   const nextTurn = () => new Promise(resolve=>
@@ -198,7 +249,11 @@ if (manualInput) {
     check(g.selectedTab===before && g.visibleTabs.at(-1)===other &&
       other.linkedBrowser.currentURI.spec==="about:blank", "expected blank target tab");
     const prompt = win.document.createXULElement("label");
-    prompt.setAttribute("value","UV-25  "+(samples.length+1)+"/8   Click the last blank tab once with your physical mouse");
+    prompt.setAttribute("value","UV-25  "+(samples.length+1)+"/8   ${
+    synthetic
+      ? "Synthetic click on the last blank tab"
+      : "Click the last blank tab once with your physical mouse"
+  }");
     prompt.style.cssText="background:#164686;color:white;font-size:16px;padding:8px";
     const down = Promise.withResolvers();
     const selected = Promise.withResolvers();
@@ -216,14 +271,17 @@ if (manualInput) {
     function release(event) {
       if (started && allowed(event)) released.resolve();
     }
-    let timer = win.setTimeout(()=>down.reject(new Error("physical input deadline")),${manualWaitMs});
+    let timer = win.setTimeout(()=>down.reject(new Error("${
+    synthetic ? "synthetic" : "physical"
+  } input deadline")),${manualWaitMs});
     try {
       other.addEventListener("pointerdown",pointer,true);
       other.addEventListener("pointerup",release,true);
       g.tabContainer.addEventListener("TabSelect",selection,true);
       win.document.getElementById("navigator-toolbox").append(prompt);
-      check(prompt.getBoundingClientRect().height>0, "visible manual input instruction");
-      const timestamp = await down.promise;
+      check(prompt.getBoundingClientRect().height>0, "visible ${label} input instruction");
+      ${synthetic ? "await synthesize(false);" : ""}
+    const timestamp = await down.promise;
       win.clearTimeout(timer);
       timer = win.setTimeout(()=>{
         selected.reject(new Error("TabSelect deadline"));
@@ -237,11 +295,11 @@ if (manualInput) {
         phase==="window" ? released.promise.then(work) : work(),
       ]);
       check(g.selectedTab===other && turnAt-timestamp<=smokeLimits.tabSwitchMs,
-        "manual selection stays within switch budget");
+        "${label} selection stays within switch budget");
       samples.push({phase,selectedMs:selectedAt-timestamp,nextTurnMs:turnAt-timestamp,
         peerHealthMs,peerBytes:await peerMemory()});
       g.selectedTab = before;
-      resources("manual "+phase,1);
+      resources("${label} "+phase,1);
     } finally {
       win.clearTimeout(timer);
       prompt.remove();
@@ -252,7 +310,7 @@ if (manualInput) {
     }
     check(g.selectedTab===before,"original tab selected after click input");
   }
-  ${manualWheelPrompt}
+  ${wheelScript(synthetic)}
   async function wheelSample(phase,work) {
     const tabs = [...g.tabs];
     check(g.selectedTab===before && g.visibleTabs.at(-1)===other &&
@@ -269,7 +327,7 @@ if (manualInput) {
         g.selectedTab===other && g.tabs.length===tabs.length && tabs.every((tab,i)=>g.tabs[i]===tab) &&
         other.linkedBrowser.currentURI.spec==="about:blank","wheel turn within budget and target intact");
       samples.push({phase,wheelTurnMs,operationMs,peerHealthMs,peerBytes:await peerMemory()});
-      resources("wheel "+phase,1);
+      resources("${synthetic ? "synthetic wheel" : "wheel"} "+phase,1);
     } finally {
       if (before.isConnected) g.selectedTab = before;
     }
@@ -288,7 +346,12 @@ if (manualInput) {
     }
     await measure("final",()=>{});
   }
-  await series("manual",sample);
-  if (manualWheel) await series("wheel",wheelSample);
+  await series("${label}",sample);
+  ${synthetic ? "" : "if (manualWheel) "}await series("${
+    synthetic ? "synthetic wheel" : "wheel"
+  }",wheelSample);
 }
 `;
+}
+export const manualScenario = inputScript(false);
+export const syntheticScenario = inputScript(true);

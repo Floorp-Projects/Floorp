@@ -97,6 +97,21 @@ Deno.test("UV-25 keeps both original cycles and bounds opt-in repetition", () =>
   );
 });
 
+Deno.test("UV-25 synthetic input has its own explicit mode and requires the isolated Back peer", () => {
+  const args = ["--isolate-back", "--synthetic-input"];
+  assertEquals(findbarPlan(args), findbarPlan([]));
+  for (
+    const invalid of [
+      ["--synthetic-input"],
+      [...args, "--manual-input"],
+      [...args, "--manual-wheel"],
+      [...args, "--manual-input", "--manual-wheel"],
+      [...args, "--synthetic-input"],
+      ["--isolate-back", "--synthetic-inpt"],
+    ]
+  ) assertThrows(() => findbarPlan(invalid));
+});
+
 Deno.test("UV-25 manual wheel mode requires both manual input and the isolated peer", () => {
   const flags = ["--manual-input", "--isolate-back", "--manual-wheel"];
   assertEquals(findbarPlan(flags), findbarPlan([]));
@@ -183,6 +198,50 @@ Deno.test("UV-25 records synthetic distributions independently of the physical-i
     findbarCycleEvidence(plan, wheels, durations, true, true),
     evidence,
   );
+  const synthetic = wheels.map((row) => ({
+    ...row,
+    step: row.step.replace(/^manual /, "synthetic ").replace(
+      /^wheel /,
+      "synthetic wheel ",
+    ),
+  }));
+  assertEquals(
+    findbarCycleEvidence(plan, synthetic, durations, "synthetic", true),
+    evidence,
+  );
+  assertThrows(() =>
+    findbarCycleEvidence(plan, synthetic, durations, true, true)
+  );
+  assertThrows(() =>
+    findbarCycleEvidence(plan, wheels, durations, "synthetic", true)
+  );
+  assertThrows(() =>
+    findbarCycleEvidence(plan, synthetic, durations, "synthetic", false)
+  );
+  for (const rows of [wheels, synthetic]) {
+    const mode = rows === wheels ? true : "synthetic";
+    for (
+      const mutation of [
+        { memoryBytes: 0 },
+        { memoryBytes: 1001 + smokeLimits.childGrowthBytes },
+        { parentMemoryBytes: -1 },
+        { tabSwitchMs: -1 },
+        { tabSwitchMs: NaN },
+        { healthMs: smokeLimits.healthMs + 1 },
+        { healthMs: -1 },
+      ]
+    ) {
+      assertThrows(() =>
+        findbarCycleEvidence(
+          plan,
+          rows.with(-1, { ...rows.at(-1)!, ...mutation }),
+          durations,
+          mode,
+          true,
+        )
+      );
+    }
+  }
   assertThrows(() => findbarCycleEvidence(plan, wheels, durations, true));
   assertThrows(() => findbarCycleEvidence(plan, manual, durations, true, true));
   assertThrows(() =>
