@@ -837,6 +837,14 @@ export async function runTrialProbe(platform, expected) {
             !first.hidden && !second.hidden && placement.at(-1) === "top",
           "Core menu and tab switch during the stall",
         );
+        const prior = host.windowPolicyTrial(win);
+        const healthy = peer.windowPolicyTrial(win);
+        const offer = featureRecovery.updateAction(win, find);
+        check(
+          items.update && items.stop && typeof offer === "function" &&
+            prior?.current() && healthy?.current() && proc.canSend,
+          "live generation offers observed during the stall",
+        );
         await gone(target);
         await until(() => abnormal, "abnormal process shutdown");
         const elapsedMs = Math.ceil(win.performance.now() - start);
@@ -855,6 +863,93 @@ export async function runTrialProbe(platform, expected) {
             placement.at(-1) === null &&
             await persisted(),
           "only Findbar quarantined on disk",
+        );
+        // Keep the real controls and Core proposal that were offered while
+        // the child could still receive queries. The replacement menu must
+        // not lend its healthy peer's authority to any of them.
+        const fresh = await recoveryItems(win);
+        const beforeTabs = Array.from(browser.tabs);
+        const registered = [placement.length, visibility.length];
+        const state = () =>
+          JSON.stringify([host.diagnostics, peer.diagnostics]);
+        const journals = () =>
+          Promise.all([find, back].map((id) =>
+            platform.IOUtils.readUTF8(
+              PathUtils.join(
+                expected.profile,
+                "floorp-feature-" + id,
+                "state.json",
+              ),
+              { decompress: false },
+            )
+          ));
+        const previous = state();
+        const records = await journals();
+        let changed = false, expired = false, denied = false;
+        const observed = () => {
+          changed = true;
+        };
+        const events = [
+          "TabOpen",
+          "TabClose",
+          "TabShow",
+          "TabHide",
+          "TabSelect",
+          "TabMove",
+        ];
+        try {
+          for (const name of events) {
+            browser.tabContainer.addEventListener(name, observed, true);
+          }
+          items.update?.dispatchEvent(
+            new win.Event("command", { bubbles: true }),
+          );
+          items.stop?.dispatchEvent(
+            new win.Event("command", { bubbles: true }),
+          );
+          try {
+            prior.include(false);
+          } catch (error) {
+            denied = Error.isError(error) &&
+              error.message === "window policy changed";
+          }
+          try {
+            await offer();
+          } catch (error) {
+            expired = Error.isError(error) &&
+              error.message === "Update no longer available";
+          }
+          const after = await journals();
+          check(
+            expired && denied && prior.signal.aborted && !prior.current() &&
+              !items.update?.isConnected && !items.stop?.isConnected &&
+              !fresh.update && !fresh.stop && !fresh.resume && fresh.stopBack &&
+              !host.windowPolicyTrial(win) && healthy.current() &&
+              !changed && browser.selectedTab === second &&
+              beforeTabs.length === browser.tabs.length &&
+              beforeTabs.every((tab, i) => browser.tabs[i] === tab) &&
+              registered[0] === placement.length &&
+              registered[1] === visibility.length &&
+              previous === state() && records.every((data, i) =>
+                data === after[i]
+              ) &&
+              !live(find).length && m0PayloadEvaluationsForTests() === 2,
+            "retired controls leave both journals, tabs and registrations intact",
+          );
+        } finally {
+          for (const name of events) {
+            browser.tabContainer.removeEventListener(name, observed, true);
+          }
+        }
+        healthy.include(false);
+        const muted = visibility.at(-1) === null;
+        healthy.include(true);
+        check(
+          muted && visibility.length === registered[1] + 2 &&
+            visibility.at(-1) === "user-setting" &&
+            placement.length === registered[0] && placement.at(-1) === null &&
+            browser.selectedTab === second && await persisted(),
+          "Back still controls only its own window effect",
         );
         const peerNow = await verify(back, "v1");
         check(

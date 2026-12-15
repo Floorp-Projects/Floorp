@@ -153,8 +153,10 @@ class TrialTests(unittest.TestCase):
 
     def test_active_peer_survives_until_verified_browser_quit(self):
         controls = [*qa.START, *qa.ADMIT, *qa.ADMIT, "the stalled process consumed CPU",
-                    "Core menu and tab switch during the stall", qa.RETIRED,
+                    "Core menu and tab switch during the stall", "live generation offers observed during the stall", qa.RETIRED,
                     "abnormal child exit rejected both queries", "only Findbar quarantined on disk",
+                    "retired controls leave both journals, tabs and registrations intact",
+                    "Back still controls only its own window effect",
                     *qa.VERIFY, "same Back process answers after the stall"]
         controls.insert(controls.index("automatic startup selections"), "bundled chrome in original window")
         args = dict(bundled_test=True, stall_findbar=True)
@@ -240,8 +242,10 @@ class TrialTests(unittest.TestCase):
 
     def test_stall_probe_rejects_loss_of_evidence_or_extra_evaluation(self):
         checks = [*qa.START, *qa.ADMIT, *qa.ADMIT, "the stalled process consumed CPU",
-                  "Core menu and tab switch during the stall", qa.RETIRED,
+                  "Core menu and tab switch during the stall", "live generation offers observed during the stall", qa.RETIRED,
                   "abnormal child exit rejected both queries", "only Findbar quarantined on disk",
+                  "retired controls leave both journals, tabs and registrations intact",
+                  "Back still controls only its own window effect",
                   *qa.VERIFY, "same Back process answers after the stall", qa.RETIRED,
                   "Back stopped independently", qa.WORK, "exact evaluation count"]
         checks.insert(checks.index("automatic startup selections"), "bundled chrome in original window")
@@ -257,6 +261,7 @@ class TrialTests(unittest.TestCase):
         with self.assertRaises(qa.final.Rejected):
             qa.validate_result(first, "stall", 11, bundled_test=True)
         for bad in (dict(evaluations=3), dict(findbar="disabled"), dict(checks=checks[:-1]),
+                    dict(checks=[s for s in checks if s != "retired controls leave both journals, tabs and registrations intact"]),
                     dict(children=first["children"][::-1]), dict(ownership=first["ownership"][:-1]),
                     *(dict(stall=dict(first["stall"], **mutation)) for mutation in
                       (dict(cpuMs=99), dict(elapsedMs=12000), dict(elapsedMs=True), dict(abnormal=False),

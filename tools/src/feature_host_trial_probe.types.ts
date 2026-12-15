@@ -107,6 +107,7 @@ export type TrialWindow = ProbeWindow & EventTarget & {
   close(): void;
   performance: Pick<Performance, "now" | "getEntriesByName">;
   gBrowser: {
+    tabContainer: EventTarget;
     getFindBar(): Promise<TrialFindbar>;
     getCachedFindBar(): TrialFindbar | null;
     selectedBrowser: { getBoundingClientRect(): DOMRect };

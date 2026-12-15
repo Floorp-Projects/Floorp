@@ -136,8 +136,10 @@ STALL_START = ("stall", "stall-active")
 STALL_CHILDREN = {**{boot: [(BACK, "v1"), (FIND, "v1")] for boot in STALL_START},
                   "quarantine": [], "peer-restart": [(BACK, "v1")]}
 STALL_CHECKS = [*START, *ADMIT, *ADMIT, "the stalled process consumed CPU",
-                "Core menu and tab switch during the stall", RETIRED,
+                "Core menu and tab switch during the stall", "live generation offers observed during the stall", RETIRED,
                 "abnormal child exit rejected both queries", "only Findbar quarantined on disk",
+                "retired controls leave both journals, tabs and registrations intact",
+                "Back still controls only its own window effect",
                 *VERIFY, "same Back process answers after the stall"]
 STALL_OWNERS = [("startup", BACK, 1), ("startup", FIND, 1), ("peer-only", FIND, 0),
                 ("peer-only", BACK, 1)]
