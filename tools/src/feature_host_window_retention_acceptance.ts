@@ -239,12 +239,12 @@ const script = String.raw`
       check(refs.length === 4 && live(refs) === 0, live(refs) + " retained " + kind + " " + phase);
     }
   }
-  // Preserve the online samples before settling the same profile. No
-  // changes to the clients, their data, or the ordinary assertion set.
-  if (params.afterClose) {
+  // Require release in the ordinary online run too, without waiting for
+  // startup reads to settle or switching the profile offline.
+  if (!params.offline) {
     check(!Services.io.offline, "online through both collections");
-    checkReleased("before switching offline");
-    Services.io.offline = true;
+    checkReleased(params.afterClose ? "before switching offline" : "while online");
+    if (params.afterClose) Services.io.offline = true;
   }
   if (params.offline || params.afterClose) {
     await until(() => !client._importingPromise && !startupClient._importingPromise,
