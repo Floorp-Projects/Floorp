@@ -21,6 +21,10 @@ const script = String.raw`
   await until(() => get(""), "Core recovery menu");
   first.resizeTo(params.width, params.height);
   await until(() => first.innerWidth <= params.width + 40 && first.innerHeight <= params.height + 40, "compact window");
+  if (params.scaled) {
+    check(first.devicePixelRatio === 2, "double chrome scale");
+    check(first.matchMedia("(prefers-contrast: more)").matches, "high contrast requested in chrome");
+  }
   const focus = first.gURLBar.inputField;
   first.gURLBar.focus();
   await until(() => doc.activeElement === focus, "return target");
@@ -65,11 +69,19 @@ if (import.meta.main) {
     "feature-preview",
     script,
     () =>
-      [[720, 560], [520, 460]].map(([width, height]) => ({
+      [[720, 560, 1], [520, 460, 1], [560, 440, 2]].map((
+        [width, height, scale],
+      ) => ({
         boot: "keyboard-" + width,
-        params: { width, height },
+        params: { width, height, scaled: scale === 2 },
         prefs: {
           "browser.startup.page": 0,
+          ...(scale === 2
+            ? {
+              "layout.css.devPixelsPerPx": "2.0",
+              "ui.useAccessibilityTheme": 1,
+            }
+            : {}),
           "noraneko.features.enabled": JSON.stringify({
             common: [],
             static: [],
