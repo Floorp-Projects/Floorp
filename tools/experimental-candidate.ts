@@ -109,26 +109,18 @@ async function unpackApprovedRuntime(
 ) {
   const archive = path.join(input, "archive.zip");
   const observation = path.join(input, "observation.zip");
-  for (
-    const [file, approved] of [[archive, pin.archive], [
-      observation,
-      pin.observation,
-    ]] as const
-  ) {
-    if (`sha256:${(await sha256File(file)).sha256}` !== approved.digest) {
-      throw new Error(
-        `Unapproved downloaded artifact digest: ${path.basename(file)}`,
-      );
-    }
-  }
   const primaryRoot = path.join(workspace, "primary");
   const observationRoot = path.join(workspace, "native");
   const appRoot = path.join(workspace, "app");
   await Deno.mkdir(primaryRoot);
   await Deno.mkdir(observationRoot);
   await Deno.mkdir(appRoot);
-  await extractZipSafely(archive, primaryRoot);
-  await extractZipSafely(observation, observationRoot);
+  await extractZipSafely(archive, primaryRoot, undefined, {
+    approvedHostedDigest: pin.archive.digest,
+  });
+  await extractZipSafely(observation, observationRoot, undefined, {
+    approvedHostedDigest: pin.observation.digest,
+  });
 
   const primaryNames = Array.from(
     Deno.readDirSync(primaryRoot),

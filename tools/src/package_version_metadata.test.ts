@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import { assertEquals, assertThrows } from "@std/assert";
+import { assertEquals, assertExists, assertThrows } from "@std/assert";
+import machineVersions from "../fixtures/channel-machine-versions.json" with {
+  type: "json",
+};
 import { derivePackageVersionMetadata } from "./package_version_metadata.ts";
 
 const stableBase = "12.21.5";
@@ -98,6 +101,27 @@ Deno.test("Windows product version rejects overflow before numeric conversion", 
     Error,
     "Windows product version",
   );
+});
+
+Deno.test("a Daylight base bump resets the fourth Windows version component", () => {
+  const change = machineVersions.orderCases.find(({ name }) =>
+    name === "Daylight new base resets Windows sequence"
+  );
+  assertExists(change);
+  for (
+    const [version, windows] of [
+      [change.local, [12, 21, 5, 65535]],
+      [change.remote, [12, 22, 0, 1]],
+    ] as const
+  ) {
+    const [base, snapshotSequence] = version.split("-daylight.");
+    const packaged = derivePackageVersionMetadata(base, {
+      ...daylight,
+      snapshotSequence,
+    });
+    assertEquals(packaged.machineVersion, version);
+    assertEquals(packaged.windowsProductVersion, [...windows]);
+  }
 });
 
 Deno.test("metadata rejects unapproved fields, malformed values and flavor mixing", () => {

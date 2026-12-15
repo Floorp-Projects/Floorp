@@ -71,6 +71,16 @@ Floorp Browser is a free and open-source project. If you like Floorp Browser, pl
   </a>
 </div>
 
+## Infrastructure Sponsors
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/sponsors/ishosting-light.svg">
+  <img src="docs/assets/sponsors/ishosting-dark.svg" alt="is*hosting" width="200" height="41">
+</picture>
+
+[is\*hosting](https://ishosting.com/en) supports Floorp’s development, builds,
+and testing through its Hosting for Good program.
+
 ## ⚡ Get Started
 
 ### 💻 Supported Operating Systems & Requirements
