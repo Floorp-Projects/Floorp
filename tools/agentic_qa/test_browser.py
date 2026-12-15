@@ -155,6 +155,7 @@ class NavigationTest(unittest.TestCase):
         calls = [item[0] for item in self.client.mock_calls]
         self.assertLess(calls.index("switch"), calls.index("navigate"))
         self.assertIn("getIdForBrowser(gb.selectedBrowser)", self.client.script.call_args_list[1].args[0])
+        self.assertIn("isLoadingDocument", self.client.script.call_args_list[1].args[0])
         native = Marionette.__new__(Marionette)
         native.command = Mock()
         native.switch("selected-handle")

@@ -17,7 +17,7 @@ items:
       followed_link: true
       manual_backup: true
       current_history: true
-    observation: With Workspaces off, open Settings and visit two loopback pages in a second tab. Verify the first stored entry, click the link and use Back up now within five seconds. Match the visible manual record to its file, check both history entries and the selected index, and compare the file digest after shutdown.
+    observation: With Workspaces off, open Settings and visit two loopback pages in a second tab. Verify the first stored entry, click the link, confirm the parent still caches only First while Last is visible and use Back up now within five seconds. Match the visible manual record to its file, check both history entries and the selected index, and compare the file digest after shutdown.
     cleanup: Stop the local server and discard the temporary profile and its backup.
   - id: upgrade-workspace-backup
     spec: browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts
@@ -31,10 +31,28 @@ items:
     steps:
       - On the previous Stable, create a temporary profile with session restore on. In separate workspaces visit local pages First and Other. First links to Last. Return to the first workspace and quit normally.
       - Open that profile in the signed candidate. Keep the local server running. Confirm First is visible and Other is hidden. Open Settings > Backup in a separate tab.
-      - On First, follow the link to Last. Once Last is visible, switch straight to Settings and click Back up now. Note the manual record and its time.
+      - On First, follow the link to Last. Once Last is visible, switch straight to Settings and click Back up now. Measure both clicks with a monotonic clock. Block if over 5000 ms. Note the manual record and its time.
       - In the temporary profile turn off session restore and Workspaces and restart the candidate. Check that First, Last and Other are closed.
       - In Settings > Backup choose Reopen tabs on that manual record and confirm Reopen. Select Last, go Back, then Forward.
     expect:
-      criterion: Settings stays open. Last and Other are visible exactly once, with distinct readable tab labels. Last initially shows Last, Back shows First, Forward shows Last. Record the transition and attach a redacted screenshot showing both tabs and the selected Last page.
+      criterion: Record a link-to-backup interval of at most 5000 ms. Settings stays open. Last and Other are visible exactly once, with distinct readable tab labels. Last initially shows Last, Back shows First, Forward shows Last. Record the transition and attach a redacted screenshot showing both tabs and the selected Last page.
     observation: Record the target, both build identities, the manual record time and the visible page before and after each action. Confirm that the tab labels and selected content agree.
     cleanup: Quit normally, discard the temporary profile and stop the loopback server.
+  - id: restored-sidebar-workspaces
+    spec: browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts
+    purpose: Switching workspaces after restart preserves the selected vertical tab and sidebar in each workspace.
+    modes: [pr, stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - Enable session restore, Workspaces, vertical tabs and panel sidebar. In workspace A open local pages First, Last and Closed. Close Closed and select Last.
+      - In workspace B open Other. Return to A and quit normally. Restart the same build without changing settings.
+      - Before interaction inspect A, vertical tab labels and panel sidebar. Click First, then Last. Switch to B and back to A using visible workspace controls.
+      - Open History and Recently Closed Tabs. Restore Closed once. Check its URL and that it leaves the closed list.
+    expect:
+      criterion: A initially shows First and Last in order with Last selected. B shows only Other. Returning to A selects Last. Vertical tabs and the panel rail stay visible and clickable. Closed is absent from open tabs until restored exactly once from History.
+    observation: Record visible URLs, order, selection and closed list before and after each switch and restore. Attach a screenshot of A showing the restored page and both rails.
+    cleanup: Quit and remove the disposable profile and local pages.

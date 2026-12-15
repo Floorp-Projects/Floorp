@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
 import backup
@@ -44,6 +44,26 @@ class Backup(unittest.TestCase):
             client.request("GET", "/")
             self.assertEqual(client.getresponse().status, 404)
             self.assertEqual(pages.visits, [pages.first, pages.last, pages.other])
+
+    def test_fresh_cache_cannot_demonstrate_an_immediate_flush(self):
+        client, click = Mock(), Mock()
+        pages = local_pages.Pages(FIRST, LAST, "other", [FIRST, LAST])
+        client.command.side_effect = [{"value": "hub"}, {"handle": "tab"}, {}, {"value": True},
+                                      {"value": LAST}]
+        client.script.side_effect = [1280, True, False]
+        with patch("backup.controls", return_value=(Mock(return_value=True), Mock(), click, Mock())), \
+                self.assertRaisesRegex(backup.ControlUnavailable, "missing-stale-history"):
+            backup.save(client, pages, Mock())
+        self.assertEqual([call.args[0] for call in click.call_args_list], ["follow-local-link"])
+        client.context.assert_called_with("chrome")
+
+    def test_required_workspace_switch_after_restart(self):
+        item = TRACKED["workspaces.restored-sidebar-workspaces"]
+        self.assertTrue(item["required"])
+        self.assertEqual(set(item["targets"]), STABLE)
+        self.assertEqual(set(item["modes"]), {"pr", "stable"})
+        self.assertIn("Switch to B and back to A", item["steps"][2])
+        self.assertIn("Recently Closed Tabs", item["steps"][3])
 
     def test_separate_fresh_and_upgraded_workspaces_profiles(self):
         self.assertTrue(CASE["required"] and UPGRADE["required"])
@@ -156,6 +176,8 @@ class Backup(unittest.TestCase):
             lambda e: e.pop(),
             lambda e: e[-1].update(persisted_backup_sha256="a" * 64),
             lambda e: e[2].pop("backup_sha256"),
+            lambda e: e[2].pop("cached_before_save"),
+            lambda e: e[2].update(cached_before_save="last"),
             lambda e: e[2].update(navigation="direct"),
             lambda e: e[2].update(viewport_css_px=True),
             lambda e: e[2].update(page="0-2.png"),

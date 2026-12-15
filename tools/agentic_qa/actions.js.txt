@@ -19,7 +19,9 @@ const [step, marker, done] = arguments;
   const element = id => win.document.getElementById(id);
   const vertical = () => gb.tabContainer.verticalMode &&
     element("vertical-tabs")?.contains(gb.tabContainer);
-  const layout = () => vertical() && !!element("panel-sidebar-select-box") &&
+  const visible = node => node?.checkVisibility({opacityProperty: true, visibilityProperty: true}) &&
+    node.getBoundingClientRect().width > 0 && node.getBoundingClientRect().height > 0;
+  const layout = () => vertical() && visible(gb.tabContainer) && visible(element("panel-sidebar-select-box")) &&
     !!element("panel-sidebar-box") && prefs.getBoolPref("floorp.panelSidebar.enabled", false);
   const active = url => gb.selectedBrowser.currentURI.spec === url &&
     !gb.selectedBrowser.webProgress.isLoadingDocument;

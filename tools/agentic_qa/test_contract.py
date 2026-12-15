@@ -78,7 +78,7 @@ def simulated_case(root, item, build, index, plan):
             evidence.append(f"{index}-page.png")
             (root / evidence[-1]).write_bytes(screenshot(index * 10 + offset + 1))
             events[-1].update(navigation="menu", viewport_css_px=1024, page=evidence[-1],
-                              backup_sha256=digest([index, offset]), backup_click_ms=123,
+                              cached_before_save="first", backup_sha256=digest([index, offset]), backup_click_ms=123,
                               history=dict(matches=1, url="last", entries=["first", "last"], index=2))
         if offset == len(steps) or steps[offset] in ("restart", "update"):
             evidence.append(f"{index}-{offset}.png")
@@ -342,7 +342,7 @@ class GateTest(unittest.TestCase):
 
     def confirmation(self, item, target=TARGET, **edits):
         data = dict(binding=digest(binding(self.plan, target, item)), status="pass",
-                    observed="The tab strip has no overlap.", screenshot=base64.b64encode(screenshot()).decode())
+                    measured=item["expect"], observed="The tab strip has no overlap.", screenshot=base64.b64encode(screenshot()).decode())
         data.update(edits)
         return dict(id=99, user={"id": 42, "type": "User"}, commit_id=HEAD, created_at="t", updated_at="t",
                     body="floorp-qa-v1\n" + json.dumps(data))
@@ -356,7 +356,7 @@ class GateTest(unittest.TestCase):
         for bad in (
             self.confirmation(item, target="windows-x64"), self.confirmation(self.plan["cases"][0]),
             self.confirmation(item, status="fail"), self.confirmation(item, observed="ok"),
-            self.confirmation(item, screenshot=""), dict(good, commit_id=BASE), dict(good, updated_at="later"),
+            self.confirmation(item, measured={"criterion": "Other case"}), self.confirmation(item, screenshot=""), dict(good, commit_id=BASE), dict(good, updated_at="later"),
             dict(good, body=good["body"].replace("{", '{"status":"fail",', 1)),
             dict(good, user={"id": 43, "type": "User"}), dict(good, user={"id": 42, "type": "Bot"}),
         ):
@@ -406,6 +406,8 @@ class GateTest(unittest.TestCase):
         rows[0].update(simulated_outage(self.folder, item, self.plan, TARGET, "outage.json"))
         rows[0]["evidence"] = {"outage.json": proof_file(self.folder, "outage.json")}
         self.reject(rows)
+        for wrong in ({}, {"ready": True}, {k: 1 for k in item["expect"]}):
+            self.reject(rows, [self.confirmation(item, measured=wrong)])
         report = aggregate(self.plan, self.roots, [confirmation], [42])
         self.assertEqual(len(report["manual"]), 1)
         for change in ({"status": "fail"}, {"status": "manual-required"}, {"reason": "unknown"},

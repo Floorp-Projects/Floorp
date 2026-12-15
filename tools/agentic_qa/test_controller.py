@@ -41,7 +41,7 @@ class Controller(unittest.TestCase):
         self.enterContext(patch.object(ci, "WORK", self.work))
         self.enterContext(patch.object(ci, "ARTIFACT", self.work / "report"))
         ci.ARTIFACT.mkdir()
-        self.enterContext(patch.dict(os.environ, AGENTIC_QA_REVIEWER_ID="123",
+        self.enterContext(patch.dict(os.environ, AGENTIC_QA_REVIEWER_ID="123", AGENTIC_QA_PR_AUDITOR="devin",
                                      QA_MAINTAINERS="42", GITHUB_OUTPUT=str(self.work / "outputs")))
         self.ask = self.enterContext(patch("devin.ask"))
         self.sleep = self.enterContext(patch("controller.time.sleep"))
@@ -116,6 +116,24 @@ class Controller(unittest.TestCase):
         self.changes = [dict(PROSE, patch="")]
         with self.assertRaisesRegex(ValueError, "dedicated"):
             self.pr_input()
+        self.ask.assert_not_called()
+
+    def test_small_comparison_includes_rename_source(self):
+        change = dict(filename="new.js", status="renamed")
+        with self.assertRaisesRegex(ValueError, "rename origin"):
+            ci.brief([change], [])
+        change["previous_filename"] = "old.js"
+        self.assertEqual(ci.brief([change], [])["diff"][0]["previous_filename"], "old.js")
+
+    def test_paused_provider_never_falls_back_to_legacy_success(self):
+        plan = self.pr_plan()
+        self.review.reset_mock()
+        self.ask.reset_mock()
+        del os.environ["AGENTIC_QA_PR_AUDITOR"]
+        for action in (self.pr_input, lambda: ci.recheck(plan)):
+            with self.assertRaisesRegex(ValueError, "Incomplete CodeRabbit"):
+                action()
+        self.review.assert_not_called()
         self.ask.assert_not_called()
 
     def test_no_execution_without_dedicated_audit(self):
@@ -367,7 +385,8 @@ class Controller(unittest.TestCase):
         plan = self.pr_plan()
         self.evidence(plan, status="blocked")
         item = next(i for i in batch(plan, TARGET) if i["key"] == "common.smoke")
-        data = dict(binding=digest(binding(plan, TARGET, item)), observed="All tabs visible at 200% zoom",
+        data = dict(binding=digest(binding(plan, TARGET, item)), measured=item["expect"],
+                    observed="Navigation, tab and window round trips completed on this build",
                     status="pass", screenshot=base64.b64encode(screenshot()).decode())
         comment = dict(id=555, commit_id=HEAD, user={"id": 42, "type": "User"}, created_at="t", updated_at="t",
                        body="floorp-qa-v1\n" + json.dumps(data))
@@ -470,12 +489,12 @@ class Controller(unittest.TestCase):
         plan = {"head": HEAD}
         bindings = [digest(["manual", i]) for i in range(240)]
         for i, proof in enumerate(reversed(bindings), 1):
-            data = dict(binding=proof, observed="Selected tab returned after restart", status="pass",
+            data = dict(binding=proof, measured={"restored": True}, observed="Selected tab returned after restart", status="pass",
                         screenshot=base64.b64encode(screenshot(i)).decode())
             self.comments.append(dict(id=i, commit_id=HEAD, user={"id": 42, "type": "User"},
                                       created_at="t", updated_at="t", body="floorp-qa-v1\n" + json.dumps(data)))
         self.github.reset_mock()
-        manual = ci.manual_confirmations(plan, bindings, ci.confirmations(plan), {42})
+        manual = ci.manual_confirmations(plan, dict.fromkeys(bindings, {"restored": True}), ci.confirmations(plan), {42})
         self.assertEqual([entry["binding"] for entry in manual], bindings)
         self.assertEqual(self.github.call_count, 3)
 

@@ -171,6 +171,10 @@ def _navigate(client):
                 const {NavigableManager} = ChromeUtils.importESModule(
                     "chrome://remote/content/shared/NavigableManager.sys.mjs");
                 const gb = window.wrappedJSObject.gBrowser;
+                const tab = gb.selectedTab;
+                if (!tab?.linkedPanel || tab.hidden || tab.hasAttribute("pending") ||
+                    !gb.selectedBrowser?.browsingContext?.isActive ||
+                    gb.selectedBrowser.webProgress.isLoadingDocument) return null;
                 return [gb.selectedTab.linkedPanel, NavigableManager.getIdForBrowser(gb.selectedBrowser)];
             """)
             if not isinstance(tab, list) or len(tab) != 2 or not all(isinstance(v, str) and v for v in tab):
@@ -348,9 +352,11 @@ def _case(index, case, candidate, binary, previous, output, proof):
                         elif step == "recent-backup":
                             with local_pages.serve() as pages:
                                 record, delay_ms = backup.save(client, pages, capture_page)
+                            if delay_ms > backup.CLICK_WINDOW_MS:
+                                raise ControlUnavailable("missed-immediate-backup-window")
                             data, file_digest = backup.read_manual(profile, record, _session_bytes, session.decode)
                             history = backup.history(data, pages.first, pages.last)
-                            events[-1].update(backup_sha256=file_digest, history=history, backup_click_ms=delay_ms)
+                            events[-1].update(cached_before_save="first", backup_sha256=file_digest, history=history, backup_click_ms=delay_ms)
                             values = dict(first_page_saved=True, followed_link=True, manual_backup=True,
                                           current_history=history == backup.EXPECTED_HISTORY)
                         else:
@@ -370,8 +376,6 @@ def _case(index, case, candidate, binary, previous, output, proof):
                     if persisted != file_digest:
                         raise Regression("backup-changed-on-quit")
                     events.append({"persisted_backup_sha256": persisted})
-                    if delay_ms > backup.CLICK_WINDOW_MS:
-                        raise ControlUnavailable("missed-immediate-backup-window")
                 if "prefs" in steps[:offset]:
                     data = _session_bytes(profile / "sessionstore.jsonlz4")
                     if not _open_tabs_saved(session.decode(data), marker):

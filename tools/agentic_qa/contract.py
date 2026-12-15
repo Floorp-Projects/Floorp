@@ -248,7 +248,7 @@ def check_proof(row, item, root, used, builds, identity):
                     and len(set(pictures.values())) == 2 and re.fullmatch("[0-9a-f]{64}", backup),
                     "Missing manual backup, current page or Settings record")
             expected.update(navigation=actual["navigation"], viewport_css_px=actual["viewport_css_px"],
-                            page=page, backup_sha256=backup, history=EXPECTED_HISTORY,
+                            page=page, cached_before_save="first", backup_sha256=backup, history=EXPECTED_HISTORY,
                             backup_click_ms=actual["backup_click_ms"])
             expected_screens += 1
         require(canonical(actual) == canonical(expected), "Missing or failed operation")
@@ -288,7 +288,7 @@ def manual_confirmations(plan, pending, comments, maintainers):
     if not pending:
         return []
     required, matches = set(pending), {}
-    require(len(required) == len(pending), "Duplicate manual obligation")
+    require(isinstance(pending, dict), "Missing measured expectations")
     for comment in comments:
         user = comment.get("user") or {}
         if (not positive(user.get("id")) or user["id"] not in maintainers or user["type"] != "User"
@@ -312,9 +312,14 @@ def manual_confirmations(plan, pending, comments, maintainers):
                 and data["status"] == "pass"
                 and isinstance(data["observed"], str) and 12 <= len(data["observed"].strip()) <= 2048,
                 "Invalid manual observation")
+        measured = data.get("measured")
+        require(isinstance(measured, tuple) and
+                canonical(unique(measured)) == canonical(pending[data["binding"]]),
+                "Manual measurements differ from the audited expectation")
+        data["measured"] = dict(measured)
         png(base64.b64decode(data["screenshot"], validate=True))
         matches[data["binding"]] = {"user": user["id"], "comment": comment["id"], **{
-            k: data[k] for k in ("binding", "observed", "screenshot")
+            k: data[k] for k in ("binding", "measured", "observed", "screenshot")
         }}
     if matches.keys() != required:
         raise MissingConfirmation("Missing maintainer confirmation")
@@ -324,7 +329,7 @@ def manual_confirmations(plan, pending, comments, maintainers):
 def inspect_results(plan, roots):
     """Check every product result before asking for any missing human proof."""
     require(set(roots) == set(plan["candidates"]), "Incomplete runner set")
-    summary, pending = {"results": [], "investigate": []}, []
+    summary, pending = {"results": [], "investigate": []}, {}
     for target, root in roots.items():
         todo = {case["key"]: case for case in batch(plan, target)}
         build = plan["candidates"][target]
@@ -347,7 +352,9 @@ def inspect_results(plan, roots):
                 check_proof(row, item, root, used, builds, identity)
             elif item["required"]:
                 check_unstarted(row, item, root, used, identity)
-                pending.append(digest(identity))
+                proof = digest(identity)
+                require(proof not in pending, "Duplicate manual obligation")
+                pending[proof] = item["expect"]
             else:
                 summary["investigate"].append([target, item["key"], status])
             summary["results"].append({

@@ -20,6 +20,15 @@ STORE = json.dumps({
 STORE_DIGEST = hashlib.sha256(STORE).hexdigest()
 
 
+def reset_fixture():
+    """Give Red a distinct URL so resetting it to container zero cannot collide with Blue."""
+    apps = json.loads(STORE)
+    red = apps.pop(f"{URL}:1")
+    red["scope"] = red["start_url"] = URL + "-red"
+    apps[red["start_url"] + ":1"] = red
+    return json.dumps(apps, sort_keys=True, separators=(",", ":"))
+
+
 def check_store(path):
     if (path.parent.is_symlink() or path.is_symlink() or not path.is_file()
             or path.stat().st_size != len(STORE) or path.read_bytes() != STORE):

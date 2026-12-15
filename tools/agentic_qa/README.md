@@ -82,7 +82,10 @@ performance and privacy checks.
 
 The [PR case](../../browser-features/chrome/common/workspaces/_qa/cases.yaml)
 uses **Settings → Backup → Back up now** with Workspaces off. It primes
-only the first history entry, follows a real link, and saves immediately.
+only the first history entry, follows a real link, and checks the cached
+history again before switching to Settings. If the parent already knows the
+second entry, block the attempt. A late native update can still race the
+click, so this does not prove which component flushed history.
 Allow at most five seconds between the two clicks, well within the usual
 15-second SessionStore update interval. A longer delay leaves the case
 blocked even if the history happens to match. Check the page and Settings
@@ -166,7 +169,10 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
    To rotate, provision a replacement, update the environment secret,
    verify a new shadow session, then revoke the previous key. On suspected
    exposure revoke immediately, stop shadow runs and inspect access history.
-3. Configure [Devin Review](https://docs.devin.ai/work-with-devin/devin-review#custom-reviewers)
+3. **Historical setup only. Devin Review is paused.** The PR controller now blocks
+   before ACP by default. Only legacy tests opt into the GitHub status reader
+   via `AGENTIC_QA_PR_AUDITOR=devin`. Do not set it in CI. The old procedure was
+   to configure [Devin Review](https://docs.devin.ai/work-with-devin/devin-review#custom-reviewers)
    to sync the audit Skill from main. Enable account Post CI check and a
    Custom Reviewer named QA on every push to main-bound PRs. Choose Separate
    check and **There are no open findings**. Prove that an omitted new case,
@@ -235,10 +241,15 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
   characters) and a small, redacted, base64 PNG at least 64 by 64. Use
   non-interlaced 8-bit RGB or grayscale, optionally with alpha. Commit
   comments are public. If safe evidence cannot fit, keep the case blocked.
+  Supply all measured fields from the case, with their original types. For a
+  manual criterion quote the exact criterion under measured.criterion and
+  describe the actual observations separately. The independent approver must
+  inspect the screenshot and narrative. Matching keys cannot establish the
+  truth of a visual claim.
   Never substitute a manual result for a failure or partial observation.
 
 ```json
-{"binding":"<case binding>","status":"pass","observed":"<measured result>","screenshot":"<base64 PNG>"}
+{"binding":"<case binding>","status":"pass","measured":{"ready":true},"observed":"<measured result>","screenshot":"<base64 PNG>"}
 ```
 
 - The verifier checks all product results before waiting up to ten minutes
@@ -279,3 +290,69 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
   Rulesets with approval, set the affected variable to `off`, and keep
   release approvals and deterministic checks intact. Removing a gate does
   not convert a previous failure to a pass.
+
+## Read-only CodeRabbit audit diagnostics
+
+Devin Review is paused. Keep the PR gate off. PR intake and final revalidation
+both stop on an unverified CodeRabbit contract, even if an older provider
+reported success. The diagnostic runs separately from the controller.
+No workflow permission changes, review requests or ACP calls are needed.
+
+From a trusted checkout with PyYAML and GitHub CLI read access to the PR,
+contents, statuses and checks, supply the PR, current head, check run ID and
+review ID. For example, while this revision was current:
+
+```sh
+python3 -B tools/agentic_qa/coderabbit.py 3312 6cb7bd6db3e22e83edaad550f864da44ede84e22 152626555020 6353821786
+```
+
+Exit 2 with an incomplete report is expected. A read error or stale target
+also blocks. Preserve the JSON alongside the attempt. The local binding
+includes the PR, base, head, expected PR matrix digest and both record IDs.
+It cannot prove that the provider ran the same attempt or saw that matrix.
+The check app (347564, coderabbitai) differs from the bot account
+(136622811, coderabbitai[bot]). Mutable walkthroughs and inline counts
+are diagnostic only. Neither zero findings nor matching text grants approval.
+
+[Check 152626555020](https://github.com/Floorp-Projects/Floorp/runs/152626555020)
+succeeded while [review 6353821786](https://github.com/Floorp-Projects/Floorp/pull/3312#pullrequestreview-6353821786)
+reported 41 of 71 files selected and had 15 inline findings. No dedicated
+QA result was observed. The [prior audit](https://github.com/Floorp-Projects/Floorp/pull/3312#pullrequestreview-6344448860)
+also identified lost closed history, workspace and Web Apps coverage gaps.
+The new manual scenarios require separate human observations on each target.
+For the Web Apps reset fixture, run the following from this directory with
+the disposable browser closed. Write the output only to the new profile's
+empty ssb/ssb.json. Red has a separate URL to avoid a default-container collision.
+
+```sh
+python3 -B -c 'import pwa; print(pwa.reset_fixture())'
+```
+
+### Candidate only, do not install
+
+[Directory checks](https://docs.coderabbit.ai/pr-reviews/custom-checks)
+support the following proposal for
+`.coderabbit/pre-merge-checks/floorp-agentic-qa-audit.md` on GitHub Cloud.
+
+```markdown
+---
+id: floorp-agentic-qa-audit
+name: Floorp Agentic QA Audit
+mode: error
+report: platform
+---
+
+Audit the entire current PR against the protected Floorp QA audit Skill.
+Reject incomplete scope, unobservable outcomes, missing combinations,
+unresolved findings and weakened deterministic coverage. Include both
+sides of renames, closed history, workspace switching and the 1,000 ms
+limit for 500 tabs. Report the reviewed head, case digest, scope and gaps.
+```
+
+Confirm [OSS eligibility](https://docs.coderabbit.ai/management/plans)
+for this installation and any extra-check costs first. Missing Checks write
+permission can send the result to the Walkthrough. Do not accept this fallback.
+Before any integration, verify the dedicated issuer, exact PR and attempt,
+trusted instruction revision, case digest, complete coverage, unresolved
+findings and terminal result with both failing and corrected heads. Recheck
+after superseding runs. Do not infer any of those fields from an AI summary.

@@ -29,6 +29,17 @@ class WebApps(unittest.TestCase):
             with self.subTest(steps=steps), self.assertRaises(ValueError):
                 discover(matrix(steps=steps, expect=expected), PATHS)
 
+    def test_reset_fixture_avoids_default_container_collision(self):
+        apps = json.loads(pwa.reset_fixture())
+        blue, red = sorted(apps.values(), key=lambda app: app["name"])
+        self.assertEqual(blue["userContextId"], 0)
+        self.assertNotIn(red["start_url"] + ":0", apps)
+        self.assertIn(red["start_url"] + ":1", apps)
+        case = TRACKED["pwa.reset-deleted-container"]
+        self.assertTrue(case["required"])
+        self.assertEqual(case["automation"], "manual")
+        self.assertEqual(set(case["targets"]), STABLE)
+
     def test_dialog_can_only_be_cancelled(self):
         client = Mock()
         client.command.return_value = {"value": {"element-6066-11e4-a52e-4f735466cecf": "button"}}

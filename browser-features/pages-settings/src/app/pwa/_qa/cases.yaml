@@ -19,3 +19,20 @@ items:
       apps_reloaded: true
     observation: Open Settings. Use Open navigation if collapsed. Choose Web Apps, check both names, capture the removal prompt for QA Blue App and cancel. Reopen and capture both entries. Check the unchanged store after a clean quit.
     cleanup: Discard the profile. Native app registration is disabled. Never confirm removal or launch the apps.
+  - id: reset-deleted-container
+    spec: browser-features/pages-settings/test/integration/management.test.ts
+    purpose: Saving a container and resetting a deleted container affects only the chosen Web App.
+    modes: [pr, stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - In a disposable profile enable the Web Apps container experiment and disable native launcher management. With the browser closed seed ssb/ssb.json from tools/agentic_qa/pwa.py reset_fixture(). Do not launch an app.
+      - Create a disposable QA container. In Settings > Web Apps change QA Red App to that container and Save. Reopen Settings and verify both rows.
+      - Remove only the disposable container in Settings. Reopen Web Apps and use the inline reset on Red. Quit, restart and inspect Web Apps and the stored entries.
+    expect:
+      criterion: Blue stays in container 0 throughout. Red shows the new container after Save, a deleted-container warning after removal and no warning after reset. Both rows remain distinct, with Red in container 0 after restart.
+    observation: Record both IDs and container IDs at each stage and capture Web Apps after restart. Block if the experiment or disposable fixture is unavailable.
+    cleanup: Quit and discard the profile. Do not register native shortcuts.

@@ -62,6 +62,17 @@ def save(client, pages, capture):
                 return b.currentURI.spec === arguments[0] && b.webNavigation.canGoBack;""", pages.last) is not True:
             raise Mismatch("missing-back-entry")
         capture(layout, width)
+        # Sample the parent history without flushing the new navigation.
+        # If Last arrived independently this attempt cannot exercise H-24.
+        stale = client.script("""
+            const w = window.wrappedJSObject, tab = w.gBrowser.selectedTab;
+            const state = JSON.parse(w.SessionStore.getTabState(tab));
+            return tab.linkedBrowser.currentURI.spec === arguments[1] &&
+                state.entries?.length === 1 && state.entries[0].url === arguments[0] &&
+                state.index === 1;
+        """, pages.first, pages.last)
+        if stale is not True:
+            raise ControlUnavailable("missing-stale-history-precondition")
         client.context("content")
         client.command("WebDriver:SwitchToWindow", {"handle": hub, "focus": True})
         click("backup-now", '//button[normalize-space(.)="Back up now"]')

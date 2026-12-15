@@ -76,8 +76,14 @@ def brief(changes, items):
     diff = []
     for change in changes:
         patch = change.get("patch", "")
-        diff.append(dict(path=change["filename"], status=change["status"], patch=patch[:budget],
-                         incomplete=not patch or len(patch) > budget))
+        previous = change.get("previous_filename")
+        if change["status"] == "renamed":
+            require(isinstance(previous, str) and previous.strip(), "Missing rename origin")
+        entry = dict(path=change["filename"], status=change["status"], patch=patch[:budget],
+                     incomplete=not patch or len(patch) > budget)
+        if previous:
+            entry["previous_filename"] = previous
+        diff.append(entry)
     return {"diff": diff, "cases": items, "operations": cases.OPERATIONS}
 
 
@@ -85,6 +91,16 @@ def require_current_main(expected):
     # The PR and the workflow run can both report an older base after main advances.
     require(pr_build.current_main() == expected,
             "Cannot confirm the current main branch for this PR candidate")
+
+
+def verify_pr_audit(pr, head):
+    # The legacy status reader only reads GitHub. Never infer a provider
+    # from available checks or fall back from a missing CodeRabbit audit.
+    provider = os.environ.get("AGENTIC_QA_PR_AUDITOR", "coderabbit")
+    if provider == "coderabbit":
+        raise ValueError("Incomplete CodeRabbit QA audit: no verified dedicated result contract")
+    require(provider == "devin", "Unknown PR auditor")
+    return devin.verify_review(pr, head)
 
 
 def prepare(run, attempt, sha, source_run, bundle):
@@ -107,7 +123,7 @@ def prepare(run, attempt, sha, source_run, bundle):
         require_current_main(sha)
         if not needed:
             return dict(mode="exempt", reason=reason, head=head, pr=number, base=sha, merge_binding=merge)
-        review = devin.verify_review(number, head)
+        review = verify_pr_audit(number, head)
         base, mode = sha, "pr"
     else:
         candidates = stable.resolve(bundle, sha, run, attempt)
@@ -221,7 +237,7 @@ def recheck(plan):
     if plan["mode"] == "pr":
         current, pr, merge = pr_build.resolve_for_base(plan["pr"], plan["source_run"], plan["base"])
         require(current == plan["candidates"] and
-                devin.verify_review(plan["pr"], plan["head"]) == plan["audit"]["review_id"],
+                verify_pr_audit(plan["pr"], plan["head"]) == plan["audit"]["review_id"],
                 "The PR candidate or review changed")
         require(pr["state"] == "open" and pr["head"]["sha"] == plan["head"]
                 and pr["user"]["id"] == plan["pr_author"]
@@ -275,8 +291,8 @@ def recheck_evidence(plan, summary):
     # Require the original immutable archives and the same live confirmations.
     require(receipts(result_artifacts(plan)) == summary["receipts"], "Evidence artifacts changed")
     items = {item["key"]: item for item in plan["cases"] if item["required"]}
-    missing = [digest(binding(plan, row["target"], items[row["key"]])) for row in summary["results"]
-               if row["key"] in items and row["status"] != "pass"]
+    missing = {digest(binding(plan, row["target"], items[row["key"]])): items[row["key"]]["expect"]
+               for row in summary["results"] if row["key"] in items and row["status"] != "pass"}
     comments = confirmations(plan) if missing else []
     current = manual_confirmations(plan, missing, comments, maintainers())
     require(current == summary["manual"], "Manual evidence changed")
