@@ -484,6 +484,20 @@ export const workspaceScript = `
           const resume = active.captureMove(), refreshed = resume();
           check(active.current && active.canMoveMember(refreshed.cursor,1,refreshed.tabs[1].ref) &&
             refusal(resume)==="STALE" && capture()===before,label+"Ready allows a fresh one-shot command");
+          const counts = [0,0];
+          const plan = (ref,slot) => Object.defineProperty([""],0,{get() {
+            counts[slot]++;
+            return ref;
+          }});
+          const hide = plan(refreshed.tabs[1].ref,0);
+          check(refusal(()=>active.apply(refreshed.cursor,hide,["one","two"]))==="INVALID" &&
+            counts[0]===0 && capture()===before,label+"rejects over-capacity before reading a target");
+          active.apply(refreshed.cursor,hide);
+          check(tabs[1].hidden && gb.selectedTab===tabs[0] && active.current,label+"hides only the requested tab");
+          const hidden = active.observe();
+          active.apply(hidden.cursor,[],plan(hidden.tabs[1].ref,1));
+          check(counts.join()==="1,1" && active.current && !tabs[1].hidden && capture()===before,
+            label+"reads each hide and show reference once ("+counts.join()+") and restores both windows");
         } finally {
           firstOwner.abort();
           nextOwner.abort();

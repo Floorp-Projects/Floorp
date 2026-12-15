@@ -125,6 +125,92 @@ function fixture(tracking = true, openSession = openTabSession) {
   };
 }
 
+Deno.test("a tab visibility plan snapshots each indexed reference once", async () => {
+  const t = fixture();
+  t.tabs.push(t.makeTab(crypto.randomUUID()));
+  t.complete();
+  const session = await t.open();
+  try {
+    const start = session.observe();
+    session.apply(start.cursor, [start.tabs[1].ref]);
+    const view = session.observe();
+    const reads = [0, 0];
+    const plan = (index: number) =>
+      Object.defineProperty([""], 0, {
+        get() {
+          reads[index - 1]++;
+          return view.tabs[index].ref;
+        },
+      });
+    session.apply(view.cursor, plan(2), plan(1));
+    assertEquals(reads, [1, 1]);
+    assertEquals(t.tabs.map((tab) => tab.hidden), [false, false, true]);
+    assertEquals(t.win.gBrowser.selectedTab, t.tabs[0]);
+  } finally {
+    session.close();
+  }
+  assert(t.tabs.every((tab) => !tab.hidden));
+});
+
+Deno.test("a tab visibility plan checks the combined bound and duplicates before changing tabs", async () => {
+  const t = fixture();
+  t.complete();
+  const session = await t.open();
+  try {
+    const view = session.observe(), ref = view.tabs[1].ref;
+    const hide = [ref];
+    let reads = 0;
+    Object.defineProperty(hide, 0, {
+      get() {
+        reads++;
+        return ref;
+      },
+    });
+    assertThrows(
+      () => session.apply(view.cursor, hide, [ref, ref]),
+      Error,
+      "INVALID",
+    );
+    assertEquals(reads, 0);
+    assertThrows(
+      () => session.apply(view.cursor, hide, [ref]),
+      Error,
+      "INVALID",
+    );
+    assertEquals(reads, 1);
+    assert(t.tabs.every((tab) => !tab.hidden));
+    assertEquals(session.changes(view.cursor), []);
+    session.apply(view.cursor, [ref]);
+    assert(t.tabs[1].hidden);
+  } finally {
+    session.close();
+  }
+});
+
+Deno.test("retiring during a visibility plan stops the remaining reads before consulting tabs", async () => {
+  const t = fixture();
+  t.complete();
+  const session = await t.open();
+  const view = session.observe();
+  let reads = 0;
+  const hide = Object.defineProperty([""], 0, {
+    get() {
+      reads++;
+      t.controller.abort();
+      return view.tabs[1].ref;
+    },
+  });
+  const show = Object.defineProperty([""], 0, {
+    get() {
+      reads++;
+      return view.tabs[0].ref;
+    },
+  });
+  assertThrows(() => session.apply(view.cursor, hide, show), Error, "RETIRED");
+  assertEquals(reads, 1);
+  assert(!session.current && t.tabs.every((tab) => !tab.hidden));
+});
+
 Deno.test("untracked windows cannot reserve visibility or leave Workspaces observers", async () => {
   const t = await workspaceFixture(undefined, false);
   t.complete();

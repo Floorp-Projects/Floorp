@@ -995,14 +995,30 @@ export async function openTabSession(
     if (baseline !== revision || snapshot.length !== browser.tabs.length) {
       throw new Error("STALE");
     }
+    if (!Array.isArray(hide) || !Array.isArray(show)) {
+      throw new Error("INVALID");
+    }
+    // The legacy adapter can pass live arrays. Bound the combined plan
+    // before reading targets and use the same snapshot for every check.
+    const hideCount = hide.length, showCount = show.length;
     if (
-      !Array.isArray(hide) || !Array.isArray(show) ||
-      hide.length + show.length > snapshot.length
+      !Number.isSafeInteger(hideCount) || hideCount < 0 ||
+      !Number.isSafeInteger(showCount) || showCount < 0 ||
+      hideCount + showCount > snapshot.length
     ) throw new Error("INVALID");
-    const hidden = new Set(hide);
-    const shown = new Set(show);
-    const keys = new Set([...hide, ...show]);
-    if (keys.size !== hide.length + show.length) throw new Error("INVALID");
+    const hidden = new Set<string>();
+    const shown = new Set<string>();
+    const keys = new Set<string>();
+    for (let i = 0; i < hideCount + showCount; i++) {
+      const conceal = i < hideCount;
+      const ref = conceal ? hide[i] : show[i - hideCount];
+      if (retired || signal.aborted) throw new Error("RETIRED");
+      if (typeof ref !== "string") throw new Error("DENIED");
+      if (keys.has(ref)) throw new Error("INVALID");
+      keys.add(ref);
+      (conceal ? hidden : shown).add(ref);
+    }
+    verifyCursor(value);
     const targets: { tab: Tab; row: typeof snapshot[number]; hide: boolean }[] =
       [];
     for (const [index, tab] of Array.from(browser.tabs as Tab[]).entries()) {
