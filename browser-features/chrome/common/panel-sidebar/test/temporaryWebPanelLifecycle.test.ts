@@ -1532,6 +1532,9 @@ async function testFullscreenSuppressionDestroysAndBlocksTemporaryPanel(): Promi
   const root = document.documentElement;
   const originalDomFullscreen = root.getAttribute("inDOMFullscreen");
   const originalFullscreen = root.getAttribute("inFullscreen");
+  const originalMacOSNativeFullscreen = root.getAttribute(
+    "macOSNativeFullscreen",
+  );
   const restoreAttributes = () => {
     if (originalDomFullscreen === null) {
       root.removeAttribute("inDOMFullscreen");
@@ -1542,6 +1545,11 @@ async function testFullscreenSuppressionDestroysAndBlocksTemporaryPanel(): Promi
       root.removeAttribute("inFullscreen");
     } else {
       root.setAttribute("inFullscreen", originalFullscreen);
+    }
+    if (originalMacOSNativeFullscreen === null) {
+      root.removeAttribute("macOSNativeFullscreen");
+    } else {
+      root.setAttribute("macOSNativeFullscreen", originalMacOSNativeFullscreen);
     }
   };
 
@@ -1566,6 +1574,27 @@ async function testFullscreenSuppressionDestroysAndBlocksTemporaryPanel(): Promi
       () => !controller.temporaryPanelInstance(),
       "fullscreen hiding the sidebar destroys the temporary instance",
     );
+    root.removeAttribute("inDOMFullscreen");
+
+    root.setAttribute("inFullscreen", "true");
+    root.setAttribute("macOSNativeFullscreen", "true");
+    assertEquals(
+      controller.openTemporaryPanelFromUrl("https://example.com/", "link", 0),
+      true,
+      "macOS native fullscreen should keep the sidebar available",
+    );
+    assert(
+      controller.temporaryPanelInstance(),
+      "macOS native fullscreen instance should exist",
+    );
+    controller.destroyTemporaryPanel();
+
+    root.removeAttribute("macOSNativeFullscreen");
+    assertEquals(
+      controller.openTemporaryPanelFromUrl("https://example.com/", "link", 0),
+      false,
+      "non-native fullscreen must block temporary panel creation",
+    );
   } finally {
     restoreAttributes();
     controller.destroyTemporaryPanel();
@@ -1575,42 +1604,128 @@ async function testFullscreenSuppressionDestroysAndBlocksTemporaryPanel(): Promi
 async function testUrlTemplateAndContainerInheritance(): Promise<void> {
   const controller = PanelNavigator.gPanelSidebar;
   assert(controller, "panel sidebar must be initialized");
-  const baseConfig = temporaryWebPanelConfig();
-  saveTemporaryWebPanelConfig({
-    ...baseConfig,
-    urlTemplate: "https://example.test/frame?u={urlEncoded}",
-  });
-  await waitFor(
-    () => temporaryWebPanelConfig().urlTemplate.includes("example.test"),
-    "URL template preference observer",
+  const originalConfig = structuredClone(temporaryWebPanelConfig());
+  const { ContextualIdentityService } = ChromeUtils.importESModule(
+    "moz-src:///toolkit/components/contextualidentity/ContextualIdentityService.sys.mjs",
+  ) as {
+    ContextualIdentityService: {
+      ensureDataReady(): void;
+      create(
+        name: string,
+        icon: string,
+        color: string,
+      ): { userContextId: number };
+      remove(userContextId: number): void;
+    };
+  };
+  ContextualIdentityService.ensureDataReady();
+  const sourceIdentity = ContextualIdentityService.create(
+    "Temporary panel source regression",
+    "fingerprint",
+    "blue",
   );
+  const fixedIdentity = ContextualIdentityService.create(
+    "Temporary panel fixed regression",
+    "briefcase",
+    "orange",
+  );
+  const sourceUserContextId = sourceIdentity.userContextId;
+  const fixedUserContextId = fixedIdentity.userContextId;
 
-  assertEquals(
-    await controller.openTemporaryPanelFromUrl(
-      "https://example.com/a b",
-      "link",
-      3,
-    ),
-    true,
-    "template-transformed URL should open",
-  );
-  const instance = controller.temporaryPanelInstance();
-  assertEquals(
-    instance?.url,
-    "https://example.test/frame?u=https%3A%2F%2Fexample.com%2Fa%20b",
-    "URL template should use explicit encoding",
-  );
-  assertEquals(
-    instance?.userContextId,
-    3,
-    "source tab container should be inherited",
-  );
-  controller.destroyTemporaryPanel();
+  async function openAndAssertContainer(
+    sourceUserContextId: number | undefined,
+    expectedUserContextId: number,
+    label: string,
+  ): Promise<void> {
+    assertEquals(
+      await controller!.openTemporaryPanelFromUrl(
+        "https://example.com/container",
+        "link",
+        sourceUserContextId,
+      ),
+      true,
+      `${label}: temporary panel should open`,
+    );
+    const instance = controller!.temporaryPanelInstance();
+    assertEquals(
+      instance?.userContextId,
+      expectedUserContextId,
+      `${label}: runtime instance container`,
+    );
+    const panelId = instance?.id;
+    assert(panelId, `${label}: temporary panel id should exist`);
+    await waitFor(
+      () =>
+        getWebPanelContentBrowser(panelId)?.browsingContext?.originAttributes
+          ?.userContextId === expectedUserContextId,
+      `${label}: embedded browser container`,
+    );
+    controller!.destroyTemporaryPanel();
+  }
 
-  saveTemporaryWebPanelConfig({
-    ...temporaryWebPanelConfig(),
-    urlTemplate: "",
-  });
+  try {
+    saveTemporaryWebPanelConfig({
+      ...originalConfig,
+      urlTemplate: "https://example.test/frame?u={urlEncoded}",
+      container: { mode: "inherit", userContextId: 0 },
+    });
+    await waitFor(
+      () => temporaryWebPanelConfig().urlTemplate.includes("example.test"),
+      "URL template preference observer",
+    );
+
+    assertEquals(
+      await controller.openTemporaryPanelFromUrl(
+        "https://example.com/a b",
+        "link",
+        sourceUserContextId,
+      ),
+      true,
+      "template-transformed URL should open",
+    );
+    const instance = controller.temporaryPanelInstance();
+    assertEquals(
+      instance?.url,
+      "https://example.test/frame?u=https%3A%2F%2Fexample.com%2Fa%20b",
+      "URL template should use explicit encoding",
+    );
+    assertEquals(
+      instance?.userContextId,
+      sourceUserContextId,
+      "source tab container should be inherited",
+    );
+    controller.destroyTemporaryPanel();
+
+    await openAndAssertContainer(
+      sourceUserContextId,
+      sourceUserContextId,
+      "inherit mode",
+    );
+    await openAndAssertContainer(undefined, 0, "inherit fallback");
+    saveTemporaryWebPanelConfig({
+      ...temporaryWebPanelConfig(),
+      container: { mode: "fixed", userContextId: fixedUserContextId },
+    });
+    await openAndAssertContainer(
+      sourceUserContextId,
+      fixedUserContextId,
+      "fixed mode",
+    );
+    saveTemporaryWebPanelConfig({
+      ...temporaryWebPanelConfig(),
+      container: { mode: "none", userContextId: fixedUserContextId },
+    });
+    await openAndAssertContainer(sourceUserContextId, 0, "no-container mode");
+  } finally {
+    ContextualIdentityService.remove(sourceUserContextId);
+    ContextualIdentityService.remove(fixedUserContextId);
+    controller.destroyTemporaryPanel();
+    saveTemporaryWebPanelConfig({
+      ...temporaryWebPanelConfig(),
+      urlTemplate: originalConfig.urlTemplate,
+      container: originalConfig.container,
+    });
+  }
 }
 
 async function testMultipleWindowsAreIsolatedAndCleanedUp(): Promise<void> {
