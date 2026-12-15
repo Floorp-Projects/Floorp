@@ -713,3 +713,25 @@ Deno.test("UV-25 fresh driver checks actual weak targets after the final diagnos
     assert(!order.includes(pressure));
   }
 });
+
+Deno.test("UV-25 offline startup comparison retains the unhosted and fresh-driver controls", () => {
+  const args = [
+    "--steps=20",
+    "--window-control",
+    "--fresh-driver",
+    "--reclaim",
+  ];
+  const plan = findbarMemoryPlan([...args, "--settled-offline"]);
+  assertEquals(
+    plan,
+    findbarMemoryPlan(args).map((p) => ({ ...p, settledOffline: true })),
+  );
+  for (const flag of args.slice(1)) {
+    assertThrows(() =>
+      findbarMemoryPlan([
+        ...args.filter((item) => item !== flag),
+        "--settled-offline",
+      ])
+    );
+  }
+});

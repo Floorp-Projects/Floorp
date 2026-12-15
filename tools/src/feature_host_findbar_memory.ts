@@ -2,6 +2,8 @@
 
 // FH-R09 / UV-25 diagnostic only. Linux test assembly, no Vite or operator.
 // deno run -A tools/src/feature_host_findbar_memory.ts --steps=64 [--window-control] [--combined] [--reclaim [--observe-idle] | --natural-idle] [--fresh-driver] [--dialogs]
+// --settled-offline repeats the fresh-driver reclamation control offline,
+// after the same Gecko startup reads as the window retention suite settle.
 // --dialogs opens the local packaged sidebar form in each additional window.
 // --fresh-driver starts a new WebDriver session before the post-run samples.
 // --combined adds a replacement with two live windows at every step.
@@ -32,6 +34,7 @@ type Plan = {
   naturalIdle?: true;
   freshDriver?: true;
   dialogs?: true;
+  settledOffline?: true;
 };
 
 const idleTimesMs = [30_000, 60_000, 120_000] as const;
@@ -44,15 +47,18 @@ export function findbarMemoryPlan(args: readonly string[]): Plan[] {
       [...flags].every((f) =>
         f === "--combined" || f === "--window-control" || f === "--reclaim" ||
         f === "--observe-idle" || f === "--natural-idle" ||
-        f === "--fresh-driver" || f === "--dialogs"
+        f === "--fresh-driver" || f === "--dialogs" || f === "--settled-offline"
       ) &&
+      (!flags.has("--settled-offline") ||
+        (flags.has("--fresh-driver") && flags.has("--reclaim") &&
+          flags.has("--window-control"))) &&
       (!flags.has("--fresh-driver") || flags.has("--reclaim") ||
         flags.has("--natural-idle")) &&
       !(flags.has("--natural-idle") && flags.has("--reclaim")) &&
       (!flags.has("--observe-idle") || flags.has("--reclaim")) &&
       args[0] === "--steps=" + steps &&
       Number.isInteger(steps) && steps >= 20 && steps <= 64,
-    "Specify --steps=N (20 through 64), optional --window-control, --combined and --dialogs, and either --reclaim [--observe-idle] or --natural-idle with optional --fresh-driver",
+    "Specify --steps=N (20 through 64), optional --window-control, --combined and --dialogs, and either --reclaim [--observe-idle] or --natural-idle with optional --fresh-driver. --settled-offline requires --window-control --reclaim --fresh-driver",
   );
   const plans: Plan[] = [{ mode: "updates", steps }, {
     mode: "windows",
@@ -65,6 +71,7 @@ export function findbarMemoryPlan(args: readonly string[]): Plan[] {
     if (flags.has("--observe-idle")) plan.observeIdle = true;
     if (flags.has("--natural-idle")) plan.naturalIdle = true;
     if (flags.has("--fresh-driver")) plan.freshDriver = true;
+    if (flags.has("--settled-offline")) plan.settledOffline = true;
     if (flags.has("--dialogs") && plan.mode !== "updates") plan.dialogs = true;
   }
   return plans;
@@ -171,6 +178,19 @@ const ownedParent = String.raw`
 `;
 
 const memoryReporter = String.raw`
+  // Only inspect pending state in the explicit offline control. Do not
+  // access records, request synchronization or retain closed windows.
+  const startupReads = () => {
+    const {RemoteSettings} = ChromeUtils.importESModule(
+      "resource://services-settings/remote-settings.sys.mjs");
+    const {BreachAlertsData} = ChromeUtils.importESModule(
+      "moz-src:///toolkit/components/passwordmgr/BreachAlertsData.sys.mjs");
+    return [RemoteSettings(BreachAlertsData.REMOTE_SETTINGS_COLLECTION),
+      RemoteSettings("third-party-cookie-blocking-exempt-urls")];
+  };
+  const settled = () => Services.io.offline &&
+    startupReads().every(client => !client._importingPromise);
+
   const manager = Components.classes["@mozilla.org/memory-reporter-manager;1"]
     .getService(Ci.nsIMemoryReporterManager);
   const metric = name => {
@@ -180,7 +200,7 @@ const memoryReporter = String.raw`
 `;
 
 export const memoryExercise = String.raw`
-const {mode, steps, pid, profile, buildID2, naturalIdle, reclaim, nonce, dialogs} = arguments[0];
+const {mode, steps, pid, profile, buildID2, naturalIdle, reclaim, nonce, dialogs, settledOffline} = arguments[0];
 const finish = arguments[arguments.length-1];
 const samples = [];
 const checks = [];
@@ -198,6 +218,12 @@ async function until(test, label) {
 }
 (async () => {
   ${ownedParent}
+  ${memoryReporter}
+  if (settledOffline) {
+    Services.io.offline = true;
+    await until(settled, "Gecko startup reads settled offline");
+    check(settled(), "offline control ready before workload");
+  }
   const load = name => ChromeUtils.importESModule(root + "feature-host/" + name + ".sys.mjs");
   const {featureRecovery} = ChromeUtils.importESModule(root + "BrowserGlue.sys.mjs");
   const status = id => featureRecovery.snapshot().find(row => row.id===id)?.status;
@@ -235,7 +261,7 @@ async function until(test, label) {
     const obj = ref.deref();
     return obj && !Cu.isDeadWrapper(obj);
   }).length;
-  ${memoryReporter}
+
   const processes = regex => ChromeUtils.getAllDOMProcesses().filter(p => regex.test(p.remoteType));
   const findChildren = () => processes(/^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/);
   const backChildren = () => processes(/^webIsolated=https:\/\/fh-back-[a-f0-9-]{36}\.invalid$/);
@@ -290,6 +316,7 @@ async function until(test, label) {
         Number.isSafeInteger(row.memory) && row.memory>0, "memory from this exact policy process");
       return row.memory;
     };
+    if (settledOffline) check(settled(), phase+" offline and settled");
     samples.push({phase, updates, windowsOpened:closed.length, selections,
       ...(dialogs && {dialogsOpened,dialogsCancelled}),
       ...(mode==="combined" && {childBytes:childBytes(children[0]),peerBytes:childBytes(peers[0]),overlap}),
@@ -468,7 +495,7 @@ async function until(test, label) {
 // Measure elapsed time from this second command, once the workload has
 // returned. Only the explicit reclamation run applies pressure.
 export const memoryReclaim = String.raw`
-const {pid, profile, buildID2, finalParentMemoryBytes, observeIdle, naturalIdle, freshDriver, mode, steps, nonce} = arguments[0];
+const {pid, profile, buildID2, finalParentMemoryBytes, observeIdle, naturalIdle, freshDriver, mode, steps, nonce, settledOffline} = arguments[0];
 const finish = arguments[arguments.length-1];
 const samples = [];
 function check(ok, label) {
@@ -535,6 +562,7 @@ function check(ok, label) {
     check(Number.isSafeInteger(info.memory) && info.memory>0 &&
       Number.isSafeInteger(previous) && previous>0,phase+" parent memory");
     check(baseline.deref()===windows[0], "same surviving control window");
+    if (settledOffline) check(settled(), phase+" offline and settled");
     samples.push({phase, elapsedMs:elapsed(), parentMemoryBytes:info.memory,
       reachableClosedWindows:reachable(closed), reachableLifecycles:reachable(generations),
       ...(observeIdle && ownership(windows[0])),
@@ -695,6 +723,7 @@ user_pref("browser.tabs.warnOnClose",false);
                 observeIdle,
                 naturalIdle: plan.naturalIdle === true,
                 freshDriver: plan.freshDriver === true,
+                settledOffline: plan.settledOffline === true,
                 finalParentMemoryBytes: value.samples.at(-1).parentMemoryBytes,
               }],
             },
