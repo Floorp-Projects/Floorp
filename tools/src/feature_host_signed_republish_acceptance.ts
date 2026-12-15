@@ -12,6 +12,8 @@
 // prefixes during v2 staging and PREPARED while the v1 child is still active,
 // then during rollback and disable with v2 running after a restart.
 // --full-device sends just those four writes to Linux /dev/full instead.
+// --enospc uses two private 4 MiB FUSE volumes and the original destinations.
+// It needs the same unprivileged Linux setup as the storage fault runner.
 // --short-write submits only a prefix to the real IOUtils writer and
 // passes its returned byte count back to Core. This simulates a successful
 // short write. It does not measure a kernel or device fault.
@@ -32,7 +34,12 @@
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { encodeBase64Url } from "@std/encoding";
 import { join } from "@std/path";
-import { checkFullDevice } from "./feature_host_enospc.ts";
+import {
+  checkFullDevice,
+  mountJournal,
+  observeSignedCapacity,
+  storageMode,
+} from "./feature_host_enospc.ts";
 import { validateM3cSignedJournal } from "../../browser-features/modules/modules/feature-host/M3cSignedJournal.ts";
 import {
   FeaturePackageError,
@@ -112,7 +119,7 @@ async function findbarFixtures(separateSigners: boolean) {
 // Interruption hooks stay suspended until SIGKILL. The close test releases
 // its disable hook only after checking the child. Reopens receive no bytes.
 const exercise = String.raw`
-const { boot, boundary, readFault, createFault, createCollision, fullDevice, shortWrite, mismatchedWrite, nonce, launchId, profile, pid, buildID2, policy, v1, v2, bytes, original } = arguments[0];
+const { boot, boundary, readFault, createFault, createCollision, fullDevice, enospc, shortWrite, mismatchedWrite, nonce, launchId, profile, pid, buildID2, policy, v1, v2, bytes, original } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const txId = boundary ? "uv08-signed-update" : "uv09-signed-update";
 const enableId = "uv09-signed-reenable";
@@ -628,8 +635,7 @@ function check(ok, label) {
     check(Object.keys(item).every(key => item[key] === entry[key]), "exact signed "+item.version+" metadata");
   };
   async function failFirstWrite(operation,previousPrefix) {
-    // Match only the exact synthetic host, file, phase and payload. The two
-    // fault modes distinguish exclusive creation from the write itself.
+    // Match only the exact synthetic host, file, phase and payload.
     const cache = PathUtils.join(profile,"floorp-signed-package-cache-v1","tests",nonce,policy.featureId);
     const staging = operation === "stage";
     const afterRestart = operation === "rollback" || operation === "disable";
@@ -657,6 +663,26 @@ function check(ok, label) {
     const write = Object.getOwnPropertyDescriptor(io,"write");
     let attempts = 0, prefix, fault, outcome, written;
     let control, size;
+    // Only the driver fills validated, bounded volumes. Use one marker per
+    // operation and leave the browser's real destination and bytes intact.
+    async function barrier(name) {
+      const dir = PathUtils.join(PathUtils.parent(profile),"pressure");
+      await IOUtils.makeDirectory(PathUtils.join(dir,name),{ignoreExisting:false,permissions:0o700});
+      const deadline = ChromeUtils.now()+20000;
+      while (!await IOUtils.exists(PathUtils.join(dir,name+".ok"))) {
+        if (ChromeUtils.now() >= deadline) throw new Error("volume barrier expired "+name);
+        await new Promise(resolve=>win.setTimeout(resolve,25));
+      }
+    }
+    if (enospc) {
+      await barrier(operation);
+      const probe=PathUtils.join(profile,staging?"floorp-signed-package-cache-v1":"floorp-hotfix-signed-tests-v1",
+        ".uv15-control-"+operation);
+      check(!await io.exists(probe),label+" fresh probe on the same volume");
+      control = await write.value.call(io,probe,new win.Uint8Array(1024),{mode:"create",flush:true})
+        .then(()=>null,error=>error.name);
+      check(control==="NotReadableError",label+" full filesystem control ("+control+")");
+    }
     if (fullDevice) {
       // Gecko IOUtils maps a low-level write failure differently from a
       // storage quota rejection. Compare against a direct device control
@@ -673,6 +699,11 @@ function check(ok, label) {
         pending?.txId === requestId && pending.op === operation && pending.phase === "PREPARED" &&
         pending.targetDigest === (operation==="rollback"?v1:v2).packageSha256),
         label+" verified the exact write before injection");
+      if (enospc) {
+        size = data.length;
+        try { return await write.value.apply(io,arguments); }
+        catch (error) { fault = error.name; throw error; }
+      }
       if (fullDevice) {
         // Append to the independently checked Linux character device. Never
         // try to replace, rename or truncate it, or modify the profile volume.
@@ -700,7 +731,14 @@ function check(ok, label) {
     } finally {
       Object.defineProperty(io,"write",write);
     }
-    if (fullDevice) {
+    if (enospc) {
+      check(attempts === 1 && fault === control && size > 31,
+        label+" original exclusive write failed on the full volume ("+fault+", "+size+" bytes)");
+      if (await IOUtils.exists(target)) {
+        prefix = new win.Uint8Array();
+        check(await matches(target,prefix),label+" no payload in the uncommitted temporary file");
+      }
+    } else if (fullDevice) {
       check(attempts === 1 && fault === control && size>31 && !await IOUtils.exists(target),
         label+" one native write to the full device failed ("+fault+", "+size+" bytes)");
     } else if (mismatchedWrite) {
@@ -734,6 +772,7 @@ function check(ok, label) {
       label+" preserves the verified "+current.version+" child, placement and cached packages");
     check(tabs.length === win.gBrowser.tabs.length && tabs.every((tab,i) => win.gBrowser.tabs[i] === tab) &&
       win.gBrowser.selectedTab === selected && !selected.hidden,label+" preserves tabs, order and selection");
+    if (enospc) await barrier(operation+"-done");
     return prefix;
   }
   if (creating) {
@@ -744,9 +783,9 @@ function check(ok, label) {
       host.diagnostics().selectedPackageSha256 === v1.packageSha256 &&
       host.diagnostics().selectedHealth === "verified" && observed(null,"top"), "verified v1 active");
     await verifyProcess("v1");
-    if (createCollision || fullDevice || shortWrite || mismatchedWrite) await failFirstWrite("stage");
+    if (createCollision || fullDevice || enospc || shortWrite || mismatchedWrite) await failFirstWrite("stage");
     await stage(v2);
-    if (createCollision || fullDevice || shortWrite || mismatchedWrite) await failFirstWrite("update");
+    if (createCollision || fullDevice || enospc || shortWrite || mismatchedWrite) await failFirstWrite("update");
     check(evaluations() === 1 && observed(null,"top"), "staging did not activate v2");
     expectedRevision = revision();
     if (failedPublish) {
@@ -945,7 +984,7 @@ function check(ok, label) {
       writes === beforeWrites && before === await IOUtils.readUTF8(file) &&
       same.childID === liveV2.childID && same.pid === liveV2.pid && evaluations() === 1 &&
       observed(null,"browser-default"), "original transaction replay reuses child without side effects");
-    if (createCollision || fullDevice || shortWrite || mismatchedWrite) {
+    if (createCollision || fullDevice || enospc || shortWrite || mismatchedWrite) {
       const prefix = await failFirstWrite("rollback");
       await failFirstWrite("disable",prefix);
     }
@@ -1053,6 +1092,8 @@ if (import.meta.main) {
   const createCollision = Deno.args.includes("--create-collision");
   const shortWrite = Deno.args.includes("--short-write");
   const mismatchedWrite = Deno.args.includes("--mismatched-write");
+  const enospc = Deno.args.some((arg) => arg.startsWith("--enospc")) &&
+    storageMode(Deno.args) === "volume";
   const fullDevice = Deno.args.includes("--full-device");
   if (fullDevice) {
     assertEquals(Deno.args, ["--full-device"]);
@@ -1091,6 +1132,7 @@ if (import.meta.main) {
       shortWrite,
       mismatchedWrite,
       fullDevice,
+      enospc,
       stalledClose,
       stalledDisable,
       queuedDisable,
@@ -1145,7 +1187,7 @@ if (import.meta.main) {
           : ["commit", writeFaults[0], "quarantine", "blocked"],
       ]
       : readFaults.length || createFaults.length || createCollision ||
-          fullDevice || shortWrite || mismatchedWrite
+          fullDevice || enospc || shortWrite || mismatchedWrite
       ? [["commit", "publish", "disabled"]]
       : reenableFallback
       ? [["reenable", "reserve", "resume", "resumed"]]
@@ -1174,6 +1216,15 @@ if (import.meta.main) {
       const name = boundary ? boundary + "-" + steps[1] : steps[1] ?? steps[0];
       const profile = join(dir, "profile-" + name);
       await writePrivateProfile(profile, port, server);
+      await using cleanup = new AsyncDisposableStack();
+      const signals = join(dir, "pressure");
+      const volumes = enospc
+        ? {
+          cache: await mountJournal(cleanup, nonce, "signed-cache"),
+          journal: await mountJournal(cleanup, nonce, "signed-journal"),
+        }
+        : null;
+      if (volumes) await Deno.mkdir(signals, { mode: 0o700 });
       const file = join(
         profile,
         "floorp-hotfix-signed-tests-v1",
@@ -1209,6 +1260,7 @@ if (import.meta.main) {
           shortWrite,
           mismatchedWrite,
           fullDevice,
+          enospc,
           boundary,
           launchId,
           pid,
@@ -1227,36 +1279,43 @@ if (import.meta.main) {
         let live: number | undefined;
         try {
           await launch.client.send("WebDriver:SetTimeouts", { script: 45000 });
-          const { value } = await launch.client.sendWithTimeout(
-            "WebDriver:ExecuteAsyncScript",
-            {
-              script: exercise,
-              args: [{
-                boot,
-                readFault: readFaults[0] ?? null,
-                createFault: createFaults[0] ?? null,
-                createCollision,
-                shortWrite,
-                mismatchedWrite,
-                fullDevice,
-                boundary,
-                nonce,
-                launchId,
-                pid,
-                profile,
-                buildID2,
-                policy: currentPolicy,
-                v1: v1.metadata,
-                v2: v2.metadata,
-                original: original ?? null,
-                bytes:
-                  failedPublish || commit || update || queuedDisable || reenable
+          const execute = () =>
+            launch.client.sendWithTimeout(
+              "WebDriver:ExecuteAsyncScript",
+              {
+                script: exercise,
+                args: [{
+                  boot,
+                  readFault: readFaults[0] ?? null,
+                  createFault: createFaults[0] ?? null,
+                  createCollision,
+                  shortWrite,
+                  mismatchedWrite,
+                  fullDevice,
+                  enospc,
+                  boundary,
+                  nonce,
+                  launchId,
+                  pid,
+                  profile,
+                  buildID2,
+                  policy: currentPolicy,
+                  v1: v1.metadata,
+                  v2: v2.metadata,
+                  original: original ?? null,
+                  bytes: failedPublish || commit || update || queuedDisable ||
+                      reenable
                     ? { v1: [...v1.bytes], v2: [...v2.bytes] }
                     : null,
-              }],
-            },
-            50000,
-          );
+                }],
+              },
+              50000,
+            );
+          const { result: { value }, pressure } =
+            volumes && (commit || boot === "publish")
+              ? await observeSignedCapacity(signals, boot, volumes, execute)
+              : { result: await execute(), pressure: [] };
+          if (volumes) scenario.capacityChecks = pressure;
           Object.assign(scenario, value, { trialInputs });
           assertEquals(value.nonce, nonce);
           assertEquals(value.launchId, launchId);
@@ -1296,7 +1355,10 @@ if (import.meta.main) {
             assertEquals(await Deno.realPath(cached), cached);
             assertEquals(await Deno.readFile(cached), bytes);
           }
-          if (createCollision || fullDevice || shortWrite || mismatchedWrite) {
+          if (
+            createCollision || fullDevice || enospc || shortWrite ||
+            mismatchedWrite
+          ) {
             if (fullDevice) await checkFullDevice();
             const cache = join(
               profile,

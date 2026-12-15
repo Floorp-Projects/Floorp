@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import { assertEquals, assertRejects, assertThrows } from "@std/assert";
+import { join } from "@std/path";
+import { PROJECT_ROOT } from "./defines.ts";
 import {
   assertFullDevice,
   assertVolume,
   fillUntilFull,
+  observeSignedCapacity,
   requireFullBlock,
   storageMode,
+  volumePaths,
 } from "./feature_host_enospc.ts";
 
 const mount =
@@ -138,4 +142,139 @@ Deno.test("UV-15 only accepts Linux character device 1:7 for the fixed write fau
   assertThrows(() => assertFullDevice({ ...linuxFull, isCharDevice: false }));
   assertThrows(() => assertFullDevice({ ...linuxFull, rdev: 259 }));
   assertThrows(() => assertFullDevice({ ...linuxFull, rdev: null }));
+});
+
+Deno.test("UV-15 signed cache and journal have separate fixed, disposable mount points", () => {
+  const nonce = "99887766-5544-4321-aabb-ccddeeff0011";
+  const cache = volumePaths(nonce, "signed-cache");
+  const journal = volumePaths(nonce, "signed-journal");
+  assertEquals(cache.profile, journal.profile);
+  assertEquals(cache.dir, journal.dir);
+  assertEquals(
+    cache.root,
+    join(cache.profile, "floorp-signed-package-cache-v1"),
+  );
+  assertEquals(
+    journal.root,
+    join(cache.profile, "floorp-hotfix-signed-tests-v1"),
+  );
+  assertEquals(cache.profile, join(cache.dir, "profile-publish"));
+  assertEquals(
+    cache.dir,
+    join(PROJECT_ROOT, "_dist", "feature-signed-republish-" + nonce),
+  );
+  assertEquals(cache.image, join(cache.dir, "signed-cache.ext2"));
+  assertEquals(journal.image, join(cache.dir, "signed-journal.ext2"));
+  const regular = volumePaths(nonce, "findbar-placement");
+  assertEquals(
+    regular.root,
+    join(
+      PROJECT_ROOT,
+      "_dist",
+      "feature-storage-fault-" + nonce,
+      "profile",
+      "floorp-feature-findbar-placement",
+    ),
+  );
+  for (
+    const id of ["signed", "signed-cache/..", "/tmp", "../other", "toString"]
+  ) {
+    assertThrows(() => volumePaths(nonce, id));
+  }
+  assertThrows(() => volumePaths("../" + nonce, "signed-cache"));
+});
+
+Deno.test("UV-15 only releases the matching full volume after a completed signed write", async () => {
+  const dir = await Deno.makeTempDir();
+  const seen: string[] = [];
+  const volume = (id: string) => ({
+    fill() {
+      seen.push("fill " + id);
+      return Promise.resolve({
+        errno: 28,
+        bytes: 1024,
+        dev: 4,
+        mount: "11",
+        capacity: 4096,
+      });
+    },
+    full() {
+      seen.push("full " + id);
+      return Promise.resolve();
+    },
+    release() {
+      seen.push("release " + id);
+      return Promise.resolve();
+    },
+  });
+  const volumes = { cache: volume("cache"), journal: volume("journal") };
+  const signal = async (phase: string) => {
+    using changes = Deno.watchFs(dir);
+    const events = changes[Symbol.asyncIterator]();
+    await Deno.mkdir(join(dir, phase));
+    while (true) {
+      try {
+        if ((await Deno.stat(join(dir, phase + ".ok"))).isDirectory) return;
+      } catch (error) {
+        if (!(error instanceof Deno.errors.NotFound)) throw error;
+      }
+      if ((await events.next()).done) throw new Error("unexpected close");
+    }
+  };
+  try {
+    for (const boot of ["commit", "publish"]) {
+      const order = boot === "commit"
+        ? ["stage", "update"]
+        : ["rollback", "disable"];
+      const { result, pressure } = await observeSignedCapacity(
+        dir,
+        boot,
+        volumes,
+        async () => {
+          for (const op of order) {
+            await signal(op);
+            seen.push(op);
+            await signal(op + "-done");
+          }
+          return 42;
+        },
+      );
+      assertEquals(result, 42);
+      assertEquals(pressure.map((entry) => entry.operation), order);
+      assertEquals(pressure.map((entry) => entry.errno), [28, 28]);
+      assertEquals(
+        seen.splice(0),
+        order.flatMap((op) => {
+          const id = op === "stage" ? "cache" : "journal";
+          return ["fill " + id, "full " + id, op, "release " + id];
+        }),
+      );
+    }
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("UV-15 aborts the capacity observer when browser transport stops before a write", async () => {
+  const dir = await Deno.makeTempDir();
+  const unexpected = () => {
+    throw new Error("unrequested volume operation");
+  };
+  const volume = { fill: unexpected, full: unexpected, release: unexpected };
+  try {
+    await assertRejects(
+      () =>
+        observeSignedCapacity(
+          dir,
+          "commit",
+          { cache: volume, journal: volume },
+          () => Promise.reject(new Error("transport lost")),
+        ),
+      Error,
+      "transport lost",
+    );
+    assertEquals(await Array.fromAsync(Deno.readDir(dir)), []);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });

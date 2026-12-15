@@ -120,6 +120,31 @@ export async function requireFullBlock(write: Deno.FsFile["write"]) {
   throw new Error("Journal volume unexpectedly writable");
 }
 
+// The outer namespace is the mount point. The signed host must create
+// and verify its own per-feature directory, without seeing the filler.
+export function volumePaths(nonce: string, id: string) {
+  assert(/^[a-f0-9-]{36}$/.test(nonce));
+  const signed = id === "signed-cache" || id === "signed-journal";
+  assert(
+    signed || id === "findbar-placement" || id === "back-button-visibility",
+  );
+  const prefix = signed
+    ? "feature-signed-republish-"
+    : "feature-storage-fault-";
+  const dir = join(PROJECT_ROOT, "_dist", prefix + nonce);
+  const profile = join(dir, signed ? "profile-publish" : "profile");
+  const image = join(dir, id + ".ext2");
+  const root = join(
+    profile,
+    id === "signed-cache"
+      ? "floorp-signed-package-cache-v1"
+      : id === "signed-journal"
+      ? "floorp-hotfix-signed-tests-v1"
+      : "floorp-feature-" + id,
+  );
+  return { dir, profile, image, root };
+}
+
 export async function mountJournal(
   cleanup: AsyncDisposableStack,
   nonce: string,
@@ -130,8 +155,7 @@ export async function mountJournal(
     Deno.build.os === "linux" && uid && gid,
     "Unprivileged Linux runner required",
   );
-  assert(/^[a-f0-9-]{36}$/.test(nonce));
-  assert(id === "findbar-placement" || id === "back-button-visibility");
+  const { dir, profile, image, root } = volumePaths(nonce, id);
   const status = await Deno.readTextFile("/proc/self/status");
   assertEquals(/^Uid:\s+(.*)$/m.exec(status)?.[1].split(/\s+/).map(Number), [
     uid,
@@ -140,10 +164,6 @@ export async function mountJournal(
     uid,
   ]);
   assert((await Deno.stat("/dev/fuse")).isCharDevice, "FUSE is required");
-  const dir = join(PROJECT_ROOT, "_dist", "feature-storage-fault-" + nonce);
-  const profile = join(dir, "profile");
-  const image = join(dir, id + ".ext2");
-  const root = join(profile, "floorp-feature-" + id);
   const filler = join(root, ".uv15-fill");
   assert(/^[a-zA-Z0-9_./-]+$/.test(dir), "Unescaped mount paths required");
   const host = (await Deno.lstat(dir)).dev;
@@ -309,4 +329,66 @@ export async function mountJournal(
       assert(await check() > 1, "Space not reclaimed");
     },
   };
+}
+
+type Volume = Awaited<ReturnType<typeof mountJournal>>;
+
+// A single WebDriver operation owns the live signed host. Synchronize with
+// that operation through empty directories in the private runner directory,
+// outside both mounts. Never take a destination or payload from the browser.
+export async function observeSignedCapacity<T>(
+  dir: string,
+  boot: string,
+  volumes: { cache: Volume; journal: Volume },
+  run: () => Promise<T>,
+) {
+  assert(boot === "commit" || boot === "publish");
+  const operations = boot === "commit"
+    ? ["stage", "update"]
+    : ["rollback", "disable"];
+  const watcher = Deno.watchFs(dir, { recursive: false });
+  const events = watcher[Symbol.asyncIterator]();
+  let ended = false;
+  async function requested(name: string) {
+    while (!ended) {
+      try {
+        const stat = await Deno.lstat(join(dir, name));
+        assert(stat.isDirectory && stat.uid === Deno.uid());
+        return;
+      } catch (error) {
+        if (!(error instanceof Deno.errors.NotFound)) throw error;
+      }
+      if (ended || (await events.next()).done) break;
+    }
+    throw new Error("Signed capacity check interrupted at " + name);
+  }
+  async function drive() {
+    const evidence = [];
+    for (const operation of operations) {
+      const volume = operation === "stage" ? volumes.cache : volumes.journal;
+      await requested(operation);
+      const filled = await volume.fill();
+      await volume.full();
+      await Deno.mkdir(join(dir, operation + ".ok"), { mode: 0o700 });
+      await requested(operation + "-done");
+      // release() rechecks ENOSPC on the original inode, then verifies
+      // free space after removing only its own filler.
+      await volume.release();
+      evidence.push({ operation, ...filled });
+      await Deno.mkdir(join(dir, operation + "-done.ok"), { mode: 0o700 });
+    }
+    return evidence;
+  }
+  // The runner bounds the WebDriver call. A disconnected browser must
+  // release the observer, and cleanup must never race a fill still in flight.
+  const [action, pressure] = await Promise.allSettled([
+    Promise.resolve().then(run).finally(() => {
+      ended = true;
+      watcher.close();
+    }),
+    drive(),
+  ]);
+  if (action.status === "rejected") throw action.reason;
+  if (pressure.status === "rejected") throw pressure.reason;
+  return { result: action.value, pressure: pressure.value };
 }
