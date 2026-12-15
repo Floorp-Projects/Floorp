@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: MPL-2.0
+
+name: PR QA candidate preflight
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Open Floorp PR against main
+        required: true
+        type: string
+      build_run_id:
+        description: Successful Firefox product gate run for the current PR head
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  resolve:
+    name: Select current PR candidate
+    if: github.repository == 'Floorp-Projects/Floorp' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      manifest-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Resolve the candidate from GitHub metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+        run: |
+          python3 tools/qa/resolve_pr_candidate.py \
+            --pr "$PR_NUMBER" \
+            --run-id "$BUILD_RUN_ID" \
+            --output candidate/pr-candidate.json
+
+      - name: Upload candidate manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: upload
+        with:
+          name: pr-qa-candidate
+          path: candidate/pr-candidate.json
+          if-no-files-found: error
+          retention-days: 14
+
+  verify:
+    name: Verify candidate archive (Linux x64)
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Require the manifest artifact ID
+        env:
+          MANIFEST_ID: ${{ needs.resolve.outputs.manifest-id }}
+        run: '[[ "$MANIFEST_ID" =~ ^[1-9][0-9]*$ ]]'
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.resolve.outputs.manifest-id }}
+          path: candidate
+          merge-multiple: true
+
+      - name: Verify the downloaded bytes and archive structure
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tools/qa/verify_pr_candidate_archive.py \
+            --manifest candidate/pr-candidate.json \
+            --output candidate/pr-candidate-verification.json
+
+      - name: Upload candidate verification
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pr-qa-candidate-verification
+          path: candidate/pr-candidate-verification.json
+          if-no-files-found: error
+          retention-days: 14
