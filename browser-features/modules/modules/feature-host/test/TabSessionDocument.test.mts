@@ -230,7 +230,9 @@ async function testListenerRetirement(duringRegistration: boolean) {
   }
 }
 
-async function testRetainedAdmissionCallback() {
+async function testRetainedAdmissionCallback(
+  event: "abort" | "TabMove" | "SSWindowStateReady",
+) {
   const { admitWorkspaceTabs } = ChromeUtils.importESModule(
     "resource://noraneko/modules/feature-host/WorkspaceTabSession.sys.mjs",
   ) as typeof import("../WorkspaceTabSession.sys.mts");
@@ -267,32 +269,54 @@ async function testRetainedAdmissionCallback() {
   try {
     await win.delayedStartupPromise;
     prefs.setBoolPref(pref, true);
-    Object.defineProperty(owner.signal, "removeEventListener", {
-      configurable: true,
-      value() {
-        failed++;
-        throw new Error("owner refuses listener removal");
-      },
-    });
-    const lifetime = await retire();
-    assertEquals(failed, 2, "persistent removal failure was bounded");
-    for (let i = 0; i < 3; i++) await collect();
-    const next = await admitWorkspaceTabs(win, new AbortController().signal);
+    const target: EventTarget = event === "abort"
+      ? owner.signal
+      : event === "TabMove"
+      ? win.gBrowser.tabContainer
+      : win;
+    const previous = Object.getOwnPropertyDescriptor(
+      target,
+      "removeEventListener",
+    );
+    const remove = target.removeEventListener.bind(target);
+    let held: EventListener | undefined;
     try {
-      owner.abort();
-      assert(
-        next.current && !next.signal.aborted,
-        "late abort cannot stop the successor",
-      );
-      assert(
-        !lifetime.deref(),
-        "a retained abort listener does not retain the retired Core signal",
-      );
+      Object.defineProperty(target, "removeEventListener", {
+        configurable: true,
+        value(type: string, fn: EventListener, options?: EventListenerOptions) {
+          if (type !== event || (held && fn !== held)) {
+            return remove(type, fn, options);
+          }
+          failed++;
+          held = fn;
+          throw new Error("owner refuses listener removal");
+        },
+      });
+      const lifetime = await retire();
+      assertEquals(failed, 2, "persistent removal failure was bounded");
+      for (let i = 0; i < 3; i++) await collect();
+      const next = await admitWorkspaceTabs(win, new AbortController().signal);
+      try {
+        owner.abort();
+        assert(
+          next.current && !next.signal.aborted,
+          "late abort cannot stop the successor",
+        );
+        assert(
+          !lifetime.deref(),
+          "a retained " + event +
+            " listener does not retain the retired Core signal",
+        );
+      } finally {
+        next.close();
+      }
     } finally {
-      next.close();
+      if (previous) {
+        Object.defineProperty(target, "removeEventListener", previous);
+      } else Reflect.deleteProperty(target, "removeEventListener");
+      if (held) remove(event, held);
     }
   } finally {
-    Reflect.deleteProperty(owner.signal, "removeEventListener");
     owner.abort();
     if (saved === undefined) prefs.clearUserPref(pref);
     else prefs.setBoolPref(pref, saved);
@@ -304,7 +328,15 @@ export async function runAllTests(): Promise<void> {
   await runTests("TabSessionDocument.test.mts", [{
     name:
       "a caller retaining an abort listener cannot keep a retired Workspaces session alive",
-    fn: testRetainedAdmissionCallback,
+    fn: () => testRetainedAdmissionCallback("abort"),
+  }, {
+    name:
+      "a retained tab listener cannot keep a retired Workspaces session alive",
+    fn: () => testRetainedAdmissionCallback("TabMove"),
+  }, {
+    name:
+      "a retained restore listener cannot keep a retired Workspaces session alive",
+    fn: () => testRetainedAdmissionCallback("SSWindowStateReady"),
   }, {
     name:
       "Core retires a listener even if it was registered after synchronous cancellation",

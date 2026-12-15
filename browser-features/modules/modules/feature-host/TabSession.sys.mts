@@ -263,6 +263,18 @@ export function detachTabListeners(
   }
 }
 
+// Keep this outside openTabSession: a native target may retain the
+// listener even after both removal attempts. Disconnect its only path
+// to the tab snapshot, window admission and registration callbacks.
+function tabListener(callback: EventListener | undefined) {
+  return {
+    notify: (event: Event) => callback?.(event),
+    disconnect() {
+      callback = undefined;
+    },
+  };
+}
+
 // Core constructs Admission. Neither the window nor this factory is a
 // capability exported to a feature process. The bridge carries opaque refs.
 export async function openTabSession(
@@ -348,9 +360,13 @@ export async function openTabSession(
     options?: AddEventListenerOptions,
   ) {
     if (retired) throw new Error("RETIRED");
-    const remove = () => target.removeEventListener(type, listener);
+    const handler = tabListener(listener);
+    const remove = () => {
+      handler.disconnect();
+      target.removeEventListener(type, handler.notify);
+    };
     try {
-      target.addEventListener(type, listener, options);
+      target.addEventListener(type, handler.notify, options);
     } finally {
       // A synchronous abort can drain the other listeners before this
       // registration takes effect. This also covers a throw after adding.
