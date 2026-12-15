@@ -857,6 +857,10 @@ export class M0ModuleHost {
     this.#request = request;
   }
 
+  get executionDigest() {
+    return this.#digest;
+  }
+
   #currentBroker(scope: ResourceScope): Broker {
     if (
       scope.revoked || this.scope.revoked || this.#stopPromise || !this.#request

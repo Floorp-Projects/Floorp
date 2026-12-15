@@ -364,6 +364,9 @@ function previewDiagnostics(
   const identity = doc.createElementNS(html, "div");
   identity.id = MENU_ID + "-history-build";
   identity.style.cssText = "white-space: pre-line; overflow-wrap: anywhere";
+  const executions = doc.createElementNS(html, "div");
+  executions.id = MENU_ID + "-history-executions";
+  executions.style.cssText = "white-space: pre-line; overflow-wrap: anywhere";
   const details = doc.createElementNS(html, "table");
   details.id = MENU_ID + "-history-details";
   details.style.cssText =
@@ -394,6 +397,7 @@ function previewDiagnostics(
   history.append(
     summary,
     identity,
+    executions,
     details,
     failures,
     scopes,
@@ -405,6 +409,7 @@ function previewDiagnostics(
   );
   function clearHistory() {
     identity.textContent = "";
+    executions.textContent = "";
     list.textContent = "";
     details.replaceChildren();
     durations.textContent = "";
@@ -435,6 +440,7 @@ function previewDiagnostics(
       ![
         summary,
         identity,
+        executions,
         details,
         failures,
         scopes,
@@ -455,6 +461,21 @@ function previewDiagnostics(
       "FeatureHost " + HOST_BUILD_ID + " · " + strings.details.hostSchema +
       " " + HOST_SCHEMA,
     ].join("\n");
+    const running = featureRecovery.localExecutions();
+    if (running.length) {
+      executions.textContent = [
+        strings.details.executions,
+        ...running.map(({ id, version, epoch, generation, digest }) =>
+          [
+            id,
+            version,
+            "epoch " + epoch,
+            "generation " + generation,
+            "SHA-256 " + digest,
+          ].join(" · ")
+        ),
+      ].join("\n");
+    }
     const labels = strings.details.preparation;
     const rows = featureRecovery.localPreparations(true).map(
       ({ id, operation, result, elapsedMs, phaseMs }) =>

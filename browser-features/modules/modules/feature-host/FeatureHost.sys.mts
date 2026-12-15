@@ -2539,6 +2539,21 @@ export class M0FeatureHost {
       : undefined;
   }
 
+  // A prepared or newly committed selection is not evidence of publication.
+  get localExecution() {
+    const running = this.#running;
+    if (!running || this.recoveryStatus !== "active") return;
+    const digest = running.executionDigest;
+    const version = this.#record.selectedVersion;
+    if (!digest || !version || this.#record.selectedDigest !== digest) return;
+    return {
+      epoch: running.epoch,
+      generation: running.generation,
+      digest,
+      version,
+    };
+  }
+
   get recoveryStatus() {
     if (this.#volatileBlocked || this.#record.blockedReason) {
       return "quarantined";

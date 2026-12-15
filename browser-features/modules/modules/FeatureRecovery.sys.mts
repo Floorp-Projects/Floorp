@@ -40,6 +40,12 @@ interface RecordedOutcome {
 interface ManagedHost {
   readonly recoveryStatus: Status;
   readonly recoveryGeneration?: number;
+  readonly localExecution?: {
+    epoch: string;
+    generation: number;
+    digest: string;
+    version: string;
+  };
   readonly recoveryStorageFailure?: boolean;
   readonly recoveryQuarantineReason?: string | null;
   readonly diagnostics: {
@@ -827,6 +833,34 @@ export const featureRecovery = Object.freeze({
       return entry ? [diagnostic(id, entry)] : [];
     });
     return { runtimeVersion, runtimeBuildID, features };
+  },
+
+  // Only the explicitly expanded, local view reads these identifiers.
+  // Do not retain them in receipts, history or shareable diagnostics.
+  localExecutions() {
+    return REPORT_IDS.flatMap((id) => {
+      try {
+        if (!trialRuntime()) return [];
+        const host = entries.get(id)?.host;
+        if (!host || host.recoveryStatus !== "active") return [];
+        const info = host.localExecution;
+        if (!info) return [];
+        const { epoch, digest, generation, version } = info;
+        if (
+          typeof epoch !== "string" ||
+          !/^\{[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\}$/i.test(epoch) ||
+          typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest) ||
+          !Number.isSafeInteger(generation) || generation <= 0 ||
+          !reportVersion(id, version) ||
+          host.recoveryGeneration !== generation ||
+          entries.get(id)?.host !== host ||
+          host.recoveryStatus !== "active"
+        ) return [];
+        return [{ id, version, epoch, generation, digest }];
+      } catch {
+        return [];
+      }
+    });
   },
 
   localDetails() {

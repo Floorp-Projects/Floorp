@@ -1794,3 +1794,69 @@ Deno.test("UV-20 only an expanded trial report pairs a lifecycle deadline with a
     );
   }
 });
+
+Deno.test("active execution identities are bounded, local, and never read for export", async () => {
+  const runtime = { build: "test", mode: "test", now: () => 1 };
+  const valid = {
+    epoch: "{" + crypto.randomUUID() + "}",
+    generation: 3,
+    digest: "f".repeat(64),
+    version: "v1",
+  };
+  let row: unknown = { ...valid, ignored: privateData };
+  let reads = 0;
+  const host = {
+    recoveryStatus: "active",
+    recoveryGeneration: 3,
+    diagnostics: { stateRevision: 1, selectedVersion: "v1" },
+    get localExecution() {
+      reads++;
+      if (!row) throw Error(privateData);
+      return row;
+    },
+  };
+  await withRecovery(
+    async (recovery) => {
+      recovery.start(findbar, () => Promise.resolve(host));
+      await Promise.resolve();
+      const exported = () =>
+        JSON.stringify([
+          recovery.diagnostics(),
+          recovery.localDetails(),
+          recovery.localHistory(),
+        ]);
+      const before = exported();
+      assertEquals(reads, 0);
+      assertEquals(recovery.localExecutions(), [{ id: findbar, ...valid }]);
+      assertEquals(exported(), before);
+      assert(!before.includes(valid.epoch) && !before.includes(valid.digest));
+      assertEquals(reads, 1);
+      for (
+        const change of [
+          { epoch: privateData },
+          { digest: privateData },
+          { version: privateData },
+          { generation: 0 },
+          { generation: 4 },
+          { generation: NaN },
+          { digest: valid.digest + "0" },
+        ]
+      ) {
+        row = { ...valid, ...change };
+        assertEquals(recovery.localExecutions(), []);
+      }
+      row = null;
+      assertEquals(recovery.localExecutions(), []);
+      row = valid;
+      const count = reads;
+      host.recoveryStatus = "stopping";
+      assertEquals(recovery.localExecutions(), []);
+      host.recoveryStatus = "active";
+      runtime.mode = "production";
+      assertEquals(recovery.localExecutions(), []);
+      assertEquals(reads, count);
+    },
+    undefined,
+    runtime,
+  );
+});
