@@ -238,9 +238,7 @@ jobs:
       contents: read
     outputs:
       artifact-id: ${{ steps.preview-upload.outputs.artifact-id }}
-      artifact-digest: >-
-        ${{ steps.preview-upload.outputs.artifact-digest &&
-            format('sha256:{0}', steps.preview-upload.outputs.artifact-digest) || '' }}
+      artifact-digest: ${{ steps.preview-receipt.outputs.digest }}
     steps:
       - name: Validate private candidate dispatch
         shell: bash
@@ -320,18 +318,20 @@ jobs:
         id: preview-upload
         uses: actions/upload-artifact@v4
         with:
-          name: floorp-starlight-linux-x86_64-private-preview
+          name: floorp-starlight-linux-x86_64-private-preview-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/private-preview-output/*
           if-no-files-found: error
           retention-days: 7
 
       - name: Bind the preview receipt to its uploaded artifact
+        id: preview-receipt
         env:
           PREVIEW_ID: ${{ steps.preview-upload.outputs.artifact-id }}
           PREVIEW_DIGEST: ${{ steps.preview-upload.outputs.artifact-digest }}
         shell: bash
         run: |
           set -euo pipefail
+          PREVIEW_DIGEST="${PREVIEW_DIGEST#sha256:}"
           [[ "$PREVIEW_ID" =~ ^[1-9][0-9]*$ && "$PREVIEW_DIGEST" =~ ^[0-9a-f]{64}$ ]]
           preview="$RUNNER_TEMP/private-preview-output/experimental-candidate.json"
           sha=$(sha256sum "$preview" | cut -d' ' -f1)
@@ -341,10 +341,11 @@ jobs:
             --arg preview_metadata_sha256 "$sha" \
             '{schema:"private-preview-upload-v1",repository:$repository,run_id:$run,run_attempt:$attempt,artifact_id:$artifact,artifact_digest:$digest,preview_metadata_sha256:$preview_metadata_sha256}' \
             > "$RUNNER_TEMP/private-preview-upload.json"
+          printf 'digest=sha256:%s\n' "$PREVIEW_DIGEST" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: floorp-starlight-private-preview-upload
+          name: floorp-starlight-private-preview-upload-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/private-preview-upload.json
           if-no-files-found: error
           retention-days: 7
