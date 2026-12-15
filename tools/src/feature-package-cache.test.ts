@@ -397,6 +397,102 @@ Deno.test("a signed reader must still be current at admission, inspection, read 
   }
 });
 
+for (const point of ["inspect", "read", "enumerate"] as const) {
+  Deno.test(`only a current ${point} failure can report a storage fault before mutation`, async () => {
+    const data = state();
+    const bytes = await packageBytes("globalThis.__m3bInterruptedIO = true;");
+    const { packageSha256 } = await verifySignedFeaturePackage(
+      bytes,
+      basePolicy,
+    );
+    if (point !== "enumerate") data.files.set(packageSha256, bytes);
+    const saved = structuredClone(data.files);
+    let controller = new AbortController();
+    let fault = true;
+    const fail = () => {
+      controller.abort();
+      throw new Error("private profile path");
+    };
+    const storage = new class extends MemoryStorage {
+      override inspect(name: string) {
+        if (fault && point === "inspect") fail();
+        return super.inspect(name);
+      }
+      override async read(name: string, limit: number) {
+        if (fault && point === "read") fail();
+        return await super.read(name, limit);
+      }
+      override enumerate(limit: number) {
+        if (fault && point === "enumerate") fail();
+        return super.enumerate(limit);
+      }
+    }(data);
+    const cache = await openFeaturePackageCache(
+      basePolicy.featureId,
+      "profile/features/canceled-io",
+      storage,
+    );
+    try {
+      await expectCode(
+        cache.put(bytes, basePolicy, [], controller.signal),
+        "cache-aborted",
+      );
+      assert(controller.signal.aborted);
+      await expectCode(cache.put(bytes, basePolicy), "cache-storage");
+      if (point !== "enumerate") {
+        controller = new AbortController();
+        await expectCode(
+          cache.read(
+            packageSha256,
+            basePolicy,
+            () => !controller.signal.aborted,
+          ),
+          "cache-aborted",
+        );
+        assert(controller.signal.aborted);
+        await expectCode(
+          cache.read(packageSha256, basePolicy, () => true),
+          "cache-storage",
+        );
+      }
+      assertEquals(data.files, saved);
+      fault = false;
+      assertEquals(
+        (await cache.put(bytes, basePolicy)).packageSha256,
+        packageSha256,
+      );
+    } finally {
+      await cache.close();
+    }
+  });
+}
+
+Deno.test("storage failure after staging starts survives cancellation", async () => {
+  const data = state();
+  const controller = new AbortController();
+  data.stagingStarted = () => controller.abort();
+  data.failurePoints.add("moveStaging");
+  const cache = await openFeaturePackageCache(
+    basePolicy.featureId,
+    "profile/features/canceled-move",
+    new MemoryStorage(data),
+  );
+  try {
+    const bytes = await packageBytes("globalThis.__m3bCanceledMove = true;");
+    await expectCode(
+      cache.put(bytes, basePolicy, [], controller.signal),
+      "cache-storage",
+    );
+    assert(controller.signal.aborted);
+    assertEquals([...data.files.entries()], [["candidate.tmp", bytes]]);
+    data.failurePoints.clear();
+    const stored = await cache.put(bytes, basePolicy);
+    assertEquals([...data.files.entries()], [[stored.packageSha256, bytes]]);
+  } finally {
+    await cache.close();
+  }
+});
+
 Deno.test("cancellation after staging starts still finishes and verifies the cache transaction", async () => {
   const data = state();
   const controller = new AbortController();

@@ -212,8 +212,11 @@ export function openFeaturePackageCache(
         entry = await storage.inspect(hash);
       } catch {
         return fail("cache-storage");
+      } finally {
+        // A stale failure must not quarantine the current owner. This check
+        // is absent for the mandatory verification after a cache mutation.
+        assertCurrent(isCurrent);
       }
-      assertCurrent(isCurrent);
       assertRegularEntry(entry);
       let stored: Uint8Array;
       try {
@@ -221,8 +224,9 @@ export function openFeaturePackageCache(
       } catch (error: unknown) {
         if (error instanceof FeaturePackageError) throw error;
         return fail("cache-storage");
+      } finally {
+        assertCurrent(isCurrent);
       }
-      assertCurrent(isCurrent);
       const bytes = snapshotFeaturePackageBytes(stored);
       let result: VerifiedFeaturePackage;
       try {
@@ -230,8 +234,9 @@ export function openFeaturePackageCache(
       } catch (error: unknown) {
         if (error instanceof FeaturePackageError) throw error;
         return fail("cache-storage");
+      } finally {
+        assertCurrent(isCurrent);
       }
-      assertCurrent(isCurrent);
       if (result.packageSha256 !== hash) fail("cache-corrupt");
       return { bytes, result };
     }
@@ -254,8 +259,9 @@ export function openFeaturePackageCache(
               existing = await storage.inspect(hash);
             } catch {
               return fail("cache-storage");
+            } finally {
+              assertCurrent(isCurrent);
             }
-            assertCurrent(isCurrent);
             if (existing) {
               const stored = await readAndVerify(hash, policy, isCurrent);
               assertCurrent(isCurrent);
@@ -268,8 +274,9 @@ export function openFeaturePackageCache(
               entries = await storage.enumerate(MAX_DIRECTORY_ENTRIES);
             } catch {
               return fail("cache-storage");
+            } finally {
+              assertCurrent(isCurrent);
             }
-            assertCurrent(isCurrent);
             const layout = validateDirectoryEntries(entries);
             let reclaim: string | undefined;
             if (layout.packageHashes.length === MAX_PACKAGES) {

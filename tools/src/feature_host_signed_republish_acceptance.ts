@@ -645,7 +645,7 @@ function check(ok, label) {
       }
     }
   }
-  const host = await recover();
+  let host = await recover();
   if (boot === "publish" && readFault) check(expiredDataReads === 0 && freshDataReads > 0,
     "only the new recovery reads current Feature data");
   const revision = () => host.diagnostics().revision;
@@ -653,7 +653,7 @@ function check(ok, label) {
     const entry = await host.stage(Uint8Array.from(bytes[item.version]));
     check(Object.keys(item).every(key => item[key] === entry[key]), "exact signed "+item.version+" metadata");
   };
-  async function revokeLookup(cancelAt, install = false) {
+  async function interruptLookup(at, {install = false, revoke = true, reject = false} = {}) {
     const root = PathUtils.join(profile,"floorp-signed-package-cache-v1","tests",nonce,policy.featureId);
     const storage = load("package/FeaturePackageCacheStorage").GeckoFeaturePackageCacheStorage.prototype;
     const inspect = Object.getOwnPropertyDescriptor(storage,"inspect");
@@ -661,13 +661,17 @@ function check(ok, label) {
     const saved = await IOUtils.readUTF8(file), savedWrites = writes, savedRevision = revision();
     const tabs = Array.from(win.gBrowser.tabs), selected = win.gBrowser.selectedTab;
     let probes = 0, reads = 0;
-    const label = (install ? "installing" : "restaging")+" v1 revoked at lookup "+cancelAt;
+    const label = (install ? "installing" : "restaging")+" v1 lookup "+at+
+      (revoke ? " revoked" : " current")+(reject ? " and rejected" : "");
     try {
       Object.defineProperty(storage,"inspect",{...inspect,value:async function(name) {
         const entry = await inspect.value.call(this,name);
-        if (this.root.path === root && name === v1.packageSha256 && ++probes === cancelAt) {
-          prefs.setStringPref("nora.startup.mode","production");
-          prefs.setStringPref("nora.startup.mode","test");
+        if (this.root.path === root && name === v1.packageSha256 && ++probes === at) {
+          if (revoke) {
+            prefs.setStringPref("nora.startup.mode","production");
+            prefs.setStringPref("nora.startup.mode","test");
+          }
+          if (reject) throw new Error("synthetic late lookup failure");
         }
         return entry;
       }});
@@ -678,7 +682,8 @@ function check(ok, label) {
       const pending = install ? host.install("install",revision(),v1.packageSha256) :
         host.stage(Uint8Array.from(bytes.v1));
       const outcome = await pending.then(() => "unexpected success",e => e.code);
-      check(outcome === (install ? "invalid-policy" : "aborted") && probes === cancelAt && reads === 0,
+      const expected = revoke ? (install ? "invalid-policy" : "aborted") : "provider-cache-io";
+      check(outcome === expected && probes === at && reads === 0,
         label+" stops before further I/O ("+outcome+", probes="+probes+", reads="+reads+")");
     } finally {
       prefs.setStringPref("nora.startup.mode","test");
@@ -692,6 +697,18 @@ function check(ok, label) {
       (await IOUtils.getChildren(root)).length === 1,label+" preserves the sole verified package");
     check(tabs.length === win.gBrowser.tabs.length && tabs.every((tab,i) => tab === win.gBrowser.tabs[i]) &&
       selected === win.gBrowser.selectedTab && !selected.hidden,label+" preserves reachable tabs and selection");
+    if (install && !revoke) {
+      check(host.diagnostics().blocked && host.diagnostics().blockCategory === "cache-io" &&
+        await host.install("install",revision(),v1.packageSha256).then(() => null,e => e.code) === "quarantined",
+        label+" blocks this owner on an actual current provider failure");
+      await host.close();
+      open = signed.reopenSignedFeatureHostForTests;
+      host = await startHost();
+      check(revision() === savedRevision && await IOUtils.readUTF8(file) === saved,
+        "explicit reopen after current failure reuses the unchanged journal");
+    }
+    check(!host.diagnostics().blocked && host.diagnostics().blockCategory === null,
+      label+" leaves a usable owner for the next command");
     await stage(v1);
   }
   async function failFirstWrite(operation,previousPrefix) {
@@ -838,10 +855,16 @@ function check(ok, label) {
   if (creating) {
     await stage(v1);
     if (commit && readFault === "stalled-package") {
-      await revokeLookup(1);
-      await revokeLookup(2);
+      await interruptLookup(1);
+      await interruptLookup(2);
+      await interruptLookup(1,{revoke:false,reject:true});
+      await interruptLookup(1,{reject:true});
     }
-    if (commit && readFault === "stalled-lookup") await revokeLookup(1,true);
+    if (commit && readFault === "stalled-lookup") {
+      await interruptLookup(1,{install:true});
+      await interruptLookup(1,{install:true,revoke:false,reject:true});
+      await interruptLookup(1,{install:true,reject:true});
+    }
     check((await host.install("install",revision(),v1.packageSha256)).status === "succeeded" &&
       !evaluations() && !live().length && observed(null), "installation without activation");
     check((await host.enable("enable",revision())).status === "succeeded" &&
