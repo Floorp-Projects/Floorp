@@ -155,11 +155,11 @@ export default class Workspaces extends NoraComponentBase {
         );
 
         new WorkspaceManageModal(ctx, iconCtx);
-        new WorkspacesToolbarButton(ctx);
         // A local stop retires the tab session without unloading the window.
         // Give these menus, observers and locale effects the same lifetime.
         createRoot((dispose) => {
           try {
+            new WorkspacesToolbarButton(ctx);
             new WorkspacesPopupContextMenu(ctx);
             new WorkspacesTabContextMenu(ctx);
             new WorkspacesLinkContextMenu(ctx);

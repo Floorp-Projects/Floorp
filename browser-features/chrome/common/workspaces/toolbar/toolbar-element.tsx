@@ -6,18 +6,11 @@
 import { BrowserActionUtils } from "#features-chrome/utils/browser-action.tsx";
 import { PopupElement } from "./popup-element.tsx";
 import workspacesStyles from "./styles.css?inline";
-import {
-  createEffect,
-  createRoot,
-  getOwner,
-  type JSX,
-  onCleanup,
-  runWithOwner,
-} from "solid-js";
+import { createEffect, createSignal, onCleanup } from "solid-js";
 import type { WorkspacesService } from "../workspacesService.ts";
 import { configStore, enabled } from "../data/config.ts";
-import Workspaces from "../index.ts";
-import { selectedWorkspaceID, workspacesDataStore } from "../data/data.ts";
+import { logWorkspace } from "../utils/workspace-log.ts";
+import { selectedWorkspaceID } from "../data/data.ts";
 import { getContainerColorName } from "../utils/container-color.ts";
 import {
   applyWorkspaceSyncIndicator,
@@ -29,148 +22,107 @@ const { CustomizableUI } = ChromeUtils.importESModule(
   "moz-src:///browser/components/customizableui/CustomizableUI.sys.mjs",
 );
 
-let lastDisplayedWorkspaceId: string | null = null;
+const buttonId = "workspaces-toolbar-button";
 
 export class WorkspacesToolbarButton {
-  private StyleElement = () => {
-    return <style>{workspacesStyles}</style>;
-  };
-
   constructor(ctx: WorkspacesService) {
-    const owner = getOwner();
+    // The widget definition and placement belong to CustomizableUI. The
+    // panel, status, subscriptions and focus tooltip belong to this window.
     BrowserActionUtils.createMenuToolbarButton(
-      "workspaces-toolbar-button",
-      "workspaces-toolbar-button",
+      buttonId,
+      buttonId,
       "workspacesToolbarButtonPanel",
       <PopupElement ctx={ctx} />,
       null,
-      () => {
-        const exec = () => {
-          setTimeout(() => this.updateButtonIfNeeded(true), 500);
-
-          createEffect(() => {
-            const _ = configStore.showWorkspaceNameOnToolbar;
-            const __ = enabled();
-            this.updateButtonIfNeeded();
-          });
-
-          createEffect(() => {
-            const _ = selectedWorkspaceID();
-            this.updateButtonIfNeeded();
-          });
-
-          // Watch for workspace data changes to update button when name changes
-          createEffect(() => {
-            const _ = workspacesDataStore.data;
-            // Force update when workspace data changes
-            this.updateButtonIfNeeded(true);
-          });
-        };
-        if (owner) runWithOwner(owner, exec);
-        else createRoot(exec);
-      },
+      null,
       CustomizableUI.AREA_TABSTRIP,
-      this.StyleElement() as JSX.Element,
+      <style>{workspacesStyles}</style>,
       0,
-      // CustomizableUI creates this widget in every window by default.
-      // Private windows have neither a Workspaces controller nor a panel.
       { showInPrivateBrowsing: false },
     );
 
-    const setupInterval = () => {
-      const windowOwner = getOwner();
-      const boundNodes = new WeakSet<Element>();
-      let stopped = false;
-      const update = () => {
-        if (stopped) return;
-        const node = this.getButtonNode();
-        if (node && !boundNodes.has(node)) {
-          boundNodes.add(node);
-          // CustomizableUI shares onCreated across windows. Bind each window's
-          // node here so it retains that window's workspace state and lifetime.
-          runWithOwner(windowOwner, () => {
-            const syncIndicator = createWorkspaceSyncIndicator(
-              ctx,
-              () => selectedWorkspaceID() ?? undefined,
-              () => {
-                const id = selectedWorkspaceID();
-                return id ? ctx.getRawWorkspace(id)?.name ?? "" : "";
-              },
-            );
-            bindWorkspaceSyncFocusTooltip(node, syncIndicator);
-            createEffect(() =>
-              applyWorkspaceSyncIndicator(node, syncIndicator())
-            );
-          });
+    const [button, setButton] = createSignal<Element | null>(null);
+    let active = true;
+    const listener = {
+      onWidgetAfterDOMChange(node: Element) {
+        if (active && node.id === buttonId && node.ownerDocument === document) {
+          setButton(document.getElementById(buttonId));
         }
-        this.updateButtonIfNeeded();
-      };
-      const intervalId = setInterval(update, 500);
-      onCleanup(() => {
-        stopped = true;
-        clearInterval(intervalId);
-      });
-      update();
+      },
     };
-    if (owner) runWithOwner(owner, setupInterval);
-    else createRoot(setupInterval);
+    onCleanup(() => {
+      active = false;
+      // Never destroy the shared widget or change the user's placement.
+      const node = button();
+      if (node) {
+        node.setAttribute("disabled", "true");
+        node.setAttribute("hidden", "true");
+      }
+    });
+    ctx.tabManagerCtx.bindTabListener(
+      () => CustomizableUI.addListener(listener),
+      () => CustomizableUI.removeListener(listener),
+    );
+    setButton(document.getElementById(buttonId));
+
+    createEffect(() => {
+      const node = button();
+      if (!node) return;
+      const syncIndicator = createWorkspaceSyncIndicator(
+        ctx,
+        () => selectedWorkspaceID() ?? undefined,
+        () => {
+          const id = selectedWorkspaceID();
+          return id ? ctx.getRawWorkspace(id)?.name ?? "" : "";
+        },
+      );
+      bindWorkspaceSyncFocusTooltip(node, syncIndicator);
+      onCleanup(() => {
+        for (
+          const key of [
+            "data-workspace-sync",
+            "data-container-color",
+            "data-has-container",
+            "aria-label",
+            "tooltiptext",
+            "label",
+          ]
+        ) node.removeAttribute(key);
+        (node as XULElement).style.removeProperty("list-style-image");
+      });
+      node.removeAttribute("disabled");
+      createEffect(() => applyWorkspaceSyncIndicator(node, syncIndicator()));
+      createEffect(() => this.updateButton(ctx, node as XULElement));
+    });
   }
 
-  private getButtonNode(): Element | null {
-    if (!document) return null;
-    return document.querySelector("#workspaces-toolbar-button");
-  }
-
-  private updateButtonIfNeeded(force = false) {
-    const aNode = this.getButtonNode();
-    if (!aNode) return;
-
+  private updateButton(ctx: WorkspacesService, node: XULElement) {
     try {
-      const ctx = Workspaces.getCtx();
-      if (!ctx) return;
-
       const currentId = ctx.getSelectedWorkspaceID();
       if (!currentId) return;
-
-      if (!force && lastDisplayedWorkspaceId === currentId) return;
-
-      lastDisplayedWorkspaceId = currentId;
-
       const workspace = ctx.getRawWorkspace(currentId);
       if (!workspace) return;
       const icon = ctx.iconCtx.getWorkspaceIconUrl(workspace.icon);
-      const xulElement = aNode as unknown as XULElement;
-
-      xulElement.style.setProperty(
+      node.style.setProperty(
         "list-style-image",
         icon ? `url(${icon})` : `url("chrome://branding/content/icon32.png")`,
       );
-
       if (configStore.showWorkspaceNameOnToolbar) {
-        xulElement.setAttribute("label", workspace.name);
+        node.setAttribute("label", workspace.name);
       } else {
-        xulElement.removeAttribute("label");
+        node.removeAttribute("label");
       }
-      if (!enabled()) {
-        xulElement.setAttribute("hidden", "true");
-      } else {
-        xulElement.removeAttribute("hidden");
-      }
-
-      // Set container color attributes
+      if (enabled()) node.removeAttribute("hidden");
+      else node.setAttribute("hidden", "true");
       const userContextId = workspace.userContextId ?? 0;
-      const hasContainer = userContextId > 0;
       const containerColorName = getContainerColorName(userContextId);
-      xulElement.setAttribute(
+      node.setAttribute(
         "data-has-container",
-        hasContainer ? "true" : "false",
+        userContextId > 0 ? "true" : "false",
       );
-      xulElement.setAttribute(
-        "data-container-color",
-        containerColorName ?? "",
-      );
-    } catch (e) {
-      console.error("Error updating workspace toolbar button:", e);
+      node.setAttribute("data-container-color", containerColorName ?? "");
+    } catch {
+      logWorkspace("error", "Workspaces: failed to update toolbar button");
     }
   }
 }

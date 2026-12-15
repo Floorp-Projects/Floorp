@@ -540,6 +540,41 @@ export const workspaceScript = `
   } else if (boot === "managed-stop") {
     const other = normal.find(w => w !== first);
     const before = [store,config].map(key => prefs.getStringPref(key,""));
+    const {CustomizableUI}=ChromeUtils.importESModule(
+      "moz-src:///browser/components/customizableui/CustomizableUI.sys.mjs");
+    const buttonId="workspaces-toolbar-button", panelId="workspacesToolbarButtonPanel";
+    const tooltip="data-workspace-sync-tooltip";
+    const placement=()=>JSON.stringify(CustomizableUI.getPlacementOfWidget(buttonId));
+    const controls=w=>{
+      const doc=w.document, button=doc.getElementById(buttonId), panel=doc.getElementById(panelId);
+      const tip=doc.getElementById(button?.getAttribute(tooltip)||"");
+      return {doc,button,panel,tip};
+    };
+    const live=({doc,button,panel,tip})=>button?.isConnected && !button.hidden && !button.disabled &&
+      panel?.isConnected && tip?.isConnected && doc.getElementById(panelId)===panel &&
+      doc.getElementById(buttonId)===button && button.getAttribute(tooltip)===tip.id;
+    const withdrawn=({doc,button,panel,tip})=>!panel.isConnected && !doc.getElementById(panelId) &&
+      !tip.isConnected && !button.hasAttribute(tooltip) && !button.hasAttribute("data-workspace-sync") &&
+      !button.hasAttribute("data-has-container") && !button.hasAttribute("data-container-color") &&
+      !button.style.getPropertyValue("list-style-image") &&
+      (!button.isConnected || button.hidden && button.disabled);
+    await until(()=>normal.every(w=>live(controls(w))),"both windows own their local toolbar controls");
+    const position=placement();
+    const cycle=()=>{
+      const {area,position:index}=CustomizableUI.getPlacementOfWidget(buttonId);
+      const tips=normal.map(w=>controls(w).tip).filter(Boolean);
+      CustomizableUI.removeWidgetFromArea(buttonId);
+      try {
+        check(normal.every(w=>!w.document.getElementById(buttonId)) && tips.every(t=>!t.isConnected),
+          "removing the shared widget releases each window's focus tooltip");
+      } finally { CustomizableUI.addWidgetToArea(buttonId,area,index); }
+      check(placement()===position,"restore the fixture's widget placement");
+    };
+    cycle();
+    await until(()=>normal.every(w=>live(controls(w))),"controls follow the reinserted toolbar widget");
+    const local=controls(first), sibling=controls(other);
+    check(position && position!=="null" && local.button!==sibling.button && local.tip!==sibling.tip,
+      "distinct window controls share a configured widget placement");
     const item = w => {
       command(w);
       return w.document.getElementById("floorp-feature-recovery-suspend-visibility");
@@ -639,6 +674,15 @@ export const workspaceScript = `
     check(localMenus.every(el=>!el.isConnected) && workspaceMenus(first).every(el=>!el) &&
       workspaceMenus(other).every((el,i)=>el===siblingMenus[i] && el.isConnected),
       "the tab and toolbar menus follow the same window lifetime as the link menu");
+    check(withdrawn(local) && live(sibling) && placement()===position,
+      "local stop releases the toolbar, tooltip and panel without moving or muting the peer "+
+      [local.panel.isConnected,local.tip.isConnected,local.button.hidden,local.button.disabled,live(sibling)].join());
+    cycle();
+    const retired=controls(first), reattached=controls(other);
+    check(!retired.tip && !retired.panel &&
+      (!retired.button || retired.button.hidden && retired.button.disabled) &&
+      live(reattached) && reattached.panel===sibling.panel && reattached.tip!==sibling.tip,
+      "a later customization reattaches only the surviving window");
     check(!item(first) && item(other) && other.workspacesFuncs.ownsTabVisibility() &&
       other.gBrowser.tabs[1].hidden && other.gBrowser.selectedTab === other.gBrowser.tabs[0],
       "only the other window retains authority and its own stop command");
@@ -685,6 +729,8 @@ export const workspaceScript = `
     check(peer.selectedTab===originals[0] && [...originals,...added].every(tab=>peer.tabs.includes(tab) && !tab.hidden) &&
       added[0].getAttribute(membership)===workspace && added[0].linkedBrowser.currentURI?.spec===url(2),
       "the stopped peer keeps its original members and the successful link");
+    check(withdrawn(local) && withdrawn(sibling) && withdrawn(reattached) && placement()===position,
+      "retiring the last window leaves no active controls and keeps the shared placement");
   } else if (boot === "managed-link") {
     const gb = first.gBrowser, [a,b] = gb.tabs;
     const workspace = b.getAttribute(membership);

@@ -66,8 +66,7 @@ export namespace BrowserActionUtils {
         return;
       }
 
-      const hasUserCustomized =
-        typeof Services !== "undefined" &&
+      const hasUserCustomized = typeof Services !== "undefined" &&
         Services.prefs?.prefHasUserValue?.("browser.uiCustomization.state");
 
       if (hasUserCustomized) {
@@ -121,12 +120,14 @@ export namespace BrowserActionUtils {
         tooltiptext: document?.l10n?.formatValue(l10nId) ?? "",
         label: document?.l10n?.formatValue(l10nId) ?? "",
         removable: true,
-        onCreated: (aNode: XULElement) => {
-          createRoot(() => onCreatedFunc?.(aNode), owner);
-        },
-        onViewShowing: (event: Event) => {
-          createRoot(() => onViewShowingFunc?.(event), owner);
-        },
+        // A shared widget without callbacks must not retain the first
+        // window's Solid owner for every subsequent window.
+        onCreated: onCreatedFunc
+          ? (aNode: XULElement) => createRoot(() => onCreatedFunc(aNode), owner)
+          : undefined,
+        onViewShowing: onViewShowingFunc
+          ? (event: Event) => createRoot(() => onViewShowingFunc(event), owner)
+          : undefined,
         defaultArea: area,
       });
 
@@ -141,8 +142,7 @@ export namespace BrowserActionUtils {
         return;
       }
 
-      const hasUserCustomized =
-        typeof Services !== "undefined" &&
+      const hasUserCustomized = typeof Services !== "undefined" &&
         Services.prefs?.prefHasUserValue?.("browser.uiCustomization.state");
 
       if (hasUserCustomized) {
