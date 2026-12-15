@@ -320,25 +320,31 @@ reported 41 of 71 files selected and had 15 inline findings. No dedicated
 QA result was observed. The [prior audit](https://github.com/Floorp-Projects/Floorp/pull/3312#pullrequestreview-6344448860)
 also identified lost closed history, workspace and Web Apps coverage gaps.
 The new manual scenarios require separate human observations on each target.
-For the Web Apps reset fixture, run the following from this directory with
-the disposable browser closed. Write the output only to the new profile's
-empty ssb/ssb.json. Red has a separate URL to avoid a default-container collision.
-In that offline disposable profile only, seed the following user.js preferences
-before first launch, following the persisted assignment in
-[SsbCommandLineHandler.test.mts](../../browser-features/modules/modules/pwa/test/SsbCommandLineHandler.test.mts).
-Confirm the assignment in about:config and the Red row's Container control
-in Settings. A missing control or reassigned variant blocks the test.
 
-```js
-user_pref("floorp.browser.ssb.enabled", false);
-user_pref("floorp.experiments.participationPolicy", "default");
-user_pref("floorp.experiments.disabled", "[]");
-user_pref("floorp.experiments.assignments.v1", '{"pwa_container_support":{"installId":"floorp-qa","variantId":"enabled","assignedAt":"2026-12-15T00:00:00Z"}}');
-```
+### Manual Web Apps edit fixture
+
+Use an isolated disposable VM for each target with no network, shared
+folders, roaming profile or host launcher integration. Block if unavailable.
+The automated cancellation profile disables SSB and cannot confirm a rename.
+For the manual edit case the manager must start and register its rename
+observer. Editing can update native launchers inside the guest, including
+Linux container changes. Destroy the whole VM afterwards.
+
+From this directory inside the guest, before starting the candidate, create
+a new profile. The command fails if the directory already exists.
 
 ```sh
-python3 -B -c 'import pwa; print(pwa.reset_fixture())'
+python3 -B -c 'from pathlib import Path; import pwa; pwa.write_edit_fixture(Path("qa-edit"))'
 ```
+
+Start the installed candidate with `--no-remote --profile` and the absolute
+path to qa-edit. Use the same path on restart. The fixture enables SSB at
+startup and seeds the assignment from
+[SsbCommandLineHandler.test.mts](../../browser-features/modules/modules/pwa/test/SsbCommandLineHandler.test.mts).
+Red uses a distinct URL to avoid colliding with Blue in container zero.
+Confirm the prefs, menu and Container control before proceeding. Record a
+missing prerequisite as blocked. Once ready, an error dialog, an unclaimed
+rename or a change that vanishes after restart is a failure.
 
 ### Candidate only, do not install
 

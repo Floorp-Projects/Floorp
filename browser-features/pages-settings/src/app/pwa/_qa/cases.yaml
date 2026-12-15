@@ -21,7 +21,7 @@ items:
     cleanup: Discard the profile. Native app registration is disabled. Never confirm removal or launch the apps.
   - id: reset-deleted-container
     spec: browser-features/pages-settings/test/integration/management.test.ts
-    purpose: Saving a container and resetting a deleted container affects only the chosen Web App.
+    purpose: Renaming one app and changing another app’s container preserves both identities through restart.
     modes: [pr, stable]
     targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
     exclusions: {}
@@ -29,12 +29,12 @@ items:
     automation: manual
     fixture: fresh
     steps:
-      - With the browser closed use the reset fixture in tools/agentic_qa/README.md in a fresh, offline disposable profile. Seed ssb/ssb.json and floorp.experiments.assignments.v1 with pwa_container_support variant enabled. Leave participation at default and the disabled list empty. Disable native launcher management. Do not launch an app.
-      - Confirm the enabled assignment and that Settings > Web Apps shows a Container button on QA Red App before saving. Block if missing. Force enrollment alone does not establish the variant.
+      - Use only a disposable offline VM with no host integration or shared folders. With Floorp closed create the edit profile per tools/agentic_qa/README.md. Start the candidate with this profile. Allow guest-only launcher updates. Do not launch an app.
+      - Verify floorp.browser.ssb.enabled is true, pwa_container_support has variant enabled and the browser menu lists both apps under Web Apps. Confirm Settings > Web Apps shows a Container button on QA Red App. Block if missing. Force enrollment alone does not establish the variant.
       - Use Rename App on QA Blue App and enter QA Ocean. Confirm Rename. Before navigating check that the dialog closes, QA Ocean replaces the old name and QA Red App is unchanged.
       - Create a disposable QA container. In Settings > Web Apps change QA Red App to that container and Save. Reopen Settings and verify both rows.
       - Remove only the disposable container in Settings. Reopen Web Apps and use the inline reset on Red. Quit, restart and inspect Web Apps and the stored entries.
     expect:
       criterion: QA Ocean is visible immediately and after restart in container 0 with the original Blue ID. The old name never returns after confirmation. Red shows the new container after Save, a deleted-container warning after removal and no warning after reset. Both rows remain distinct, with Red in container 0 after restart.
     observation: Record names, both IDs and container IDs at each stage and capture Web Apps after restart. Block if the experiment or disposable fixture is unavailable.
-    cleanup: Quit and discard the profile. Do not register native shortcuts.
+    cleanup: Quit and discard the entire VM including guest launcher changes. Never use a shared desktop or a personal profile.

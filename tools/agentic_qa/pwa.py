@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Exercise only the cancellation path in the installed Floorp Settings UI."""
+"""Automatic cancellation check and separate offline manual edit fixture."""
+from datetime import datetime, timezone
 import hashlib
 import json
 
@@ -27,6 +28,30 @@ def reset_fixture():
     red["scope"] = red["start_url"] = URL + "-red"
     apps[red["start_url"] + ":1"] = red
     return json.dumps(apps, sort_keys=True, separators=(",", ":"))
+
+
+def edit_preferences():
+    """Manual VM only. Never apply to the automated cancellation profile."""
+    assignments = {"pwa_container_support": dict(installId="floorp-qa", variantId="enabled",
+                                                    assignedAt=datetime.now(timezone.utc).isoformat())}
+    return {
+        "floorp.browser.ssb.enabled": True,
+        "floorp.experiments.participationPolicy": "default",
+        "floorp.experiments.disabled": "[]",
+        "floorp.experiments.assignments.v1": json.dumps(assignments),
+        "intl.locale.requested": "en-US",
+    }
+
+
+def write_edit_fixture(profile):
+    """Create only a new disposable profile, never modify an existing profile."""
+    profile.mkdir(mode=0o700)
+    (profile / "ssb").mkdir()
+    with (profile / "ssb" / "ssb.json").open("x", encoding="utf-8") as store:
+        store.write(reset_fixture())
+    with (profile / "user.js").open("x", encoding="utf-8") as prefs:
+        for key, value in edit_preferences().items():
+            print(f"user_pref({json.dumps(key)}, {json.dumps(value)});", file=prefs)
 
 
 def check_store(path):

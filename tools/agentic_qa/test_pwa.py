@@ -42,6 +42,21 @@ class WebApps(unittest.TestCase):
         self.assertIn("QA Ocean", case["expect"]["criterion"])
         self.assertEqual(set(case["targets"]), STABLE)
 
+    def test_manual_edit_profile_enables_manager_before_first_launch(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())) / "qa-edit"
+        pwa.write_edit_fixture(root)
+        prefs = dict(json.loads("[" + line[len("user_pref("):-2] + "]")
+                     for line in (root / "user.js").read_text().splitlines())
+        self.assertIs(prefs["floorp.browser.ssb.enabled"], True)
+        self.assertIs(pwa.PREFS["floorp.browser.ssb.enabled"], False)
+        self.assertEqual(prefs["floorp.experiments.participationPolicy"], "default")
+        self.assertEqual(json.loads(prefs["floorp.experiments.disabled"]), [])
+        assignment = json.loads(prefs["floorp.experiments.assignments.v1"])
+        self.assertEqual(assignment["pwa_container_support"]["variantId"], "enabled")
+        self.assertEqual((root / "ssb/ssb.json").read_text(), pwa.reset_fixture())
+        with self.assertRaises(FileExistsError):
+            pwa.write_edit_fixture(root)
+
     def test_dialog_can_only_be_cancelled(self):
         client = Mock()
         client.command.return_value = {"value": {"element-6066-11e4-a52e-4f735466cecf": "button"}}
