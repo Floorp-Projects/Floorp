@@ -14,6 +14,7 @@ import {
 } from "./workspace-last-tab-test-utils.ts";
 import {
   WORKSPACE_ENABLED_PREF_NAME,
+  WORKSPACE_LAST_SHOW_ID,
   WORKSPACE_PENDING_EXIT_PREF_NAME,
   WORKSPACE_TAB_ATTRIBUTION_ID,
 } from "../utils/workspaces-static-names.ts";
@@ -101,8 +102,119 @@ async function interveneDuringExit(
   }
 }
 
+async function replacementMarker() {
+  const trial = "nora.dev.workspace_tab_session";
+  const prefs = Services.prefs;
+  const prior = prefs.prefHasUserValue(trial) ? prefs.getBoolPref(trial) : null;
+  try {
+    prefs.setBoolPref(trial, true);
+    await withWindows(true, true, async (open) => {
+      const win = await open();
+      const background = addHiddenWorkspace(win);
+      const gb = win.gBrowser;
+      const closing = gb.selectedTab;
+      const closingMarker = closing.getAttribute(WORKSPACE_LAST_SHOW_ID);
+      assertEquals(
+        closingMarker,
+        closing.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID),
+        "the departing tab has a last-show marker",
+      );
+      let delivered = 0;
+      const mutations = new MutationObserver((events) => {
+        delivered += events.length;
+      });
+      mutations.observe(closing, {
+        attributes: true,
+        attributeFilter: [WORKSPACE_LAST_SHOW_ID],
+      });
+      const original = closing.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID);
+      assert(
+        original && background.hidden,
+        "a selected member and another hidden workspace",
+      );
+      const recorded: boolean[] = [];
+      const restore: Array<() => void> = [];
+      const watch = (event: Event) => {
+        const tab = event.target as XULElement;
+        const own = Object.getOwnPropertyDescriptor(tab, "setAttribute");
+        const set = tab.setAttribute;
+        Object.defineProperty(tab, "setAttribute", {
+          configurable: true,
+          value(name: string, value: string) {
+            if (name === WORKSPACE_LAST_SHOW_ID) {
+              recorded.push(
+                gb.selectedTab === tab && value === original &&
+                  (Components.stack.caller?.filename ?? "").includes(
+                    "/TabSession.sys",
+                  ),
+              );
+            }
+            set.call(this, name, value);
+          },
+        });
+        restore.push(() => {
+          if (own) Object.defineProperty(tab, "setAttribute", own);
+          else Reflect.deleteProperty(tab, "setAttribute");
+        });
+      };
+      gb.tabContainer.addEventListener("TabOpen", watch, true);
+      try {
+        gb.removeTab(closing, { animate: false });
+        const replacement = gb.selectedTab;
+        assert(
+          !win.closed && !gb.tabs.includes(closing) &&
+            replacement !== background,
+          "Gecko made a new replacement and deferred exit",
+        );
+        assertEquals(
+          replacement.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID),
+          original,
+          "same workspace",
+        );
+        assertEquals(
+          replacement.getAttribute(WORKSPACE_LAST_SHOW_ID),
+          original,
+          "replacement remembered",
+        );
+        assertEquals(recorded.length, 1, "one last-show update");
+        assert(recorded[0], "only Core marks the selected replacement");
+        assertEquals(
+          delivered + mutations.takeRecords().length,
+          0,
+          "no writes to the closing tab",
+        );
+        assertEquals(
+          closing.getAttribute(WORKSPACE_LAST_SHOW_ID),
+          closingMarker,
+          "old annotation is untouched",
+        );
+      } finally {
+        mutations.disconnect();
+        gb.tabContainer.removeEventListener("TabOpen", watch, true);
+        for (const undo of restore) undo();
+        if (!win.closed) {
+          win.dispatchEvent(new Event("SSWindowStateBusy"));
+          win.dispatchEvent(new Event("SSWindowStateReady"));
+        }
+      }
+      await settle();
+      assert(
+        !win.closed && gb.tabs.includes(background) && gb.tabs.length === 2,
+        "cancelling the pending exit retains both workspaces",
+      );
+    });
+  } finally {
+    if (prior === null) prefs.clearUserPref(trial);
+    else prefs.setBoolPref(trial, prior);
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("workspaceDeferredExit.test.ts", [
+    {
+      name: "only Core marks a managed last-tab replacement",
+      fn: replacementMarker,
+    },
     ...[false, true].flatMap((managed) =>
       (["control", "before", "during"] as const).map((when) => ({
         name: (managed ? "managed" : "legacy") + " restore at exit " + when,

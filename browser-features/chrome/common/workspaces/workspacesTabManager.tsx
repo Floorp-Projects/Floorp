@@ -315,7 +315,25 @@ export class WorkspacesTabManager {
         );
 
         if (!replacement) return;
-        replacement.setAttribute(WORKSPACE_LAST_SHOW_ID, closingWorkspaceId);
+        if (this.session) {
+          // Never clear the previous marker on the departing tab. It can
+          // still belong to the browser's undo-close record during TabClose.
+          const current = () =>
+            this.dataManagerCtx.getSelectedWorkspaceID() ===
+              closingWorkspaceId &&
+            globalThis.gBrowser.selectedTab === replacement &&
+            this.canRefresh(epoch);
+          if (
+            !current() || !this.rememberSelectedTab(
+              replacement,
+              closingWorkspaceId,
+              current,
+              "replacement",
+            ) || !current()
+          ) return;
+        } else {
+          replacement.setAttribute(WORKSPACE_LAST_SHOW_ID, closingWorkspaceId);
+        }
         this.dataManagerCtx.setCurrentWorkspaceID(closingWorkspaceId);
         this.updateTabsVisibility();
 
@@ -603,11 +621,13 @@ export class WorkspacesTabManager {
     tab: XULElement,
     id: TWorkspaceID,
     current: () => boolean,
-    operation: "refresh" | "switch",
+    operation: "refresh" | "switch" | "replacement",
   ) {
-    const previous = document?.querySelectorAll(
-      `[${WORKSPACE_LAST_SHOW_ID}="${id}"]`,
-    );
+    const previous = operation === "replacement"
+      ? undefined
+      : document?.querySelectorAll(
+        `[${WORKSPACE_LAST_SHOW_ID}="${id}"]`,
+      );
     if (this.session) {
       // Use one observation for the whole switch. Core only accepts a
       // previous marker for this selection or the selected member itself.
@@ -645,7 +665,7 @@ export class WorkspacesTabManager {
           index,
           selected.ref,
           id,
-          operation,
+          operation === "replacement" ? "switch" : operation,
         ) && view;
       } catch {
         // The result can be unknown if a native setter was interrupted.
