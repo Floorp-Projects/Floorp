@@ -124,10 +124,10 @@ class TrialTests(unittest.TestCase):
 
         def boot(_helper, _browser, _binary, profile, scratch, _script, report, name):
             observed.append((name, profile))
-            if name in ("stall", "quarantine"):
+            if name in ("stall", "quarantine", "stall-active", "peer-restart"):
                 self.assertEqual(report["expected"], dict(BUILD, bundledTest=True, stallFindbar=True))
                 journal = profile / "floorp-feature-findbar-placement" / "state.json"
-                if name == "stall":
+                if name in ("stall", "stall-active"):
                     self.assertFalse(journal.exists())
                     journal.parent.mkdir()
                     journal.write_bytes(b"fixed-quarantine")
@@ -139,13 +139,85 @@ class TrialTests(unittest.TestCase):
 
         with patch.object(qa, "run_boot", side_effect=boot):
             report = self.invoke(True)
-        self.assertEqual([item[0] for item in observed], ["exercise", "restart", "stall", "quarantine"])
+        self.assertEqual([item[0] for item in observed], [
+            "exercise", "restart", "stall", "quarantine", "stall-active", "peer-restart"])
         self.assertEqual(observed[0][1], observed[1][1])
         self.assertEqual(observed[2][1], observed[3][1])
         self.assertNotEqual(observed[0][1], observed[2][1])
+        self.assertEqual(observed[4][1], observed[5][1])
+        self.assertEqual(len({profile for _, profile in observed}), 3)
+        self.assertTrue(report['peerQuarantineUnchanged'])
         self.assertTrue(report["quarantineUnchanged"])
         self.assertEqual(report["stallFixtureSha256"], hashlib.sha256(qa.STALL_ACTOR.read_bytes()).hexdigest())
         self.assertTrue(all(not profile.exists() for _, profile in observed))
+
+    def test_active_peer_survives_until_verified_browser_quit(self):
+        controls = [*qa.START, *qa.ADMIT, *qa.ADMIT, "the stalled process consumed CPU",
+                    "Core menu and tab switch during the stall", qa.RETIRED,
+                    "abnormal child exit rejected both queries", "only Findbar quarantined on disk",
+                    *qa.VERIFY, "same Back process answers after the stall"]
+        controls.insert(controls.index("automatic startup selections"), "bundled chrome in original window")
+        args = dict(bundled_test=True, stall_findbar=True)
+        off = dict(self.second["ownership"][0], phase="quarantined")
+        active = dict(self.first["ownership"][0], phase="survivor")
+        held = dict(self.first, boot="stall-active", back="active", findbar="quarantined",
+                    checks=[*controls, "verified Back remains active through normal quit", qa.WORK,
+                            "exact evaluation count"], children=self.first["children"][:2], evaluations=2,
+                    ownership=[*self.first["ownership"][:2], *self.first["ownership"][10:12], off, active],
+                    stall=dict(cpuMs=145, elapsedMs=2300, abnormal=True))
+        row = qa.validate_result(held, "stall-active", 11, **args)
+        self.assertEqual(row["back"], "active")
+        self.assertEqual(row["stall"], held["stall"])
+        for bad in (dict(back="disabled"), dict(ownership=held["ownership"][:-1]),
+                    dict(stall={}), dict(children=held["children"][::-1]), dict(checks=held["checks"][:-1])):
+            with self.assertRaises(qa.final.Rejected):
+                qa.validate_result(dict(held, **bad), "stall-active", 11, **args)
+        restart = dict(self.second, boot="peer-restart", findbar="quarantined", evaluations=1,
+                       checks=[*controls[:5], *qa.ADMIT, "only Back restarts from the previous selection",
+                               qa.RETIRED, "Core stops Back after independent restart", qa.WORK,
+                               "exact evaluation count"],
+                       ownership=[off, active, off, self.second["ownership"][1]],
+                       children=[dict(held["children"][0], pid=35)])
+        self.assertEqual(qa.validate_result(restart, "peer-restart", 12, **args)["evaluations"], 1)
+        for bad in (dict(children=[], evaluations=0), dict(children=held["children"][1:]),
+                    dict(back="active"), dict(findbar="disabled"), dict(ownership=restart["ownership"][2:])):
+            with self.assertRaises(qa.final.Rejected):
+                qa.validate_result(dict(restart, **bad), "peer-restart", 12, **args)
+
+        # The first child, not the second, is expected to live until quit.
+        self.clients[0].command.side_effect = [{}, {"value": held}]
+        host = self.hosts[0]
+        seen = []
+        def process_rows(pid):
+            before_quit = host.poll() is None
+            seen.append((pid, before_quit))
+            return [pid] if pid == 20 and before_quit else []
+        host._process_rows.side_effect = process_rows
+        profile = self.root / "peer"
+        profile.mkdir()
+        report = dict(expected=dict(BUILD, bundledTest=True, stallFindbar=True),
+                      executableSha256=qa.final.executable_hash(self.browser),
+                      stallFixtureSha256=hashlib.sha256(qa.STALL_ACTOR.read_bytes()).hexdigest())
+        finished = qa.run_boot(self.helper, self.browser, self.browser, profile, self.root,
+                               self.script, report, "stall-active")
+        self.assertEqual(finished["hostExitCode"], 0)
+        self.assertEqual(seen, [(21, True), (20, True), (20, False)])
+
+    def test_peer_restart_cannot_rewrite_findbar_quarantine(self):
+        self.args.extend(["--bundled-test", "--stall-findbar"])
+        def boot(_helper, _browser, _binary, profile, _scratch, _script, _report, name):
+            journal = profile / "floorp-feature-findbar-placement" / "state.json"
+            if name in ("stall", "stall-active"):
+                journal.parent.mkdir()
+                journal.write_bytes(b"fixed")
+            elif name == "peer-restart":
+                journal.write_bytes(b"rewritten")
+            return dict(boot=name, channel="test-qa", sandboxLevel=4)
+        with patch.object(qa, "run_boot", side_effect=boot):
+            report = self.invoke(False)
+        self.assertEqual(report["failure"], "changed-quarantine")
+        self.assertTrue(report["quarantineUnchanged"])
+        self.assertNotIn("peerQuarantineUnchanged", report)
 
     def test_stall_restart_cannot_rewrite_the_quarantine(self):
         self.args.extend(["--bundled-test", "--stall-findbar"])

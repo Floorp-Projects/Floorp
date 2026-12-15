@@ -6,7 +6,7 @@ Supply the assembled test build and revision, or run in a disposable checkout:
 python3 tools/test-trial-feature-host.py --build-local --live-workspaces --output /new/path
 Add --tab-identity to opt into persisted ordinary tab IDs in the temporary profile.
 Add --findbar-layout --restart-update to carry an updated child through normal quit.
-Add --stall-findbar to verify child isolation and quarantine in a separate bundled test profile.
+Add --stall-findbar to check two fault profiles with Back stopped or active at quit.
 This trial does not authenticate the build or provide release verification.
 """
 
@@ -127,23 +127,33 @@ OWNERSHIP = {
 }
 
 
-# Fault checks run only in a second, owned test profile. The target and
-# bounded duration are fixed by the existing test actor.
+# Fault checks run only in independent, owned test profiles. The target
+# and bounded duration are fixed by the existing test actor.
 STALL_ACTOR = ROOT / "browser-features/chrome/test/utils/feature-host/FindbarStallChild.sys.mjs"
 STALL_FINAL = [("quarantined", FIND, 0), ("disabled", BACK, 0)]
-STALL_CHILDREN = {"stall": [(BACK, "v1"), (FIND, "v1")], "quarantine": []}
+SURVIVOR = [("quarantined", FIND, 0), ("survivor", BACK, 1)]
+STALL_START = ("stall", "stall-active")
+STALL_CHILDREN = {**{boot: [(BACK, "v1"), (FIND, "v1")] for boot in STALL_START},
+                  "quarantine": [], "peer-restart": [(BACK, "v1")]}
+STALL_CHECKS = [*START, *ADMIT, *ADMIT, "the stalled process consumed CPU",
+                "Core menu and tab switch during the stall", RETIRED,
+                "abnormal child exit rejected both queries", "only Findbar quarantined on disk",
+                *VERIFY, "same Back process answers after the stall"]
+STALL_OWNERS = [("startup", BACK, 1), ("startup", FIND, 1), ("peer-only", FIND, 0),
+                ("peer-only", BACK, 1)]
 CHECKS.update({
-    "stall": [*START, *ADMIT, *ADMIT, "the stalled process consumed CPU",
-              "Core menu and tab switch during the stall", RETIRED,
-              "abnormal child exit rejected both queries", "only Findbar quarantined on disk",
-              *VERIFY, "same Back process answers after the stall", RETIRED,
-              "Back stopped independently", WORK, "exact evaluation count"],
+    "stall": [*STALL_CHECKS, RETIRED, "Back stopped independently", WORK, "exact evaluation count"],
     "quarantine": [*START, "quarantine survived without reactivation", WORK, "exact evaluation count"],
+    "stall-active": [*STALL_CHECKS, "verified Back remains active through normal quit", WORK,
+                     "exact evaluation count"],
+    "peer-restart": [*START, *ADMIT, "only Back restarts from the previous selection", RETIRED,
+                     "Core stops Back after independent restart", WORK, "exact evaluation count"],
 })
 OWNERSHIP.update({
-    "stall": [("startup", BACK, 1), ("startup", FIND, 1), ("peer-only", FIND, 0),
-              ("peer-only", BACK, 1), *STALL_FINAL],
+    "stall": [*STALL_OWNERS, *STALL_FINAL],
     "quarantine": STALL_FINAL,
+    "stall-active": [*STALL_OWNERS, *SURVIVOR],
+    "peer-restart": [*SURVIVOR, *STALL_FINAL],
 })
 
 # Extra boots follow the original two complete controls. One Findbar v2
@@ -262,22 +272,23 @@ def validate_result(result, boot, pid, *, tab_identity=False, workspace_moves=Fa
                                         restart_update)), "trial-configuration")
     check(not restart_update or findbar_layout, "trial-configuration")
     check(boot not in UPDATE_CHILDREN or restart_update, "trial-configuration")
+    back = "active" if boot == "stall-active" else "disabled"
     selected = "quarantined" if stall_findbar else "active" if boot == "carry" else "disabled"
     check(not findbar_layout or bundled_test, "trial-configuration")
     check(not live_workspaces or (bundled_test and not workspace_moves), "trial-configuration")
     fields = {
         "status", "boot", "channel", "sandboxLevel", "checks", "children", "evaluations", "findbar", "back", "ownership"
     }
-    if boot == "stall":
+    if boot in STALL_START:
         fields.add("stall")
     if findbar_layout:
         fields.add("receipts")
     check(boot in CHECKS and isinstance(result, dict) and set(result) == fields and
         result["status"] == "passed" and result["boot"] == boot and
-        result["findbar"] == selected and result["back"] == "disabled", "probe-failed")
+        result["findbar"] == selected and result["back"] == back, "probe-failed")
     if findbar_layout:
         verify_menu_receipts(result["receipts"], boot)
-    if boot == "stall":
+    if boot in STALL_START:
         sample = result["stall"]
         check(isinstance(sample, dict) and set(sample) == {"cpuMs", "elapsedMs", "abnormal"} and
               sample["abnormal"] is True and positive(sample["cpuMs"]) and sample["cpuMs"] >= 100 and
@@ -333,8 +344,8 @@ def validate_result(result, boot, pid, *, tab_identity=False, workspace_moves=Fa
         pids.add(row["pid"])
         ids.add(row["childID"])
     return dict(boot=boot, channel=channel, sandboxLevel=level, checkCount=len(checks), children=children,
-                ownership=ownership, evaluations=len(expected), findbar=selected, back="disabled", ownedHostPid=pid,
-                **({"stall": result["stall"]} if boot == "stall" else {}),
+                ownership=ownership, evaluations=len(expected), findbar=selected, back=back, ownedHostPid=pid,
+                **({"stall": result["stall"]} if boot in STALL_START else {}),
                 **({"restoreChecks": [s for s in checks if s in RESTORE_CHECKS]} if boot == "exercise" else {}),
                 **({"receipts": result["receipts"]} if findbar_layout else {}))
 
@@ -371,7 +382,7 @@ def run_boot(helper, browser, binary, profile, scratch, script, report, boot):
         cleanup.callback(client.close)
         host.verify_session(client.session)
         check(host.verified and host.identity and positive(host.pid), "unverified-owner")
-        if boot == "stall":
+        if boot in STALL_START:
             source = STALL_ACTOR.read_bytes()
             check(hashlib.sha256(source).hexdigest() == report["stallFixtureSha256"], "changed-stall-fixture")
             extensions = profile / "extensions"
@@ -395,15 +406,18 @@ def run_boot(helper, browser, binary, profile, scratch, script, report, boot):
                               live_workspaces=live_workspaces, findbar_layout=layout,
                               restart_update=report["expected"].get("restartUpdate") is True,
                               stall_findbar=report["expected"].get("stallFindbar") is True)
-        # Retired children must exit before quit. Only carry holds a verified
-        # v2 until normal shutdown. Never signal a PID provided by a probe.
+        # Validate the exact feature and version above before choosing the
+        # child that must remain live until quit. Never signal a reported PID.
         retired = row["children"]
+        active = None
         if boot == "carry":
             retired, active = retired[:-1], retired[-1]
+        elif boot == "stall-active":
+            active, retired = retired[0], retired[1:]
         for child in retired:
             helper.wait_for("child exit", lambda: not host._process_rows(child["pid"]), 15)
         check(host.poll() is None and host._matching_identity(host.pid) == host.identity, "changed-owner")
-        if boot == "carry":
+        if active is not None:
             check(host._process_rows(active["pid"]), "missing-active-child")
         check(client.script("Services.tm.dispatchToMainThread(() => "
                             "Services.startup.quit(Components.interfaces.nsIAppStartup.eAttemptQuit)); "
@@ -414,8 +428,8 @@ def run_boot(helper, browser, binary, profile, scratch, script, report, boot):
         check(host.poll() == 0 and host.returncode == 0, "unconfirmed-host-exit")
         if helper.IS_WINDOWS and host.pid != host.process.pid:
             helper.wait_for("adopted browser exit", lambda: host._matching_identity(host.pid) != host.identity, 10)
-        if boot == "carry":
-            helper.wait_for("updated child exit", lambda: not host._process_rows(active["pid"]), 15)
+        if active is not None:
+            helper.wait_for("active child exit", lambda: not host._process_rows(active["pid"]), 15)
     check(host.requested_signal is None and host.returncode == 0, "forced-host-exit")
     check(final.executable_hash(binary) == report["executableSha256"], "changed-browser")
     row["hostExitCode"] = host.returncode
@@ -556,27 +570,29 @@ def exercise(args, scratch, report):
         report["boots"].append(row)
 
     if args.stall_findbar:
-        # Keep the fault profile independent of every selection, witness and
-        # command receipt from the ordinary controls above.
-        isolated = scratch / "stall-profile"
-        isolated.mkdir(mode=0o700)
+        # Neither the controls nor the two independent shutdown choices
+        # may inherit a selection or receipt from one another.
         report["stallFixtureSha256"] = hashlib.sha256(STALL_ACTOR.read_bytes()).hexdigest()
         report["stallProfile"] = dict(build, bundledTest=True, stallFindbar=True)
         fault = dict(report, expected=report["stallProfile"])
-        journal = isolated / ("floorp-feature-" + FIND) / "state.json"
-        for boot in STALL_CHILDREN:
-            row = run_boot(helper, browser, binary, isolated, scratch, script, fault, boot)
-            if verify:
-                verify()
-            check(all(report["boots"][0][k] == row[k] for k in ("channel", "sandboxLevel")), "changed-runtime")
-            check(not journal.is_symlink() and journal.is_file() and 0 < journal.stat().st_size <= 262144,
-                  "missing-quarantine")
-            if boot == "stall":
-                saved = journal.read_bytes()
-            else:
-                check(journal.read_bytes() == saved, "changed-quarantine")
-                report["quarantineUnchanged"] = True
-            report["boots"].append(row)
+        for start, restart, confirmed in (("stall", "quarantine", "quarantineUnchanged"),
+                                          ("stall-active", "peer-restart", "peerQuarantineUnchanged")):
+            isolated = scratch / (start + "-profile")
+            isolated.mkdir(mode=0o700)
+            journal = isolated / ("floorp-feature-" + FIND) / "state.json"
+            for boot in (start, restart):
+                row = run_boot(helper, browser, binary, isolated, scratch, script, fault, boot)
+                if verify:
+                    verify()
+                check(all(report["boots"][0][k] == row[k] for k in ("channel", "sandboxLevel")), "changed-runtime")
+                check(not journal.is_symlink() and journal.is_file() and 0 < journal.stat().st_size <= 262144,
+                      "missing-quarantine")
+                if boot == start:
+                    saved = journal.read_bytes()
+                else:
+                    check(journal.read_bytes() == saved, "changed-quarantine")
+                    report[confirmed] = True
+                report["boots"].append(row)
 
 
 def main(argv=None):

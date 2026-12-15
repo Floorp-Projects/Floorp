@@ -243,7 +243,7 @@ Deno.test("additional update boots require an explicit layout trial", async () =
 });
 
 Deno.test("a stall needs a separate bundled test profile, explicit opt-in and an isolated test build", async () => {
-  for (const boot of ["stall", "quarantine"]) {
+  for (const boot of ["stall", "quarantine", "stall-active", "peer-restart"]) {
     await assertRejects(
       () =>
         runTrialProbe(environment(), { ...expected, boot, bundledTest: true }),

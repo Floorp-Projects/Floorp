@@ -20,7 +20,9 @@ export async function runTrialProbe(platform, expected) {
   const moves = expected.workspaceMoves === true;
   const controller = expected.liveWorkspaces === true;
   const layout = expected.findbarLayout === true;
-  const stallProfile = boot === "stall" || boot === "quarantine";
+  const induceStall = boot === "stall" || boot === "stall-active";
+  const afterStall = boot === "quarantine" || boot === "peer-restart";
+  const stallProfile = induceStall || afterStall;
   const cycle = ["carry", "updated", "settled"].includes(boot);
   const topRequested = () =>
     prefs.prefHasUserValue("floorp.design.configs") &&
@@ -172,17 +174,15 @@ export async function runTrialProbe(platform, expected) {
     "startup",
   );
   await win.SessionStore.promiseAllWindowsRestored;
-  const initial = boot === "exercise" || boot === "stall"
-    ? "active"
-    : "disabled";
+  const initial = boot === "exercise" || induceStall ? "active" : "disabled";
   check(
     status(find) ===
-        (boot === "quarantine"
+        (afterStall
           ? "quarantined"
           : boot === "updated"
           ? "active"
           : initial) &&
-      status(back) === initial,
+      status(back) === (boot === "peer-restart" ? "active" : initial),
     "automatic startup selections",
   );
   if (identity) {
@@ -735,8 +735,27 @@ export async function runTrialProbe(platform, expected) {
               { decompress: false },
             );
       };
+      const peerWitness = marker + "-back-startup";
+      const healthyPeer = async () => {
+        const state = peer.diagnostics;
+        const startup = state.lastOutcome;
+        return state.desiredEnabled && !state.pending && !state.attempt &&
+          !state.blockedReason && state.selectedVersion === "v1" &&
+          startup?.request.op === "startup_recovery" &&
+          startup.request.featureId === back &&
+          startup.txId === startup.request.recoveryEpoch &&
+          startup.status === "succeeded" && startup.selectedVersion === "v1" &&
+          JSON.stringify(state) === await platform.IOUtils.readUTF8(
+              PathUtils.join(
+                expected.profile,
+                "floorp-feature-" + back,
+                "state.json",
+              ),
+              { decompress: false },
+            );
+      };
       let stall;
-      if (boot === "stall") {
+      if (induceStall) {
         const survivor = await admit(back, "v1");
         const target = await admit(find, "v1");
         snapshot("startup", back);
@@ -844,13 +863,59 @@ export async function runTrialProbe(platform, expected) {
         );
         snapshot("peer-only", find);
         snapshot("peer-only", back);
-        await featureRecovery.disable(back);
-        await gone(survivor);
+        if (boot === "stall-active") {
+          const state = peer.diagnostics;
+          check(
+            await healthyPeer() && survivor.proc.canSend &&
+              !live(find).length && await persisted(),
+            "verified Back remains active through normal quit",
+          );
+          // Stay inside the disposable profile. Compare the next boot to
+          // this exact successful startup without reporting its transaction.
+          win.SessionStore.setCustomWindowValue(
+            win,
+            peerWitness,
+            JSON.stringify({
+              revision: state.stateRevision,
+              digest: state.selectedDigest,
+              transaction: state.lastOutcome.txId,
+            }),
+          );
+        } else {
+          await featureRecovery.disable(back);
+          await gone(survivor);
+          check(
+            status(back) === "disabled" && !live(back).length &&
+              visibility.at(-1) === null &&
+              status(find) === "quarantined" && !live(find).length,
+            "Back stopped independently",
+          );
+        }
+      } else if (boot === "peer-restart") {
+        const child = await admit(back, "v1");
+        const items = await recoveryItems(win);
+        const prior = JSON.parse(
+          win.SessionStore.getCustomWindowValue(win, peerWitness),
+        );
+        const state = peer.diagnostics;
+        check(
+          items.stopBack && !items.update && await persisted() &&
+            !live(find).length && placement.at(-1) === null &&
+            await healthyPeer() && Number.isSafeInteger(prior.revision) &&
+            prior.revision > 0 && state.stateRevision > prior.revision &&
+            state.selectedDigest === prior.digest && !!prior.transaction &&
+            state.lastOutcome.txId !== prior.transaction,
+          "only Back restarts from the previous selection",
+        );
+        snapshot("quarantined", find);
+        snapshot("survivor", back);
+        await menuCommand(items.stopBack, back, "disable");
+        await gone(child);
         check(
           status(back) === "disabled" && !live(back).length &&
-            visibility.at(-1) === null &&
-            status(find) === "quarantined" && !live(find).length,
-          "Back stopped independently",
+            visibility.at(-1) === null && status(find) === "quarantined" &&
+            !live(find).length && await persisted(),
+          "Core stops Back after independent restart",
         );
       } else {
         const items = await recoveryItems(win);
@@ -862,11 +927,11 @@ export async function runTrialProbe(platform, expected) {
         );
       }
       snapshot("quarantined", find);
-      snapshot("disabled", back);
+      snapshot(boot === "stall-active" ? "survivor" : "disabled", back);
       verifyWork();
       const evaluations = m0PayloadEvaluationsForTests();
       check(
-        evaluations === (boot === "stall" ? 2 : 0),
+        evaluations === (induceStall ? 2 : boot === "peer-restart" ? 1 : 0),
         "exact evaluation count",
       );
       return {
