@@ -323,6 +323,18 @@ The new manual scenarios require separate human observations on each target.
 For the Web Apps reset fixture, run the following from this directory with
 the disposable browser closed. Write the output only to the new profile's
 empty ssb/ssb.json. Red has a separate URL to avoid a default-container collision.
+In that offline disposable profile only, seed the following user.js preferences
+before first launch, following the persisted assignment in
+[SsbCommandLineHandler.test.mts](../../browser-features/modules/modules/pwa/test/SsbCommandLineHandler.test.mts).
+Confirm the assignment in about:config and the Red row's Container control
+in Settings. A missing control or reassigned variant blocks the test.
+
+```js
+user_pref("floorp.browser.ssb.enabled", false);
+user_pref("floorp.experiments.participationPolicy", "default");
+user_pref("floorp.experiments.disabled", "[]");
+user_pref("floorp.experiments.assignments.v1", '{"pwa_container_support":{"installId":"floorp-qa","variantId":"enabled","assignedAt":"2026-12-15T00:00:00Z"}}');
+```
 
 ```sh
 python3 -B -c 'import pwa; print(pwa.reset_fixture())'

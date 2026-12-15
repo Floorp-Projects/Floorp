@@ -29,7 +29,8 @@ items:
     automation: manual
     fixture: fresh
     steps:
-      - In a disposable profile enable the Web Apps container experiment and disable native launcher management. With the browser closed seed ssb/ssb.json from tools/agentic_qa/pwa.py reset_fixture(). Do not launch an app.
+      - With the browser closed use the reset fixture in tools/agentic_qa/README.md in a fresh, offline disposable profile. Seed ssb/ssb.json and floorp.experiments.assignments.v1 with pwa_container_support variant enabled. Leave participation at default and the disabled list empty. Disable native launcher management. Do not launch an app.
+      - Confirm the enabled assignment and that Settings > Web Apps shows a Container button on QA Red App before saving. Block if missing. Force enrollment alone does not establish the variant.
       - Create a disposable QA container. In Settings > Web Apps change QA Red App to that container and Save. Reopen Settings and verify both rows.
       - Remove only the disposable container in Settings. Reopen Web Apps and use the inline reset on Red. Quit, restart and inspect Web Apps and the stored entries.
     expect:

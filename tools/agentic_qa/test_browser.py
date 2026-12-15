@@ -299,6 +299,52 @@ class SavedSessionTest(unittest.TestCase):
         self.assertTrue(clean["closed_tab_absent"])
         self.assertEqual(reopened, dict(clean, closed_tab_absent=False))
 
+    def test_restored_sidebar_requires_visible_controls_through_both_switches(self):
+        program = """
+        const assert = require("node:assert/strict");
+        const act = new Function(require("node:fs").readFileSync(0, "utf8"));
+        const marker = "about:robots#fixture";
+        let clock = 0;
+        Date.now = () => clock += 11000;
+        async function exercise(control, defect, when) {
+          let stage = 0;
+          const node = name => {
+            const affected = () => control === name && stage === when;
+            return {
+              checkVisibility: () => !(affected() && defect === "hidden"),
+              getBoundingClientRect: () => ({
+                width: affected() && defect === "width" ? 0 : 20,
+                height: affected() && defect === "height" ? 0 : 200
+              })
+            };
+          };
+          const selected = {}, previous = {};
+          const gb = {selectedTab: selected, tabContainer: {
+            ...node("tabs"), verticalMode: true,
+            advanceSelectedTab(delta) {
+              stage++;
+              gb.selectedTab = delta < 0 ? previous : selected;
+              gb.selectedBrowser = {currentURI: {spec: delta < 0 ? marker + "-left" : marker},
+                                    webProgress: {isLoadingDocument: false}};
+            }
+          }};
+          const elements = {"vertical-tabs": {contains: t => t === gb.tabContainer},
+                            "panel-sidebar-select-box": node("rail"), "panel-sidebar-box": {}};
+          global.Services = {prefs: {getBoolPref: () => true}};
+          global.window = {wrappedJSObject: {gBrowser: gb, document: {getElementById: id => elements[id]}}};
+          return new Promise(done => act("restored-sidebar", marker, done));
+        }
+        (async () => {
+          assert.deepEqual(await exercise(), {layout_restored: true, tab_switch: true});
+          for (const control of ["rail", "tabs"])
+            for (const defect of ["hidden", "width", "height"])
+              for (const stage of [0, 1, 2])
+                assert.deepEqual(await exercise(control, defect, stage),
+                                 {layout_restored: stage !== 0, tab_switch: false});
+        })().catch(e => { console.error(e); process.exitCode = 1; });
+        """
+        subprocess.run(["node", "-e", program], input=browser.ACTIONS, text=True, check=True, timeout=10)
+
     def test_closed_window_or_history_entry_does_not_prove_restoration(self):
         self.window["tabs"][-1]["entries"].append({"url": "about:blank"})
         self.window["tabs"][-1]["index"] = 2
