@@ -292,6 +292,12 @@ export function openFeaturePackageCache(
             }
             try {
               await storage.writeStaging(bytes);
+              // Verify before reclaiming even an unreferenced package.
+              // The separate post-move read still checks the final name,
+              // signed envelope and policy.
+              assertRegularEntry(await storage.inspect(STAGING_NAME));
+              const staged = await storage.read(STAGING_NAME, bytes.length + 1);
+              if (!sameBytes(bytes, staged)) fail("cache-storage");
               const destination = await storage.inspect(hash);
               if (destination) fail("cache-unsafe-layout");
               if (reclaim) await storage.removePackage(reclaim);

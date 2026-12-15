@@ -160,6 +160,20 @@ export class M3cSignedJournalStore implements M0RecordStoreAdapter {
     this.#initialJournalUsable = true;
   }
 
+  async #matchesTemp(expected: Uint8Array, initial: boolean) {
+    this.#assertLayout(!initial);
+    const temp = child(this.#root, TEMP_NAME);
+    if (!isRegularFile(temp)) return false;
+    const actual = await IOUtils.read(this.#tempPath, {
+      maxBytes: expected.length + 1,
+    });
+    this.#assertLayout(!initial);
+    return isRegularFile(temp) &&
+      (!initial || !child(this.#root, RECORD_NAME).exists()) &&
+      actual.length === expected.length &&
+      actual.every((byte, index) => byte === expected[index]);
+  }
+
   async cleanupPartialCreate(): Promise<boolean> {
     if (!this.#partialCreateCleanupSafe || this.#initialJournalUsable) {
       return false;
@@ -168,16 +182,7 @@ export class M3cSignedJournalStore implements M0RecordStoreAdapter {
     // outlive its deadline. Never remove a journal or unknown contents.
     const expected = this.#initialTemp;
     if (expected) {
-      this.#assertLayout(false);
-      const actual = await IOUtils.read(this.#tempPath, {
-        maxBytes: expected.length + 1,
-      });
-      this.#assertLayout(false);
-      if (
-        child(this.#root, RECORD_NAME).exists() ||
-        actual.length !== expected.length ||
-        !actual.every((byte, index) => byte === expected[index])
-      ) return false;
+      if (!await this.#matchesTemp(expected, true)) return false;
       await IOUtils.remove(this.#tempPath);
     }
     for (const directory of [...this.#createdDirectories].reverse()) {
@@ -325,6 +330,13 @@ export class M3cSignedJournalStore implements M0RecordStoreAdapter {
     // Never begin replacement after expiry. Only first creation owns a
     // fresh empty root. Existing journals keep their normal retry path.
     if (initial) this.#initialTemp = bytes;
+    beforeSubmit?.();
+    // A complete byte count does not guarantee identical content.
+    // Read only the bounded stage before replacing the last good record.
+    // A mismatched first creation stays unclaimed for inspection.
+    if (!await this.#matchesTemp(bytes, initial).catch(() => false)) {
+      throw new M0RecordCommitFailure(false);
+    }
     beforeSubmit?.();
     this.#initialTemp = undefined;
     try {

@@ -15,7 +15,8 @@
 // --short-write submits only a prefix to the real IOUtils writer and
 // passes its returned byte count back to Core. This simulates a successful
 // short write. It does not measure a kernel or device fault.
-// This tests the write error, not directory creation on a full volume.
+// --mismatched-write flushes the full length with one different byte.
+// Neither case exercises directory creation on a full volume.
 // UV-18. Add --stalled-close to close while a signed PREPARED disable is held.
 // Add --stalled-read or --rejected-read to delay signed recovery until after
 // its deadline, then finish the original journal read with bytes or an error.
@@ -111,7 +112,7 @@ async function findbarFixtures(separateSigners: boolean) {
 // Interruption hooks stay suspended until SIGKILL. The close test releases
 // its disable hook only after checking the child. Reopens receive no bytes.
 const exercise = String.raw`
-const { boot, boundary, readFault, createFault, createCollision, fullDevice, shortWrite, nonce, launchId, profile, pid, buildID2, policy, v1, v2, bytes, original } = arguments[0];
+const { boot, boundary, readFault, createFault, createCollision, fullDevice, shortWrite, mismatchedWrite, nonce, launchId, profile, pid, buildID2, policy, v1, v2, bytes, original } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const txId = boundary ? "uv08-signed-update" : "uv09-signed-update";
 const enableId = "uv09-signed-reenable";
@@ -512,7 +513,7 @@ function check(ok, label) {
       rejected || lateTemp ? "recreated cleanly after failed first write" : "reopened only the original empty journal");
     return host;
   }
-  async function shortCreate(size, changed) {
+  async function interruptedCreate(size, changed) {
     // A different test root holds the deliberately mismatched file. It
     // must not be removed, retried or confused with our own partial write.
     const id = changed ? Services.uuid.generateUUID().toString().slice(1,-1) : nonce;
@@ -533,8 +534,9 @@ function check(ok, label) {
         const initial=JSON.parse(new win.TextDecoder().decode(data));
         check(++attempts===1 && options.mode==="create" && options.flush &&
           initial.featureId===policy.featureId && initial.lifecycle.stateRevision===0 &&
-          !initial.highWater && !initial.packages.length && data.length>size,
-          "short write targets only the first empty journal");
+          !initial.highWater && !initial.packages.length && (size===null || data.length>size),
+          "fault targets only the first empty journal");
+        size ??= data.length;
         prefix=data.slice(0,size);
         if (changed) prefix[0]^=1;
         written=await write.value.call(io,path,prefix,options);
@@ -558,10 +560,11 @@ function check(ok, label) {
     }
   }
   async function recover() {
+    if (commit && mismatchedWrite) await interruptedCreate(null,true);
     if (commit && shortWrite) {
-      await shortCreate(31,true);
-      await shortCreate(31,false);
-      await shortCreate(0,false);
+      await interruptedCreate(31,true);
+      await interruptedCreate(31,false);
+      await interruptedCreate(0,false);
     }
     if (commit && createFault) return await delayCreate();
     if (boot !== "publish" || !readFault) return await startHost();
@@ -642,8 +645,9 @@ function check(ok, label) {
         try { return await write.value.call(io,"/dev/full",data,{mode:"append",flush:true}); }
         catch (error) { fault = error.name; throw error; }
       }
-      prefix = data.slice(0,31);
-      if (shortWrite) {
+      prefix = mismatchedWrite ? data.slice() : data.slice(0,31);
+      if (mismatchedWrite) prefix[0]^=1;
+      if (shortWrite || mismatchedWrite) {
         size = data.length;
         written = await write.value.call(io,target,prefix,options);
         return written;
@@ -664,6 +668,10 @@ function check(ok, label) {
     if (fullDevice) {
       check(attempts === 1 && fault === control && size>31 && !await IOUtils.exists(target),
         label+" one native write to the full device failed ("+fault+", "+size+" bytes)");
+    } else if (mismatchedWrite) {
+      check(attempts === 1 && written === size && written > 31 &&
+        await IOUtils.exists(target) && await matches(target,prefix),
+        label+" a full write with a different byte stays temporary ("+written+" of "+size+")");
     } else if (shortWrite) {
       check(attempts === 1 && written === prefix.length && written < size,
         label+" injected short IOUtils reply ("+written+" of "+size+" bytes)");
@@ -701,9 +709,9 @@ function check(ok, label) {
       host.diagnostics().selectedPackageSha256 === v1.packageSha256 &&
       host.diagnostics().selectedHealth === "verified" && observed(null,"top"), "verified v1 active");
     await verifyProcess("v1");
-    if (createCollision || fullDevice || shortWrite) await failFirstWrite("stage");
+    if (createCollision || fullDevice || shortWrite || mismatchedWrite) await failFirstWrite("stage");
     await stage(v2);
-    if (createCollision || fullDevice || shortWrite) await failFirstWrite("update");
+    if (createCollision || fullDevice || shortWrite || mismatchedWrite) await failFirstWrite("update");
     check(evaluations() === 1 && observed(null,"top"), "staging did not activate v2");
     expectedRevision = revision();
     if (failedPublish) {
@@ -902,7 +910,7 @@ function check(ok, label) {
       writes === beforeWrites && before === await IOUtils.readUTF8(file) &&
       same.childID === liveV2.childID && same.pid === liveV2.pid && evaluations() === 1 &&
       observed(null,"browser-default"), "original transaction replay reuses child without side effects");
-    if (createCollision || fullDevice || shortWrite) {
+    if (createCollision || fullDevice || shortWrite || mismatchedWrite) {
       const prefix = await failFirstWrite("rollback");
       await failFirstWrite("disable",prefix);
     }
@@ -1009,6 +1017,7 @@ if (import.meta.main) {
   const uncertainDisable = Deno.args.includes("--uncertain-disable");
   const createCollision = Deno.args.includes("--create-collision");
   const shortWrite = Deno.args.includes("--short-write");
+  const mismatchedWrite = Deno.args.includes("--mismatched-write");
   const fullDevice = Deno.args.includes("--full-device");
   if (fullDevice) {
     assertEquals(Deno.args, ["--full-device"]);
@@ -1045,6 +1054,7 @@ if (import.meta.main) {
       uncertainDisable,
       createCollision,
       shortWrite,
+      mismatchedWrite,
       fullDevice,
       stalledClose,
       stalledDisable,
@@ -1100,7 +1110,7 @@ if (import.meta.main) {
           : ["commit", writeFaults[0], "quarantine", "blocked"],
       ]
       : readFaults.length || createFaults.length || createCollision ||
-          fullDevice || shortWrite
+          fullDevice || shortWrite || mismatchedWrite
       ? [["commit", "publish", "disabled"]]
       : reenableFallback
       ? [["reenable", "reserve", "resume", "resumed"]]
@@ -1162,6 +1172,7 @@ if (import.meta.main) {
           trialInputs,
           createCollision,
           shortWrite,
+          mismatchedWrite,
           fullDevice,
           boundary,
           launchId,
@@ -1191,6 +1202,7 @@ if (import.meta.main) {
                 createFault: createFaults[0] ?? null,
                 createCollision,
                 shortWrite,
+                mismatchedWrite,
                 fullDevice,
                 boundary,
                 nonce,
@@ -1249,7 +1261,7 @@ if (import.meta.main) {
             assertEquals(await Deno.realPath(cached), cached);
             assertEquals(await Deno.readFile(cached), bytes);
           }
-          if (createCollision || fullDevice || shortWrite) {
+          if (createCollision || fullDevice || shortWrite || mismatchedWrite) {
             if (fullDevice) await checkFullDevice();
             const cache = join(
               profile,

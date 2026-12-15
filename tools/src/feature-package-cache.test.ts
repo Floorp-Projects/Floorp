@@ -784,8 +784,16 @@ Deno.test("post-publication readback failures preserve files and allow recovery"
   );
   const bytes = await packageBytes("published\r\n");
   const verified = await verifySignedFeaturePackage(bytes, basePolicy);
-  data.failurePoints.add("read");
+  // Inject only after publication. The pre-publication read of
+  // candidate.tmp has independent interruption coverage below.
+  const publish = storage.moveStaging.bind(storage);
+  storage.moveStaging = async (name) => {
+    await publish(name);
+    assertEquals(name, verified.packageSha256);
+    data.failurePoints.add("read");
+  };
   await expectCode(cache.put(bytes, basePolicy), "cache-storage");
+  storage.moveStaging = publish;
   data.failurePoints.delete("read");
   const storedAfterReadFailure = data.files.get(verified.packageSha256);
   assertEquals(storedAfterReadFailure, bytes);
@@ -810,8 +818,13 @@ Deno.test("post-publication readback failures preserve files and allow recovery"
     await verifySignedFeaturePackage(replacement, basePolicy)
   ).packageSha256;
   assert(primaryHash !== replacementHash);
-  data.readReplacement = replacement;
+  storage.moveStaging = async (name) => {
+    await publish(name);
+    assertEquals(name, primaryHash);
+    data.readReplacement = replacement;
+  };
   await expectCode(cache.put(primary, basePolicy), "cache-corrupt");
+  storage.moveStaging = publish;
   assertEquals(data.files.get(primaryHash), primary);
   assert(!data.files.has(replacementHash));
   const retry = await cache.put(primary, basePolicy);
@@ -922,6 +935,55 @@ Deno.test("reclamation snapshots retention before queued work can mutate it", as
     await expectCode(put, "cache-capacity");
     assert(data.files.has(orphan));
     assertEquals(data.files.size, 32);
+  } finally {
+    await cache.close();
+  }
+});
+
+Deno.test("a damaged stage cannot consume a slot in a full cache", async () => {
+  const { data, cache, retained, orphan } = await fillCacheForReclamation();
+  try {
+    const before = new Map(
+      Array.from(data.files, ([key, bytes]) => [key, bytes.slice()]),
+    );
+    const next = await packageBytes("complete replacement");
+    const hash =
+      (await verifySignedFeaturePackage(next, basePolicy)).packageSha256;
+    for (const fault of ["different", "short", "long", "unreadable"]) {
+      let calls = 0;
+      data.stagingStarted = () => {
+        calls++;
+        const stored = data.files.get("candidate.tmp")!;
+        assertEquals(stored, next);
+        if (fault === "short") {
+          data.files.set("candidate.tmp", stored.slice(0, -1));
+        }
+        if (fault === "long") {
+          data.files.set("candidate.tmp", new Uint8Array([...stored, 0]));
+        }
+        if (fault === "different") stored[0] ^= 1;
+        if (fault === "unreadable") data.failurePoints.add("read");
+      };
+      await expectCode(cache.put(next, basePolicy, retained), "cache-storage");
+      data.failurePoints.delete("read");
+      assertEquals(calls, 1);
+      assert(data.files.has("candidate.tmp") && !data.files.has(hash));
+      assertEquals(
+        new Map([...data.files].filter(([k]) => k !== "candidate.tmp")),
+        before,
+      );
+      assert(
+        data.files.has(orphan),
+        "preserve even the eligible reclamation target",
+      );
+    }
+    data.stagingStarted = undefined;
+    assertEquals(
+      (await cache.put(next, basePolicy, retained)).packageSha256,
+      hash,
+    );
+    assertEquals(data.files.size, 32);
+    assert(!data.files.has(orphan) && !data.files.has("candidate.tmp"));
   } finally {
     await cache.close();
   }
