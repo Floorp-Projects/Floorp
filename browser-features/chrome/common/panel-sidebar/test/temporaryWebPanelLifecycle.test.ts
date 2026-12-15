@@ -426,9 +426,11 @@ async function testTemporaryFaviconDoesNotUseNetworkFallback(): Promise<void> {
 function startWindowCloseServer(): {
   port: number;
   close: () => void;
-  iframeCloseRequests: () => number;
+  iframeCloseAttempts: () => number;
+  topLevelCloseAttempts: () => number;
 } {
-  let iframeCloseRequestCount = 0;
+  let iframeCloseAttemptCount = 0;
+  let topLevelCloseAttemptCount = 0;
   const server = Cc["@mozilla.org/network/server-socket;1"].createInstance(
     Ci.nsIServerSocket,
   );
@@ -455,17 +457,29 @@ function startWindowCloseServer(): {
             input.asyncWait(callback, 0, 0, Services.tm.currentThread);
             return;
           }
-          if (request.includes("GET /iframe-close")) {
-            iframeCloseRequestCount++;
+          const target = request.split(" ")[1] ?? "";
+          if (target === "/iframe-close-attempted") {
+            iframeCloseAttemptCount++;
           }
-          const body = request.includes("GET /iframe-close")
-            ? "<!doctype html>" +
-              "<iframe srcdoc='<script>window.close()</script>'></iframe>"
-            : "<!doctype html><script>" +
-              "addEventListener('load',()=>setTimeout(()=>window.close(),50));" +
-              "</script><title>close</title>";
-          const reply =
-            `HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ${body.length}\r\n\r\n${body}`;
+          if (target === "/close-attempted") {
+            topLevelCloseAttemptCount++;
+          }
+          const body = target === "/iframe-close"
+            ? "<!doctype html><iframe src='/iframe-child'></iframe>"
+            : target === "/iframe-child"
+            ? "<!doctype html><script>" +
+              "fetch('/iframe-close-attempted').finally(()=>window.close());" +
+              "</script>"
+            : target === "/close"
+            ? "<!doctype html><script>" +
+              "addEventListener('load',()=>setTimeout(()=>{" +
+              "fetch('/close-attempted').finally(()=>window.close());" +
+              "},50));" +
+              "</script><title>close</title>"
+            : "";
+          const reply = target.includes("attempted")
+            ? "HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+            : `HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ${body.length}\r\n\r\n${body}`;
           const output = transport.openOutputStream(0, 0, 0);
           output.write(reply, reply.length);
           output.close();
@@ -478,7 +492,8 @@ function startWindowCloseServer(): {
   return {
     port: server.port,
     close: () => server.close(),
-    iframeCloseRequests: () => iframeCloseRequestCount,
+    iframeCloseAttempts: () => iframeCloseAttemptCount,
+    topLevelCloseAttempts: () => topLevelCloseAttemptCount,
   };
 }
 
@@ -500,8 +515,8 @@ async function testWindowCloseDestroysTemporaryPanel(): Promise<void> {
       "iframe window.close fixture browser",
     );
     await waitFor(
-      () => server.iframeCloseRequests() > 0,
-      "iframe close fixture load",
+      () => server.iframeCloseAttempts() > 0,
+      "iframe close attempt",
     );
     await new Promise((resolve) => setTimeout(resolve, 100));
     assertEquals(
@@ -512,6 +527,46 @@ async function testWindowCloseDestroysTemporaryPanel(): Promise<void> {
     controller.destroyTemporaryPanel();
 
     const url = `http://127.0.0.1:${server.port}/close`;
+    const panels = panelSidebarData();
+    const normalPanel: Panel = {
+      id: "temporary-webpanel-close-normal-panel",
+      type: "web",
+      width: 400,
+      url,
+      icon: undefined,
+      userContextId: 0,
+      zoomLevel: undefined,
+      userAgent: undefined,
+      extensionId: undefined,
+    };
+    setPanelSidebarData([...panels, normalPanel]);
+    try {
+      const ordinaryAttempts = server.topLevelCloseAttempts();
+      controller.openPanel(normalPanel.id);
+      await waitFor(
+        () => !!getWebPanelContentBrowser(normalPanel.id)?.browserId,
+        "ordinary panel close fixture browser",
+      );
+      await waitFor(
+        () => server.topLevelCloseAttempts() > ordinaryAttempts,
+        "ordinary panel close attempt",
+      );
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const ordinaryBrowser = getWebPanelContentBrowser(normalPanel.id);
+      assert(
+        ordinaryBrowser?.isConnected,
+        "window.close must not detach an ordinary panel browser",
+      );
+      assertEquals(
+        ordinaryBrowser?.currentURI?.spec,
+        url,
+        "window.close must not navigate away or destroy an ordinary panel",
+      );
+    } finally {
+      controller.unloadPanel(normalPanel.id);
+      setPanelSidebarData(panels);
+    }
+
     assertEquals(
       await controller.openTemporaryPanelFromUrl(url, "link", 0),
       true,
