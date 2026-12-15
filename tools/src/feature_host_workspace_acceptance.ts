@@ -883,6 +883,46 @@ export const workspaceScript = `
     if (boot==="managed-epoch") {
       const io=Components.utils.getGlobalForObject(api.archiveWorkspace).IOUtils;
       const before=prefs.getStringPref(store);
+      const directory=PathUtils.parent(file);
+      const duplicate=PathUtils.join(directory,nonce+".json");
+      await IOUtils.copy(file,duplicate,{noOverwrite:true});
+      try {
+        for (const stage of ["exists","getChildren","readJSON"]) {
+          const calls=[], resets=[];
+          let changed=false, result;
+          try {
+            for(const name of ["exists","getChildren","readJSON"]) {
+              const descriptor=Object.getOwnPropertyDescriptor(io,name);
+              async function intercept(path) {
+                const data=await descriptor.value.apply(this,arguments);
+                if (path!==directory && path!==file && path!==duplicate) return data;
+                calls.push(name);
+                if (!changed && name===stage) {
+                  changed=true;
+                  ss.setTabState(a,ss.getTabState(a));
+                }
+                return data;
+              }
+              Object.defineProperty(io,name,{...descriptor,value:intercept});
+              resets.push(()=>Object.defineProperty(io,name,descriptor));
+            }
+            result=await api.listArchivedWorkspaces();
+          } finally { for(const reset of resets)reset(); }
+          const order=["exists","getChildren","readJSON"];
+          check(changed && result.length===0 && api.ownsTabVisibility() &&
+            calls.join()===order.slice(0,order.indexOf(stage)+1).join(),
+            "no archive reads beyond "+stage+" after a completed restoration: "+calls.join());
+          const fresh=await api.listArchivedWorkspaces();
+          check(fresh.length===2 && [saved,nonce].every(key=>fresh.some(row=>row.archiveId===key)) &&
+            gb.tabs.length===1 && gb.selectedTab===a && id(a)===keys[0] && !a.hidden &&
+            peer.selectedTab===selected && others.every((t,i)=>peer.tabs[i]===t && id(t)===keys[i+2]) &&
+            prefs.getStringPref(store)===before && await IOUtils.readUTF8(file)===bytes &&
+            await IOUtils.readUTF8(duplicate)===bytes,
+            "fresh listing after "+stage+" sees both archives without changing either window");
+        }
+      } finally {
+        if (await IOUtils.readUTF8(duplicate)===bytes) await IOUtils.remove(duplicate);
+      }
       for (const step of ["load","delete","consume"]) {
         const key=step==="load"?"readJSON":"exists";
         const descriptor=Object.getOwnPropertyDescriptor(io,key);

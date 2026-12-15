@@ -632,7 +632,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
   public async listArchivedWorkspaces(): Promise<WorkspaceArchiveSummary[]> {
     const { current } = this.archiveOperation();
     if (!current()) return [];
-    const summaries = await this.archiveService.listSnapshots();
+    const summaries = await this.archiveService.listSnapshots(current);
     return current() ? summaries : [];
   }
 

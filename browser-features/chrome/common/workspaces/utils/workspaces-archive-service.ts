@@ -256,19 +256,26 @@ export class WorkspacesArchiveService {
     return await safeRemoveFile(path, canRemove, record.contents);
   }
 
-  public async listSnapshots(): Promise<WorkspaceArchiveSummary[]> {
+  public async listSnapshots(
+    current?: () => boolean,
+  ): Promise<WorkspaceArchiveSummary[]> {
+    if (current && !current()) return [];
     const archiveDirectory = getArchiveDirectory();
     const exists = await IOUtils.exists(archiveDirectory);
-    if (!exists) {
+    if (!exists || (current && !current())) {
       return [];
     }
 
     const children = await IOUtils.getChildren(archiveDirectory);
+    if (current && !current()) return [];
     const summaries: WorkspaceArchiveSummary[] = [];
 
     for (const child of filterJsonFiles(children)) {
       const archiveId = parseArchiveIdFromPath(child);
       const data = await safeReadJSON<unknown>(child);
+      // A completed restore can leave the window ready again but with a
+      // different owner or epoch. Stop before decoding or reading a peer.
+      if (current && !current()) return [];
       if (!data) {
         continue;
       }
@@ -281,6 +288,7 @@ export class WorkspacesArchiveService {
           "error",
           "WorkspacesArchiveService: skipping invalid archive",
         );
+        if (current && !current()) return [];
       }
     }
 

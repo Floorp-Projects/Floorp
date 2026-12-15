@@ -58,7 +58,7 @@ const snapshot = {
 const failure = new Error(profile + "/" + id + ": " + url);
 const fail = () => Promise.reject(failure);
 
-function fixture(broken = false) {
+function fixture(broken = false, onError?: () => void) {
   const logs: unknown[][] = [];
   const io = {
     exists: () => Promise.resolve(true),
@@ -79,6 +79,7 @@ function fixture(broken = false) {
     console: {
       error: (...args: unknown[]) => {
         logs.push(["error", ...args]);
+        onError?.();
         if (broken) throw new Error("console unavailable");
       },
       warn: (...args: unknown[]) => logs.push(["warn", ...args]),
@@ -92,6 +93,54 @@ function fixture(broken = false) {
   });
   return { ...api, io, logs };
 }
+
+for (const stop of ["exists", "children", "first"] as const) {
+  for (const cause of ["retired", "restored"] as const) {
+    Deno.test(`archive enumeration stops after ${stop} when ${cause}`, async () => {
+      const { service, io, logs } = fixture();
+      const calls: string[] = [];
+      let live = true;
+      service.workspaceActive = () => live;
+      const visit = (phase: string) => {
+        calls.push(phase);
+        if (stop !== phase) return;
+        if (cause === "retired") live = false;
+        else service.tabManagerCtx.restoreEpoch++;
+      };
+      io.exists = () => {
+        visit("exists");
+        return Promise.resolve(true);
+      };
+      io.getChildren = () => {
+        visit("children");
+        return Promise.resolve([directory + "/a.json", directory + "/b.json"]);
+      };
+      io.readJSON = (path: string) => {
+        visit(path.endsWith("a.json") ? "first" : "second");
+        return Promise.resolve({ version: 1, snapshot });
+      };
+      assertEquals(await service.listArchivedWorkspaces(), []);
+      const order = ["exists", "children", "first", "second"];
+      assertEquals(calls, order.slice(0, order.indexOf(stop) + 1));
+      assertEquals(logs, []);
+    });
+  }
+}
+
+Deno.test("a restore during the invalid archive diagnostic stops enumeration", async () => {
+  const { service, io, logs } = fixture(false, () => {
+    service.tabManagerCtx.restoreEpoch++;
+  });
+  const calls: string[] = [];
+  const read = io.readJSON;
+  io.readJSON = (path: string) => {
+    calls.push(path);
+    return read(path);
+  };
+  assertEquals(await service.listArchivedWorkspaces(), []);
+  assertEquals(logs.length, 1);
+  assertEquals(calls, [directory + "/" + id + ".json"]);
+});
 
 Deno.test("a failed console cannot replace I/O errors or hide readable archives", async () => {
   const { archive, service, logs } = fixture(true);
