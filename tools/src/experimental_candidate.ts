@@ -360,3 +360,43 @@ export async function stagePreviewOutput(
     throw error;
   }
 }
+
+// Use the regular Linux resource patches in package order. Snapshot builds
+// never open the release blog, so leave Gecko's extension guards unchanged.
+export async function previewPatchPaths(
+  root: URL,
+  geckoVersion: string,
+): Promise<string[]> {
+  const names: string[] = [];
+  for await (const entry of Deno.readDir(new URL("patches/", root))) {
+    if (
+      !entry.name.endsWith(".patch") ||
+      /\.(windows|darwin)\.patch$/.test(entry.name) ||
+      entry.name === "release-notes-guards.patch"
+    ) continue;
+    if (!entry.isFile) throw Error("Unexpected preview patch entry");
+    names.push(entry.name);
+  }
+  if (!names.includes("browser-modules-BrowserGlue.sys.patch")) {
+    throw Error("Missing Floorp startup patch");
+  }
+  const variants = new Set<string>();
+  if (geckoVersion.startsWith("163.")) {
+    for await (
+      const entry of Deno.readDir(new URL("preview-patches/163/", root))
+    ) {
+      if (!entry.isFile || !names.includes(entry.name)) {
+        throw Error("Unmatched preview patch: " + entry.name);
+      }
+      variants.add(entry.name);
+    }
+  }
+  return names.sort().map((name) =>
+    path.fromFileUrl(
+      new URL(
+        (variants.has(name) ? "preview-patches/163/" : "patches/") + name,
+        root,
+      ),
+    )
+  );
+}

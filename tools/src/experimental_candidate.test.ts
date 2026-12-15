@@ -4,6 +4,7 @@ import { assertEquals, assertRejects, assertThrows } from "@std/assert";
 import {
   candidateReceipt,
   parsePrivateCandidatePin,
+  previewPatchPaths,
   requirePreviewAssets,
   stagePreviewOutput,
   verifyPrivateRuntime,
@@ -283,4 +284,40 @@ Deno.test("preview output is absent on receipt failure and never replaces an exi
   } finally {
     await Deno.remove(root, { recursive: true });
   }
+});
+
+Deno.test("Linux previews include startup hooks and keep 163 changes isolated", async () => {
+  const root = new URL("../", import.meta.url);
+  const standard = (await previewPatchPaths(root, "162.0")).map((x) =>
+    x.replaceAll("\\", "/")
+  );
+  const beta = (await previewPatchPaths(root, "163.0")).map((x) =>
+    x.replaceAll("\\", "/")
+  );
+  for (const files of [standard, beta]) {
+    assertEquals(
+      files.filter((x) => x.endsWith("/browser-modules-BrowserGlue.sys.patch"))
+        .length,
+      1,
+    );
+    assertEquals(
+      files.some((x) =>
+        /\.(windows|darwin)\.patch$/.test(x) ||
+        x.endsWith("release-notes-guards.patch")
+      ),
+      false,
+    );
+  }
+  assertEquals(standard.every((x) => x.includes("/patches/")), true);
+  assertEquals(
+    beta.filter((x) => x.includes("/preview-patches/163/")).length,
+    5,
+  );
+  assertEquals(
+    beta.map((x) => x.split("/").pop()),
+    standard.map((x) => x.split("/").pop()),
+  );
+  await assertRejects(() =>
+    previewPatchPaths(new URL("./missing/", root), "163.0")
+  );
 });

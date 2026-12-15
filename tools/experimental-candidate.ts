@@ -9,6 +9,7 @@ import {
   parsePrivateCandidatePin,
   PREVIEW_PACKAGE,
   PREVIEW_RUNTIME_ARTIFACT,
+  previewPatchPaths,
   type PrivateCandidatePin,
   privateCandidateVersion,
   requirePreviewAssets,
@@ -203,6 +204,31 @@ async function applyFloorpProduct(
   machineVersion: string,
   workspace: string,
 ) {
+  const patchFiles = await previewPatchPaths(
+    new URL("./", import.meta.url),
+    pin.geckoVersion,
+  );
+  for (const file of patchFiles) {
+    const options = {
+      cwd: floorp,
+      env: { GIT_CEILING_DIRECTORIES: workspace },
+    };
+    try {
+      await checked("git", ["apply", "--check", "--reverse", file], options);
+    } catch {
+      await checked("git", ["apply", "--whitespace=nowarn", file], options);
+    }
+  }
+  const glue = await Deno.readTextFile(
+    path.join(floorp, "moz-src/browser/components/BrowserGlue.sys.mjs"),
+  );
+  if (
+    !glue.includes(
+      'ChromeUtils.importESModule("resource://noraneko/modules/NoranekoStartup.sys.mjs")',
+    )
+  ) {
+    throw Error("Missing Floorp startup import in packaged BrowserGlue");
+  }
   Symlinker.run();
   await Builder.run("production", pin.buildId2, { machineVersion });
   const candidate = path.join(floorp, "noraneko-candidate");
