@@ -1531,6 +1531,9 @@ export async function openTabSession(
     throw error;
   }
   return Object.freeze({
+    // Core adapters can check a pending command without allocating a new
+    // cursor or discarding the current stream of tab events.
+    ensureCurrent,
     observe,
     revealSplit,
     apply,

@@ -417,6 +417,78 @@ export const workspaceScript = `
       if (boot === "absent" && !params.interrupted) {
         lateChange("TabHide", () => gb.hideTab(tabs[1],undefined,{floorpSingleTab:true}));
         await retiredChange("TabHide");
+        // UV-04/05/07. No running legacy controller. Exercise the actual
+        // Core admission in both windows with the optional ID trial off.
+        const {admitWorkspaceTabs} = ChromeUtils.importESModule(base+"feature-host/WorkspaceTabSession.sys.mjs");
+        const trial = "nora.dev.workspace_tab_session";
+        const firstOwner = new win.AbortController(), nextOwner = new win.AbortController();
+        const label = "window "+i+" stopped Workspaces ";
+        const refusal = run => {
+          try { run(); } catch (error) { return error.message; }
+          return "accepted";
+        };
+        const capture = () => JSON.stringify([
+          prefs.getStringPref(store), prefs.getStringPref(config,""),
+          ...normal.map(w=>[w.gBrowser.tabs.indexOf(w.gBrowser.selectedTab),Array.from(w.gBrowser.tabs,t=>[
+            t.selected,t.hidden,t.pinned,t.getAttribute(membership),t.getAttribute("floorpWorkspaceLastShowId"),
+            ss.getCustomTabValue(t,"hiddenBy"),ss.getCustomTabValue(t,idKey),ss.getCustomTabValue(t,nonce),
+            JSON.parse(ss.getTabState(t)).entries,
+          ])]),
+        ]);
+        try {
+          prefs.setBoolPref(trial,true);
+          const old = await admitWorkspaceTabs(win,firstOwner.signal);
+          const offer = old.captureMove(), prior = old.observe();
+          const release = old.reserveArchiveRestore(nonce);
+          check(old.current && release && !prefs.getBoolPref("nora.dev.tab_session_identity",false) &&
+            old.canMoveMember(prior.cursor,1,prior.tabs[1].ref),label+"old grant is live before retirement");
+          firstOwner.abort();
+          const active = await admitWorkspaceTabs(win,nextOwner.signal);
+          const unlock = active.reserveArchiveRestore(nonce);
+          const view = active.observe(), current = view.tabs[1];
+          check(!old.current && old.signal.aborted && active.current && unlock &&
+            active.canMoveMember(view.cursor,1,current.ref),label+"only the new owner has access");
+          const before = capture();
+          const member = [view.cursor,1,current.ref];
+          for (const [name,run] of [
+            ["observe",()=>old.observe()],
+            ["capture",()=>old.captureMove()],
+            ["offer",offer],
+            ["changes",()=>old.changes(view.cursor)],
+            ["hide",()=>old.apply(view.cursor,[current.ref])],
+            ["eligibility",()=>old.canMoveMember(...member)],
+            ["select",()=>old.selectMember(...member)],
+            ["move",()=>old.moveMember(...member,nonce)],
+            ["missing",()=>old.assignMissingMember(...member,nonce)],
+            ["open",()=>old.assignOpenedMember(new win.Event("TabOpen"),nonce)],
+            ["remember",()=>old.recordLastShown(view.cursor,0,view.tabs[0].ref,nonce,"switch")],
+            ["split",()=>old.revealSplit(...member)],
+          ]) check(refusal(run)==="RETIRED",label+name+" denied even with new references");
+          release();
+          old.close();
+          check(old.reserveArchiveRestore(nonce+"-free")===null && old.reserveArchiveRestore(nonce)===null &&
+            active.reserveArchiveRestore(nonce)===null &&
+            active.current && !active.changes(view.cursor).length && gb.selectedTab===tabs[0] &&
+            tabs.every((tab,j)=>gb.tabs[j]===tab) && capture()===before,
+            label+"requests and late cleanup preserve grants, both tab strips, histories and annotations");
+          unlock();
+          let reason;
+          try {
+            win.dispatchEvent(new win.Event("SSWindowStateBusy"));
+            check(!active.current && !active.signal.aborted,label+"restore pauses the new owner");
+            reason = refusal(()=>active.captureMove());
+          } finally {
+            win.dispatchEvent(new win.Event("SSWindowStateReady"));
+          }
+          check(reason==="NOT_READY",label+"no command offered during restore ("+reason+")");
+          const resume = active.captureMove(), refreshed = resume();
+          check(active.current && active.canMoveMember(refreshed.cursor,1,refreshed.tabs[1].ref) &&
+            refusal(resume)==="STALE" && capture()===before,label+"Ready allows a fresh one-shot command");
+        } finally {
+          firstOwner.abort();
+          nextOwner.abort();
+          prefs.setBoolPref(trial,false);
+        }
       }
       gb.selectedTab = tabs[1];
       check(gb.selectedTab === tabs[1] && !gb.selectedTab.hidden, "recovered tab selectable");

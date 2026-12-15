@@ -3651,6 +3651,40 @@ for (const event of ["SSWindowStateBusy", "unload"]) {
 
 for (const withIDs of [false, true]) {
   Deno.test(
+    "a paused Workspaces owner cannot offer a move for a later Ready, IDs=" +
+      withIDs,
+    async () => {
+      const t = await workspaceFixture(
+        undefined,
+        true,
+        withIDs ? () => null : undefined,
+      );
+      t.complete();
+      const session = await t.admit();
+      const original = session.observe();
+      t.win.dispatchEvent(new Event("SSWindowStateBusy"));
+      assert(!session.current);
+      assertThrows(() => session.captureMove(), Error, "NOT_READY");
+      assertEquals(session.reserveArchiveRestore(crypto.randomUUID()), null);
+      t.win.dispatchEvent(new Event("SSWindowStateReady"));
+      assert(session.current);
+      assertThrows(
+        () => session.changes(original.cursor),
+        Error,
+        "RESYNC_REQUIRED",
+      );
+      const fresh = session.observe();
+      const offer = session.captureMove();
+      if (!withIDs) assertEquals(session.changes(fresh.cursor), []);
+      const view = offer();
+      assert(session.canMoveMember(view.cursor, 1, view.tabs[1].ref));
+      assertThrows(() => offer(), Error, "STALE");
+      t.disable();
+      t.assertDetached();
+    },
+  );
+
+  Deno.test(
     "a move menu can reobserve unchanged members without restoring old authority, IDs=" +
       withIDs,
     async () => {

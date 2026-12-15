@@ -200,6 +200,9 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
       },
       captureMove() {
         requireAccess();
+        // Even without an identity reader, a paused owner cannot prepare a
+        // move to be redeemed when the document becomes ready again.
+        session.ensureCurrent();
         // A location or Ready refresh invalidates the old observation. Keep
         // only comparison tokens, including potential selection fallbacks.
         // Reacquire fully checked references on the actual command.
