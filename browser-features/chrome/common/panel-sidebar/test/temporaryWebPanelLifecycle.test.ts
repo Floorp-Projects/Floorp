@@ -856,6 +856,88 @@ async function testCustomQueryTemplate(): Promise<void> {
   });
 }
 
+
+async function testStaleSearchLaunchDoesNotReplaceNewerPanel(): Promise<void> {
+  const controller = PanelNavigator.gPanelSidebar;
+  assert(controller, "panel sidebar must be initialized");
+  const originalQuery = structuredClone(temporaryWebPanelConfig().query);
+  const { SearchService } = ChromeUtils.importESModule(
+    "moz-src:///toolkit/components/search/SearchService.sys.mjs",
+  ) as {
+    SearchService: {
+      init(): Promise<void>;
+    };
+  };
+  const mutableSearchService = SearchService as {
+    init: () => Promise<void>;
+  };
+  const originalInit = mutableSearchService.init;
+  let releaseInit = () => {};
+  mutableSearchService.init = () =>
+    new Promise<void>((resolve) => {
+      releaseInit = resolve;
+    });
+
+  try {
+    saveTemporaryWebPanelConfig({
+      ...temporaryWebPanelConfig(),
+      query: {
+        mode: "default",
+        engineId: null,
+        template: "",
+      },
+    });
+    const stalePromise = controller.openTemporaryPanelFromText(
+      "stale search",
+      0,
+    );
+
+    saveTemporaryWebPanelConfig({
+      ...temporaryWebPanelConfig(),
+      query: {
+        mode: "custom",
+        engineId: null,
+        template: "https://search.example/?q={queryEncoded}",
+      },
+    });
+    const freshPromise = controller.openTemporaryPanelFromText(
+      "fresh search",
+      0,
+    );
+    assertEquals(
+      await freshPromise,
+      true,
+      "newer custom search should open first",
+    );
+    assertEquals(
+      controller.temporaryPanelInstance()?.url,
+      "https://search.example/?q=fresh%20search",
+      "newer search should be selected before the stale search resolves",
+    );
+
+    mutableSearchService.init = originalInit;
+    releaseInit();
+    assertEquals(
+      await stalePromise,
+      false,
+      "stale search resolution must be rejected",
+    );
+    assertEquals(
+      controller.temporaryPanelInstance()?.url,
+      "https://search.example/?q=fresh%20search",
+      "stale search must not replace the newer panel",
+    );
+  } finally {
+    mutableSearchService.init = originalInit;
+    releaseInit();
+    controller.destroyTemporaryPanel();
+    saveTemporaryWebPanelConfig({
+      ...temporaryWebPanelConfig(),
+      query: originalQuery,
+    });
+  }
+}
+
 interface TestSearchEngine {
   id?: string;
   identifier?: string;
@@ -1462,6 +1544,10 @@ export async function runAllTests(): Promise<void> {
       {
         name: "custom query template",
         fn: testCustomQueryTemplate,
+      },
+      {
+        name: "stale search launch does not replace newer panel",
+        fn: testStaleSearchLaunchDoesNotReplaceNewerPanel,
       },
       {
         name: "specific search engine",
