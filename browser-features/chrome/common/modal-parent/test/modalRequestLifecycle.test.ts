@@ -137,6 +137,7 @@ function createHarness(
   getActor: (
     signal: AbortSignal,
   ) => ModalActorLike | Promise<ModalActorLike | null> = () => actor,
+  overrides: Partial<ModalManagerEnvironment> = {},
 ): ManagerHarness {
   const clock = new FakeClock();
   const state: ManagerHarness = {
@@ -170,6 +171,7 @@ function createHarness(
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
     createRequestId: (epoch) => `request-${epoch}`,
+    ...overrides,
   };
   state.manager = new ModalManager(environment, {
     watchdogDelayMs: 10,
@@ -346,6 +348,126 @@ async function testDeadSilentAndActorErrorsSettleOnce(): Promise<void> {
 }
 
 const tests: TestCase[] = [
+  {
+    name:
+      "retiring during a silent actor probe releases both deadlines immediately",
+    async fn() {
+      const h = createHarness();
+      h.actor.pingMode = "silent";
+      try {
+        for (const reason of ["abort", "hide", "dispose"]) {
+          const owner = new AbortController();
+          const result = h.manager.show(form, {
+            ...size,
+            signal: owner.signal,
+          });
+          h.clock.runNext();
+          assertEquals(
+            h.clock.activeTimers,
+            1,
+            reason + " has a pending probe",
+          );
+          if (reason === "abort") owner.abort();
+          if (reason === "hide") h.manager.hide();
+          if (reason === "dispose") h.manager.dispose();
+          assertEquals(
+            h.clock.activeTimers,
+            0,
+            reason + " releases the ping timer",
+          );
+          assertEquals(await result, null, reason + " is terminal");
+        }
+      } finally {
+        h.manager.dispose();
+      }
+    },
+  },
+  {
+    name:
+      "retirement during timer registration cannot send a late show or ping",
+    async fn() {
+      for (const stage of ["show", "lookup", "ping"]) {
+        const actor = new FakeActor();
+        const owner = new AbortController();
+        const h: ManagerHarness = createHarness(
+          actor,
+          () => stage === "lookup" ? Promise.resolve(actor) : actor,
+          {
+            setTimer(callback, delay): number {
+              const handle = h.clock.setTimer(callback, delay);
+              if (stage !== "ping" || handle === 2) owner.abort();
+              return handle;
+            },
+          },
+        );
+        try {
+          const result = h.manager.show(form, {
+            ...size,
+            signal: owner.signal,
+          });
+          if (stage === "ping") h.clock.runNext();
+          assertEquals(await result, null, stage + " cancelled");
+          assertEquals(
+            actor.shows.size,
+            stage === "ping" ? 1 : 0,
+            stage + " no late show",
+          );
+          assert(
+            !actor.sent.some((q) => q.name === "NRChromeModal:ping"),
+            stage + " no late ping",
+          );
+          assertEquals(h.clock.activeTimers, 0, stage + " no orphan timer");
+          assert(
+            !h.visible && !h.manager.getActiveRequestIdentity(),
+            stage + " fully retired",
+          );
+        } finally {
+          h.manager.dispose();
+        }
+      }
+    },
+  },
+  {
+    name: "clearing a startup timer cannot resize a reentrant replacement",
+    async fn() {
+      const actor = new FakeActor();
+      const writes: (number | undefined)[] = [];
+      let replacement: Promise<TFormResult | null> | undefined;
+      let first = true;
+      const h: ManagerHarness = createHarness(
+        actor,
+        () => first ? Promise.resolve(actor) : actor,
+        {
+          setSize(s) {
+            writes.push(s.width);
+          },
+          clearTimer(handle) {
+            h.clock.clearTimer(handle);
+            if (first) {
+              first = false;
+              replacement = h.manager.show(form, { ...size, width: 700 });
+            }
+          },
+        },
+      );
+      try {
+        const old = h.manager.show(form, size);
+        await flushPromises();
+        assertEquals(await old, null, "lookup replaced");
+        assertEquals(writes.join(), "700", "only the new size was applied");
+        const active = h.manager.getActiveRequestIdentity();
+        assert(
+          active && active.epoch === 2 && actor.shows.size === 1,
+          "one new editor",
+        );
+        actor.finish(active!, "submit", { accepted: 5 });
+        assertEquals((await replacement)?.accepted, 5, "form remains usable");
+        assertEquals(h.clock.activeTimers, 0, "no orphan registration");
+      } finally {
+        h.manager.dispose();
+      }
+    },
+  },
   {
     name: "a retired caller cannot displace a live editor",
     async fn() {

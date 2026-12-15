@@ -141,25 +141,47 @@ function defaultEnvironment(): ModalManagerEnvironment {
   };
 }
 
+function clearDeadline(
+  timers: Pick<ModalManagerEnvironment, "clearTimer">,
+  handle: TimerHandle,
+): void {
+  try {
+    timers.clearTimer(handle);
+  } catch {
+    // A closing window may no longer accept timer operations. The callback
+    // is also guarded by request identity or the probe's finished flag.
+  }
+}
+
 export function probeModalChildAlive(
   actor: ModalActorLike,
   identity: ModalRequestIdentity,
   pingTimeoutMs: number = MODAL_PING_TIMEOUT_MS,
   timers: Pick<ModalManagerEnvironment, "setTimer" | "clearTimer"> =
     defaultEnvironment(),
+  signal?: AbortSignal,
 ): Promise<ModalProbeResult> {
   return new Promise((resolve) => {
     let finished = false;
+    let timeout: TimerHandle | null = null;
+    const cancel = () => finish("dead");
     const finish = (result: ModalProbeResult) => {
-      if (finished) {
-        return;
-      }
+      if (finished) return;
       finished = true;
-      timers.clearTimer(timeout);
+      signal?.removeEventListener("abort", cancel);
+      if (timeout !== null) clearDeadline(timers, timeout);
       resolve(result);
     };
 
-    const timeout = timers.setTimer(() => finish("timeout"), pingTimeoutMs);
+    if (signal?.aborted) return cancel();
+    try {
+      timeout = timers.setTimer(() => finish("timeout"), pingTimeoutMs);
+    } catch {
+      return finish("actor-error");
+    }
+    if (finished) return clearDeadline(timers, timeout);
+    if (signal?.aborted) return cancel();
+    signal?.addEventListener("abort", cancel, { once: true });
 
     const request: ModalRequestIdentity = {
       requestId: identity.requestId,
@@ -185,7 +207,7 @@ export function probeModalChildAlive(
 
 interface PendingModal extends ModalRequestIdentity {
   actor: ModalActorLike | null;
-  startup: AbortController;
+  lifetime: AbortController;
   resolve(result: TFormResult | null): void;
   settled: boolean;
   watchdog: TimerHandle | null;
@@ -270,7 +292,7 @@ export class ModalManager {
       const pending: PendingModal = {
         ...identity,
         actor: null,
-        startup: new AbortController(),
+        lifetime: new AbortController(),
         resolve,
         settled: false,
         watchdog: null,
@@ -283,10 +305,8 @@ export class ModalManager {
       const ready = (actor: ModalActorLike | null) => {
         if (this.pending !== pending) return;
         if (!actor) return failed();
-        if (pending.watchdog !== null) {
-          this.environment.clearTimer(pending.watchdog);
-          pending.watchdog = null;
-        }
+        this.clearWatchdog(pending);
+        if (this.pending !== pending) return;
         try {
           this.environment.setSize({
             width: options.width,
@@ -311,21 +331,21 @@ export class ModalManager {
           };
           owner.addEventListener("abort", retire, {
             once: true,
-            signal: pending.startup.signal,
+            signal: pending.lifetime.signal,
           });
           if (owner.aborted) return retire();
           if (this.pending !== pending) return;
         }
-        const lookup = this.environment.getActor(pending.startup.signal);
+        const lookup = this.environment.getActor(pending.lifetime.signal);
         if (lookup && "then" in lookup) {
-          if (this.pending === pending) {
-            pending.watchdog = this.environment.setTimer(() => {
+          lookup.then(ready, failed);
+          if (this.pending === pending && !pending.actor) {
+            this.armWatchdog(pending, () => {
               if (!pending.actor) {
                 this.settleOnce(pending, "timeout", null, false, true);
               }
-            }, this.watchdogDelayMs);
+            });
           }
-          lookup.then(ready, failed);
         } else {
           ready(lookup);
         }
@@ -335,20 +355,35 @@ export class ModalManager {
     });
   }
 
+  private armWatchdog(pending: PendingModal, callback: () => void): void {
+    const handle = this.environment.setTimer(callback, this.watchdogDelayMs);
+    if (this.pending !== pending) {
+      clearDeadline(this.environment, handle);
+      return;
+    }
+    pending.watchdog = handle;
+  }
+
+  private clearWatchdog(pending: PendingModal): void {
+    const handle = pending.watchdog;
+    pending.watchdog = null;
+    if (handle !== null) clearDeadline(this.environment, handle);
+  }
+
   private deliver(
     pending: PendingModal,
     actor: ModalActorLike,
     request: ModalShowRequest,
   ): void {
     const identity = { requestId: pending.requestId, epoch: pending.epoch };
-    pending.actor = actor;
-    pending.watchdog = this.environment.setTimer(() => {
+    this.armWatchdog(pending, () => {
       if (this.pending !== pending) return;
       void probeModalChildAlive(
         actor,
         identity,
         this.pingTimeoutMs,
         this.environment,
+        pending.lifetime.signal,
       ).then((probeResult) => {
         if (probeResult === "alive") return;
         const reason: ModalTerminalReason = probeResult === "actor-error"
@@ -358,7 +393,9 @@ export class ModalManager {
           : "dead";
         this.settleOnce(pending, reason, null, true, true);
       });
-    }, this.watchdogDelayMs);
+    });
+    if (this.pending !== pending) return;
+    pending.actor = actor;
     actor.sendQuery("NRChromeModal:show", request).then(
       (response: unknown) => {
         if (!isResultEnvelope(identity, response)) {
@@ -434,11 +471,8 @@ export class ModalManager {
 
     request.settled = true;
     this.pending = null;
-    request.startup.abort();
-    if (request.watchdog !== null) {
-      this.environment.clearTimer(request.watchdog);
-      request.watchdog = null;
-    }
+    request.lifetime.abort();
+    this.clearWatchdog(request);
 
     if (cancelActor) {
       this.cancelActor(request, reason);
