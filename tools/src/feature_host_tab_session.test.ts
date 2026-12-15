@@ -2082,6 +2082,9 @@ async function workspaceFixture(
           if (observers.get(name) !== changed) {
             throw new Error("not registered");
           }
+          if (fault === "retain " + name) {
+            throw new Error("observer still retained");
+          }
           fail("before remove " + name);
           observers.delete(name);
           fail("remove " + name);
@@ -2433,6 +2436,31 @@ for (
     },
   );
 }
+
+Deno.test("an undetachable Workspaces observer cannot read prefs after retirement", async () => {
+  const name = "nora.dev.workspace_tab_session";
+  const t = await workspaceFixture("retain " + name);
+  t.complete();
+  const session = await t.admit();
+  const view = session.observe();
+  session.apply(view.cursor, [view.tabs[1].ref]);
+  assert(t.tabs[1].hidden);
+  const callback = t.observers.get(name)!;
+  let reads = 0;
+  t.onNextRead(() => reads++);
+  callback();
+  assertEquals(reads, 1, "live callback observes the current grant");
+  session.close();
+  assert(!session.current && !t.tabs[1].hidden);
+  assertEquals([...t.observers.keys()], [name]);
+  t.onNextRead(() => reads++);
+  callback();
+  assertEquals(
+    reads,
+    1,
+    "leftover observer must not reenter the retired session",
+  );
+});
 
 Deno.test("one detached Workspaces listener cannot interrupt remaining cleanup", async () => {
   for (const type of ["abort", "TabHide", "nora.dev.workspace_tab_session"]) {

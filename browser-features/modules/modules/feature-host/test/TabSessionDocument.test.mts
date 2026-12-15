@@ -230,8 +230,82 @@ async function testListenerRetirement(duringRegistration: boolean) {
   }
 }
 
+async function testRetainedAdmissionCallback() {
+  const { admitWorkspaceTabs } = ChromeUtils.importESModule(
+    "resource://noraneko/modules/feature-host/WorkspaceTabSession.sys.mjs",
+  ) as typeof import("../WorkspaceTabSession.sys.mts");
+  const pref = "nora.dev.workspace_tab_session";
+  const prefs = Services.prefs;
+  const saved = prefs.prefHasUserValue(pref)
+    ? prefs.getBoolPref(pref)
+    : undefined;
+  const win = await openTestWindow(false);
+  const owner = new AbortController();
+  const collect = async () => {
+    await new Promise<void>((resolve) =>
+      Services.tm.dispatchToMainThread(() => resolve())
+    );
+    Components.utils.forceGC();
+    Components.utils.forceCC();
+    Components.utils.forceGC();
+  };
+  let failed = 0;
+  async function retire() {
+    const session = await admitWorkspaceTabs(win, owner.signal);
+    const lifetime = new WeakRef(session.signal);
+    assert(
+      session.current && lifetime.deref() === session.signal,
+      "live signal control",
+    );
+    session.close();
+    assert(
+      session.signal.aborted && !owner.signal.aborted,
+      "only Core's admission retired",
+    );
+    return lifetime;
+  }
+  try {
+    await win.delayedStartupPromise;
+    prefs.setBoolPref(pref, true);
+    Object.defineProperty(owner.signal, "removeEventListener", {
+      configurable: true,
+      value() {
+        failed++;
+        throw new Error("owner refuses listener removal");
+      },
+    });
+    const lifetime = await retire();
+    assertEquals(failed, 2, "persistent removal failure was bounded");
+    for (let i = 0; i < 3; i++) await collect();
+    const next = await admitWorkspaceTabs(win, new AbortController().signal);
+    try {
+      owner.abort();
+      assert(
+        next.current && !next.signal.aborted,
+        "late abort cannot stop the successor",
+      );
+      assert(
+        !lifetime.deref(),
+        "a retained abort listener does not retain the retired Core signal",
+      );
+    } finally {
+      next.close();
+    }
+  } finally {
+    Reflect.deleteProperty(owner.signal, "removeEventListener");
+    owner.abort();
+    if (saved === undefined) prefs.clearUserPref(pref);
+    else prefs.setBoolPref(pref, saved);
+    win.close();
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("TabSessionDocument.test.mts", [{
+    name:
+      "a caller retaining an abort listener cannot keep a retired Workspaces session alive",
+    fn: testRetainedAdmissionCallback,
+  }, {
     name:
       "Core retires a listener even if it was registered after synchronous cancellation",
     fn: () => testListenerRetirement(true),

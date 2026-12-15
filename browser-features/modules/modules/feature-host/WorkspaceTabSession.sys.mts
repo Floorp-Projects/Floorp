@@ -13,6 +13,23 @@ const admissions = new WeakMap<
   { generation: number; active: boolean }
 >();
 
+// These two callers can outlive the window. Even if native removal fails,
+// a retained listener must no longer reach the session or read preferences.
+function admissionListeners(
+  callbacks: {
+    stop(): void;
+    changed(): void;
+  } | undefined,
+) {
+  return {
+    abort: () => callbacks?.stop(),
+    changed: () => callbacks?.changed(),
+    disconnect() {
+      callbacks = undefined;
+    },
+  };
+}
+
 // Temporary adapter for the legacy controller. Core constructs the authority
 // and owns the pref observers, so a hung or discarded feature need not stop
 // cooperatively to recover its hidden tabs.
@@ -44,6 +61,7 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
   const admission = { generation, active: true };
   admissions.set(doc, admission);
   const detach: Array<() => void> = [];
+  const listeners = admissionListeners({ stop, changed });
   let registering = true;
   function release() {
     detachTabListeners(detach.splice(0));
@@ -51,6 +69,7 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
   }
   function stop() {
     if (controller.signal.aborted) return;
+    listeners.disconnect();
     try {
       controller.abort();
     } finally {
@@ -71,14 +90,16 @@ export async function admitWorkspaceTabs(win: Window, signal: AbortSignal) {
   }
   try {
     try {
-      detach.push(() => signal.removeEventListener("abort", stop));
-      signal.addEventListener("abort", stop, { once: true });
+      detach.push(() => signal.removeEventListener("abort", listeners.abort));
+      signal.addEventListener("abort", listeners.abort, { once: true });
       // An abort before addEventListener completes will not be replayed.
       if (signal.aborted) throw new Error("RETIRED");
       for (const pref of [MODE, TRIAL, ENABLED]) {
         if (controller.signal.aborted) throw new Error("RETIRED");
-        detach.push(() => Services.prefs.removeObserver(pref, changed));
-        Services.prefs.addObserver(pref, changed);
+        detach.push(() =>
+          Services.prefs.removeObserver(pref, listeners.changed)
+        );
+        Services.prefs.addObserver(pref, listeners.changed);
       }
     } finally {
       registering = false;
