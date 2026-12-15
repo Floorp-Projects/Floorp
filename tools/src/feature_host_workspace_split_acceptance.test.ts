@@ -48,6 +48,26 @@ Deno.test("visibility conflict exercises the actual controller with held and liv
   assert(new Function("return async function(){" + splitExercise + "}")());
 });
 
+Deno.test("startup snapshots reverse Core and Workspaces without a competing visibility policy", () => {
+  const reads = { workspaces: "ws", split: "sv" };
+  const normal = splitPlan("a", "b", reads, false);
+  const snapshots = splitPlan("a", "b", reads, false, true);
+  assertEquals(snapshots.map((s) => s.boot), [
+    "startup-snapshot",
+    "startup-snapshot-identity",
+  ]);
+  for (const [i, entry] of snapshots.entries()) {
+    assertEquals(entry.params, {
+      identity: i === 1,
+      mixed: false,
+      reads,
+      snapshot: true,
+    });
+    assertEquals(entry.prefs, normal[2 * i].prefs);
+  }
+  assert(new Function("return async function(){" + splitExercise + "}")());
+});
+
 Deno.test("bundled barriers admit Gecko's srcScript attribution only for the exact asset and line", () => {
   const url = "chrome://noraneko/content/assets/js/index42.js";
   const key = url + ":718:";
