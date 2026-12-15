@@ -53,10 +53,19 @@ export class ModalElement {
       return;
     }
 
-    const targetParent = ModalManager.parentElement;
+    // #main-window only exists in the main browser window. SSB/taskbar
+    // and other secondary windows run ModalParent init too, and there
+    // the lookup is permanently null. The modal container is
+    // position:fixed, so mounting into <body> (the window's root box)
+    // renders identically; only if there is no body at all (teardown
+    // race) do we skip, leaving `initialized` false so a later call
+    // can retry once a document root exists.
+    const targetParent = ModalManager.parentElement ??
+      document?.body ??
+      null;
     if (!targetParent) {
-      console.error(
-        "[ModalElement] Modal parent element not found; modal cannot be initialized.",
+      console.warn(
+        "[ModalElement] No modal parent available; deferring modal initialization.",
       );
       return;
     }
