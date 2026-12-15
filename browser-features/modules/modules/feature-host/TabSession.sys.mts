@@ -773,6 +773,7 @@ export async function openTabSession(
   // can still use the observation. Any intervening native event invalidates
   // the remaining moves, even if the DOM later returns to its old shape.
   const moved = new Set<number>();
+  const remembered = new Set<number>();
   function verifyCursor(value: string) {
     ensureCurrent();
     if (cursor && cursor === value && !lost && changes.length) {
@@ -843,6 +844,7 @@ export async function openTabSession(
     changes.length = 0;
     baseline = revision;
     moved.clear();
+    remembered.clear();
     const ordered = Array.from(browser.tabs as Tab[]);
     observedSplits = new WeakMap();
     for (const tab of ordered) {
@@ -1294,8 +1296,8 @@ export async function openTabSession(
       if (
         !row || row.ref !== ref || !selection?.membership ||
         selection.membership.replace(/[{}]/g, "") !== id ||
-        row.selected === forget || moved.has(index) ||
-        moved.has(selectedIndex) ||
+        row.selected === forget || moved.size ||
+        remembered.has(index) || remembered.has(selectedIndex) ||
         row.lastShown === undefined ||
         (forget && row.lastShown !== id) ||
         (operation === "refresh" && row.lastShown !== null)
@@ -1321,7 +1323,7 @@ export async function openTabSession(
           browser.tabs[selectedIndex] === selected &&
           browser.tabs.length === snapshot.length;
         verifyCursor(value);
-        return matches && revision === baseline + moved.size;
+        return matches && revision === baseline && !moved.size;
       };
       if (!unchanged(row.lastShown)) return false;
       if (forget || row.lastShown !== id) {
@@ -1329,7 +1331,12 @@ export async function openTabSession(
         if (forget) tab.removeAttribute(LAST_SHOWN);
         else tab.setAttribute(LAST_SHOWN, id);
         if (!unchanged(forget ? null : id)) throw new Error("STALE");
-        moved.add(index);
+        // The hint is private to Core. Only project our confirmed hint
+        // into the existing observation. Visibility must still validate
+        // every original tab, membership and identity against the DOM.
+        row.lastShown = forget ? null : id;
+        remembered.add(index);
+        baseline++;
         revision++;
       }
       return { revision, durability: "memory" as const };
@@ -1507,7 +1514,7 @@ export async function openTabSession(
       verifyCursor(value);
       // Native tab events do not describe workspace annotation changes.
       // An empty delta could silently retain the old membership.
-      if (moved.size) {
+      if (moved.size || remembered.size) {
         lost = true;
         throw new Error("RESYNC_REQUIRED");
       }

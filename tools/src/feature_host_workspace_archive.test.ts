@@ -1131,6 +1131,7 @@ for (
         return id;
       };
       let assignments = 0, direct = 0;
+      let remembered = 0;
       tabManager.setWorkspaceIdToAttribute = () => {
         direct++;
       };
@@ -1154,6 +1155,7 @@ for (
             cursor: "view-" + observed,
             tabs: tabs.map((tab, index) => ({
               ref: "tab-" + index,
+              selected: tab === selected,
               mutable: true,
               get membership() {
                 if (
@@ -1163,6 +1165,24 @@ for (
               },
             })),
           };
+        },
+        recordLastShown(
+          cursor: string,
+          index: number,
+          ref: string,
+          to: string,
+          mode: string,
+        ) {
+          assertEquals([cursor, index, ref, to, mode], [
+            "view-1",
+            0,
+            "tab-0",
+            id,
+            "refresh",
+          ]);
+          selected.setAttribute(marker, id);
+          remembered++;
+          return { revision: 1, durability: "memory" };
         },
         assignMissingMember(
           cursor: string,
@@ -1192,6 +1212,7 @@ for (
       const wrote = interrupted === "control" ||
         interrupted === "observe-again";
       const reached = interrupted !== "selection" && interrupted !== "resumed";
+      assertEquals(remembered, reached && interrupted !== "observe" ? 1 : 0);
       assertEquals(direct, 0);
       assertEquals(assignments, wrote || interrupted === "refused" ? 1 : 0);
       assertEquals(unassigned.getAttribute(membership), wrote ? id : null);

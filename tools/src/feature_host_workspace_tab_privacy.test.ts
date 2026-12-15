@@ -235,6 +235,7 @@ function switchFixture(fault = "none") {
       membership,
       mutable: true,
       hidden: false,
+      selected: index === 0,
       ref: "ref-" + index,
     })),
   });
@@ -243,6 +244,7 @@ function switchFixture(fault = "none") {
     restoreEpoch: 0,
     close: fail,
     observe: view,
+    recordLastShown: () => ({ revision: 1, durability: "memory" }),
     canMoveMember: () => true,
     captureMove() {
       calls.push("capture");
@@ -266,6 +268,9 @@ function switchFixture(fault = "none") {
     },
   };
   const env = fixture([a, b, a], session);
+  Object.assign(env.gBrowser.tabs[0].ownerDocument, {
+    querySelectorAll: () => [],
+  });
   env.manager.visibilityUnclaimed = () => true;
   const replace = () => version++;
   return { ...env, session, calls, replace };
@@ -469,7 +474,37 @@ for (const operation of ["refresh", "switch"]) {
         const session = {
           current: true,
           restoreEpoch: 0,
-          observe: () => ({ tabs: [] }),
+          observe: () => ({
+            cursor: "cursor",
+            tabs: [a, a, b].map((membership, i) => ({
+              ref: "tab" + i,
+              membership,
+              selected: i === 0,
+            })),
+          }),
+          recordLastShown(
+            cursor: string,
+            index: number,
+            ref: string,
+            id: string,
+            action: string,
+          ) {
+            assertEquals([cursor, ref, id], ["cursor", "tab" + index, a]);
+            const target = gBrowser.tabs[index] as unknown as {
+              setAttribute(name: string, value: string): void;
+              removeAttribute(name: string): void;
+            };
+            if (action === "forget") {
+              assertEquals(index, 1);
+              target.removeAttribute(marker);
+            } else {
+              assertEquals(index, 0);
+              assertEquals(action, operation);
+              target.setAttribute(marker, id);
+            }
+            requests.push(action);
+            return { revision: requests.length, durability: "memory" };
+          },
           apply: () => {},
           close() {
             this.current = false;
@@ -479,6 +514,7 @@ for (const operation of ["refresh", "switch"]) {
         const [source, previous] = gBrowser.tabs;
         const marker = "floorpWorkspaceLastShowId";
         const writes: string[] = [];
+        const requests: string[] = [];
         let owner = a;
         Object.assign(source, {
           getAttribute(key: string) {
@@ -516,6 +552,14 @@ for (const operation of ["refresh", "switch"]) {
         else manager.changeWorkspace(b);
         assertEquals(lookedUp, true);
         assertEquals(
+          requests,
+          fault === "none"
+            ? ["forget", operation]
+            : fault === "after-clear"
+            ? ["forget"]
+            : [],
+        );
+        assertEquals(
           writes,
           fault === "none"
             ? ["-" + marker, marker + "=" + a]
@@ -523,6 +567,61 @@ for (const operation of ["refresh", "switch"]) {
             ? ["-" + marker]
             : [],
         );
+      },
+    );
+  }
+}
+
+for (const operation of ["refresh", "switch"]) {
+  for (const failure of ["false", "unknown"]) {
+    Deno.test(
+      "managed " + operation + " cannot fall back after marker outcome " +
+        failure,
+      () => {
+        const writes: string[] = [];
+        const commands: string[] = [];
+        const { manager, gBrowser, selected } = fixture([a, b], {
+          current: true,
+          restoreEpoch: 0,
+          observe: () => ({
+            cursor: "now",
+            tabs: [a, b].map((membership, i) => ({
+              ref: String(i),
+              membership,
+              selected: i === 0,
+            })),
+          }),
+          recordLastShown(
+            value: string,
+            index: number,
+            ref: string,
+            id: string,
+            mode: string,
+          ) {
+            commands.push([value, index, ref, id, mode].join());
+            if (failure === "unknown") throw new Error("WRITE_OUTCOME_UNKNOWN");
+            return false;
+          },
+          apply: () => writes.push("apply"),
+          close: () => {},
+        });
+        const tab = gBrowser.selectedTab;
+        Object.assign(tab.ownerDocument, { querySelectorAll: () => [] });
+        Object.assign(tab, {
+          setAttribute() {
+            writes.push("direct");
+          },
+        });
+        manager.resolveSwitchTab = () => {
+          writes.push("select");
+          return null;
+        };
+        if (operation === "switch") manager.changeWorkspace(b);
+        else manager.updateTabsVisibility();
+        assertEquals(commands, [["now", 0, "0", a, operation].join()]);
+        assertEquals(writes, []);
+        assertEquals(selected(), a);
+        assertStrictEquals(gBrowser.selectedTab, tab);
       },
     );
   }

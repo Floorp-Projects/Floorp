@@ -64,6 +64,37 @@ export const workspaceScript = `
       const c = gb.addTrustedTab("about:blank", {inBackground:true});
       await until(() => c.getAttribute(membership) === nonce && !c.hidden &&
         gb.selectedTab === a, "ordinary alternate in the original workspace");
+      // Replace a duplicate hint between Core's observation and removal.
+      // The only mutation must be this simulated newer action. A direct
+      // fallback would remove it or rewrite the selected tab's marker.
+      const marker="floorpWorkspaceLastShowId";
+      const cRead=c.getAttribute;
+      const cDescriptor=Object.getOwnPropertyDescriptor(c,"getAttribute");
+      const replacement=b.getAttribute(membership);
+      const audit=new first.MutationObserver(()=>{});
+      let reads=0;
+      c.setAttribute(marker,nonce);
+      audit.observe(gb.tabContainer,{subtree:true,attributes:true,attributeFilter:[marker,membership]});
+      try {
+        Object.defineProperty(c,"getAttribute",{configurable:true,value(name){
+          const value=cRead.call(this,name);
+          if(name===marker && (Components.stack.caller?.filename||"").includes("/TabSession.sys") && ++reads===2){
+            c.setAttribute(marker,replacement);
+          }
+          return value;
+        }});
+        api.changeWorkspace(replacement);
+        const changed=audit.takeRecords();
+        check(reads>=2 && changed.length===1 && changed[0].target===c && changed[0].attributeName===marker &&
+          cRead.call(c,marker)===replacement,"only the superseding marker write is visible");
+        check(gb.selectedTab===a && !a.hidden && b.hidden && !c.hidden && api.ownsTabVisibility() &&
+          api.getSelectedWorkspaceID()===nonce,"a Core marker refusal cannot fall back or continue the switch");
+      }finally{
+        audit.disconnect();
+        if(cDescriptor) Object.defineProperty(c,"getAttribute",cDescriptor);
+        else delete c.getAttribute;
+        c.removeAttribute(marker);
+      }
       const original = Object.getOwnPropertyDescriptor(b, "getAttribute");
       const read = b.getAttribute;
       let redirected = false;

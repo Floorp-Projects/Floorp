@@ -603,10 +603,57 @@ export class WorkspacesTabManager {
     tab: XULElement,
     id: TWorkspaceID,
     current: () => boolean,
+    operation: "refresh" | "switch",
   ) {
     const previous = document?.querySelectorAll(
       `[${WORKSPACE_LAST_SHOW_ID}="${id}"]`,
     );
+    if (this.session) {
+      // Use one observation for the whole switch. Core only accepts a
+      // previous marker for this selection or the selected member itself.
+      // A refusal never grants permission to retry through a direct write.
+      try {
+        if (!current()) return false;
+        const view = this.session.observe();
+        const tabs = Array.from(globalThis.gBrowser.tabs);
+        const index = tabs.indexOf(tab);
+        const selected = view.tabs[index];
+        if (!selected?.selected || tabs.length !== view.tabs.length) {
+          return false;
+        }
+        if (previous?.length) {
+          const positions = new Map(tabs.map((entry, i) => [entry, i]));
+          for (const other of previous) {
+            if (
+              other === tab || other.getAttribute(WORKSPACE_LAST_SHOW_ID) !== id
+            ) continue;
+            const i = positions.get(other as XULElement);
+            if (i === undefined) continue;
+            if (
+              !current() || !this.session.recordLastShown(
+                view.cursor,
+                i,
+                view.tabs[i].ref,
+                id,
+                "forget",
+              )
+            ) return false;
+          }
+        }
+        return current() && !!this.session.recordLastShown(
+          view.cursor,
+          index,
+          selected.ref,
+          id,
+          operation,
+        ) && view;
+      } catch {
+        // The result can be unknown if a native setter was interrupted.
+        // Do not undo a more recent choice or continue with a stale view.
+        logWorkspace("debug", "[Workspaces] Last-show update interrupted");
+        return false;
+      }
+    }
     if (previous) {
       for (const other of previous) {
         if (other.getAttribute(WORKSPACE_LAST_SHOW_ID) !== id) continue;
@@ -628,6 +675,7 @@ export class WorkspacesTabManager {
       this.dataManagerCtx.getSelectedWorkspaceID() === currentWorkspaceId &&
       this.canRefresh(epoch);
     if (!currentWorkspace()) return;
+    let observation: ReturnType<WorkspaceSession["observe"]> | undefined;
     if (
       selectedTab &&
       !selectedTab.hasAttribute(WORKSPACE_LAST_SHOW_ID) &&
@@ -639,13 +687,14 @@ export class WorkspacesTabManager {
           currentWorkspaceId &&
         !selectedTab.hasAttribute(WORKSPACE_LAST_SHOW_ID) &&
         globalThis.gBrowser.selectedTab === selectedTab && currentWorkspace();
-      if (
-        !this.rememberSelectedTab(
-          selectedTab,
-          currentWorkspaceId,
-          currentSelection,
-        )
-      ) return;
+      const remembered = this.rememberSelectedTab(
+        selectedTab,
+        currentWorkspaceId,
+        currentSelection,
+        "refresh",
+      );
+      if (!remembered) return;
+      if (remembered !== true) observation = remembered;
     }
 
     if (this.session) {
@@ -653,7 +702,7 @@ export class WorkspacesTabManager {
       // and externally hidden tabs to their respective native owners.
       try {
         if (!currentWorkspace()) return;
-        let view = this.session.observe();
+        let view = observation ?? this.session.observe();
         let assigned = false;
         for (const [index, row] of view.tabs.entries()) {
           if (!row.mutable || row.membership !== null) continue;
@@ -1438,6 +1487,7 @@ export class WorkspacesTabManager {
             currentlySelectedTab,
             prevWorkspaceId,
             stillSelected,
+            "switch",
           )
         ) return;
       }
@@ -1446,6 +1496,7 @@ export class WorkspacesTabManager {
         "debug",
         "WorkspacesTabManager: failed to persist previous workspace last-show",
       );
+      if (this.session) return;
     }
 
     if (!current()) return;

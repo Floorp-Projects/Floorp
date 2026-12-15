@@ -2432,6 +2432,48 @@ for (
   });
 }
 
+for (
+  const change of [
+    "none",
+    "membership",
+    "marker",
+    "selection",
+    "identity",
+    "event",
+  ]
+) {
+  Deno.test(
+    "refresh shares only the confirmed marker change with visibility: " +
+      change,
+    async () => {
+      const t = await markerFixture();
+      try {
+        const { session, view, record, selected, previous, writes, workspace } =
+          t;
+        assert(record(1, "forget"));
+        assert(record(0, "refresh"));
+        const apply = () => session.apply(view.cursor, [view.tabs[1].ref]);
+        if (change === "membership") previous.membership = workspace;
+        if (change === "marker") t.markers.delete(selected);
+        if (change === "selection") t.win.gBrowser.selectedTab = previous;
+        if (change === "identity") t.ids.set(previous, crypto.randomUUID());
+        if (change === "event") t.emit("TabMove", previous);
+        if (change === "none") {
+          assertEquals(apply(), { revision: 3, durability: "memory" });
+          assert(previous.hidden);
+        } else {
+          assertThrows(apply, Error, "STALE");
+          assert(!previous.hidden);
+        }
+        assertEquals(writes, ["remove 1", "set 0"]);
+      } finally {
+        t.session.close();
+        t.assertDetached();
+      }
+    },
+  );
+}
+
 Deno.test("a generic visibility grant cannot write workspace last-show annotations", async () => {
   const t = fixture();
   t.complete();
