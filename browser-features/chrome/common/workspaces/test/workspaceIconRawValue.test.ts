@@ -198,6 +198,73 @@ function testModalFormNeverTransportsRawStoredValue(): void {
   }
 }
 
+function testModalFieldsAreValidBeforePersisting(): void {
+  const workspace = {
+    ...makeWorkspace(),
+    icon: "future:unavailable",
+    userContextId: 42,
+  };
+  const malformed: Record<string, string | number>[] = [
+    {},
+    { name: "missing container" },
+    { userContextId: 1 },
+    { name: 2, userContextId: 1 },
+    ...[
+      "",
+      " ",
+      "1.5",
+      "-1",
+      "0x10",
+      "2e3",
+      "NaN",
+      "4294967296",
+      -1,
+      0.2,
+      2 ** 32,
+      NaN,
+      Infinity,
+    ]
+      .map((userContextId) => ({ name: "bad", userContextId })),
+  ];
+  for (const invalid of malformed) {
+    assertEquals(
+      applyWorkspaceModalResult(workspace, invalid),
+      null,
+      "invalid fields do not produce a workspace",
+    );
+  }
+  for (const value of [0, "0", 42, "42", 0xffffffff, "4294967295"]) {
+    const updated = applyWorkspaceModalResult(workspace, {
+      name: "valid",
+      userContextId: value,
+    });
+    assert(updated, "valid modal fields produce a workspace");
+    assertEquals(
+      Object.keys(updated).sort().join(),
+      Object.keys(workspace).sort().join(),
+      "no metadata added or removed",
+    );
+    assertEquals(updated.name, "valid", "name edit is applied");
+    assertEquals(
+      updated.userContextId,
+      Number(value),
+      "preserve valid container metadata, even when unavailable",
+    );
+    assertEquals(
+      updated.isSelected,
+      workspace.isSelected,
+      "selection is untouched",
+    );
+    assertEquals(
+      updated.isDefault,
+      workspace.isDefault,
+      "default is untouched",
+    );
+    assertSameRawIconSlot(workspace, updated, "unavailable icon is untouched");
+  }
+  assertEquals(workspace.userContextId, 42, "the original record is untouched");
+}
+
 function testModalResultTransportCoversCancelNoChangeInvalidAndSelection(): void {
   const rawCases: TWorkspace[] = [
     makeWorkspace(),
@@ -343,7 +410,7 @@ async function testServiceUsesLatestWorkspaceWithoutResurrection(): Promise<
   const service = Object.create(
     WorkspacesService.prototype,
   ) as WorkspacesService;
-  Object.assign(service, {archiveLifetime: new AbortController()});
+  Object.assign(service, { archiveLifetime: new AbortController() });
   service.dataManagerCtx = {
     getRawWorkspace: (id: TWorkspaceID) => cloneLiveWorkspaceMap().get(id),
   } as WorkspacesService["dataManagerCtx"];
@@ -601,6 +668,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "modal form never transports raw stored value",
       fn: testModalFormNeverTransportsRawStoredValue,
+    },
+    {
+      name: "modal refuses invalid workspace fields before storage",
+      fn: testModalFieldsAreValidBeforePersisting,
     },
     {
       name: "modal result covers cancel no-change invalid and selection",

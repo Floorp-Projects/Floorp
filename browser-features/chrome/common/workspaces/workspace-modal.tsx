@@ -49,14 +49,25 @@ export const applyWorkspaceModalResult = (
   workspace: TWorkspace,
   result: TFormResult | null,
 ): TWorkspace | null => {
-  if (result === null) {
-    return null;
-  }
+  if (result === null || typeof result.name !== "string") return null;
+  // The shared modal only checks the envelope. The dropdown sends decimal
+  // strings, while Sync can supply a numeric ID, including an unavailable
+  // container. Match the unsigned ID range accepted by the preference reader.
+  const value = result.userContextId;
+  if (
+    typeof value !== "number" &&
+    (typeof value !== "string" || !/^[0-9]{1,10}$/.test(value))
+  ) return null;
+  const userContextId = Number(value);
+  if (
+    !Number.isInteger(userContextId) || userContextId < 0 ||
+    userContextId > 0xffffffff
+  ) return null;
   return applyWorkspaceIconSelection(
     {
       ...workspace,
-      name: result.name as string,
-      userContextId: Number(result.userContextId),
+      name: result.name,
+      userContextId,
     },
     result.icon,
   );

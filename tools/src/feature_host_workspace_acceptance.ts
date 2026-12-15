@@ -629,6 +629,42 @@ export const workspaceScript = `
         check(count===6 && normal.every((w,i)=>status(w).length===before[i].length &&
           status(w).every((t,j)=>before[i][j]===t) && w.workspacesFuncs.ownsTabVisibility()),
           "both editor orders preserve every tab, selection and owner");
+        // A valid terminal envelope may still carry malformed field values.
+        // Change the returned value only in this synthetic editor window.
+        const actor=child(first).getExistingActor("NRChromeModal");
+        const query=actor.sendQuery;
+        const prior=Object.getOwnPropertyDescriptor(actor,"sendQuery");
+        const saved=data();
+        let invalid, replies=0;
+        try {
+          Object.defineProperty(actor,"sendQuery",{configurable:true,async value(message,request){
+            const response=await query.call(this,message,request);
+            if(message!=="NRChromeModal:show" || response?.reason!=="submit") return response;
+            replies++;
+            return {...response,result:{...response.result,...invalid}};
+          }});
+          for (const fields of [{userContextId:"4294967296"},{userContextId:""},{name:7}]) {
+            invalid=fields;
+            const priorReplies=replies;
+            await open(first,a);
+            rename(first,"Must not commit");
+            await save(first);
+            await new Promise(resolve=>Services.tm.dispatchToMainThread(resolve));
+            check(replies===priorReplies+1,"the real editor returned a synthetic invalid field");
+            check(data()===saved && normal.every(w=>w.workspacesFuncs.ownsTabVisibility()),
+              "malformed replies cannot corrupt the preference or release the two owners");
+          }
+        } finally {
+          if(prior) Object.defineProperty(actor,"sendQuery",prior);
+          else delete actor.sendQuery;
+        }
+        await open(first,a);
+        rename(first,"Valid fields");
+        await save(first);
+        await until(()=>read().name==="Valid fields","a fresh ordinary reply still saves after malformed fields");
+        check(replies===3 && count===10 && normal.every((w,i)=>status(w).length===before[i].length &&
+          status(w).every((t,j)=>before[i][j]===t) && w.workspacesFuncs.ownsTabVisibility()),
+          "malformed edits leave both working sessions available");
         return {checks,runtime:Services.appinfo.version};
       }
       if (boot==="managed-dialog-peers") {
