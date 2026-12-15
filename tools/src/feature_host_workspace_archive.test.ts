@@ -131,7 +131,11 @@ function fixture() {
   }
   type Listener = { onLocationChange(...args: unknown[]): void };
   const listeners = new Set<Listener>();
+  type Opening = (event: { target: Tab; isTrusted: boolean }) => void;
+  const opening = new Set<Opening>();
+  const loads = new WeakMap<Tab, object>();
   const browser = {
+    floorpTabLoadToken: (tab: Tab) => loads.get(tab) ?? null,
     tabContainer: new EventTarget(),
     addTabsProgressListener: (listener: Listener) => listeners.add(listener),
     removeTabsProgressListener: (listener: Listener) =>
@@ -175,6 +179,11 @@ function fixture() {
         });
       };
       tabs.push(t);
+      // Model trusted TabOpen and the manager's assignment to the current
+      // workspace before any test hook can claim this tab.
+      t.setAttribute(membership, manager.getSelectedWorkspaceID());
+      loads.set(t, {});
+      for (const listener of opening) listener({ target: t, isTrusted: true });
       record("open");
       return t;
     },
@@ -197,6 +206,12 @@ function fixture() {
     },
   };
   const owner = {
+    addEventListener: (type: string, listener: Opening) => {
+      if (type === "TabOpen") opening.add(listener);
+    },
+    removeEventListener: (type: string, listener: Opening) => {
+      if (type === "TabOpen") opening.delete(listener);
+    },
     gBrowser: browser,
     TabContextMenu: { contextTab: tabs[0] },
     dispatchEvent(event: Event) {
@@ -322,8 +337,82 @@ function fixture() {
     events,
     session,
     listeners,
+    loads,
+    opening,
   };
 }
+
+Deno.test("archive restoration yields a newly claimed tab before writing saved content", async () => {
+  for (const legacy of [true, false]) {
+    for (
+      const change of [
+        "navigation",
+        "unrelated",
+        "membership",
+        "selection",
+        "metadata",
+        "listener",
+        "control",
+      ]
+    ) {
+      const f = fixture();
+      const url = "about:robots#saved";
+      f.api.archive.tabs = [{
+        state: legacy ? null : { entries: [{ url }] },
+        url,
+        pinned: false,
+      }];
+      const previous = f.browser.selectedTab;
+      const listen = f.browser.addTabsProgressListener;
+      f.browser.addTabsProgressListener = (listener) => {
+        const result = listen(listener);
+        if (change === "listener") f.loads.set(f.tabs.at(-1)!, {});
+        return result;
+      };
+      f.api.hook = (event) => {
+        if (event !== "open") return;
+        const tab = f.tabs.at(-1)!;
+        if (change === "navigation") f.loads.set(tab, {});
+        if (change === "unrelated") f.loads.set(previous, {});
+        if (change === "membership") tab.setAttribute(membership, "unknown");
+        if (change === "selection") f.browser.selectedTab = tab;
+        if (change === "metadata") {
+          const remove = tab.removeAttribute;
+          tab.removeAttribute = (key) => {
+            const result = remove(key);
+            if (key === "floorpWorkspaceLastShowId") f.loads.set(tab, {});
+            return result;
+          };
+        }
+      };
+      const ok = change === "control" || change === "unrelated" ||
+        (change === "listener" && !legacy);
+      assertEquals(
+        await f.service.restoreArchivedWorkspace("archive"),
+        ok ? id : null,
+        change,
+      );
+      assertEquals(f.events.includes("discard"), ok, change);
+      assertEquals(
+        f.events.includes(legacy ? "navigate" : "restore"),
+        ok,
+        change,
+      );
+      assertEquals(f.tabs.length, 3, change);
+      assertEquals(f.opening.size, 0, change);
+      assertEquals(f.listeners.size, 0, change);
+      if (change === "membership") {
+        assertEquals(f.tabs.at(-1)!.getAttribute(membership), "unknown");
+      }
+      if (change === "navigation") {
+        assertEquals(f.tabs.at(-1)!.getAttribute(membership), other);
+      }
+      if (change === "selection") {
+        assert(f.browser.selectedTab === f.tabs.at(-1));
+      }
+    }
+  }
+});
 
 Deno.test("retirement synchronously releases the legacy URL wait and rejects late delivery", async () => {
   const { api, service, events, lifetime, listeners, pending } = fixture();
@@ -1259,6 +1348,52 @@ function moveFixture() {
   };
   return { ...f, fixed };
 }
+
+Deno.test("a refused or uncertain Core move cannot publish archived history or trigger a direct write", async () => {
+  for (
+    const result of ["refused", "unknown", "retired", "new-load", "control"]
+  ) {
+    const f = moveFixture();
+    f.tabManager.dataManagerCtx.getSelectedWorkspaceID = () => other;
+    f.api.archive.tabs = [{
+      url: "about:robots#saved",
+      state: { entries: [{ url: "about:robots#saved" }] },
+      pinned: false,
+    }];
+    let moves = 0, writes = 0;
+    f.tabManager.setWorkspaceIdToAttribute = () => {
+      writes++;
+    };
+    f.tabManager.session.moveMember = (
+      cursor: string,
+      index: number,
+      ref: string,
+      destination: string,
+    ) => {
+      moves++;
+      assertEquals([cursor, index, ref, destination], ["move", 2, "tab-2", id]);
+      if (result === "refused") return false;
+      f.tabs[index].setAttribute(membership, destination);
+      if (result === "unknown") throw new Error("WRITE_OUTCOME_UNKNOWN");
+      if (result === "retired") f.api.active = false;
+      if (result === "new-load") f.loads.set(f.tabs[index], {});
+      return { durability: "memory", revision: 1 };
+    };
+    assertEquals(
+      await f.service.restoreArchivedWorkspace("archive"),
+      result === "control" ? id : null,
+      result,
+    );
+    assertEquals([moves, writes], [1, 0], result);
+    assertEquals(f.events.includes("restore"), result === "control", result);
+    assertEquals(f.events.includes("discard"), result === "control", result);
+    assertEquals(
+      f.tabs[2].getAttribute(membership),
+      result === "refused" ? other : id,
+      result,
+    );
+  }
+});
 
 for (const select of [true, false]) {
   for (

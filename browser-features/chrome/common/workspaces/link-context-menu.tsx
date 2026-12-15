@@ -247,7 +247,7 @@ export class WorkspacesLinkContextMenu {
     };
     try {
       const uri = Services.io.newURI(url);
-      const tab = this.ctx.tabManagerCtx.openBlankMember(
+      const opened = this.ctx.tabManagerCtx.openBlankMember(
         workspaceId,
         userContextId,
         () =>
@@ -262,8 +262,10 @@ export class WorkspacesLinkContextMenu {
           ),
         current,
       );
-      if (!tab) return;
-      globalThis.gBrowser.getBrowserForTab(tab).loadURI(uri, {
+      if (!opened) return;
+      const target = globalThis.gBrowser.getBrowserForTab(opened.tab);
+      if (!opened.current()) return;
+      target.loadURI(uri, {
         triggeringPrincipal,
         loadFlags: Ci.nsIWebNavigation.LOAD_FLAGS_ALLOW_THIRD_PARTY_FIXUP,
       });

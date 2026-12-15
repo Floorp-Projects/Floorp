@@ -1176,13 +1176,14 @@ export class WorkspacesTabManager {
 
   // addTab dispatches TabOpen synchronously. Observe the initial browser
   // before a listener can queue a different load, even if currentURI still
-  // reports about:blank. Keep no tab or URL after this call returns.
+  // reports about:blank. Recheck this admission immediately before the
+  // caller supplies its first navigation or archived history.
   public openBlankMember(
     workspaceId: TWorkspaceID,
     userContextId: number,
     open: () => XULElement,
     allowed: () => boolean,
-  ): XULElement | undefined {
+  ) {
     const browser = globalThis.gBrowser;
     const opener = browser.selectedTab;
     const from = this.dataManagerCtx.getSelectedWorkspaceID();
@@ -1232,7 +1233,9 @@ export class WorkspacesTabManager {
     } else if (from !== workspaceId) {
       this.setWorkspaceIdToAttribute(tab, workspaceId);
     }
-    if (usable(workspaceId)) return tab;
+    if (usable(workspaceId)) {
+      return { tab, current: () => usable(workspaceId) };
+    }
   }
 
   private openWorkspaceTab(

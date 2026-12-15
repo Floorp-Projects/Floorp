@@ -808,10 +808,15 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
 
   // Legacy records have no SessionStore history. Load once, tracking only
   // this tab's top-level commit. An unconfirmed load must keep the archive.
-  private async restoreLegacyURL(tab: XULElement, url: string) {
+  private async restoreLegacyURL(
+    tab: XULElement,
+    url: string,
+    current: () => boolean,
+  ) {
     const browser = globalThis.gBrowser;
     const target = browser.getBrowserForTab(tab);
     const uri = Services.io.newURI(url);
+    if (!current()) throw new Error("Workspace restore target changed");
     if (uri.spec === "about:blank" && target.currentURI?.spec === uri.spec) {
       return;
     }
@@ -844,11 +849,10 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     try {
       browser.addTabsProgressListener(listener);
       signal.addEventListener("abort", dispose, { once: true });
-      if (!this.workspaceActive()) throw new Error("Workspace retired");
-      target.loadURI(uri, {
-        triggeringPrincipal: Services.scriptSecurityManager
-          .getSystemPrincipal(),
-      });
+      const triggeringPrincipal = Services.scriptSecurityManager
+        .getSystemPrincipal();
+      if (!current()) throw new Error("Workspace restore target changed");
+      target.loadURI(uri, { triggeringPrincipal });
       if (!await promise || target.currentURI?.spec !== uri.spec) {
         throw new Error("Workspace URL not restored");
       }
@@ -887,33 +891,31 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
       ) throw new Error("Inconsistent workspace container");
       // Do not load a URL or history until Gecko has actually created the
       // saved origin context. A mirrored tab attribute is not authoritative.
-      const tab = this.withExplicitTabUserContext(
+      const opened = this.tabManagerCtx.openBlankMember(
+        workspaceId,
         userContextId,
         () =>
-          globalThis.gBrowser.addTab("about:blank", {
-            // Match SessionStore. A default blank document can finish loading
-            // after setTabState and append an extra entry to restored history.
-            skipLoad: true,
-            skipAnimation: true,
-            inBackground: true,
+          this.withExplicitTabUserContext(
             userContextId,
-            triggeringPrincipal: Services.scriptSecurityManager
-              .getSystemPrincipal(),
-          }),
+            () =>
+              globalThis.gBrowser.addTab("about:blank", {
+                // Match SessionStore. A default blank document can finish loading
+                // after setTabState and append an extra entry to restored history.
+                skipLoad: true,
+                skipAnimation: true,
+                inBackground: true,
+                userContextId,
+                triggeringPrincipal: Services.scriptSecurityManager
+                  .getSystemPrincipal(),
+              }),
+          ),
+        () => this.workspaceActive() && this.isWorkspaceID(workspaceId),
       );
-      if (
-        !this.workspaceActive() ||
-        !hasOriginUserContextId(
-          globalThis.gBrowser.getBrowserForTab(tab),
-          userContextId,
-        )
-      ) throw new Error("Workspace container unavailable");
-      if (!this.tabManagerCtx.canRestoreTab(tab)) {
-        throw new Error("New workspace tab unavailable");
-      }
-      this.tabManagerCtx.setWorkspaceIdToAttribute(tab, workspaceId);
+      if (!opened) throw new Error("New workspace tab unavailable");
+      const { tab, current } = opened;
       tab.setAttribute("usercontextid", String(userContextId));
 
+      if (!current()) throw new Error("Workspace restore target changed");
       if (tabSnapshot.lastShownWorkspaceId) {
         tab.setAttribute(
           WORKSPACE_LAST_SHOW_ID,
@@ -941,9 +943,11 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
           delete attributes[WORKSPACE_LAST_SHOW_ID];
         }
         clonedState.attributes = attributes;
-        sessionStore.setTabState(tab, JSON.stringify(clonedState));
+        const state = JSON.stringify(clonedState);
+        if (!current()) throw new Error("Workspace restore target changed");
+        sessionStore.setTabState(tab, state);
       } else if (tabSnapshot.url) {
-        await this.restoreLegacyURL(tab, tabSnapshot.url);
+        await this.restoreLegacyURL(tab, tabSnapshot.url, current);
       }
 
       if (!this.workspaceActive()) throw new Error("Workspace retired");

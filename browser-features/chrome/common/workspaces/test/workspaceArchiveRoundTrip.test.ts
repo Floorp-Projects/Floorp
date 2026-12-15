@@ -280,6 +280,48 @@ async function roundTrip(managed = false) {
           "the original archive is retryable without losing its contents",
         );
 
+        // The URI can still be about:blank when a newer native load has
+        // already been queued. It must never receive the archived history.
+        const navigating: XULElement[] = [];
+        const newer = "about:robots#newer-" + marker;
+        Object.defineProperty(browser, "addTab", {
+          configurable: true,
+          value: (url: string, options: Parameters<GBrowser["addTab"]>[1]) => {
+            const tab = add(url, options);
+            if (options?.userContextId === identity.userContextId) {
+              navigating.push(tab);
+              browser.getBrowserForTab(tab).loadURI(Services.io.newURI(newer), {
+                triggeringPrincipal: principal,
+              });
+            }
+            return tab;
+          },
+        });
+        try {
+          assertEquals(
+            await api.restoreArchivedWorkspace(id),
+            null,
+            "a competing navigation must interrupt archive restoration",
+          );
+        } finally {
+          if (descriptor) Object.defineProperty(browser, "addTab", descriptor);
+          else Reflect.deleteProperty(browser, "addTab");
+        }
+        assert(
+          navigating.length === 1 && navigating[0].isConnected &&
+            browser.selectedTab === fallback &&
+            globalThis.SessionStore.getCustomTabValue(navigating[0], marker) ===
+              "" &&
+            navigating[0].getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) ===
+              fallback.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID),
+          "the competing tab keeps its original membership and data",
+        );
+        await loaded(navigating[0], newer, "competing navigation");
+        assert(
+          await IOUtils.readUTF8(archive.filePath) === bytes,
+          "the archive remains retryable after a competing load",
+        );
+
         if (managed) {
           assert(
             Components.utils.isESModuleLoaded(
