@@ -321,3 +321,23 @@ Deno.test("Linux previews include startup hooks and keep 163 changes isolated", 
     previewPatchPaths(new URL("./missing/", root), "163.0")
   );
 });
+
+Deno.test("Gecko 163 session restore sanitizes the parsed root before restoring windows", async () => {
+  const patch = await Deno.readTextFile(
+    new URL(
+      "../preview-patches/163/browser-modules-sessionstore-SessionStore.sys.patch",
+      import.meta.url,
+    ),
+  );
+  const calls = patch.split(
+    "+    this._sanitizeFloorpPrivateContainerRootState(root);",
+  );
+  assertEquals(calls.length, 2);
+  assertEquals(
+    calls[0].endsWith(
+      "     lazy.TabState.upgradeLegacyUrlbarOverrideInSession(root);\n",
+    ),
+    true,
+  );
+  assertEquals(calls[1].includes("// Restore closed windows if any."), true);
+});

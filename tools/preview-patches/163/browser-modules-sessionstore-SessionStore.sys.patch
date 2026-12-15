@@ -364,15 +364,15 @@
 
      // See SessionStore.#restoreTabs for a description of what
      // selectTab represents.
-@@ -6628,6 +6902,8 @@
-       this.#onLoad(aWindow);
+@@ -6639,6 +6913,8 @@
+       return;
      }
-
+     lazy.TabState.upgradeLegacyUrlbarOverrideInSession(root);
 +    this._sanitizeFloorpPrivateContainerRootState(root);
 +
-     let root;
-     try {
-       root = typeof aState == "string" ? JSON.parse(aState) : aState;
+
+     // Restore closed windows if any.
+     if (root._closedWindows) {
 @@ -7539,6 +7815,19 @@
      do {
        var ID = "window" + Math.random();
