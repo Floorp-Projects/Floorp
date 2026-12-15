@@ -1393,7 +1393,7 @@ class FileM0RecordStore implements M0RecordStoreAdapter {
         }
         // A late stat must not start a write. Once submitted, only a
         // fresh read after the write settles can resolve an unknown result.
-        await this.submit(
+        const written = await this.submit(
           () =>
             IOUtils.write(this.#recordPath, bytes, {
               tmpPath: this.#recordPath + ".tmp",
@@ -1402,6 +1402,9 @@ class FileM0RecordStore implements M0RecordStoreAdapter {
           next.blockedReason === "recovery-deadline" &&
             next.lastOutcome?.status === "failed_quarantined",
         );
+        // IOUtils owns the final move. A short completion proves neither
+        // that the old record survived nor that the new intent is durable.
+        if (written !== bytes.byteLength) throw new M0RecordCommitFailure(true);
       },
     };
   }

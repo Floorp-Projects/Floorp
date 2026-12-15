@@ -132,6 +132,82 @@ function check(ok, label) {
         await trial.cleanup();
       }
     }
+    // A short completion of an atomic write cannot tell us whether the
+    // move happened. Reconcile the exact disk state on a fresh open only.
+    for (const [op,moved] of [["update",true],["disable",true],["update",false],["disable",false]]) {
+      const trial = await createFeatureHostForTests(definition,true,undefined,false,{
+        onlyWindowsForTests:[win],
+      });
+      const probe=trial.host, prior=probe.windowPolicyTrial(win);
+      const io=Components.utils.getGlobalForObject(createFeatureHostForTests).IOUtils;
+      const write=Object.getOwnPropertyDescriptor(io,"write");
+      const observed=[], off=observeFindbarPlacement(win,value=>observed.push(value));
+      let reopened;
+      try {
+        const journal=PathUtils.join(trial.root,"state.json");
+        const before=await IOUtils.readUTF8(journal);
+        const revision=probe.diagnostics.stateRevision;
+        const tabs=Array.from(win.gBrowser.tabs), selected=win.gBrowser.selectedTab;
+        const request="uv15-"+op+"-short-"+moved;
+        check(prior?.current() && !prior.signal.aborted,"published owner for "+request);
+        await verifyProcess("v1");
+        const old=children.at(-1);
+        let writes=0, intent;
+        Object.defineProperty(io,"write",{...write,value:async function(path,bytes,opts){
+          if (path!==journal || ++writes!==1) return write.value.apply(this,arguments);
+          intent=new win.TextDecoder().decode(bytes);
+          const state=JSON.parse(intent);
+          check(state.pending.op===op && state.pending.txId===request && state.pending.phase==="PREPARED" &&
+            state.desiredEnabled===(op!=="disable") && opts.flush && opts.tmpPath===journal+".tmp",
+            "intercept atomic PREPARED for "+request);
+          if (!moved) return 0;
+          const count=await write.value.apply(this,arguments);
+          check(count===bytes.length && count>1,"full underlying replacement for "+request);
+          return count-1;
+        }});
+        const invoke=h=>op==="update"?h.update(request,revision,"v2"):h.disable(request,revision);
+        const result=await invoke(probe);
+        check(result.status==="storage_failed" && writes===1 && probe.recoveryStorageFailure &&
+          probe.recoveryStatus==="quarantined" && !probe.runningLifecycleForTests &&
+          probe.queryOutcome(request)==="outcome_unknown_or_expired" &&
+          probe.diagnostics.stateRevision===revision && probe.evaluationCountForTests===1 &&
+          prior.signal.aborted && !prior.current() && !probe.windowPolicyTrial(win) &&
+          JSON.stringify(observed)==='["top",null]',
+          "short result at PREPARED must not acknowledge "+request+", got "+result.status+" writes="+writes);
+        const retry=await invoke(probe).then(()=>"accepted",error=>error.message);
+        check(retry==="quarantined" && writes===1 && await IOUtils.readUTF8(journal)===(moved?intent:before),
+          "no rewrite or second generation before reopening "+request);
+        Object.defineProperty(io,"write",write);
+        const report=await trial.shutdownForRestartForTests();
+        check(!report.errors.length && !report.timedOut,"old owner released for "+request);
+        const deadline=Date.now()+8000;
+        while ((await ChromeUtils.requestProcInfo()).children.some(p=>p.childID===old.childID)) {
+          if (Date.now()>=deadline) throw new Error("old child survived "+request);
+          await new Promise(resolve=>setTimeout(resolve,25));
+        }
+        await verifyProcess(null);
+        reopened=await createFeatureHostForTests(definition,true,trial.root,true,{onlyWindowsForTests:[win]});
+        const next=reopened.host, stopped=moved && op==="disable";
+        const expected=stopped?"succeeded":"failed_restored";
+        const outcome=next.queryOutcome(request);
+        check((moved?outcome.status===expected:outcome==="outcome_unknown_or_expired") &&
+          next.diagnostics.selectedVersion==="v1" && !next.diagnostics.pending &&
+          next.recoveryStatus===(stopped?"disabled":"active") && next.evaluationCountForTests===(stopped?0:1) &&
+          JSON.stringify(observed)===(stopped?'["top",null]':'["top",null,"top"]'),
+          "reopen reconciles only the durable selection for "+request);
+        const saved=await IOUtils.readUTF8(journal);
+        if (moved) check((await invoke(next)).status===expected && await IOUtils.readUTF8(journal)===saved,
+          "retry returns the recovered receipt once for "+request);
+        await verifyProcess(stopped?null:"v1");
+        check(tabs.length===win.gBrowser.tabs.length && tabs.every((tab,i)=>tab===win.gBrowser.tabs[i]) &&
+          win.gBrowser.selectedTab===selected,"tab order and selection survive "+request);
+      } finally {
+        Object.defineProperty(io,"write",write);
+        off();
+        try { await reopened?.shutdownForRestartForTests(); }
+        finally { await trial.cleanup(); }
+      }
+    }
     const session = await createFeatureHostForTests(definition,true,undefined,false,{
       onlyWindowsForTests:[win],
     });
