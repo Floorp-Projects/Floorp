@@ -68,25 +68,18 @@ export function compareMachineVersions(
     (_, index) => local.base[index] !== remote.base[index],
   );
   const baseUpdateType = BASE_COMPONENTS[changedComponent] ?? null;
-  if (
-    baseUpdateType &&
-    compareDecimal(
-        local.base[changedComponent],
-        remote.base[changedComponent],
-      ) === -1
-  ) {
-    return { comparison: -1, updateType: null };
+  if (baseUpdateType) {
+    const comparison = compareDecimal(
+      local.base[changedComponent],
+      remote.base[changedComponent],
+    );
+    return { comparison, updateType: comparison === 1 ? baseUpdateType : null };
   }
 
   if (local.sequence !== null && remote.sequence !== null) {
-    const sequenceOrder = compareDecimal(local.sequence, remote.sequence);
-    if (sequenceOrder === 1) {
-      return { comparison: 1, updateType: baseUpdateType ?? "patch" };
-    }
-    if (sequenceOrder === -1 || baseUpdateType) {
-      return { comparison: -1, updateType: null };
-    }
+    const comparison = compareDecimal(local.sequence, remote.sequence);
+    return { comparison, updateType: comparison === 1 ? "patch" : null };
   }
 
-  return { comparison: baseUpdateType ? 1 : 0, updateType: baseUpdateType };
+  return { comparison: 0, updateType: null };
 }
