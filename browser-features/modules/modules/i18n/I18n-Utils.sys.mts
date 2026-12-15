@@ -120,8 +120,11 @@ class i18nUtils {
     // when present; otherwise attempt negotiation. Avoid duplicating the
     // install/catch logic.
     const usePref = this.isUserLocaleSet;
-    this.installLangPackAsRequested(usePref).catch(() => {
-      console.error("Failed to install lang pack on startup");
+    this.installLangPackAsRequested(usePref).catch((error) => {
+      // Keep the cause: a bare message here made real failures
+      // (e.g. the AMO catalog being unreachable) indistinguishable
+      // from the old spurious "no pack found" rejection.
+      console.error("Failed to install lang pack on startup", error);
     });
   }
 
@@ -182,21 +185,34 @@ class i18nUtils {
         }
         return;
       }
-    } else {
-      const langPackInfo = await LangPackMatcher
-        .negotiateLangPackForLanguageMismatch();
-      if (langPackInfo?.langPack) {
-        const langpack = langPackInfo.langPack;
-        const installed = await LangPackMatcher.ensureLangPackInstalled(
-          langpack,
-        );
-        if (!installed) {
-          throw new Error("Negotiated language pack installation failed");
-        }
-        return;
-      }
+      // No AMO pack for the requested locale usually means it is a
+      // built-in locale (e.g. en-US) that needs no install, not a
+      // failure. Treating this as an error logged a startup failure
+      // on every launch where nothing was actually wrong.
+      console.debug(
+        "[i18nUtils] No lang pack to install for the requested locale; assuming a built-in locale.",
+      );
+      return;
     }
-    throw new Error("No lang pack info found for requested locale");
+    const langPackInfo = await LangPackMatcher
+      .negotiateLangPackForLanguageMismatch();
+    if (langPackInfo?.langPack) {
+      const langpack = langPackInfo.langPack;
+      const installed = await LangPackMatcher.ensureLangPackInstalled(
+        langpack,
+      );
+      if (!installed) {
+        throw new Error("Negotiated language pack installation failed");
+      }
+      return;
+    }
+    // negotiateLangPackForLanguageMismatch() is infallible upstream and
+    // returns langPack: null when the app and system locales already
+    // match (or no pack is offered for the mismatch). That is the
+    // nothing-to-do case, not a startup failure.
+    console.debug(
+      "[i18nUtils] No language pack needed for the current locales.",
+    );
   }
 
   public installLangPack(locale: string): Promise<void> {
