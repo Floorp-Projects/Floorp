@@ -154,6 +154,23 @@ Deno.test("version2 checker accepts newer snapshots and blocks stale or foreign 
   }
 });
 
+Deno.test("same-base remote snapshot respins are patch updates", async () => {
+  for (
+    const [channel, base] of [
+      ["daylight", "12.21.5"],
+      ["starlight", "0.1.0"],
+    ]
+  ) {
+    await withChecker(async (checker, constants, _prefs, remote) => {
+      constants.version2 = `${base}-${channel}.9`;
+      remote.set("appVersion2", `${base}-${channel}.10`);
+      const status = await checker.checkForVersion2Updates();
+      assert.equal(status.hasUpdate, true);
+      assert.equal(status.updateType, "patch");
+    }, channel);
+  }
+});
+
 Deno.test("Daylight reports the base update type when the sequence resets", async () => {
   await withChecker(async (checker, constants, prefs, remote) => {
     const previousVersion = "12.21.5-daylight.65535";
@@ -302,5 +319,20 @@ Deno.test("startup preserves legacy pref migration and first-run behavior", asyn
     });
     prefs.set("floorp.startup.oldVersion2", "12.21.5");
     assert.equal(checker.checkIfUpdatedOnStartup().isUpdated, false);
+  });
+});
+
+Deno.test("malformed saved machine version does not trigger legacy migration", async () => {
+  await withChecker((checker, constants, prefs) => {
+    constants.version2 = "12.21.5";
+    prefs.set("floorp.startup.oldVersion", "12.21.4 (Gecko 162.0)");
+    prefs.set("floorp.startup.oldVersion2", "12.21.4-extra");
+    assert.deepEqual(checker.checkIfUpdatedOnStartup(), {
+      isFirstRun: false,
+      isUpdated: false,
+      updateType: null,
+      oldVersion: "12.21.4-extra",
+      newVersion: "12.21.5",
+    });
   });
 });
