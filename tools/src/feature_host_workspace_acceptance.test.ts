@@ -16,6 +16,7 @@ Deno.test("default workspace matrix keeps all graceful session copies", () => {
     "managed-corrupt",
     "managed-stop",
     "managed-link",
+    "managed-archive",
     "live",
     "disabled",
     "corrupt",
@@ -27,6 +28,17 @@ Deno.test("default workspace matrix keeps all graceful session copies", () => {
     assert(r.copySessionFromFirst && !r.restartPrevious && !r.crashAfter);
   }
   assert(new Function("return async function(){" + workspaceScript + "}")());
+});
+
+Deno.test("archived tab identity checks use only an explicitly managed test window", () => {
+  const [seed, restored] = workspacePlan("nonce", ["managed-archive"]);
+  assertEquals(seed.prefs["nora.dev.tab_session_identity"], undefined);
+  assertEquals(restored.prefs["nora.dev.tab_session_identity"], true);
+  assertEquals(restored.prefs["nora.dev.workspace_tab_session"], true);
+  assert(restored.copySessionFromFirst && !restored.crashAfter);
+  assertThrows(() =>
+    workspacePlan("nonce", ["--interrupted", "managed-archive"])
+  );
 });
 
 Deno.test("interrupted recovery pairs one fresh managed checkpoint with exactly one restart", async () => {

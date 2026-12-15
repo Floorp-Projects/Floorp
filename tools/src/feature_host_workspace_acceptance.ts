@@ -544,6 +544,49 @@ export const workspaceScript = `
     check(gb.tabs.length===6 && gb.tabs.includes(a) && gb.tabs.includes(b) &&
       redirected.linkedBrowser.currentURI?.spec===url(3) && first.workspacesFuncs.ownsTabVisibility(),
       "independent refusals retain the session and original tabs");
+  } else if (boot === "managed-archive") {
+    const gb=first.gBrowser, [a,b]=gb.tabs;
+    const api=first.workspacesFuncs, other=normal.find(w=>w!==first), peer=other.gBrowser;
+    const selected=peer.selectedTab, others=Array.from(peer.tabs);
+    const id=t=>ss.getCustomTabValue(t,idKey);
+    const original=[a,b,...others];
+    await until(()=>original.every(t=>id(t).startsWith("v1:")), "trial identities before archiving");
+    const keys=original.map(id);
+    check(new Set(keys).size===4,"each source has its own identity");
+    const old=b.getAttribute(membership), custom=ss.getCustomTabValue(b,nonce);
+    api.changeWorkspace(old);
+    await until(()=>gb.selectedTab===b && b.linkedBrowser.currentURI?.spec===url(1) && !b.hasAttribute("busy"),
+      "archive source selected and loaded");
+    await TabStateFlusher.flushWindow(first);
+    const capture=await api.captureWorkspaceSnapshot(old);
+    check(capture?.tabs.length===1 && capture.tabs[0].state?.extData?.[nonce]===custom &&
+      !JSON.stringify(capture).includes(idKey) && keys.every(k=>!JSON.stringify(capture).includes(k)),
+      "exported capture excludes Core identity while retaining custom state");
+    const saved=await api.archiveWorkspace(old);
+    const files=await api.listArchivedWorkspaces();
+    check(saved && files.length===1 && files[0].archiveId===saved && files[0].tabCount===1,
+      "one ordinary archive was committed before closing the source");
+    await until(()=>!b.isConnected && gb.tabs.length===1 && gb.selectedTab===a && !a.hidden,
+      "the source closed and fallback is available");
+    const file=files[0].filePath, bytes=await IOUtils.readUTF8(file);
+    check(!bytes.includes(idKey) && keys.every(k=>!bytes.includes(k)) &&
+      JSON.parse(bytes).snapshot.tabs[0].state.extData[nonce]===custom,
+      "on-disk archive is portable and retains custom state");
+    const restored=await api.restoreArchivedWorkspace(saved);
+    check(restored && restored!==old && api.isWorkspaceID(restored) && !api.isWorkspaceID(old) &&
+      gb.tabs.length===2 && gb.tabs.includes(a),"restore completes into a fresh workspace");
+    const copy=gb.tabs.find(t=>t!==a);
+    await until(()=>copy && id(copy).startsWith("v1:") && copy.linkedBrowser.currentURI?.spec===url(1),
+      "restored copy gets an identity and the original page");
+    check(!keys.includes(id(copy)) && copy.getAttribute(membership)===restored &&
+      gb.selectedTab===copy && !copy.hidden && ss.getCustomTabValue(copy,nonce)===custom,
+      "the copy has fresh identity and the expected selection, membership and custom state");
+    check(id(a)===keys[0] && a.hidden && a.getAttribute(membership)===nonce &&
+      others.every((t,i)=>peer.tabs[i]===t && id(t)===keys[2+i]) &&
+      peer.selectedTab===selected && !selected.hidden && others[1].hidden && other.workspacesFuncs.ownsTabVisibility(),
+      "archive round trip leaves fallback and sibling identities intact");
+    check(!await IOUtils.exists(file) && !(await api.listArchivedWorkspaces()).length,
+      "only confirmed restoration releases the archive");
   } else if (managed) {
     const linkPopup = first.document.getElementById("context_openInWorkspace_popup");
     linkPopup.dispatchEvent(new first.Event("popupshowing"));
@@ -610,6 +653,7 @@ export function workspacePlan(
     "managed-corrupt",
     "managed-stop",
     "managed-link",
+    "managed-archive",
     "live",
     "disabled",
     "corrupt",
@@ -643,6 +687,9 @@ export function workspacePlan(
         "noraneko.features.enabled": enabled(boot !== "absent"),
         "floorp.workspaces.enabled": boot !== "disabled",
         "nora.dev.workspace_tab_session": boot.startsWith("managed"),
+        ...(boot === "managed-archive"
+          ? { "nora.dev.tab_session_identity": true }
+          : {}),
         ...(boot === "seed"
           ? {
             "floorp.workspaces.v4.store": JSON.stringify({
