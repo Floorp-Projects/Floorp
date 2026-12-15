@@ -182,6 +182,16 @@ Deno.test("split recovery reveals only the original unclaimed pane and stops at 
   const left = pane(), right = pane();
   wrapper.tabs.push(left, right);
   const ordinary = { ...pane(), splitview: null };
+  let calls = 0;
+  const retired = () => {
+    calls++;
+    return false;
+  };
+  browser.showTab(ordinary, { floorpSingleTab: true, floorpCanApply: retired });
+  browser.floorpShowSplitPane(left, wrapper, retired);
+  assertEquals(calls, 2);
+  assertEquals(shows.length, 0);
+  assertEquals(ordinary.hidden && left.hidden, true);
   onRead = (tab) => claims.set(tab, "late-owner");
   browser.showTab(ordinary, { floorpSingleTab: true });
   assertEquals(ordinary.hidden, true, "late claim blocks single-tab reveal");
@@ -260,6 +270,10 @@ Deno.test("split recovery reveals only the original unclaimed pane and stops at 
   assertEquals(invalidations, 0);
   onRead = undefined;
   claims.clear();
+  browser.floorpRevealSplitWrapper(wrapper, retired);
+  assertEquals(calls, 3);
+  assertEquals(wrapper.hidden, true);
+  assertEquals(invalidations, 0);
   browser.floorpRevealSplitWrapper(wrapper);
   assertEquals(wrapper.hidden, false);
   assertEquals(!!Reflect.get(wrapper, "floorpPendingReveal"), false);

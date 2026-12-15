@@ -623,6 +623,42 @@ export const hiddenCoreScript = `
           "Core recovery also respects the new claim");
         ss.deleteCustomTabValue(peer,"hiddenBy");
       }
+      if (!claim) {
+        // A new lease may inherit a still hidden wrapper with zero, one
+        // or both panes already shown. Retire it inside the native check.
+        const abort = new first.AbortController();
+        try {
+          prefs.setBoolPref(key,true);
+          const pending=await admitWorkspaceTabs(first,abort.signal);
+          const active=pending.observe();
+          let stopped=false, rejected;
+          gb.tabContainer.addEventListener("TabShow",onShow);
+          Object.defineProperty(ss,"getCustomTabValue",{configurable:true,value:function(tab,name){
+            const value=get.apply(this,arguments);
+            if (name==="hiddenBy" && tab===right && !stopped &&
+                Components.stack.caller?.filename?.includes("Tabbrowser.sys.mjs")) {
+              stopped=true;
+              abort.abort();
+            }
+            return value;
+          }});
+          try { pending.revealSplit(active.cursor,0,active.tabs[0].ref); }
+          catch(e) { rejected=e.message; }
+          check(stopped && rejected==="RETIRED" && !pending.current &&
+            shown.join()===[0,1].slice(0,boundary).join() && pair.every((t,i)=>t.hidden===(i>=boundary)) &&
+            wrapper.hidden && !gb.activeSplitView && gb.selectedTab===original && !original.hidden &&
+            pair.every(savedHidden) && gb.visibleTabs.length===1,
+            "retirement inside the native check prevents "+boot+" stopped="+stopped+
+            " result="+rejected+" shown="+shown+" wrapperHidden="+wrapper.hidden);
+          intact("native retirement");
+        } finally {
+          if(prop) Object.defineProperty(ss,"getCustomTabValue",prop);
+          else delete ss.getCustomTabValue;
+          gb.tabContainer.removeEventListener("TabShow",onShow);
+          abort.abort();
+          prefs.setBoolPref(key,false);
+        }
+      }
       if (claim && params?.nativeClaim) {
         const recover=command();
         let changed=false;

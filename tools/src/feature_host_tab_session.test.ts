@@ -4909,6 +4909,69 @@ async function restoredSplitFixture(
   return { ...t, session, browser, reveal, left, right, wrapper, shown };
 }
 
+for (const hide of [false, true]) {
+  Deno.test(
+    "retirement during native " + (hide ? "hide" : "show") +
+      " cannot change visibility",
+    async () => {
+      const t = fixture();
+      t.complete();
+      const target = t.tabs[1];
+      target.hidden = !hide;
+      const session = await t.open();
+      const view = session.observe();
+      const ref = view.tabs[1].ref;
+      const browser = t.win.gBrowser;
+      const writes: string[] = [];
+      for (const op of ["hideTab", "showTab"] as const) {
+        const change = browser[op];
+        browser[op] = (tab, ...args: unknown[]) => {
+          t.controller.abort();
+          const options = args.at(-1) as { floorpCanApply?: () => boolean };
+          if (options.floorpCanApply && !options.floorpCanApply()) return;
+          writes.push(op);
+          change(tab);
+        };
+      }
+      assertThrows(
+        () => session.apply(view.cursor, hide ? [ref] : [], hide ? [] : [ref]),
+        Error,
+        "RETIRED",
+      );
+      assertEquals(writes, []);
+      assertEquals(target.hidden, !hide);
+      assert(!session.current);
+    },
+  );
+}
+
+for (const boundary of [0, 1, 2]) {
+  Deno.test(
+    "retirement in the native split check blocks step " + boundary,
+    async () => {
+      const t = await restoredSplitFixture();
+      const { browser, wrapper, left, right, shown } = t;
+      const pane = browser.floorpShowSplitPane;
+      const publish = browser.floorpRevealSplitWrapper;
+      const check = (current?: () => boolean) => {
+        if (shown.length === boundary) t.disable();
+        return !current || current();
+      };
+      browser.floorpShowSplitPane = (tab, split, current?: () => boolean) => {
+        if (check(current)) pane(tab, split);
+      };
+      browser.floorpRevealSplitWrapper = (split, current?: () => boolean) => {
+        if (check(current)) publish(split);
+      };
+      assertThrows(t.reveal, Error, "RETIRED");
+      assertEquals(shown, [0, 1].slice(0, boundary));
+      assert(wrapper.hidden && !t.session.current);
+      assertEquals([left.hidden, right.hidden], [boundary === 0, boundary < 2]);
+      t.assertDetached();
+    },
+  );
+}
+
 for (const lost of ["left", "right", "selected"] as const) {
   Deno.test(
     "a new split observation cannot bypass an unavailable " + lost +

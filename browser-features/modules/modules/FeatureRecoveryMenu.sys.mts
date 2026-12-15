@@ -22,9 +22,19 @@ interface RecoveryWindow extends Window {
   gBrowser?: {
     readonly tabs: readonly XULElement[];
     readonly selectedTab?: XULElement;
-    floorpShowSplitPane?(tab: XULElement, wrapper: XULElement): void;
-    floorpRevealSplitWrapper?(wrapper: XULElement): void;
-    showTab(tab: XULElement, options?: { floorpSingleTab: true }): void;
+    floorpShowSplitPane?(
+      tab: XULElement,
+      wrapper: XULElement,
+      canApply?: () => boolean,
+    ): void;
+    floorpRevealSplitWrapper?(
+      wrapper: XULElement,
+      canApply?: () => boolean,
+    ): void;
+    showTab(
+      tab: XULElement,
+      options?: { floorpSingleTab: true; floorpCanApply?: () => boolean },
+    ): void;
   };
   SessionStore?: { getCustomTabValue(tab: XULElement, key: string): string };
   floorpWebPanelWindow?: boolean;
@@ -713,12 +723,15 @@ function attach(win: RecoveryWindow) {
       const matches = recoveryIdentity(target);
       show.addEventListener("command", () => {
         const tab = reference.deref();
-        if (
-          tab && current(show) && tabsReady() &&
+        if (!tab) return;
+        const floorpCanApply = () =>
+          current(show) && !!tabsReady() &&
           recoverableTab(win, matches) === tab &&
           tab.getAttribute("floorpWorkspaceId") === membership &&
-          current(show) && tabsReady()
-        ) win.gBrowser?.showTab(tab, { floorpSingleTab: true });
+          current(show) && !!tabsReady();
+        if (floorpCanApply()) {
+          win.gBrowser?.showTab(tab, { floorpSingleTab: true, floorpCanApply });
+        }
       });
     } else {
       show.setAttribute("disabled", "true");

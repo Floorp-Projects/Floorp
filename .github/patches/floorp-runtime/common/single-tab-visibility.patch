@@ -114,7 +114,7 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
 +            : 0,
        });
      } else {
-@@ -7865,5 +7879,112 @@ export class Tabbrowser {
+@@ -7865,5 +7879,123 @@ export class Tabbrowser {
 -  showTab(aTab) {
 +  // Older Runtimes ignore extra arguments to showTab and hideTab.
 +  get floorpSingleTabVisibility() {
@@ -122,7 +122,7 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
 +  }
 +
 +  // A single-tab operation neither acquires nor releases a hiddenBy claim.
-+  #floorpCanChangeVisibility(tabs, wrapper = null) {
++  #floorpCanChangeVisibility(tabs, wrapper, canApply) {
 +    const eligible = tab =>
 +      tab &&
 +      tab.isConnected &&
@@ -140,6 +140,11 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
 +      return false;
 +    }
 +
++    // A chrome callback may have retired the owner during the reads.
++    // Only Core supplies this synchronous check. Never retain it.
++    if (canApply !== undefined && canApply() !== true) {
++      return false;
++    }
 +    // Reading a custom value can reenter chrome and change either pane.
 +    // Check the live records together before changing any visibility.
 +    const records = tabs.map(tab => lazy.SessionStore.getInternalObjectState(tab));
@@ -159,7 +164,10 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
 +
 +  showTab(aTab, aOptions = undefined) {
 +    const singleTab = aOptions?.floorpSingleTab === true;
-+    if (singleTab && !this.#floorpCanChangeVisibility([aTab])) {
++    if (
++      singleTab &&
++      !this.#floorpCanChangeVisibility([aTab], null, aOptions.floorpCanApply)
++    ) {
 +      return;
 +    }
 +    this.#showTab(aTab, singleTab);
@@ -167,7 +175,7 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
 +
 +  // A single pane operation must also respect a new claim on its sibling.
 +  // Core rechecks after each TabShow, including before publishing the pair.
-+  #floorpCanRevealSplit(aWrapper, aTab) {
++  #floorpCanRevealSplit(aWrapper, aTab, canApply) {
 +    if (
 +      aWrapper?.localName !== "tab-split-view-wrapper" ||
 +      !aWrapper.isConnected ||
@@ -180,7 +188,7 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
 +      tabs.length !== 2 ||
 +      tabs[0] === tabs[1] ||
 +      (aTab && !tabs.includes(aTab)) ||
-+      !this.#floorpCanChangeVisibility(tabs, aWrapper)
++      !this.#floorpCanChangeVisibility(tabs, aWrapper, canApply)
 +    ) {
 +      return false;
 +    }
@@ -196,8 +204,11 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
 +    );
 +  }
 +
-+  floorpShowSplitPane(aTab, aWrapper) {
-+    if (!aTab?.hidden || !this.#floorpCanRevealSplit(aWrapper, aTab)) {
++  floorpShowSplitPane(aTab, aWrapper, canApply) {
++    if (
++      !aTab?.hidden ||
++      !this.#floorpCanRevealSplit(aWrapper, aTab, canApply)
++    ) {
 +      return;
 +    }
 +    // Even a visible pane can belong to an unfinished hidden wrapper.
@@ -208,8 +219,8 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
 +    this.#showTab(aTab, true);
 +  }
 +
-+  floorpRevealSplitWrapper(aWrapper) {
-+    if (this.#floorpCanRevealSplit(aWrapper, null)) {
++  floorpRevealSplitWrapper(aWrapper, canApply) {
++    if (this.#floorpCanRevealSplit(aWrapper, null, canApply)) {
 +      this.#showSplitWrapper(aWrapper);
 +    }
 +  }
@@ -228,7 +239,7 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
        return;
      }
      aTab.removeAttribute("hidden");
-@@ -7877,4 +7998,8 @@ export class Tabbrowser {
+@@ -7877,4 +8009,8 @@ export class Tabbrowser {
      let event = this.document.createEvent("Events");
      event.initEvent("TabShow", true, false);
      aTab.dispatchEvent(event);
@@ -237,18 +248,22 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
 +      return;
 +    }
      lazy.SessionStore.deleteCustomTabValue(aTab, "hiddenBy");
-@@ -7889,5 +8014,5 @@ export class Tabbrowser {
+@@ -7889,5 +8025,5 @@ export class Tabbrowser {
          }
        }
 -      aTab.splitview.toggleAttribute("hidden", false);
 +      this.#showSplitWrapper(aTab.splitview);
      }
    }
-@@ -7895,6 +8020,10 @@ export class Tabbrowser {
+@@ -7895,6 +8031,14 @@ export class Tabbrowser {
 -  hideTab(aTab, aSource) {
 +  hideTab(aTab, aSource, aOptions = undefined) {
 +    const singleTab = aOptions?.floorpSingleTab === true;
-+    if (singleTab && (aSource || !this.#floorpCanChangeVisibility([aTab]))) {
++    if (
++      singleTab &&
++      (aSource ||
++        !this.#floorpCanChangeVisibility([aTab], null, aOptions.floorpCanApply))
++    ) {
 +      return;
 +    }
      if (
@@ -256,7 +271,7 @@ diff --git a/browser/components/tabbrowser/Tabbrowser.sys.mjs b/browser/componen
        aTab.pinned ||
        aTab.selected ||
        aTab.closing ||
-@@ -7919,6 +8048,10 @@ export class Tabbrowser {
+@@ -7919,6 +8063,10 @@ export class Tabbrowser {
      let event = this.document.createEvent("Events");
      event.initEvent("TabHide", true, false);
      aTab.dispatchEvent(event);

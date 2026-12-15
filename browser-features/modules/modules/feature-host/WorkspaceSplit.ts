@@ -16,8 +16,15 @@ interface SplitWindow {
   gBrowser?: {
     readonly tabs: readonly XULElement[];
     readonly selectedTab?: XULElement;
-    floorpShowSplitPane?(tab: XULElement, wrapper: XULElement): void;
-    floorpRevealSplitWrapper?(wrapper: XULElement): void;
+    floorpShowSplitPane?(
+      tab: XULElement,
+      wrapper: XULElement,
+      canApply?: () => boolean,
+    ): void;
+    floorpRevealSplitWrapper?(
+      wrapper: XULElement,
+      canApply?: () => boolean,
+    ): void;
   };
   SessionStore?: {
     getCustomTabValue(tab: XULElement, key: string): string;
@@ -109,21 +116,25 @@ export function workspaceSplit(
         (!applied || ("activeSplitView" in browser &&
           browser.activeSplitView === wrapper));
     },
-    reveal(authorized: () => boolean, beforeShow?: (pane: Pane) => void) {
+    reveal(
+      authorized: (pending?: Pane) => boolean,
+      beforeShow?: (pane: Pane) => void,
+    ) {
       // SessionStore reads in current() can synchronously retire the
       // caller. Fence each native reveal, including the wrapper itself.
-      const canReveal = () => authorized() && current() && authorized();
+      const canReveal = (pending?: Pane) =>
+        authorized(pending) && current() && authorized(pending);
       if (!canReveal()) return false;
       for (const [i, pane] of panes.entries()) {
         if (!hidden[i]) continue;
         // Normal Gecko showTab would clear a new hiddenBy and recursively
         // reveal a sibling added during synchronous notification.
         beforeShow?.(pane);
+        browser.floorpShowSplitPane?.(pane, wrapper, () => canReveal(pane));
         hidden[i] = false;
-        browser.floorpShowSplitPane?.(pane, wrapper);
         if (!canReveal()) return false;
       }
-      browser.floorpRevealSplitWrapper?.(wrapper);
+      browser.floorpRevealSplitWrapper?.(wrapper, () => canReveal());
       return canReveal() && !wrapper.hidden;
     },
   };

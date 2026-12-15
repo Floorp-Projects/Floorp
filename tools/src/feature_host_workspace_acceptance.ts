@@ -346,7 +346,7 @@ export const workspaceScript = `
       const other = normal.find(w => w !== win);
       const before = params.interrupted && await digest(ss.getWindowState(other).windows[0]);
       const original = params.interrupted && tabs.map(coreId);
-      const lateClaim = (event,action) => {
+      const lateChange = (event,action,revoke) => {
         const target = tabs[1], owner = nonce + "-" + event;
         const descriptor = Object.getOwnPropertyDescriptor(ss,"getCustomTabValue");
         const get = ss.getCustomTabValue;
@@ -359,7 +359,8 @@ export const workspaceScript = `
             if (!claimed && tab===target && name==="hiddenBy" &&
                 Components.stack.caller?.filename?.includes("Tabbrowser.sys.mjs")) {
               claimed = true;
-              ss.setCustomTabValue(target,"hiddenBy",owner);
+              if (revoke) revoke();
+              else ss.setCustomTabValue(target,"hiddenBy",owner);
             }
             return result;
           }});
@@ -369,23 +370,53 @@ export const workspaceScript = `
           else delete ss.getCustomTabValue;
           gb.tabContainer.removeEventListener(event,countChange);
         }
-        check(claimed, "a new owner intervened at the native visibility check for " + event);
+        const reason = revoke ? "retirement" : "the late owner";
+        check(claimed, reason + " intervened at the native visibility check for " + event);
         check(!count && target.hidden === (event === "TabShow") &&
           gb.visibleTabs.includes(target) === (event === "TabHide") &&
-          ss.getCustomTabValue(target,"hiddenBy") === owner && gb.selectedTab === tabs[0] &&
+          ss.getCustomTabValue(target,"hiddenBy") === (revoke ? "" : owner) && gb.selectedTab === tabs[0] &&
           target.getAttribute(membership) === ss.getCustomTabValue(target,nonce+"-membership"),
-          "the late owner prevents even a temporary " + event + " in Core recovery");
-        ss.deleteCustomTabValue(target,"hiddenBy");
+          reason + " prevents even a temporary " + event + " in Core recovery");
+        if (!revoke) ss.deleteCustomTabValue(target,"hiddenBy");
+      };
+      const retiredChange = async event => {
+        const {admitWorkspaceTabs} = ChromeUtils.importESModule(base+"feature-host/WorkspaceTabSession.sys.mjs");
+        const key = "nora.dev.workspace_tab_session";
+        const stop = new win.AbortController();
+        try {
+          prefs.setBoolPref(key,true);
+          const client = await admitWorkspaceTabs(win,stop.signal);
+          const view = client.observe(), target = view.tabs[1];
+          check(client.current && target.mutable && target.hidden === (event==="TabShow"),
+            "a fresh active lease can request " + event);
+          const apply = () => event==="TabShow" ? client.apply(view.cursor,[],[target.ref]) :
+            client.apply(view.cursor,[target.ref]);
+          let rejected;
+          lateChange(event,() => {
+            try { apply(); } catch (error) { rejected = error.message; }
+          },() => stop.abort());
+          check(rejected === "RETIRED" && !client.current, "the revoked operation reports retirement");
+          rejected = undefined;
+          try { apply(); } catch (error) { rejected = error.message; }
+          check(rejected === "RETIRED" && tabs[1].hidden === target.hidden &&
+            tabs[1].getAttribute(membership) === target.membership && recordedURL(tabs[1]) === url(1),
+            "replay from the old generation changes no tab or membership");
+        } finally {
+          stop.abort();
+          prefs.setBoolPref(key,false);
+        }
       };
       if (boot === "absent" && !params.interrupted) {
-        lateClaim("TabShow", () => show.doCommand());
+        lateChange("TabShow", () => show.doCommand());
+        await retiredChange("TabShow");
       }
       show.doCommand();
       check(!tabs[1].hidden && gb.selectedTab === tabs[0] &&
         tabs[1].getAttribute(membership) === ss.getCustomTabValue(tabs[1], nonce + "-membership"),
         "only visibility changed");
       if (boot === "absent" && !params.interrupted) {
-        lateClaim("TabHide", () => gb.hideTab(tabs[1],undefined,{floorpSingleTab:true}));
+        lateChange("TabHide", () => gb.hideTab(tabs[1],undefined,{floorpSingleTab:true}));
+        await retiredChange("TabHide");
       }
       gb.selectedTab = tabs[1];
       check(gb.selectedTab === tabs[1] && !gb.selectedTab.hidden, "recovered tab selectable");

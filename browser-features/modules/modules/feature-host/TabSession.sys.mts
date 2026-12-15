@@ -931,12 +931,11 @@ export async function openTabSession(
     let expectedRevision = baseline;
     applying = true;
     try {
-      return target.reveal(() => {
+      return target.reveal((pending) => {
         verifyCursor(value);
         if (admission.lookup) {
-          // A native pane operation checks its own target only. Compare
-          // the identity and hiddenBy of both records together before
-          // revealing either sibling or the wrapper.
+          // The Runtime checks hiddenBy. Only Core can also check the
+          // identities that were bound to this generation's snapshot.
           const current = sameIdentity(browser.selectedTab, selected) &&
             target.panes.every((pane, i) =>
               sameIdentity(pane, target.start + i, true)
@@ -944,8 +943,13 @@ export async function openTabSession(
           verifyCursor(value);
           if (!current) return false;
         }
-        return browser.tabs.length === snapshot.length && !expected &&
-          revision === expectedRevision;
+        if (browser.tabs.length !== snapshot.length) return false;
+        // Before the native write the expected TabShow has not fired.
+        // After it returns, require that exact event and revision.
+        return pending
+          ? expected?.tab === pending && expected.type === "TabShow" &&
+            revision + 1 === expectedRevision
+          : !expected && revision === expectedRevision;
       }, (pane) => {
         expected = { tab: pane, type: "TabShow" };
         expectedRevision++;
@@ -1030,17 +1034,33 @@ export async function openTabSession(
           expected = { tab, type: conceal ? "TabHide" : "TabShow" };
           expectedRevision++;
         }
+        // The Runtime's own SessionStore lookup can dispatch abort or
+        // change membership after the last check above. Do not let a
+        // retired owner hide a tab after its ledger has been drained.
+        const floorpCanApply = () => {
+          verifyCursor(value);
+          const current = currentRecord(tab, row) && ordinary(tab) &&
+            tab.getAttribute("floorpWorkspaceId") === row.membership &&
+            !!tab.hidden === row.hidden &&
+            (browser.selectedTab === tab) === row.selected;
+          verifyCursor(value);
+          return current && expected?.tab === tab &&
+            revision + 1 === expectedRevision;
+        };
         if (conceal) {
           // A restored hidden tab joins the lease only on a verified
           // Workspaces hide request for its current, known membership.
           if (!row.membership) throw new Error("DENIED");
           owned.set(tab, { membership: row.membership, matches });
           if (!row.hidden) {
-            browser.hideTab(tab, undefined, { floorpSingleTab: true });
+            browser.hideTab(tab, undefined, {
+              floorpSingleTab: true,
+              floorpCanApply,
+            });
             if (!tab.hidden) owned.delete(tab);
           }
         } else if (row.hidden) {
-          browser.showTab(tab, { floorpSingleTab: true });
+          browser.showTab(tab, { floorpSingleTab: true, floorpCanApply });
         }
         ensureCurrent();
         if (expected || revision !== expectedRevision) throw new Error("STALE");

@@ -46,13 +46,23 @@ interface GBrowser {
   removeTab(tab: XULElement, options?: { animate?: boolean }): void;
   readonly floorpSingleTabVisibility?: true;
   floorpTabLoadToken?(tab: XULElement): object | null;
-  floorpShowSplitPane?(tab: XULElement, wrapper: XULElement): void;
-  floorpRevealSplitWrapper?(wrapper: XULElement): void;
-  showTab(tab: XULElement, options?: { floorpSingleTab: true }): void;
+  floorpShowSplitPane?(
+    tab: XULElement,
+    wrapper: XULElement,
+    canApply?: () => boolean,
+  ): void;
+  floorpRevealSplitWrapper?(
+    wrapper: XULElement,
+    canApply?: () => boolean,
+  ): void;
+  showTab(
+    tab: XULElement,
+    options?: { floorpSingleTab: true; floorpCanApply?: () => boolean },
+  ): void;
   hideTab(
     tab: XULElement,
     source?: string,
-    options?: { floorpSingleTab: true },
+    options?: { floorpSingleTab: true; floorpCanApply?: () => boolean },
   ): void;
   getBrowserForTab(tab: XULElement): {
     userTypedValue?: string | null;
