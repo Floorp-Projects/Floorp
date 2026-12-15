@@ -4,6 +4,8 @@
 // --interrupted [absent|disabled|corrupt|incompatible|orphan] repeats each
 // case from its own saved session after a forced exit. Use --bundled-test
 // with the local feature-host-test build to exercise mounted scripts.
+// managed-dialog-process additionally requires a remote editor document.
+// The bundled legacy chrome editor currently fails this independent probe.
 // --archive-interrupted [archive-stored|session-saved|restore-returned]
 // forces a process exit and restarts without the workspace controller.
 import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
@@ -537,6 +539,70 @@ export const workspaceScript = `
     first.gBrowser.selectedTab = b;
     check(first.gBrowser.selectedTab === b && !b.hidden && b.getAttribute(membership) === lost,
       "orphan remains reachable with its annotation");
+  } else if (boot === "managed-dialog" || boot === "managed-dialog-process") {
+    const other=normal.find(w=>w!==first);
+    const edit=w=>w.document.getElementById("workspacesManageworkspacesServicesButton");
+    const visible=w=>w.document.getElementById("modal-parent-container")?.getAttribute("data-visible")==="true";
+    const child=w=>w.document.getElementById("modal-child-browser")?.browsingContext?.currentWindowGlobal;
+    const status=w=>[w.gBrowser.selectedTab,...w.gBrowser.tabs];
+    const before=normal.map(status);
+    const data=()=>JSON.stringify([store,config].map(key=>prefs.getStringPref(key,"")));
+    const original=data();
+    const stop=w=>{
+      command(w);
+      const item=w.document.getElementById("floorp-feature-recovery-suspend-visibility");
+      check(item && !item.disabled,"active Workspaces has a window-local stop");
+      item.doCommand();
+      check(!w.workspacesFuncs.ownsTabVisibility(),"only this window releases tab visibility");
+    };
+    await until(()=>normal.every(w=>edit(w)?.isConnected),"both workspace commands ready");
+    const [a,b]=[edit(first),edit(other)];
+    const remote=!bundled || boot==="managed-dialog-process";
+    const form=w=>w.document.getElementById("modal-child-browser")?.contentDocument
+      ?.getElementById("dynamic-form")?.querySelector('button[type="submit"]');
+    const open=async(w,button)=>{
+      button.doCommand();
+      await until(()=>visible(w) && child(w)?.documentURI?.spec &&
+        child(w).documentURI.spec!=="about:blank" &&
+        child(w).documentURI.spec===w.document.getElementById("modal-child-browser")?.getAttribute("src"),
+        "workspace editor reached its document");
+      const editor=child(w);
+      if(remote){
+        check(editor.osPid>0 && editor.osPid!==pid && !editor.isInProcess,
+          "workspace form runs in a child process "+[editor.osPid,pid,editor.isInProcess].join());
+      } else {
+        // As in the packaged sidebar UI probe, the legacy chrome document
+        // is local. This is a teardown test, with no claim of isolation.
+        check(editor.isInProcess &&
+          editor.documentURI.spec==="chrome://noraneko-modal-child/content/index.html",
+          "packaged legacy workspace editor is a local chrome document");
+        await until(()=>form(w)?.isConnected,"the workspace form is rendered");
+      }
+      check(!!editor.getExistingActor("NRChromeModal"),"workspace modal actor exists");
+    };
+    let count=0;
+    const hidden=()=>count++;
+    Services.obs.addObserver(hidden,"nora:modal:hide");
+    try {
+      await open(first,a);
+      await open(other,b);
+      const sibling=child(other);
+      check(visible(first) && visible(other) && !count,"two simultaneous workspace editors");
+      stop(first);
+      check(!visible(first) && visible(other) && child(other)===sibling && count===1 &&
+        other.workspacesFuncs.ownsTabVisibility(),"retiring one owner dismisses only its own editor");
+      if (!remote) await until(()=>!form(first) && form(other)?.isConnected,
+        "the exact packaged form is removed, with its peer still rendered");
+      a.doCommand();
+      await new Promise(resolve=>Services.tm.dispatchToMainThread(resolve));
+      check(!visible(first) && visible(other) && count===1,"a retained command cannot reopen a retired form");
+      stop(other);
+      check(!normal.some(visible) && count===2,"the second editor also settles exactly once");
+      if (!remote) await until(()=>!normal.some(form),"both packaged forms are removed");
+      check(data()===original && normal.every((w,i)=>status(w).length===before[i].length &&
+        status(w).every((t,j)=>before[i][j]===t && !t.hidden)),
+        "dialog cancellation preserves both selections, tabs and workspace data");
+    } finally { Services.obs.removeObserver(hidden,"nora:modal:hide"); }
   } else if (boot === "managed-stop") {
     const other = normal.find(w => w !== first);
     const before = [store,config].map(key => prefs.getStringPref(key,""));
@@ -1302,6 +1368,7 @@ export function workspacePlan(
     "managed",
     "managed-corrupt",
     "managed-stop",
+    "managed-dialog",
     "managed-link",
     "managed-archive",
     "managed-write",
@@ -1322,7 +1389,12 @@ export function workspacePlan(
     ? ["absent", "disabled", "corrupt", "incompatible", "orphan"]
     : cases;
   const requested = interrupted ? args.slice(1) : args;
-  if (requested.some((name) => !eligible.includes(name))) {
+  if (
+    requested.some((name) =>
+      !eligible.includes(name) &&
+      (interrupted || name !== "managed-dialog-process")
+    )
+  ) {
     throw new Error("Unknown workspace acceptance case");
   }
   const stages: WorkspaceStages = [

@@ -10,7 +10,6 @@ import {
 import { WorkspacesTabManager } from "./workspacesTabManager.tsx";
 import { WorkspaceIcons } from "./utils/workspace-icons.ts";
 import { WorkspacesService } from "./workspacesService.ts";
-import { WorkspaceManageModal } from "./workspace-modal.tsx";
 import { WorkspacesToolbarButton } from "./toolbar/toolbar-element.tsx";
 import { WorkspacesPopupContextMenu } from "./contextMenu/popupSet.tsx";
 import { WorkspacesDataManager } from "./workspacesDataManagerBase.tsx";
@@ -154,7 +153,6 @@ export default class Workspaces extends NoraComponentBase {
           },
         );
 
-        new WorkspaceManageModal(ctx, iconCtx);
         // A local stop retires the tab session without unloading the window.
         // Give these menus, observers and locale effects the same lifetime.
         createRoot((dispose) => {

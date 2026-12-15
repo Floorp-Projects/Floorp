@@ -15,6 +15,7 @@ Deno.test("default workspace matrix keeps all graceful session copies", () => {
     "managed",
     "managed-corrupt",
     "managed-stop",
+    "managed-dialog",
     "managed-link",
     "managed-archive",
     "managed-write",
@@ -34,6 +35,20 @@ Deno.test("default workspace matrix keeps all graceful session copies", () => {
     assert(r.copySessionFromFirst && !r.restartPrevious && !r.crashAfter);
   }
   assert(new Function("return async function(){" + workspaceScript + "}")());
+});
+
+Deno.test("the separate editor process probe is explicit and cannot replace the local stop test", () => {
+  const [seed, editor] = workspacePlan("nonce", ["managed-dialog-process"]);
+  assertEquals(seed.boot, "seed");
+  assertEquals(editor.boot, "managed-dialog-process");
+  assert(
+    editor.copySessionFromFirst &&
+      editor.prefs["nora.dev.workspace_tab_session"],
+  );
+  assertEquals(editor.prefs["nora.dev.tab_session_identity"], undefined);
+  assertThrows(() =>
+    workspacePlan("nonce", ["--interrupted", "managed-dialog-process"])
+  );
 });
 
 Deno.test("archived tab identity checks use only an explicitly managed test window", () => {

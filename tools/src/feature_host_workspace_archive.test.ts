@@ -1241,6 +1241,34 @@ Deno.test("a completed workspace dialog from a retired controller cannot start a
   }
 });
 
+Deno.test("the workspace dialog receives the window lifetime even before an answer", async () => {
+  const { service, lifetime, api } = fixture();
+  const answer = Promise.withResolvers<null>();
+  let owner: AbortSignal | undefined;
+  service.modalCtx = {
+    showWorkspacesModal: (_id: string, signal: AbortSignal) => {
+      owner = signal;
+      return answer.promise;
+    },
+  };
+  const pending = service.manageWorkspaceFromDialog(id);
+  assert(owner && !owner.aborted);
+  lifetime.abort();
+  assert(owner.aborted);
+  answer.resolve(null);
+  await pending;
+  assertEquals(api.dataWrites, 0);
+});
+
+Deno.test("failed editor setup leaves the workspace unchanged", async () => {
+  const { service, api } = fixture();
+  service.modalCtx = {
+    showWorkspacesModal: () => Promise.reject(new Error("no dialog owner")),
+  };
+  await service.manageWorkspaceFromDialog(id);
+  assertEquals(api.dataWrites, 0);
+});
+
 Deno.test("stale workspace menu actions cannot corrupt the first entry or reorder after stop", () => {
   for (
     const method of [

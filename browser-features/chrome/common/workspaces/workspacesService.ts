@@ -505,7 +505,13 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     if (!this.workspaceActive()) return;
     const targetWorkspaceID = id ?? this.getSelectedWorkspaceID();
     if (!this.getRawWorkspace(targetWorkspaceID)) return;
-    const result = await this.modalCtx.showWorkspacesModal(targetWorkspaceID);
+    const result = await this.modalCtx.showWorkspacesModal(
+      targetWorkspaceID,
+      this.archiveLifetime.signal,
+    ).catch(() => {
+      logWorkspace("error", "Workspaces: could not open the workspace editor");
+      return null;
+    });
     if (result === null || !this.workspaceActive()) return;
     let didApply = false;
     setWorkspacesDataStore("data", (prev) => {

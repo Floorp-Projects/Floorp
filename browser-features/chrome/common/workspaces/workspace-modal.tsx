@@ -22,9 +22,6 @@ import type {
   TFormResult,
 } from "#features-chrome/common/modal-parent/utils/type.ts";
 import i18next from "i18next";
-import { type Accessor, createSignal } from "solid-js";
-import { createRootHMR } from "@nora/solid-xul";
-import { addI18nObserver } from "#i18n/config-browser-chrome.ts";
 import { IconTranslationsHandler } from "./utils/icon-translations-handler.ts";
 
 export { WORKSPACE_ICON_NO_CHANGE_SENTINEL } from "./utils/workspace-icons.ts";
@@ -111,27 +108,12 @@ export class WorkspaceManageModal {
   private modalParent: ModalParent;
   private iconTranslationsHandler: IconTranslationsHandler;
 
-  private texts: Accessor<I18nTextValues> = () => getTranslatedTexts();
-  private setTexts: (value: I18nTextValues) => void = () => {};
-
   constructor(ctx: WorkspacesService, iconCtx: WorkspaceIcons) {
     this.ctx = ctx;
     this.iconCtx = iconCtx;
     this.modalParent = ModalParent.getInstance();
     this.modalParent.init();
     this.iconTranslationsHandler = IconTranslationsHandler.getInstance();
-
-    createRootHMR(() => {
-      const [texts, setTexts] = createSignal<I18nTextValues>(
-        getTranslatedTexts(),
-      );
-      this.texts = texts;
-      this.setTexts = setTexts;
-
-      addI18nObserver(() => {
-        setTexts(getTranslatedTexts());
-      });
-    }, import.meta.hot);
   }
 
   private get containers(): TWorkspaceContainerIdentity[] {
@@ -142,7 +124,9 @@ export class WorkspaceManageModal {
     workspace: TWorkspace,
     containerPending = false,
   ): TForm {
-    const texts = this.texts();
+    // The modal sends a snapshot. Resolve the current locale only when
+    // building it, without retaining another window-long observer.
+    const texts = getTranslatedTexts();
 
     return {
       forms: [
@@ -189,30 +173,31 @@ export class WorkspaceManageModal {
 
   public async showWorkspacesModal(
     workspaceID: TWorkspaceID | null,
+    signal?: AbortSignal,
   ): Promise<TFormResult | null> {
+    if (signal?.aborted) return null;
     const targetId = workspaceID ?? this.ctx.getSelectedWorkspaceID();
     const workspace = this.ctx.getRawWorkspace(targetId);
     if (!workspace) return null;
     const containerPending =
       this.ctx.syncController?.defaultContainerPending(targetId) ?? false;
     const formConfig = this.createFormConfig(workspace, containerPending);
-    return await new Promise((resolve) => {
-      this.modalParent.showNoraModal(formConfig, {
-        width: 540,
-        height: 700,
-      }, (result: TFormResult | null) => {
-        if (
-          result &&
-          (containerPending ||
-            this.ctx.syncController?.defaultContainerPending(targetId))
-        ) {
-          resolve({
-            ...result,
-            userContextId: this.ctx.getRawWorkspace(targetId)?.userContextId ??
-              workspace.userContextId,
-          });
-        } else resolve(result);
-      });
+    const result = await this.modalParent.showNoraModal(formConfig, {
+      width: 540,
+      height: 700,
+      signal,
     });
+    if (!result || signal?.aborted) return null;
+    if (
+      containerPending ||
+      this.ctx.syncController?.defaultContainerPending(targetId)
+    ) {
+      return {
+        ...result,
+        userContextId: this.ctx.getRawWorkspace(targetId)?.userContextId ??
+          workspace.userContextId,
+      };
+    }
+    return result;
   }
 }
