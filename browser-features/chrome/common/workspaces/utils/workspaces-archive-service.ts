@@ -129,12 +129,22 @@ const safeWriteJSON = async (
   return JSON.stringify(saved) === expected && (!current || current());
 };
 
-const safeRemoveFile = async (path: string, canRemove?: () => boolean) => {
+const safeRemoveFile = async (
+  path: string,
+  canRemove?: () => boolean,
+  expected?: string,
+) => {
   try {
-    if (await IOUtils.exists(path)) {
+    if (!await IOUtils.exists(path)) return expected === undefined;
+    if (expected !== undefined) {
+      // The restoration can wait on native tabs and SessionStore. Recheck
+      // the file after that work, including metadata unknown to the reader.
       if (canRemove && !canRemove()) return false;
-      await IOUtils.remove(path);
+      const current = await safeReadJSON<unknown>(path);
+      if (JSON.stringify(current) !== expected) return false;
     }
+    if (canRemove && !canRemove()) return false;
+    await IOUtils.remove(path);
     return true;
   } catch (error) {
     logWorkspace("error", "WorkspacesArchiveService: failed to remove file");
@@ -180,6 +190,11 @@ const decodeSnapshot = (data: unknown): TWorkspaceSnapshot => {
 };
 
 export class WorkspacesArchiveService {
+  private readonly loaded = new WeakMap<
+    TWorkspaceSnapshot,
+    { path: string; contents: string }
+  >();
+
   public saveSnapshot(snapshot: TWorkspaceSnapshot): Promise<string>;
   public saveSnapshot(
     snapshot: TWorkspaceSnapshot,
@@ -214,7 +229,9 @@ export class WorkspacesArchiveService {
       return null;
     }
     try {
-      return decodeSnapshot(data);
+      const snapshot = decodeSnapshot(data);
+      this.loaded.set(snapshot, { path, contents: JSON.stringify(data) });
+      return snapshot;
     } catch {
       logWorkspace(
         "error",
@@ -227,9 +244,16 @@ export class WorkspacesArchiveService {
   public async removeSnapshot(
     archiveId: string,
     canRemove?: () => boolean,
+    restored?: TWorkspaceSnapshot,
   ): Promise<boolean> {
     const path = getSnapshotPath(archiveId);
-    return await safeRemoveFile(path, canRemove);
+    // Explicit deletion retains its existing semantics. Automatic removal
+    // consumes only the revision read for this specific restore.
+    if (!restored) return await safeRemoveFile(path, canRemove);
+    const record = this.loaded.get(restored);
+    if (!record || record.path !== path) return false;
+    this.loaded.delete(restored);
+    return await safeRemoveFile(path, canRemove, record.contents);
   }
 
   public async listSnapshots(): Promise<WorkspaceArchiveSummary[]> {

@@ -729,6 +729,7 @@ export class WorkspacesService implements WorkspacesDataManagerBase {
     const removed = await this.archiveService.removeSnapshot(
       archiveId,
       complete,
+      snapshot,
     );
     if (!removed || !complete()) return null;
 

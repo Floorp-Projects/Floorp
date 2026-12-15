@@ -636,7 +636,7 @@ export const workspaceScript = `
     check(good && !api.isWorkspaceID(old),"a confirmed archive can still commit after both refusals");
     await until(()=>!b.isConnected && gb.tabs.length===1 && gb.selectedTab===a,
       "only the confirmed archive closed its member");
-  } else if (boot === "managed-archive") {
+  } else if (boot === "managed-archive" || boot === "managed-replaced") {
     const gb=first.gBrowser, [a,b]=gb.tabs;
     const api=first.workspacesFuncs, other=normal.find(w=>w!==first), peer=other.gBrowser;
     const selected=peer.selectedTab, others=Array.from(peer.tabs);
@@ -664,6 +664,37 @@ export const workspaceScript = `
     check(!bytes.includes(idKey) && keys.every(k=>!bytes.includes(k)) &&
       JSON.parse(bytes).snapshot.tabs[0].state.extData[nonce]===custom,
       "on-disk archive is portable and retains custom state");
+    if (boot==="managed-replaced") {
+      const io=Components.utils.getGlobalForObject(api.archiveWorkspace).IOUtils;
+      const descriptor=Object.getOwnPropertyDescriptor(io,"exists");
+      const replacement=JSON.parse(bytes);
+      replacement.snapshot.workspace.name="Revised";
+      replacement.laterVersion={retained:true};
+      const updated=JSON.stringify(replacement);
+      let changed=false;
+      async function replaceBeforeRemove(path) {
+        const result=await descriptor.value.apply(this,arguments);
+        if (path===file && result && !changed && gb.tabs.length===2) {
+          await IOUtils.writeUTF8(file,updated);
+          changed=true;
+        }
+        return result;
+      }
+      let result;
+      try {
+        Object.defineProperty(io,"exists",{...descriptor,value:replaceBeforeRemove});
+        result=await api.restoreArchivedWorkspace(saved);
+      } finally { Object.defineProperty(io,"exists",descriptor); }
+      check(changed && gb.tabs.length===2 && gb.tabs.includes(a) && id(a)===keys[0],
+        "a later archive revision arrived after restoring the member");
+      check(result===null && await IOUtils.exists(file) && await IOUtils.readUTF8(file)===updated,
+        "restoration cannot delete a newer archive revision");
+      const restoredTab=gb.tabs.find(t=>t!==a);
+      check(ss.getCustomTabValue(restoredTab,nonce)===custom && peer.selectedTab===selected &&
+        others.every((t,i)=>peer.tabs[i]===t && id(t)===keys[i+2]),
+        "a failed removal preserves restored work and the other window");
+      return {checks, runtime:Services.appinfo.version};
+    }
     if (params.archiveCut) {
       const {SessionSaver}=ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionSaver.sys.mjs");
       const {SessionFile}=ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/SessionFile.sys.mjs");
@@ -818,6 +849,7 @@ export function workspacePlan(
     "managed-link",
     "managed-archive",
     "managed-write",
+    "managed-replaced",
     "live",
     "disabled",
     "corrupt",
@@ -851,7 +883,7 @@ export function workspacePlan(
         "noraneko.features.enabled": enabled(boot !== "absent"),
         "floorp.workspaces.enabled": boot !== "disabled",
         "nora.dev.workspace_tab_session": boot.startsWith("managed"),
-        ...(boot === "managed-archive"
+        ...(boot === "managed-archive" || boot === "managed-replaced"
           ? { "nora.dev.tab_session_identity": true }
           : {}),
         ...(boot === "seed"

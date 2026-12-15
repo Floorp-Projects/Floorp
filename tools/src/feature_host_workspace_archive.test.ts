@@ -786,6 +786,67 @@ Deno.test("selected tab's Gecko access clock changes on every read without chang
   );
 });
 
+Deno.test("only the exact archive read for restoration can be removed", async () => {
+  for (
+    const fault of ["changed", "metadata", "missing", "read", "retired", "same"]
+  ) {
+    let saved = {
+      version: 1,
+      snapshot: { workspace: { name: "Original" }, tabs: [] },
+      attachment: 1,
+    };
+    let reads = 0, removals = 0, active = true;
+    const archive = archiveWithIO({
+      exists: () => fault !== "missing",
+      readJSON: () => {
+        if (++reads === 2) {
+          if (fault === "read") throw new Error("read refused");
+          if (fault === "retired") active = false;
+        }
+        return structuredClone(saved);
+      },
+      remove: () => {
+        removals++;
+      },
+    });
+    const snapshot = await archive.loadSnapshot("archive");
+    assert(snapshot && snapshot.workspace.name === "Original");
+    assertEquals(
+      await archive.removeSnapshot("other", () => true, snapshot),
+      false,
+    );
+    assertEquals(
+      await archive.removeSnapshot(
+        "archive",
+        () => true,
+        structuredClone(snapshot),
+      ),
+      false,
+    );
+    assertEquals(
+      [reads, removals],
+      [1, 0],
+      "unrelated removals never reach the file",
+    );
+    if (fault === "changed") saved.snapshot.workspace.name = "Newer";
+    if (fault === "metadata") saved = { ...saved, attachment: 2 };
+    const ok = fault === "same";
+    assertEquals(
+      await archive.removeSnapshot("archive", () => active, snapshot),
+      ok,
+      fault,
+    );
+    assertEquals(removals, ok ? 1 : 0, fault);
+    assertEquals(
+      await archive.removeSnapshot("archive", () => true, snapshot),
+      false,
+      "a stale completion cannot replay",
+    );
+    assertEquals(removals, ok ? 1 : 0, fault);
+    assertEquals(reads, fault === "missing" ? 1 : 2, fault);
+  }
+});
+
 Deno.test("an unconfirmed archive cannot authorize a tab close or Sync deletion", async () => {
   for (const mode of ["short", "changed", "missing", "retire", "ok"]) {
     const { service, events, tabs, data, api, lifetime } = fixture();
