@@ -40,6 +40,7 @@ const { boot, offline, nonce, profile, pid, buildID2, policy, origin, distributi
   baseline, update, rejected, isolated, bundle, catalog, bundled, wheelInput } = arguments[0];
 const finish = arguments[arguments.length - 1];
 const checks = [];
+let builtinObservation;
 function check(ok, label) {
   if (!ok) throw new Error(label);
   checks.push(label);
@@ -199,8 +200,17 @@ async function until(condition, label) {
   // Count that evaluation and child independently on every boot.
   if (wheelInput) {
     const pinned=await M0FeatureHost.openTabStripWheelGuard();
+    // Keep the phase even on a failed positive control. Read only Core's
+    // allowlisted local detail, never the journal, exception or IPC payload.
+    const row=ChromeUtils.importESModule(glue).featureRecovery.localDetails()
+      .find(item=>item.id==="tab-strip-wheel-guard");
+    builtinObservation={status:pinned.recoveryStatus,evaluations:evaluations(),children:processes().length,
+      activationMs:row?.activationMs,activationFailure:row?.activationFailure,
+      activationDeadlineStep:row?.activationDeadlineStep};
     check(pinned.recoveryStatus==="active" && evaluations()===1,
       "built-in policy ran exactly once before handing off to the signed test host");
+    check(builtinObservation.children===1 && row?.activationMs && !row.activationFailure,
+      "Core observed one successful built-in activation before signed handoff");
     const child=await allocated("v1","built-in control");
     const report=await pinned.shutdown();
     check(!report.errors.length && !report.timedOut,"pinned host released before signed test");
@@ -582,10 +592,10 @@ async function until(condition, label) {
       "one publish and release per generation, no duplicate evaluation or residual owner");
     probeWheel(0,"after child exit");
     verifyCore("after child exit");
-    return {checks, runtime: Services.appinfo.version, isolated, preparationSamples, children, ...(wheelInput && {wheel,builtinEvaluations:builtin,signedEvaluations:evaluations()-builtin})};
+    return {checks, runtime: Services.appinfo.version, isolated, preparationSamples, children, ...(wheelInput && {wheel,builtinObservation,builtinEvaluations:builtin,signedEvaluations:evaluations()-builtin})};
   }
   return {checks, runtime: Services.appinfo.version};
-})().then(finish, error => finish({checks, error: String(error)}));
+})().then(finish, error => finish({checks, error: String(error), ...(builtinObservation && {builtinObservation})}));
 `;
 
 // Set the child's Gecko startup flag before spawn. A post-startup mode
