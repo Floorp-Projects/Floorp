@@ -31,6 +31,7 @@ export function watchTabRestore(win: Window): Readonly<RestoreState> {
   };
   restores.set(doc, state);
   let detached = false;
+  let registering = true;
   let watchingHide = false;
   const update = (event: Event) => {
     if (detached || event.target !== win || win.document !== doc) return;
@@ -41,13 +42,7 @@ export function watchTabRestore(win: Window): Readonly<RestoreState> {
     // Ignore content navigation and notifications from other documents.
     if (event.isTrusted && event.target === doc) detach();
   };
-  const detach = () => {
-    if (detached) return;
-    detached = true;
-    state.registered = false;
-    // Release owned hides while the departing tab strip still exists.
-    // Cancel pending sessions too, even if startup never finishes.
-    retirement.abort();
+  const release = () => {
     // A failed registration may have missed Busy or left a listener behind.
     // Keep this document unavailable. A replacement gets its own tracker.
     for (
@@ -68,6 +63,16 @@ export function watchTabRestore(win: Window): Readonly<RestoreState> {
       }
     }
   };
+  const detach = () => {
+    if (detached) return;
+    detached = true;
+    state.registered = false;
+    // Revoke access immediately, while the departing tab strip still exists.
+    // An in-flight add may not have installed its listener yet. Remove all
+    // listeners together when it returns, including if it throws.
+    retirement.abort();
+    if (!registering) release();
+  };
   try {
     win.addEventListener("SSWindowStateBusy", update, true);
     win.addEventListener("SSWindowRestoring", update, true);
@@ -83,5 +88,8 @@ export function watchTabRestore(win: Window): Readonly<RestoreState> {
   } catch (error) {
     detach();
     throw error;
+  } finally {
+    registering = false;
+    if (detached) release();
   }
 }

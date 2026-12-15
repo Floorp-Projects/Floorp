@@ -418,6 +418,32 @@ Deno.test("a tracker retired during pagehide registration cannot be reactivated"
   }
 });
 
+Deno.test("unload before the pagehide listener is installed also removes the late listener", async () => {
+  for (const throws of [false, true]) {
+    const t = fixture(false);
+    t.complete();
+    const add = t.win.addEventListener.bind(t.win);
+    const remove = t.win.removeEventListener.bind(t.win);
+    const listeners = new Map<string, unknown>();
+    t.win.addEventListener = (name, listener, options) => {
+      if (name === "pagehide") t.win.dispatchEvent(new Event("unload"));
+      add(name, listener, options);
+      listeners.set(name, listener);
+      if (throws && name === "pagehide") throw new Error("late add");
+    };
+    t.win.removeEventListener = (name, listener, options) => {
+      remove(name, listener, options);
+      if (listeners.get(name) === listener) listeners.delete(name);
+    };
+    if (throws) assertThrows(() => trackTabRestore(t.win), Error, "late add");
+    else trackTabRestore(t.win);
+    trackTabRestore(t.win);
+    assertEquals([...listeners.keys()], []);
+    assert(!isTabRestoreReady(t.win));
+    await assertRejects(t.open, Error, "NOT_READY");
+  }
+});
+
 Deno.test("failed tracking revokes partial listeners even when one removal fails", async () => {
   const t = fixture(false);
   t.complete();
