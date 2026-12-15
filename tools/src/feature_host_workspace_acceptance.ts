@@ -593,6 +593,49 @@ export const workspaceScript = `
     check(gb.tabs.length===6 && gb.tabs.includes(a) && gb.tabs.includes(b) &&
       redirected.linkedBrowser.currentURI?.spec===url(3) && first.workspacesFuncs.ownsTabVisibility(),
       "independent refusals retain the session and original tabs");
+  } else if (boot==="managed-write") {
+    const gb=first.gBrowser, [a,b]=gb.tabs, api=first.workspacesFuncs;
+    const old=b.getAttribute(membership);
+    const before=prefs.getStringPref(store), label=ss.getCustomTabValue(b,nonce);
+    ss.setCustomTabValue(b,nonce+"-unicode","作業🦊");
+    await until(()=>b.linkedBrowser.currentURI?.spec===url(1) && !b.hasAttribute("busy"),
+      "stable archive source before the I/O fault");
+    await TabStateFlusher.flushWindow(first);
+    const directory=PathUtils.join(profile,"workspaces","archive");
+    const io=Components.utils.getGlobalForObject(api.archiveWorkspace).IOUtils;
+    const write=Object.getOwnPropertyDescriptor(io,"writeJSON");
+    check(typeof write?.value==="function" && old && b.hidden && label,"archive fault control");
+    for(const mode of ["short","changed"]) {
+      let remaining=1, actual, report;
+      async function fault(path,record,options) {
+        if(!path.startsWith(directory) || !remaining) return write.value.apply(this,arguments);
+        remaining--;
+        const expected=JSON.stringify(record);
+        const data=mode==="changed"?JSON.parse(expected.replace(JSON.stringify(label),JSON.stringify(label[0]+"-9"))):record;
+        const n=await write.value.call(this,path,data,options);
+        actual=await io.readUTF8(path);
+        const size=new TextEncoder().encode(expected).length;
+        const count=typeof n==="number"?n:n?.size;
+        report=mode==="short"?(typeof n==="number"?n-1:{...n,size:count-1}):n;
+        check(count===size && (mode==="changed")===(actual!==expected) && actual.includes("作業🦊"),
+          "controlled "+mode+" archive write in "+size+" UTF-8 bytes with "+(typeof n==="number"?"numeric":"object")+" result");
+        return report;
+      }
+      let result;
+      try {
+        Object.defineProperty(io,"writeJSON",{...write,value:fault});
+        result=await api.archiveWorkspace(old);
+      } finally { Object.defineProperty(io,"writeJSON",write); }
+      check(!remaining && actual && (typeof report==="number"?report:report?.size)>0,"real "+mode+" write was exercised");
+      check(result===null && api.isWorkspaceID(old) && gb.tabs.length===2 && gb.tabs[0]===a && gb.tabs[1]===b &&
+        !b.closing && b.hidden && gb.selectedTab===a && ss.getCustomTabValue(b,nonce)===label &&
+        b.getAttribute(membership)===old && prefs.getStringPref(store)===before,
+        mode+" archive cannot close or delete the original workspace");
+    }
+    const good=await api.archiveWorkspace(old);
+    check(good && !api.isWorkspaceID(old),"a confirmed archive can still commit after both refusals");
+    await until(()=>!b.isConnected && gb.tabs.length===1 && gb.selectedTab===a,
+      "only the confirmed archive closed its member");
   } else if (boot === "managed-archive") {
     const gb=first.gBrowser, [a,b]=gb.tabs;
     const api=first.workspacesFuncs, other=normal.find(w=>w!==first), peer=other.gBrowser;
@@ -774,6 +817,7 @@ export function workspacePlan(
     "managed-stop",
     "managed-link",
     "managed-archive",
+    "managed-write",
     "live",
     "disabled",
     "corrupt",

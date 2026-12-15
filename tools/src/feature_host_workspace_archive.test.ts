@@ -284,6 +284,8 @@ function fixture() {
     },
     deleteWorkspace: (key: string) => {
       record("delete");
+      // WorkspacesDataManager.deleteWorkspace updates the data store once.
+      api.dataWrites++;
       data.delete(key);
     },
   };
@@ -784,11 +786,54 @@ Deno.test("selected tab's Gecko access clock changes on every read without chang
   );
 });
 
+Deno.test("an unconfirmed archive cannot authorize a tab close or Sync deletion", async () => {
+  for (const mode of ["short", "changed", "missing", "retire", "ok"]) {
+    const { service, events, tabs, data, api, lifetime } = fixture();
+    let stored = "", ioPath = "", reads = 0, writes = 0;
+    const unicode = "作業🦊";
+    data.get(id)!.name = unicode;
+    service.archiveService = archiveWithIO({
+      exists: () => true,
+      writeJSON(path: string, record: unknown, options: unknown) {
+        assertEquals(options, { mode: "create", flush: true });
+        ioPath = path;
+        writes++;
+        stored = JSON.stringify(record);
+        const size = new TextEncoder().encode(stored).length;
+        if (mode === "changed") stored = stored.replace("robots#1", "robots#9");
+        return mode === "short" ? size - 1 : size;
+      },
+      readJSON(path: string) {
+        reads++;
+        assertEquals(path, ioPath);
+        if (mode === "missing") throw new Error("read failed");
+        if (mode === "retire") lifetime.abort();
+        return JSON.parse(stored);
+      },
+    });
+    const ok = mode === "ok";
+    assertEquals(
+      await service.archiveWorkspace(id),
+      ok ? "archive" : null,
+      mode,
+    );
+    assertEquals(writes, 1);
+    assert(stored.includes(unicode));
+    assertEquals(reads, mode === "short" ? 0 : 1, mode);
+    assertEquals(tabs.length, ok ? 0 : 2, mode);
+    assertEquals(data.has(id), !ok, mode);
+    assertEquals(events.includes("sync"), ok, mode);
+    assertEquals(events.includes("close"), ok, mode);
+    assertEquals(api.dataWrites, ok ? 1 : 0, mode);
+  }
+});
+
 for (const stop of ["missing", "existing", "created", "written", "none"]) {
   Deno.test(`archive checks ownership after directory I/O (stop: ${stop})`, async () => {
     const { api, service, events, tabs, store, data, lifetime } = fixture();
     const directory = "profile/workspaces/archive";
     const writes: string[] = [];
+    let persisted = "";
     service.archiveService = archiveWithIO({
       exists(path: string) {
         assertEquals(path, directory);
@@ -811,7 +856,15 @@ for (const stop of ["missing", "existing", "created", "written", "none"]) {
           "about:robots#2",
         ]);
         if (stop === "written") api.active = false;
-        return Promise.resolve();
+        persisted = JSON.stringify(file);
+        return Promise.resolve({
+          size: new TextEncoder().encode(persisted).byteLength,
+          jsonLength: persisted.length,
+        });
+      },
+      readJSON(path: string) {
+        assertEquals(path, directory + "/archive.json");
+        return JSON.parse(persisted);
       },
     });
     const saved = await service.archiveWorkspace(id);

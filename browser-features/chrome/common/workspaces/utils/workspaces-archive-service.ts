@@ -99,13 +99,34 @@ const safeReadJSON = async <T>(path: string): Promise<T | null> => {
   }
 };
 
-const safeWriteJSON = async (path: string, data: unknown) => {
+const safeWriteJSON = async (
+  path: string,
+  data: WorkspaceArchiveFile,
+  current?: () => boolean,
+) => {
+  const expected = JSON.stringify(data);
+  const bytes = new TextEncoder().encode(expected).byteLength;
+  if (current && !current()) return false;
+  let receipt: unknown;
   try {
-    await IOUtils.writeJSON(path, data);
+    receipt = await IOUtils.writeJSON(path, data, {
+      mode: "create",
+      flush: true,
+    });
   } catch (error) {
     logWorkspace("error", "WorkspacesArchiveService: failed to write JSON");
     throw error;
   }
+  // The generated declaration still describes a numeric return. The
+  // current Runtime reports {jsonLength, size} for an uncompressed write.
+  const size = receipt && typeof receipt === "object" && "size" in receipt
+    ? receipt.size
+    : receipt;
+  if (size !== bytes || (current && !current())) return false;
+  // A complete count does not prove the same snapshot can be restored.
+  // Never close live members or remove an unrecognized file on mismatch.
+  const saved = await safeReadJSON<unknown>(path);
+  return JSON.stringify(saved) === expected && (!current || current());
 };
 
 const safeRemoveFile = async (path: string, canRemove?: () => boolean) => {
@@ -176,7 +197,10 @@ export class WorkspacesArchiveService {
 
     // A window can lose its lease during either directory lookup or creation.
     if (canSave && !canSave()) return null;
-    await safeWriteJSON(path, createArchiveFile(snapshot));
+    if (!await safeWriteJSON(path, createArchiveFile(snapshot), canSave)) {
+      if (canSave) return null;
+      throw new Error("Unconfirmed workspace archive");
+    }
 
     return archiveId;
   }
