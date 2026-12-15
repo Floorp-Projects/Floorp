@@ -292,6 +292,13 @@ class TrialTests(unittest.TestCase):
         resources.mkdir(parents=True)
         self.browser.write_bytes(b"executable")
         (resources / "chrome.manifest").write_bytes(b"manifest")
+        self.startup_inputs = [
+            resources / "browser/chrome/browser/content/browser" / leaf
+            for leaf in ("browser.xhtml", "browser-init.js")
+        ] + [resources / "modules/BrowserUtils.sys.mjs"]
+        for path in self.startup_inputs:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"original")
         mounts = resources / "noraneko-devdir"
         mounts.mkdir()
         (mounts / "noraneko.manifest").write_bytes(b"mounted")
@@ -353,6 +360,24 @@ class TrialTests(unittest.TestCase):
         self.receipt.write_text(json.dumps(dict(json.loads(self.receipt.read_text()),artifactSha256="f"*64)))
         self.assertEqual(self.invoke(False)["failure"],"local-runtime-mismatch")
         self.helper.HostProcess.assert_not_called()
+
+    def test_local_build_rejects_drift_in_injected_document(self):
+        self.local_build()
+        self.hosts[0].close.side_effect = lambda: self.startup_inputs[0].write_bytes(b"changed")
+        self.assertEqual(self.invoke(False)["failure"], "changed-assembly")
+        self.assertEqual(len(self.prefs), 1)
+
+    def test_local_build_rejects_drift_in_startup_sender(self):
+        self.local_build()
+        self.hosts[0].close.side_effect = lambda: self.startup_inputs[1].write_bytes(b"changed")
+        self.assertEqual(self.invoke(False)["failure"], "changed-assembly")
+        self.assertEqual(len(self.prefs), 1)
+
+    def test_local_build_rejects_drift_in_startup_module(self):
+        self.local_build()
+        self.hosts[0].close.side_effect = lambda: self.startup_inputs[2].write_bytes(b"changed")
+        self.assertEqual(self.invoke(False)["failure"], "changed-assembly")
+        self.assertEqual(len(self.prefs), 1)
 
     def test_local_build_reports_a_changed_module_before_restart(self):
         self.local_build()

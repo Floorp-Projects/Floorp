@@ -476,7 +476,12 @@ def local_evidence(resources, runtime, lock_hash):
     # The executable is only the launcher. Check both manifests and the linked
     # feature, module and startup trees, including generated chunks.
     mounts = resources / "noraneko-devdir"
-    files = [resources / "chrome.manifest", mounts / "noraneko.manifest"]
+    # The injected entry point and both sides of delayed startup live
+    # outside the mounted trees. A receipt alone cannot detect edits here.
+    browser = resources / "browser/chrome/browser/content/browser"
+    files = [resources / "chrome.manifest", mounts / "noraneko.manifest",
+             browser / "browser.xhtml", browser / "browser-init.js",
+             resources / "modules/BrowserUtils.sys.mjs"]
     for name, source, entry in [("content", "loader-features", "core.js"),
                                 ("resource", "loader-modules", "modules/BrowserGlue.sys.mjs"),
                                 ("startup", "startup", "chrome_root.js")]:
