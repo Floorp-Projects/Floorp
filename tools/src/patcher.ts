@@ -85,6 +85,41 @@ export function patchNeeded(): boolean {
   return false;
 }
 
+// Reverse dependencies in the opposite order to installation. Git applies
+// each file atomically across its hunks unless --reject is requested.
+export function reverseCachedPatches(
+  cache: string,
+  runGit = runCommandChecked,
+): void {
+  const entries = Array.from(Deno.readDirSync(cache))
+    .map((e) => e.name)
+    .filter((name) => patchAppliesToCurrentPlatform(name))
+    .sort().reverse();
+  for (const patch of entries) {
+    const patchPath = path.join(cache, patch);
+    const result = runGit(
+      "git",
+      [
+        "apply",
+        "-R",
+        "--whitespace=fix",
+        "--unsafe-paths",
+        "--directory",
+        binDir(),
+        patchPath,
+      ],
+      undefined,
+    );
+    if (!result.success) {
+      logger.warn(`Failed to reverse patch: ${patchPath}`);
+      logger.warn(result.stderr);
+      throw new Error("Reverse Patch Failed: aborted");
+    }
+    // A later failure must not leave this patch recorded as installed.
+    Deno.removeSync(patchPath);
+  }
+}
+
 export function applyPatches(): void {
   if (!patchNeeded()) {
     logger.info("No patches needed to apply.");
@@ -94,34 +129,7 @@ export function applyPatches(): void {
   // Reverse previously applied patches if any
   if (exists(PATCHES_TMP)) {
     logger.info("Reversing previously applied patches.");
-    let reverseIsAborted = false;
-    const entries = Array.from(Deno.readDirSync(PATCHES_TMP))
-      .map((e) => e.name)
-      .filter((name) => patchAppliesToCurrentPlatform(name))
-      .sort();
-    for (const patch of entries) {
-      const patchPath = path.join(PATCHES_TMP, patch);
-      const result = runCommandChecked(
-        "git",
-        [
-          "apply",
-          "-R",
-          "--reject",
-          "--whitespace=fix",
-          "--unsafe-paths",
-          "--directory",
-          binDir(),
-          patchPath,
-        ],
-        undefined,
-      );
-      if (!result.success) {
-        logger.warn(`Failed to reverse patch: ${patchPath}`);
-        logger.warn(result.stderr);
-        reverseIsAborted = true;
-      }
-    }
-    if (reverseIsAborted) throw new Error("Reverse Patch Failed: aborted");
+    reverseCachedPatches(PATCHES_TMP);
     try {
       safeRemove(PATCHES_TMP);
     } catch {
@@ -140,7 +148,6 @@ export function applyPatches(): void {
       "git",
       [
         "apply",
-        "--reject",
         "--whitespace=fix",
         "--unsafe-paths",
         "--directory",
