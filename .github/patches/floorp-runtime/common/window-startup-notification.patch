@@ -1,0 +1,26 @@
+diff --git a/browser/base/content/browser-init.js b/browser/base/content/browser-init.js
+--- a/browser/base/content/browser-init.js
++++ b/browser/base/content/browser-init.js
+@@ -747,5 +747,5 @@
+     this.delayedStartupFinished = true;
+     _resolveDelayedStartup();
+-    Services.obs.notifyObservers(window, "browser-delayed-startup-finished");
++    BrowserUtils.notifyDelayedStartupFinished(window);
+     Glean.browserTimings.startupTimeline.delayedStartupFinished.set(
+       Services.telemetry.msSinceProcessStart()
+diff --git a/toolkit/modules/BrowserUtils.sys.mjs b/toolkit/modules/BrowserUtils.sys.mjs
+--- a/toolkit/modules/BrowserUtils.sys.mjs
++++ b/toolkit/modules/BrowserUtils.sys.mjs
+@@ -201,4 +201,12 @@
+  */
+ export var BrowserUtils = {
++  // Notify synchronously from the shared module. Native observers may
++  // register promise reactions during this call. Their incumbent global
++  // must not keep the closing browser window alive until a shared import
++  // finishes. The notification subject is still the original window.
++  notifyDelayedStartupFinished(win) {
++    Services.obs.notifyObservers(win, "browser-delayed-startup-finished");
++  },
++
+   /**
+    * Return or create a principal with the content of one, and the originAttributes

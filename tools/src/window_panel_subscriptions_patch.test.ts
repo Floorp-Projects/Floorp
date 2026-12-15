@@ -127,3 +127,42 @@ Deno.test("window startup dispatch matches in source and extracted Runtime", asy
     ),
   );
 });
+
+Deno.test("delayed startup notifies once from the shared module with the original window", async () => {
+  const file = "window-startup-notification.patch";
+  const source = await Deno.readTextFile(
+    ".github/patches/floorp-runtime/common/" + file,
+  );
+  assertEquals(
+    await Deno.readTextFile("tools/patches/" + file),
+    source
+      .replaceAll(
+        "browser/base/content/browser-init.js",
+        "browser/chrome/browser/content/browser/browser-init.js",
+      )
+      .replaceAll(
+        "toolkit/modules/BrowserUtils.sys.mjs",
+        "modules/BrowserUtils.sys.mjs",
+      ),
+  );
+  const [call, ...method] = source.split("\n").filter((line) =>
+    line.startsWith("+") && !line.startsWith("+++")
+  ).map((line) => line.slice(1));
+  const notify = new Function(
+    "Services",
+    "window",
+    "const BrowserUtils = {\n" + method.join("\n") + "\n};\n" + call,
+  );
+  const win = {};
+  let calls = 0;
+  notify({
+    obs: {
+      notifyObservers(subject: unknown, topic: string) {
+        assertStrictEquals(subject, win);
+        assertEquals(topic, "browser-delayed-startup-finished");
+        calls++;
+      },
+    },
+  }, win);
+  assertEquals(calls, 1);
+});

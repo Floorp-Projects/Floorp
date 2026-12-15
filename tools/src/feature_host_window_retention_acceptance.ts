@@ -161,6 +161,15 @@ const script = String.raw`
       realms:manager.JSMainRuntimeRealmsSystem, heap:manager.heapAllocated, ghost:manager.ghostWindows
     });
   }
+  // The shared sender must preserve the native subject and ordering.
+  // A strong set of observed windows would invalidate the GC control.
+  const notified = new WeakSet();
+  let notifications = 0;
+  const topic = "browser-delayed-startup-finished";
+  const startup = win => {
+    notifications++;
+    if (win.gBrowserInit?.delayedStartupFinished) notified.add(win);
+  };
   async function exercise(privateWindow, olderFirst) {
     const owned = new Set();
     async function open(isPrivate) {
@@ -170,6 +179,7 @@ const script = String.raw`
       owned.add(win);
       await until(() => bundledReady(win) && locale.getTranslationProvider()?.t &&
         locale.getTranslationProvider() !== previous, "secondary provider ready");
+      check(notified.has(win), "native delayed startup announced for this window");
       check(ready(win) && PrivateBrowsingUtils.isWindowPrivate(win) === isPrivate, "window mode");
       await until(() => subscriptions() > before, "secondary panel subscribed");
       check(subscriptions() === before + 1, "one subscription per window");
@@ -210,18 +220,30 @@ const script = String.raw`
   }
   await collect();
   await sample("base");
-  await exercise(false, true);
-  await sample("older-first");
-  await exercise(true, false);
-  await sample("newer-first");
+  Services.obs.addObserver(startup, topic);
+  try {
+    await exercise(false, true);
+    await sample("older-first");
+    await exercise(true, false);
+    await sample("newer-first");
+    check(notifications === 4, "one native delayed startup notification per window");
+  } finally {
+    Services.obs.removeObserver(startup, topic);
+  }
   await collect();
   await sample("minimized");
   await collect();
   await sample("second-collection");
+  function checkReleased(phase) {
+    for (const [kind, refs] of [["windows",weakWindows],["documents",weakDocs],["tab bars",weakNodes]]) {
+      check(refs.length === 4 && live(refs) === 0, live(refs) + " retained " + kind + " " + phase);
+    }
+  }
   // Preserve the online samples before settling the same profile. No
   // changes to the clients, their data, or the ordinary assertion set.
   if (params.afterClose) {
     check(!Services.io.offline, "online through both collections");
+    checkReleased("before switching offline");
     Services.io.offline = true;
   }
   if (params.offline || params.afterClose) {
@@ -233,9 +255,7 @@ const script = String.raw`
     await sample("settled-again");
     check(Services.io.offline && !client._importingPromise && !startupClient._importingPromise,
       "remained offline with no outstanding startup reads");
-    for (const [kind, refs] of [["windows",weakWindows],["documents",weakDocs],["tab bars",weakNodes]]) {
-      check(refs.length === 4 && live(refs) === 0, live(refs) + " retained " + kind + " after collection");
-    }
+    checkReleased("after settlement");
   }
   checkUnusedModal(first);
   return {checks, samples, runtime:Services.appinfo.version, featureCount:enabled.common.length+enabled.static.length};
