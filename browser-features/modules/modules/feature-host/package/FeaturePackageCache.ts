@@ -52,6 +52,10 @@ function fail(code: FeaturePackageCacheErrorCode): never {
   throw new FeaturePackageCacheError(code);
 }
 
+function checkCancellation(signal?: AbortSignal): void {
+  if (signal?.aborted) fail("cache-aborted");
+}
+
 function boundedError(error: unknown): unknown {
   try {
     if (
@@ -198,6 +202,7 @@ export function openFeaturePackageCache(
     async function readAndVerify(
       hash: string,
       policy: FeaturePackagePolicy,
+      signal?: AbortSignal,
     ): Promise<
       { readonly bytes: Uint8Array; readonly result: VerifiedFeaturePackage }
     > {
@@ -207,16 +212,17 @@ export function openFeaturePackageCache(
       } catch {
         return fail("cache-storage");
       }
+      checkCancellation(signal);
       assertRegularEntry(entry);
-      let bytes: Uint8Array;
+      let stored: Uint8Array;
       try {
-        bytes = snapshotFeaturePackageBytes(
-          await storage.read(hash, FEATURE_PACKAGE_MAX_BYTES + 1),
-        );
+        stored = await storage.read(hash, FEATURE_PACKAGE_MAX_BYTES + 1);
       } catch (error: unknown) {
         if (error instanceof FeaturePackageError) throw error;
         return fail("cache-storage");
       }
+      checkCancellation(signal);
+      const bytes = snapshotFeaturePackageBytes(stored);
       let result: VerifiedFeaturePackage;
       try {
         result = await verifySignedFeaturePackage(bytes, policy);
@@ -236,8 +242,9 @@ export function openFeaturePackageCache(
           if (policy.featureId !== featureId) fail("cache-policy-mismatch");
           const retained = snapshotRetainedPackages(retainedInput);
           return async () => {
-            if (signal?.aborted) fail("cache-aborted");
+            checkCancellation(signal);
             const verified = await verifySignedFeaturePackage(bytes, policy);
+            checkCancellation(signal);
             const hash = verified.packageSha256;
             let existing: FeaturePackageCacheEntry | null;
             try {
@@ -245,9 +252,10 @@ export function openFeaturePackageCache(
             } catch {
               return fail("cache-storage");
             }
+            checkCancellation(signal);
             if (existing) {
-              const stored = await readAndVerify(hash, policy);
-              if (signal?.aborted) fail("cache-aborted");
+              const stored = await readAndVerify(hash, policy, signal);
+              checkCancellation(signal);
               if (!sameBytes(stored.bytes, bytes)) fail("cache-corrupt");
               return stored.result;
             }
@@ -258,7 +266,7 @@ export function openFeaturePackageCache(
             } catch {
               return fail("cache-storage");
             }
-            if (signal?.aborted) fail("cache-aborted");
+            checkCancellation(signal);
             const layout = validateDirectoryEntries(entries);
             let reclaim: string | undefined;
             if (layout.packageHashes.length === MAX_PACKAGES) {
@@ -266,11 +274,11 @@ export function openFeaturePackageCache(
               for (const candidate of layout.packageHashes.sort()) {
                 if (retained.has(candidate)) continue;
                 try {
-                  await readAndVerify(candidate, policy);
+                  await readAndVerify(candidate, policy, signal);
                   reclaim = candidate;
                   break;
                 } catch (error) {
-                  if (signal?.aborted) fail("cache-aborted");
+                  checkCancellation(signal);
                   // Leave unusable envelopes in place, including corrupt evidence.
                   if (
                     !(error instanceof FeaturePackageError) &&
@@ -282,7 +290,7 @@ export function openFeaturePackageCache(
               if (!reclaim) fail("cache-capacity");
             }
             // Finish the staging transaction once it starts mutating storage.
-            if (signal?.aborted) fail("cache-aborted");
+            checkCancellation(signal);
             if (layout.hasStaging) {
               try {
                 await storage.removeStaging();

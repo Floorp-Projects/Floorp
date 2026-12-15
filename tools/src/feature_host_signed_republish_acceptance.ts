@@ -23,6 +23,8 @@
 // Add --stalled-read or --rejected-read to delay signed recovery until after
 // its deadline, then finish the original journal read with bytes or an error.
 // --stalled-package / --rejected-package do the same during cache verification.
+// --stalled-package also revokes and restores trial mode during each read-only
+// lookup of a restaged v1 before installing or evaluating any package.
 // --stalled-temp, --stalled-move and --stalled-final hold a recovery write
 // before replacement, after submission, or after actual window publication.
 // --stalled-detach also fails cleanup in a second window during the final write.
@@ -634,6 +636,45 @@ function check(ok, label) {
     const entry = await host.stage(Uint8Array.from(bytes[item.version]));
     check(Object.keys(item).every(key => item[key] === entry[key]), "exact signed "+item.version+" metadata");
   };
+  async function revokeRestage(cancelAt) {
+    const root = PathUtils.join(profile,"floorp-signed-package-cache-v1","tests",nonce,policy.featureId);
+    const storage = load("package/FeaturePackageCacheStorage").GeckoFeaturePackageCacheStorage.prototype;
+    const inspect = Object.getOwnPropertyDescriptor(storage,"inspect");
+    const read = Object.getOwnPropertyDescriptor(storage,"read");
+    const saved = await IOUtils.readUTF8(file), savedWrites = writes, savedRevision = revision();
+    const tabs = Array.from(win.gBrowser.tabs), selected = win.gBrowser.selectedTab;
+    let probes = 0, reads = 0;
+    const label = "restaging v1 revoked at lookup "+cancelAt;
+    try {
+      Object.defineProperty(storage,"inspect",{...inspect,value:async function(name) {
+        const entry = await inspect.value.call(this,name);
+        if (this.root.path === root && name === v1.packageSha256 && ++probes === cancelAt) {
+          prefs.setStringPref("nora.startup.mode","production");
+          prefs.setStringPref("nora.startup.mode","test");
+        }
+        return entry;
+      }});
+      Object.defineProperty(storage,"read",{...read,value:function() {
+        if (this.root.path === root) reads++;
+        return read.value.apply(this,arguments);
+      }});
+      const outcome = await host.stage(Uint8Array.from(bytes.v1)).then(() => "unexpected success",e => e.code);
+      check(outcome === "aborted" && probes === cancelAt && reads === 0,
+        label+" stops before further I/O ("+outcome+", probes="+probes+", reads="+reads+")");
+    } finally {
+      prefs.setStringPref("nora.startup.mode","test");
+      Object.defineProperty(storage,"inspect",inspect);
+      Object.defineProperty(storage,"read",read);
+    }
+    check(savedRevision === revision() && writes === savedWrites && await IOUtils.readUTF8(file) === saved &&
+      !evaluations() && !live().length && observed(null),label+" preserves journal and inactive state");
+    const stored = await IOUtils.read(PathUtils.join(root,v1.packageSha256));
+    check(stored.length === bytes.v1.length && stored.every((b,i) => b === bytes.v1[i]) &&
+      (await IOUtils.getChildren(root)).length === 1,label+" preserves the sole verified package");
+    check(tabs.length === win.gBrowser.tabs.length && tabs.every((tab,i) => tab === win.gBrowser.tabs[i]) &&
+      selected === win.gBrowser.selectedTab && !selected.hidden,label+" preserves reachable tabs and selection");
+    await stage(v1);
+  }
   async function failFirstWrite(operation,previousPrefix) {
     // Match only the exact synthetic host, file, phase and payload.
     const cache = PathUtils.join(profile,"floorp-signed-package-cache-v1","tests",nonce,policy.featureId);
@@ -777,6 +818,10 @@ function check(ok, label) {
   }
   if (creating) {
     await stage(v1);
+    if (commit && readFault === "stalled-package") {
+      await revokeRestage(1);
+      await revokeRestage(2);
+    }
     check((await host.install("install",revision(),v1.packageSha256)).status === "succeeded" &&
       !evaluations() && !live().length && observed(null), "installation without activation");
     check((await host.enable("enable",revision())).status === "succeeded" &&

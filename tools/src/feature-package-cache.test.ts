@@ -268,6 +268,117 @@ async function abortDuringLayoutInspection(entryCount: number): Promise<void> {
   }
 }
 
+for (
+  const [label, fileCount, cancelAt] of [
+    ["cache miss", 0, 1],
+    ["cache hit", 1, 1],
+    ["stored package verification", 1, 2],
+    ["reclamation candidate verification", 32, 2],
+  ] as const
+) {
+  Deno.test(`canceling a ${label} lookup stops further cache I/O`, async () => {
+    const data = state();
+    const bytes = await packageBytes("globalThis.__m3bLookup = true;");
+    const { packageSha256 } = await verifySignedFeaturePackage(
+      bytes,
+      basePolicy,
+    );
+    if (fileCount === 1) data.files.set(packageSha256, bytes);
+    if (fileCount === 32) {
+      for (let i = 0; i < fileCount; i++) {
+        data.files.set(i.toString(16).padStart(64, "0"), new Uint8Array([i]));
+      }
+    }
+    const saved = structuredClone(data.files);
+    const controller = new AbortController();
+    let inspections = 0, listings = 0, reads = 0, writes = 0;
+    data.readStarted = () => reads++;
+    data.stagingStarted = () => writes++;
+    const storage = new class extends MemoryStorage {
+      override async inspect(name: string) {
+        const entry = await super.inspect(name);
+        if (++inspections === cancelAt) controller.abort();
+        return entry;
+      }
+      override enumerate(limit: number) {
+        listings++;
+        return super.enumerate(limit);
+      }
+    }(data);
+    const cache = await openFeaturePackageCache(
+      basePolicy.featureId,
+      "profile/features/canceled-lookup",
+      storage,
+    );
+    try {
+      await expectCode(
+        cache.put(bytes, basePolicy, [], controller.signal),
+        "cache-aborted",
+      );
+      assertEquals([inspections, listings, reads, writes], [
+        cancelAt,
+        fileCount === 32 ? 1 : 0,
+        0,
+        0,
+      ]);
+      assertEquals(data.files, saved);
+      if (fileCount !== 32) {
+        assertEquals(
+          (await cache.put(bytes, basePolicy)).packageSha256,
+          packageSha256,
+        );
+      }
+    } finally {
+      await cache.close();
+    }
+  });
+}
+
+Deno.test("cancellation during a stored read precedes parsing its stale result", async () => {
+  const data = state();
+  const cache = await openFeaturePackageCache(
+    basePolicy.featureId,
+    "profile/features/canceled-read",
+    new MemoryStorage(data),
+  );
+  try {
+    const bytes = await packageBytes("globalThis.__m3bRead = true;");
+    const stored = await cache.put(bytes, basePolicy);
+    const controller = new AbortController();
+    data.readReplacement = new Uint8Array([0]);
+    data.readStarted = () => controller.abort();
+    await expectCode(
+      cache.put(bytes, basePolicy, [], controller.signal),
+      "cache-aborted",
+    );
+    assertEquals(await cache.read(stored.packageSha256, basePolicy), stored);
+  } finally {
+    await cache.close();
+  }
+});
+
+Deno.test("cancellation after staging starts still finishes and verifies the cache transaction", async () => {
+  const data = state();
+  const controller = new AbortController();
+  data.stagingStarted = () => controller.abort();
+  const reads: string[] = [];
+  data.readStarted = (name) => reads.push(name);
+  const cache = await openFeaturePackageCache(
+    basePolicy.featureId,
+    "profile/features/canceled-staging",
+    new MemoryStorage(data),
+  );
+  try {
+    const bytes = await packageBytes("globalThis.__m3bFinish = true;");
+    const stored = await cache.put(bytes, basePolicy, [], controller.signal);
+    assert(controller.signal.aborted);
+    assertEquals(reads, ["candidate.tmp", stored.packageSha256]);
+    assertEquals([...data.files.entries()], [[stored.packageSha256, bytes]]);
+  } finally {
+    await cache.close();
+  }
+});
+
 Deno.test("verified cache preserves exact bytes through reopen and is idempotent", async () => {
   const bytes = await packageBytes(
     "globalThis.__m3bPackageSourceRan = true;\r\n",
