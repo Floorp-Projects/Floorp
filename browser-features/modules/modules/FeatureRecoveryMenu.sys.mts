@@ -984,6 +984,15 @@ function attach(win: RecoveryWindow) {
   try {
     win.addEventListener("unload", comparison.end, { once: true });
     tools.appendChild(menu);
+    if (import.meta.env.MODE === "test") {
+      // Record actual publication, before a driver can connect. A missing
+      // performance API must never block recovery.
+      try {
+        win.performance?.mark("floorp-test-core-recovery-ready");
+      } catch {
+        // The timing probe will surface a missing mark.
+      }
+    }
   } catch (error) {
     try {
       if (menu.parentNode === tools) menu.remove();

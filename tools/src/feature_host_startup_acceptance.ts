@@ -176,6 +176,23 @@ const exercise = String.raw`
   }
   await until(() => windows().length === 2 && windows().every(w => ready(w) && menu(w)), "two Core windows");
   const normal = windows();
+  // Gecko startup timestamps have a wall-clock origin. Never persist
+  // absolute timestamps or substitute driver connection time for startup.
+  const info = Services.startup.getStartupInfo();
+  const origin = info.process.getTime();
+  const sinceProcess = stamp => Math.round(stamp - origin);
+  const menuReadyMs = bundled ? normal.map(w => {
+    const marks = w.performance.getEntriesByName("floorp-test-core-recovery-ready","mark");
+    check(marks.length===1, "one recovery publication per document");
+    return sinceProcess(w.performance.timeOrigin + marks[0].startTime);
+  }).sort((a,b)=>a-b) : [];
+  const timing = {menuReadyMs, lazy:[]};
+  for (const key of ["firstPaint","sessionRestored"]) {
+    if (info[key]) timing[key+"Ms"] = sinceProcess(info[key].getTime());
+  }
+  check([...menuReadyMs, timing.firstPaintMs, timing.sessionRestoredMs]
+    .every(t=>t===undefined || Number.isSafeInteger(t) && t>=0), "startup deltas");
+
   if (params.defaultModules) for(const [i,w] of normal.entries()) await checkWindowCatalog(w,"ordinary "+i);
   const originals = normal.map(w => [...w.gBrowser.tabs]);
   const identities = new Set();
@@ -217,11 +234,13 @@ const exercise = String.raw`
       const selected = g.selectedTab;
       const id = ss.getCustomTabValue(tab,key);
       check(!tab.linkedPanel && tab.hasAttribute("pending"),phase+" pending before selection "+id);
+      const started = ChromeUtils.now();
       select(w,slot);
       const loaded = url => g.selectedTab===tab && tab.linkedPanel && !tab.hasAttribute("pending") &&
         !ss.isTabRestoring(tab) && tab.linkedBrowser.currentURI.spec===url &&
         !tab.linkedBrowser.webProgress.isLoadingDocument;
       await until(()=>loaded(address),phase+" lazy browser restored "+id);
+      timing.lazy.push({phase, selectionToLoadedMs:ChromeUtils.now()-started});
       const browser = tab.linkedBrowser;
       check(browser.canGoBack && ss.getCustomTabValue(tab,key)===id,phase+" restored live history "+id);
       if (navigate) {
@@ -238,6 +257,9 @@ const exercise = String.raw`
     inspectSession(phase+" after lazy selection");
   }
   inspectSession("restore",true);
+  // This includes Marionette startup. It is an upper bound for the
+  // first successful operation, not a browser readiness event.
+  timing.verifiedTabSelectionByMs = sinceProcess(Date.now());
   if (large) await restoreLazy("restore", probes[0]);
   check(core.blocked === bypass && core.blockedOnStartup === bypass,"Core choice matches boot");
   const specs = [
@@ -791,7 +813,7 @@ const exercise = String.raw`
   checkCatalog("final");
   inspectSession("final",true);
   if (large) await restoreLazy("final", probes[2], true);
-  return {checks,samples,shutdown,tabsPerWindow,session,snapshots,ipc,wheel,placements,rotations,runtime:Services.appinfo.version};
+  return {checks,timing,samples,shutdown,tabsPerWindow,session,snapshots,ipc,wheel,placements,rotations,runtime:Services.appinfo.version};
 `;
 
 if (import.meta.main) {
