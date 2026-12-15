@@ -530,7 +530,7 @@ const exercise = String.raw`
     }
   }
   const shutdown = [];
-  const placements=[], rotations=[];
+  const placements=[], rotations=[], frameSamples=[];
   async function openPrivateWindows(){
     for (let i=0;i<2;i++) {
       const w=first.OpenBrowserWindow({private:true});
@@ -697,6 +697,38 @@ const exercise = String.raw`
       }
       inspectSession(phase);
     }
+    // Observe chrome before paint, not actual display presentation.
+    // Keep a constant-size summary even if the command stalls. A background
+    // window can have no frames, which is not evidence of uninterrupted UI.
+    async function monitor(phase, run) {
+      const start = ChromeUtils.now();
+      const stops = [];
+      try {
+        for (const [index,w] of normal.entries()) {
+          const bar = bars[index];
+          const sample = {phase,index,frames:0,missing:0,maxGapMs:0};
+          let last = start, handle;
+          const read = () => {
+            const now = ChromeUtils.now();
+            sample.maxGapMs = Math.max(sample.maxGapMs, now-last);
+            last = now;
+            sample.frames++;
+            if (!bar.isConnected || bar.hidden || !bar.getClientRects().length) sample.missing++;
+            handle = w.requestAnimationFrame(read);
+          };
+          handle = w.requestAnimationFrame(read);
+          stops.push(() => {
+            w.cancelAnimationFrame(handle);
+            const end = ChromeUtils.now();
+            sample.maxGapMs = Math.max(sample.maxGapMs, end-last);
+            frameSamples.push({...sample, commandMs:end-start});
+          });
+        }
+        return await run();
+      } finally {
+        for (const stop of stops) stop();
+      }
+    }
     try {
       for(const bar of bars)bar.open(bar.FIND_NORMAL);
       await layout("initial",true);
@@ -707,8 +739,11 @@ const exercise = String.raw`
         const revision=host.diagnostics.stateRevision;
         const tx=nonce+"-"+step;
         const run=()=>upgrade?host.update(tx,revision,version):host.rollback(tx,revision);
-        const change=mixed && step===0?underPressure(run):run();
+        const change=monitor(phase,()=>mixed && step===0?underPressure(run):run());
         const [result]=await Promise.all([change,wheelInput(phase,normal)]);
+        const sampled = frameSamples.slice(-2);
+        check(sampled.length===2 && sampled.every(row=>row.phase===phase && row.missing===0),
+          phase+" no missing Findbar observed across "+sampled.reduce((n,s)=>n+s.frames,0)+" frame callbacks");
         check(result.status==="succeeded" && host.diagnostics.stateRevision>revision &&
           host.diagnostics.selectedVersion===version && host.evaluationCountForTests===step+2,
           phase+" single change committed");
@@ -813,7 +848,7 @@ const exercise = String.raw`
   checkCatalog("final");
   inspectSession("final",true);
   if (large) await restoreLazy("final", probes[2], true);
-  return {checks,timing,samples,shutdown,tabsPerWindow,session,snapshots,ipc,wheel,placements,rotations,runtime:Services.appinfo.version};
+  return {checks,timing,frameSamples,samples,shutdown,tabsPerWindow,session,snapshots,ipc,wheel,placements,rotations,runtime:Services.appinfo.version};
 `;
 
 if (import.meta.main) {
