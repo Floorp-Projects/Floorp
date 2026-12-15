@@ -28,6 +28,7 @@ export function attachModalBackdropListener(
 export class ModalElement {
   private static instance: ModalElement;
   private initialized: boolean = false;
+  private warnedMissingParent: boolean = false;
   private currentManager: ModalManager | null = null;
 
   private constructor() {
@@ -55,18 +56,21 @@ export class ModalElement {
 
     // #main-window only exists in the main browser window. SSB/taskbar
     // and other secondary windows run ModalParent init too, and there
-    // the lookup is permanently null. The modal container is
-    // position:fixed, so mounting into <body> (the window's root box)
-    // renders identically; only if there is no body at all (teardown
-    // race) do we skip, leaving `initialized` false so a later call
-    // can retry once a document root exists.
-    const targetParent = ModalManager.parentElement ??
-      document?.body ??
-      null;
+    // the lookup is permanently null. Do not fall back to <body>:
+    // rendering the modal's remote <browser> into a secondary window
+    // during init stalls that window's open/load (verified against
+    // the PWA navigation tests: window-open never resolves). Skip
+    // quietly instead -- modals have no host in such windows -- and
+    // keep `initialized` false so a later call can still retry if a
+    // host ever appears.
+    const targetParent = ModalManager.parentElement;
     if (!targetParent) {
-      console.warn(
-        "[ModalElement] No modal parent available; deferring modal initialization.",
-      );
+      if (!this.warnedMissingParent) {
+        this.warnedMissingParent = true;
+        console.debug(
+          "[ModalElement] No #main-window modal host in this window; skipping modal initialization.",
+        );
+      }
       return;
     }
 
