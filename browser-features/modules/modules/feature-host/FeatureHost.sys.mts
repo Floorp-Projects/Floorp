@@ -2534,7 +2534,9 @@ export class M0FeatureHost {
   // The stop row follows one publication, not the journal revision. A
   // PREPARED record must not invalidate the stop for the still-live owner.
   get recoveryGeneration() {
-    return this.#publishedToken ? this.#running?.generation : undefined;
+    return this.recoveryStatus === "active"
+      ? this.#running?.generation
+      : undefined;
   }
 
   get recoveryStatus() {
@@ -2543,7 +2545,11 @@ export class M0FeatureHost {
     }
     if (this.#closed) return "stopped";
     if (!this.#record.desiredEnabled) return "disabled";
-    return this.#running && this.#publishedToken ? "active" : "starting";
+    if (this.#running?.scope.revoked) return "stopping";
+    return this.#running && this.#publishedToken &&
+        this.#activeToken === this.#publishedToken
+      ? "active"
+      : "starting";
   }
 
   // Never alter the durable record or insert a receipt for an uncertain
@@ -4298,6 +4304,11 @@ export class M0FeatureHost {
       if (ownedGeneration && this.#activeToken === token) {
         this.#activeToken = null;
       }
+      // Withdraw the failed publication before stop can call back into Core.
+      // Keep the runtime itself until its cleanup report is collected.
+      if (ownedGeneration && this.#publishedToken === token) {
+        this.#publishedToken = null;
+      }
       // A reply can arrive during cleanup. Snapshot the failed step before
       // waiting for the child, and retain only a fixed local category.
       let step: ActivationFailure = activationStep;
@@ -4333,7 +4344,6 @@ export class M0FeatureHost {
         this.#running = null;
         this.#windows.clear();
         this.#markers.clear();
-        if (this.#publishedToken === token) this.#publishedToken = null;
       }
       if (isRecoveryDeadline(error)) throw error;
       if (terminalOutcome) {

@@ -738,8 +738,60 @@ async function exerciseRetiredDataPressure(isolated: boolean) {
   }
 }
 
+// UV-05/11. An interrupted publication must not admit a data client
+// while the host is awaiting the failed candidate's stop.
+async function testFailedPublicationRetiresData() {
+  const win = await openTestWindow(false);
+  let trial: Awaited<ReturnType<typeof openFindbarDataExperiment>> | undefined;
+  let off: (() => void) | undefined;
+  try {
+    trial = await openFindbarDataExperiment(win, true);
+    const { connect, changeCode, dataPathForTests } = trial;
+    const original = connect();
+    await original.compareAndSet(null, 1, true);
+    const saved = await IOUtils.readUTF8(dataPathForTests);
+    const selected = win.gBrowser.selectedTab;
+    const notices: (string | null)[] = [];
+    let refusal = "not attempted";
+    off = observeFindbarPlacement(win, (value) => {
+      notices.push(value);
+      if (value !== "browser-default") return;
+      // The observer unwinds synchronously. Run before the asynchronous
+      // deactivate hook can finish, without waiting on the data queue.
+      void Promise.resolve().then(() => {
+        try {
+          connect();
+          refusal = "admitted";
+        } catch (error) {
+          refusal = (error as Error).message;
+        }
+      });
+      throw new Error("interrupt v2 publication");
+    });
+    const outcome = await changeCode("update", "uv11-data-stop");
+    assertEquals(outcome.status, "failed_quarantined", "no fallback");
+    assertEquals(refusal, "FEATURE_RETIRED", "no client during stop");
+    assertEquals(notices.join(), "top,,browser-default,", "one withdrawal");
+    await rejected(original.read(), "FEATURE_RETIRED");
+    await rejected(Promise.resolve().then(connect), "FEATURE_RETIRED");
+    assertEquals(await IOUtils.readUTF8(dataPathForTests), saved, "same data");
+    assert(win.gBrowser.selectedTab === selected, "same selected tab");
+  } finally {
+    off?.();
+    try {
+      await trial?.close();
+    } finally {
+      win.close();
+    }
+  }
+}
+
 export async function runAllTests(): Promise<void> {
   await runTests("FindbarDataCompatibility.test.mts", [
+    {
+      name: "A failed publication retires data access before cleanup completes",
+      fn: testFailedPublicationRetiresData,
+    },
     {
       name:
         "Interrupted Findbar writes preserve the current record and permit a fresh retry",

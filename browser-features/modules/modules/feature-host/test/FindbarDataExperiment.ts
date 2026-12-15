@@ -326,6 +326,14 @@ export async function openFindbarDataExperiment(
       closed = true;
       retire();
       return queue.close(async () => {
+        // A quarantined host retains its root across normal shutdown.
+        // Release this disposable test owner only after a proven stop.
+        if (
+          host.diagnostics.blockedReason ===
+            "post-commit-hub-publication-failure"
+        ) {
+          await session.shutdownForRestartForTests();
+        }
         const report = await session.cleanup();
         if (report.timedOut || report.errors.length || directory.exists()) {
           throw new Error("test host cleanup incomplete");

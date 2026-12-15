@@ -429,10 +429,19 @@ function check(ok, label) {
         owner=await createFeatureHostForTests(definition,true,undefined,false,{onlyWindowsForTests:[testWindow]});
         const engine=owner.host;
         const notices=[];
-        let undoing=false;
+        let undoing=false, duringStop;
+        const activeGeneration=engine.recoveryGeneration;
+        check(engine.recoveryStatus==="active" && Number.isInteger(activeGeneration),
+          "published v1 has a Core stop target");
         off=observeFindbarPlacement(testWindow,value=>{
           notices.push(value);
           if (value==="browser-default") {
+            const candidate=engine.runningLifecycleForTests;
+            const deactivate=candidate.deactivate;
+            candidate.deactivate=function(...args) {
+              duringStop={status:engine.recoveryStatus,generation:engine.recoveryGeneration};
+              return deactivate.apply(this,args);
+            };
             undoing=true;
             throw new Error("private publication details "+nonce);
           }
@@ -440,6 +449,9 @@ function check(ok, label) {
           if (undoing && fault==="throw") throw new Error("private cleanup details "+nonce);
         });
         const result=await engine.update("uv11-publish-undo",engine.diagnostics.stateRevision,"v2");
+        check(duringStop?.status==="stopping" && duringStop.generation===undefined &&
+          engine.recoveryStatus==="quarantined" && engine.recoveryGeneration===undefined,
+          "failed v2 has no live stop target during deactivate or after quarantine, saw "+JSON.stringify(duringStop));
         const reason=engine.diagnostics.blockedReason;
         const category=engine.lastActivationFailureForTests;
         const saved=await IOUtils.readUTF8(PathUtils.join(owner.root,"state.json"));
