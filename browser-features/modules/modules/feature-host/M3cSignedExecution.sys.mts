@@ -497,24 +497,37 @@ class M3cSignedPackageProvider implements M0PackageProvider {
     }
   }
 
-  async ensure(version: string, beforeDataRead?: () => void) {
-    return await this.#load(version, version, beforeDataRead);
+  async ensure(version: string, beforeRead?: () => void) {
+    return await this.#load(version, version, beforeRead);
   }
 
-  async load(digest: string, version: string, beforeDataRead?: () => void) {
-    return await this.#load(digest, version, beforeDataRead);
+  async load(digest: string, version: string, beforeRead?: () => void) {
+    return await this.#load(digest, version, beforeRead);
   }
 
-  async #load(digest: string, version: string, beforeDataRead?: () => void) {
+  async #load(digest: string, version: string, beforeRead?: () => void) {
     const metadata = this.#catalog.get(version);
     if (
       !metadata || digest !== version ||
       digest !== metadata.packageSha256
     ) throw new CandidateUnavailable("package-unavailable");
+    // Keep the engine's refusal local. The cache only sees permission to
+    // continue and sanitizes storage failures independently of that refusal.
+    let stopped: { error: unknown } | undefined;
+    const isCurrent = () => {
+      try {
+        beforeRead?.();
+        return true;
+      } catch (error) {
+        stopped = { error };
+        return false;
+      }
+    };
     let verified: VerifiedFeaturePackage;
     try {
-      verified = await this.#cache.read(digest, this.#policy);
+      verified = await this.#cache.read(digest, this.#policy, isCurrent);
     } catch (error) {
+      if (stopped) throw stopped.error;
       throw providerFailure(error);
     }
     if (
@@ -530,7 +543,7 @@ class M3cSignedPackageProvider implements M0PackageProvider {
     ) throw new CandidateUnavailable("package-unavailable");
     if (this.isolated) requireIsolatedPin(verified);
     if (this.checkCurrentData) {
-      beforeDataRead?.();
+      beforeRead?.();
       await this.checkCurrentData(version);
     }
     return Object.freeze({

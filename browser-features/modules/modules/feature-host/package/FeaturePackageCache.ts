@@ -33,7 +33,7 @@ const errorMessages: Record<FeaturePackageCacheErrorCode, string> = {
   "cache-policy-mismatch": "Package cache policy does not match feature.",
   "cache-owner-active": "Package cache is already open.",
   "cache-closed": "Package cache is closed.",
-  "cache-aborted": "Package cache write was canceled.",
+  "cache-aborted": "Package cache operation was canceled.",
   "cache-storage": "Package cache storage operation failed.",
   "cache-corrupt": "Cached package is invalid.",
   "cache-missing": "Cached package is missing.",
@@ -52,8 +52,8 @@ function fail(code: FeaturePackageCacheErrorCode): never {
   throw new FeaturePackageCacheError(code);
 }
 
-function checkCancellation(signal?: AbortSignal): void {
-  if (signal?.aborted) fail("cache-aborted");
+function assertCurrent(isCurrent?: () => boolean): void {
+  if (isCurrent && isCurrent() !== true) fail("cache-aborted");
 }
 
 function boundedError(error: unknown): unknown {
@@ -202,17 +202,18 @@ export function openFeaturePackageCache(
     async function readAndVerify(
       hash: string,
       policy: FeaturePackagePolicy,
-      signal?: AbortSignal,
+      isCurrent?: () => boolean,
     ): Promise<
       { readonly bytes: Uint8Array; readonly result: VerifiedFeaturePackage }
     > {
+      assertCurrent(isCurrent);
       let entry: FeaturePackageCacheEntry | null;
       try {
         entry = await storage.inspect(hash);
       } catch {
         return fail("cache-storage");
       }
-      checkCancellation(signal);
+      assertCurrent(isCurrent);
       assertRegularEntry(entry);
       let stored: Uint8Array;
       try {
@@ -221,7 +222,7 @@ export function openFeaturePackageCache(
         if (error instanceof FeaturePackageError) throw error;
         return fail("cache-storage");
       }
-      checkCancellation(signal);
+      assertCurrent(isCurrent);
       const bytes = snapshotFeaturePackageBytes(stored);
       let result: VerifiedFeaturePackage;
       try {
@@ -230,6 +231,7 @@ export function openFeaturePackageCache(
         if (error instanceof FeaturePackageError) throw error;
         return fail("cache-storage");
       }
+      assertCurrent(isCurrent);
       if (result.packageSha256 !== hash) fail("cache-corrupt");
       return { bytes, result };
     }
@@ -241,10 +243,11 @@ export function openFeaturePackageCache(
           const policy = snapshotFeaturePackagePolicy(policyInput);
           if (policy.featureId !== featureId) fail("cache-policy-mismatch");
           const retained = snapshotRetainedPackages(retainedInput);
+          const isCurrent = signal && (() => !signal.aborted);
           return async () => {
-            checkCancellation(signal);
+            assertCurrent(isCurrent);
             const verified = await verifySignedFeaturePackage(bytes, policy);
-            checkCancellation(signal);
+            assertCurrent(isCurrent);
             const hash = verified.packageSha256;
             let existing: FeaturePackageCacheEntry | null;
             try {
@@ -252,10 +255,10 @@ export function openFeaturePackageCache(
             } catch {
               return fail("cache-storage");
             }
-            checkCancellation(signal);
+            assertCurrent(isCurrent);
             if (existing) {
-              const stored = await readAndVerify(hash, policy, signal);
-              checkCancellation(signal);
+              const stored = await readAndVerify(hash, policy, isCurrent);
+              assertCurrent(isCurrent);
               if (!sameBytes(stored.bytes, bytes)) fail("cache-corrupt");
               return stored.result;
             }
@@ -266,7 +269,7 @@ export function openFeaturePackageCache(
             } catch {
               return fail("cache-storage");
             }
-            checkCancellation(signal);
+            assertCurrent(isCurrent);
             const layout = validateDirectoryEntries(entries);
             let reclaim: string | undefined;
             if (layout.packageHashes.length === MAX_PACKAGES) {
@@ -274,11 +277,11 @@ export function openFeaturePackageCache(
               for (const candidate of layout.packageHashes.sort()) {
                 if (retained.has(candidate)) continue;
                 try {
-                  await readAndVerify(candidate, policy, signal);
+                  await readAndVerify(candidate, policy, isCurrent);
                   reclaim = candidate;
                   break;
                 } catch (error) {
-                  checkCancellation(signal);
+                  assertCurrent(isCurrent);
                   // Leave unusable envelopes in place, including corrupt evidence.
                   if (
                     !(error instanceof FeaturePackageError) &&
@@ -290,7 +293,7 @@ export function openFeaturePackageCache(
               if (!reclaim) fail("cache-capacity");
             }
             // Finish the staging transaction once it starts mutating storage.
-            checkCancellation(signal);
+            assertCurrent(isCurrent);
             if (layout.hasStaging) {
               try {
                 await storage.removeStaging();
@@ -319,7 +322,7 @@ export function openFeaturePackageCache(
           };
         });
       },
-      read(hashInput, policyInput) {
+      read(hashInput, policyInput, isCurrent) {
         return schedule(() => {
           if (
             typeof hashInput !== "string" ||
@@ -328,7 +331,8 @@ export function openFeaturePackageCache(
           const policy = snapshotFeaturePackagePolicy(policyInput);
           if (policy.featureId !== featureId) fail("cache-policy-mismatch");
           const hash = hashInput;
-          return async () => (await readAndVerify(hash, policy)).result;
+          return async () =>
+            (await readAndVerify(hash, policy, isCurrent)).result;
         });
       },
       close() {

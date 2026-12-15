@@ -357,6 +357,46 @@ Deno.test("cancellation during a stored read precedes parsing its stale result",
   }
 });
 
+Deno.test("a signed reader must still be current at admission, inspection, read and verification", async () => {
+  const data = state();
+  let inspections = 0, reads = 0;
+  const storage = new class extends MemoryStorage {
+    override inspect(name: string) {
+      inspections++;
+      return super.inspect(name);
+    }
+  }(data);
+  data.readStarted = () => reads++;
+  const cache = await openFeaturePackageCache(
+    basePolicy.featureId,
+    "profile/features/expired-recovery",
+    storage,
+  );
+  try {
+    const bytes = await packageBytes("globalThis.__m3bRecovery = true;");
+    const stored = await cache.put(bytes, basePolicy);
+    for (
+      const [at, lookups, loads] of [[1, 0, 0], [2, 1, 0], [3, 1, 1], [4, 1, 1]]
+    ) {
+      inspections = reads = 0;
+      let checks = 0;
+      if (at === 3) data.readReplacement = new Uint8Array([0]);
+      await expectCode(
+        cache.read(stored.packageSha256, basePolicy, () => ++checks < at),
+        "cache-aborted",
+      );
+      assertEquals([checks, inspections, reads], [at, lookups, loads]);
+      assertEquals([...data.files.entries()], [[stored.packageSha256, bytes]]);
+      assertEquals(
+        await cache.read(stored.packageSha256, basePolicy, () => true),
+        stored,
+      );
+    }
+  } finally {
+    await cache.close();
+  }
+});
+
 Deno.test("cancellation after staging starts still finishes and verifies the cache transaction", async () => {
   const data = state();
   const controller = new AbortController();

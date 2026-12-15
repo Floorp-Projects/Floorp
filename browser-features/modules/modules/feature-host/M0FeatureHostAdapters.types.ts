@@ -15,12 +15,12 @@ export interface M0IdentityCatalog {
 export interface M0PackageProvider {
   ensure(
     version: string,
-    beforeDataRead?: () => void,
+    beforeRead?: () => void,
   ): Promise<PinnedFixture<string>>;
   load(
     digest: string,
     version: string,
-    beforeDataRead?: () => void,
+    beforeRead?: () => void,
   ): Promise<PinnedFixture<string>>;
   // The verified source is immutable, but the previous owner may have
   // changed the data between preflight and its final cleanup.

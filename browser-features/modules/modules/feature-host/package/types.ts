@@ -125,6 +125,8 @@ export interface FeaturePackageCache {
   read(
     packageSha256: string,
     policy: FeaturePackagePolicy,
+    // Core's original grant and deadline must survive the queue and each I/O.
+    isCurrent?: () => boolean,
   ): Promise<VerifiedFeaturePackage>;
   close(): Promise<void>;
 }

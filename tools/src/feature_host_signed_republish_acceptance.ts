@@ -25,6 +25,8 @@
 // --stalled-package / --rejected-package do the same during cache verification.
 // --stalled-package also revokes and restores trial mode during each read-only
 // lookup of a restaged v1 before installing or evaluating any package.
+// --stalled-lookup revokes permission during v1 install, then holds the
+// signed v2 file lookup before the first byte read on recovery.
 // --stalled-temp, --stalled-move and --stalled-final hold a recovery write
 // before replacement, after submission, or after actual window publication.
 // --stalled-detach also fails cleanup in a second window during the final write.
@@ -418,20 +420,33 @@ function check(ok, label) {
   if (["stalled-temp","stalled-final","stalled-move","stalled-detach"].includes(boot)) return await stallWrite();
   async function stallRead() {
     const before = await IOUtils.readUTF8(file);
-    const packageRead = readFault.endsWith("-package");
+    const lookup = readFault === "stalled-lookup";
+    const packageRead = lookup || readFault.endsWith("-package");
     const pathToHold = packageRead ? PathUtils.join(profile,"floorp-signed-package-cache-v1",
       "tests",nonce,policy.featureId,v2.packageSha256) : file;
     const io = Components.utils.getGlobalForObject(open).IOUtils;
     const read = Object.getOwnPropertyDescriptor(io,"read");
+    const storage = lookup && load("package/FeaturePackageCacheStorage").GeckoFeaturePackageCacheStorage.prototype;
+    const inspect = lookup && Object.getOwnPropertyDescriptor(storage,"inspect");
     const gate = Promise.withResolvers();
-    let reads = 0, drained = false, timer;
-    const unchanged = async () => reads === 1 && writes === 0 && !evaluations() &&
+    let probes = 0, reads = 0, drained = false, timer;
+    const unchanged = async () => (lookup ? probes === 1 && reads === 0 : reads === 1) &&
+      writes === 0 && !evaluations() &&
       !live().length && observed(null) && await IOUtils.readUTF8(file) === before;
     const refusal = async () => {
       try { await startHost(true); } catch (error) { return error.code; }
       throw new Error("unexpected signed recovery before retry");
     };
     try {
+      if (lookup) Object.defineProperty(storage,"inspect",{...inspect,value:async function(name) {
+        const entry = await inspect.value.call(this,name);
+        if (name === v2.packageSha256 && PathUtils.join(this.root.path,name) === pathToHold) {
+          if (++probes !== 1 || entry?.kind !== "file") throw new Error("expected one v2 file lookup");
+          await gate.promise;
+          drained = true;
+        }
+        return entry;
+      }});
       Object.defineProperty(io,"read",{...read, value:async function(path,opts) {
         if (path === pathToHold && opts?.maxBytes === (packageRead ? 1048577 : 262145)) {
           if (++reads !== 1) throw new Error("repeated signed recovery read");
@@ -455,11 +470,13 @@ function check(ok, label) {
         "two retries refused without a second read while the signed owner drains");
       gate.resolve();
       await new Promise(resolve => Services.tm.dispatchToMainThread(resolve));
+      if (lookup) check(drained && reads === 0,"expired signed v2 lookup stops before reading (reads="+reads+")");
       check(drained && await unchanged(),"late "+readFault+" cannot write, evaluate, start or publish");
     } finally {
       gate.resolve();
       win.clearTimeout(timer);
       Object.defineProperty(io,"read",read);
+      if (lookup) Object.defineProperty(storage,"inspect",inspect);
     }
   }
   async function delayCreate() {
@@ -613,7 +630,7 @@ function check(ok, label) {
     if (commit && createFault) return await delayCreate();
     if (boot !== "publish" || !readFault) return await startHost();
     await stallRead();
-    if (!readFault.endsWith("-package")) return await startHost();
+    if (!readFault.endsWith("-package") && readFault !== "stalled-lookup") return await startHost();
     return await retryWhenDrained();
   }
   async function retryWhenDrained() {
@@ -636,7 +653,7 @@ function check(ok, label) {
     const entry = await host.stage(Uint8Array.from(bytes[item.version]));
     check(Object.keys(item).every(key => item[key] === entry[key]), "exact signed "+item.version+" metadata");
   };
-  async function revokeRestage(cancelAt) {
+  async function revokeLookup(cancelAt, install = false) {
     const root = PathUtils.join(profile,"floorp-signed-package-cache-v1","tests",nonce,policy.featureId);
     const storage = load("package/FeaturePackageCacheStorage").GeckoFeaturePackageCacheStorage.prototype;
     const inspect = Object.getOwnPropertyDescriptor(storage,"inspect");
@@ -644,7 +661,7 @@ function check(ok, label) {
     const saved = await IOUtils.readUTF8(file), savedWrites = writes, savedRevision = revision();
     const tabs = Array.from(win.gBrowser.tabs), selected = win.gBrowser.selectedTab;
     let probes = 0, reads = 0;
-    const label = "restaging v1 revoked at lookup "+cancelAt;
+    const label = (install ? "installing" : "restaging")+" v1 revoked at lookup "+cancelAt;
     try {
       Object.defineProperty(storage,"inspect",{...inspect,value:async function(name) {
         const entry = await inspect.value.call(this,name);
@@ -658,8 +675,10 @@ function check(ok, label) {
         if (this.root.path === root) reads++;
         return read.value.apply(this,arguments);
       }});
-      const outcome = await host.stage(Uint8Array.from(bytes.v1)).then(() => "unexpected success",e => e.code);
-      check(outcome === "aborted" && probes === cancelAt && reads === 0,
+      const pending = install ? host.install("install",revision(),v1.packageSha256) :
+        host.stage(Uint8Array.from(bytes.v1));
+      const outcome = await pending.then(() => "unexpected success",e => e.code);
+      check(outcome === (install ? "invalid-policy" : "aborted") && probes === cancelAt && reads === 0,
         label+" stops before further I/O ("+outcome+", probes="+probes+", reads="+reads+")");
     } finally {
       prefs.setStringPref("nora.startup.mode","test");
@@ -819,9 +838,10 @@ function check(ok, label) {
   if (creating) {
     await stage(v1);
     if (commit && readFault === "stalled-package") {
-      await revokeRestage(1);
-      await revokeRestage(2);
+      await revokeLookup(1);
+      await revokeLookup(2);
     }
+    if (commit && readFault === "stalled-lookup") await revokeLookup(1,true);
     check((await host.install("install",revision(),v1.packageSha256)).status === "succeeded" &&
       !evaluations() && !live().length && observed(null), "installation without activation");
     check((await host.enable("enable",revision())).status === "succeeded" &&
@@ -1166,6 +1186,7 @@ if (import.meta.main) {
     "rejected-read",
     "stalled-package",
     "rejected-package",
+    "stalled-lookup",
   ].filter((flag) => Deno.args.includes("--" + flag));
   assert(
     [
