@@ -56,7 +56,9 @@ function browser(isPrivate = false) {
     document: {
       documentElement: { getAttribute: () => "navigator:browser" },
       getElementById: (id: string) => id === "menu_ToolsPopup" ? tools : null,
-      createXULElement: () => new Item(),
+      createXULElement() {
+        return Object.assign(new Item(), { ownerDocument: this });
+      },
     },
     render: () => popup().dispatchEvent(new Event("popupshowing")),
     get: (key: string) =>
