@@ -513,6 +513,40 @@ function check(ok, label) {
       rejected || lateTemp ? "recreated cleanly after failed first write" : "reopened only the original empty journal");
     return host;
   }
+  async function competingFirstJournal() {
+    const id=Services.uuid.generateUUID().toString().slice(1,-1);
+    const root=PathUtils.join(profile,"floorp-hotfix-signed-tests-v1",id,policy.featureId);
+    const record=PathUtils.join(root,"state.json"), temp=record+".tmp";
+    const io=Components.utils.getGlobalForObject(open).IOUtils;
+    const move=Object.getOwnPropertyDescriptor(io,"move");
+    const other=JSON.stringify({schemaVersion:0,featureId:policy.featureId});
+    let attempts=0, candidate, code;
+    const create=async()=> {
+      try { await startHost(false,id); } catch(error) { return error.code; }
+      throw new Error("first installation overwrote a competing journal");
+    };
+    check(!await IOUtils.exists(root),"no journal before signed create race");
+    try {
+      Object.defineProperty(io,"move",{...move,value:async function(from,to) {
+        if (from!==temp || to!==record) return move.value.apply(io,arguments);
+        candidate=await IOUtils.readUTF8(temp);
+        check(++attempts===1 && !await IOUtils.exists(record) &&
+          JSON.parse(candidate).lifecycle.stateRevision===0,
+          "empty signed journal is staged before the competing create");
+        // A different writer wins after the final layout check. Only the
+        // move itself can still protect the newly occupied destination.
+        await IOUtils.writeUTF8(record,other,{mode:"create",flush:true});
+        return move.value.apply(io,arguments);
+      }});
+      code=await create();
+    } finally {
+      Object.defineProperty(io,"move",move);
+    }
+    check(attempts===1 && code==="operation-failed" && await create()==="owner-active" &&
+      await IOUtils.readUTF8(record)===other && await IOUtils.readUTF8(temp)===candidate &&
+      !writes && !evaluations() && !live().length && observed(null),
+      "retain the competing journal and our stage with no execution or second writer ("+code+")");
+  }
   async function interruptedCreate(size, changed) {
     // A different test root holds the deliberately mismatched file. It
     // must not be removed, retried or confused with our own partial write.
@@ -560,6 +594,7 @@ function check(ok, label) {
     }
   }
   async function recover() {
+    if (commit && createCollision) await competingFirstJournal();
     if (commit && mismatchedWrite) await interruptedCreate(null,true);
     if (commit && shortWrite) {
       await interruptedCreate(31,true);

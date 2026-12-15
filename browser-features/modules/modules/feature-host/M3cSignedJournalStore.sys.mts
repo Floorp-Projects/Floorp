@@ -340,7 +340,9 @@ export class M3cSignedJournalStore implements M0RecordStoreAdapter {
     beforeSubmit?.();
     this.#initialTemp = undefined;
     try {
-      await IOUtils.move(temp.path, record.path, { noOverwrite: false });
+      // First creation owns no previous selection. A journal can appear
+      // after the last layout check, while the move waits for I/O.
+      await IOUtils.move(temp.path, record.path, { noOverwrite: initial });
     } catch {
       this.#highWater = highWaterAfterM3cCommitFailure(
         this.#highWater,
