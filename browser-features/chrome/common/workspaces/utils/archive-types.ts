@@ -5,6 +5,11 @@
 
 import type { TWorkspaceID, TWorkspaceSnapshot } from "./type.ts";
 
+export interface WorkspaceArchiveOperation {
+  current(): boolean;
+  applyTabState(commit: () => void): void;
+}
+
 export interface WorkspaceArchiveFile {
   version: 1;
   snapshot: TWorkspaceSnapshot;

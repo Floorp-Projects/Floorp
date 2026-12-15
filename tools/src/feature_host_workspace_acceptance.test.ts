@@ -22,6 +22,7 @@ Deno.test("default workspace matrix keeps all graceful session copies", () => {
     "managed-replaced",
     "managed-duplicate",
     "managed-takeover",
+    "managed-epoch",
     "live",
     "disabled",
     "corrupt",

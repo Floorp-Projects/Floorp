@@ -31,6 +31,7 @@ export function create({console, IOUtils, PathUtils, Services}) {
   const archive = new WorkspacesArchiveService();
   const service = Object.assign(Object.create(WorkspacesService.prototype), {
     archiveService: archive, workspaceActive: () => true,
+    tabManagerCtx: {restoreEpoch: 1},
     archiveLifetime: new AbortController(),
     getSelectedWorkspaceID: () => "workspace-canary",
   });

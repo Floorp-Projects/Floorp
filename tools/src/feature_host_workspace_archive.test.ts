@@ -1480,6 +1480,89 @@ function moveFixture() {
   return { ...f, fixed };
 }
 
+for (
+  const step of [
+    "capture",
+    "save",
+    "list",
+    "delete",
+    "load",
+    "consume",
+    "navigation",
+    "nested",
+    "own",
+  ]
+) {
+  Deno.test(
+    "managed archive work remains bound to its starting restore epoch at " +
+      step,
+    async () => {
+      const { api, service, tabManager, tabs, events, data } = moveFixture();
+      const session = tabManager.session;
+      session.restoreEpoch = 7;
+      const change = () => session.restoreEpoch++;
+      api.hook = (event) => {
+        if (step === "save" && event === "save") change();
+        if (
+          step === "capture" && event === "read" && session.restoreEpoch === 7
+        ) change();
+        if (
+          ["consume", "delete"].includes(step) && event === "lookup"
+        ) change();
+        if (step === "navigation" && event === "navigate") change();
+        if (["nested", "own"].includes(step) && event === "restore") {
+          change();
+          if (step === "nested") change();
+        }
+      };
+      if (step === "capture") {
+        assertEquals(await service.captureWorkspaceSnapshot(id), null);
+      } else if (step === "save") {
+        tabManager.dataManagerCtx.getSelectedWorkspaceID = () => other;
+        assertEquals(await service.archiveWorkspace(id), null);
+        assert(events.includes("save"));
+      } else if (step === "list") {
+        service.archiveService.listSnapshots = () => {
+          change();
+          return Promise.resolve([{ archiveId: "archive" }]);
+        };
+        assertEquals(await service.listArchivedWorkspaces(), []);
+      } else if (step === "delete") {
+        assertEquals(await service.deleteArchivedWorkspace("archive"), false);
+      } else {
+        const url = "about:robots#saved";
+        api.archive.tabs = [{
+          url,
+          state: step === "navigation" ? null : { entries: [{ url }] },
+          pinned: false,
+        }];
+        if (step === "load") {
+          service.archiveService.loadSnapshot = () => {
+            change();
+            return Promise.resolve(api.archive);
+          };
+        }
+        assertEquals(
+          await service.restoreArchivedWorkspace("archive"),
+          step === "own" ? id : null,
+        );
+        assertEquals(events.includes("create"), step !== "load");
+        assertEquals(tabs.length, step === "load" ? 2 : 3);
+        if (step === "own") {
+          assert(events.includes("discard"));
+          return;
+        }
+      }
+      assert(session.restoreEpoch > 7);
+      assert(
+        data.has(id) && !events.includes("discard") &&
+          !events.includes("close") &&
+          !events.includes("select") && !events.includes("sync"),
+      );
+    },
+  );
+}
+
 Deno.test("a refused or uncertain Core move cannot publish archived history or trigger a direct write", async () => {
   for (
     const result of ["refused", "unknown", "retired", "new-load", "control"]

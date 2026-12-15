@@ -724,6 +724,50 @@ export const workspaceScript = `
     check(!bytes.includes(idKey) && keys.every(k=>!bytes.includes(k)) &&
       JSON.parse(bytes).snapshot.tabs[0].state.extData[nonce]===custom,
       "on-disk archive is portable and retains custom state");
+    if (boot==="managed-epoch") {
+      const io=Components.utils.getGlobalForObject(api.archiveWorkspace).IOUtils;
+      const before=prefs.getStringPref(store);
+      for (const step of ["load","delete","consume"]) {
+        const key=step==="load"?"readJSON":"exists";
+        const descriptor=Object.getOwnPropertyDescriptor(io,key);
+        const events=[];
+        const onState=e=>events.push(e.type+":"+api.ownsTabVisibility());
+        const signals=["SSWindowStateBusy","SSWindowStateReady"];
+        let changed=false, result;
+        async function interrupt(path) {
+          const data=await descriptor.value.apply(this,arguments);
+          if (!changed && path===file) {
+            changed=true;
+            for(const type of signals)first.addEventListener(type,onState);
+            try { ss.setTabState(a,ss.getTabState(a)); }
+            finally { for(const type of signals)first.removeEventListener(type,onState); }
+          }
+          return data;
+        }
+        try {
+          Object.defineProperty(io,key,{...descriptor,value:interrupt});
+          result=step==="delete"?await api.deleteArchivedWorkspace(saved):await api.restoreArchivedWorkspace(saved);
+        } finally { Object.defineProperty(io,key,descriptor); }
+        check(changed && events.join()==="SSWindowStateBusy:false,SSWindowStateReady:true" &&
+          api.ownsTabVisibility(),step+" crossed a real completed tab restore");
+        check(result===(step==="delete"?false:null) && await IOUtils.exists(file) &&
+          await IOUtils.readUTF8(file)===bytes,step+" cannot consume an archive from an earlier restore epoch");
+        check(gb.tabs.includes(a) && id(a)===keys[0] && peer.selectedTab===selected &&
+          others.every((t,i)=>peer.tabs[i]===t && id(t)===keys[i+2]),
+          step+" preserves the original and peer tabs");
+        if(step==="consume"){
+          const copy=gb.tabs.find(t=>t!==a);
+          check(gb.tabs.length===2 && copy && ss.getCustomTabValue(copy,nonce)===custom,
+            "already restored work survives interrupted final confirmation");
+        } else {
+          check(gb.tabs.length===1 && gb.selectedTab===a && !a.hidden && prefs.getStringPref(store)===before,
+            step+" leaves selection and workspaces unchanged");
+        }
+      }
+      check(await api.deleteArchivedWorkspace(saved) && !await IOUtils.exists(file),
+        "an explicit deletion from the current epoch can still remove the same archive");
+      return {checks,runtime:Services.appinfo.version};
+    }
     let primary;
     if (boot==="managed-duplicate" || boot==="managed-takeover") {
       const reader=boot==="managed-takeover"?other.workspacesFuncs:api;
@@ -967,6 +1011,7 @@ export function workspacePlan(
     "managed-replaced",
     "managed-duplicate",
     "managed-takeover",
+    "managed-epoch",
   ];
   const cases = [
     "managed-lost",
@@ -980,6 +1025,7 @@ export function workspacePlan(
     "managed-replaced",
     "managed-duplicate",
     "managed-takeover",
+    "managed-epoch",
     "live",
     "disabled",
     "corrupt",

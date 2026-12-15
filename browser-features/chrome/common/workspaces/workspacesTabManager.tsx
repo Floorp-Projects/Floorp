@@ -97,6 +97,10 @@ export class WorkspacesTabManager {
     }
   }
 
+  public get restoreEpoch() {
+    return this.session?.restoreEpoch;
+  }
+
   // Explicit reset can repair invalid preferences, but it must still come
   // from the live controller for this window.
   public hasCurrentWindow(): boolean {
