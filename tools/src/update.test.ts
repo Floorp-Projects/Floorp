@@ -218,6 +218,36 @@ Deno.test("offline snapshot XML carries separate Gecko, machine and display valu
   );
 });
 
+Deno.test("snapshot MAR URLs exclude credentials, whitespace and even empty fragments", () => {
+  const versions = derivePackageVersionMetadata("12.21.5", snapshotInput);
+  for (
+    const url of [
+      "https://example.test/a.mar#",
+      "https://example.test/a.mar#section",
+      "https://user@example.test/a.mar",
+      "https://user:pass@example.test/a.mar",
+      "https://example.test/a file.mar",
+      "not-a-url",
+    ]
+  ) {
+    assertThrows(
+      () =>
+        generateSnapshotUpdateXml(versions, {
+          ...snapshotArtifact,
+          mar: { ...snapshotArtifact.mar, url },
+        }),
+      Error,
+      "mar.url",
+    );
+  }
+  const url = "https://example.test/a%23b.mar";
+  const xml = generateSnapshotUpdateXml(versions, {
+    ...snapshotArtifact,
+    mar: { ...snapshotArtifact.mar, url },
+  });
+  assert(xml.includes(`URL="${url}"`));
+});
+
 Deno.test("offline snapshot XML rejects fields outside the artifact schema", () => {
   const versions = derivePackageVersionMetadata("12.21.5", snapshotInput);
   for (

@@ -145,7 +145,7 @@ export function generateSnapshotUpdateXml(
   if (
     parsedUrl.protocol !== "https:" || parsedUrl.username ||
     parsedUrl.password ||
-    parsedUrl.hash
+    url.includes("#")
   ) {
     throw new Error(
       "snapshot artifact mar.url must be HTTPS without credentials or fragment",
