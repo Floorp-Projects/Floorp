@@ -2586,6 +2586,54 @@ Deno.test("a selected tab with an unreadable last-show hint cannot erase a prior
   }
 });
 
+for (const phase of ["observe", "changes", "unchanged"]) {
+  Deno.test(
+    "a silent marker change while checking a workspace snapshot: " + phase,
+    async () => {
+      const t = await markerFixture();
+      const { markers, previous, session, writes, workspace, view, selected } =
+        t;
+      try {
+        const read = previous.getAttribute;
+        let count = 0;
+        previous.getAttribute = (key) => {
+          const value = read(key);
+          if (
+            key === "floorpWorkspaceId" &&
+            ++count === (phase === "observe" ? 2 : 1) && phase !== "unchanged"
+          ) {
+            markers.set(previous, previous.membership);
+          }
+          return value;
+        };
+        if (phase === "unchanged") {
+          assertEquals(session.changes(view.cursor), []);
+          assertEquals(markers.get(previous), workspace);
+        } else {
+          const check = phase === "observe"
+            ? () => session.observe()
+            : () => session.changes(view.cursor);
+          assertThrows(check, Error, "RESYNC_REQUIRED");
+          assertEquals(markers.get(previous), previous.membership);
+          assertThrows(
+            () => session.changes(view.cursor),
+            Error,
+            "RESYNC_REQUIRED",
+          );
+        }
+        assert(!markers.has(selected));
+        assertEquals(writes, []);
+        const fresh = session.observe();
+        assertEquals(session.changes(fresh.cursor), []);
+        assert(!("lastShown" in fresh.tabs[1]));
+      } finally {
+        session.close();
+        t.assertDetached();
+      }
+    },
+  );
+}
+
 Deno.test("a generic visibility grant cannot write workspace last-show annotations", async () => {
   const t = fixture();
   t.complete();

@@ -644,12 +644,13 @@ export class WorkspacesTabManager {
         if (previous?.length) {
           const positions = new Map(tabs.map((entry, i) => [entry, i]));
           for (const other of previous) {
-            if (
-              other === tab || other.getAttribute(WORKSPACE_LAST_SHOW_ID) !== id
-            ) continue;
+            if (other === tab) continue;
             const i = positions.get(other as XULElement);
             if (i === undefined) continue;
+            // This member matched the earlier query. A different hint now
+            // supersedes the entire switch, including any later selection.
             if (
+              other.getAttribute(WORKSPACE_LAST_SHOW_ID) !== id ||
               !current() || !this.session.recordLastShown(
                 view.cursor,
                 i,

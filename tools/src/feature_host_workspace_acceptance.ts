@@ -95,6 +95,46 @@ export const workspaceScript = `
         else delete c.getAttribute;
         c.removeAttribute(marker);
       }
+      // A stored selection depends on two tabs. A newer selection or
+      // superseding marker can arrive without a native tab event while
+      // Core verifies the duplicate or its workspace membership.
+      const originalHint = a.getAttribute(marker);
+      for (const stage of ["selection", "membership"]) {
+        const target = stage === "selection" ? a : c;
+        const attribute = stage === "selection" ? marker : membership;
+        let samples = 0;
+        c.setAttribute(marker,nonce);
+        audit.observe(gb.tabContainer,{subtree:true,attributes:true,attributeFilter:[marker,membership]});
+        first.addEventListener("floorp-workspace-container-ready",count);
+        try {
+          Object.defineProperty(c,"getAttribute",{configurable:true,value(name){
+            const value = cRead.call(this,name);
+            if (name===attribute && (Components.stack.caller?.filename||"").includes("/TabSession.sys") &&
+                ++samples===2) target.setAttribute(marker,replacement);
+            return value;
+          }});
+          api.changeWorkspace(replacement);
+          const changes = audit.takeRecords();
+          check(samples >= 2 && changes.length===1 && changes[0].attributeName===marker &&
+            changes[0].target===target && cRead.call(target,marker)===replacement,
+            "a newer choice survives duplicate cleanup during "+stage);
+          check(cRead.call(c,marker)===(target===c ? replacement : nonce) &&
+            a.getAttribute(marker)===(target===a ? replacement : originalHint),
+            "both hints survive a superseded switch during "+stage);
+          check(gb.selectedTab===a && !a.hidden && b.hidden && !c.hidden && gb.tabs.length===3 &&
+            api.ownsTabVisibility() && api.getSelectedWorkspaceID()===nonce && notifications===0 &&
+            second.gBrowser.selectedTab===otherSelected,
+            "no transition follows concurrent "+stage+" changes");
+        } finally {
+          audit.disconnect();
+          first.removeEventListener("floorp-workspace-container-ready",count);
+          if(cDescriptor) Object.defineProperty(c,"getAttribute",cDescriptor);
+          else delete c.getAttribute;
+          c.removeAttribute(marker);
+          if (originalHint===null) a.removeAttribute(marker);
+          else a.setAttribute(marker,originalHint);
+        }
+      }
       const original = Object.getOwnPropertyDescriptor(b, "getAttribute");
       const read = b.getAttribute;
       let redirected = false;

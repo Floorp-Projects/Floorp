@@ -706,6 +706,12 @@ export async function openTabSession(
       : null;
   }
 
+  function lastShownHint(tab: Tab) {
+    if (!workspaceMoves) return null;
+    const marker = tab.getAttribute(LAST_SHOWN);
+    return marker === null || validDestination(marker) ? marker : undefined;
+  }
+
   function describe(tab: Tab) {
     let ref = refs.get(tab);
     if (!ref) {
@@ -721,7 +727,7 @@ export async function openTabSession(
       identified.add(tab);
     }
     const mutable = canChange(tab, persistentId);
-    const marker = workspaceMoves ? tab.getAttribute(LAST_SHOWN) : null;
+    const lastShown = lastShownHint(tab);
     const raw = tab.getAttribute("floorpWorkspaceId");
     return {
       ref,
@@ -729,9 +735,7 @@ export async function openTabSession(
       hidden: !!tab.hidden,
       pinned: !!tab.pinned,
       mutable,
-      lastShown: marker === null || validDestination(marker)
-        ? marker
-        : undefined,
+      lastShown,
       membership: workspaceMembership(raw),
       // Invalid and empty annotations are data. Only actual absence
       // authorizes an initial assignment, never a normal move.
@@ -829,7 +833,8 @@ export async function openTabSession(
           row.pinned !== !!tab.pinned ||
           (tab.splitview ?? undefined) !== observedSplits.get(tab) ||
           row.unassigned !== (raw === null) ||
-          row.membership !== workspaceMembership(raw);
+          row.membership !== workspaceMembership(raw) ||
+          row.lastShown !== lastShownHint(tab);
       })
     );
   }

@@ -464,6 +464,7 @@ for (const operation of ["refresh", "switch"]) {
       "restore",
       "membership",
       "workspace",
+      "newer-marker",
       "after-clear",
       "none",
     ]
@@ -526,6 +527,7 @@ for (const operation of ["refresh", "switch"]) {
         });
         Object.assign(previous, {
           getAttribute(key: string) {
+            if (key === marker && fault === "newer-marker") return b;
             return key === marker || key === membership ? a : null;
           },
           removeAttribute(key: string) {
