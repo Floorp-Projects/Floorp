@@ -4688,6 +4688,10 @@ export class M0FeatureHost {
       this.#forgetWindow(window);
       return;
     }
+    // Gecko marks the document ready before notifying observers. The
+    // WindowProxy can outlive the document that caused a notification.
+    // Leave its successor's load listener and startup wait intact.
+    if (!isM0DelayedStartupFinished(window)) return;
     const listener = this.#loadListeners.get(window);
     if (listener) {
       this.#loadListeners.delete(window);

@@ -62,10 +62,18 @@ const observerLifetime = String.raw`
       check(current().pendingStartup===1 && !current().admissionTasks &&
         host.windowIdsForTests.length===1 && laterValues.length===1,
         "old readiness cannot admit the next generation's pending document");
+      // A message delivered to the current observer can still predate
+      // the current document. The window's own readiness is authoritative.
+      live.observe(second,topics[1],"");
+      check(current().pendingStartup===1 && !current().admissionTasks &&
+        host.windowIdsForTests.length===1 && host.runningScopeDiagnosticsForTests.childScopes===1 &&
+        laterValues.length===1 && firstValues.at(-1)==="top",
+        "early readiness notification cannot publish or consume the current wait");
     } finally {
       if(before) Object.defineProperty(init,"delayedStartupFinished",before);
       else delete init.delayedStartupFinished;
     }
+    live.observe(second,topics[1],"");
     live.observe(second,topics[1],"");
     await until(()=>host.windowIdsForTests.length===2 && !current().admissionTasks &&
       laterValues.at(-1)==="top","only the current observer admits the second document");
