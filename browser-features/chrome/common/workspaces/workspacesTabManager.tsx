@@ -596,12 +596,38 @@ export class WorkspacesTabManager {
     return this.ownsTabVisibility() && this.session?.restoreEpoch === epoch;
   }
 
+  // A query or any one of the attribute writes can run chrome that
+  // changes the selection or retires this window. Never continue the old
+  // switch on behalf of the new owner, even to put the same value back.
+  private rememberSelectedTab(
+    tab: XULElement,
+    id: TWorkspaceID,
+    current: () => boolean,
+  ) {
+    const previous = document?.querySelectorAll(
+      `[${WORKSPACE_LAST_SHOW_ID}="${id}"]`,
+    );
+    if (previous) {
+      for (const other of previous) {
+        if (other.getAttribute(WORKSPACE_LAST_SHOW_ID) !== id) continue;
+        if (!current()) return false;
+        other.removeAttribute(WORKSPACE_LAST_SHOW_ID);
+      }
+    }
+    if (!current()) return false;
+    tab.setAttribute(WORKSPACE_LAST_SHOW_ID, id);
+    return true;
+  }
+
   public updateTabsVisibility() {
     const epoch = this.session?.restoreEpoch;
     if (!this.ownsTabVisibility()) return;
     const currentWorkspaceId = this.dataManagerCtx.getSelectedWorkspaceID();
     const selectedTab = globalThis.gBrowser.selectedTab;
-    if (!this.canRefresh(epoch)) return;
+    const currentWorkspace = () =>
+      this.dataManagerCtx.getSelectedWorkspaceID() === currentWorkspaceId &&
+      this.canRefresh(epoch);
+    if (!currentWorkspace()) return;
     if (
       selectedTab &&
       !selectedTab.hasAttribute(WORKSPACE_LAST_SHOW_ID) &&
@@ -609,41 +635,31 @@ export class WorkspacesTabManager {
         currentWorkspaceId
     ) {
       const currentSelection = () =>
-        this.canRefresh(epoch) &&
-        globalThis.gBrowser.selectedTab === selectedTab &&
         selectedTab.getAttribute(WORKSPACE_TAB_ATTRIBUTION_ID) ===
           currentWorkspaceId &&
         !selectedTab.hasAttribute(WORKSPACE_LAST_SHOW_ID) &&
-        this.session?.restoreEpoch === epoch;
-      const lastShowWorkspaceTabs = document?.querySelectorAll(
-        `[${WORKSPACE_LAST_SHOW_ID}="${currentWorkspaceId}"]`,
-      );
-
-      if (lastShowWorkspaceTabs) {
-        for (const lastShowWorkspaceTab of lastShowWorkspaceTabs) {
-          if (!currentSelection()) return;
-          lastShowWorkspaceTab.removeAttribute(WORKSPACE_LAST_SHOW_ID);
-        }
-      }
-
-      if (!currentSelection()) return;
-      selectedTab.setAttribute(WORKSPACE_LAST_SHOW_ID, currentWorkspaceId);
+        globalThis.gBrowser.selectedTab === selectedTab && currentWorkspace();
+      if (
+        !this.rememberSelectedTab(
+          selectedTab,
+          currentWorkspaceId,
+          currentSelection,
+        )
+      ) return;
     }
 
     if (this.session) {
       // This trial handles ordinary tabs only. Leave pinned, grouped, split
       // and externally hidden tabs to their respective native owners.
       try {
-        if (!this.canRefresh(epoch)) return;
+        if (!currentWorkspace()) return;
         let view = this.session.observe();
         let assigned = false;
         for (const [index, row] of view.tabs.entries()) {
           if (!row.mutable || row.membership !== null) continue;
           if (
-            this.dataManagerCtx.getSelectedWorkspaceID() !==
-              currentWorkspaceId ||
             !this.dataManagerCtx.isWorkspaceID(currentWorkspaceId) ||
-            !this.canRefresh(epoch)
+            !currentWorkspace()
           ) return;
           // Core distinguishes absence from an unreadable attribute and
           // rechecks the original record. Refusal is never a direct write.
@@ -659,7 +675,7 @@ export class WorkspacesTabManager {
           }
         }
         if (assigned) {
-          if (!this.canRefresh(epoch)) return;
+          if (!currentWorkspace()) return;
           // The annotation advances the revision without a native tab event.
           view = this.session.observe();
         }
@@ -682,7 +698,7 @@ export class WorkspacesTabManager {
           if (action === "show") show.push(row.ref);
           if (action === "hide") hide.push(row.ref);
         }
-        if (!this.canRefresh(epoch)) return;
+        if (!currentWorkspace()) return;
         this.session.apply(view.cursor, hide, show);
       } catch (error) {
         // A lazy restore invalidates the observation, not the admission.
@@ -1411,13 +1427,19 @@ export class WorkspacesTabManager {
         this.getWorkspaceIdFromAttribute(currentlySelectedTab) ===
           prevWorkspaceId
       ) {
-        document
-          ?.querySelectorAll(`[${WORKSPACE_LAST_SHOW_ID}="${prevWorkspaceId}"]`)
-          .forEach((tab) => tab.removeAttribute(WORKSPACE_LAST_SHOW_ID));
-        currentlySelectedTab.setAttribute(
-          WORKSPACE_LAST_SHOW_ID,
-          prevWorkspaceId,
-        );
+        const stillSelected = () =>
+          currentlySelectedTab === original &&
+          this.getWorkspaceIdFromAttribute(currentlySelectedTab) ===
+            prevWorkspaceId &&
+          this.dataManagerCtx.getSelectedWorkspaceID() === prevWorkspaceId &&
+          current();
+        if (
+          !stillSelected() || !this.rememberSelectedTab(
+            currentlySelectedTab,
+            prevWorkspaceId,
+            stillSelected,
+          )
+        ) return;
       }
     } catch {
       logWorkspace(

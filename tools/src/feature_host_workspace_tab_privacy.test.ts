@@ -451,6 +451,100 @@ Deno.test("unreadable and missing restored memberships log only their categories
   for (const message of logs) assertEquals(message, ["warn", message[1]]);
 });
 
+for (const operation of ["refresh", "switch"]) {
+  for (
+    const fault of [
+      "retire",
+      "select",
+      "restore",
+      "membership",
+      "workspace",
+      "after-clear",
+      "none",
+    ]
+  ) {
+    Deno.test(
+      operation + " protects the previous last-show annotation on " + fault,
+      () => {
+        const session = {
+          current: true,
+          restoreEpoch: 0,
+          observe: () => ({ tabs: [] }),
+          apply: () => {},
+          close() {
+            this.current = false;
+          },
+        };
+        const { manager, gBrowser, lifetime } = fixture([a, a, b], session);
+        const [source, previous] = gBrowser.tabs;
+        const marker = "floorpWorkspaceLastShowId";
+        const writes: string[] = [];
+        let owner = a;
+        Object.assign(source, {
+          getAttribute(key: string) {
+            return key === membership ? owner : null;
+          },
+          setAttribute(key: string, value: string) {
+            writes.push(key + "=" + value);
+          },
+        });
+        Object.assign(previous, {
+          getAttribute(key: string) {
+            return key === marker || key === membership ? a : null;
+          },
+          removeAttribute(key: string) {
+            writes.push("-" + key);
+            if (fault === "after-clear") lifetime.abort();
+          },
+        });
+        let lookedUp = false;
+        Object.assign(source.ownerDocument, {
+          querySelectorAll() {
+            lookedUp = true;
+            if (fault === "retire") lifetime.abort();
+            if (fault === "select") gBrowser.selectedTab = previous;
+            if (fault === "restore") session.restoreEpoch++;
+            if (fault === "membership") owner = b;
+            if (fault === "workspace") {
+              manager.dataManagerCtx.setCurrentWorkspaceID(b);
+            }
+            return [previous];
+          },
+        });
+        manager.resolveSwitchTab = () => null;
+        if (operation === "refresh") manager.updateTabsVisibility();
+        else manager.changeWorkspace(b);
+        assertEquals(lookedUp, true);
+        assertEquals(
+          writes,
+          fault === "none"
+            ? ["-" + marker, marker + "=" + a]
+            : fault === "after-clear"
+            ? ["-" + marker]
+            : [],
+        );
+      },
+    );
+  }
+}
+
+Deno.test("a newer workspace selection during observation supersedes an older refresh", () => {
+  let applied = 0;
+  const session = {
+    current: true,
+    restoreEpoch: 0,
+    observe() {
+      manager.dataManagerCtx.setCurrentWorkspaceID(b);
+      return { tabs: [] };
+    },
+    apply: () => applied++,
+  };
+  const { manager, selected } = fixture([b, a], session);
+  manager.updateTabsVisibility();
+  assertEquals(selected(), b);
+  assertEquals(applied, 0);
+});
+
 Deno.test("last-show, switch and fallback failures never print browser exceptions", () => {
   const { manager, opened, logs, selected } = fixture([a]);
   manager.changeWorkspace(b);

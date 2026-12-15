@@ -274,14 +274,36 @@ export const workspaceScript = `
     check(typeof exists?.value === "function" && !await io.exists(directory) &&
       (await captureWorkspaceSnapshot(workspace))?.tabs.length === 1,
       "the active window can capture its sole member before the first archive");
-    let stopped = false;
+    let stopped = false, revoked = false, writes;
     async function intercept(path) {
       const found = await exists.value.apply(this, arguments);
       if (path === directory && !stopped) {
         check(!found && current.isConnected && !current.disabled &&
           first.workspacesFuncs.ownsTabVisibility(), "first lookup precedes local stop");
-        current.doCommand();
-        stopped = true;
+        // Stop from the previous membership lookup. A remove followed by
+        // setting the old value would escape a before/after value check.
+        const descriptor=Object.getOwnPropertyDescriptor(a,"getAttribute");
+        const read=a.getAttribute;
+        const watch=new first.MutationObserver(()=>{});
+        watch.observe(gb.tabContainer,{subtree:true,attributes:true,
+          attributeFilter:[membership,"floorpWorkspaceLastShowId"]});
+        try {
+          Object.defineProperty(a,"getAttribute",{configurable:true,value(name){
+            const result=read.call(this,name);
+            if(!stopped && name===membership) {
+              stopped=true;
+              current.doCommand();
+              revoked=!first.workspacesFuncs.ownsTabVisibility();
+            }
+            return result;
+          }});
+          first.workspacesFuncs.changeWorkspace(workspace);
+          writes=watch.takeRecords().map(e=>e.attributeName);
+        } finally {
+          watch.disconnect();
+          if(descriptor)Object.defineProperty(a,"getAttribute",descriptor);
+          else delete a.getAttribute;
+        }
       }
       return found;
     }
@@ -289,6 +311,8 @@ export const workspaceScript = `
       Object.defineProperty(io, "exists", {...exists, value:intercept});
       check(await archiveWorkspace(workspace) === null && stopped,
         "the pending archive did not commit after retirement");
+      check(revoked && writes,"the window retired during the previous membership lookup");
+      check(!writes.length,"no annotation write across a local stop: "+writes.join());
     } finally {
       Object.defineProperty(io, "exists", exists);
     }
