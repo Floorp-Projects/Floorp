@@ -4265,7 +4265,16 @@ export class M0FeatureHost {
       }
       // A reply can arrive during cleanup. Snapshot the failed step before
       // waiting for the child, and retain only a fixed local category.
-      const step = isolated?.activationStepForTests ?? activationStep;
+      let step: ActivationFailure = activationStep;
+      if (
+        FEATURE_HOST_TEST_BUILD && ownedGeneration && !this.#closed && isolated
+      ) {
+        try {
+          step = isolated.activationStepForTests ?? activationStep;
+        } catch {
+          // A missing diagnostic must never interrupt cleanup or fallback.
+        }
+      }
       const stopped = await this.#stopRuntime(runtime, "candidate-failed");
       // Keep one local category across a successful fallback. No rejection
       // object, request, source or process identity enters this diagnostic.

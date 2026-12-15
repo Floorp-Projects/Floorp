@@ -145,8 +145,13 @@ const readinessOrder = String.raw`
 // A late reply cannot change the restored owner or the local failure step.
 const activationTimeout = String.raw`
     const {featureRecovery:core}=ChromeUtils.importESModule(base+"BrowserGlue.sys.mjs");
-    const id="findbar-placement", start=boot==="deadline-reply";
+    const id="findbar-placement", unavailable=boot==="deadline-diagnostic";
+    const start=boot==="deadline-reply" || unavailable;
     const step=start?"process-reply":"window-attachment";
+    const expectedStep=unavailable?undefined:step;
+    const policy=load("WindowPolicyProcess").WindowPolicyProcess.prototype;
+    const phase=Object.getOwnPropertyDescriptor(policy,"activationStepForTests");
+    let failures=0;
     const descriptor=Object.getOwnPropertyDescriptor(actorProto,"sendQuery");
     const send=actorProto.sendQuery;
     const gate=Promise.withResolvers(), entered=Promise.withResolvers();
@@ -171,6 +176,13 @@ const activationTimeout = String.raw`
       });
     }
     try {
+      if(unavailable) {
+        Object.defineProperty(policy,"activationStepForTests",{...phase,get(){
+          if(this.version!=="v2") return phase.get.call(this);
+          failures++;
+          throw new Error("unavailable-diagnostic-probe");
+        }});
+      }
       Object.defineProperty(actorProto,"sendQuery",{...descriptor,value:intercept});
       const began=ChromeUtils.now();
       const updating=host.update(boot,revision,"v2");
@@ -191,14 +203,15 @@ const activationTimeout = String.raw`
         step+" exactly one fresh, responsive fallback");
       const local=()=>core.localDetails().find(row=>row.id===id);
       const failure=local();
-      check(host.lastActivationFailureForTests==="lifecycle-deadline" &&
-        failure?.activationFailure==="lifecycle-deadline" && failure.activationDeadlineStep===step,
+      check(failures===(unavailable?1:0) && host.lastActivationFailureForTests==="lifecycle-deadline" &&
+        failure?.activationFailure==="lifecycle-deadline" && failure.activationDeadlineStep===expectedStep &&
+        !JSON.stringify(failure).includes("unavailable-diagnostic-probe"),
         step+" local detail distinguishes the timed-out phase ("+failure?.activationFailure+"/"+failure?.activationDeadlineStep+")");
       const before=JSON.stringify(host.diagnostics);
       gate.resolve();
       await until(()=>late,step+" allow the old reply to return");
       await new Promise(resolve=>Services.tm.dispatchToMainThread(resolve));
-      check(restored.current() && !oldLease.current() && local().activationDeadlineStep===step &&
+      check(restored.current() && !oldLease.current() && local().activationDeadlineStep===expectedStep &&
         before===JSON.stringify(host.diagnostics) && firstValues.join()==="top,,top" &&
         first.gBrowser.selectedTab===selection && tabs.length===first.gBrowser.tabs.length &&
         tabs.every((tab,i)=>tab===first.gBrowser.tabs[i]),step+" stale result has no effect");
@@ -209,13 +222,14 @@ const activationTimeout = String.raw`
       const detail=get("history-failures"), report=get("report").textContent;
       check(get("preview").open && !detail.textContent &&
         ![before,report,JSON.stringify(core.localHistory())].some(text=>
-          text.includes("activationDeadlineStep") || text.includes(step) || text.includes("lifecycle-deadline")),
+          text.includes("activationDeadlineStep") || text.includes(step) || text.includes("lifecycle-deadline") ||
+          text.includes("unavailable-diagnostic-probe")),
         step+" excluded from history receipts, journal and export");
       get("history").querySelector("summary").click();
       await until(()=>!!detail.textContent,"local failure visible on manual expansion");
       const ja=Services.locale.appLocaleAsBCP47.startsWith("ja");
       const expected=[id,ja?"起動処理の時間超過":"Lifecycle operation timed out",
-        start?(ja?"子プロセスからの応答":"Child process response"):(ja?"ウィンドウへの適用":"Window setup")].join(" · ");
+        ...(unavailable?[]:[start?(ja?"子プロセスからの応答":"Child process response"):(ja?"ウィンドウへの適用":"Window setup")])].join(" · ");
       check(detail.textContent.split("\n").slice(1).join()===expected && get("report").textContent===report,
         step+" displayed locally without copying the diagnostic");
       get("history").querySelector("summary").click();
@@ -225,8 +239,9 @@ const activationTimeout = String.raw`
       const stopped=await host.disable("stop-"+boot,host.diagnostics.stateRevision);
       check(stopped.status==="succeeded" && !restored.current() && !host.runningScopeDiagnosticsForTests.resources,
         step+" explicit stop still releases the fallback");
-      return {checks,step,elapsed,oldChild,candidate:candidate.childID,restored:active.childID,firstValues,runtime:Services.appinfo.version};
+      return {checks,step,failures,elapsed,oldChild,candidate:candidate.childID,restored:active.childID,firstValues,runtime:Services.appinfo.version};
     } finally {
+      if(unavailable) Object.defineProperty(policy,"activationStepForTests",phase);
       Object.defineProperty(actorProto,"sendQuery",descriptor);
       gate.resolve();
     }
@@ -264,7 +279,7 @@ const observerLifetime = String.raw`
       "initial dedicated Findbar process");
     const oldChild=initial.childID;
     const actorProto=Object.getPrototypeOf(initial.getExistingActor("NRWindowPolicyProcess"));
-    if (boot==="deadline-reply" || boot==="deadline-window") {
+    if (boot.startsWith("deadline-")) {
       ${activationTimeout}
     }
     const stopped=await host.disable("stop-observer",host.diagnostics.stateRevision);
@@ -343,7 +358,7 @@ const observerLifetime = String.raw`
 
 const script = String.raw`
   const load = name => ChromeUtils.importESModule(base+"feature-host/"+name+".sys.mjs");
-  if (boot==="observer" || boot==="reply-first" || boot==="ready-first" || boot==="deadline-reply" || boot==="deadline-window") {
+  if (boot==="observer" || boot==="reply-first" || boot==="ready-first" || boot.startsWith("deadline-")) {
     ${observerLifetime}
   }
   const {createFeatureHostForTests}=load("FeatureHost");
@@ -510,6 +525,7 @@ const script = String.raw`
 
 const cases: ReturnType<Parameters<typeof runNativeQA>[2]> = [
   ...[
+    "deadline-diagnostic",
     "deadline-reply",
     "deadline-window",
     "observer",
