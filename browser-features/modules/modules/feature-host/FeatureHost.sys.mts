@@ -1277,14 +1277,26 @@ class PackageStore implements M0PackageProvider {
         throw new Error("content-addressed fixture cache is corrupt");
       }
     } else {
+      let written: number;
       try {
-        await IOUtils.writeUTF8(path, fixture.source, {
+        written = await IOUtils.writeUTF8(path, fixture.source, {
           tmpPath: `${path}.tmp`,
           flush: true,
         });
       } catch {
-        throw new StorageFailure();
+        throw new StorageFailure(false);
       }
+      // A cached candidate must survive reopening before PREPARED may
+      // displace the live generation. No journal write has started yet.
+      assertOpening?.();
+      if (written !== new TextEncoder().encode(fixture.source).byteLength) {
+        throw new StorageFailure(false);
+      }
+      const matches = await this.#matchesCache(path, fixture).catch(() =>
+        false
+      );
+      assertOpening?.();
+      if (!matches) throw new StorageFailure(false);
     }
     return { ...fixture };
   }

@@ -76,6 +76,62 @@ function check(ok, label) {
   // Wrap only the parent adapter in this synthetic browser. Both activations
   // and the old generation's stop still cross their actual process boundary.
   if (isolated && !boundary && launchId === 1) {
+    // UV-15. Damage only a fresh, private v2 fixture cache write. A later
+    // load check cannot protect the old process once PREPARED is durable.
+    for (const [fault,disabled] of [["short",false],["different",false],["different",true]]) {
+      const trial = await createFeatureHostForTests(definition,true,undefined,false,{
+        onlyWindowsForTests:[win],
+      });
+      const probe = trial.host;
+      const io = Components.utils.getGlobalForObject(createFeatureHostForTests).IOUtils;
+      const write = Object.getOwnPropertyDescriptor(io,"writeUTF8");
+      const observed = [], off = observeFindbarPlacement(win,value=>observed.push(value));
+      try {
+        if (disabled) {
+          const stop=await probe.disable("uv15-inactive",probe.diagnostics.stateRevision);
+          check(stop.status==="succeeded" && probe.recoveryStatus==="disabled" &&
+            JSON.stringify(observed)==='["top",null]',"disabled before staging a new version");
+        }
+        const journal=PathUtils.join(trial.root,"state.json");
+        const target=PathUtils.join(trial.root,"packages",v2+".js");
+        const before=await IOUtils.readUTF8(journal);
+        const revision=probe.diagnostics.stateRevision;
+        const owner=probe.runningLifecycleForTests;
+        const tabs=Array.from(win.gBrowser.tabs), selected=win.gBrowser.selectedTab;
+        const request="uv15-inline-"+fault;
+        if (!disabled) await verifyProcess("v1");
+        const old=children.at(-1);
+        check(!!owner===!disabled && !await IOUtils.exists(target) && probe.evaluationCountForTests===1,
+          "initially no cached candidate for "+fault);
+        let count=0, size=0, written=0;
+        Object.defineProperty(io,"writeUTF8",{...write,value:async function(path,source,opts){
+          if (path!==target) return write.value.apply(this,arguments);
+          check(++count===1 && source===definition.fixtures.v2.source && opts.flush &&
+            opts.tmpPath===target+".tmp","exact pinned package write for "+fault);
+          size=new win.TextEncoder().encode(source).length;
+          const changed=fault==="short" ? source.slice(1) : (source[0]===" "?"x":" ")+source.slice(1);
+          written=await write.value.call(io,path,changed,opts);
+          return written;
+        }});
+        const result=await probe.update(request,revision,"v2");
+        check(count===1 && size>1 && (fault==="short"?written<size:written===size),
+          "the real candidate file was altered for "+fault);
+        check(result.status==="storage_failed" && probe.recoveryStatus===(disabled?"disabled":"active") &&
+          probe.runningLifecycleForTests===owner && probe.evaluationCountForTests===1 &&
+          JSON.stringify(observed)===(disabled?'["top",null]':'["top"]') &&
+          probe.diagnostics.stateRevision===revision && probe.diagnostics.desiredEnabled===!disabled &&
+          probe.queryOutcome(request)==="outcome_unknown_or_expired" && await IOUtils.readUTF8(journal)===before,
+          "refuse "+fault+" candidate before PREPARED, got "+result.status+" placement="+observed);
+        if (!disabled) await verifyProcess("v1");
+        check((disabled || (children.at(-1).childID===old.childID && children.at(-1).pid===old.pid)) &&
+          tabs.length===win.gBrowser.tabs.length && tabs.every((tab,i)=>tab===win.gBrowser.tabs[i]) &&
+          win.gBrowser.selectedTab===selected,"unchanged child and tab selection after "+fault);
+      } finally {
+        Object.defineProperty(io,"writeUTF8",write);
+        off();
+        await trial.cleanup();
+      }
+    }
     const session = await createFeatureHostForTests(definition,true,undefined,false,{
       onlyWindowsForTests:[win],
     });
