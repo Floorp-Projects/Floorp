@@ -69,7 +69,11 @@ export function runInParallel(commands: CommandTuple[]): void {
   }
 }
 
-export async function run(mode = "dev", buildid2: string): Promise<void> {
+export async function run(
+  mode = "dev",
+  buildid2: string,
+  options: { machineVersion?: string } = {},
+): Promise<void> {
   await Promise.resolve();
   const buildMode = mode.trim().toLowerCase();
   const packagedQa = packagedQaEnabled(
@@ -97,7 +101,7 @@ export async function run(mode = "dev", buildid2: string): Promise<void> {
     logger.error(`Failed to write buildid2: ${errorToMessage(error)}`);
   }
 
-  const version = packageVersion();
+  const version = options.machineVersion ?? packageVersion();
   const deno = getDenoPath(); // Get the full path to deno executable
 
   const devCommands: CommandTuple[] = [
