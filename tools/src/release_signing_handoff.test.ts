@@ -191,6 +191,19 @@ Deno.test("candidate signing inputs reject substituted archive identities and ar
   });
 });
 
+Deno.test("candidate signing inputs reject same-size archive substitutions", async () => {
+  await withStage("candidate", async (source) => {
+    const bytes = await Deno.readFile(source.archivePath);
+    bytes[0] ^= 1;
+    await Deno.writeFile(source.archivePath, bytes);
+    await assertRejects(
+      () => validateCandidateSigningInputs(approval(), source),
+      Error,
+      "artifact.zip",
+    );
+  });
+});
+
 Deno.test("candidate signing inputs reject modified approved metadata and MAR bytes", async () => {
   await withStage("candidate", async (source) => {
     const metadataPath = `${source.directory}/candidate-metadata.json`;
