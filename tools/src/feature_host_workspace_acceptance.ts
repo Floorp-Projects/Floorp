@@ -346,10 +346,47 @@ export const workspaceScript = `
       const other = normal.find(w => w !== win);
       const before = params.interrupted && await digest(ss.getWindowState(other).windows[0]);
       const original = params.interrupted && tabs.map(coreId);
+      const lateClaim = (event,action) => {
+        const target = tabs[1], owner = nonce + "-" + event;
+        const descriptor = Object.getOwnPropertyDescriptor(ss,"getCustomTabValue");
+        const get = ss.getCustomTabValue;
+        let claimed = false, count = 0;
+        const countChange = e => { if (e.target === target) count++; };
+        gb.tabContainer.addEventListener(event,countChange);
+        try {
+          Object.defineProperty(ss,"getCustomTabValue",{configurable:true,value:function(tab,name) {
+            const result = get.apply(this,arguments);
+            if (!claimed && tab===target && name==="hiddenBy" &&
+                Components.stack.caller?.filename?.includes("Tabbrowser.sys.mjs")) {
+              claimed = true;
+              ss.setCustomTabValue(target,"hiddenBy",owner);
+            }
+            return result;
+          }});
+          action();
+        } finally {
+          if (descriptor) Object.defineProperty(ss,"getCustomTabValue",descriptor);
+          else delete ss.getCustomTabValue;
+          gb.tabContainer.removeEventListener(event,countChange);
+        }
+        check(claimed, "a new owner intervened at the native visibility check for " + event);
+        check(!count && target.hidden === (event === "TabShow") &&
+          gb.visibleTabs.includes(target) === (event === "TabHide") &&
+          ss.getCustomTabValue(target,"hiddenBy") === owner && gb.selectedTab === tabs[0] &&
+          target.getAttribute(membership) === ss.getCustomTabValue(target,nonce+"-membership"),
+          "the late owner prevents even a temporary " + event + " in Core recovery");
+        ss.deleteCustomTabValue(target,"hiddenBy");
+      };
+      if (boot === "absent" && !params.interrupted) {
+        lateClaim("TabShow", () => show.doCommand());
+      }
       show.doCommand();
       check(!tabs[1].hidden && gb.selectedTab === tabs[0] &&
         tabs[1].getAttribute(membership) === ss.getCustomTabValue(tabs[1], nonce + "-membership"),
         "only visibility changed");
+      if (boot === "absent" && !params.interrupted) {
+        lateClaim("TabHide", () => gb.hideTab(tabs[1],undefined,{floorpSingleTab:true}));
+      }
       gb.selectedTab = tabs[1];
       check(gb.selectedTab === tabs[1] && !gb.selectedTab.hidden, "recovered tab selectable");
       if (params.interrupted) {

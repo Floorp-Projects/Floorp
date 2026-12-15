@@ -109,6 +109,7 @@ Deno.test("split recovery reveals only the original unclaimed pane and stops at 
     .map((line) => line.slice(1)).join("\n");
   assertStringIncludes(methods, "floorpShowSplitPane(");
   const claims = new Map<object, string>();
+  let onRead: ((tab: object) => void) | undefined;
   const deleted: object[] = [];
   const Browser = new Function(
     "lazy",
@@ -118,7 +119,14 @@ Deno.test("split recovery reveals only the original unclaimed pane and stops at 
   }`,
   )({
     SessionStore: {
-      getCustomTabValue: (tab: object) => claims.get(tab) ?? "",
+      getCustomTabValue(tab: object) {
+        const value = claims.get(tab) ?? "";
+        onRead?.(tab);
+        return value;
+      },
+      getInternalObjectState(tab: object) {
+        return claims.has(tab) ? { hiddenBy: claims.get(tab) } : undefined;
+      },
       deleteCustomTabValue(tab: object) {
         claims.delete(tab);
         deleted.push(tab);
@@ -173,6 +181,21 @@ Deno.test("split recovery reveals only the original unclaimed pane and stops at 
   });
   const left = pane(), right = pane();
   wrapper.tabs.push(left, right);
+  const ordinary = { ...pane(), splitview: null };
+  onRead = (tab) => claims.set(tab, "late-owner");
+  browser.showTab(ordinary, { floorpSingleTab: true });
+  assertEquals(ordinary.hidden, true, "late claim blocks single-tab reveal");
+  assertEquals(shows.length, 0);
+  assertEquals(claims.get(ordinary), "late-owner");
+  onRead = (tab) => {
+    if (tab === right) claims.set(left, "late-sibling");
+  };
+  browser.floorpShowSplitPane(left, wrapper);
+  assertEquals(shows.length, 0, "second read invalidates the first pane");
+  assertEquals(claims.get(left), "late-sibling");
+  assertEquals(Reflect.get(wrapper, "floorpPendingReveal"), undefined);
+  claims.clear();
+  onRead = undefined;
   browser.showTab(left, { floorpSingleTab: true });
   browser.floorpShowSplitPane(left, null);
   browser.floorpShowSplitPane(left, { ...wrapper });
@@ -228,6 +251,15 @@ Deno.test("split recovery reveals only the original unclaimed pane and stops at 
   browser.floorpRevealSplitWrapper(wrapper);
   assertEquals(wrapper.hidden, true, "publishing also requires distinct panes");
   wrapper.tabs = [left, right];
+  onRead = (tab) => {
+    if (tab === right) claims.set(left, "late-publisher");
+  };
+  browser.floorpRevealSplitWrapper(wrapper);
+  assertEquals(wrapper.hidden, true, "final read can still block publication");
+  assertEquals(claims.get(left), "late-publisher");
+  assertEquals(invalidations, 0);
+  onRead = undefined;
+  claims.clear();
   browser.floorpRevealSplitWrapper(wrapper);
   assertEquals(wrapper.hidden, false);
   assertEquals(!!Reflect.get(wrapper, "floorpPendingReveal"), false);

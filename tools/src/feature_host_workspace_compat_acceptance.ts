@@ -623,6 +623,34 @@ export const hiddenCoreScript = `
           "Core recovery also respects the new claim");
         ss.deleteCustomTabValue(peer,"hiddenBy");
       }
+      if (claim && params?.nativeClaim) {
+        const recover=command();
+        let changed=false;
+        gb.tabContainer.addEventListener("TabShow",onShow);
+        try {
+          Object.defineProperty(ss,"getCustomTabValue",{configurable:true,value:function(tab,name){
+            const value=get.apply(this,arguments);
+            if (name==="hiddenBy" && tab===right && !changed &&
+                Components.stack.caller?.filename?.includes("Tabbrowser.sys.mjs")) {
+              changed=true;
+              ss.setCustomTabValue(peer,"hiddenBy",owner);
+            }
+            return value;
+          }});
+          recover.doCommand();
+        } finally {
+          if(prop) Object.defineProperty(ss,"getCustomTabValue",prop);
+          else delete ss.getCustomTabValue;
+          gb.tabContainer.removeEventListener("TabShow",onShow);
+        }
+        check(changed && ss.getCustomTabValue(peer,"hiddenBy")===owner &&
+          shown.join()===[0,1].slice(0,boundary).join() && pair.every((t,i)=>t.hidden===(i>=boundary)) &&
+          wrapper.hidden && !gb.activeSplitView && gb.selectedTab===original && !original.hidden &&
+          pair.every(savedHidden) && gb.visibleTabs.length===1 && !command(),
+          "the native check rejects a late pane claim before "+boot+" changed="+changed+" shown="+shown);
+        intact("late native claim");
+        ss.deleteCustomTabValue(peer,"hiddenBy");
+      }
       command().doCommand();
       check(!wrapper.hidden && pair.every(t=>!t.hidden && gb.visibleTabs.includes(t)) &&
         tabs.every(t=>savedHidden(t)===false) && gb.selectedTab===original && !gb.activeSplitView &&
