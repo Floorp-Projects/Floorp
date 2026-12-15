@@ -247,8 +247,58 @@ function testInitDoesNotThrowWhenAppContentMissing(): void {
     } catch {
       threw = true;
     }
-    // Even if #appcontent is missing, init should not throw
+    // Even if no bottom container exists, init should not throw
     assert(!threw, "init should not throw when DOM elements are missing");
+  });
+}
+
+function testInitMovesStatusBarToBrowserParentWithoutAppContent(): void {
+  withPrefRestore(() => {
+    // Firefox 162 has no #appcontent; init must fall back to #browser's
+    // parent (the window body column) instead of warning and leaving
+    // the bar unmoved. Stub the lookups so the real window DOM (which
+    // has its own #browser) cannot mask the fallback.
+    const host = document.createElement("div");
+    const browser = document.createElement("div");
+    browser.id = "browser";
+    host.appendChild(browser);
+    const statusbar = document.createElement("toolbar");
+    statusbar.id = "nora-statusbar";
+    host.appendChild(statusbar);
+
+    const doc = document as Document & Record<string, unknown>;
+    const originalGet = doc.getElementById;
+    const originalQuery = doc.querySelector;
+    const originalRegisterArea = globalThis.CustomizableUI.registerArea;
+    const originalRegisterNode = globalThis.CustomizableUI
+      .registerToolbarNode;
+    doc.getElementById = (id: string) =>
+      id === "browser"
+        ? browser
+        : id === "nora-statusbar"
+        ? statusbar
+        : originalGet.call(doc, id);
+    doc.querySelector = ((selector: string) =>
+      selector === "#appcontent"
+        ? null
+        : originalQuery.call(doc, selector)) as Document["querySelector"];
+    globalThis.CustomizableUI.registerArea = () => {};
+    globalThis.CustomizableUI.registerToolbarNode = () => {};
+
+    try {
+      const manager = new StatusBarManager();
+      manager.init();
+      assertEquals(
+        statusbar.parentElement,
+        host,
+        "status bar should move to #browser's parent when #appcontent is missing",
+      );
+    } finally {
+      doc.getElementById = originalGet;
+      doc.querySelector = originalQuery;
+      globalThis.CustomizableUI.registerArea = originalRegisterArea;
+      globalThis.CustomizableUI.registerToolbarNode = originalRegisterNode;
+    }
   });
 }
 
@@ -796,6 +846,10 @@ export async function runAllTests(): Promise<void> {
     {
       name: "init is safe when #appcontent is missing",
       fn: testInitDoesNotThrowWhenAppContentMissing,
+    },
+    {
+      name: "init moves status bar to #browser parent without #appcontent",
+      fn: testInitMovesStatusBarToBrowserParentWithoutAppContent,
     },
     {
       name: "init is idempotent",
