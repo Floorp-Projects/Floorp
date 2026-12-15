@@ -2244,6 +2244,37 @@ export class M0FeatureHost {
       this.#volatileBlocked = true;
       throw new Error("enabled record has no selected fixture");
     }
+    // Do not compete with Core's initial window restoration for a content
+    // process. Only fresh startup of a dedicated built-in policy waits.
+    // Interrupted transactions above, disabled intent and explicit commands
+    // remain independent. No durable attempt is spent on this wait.
+    if (
+      this.#isolatedPolicy && !this.#testWritesEnabled && !this.#signedExecution
+    ) {
+      const policy = BUILT_IN_WINDOW_POLICIES.find((item) =>
+        item.authored.featureId === this.#isolatedPolicy
+      );
+      if (policy) {
+        const remaining = (this.#recoveryDeadline ?? 0) - this.#now();
+        if (!(remaining > 0)) throw new M0RecoveryDeadline();
+        await withM0Deadline(
+          () => {
+            const { SessionStore } = ChromeUtils.importESModule(
+              "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
+            );
+            return SessionStore.promiseAllWindowsRestored;
+          },
+          Math.ceil(remaining),
+          "recovery",
+        );
+        if (this.#recoveryExpired()) throw new M0RecoveryDeadline();
+        if (
+          this.#closed || Services.startup.shuttingDown ||
+          !policy.experimentEnabled() ||
+          !Services.prefs.getBoolPref(policy.processPref, false)
+        ) throw new M0RecoveryPermissionLost();
+      }
+    }
     const startupVersion = record.selectedVersion;
     const startupDigest = record.selectedDigest;
     const recoveryEpoch = Services.uuid.generateUUID().toString()

@@ -5,7 +5,104 @@
 import { nativeQAArguments, runNativeQA } from "./feature_host_native_qa.ts";
 
 const { args, assembly } = nativeQAArguments(Deno.args);
-if (!assembly || args.length) throw new Error("Expected --bundled-test");
+const stalled = args.length === 1 && args[0] === "--stalled-restore";
+if (!assembly || (args.length && !stalled)) {
+  throw new Error("Expected --bundled-test [--stalled-restore]");
+}
+
+// Hold the global Core milestone on a disposable profile after the real
+// restore. Reopen the previously active pinned host manually. Its two callers
+// must share one opening without reserving a startup attempt too early.
+const restoredBeforeActivation = String.raw`
+    const {M0FeatureHost,m0PayloadEvaluationsForTests:evaluations}=load("FeatureHost");
+    const {observeFindbarPlacement}=load("FindbarPlacement");
+    const {SessionStore:store}=ChromeUtils.importESModule(
+      "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs");
+    const key="promiseAllWindowsRestored";
+    const before=Object.getOwnPropertyDescriptor(store,key);
+    const file=PathUtils.join(profile,"floorp-feature-findbar-placement","state.json");
+    const processes=()=>ChromeUtils.getAllDOMProcesses().filter(p=>p.canSend &&
+      /^webIsolated=https:\/\/fh-[a-f0-9-]{36}\.invalid$/.test(p.remoteType));
+    const open=()=>M0FeatureHost.openFindbarPlacement();
+    const original=await open();
+    const [child]=processes();
+    check(child && processes().length===1 && original.recoveryStatus==="active" &&
+      original.windowPolicyTrial(first)?.current() && evaluations()===1,
+      "the automatically opened policy has a real child");
+    const stoppedOriginal=await original.shutdown();
+    check(!stoppedOriginal.errors.length && !stoppedOriginal.timedOut,"initial host released");
+    await until(()=>!child.canSend && !processes().length,"initial child exited");
+    const snapshot=await IOUtils.readUTF8(file);
+    const initial=JSON.parse(snapshot);
+    check(initial.desiredEnabled && initial.selectedVersion==="v1" && !initial.pending &&
+      !initial.attempt && !initial.blockedReason && initial.lastOutcome.status==="succeeded",
+      "real enabled selection without interrupted work");
+    const firstValues=[];
+    const release=observeFindbarPlacement(first,v=>firstValues.push(v));
+    const gate=Promise.withResolvers(), entered=Promise.withResolvers();
+    let reads=0,host;
+    const restore=()=>{
+      if(before) Object.defineProperty(store,key,before);
+      else delete store[key];
+    };
+    try {
+      Object.defineProperty(store,key,{configurable:true,get(){
+        reads++;
+        entered.resolve();
+        return gate.promise;
+      }});
+      const began=ChromeUtils.now();
+      const owners=Promise.allSettled([open(),open()]);
+      const held=await Promise.race([entered.promise.then(()=>true),owners.then(()=>false)]);
+      check(held && reads===1 && evaluations()===1 && !processes().length,
+        "one pending Core restoration before allocating a new policy child ("+
+          [held,reads,evaluations(),processes().length].join()+")");
+      check(await IOUtils.readUTF8(file)===snapshot,
+        "no startup attempt spent before Core restoration");
+      const browser=first.gBrowser, tab=browser.selectedTab;
+      const added=browser.addTrustedTab("about:blank",{skipAnimation:true});
+      browser.selectedTab=added;
+      const menu=first.document.getElementById("floorp-feature-recovery");
+      menu.querySelector("menupopup").dispatchEvent(new first.Event("popupshowing",{bubbles:true}));
+      check(browser.selectedTab===added && !menu.hidden &&
+        !first.document.getElementById("floorp-feature-recovery-startup").disabled &&
+        firstValues.length===1 && firstValues[0]===null && evaluations()===1,
+        "Core tabs and recovery work with no policy generation");
+      if (boot==="restore-reject") gate.reject(new Error("controlled restoration failure"));
+      const results=await owners;
+      const elapsed=Math.round(ChromeUtils.now()-began);
+      check(results.every(r=>r.status==="rejected" && (boot==="restore-reject" ?
+        r.reason?.message==="controlled restoration failure" : r.reason?.message==="recovery-deadline")) &&
+        (boot==="restore-reject" || (elapsed>=30000 && elapsed<45000)),
+        "both callers observe the same bounded failed opening");
+      check(reads===1 && evaluations()===1 && !processes().length &&
+        await IOUtils.readUTF8(file)===snapshot && browser.selectedTab===added,
+        "failure leaves the exact pre-attempt selection and both tabs intact");
+      restore();
+      host=await open();
+      const [active]=processes();
+      check(active && active.childID!==child.childID && processes().length===1 && evaluations()===2 &&
+        host.recoveryStatus==="active" && host.windowPolicyTrial(first)?.current() &&
+        await active.getExistingActor("NRWindowPolicyProcess").sendQuery("Health")==="v1",
+        "a new opening can proceed from the real restored milestone");
+      const durable=await IOUtils.readUTF8(file);
+      gate.resolve();
+      await new Promise(resolve=>Services.tm.dispatchToMainThread(resolve));
+      check(await IOUtils.readUTF8(file)===durable && processes().length===1 &&
+        processes()[0]===active && evaluations()===2 && firstValues.join()===",top" &&
+        browser.selectedTab===added && browser.tabs.includes(tab),
+        "late readiness cannot revive the old opening or reset Core tabs");
+      const stopped=await host.disable("stop-"+boot,host.diagnostics.stateRevision);
+      check(stopped.status==="succeeded" && !host.windowPolicyTrial(first) && firstValues.join()===",top,",
+        "replacement is independently stoppable");
+      return {checks,elapsed,firstValues,child:active.childID,runtime:Services.appinfo.version};
+    } finally {
+      restore();
+      gate.resolve();
+      release();
+      if(host) await host.shutdown();
+    }
+`;
 
 // Hold the real policy reply in the parent. The independent Core session
 // observes native tabs without exposing their data to the Findbar child.
@@ -358,6 +455,9 @@ const observerLifetime = String.raw`
 
 const script = String.raw`
   const load = name => ChromeUtils.importESModule(base+"feature-host/"+name+".sys.mjs");
+  if (boot==="restore-reject" || boot==="restore-timeout") {
+    ${restoredBeforeActivation}
+  }
   if (boot==="observer" || boot==="reply-first" || boot==="ready-first" || boot.startsWith("deadline-")) {
     ${observerLifetime}
   }
@@ -524,6 +624,15 @@ const script = String.raw`
 `;
 
 const cases: ReturnType<Parameters<typeof runNativeQA>[2]> = [
+  {
+    boot: stalled ? "restore-timeout" : "restore-reject",
+    prefs: {
+      "noraneko.features.enabled": JSON.stringify({ common: [], static: [] }),
+      "dom.ipc.processPrelaunch.enabled": false,
+      "nora.dev.findbar_placement_feature": true,
+      "nora.dev.findbar_placement_process": true,
+    },
+  },
   ...[
     "deadline-diagnostic",
     "deadline-reply",
@@ -553,4 +662,9 @@ const cases: ReturnType<Parameters<typeof runNativeQA>[2]> = [
     },
   },
 ];
-await runNativeQA("feature-policy-retirement", script, () => cases, assembly);
+await runNativeQA(
+  "feature-policy-retirement",
+  script,
+  () => stalled ? cases.slice(0, 1) : cases,
+  assembly,
+);
