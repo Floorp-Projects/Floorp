@@ -308,9 +308,72 @@ const startupSnapshot = `
   }
 `;
 
+// Use a native window restore, including its early Restoring notification.
+// Append one synthetic member without replacing the user's current tabs.
+const restoreAtStartup = `
+  async function restoreAtStartup(ctx) {
+    const {w,gb,tabs,workspaces,split,grouped,recorded,owns,order,native,url,group}=ctx;
+    const gate=Promise.withResolvers(), waiting=order==="restore-pending";
+    const {isTabRestoreReady}=ChromeUtils.importESModule(base+"feature-host/TabSession.sys.mjs");
+    split.resolve();
+    await until(grouped,order+" native split before the second restore");
+    const phases=[], effects=[];
+    const record=e=>phases.push([e.type,isTabRestoreReady(w),!!owns()]);
+    const observe=e=>effects.push(e.type+"."+tabs.indexOf(e.target));
+    const signals=["SSWindowRestoring","SSWindowStateBusy","SSWindowStateReady"];
+    let entered=0;
+    Object.defineProperty(w,"delayedStartupPromise",{configurable:true,get(){
+      if (!(Components.stack.caller?.filename||"").includes("/TabSession.sys")) return native;
+      entered++;
+      return gate.promise;
+    }});
+    for(const name of signals)w.addEventListener(name,record);
+    for(const name of ["TabShow","TabHide"])gb.tabContainer.addEventListener(name,observe,true);
+    try {
+      if(!waiting)gate.resolve();
+      workspaces.resolve();
+      await until(()=>waiting?entered>0:owns() && tabs[3].hidden,order+" admission reached");
+      const previous=w.workspacesFuncs;
+      check(entered===(waiting?1:2) && !!previous===!waiting && isTabRestoreReady(w) &&
+        !phases.length && effects.join()===(waiting?"":"TabHide.3"),order+" exact admission phase before native restore");
+      const member={entries:[{url:url(4)}],index:1,floorpWorkspaceId:b,extData:{[nonce]:"new"}};
+      ss.setWindowState(w,JSON.stringify({windows:[{tabs:[member],selected:1}]}),false);
+      await until(()=>phases.some(([type])=>type==="SSWindowStateReady") &&
+        isTabRestoreReady(w) && gb.tabs.length===5,order+" native Ready after appending a member");
+      check(phases[0][0]==="SSWindowRestoring" && phases[1][0]==="SSWindowStateBusy" &&
+        phases.at(-1)[0]==="SSWindowStateReady" && phases.every(([type,ready,owner])=>
+          !owner && ready===(type==="SSWindowStateReady")),order+" authority lost on Restoring before Busy through Ready");
+      gate.resolve();
+      tabs.push(gb.tabs[4]);
+      await remember([tabs[4]],order+" restored member");
+      await TabStateFlusher.flushWindow(w);
+      const verify=()=>{
+        check(!owns() && w.workspacesFuncs===previous && gb.tabs.length===5 && gb.selectedTab===tabs[0] &&
+          grouped() && effects.join()===(waiting?"":"TabHide.3,TabShow.3") &&
+          ss.getCustomTabValue(tabs[4],nonce)==="new" &&
+          tabs.every((t,i)=>gb.tabs[i]===t && t.isConnected && !t.hidden && recorded(t,i) &&
+            t.getAttribute(attr)===(i>=3?b:a) && savedId(t)===observed.get(t)) &&
+          [1,2].every(i=>ss.getCustomTabValue(tabs[i],groupKey)===group &&
+            ss.getCustomTabValue(tabs[i],indexKey)===String(i-1)),
+          order+" previous workspaces owner cannot return or change the five accessible tabs");
+      };
+      verify();
+      previous?.changeWorkspace(b);
+      verify();
+      return {w,verify};
+    } finally {
+      gate.resolve();
+      for(const name of signals)w.removeEventListener(name,record);
+      for(const name of ["TabShow","TabHide"])gb.tabContainer.removeEventListener(name,observe,true);
+      if(!w.closed)Object.defineProperty(w,"delayedStartupPromise",{configurable:true,writable:true,value:native});
+    }
+  }
+`;
+
 export const splitExercise = `
   ${visibilityConflict}
   ${startupSnapshot}
+  ${restoreAtStartup}
   const callerKey = ${bundledCaller.toString()};
   const { TabStateFlusher } = ChromeUtils.importESModule("moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs");
   const attr = "floorpWorkspaceId";
@@ -454,6 +517,8 @@ export const splitExercise = `
     };
     const owns = () => w.workspacesFuncs?.ownsTabVisibility();
     check(!owns() && tabs.every(t => !t.splitview && !t.hidden), order + " no operation before release");
+    if (params.snapshot && order.startsWith("restore-")) return restoreAtStartup(
+      {w,gb,tabs,workspaces,split,grouped,recorded,owns,order,native,url,group});
     if (params.snapshot) return startupSnapshot(
       {w,gb,tabs,workspaces,split,grouped,recorded,owns,order,native,url,group,principal});
     if (params.conflict) return contend(
@@ -509,6 +574,10 @@ export const splitExercise = `
     if(params.snapshot) {
       const left=await prepare("controller-first");
       const right=await prepare("core-first");
+      const pending=await prepare("restore-pending");
+      const published=await prepare("restore-published");
+      pending.verify();
+      published.verify();
       left.verify();
       right.verify();
       check(first.gBrowser.selectedTab===original && !original.hidden && first.workspacesFuncs.ownsTabVisibility() &&
@@ -516,6 +585,8 @@ export const splitExercise = `
       prefs.setBoolPref("floorp.workspaces.enabled",false);
       left.verify(true);
       right.verify(true);
+      pending.verify();
+      published.verify();
       check(prefs.getStringPref(workspaceStore)===initial,"release preserves the workspace store");
       return {checks,runtime:Services.appinfo.version};
     }
