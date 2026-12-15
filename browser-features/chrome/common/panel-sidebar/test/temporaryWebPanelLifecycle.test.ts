@@ -871,8 +871,21 @@ async function testStaleSearchLaunchDoesNotReplaceNewerPanel(): Promise<void> {
   };
   const mutableSearchService = SearchService as {
     init: () => Promise<void>;
+    getDefault: () => Promise<{
+      getSubmission(query: string, type?: string): { uri: nsIURI };
+    }>;
   };
   const originalInit = mutableSearchService.init;
+  const originalGetDefault = mutableSearchService.getDefault;
+  mutableSearchService.getDefault = () => Promise.resolve({
+    getSubmission(query: string) {
+      return {
+        uri: Services.io.newURI(
+          `https://stale-search.example/?q=${encodeURIComponent(query)}`,
+        ),
+      };
+    },
+  });
   let releaseInit = () => {};
   mutableSearchService.init = () =>
     new Promise<void>((resolve) => {
@@ -930,6 +943,7 @@ async function testStaleSearchLaunchDoesNotReplaceNewerPanel(): Promise<void> {
     );
   } finally {
     mutableSearchService.init = originalInit;
+    mutableSearchService.getDefault = originalGetDefault;
     releaseInit();
     controller.destroyTemporaryPanel();
     saveTemporaryWebPanelConfig({
