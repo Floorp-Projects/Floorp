@@ -2474,6 +2474,118 @@ for (
   );
 }
 
+for (
+  const stage of ["before", "target read", "lookup", "membership", "control"]
+) {
+  Deno.test(
+    "forget preserves a newer last-show choice during " + stage,
+    async () => {
+      const t = await markerFixture();
+      const { markers, previous, selected, session, ids, writes, record } = t;
+      const later = previous.membership;
+      const target = stage === "membership" ? previous : selected;
+      let changed = false;
+      const replace = () => {
+        if (changed) return;
+        changed = true;
+        markers.set(target, later);
+      };
+      try {
+        if (stage === "before") replace();
+        const read = previous.getAttribute;
+        previous.getAttribute = (key) => {
+          const value = read(key);
+          if (stage === "target read" && key === lastShown) replace();
+          if (stage === "membership" && key === "floorpWorkspaceId") replace();
+          return value;
+        };
+        const identity = ids.get.bind(ids);
+        ids.get = (tab: object) => {
+          if (stage === "lookup" && tab === previous) replace();
+          return identity(tab);
+        };
+        const result = record(1, "forget");
+        if (stage === "control") {
+          assert(result);
+          assertEquals(writes, ["remove 1"]);
+          assert(!markers.has(previous));
+        } else {
+          assert(changed);
+          assert(!result);
+          assertEquals(writes, []);
+          assertEquals(markers.get(target), later);
+          if (target === selected) {
+            assertEquals(markers.get(previous), t.workspace);
+          }
+        }
+      } finally {
+        session.close();
+        t.assertDetached();
+      }
+    },
+  );
+}
+
+Deno.test("a concurrent selection during last-show removal invalidates the view without rolling back", async () => {
+  const t = await markerFixture();
+  const { markers, previous, selected, session, writes, record, view } = t;
+  try {
+    const { removeAttribute } = previous as typeof previous & {
+      removeAttribute(key: string): void;
+    };
+    Object.assign(previous, {
+      removeAttribute(key: string) {
+        removeAttribute.call(previous, key);
+        markers.set(selected, previous.membership);
+      },
+    });
+    assertThrows(() => record(1, "forget"), Error, "WRITE_OUTCOME_UNKNOWN");
+    assertThrows(() => record(1, "forget"), Error, "RESYNC_REQUIRED");
+    assertThrows(() => record(0, "switch"), Error, "RESYNC_REQUIRED");
+    assertThrows(() => session.changes(view.cursor), Error, "RESYNC_REQUIRED");
+    const fresh = session.observe();
+    assert(
+      !session.recordLastShown(
+        fresh.cursor,
+        0,
+        fresh.tabs[0].ref,
+        t.workspace,
+        "refresh",
+      ),
+    );
+    assertEquals(writes, ["remove 1"]);
+    assertEquals(markers.get(selected), previous.membership);
+    assert(!markers.has(previous));
+  } finally {
+    session.close();
+    t.assertDetached();
+  }
+});
+
+Deno.test("a selected tab with an unreadable last-show hint cannot erase a prior choice", async () => {
+  const t = await markerFixture();
+  const { markers, previous, selected, session, writes, workspace } = t;
+  try {
+    markers.set(selected, "unknown");
+    const view = session.observe();
+    assert(
+      !session.recordLastShown(
+        view.cursor,
+        1,
+        view.tabs[1].ref,
+        workspace,
+        "forget",
+      ),
+    );
+    assertEquals(writes, []);
+    assertEquals(markers.get(selected), "unknown");
+    assertEquals(markers.get(previous), workspace);
+  } finally {
+    session.close();
+    t.assertDetached();
+  }
+});
+
 Deno.test("a generic visibility grant cannot write workspace last-show annotations", async () => {
   const t = fixture();
   t.complete();

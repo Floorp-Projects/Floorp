@@ -1298,7 +1298,7 @@ export async function openTabSession(
         selection.membership.replace(/[{}]/g, "") !== id ||
         row.selected === forget || moved.size ||
         remembered.has(index) || remembered.has(selectedIndex) ||
-        row.lastShown === undefined ||
+        row.lastShown === undefined || selection.lastShown === undefined ||
         (forget && row.lastShown !== id) ||
         (operation === "refresh" && row.lastShown !== null)
       ) return false;
@@ -1311,11 +1311,13 @@ export async function openTabSession(
           tab.getAttribute(LAST_SHOWN) === marker &&
           sameIdentity(tab, index) &&
           (tab === selected || sameIdentity(selected, selectedIndex)) &&
-          // The SessionStore lookups above can replace the marker without
-          // dispatching a native tab event.
-          tab.getAttribute(LAST_SHOWN) === marker &&
           tab.getAttribute("floorpWorkspaceId") === row.membership &&
           selected.getAttribute("floorpWorkspaceId") === selection.membership &&
+          // Either hint can change without a tab event during the reads
+          // above. Forget depends on the choice of the selected tab too.
+          (!forget ||
+            selected.getAttribute(LAST_SHOWN) === selection.lastShown) &&
+          tab.getAttribute(LAST_SHOWN) === marker &&
           tab.ownerDocument === doc && selected.ownerDocument === doc &&
           tab.isConnected && selected.isConnected && !selected.hidden &&
           browser.selectedTab === selected &&
