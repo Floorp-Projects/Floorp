@@ -34,6 +34,7 @@ def summarize(traces):
     seen = set()
     groups = defaultdict(list)
     reference = None
+    timing_keys = None
     for run, trace in enumerate(traces, 1):
         def record(metric, value):
             require(type(value) in (int, float) and 0 <= value < math.inf)
@@ -61,6 +62,28 @@ def summarize(traces):
             require((s["buildID2"], s["environment"], s["tabsPerWindow"]) == signature[-3:] and
                     s["loader"] == "bundled" and s["mode"] == "test" and
                     any("unfiltered catalog" in c for c in s["checks"]))
+            # Preserve pre-instrumentation traces as a separate dataset.
+            # Never infer startup from the driver's connection timestamp.
+            timing = s.get("timing")
+            keys = frozenset(timing) if timing is not None else frozenset()
+            if timing_keys is None:
+                timing_keys = keys
+            require(keys == timing_keys)
+            if timing is not None:
+                require(len(timing["menuReadyMs"]) == 2)
+                if boot != "seed":
+                    for label, value in zip(("firstMenuMs", "bothMenusMs"), timing["menuReadyMs"]):
+                        record(boot + "." + label, value)
+                    for label in ("firstPaintMs", "sessionRestoredMs", "verifiedTabSelectionByMs"):
+                        if label in timing:
+                            record(boot + "." + label, timing[label])
+                    require(timing["menuReadyMs"][0] <= timing["menuReadyMs"][1]
+                            <= timing["verifiedTabSelectionByMs"])
+                    phases = [row["phase"] for row in timing["lazy"]]
+                    expected_phases = [p for p in ("restore", "healthy", "final") for _ in range(2)]
+                    require(phases == (expected_phases if reference[-1] > 2 else []))
+                    for row in timing["lazy"]:
+                        record(boot + "." + row["phase"] + ".selectionToLoadedMs", row["selectionToLoadedMs"])
             expected = {"live-update": (8, 0), "mixed-update": (8, 0), "regular": (18, 10)}
             counts = Counter()
             for sample in s["wheel"]:

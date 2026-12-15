@@ -35,6 +35,21 @@ class TestMeasurements(unittest.TestCase):
         self.assertEqual(result["metrics"]["ipc.HealthMs"]["maximumRun"], 2)
         self.assertEqual(result["metrics"]["regular.guardOffMs"]["count"], 20)
 
+    def test_process_and_tab_clocks_are_separate(self):
+        trace = fixture("a")
+        for s in trace["scenarios"]:
+            s["timing"] = dict(menuReadyMs=[100, 150], firstPaintMs=200, verifiedTabSelectionByMs=300,
+                               lazy=[dict(phase=p, selectionToLoadedMs=55) for p in
+                                     ("restore", "healthy", "final") for _ in range(2)])
+        result = summarize([trace])["metrics"]
+        self.assertEqual(result["all.bothMenusMs"]["maximum"], 150)
+        self.assertEqual(result["single.restore.selectionToLoadedMs"]["count"], 2)
+        with self.assertRaises(ValueError):
+            summarize([trace, fixture("b")])
+        trace["scenarios"][1]["timing"]["lazy"].pop()
+        with self.assertRaises(ValueError):
+            summarize([trace])
+
     def test_health_sampling_varies_but_ownership_cannot(self):
         trace = fixture("a")
         ipc = trace["scenarios"][7]["ipc"]
