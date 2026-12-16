@@ -2037,7 +2037,10 @@ jobs:
             if [ "${{inputs.skip_signing}}" == "true" ]; then
               cd "$GITHUB_WORKSPACE/noraneko-unsigned-installer/binary"
             else
-              cd "$GITHUB_WORKSPACE/noraneko-unsigned-installer/signed_binary"
+              staging="$GITHUB_WORKSPACE/noraneko-unsigned-installer"
+              python3 "$GITHUB_WORKSPACE/noraneko/tools/check_windows_signing.py" \
+                "$staging/binary" "$staging/signed_binary"
+              cd "$staging/signed_binary"
             fi
             7z a -r -t7z app.7z -mx -m0=BCJ2 -m1=LZMA:d24 -m2=LZMA:d19 -m3=LZMA:d19 -mb0:1 -mb0s1:2 -mb0s2:3
             cat ../7zSD.sfx ../app.tag app.7z > "$GITHUB_WORKSPACE/noraneko-unsigned-installer/installer/$OUTPUT_INSTALLER_NAME"
@@ -2494,10 +2497,12 @@ jobs:
             CANON_PLATFORM="${CANON_PLATFORM%-x64}-x86_64"
           fi
 
-          if [[ "$CANON_PLATFORM" == "Windows-x86_64" ]] && [ "${{ inputs.skip_signing }}" != "true" ] && [ -d "$GITHUB_WORKSPACE/noraneko-unsigned-installer/signed_binary/core" ]; then
+          if [[ "$CANON_PLATFORM" == "Windows-x86_64" ]] && [ "${{ inputs.skip_signing }}" != "true" ]; then
+            signed_core="$GITHUB_WORKSPACE/noraneko-unsigned-installer/signed_binary/core"
+            test -s "$signed_core/floorp.exe" || exit 1
             echo "Replacing unsigned binaries with signed versions for MAR generation"
             rm -rf "$DIST_DIR"/*
-            cp -r "$GITHUB_WORKSPACE/noraneko-unsigned-installer/signed_binary/core/"* "$DIST_DIR/"
+            cp -r "$signed_core/." "$DIST_DIR/"
           fi
 
           CHANNEL_ID="${UPDATE_CHANNEL:-release}"

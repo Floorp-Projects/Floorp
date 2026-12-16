@@ -948,3 +948,28 @@ Deno.test("release publication is serialized across source workflow runs", async
     false,
   );
 });
+
+Deno.test("Windows release checks signing output and installed binaries", async () => {
+  const workflows = new URL("../../.github/workflows/", import.meta.url);
+  const pack = await Deno.readTextFile(new URL("package.yml", workflows));
+  const verify = await Deno.readTextFile(
+    new URL("verify-release-artifact.yml", workflows),
+  );
+  assertStringIncludes(pack, "tools/check_windows_signing.py");
+  assertStringIncludes(pack, 'test -s "$signed_core/floorp.exe" || exit 1');
+  assertStringIncludes(pack, 'cp -r "$signed_core/." "$DIST_DIR/"');
+  for (
+    const expected of [
+      "if ($env:VALIDATION_ONLY -ne 'true') {",
+      "$installer.Kill($true)",
+      "Get-FileHash -LiteralPath $installedMain",
+      "Get-ChildItem -LiteralPath $installRoot -File -Recurse -Force",
+      "$_.Extension -in '.exe', '.dll'",
+      "Get-AuthenticodeSignature -LiteralPath $_.FullName",
+      "$_.Status -ne 'Valid'",
+      "$report.Count -eq 0 -or $invalid.Count -ne 0",
+    ]
+  ) {
+    assertStringIncludes(verify, expected);
+  }
+});
