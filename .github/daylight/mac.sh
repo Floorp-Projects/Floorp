@@ -31,7 +31,7 @@ case "$1" in
       sed -nE 's/^[[:space:]]*[0-9]+\) ([A-F0-9]{40}) "Developer ID Application: .*\(DV2U35YBHT\)".*/\1/p')"
     [[ "$identity" =~ ^[A-F0-9]{40}$ ]]
     python3 .github/daylight/mac.py "$identity" "$keychain"
-    hdiutil create -volname 'Floorp Daylight' -srcfolder "$app" -format UDZO "$dmg"
+    hdiutil create -volname 'Floorp Daylight' -srcfolder "$RUNNER_TEMP/unsigned" -format UDZO "$dmg"
     codesign --sign "$identity" --keychain "$keychain" --timestamp "$dmg"
     codesign --verify "$dmg"
     ;;
@@ -46,6 +46,15 @@ case "$1" in
     xcrun stapler validate "$dmg"
     hdiutil verify "$dmg"
     codesign --verify "$dmg"
+    mount="$RUNNER_TEMP/daylight-volume"
+    mkdir "$mount"
+    hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
+    trap 'rm -f "$key"; hdiutil detach "$mount" -quiet' EXIT
+    installed="$mount/Floorp Daylight.app"
+    test -d "$installed/Contents/MacOS"
+    test "$(plutil -extract CFBundleIdentifier raw "$installed/Contents/Info.plist")" = app.floorp.FloorpDaylight
+    codesign --verify --deep --strict --all-architectures "$installed"
+    spctl --assess --type execute "$installed"
     ;;
   *) exit 2 ;;
 esac

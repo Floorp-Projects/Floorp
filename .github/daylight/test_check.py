@@ -81,6 +81,12 @@ class Routing(unittest.TestCase):
                     settings.write_text("[Settings]\nACCEPTED_MAR_CHANNEL_IDS=" + value)
                     self.assertRaises(ValueError, check.validate_product, root, "windows")
 
+    def test_disk_image_layout(self):
+        script = Path(__file__).with_name("mac.sh").read_text()
+        self.assertIn('-srcfolder "$RUNNER_TEMP/unsigned"', script)
+        self.assertIn('installed="$mount/Floorp Daylight.app"', script)
+        self.assertIn('spctl --assess --type execute "$installed"', script)
+
     def test_workflow(self):
         file = Path(__file__).resolve().parents[1] / "workflows/daylight-os-signing.yml"
         workflow = file.read_text()
