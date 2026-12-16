@@ -17,7 +17,7 @@ class Pages(NamedTuple):
 @contextmanager
 def serve():
     prefix = "/" + secrets.token_hex(12)
-    paths = {prefix + "/" + name.lower(): name for name in ("First", "Last", "Other")}
+    paths = {prefix + "/" + name.lower(): name for name in ("First", "Last", "Other", "Closed", "Left", "Right", "One", "Two")}
     visited = []
 
     class Page(BaseHTTPRequestHandler):
@@ -43,7 +43,7 @@ def serve():
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            yield Pages(*(base + path for path in paths), visited)
+            yield Pages(*(base + path for path in list(paths)[:3]), visited)
         finally:
             server.shutdown()
             worker.join()
@@ -51,7 +51,7 @@ def serve():
 
 if __name__ == "__main__":
     with serve() as pages:
-        print(f"First   {pages.first}\nOther   {pages.other}\nKeep running until the profile test ends. Use Ctrl+C to stop.",
+        print(f"First   {pages.first}\nOther   {pages.other}\nReplace first with last, closed, left, right, one or two for additional pages.\nKeep running until the profile test ends. Use Ctrl+C to stop.",
               flush=True)
         try:
             threading.Event().wait()

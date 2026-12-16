@@ -74,6 +74,14 @@ class Workflows(unittest.TestCase):
                     capture_output=True, text=True, timeout=5)
                 self.assertEqual((proc.returncode, proc.stdout.strip()), (code, event), proc.stderr)
 
+    def test_body_only_edits_neither_package_nor_cancel_active_builds(self):
+        candidate = workflow("pr_qa_candidate")
+        condition = candidate["jobs"]["package"]["if"]
+        self.assertEqual(condition.count("github.event.action != 'edited'"), 2)
+        self.assertIn("github.event.changes.title && !contains(github.event.changes.title.from", condition)
+        self.assertIn("github.event.action == 'edited' && github.run_id", candidate["concurrency"]["group"])
+        self.assertIn("!github.event.changes.title", candidate["run-name"])
+
     def test_uncredentialed_trials_recheck_the_shared_plan_on_linux(self):
         jobs = workflow("agentic_qa_product")["jobs"]
         self.assertEqual(jobs["verify-trial"]["needs"], ["trial-plan", "product"])
@@ -137,21 +145,23 @@ class Workflows(unittest.TestCase):
         const assert = require("node:assert/strict");
         const main = "a".repeat(40), head = "b".repeat(40), old = "c".repeat(40), merge = "d".repeat(40);
         const proof = [main, old, merge].join(":");
-        async function check(expected, base, binding, revision = merge, verified = "true", result = "success") {
+        async function check(expected, base, binding, revision = merge, verified = "true", result = "success", rollout = "shadow") {
           const source = {event:"pull_request", pull_requests:[{number:9}], head_sha:head,
                           head_repository:{id:1}, path:".github/workflows/pr_qa_candidate.yml", conclusion:result};
           const context = {sha:main, repo:{}, payload:{workflow_run:source}};
-          const env = {VERIFIED:verified, MERGE_BINDING:binding, ROLLOUT:"shadow"};
+          const env = {VERIFIED:verified, MERGE_BINDING:binding, ROLLOUT:rollout};
           const data = {state:"open", head:{sha:head, repo:{id:1}}, base:{ref:"main", sha:base},
                         merge_commit_sha:revision};
           const writes = [], errors = [];
           const rest = {pulls:{get:async () => ({data})}, repos:{createCommitStatus:async x => writes.push(x)}};
           await report(context, {rest}, {setFailed:e => errors.push(e)}, {env});
           assert.deepEqual(writes.map(w => [w.sha, w.state]), [[head, expected]]);
+          assert.equal(writes[0].context, rollout === "shadow" ? "Floorp / Agentic QA (shadow)" : "Floorp / Agentic QA");
           assert.equal(errors.length, expected === "success" ? 0 : 1);
         }
         (async () => {
           await check("success", main, "");
+          await check("success", main, "", merge, "true", "success", "enforce");
           await check("success", old, proof);
           await check("failure", old, "");
           await check("failure", main, proof);

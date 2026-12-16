@@ -157,6 +157,9 @@ class BrowserTest(unittest.TestCase):
         client.max_frame = 8 * 1024 * 1024
         with self.assertRaises(ValueError):
             client.receive()
+        client.buffer = b"4:true2:[]"
+        self.assertIs(client.receive(), True)
+        self.assertEqual(client.receive(), [])
 
 
 class NavigationTest(unittest.TestCase):

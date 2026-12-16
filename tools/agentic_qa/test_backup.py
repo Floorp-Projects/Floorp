@@ -26,13 +26,16 @@ FIRST, LAST = "http://127.0.0.1:9001/first", "http://127.0.0.1:9001/last"
 
 
 class Backup(unittest.TestCase):
-    def test_fixture_serves_only_the_three_local_pages(self):
+    def test_fixture_serves_named_local_pages(self):
         with local_pages.serve() as pages:
             first = urlsplit(pages.first)
             self.assertEqual(first.hostname, "127.0.0.1")
             client = HTTPConnection(first.hostname, first.port, timeout=5)
             self.addCleanup(client.close)
-            for url, name in [(pages.first, "First"), (pages.last, "Last"), (pages.other, "Other")]:
+            urls = [(pages.first, "First"), (pages.last, "Last"), (pages.other, "Other")]
+            urls.extend((pages.first.removesuffix("first") + name.lower(), name)
+                        for name in ("Closed", "Left", "Right", "One", "Two"))
+            for url, name in urls:
                 page = urlsplit(url)
                 self.assertEqual(page.netloc, first.netloc)
                 client.request("GET", page.path)
@@ -43,7 +46,7 @@ class Backup(unittest.TestCase):
                 self.assertEqual('href="last"' in html, name == "First")
             client.request("GET", "/")
             self.assertEqual(client.getresponse().status, 404)
-            self.assertEqual(pages.visits, [pages.first, pages.last, pages.other])
+            self.assertEqual(pages.visits, [url for url, _ in urls])
 
     def test_fresh_cache_cannot_demonstrate_an_immediate_flush(self):
         client, click = Mock(), Mock()
@@ -55,6 +58,19 @@ class Backup(unittest.TestCase):
                 self.assertRaisesRegex(backup.ControlUnavailable, "missing-stale-history"):
             backup.save(client, pages, Mock())
         self.assertEqual([call.args[0] for call in click.call_args_list], ["follow-local-link"])
+        client.context.assert_called_with("chrome")
+
+    def test_stale_history_drives_the_visible_backup_button(self):
+        client, click, capture = Mock(), Mock(), Mock()
+        pages = local_pages.Pages(FIRST, LAST, "other", [FIRST, LAST])
+        client.command.side_effect = [{"value": "hub"}, {"handle": "tab"}, {}, {"value": True},
+                                      {"value": LAST}, {}]
+        client.script.side_effect = [1280, True, True, "backup-desc-123"]
+        with patch("backup.controls", return_value=(Mock(return_value=True), Mock(), click, Mock(return_value=900))), \
+                patch("backup.time.monotonic", side_effect=[1, 1.25]):
+            self.assertEqual(backup.save(client, pages, capture), ("backup-desc-123", 250))
+        capture.assert_called_once_with(900, 1280)
+        self.assertEqual([call.args[0] for call in click.call_args_list], ["follow-local-link", "backup-now"])
         client.context.assert_called_with("chrome")
 
     def test_packaged_reopen_keeps_both_history_boundaries(self):

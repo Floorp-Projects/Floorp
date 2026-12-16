@@ -56,3 +56,12 @@ class ScopeTest(unittest.TestCase):
                 assess([PROSE], [dict(CASE, steps=steps)], [CASE])
         extended = dict(CASE, steps=["startup", "navigate", "sidebar", "tabs"])
         self.assertTrue(assess([PROSE], [extended], [CASE])[0])
+
+    def test_required_manual_steps_and_assertions_survive(self):
+        case = dict(CASE, automation="manual", steps=["Restart", "Switch workspace"],
+                    expect={"criterion": "Last selected"}, observation="Capture both windows")
+        assess([PROSE], [case], [case])
+        for edit in (dict(steps=["Restart"]), dict(expect={"criterion": "Starts"}),
+                     dict(observation="No screenshot")):
+            with self.assertRaisesRegex(ValueError, "weakened"):
+                assess([PROSE], [dict(case, **edit)], [case])

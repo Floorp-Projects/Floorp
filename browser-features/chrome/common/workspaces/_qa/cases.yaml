@@ -37,6 +37,24 @@ items:
       criterion: Exactly one restored content tab shows Last at index 2 with only First behind it and Forward disabled. Back shows First with Back disabled and only Last ahead. Forward returns to Last with Forward disabled. There is no extra blank entry or duplicate tab. Settings remains open.
     observation: Record the candidate, target, click interval, record time, both SHA-256 values, URLs and control states per tools/agentic_qa/README.md. Capture distinct PNGs for restored Last, Back to First and Forward to Last showing the tab strip and history at each step. A saved file alone cannot prove restoration.
     cleanup: Quit, discard the disposable profile and stop the loopback server.
+  - id: reopen-layout
+    spec: browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts
+    purpose: Reopening a backup preserves group and split membership independently of page history.
+    modes: [pr, stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - Run python3 -B tools/agentic_qa/local_pages.py. In a fresh profile with Workspaces off open Settings > Backup plus One, Two, Left and Right from the local server.
+      - Use tab controls to group One and Two under QA Pair and put Left and Right together in a split view in that order. Block if either action is unavailable. Capture the layout.
+      - Choose Back up now. Record the manual entry time and file hash. Close all four content tabs and verify only Settings remains. Use Reopen tabs on that same entry and confirm Reopen.
+      - Inspect the strip, collapse and expand QA Pair, then select Left and inspect both panes.
+    expect:
+      criterion: Each content URL returns exactly once. Collapsing QA Pair hides only One and Two. Expanding restores them in order. Left and Right are outside the group and visible side by side in that order. Settings stays open.
+    observation: Record the manual entry and SHA-256 and capture the source layout, cleared strip, collapsed group and expanded group with both panes in a labeled PNG.
+    cleanup: Quit and discard the test profile and backup. Stop the loopback server.
   - id: upgrade-workspace-backup
     spec: browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts
     purpose: Reopen a backup made just after navigation in an upgraded two-workspace profile without losing or hiding a page.
@@ -47,14 +65,14 @@ items:
     automation: manual
     fixture: previous-stable
     steps:
-      - On the previous Stable, create a temporary profile with session restore on. In separate workspaces visit local pages First and Other. First links to Last. Return to the first workspace and quit normally.
+      - Run python3 -B tools/agentic_qa/local_pages.py. On the previous Stable, create a temporary profile with session restore on. In separate workspaces visit local pages First and Other. First links to Last. Return to the first workspace and quit normally.
       - Open that profile in the signed candidate. Keep the local server running. Confirm First is visible and Other is hidden. Open Settings > Backup in a separate tab.
-      - On First, follow the link to Last. Once Last is visible, switch straight to Settings and click Back up now. Measure both clicks with a monotonic clock. Block if over 5000 ms. Note the manual record and its time.
+      - On First, follow the link to Last. Once Last is visible, switch straight to Settings and click Back up now. Measure both clicks with a monotonic clock. Block if over 5000 ms. Note the manual record, time and file SHA-256.
       - In the temporary profile turn off session restore and Workspaces and restart the candidate. Check that First, Last and Other are closed.
-      - In Settings > Backup choose Reopen tabs on that manual record and confirm Reopen. Select Last, go Back, then Forward.
+      - In Settings > Backup choose Reopen tabs on that manual record after matching its SHA-256 and confirm Reopen. Select Last, go Back, then Forward.
     expect:
       criterion: Record a link-to-backup interval of at most 5000 ms. Settings stays open. Last and Other are visible exactly once, with distinct readable tab labels. Last initially shows Last, Back shows First, Forward shows Last. Record the transition and attach a redacted screenshot showing both tabs and the selected Last page.
-    observation: Record the target, both build identities, the manual record time and the visible page before and after each action. Confirm that the tab labels and selected content agree.
+    observation: Capture distinct PNGs for Last, Back to First and Forward to Last. Record the target, both build identities, the manual record time and the visible page before and after each action. Confirm that the tab labels and selected content agree.
     cleanup: Quit normally, discard the temporary profile and stop the loopback server.
   - id: restored-sidebar-workspaces
     spec: browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts
@@ -66,7 +84,7 @@ items:
     automation: manual
     fixture: fresh
     steps:
-      - Enable session restore, Workspaces, vertical tabs and panel sidebar. In workspace A open local pages First, Last and Closed. Close Closed and select Last.
+      - Run python3 -B tools/agentic_qa/local_pages.py. Enable session restore, Workspaces, vertical tabs and panel sidebar. In workspace A open local pages First, Last and Closed. Close Closed and select Last.
       - In workspace B open Other. Return to A and quit normally. Restart the same build without changing settings.
       - Before interaction inspect A, vertical tab labels and panel sidebar. Click First, then Last. Switch to B and back to A using visible workspace controls. In B and again on returning to A, open Bookmarks from the panel rail and close it. Record the selected page before and after each toggle.
       - Open History and Recently Closed Tabs. Restore Closed once. Check its URL and that it leaves the closed list.

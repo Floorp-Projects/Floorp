@@ -54,9 +54,11 @@ def assess(changes: list[dict], items: list[dict], old: list[dict]) -> tuple[boo
         new = current.get(key)
         require(new and new["required"] and set(new["targets"]) >= set(case["targets"])
                 and set(new["modes"]) >= set(case["modes"])
-                and (case["automation"] != "auto" or
-                     new["automation"] == "auto" and new["expect"].items() >= case["expect"].items()
-                     and _preserves_sequence(case, new)),
+                and new["automation"] == case["automation"]
+                and new.get("fixture") == case.get("fixture")
+                and new["expect"].items() >= case["expect"].items()
+                and _preserves_sequence(case, new)
+                and (case["automation"] == "auto" or new["observation"] == case["observation"]),
                 f"Required case removed or weakened: {key}")
 
     additions = {

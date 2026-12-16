@@ -129,7 +129,7 @@ def reported_files(body):
 
 def trial_check(run, pr, head):
     """Classify an observed trial only. Never use this as an approval predicate."""
-    if not (pr == 3312 and run["name"] == TRIAL_NAME and run["output"]["title"] == AUDIT
+    if not (positive(pr) and run["name"] == TRIAL_NAME and run["output"]["title"] == AUDIT
             and isinstance(run["external_id"], str) and TRIAL_EXTERNAL.fullmatch(run["external_id"])
             and isinstance(run["check_suite"], dict) and positive(run["check_suite"].get("id"))):
         return False

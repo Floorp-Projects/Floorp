@@ -12,7 +12,7 @@ import zlib
 
 from cases import OPERATIONS, PR, STABLE, discover
 from contract import aggregate, binding, canonical, check_plan, digest, png, proof_file, read_json, record
-from contract import manual_confirmations, manual_obligation
+from contract import CHECKPOINTS, manual_confirmations, manual_obligation
 from test_cases import FILES, PATHS, TRACKED
 
 
@@ -374,6 +374,35 @@ class GateTest(unittest.TestCase):
         comment = self.confirmation(self.plan["cases"][-1])
         comment["body"] = comment["body"].replace("\n", "\r\n")
         self.assertEqual(len(aggregate(self.plan, self.roots, [comment], [42])["manual"]), 1)
+
+    def test_intermediate_checkpoints_are_required_and_bound(self):
+        self.plan = plan_for("stable")
+        for key, expected in CHECKPOINTS.items():
+            item = TRACKED[key]
+            pending = {digest(binding(self.plan, TARGET, item)): item}
+            stages = deepcopy(expected)
+            if key == "pwa.reset-deleted-container":
+                stages.update(created_container=8, saved_container=8)
+            proof = {"stages": stages}
+            if key == "workspaces.upgrade-workspace-backup":
+                proof["history"] = dict(click_ms=5000, saved_sha256="a"*64, reopened_sha256="a"*64,
+                                        back=base64.b64encode(screenshot(1)).decode(),
+                                        forward=base64.b64encode(screenshot(2)).decode())
+
+            def verify(data):
+                return manual_confirmations(self.plan, pending, [self.confirmation(item, **data)], {42})
+
+            self.assertEqual(verify(proof)[0]["stages"], stages)
+            for field in stages:
+                with self.subTest(case=key, field=field), self.assertRaises(ValueError):
+                    verify(dict(proof, stages=dict(stages, **{field: None})))
+            with self.assertRaises(ValueError):
+                verify({})
+            if "history" in proof:
+                with self.assertRaises(ValueError):
+                    verify({"stages": stages})
+                with self.assertRaises(ValueError):
+                    verify(dict(proof, history=dict(proof["history"], click_ms=5001)))
 
     def test_manual_reopen_needs_timing_record_and_three_distinct_views(self):
         self.plan = plan_for()

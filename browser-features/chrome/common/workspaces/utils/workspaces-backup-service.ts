@@ -284,6 +284,7 @@ const flushTabHistories = async (
     "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs",
   ) as { TabStateFlusher: { flush(browser: unknown): Promise<unknown> } };
   const updates: Promise<unknown>[] = [];
+  const unchanged: (() => boolean)[] = [];
   for (const { gBrowser } of windows) {
     if (!gBrowser) continue;
     for (const tab of gBrowser.tabs) {
@@ -291,7 +292,17 @@ const flushTabHistories = async (
         !(tab as XULElement & { linkedPanel?: string }).linkedPanel ||
         tab.hasAttribute("pending") || excludeFromBackup(tab, privateId)
       ) continue;
-      updates.push(TabStateFlusher.flush(gBrowser.getBrowserForTab(tab)));
+      // A fast tab can navigate again while another tab still owes a
+      // flush. Do not combine a new live URL with the previous history.
+      const browser = gBrowser.getBrowserForTab(tab) as {
+        currentURI?: { spec: string };
+      };
+      const url = browser.currentURI?.spec;
+      unchanged.push(() =>
+        gBrowser.getBrowserForTab(tab) === browser &&
+        browser.currentURI?.spec === url
+      );
+      updates.push(TabStateFlusher.flush(browser));
     }
   }
   if (!updates.length) return;
@@ -309,6 +320,9 @@ const flushTabHistories = async (
       }),
     ]);
     if (results.includes(false)) throw new Error("tab-history-flush-failed");
+    if (!unchanged.every((check) => check())) {
+      throw new Error("tab-navigated-during-flush");
+    }
   } finally {
     globalThis.clearTimeout(timer);
   }

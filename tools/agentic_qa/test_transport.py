@@ -84,6 +84,33 @@ class Transport(unittest.TestCase):
             with self.subTest(files=files), self.assertRaises(ValueError):
                 transport.unpack(BytesIO(archive(*files)), self.root, 50, name)
 
+    def test_product_launch_uses_freshly_verified_bytes(self):
+        import product
+        target = "linux-x64"
+        name = transport.PACKAGES[target]
+        payload = archive((name, b"original"))
+        build = dict(target=target, artifact=9, digest=self.serve(payload), head="a"*40, build_id="123")
+        fetched = transport.fetch_package(build, self.root / "current")
+        fetched.write_bytes(b"stale")
+        plan = dict(mode="pr-trial", run=1, attempt=1, candidates={target: build}, cases=[])
+        (self.root / "plan.json").write_bytes(product.canonical(plan))
+        env = dict(GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", QA_KIND="pr-trial",
+                   QA_TARGET=target, QA_PLAN_SHA=product.digest(plan))
+        self.enterContext(patch.dict("os.environ", env, clear=True))
+        self.enterContext(patch("sys.argv", ["product.py", "run"]))
+        self.enterContext(patch.object(product, "WORK", self.root))
+        self.enterContext(patch.object(product, "OUTPUT", self.root))
+        self.enterContext(patch.object(product, "record"))
+        execute = self.enterContext(patch("browser.execute", return_value=[]))
+        source = fetched.parent / "package.zip"
+        source.write_bytes(archive((name, b"different")))
+        with self.assertRaisesRegex(ValueError, "Package bytes changed"):
+            product.main()
+        execute.assert_not_called()
+        source.write_bytes(payload)
+        product.main()
+        self.assertEqual(execute.call_args.args[0].read_bytes(), b"original")
+
     def test_previous_stable_must_match_target(self):
         previous = dict(target="linux-x64", name=transport.PACKAGES["linux-arm64"],
                         asset=1, sha256=self.serve(b"previous"))
@@ -102,6 +129,7 @@ class Transport(unittest.TestCase):
                 transport.unpack(BytesIO(archive((name, b"x"))), self.root, 100)
         for payload, limit in [
             (archive(), 100), (archive(("empty.json", b"")), 100),
+            (archive(("a.png", b"x"*50), ("b.png", b"y"*51)), 100),
             (archive(("big.png", b"x" * 101)), 100),
             (archive(*[(f"{n}.json", b"x") for n in range(257)]), 300),
             (archive(("event.png-extra", b"x")).replace(b".png-extra", b".png\x00extra"), 100),
@@ -147,11 +175,14 @@ class Evidence(unittest.TestCase):
         self.assertEqual((roots["linux-arm64"] / "results.json").read_bytes(), b"[]")
 
     def test_trials_use_disjoint_names_and_the_workflow_head(self):
-        self.plan.update(mode="release-trial", workflow_head="b" * 40)
+        self.plan.update(mode="release-trial", workflow_head="c" * 40)
         self.listing.return_value = dict(total_count=1, artifacts=[self.entry])
         with self.assertRaises(ValueError):
             transport.fetch_results(self.plan, self.root)
         self.entry["name"] = "release-trial-30-2-linux-arm64"
+        with self.assertRaises(ValueError):
+            transport.fetch_results(self.plan, self.root)
+        self.entry["workflow_run"]["head_sha"] = self.plan["workflow_head"]
         roots, _ = transport.fetch_results(self.plan, self.root)
         self.assertIn("linux-arm64", roots)
         self.plan.update(mode="pr")

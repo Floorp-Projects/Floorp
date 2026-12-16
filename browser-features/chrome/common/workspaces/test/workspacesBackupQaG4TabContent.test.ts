@@ -442,6 +442,94 @@ async function testCancelledHistoryFlush(): Promise<void> {
   });
 }
 
+// Keep a second live tab outstanding after the first tab has flushed.
+async function testInterruptedCapture(hung: boolean): Promise<void> {
+  await withLocalHistoryPages(async (start, end) => {
+    await withCleanup(async (track) => {
+      await withWindows(false, false, async (open) => {
+        const win = (await open()) as QaWindow;
+        const backup = win.workspacesBackupFuncs;
+        assert(backup, "backup API");
+        const tabs = gb(win);
+        const slow = tabs.getBrowserForTab(tabs.selectedTab);
+        const triggeringPrincipal = Services.scriptSecurityManager
+          .getSystemPrincipal();
+        const active = tabs.addTab(start, { triggeringPrincipal });
+        tabs.selectedTab = active;
+        const fast = tabs.getBrowserForTab(active);
+        await waitFor(() => fast.contentTitle === "first", "First loaded");
+        const before = (await backup.listBackups()).filter((b) =>
+          b.kind === "manual"
+        );
+        const flush = TabStateFlusher.flush;
+        const first = Promise.withResolvers<void>();
+        const hold = Promise.withResolvers<boolean>();
+        TabStateFlusher.flush = async (browser) => {
+          if (browser === slow) return await hold.promise;
+          const result = await flush.call(TabStateFlusher, browser);
+          if (browser === fast) first.resolve();
+          return result;
+        };
+        try {
+          const capture = backup.backupNow().then(
+            (file) => {
+              track(file.fileName);
+              return "unexpected success";
+            },
+            (error: Error) => error.message,
+          );
+          if (!hung) {
+            await Promise.race([first.promise, capture]);
+            assertEquals(
+              tabState(active).entries?.at(-1)?.url,
+              start,
+              "First flushed",
+            );
+            fast.loadURI(Services.io.newURI(end), { triggeringPrincipal });
+            await waitFor(
+              () => fast.contentTitle === "last",
+              "Last loaded during capture",
+            );
+            hold.resolve(true);
+          }
+          assertEquals(
+            await capture,
+            hung ? "tab-history-flush-timeout" : "tab-navigated-during-flush",
+            "capture aborted",
+          );
+        } finally {
+          hold.resolve(true);
+          TabStateFlusher.flush = flush;
+        }
+        const after = (await backup.listBackups()).filter((b) =>
+          b.kind === "manual"
+        );
+        assertEquals(
+          after.length,
+          before.length,
+          "no failed capture published",
+        );
+        const retry = await backup.backupNow();
+        track(retry.fileName);
+        const file = await readBackup(retry.fileName);
+        const saved = file.windows.flatMap((w) => w.tabs).find((t) =>
+          t.url === (hung ? start : end)
+        );
+        assert(saved, "subsequent backup saved the current tab");
+        if (!hung) {
+          const state = saved.state as SessionTabState;
+          assertEquals(state.index, 2, "retry index");
+          assertEquals(
+            state.entries?.map((e) => e.url).join(","),
+            [start, end].join(","),
+            "retry history",
+          );
+        }
+      }, false);
+    });
+  });
+}
+
 // H-03 / H-04
 async function testContainers(): Promise<void> {
   const personal = `${PREFIX}/container-1`;
@@ -1067,6 +1155,14 @@ export async function runAllTests(): Promise<void> {
     {
       name: "H-26 eager container history has no placeholder load",
       fn: testContainerHistoryPlaceholder,
+    },
+    {
+      name: "H-27 hung flush aborts and releases the next backup",
+      fn: () => testInterruptedCapture(true),
+    },
+    {
+      name: "H-28 navigation during a second flush aborts stale capture",
+      fn: () => testInterruptedCapture(false),
     },
   ]);
 }

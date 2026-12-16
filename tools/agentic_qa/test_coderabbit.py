@@ -97,6 +97,9 @@ class CodeRabbit(unittest.TestCase):
         self.run.update(name=cr.TRIAL_NAME, external_id="coderabbit-configuration-v1:" + "a" * 64,
                         check_suite=dict(id=134417454732),
                         output=dict(title=cr.AUDIT, annotations_count=0))
+        with patch.dict(link, number=4001, url=f"{cr.API}/pulls/4001"):
+            self.assertTrue(cr.trial_check(self.run, 4001, HEAD))
+            self.assertFalse(cr.trial_check(self.run, 3312, HEAD))
         for conclusion in ("success", "failure", "action_required", "skipped"):
             with patch.dict(self.run, conclusion=conclusion):
                 report = self.report()

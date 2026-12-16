@@ -312,6 +312,41 @@ def history_checkpoints(data):
     return result
 
 
+# The values are observed before each transition, not reconstructed from
+# the final state. A maintainer still checks the labeled PNG against them.
+CHECKPOINTS = {
+    "pwa.confirm-removal": dict(initial=["qa-sample-0", "qa-sample-1"], dialog="QA Blue App",
+        immediate=["qa-sample-1"], reloaded=["qa-sample-1"], restarted=["qa-sample-1"],
+        menu=["qa-sample-1"], before_restart=["https://example.invalid/floorp-qa:1", "qa-sample-1", 1],
+        after_restart=["https://example.invalid/floorp-qa:1", "qa-sample-1", 1]),
+    "pwa.reset-deleted-container": dict(renamed=["QA Ocean", "QA Red App"],
+        deleted_warning=True, reset_warning=False, restarted_warning=False,
+        restarted=["qa-sample-0", "QA Ocean", 0, "qa-sample-1", "QA Red App", 0]),
+    "workspaces.restored-sidebar-workspaces": dict(initial=["First", "Last"], selected="Last",
+        switches=["First", "Last", "Other", "Last"], b_tabs=["Other"],
+        b_bookmarks=["Other", "Other"], a_bookmarks=["Last", "Last"],
+        vertical_and_sidebar_visible=True, closed_before=1, closed_after=0, restored_count=1),
+    "workspaces.upgrade-workspace-backup": dict(visible="First", hidden="Other", after_reset=[],
+        settings_open=True, last_count=1, other_count=1, sequence=["Last", "First", "Last"]),
+    "workspaces.reopen-layout": dict(group=["One", "Two"], split=["Left", "Right"],
+        cleared=["Settings"], collapsed=["Settings", "Left", "Right"], expanded_count=5),
+    "common.two-window-restart": dict(before=[["First", "Last", "Last"], ["One", "Two", "One"]],
+        after=[["First", "Last", "Last"], ["One", "Two", "One"]], windows=2),
+}
+
+
+def check_stages(key, fields):
+    require(isinstance(fields, tuple), "Missing manual checkpoints")
+    stages = unique(fields)
+    expected = CHECKPOINTS[key]
+    if key == "pwa.reset-deleted-container":
+        created = stages.get("created_container")
+        require(positive(created) and created != 1, "Expected a new temporary container")
+        expected = dict(expected, created_container=created, saved_container=created)
+    require(canonical(stages) == canonical(expected), "Incorrect manual checkpoints")
+    return stages
+
+
 def manual_confirmations(plan, pending, comments, maintainers):
     """Resolve each pending binding from GitHub metadata, independent of the runner."""
     if not pending:
@@ -351,7 +386,9 @@ def manual_confirmations(plan, pending, comments, maintainers):
         matches[data["binding"]] = {"user": user["id"], "comment": comment["id"], **{
             k: data[k] for k in ("binding", "measured", "observed", "screenshot")
         }}
-        if item["key"] == "workspaces.reopen-recent-backup":
+        if item["key"] in CHECKPOINTS:
+            matches[data["binding"]]["stages"] = check_stages(item["key"], data.get("stages"))
+        if item["key"] in {"workspaces.reopen-recent-backup", "workspaces.upgrade-workspace-backup"}:
             matches[data["binding"]]["history"] = history_checkpoints(data)
     if matches.keys() != required:
         raise MissingConfirmation("Missing maintainer confirmation")

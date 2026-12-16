@@ -251,7 +251,17 @@ It does not establish MAR delivery, DEB, PPA or Portable coverage.
   cancellation cases blocked. Rerun on a working display to obtain the
   required build, session and file evidence.
 
-For `workspaces.reopen-recent-backup`, the primary screenshot must show
+For keys listed in [CHECKPOINTS](contract.py), include a top-level
+`stages` object with each named measurement from the actual run.
+Use a labeled contact sheet for the primary PNG, including intermediate
+states. For the reset case include integer `created_container` and
+`saved_container` values. For two windows each array contains both ordered
+page names followed by the selected page. For the upgrade, `after_reset`
+lists remaining fixture pages. For uninstall the store arrays contain the
+single remaining key, ID and container. Block if any observation is unavailable.
+A second reviewer must compare the images, IDs, URLs and observations.
+
+For both `workspaces.reopen-recent-backup` and `workspaces.upgrade-workspace-backup`, the primary screenshot must show
 the restored Last page and history. Also include a top-level `history`
 object in the same comment. Use an integer `click_ms` from 1 to 5000,
 `saved_sha256` and `reopened_sha256` for the backup file immediately
@@ -416,11 +426,17 @@ same URL. Record both IDs and container keys, then follow `pwa.confirm-removal`.
 Keep the screen recording continuous across confirmation. A reload can hide
 a stale row. Inspect the saved store only with Floorp closed. Discard the VM.
 
-### Directory check trial on PR 3312
+### Advisory coverage check for Floorp pull requests
 
-Keep the [trial policy](../../.coderabbit/pre-merge-checks/floorp-agentic-qa-audit.md)
-on the trial branch only. Remove it before merging or rolling out wider
-changes. The [second run](https://github.com/Floorp-Projects/Floorp/runs/153210594110)
+The [coverage policy](../../.coderabbit/pre-merge-checks/floorp-agentic-qa-audit.md)
+applies to Floorp PRs that load this configuration. It reviews the case
+design before execution. A failure identifies a coverage defect. Investigate
+an inconclusive result and request independent review. No result overrides
+the downstream requirements for measured execution, identity, approval and
+release evidence. The check is advisory and is not a required branch check.
+Revert the directory policy change to restore the previous scope.
+
+Earlier trials on #3312 combined execution and coverage. The [second run](https://github.com/Floorp-Projects/Floorp/runs/153210594110)
 identified the added removal case and still failed on missing evidence and
 important findings. Both runs used the same policy blob and check name,
 but their external IDs differed. Treat each ID as opaque. The provider

@@ -61,3 +61,20 @@ items:
       closed_tab_absent: true
     observation: Verify the build transition, the original session bytes and preference, both open tabs in order, selection and absence of the closed tab on the candidate.
     cleanup: Stop both owned installations and discard their shared test profile.
+  - id: two-window-restart
+    spec: tools/workspace-restart-development/README.md
+    purpose: A clean restart preserves two separate normal windows and their individual selections.
+    modes: [stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - Run python3 -B tools/agentic_qa/local_pages.py. In a fresh candidate profile enable Open previous windows and tabs. Disable Workspaces. Use only loopback URLs from this server.
+      - Open First and Last in that order in window A. Close all other tabs and select Last. Open another normal window B with only One and Two in that order and select One. Capture both windows.
+      - Quit the whole application normally with both windows still open. Restart the same candidate and profile with no URL arguments. Inspect both windows before changing either selection.
+    expect:
+      criterion: Exactly two normal windows return. A contains only First then Last with Last selected. B contains only One then Two with One selected. No duplicate, blank or exchanged tabs occur.
+    observation: Record ordered tab titles and selected URLs per window before quit and after restart. Attach a labeled PNG showing both stages and both windows.
+    cleanup: Quit, remove the temporary profile and stop the loopback server.
