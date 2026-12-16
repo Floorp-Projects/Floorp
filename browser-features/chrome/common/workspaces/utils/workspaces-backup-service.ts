@@ -285,31 +285,52 @@ const flushTabHistories = async (
   ) as { TabStateFlusher: { flush(browser: unknown): Promise<unknown> } };
   const updates: Promise<unknown>[] = [];
   const unchanged: (() => boolean)[] = [];
-  for (const { gBrowser } of windows) {
-    if (!gBrowser) continue;
-    for (const tab of gBrowser.tabs) {
-      if (
-        !(tab as XULElement & { linkedPanel?: string }).linkedPanel ||
-        tab.hasAttribute("pending") || excludeFromBackup(tab, privateId)
-      ) continue;
-      // A fast tab can navigate again while another tab still owes a
-      // flush. Do not combine a new live URL with the previous history.
-      const browser = gBrowser.getBrowserForTab(tab) as {
-        currentURI?: { spec: string };
-      };
-      const url = browser.currentURI?.spec;
-      unchanged.push(() =>
-        gBrowser.getBrowserForTab(tab) === browser &&
-        browser.currentURI?.spec === url
-      );
-      updates.push(TabStateFlusher.flush(browser));
-    }
-  }
-  if (!updates.length) return;
-  // A hung or crashed tab must not leave a backup running indefinitely or
-  // let a destructive restore proceed with an unreliable safety copy.
+  const watched = new Set<unknown>();
+  let navigated = false;
+  const listener = {
+    onLocationChange(browser: unknown, progress: { isTopLevel: boolean }) {
+      if (progress.isTopLevel && watched.has(browser)) navigated = true;
+    },
+  };
+  const detach: (() => void)[] = [];
   let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
   try {
+    for (const win of windows) {
+      const gBrowser = win.gBrowser as
+        | (RestoreTargetBrowser & {
+          addTabsProgressListener(value: typeof listener): void;
+          removeTabsProgressListener(value: typeof listener): void;
+        })
+        | undefined;
+      if (!gBrowser) continue;
+      // Even when Back returns to the same URL the forward history changed.
+      gBrowser.addTabsProgressListener(listener);
+      detach.push(() => {
+        if (!win.closed) gBrowser.removeTabsProgressListener(listener);
+      });
+      unchanged.push(() => !win.closed && win.gBrowser === gBrowser);
+      for (const tab of gBrowser.tabs) {
+        if (
+          !(tab as XULElement & { linkedPanel?: string }).linkedPanel ||
+          tab.hasAttribute("pending") || excludeFromBackup(tab, privateId)
+        ) continue;
+        // A fast tab can navigate again while another tab still owes a
+        // flush. Do not combine a new live URL with the previous history.
+        const browser = gBrowser.getBrowserForTab(tab) as {
+          currentURI?: { spec: string };
+        };
+        watched.add(browser);
+        const url = browser.currentURI?.spec;
+        unchanged.push(() =>
+          gBrowser.getBrowserForTab(tab) === browser &&
+          browser.currentURI?.spec === url
+        );
+        updates.push(TabStateFlusher.flush(browser));
+      }
+    }
+    if (!updates.length) return;
+    // A hung or crashed tab must not leave a backup running indefinitely or
+    // let a destructive restore proceed with an unreliable safety copy.
     const results = await Promise.race([
       Promise.all(updates),
       new Promise<never>((_, reject) => {
@@ -320,11 +341,12 @@ const flushTabHistories = async (
       }),
     ]);
     if (results.includes(false)) throw new Error("tab-history-flush-failed");
-    if (!unchanged.every((check) => check())) {
+    if (navigated || !unchanged.every((check) => check())) {
       throw new Error("tab-navigated-during-flush");
     }
   } finally {
     globalThis.clearTimeout(timer);
+    for (const remove of detach) remove();
   }
 };
 

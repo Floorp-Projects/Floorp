@@ -315,6 +315,9 @@ def history_checkpoints(data):
 # The values are observed before each transition, not reconstructed from
 # the final state. A maintainer still checks the labeled PNG against them.
 CHECKPOINTS = {
+    "workspaces.container-history": dict(containers=[1]*5, selected=[True]*5,
+        sequence=["Last", "First", "about:blank", "First", "Last"], added_tabs=1,
+        positions=[3, 2, 1, 2, 3], entries=3, initial_forward=False, blank_back=False, final_forward=False),
     "pwa.confirm-removal": dict(initial=["qa-sample-0", "qa-sample-1"], dialog="QA Blue App",
         immediate=["qa-sample-1"], reloaded=["qa-sample-1"], restarted=["qa-sample-1"],
         menu=["qa-sample-1"], before_restart=["https://example.invalid/floorp-qa:1", "qa-sample-1", 1],
@@ -339,6 +342,10 @@ def check_stages(key, fields):
     require(isinstance(fields, tuple), "Missing manual checkpoints")
     stages = unique(fields)
     expected = CHECKPOINTS[key]
+    if key == "workspaces.container-history":
+        saved = stages.get("saved_sha256")
+        require(isinstance(saved, str) and re.fullmatch("[a-f0-9]{64}", saved), "Missing container backup digest")
+        expected = dict(expected, saved_sha256=saved, reopened_sha256=saved)
     if key == "pwa.reset-deleted-container":
         created = stages.get("created_container")
         require(positive(created) and created != 1, "Expected a new temporary container")

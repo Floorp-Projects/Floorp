@@ -69,9 +69,9 @@ items:
       - Open that profile in the signed candidate. Keep the local server running. Confirm First is visible and Other is hidden. Open Settings > Backup in a separate tab.
       - On First, follow the link to Last. Once Last is visible, switch straight to Settings and click Back up now. Measure both clicks with a monotonic clock. Block if over 5000 ms. Note the manual record, time and file SHA-256.
       - In the temporary profile turn off session restore and Workspaces and restart the candidate. Check that First, Last and Other are closed.
-      - In Settings > Backup choose Reopen tabs on that manual record after matching its SHA-256 and confirm Reopen. Select Last, go Back, then Forward.
+      - In Settings > Backup choose Reopen tabs on that manual record after matching its SHA-256 and confirm Reopen. Select Last, go Back, then Forward. Inspect both history menus at each step.
     expect:
-      criterion: Record a link-to-backup interval of at most 5000 ms. Settings stays open. Last and Other are visible exactly once, with distinct readable tab labels. Last initially shows Last, Back shows First, Forward shows Last. Record the transition and attach a redacted screenshot showing both tabs and the selected Last page.
+      criterion: Record a link-to-backup interval of at most 5000 ms. Settings stays open. Last and Other are visible exactly once, with distinct readable tab labels. Last initially shows Last, Last has only First behind it and no Forward. Back shows First with no Back and only Last ahead. Forward shows Last with no Forward. Record the transition and attach a redacted screenshot showing both tabs and the selected Last page.
     observation: Capture distinct PNGs for Last, Back to First and Forward to Last. Record the target, both build identities, the manual record time and the visible page before and after each action. Confirm that the tab labels and selected content agree.
     cleanup: Quit normally, discard the temporary profile and stop the loopback server.
   - id: restored-sidebar-workspaces
@@ -92,3 +92,20 @@ items:
       criterion: A initially shows First and Last in order with Last selected. B shows only Other. Returning to A selects Last. Vertical tabs and the panel rail stay visible and clickable. The Bookmarks panel opens and closes in both workspaces without changing the selected URL or tab order. Closed is absent from open tabs until restored exactly once from History.
     observation: Record visible URLs, order, selection and closed list before and after each switch and restore. Attach a screenshot of A showing the restored page and both rails.
     cleanup: Quit and remove the disposable profile and local pages.
+  - id: container-history
+    spec: browser-features/chrome/common/workspaces/test/workspacesBackupQaG4TabContent.test.ts
+    purpose: Reopen one selected container tab without losing the intentional blank entry or adding a placeholder.
+    modes: [pr, stable]
+    targets: [linux-x64, windows-x64, macos-arm64, linux-arm64, macos-x64]
+    exclusions: {}
+    required: true
+    automation: manual
+    fixture: fresh
+    steps:
+      - Run python3 -B tools/agentic_qa/local_pages.py --container-profile in a temporary directory using an absolute script path. Keep the server running. Record the printed file SHA-256. Start the packaged build with the printed new profile path and no other profiles.
+      - Verify Workspaces off, container 1 present and only Settings open. Open Settings > Backup and match the printed manual record and file hash before choosing Reopen tabs and confirming Reopen. Block on any missing precondition.
+      - Without selecting a tab inspect selection, container indicator, URL and navigation menus. Go Back twice, then Forward twice. Inspect container, selection and both history menus at each step.
+    expect:
+      criterion: Exactly one new tab is selected in container 1 showing Last at index 3 with no Forward. Its history is exactly about:blank, First, Last. Back shows First then about:blank with no Back. Forward shows First then Last with no Forward. Selection and container 1 persist throughout.
+    observation: Capture the build, record, selected strip, container indicator and history menus at every stop in a labeled PNG. Record file SHA-256 before and at reopen, the five URLs and navigation bounds. Verify no duplicate blank or external page.
+    cleanup: Quit, remove only the generated temporary profile and stop the loopback server.

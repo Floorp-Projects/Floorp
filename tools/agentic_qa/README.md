@@ -269,6 +269,15 @@ lists remaining fixture pages. For uninstall the store arrays contain the
 single remaining key, ID and container. Block if any observation is unavailable.
 A second reviewer must compare the images, IDs, URLs and observations.
 
+For `workspaces.container-history`, start the local fixture with
+`python3 -B tools/agentic_qa/local_pages.py --container-profile`. Launch
+the candidate with `-no-remote -profile <printed directory>`. Keep only
+Settings open. Include `saved_sha256` and `reopened_sha256` in `stages`
+for the printed record and the file selected for reopen. Compare the
+container indicator, ordered history, navigation limits and selection
+through both Back and Forward traversals. Remove only this new profile
+after quitting. The fixture does not prove a successful restore.
+
 For both `workspaces.reopen-recent-backup` and `workspaces.upgrade-workspace-backup`, the primary screenshot must show
 the restored Last page and history. Also include a top-level `history`
 object in the same comment. Use an integer `click_ms` from 1 to 5000,

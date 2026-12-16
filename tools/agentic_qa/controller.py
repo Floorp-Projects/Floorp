@@ -285,9 +285,11 @@ def check_results(plan):
             raise MissingConfirmation("Manual confirmation retrieval exceeded deadline")
         try:
             manual = manual_confirmations(plan, pending, comments, ids)
+            if time.monotonic() >= deadline:
+                raise MissingConfirmation("Manual validation exceeded deadline")
             return dict(receipts=collected, manual=manual, **summary)
         except MissingConfirmation:
-            if not ids or tick == 20:
+            if not ids or tick == 20 or time.monotonic() >= deadline:
                 raise
 
 

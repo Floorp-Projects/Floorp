@@ -34,7 +34,7 @@ interface QaPrincipal {
 interface QaBrowser {
   currentURI: { spec: string };
   contentTitle: string;
-  webNavigation: { canGoBack: boolean; canGoForward: boolean };
+  webNavigation: { canGoBack: boolean; canGoForward: boolean; goBack(): void };
   loadURI(
     uri: { spec: string },
     options: { triggeringPrincipal: QaPrincipal },
@@ -443,7 +443,11 @@ async function testCancelledHistoryFlush(): Promise<void> {
 }
 
 // Keep a second live tab outstanding after the first tab has flushed.
-async function testInterruptedCapture(hung: boolean): Promise<void> {
+async function testInterruptedCapture(
+  hung: boolean,
+  back = false,
+  safety = false,
+): Promise<void> {
   await withLocalHistoryPages(async (start, end) => {
     await withCleanup(async (track) => {
       await withWindows(false, false, async (open) => {
@@ -458,8 +462,11 @@ async function testInterruptedCapture(hung: boolean): Promise<void> {
         tabs.selectedTab = active;
         const fast = tabs.getBrowserForTab(active);
         await waitFor(() => fast.contentTitle === "first", "First loaded");
+        const source = safety ? await backup.backupNow() : null;
+        if (source) track(source.fileName);
+        const kind = safety ? "pre-restore" : "manual";
         const before = (await backup.listBackups()).filter((b) =>
-          b.kind === "manual"
+          b.kind === kind
         );
         const flush = TabStateFlusher.flush;
         const first = Promise.withResolvers<void>();
@@ -471,13 +478,17 @@ async function testInterruptedCapture(hung: boolean): Promise<void> {
           return result;
         };
         try {
-          const capture = backup.backupNow().then(
-            (file) => {
-              track(file.fileName);
-              return "unexpected success";
-            },
-            (error: Error) => error.message,
-          );
+          const capture = source
+            ? backup.restoreBackup(source.fileName).then(
+              (result) => result.success ? "unexpected restore" : result.error,
+            )
+            : backup.backupNow().then(
+              (file) => {
+                track(file.fileName);
+                return "unexpected success";
+              },
+              (error: Error) => error.message,
+            );
           if (!hung) {
             await Promise.race([first.promise, capture]);
             assertEquals(
@@ -490,11 +501,24 @@ async function testInterruptedCapture(hung: boolean): Promise<void> {
               () => fast.contentTitle === "last",
               "Last loaded during capture",
             );
+            if (back) {
+              fast.webNavigation.goBack();
+              await waitFor(
+                () =>
+                  fast.currentURI.spec === start &&
+                  fast.webNavigation.canGoForward,
+                "First has Forward",
+              );
+            }
             hold.resolve(true);
           }
           assertEquals(
             await capture,
-            hung ? "tab-history-flush-timeout" : "tab-navigated-during-flush",
+            safety
+              ? "pre-restore-failed"
+              : hung
+              ? "tab-history-flush-timeout"
+              : "tab-navigated-during-flush",
             "capture aborted",
           );
         } finally {
@@ -502,18 +526,25 @@ async function testInterruptedCapture(hung: boolean): Promise<void> {
           TabStateFlusher.flush = flush;
         }
         const after = (await backup.listBackups()).filter((b) =>
-          b.kind === "manual"
+          b.kind === kind
         );
         assertEquals(
           after.length,
           before.length,
           "no failed capture published",
         );
+        assert(
+          active.isConnected,
+          "interrupted capture preserved the live tab",
+        );
+        if (back) {
+          assert(fast.webNavigation.canGoForward, "live Forward survived");
+        }
         const retry = await backup.backupNow();
         track(retry.fileName);
         const file = await readBackup(retry.fileName);
         const saved = file.windows.flatMap((w) => w.tabs).find((t) =>
-          t.url === (hung ? start : end)
+          t.url === (hung || back ? start : end)
         );
         assert(saved, "subsequent backup saved the current tab");
         if (hung) {
@@ -526,14 +557,14 @@ async function testInterruptedCapture(hung: boolean): Promise<void> {
           );
         } else {
           const state = saved.state as SessionTabState;
-          assertEquals(state.index, 2, "retry index");
+          assertEquals(state.index, back ? 1 : 2, "retry index");
           assertEquals(
             state.entries?.map((e) => e.url).join(","),
             [start, end].join(","),
             "retry history",
           );
         }
-      }, false);
+      }, safety);
     });
   });
 }
@@ -1171,6 +1202,14 @@ export async function runAllTests(): Promise<void> {
     {
       name: "H-28 navigation during a second flush aborts stale capture",
       fn: () => testInterruptedCapture(false),
+    },
+    {
+      name: "H-29 Back during capture preserves Forward on retry",
+      fn: () => testInterruptedCapture(false, true),
+    },
+    {
+      name: "H-30 Back during the safety copy prevents replacement",
+      fn: () => testInterruptedCapture(false, true, true),
     },
   ]);
 }

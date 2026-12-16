@@ -38,6 +38,9 @@ export function InstalledApps() {
   const [activeDialog, setActiveDialog] = useState<AppDialog>(null);
 
   const listRevision = useRef(0);
+  // A late mutation can update its row, but no longer owns the dialog
+  // after the user closes it or opens a different edit.
+  const dialogRevision = useRef(0);
 
   const fetchApps = async () => {
     const revision = listRevision.current;
@@ -92,6 +95,7 @@ export function InstalledApps() {
   };
 
   const handleRename = (app: InstalledApp) => {
+    dialogRevision.current++;
     setSelectedApp(app);
     setNewName(app.name);
     setError("");
@@ -99,12 +103,14 @@ export function InstalledApps() {
   };
 
   const handleUninstall = (app: InstalledApp) => {
+    dialogRevision.current++;
     setSelectedApp(app);
     setError("");
     setActiveDialog("uninstall");
   };
 
   const handleContainer = (app: InstalledApp) => {
+    dialogRevision.current++;
     setSelectedApp(app);
     setSelectedContainerId(app.userContextId ?? 0);
     setError("");
@@ -116,6 +122,7 @@ export function InstalledApps() {
   const finishMutation = (
     edited: InstalledApp,
     patch: Partial<InstalledApp> | null,
+    revision: number,
   ) => {
     listRevision.current++;
     setInstalledApps((current) => {
@@ -129,6 +136,7 @@ export function InstalledApps() {
         app.id === edited.id ? { ...app, ...patch } : app
       );
     });
+    if (revision !== dialogRevision.current) return;
     setSelectedApp(null);
     setActiveDialog(null);
     setError("");
@@ -137,10 +145,16 @@ export function InstalledApps() {
   const executeRename = async () => {
     if (!selectedApp || !newName) return;
 
+    const revision = dialogRevision.current;
     try {
       await renamePwaApp(selectedApp.id, newName);
-      finishMutation(selectedApp, { name: newName, short_name: newName });
+      finishMutation(
+        selectedApp,
+        { name: newName, short_name: newName },
+        revision,
+      );
     } catch (e) {
+      if (revision !== dialogRevision.current) return;
       setError(t("progressiveWebApp.errorRenaming"));
       console.error("Error renaming app:", e);
     }
@@ -149,10 +163,12 @@ export function InstalledApps() {
   const executeUninstall = async () => {
     if (!selectedApp) return;
 
+    const revision = dialogRevision.current;
     try {
       await uninstallPwaApp(selectedApp.id);
-      finishMutation(selectedApp, null);
+      finishMutation(selectedApp, null, revision);
     } catch (e) {
+      if (revision !== dialogRevision.current) return;
       setError(t("progressiveWebApp.errorUninstalling"));
       console.error("Error uninstalling app:", e);
     }
@@ -161,10 +177,16 @@ export function InstalledApps() {
   const executeSetContainer = async () => {
     if (!selectedApp) return;
 
+    const revision = dialogRevision.current;
     try {
       await setSsbContainer(selectedApp.id, selectedContainerId);
-      finishMutation(selectedApp, { userContextId: selectedContainerId });
+      finishMutation(
+        selectedApp,
+        { userContextId: selectedContainerId },
+        revision,
+      );
     } catch (e) {
+      if (revision !== dialogRevision.current) return;
       setError(
         t(
           e instanceof Error && e.message === "native-context-fixed"
@@ -177,6 +199,7 @@ export function InstalledApps() {
   };
 
   const handleClose = () => {
+    dialogRevision.current++;
     setError("");
     setActiveDialog(null);
   };
@@ -242,10 +265,11 @@ export function InstalledApps() {
                                   variant="secondary"
                                   className="ml-1 text-xs underline"
                                   onClick={async () => {
+                                    const revision = dialogRevision.current;
                                     await setSsbContainer(app.id, 0);
                                     finishMutation(app, {
                                       userContextId: 0,
-                                    });
+                                    }, revision);
                                   }}
                                 >
                                   {t("progressiveWebApp.resetContainer")}

@@ -60,6 +60,24 @@ class Backup(unittest.TestCase):
         self.assertEqual([call.args[0] for call in click.call_args_list], ["follow-local-link"])
         client.context.assert_called_with("chrome")
 
+    def test_container_profile_preserves_an_intentional_blank_entry(self):
+        import browser
+        item = TRACKED["workspaces.container-history"]
+        self.assertTrue(item["required"])
+        self.assertEqual(set(item["targets"]), STABLE)
+        self.assertEqual(set(item["modes"]), {"pr", "stable"})
+        with tempfile.TemporaryDirectory() as root, patch.object(tempfile, "tempdir", root), local_pages.serve() as pages:
+            profile, record, checksum = local_pages.container_profile(pages)
+            self.assertEqual(record.parent, profile / "workspaces" / "backup")
+            self.assertRegex(record.name, r"^backup-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}\.jsonlz4$")
+            data = record.read_bytes()
+            self.assertEqual(hashlib.sha256(data).hexdigest(), checksum)
+            window, = browser.session.decode(data)["windows"]
+            tab, = window["tabs"]
+            self.assertTrue(tab["isSelected"])
+            self.assertEqual((tab["userContextId"], tab["state"]["userContextId"], tab["state"]["index"]), (1, 1, 3))
+            self.assertEqual([e["url"] for e in tab["state"]["entries"]], ["about:blank", pages.first, pages.last])
+
     def test_stale_history_drives_the_visible_backup_button(self):
         client, click, capture = Mock(), Mock(), Mock()
         pages = local_pages.Pages(FIRST, LAST, "other", [FIRST, LAST])

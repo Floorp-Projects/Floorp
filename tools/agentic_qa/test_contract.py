@@ -421,6 +421,8 @@ class GateTest(unittest.TestCase):
             item = TRACKED[key]
             pending = {digest(binding(self.plan, TARGET, item)): item}
             stages = deepcopy(expected)
+            if key == "workspaces.container-history":
+                stages.update(saved_sha256="d"*64, reopened_sha256="d"*64)
             if key == "pwa.reset-deleted-container":
                 stages.update(created_container=8, saved_container=8)
             proof = {"stages": stages}

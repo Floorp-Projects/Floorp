@@ -353,6 +353,55 @@ export async function runManagementTests() {
     });
   }
   tests.push({
+    name: "Completing a cancelled rename leaves the next app dialog intact",
+    fn: async () => {
+      const original =
+        Object.getOwnPropertyDescriptor(globalThis, "NRRenameSsb")!.value;
+      const previous = management.apps;
+      const keep = { ...app, id: "two", name: "Second app", userContextId: 1 };
+      const pending = Promise.withResolvers<void>();
+      management.apps = { [app.id]: { ...app }, [keep.id]: keep };
+      try {
+        expose("NRRenameSsb", async (id: string, name: string) => {
+          assertEquals(id, app.id, "Editing the first app");
+          await pending.promise;
+          management.apps[id] = { ...app, name };
+          return "ok";
+        });
+        await route("features/webapps", "#enable-pwa");
+        await until(() => listed(app.name) && listed(keep.name), "Both apps");
+        await button("Rename App");
+        await input("[role=dialog] input", "Ocean");
+        await button("Rename");
+        await button("Cancel");
+        await until(dialogClosed, "Rename cancelled");
+        const row = element('img[alt="Second app"]').parentElement;
+        const control = Array.from(row!.querySelectorAll("button")).find(
+          (node) => node.textContent?.trim() === "Container",
+        );
+        assert(control, "Container action on the second app");
+        control.click();
+        await until(
+          () => !!document.querySelector("[role=dialog] select"),
+          "Container dialog",
+        );
+        pending.resolve();
+        await until(() => listed("Ocean"), "Confirmed rename visible");
+        assertEquals(
+          element<HTMLSelectElement>("[role=dialog] select").value,
+          "1",
+          "Second dialog preserved",
+        );
+        await button("Cancel");
+      } finally {
+        pending.resolve();
+        await pause();
+        expose("NRRenameSsb", original);
+        management.apps = previous;
+      }
+    },
+  });
+  tests.push({
     name: "A focus refresh during PWA rename cannot lose the confirmed app",
     fn: async () => {
       const original = Object.getOwnPropertyDescriptor(

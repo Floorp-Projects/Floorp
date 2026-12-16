@@ -1,6 +1,12 @@
 # SPDX-License-Identifier: MPL-2.0
 """Loopback pages for packaged Floorp checks and the manual upgrade exercise."""
+import argparse
 from contextlib import contextmanager
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import secrets
 import threading
@@ -49,8 +55,39 @@ def serve():
             worker.join()
 
 
+def container_profile(pages):
+    """Mirror the H-26 history in a new, separate packaged-browser profile."""
+    profile = Path(tempfile.mkdtemp(prefix="floorp-history-"))
+    folder = profile / "workspaces" / "backup"
+    folder.mkdir(parents=True)
+    (profile / "user.js").write_text(
+        'user_pref("floorp.workspaces.enabled", false);\n'
+        'user_pref("privacy.userContext.enabled", true);\n'
+        'user_pref("privacy.userContext.ui.enabled", true);\n', encoding="utf-8")
+    now = datetime.now(timezone.utc)
+    entries = [dict(url=url, title=url) for url in ("about:blank", pages.first, pages.last)]
+    tab = dict(url=pages.last, title="Last", pinned=False, isSelected=True,
+               userContextId=1, lastShownWorkspaceId=None,
+               state=dict(entries=entries, index=3, userContextId=1))
+    data = json.dumps(dict(version=2, kind="manual", mode="tabs",
+                           capturedAt=int(now.timestamp()*1000),
+                           windows=[dict(isFocused=True, tabs=[tab])])).encode()
+    # One final LZ4 sequence consisting entirely of literals.
+    extra, tail = divmod(len(data) - 15, 255)
+    blob = b"mozLz40\0" + len(data).to_bytes(4, "little") + b"\xf0" + b"\xff"*extra + bytes([tail]) + data
+    path = folder / f"backup-{now:%Y%m%d-%H%M%S}-{secrets.token_hex(4)}.jsonlz4"
+    path.write_bytes(blob)
+    return profile, path, hashlib.sha256(blob).hexdigest()
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--container-profile", action="store_true")
+    args = parser.parse_args()
     with serve() as pages:
+        if args.container_profile:
+            profile, record, checksum = container_profile(pages)
+            print(f"New disposable profile {profile}\nRecord {record.name}\nSHA-256 {checksum}")
         print(f"First   {pages.first}\nOther   {pages.other}\nReplace first with last, closed, left, right, one or two for additional pages.\nKeep running until the profile test ends. Use Ctrl+C to stop.",
               flush=True)
         try:

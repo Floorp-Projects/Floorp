@@ -47,6 +47,7 @@ class Transport(unittest.TestCase):
         self.assertIn("repos/Floorp-Projects/Floorp/releases/assets/123", self.command.call_args.args[0])
         self.assertEqual(self.command.call_args.args[0][-2:], ["-H", "Accept: application/octet-stream"])
         self.timer.assert_called_once_with(300, self.process.kill)
+        self.timer.return_value.start.assert_called_once()
         self.timer.return_value.cancel.assert_called_once()
 
     def test_reject_empty_failed_or_changed_bytes(self):
@@ -64,6 +65,7 @@ class Transport(unittest.TestCase):
         with self.assertRaises(ValueError):
             transport.download("actions/artifacts/2/zip", self.download, digest, 2)
         self.process.kill.assert_called_once()
+        self.timer.return_value.start.assert_called_once()
         self.timer.return_value.cancel.assert_called_once()
         self.assertLessEqual(self.download.stat().st_size, 2)
 
