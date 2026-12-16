@@ -16,6 +16,8 @@ import {
   stagePreviewOutput,
   verifyPrivateRuntime,
 } from "./src/experimental_candidate.ts";
+import { checked, sha256File } from "./src/preview_io.ts";
+import { packageDaylight } from "./src/daylight_package.ts";
 import { validateLocalDaylight } from "./src/local_daylight.ts";
 import * as Injector from "./src/injector.ts";
 import {
@@ -25,7 +27,6 @@ import {
 } from "./src/runtime_archive.ts";
 import * as Symlinker from "./src/symlinker.ts";
 
-const LIMIT = 512 * 1024 * 1024;
 const NATIVE_PROBE = `
   const all = Services.dirsvc.get("GreD", Ci.nsIFile);
   all.append("chrome.manifest");
@@ -41,43 +42,6 @@ const NATIVE_PROBE = `
 
 async function readJson(file: string): Promise<unknown> {
   return JSON.parse(await Deno.readTextFile(file));
-}
-
-async function sha256File(
-  file: string,
-): Promise<{ sha256: string; size: number }> {
-  const info = await Deno.lstat(file);
-  if (!info.isFile || info.isSymlink || !info.size || info.size > LIMIT) {
-    throw new Error(`Invalid preview archive size or type: ${file}`);
-  }
-  const data = await Deno.readFile(file);
-  if (data.length !== info.size) {
-    throw new Error(`Unstable archive size: ${file}`);
-  }
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
-  return { sha256: digest.toHex(), size: info.size };
-}
-
-async function checked(
-  executable: string,
-  args: string[],
-  options: Deno.CommandOptions = {},
-): Promise<string> {
-  const result = await new Deno.Command(executable, {
-    args,
-    stdout: "piped",
-    stderr: "piped",
-    ...options,
-  }).output();
-  if (!result.success) {
-    const cause = new TextDecoder().decode(result.stderr).trim();
-    throw new Error(
-      `Preview command failed (${executable}, exit ${result.code}): ${
-        cause.slice(-4000)
-      }`,
-    );
-  }
-  return new TextDecoder().decode(result.stdout);
 }
 
 type ProductPin =
@@ -354,12 +318,7 @@ async function localDaylight(input: string, output: string, checkout: string) {
     Builder.packageVersion(),
   );
   const product = { ...receipt, flavor: "daylight" as const };
-  const workspace = await Deno.makeTempDir({
-    prefix: "floorp-local-daylight-",
-  });
-  try {
-    const appRoot = path.join(workspace, "app");
-    await Deno.mkdir(appRoot);
+  await packageDaylight(output, receipt, async (workspace, appRoot) => {
     const copy = path.join(workspace, "runtime.tar.xz");
     await Deno.copyFile(archive, copy);
     if ((await sha256File(copy)).sha256 !== hash.sha256) {
@@ -371,6 +330,7 @@ async function localDaylight(input: string, output: string, checkout: string) {
       await Deno.readTextFile(path.join(app, "application.ini")),
       product,
     );
+  }, async (app, workspace) => {
     await applyFloorpProduct(
       app,
       product,
@@ -383,24 +343,7 @@ async function localDaylight(input: string, output: string, checkout: string) {
       receipt.version.machineVersion,
       workspace,
     );
-    const filename = "floorp-daylight-linux-x86_64-private.tar.xz";
-    const packaged = path.join(workspace, filename);
-    await checked("tar", ["-cJf", packaged, "-C", appRoot, "floorp"]);
-    const result = {
-      ...receipt,
-      archive: { filename, ...await sha256File(packaged) },
-    };
-    await stagePreviewOutput(output, async (staged) => {
-      await Deno.copyFile(packaged, path.join(staged, filename));
-      await Deno.writeTextFile(
-        path.join(staged, "local-daylight.json"),
-        JSON.stringify(result, null, 2) + "\n",
-        { createNew: true },
-      );
-    });
-  } finally {
-    await Deno.remove(workspace, { recursive: true });
-  }
+  });
 }
 
 if (import.meta.main) {
