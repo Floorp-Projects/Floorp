@@ -151,3 +151,35 @@ jobs:
           path: ${{ runner.temp }}/signed/floorp-daylight-macOS-universal.dmg
           if-no-files-found: error
           retention-days: 1
+
+  verify-windows:
+    needs: windows
+    if: needs.windows.result == 'success' && inputs.mode == 'windows'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: daylight-windows-signed
+          path: signed
+      - name: Verify the installer and embedded Daylight executables without launching them
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Assert-DaylightSignature([string] $Path) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $Path
+            if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate) {
+              throw "Invalid or untimestamped file $Path"
+            }
+            $fingerprint = $signature.SignerCertificate.GetCertHashString('SHA256')
+            if ($fingerprint -ne 'dfd961756488f6536c6b91612f2f7ee76e55c2abf455e329af2b67c3ca0cac55') {
+              throw "Unexpected SignPath certificate for $Path"
+            }
+          }
+          $installer = 'signed/floorp-daylight-windows-x86_64.installer.exe'
+          Assert-DaylightSignature $installer
+          7z x $installer -oextracted -y
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract installer' }
+          foreach ($name in 'setup.exe','core/floorp-daylight.exe','core/updater.exe') {
+            Assert-DaylightSignature (Join-Path 'extracted' $name)
+          }

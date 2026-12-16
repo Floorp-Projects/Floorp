@@ -63,6 +63,12 @@ class Routing(unittest.TestCase):
             with patch.object(check, "ROUTE", hashlib.sha256(b"fixture").hexdigest()), patch.object(
                     check, "PINS", {len(cert): hashlib.sha256(cert).hexdigest()}):
                 check.validate_product(root, "windows")
+                module = app / "modules/UpdateUtils.sys.mjs"
+                with check.zipfile.ZipFile(app / "omni.ja", "w") as archive:
+                    archive.writestr("modules/UpdateUtils.sys.mjs", module.read_bytes())
+                self.assertRaises(ValueError, check.validate_product, root, "windows")
+                module.unlink()
+                check.validate_product(root, "windows")
                 (app / "distribution").mkdir()
                 policy = app / "distribution/policies.json"
                 policy.write_text(json.dumps({"policies": {"DisableAppUpdate": True}}))
