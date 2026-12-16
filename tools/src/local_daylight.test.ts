@@ -95,12 +95,10 @@ Deno.test("Daylight keeps the INI version separate from the beta CLI version", (
 Deno.test({
   name:
     "private Daylight stages the routed archive only after build verification",
-  ignore: Deno.build.os !== "linux",
+  ignore: Deno.build.os !== "linux" ||
+    (await Deno.permissions.query({ name: "run", command: "tar" })).state !==
+      "granted",
   async fn() {
-    if (
-      (await Deno.permissions.query({ name: "run", command: "tar" })).state !==
-        "granted"
-    ) return;
     const { packageDaylight } = await import("./daylight_package.ts");
     const { checked, sha256File } = await import("./preview_io.ts");
     const { assertRejects } = await import("@std/assert");
@@ -110,12 +108,14 @@ Deno.test({
     const run = (mode: string) =>
       packageDaylight(out, verify(), async (workspace, appRoot) => {
         temp = workspace;
+        if (mode === "prepare") throw new Error("prepare failed");
         await Deno.mkdir(appRoot + "/floorp/modules", { recursive: true });
         await Deno.writeTextFile(
           appRoot + "/floorp/modules/UpdateUtils.sys.mjs",
           'case "NORA_UPDATE_HOST": replacement = `REPLACE_THIS_NORA_UPDATE_HOST_TARGET_PLACEHOLDER`.trim(); break;',
         );
       }, async (app) => {
+        if (mode === "build") throw new Error("build failed");
         await Deno.mkdir(app + "/distribution");
         await Deno.writeTextFile(
           app + "/distribution/policies.json",
@@ -131,17 +131,30 @@ Deno.test({
         }
       });
     try {
-      for (const mode of ["changed", "enabled"]) {
+      for (
+        const [mode, reason] of Object.entries({
+          changed: "route changed",
+          enabled: "disabled updates",
+          prepare: "prepare failed",
+          build: "build failed",
+        })
+      ) {
         await assertRejects(
           () => run(mode),
           Error,
-          mode === "changed" ? "route changed" : "disabled updates",
+          reason,
         );
         for (const file of [out, temp]) {
           await assertRejects(() => Deno.stat(file), Deno.errors.NotFound);
         }
       }
       await run("ok");
+      const original = await Deno.readTextFile(out + "/local-daylight.json");
+      await assertRejects(() => run("ok"), Deno.errors.AlreadyExists);
+      assertEquals(
+        await Deno.readTextFile(out + "/local-daylight.json"),
+        original,
+      );
       await assertRejects(() => Deno.stat(temp), Deno.errors.NotFound);
       const result = JSON.parse(
         await Deno.readTextFile(out + "/local-daylight.json"),
